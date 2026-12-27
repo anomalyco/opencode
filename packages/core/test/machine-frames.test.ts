@@ -761,7 +761,7 @@ it.effect("reproduces the pinned v1 transcript", () => {
   )
 })
 
-for (const protocol of [2, 4]) {
+for (const protocol of [2, 5]) {
   it.effect(`refuses protocol ${protocol} and logs an update instruction`, () =>
     home(
       Effect.gen(function* () {
@@ -786,20 +786,20 @@ for (const protocol of [2, 4]) {
         // The older side learns what to run: an older worker the version to update to, a newer one only the protocols.
         expect(yield* worker.read).toBe(
           protocol < 3
-            ? '{"type":"hello-refused","reason":"protocol-mismatch","minProtocol":3,"maxProtocol":3,"recommendedVersion":"0.2.0"}'
-            : '{"type":"hello-refused","reason":"protocol-mismatch","minProtocol":3,"maxProtocol":3}',
+            ? '{"type":"hello-refused","reason":"protocol-mismatch","minProtocol":3,"maxProtocol":4,"recommendedVersion":"0.2.0"}'
+            : '{"type":"hello-refused","reason":"protocol-mismatch","minProtocol":3,"maxProtocol":4}',
         )
         expect(carrier.sent.byHome).toHaveLength(3)
         const update = protocol < 3 ? "update opencode-worker on that machine" : "update OpenCode on this server"
         expect(JSON.stringify(logs)).toContain(
-          `Refused machine version-test: worker speaks protocol ${protocol}, this server needs 3; ${update}`,
+          `Refused machine version-test: worker speaks protocol ${protocol}, this server needs 4; ${update}`,
         )
         expect((yield* paired.machines.list()).map((machine) => machine.status)).toEqual([
-          { type: "incompatible", reason: { type: "protocol-mismatch", worker: protocol, server: 3 } },
+          { type: "incompatible", reason: { type: "protocol-mismatch", worker: protocol, server: 4 } },
         ])
         const offline = yield* paired.machines.ready(paired.id).pipe(Effect.flip)
         expect(offline.message).toBe(
-          `version-test is offline, command not sent: worker speaks protocol ${protocol}, this server needs 3; ${update}`,
+          `version-test is offline, command not sent: worker speaks protocol ${protocol}, this server needs 4; ${update}`,
         )
       }),
     ),
@@ -920,4 +920,128 @@ it.effect("prioritizes control and small fs messages ahead of queued bulk fs wri
       expect(delivered).toEqual([smallWrite, stat, control, bulk1, bulk2])
     }),
   ),
+)
+
+it.effect("reassembles multi-piece frames into an exact plain Uint8Array", () =>
+  Effect.gen(function* () {
+    const carrier = yield* wires()
+    const payload = new Uint8Array(randomBytes(PIECE * 3 + 123))
+    yield* Frames.write(carrier.home, plain.send, payload)
+    expect(carrier.sent.byHome).toHaveLength(4)
+    expect(carrier.sent.byHome.map((frame) => frame[0])).toEqual([1, 1, 1, 0])
+    const decoded = yield* Frames.read(carrier.worker, plain.receive)
+    expect(decoded).toEqual(payload)
+    expect(decoded instanceof Uint8Array).toBe(true)
+    expect(Buffer.isBuffer(decoded)).toBe(false)
+  }),
+)
+
+it.effect("logs warnings on mid-link decrypt, frame, and decode failures but stays silent on Link.Closed", () =>
+  Effect.gen(function* () {
+    const capture = (
+      run: Effect.Effect<void, never, Scope.Scope>,
+    ): Effect.Effect<ReadonlyArray<{ readonly level: string; readonly message: unknown }>> =>
+      Effect.gen(function* () {
+        const entries: Array<{ readonly level: string; readonly message: unknown }> = []
+        yield* Effect.scoped(run).pipe(
+          Effect.provide(
+            Logger.layer([
+              Logger.make(({ logLevel, message }) => {
+                entries.push({ level: logLevel, message })
+              }),
+            ]),
+          ),
+        )
+        return entries
+      })
+
+    // Normal carrier close produces no warning.
+    const closedLogs = yield* capture(
+      Effect.gen(function* () {
+        const carrier = yield* wires()
+        const link = yield* Frames.open(carrier.home, plain, strings)
+        yield* carrier.hangUp
+        expect(yield* collect(link.messages)).toEqual([])
+      }),
+    )
+    expect(closedLogs).toEqual([])
+
+    // Bad frame tag logs a warning.
+    const badFrameLogs = yield* capture(
+      Effect.gen(function* () {
+        const carrier = yield* wires()
+        const link = yield* Frames.open(carrier.home, plain, strings)
+        yield* carrier.worker.send(Uint8Array.of(2, 65))
+        expect(yield* collect(link.messages)).toEqual([])
+      }),
+    )
+    expect(badFrameLogs).toHaveLength(1)
+    expect(badFrameLogs[0]?.level).toBe("Warn")
+    expect(JSON.stringify(badFrameLogs[0]?.message)).toContain("BadFrame")
+
+    // Mid-link codec decode failure logs a warning.
+    const decodeLogs = yield* capture(
+      Effect.gen(function* () {
+        const carrier = yield* wires()
+        const link = yield* Frames.open(carrier.home, plain, {
+          ...strings,
+          decode: () => Effect.fail("malformed-payload"),
+        })
+        yield* carrier.worker.send(final("hello"))
+        expect(yield* collect(link.messages)).toEqual([])
+      }),
+    )
+    expect(decodeLogs).toHaveLength(1)
+    expect(decodeLogs[0]?.level).toBe("Warn")
+    expect(JSON.stringify(decodeLogs[0]?.message)).toContain("malformed-payload")
+
+    // Noise decrypt failure logs a warning.
+    const decryptLogs = yield* capture(
+      Effect.gen(function* () {
+        const carrier = yield* wires()
+        const failing: Frames.Ciphers = {
+          send: plain.send,
+          receive: { decrypt: () => Result.fail("BadMessage") },
+        }
+        const link = yield* Frames.open(carrier.home, failing, strings)
+        yield* carrier.worker.send(final("corrupt"))
+        expect(yield* collect(link.messages)).toEqual([])
+      }),
+    )
+    expect(decryptLogs).toHaveLength(1)
+    expect(decryptLogs[0]?.level).toBe("Warn")
+    expect(JSON.stringify(decryptLogs[0]?.message)).toContain("BadMessage")
+  }),
+)
+
+it.effect("round-trips binary wire payloads via native base64 and rejects malformed base64", () =>
+  Effect.sync(() => {
+    const encode = Schema.encodeSync(Machine.ToWorker)
+    const decodeTo = Schema.decodeUnknownSync(Machine.ToWorker)
+    const decodeFrom = Schema.decodeUnknownSync(Machine.FromWorker)
+
+    for (const payload of [new Uint8Array(0), randomBytes(257), randomBytes(256 * 1024 + 3)]) {
+      const message: Machine.ToWorker = {
+        type: "fs",
+        req: 1,
+        call: "write",
+        path: "/tmp/data.bin",
+        bytes: payload,
+      }
+      const encoded = encode(message)
+      expect(typeof (encoded as { bytes: unknown }).bytes).toBe("string")
+      const decoded = decodeTo(encoded)
+      expect(decoded).toEqual(message)
+    }
+
+    expect(() =>
+      decodeFrom({
+        type: "output",
+        id: "proc-1",
+        offset: 0,
+        stream: "stdout",
+        data: "not!valid*base64",
+      }),
+    ).toThrow()
+  }),
 )

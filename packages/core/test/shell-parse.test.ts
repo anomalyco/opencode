@@ -18,6 +18,23 @@ describe("ShellParse", () => {
     })
   })
 
+  test("scopes opencode api saved prefixes to the method or subcommand", async () => {
+    const result = await Effect.runPromise(
+      ShellParse.scan(
+        "opencode api get /api/info && opencode api post /api/session && opencode api session.list && opencode api --help && opencode api get",
+        "/bin/bash",
+        "/workspace",
+      ),
+    )
+    expect(result.commands).toEqual([
+      { resource: "opencode api get /api/info", save: "opencode api get *" },
+      { resource: "opencode api post /api/session", save: "opencode api post *" },
+      { resource: "opencode api session.list", save: "opencode api session.list *" },
+      { resource: "opencode api --help", save: "opencode api --help *" },
+      { resource: "opencode api get", save: "opencode api get *" },
+    ])
+  })
+
   test("rejects malformed syntax with an explicit scanner error", async () => {
     const malformed = await Effect.runPromiseExit(ShellParse.scan('echo "', "/bin/bash", "/workspace"))
     expect(malformed).toMatchObject({

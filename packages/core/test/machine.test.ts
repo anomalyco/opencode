@@ -432,7 +432,7 @@ describe("machine driver", () => {
     }),
   )
 
-  it.effect("ignores a refused kill of a process that already exited", () =>
+  it.effect("attaches again when a kill is refused for a process whose exit was lost", () =>
     Effect.gen(function* () {
       const { worker, environment } = yield* connected
       const handle = yield* environment.spawner.spawn(command)
@@ -441,6 +441,9 @@ describe("machine driver", () => {
       const killing = yield* Effect.forkChild(handle.kill(), { startImmediately: true })
       yield* Effect.yieldNow
       expect(count(worker.received, "kill")).toBe(1)
+      // The exit arrives on the same connection, without waiting for a reconnect.
+      expect(yield* handle.exitCode).toBe(ChildProcessSpawner.ExitCode(3))
+      expect(count(worker.received, "attach")).toBe(1)
       yield* worker.cut
       yield* worker.restore
       yield* Fiber.join(killing)
@@ -1032,6 +1035,25 @@ describe("machine stdio", () => {
       yield* Fiber.join(yield* Deferred.await(writer))
       expect(worker.runs[0].input).toEqual([bytes("stream")])
       expect(worker.runs[0].inputClosed).toBe(false)
+      yield* worker.runs[0].exit(0)
+      expect(yield* handle.exitCode).toBe(ChildProcessSpawner.ExitCode(0))
+    }),
+  )
+
+  it.effect("closes remote stdin on piped input stream failure when endOnDone is not false", () =>
+    Effect.gen(function* () {
+      const { worker, environment } = yield* ready
+      const writer = yield* Deferred.make<Fiber.Fiber<unknown, unknown>>()
+      const failing = Stream.concat(
+        Stream.make(bytes("head")),
+        Stream.fail(
+          PlatformError.systemError({ _tag: "Unknown", module: "test", method: "stdin", description: "boom" }),
+        ),
+      ).pipe(Stream.onStart(Effect.withFiber((fiber) => Deferred.succeed(writer, fiber))))
+      const handle = yield* environment.spawner.spawn(ChildProcess.make("cat", { cwd: "/work", stdin: failing }))
+      yield* Fiber.await(yield* Deferred.await(writer))
+      expect(worker.runs[0].input).toEqual([bytes("head")])
+      expect(worker.runs[0].inputClosed).toBe(true)
       yield* worker.runs[0].exit(0)
       expect(yield* handle.exitCode).toBe(ChildProcessSpawner.ExitCode(0))
     }),

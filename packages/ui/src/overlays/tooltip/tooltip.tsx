@@ -67,12 +67,30 @@ function endTab() {
   tabbing = false
 }
 
-function listenForTab() {
+// Scrolling a list under a pointer that stays put hands hover from row to row. Those rows' tooltips must not open:
+// once one had opened, Kobalte's skip delay opened each of the next at once, and their close animations trailed down
+// the list. The browser reports such an enter where the pointer last moved, while a pointer that moves into a trigger
+// reports its enter at the new point, before the move itself.
+let pointerX = Number.NaN
+
+let pointerY = Number.NaN
+
+function movePointer(event: PointerEvent) {
+  pointerX = event.clientX
+  pointerY = event.clientY
+}
+
+function enteredInPlace(event: PointerEvent) {
+  return event.clientX === pointerX && event.clientY === pointerY
+}
+
+function listenForInput() {
   if (++triggers === 1) {
     window.addEventListener("keydown", startTab, true)
     window.addEventListener("keyup", endTab, true)
     window.addEventListener("pointerdown", endTab, true)
     window.addEventListener("blur", endTab)
+    window.addEventListener("pointermove", movePointer, { capture: true, passive: true })
   }
 
   onCleanup(() => {
@@ -81,6 +99,7 @@ function listenForTab() {
     window.removeEventListener("keyup", endTab, true)
     window.removeEventListener("pointerdown", endTab, true)
     window.removeEventListener("blur", endTab)
+    window.removeEventListener("pointermove", movePointer, true)
     endTab()
   })
 }
@@ -148,6 +167,18 @@ function ActiveTooltip(props: TooltipProps) {
     }
   }
 
+  // The pointer is over the trigger, which it reached without moving (see enteredInPlace).
+  let waiting = false
+
+  const enter = (event: PointerEvent) => {
+    waiting = false
+    // Once mounted, Kobalte hears the enter from here, so an enter in place never reaches it.
+    const mounted = selectTooltipMounted(untrack(tooltip))
+    dispatch(POINTER_ENTERED, event)
+
+    if (mounted) handlers?.onPointerEnter(event)
+  }
+
   // Kobalte's own pointerleave handler runs after this one and only starts the skip-delay window for neighbouring
   // tooltips if it still sees this one open.
   const settleLeave = () => dispatch(LEAVE_SETTLED)
@@ -191,7 +222,7 @@ function ActiveTooltip(props: TooltipProps) {
   }
 
   createComputed(() => dispatch(syncPropsEvent(local.forceOpen, !!others.disabled)))
-  onMount(listenForTab)
+  onMount(listenForInput)
   onMount(() => reconcile(untrack(tooltip), untrack(tooltip)))
   onCleanup(() => dispatch(DISPOSED_EVENT))
 
@@ -215,7 +246,7 @@ function ActiveTooltip(props: TooltipProps) {
     // Kobalte owns the open state attributes from here, and spread never removes an attribute it did not set, so a
     // tooltip that mounts open would keep the closed marker.
     ref.removeAttribute("data-closed")
-    const [, rest] = splitProps(triggerProps, ["onFocus", "onBlur", "onClick"])
+    const [, rest] = splitProps(triggerProps, ["onPointerEnter", "onFocus", "onBlur", "onClick"])
     spread(ref, rest, false, true)
 
     return null
@@ -234,7 +265,23 @@ function ActiveTooltip(props: TooltipProps) {
         data-component="tooltip-v2-trigger"
         class={local.class}
         onPointerEnter={(event) => {
-          if (event.pointerType !== "touch") dispatch(POINTER_ENTERED, event)
+          if (event.pointerType === "touch") return
+
+          if (enteredInPlace(event)) {
+            waiting = true
+
+            return
+          }
+
+          enter(event)
+        }}
+        // A trigger that slid under the pointer opens once the pointer moves over it.
+        onPointerMove={(event) => {
+          if (!waiting || event.pointerType === "touch") return
+          enter(event)
+        }}
+        onPointerLeave={() => {
+          waiting = false
         }}
         onFocusIn={(event) => {
           if (!tabbing && (event.target !== ref || selectTooltipDismissed(untrack(tooltip)))) return

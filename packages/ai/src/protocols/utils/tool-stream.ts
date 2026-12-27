@@ -1,10 +1,8 @@
-import { Effect, Option } from "effect"
+import { Effect } from "effect"
 import { AIError, StreamEvent, type NativeMetadata, type ToolCall, type ToolInputError } from "../../schema/index.js"
 import { eventError, parseToolInput, type ToolAccumulator } from "../shared.js"
-import { parse } from "./partial-json.js"
 
 type StreamKey = string | number
-const parsePartialInput = Option.liftThrowable(parse)
 
 /**
  * One pending streamed tool call. Providers emit the tool identity and JSON
@@ -60,21 +58,13 @@ const inputStart = (tool: PendingTool) =>
     native: tool.native,
   })
 
-const inputDelta = (tool: PendingTool, text: string): StreamEvent => {
-  const raw = tool.input
-  let parsed: unknown
-  return {
-    ...StreamEvent.toolInputDelta({
-      id: tool.id,
-      name: tool.name,
-      namespace: tool.namespace,
-      text,
-    }),
-    get input() {
-      return (parsed ??= Option.getOrElse(parsePartialInput(raw), () => ({})))
-    },
-  }
-}
+const inputDelta = (tool: PendingTool, text: string): StreamEvent =>
+  StreamEvent.toolInputDelta({
+    id: tool.id,
+    name: tool.name,
+    namespace: tool.namespace,
+    text,
+  })
 
 const toolCall = (route: string, tool: PendingTool, inputOverride?: string) => {
   const raw = inputOverride ?? tool.input
@@ -198,6 +188,13 @@ export const appendExisting = <K extends StreamKey>(
   text: string,
   missingToolMessage: string,
 ): AppendOutcome<K> | AIError => append(tools, key, text) ?? eventError(route, missingToolMessage)
+
+/**
+ * Remove one pending tool call without parsing its input or emitting end/call
+ * events (for example when Anthropic marks `content_block_stop` as `incomplete`).
+ */
+export const discard = <K extends StreamKey>(tools: State<K>, key: K): State<K> =>
+  tools[key] === undefined ? tools : withoutTool(tools, key)
 
 /**
  * Finalize one pending tool call: parse the accumulated raw JSON, remove it

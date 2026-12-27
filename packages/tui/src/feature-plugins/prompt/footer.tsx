@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { createMemo, createSignal, Match, Show, Switch } from "solid-js"
 import { contextUsage, formatContextUsage } from "../../util/session"
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import { TextAttributes } from "@opentui/core"
 import { useInteractivity } from "../../context/interactivity"
 import { stringWidth } from "../../util/string-width"
@@ -26,27 +26,37 @@ export function PromptFooter(props: {
   const counts = createMemo(() =>
     props.sessionID
       ? busyCounts({ data: props.context.data, sessionID: props.sessionID, location: props.context.location })
-      : { scripts: 0, subagents: 0, shells: 0 },
+      : { scripts: 0, images: 0, videos: 0, subagents: 0, shells: 0 },
   )
   const scripts = createMemo(() => label(counts().scripts, "script"))
+  const images = createMemo(() => label(counts().images, "image"))
+  const videos = createMemo(() => label(counts().videos, "video"))
   const subagents = createMemo(() => label(counts().subagents, "subagent"))
   const shells = createMemo(() => label(counts().shells, "shell"))
   const status = createMemo(() => {
-    if (!props.sessionID) return []
+    if (!props.sessionID) return { core: [] as string[], extras: [] as string[] }
     const session = props.context.data.session.get(props.sessionID)
-    if (!session) return []
+    if (!session) return { core: [] as string[], extras: [] as string[] }
     const usage = contextUsage(
       props.context.data.session.message.list(props.sessionID),
       props.context.data.location.model.list(session.location),
       session.revert?.messageID,
     )
-    const cost = props.context.data.session.cost(props.sessionID)
-    return [
+    const totalCost = props.context.data.session.cost(props.sessionID)
+    const subagentCost = session.parentID ? 0 : Math.max(0, totalCost - (session.cost ?? 0))
+    const core = [
       usage ? formatContextUsage(usage.tokens, usage.percent) : undefined,
-      cost > 0 ? money.format(cost) : undefined,
+      totalCost > 0 ? money.format(totalCost) : undefined,
     ].filter((item): item is string => Boolean(item))
+    const extras = [
+      usage?.cacheHitPercent !== undefined && !usage.coldStart ? `${usage.cacheHitPercent}% cache` : undefined,
+      subagentCost > 0 ? `${money.format(subagentCost)} sub` : undefined,
+    ].filter((item): item is string => Boolean(item))
+    return { core, extras }
   })
-  const live = createMemo(() => [scripts(), subagents(), shells()].filter((item): item is string => Boolean(item)))
+  const live = createMemo(() =>
+    [scripts(), images(), videos(), subagents(), shells()].filter((item): item is string => Boolean(item)),
+  )
   const goal = createGoal(props.context, () => props.sessionID)
   // Prompt hints read as disabled while the session does not own input, e.g. while a side panel is focused.
   const interactive = useInteractivity()
@@ -54,10 +64,13 @@ export function PromptFooter(props: {
   const layout = createMemo(() => {
     const hints = props.hints !== false
     const command = hints ? shortcut("command.palette.show") : undefined
-    if (status().length === 0) return { usage: false, shortcuts: hints && dimensions().width >= 44 }
+    const items = status()
+    if (items.core.length === 0 && items.extras.length === 0)
+      return { usage: [] as string[], shortcuts: hints && dimensions().width >= 44 }
     return promptFooterLayout({
       width: Math.max(0, dimensions().width - 8),
-      usage: status(),
+      core: items.core,
+      extras: items.extras,
       shortcuts: command ? [`${command} commands`] : [],
     })
   })
@@ -66,8 +79,8 @@ export function PromptFooter(props: {
     <Switch>
       <Match when={props.mode === "normal"}>
         <Switch>
-          <Match when={goal() || live().length > 0 || status().length > 0}>
-            <box flexDirection="row" flexShrink={props.showDetails && layout().usage ? 0 : 1} minWidth={0}>
+          <Match when={goal() || live().length > 0 || status().core.length > 0 || status().extras.length > 0}>
+            <box flexDirection="row" flexShrink={props.showDetails && layout().usage.length > 0 ? 0 : 1} minWidth={0}>
               <Show when={live().length > 0}>
                 <box
                   flexShrink={0}
@@ -94,10 +107,10 @@ export function PromptFooter(props: {
                 </Show>
                 <GoalStatus context={props.context} sessionID={props.sessionID ?? ""} goal={goal} />
               </Show>
-              <Show when={props.showDetails && layout().usage && status().length > 0}>
+              <Show when={props.showDetails && layout().usage.length > 0}>
                 <text fg={props.context.theme.text.muted} wrapMode="none" flexShrink={0}>
                   <Show when={live().length > 0 || goal()}> · </Show>
-                  {status().join(" · ")}
+                  {layout().usage.join(" · ")}
                 </text>
               </Show>
             </box>
@@ -158,16 +171,27 @@ export default Plugin.define({
   },
 })
 
-function promptFooterLayout(input: { width: number; usage: string[]; shortcuts: string[] }) {
-  const usage = input.usage.join(" · ")
+function promptFooterLayout(input: { width: number; core: string[]; extras: string[]; shortcuts: string[] }) {
   const shortcuts = input.shortcuts.join(" · ")
   const available = Math.max(0, input.width - Math.min(28, Math.floor(input.width / 2)))
-  if (usage && shortcuts && stringWidth(`${usage} · ${shortcuts}`) <= available) {
-    return { usage: true, shortcuts: true }
+  // Progressively shed lower-priority extras (subagent breakdown, cache %) before hiding core context & cost.
+  const candidates: string[][] = []
+  for (let keep = input.extras.length; keep >= 0; keep--) {
+    const items = [...input.core, ...input.extras.slice(0, keep)]
+    if (items.length > 0) candidates.push(items)
   }
-  if (usage && stringWidth(usage) <= available) return { usage: true, shortcuts: false }
-  if (!usage && shortcuts && stringWidth(shortcuts) <= available) return { usage: false, shortcuts: true }
-  return { usage: false, shortcuts: false }
+  for (const items of candidates) {
+    const text = items.join(" · ")
+    if (shortcuts && stringWidth(`${text} · ${shortcuts}`) <= available) {
+      return { usage: items, shortcuts: true }
+    }
+  }
+  for (const items of candidates) {
+    const text = items.join(" · ")
+    if (stringWidth(text) <= available) return { usage: items, shortcuts: false }
+  }
+  if (shortcuts && stringWidth(shortcuts) <= available) return { usage: [], shortcuts: true }
+  return { usage: [], shortcuts: false }
 }
 
 function label(count: number, noun: string) {

@@ -1,13 +1,15 @@
 import { Effect, Schema } from "effect"
-import { Api } from "../api.js"
 import { Protocol } from "../route/protocol.js"
 import type { LLMRequest } from "../schema/index.js"
 import { AnthropicMessages } from "./anthropic-messages.js"
 import { MetaResponses } from "./meta-responses.js"
 import { ProviderShared } from "./shared.js"
 
-const fromRequest = Effect.fn("MetaMessages.fromRequest")(function* (request: LLMRequest) {
-  const body = yield* AnthropicMessages.protocol.body.from(request)
+const fromRequest = Effect.fn("MetaMessages.fromRequest")(function* (
+  request: LLMRequest,
+  base: typeof AnthropicMessages.protocol.body.from,
+) {
+  const body = yield* base(request)
   const definitions = ProviderShared.flattenTools(request.tools)
   return {
     ...body,
@@ -39,22 +41,12 @@ const fromRequest = Effect.fn("MetaMessages.fromRequest")(function* (request: LL
   }
 })
 
-export const protocol = Protocol.make({
+export const protocol = Protocol.extend(AnthropicMessages.protocol, {
   id: "meta-messages",
-  body: { from: fromRequest },
-  stream: AnthropicMessages.protocol.stream,
-  supportsEffortUpdates: AnthropicMessages.protocol.supportsEffortUpdates,
-  toolUpdates: AnthropicMessages.protocol.toolUpdates,
+  from: fromRequest,
 })
 
 /** Anthropic Messages with Meta's hosted tools. */
-export const api = Api.http({
-  name: "messages",
-  kind: "language",
-  protocol,
-  path: AnthropicMessages.PATH,
-  framing: AnthropicMessages.framing,
-  cachePolicy: "auto",
-})
+export const api = AnthropicMessages.compatibleApi({ protocol, headers: undefined })
 
 export * as MetaMessages from "./meta-messages.js"

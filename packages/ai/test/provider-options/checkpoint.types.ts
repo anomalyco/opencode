@@ -1,24 +1,18 @@
 import { Effect } from "effect"
-import {
-  ai,
-  CompactionCheckpointResponse,
-  CompactionResponse,
-  LanguageModel,
-  type LLMRequest,
-} from "../../src/effect.js"
+import { ai, CompactionCheckpointResponse, CompactionResponse, type LLMRequest } from "../../src/effect.js"
 import { Anthropic } from "../../src/providers/anthropic.js"
 import { Azure } from "../../src/providers/azure.js"
 import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
 import { OpenAI } from "../../src/providers/openai.js"
-import { OpenAICompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
+import { OpenAICompatible } from "../../src/providers/openai-compatible.js"
 import { XAI } from "../../src/providers/xai.js"
 import { Service } from "../../src/ai.js"
-import { AI } from "../../src/index.js"
-import type { WebSocketChannelExecutor } from "../../src/route/transport/index.js"
+import { AI, type PromiseRequest } from "../../src/index.js"
 import { Api } from "../../src/api.js"
 import { OpenAIResponses } from "../../src/protocols/openai-responses.js"
+import { languageModel } from "../lib/model.js"
 
-declare const webSocket: WebSocketChannelExecutor
+const webSocket = { session: "session" }
 const responses = {
   name: "responses",
   kind: "language",
@@ -48,9 +42,9 @@ ai.compact(request, { mechanism: "other" })
 for (const selected of [
   model,
   OpenAI.model("fixture", {}),
-  LanguageModel.make({ id: "fixture", provider: "openai", api: model.api.with({ baseURL: "https://fixture.test" }) }),
-  LanguageModel.make(LanguageModel.input(model)),
-  LanguageModel.update(model, { options: { maxTokens: 100 } }),
+  languageModel({ id: "fixture", provider: "openai", api: model.api.with({ baseURL: "https://fixture.test" }) }),
+  languageModel(model),
+  languageModel({ ...model, options: { maxTokens: 100 } }),
 ]) {
   ai.compact(ai.request({ model: selected, prompt: "Hello" }), { mechanism: "trigger" })
 }
@@ -81,7 +75,9 @@ const unsupported = {
   }),
   xai: ai.request({ model: XAI.xai().model("fixture", { api: "chat-completions" }), prompt: "Hello" }),
   compatible: ai.request({
-    model: OpenAICompatibleResponses.openaiCompatibleResponses({ baseURL: "https://example.com" }).model("fixture"),
+    model: OpenAICompatible.openaiCompatible({ baseURL: "https://example.com" }).model("fixture", {
+      api: "responses",
+    }),
     prompt: "Hello",
   }),
 }
@@ -101,13 +97,13 @@ ai.compact(unsupported.xai, { mechanism: "trigger" })
 ai.compact(unsupported.compatible, { mechanism: "trigger" })
 // @ts-expect-error Changing the model replaces its capability.
 ai.compact({ ...request, model: azure }, { mechanism: "trigger" })
-ai.compact(ai.request({ model: LanguageModel.update(model, { api: azure.api }), prompt: "Hello" }), {
+ai.compact(ai.request({ model: languageModel({ ...model, api: azure.api }), prompt: "Hello" }), {
   // @ts-expect-error Changing the API replaces its capability.
   mechanism: "trigger",
 })
 ai.compact(
   ai.request({
-    model: LanguageModel.make({
+    model: languageModel({
       id: "fixture",
       provider: "openai",
       api: Api.http({ ...responses, compact: { endpoint: OpenAIResponses.api.compact.endpoint } }),
@@ -121,7 +117,7 @@ ai.compact(
 declare const dynamic: LLMRequest
 declare const patch: Partial<LLMRequest>
 const withoutOperations = ai.request({
-  model: LanguageModel.make({ id: "fixture", provider: "openai", api: Api.http(responses) }),
+  model: languageModel({ id: "fixture", provider: "openai", api: Api.http(responses) }),
   prompt: "Hello",
 })
 // @ts-expect-error An API without operations has no trigger support.
@@ -142,18 +138,24 @@ if (ai.canCompact(dynamic)) {
 ai.compact({ ...request, ...patch }, { mechanism: "trigger" })
 
 const client = AI.make()
-void client.compact(request).then((result) => result satisfies CompactionResponse)
-void client.compact(request, { mechanism: "trigger", signal: AbortSignal.timeout(1) }).then((result) => {
+const promiseRequest = client.request({ model, prompt: "hello" })
+declare const promiseDynamic: PromiseRequest<LLMRequest>
+void client.compact(promiseRequest).then((result) => result satisfies CompactionResponse)
+void client.compact(promiseRequest, { mechanism: "trigger", signal: AbortSignal.timeout(1) }).then((result) => {
   result satisfies CompactionCheckpointResponse
   // @ts-expect-error A trigger does not return replacement history.
   result.replacement
 })
-// @ts-expect-error The Promise API takes no Effect-typed WebSocket executor.
-void client.compact(request, { mechanism: "trigger", webSocket })
+void client.compact(promiseRequest, { mechanism: "trigger", webSocket })
 // @ts-expect-error Azure must not inherit OpenAI's trigger operation.
-void client.compact(ai.request({ model: azure, prompt: "Hello" }), { mechanism: "trigger" })
+void client.compact(client.request({ model: azure, prompt: "Hello" }), { mechanism: "trigger" })
+const openAIChat = client.request({
+  model: OpenAI.openai().model("fixture", { api: "chat-completions" }),
+  prompt: "Hello",
+})
 // @ts-expect-error OpenAI Chat does not expose explicit compaction.
-void client.compact(unsupported.openai)
+void client.compact(openAIChat)
 // @ts-expect-error Dynamic models must be narrowed.
-void client.compact(dynamic)
-if (ai.canCompact(dynamic, { mechanism: "trigger" })) void client.compact(dynamic, { mechanism: "trigger" })
+void client.compact(promiseDynamic)
+if (ai.canCompact(promiseDynamic, { mechanism: "trigger" }))
+  void client.compact(promiseDynamic, { mechanism: "trigger" })

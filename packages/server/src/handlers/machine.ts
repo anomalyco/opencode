@@ -7,7 +7,7 @@ import { EnvironmentPath } from "@opencode/core/environment/path"
 import { Environments } from "@opencode/core/environments"
 import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
-import { LocationServiceMap } from "@opencode/core/location-services"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { describeRefusal, NotSent } from "@opencode/core/machine/driver"
 import { Frames } from "@opencode/core/machine/frames"
 import { Identity } from "@opencode/core/machine/identity"
@@ -41,7 +41,6 @@ import { HttpMiddleware, type HttpServerRequest, HttpServerResponse } from "effe
 import { HttpApiSchema } from "effect/http-api"
 import { Socket } from "effect/socket"
 import { IncomingMessage } from "node:http"
-import path from "node:path"
 import { ServerAuth } from "../auth"
 import { authorizedRequest } from "../middleware/authorization"
 import { ContentHeaders } from "../content-headers"
@@ -490,32 +489,29 @@ export const makeMachine = Effect.gen(function* () {
   // A machine or workspace path's environment and its absolute path there, by that environment's own rules (see
   // FileAccess.place).
   const locate = Effect.fnUntraced(function* (text: string) {
-    const { machine, written } = yield* parse(text)
-    const workspace = Workspace.isID(machine)
-    const environment = workspace ? yield* workspaceEnvironment(machine) : yield* machineEnvironment(machine)
-    const rules = environment.path
-    const windows = rules === path.win32
-    const home =
-      (written === "~" || written.startsWith("~/") || (windows && written.startsWith("~\\"))) && environment.home
-        ? yield* environment.home.pipe(
-            Effect.mapError((cause) => (workspace ? unavailable(machine, cause) : offline(machine))),
-          )
-        : undefined
-    const rooted = home === undefined ? written : rules.join(home, written.slice(1))
-    // A UNC share (`\\server\share`, `\\?\UNC\…`) or a device path (`\\.\…`, `\\?\…`) is refused before the machine
-    // is asked: reaching for a share signs the machine in to that server, which a path in a markdown image could name.
-    if (windows && /^[\\/]{2}/.test(rooted))
-      return yield* new InvalidRequestError({
-        message: `Windows network shares and device paths are not read on machines: ${JSON.stringify(text)}. Write ${machine}:C:\\… or ${machine}:~/…`,
-        field: "path",
-      })
-    // On Windows only a drive with its root (`C:\`) is absolute.
-    if (windows ? rules.parse(rooted).root.length <= 2 : !rules.isAbsolute(rooted))
-      return yield* new InvalidRequestError({
-        message: new EnvironmentPath.NotAbsolute({ machine, ...(windows ? { windows } : {}) }).message,
-        field: "path",
-      })
-    return { machine, environment, absolute: rules.normalize(rooted) }
+    const parsed = yield* parse(text)
+    const workspace = Workspace.isID(parsed.machine)
+    const environment = workspace
+      ? yield* workspaceEnvironment(parsed.machine)
+      : yield* machineEnvironment(parsed.machine)
+    const absolute = yield* EnvironmentPath.resolvePrefixed({
+      machine: parsed.machine,
+      written: parsed.written,
+      text,
+      rules: environment.path,
+      home: environment.home?.pipe(
+        Effect.mapError((cause) => (workspace ? unavailable(parsed.machine, cause) : offline(parsed.machine))),
+      ),
+      rejectWindowsShare: true,
+    }).pipe(
+      Effect.catchTags({
+        "Machine.WindowsShareNotAllowed": (error) =>
+          Effect.fail(new InvalidRequestError({ message: error.message, field: "path" })),
+        "Machine.NotAbsolute": (error) =>
+          Effect.fail(new InvalidRequestError({ message: error.message, field: "path" })),
+      }),
+    )
+    return { machine: parsed.machine, environment, absolute }
   })
 
   const fileErrors = <A>(

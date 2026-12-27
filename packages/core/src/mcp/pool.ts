@@ -86,6 +86,7 @@ export const key = (input: RemoteKey | LocalKey) => {
   const spec = {
     clientInfo: input.clientInfo ?? null,
     skills: input.skills ?? false,
+    apps: input.apps ?? false,
   } satisfies Record<keyof Omit<McpConnection.Spec, "name" | "directory" | "target">, Schema.Json>
   const timeout = {
     startup: input.config.timeout?.startup ?? null,
@@ -121,7 +122,8 @@ export const key = (input: RemoteKey | LocalKey) => {
             } satisfies Record<keyof Mcp.OAuthConfig, Schema.Json>),
       // A remote server's URL gains ?codemode=false unless Code Mode is off.
       codemode: input.config.codemode !== false,
-    } satisfies Record<keyof Mcp.RemoteConfig | "credential", Schema.Json>)
+      // Servers that use an identity are never pooled, so the key leaves it out and stays as it was.
+    } satisfies Record<Exclude<keyof Mcp.RemoteConfig, "identity"> | "credential", Schema.Json>)
   }
   // Only Locations on this host share local servers, so the execution plane is always the host.
   return canonicalJson({

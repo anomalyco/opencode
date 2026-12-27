@@ -41,6 +41,39 @@ test("loads and validates a Drive manifest through Effect services", async () =>
   })
 })
 
+test("accepts a Rune video recording manifest with optional fps", async () => {
+  for (const recording of [{ video: "/tmp/drive/recording.mp4", fps: 30 }, { video: "/tmp/drive/recording.mp4" }]) {
+    const manifest = await Effect.runPromise(
+      DriveManifest.resolve().pipe(
+        Effect.provide(
+          Layer.merge(
+            FileSystem.layerNoop({
+              readFileString: () =>
+                Effect.succeed(
+                  JSON.stringify({
+                    endpoints: {
+                      ui: "ws://127.0.0.1:41000",
+                      backend: "ws://127.0.0.1:41050",
+                    },
+                    recording,
+                  }),
+                ),
+            }),
+            ConfigProvider.layer(
+              ConfigProvider.fromUnknown({
+                OPENCODE_DRIVE: "test-instance",
+                DRIVE_REGISTRY_DIR: "/tmp/drive",
+              }),
+            ),
+          ),
+        ),
+      ),
+    )
+
+    expect(manifest.recording).toEqual(recording)
+  }
+})
+
 test("accepts an explicit port 0, which asks the endpoint for a port of its own", async () => {
   const manifest = await Effect.runPromise(
     DriveManifest.resolve().pipe(

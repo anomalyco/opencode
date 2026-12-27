@@ -1,0 +1,634 @@
+{
+  "estimate": [
+    {
+      "name": "empty cost and empty usage",
+      "cost": {},
+      "usage": {},
+      "facts": {},
+      "expectedUsd": 0
+    },
+    {
+      "name": "per-token text input and output",
+      "cost": {
+        "text": {
+          "input": { "price": 2 },
+          "output": { "price": 10 }
+        }
+      },
+      "usage": { "inputTokens": 1000, "outputTokens": 500 },
+      "facts": {},
+      "expectedUsd": 0.007
+    },
+    {
+      "name": "cache read, first-listed cache write TTL fallback (5m before 1h), reasoning at output price",
+      "cost": {
+        "text": {
+          "input": { "price": 2, "cache": { "read": 0.2, "write": { "5m": 2.5, "1h": 4 } } },
+          "output": { "price": 10 }
+        }
+      },
+      "usage": {
+        "inputTokens": 1000,
+        "nonCachedInputTokens": 600,
+        "cacheReadInputTokens": 300,
+        "cacheWriteInputTokens": 100,
+        "outputTokens": 500,
+        "reasoningTokens": 200
+      },
+      "facts": { "context": 1000, "serviceTier": "priority", "batch": false },
+      "expectedUsd": 0.00651
+    },
+    {
+      "name": "first-listed cache write TTL fallback (30m before 12h)",
+      "cost": {
+        "text": {
+          "input": { "price": 1, "cache": { "write": { "30m": 1.5, "12h": 3 } } }
+        }
+      },
+      "usage": { "inputTokens": 1000000, "cacheWriteInputTokens": 1000000 },
+      "facts": {},
+      "expectedUsd": 1.5
+    },
+    {
+      "name": "cache write matches requested cacheTTL",
+      "cost": {
+        "text": {
+          "input": { "price": 3, "cache": { "read": 0.3, "write": { "5m": 3.75, "1h": 6 } } }
+        }
+      },
+      "usage": { "inputTokens": 1000000, "cacheWriteInputTokens": 1000000 },
+      "facts": { "cacheTTL": "1h" },
+      "expectedUsd": 6
+    },
+    {
+      "name": "cache write with unlisted cacheTTL falls back to first-listed TTL",
+      "cost": {
+        "text": {
+          "input": { "price": 3, "cache": { "write": { "5m": 3.75, "1h": 6 } } }
+        }
+      },
+      "usage": { "inputTokens": 1000000, "cacheWriteInputTokens": 1000000 },
+      "facts": { "cacheTTL": "24h" },
+      "expectedUsd": 3.75
+    },
+    {
+      "name": "cache write with non-string cacheTTL fact falls back to first-listed TTL",
+      "cost": {
+        "text": {
+          "input": { "price": 3, "cache": { "write": { "5m": 3.75, "1h": 6 } } }
+        }
+      },
+      "usage": { "inputTokens": 1000000, "cacheWriteInputTokens": 1000000 },
+      "facts": { "cacheTTL": 60 },
+      "expectedUsd": 3.75
+    },
+    {
+      "name": "cache write with empty TTL map prices as zero instead of input price",
+      "cost": {
+        "text": {
+          "input": { "price": 3, "cache": { "write": {} } }
+        }
+      },
+      "usage": { "inputTokens": 1000000, "cacheWriteInputTokens": 1000000 },
+      "facts": { "cacheTTL": "5m" },
+      "expectedUsd": 0
+    },
+    {
+      "name": "flat cache write price",
+      "cost": {
+        "text": {
+          "input": { "price": 2, "cache": { "read": 0.5, "write": 2.5 } }
+        }
+      },
+      "usage": { "inputTokens": 1000000, "cacheReadInputTokens": 200000, "cacheWriteInputTokens": 300000 },
+      "facts": {},
+      "expectedUsd": 1.85
+    },
+    {
+      "name": "cache read and write fall back to explicit cache prices",
+      "cost": {
+        "text": {
+          "input": {
+            "price": 4,
+            "cache": { "explicit": { "read": 0.4, "write": { "5m": 5, "1h": 8 }, "storage": 1 } }
+          }
+        }
+      },
+      "usage": { "inputTokens": 1000000, "cacheReadInputTokens": 500000, "cacheWriteInputTokens": 250000 },
+      "facts": { "cacheTTL": "1h" },
+      "expectedUsd": 3.2
+    },
+    {
+      "name": "top-level cache read/write take precedence over explicit cache prices",
+      "cost": {
+        "text": {
+          "input": {
+            "price": 4,
+            "cache": { "read": 0.2, "write": 3, "explicit": { "read": 0.4, "write": 8 } }
+          }
+        }
+      },
+      "usage": { "inputTokens": 1000000, "cacheReadInputTokens": 500000, "cacheWriteInputTokens": 500000 },
+      "facts": {},
+      "expectedUsd": 1.6
+    },
+    {
+      "name": "cache read and write with no cache object fall back to input price",
+      "cost": {
+        "text": { "input": { "price": 2 } }
+      },
+      "usage": { "inputTokens": 1000000, "cacheReadInputTokens": 300000, "cacheWriteInputTokens": 200000 },
+      "facts": {},
+      "expectedUsd": 2
+    },
+    {
+      "name": "nonCachedInputTokens takes precedence over inputTokens minus cache tokens",
+      "cost": {
+        "text": { "input": { "price": 10, "cache": { "read": 1, "write": 2 } } }
+      },
+      "usage": {
+        "inputTokens": 1000000,
+        "nonCachedInputTokens": 100000,
+        "cacheReadInputTokens": 200000,
+        "cacheWriteInputTokens": 100000
+      },
+      "facts": {},
+      "expectedUsd": 1.4
+    },
+    {
+      "name": "separate reasoning output price uses reasoning multiplier path",
+      "cost": {
+        "text": { "output": { "price": 10, "reasoning": 20 } },
+        "multipliers": [
+          { "when": { "serviceTier": { "equals": "priority" } }, "factor": { "text": { "output": { "price": 2, "reasoning": 0.5 } } } }
+        ]
+      },
+      "usage": { "outputTokens": 1000000, "reasoningTokens": 400000 },
+      "facts": { "serviceTier": "priority" },
+      "expectedUsd": 16
+    },
+    {
+      "name": "reasoning without explicit reasoning price uses output price multiplier path",
+      "cost": {
+        "text": { "output": { "price": 10 } },
+        "multipliers": [
+          { "when": { "serviceTier": { "equals": "priority" } }, "factor": { "text": { "output": { "price": 2, "reasoning": 0.5 } } } }
+        ]
+      },
+      "usage": { "outputTokens": 1000000, "reasoningTokens": 400000 },
+      "facts": { "serviceTier": "priority" },
+      "expectedUsd": 20
+    },
+    {
+      "name": "override whose context gt condition holds",
+      "cost": {
+        "text": {
+          "input": { "price": 2, "overrides": [{ "when": { "context": { "gt": 1000 } }, "price": 4 }] },
+          "output": { "price": 10, "overrides": [{ "when": { "context": { "gt": 1000 } }, "price": 15 }] }
+        }
+      },
+      "usage": { "inputTokens": 2000, "outputTokens": 100 },
+      "facts": { "context": 2000 },
+      "expectedUsd": 0.0095
+    },
+    {
+      "name": "multiple matching overrides merge nested cache fields in order and preserve TTL order",
+      "cost": {
+        "text": {
+          "input": {
+            "price": 2,
+            "cache": { "read": 0.2, "write": { "5m": 2.5, "1h": 4 } },
+            "overrides": [
+              { "when": { "context": { "gt": 1000 } }, "price": 4, "cache": { "write": { "1h": 8 } } },
+              { "when": { "context": { "gt": 5000 } }, "cache": { "read": 0.5, "write": { "24h": 12 } } }
+            ]
+          }
+        }
+      },
+      "usage": {
+        "inputTokens": 1000000,
+        "nonCachedInputTokens": 200000,
+        "cacheReadInputTokens": 300000,
+        "cacheWriteInputTokens": 500000
+      },
+      "facts": { "context": 10000 },
+      "expectedUsd": 2.2
+    },
+    {
+      "name": "override replaces flat cache write with TTL map and vice versa",
+      "cost": {
+        "text": {
+          "input": {
+            "price": 2,
+            "cache": { "write": 3 },
+            "overrides": [
+              { "when": { "context": { "gt": 100 } }, "cache": { "write": { "5m": 5, "1h": 9 } } },
+              { "when": { "context": { "gt": 1000 } }, "cache": { "write": 7 } }
+            ]
+          }
+        }
+      },
+      "usage": { "inputTokens": 1000000, "cacheWriteInputTokens": 1000000 },
+      "facts": { "context": 2000, "cacheTTL": "1h" },
+      "expectedUsd": 7
+    },
+    {
+      "name": "override skipped when condition is false or referenced fact is missing",
+      "cost": {
+        "text": {
+          "input": {
+            "price": 2,
+            "overrides": [
+              { "when": { "context": { "gt": 1000 } }, "price": 4 },
+              { "when": { "region": { "equals": "us" } }, "price": 9 }
+            ]
+          }
+        }
+      },
+      "usage": { "inputTokens": 1000000 },
+      "facts": { "context": 1000 },
+      "expectedUsd": 2
+    },
+    {
+      "name": "empty when object matches unconditionally",
+      "cost": {
+        "text": {
+          "input": { "price": 2, "overrides": [{ "when": {}, "price": 5 }] }
+        }
+      },
+      "usage": { "inputTokens": 1000000 },
+      "facts": {},
+      "expectedUsd": 5
+    },
+    {
+      "name": "numeric and lexicographic string conditions (in, gte, lt, lte) and minItems",
+      "cost": {
+        "text": { "input": { "price": 1 } },
+        "multipliers": [
+          { "when": { "utcDays": { "in": ["sat", "sun"] } }, "factor": 2 },
+          { "when": { "date": { "gte": "2026-01-01" } }, "factor": 3 },
+          { "when": { "date": { "lt": "2027-01-01" } }, "factor": 5 },
+          { "when": { "utcHours": { "lte": "08:30" } }, "factor": 7 },
+          { "when": { "context": { "minItems": 1 } }, "factor": 11 }
+        ]
+      },
+      "usage": { "inputTokens": 1000000 },
+      "facts": { "utcDays": "sun", "date": "2026-01-01", "utcHours": "08:30", "context": 5 },
+      "expectedUsd": 210
+    },
+    {
+      "name": "mixed types in ordering and strict equality never match",
+      "cost": {
+        "text": { "input": { "price": 1 } },
+        "multipliers": [
+          { "when": { "context": { "gt": "100" } }, "factor": 2 },
+          { "when": { "context": { "lte": "999" } }, "factor": 3 },
+          { "when": { "batch": { "gte": 0 } }, "factor": 5 },
+          { "when": { "context": { "equals": "1" } }, "factor": 7 },
+          { "when": { "context": { "in": ["1", true] } }, "factor": 11 }
+        ]
+      },
+      "usage": { "inputTokens": 1000000 },
+      "facts": { "context": 1, "batch": true },
+      "expectedUsd": 1
+    },
+    {
+      "name": "three-valued combinators propagate missing facts instead of short-circuiting",
+      "cost": {
+        "text": { "input": { "price": 1 } },
+        "multipliers": [
+          { "when": { "any": [{ "batch": { "equals": false } }, { "region": { "equals": "us" } }] }, "factor": 2 },
+          { "when": { "not": { "all": [{ "batch": { "equals": true } }, { "region": { "equals": "us" } }] } }, "factor": 3 },
+          { "when": { "not": { "region": { "equals": "global" } } }, "factor": 5 },
+          { "when": { "all": [] }, "factor": 7 },
+          { "when": { "any": [] }, "factor": 11 },
+          { "when": { "not": { "batch": { "equals": true } } }, "factor": 13 }
+        ]
+      },
+      "usage": { "inputTokens": 1000000 },
+      "facts": { "batch": false },
+      "expectedUsd": 91
+    },
+    {
+      "name": "matching text multiplier, skipped unknown-fact multiplier, web search per 1000 unscaled",
+      "cost": {
+        "text": { "input": { "price": 2 }, "output": { "price": 10 } },
+        "webSearch": { "price": 10 },
+        "multipliers": [
+          { "when": { "serviceTier": { "equals": "priority" } }, "factor": { "text": 2 } },
+          { "when": { "not": { "region": { "equals": "global" } } }, "factor": 1.1 }
+        ]
+      },
+      "usage": { "inputTokens": 1000, "outputTokens": 100, "webSearches": 3 },
+      "facts": { "context": 1000, "serviceTier": "priority", "batch": false },
+      "expectedUsd": 0.036
+    },
+    {
+      "name": "webSearch override and scalar plus webSearch.price multipliers",
+      "cost": {
+        "webSearch": {
+          "price": 10,
+          "overrides": [{ "when": { "searchContextSize": { "equals": "high" } }, "price": 25 }]
+        },
+        "multipliers": [
+          { "when": { "batch": { "equals": true } }, "factor": 0.5 },
+          { "when": { "region": { "equals": "us" } }, "factor": { "webSearch": { "price": 2 } } }
+        ]
+      },
+      "usage": { "webSearches": 4 },
+      "facts": { "searchContextSize": "high", "batch": true, "region": "us" },
+      "expectedUsd": 0.1
+    },
+    {
+      "name": "cache write multiplier uses matched TTL factor",
+      "cost": {
+        "text": { "input": { "price": 2, "cache": { "write": { "5m": 4, "1h": 6 } } } },
+        "multipliers": [
+          { "when": { "batch": { "equals": false } }, "factor": { "text": { "input": { "cache": { "write": { "5m": 1.5, "1h": 2 } } } } } }
+        ]
+      },
+      "usage": { "inputTokens": 1000000, "cacheWriteInputTokens": 1000000 },
+      "facts": { "batch": false, "cacheTTL": "1h" },
+      "expectedUsd": 12
+    },
+    {
+      "name": "cache write multiplier falls back to first-listed factor when TTL is unmatched",
+      "cost": {
+        "text": { "input": { "price": 2, "cache": { "write": { "5m": 4, "1h": 6 } } } },
+        "multipliers": [
+          { "when": { "batch": { "equals": false } }, "factor": { "text": { "input": { "cache": { "write": { "5m": 1.5, "1h": 2 } } } } } }
+        ]
+      },
+      "usage": { "inputTokens": 1000000, "cacheWriteInputTokens": 1000000 },
+      "facts": { "batch": false },
+      "expectedUsd": 6
+    },
+    {
+      "name": "cache write multiplier defaults to 1 when first entry is nested object or map is empty",
+      "cost": {
+        "text": { "input": { "price": 2, "cache": { "write": 4 } } },
+        "multipliers": [
+          { "when": { "batch": { "equals": false } }, "factor": { "text": { "input": { "cache": { "write": { "nested": { "a": 5 } } } } } } },
+          { "when": { "batch": { "equals": false } }, "factor": { "text": { "input": { "cache": { "write": {} } } } } }
+        ]
+      },
+      "usage": { "inputTokens": 1000000, "cacheWriteInputTokens": 1000000 },
+      "facts": { "batch": false },
+      "expectedUsd": 4
+    },
+    {
+      "name": "cache read uses cache.read multiplier path even when falling back to input price",
+      "cost": {
+        "text": { "input": { "price": 4 } },
+        "multipliers": [
+          { "when": { "batch": { "equals": false } }, "factor": { "text": { "input": { "price": 10, "cache": { "read": 0.5 } } } } }
+        ]
+      },
+      "usage": { "inputTokens": 1000000, "cacheReadInputTokens": 1000000 },
+      "facts": { "batch": false },
+      "expectedUsd": 2
+    },
+    {
+      "name": "media units: image, megapixel, audio second/minute, video second/minute",
+      "cost": {
+        "image": {
+          "input": { "price": 0.01, "unit": "megapixel" },
+          "output": { "price": 0.04, "unit": "image" }
+        },
+        "audio": {
+          "input": { "price": 0.001, "unit": "second" },
+          "output": { "price": 0.06, "unit": "minute" }
+        },
+        "video": {
+          "input": { "price": 0.12, "unit": "minute" },
+          "output": { "price": 0.5, "unit": "second" }
+        }
+      },
+      "usage": {
+        "image": { "input": { "megapixels": 2.5 }, "output": { "images": 2 } },
+        "audio": { "input": { "seconds": 30 }, "output": { "seconds": 90 } },
+        "video": { "input": { "seconds": 150 }, "output": { "seconds": 4 } }
+      },
+      "facts": {},
+      "expectedUsd": 2.525
+    },
+    {
+      "name": "text per-character uses experimental.inputCharacters for input and zero for output",
+      "cost": {
+        "text": {
+          "input": { "price": 15, "unit": "character" },
+          "output": { "price": 30, "unit": "character" }
+        }
+      },
+      "usage": { "inputTokens": 500000, "outputTokens": 500000, "experimental": { "inputCharacters": 200000 } },
+      "facts": {},
+      "expectedUsd": 3
+    },
+    {
+      "name": "unknown billing unit yields zero cost",
+      "cost": {
+        "image": { "output": { "price": 10, "unit": "frame" } }
+      },
+      "usage": { "image": { "output": { "images": 5, "tokens": 1000 } } },
+      "facts": {},
+      "expectedUsd": 0
+    },
+    {
+      "name": "token-priced media input and output are subtracted from text counts",
+      "cost": {
+        "text": { "input": { "price": 2 }, "output": { "price": 10 } },
+        "audio": { "input": { "price": 40 }, "output": { "price": 80 } }
+      },
+      "usage": {
+        "inputTokens": 1000000,
+        "outputTokens": 500000,
+        "audio": { "input": { "tokens": 200000 }, "output": { "tokens": 100000 } }
+      },
+      "facts": {},
+      "expectedUsd": 21.6
+    },
+    {
+      "name": "unpriced or non-token media modality does not subtract from text counts",
+      "cost": {
+        "text": { "input": { "price": 2 } },
+        "image": { "input": { "price": 0.01, "unit": "image" } }
+      },
+      "usage": {
+        "inputTokens": 1000000,
+        "image": { "input": { "tokens": 300000, "images": 2 } },
+        "audio": { "input": { "tokens": 400000 } }
+      },
+      "facts": {},
+      "expectedUsd": 2.02
+    },
+    {
+      "name": "clamps negative fresh input, visible output, and media-subtracted tokens to zero",
+      "cost": {
+        "text": { "input": { "price": 10, "cache": { "read": 1 } }, "output": { "price": 30, "reasoning": 5 } },
+        "image": { "input": { "price": 2 } }
+      },
+      "usage": {
+        "inputTokens": 100,
+        "cacheReadInputTokens": 200,
+        "outputTokens": 10,
+        "reasoningTokens": 50,
+        "image": { "input": { "tokens": 20 } }
+      },
+      "facts": {},
+      "expectedUsd": 0.00049
+    },
+    {
+      "name": "clamps fresh input to zero when media input tokens exceed text input tokens",
+      "cost": {
+        "text": { "input": { "price": 10 } },
+        "image": { "input": { "price": 2 } }
+      },
+      "usage": {
+        "inputTokens": 100,
+        "image": { "input": { "tokens": 200 } }
+      },
+      "facts": {},
+      "expectedUsd": 0.0004
+    },
+    {
+      "name": "explicit zero prices are respected instead of falling back",
+      "cost": {
+        "text": {
+          "input": {
+            "price": 10,
+            "cache": { "read": 0, "write": 0 },
+            "overrides": [{ "when": { "batch": { "equals": true } }, "price": 0 }]
+          },
+          "output": { "price": 20, "reasoning": 0 }
+        }
+      },
+      "usage": {
+        "inputTokens": 1000000,
+        "cacheReadInputTokens": 200000,
+        "cacheWriteInputTokens": 200000,
+        "outputTokens": 500000,
+        "reasoningTokens": 500000
+      },
+      "facts": { "batch": true },
+      "expectedUsd": 0
+    }
+  ],
+  "facts": [
+    {
+      "name": "prefers contextTokens over inputTokens and extracts service_tier and cacheTTL",
+      "usage": { "contextTokens": 4000, "inputTokens": 1000 },
+      "body": { "service_tier": "priority" },
+      "nowEpochMs": 1798142700000,
+      "cacheTTL": "1h",
+      "expected": {
+        "context": 4000,
+        "serviceTier": "priority",
+        "cacheTTL": "1h",
+        "batch": false,
+        "date": "2026-12-24",
+        "utcDays": "thu",
+        "utcHours": "20:05"
+      }
+    },
+    {
+      "name": "falls back to inputTokens and maps speed fast to serviceTier fast",
+      "usage": { "inputTokens": 1500 },
+      "body": { "speed": "fast" },
+      "nowEpochMs": 1798142700000,
+      "expected": {
+        "context": 1500,
+        "serviceTier": "fast",
+        "batch": false,
+        "date": "2026-12-24",
+        "utcDays": "thu",
+        "utcHours": "20:05"
+      }
+    },
+    {
+      "name": "service_tier takes precedence over speed fast",
+      "usage": { "inputTokens": 100 },
+      "body": { "service_tier": "flex", "speed": "fast" },
+      "nowEpochMs": 1798142700000,
+      "expected": {
+        "context": 100,
+        "serviceTier": "flex",
+        "batch": false,
+        "date": "2026-12-24",
+        "utcDays": "thu",
+        "utcHours": "20:05"
+      }
+    },
+    {
+      "name": "non-string service_tier falls back to speed fast",
+      "usage": {},
+      "body": { "service_tier": 123, "speed": "fast" },
+      "nowEpochMs": 1798142700000,
+      "expected": {
+        "serviceTier": "fast",
+        "batch": false,
+        "date": "2026-12-24",
+        "utcDays": "thu",
+        "utcHours": "20:05"
+      }
+    },
+    {
+      "name": "speed other than fast omits serviceTier",
+      "usage": {},
+      "body": { "speed": "standard" },
+      "nowEpochMs": 1798142700000,
+      "expected": {
+        "batch": false,
+        "date": "2026-12-24",
+        "utcDays": "thu",
+        "utcHours": "20:05"
+      }
+    },
+    {
+      "name": "null body and missing tokens omit context and serviceTier",
+      "usage": {},
+      "body": null,
+      "nowEpochMs": 0,
+      "expected": {
+        "batch": false,
+        "date": "1970-01-01",
+        "utcDays": "thu",
+        "utcHours": "00:00"
+      }
+    },
+    {
+      "name": "array body is ignored",
+      "usage": {},
+      "body": ["priority"],
+      "nowEpochMs": 1709251199999,
+      "expected": {
+        "batch": false,
+        "date": "2024-02-29",
+        "utcDays": "thu",
+        "utcHours": "23:59"
+      }
+    },
+    {
+      "name": "sunday UTC weekday",
+      "usage": {},
+      "body": "not-an-object",
+      "nowEpochMs": 1798329900000,
+      "expected": {
+        "batch": false,
+        "date": "2026-12-27",
+        "utcDays": "sun",
+        "utcHours": "00:05"
+      }
+    },
+    {
+      "name": "pre-epoch sub-second timestamp floors to previous UTC second",
+      "usage": {},
+      "nowEpochMs": -500,
+      "expected": {
+        "batch": false,
+        "date": "1969-12-31",
+        "utcDays": "wed",
+        "utcHours": "23:59"
+      }
+    }
+  ]
+}

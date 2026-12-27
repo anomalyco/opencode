@@ -138,7 +138,7 @@ export const dict = {
   "home.noRetentionTitle": "Keine Bindungsdaten",
   "home.noRetentionDescription": "Nutzerbindung erscheint, sobald eine vollständige Folgewoche verfügbar ist.",
   "home.comparisonsTitle": "Modellvergleiche",
-  "home.comparisonsDescription": "Beliebte Modellpaare aus der Bestenliste.",
+  "home.comparisonsDescription": "Basierend auf der Nutzung aller OpenCode-Produkte.",
   "table.rank": "Rang",
   "newModels.releasedBy": "{{author}}, veröffentlicht am {{date}}",
   "newModels.released": "Veröffentlicht am {{date}}",
@@ -153,7 +153,7 @@ export const dict = {
   "retention.aria": "{{model}}, {{rate}} wöchentliche Nutzerbindung, {{users}} qualifizierte Nutzerwochen",
   "compare.detail.topTwo": "Top 2 nach aktueller Nutzung",
   "compare.detail.leaderChallenger": "Spitzenreiter vs. Herausforderer",
-  "compare.detail.adjacent": "Benachbartes Bestenlistenpaar",
+  "compare.detail.adjacent": "Platz zwei gegen Platz drei",
   "compare.detail.topAlternative": "Topmodell-Alternative",
   "lab.title": "{{lab}} KI-Modellnutzung und Rankings | OpenCode Data",
   "lab.description":

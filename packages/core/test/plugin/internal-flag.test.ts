@@ -108,6 +108,7 @@ describe("PluginInternal flags", () => {
 
       expect(registered).toContain("opencode_artifact_create")
       expect(registered).toContain("shell")
+      expect(registered).toContain("opencode_session_interrupt")
       expect(registered).not.toContain(TodoTool.name)
       expect(direct).not.toContain("shell")
     }).pipe(Effect.provideService(Flag.Overrides, undefined)),
@@ -140,6 +141,8 @@ describe("Flag-driven tool reloads", () => {
       const initial = builds.count
       expect((yield* tools.list()).map((tool) => tool.id)).not.toContain(TodoTool.name)
       expect((yield* tools.list()).map((tool) => tool.id)).not.toContain(CancelTool.name)
+      // Not gated on full_codemode.
+      expect((yield* tools.list()).map((tool) => tool.id)).toContain("opencode_session_interrupt")
       expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).toContain("websearch")
 
       yield* config.setEntries([new Document({ type: "document", info: new Info({ shell: "/bin/sh" }) })])

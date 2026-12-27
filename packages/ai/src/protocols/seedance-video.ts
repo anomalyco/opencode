@@ -1,5 +1,4 @@
 import { Duration, Effect, Schema } from "effect"
-import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
@@ -202,31 +201,20 @@ const decodeStart = route.decodeStarted(StartResponse, (value) => ({
 
 const decodeTask = route.decodeJson(Task)
 
-const decodeStatus = Effect.fn("SeedanceVideo.decodeStatus")(function* (
-  response: HttpClientResponse.HttpClientResponse,
-) {
-  const output = yield* decodeTask(response)
-  return MediaProtocol.status(STATUS, output.value.status)
-})
+const jobStatus = (output: Effect.Success<ReturnType<typeof decodeTask>>) =>
+  output.status(STATUS, output.value.status, () => {
+    const code = output.value.error?.code ?? undefined
+    const detail = output.value.error?.message ?? undefined
+    const message = `${route.name} generation failed${code === undefined ? "" : ` (${code})`}${detail === undefined ? "" : `: ${detail}`}`
+    if (moderated(code)) return output.contentPolicy(message)
+    return output.failed(message, MediaProtocol.failure(FAILURE, code?.split(".")[0]))
+  })
 
 const decodeResult = Effect.fn("SeedanceVideo.decodeResult")(function* (
-  response: HttpClientResponse.HttpClientResponse,
+  output: Effect.Success<ReturnType<typeof decodeTask>>,
   context: MediaProtocol.PollContext<Token>,
 ) {
-  const output = yield* decodeTask(response)
   const task = output.value
-  const status = MediaProtocol.state(STATUS, task.status)
-  if (status === "running") return yield* output.pending(context.token)
-  if (status === "failed") {
-    const code = task.error?.code ?? undefined
-    const detail = task.error?.message ?? undefined
-    const message = `${route.name} generation failed${code === undefined ? "" : ` (${code})`}${detail === undefined ? "" : `: ${detail}`}`
-    if (moderated(code)) return yield* output.contentPolicy(message)
-    return yield* output.ended("failed", message, MediaProtocol.failure(FAILURE, code?.split(".")[0]))
-  }
-  if (status === "cancelled")
-    return yield* output.ended("cancelled", `${route.name} task ${context.token} was cancelled`)
-  if (status === "expired") return yield* output.ended("expired", `${route.name} task ${context.token} expired`)
   const videoURL = task.content?.video_url ?? undefined
   if (videoURL === undefined) return yield* output.invalid(`${route.name} completed without a video URL`)
   const duration = durationSeconds(task)
@@ -278,8 +266,7 @@ const taskPath = (token: Token) => `${PATH}/${encodeURIComponent(token)}`
 export const protocol = MediaProtocol.queued<Request, VideoResponse, Token>(route, {
   token: Token,
   start: { body: { from: fromRequest }, decode: decodeStart },
-  status: { path: taskPath, decode: decodeStatus },
-  result: { path: taskPath, decode: decodeResult },
+  job: route.job({ path: taskPath, decode: decodeTask, status: jobStatus, result: decodeResult }),
   cancel: { method: "DELETE", path: taskPath },
 })
 

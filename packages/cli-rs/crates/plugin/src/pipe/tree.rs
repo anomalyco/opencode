@@ -257,6 +257,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// its time, so the stamp cannot vouch for it (as git's racy-clean entries).
 fn stamp(dir: &Path) -> Result<(u64, bool), String> {
     let mut hasher = DefaultHasher::new();
+    // Include the resolved root so retargeting a symlink or junction to identical bytes (or matching size and mtime
+    // without inodes on Windows) still re-walks the tree.
+    std::fs::canonicalize(dir).ok().hash(&mut hasher);
     let mut racy = false;
     let recent = approval::now() - approval::RACY;
     let mut visit = |_: &Path, metadata: &std::fs::Metadata, hasher: &mut DefaultHasher| {
@@ -279,6 +282,9 @@ fn stamp(dir: &Path) -> Result<(u64, bool), String> {
 /// The bytes of `dir`'s own files, and its dependencies by their `package.json`.
 pub(crate) fn light(dir: &Path) -> Result<u64, String> {
     let mut hasher = DefaultHasher::new();
+    // Include the resolved root so retargeting a symlink to identical bytes (for example, a shim with different
+    // relative helpers) still reloads, matching TS `createPluginSources`.
+    std::fs::canonicalize(dir).ok().hash(&mut hasher);
     own(dir, &mut hasher, 0, &mut |path, metadata, hasher| {
         if metadata.len() > approval::LIMIT {
             return Err(format!("{}: larger than {} MiB", path.display(), approval::LIMIT / 1024 / 1024));
@@ -294,8 +300,11 @@ type Visit<'a> = dyn FnMut(&Path, &std::fs::Metadata, &mut DefaultHasher) -> Res
 /// Visits `dir`'s own files in name order with `file`, hidden ones too; a `node_modules` directory is its
 /// dependencies ([`packages`]).
 fn own(dir: &Path, hasher: &mut DefaultHasher, depth: usize, file: &mut Visit<'_>) -> Result<(), String> {
-    for (name, path, metadata) in entries(dir, depth)? {
+    for (name, path, metadata, linked) in entries(dir, depth)? {
         name.hash(hasher);
+        if linked {
+            std::fs::canonicalize(&path).ok().hash(hasher);
+        }
         if metadata.is_dir() && name == "node_modules" {
             packages(&path, hasher, depth + 1, file)?;
         } else if metadata.is_dir() {
@@ -310,7 +319,7 @@ fn own(dir: &Path, hasher: &mut DefaultHasher, depth: usize, file: &mut Visit<'_
 /// Visits the packages of the dependency directory `dir` (`@scope/name` too, and each one's own `node_modules`): its
 /// directory's metadata, and its `package.json` with `file`.
 fn packages(dir: &Path, hasher: &mut DefaultHasher, depth: usize, file: &mut Visit<'_>) -> Result<(), String> {
-    for (name, path, metadata) in entries(dir, depth)? {
+    for (name, path, metadata, _) in entries(dir, depth)? {
         if !metadata.is_dir() || name.to_string_lossy().starts_with('.') {
             continue;
         }
@@ -332,8 +341,11 @@ fn packages(dir: &Path, hasher: &mut DefaultHasher, depth: usize, file: &mut Vis
     Ok(())
 }
 
-/// The entries of `dir` in name order, each with its metadata (a link followed, as Bun follows it).
-fn entries(dir: &Path, depth: usize) -> Result<Vec<(std::ffi::OsString, PathBuf, std::fs::Metadata)>, String> {
+type DirItem = (std::ffi::OsString, PathBuf, std::fs::Metadata, bool);
+
+/// The entries of `dir` in name order, each with its metadata (a link followed, as Bun follows it) and whether the
+/// entry itself is a symlink.
+fn entries(dir: &Path, depth: usize) -> Result<Vec<DirItem>, String> {
     if depth > DEPTH {
         return Err(format!("{}: nested too deep", dir.display()));
     }
@@ -343,8 +355,9 @@ fn entries(dir: &Path, depth: usize) -> Result<Vec<(std::ffi::OsString, PathBuf,
     entries
         .into_iter()
         .map(|entry| {
+            let linked = entry.file_type().is_ok_and(|kind| kind.is_symlink());
             let metadata = std::fs::metadata(entry.path()).map_err(error)?;
-            Ok((entry.file_name(), entry.path(), metadata))
+            Ok((entry.file_name(), entry.path(), metadata, linked))
         })
         .collect()
 }
@@ -445,5 +458,22 @@ mod tests {
         assert_eq!(trees.staged(&artifact, &staging), None);
         posting(&trees);
         assert!(trees.staged(&artifact, &staging).unwrap().is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_retargeted_link_changes_stamp_and_light() {
+        let root = opencode_util::temp::tempdir().unwrap();
+        let (v1, v2, link) = (root.path().join("v1"), root.path().join("v2"), root.path().join("link"));
+        std::fs::create_dir(&v1).unwrap();
+        std::fs::create_dir(&v2).unwrap();
+        std::fs::write(v1.join("tui.ts"), "a").unwrap();
+        std::fs::hard_link(v1.join("tui.ts"), v2.join("tui.ts")).unwrap();
+        std::os::unix::fs::symlink(&v1, &link).unwrap();
+        let before = (stamp(&link).unwrap().0, light(&link).unwrap());
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&v2, &link).unwrap();
+        assert_ne!(stamp(&link).unwrap().0, before.0);
+        assert_ne!(light(&link).unwrap(), before.1);
     }
 }

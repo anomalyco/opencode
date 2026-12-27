@@ -214,7 +214,14 @@ const reference = (asset: Media.Asset, provider: ProviderID) =>
  */
 export type OpenAIImageInput = "edits" | "json-edits" | "references"
 
-type Options = { readonly sizing: OpenAIImageSizing; readonly imageInput: OpenAIImageInput }
+/** The multipart field each uploaded edit image goes in: OpenAI's `image[]`, or `image` for hosts that take only that. */
+export type OpenAIImageField = "image[]" | "image"
+
+type Options = {
+  readonly sizing: OpenAIImageSizing
+  readonly imageInput: OpenAIImageInput
+  readonly imageField: OpenAIImageField
+}
 
 const fromRequest = Effect.fn("OpenAIImages.fromRequest")(function* (
   request: MediaProtocol.Addressed<Request>,
@@ -226,6 +233,9 @@ const fromRequest = Effect.fn("OpenAIImages.fromRequest")(function* (
     return yield* route.unsupported("media.mask", `${request.model.provider} image edits take no mask`)
   if (mask !== undefined && images.length === 0)
     return yield* ProviderShared.invalidRequest("An OpenAI image mask requires at least one input image")
+  // A single upload field keeps only one of several images (FastAPI reads the last), so the rest would be dropped.
+  if (options.imageField === "image" && images.length > 1)
+    return yield* route.unsupported("media.images", `${request.model.provider} image edits take one input image`)
   if (request.native?.size !== undefined && ImageSizing.isRequested(request))
     return yield* ProviderShared.invalidRequest(
       "OpenAI native.size replaces aspect and resolution; set one or the other",
@@ -274,7 +284,7 @@ const fromRequest = Effect.fn("OpenAIImages.fromRequest")(function* (
     )
     const uploads = yield* Effect.forEach(images, (image) => MediaInput.inlineBytes(route.id, image))
     uploads.forEach((data, index) =>
-      form.append("image[]", MediaInput.blob(data, images[index].mediaType), `image-${index}`),
+      form.append(options.imageField, MediaInput.blob(data, images[index].mediaType), `image-${index}`),
     )
     if (mask !== undefined)
       form.append("mask", MediaInput.blob(yield* MediaInput.inlineBytes(route.id, mask), mask.mediaType), "mask")
@@ -417,7 +427,7 @@ const makeProtocol = (options: Options) =>
     finish,
   })
 
-export const protocol = makeProtocol({ sizing: pixelSize, imageInput: "edits" })
+export const protocol = makeProtocol({ sizing: pixelSize, imageInput: "edits", imageField: "image[]" })
 
 /** The API any host of this format binds with its own base URL and auth. */
 export const api = Api.http({
@@ -429,16 +439,21 @@ export const api = Api.http({
 
 /**
  * OpenAI Images as a host that differs from OpenAI serves it: `sizing` replaces the `size` that `aspect` and
- * `resolution` lower to, and `imageInput` how input images are sent.
+ * `resolution` lower to, `imageInput` how input images are sent and `imageField` the multipart field they upload in.
  */
 export const variant = (input: {
   readonly sizing?: OpenAIImageSizing
   readonly imageInput?: OpenAIImageInput
+  readonly imageField?: OpenAIImageField
 }): typeof api => {
   const imageInput = input.imageInput ?? "edits"
   return {
     ...api,
-    protocol: makeProtocol({ sizing: input.sizing ?? pixelSize, imageInput }),
+    protocol: makeProtocol({
+      sizing: input.sizing ?? pixelSize,
+      imageInput,
+      imageField: input.imageField ?? "image[]",
+    }),
     path: ({ request }: { readonly request: Request }) =>
       imageInput !== "references" && isEdit(request) ? EDIT_PATH : PATH,
   }

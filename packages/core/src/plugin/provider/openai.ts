@@ -6,6 +6,8 @@ import type { Server } from "node:http"
 import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
 import { Integration } from "../../integration.js"
+import { Model } from "../../model.js"
+import { OauthLoopback } from "../../oauth/loopback.js"
 import { OauthCallbackPage } from "../../oauth/page.js"
 import { OauthRedirect } from "../../oauth/redirect.js"
 import { Provider } from "../../provider.js"
@@ -36,11 +38,6 @@ const codexDisallowed = new Set(["gpt-5.6"])
 // The image models the Codex client generates and edits with on the Codex login.
 const codexImageModels = new Set(["gpt-image-2"])
 
-type Pkce = {
-  verifier: string
-  challenge: string
-}
-
 type TokenResponse = {
   id_token: string
   access_token: string
@@ -65,12 +62,12 @@ const browser = (app: App.Info) =>
     method: {
       id: browserMethodID,
       type: "oauth",
-      label: "Codex browser (legacy)",
+      label: "Codex browser",
     },
     authorize: () =>
       Effect.gen(function* () {
-        const pkce = yield* Effect.promise(generatePKCE)
-        const state = base64UrlEncode(crypto.getRandomValues(new Uint8Array(32)).buffer)
+        const pkce = yield* OauthLoopback.pkce()
+        const state = OauthLoopback.random()
         const code = yield* Deferred.make<string, Error>()
         // Lazy so runtimes without a loopback listener (workerd) never evaluate node:http.
         const { createServer } = yield* Effect.promise(() => import("node:http"))
@@ -80,7 +77,7 @@ const browser = (app: App.Info) =>
             response.writeHead(404).end("Not found")
             return
           }
-          const error = url.searchParams.get("error_description") ?? url.searchParams.get("error")
+          const error = url.searchParams.get("error_description") || url.searchParams.get("error")
           const value = url.searchParams.get("code")
           if (error) {
             Deferred.doneUnsafe(code, Exit.fail(new Error(error)))
@@ -139,7 +136,7 @@ function listen(server: Server) {
               Effect.catchIf(addressInUse, () =>
                 Effect.fail(
                   new Error(
-                    `OpenAI browser login needs local port ${callbackPort} or ${callbackFallbackPort}, but both are already in use. Stop the processes using those ports or choose Codex device code (legacy), then try again.`,
+                    `OpenAI browser login needs local port ${callbackPort} or ${callbackFallbackPort}, but both are already in use. Stop the processes using those ports or choose Codex device code, then try again.`,
                   ),
                 ),
               ),
@@ -191,7 +188,7 @@ const headless = (app: App.Info) =>
     method: {
       id: headlessMethodID,
       type: "oauth",
-      label: "Codex device code (legacy)",
+      label: "Codex device code",
     },
     authorize: () =>
       Effect.gen(function* () {
@@ -295,21 +292,26 @@ export const OpenAIPlugin = define({
       })
     })
     yield* ctx.model.transform((models) => {
+      if (!chatgpt) return
       for (const model of models.list(Provider.ID.openai)) {
         // ChatGPT-plan tokens only authorize codex-eligible models, and the
         // subscription covers usage, so hide the rest and zero the cost.
         models.update(model.providerID, model.id, (draft) => {
-          if (!chatgpt) return
+          const apiID = draft.modelID ?? draft.id
           if (plan.current) {
-            if (plan.current.has(draft.id)) draft.cost = []
-            else draft.enabled = false
+            if (!plan.current.has(draft.id)) {
+              draft.enabled = false
+              return
+            }
+            const modalities = plan.current.get(draft.id)
+            if (modalities) draft.capabilities = Model.mergeCapabilities(modalities, draft.capabilities)
+            draft.cost = []
             return
           }
           if (Schema.is(Schema.Struct({ mode: Schema.Literal("pro") }))(draft.body?.reasoning)) {
             draft.enabled = false
             return
           }
-          const apiID = draft.modelID ?? draft.id
           if (draft.type === "image") {
             if (codexImageModels.has(apiID)) draft.cost = []
             else draft.enabled = false
@@ -347,7 +349,7 @@ export const OpenAIPlugin = define({
       Effect.sync(() => {
         delete evt.options.maxTokens
       })
-    for (const name of ["context", "compaction"] as const)
+    for (const name of ["context", "compaction", "generate"] as const)
       yield* ctx.session.hook(name, omitOutputLimit, { providerID: Provider.ID.openai })
     yield* ProviderRefresh.onSwitch(
       "openai",
@@ -360,7 +362,7 @@ function headers(contentType: string, app: App.Info) {
   return { "Content-Type": contentType, "User-Agent": App.useragent(app) }
 }
 
-function exchange(code: string, redirect: string, pkce: Pkce, app: App.Info) {
+function exchange(code: string, redirect: string, pkce: OauthLoopback.Pkce, app: App.Info) {
   return request<TokenResponse>(`${issuer}/oauth/token`, {
     method: "POST",
     headers: headers("application/x-www-form-urlencoded", app),
@@ -414,18 +416,7 @@ function credential(methodID: Integration.MethodID, tokens: TokenResponse) {
   })
 }
 
-async function generatePKCE(): Promise<Pkce> {
-  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
-  const verifier = Array.from(crypto.getRandomValues(new Uint8Array(43)), (byte) => chars[byte % chars.length]).join("")
-  const challenge = base64UrlEncode(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)))
-  return { verifier, challenge }
-}
-
-function base64UrlEncode(buffer: ArrayBuffer) {
-  return Buffer.from(buffer).toString("base64url")
-}
-
-function authorizeURL(redirect: string, pkce: Pkce, state: string) {
+function authorizeURL(redirect: string, pkce: OauthLoopback.Pkce, state: string) {
   return `${issuer}/oauth/authorize?${new URLSearchParams({
     response_type: "code",
     client_id: clientID,

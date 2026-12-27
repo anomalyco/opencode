@@ -35,7 +35,7 @@ export const statics =
 
 export const DateTimeUtcFromMillis = Schema.Finite.pipe(
   Schema.decodeTo(Schema.DateTimeUtc, {
-    decode: SchemaGetter.transform((value) => DateTime.makeUnsafe(value)),
+    decode: SchemaGetter.dateTimeUtcFromInput(),
     encode: SchemaGetter.transform((value) => DateTime.toEpochMillis(value)),
   }),
 )

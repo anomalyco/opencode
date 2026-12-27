@@ -2,10 +2,10 @@ import { internal } from "./api-internal.js"
 import { Effect } from "effect"
 import { EmbeddingResponse, type EmbeddingModel, type EmbeddingOptions, type EmbeddingRequest } from "./embedding.js"
 import { addUsage } from "./loop.js"
-import { jsonRouteOf } from "./media-model.js"
+import { inlineRouteOf } from "./media-model.js"
 import { Api } from "./api.js"
 import type { RequestExecutor } from "./route/executor.js"
-import { AIError, InvalidProviderOutputError, type Usage } from "./schema/index.js"
+import { AIError, type Usage } from "./schema/index.js"
 
 export type Execute = RequestExecutor.Interface["execute"]
 
@@ -17,13 +17,14 @@ export interface Interface {
 
 export const make = (execute: Execute): Interface => ({
   generate: Effect.fnUntraced(function* (request) {
-    const route = jsonRouteOf<EmbeddingRequest, EmbeddingResponse>(request, internal(request.model.api))
-    const response = yield* split(Api.maxValues(internal(request.model.api).maxValues, request.model.id), (part) =>
+    const api = internal(request.model.api)
+    const route = inlineRouteOf<EmbeddingRequest, EmbeddingResponse>(request.model, api, request.apiKey)
+    const response = yield* split(Api.maxValues(api.maxValues, request.model.id), (part) =>
       route.generate(part, execute),
     )(request)
     if (response.embeddings.length === request.values.length) return response
     return yield* new AIError({
-      reason: new InvalidProviderOutputError({
+      reason: new AIError.InvalidOutput({
         route: route.id,
         message: `Expected ${request.values.length} embeddings, got ${response.embeddings.length}`,
       }),

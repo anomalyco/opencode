@@ -32,8 +32,7 @@ const messages = [
     type: "assistant",
     agent: "build",
     model,
-    finish: "stop",
-    time: { created: 4, completed: 5 },
+    time: { created: 4 },
     content: [{ type: "text", text: "```typescript\nconst x = 1\n```\n\nWe use typescript, **foo**bar." }],
   },
   {
@@ -52,7 +51,8 @@ export default defineApp({
   width: 100,
   height: 30,
   args: { sessionID },
-  config: { tabs: { mode: "off" }, experimental: { "session-find": true } },
+  // Rust always folds compactions (X05-compaction-fold-graduated).
+  config: { tabs: { mode: "off" }, experimental: { "session-find": true, compaction_fold: true } },
   routes: [
     { path: `/api/session/${sessionID}`, json: { data: session(sessionID, "Find fixture", { updated: 2 }) } },
     { path: `/api/session/${sessionID}/message`, json: { data: messages.toReversed(), cursor: {} } },

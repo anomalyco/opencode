@@ -106,7 +106,7 @@ describe("media models", () => {
         query: { v: "2" },
         headers: { "x-pin": "host" },
       })
-      const model = bind(api, "proxy", { id: "sonic", transport: { http: { headers: { "x-model": "1" } } } })
+      const model = bind(api, "proxy", { id: "sonic", options: { http: { headers: { "x-model": "1" } } } })
       const calls = yield* sent(model)
       expect(new URL(calls[0]?.url ?? "").searchParams.get("v")).toBe("2")
       expect(calls[0]?.headers).toMatchObject({ "cartesia-version": "api", "x-pin": "host", "x-model": "1" })
@@ -124,6 +124,18 @@ describe("media models", () => {
       const calls = yield* sent(bind(api, "openai", { id: "test-model" }))
       expect(calls[0]?.url).toBe(`${baseURL}/decisions?v=2`)
       expect(calls[0]?.headers).toMatchObject({ "x-version": "1", "x-pin": "host" })
+    }),
+  )
+
+  it.effect("merges query params and ignores explicit undefined fields across chained with calls", () =>
+    Effect.gen(function* () {
+      const api = OpenAIEmbeddings.api
+        .with({ baseURL, auth, query: { "api-version": "2025-01-01" } })
+        .with({ query: { trace: "1" } })
+        .with({ baseURL: undefined, headers: { "x-extra": "1" } })
+      const calls = yield* sent(bind(api, "openai", { id: "test-model" }))
+      expect(calls[0]?.url).toBe(`${baseURL}/embeddings?api-version=2025-01-01&trace=1`)
+      expect(calls[0]?.headers).toMatchObject({ "x-extra": "1" })
     }),
   )
 

@@ -966,29 +966,31 @@ describe.concurrent("Worktree", () => {
       expect(project.directory).toBe(linked)
       expect(project.canonical).toBe(input.sourceDirectory)
 
-      for (const mode of ["relative", "absolute", "home"] as const) {
-        const directory =
-          mode === "relative" ? ".lane/trees" : mode === "home" ? "~/copies" : path.join(home, "absolute")
+      const cases = [
+        { mode: "relative", directory: ".lane/trees", base: path.join(input.sourceDirectory, ".lane/trees") },
+        { mode: "absolute", directory: path.join(home, "absolute"), base: path.join(home, "absolute") },
+        { mode: "home", directory: "~/copies", base: path.join(home, "copies") },
+        { mode: "bare-home", directory: "~", base: home },
+        // `~\` is a home path only on Windows; elsewhere it is an ordinary relative name.
+        ...(process.platform === "win32"
+          ? [{ mode: "backslash-home", directory: "~\\copies", base: path.join(home, "copies") }]
+          : []),
+      ]
+      for (const item of cases) {
         yield* config.setEntries([
           new Document({
             type: "document",
             path: abs(path.join(home, ".config/opencode/opencode.json")),
-            info: new Info({ worktree: { directory } }),
+            info: new Info({ worktree: { directory: item.directory } }),
           }),
         ])
         yield* ConfigObservers.worktree.effect(host()).pipe(
           Effect.provideService(Location.Service, { directory: nested, project }),
           Effect.provideService(Global.Service, { ...global, home }),
         )
-        const name = `task-${mode}`
+        const name = `task-${item.mode}`
         const created = yield* worktrees.create({ name })
-        expect(created.directory).toBe(
-          abs(
-            mode === "relative"
-              ? path.join(input.sourceDirectory, ".lane/trees", name)
-              : path.join(home, mode === "home" ? "copies" : "absolute", name),
-          ),
-        )
+        expect(created.directory).toBe(abs(path.join(item.base, name)))
       }
     }),
   )

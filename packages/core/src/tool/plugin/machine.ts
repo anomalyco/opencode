@@ -13,14 +13,6 @@ import { Permission } from "../../permission.js"
 import { Workspace } from "../../workspace.js"
 
 const ListOutput = Schema.Struct({ machines: Schema.Array(Machines.Info) })
-const COPY_CHUNK_BYTES = 4 * 1024 * 1024
-/**
- * Smaller chunk size on default n0 relayed Iroh links: 64 KiB * 4/3 base64 ≈ 85 KB ≈ 0.9s at n0's 95 KB/s cap,
- * saturating 95 KB/s up to ~690ms RTT while keeping control messages interleavable.
- */
-const RELAY_COPY_CHUNK_BYTES = 64 * 1024
-/** Larger chunk size on custom Iroh relays, which are not subject to n0's 95 KB/s cap. */
-const CUSTOM_RELAY_COPY_CHUNK_BYTES = 256 * 1024
 
 const FileInput = Schema.Struct({
   from: Schema.String.annotate({
@@ -79,12 +71,15 @@ export const Plugin = {
               "Source and destination must be on different machines (or one on this server); use the shell tool to copy or move files within one machine.",
           })
         yield* access.authorizeExternal([source, target], context)
-        yield* permission.assert({
-          action: "read",
-          resources: [source.resource],
-          save: [FileAccess.always(source)],
-          ...Permission.invocation(context),
-        })
+        yield* permission.assert(
+          {
+            action: "read",
+            resources: [source.resource],
+            save: [FileAccess.always(source)],
+            ...Permission.invocation(context),
+          },
+          { aliases: FileAccess.aliases([source]) },
+        )
         yield* fileWrite.authorize(target, context)
         if (move) yield* fileWrite.authorize(source, context)
         const result = {
@@ -135,35 +130,41 @@ export const Plugin = {
         )
         if (targetKind === "directory")
           return yield* new ToolFailure({ message: `Destination ${target.resource} is a directory, not a file.` })
-        const chunkBytes = () => {
-          const relayed = [source.machine, target.machine].some((id) => id !== undefined && machines.isRelayed(id))
-          if (!relayed) return COPY_CHUNK_BYTES
-          return machines.hasCustomRelays() ? CUSTOM_RELAY_COPY_CHUNK_BYTES : RELAY_COPY_CHUNK_BYTES
-        }
-        const chunks = Environment.paginate(undefined, chunkBytes, (offset, length) =>
-          Effect.map(source.environment.files.read(source.absolute, { offset, length }), (result) => result.bytes),
-        )
+        const policy = machines.transferPolicy({ source: source.machine, target: target.machine })
+        const readChunk = (offset: number, length: number) =>
+          policy.gateRead(
+            Effect.map(source.environment.files.read(source.absolute, { offset, length }), (result) => result.bytes),
+          )
+        // Non-relayed remote sources pipeline up to 3x 1 MiB reads in order (capped at 3 MiB in flight) to keep
+        // direct Iroh and WebSocket pipes busy; relayed or local sources paginate dynamically per chunk.
+        const nonRelayedRemote = source.machine !== undefined && !policy.relayed()
+        const sourceStream = target.environment.files.writeStream ? source.environment.files.stream : undefined
+        const chunks = sourceStream
+          ? sourceStream(source.absolute)
+          : nonRelayedRemote
+            ? Environment.readAhead(undefined, readChunk, 3 * 1024 * 1024, policy.chunkBytes)
+            : Environment.paginate(undefined, policy.chunkBytes, readChunk)
         if (target.environment.files.writeStream) {
-          yield* target.environment.files.writeStream(target.absolute, chunks)
+          const write = policy.gateWrite(target.environment.files.writeStream(target.absolute, chunks))
+          yield* sourceStream ? policy.gateRead(write) : write
           if (move) yield* source.environment.files.remove(source.absolute)
           return
         }
         const temporary = target.environment.path.join(directory, `.opencode-copy-${randomUUID()}.tmp`)
         let created = false
         let moved = false
-        const writeChunk = (bytes: Uint8Array) => {
-          const run = Effect.uninterruptible(
-            Effect.suspend(() => {
-              const write = created
-                ? target.environment.files.append(temporary, bytes)
-                : target.environment.files.write(temporary, bytes)
-              created = true
-              return write
-            }),
+        const writeChunk = (bytes: Uint8Array) =>
+          policy.gateWrite(
+            Effect.uninterruptible(
+              Effect.suspend(() => {
+                const write = created
+                  ? target.environment.files.append(temporary, bytes)
+                  : target.environment.files.write(temporary, bytes)
+                created = true
+                return write
+              }),
+            ),
           )
-          // Home->worker uploads share one home upload pipe; worker->home reads are per-worker, so gate only relayed targets.
-          return target.machine !== undefined ? machines.withRelayBulkPermit(target.machine, run) : run
-        }
         yield* Effect.gen(function* () {
           yield* Stream.runForEach(chunks, writeChunk)
           if (!created) {

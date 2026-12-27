@@ -34,7 +34,7 @@ describe("xAI Images", () => {
 
       expect(response.images).toHaveLength(2)
       expect(response.images[0].mediaType).toBe("image/jpeg")
-      expect(yield* response.images[0].bytes()).toEqual(Uint8Array.from([1, 2, 3]))
+      expect(yield* ai.bytes(response.images[0])).toEqual(Uint8Array.from([1, 2, 3]))
       expect(response.images[1].mediaType).toBe("application/octet-stream")
       expect(response.images[1].source).toEqual({ type: "url", url: "https://api.xai.test/image.jpg" })
       expect(response.usage).toBeUndefined()

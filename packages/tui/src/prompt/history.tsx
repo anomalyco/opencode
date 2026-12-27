@@ -2,6 +2,7 @@ import path from "path"
 import { existsSync, mkdirSync, renameSync, utimesSync, writeFileSync } from "node:fs"
 import { readdir, rm, stat } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
+import { Flock } from "@opencode/util/flock"
 import { measureEditText, type WidthMethod } from "@opentui/core"
 import { onMount, useContext } from "solid-js"
 import { createStore, produce, unwrap } from "solid-js/store"
@@ -144,17 +145,21 @@ export function promptServer(url: string | undefined) {
   return (url && URL.parse(url)?.origin) || ""
 }
 
-// History and the stash never keep a video's bytes. A video keeps its local file as a `file://` uri, and one without a
-// file gets one under `state` now, so an entry written right after a restore has it too. Sending reads it again. A
+// History and the stash never keep an image's or a video's bytes. One keeps its local file as a `file://` uri, and one
+// without a file gets one under `state` now, so an entry written right after a restore has it too. Sending reads it again. A
 // server's own file keeps the server it came from, `server` unless it was recalled from another.
 export function persistablePrompt(prompt: PromptInfo, state: string, server: string): PromptInfo {
   return {
     ...prompt,
     files: prompt.files?.map((file) => {
       if (isServerFile(file)) return { ...file, server: file.server ?? server }
-      const video = /^data:(video\/[^;,]+);base64,/.exec(file.uri)
+      const video = /^data:((?:video|image)\/[^;,]+);base64,/.exec(file.uri)
+      if (!video) return file
+      // A kept file pruned since the bytes were read back is written again from them.
+      const gone = file.path && path.dirname(file.path) === promptMediaDirectory(state) && !existsSync(file.path)
       const local =
-        video && (file.path ?? writeVideo(promptMediaDirectory(state), file.uri.slice(video[0].length), video[1]!))
+        (gone ? undefined : file.path) ??
+        writeVideo(promptMediaDirectory(state), file.uri.slice(video[0].length), video[1]!)
       return local ? { ...file, uri: pathToFileURL(local).href, path: local } : file
     }),
   }
@@ -165,13 +170,16 @@ function isServerFile(file: PromptFile) {
   return file.uri.startsWith("file:") && !file.path && !file.mention?.text.startsWith("@")
 }
 
-// Named for its content, written once. A video that cannot be written keeps its bytes rather than being dropped.
+// Named for its content, written once. A file that cannot be written keeps its bytes rather than being dropped.
 function writeVideo(directory: string, base64: string, mime: string) {
   const bytes = Buffer.from(base64, "base64")
   const file = path.join(directory, Bun.SHA256.hash(bytes, "hex") + keptVideoExtension(mime))
   const temporary = `${file}.${crypto.randomUUID()}.tmp`
   try {
-    if (existsSync(file)) return file
+    if (existsSync(file)) {
+      touch(file)
+      return file
+    }
     mkdirSync(directory, { recursive: true })
     writeFileSync(temporary, bytes)
     renameSync(temporary, file)
@@ -283,6 +291,37 @@ const { use: useHistoryEntries, provider: PromptHistoryProvider } = createSimple
     })
 
     const [store, setStore] = createStore({ history: [] as PromptInfo[] })
+    let pending = Promise.resolve()
+
+    // Use the same file key and lock directory as the Rust TUI. Trim what the file holds now, never this terminal's
+    // cached list, so a full history keeps what other terminals saved since this one loaded. Returns whether it rewrote.
+    function persist(entry: PromptInfo) {
+      const result = pending.then(() =>
+        Flock.withLock(
+          historyPath,
+          async () => {
+            const text = await readText(historyPath).catch((error) => {
+              if (error?.code === "ENOENT") return ""
+              throw error
+            })
+            const entries = parsePromptHistory(text)
+            if (entries.length < MAX_HISTORY_ENTRIES) {
+              await appendText(historyPath, JSON.stringify(entry) + "\n")
+              return false
+            }
+            const kept = [...entries, entry].slice(-MAX_HISTORY_ENTRIES)
+            await writeText(historyPath, kept.map((line) => JSON.stringify(line)).join("\n") + "\n")
+            return true
+          },
+          { dir: path.join(paths.state, "locks") },
+        ),
+      )
+      pending = result.then(
+        () => undefined,
+        () => undefined,
+      )
+      return result
+    }
 
     return {
       /** Settles once the entries are read and the kept videos none of them name are pruned. */
@@ -294,22 +333,18 @@ const { use: useHistoryEntries, provider: PromptHistoryProvider } = createSimple
       append(item: PromptInfo) {
         const entry = structuredClone(persistablePrompt(unwrap(item), paths.state, promptServer(client?.url)))
         if (isDuplicateEntry(store.history.at(-1), entry)) return Promise.resolve()
-        let trimmed = false
         setStore(
           produce((draft) => {
             draft.history.push(entry)
-            if (draft.history.length > MAX_HISTORY_ENTRIES) {
-              draft.history = draft.history.slice(-MAX_HISTORY_ENTRIES)
-              trimmed = true
-            }
+            if (draft.history.length > MAX_HISTORY_ENTRIES) draft.history = draft.history.slice(-MAX_HISTORY_ENTRIES)
           }),
         )
 
-        if (trimmed)
-          return writeText(historyPath, store.history.map((line) => JSON.stringify(line)).join("\n") + "\n")
-            .then(() => prunePromptMedia(paths.state))
-            .catch(() => {})
-        return appendText(historyPath, JSON.stringify(entry) + "\n").catch(() => {})
+        return persist(entry)
+          .then(async (rewritten) => {
+            if (rewritten) await prunePromptMedia(paths.state)
+          })
+          .catch(() => {})
       },
     }
   },

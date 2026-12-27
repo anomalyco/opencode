@@ -1,7 +1,6 @@
 // The `system` theme under a terminal that reports its palette (Tokyo Night's slots) but not its default colors (no
-// OSC 10 or 11 reply): the theme comes from slots 0 and 7. The text colors show the accents mini derives from the
-// slots, such as the composer's rail in the agent's color (slot 5). Rust once drew that rail in a muted purple: mini
-// took the TUI's new-designs V1 migration, where TS mini takes `migrateV1`.
+// OSC 10 or 11 reply): TS takes the theme from slots 0 and 7, and Rust, which asks such a terminal for no palette, shows
+// `opencode`.
 import { definePty } from "../../pty/run"
 import { opened, server, statusMask, leave } from "./fixture"
 import { tokyonight } from "./system-theme.pty"
@@ -22,8 +21,8 @@ export default definePty({
       ...opened,
       checkpoint: "idle",
       foregrounds: "idle:foregrounds",
-      // The reasoning row: Rust draws it in the reasoning color.
-      deviation: { file: "M01-mini-shell", lines: 1 },
+      // The rows with text.
+      deviation: { file: "OT2262-palette-after-default-color", lines: 12 },
     },
     ...leave,
   ],

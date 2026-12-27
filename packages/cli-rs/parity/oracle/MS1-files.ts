@@ -66,7 +66,7 @@ if (root && command && state) {
   }
   if (command === "frecency") {
     for (let i = 0; i < Number(count); i++) {
-      const entry = { path: `/w/${prefix}-${i}`, frequency: 1, lastOpen: Date.now() }
+      const entry = { path: path.resolve("/w", `${prefix}-${i}`), frequency: 1, lastOpen: Date.now() }
       await appendText(frecency, JSON.stringify(entry) + "\n")
       await Bun.sleep(1)
     }

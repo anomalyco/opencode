@@ -192,13 +192,22 @@ const workerEndpoint = Effect.fnUntraced(function* (home: Endpoint, seed?: Uint8
     })
 })
 
+// Checks again after each turn of the event loop; a condition that never holds hangs until the test timeout.
 const until = Effect.fnUntraced(function* (condition: Effect.Effect<boolean>) {
-  const deadline = Date.now() + 10_000
-  while (!(yield* condition)) {
-    if (Date.now() > deadline) return yield* Effect.die(new Error("timed out"))
-    yield* Effect.sleep("10 millis")
-  }
+  while (!(yield* condition)) yield* Effect.promise(() => new Promise((resolve) => setImmediate(resolve)))
 })
+
+// Online once the link's hello arrives, but the home's Iroh connection reports its paths a moment later, and the route
+// is read from them on each status read: wait for the route, not just for online.
+const routed = (machines: Machines.Interface) =>
+  Effect.map(machines.list(), (list) =>
+    list.some(
+      (machine) =>
+        machine.status.type === "online" &&
+        machine.status.connection?.type === "iroh" &&
+        machine.status.connection.route !== undefined,
+    ),
+  )
 
 it.live("pairs a worker over Iroh, carries its frames, and refuses a bad join with 1008", () =>
   Effect.gen(function* () {
@@ -240,7 +249,7 @@ it.live("pairs a worker over Iroh, carries its frames, and refuses a bad join wi
         ),
     })
     yield* fake.restore
-    yield* until(Effect.map(server.machines.list(), (list) => list.some((machine) => machine.status.type === "online")))
+    yield* until(routed(server.machines))
     const listed = yield* Effect.promise(() => server.api.experimental.machine.list())
     const status = listed[0].status
     expect(status).toMatchObject({ type: "online", connection: { type: "iroh", route: { path: "direct" } } })
@@ -282,7 +291,7 @@ it.live("reports the path of a worker that dials again while its old Iroh connec
         ),
     })
     yield* fake.restore
-    yield* until(Effect.map(server.machines.list(), (list) => list.some((machine) => machine.status.type === "online")))
+    yield* until(routed(server.machines))
     const listed = yield* Effect.promise(() => server.api.experimental.machine.list())
     const status = listed[0].status
     expect(status).toMatchObject({ type: "online", connection: { type: "iroh", route: { path: "direct" } } })
@@ -373,7 +382,7 @@ it.live(
         type: "hello-refused",
         reason: "protocol-mismatch",
         minProtocol: 3,
-        maxProtocol: 3,
+        maxProtocol: 4,
         recommendedVersion: "0.2.0",
       })
       expect(yield* worker.carrier.receive.pipe(Effect.flip)).toEqual(new Link.Closed())
@@ -444,6 +453,20 @@ it.live("configures Iroh.listen relay modes in the required preset order", () =>
   }),
 )
 
+const relayedChunkBytes = (machines: Machines.Interface, id: Environment.ID) =>
+  Effect.gen(function* () {
+    const fake = yield* makeWorker({
+      connect: (connection) =>
+        machines.connect(id, {
+          ...connection,
+          describe: () => ({ type: "iroh", route: { path: "relayed", rtt: 40 } }),
+        }),
+    })
+    yield* fake.restore
+    yield* until(Effect.match(machines.ready(id), { onFailure: () => false, onSuccess: () => true }))
+    return machines.transferPolicy({ target: id }).chunkBytes()
+  })
+
 it.live("wires experimental.machine_relays into Iroh.listen and appends iroh after URLs in invites", () =>
   Effect.gen(function* () {
     const calls: string[] = []
@@ -457,7 +480,9 @@ it.live("wires experimental.machine_relays into Iroh.listen and appends iroh aft
     const decoded = Option.getOrThrow(Join.decode(added.join))
     expect(added.reach).toEqual([...urlReach, { type: "iroh", relays }])
     expect(decoded.reach).toEqual([...urlReach, { type: "iroh", relays }])
-    expect(server.machines.hasCustomRelays()).toBe(true)
+    expect(yield* relayedChunkBytes(server.machines, Environment.ID.make("gpu"))).toBe(
+      Machines.relayPolicy(true, "custom").chunkBytes,
+    )
     expect(calls).toEqual([
       "applyN0",
       "customFromUrls:https://relay.example.com",
@@ -477,7 +502,9 @@ it.live("wires experimental.machine_relays into Iroh.listen and appends iroh aft
       disabled.api.experimental.machine.add({ name: "gpu", reach: urlReach }),
     )
     expect(addedDisabled.reach).toEqual([...urlReach, { type: "iroh" }])
-    expect(disabled.machines.hasCustomRelays()).toBe(false)
+    expect(yield* relayedChunkBytes(disabled.machines, Environment.ID.make("gpu"))).toBe(
+      Machines.relayPolicy(true, "public").chunkBytes,
+    )
     expect(disabledCalls).toEqual(["applyN0DisableRelay", "secretKey", "alpns", "bind"])
   }),
 )
@@ -520,7 +547,9 @@ it.live("catches synchronous RelayMode.customFromUrls throws in Iroh.listen and 
     const urlReach = [{ type: "url" as const, url: "wss://home.example/api/experimental/machine/link" }]
     const added = yield* Effect.promise(() => fallback.api.experimental.machine.add({ name: "gpu", reach: urlReach }))
     expect(added.reach).toEqual(urlReach)
-    expect(fallback.machines.hasCustomRelays()).toBe(false)
+    expect(yield* relayedChunkBytes(fallback.machines, Environment.ID.make("gpu"))).toBe(
+      Machines.relayPolicy(true, "public").chunkBytes,
+    )
   }),
 )
 

@@ -1,7 +1,10 @@
-import { Config } from "effect"
+import { Effect } from "effect"
 import { ChatCompletions } from "../src/apis.js"
+import { Api } from "../src/effect.js"
+import { CompactionPart } from "../src/index.js"
+import type { openai } from "../src/providers.js"
 import { Auth } from "../src/route/auth.js"
-import { DecisionModelCompatibility, type DecisionModel } from "../src/decision.js"
+import type { DecisionModel } from "../src/decision.js"
 import type { EmbeddingModel } from "../src/embedding.js"
 import type { ImageModel } from "../src/image.js"
 import type { SpeechModel } from "../src/speech.js"
@@ -16,8 +19,7 @@ import * as GoogleVertex from "../src/providers/google-vertex.js"
 import * as OpenAI from "../src/providers/openai.js"
 import * as TypeSafeAI from "../src/providers/typesafe-ai.js"
 import type { LanguageModel } from "../src/schema/index.js"
-
-const configApiKey = Config.Redacted("OPENAI_API_KEY")
+import { Secret } from "../src/secret.js"
 
 const local = Provider.make({
   id: "local",
@@ -28,13 +30,13 @@ const local = Provider.make({
 
 const chat: LanguageModel = local().model("m")
 local({ apiKey: "key" }).model("m", { api: "chat-completions" })
-local({ apiKey: configApiKey, headers: { "x-source": "test" }, native: { temperature: 1 } }).model("m")
+local({ apiKey: Secret.make("key"), headers: { "x-source": "test" }, native: { temperature: 1 } }).model("m")
 local({ apiKey: false }).model("m")
 
 // @ts-expect-error the provider serves no API of that name.
 local().model("m", { api: "responses" })
 
-// @ts-expect-error apiKey only accepts string, Redacted<string>, Config<string | Redacted<string>>, or false.
+// @ts-expect-error apiKey only accepts a string, a Secret, or false.
 local({ apiKey: true })
 
 const image: ImageModel = OpenAI.openai().image("gpt-image-2", { api: "openai-images" })
@@ -59,10 +61,18 @@ chat.api.transport
 // @ts-expect-error
 ChatCompletions.path
 ChatCompletions.with({ baseURL: "https://example.test", auth: Provider.apiKey("EXAMPLE_API_KEY") })
-// @ts-expect-error cache marker placement is internal.
-ChatCompletions.with({ cachePolicy: "none" })
 // @ts-expect-error per-model base URLs are internal.
 ChatCompletions.with({ baseURL: (modelID: string) => `https://example.test/${modelID}` })
+// @ts-expect-error Promise-visible `with({ baseURL })` rejects an Effect; use `Api.with` from `@opencode/ai/effect`.
+ChatCompletions.with({ baseURL: Effect.succeed("https://example.test") })
+// @ts-expect-error Model `api.with({ baseURL })` rejects an Effect too.
+chat.api.with({ baseURL: Effect.succeed("https://example.test") })
+// Effect callers keep Effect-typed `baseURL` via `Api.with` from `@opencode/ai/effect`.
+Api.with(ChatCompletions, { baseURL: Effect.succeed("https://example.test") })
+Api.with(chat.api, { baseURL: Effect.succeed("https://example.test") })
+// `CompactionPart.make` accepts a plain provider string.
+CompactionPart.make({ provider: "anthropic", text: "summary" })
+void (undefined as unknown as typeof openai)
 
 // Auth is data: an API key, its variables and header.
 Provider.make({
@@ -103,7 +113,7 @@ served.video("model")
 
 // Models are plain records: a spread copies one, and its kind keeps it from standing in for another kind's.
 const decision = OpenAI.openai().decision("gpt-6-luna")
-const adapted: DecisionModel = { ...decision, compatibility: DecisionModelCompatibility.make({ mediaInput: "state" }) }
+const adapted: DecisionModel = { ...decision, compatibility: { mediaInput: "state" } }
 // @ts-expect-error
 const misused: DecisionModel = OpenAI.openai().embedding("text-embedding-3-small")
 const routeID: string = gptImage.api.name

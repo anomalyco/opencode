@@ -2,9 +2,8 @@ import { Effect, Schema } from "effect"
 import { Base64 } from "effect/encoding"
 import { Api } from "../api.js"
 import { EmbeddingResponse, type EmbeddingRequest } from "../embedding.js"
-import { EmbeddingRoute } from "../route/embedding.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { AIError, UnsupportedOperationError, Usage, mergeJsonRecords, type OpenString } from "../schema/index.js"
+import { AIError, Usage, mergeJsonRecords, type OpenString } from "../schema/index.js"
 
 const ID = "openai-embeddings"
 const NAME = "OpenAI Embeddings"
@@ -40,7 +39,7 @@ const fromRequest = Effect.fn("OpenAIEmbeddings.fromRequest")(function* (request
   const input = request.values.filter((value) => typeof value === "string")
   if (input.length !== request.values.length)
     return yield* new AIError({
-      reason: new UnsupportedOperationError({
+      reason: new AIError.Unsupported({
         operation: "embedding.media",
         provider: request.model.provider,
         route: request.model.api.name,
@@ -55,12 +54,11 @@ const fromRequest = Effect.fn("OpenAIEmbeddings.fromRequest")(function* (request
   }
 })
 
-const decodeDocument = MediaProtocol.identity({ id: ID, name: NAME, provider: "openai" }).decodeJson(Response)
+const route = MediaProtocol.identity({ id: ID, name: NAME, provider: "openai" })
+const decodeDocument = route.decodeJson(Response)
 
-export const protocol = EmbeddingRoute.protocol({
-  id: ID,
-  name: NAME,
-  body: { from: fromRequest },
+export const protocol: Api.Embedding["protocol"] = MediaProtocol.inline(route, {
+  body: { from: (request) => fromRequest(request).pipe(Effect.map((body) => MediaProtocol.json(body))) },
   response: {
     decode: Effect.fn("OpenAIEmbeddings.decodeResponse")(function* (response, context) {
       const output = yield* decodeDocument(response)
@@ -72,8 +70,16 @@ export const protocol = EmbeddingRoute.protocol({
           typeof item.embedding !== "string"
             ? Effect.succeed(item.embedding)
             : Effect.fromResult(Base64.decode(item.embedding)).pipe(
-                Effect.map((bytes) => Array.from(new Float32Array(bytes.slice().buffer))),
                 Effect.mapError((cause) => output.invalid(`${NAME} returned an invalid base64 embedding`, cause)),
+                Effect.flatMap((bytes) =>
+                  bytes.byteLength % 4 === 0
+                    ? Effect.succeed(Array.from(new Float32Array(bytes.slice().buffer)))
+                    : Effect.fail(
+                        output.invalid(
+                          `${NAME} returned an invalid base64 embedding: byte length ${bytes.byteLength} is not a multiple of 4`,
+                        ),
+                      ),
+                ),
               ),
       )
       const usage = output.value.usage
@@ -84,7 +90,7 @@ export const protocol = EmbeddingRoute.protocol({
             ? undefined
             : new Usage({ inputTokens: usage.prompt_tokens, totalTokens: usage.total_tokens }),
         native: {
-          [context.metadataKey]: {
+          [MediaProtocol.metadataKey(context.request.model)]: {
             ...(output.value.model === undefined ? {} : { model: output.value.model }),
             ...(usage === undefined ? {} : { usage }),
           },

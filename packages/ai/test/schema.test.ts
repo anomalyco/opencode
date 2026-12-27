@@ -4,36 +4,24 @@ import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import {
   AIError,
   AIErrorReason,
-  AuthenticationError,
   ContentPart,
-  ContentPolicyError,
   EffortPart,
   HttpContext,
-  InvalidProviderOutputError,
-  InvalidRequestError,
   StreamEvent,
-  LanguageModel,
   ModelID,
   ProviderID,
-  ProviderInternalError,
-  QuotaExceededError,
-  RateLimitError,
   ReasoningPart,
   SystemPart,
   TextPart,
-  TimeoutError,
-  ToolOutput,
   ToolResultValue,
-  TransportError,
-  UnknownProviderError,
-  UnsupportedOperationError,
   Usage,
 } from "../src/schema/index.js"
 import { ProviderShared } from "../src/protocols/shared.js"
 import { Framing } from "../src/route/framing.js"
 import { it } from "./lib/effect.js"
+import { languageModel } from "./lib/model.js"
 
-const model = LanguageModel.make({
+const model = languageModel({
   id: ModelID.make("fake-model"),
   provider: ProviderID.make("fake-provider"),
   api: OpenAIChat.api,
@@ -85,6 +73,24 @@ describe("llm schema", () => {
     })
     expect(EffortPart.make()).toEqual({ type: "effort" })
   })
+
+  test("text part makers accept the part without its type", () => {
+    expect(TextPart.make({ text: "hi", providerMetadata: { openai: { id: "x" } } })).toEqual({
+      type: "text",
+      text: "hi",
+      native: { openai: { id: "x" } },
+    })
+    expect(SystemPart.make({ text: "rules", metadata: { source: "agent" } })).toEqual({
+      type: "text",
+      text: "rules",
+      metadata: { source: "agent" },
+    })
+    expect(ReasoningPart.make({ text: "think", encrypted: "abc" })).toEqual({
+      type: "reasoning",
+      text: "think",
+      encrypted: "abc",
+    })
+  })
 })
 
 describe("ToolResultValue", () => {
@@ -116,26 +122,12 @@ describe("ToolResultValue", () => {
     ).toBe(true)
   })
 
-  test("fromResultValue encodes text results and falls back to String for non-JSON values", () => {
-    const circular: Record<string, unknown> = {}
-    circular.self = circular
-
-    expect(ToolOutput.fromResultValue({ type: "text", value: "plain" })).toEqual({
-      structured: {},
-      content: [{ type: "text", text: "plain" }],
-    })
-    expect(ToolOutput.fromResultValue({ type: "text", value: { ok: true } })).toEqual({
-      structured: {},
-      content: [{ type: "text", text: '{"ok":true}' }],
-    })
-    expect(ToolOutput.fromResultValue({ type: "text", value: undefined })).toEqual({
-      structured: {},
-      content: [{ type: "text", text: "undefined" }],
-    })
-    expect(ToolOutput.fromResultValue({ type: "text", value: circular })).toEqual({
-      structured: {},
-      content: [{ type: "text", text: "[object Object]" }],
-    })
+  test("defaults strings to text and non-strings to json unless overridden", () => {
+    expect(ToolResultValue.make("22°C and clear")).toEqual({ type: "text", value: "22°C and clear" })
+    expect(ToolResultValue.make({ temperature: 22 })).toEqual({ type: "json", value: { temperature: 22 } })
+    expect(ToolResultValue.make(42)).toEqual({ type: "json", value: 42 })
+    expect(ToolResultValue.make(null)).toEqual({ type: "json", value: null })
+    expect(ToolResultValue.make("22°C and clear", "json")).toEqual({ type: "json", value: "22°C and clear" })
   })
 })
 
@@ -165,7 +157,7 @@ describe("AI.Usage", () => {
       ).pipe(Stream.runCollect, Effect.flip)
 
       expect(error).toBeInstanceOf(AIError)
-      expect(error.reason._tag).toBe("InvalidProviderOutput")
+      expect(error.reason._tag).toBe("InvalidOutput")
     }),
   )
 
@@ -240,7 +232,7 @@ describe("AI.Usage", () => {
 it.effect("AI errors expose the shared runtime tag", () =>
   Effect.gen(function* () {
     const error = new AIError({
-      reason: new InvalidRequestError({ message: "invalid" }),
+      reason: new AIError.InvalidRequest({ message: "invalid" }),
     })
     expect(error._tag).toBe("AI.Error")
     expect(error.message).toBe("invalid")
@@ -251,7 +243,7 @@ it.effect("AI errors expose the shared runtime tag", () =>
 )
 
 test("transport errors serialize execution facts", () => {
-  const reason = new TransportError({
+  const reason = new AIError.Network({
     message: "Connection closed",
     transport: "websocket",
     operation: "read",
@@ -260,8 +252,8 @@ test("transport errors serialize execution facts", () => {
     recovery: "fail",
   })
 
-  expect(Schema.encodeSync(TransportError)(reason)).toEqual({
-    _tag: "Transport",
+  expect(Schema.encodeSync(AIError.Network)(reason)).toEqual({
+    _tag: "Network",
     message: "Connection closed",
     transport: "websocket",
     operation: "read",
@@ -269,13 +261,13 @@ test("transport errors serialize execution facts", () => {
     delivery: "ambiguous",
     recovery: "fail",
   })
-  expect(Schema.decodeUnknownSync(TransportError)(Schema.encodeSync(TransportError)(reason))).toEqual(reason)
+  expect(Schema.decodeUnknownSync(AIError.Network)(Schema.encodeSync(AIError.Network)(reason))).toEqual(reason)
 })
 
 test("AI errors serialize diagnostics only on their typed reason", () => {
   const cause = new SyntaxError("Unexpected end of JSON input")
   const error = new AIError({
-    reason: new InvalidRequestError({
+    reason: new AIError.ContextOverflow({
       message: "Invalid provider response",
       body: '{"error":',
       http: new HttpContext({
@@ -284,15 +276,14 @@ test("AI errors serialize diagnostics only on their typed reason", () => {
         headers: { "request-id": "req_123" },
       }),
       cause,
-      parameter: "messages",
-      classification: "context-overflow",
+      code: "context_length_exceeded",
     }),
   })
   const encoded = Schema.encodeSync(AIError)(error)
   expect(encoded).toEqual({
     _tag: "AI.Error",
     reason: {
-      _tag: "InvalidRequest",
+      _tag: "ContextOverflow",
       message: "Invalid provider response",
       body: '{"error":',
       http: {
@@ -301,8 +292,7 @@ test("AI errors serialize diagnostics only on their typed reason", () => {
         headers: { "request-id": "req_123" },
       },
       cause: { name: "SyntaxError", message: cause.message, stack: cause.stack },
-      parameter: "messages",
-      classification: "context-overflow",
+      code: "context_length_exceeded",
     },
   })
   const decoded = Schema.decodeUnknownSync(Schema.fromJsonString(AIError))(
@@ -314,7 +304,7 @@ test("AI errors serialize diagnostics only on their typed reason", () => {
   expect(error.cause).toBe(error.reason)
   expect(error.reason.cause).toBe(cause)
   expect(decoded).toBeInstanceOf(AIError)
-  expect(decoded.reason).toBeInstanceOf(InvalidRequestError)
+  expect(decoded.reason).toBeInstanceOf(AIError.ContextOverflow)
   expect(decoded.message).toBe("Invalid provider response")
   expect(decoded.reason.message).toBe(decoded.message)
   expect(decoded.reason.body).toBe('{"error":')
@@ -322,47 +312,47 @@ test("AI errors serialize diagnostics only on their typed reason", () => {
   expect(decoded.cause).toBe(decoded.reason)
   expect(decoded.reason.cause).toBeInstanceOf(Error)
   expect(decoded.reason.cause).toMatchObject({ name: "SyntaxError", message: cause.message, stack: cause.stack })
-  expect(decoded.reason).toMatchObject({ parameter: "messages", classification: "context-overflow" })
+  expect(decoded.reason).toMatchObject({ _tag: "ContextOverflow", code: "context_length_exceeded" })
 })
 
 test("AI error reasons are tagged Errors with required messages", () => {
   const reasons = [
-    new InvalidRequestError({ message: "Invalid request" }),
-    new UnsupportedOperationError({
+    new AIError.InvalidRequest({ message: "Invalid request" }),
+    new AIError.Unsupported({
       message: "Unsupported operation",
       operation: "compact",
       provider: model.provider,
       route: "fake-route",
     }),
-    new AuthenticationError({ message: "Missing credentials" }),
-    new RateLimitError({ message: "Rate limited" }),
-    new QuotaExceededError({ message: "Quota exceeded" }),
-    new ContentPolicyError({ message: "Content blocked" }),
-    new ProviderInternalError({ message: "Provider failed" }),
-    new TransportError({ message: "Connection failed", transport: "http", operation: "request" }),
-    new InvalidProviderOutputError({ message: "Invalid output" }),
-    new UnknownProviderError({ message: "Unknown failure" }),
-    new TimeoutError({ message: "Timed out", timeoutMs: 5000 }),
+    new AIError.Authentication({ message: "Missing credentials" }),
+    new AIError.RateLimit({ message: "Rate limited" }),
+    new AIError.QuotaExceeded({ message: "Quota exceeded" }),
+    new AIError.ContentFilter({ message: "Content blocked" }),
+    new AIError.Provider({ problem: "internal", message: "Provider failed" }),
+    new AIError.Network({ message: "Connection failed", transport: "http", operation: "request" }),
+    new AIError.InvalidOutput({ message: "Invalid output" }),
+    new AIError.Provider({ problem: "unknown", message: "Unknown failure" }),
+    new AIError.Timeout({ scope: "poll", message: "Timed out", timeoutMs: 5000 }),
   ]
   expect(reasons.map((reason) => reason._tag)).toEqual([
     "InvalidRequest",
-    "UnsupportedOperation",
+    "Unsupported",
     "Authentication",
     "RateLimit",
     "QuotaExceeded",
-    "ContentPolicy",
-    "ProviderInternal",
-    "Transport",
-    "InvalidProviderOutput",
-    "UnknownProvider",
+    "ContentFilter",
+    "Provider",
+    "Network",
+    "InvalidOutput",
+    "Provider",
     "Timeout",
   ])
-  expect(Schema.decodeUnknownOption(TimeoutError)({ _tag: "Timeout", message: "Timed out", timeoutMs: -1 })._tag).toBe(
-    "None",
-  )
-  expect(Schema.decodeUnknownOption(TimeoutError)({ _tag: "Timeout", message: "Timed out", timeoutMs: 1.5 })._tag).toBe(
-    "None",
-  )
+  expect(
+    Schema.decodeUnknownOption(AIError.Timeout)({ _tag: "Timeout", message: "Timed out", timeoutMs: -1 })._tag,
+  ).toBe("None")
+  expect(
+    Schema.decodeUnknownOption(AIError.Timeout)({ _tag: "Timeout", message: "Timed out", timeoutMs: 1.5 })._tag,
+  ).toBe("None")
   reasons.forEach((reason) => {
     expect(reason).toBeInstanceOf(Error)
     const encoded = Schema.encodeSync(AIErrorReason)(reason)
@@ -375,7 +365,7 @@ test("AI error reasons are tagged Errors with required messages", () => {
 
 test("AI error reason enrichment preserves non-enumerable diagnostics", () => {
   const cause = new Error("socket disconnected")
-  const reason = new TransportError({
+  const reason = new AIError.Network({
     message: "Connection closed",
     body: "close frame detail",
     http: new HttpContext({ url: "https://provider.test/responses", status: 101, headers: { upgrade: "websocket" } }),
@@ -396,7 +386,7 @@ test("AI error reason enrichment preserves non-enumerable diagnostics", () => {
   })
   const error = new AIError({ reason: enriched })
 
-  expect(enriched).toBeInstanceOf(TransportError)
+  expect(enriched).toBeInstanceOf(AIError.Network)
   expect(error.message).toBe(reason.message)
   expect(error.cause).toBe(enriched)
   expect(enriched.cause).toBe(cause)
@@ -406,14 +396,18 @@ test("AI error reason enrichment preserves non-enumerable diagnostics", () => {
 })
 
 test("AI errors support reason-specific handlers", async () => {
-  const limited = new AIError({ reason: new RateLimitError({ message: "Slow down", retryAfterMs: 2000 }) })
-  const invalid = new AIError({ reason: new InvalidRequestError({ message: "Invalid request", parameter: "model" }) })
+  const limited = new AIError({ reason: new AIError.RateLimit({ message: "Slow down", retryAfterMs: 2000 }) })
+  const invalid = new AIError({
+    reason: new AIError.InvalidRequest({ message: "Invalid request", parameter: "model" }),
+  })
+  const overflow = new AIError({ reason: new AIError.ContextOverflow({ message: "Too long" }) })
+  const timeout = new AIError({ reason: new AIError.Timeout({ message: "Timed out", scope: "headers" }) })
   expect(
     await Effect.runPromise(
       Effect.fail(limited).pipe(
         Effect.catchReason("AI.Error", "RateLimit", (reason) => {
           expect(reason).toBe(limited.reason)
-          expect(reason).toBeInstanceOf(RateLimitError)
+          expect(reason).toBeInstanceOf(AIError.RateLimit)
           return Effect.succeed(reason.retryAfterMs)
         }),
       ),
@@ -421,16 +415,18 @@ test("AI errors support reason-specific handlers", async () => {
   ).toBe(2000)
   expect(
     await Effect.runPromise(
-      Effect.forEach([limited, invalid], (error) =>
+      Effect.forEach([limited, invalid, overflow, timeout], (error) =>
         Effect.fail(error).pipe(
           Effect.catchReasons("AI.Error", {
             RateLimit: (reason) => Effect.succeed(reason.message),
             InvalidRequest: (reason) => Effect.succeed(reason.parameter),
+            ContextOverflow: (reason) => Effect.succeed(reason.message),
+            Timeout: (reason) => Effect.succeed(reason.scope),
           }),
         ),
       ),
     ),
-  ).toEqual(["Slow down", "model"])
+  ).toEqual(["Slow down", "model", "Too long", "headers"])
 })
 
 test("HTTP error context requires an observed response", () => {

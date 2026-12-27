@@ -1,6 +1,6 @@
 ---
 title: "Providers"
-description: "Connect OpenCode to model providers such as OpenCode Go, ChatGPT, Amazon Bedrock, Google Vertex, GitHub Copilot, and Ollama, or add a custom one."
+description: "Connect OpenCode to model providers such as OpenCode Go, ChatGPT, a Google AI Ultra plan, Amazon Bedrock, Google Vertex, GitHub Copilot, and Ollama, or add a custom one."
 ---
 
 OpenCode includes a provider and model catalog from [models.dev](https://models.dev). For most providers, connect an
@@ -40,15 +40,17 @@ or one of the legacy **Codex** sign-in methods. Usage counts against your plan, 
 
 ### Context limits
 
-By default, OpenCode caps the context window for these sign-ins below each model's real limit. The caps match the
-defaults in Codex, so your plan usage is consumed at a similar rate as it would be in other OpenAI products.
+With a ChatGPT or legacy Codex sign-in, OpenCode follows Codex's default input limits: 272,000 tokens for Astra and models
+before GPT-6.1, and 500,000 for other GPT-6.1 and newer models.
 
-| Model                 | Input limit |
-| --------------------- | ----------- |
-| GPT-6.1 Sol and newer | 500,000     |
-| Older models          | 272,000     |
+Direct OpenAI API keys also use Codex's 500,000-token input window for GPT-6.1 and newer Sol and Terra models.
+OpenAI's long-context API rates still apply above 272,000 input tokens.
 
-To opt out, disable the cap plugin in your config. The `-` prefix turns off a built-in plugin; all other plugins stay
+For other GPT API models and providers such as Zen and OpenRouter, OpenCode caps input at the first context
+length where the provider's catalog prices increase. Models without a recorded price increase, such as GPT-4.1,
+keep their catalog limits. Automatic compaction starts before the input limit to leave room for the next step.
+
+To opt out across providers, disable the cap plugin in your config. The `-` prefix turns off a built-in plugin; all other plugins stay
 enabled.
 
 ```jsonc title="opencode.jsonc"
@@ -76,6 +78,18 @@ as `claude-agent/opus#high`.
 ```
 
 See [Claude Agent](/claude-agent) for details.
+
+## Google
+
+OpenCode supports Gemini models from Google with a Google AI Ultra plan or a Gemini API key. Run `/connect`, pick
+Google AI Ultra plan and choose Sign in with Google (AI Ultra), or pick Gemini API key and paste a key from
+[Google AI Studio](https://aistudio.google.com/apikey).
+
+Signing in with your Google AI Ultra plan is a pilot. It includes a monthly allowance shared across all Gemini models,
+separate from your limits in other Google apps. These requests follow Google's
+[Unpaid Services Terms](https://ai.google.dev/gemini-api/terms#unpaid-services): Google logs prompts, code, tool calls
+and responses to improve its models, including through human review. Use a Gemini API key if you need Google's paid
+data terms. [Learn more](https://ai.dev/connect) about using your plan in other apps.
 
 ## Custom
 
@@ -109,13 +123,14 @@ The `providers` object is keyed by the provider ID used in model references, suc
 | --- | --- |
 | `name` | Display name. |
 | `env` | Ordered environment variable names that can provide the credential. |
-| `package` | Runtime provider package. |
+| `package` | Runtime provider package. Custom providers without one (and no `canonical`) use `@opencode/ai/providers/openai-compatible`. |
 | `canonical` | Built-in provider ID whose catalog defaults this provider inherits. |
 | `compatibility` | API quirks shared by every model of this provider. See [Compatibility](/models#compatibility). |
 | `settings` | Typed OpenCode controls and JSON options passed to the runtime package. |
 | `headers` | String-valued HTTP headers added to requests. |
 | `body` | JSON fields merged into request bodies. |
 | `models` | Models to add or override, keyed by the OpenCode model ID. |
+| `discovery` | Read the models from the gateway's model list. See [Gateway model discovery](#gateway-model-discovery). |
 
 ## Endpoint
 
@@ -318,6 +333,7 @@ ID sent to the provider.
 | `type` | What the model produces: `chat`, `decision`, `image`, `video`, `realtime`, `embedding` or `transcription`. Defaults to `chat`; only chat models are offered for sessions. Realtime models that answer in speech are offered for voice, and set to `disabled: true` they aren't. |
 | `releaseDate` | Release date as `YYYY-MM-DD` or `YYYY-MM`. |
 | `package` | Runtime override for this model. A transcription model names its transcription protocol, such as `@opencode/ai/protocols/openai-transcription`; a realtime model takes none, since voice sessions start through its API. |
+| `realtime` | Voice protocol (`openai-realtime`, `openai-live`, `xai-realtime`, or `gemini-live`), optional supported `transports` (`webrtc`, `websocket`), and optional WebSocket `auth` mode (`ephemeral`, `none`, or `direct`) for custom gateway or local realtime models. |
 | `settings` | Model-level OpenCode controls and package-specific JSON settings. |
 | `headers` | Additional string-valued request headers. |
 | `body` | Additional JSON request body fields. |
@@ -422,16 +438,95 @@ kept.
 }
 ```
 
-Your identity needs one of these roles:
+### Azure for organizations
+
+To set Azure up for everyone, deliver the resource name in managed config (see [Deploy](/enterprise#deploy)). Each
+person then connects Azure in `/connect` with **Microsoft Entra ID (Azure CLI)** or an API key.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "providers": {
+    "azure": { "settings": { "resourceName": "contoso-ai" } },
+  },
+}
+```
+
+Give people one of these roles on the Azure resource:
 
 - **Cognitive Services OpenAI User** for Azure OpenAI models.
 - **Cognitive Services User** for other Foundry models.
 
-If a request uses a token from the wrong tenant, sign in again with the required tenant.
+With read access to the resource too, such as **Reader**, Azure CLI connections list deployments through the Azure
+management API (see [Deployments](#deployments)). To allow only Azure, see
+[Allow only approved providers](/enterprise#allow-only-approved-providers).
 
-```bash
-az login --tenant TENANT_ID
+### Azure with an identity
+
+Optional. Name an [identity](/enterprise#company-sign-in) on `azure`, and requests send its token instead of a key or
+the Azure CLI connection, for example so people sign in with Entra ID without installing the Azure CLI.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "identities": {
+    "contoso": {
+      "type": "oidc",
+      "name": "Contoso",
+      "issuer": "https://login.microsoftonline.com/<tenant-id>/v2.0",
+      "client_id": "<application-id>",
+      "scope": "openid profile email offline_access https://cognitiveservices.azure.com/.default",
+      "callback_port": 51121,
+    },
+  },
+  "providers": {
+    "azure": { "identity": "contoso", "settings": { "resourceName": "contoso-ai" } },
+  },
+}
 ```
+
+In the Microsoft Entra admin center:
+
+1. Register an application for your tenant only. Under **Authentication**, add the **Mobile and desktop
+   applications** platform with `http://127.0.0.1:51121/callback` as a redirect URI, and use the same port as
+   `callback_port`.
+2. Under **API permissions**, add the delegated `user_impersonation` permission of **Azure Cognitive Services**, and
+   grant admin consent.
+3. Use the tenant ID in `issuer`, not `common` or `organizations`: OpenCode checks that tokens come from that issuer.
+
+People still need the [roles above](#azure-for-organizations). An `az` sign-in works as a `command` identity too.
+`--query` turns its output into the `token` and `expires_at` OpenCode reads; without it, OpenCode finds no token.
+
+```jsonc
+{
+  "identities": {
+    "azure": {
+      "type": "command",
+      "name": "Azure CLI",
+      "command": [
+        "az",
+        "account",
+        "get-access-token",
+        "--scope",
+        "https://cognitiveservices.azure.com/.default",
+        "--query",
+        "{token:accessToken,expires_at:expires_on}",
+        "--output",
+        "json",
+      ],
+    },
+  },
+  "providers": {
+    "azure": { "identity": "azure", "settings": { "resourceName": "contoso-ai" } },
+  },
+}
+```
+
+- With an identity, OpenCode doesn't list your deployments. The Azure catalog shows, and each model uses the deployment
+  of the same name; map other deployments under `models` (see [Deployments](#deployments)).
+- Tested: OpenCode's tests check that the identity's token reaches Azure OpenAI's Responses and Chat Completions APIs
+  and Claude in Foundry, with no API key, even when an Azure CLI connection is saved.
+- Not tested yet: the Entra app registration and the `az` command above against Azure itself, and whether Claude in
+  Foundry accepts a token for `https://cognitiveservices.azure.com/.default`. The Azure CLI connection asks
+  `https://ai.azure.com/.default` for Claude.
 
 ## Bedrock
 
@@ -506,7 +601,7 @@ gcloud auth application-default login
 
 OpenCode also resolves the project from `GOOGLE_VERTEX_PROJECT`, `GOOGLE_CLOUD_PROJECT`, `GCP_PROJECT`, or
 `GCLOUD_PROJECT`, in that order. It resolves the location from `GOOGLE_VERTEX_LOCATION`, `GOOGLE_CLOUD_LOCATION`, or
-`VERTEX_LOCATION`, and defaults to `us-central1`.
+`VERTEX_LOCATION`, and defaults to `global`, which serves the most models.
 
 ```bash
 GOOGLE_CLOUD_PROJECT=my-project GOOGLE_VERTEX_LOCATION=europe-west4 opencode --standalone
@@ -523,6 +618,78 @@ opencode --standalone
 
 Use the single `google-vertex` provider ID for Gemini, Anthropic, and OpenAI-compatible Vertex catalog models. The old
 `google-vertex-anthropic` provider ID is unavailable in V2.
+
+### Vertex for organizations
+
+To set Vertex up for everyone, deliver the project and location in managed config (see [Deploy](/enterprise#deploy)).
+Each person then creates ADC with `gcloud auth application-default login`.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "providers": {
+    "google-vertex": { "settings": { "project": "acme-ai", "location": "global" } },
+  },
+}
+```
+
+Give people **Vertex AI User** (`roles/aiplatform.user`) on the project.
+
+With Workforce Identity Federation, people sign in to Google Cloud with your identity provider, such as Okta or Entra
+ID, through `gcloud`. Deliver the login configuration with MDM, then each person runs:
+
+```bash
+gcloud iam workforce-pools create-login-config \
+  locations/global/workforcePools/<pool>/providers/<provider> --output-file=login.json
+gcloud auth application-default login --login-config=login.json
+```
+
+### Vertex with an identity
+
+Optional. Name an [identity](/enterprise#company-sign-in) on `google-vertex`, and requests send its token instead of
+ADC, for example so people sign in without installing `gcloud`. Vertex takes Google OAuth access tokens, so a Google
+identity uses `token: "access"`.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "identities": {
+    "google": {
+      "type": "oidc",
+      "name": "Acme Google",
+      "issuer": "https://accounts.google.com",
+      "client_id": "<client-id>.apps.googleusercontent.com",
+      "client_secret": "<client-secret>",
+      "scope": "openid email https://www.googleapis.com/auth/cloud-platform",
+      "token": "access",
+    },
+  },
+  "providers": {
+    "google-vertex": { "identity": "google", "settings": { "project": "acme-ai", "location": "global" } },
+  },
+}
+```
+
+In the Google Cloud console:
+
+1. Under **Google Auth Platform**, set the audience to **Internal**, so only your organization signs in and Google
+   doesn't review the app. This needs Google Workspace or Cloud Identity.
+2. Create a client of type **Desktop app**. Google requires its client secret even though it isn't secret in a desktop
+   app.
+
+People still need the Vertex AI User role. OpenCode asks Google for a refresh token, so people sign in again only when
+Google asks them to. A `gcloud` sign-in works as a `command` identity too:
+
+```jsonc
+{
+  "identities": {
+    "gcloud": { "type": "command", "name": "Google Cloud", "command": ["gcloud", "auth", "print-access-token"] },
+  },
+}
+```
+
+- Tested: OpenCode's tests check that the identity's token reaches Gemini and Claude on Vertex instead of ADC, and that
+  `{identity:<id>}` in an `Authorization` header does too.
+- Not tested yet: the OAuth client, the `gcloud` commands, and Workforce Identity Federation above against Google
+  Cloud itself.
 
 ## Copilot
 
@@ -545,6 +712,45 @@ company.ghe.com
 The connected account needs Copilot Chat access. If GitHub reports no entitlement, sign up for Copilot Free or ask the
 organization to assign a Copilot seat, then connect again. OpenCode fetches the account's current model list after login
 and whenever the active Copilot account changes.
+
+## Kong AI Gateway
+
+Point OpenCode at a Kong route that runs the [AI Proxy](https://developer.konghq.com/plugins/ai-proxy/) or AI Proxy
+Advanced plugin in its default OpenAI format. Use the route's URL as Kong serves it, without `/chat/completions`. Run
+`/connect`, select Kong AI Gateway, and enter the route URL and your key; the URL is skipped when config or
+`KONG_BASE_URL` sets it. You can also provide `KONG_API_KEY` to the OpenCode server. The key goes in the `apikey` header
+that Kong's [key-auth](https://developer.konghq.com/plugins/key-auth/) plugin reads by default; for a route whose
+`key_names` name another header, set that header in `headers` instead of saving a key. A `kong` provider that sets its
+own `package`, as one written before Kong support had to, keeps sending its key as `Authorization: Bearer`.
+
+Kong has no endpoint that lists models. When a route answers `GET <route>/models` with an OpenAI model list, as Kong's
+guides set up for clients that need one, OpenCode adds those models and refreshes them every 10 minutes. Otherwise list
+the model IDs under `models`. A route that pins one model in AI Proxy takes only that ID. Models that
+models.dev knows, such as `gpt-5.2` or `openai/gpt-5.2`, get its limits, tool and image support and reasoning efforts;
+configured values win.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "kong": {
+      "settings": { "baseURL": "https://kong.example.com/openai" },
+      "models": {
+        "gpt-5.2": {},
+        "coder": { "modelID": "house-coder", "limit": { "context": 128000, "output": 16000 } },
+      },
+    },
+  },
+}
+```
+
+Coding agents send large requests. Raise the AI Proxy plugin's `max_request_body_size` on the route, which defaults to
+8 KB in Kong 3.9; a request over it fails with "request body doesn't contain valid prompts".
+
+Discovery authenticates like chat requests. For a route behind Kong's OpenID Connect plugin, set the provider's
+`identity` to one of your [identities](/enterprise#company-sign-in): `/connect` then offers only its sign-in, and discovery and chat
+send its token. A token in `headers` works too, for example `"Authorization": "Bearer {env:KONG_TOKEN}"`. For Kong
+Konnect's AI Gateway with company sign-in, see [AI gateways](/enterprise#kong-ai-gateway).
 
 ## Ollama
 
@@ -600,6 +806,103 @@ LM Studio discovers language models from `/api/v1/models`. vLLM checks `/health`
 discovery cannot infer tool support, so discovered vLLM models start with tools disabled. For another OpenAI-compatible
 runtime, use the [custom provider](#custom) recipe and list its models explicitly.
 
+## Bifrost
+
+<Callout type="warning">
+  Bifrost support is experimental and may change in any release. It's on in development builds; in releases, turn it on
+  with `"experimental": { "bifrost": true }` or `OPENCODE_FLAGS=bifrost`.
+</Callout>
+
+Run `/connect`, select Bifrost, and enter your [Bifrost](https://docs.getbifrost.ai) gateway's URL, such as
+`http://localhost:8080`, with or without `/v1`, and a [virtual key](https://docs.getbifrost.ai/features/governance/virtual-keys).
+The URL is skipped when config or `BIFROST_BASE_URL` sets it. You can also provide `BIFROST_API_KEY` to the OpenCode
+server, or set them in config, where the URL includes `/v1`. A gateway that doesn't enforce virtual keys works with the
+URL alone.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "experimental": { "bifrost": true },
+  "providers": {
+    "bifrost": {
+      "settings": {
+        "baseURL": "https://bifrost.example.com/v1",
+        "apiKey": "{env:BIFROST_API_KEY}",
+      },
+      "headers": { "x-bf-dim-team": "platform" },
+    },
+  },
+}
+```
+
+OpenCode lists the models the virtual key may use from `/v1/models` by Bifrost's ID, such as `bifrost/openai/gpt-5.2`,
+with the context and output limits and prices Bifrost reports, which its budgets use. Tool, image and reasoning support
+come from the same model on models.dev; a model models.dev doesn't know keeps tool calling on, and embedding, image and
+audio models are left out. The list refreshes every 10 minutes and when the key or config changes, and the last list
+stays during an outage. Override a model under `models`; your values win.
+
+The key goes in Bifrost's `x-bf-vk` header, which also takes keys without the `sk-bf-` prefix. Discovery sends the same
+headers as chat requests. A rejected key shows as needing a new key in `/connect`, and Bifrost's refusals, such as a
+model outside the key's allow-list, say what to change. Budget and rate limits come back as Bifrost words them.
+
+Bifrost Enterprise also accepts a token from your identity provider in place of a virtual key. Define the identity under
+`identities` (see [company sign-in](/enterprise#company-sign-in)) and name it as the provider's `identity`: `/connect` then
+offers only its sign-in, discovery and chat send its token as the bearer token, and while it is signed out the discovered
+models are hidden. Open-source Bifrost doesn't validate these tokens.
+
+## Portkey
+
+<Callout type="warning">
+  Portkey support is experimental and may change in any release. It's on in development builds; in releases, turn it on
+  with `"experimental": { "portkey": true }` or `OPENCODE_FLAGS=portkey`.
+</Callout>
+
+Run `/connect`, select Portkey, and enter a Portkey API key. OpenCode lists the models in that workspace's
+[Model Catalog](https://portkey.ai/docs/product/model-catalog) by their full ID, such as `portkey/@openai-prod/gpt-4o`.
+Leave the gateway URL empty for Portkey Cloud, or enter your self-hosted or hybrid gateway's URL, with or without `/v1`.
+You can also provide `PORTKEY_API_KEY` and `PORTKEY_BASE_URL` to the OpenCode server, or set them in config:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "experimental": { "portkey": true },
+  "providers": {
+    "portkey": {
+      "settings": {
+        "baseURL": "https://portkey-gateway.example.com/v1",
+        "apiKey": "{env:PORTKEY_API_KEY}",
+      },
+      "headers": { "x-portkey-config": "pc-team-defaults" },
+    },
+  },
+}
+```
+
+OpenCode sends the key in `x-portkey-api-key` and as a bearer token. Discovery reads `/v1/models` with the same headers as
+chat requests, so a key or JWT set in `headers` works without `/connect`. With a config or `x-portkey-provider` header,
+Portkey [lists](https://portkey.ai/docs/api-reference/inference-api/models/models) that provider's own models instead;
+add `"x-portkey-fetch-integrated-models": "true"` to keep the catalog's. The key needs the `models.list` or
+`completions.write` scope. A rejected key shows as needing a new key in `/connect`.
+
+Portkey Enterprise also accepts a JWT from your identity provider as the key. Define the identity under `identities`
+(see [company sign-in](/enterprise#company-sign-in)), name it as the provider's `identity`, and put its token in Portkey's header, as below.
+Without the header, the token goes as the bearer token, which Portkey reads too. Discovery and chat send the same token,
+`/connect` offers only **Sign in with** that identity, and while it is signed out the discovered models are hidden.
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
+  },
+}
+```
+
+Portkey's list has no limits, capabilities or prices, so OpenCode takes them from the same model on models.dev, and leaves
+out the embedding, image and audio models it knows of. A model models.dev doesn't know keeps tool calling on, takes text
+only, and uses the default limits. Claude models get Anthropic prompt-cache breakpoints. The list refreshes every 10
+minutes and when the key or config changes, and the last list stays during an outage. Override a model under `models`;
+your values win and the rest comes from discovery.
+
 ## Gateways
 
 OpenRouter uses its native runtime and catalog. Provide `OPENROUTER_API_KEY` to the OpenCode server or connect an
@@ -653,6 +956,159 @@ The configuration key becomes the provider prefix and each `models` key becomes 
 }
 ```
 
+### Gateway model discovery
+
+Instead of listing each model, a custom provider can read them from its gateway with `discovery`. `format` says what
+the gateway answers. Without `path`, the list is read next to the base URL, here
+`https://gateway.example.com/v1/models`:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "company": {
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": { "baseURL": "https://gateway.example.com/v1" },
+      "identity": "acme",
+      "discovery": { "format": "openai" },
+    },
+  },
+}
+```
+
+| `format` | Reads | Default `path` |
+| --- | --- | --- |
+| `openai` | Model IDs from an OpenAI-style list, following `has_more` and `last_id`. | The base URL's path and `/models` |
+| `openrouter` | Also context and output limits, input modalities, tool and reasoning support, and prices, as OpenRouter and Bifrost list them. | The base URL's path and `/models` |
+| `litellm` | LiteLLM's model info, or its plain list when the key can't read model info. | The base URL's path without `/v1`, and `/v1/model/info` |
+
+`path` is the URL path on the base URL's host, not appended to the base URL. It can't point at another host. With
+`"baseURL": "https://gw.example.com/openai/v1"`:
+
+| `discovery` | Model list |
+| --- | --- |
+| `{ "format": "openai" }` | `https://gw.example.com/openai/v1/models` |
+| `{ "format": "litellm" }` | `https://gw.example.com/openai/v1/model/info` |
+| `{ "format": "openai", "path": "/models" }` | `https://gw.example.com/models` |
+| `{ "format": "openai", "path": "/openai/v1/models" }` | `https://gw.example.com/openai/v1/models`, the same as the default |
+
+Discovery authenticates as chat does: the [identity](/enterprise#company-sign-in)'s token, else the key saved in
+`/connect`, the provider's `env` variables or `settings.apiKey`, with the provider's `headers`. What the gateway
+doesn't report comes from the same model on models.dev, looked up by its ID with or without a `provider/` prefix.
+models.dev's embedding and other non-chat models are left out, and so are its prices, since the gateway may charge
+differently. A model nobody describes keeps tool calling on and takes text only. Your `models` entries win over
+discovered values.
+
+The list refreshes every 10 minutes and when the config, key or sign-in changes, and stays as it was while the gateway is
+down. A key the gateway refuses shows as needing a new one in `/connect`, and its discovered models are hidden until a
+new key works. While the identity is signed out, the discovered models are hidden and configured ones stay. The
+`litellm`, `kong`, `portkey` and `bifrost` providers discover their models themselves and ignore `discovery`.
+
+## LiteLLM
+
+For a team, put the proxy's URL in the [system config](/config#locations) on every machine. Add
+[policies](/policies#providers) if LiteLLM should be the only provider:
+
+```jsonc title="/Library/Application Support/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "litellm": { "settings": { "baseURL": "https://ai.company.example" } },
+  },
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "litellm", "effect": "allow" },
+  ],
+}
+```
+
+Each developer then runs `/connect`, selects LiteLLM, and picks **Sign in with LiteLLM**. The browser opens the proxy's
+sign-in page: your identity provider when LiteLLM has SSO set up, otherwise LiteLLM's username and password. After
+signing in, they pick a team and approve. OpenCode lists the models that user and team can use, and renews the
+sign-in by itself, so nobody pastes a key or signs in daily. Removing the connection signs it out on the proxy too.
+
+To use several proxies in the same session, give each proxy a provider ID and set its `canonical` to `litellm`.
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "staging": { "canonical": "litellm", "settings": { "baseURL": "https://staging.example.com" } },
+    "production": { "canonical": "litellm", "settings": { "baseURL": "https://production.example.com" } },
+  },
+}
+```
+
+Connect to each provider separately in `/connect`. A model named `coder` on both proxies appears as `staging/coder` and `production/coder`. Signing out of either provider leaves the other connected.
+
+To have people sign in with your company's identity provider instead, through LiteLLM's JWT auth, see
+[AI gateways](/enterprise#litellm).
+
+Browser sign-in needs LiteLLM v1.99.0 or later. See LiteLLM's
+[CLI sign-in](https://docs.litellm.ai/docs/proxy/cli_sso#browser-sign-in-with-pkce) docs for the proxy side, including
+how long a sign-in's key lasts. LiteLLM's [SSO](https://docs.litellm.ai/docs/proxy/admin_ui_sso) is free for up to
+5 users and needs a LiteLLM Enterprise license beyond that.
+
+Without the system config, `/connect` asks for the proxy URL first. For a single machine, CI or an older proxy, pick
+**LiteLLM API key** instead and enter a LiteLLM key; a virtual key lists only the models it can call. You can also
+provide `LITELLM_API_KEY` (or `LITELLM_PROXY_API_KEY`) and `LITELLM_BASE_URL` (or `LITELLM_PROXY_URL`) to the
+OpenCode server, or set them in config. The URL works with or without `/v1`. Discovery authenticates like chat
+requests do: with the sign-in or a saved key, the provider's `env` variables or `settings.apiKey`, plus any `headers`
+set on the provider.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "litellm": {
+      "settings": {
+        "baseURL": "https://litellm.example.com",
+        "apiKey": "{env:LITELLM_API_KEY}",
+      },
+    },
+  },
+}
+```
+
+OpenCode reads the proxy's `/v1/model/info` and adds its chat models with their context and output limits, tool calling,
+image and PDF input, reasoning efforts, and prices. Embedding, image, audio and other non-chat models are left out. What
+LiteLLM doesn't report comes from the same model on models.dev, looked up by the model's exposed or upstream ID, without
+copying models.dev's prices. Tools and images stay off only when neither describes the model. Claude models get Anthropic
+prompt-cache breakpoints. When a model name has several deployments, OpenCode uses the smallest limits among them. A key
+that may not read model info falls back to `/v1/models`, which gives limits but no capabilities, so models you list under
+`models` keep their own. Without a cache price, cached tokens are priced as input. The list refreshes every 10 minutes and
+when the key or config changes, and the last list stays during an outage.
+
+Reasoning efforts come from the model's metadata. When the model's deployments declare `reasoning_effort_levels`,
+OpenCode offers exactly those, in order, and they win over models.dev, so a proxy advertising `off`, `low`, `high`,
+`xhigh` gets those four rather than a generic `low`, `medium` and `high`.
+
+- When the deployments of one model name disagree, only the levels all of them declare are offered. If only some
+  deployments declare levels, the model offers no effort variants at all, neither models.dev's nor the generic low,
+  medium and high.
+- An empty list offers no effort variants either. Without declared levels, models.dev's efforts apply when it knows
+  the model, and otherwise the generic low, medium and high remain.
+- The model takes `default_reasoning_effort` as its default effort only when every deployment names the same effort
+  among the offered variants, models.dev's and the generic ladder included. The per-deployment `reasoning_effort` in
+  `litellm_params` is not part of this endpoint's answer.
+- A selected variant, or `settings.reasoningEffort` under the model in config, overrides that default.
+- The separate `reasoning_modes` metadata is a different dimension and never becomes an effort choice.
+
+Override a discovered model under `models`; your values win and the rest comes from LiteLLM and models.dev. LiteLLM reports no type
+for some image models, so disable one that shows up as a chat model:
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "litellm": {
+      "models": {
+        "qwen-coder": { "capabilities": { "tools": true }, "limit": { "context": 32768 } },
+        "dall-e": { "disabled": true },
+      },
+    },
+  },
+}
+```
+
 ## Errors
 
 Provider and model errors usually identify the failed stage. Check the server process environment and the exact model
@@ -667,6 +1123,7 @@ ID before changing packages.
 | Vertex does not appear | Set a resolvable project in provider settings or a supported project variable. ADC alone does not activate the provider. |
 | Bedrock does not appear | Provide a profile or another supported AWS credential-chain input. `AWS_REGION` by itself only selects a region. |
 | Ollama has no models | Confirm the server exposes `/api/tags` and `/api/show` at the path derived from `baseURL`, and that `/api/show` reports the `completion` capability. |
+| `Your Google account doesn't have an eligible Google AI Ultra plan` | Sign in with the Google Account that has the plan, or check it at [ai.dev/ultra](https://ai.dev/ultra). |
 | Copilot has no models | Confirm the active OAuth account has Copilot Chat access. A failed model sync is logged as `failed to sync GitHub Copilot models`. |
 | `Claude Code is not installed` | Install Claude Code, or set `OPENCODE_CLAUDE_PATH` to its path. |
 | `Claude Code is not logged in` | Run `claude auth login`, then connect Claude Agent again. With `configDir`, run the command the error shows for that folder. |

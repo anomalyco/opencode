@@ -14,6 +14,7 @@ import { Bus } from "./bus.js"
 import { Watcher } from "./filesystem/watcher.js"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
+import { EnvironmentHost } from "./environment/host.js"
 import { Location } from "./location.js"
 import { AbsolutePath } from "./schema.js"
 import { ConfigVariable } from "./config/variable.js"
@@ -26,6 +27,7 @@ import { Connection } from "@opencode/schema/connection"
 import { WellKnown } from "./wellknown.js"
 import { AppProcess } from "@opencode/util/process"
 import { ChildProcess } from "effect/process"
+import { ConfigHost } from "#config-host"
 
 const decodeOptions = { errors: "all", onExcessProperty: "ignore" } as const
 const decodeInfo = Schema.decodeUnknownOption(Info, decodeOptions)
@@ -145,6 +147,7 @@ export const layer = (options?: Options) =>
     Service,
     Effect.gen(function* () {
       const fs = yield* FSUtil.Service
+      const host = yield* EnvironmentHost.Service
       const location = yield* Location.Service
       const watcher = yield* Watcher.Service
       const bus = yield* Bus.Service
@@ -194,14 +197,22 @@ export const layer = (options?: Options) =>
         })
       })
 
+      const loadDocument = Effect.fnUntraced(function* (
+        substitute: Parameters<typeof ConfigVariable.substitute>[0],
+        path?: AbsolutePath,
+      ) {
+        const text = yield* ConfigVariable.substitute(substitute)
+        const source = substitute.type === "path" ? substitute.path : substitute.source
+        const info = yield* parseInfo(text, source)
+        if (!info) return
+        return new Document({ type: "document", ...(path ? { path } : {}), info })
+      })
+
       const loadFile = Effect.fnUntraced(function* (filepath: string, references: Set<string>) {
         const text = yield* fs.readFileStringSafe(filepath)
         if (text === undefined) return
         references.add(filepath)
-        const substituted = yield* ConfigVariable.substitute({ type: "path", path: filepath, text, references })
-        const info = yield* parseInfo(substituted, filepath)
-        if (!info) return
-        return new Document({ type: "document", path: AbsolutePath.make(filepath), info })
+        return yield* loadDocument({ type: "path", path: filepath, text, references }, AbsolutePath.make(filepath))
       })
 
       const loadWellknownEntry = Effect.fnUntraced(function* (entry: WellKnown.Entry, references: Set<string>) {
@@ -221,7 +232,7 @@ export const layer = (options?: Options) =>
             ),
           )
         return yield* Effect.forEach(configs, (config) =>
-          ConfigVariable.substitute({
+          loadDocument({
             type: "virtual",
             source: entry.origin,
             dir: entry.origin,
@@ -229,12 +240,11 @@ export const layer = (options?: Options) =>
             env: variables,
             references,
           }).pipe(
-            Effect.flatMap((text) => parseInfo(text, entry.origin)),
-            Effect.map((info) =>
-              info
+            Effect.map((document) =>
+              document
                 ? new ConfigIntegration.WellKnownDocument({
                     type: "document",
-                    info,
+                    info: document.info,
                     integrationID: entry.integrationID,
                   })
                 : undefined,
@@ -280,7 +290,7 @@ export const layer = (options?: Options) =>
         references: Set<string>,
       ) {
         const result = yield* processes
-          .run(ChildProcess.make("plutil", ["-convert", "json", "-o", "-", plist], { stdin: "ignore" }), {
+          .run(ChildProcess.make("/usr/bin/plutil", ["-convert", "json", "-o", "-", plist], { stdin: "ignore" }), {
             timeout: "10 seconds",
           })
           .pipe(Effect.flatMap(AppProcess.requireSuccess), Effect.option)
@@ -289,15 +299,37 @@ export const layer = (options?: Options) =>
           return []
         }
         references.add(plist)
-        const text = yield* ConfigVariable.substitute({
+        const document = yield* loadDocument(
+          {
+            type: "virtual",
+            source: plist,
+            dir: path.dirname(plist),
+            text: ConfigDiscovery.stripPreferenceMetadata(result.value.stdout.toString()),
+            references,
+          },
+          plist,
+        )
+        return document ? [document] : []
+      })
+
+      const loadRegistry = Effect.fn("Config.loadRegistry")(function* (references: Set<string>) {
+        const value = yield* Effect.tryPromise({ try: () => ConfigHost.registryConfig(), catch: String }).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("failed to read managed registry config", {
+              source: ConfigDiscovery.registryKey,
+              error,
+            }).pipe(Effect.as(undefined)),
+          ),
+        )
+        if (value === undefined) return []
+        const document = yield* loadDocument({
           type: "virtual",
-          source: plist,
-          dir: path.dirname(plist),
-          text: ConfigDiscovery.stripPreferenceMetadata(result.value.stdout.toString()),
+          source: ConfigDiscovery.registryKey,
+          dir: ConfigDiscovery.systemDirectory(),
+          text: value,
           references,
         })
-        const info = yield* parseInfo(text, plist)
-        return info ? [new Document({ type: "document", path: plist, info })] : []
+        return document ? [document] : []
       })
 
       const loadDirectory = Effect.fnUntraced(function* (directory: AbsolutePath, references: Set<string>) {
@@ -324,26 +356,26 @@ export const layer = (options?: Options) =>
           : []
         const content =
           options?.content !== undefined
-            ? yield* ConfigVariable.substitute({
+            ? yield* loadDocument({
                 type: "virtual",
                 source: "OPENCODE_CONFIG_CONTENT",
                 dir: location.directory,
                 text: options.content,
                 references,
               }).pipe(
-                Effect.flatMap((text) => parseInfo(text, "OPENCODE_CONFIG_CONTENT")),
-                Effect.map((info) => (info ? [new Document({ type: "document", info })] : [])),
+                Effect.map((document) => (document ? [document] : [])),
                 Effect.orDie,
               )
             : []
 
         // Managed settings load last so they override everything, and MDM
-        // preferences outrank the system directory as in V1. Policies evaluate
-        // in reverse load order, so managed policies split off and load first
-        // to keep final file-based authority.
+        // preferences and Group Policy outrank the system directory as in V1.
+        // Policies evaluate in reverse load order, so managed policies split
+        // off and load first to keep final file-based authority.
         const managed = [
           ...(sources.system?.present ? yield* loadDirectory(sources.system.path, references).pipe(Effect.orDie) : []),
           ...(sources.preferences ? yield* loadPreferences(sources.preferences, references).pipe(Effect.orDie) : []),
+          ...(sources.registry ? yield* loadRegistry(references).pipe(Effect.orDie) : []),
         ]
         const managedPolicies = managed
           .flatMap((entry) =>
@@ -434,6 +466,12 @@ export const layer = (options?: Options) =>
       const requestReload = PubSub.publish(reloads, undefined).pipe(Effect.asVoid)
       const watched = yield* FiberMap.make<string>()
       const reconcile = Effect.fn("Config.reconcileWatches")(function* (sources: ConfigDiscovery.Sources) {
+        // Config.node builds concurrently with FileSystem.node; skip watching ancestor/global roots when a local
+        // location directory is missing so failed Location boots do not subscribe before FileSystem rejects them.
+        if (location.workspaceID === undefined && host.available && !(yield* fs.isDir(location.directory))) {
+          yield* FiberMap.clear(watched)
+          return
+        }
         const plan = ConfigWatch.plan(sources)
         for (const key of Array.from(watched, ([key]) => key)) {
           if (!plan.has(key)) yield* FiberMap.remove(watched, key)
@@ -600,6 +638,7 @@ export function configured(options?: Options) {
     deps: [
       Watcher.node,
       Bus.node,
+      EnvironmentHost.node,
       FSUtil.node,
       Global.node,
       Location.node,
@@ -615,27 +654,84 @@ export const node = configured()
 
 function applyPatch(text: string, patch: Patch) {
   const withShell = patch.shell !== undefined ? editConfigJson(text, ["shell"], patch.shell ?? undefined) : text
-  if (patch.agents?.title?.model === undefined) return withShell
-  return applyTitleModelPatch(withShell, patch.agents.title.model)
+  const withAgents = patch.agents
+    ? Object.entries(patch.agents).reduce(
+        (current, [id, agent]) =>
+          agent.model === undefined ? current : applyAgentModelPatch(current, id, agent.model),
+        withShell,
+      )
+    : withShell
+  if (patch.experimental?.mcp_apps === undefined) return withAgents
+  return editConfigJson(withAgents, ["experimental", "mcp_apps"], patch.experimental.mcp_apps ?? undefined)
 }
 
-function applyTitleModelPatch(text: string, model: string | null) {
-  if (model !== null) return editConfigJson(text, ["agents", "title", "model"], model)
+function applyAgentModelPatch(text: string, id: string, model: string | null) {
   const parsed: unknown = parse(text, [], { allowTrailingComma: true })
-  if (!isRecord(parsed)) return text
-  const nativeTitle = isRecord(parsed.agents) && isRecord(parsed.agents.title) ? parsed.agents.title : undefined
+  if (!isRecord(parsed)) return model !== null ? editConfigJson(text, ["agents", id, "model"], model) : text
+  const nativeAgent = ownRecord(parsed.agents, id)
+  const legacyRoots = legacyAgentRoots(parsed, id)
+
+  // Edit legacy V1 `agent.<id>` / `mode.<id>` entries in place when no native `agents.<id>` exists,
+  // avoiding a duplicate native block that would silently shadow later edits to the legacy entry.
+  if (!nativeAgent && legacyRoots.length > 0) {
+    if (model !== null) {
+      const target = legacyRoots[0]!
+      const entry = ownRecord(parsed[target], id)!
+      const [base, variant] = splitModelVariant(model)
+      const withModel = editConfigJson(text, [target, id, "model"], base)
+      if (variant) return editConfigJson(withModel, [target, id, "variant"], variant)
+      return Object.hasOwn(entry, "variant") ? editConfigJson(withModel, [target, id, "variant"], undefined) : withModel
+    }
+
+    const cleared = legacyRoots.reduce((current, root) => {
+      const entry = ownRecord(parsed[root], id)
+      const withoutModel =
+        entry && Object.hasOwn(entry, "model") ? editConfigJson(current, [root, id, "model"], undefined) : current
+      const withoutVariant =
+        entry && Object.hasOwn(entry, "variant")
+          ? editConfigJson(withoutModel, [root, id, "variant"], undefined)
+          : withoutModel
+      return pruneEmptyObjectPath(withoutVariant, [root, id])
+    }, text)
+    if (id === "title" && typeof parsed.small_model === "string")
+      return editConfigJson(cleared, ["agents", "title"], {})
+    return cleared
+  }
+
+  if (model !== null) return editConfigJson(text, ["agents", id, "model"], model)
+
   const withoutModel =
-    nativeTitle && "model" in nativeTitle ? editConfigJson(text, ["agents", "title", "model"], undefined) : text
-  // Keep an explicit empty native `agents.title` when legacy V1 keys exist so ConfigNormalize clears
-  // the title model without deleting `small_model` or `agent.title.model` for V1 installs.
-  if (hasLegacyTitleModel(parsed))
-    return nativeTitle ? withoutModel : editConfigJson(withoutModel, ["agents", "title"], {})
-  return nativeTitle ? pruneEmptyObjectPath(withoutModel, ["agents", "title"]) : withoutModel
+    nativeAgent && Object.hasOwn(nativeAgent, "model") ? editConfigJson(text, ["agents", id, "model"], undefined) : text
+  // Keep an explicit native `agents.<id>` when legacy V1 keys still supply a model (such as `small_model`
+  // for `title`, or a legacy block alongside a native one) without deleting the legacy keys.
+  if (hasLegacyAgentModel(parsed, id))
+    return nativeAgent ? withoutModel : editConfigJson(withoutModel, ["agents", id], {})
+  return nativeAgent ? pruneEmptyObjectPath(withoutModel, ["agents", id]) : withoutModel
 }
 
-function hasLegacyTitleModel(parsed: Record<string, unknown>) {
-  if (typeof parsed.small_model === "string") return true
-  return isRecord(parsed.agent) && isRecord(parsed.agent.title) && parsed.agent.title.model !== undefined
+function ownRecord(parent: unknown, key: string) {
+  if (!isRecord(parent) || !Object.hasOwn(parent, key)) return undefined
+  const value = parent[key]
+  return isRecord(value) ? value : undefined
+}
+
+function legacyAgentRoots(parsed: Record<string, unknown>, id: string): readonly ("mode" | "agent")[] {
+  // `mode` outranks `agent` in ConfigNormalize, so list it first.
+  const roots: ("mode" | "agent")[] = []
+  if (ownRecord(parsed.mode, id)) roots.push("mode")
+  if (ownRecord(parsed.agent, id)) roots.push("agent")
+  return roots
+}
+
+function hasLegacyAgentModel(parsed: Record<string, unknown>, id: string) {
+  if (id === "title" && typeof parsed.small_model === "string") return true
+  return legacyAgentRoots(parsed, id).some((root) => ownRecord(parsed[root], id)?.model !== undefined)
+}
+
+function splitModelVariant(model: string): readonly [string, string | undefined] {
+  const hash = model.indexOf("#")
+  if (hash === -1) return [model, undefined]
+  return [model.slice(0, hash), model.slice(hash + 1) || undefined]
 }
 
 function pruneEmptyObjectPath(text: string, [rootKey, childKey]: readonly [string, string]) {
@@ -651,5 +747,15 @@ function pruneEmptyObjectPath(text: string, [rootKey, childKey]: readonly [strin
 }
 
 function editConfigJson(text: string, jsonPath: string[], value: unknown) {
+  if (value === undefined && !hasConfigPath(text, jsonPath)) return text
   return applyEdits(text, modify(text, jsonPath, value, { formattingOptions: { tabSize: 2, insertSpaces: true } }))
+}
+
+function hasConfigPath(text: string, jsonPath: string[]) {
+  let current: unknown = parse(text, [], { allowTrailingComma: true })
+  for (const segment of jsonPath) {
+    if (!isRecord(current) || !Object.hasOwn(current, segment)) return false
+    current = current[segment]
+  }
+  return true
 }

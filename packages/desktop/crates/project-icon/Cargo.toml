@@ -1,0 +1,18 @@
+[package]
+name = "project-icon"
+version = "0.0.1"
+description = "Procedural CPU-shaded project icons and custom icon loader for Rune apps"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+opencode-kit = { path = "../opencode-kit" }
+rune.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rune = { workspace = true, features = ["bmp", "gif", "icc", "ico", "jpeg", "png", "svg", "webp"] }
+rune-jpeg.workspace = true
+
+[lints]
+workspace = true

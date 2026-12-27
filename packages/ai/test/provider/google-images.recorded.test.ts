@@ -28,7 +28,7 @@ describe("Google Images recorded", () => {
       expect(response.images).toHaveLength(1)
       expect(response.images[0].mediaType).toMatch(/^image\//)
       expect(response.usage?.image?.output?.tokens).toBeGreaterThan(0)
-      expect((yield* response.images[0].bytes()).length).toBeGreaterThan(0)
+      expect((yield* ai.bytes(response.images[0])).length).toBeGreaterThan(0)
     }),
   )
 
@@ -48,7 +48,7 @@ describe("Google Images recorded", () => {
       })
 
       expect(response.images[0].mediaType).toBe("image/jpeg")
-      expect(dimensions(yield* response.images[0].bytes())).toEqual({ width: 1024, height: 1024 })
+      expect(dimensions(yield* ai.bytes(response.images[0]))).toEqual({ width: 1024, height: 1024 })
     }),
   )
 })

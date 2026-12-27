@@ -5,7 +5,6 @@ import { OpenResponses } from "../protocols/open-responses.js"
 import { ProviderShared } from "../protocols/shared.js"
 import { Provider } from "../provider.js"
 import { Protocol } from "../route/protocol.js"
-import { HttpTransport } from "../route/transport/http.js"
 import type { LLMRequest } from "../schema/index.js"
 
 export type ReasoningEffort = "low" | "high" | "max" | (string & {})
@@ -34,15 +33,13 @@ const ChatOptions = Schema.Struct({
 
 export type ChatOptionsInput = typeof ChatOptions.Encoded
 
-const chatProtocol = Protocol.make({
+const chatProtocol = Protocol.extend(OpenAIChat.protocol, {
   id: "moonshot-chat",
-  body: {
-    from: Effect.fn("Moonshot.chatFromRequest")(function* (request: LLMRequest) {
-      const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(ChatOptions))(request.native ?? {})
-      return { ...(yield* OpenAIChat.protocol.body.from(request)), thinking: options.thinking }
-    }),
-  },
-  stream: OpenAIChat.protocol.stream,
+  nativeKeys: Object.keys(ChatOptions.fields),
+  from: Effect.fn("Moonshot.chatFromRequest")(function* (request: LLMRequest, base) {
+    const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(ChatOptions))(request.native ?? {})
+    return { ...(yield* base(request)), thinking: options.thinking }
+  }),
 })
 
 export const moonshot = Provider.make({
@@ -56,11 +53,7 @@ export const moonshot = Provider.make({
         compatibility: { maxTokensField: "max_tokens", sanitizer: "moonshot", reasoningField: "reasoning_content" },
         capabilities: { tools: { strict: false }, cache: { affinity: true } },
       }),
-      {
-        ...AnthropicMessages.api,
-        headers: undefined,
-        transport: HttpTransport.httpJson({ framing: AnthropicMessages.framing }),
-      }.with<MessagesOptionsInput>({
+      AnthropicMessages.compatibleApi({ headers: undefined }).with<MessagesOptionsInput>({
         baseURL: "https://api.moonshot.ai/anthropic/v1",
         compatibility: { requireSignature: false, sanitizer: "moonshot" },
       }),

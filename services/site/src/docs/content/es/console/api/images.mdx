@@ -1,0 +1,470 @@
+---
+title: "API de imágenes"
+description: "Genera y edita imágenes a través de la inferencia de Console con modelos de OpenAI, Google, xAI y OpenRouter."
+---
+
+Console sirve los modelos de imagen en la API de imágenes nativa de cada proveedor. La generación de imágenes no es un trabajo asíncrono. De forma predeterminada, una solicitud de imagen devuelve una respuesta JSON con los bytes de la imagen en base64. OpenAI puede transmitir en streaming con `stream: true`, y Google con `:streamGenerateContent`; en ambos casos todo llega en esa misma respuesta. La generación de video, en cambio, sí es un trabajo asíncrono, así que empieza por la [API de videos](/console/api/videos) cuando la salida sea un video.
+
+```bash
+curl https://opencode.ai/inference/openai/v1/images/generations \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-image-2.5-sunburst",
+    "prompt": "A red lighthouse on a rock at sunrise",
+    "size": "1024x1024"
+  }'
+```
+
+## Autenticación
+
+Envía una [clave de API personal](/console/api#personal-api-keys) o una [clave de cuenta de servicio](/console/api#service-accounts) como token Bearer. Los modelos de imagen son OpenCode Models de pago y se cobran contra el saldo del espacio de trabajo. Ni una suscripción de Go ni el nivel gratis los cubren.
+
+```text
+Authorization: Bearer oc_sk_...
+```
+
+Google acepta además su propio encabezado `x-goog-api-key` como alternativa. Los ejemplos de esta página usan el encabezado Bearer con todos los proveedores.
+
+## Modelos y endpoints
+
+El [catálogo de modelos](/console/models#image-models) enumera los modelos de imagen y los precios actuales. Cada modelo se ofrece en una única familia de API nativa.
+
+| Familia            | Modelos                                          | Endpoint                                                       |
+| ------------------ | ------------------------------------------------ | -------------------------------------------------------------- |
+| Imágenes de OpenAI | `gpt-image-2.5-sunburst`                         | `POST /inference/openai/v1/images/generations` y `/edits`      |
+| Google Gemini      | `gemini-nano-banana-2.1`, `gemini-nano-banana-3` | `POST /inference/google/v1beta/models/<model>:generateContent` |
+| Imágenes de xAI    | `grok-imagine-image-2.0`                         | `POST /inference/xai/v1/images/generations` y `/edits`         |
+| OpenRouter         | `seedream-5.5`                                   | `POST /inference/openrouter/api/v1/images`                     |
+
+Todas las rutas empiezan por `https://opencode.ai`. Consulta la [lista de modelos actualizada](/console/api/models#inference-model-lists).
+
+## Respuesta en streaming
+
+OpenAI y Google pueden transmitir una respuesta de imagen como Server-Sent Events. La imagen final se cobra una sola vez, y las vistas previas parciales de OpenAI no se cobran.
+
+En OpenAI, define `stream: true` y, si quieres, `partial_images` de 0 a 3. Cada evento lleva bytes en base64, y el evento de finalización lleva el uso.
+
+```bash
+curl -X POST "https://opencode.ai/inference/openai/v1/images/generations" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-image-2.5-sunburst",
+    "prompt": "A paper plane over a blue field",
+    "stream": true,
+    "partial_images": 1
+  }'
+```
+
+```text
+event: image_generation.partial_image
+data: {"type":"image_generation.partial_image","partial_image_index":0,"b64_json":"..."}
+
+event: image_generation.completed
+data: {"type":"image_generation.completed","b64_json":"...","output_format":"png","usage":{"input_tokens":20,"output_tokens":10,"total_tokens":30,"cost":1.00046,"opencode":{"billing_source":"balance","list_cost":1.00046,"tokens":{"input":20,"output":10,"reasoning":0,"cache_read":0,"cache_write_5m":0,"cache_write_1h":0}}}}
+```
+
+Una edición transmite `image_edit.partial_image` y `image_edit.completed` en su lugar.
+
+En Google, llama a `:streamGenerateContent` en la ruta del modelo. Console devuelve las líneas `data:` de SSE con fragmentos de candidatos nativos. Lee los datos en línea y el `usageMetadata` final.
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/models/gemini-nano-banana-3:streamGenerateContent" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "contents": [{ "role": "user", "parts": [{ "text": "A paper-plane icon on a blue background" }] }],
+    "generationConfig": { "responseModalities": ["IMAGE"] }
+  }'
+```
+
+```text
+data: {"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"..."}}]}}]}
+data: {"candidates":[{"finishReason":"STOP","content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"..."}}]}}]}
+data: {"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":1667,"totalTokenCount":1674,"candidatesTokensDetails":[{"modality":"IMAGE","tokenCount":1667}],"cost":0.0500205,"opencode":{"billing_source":"balance","list_cost":0.0500205,"tokens":{"input":7,"output":1667,"reasoning":0,"cache_read":0,"cache_write_5m":0,"cache_write_1h":0}}}}
+```
+
+El evento de finalización o el último fragmento de Google también incluye los campos de facturación descritos en [Facturación](#billing). El `inlineData.mimeType` del fragmento de imagen indica el formato de salida.
+
+## Imágenes de OpenAI
+
+Los modelos de imagen de OpenAI devuelven bytes en `b64_json`. Console nunca devuelve una URL de imagen, así que lee `data[].b64_json` y decodifícalo con el formato que indica la imagen.
+
+### Generar una imagen con OpenAI
+
+```bash
+curl -X POST "https://opencode.ai/inference/openai/v1/images/generations" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-image-2.5-sunburst",
+    "prompt": "A flat illustration of a paper plane over a blue field",
+    "size": "1024x1024",
+    "quality": "medium",
+    "output_format": "png"
+  }'
+```
+
+| Campo                | Obligatorio | Valor                                                                               |
+| -------------------- | ----------- | ----------------------------------------------------------------------------------- |
+| `model`              | Sí          | Un modelo de imagen de OpenAI del catálogo, como `gpt-image-2.5-sunburst`.          |
+| `prompt`             | Sí          | Una descripción no vacía de la imagen.                                              |
+| `n`                  | No          | Un entero positivo. Los modelos de OpenAI suelen devolver una imagen por solicitud. |
+| `size`               | No          | `auto` o un valor exacto `WIDTHxHEIGHT`, como `1024x1024`.                          |
+| `quality`            | No          | `auto`, `low`, `medium` o `high`.                                                   |
+| `background`         | No          | `auto`, `opaque` o `transparent`.                                                   |
+| `output_format`      | No          | `png`, `jpeg` o `webp`.                                                             |
+| `output_compression` | No          | Un nivel de compresión para el formato de salida elegido.                           |
+| `moderation`         | No          | `auto` o `low`.                                                                     |
+
+`response_format` es opcional y solo acepta `"b64_json"`. Una solicitud con `"url"` se rechaza.
+
+```json
+{
+  "created": 1796921949,
+  "size": "1024x1024",
+  "output_format": "png",
+  "data": [{ "b64_json": "iVBORw0KGgo..." }],
+  "usage": {
+    "input_tokens": 12,
+    "output_tokens": 4160,
+    "total_tokens": 4172,
+    "cost": 1.124896,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 1.124896,
+      "tokens": {
+        "input": 12,
+        "output": 4160,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+La respuesta indica el tamaño y el formato con los que se generó la imagen, que pueden diferir de la solicitud cuando `auto` aplica un valor predeterminado.
+
+### Editar una imagen con OpenAI
+
+Las ediciones suben las imágenes de origen como datos de formulario multipart. Envía de 1 a 16 referencias en `image[]`, con como máximo una máscara PNG opcional en `mask`.
+
+```bash
+curl -X POST "https://opencode.ai/inference/openai/v1/images/edits" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -F model=gpt-image-2.5-sunburst \
+  -F "image[]=@living-room.png" \
+  -F "mask=@window-mask.png" \
+  -F prompt="Replace the window with a view of the sea" \
+  -F size=1024x1024
+```
+
+Cada referencia debe ser PNG, JPEG o WebP. La solicitud multipart completa, incluido el overhead, no puede superar los 20 MiB. La máscara debe ser un PNG de menos de 4 MiB y necesita al menos una imagen de referencia. La respuesta es el mismo cuerpo JSON que el de una generación.
+
+## Google Gemini
+
+Los modelos de imagen de Google usan la solicitud y la respuesta nativas `generateContent` de Gemini. Console envía el cuerpo nativo a Google y devuelve los candidatos nativos, con partes de imagen en base64 en línea.
+
+### Generar una imagen con Gemini
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/models/gemini-nano-banana-3:generateContent" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "contents": [{ "role": "user", "parts": [{ "text": "A paper-plane icon on a blue background" }] }],
+    "generationConfig": {
+      "responseModalities": ["IMAGE"],
+      "imageConfig": { "aspectRatio": "16:9", "imageSize": "2K" }
+    }
+  }'
+```
+
+| Campo                                           | Obligatorio | Valor                                                           |
+| ----------------------------------------------- | ----------- | --------------------------------------------------------------- |
+| `contents`                                      | Sí          | Un array no vacío de objetos de contenido de Gemini.            |
+| `contents[].parts[].text`                       | Sí          | El texto del prompt.                                            |
+| `generationConfig.responseModalities`           | No          | Incluye `"IMAGE"` para que el modelo devuelva una imagen.       |
+| `generationConfig.imageConfig.aspectRatio`      | No          | Una relación de aspecto como `"1:1"`, `"16:9"` o `"9:16"`.      |
+| `generationConfig.imageConfig.imageSize`        | No          | Un nivel de tamaño como `"1K"` o `"2K"`.                        |
+| `generationConfig.seed`                         | No          | Una semilla para obtener un resultado repetible.                |
+| `generationConfig.thinkingConfig.thinkingLevel` | No          | `MINIMAL`, `LOW`, `MEDIUM` o `HIGH` cuando el modelo lo admite. |
+
+Los modelos de imagen de Gemini normalmente devuelven una imagen por solicitud, pero Console cobra todas las imágenes devueltas, así que lee todos los candidatos y todas las partes en línea que no sean pensamientos. `n` no es un campo de Gemini; envía otra solicitud para obtener otra imagen.
+
+```json
+{
+  "candidates": [
+    {
+      "finishReason": "STOP",
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "inlineData": {
+              "mimeType": "image/png",
+              "data": "iVBORw0KGgo..."
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 7,
+    "candidatesTokenCount": 1667,
+    "totalTokenCount": 1674,
+    "candidatesTokensDetails": [{ "modality": "IMAGE", "tokenCount": 1667 }],
+    "cost": 0.0500205,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.0500205,
+      "tokens": {
+        "input": 7,
+        "output": 1667,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+Lee todas las partes de imagen finales de `candidates[].content.parts[].inlineData`. Una parte marcada con `thought: true` es un borrador de vista previa y no la imagen final. Un motivo de finalización distinto de `STOP` puede no incluir imagen y traer en su lugar una explicación de texto.
+
+### Editar una imagen con Gemini
+
+Añade la imagen de origen como una parte `inlineData` junto al prompt. Los datos son base64, no una URL de datos. Envía este JSON con un POST a `https://opencode.ai/inference/google/v1beta/models/gemini-nano-banana-3:generateContent` y el mismo encabezado Bearer.
+
+```json
+{
+  "contents": [
+    {
+      "role": "user",
+      "parts": [
+        { "text": "Replace the sky with a sunset" },
+        { "inlineData": { "mimeType": "image/png", "data": "iVBORw0KGgo..." } }
+      ]
+    }
+  ],
+  "generationConfig": { "responseModalities": ["IMAGE"] }
+}
+```
+
+La respuesta tiene la misma forma de candidatos nativos que una generación.
+
+## Imágenes de xAI
+
+Los modelos de xAI responden con JSON de filas en base64, sea cual sea el formato de salida solicitado. Console fija `response_format` en `b64_json`, así que no hay respuesta con URL.
+
+### Generar una imagen con xAI
+
+```bash
+curl -X POST "https://opencode.ai/inference/xai/v1/images/generations" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "grok-imagine-image-2.0",
+    "prompt": "A red paper lantern above a snowy street",
+    "aspect_ratio": "16:9",
+    "resolution": "2k",
+    "quality": "medium"
+  }'
+```
+
+| Campo          | Obligatorio | Valor                                                                                |
+| -------------- | ----------- | ------------------------------------------------------------------------------------ |
+| `model`        | Sí          | Un modelo de imagen de xAI del catálogo.                                             |
+| `prompt`       | Sí          | Una descripción no vacía de la imagen.                                               |
+| `n`            | No          | De 1 a 10 imágenes.                                                                  |
+| `aspect_ratio` | No          | Una relación de aspecto de xAI como `"1:1"`, `"16:9"`, `"9:16"`, `"3:2"` o `"auto"`. |
+| `resolution`   | No          | `1k`, `1.5k` o `2k`.                                                                 |
+| `quality`      | No          | `low`, `medium` o `auto`.                                                            |
+
+```json
+{
+  "data": [
+    {
+      "b64_json": "iVBORw0KGgo...",
+      "mime_type": "image/png",
+      "respect_moderation": true
+    }
+  ],
+  "usage": {
+    "cost_in_usd_ticks": 800000000,
+    "cost": 0.08,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.08,
+      "tokens": { "input": 0, "output": 0, "reasoning": 0, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0 }
+    }
+  }
+}
+```
+
+xAI puede retener una imagen por moderación. Una fila retenida tiene `respect_moderation: false` y ningún byte. Solo se cobran las filas entregadas. `cost_in_usd_ticks` son los metadatos del cargo que notifica xAI, no el importe que cobra Console; los campos `cost` y `opencode` son los campos de facturación de Console.
+
+### Editar una imagen con xAI
+
+Las ediciones de xAI usan un cuerpo JSON. Envía una referencia en `image` o varias en `images`. Una referencia es una URL HTTPS pública o una URL de datos base64.
+
+```bash
+curl -X POST "https://opencode.ai/inference/xai/v1/images/edits" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "grok-imagine-image-2.0",
+    "prompt": "Make the room brighter and remove the chair",
+    "image": { "url": "https://cdn.example.com/room.png" },
+    "resolution": "2k"
+  }'
+```
+
+Una edición acepta de 1 a 5 imágenes de referencia. Las referencias `file_id` se rechazan; envía una URL o una URL de datos. La respuesta coincide con la de una generación.
+
+## Imágenes de OpenRouter
+
+La API de imágenes de OpenRouter genera imágenes Seedream y devuelve filas en base64 en línea. La ruta nativa es `/images` sobre la URL base de OpenRouter. Console también sirve la ruta `/images/generations`, compatible con OpenAI, con el mismo cuerpo.
+
+### Generar una imagen con Seedream
+
+```bash
+curl -X POST "https://opencode.ai/inference/openrouter/api/v1/images" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "seedream-5.5",
+    "prompt": "A paper-cut mountain range at dusk",
+    "resolution": "2K",
+    "aspect_ratio": "16:9",
+    "output_format": "png"
+  }'
+```
+
+| Campo              | Obligatorio | Valor                                                                                     |
+| ------------------ | ----------- | ----------------------------------------------------------------------------------------- |
+| `model`            | Sí          | `seedream-5.5`.                                                                           |
+| `prompt`           | No          | Un prompt, o al menos un elemento de `input_references`.                                  |
+| `input_references` | No          | Hasta 10 elementos `{ "type": "image_url", "image_url": { "url": "..." } }`.              |
+| `resolution`       | No          | `1K`, `1.5K` o `2K`.                                                                      |
+| `aspect_ratio`     | No          | Una relación de aspecto de OpenRouter o Seed como `"1:1"`, `"16:9"`, `"9:16"` o `"auto"`. |
+| `output_format`    | No          | `png` o `jpeg`.                                                                           |
+| `background`       | No          | `auto`, `transparent` o `opaque`.                                                         |
+| `n`                | No          | Debe ser `1`.                                                                             |
+
+```json
+{
+  "created": 1796921949,
+  "data": [{ "b64_json": "iVBORw0KGgo...", "media_type": "image/png" }],
+  "usage": {
+    "prompt_tokens": 12,
+    "completion_tokens": 4096,
+    "total_tokens": 4108,
+    "cost": 0.02,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.02,
+      "tokens": {
+        "input": 12,
+        "output": 4096,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+Una imagen de referencia es una edición, así que envíala como `input_references` en el mismo endpoint. Envía este JSON con un POST a `https://opencode.ai/inference/openrouter/api/v1/images` y el mismo encabezado Bearer.
+
+```json
+{
+  "model": "seedream-5.5",
+  "prompt": "Put the same chair in a brighter room",
+  "input_references": [{ "type": "image_url", "image_url": { "url": "https://cdn.example.com/chair.png" } }]
+}
+```
+
+### Descomponer una imagen de Seedream en capas
+
+Seedream puede devolver una descomposición en capas. Necesita exactamente una referencia de entrada, `n` definido en 1 u omitido, y un recuento `max_images` obligatorio de 2 a 16. Omite `background`; la descomposición en capas no lo acepta. Envía este JSON con un POST a `https://opencode.ai/inference/openrouter/api/v1/images` y el mismo encabezado Bearer.
+
+```json
+{
+  "model": "seedream-5.5",
+  "prompt": "Split the character into reusable layers",
+  "n": 1,
+  "input_references": [{ "type": "image_url", "image_url": { "url": "https://cdn.example.com/character.png" } }],
+  "provider": {
+    "options": {
+      "seed": {
+        "layer_decomposition": true,
+        "layer_decomposition_options": { "max_images": 4 }
+      }
+    }
+  }
+}
+```
+
+Cada fila devuelta tiene `b64_json`, `media_type` y un objeto `layer` con `z_index`, `name` y `background`. `z_index` 0 es la imagen base, y los índices posteriores son capas de primer plano. Una capa también puede incluir `bounding_box`, `description` y `text_recognition` cuando el proveedor los devuelve.
+
+```json
+{
+  "data": [
+    {
+      "b64_json": "iVBORw0KGgo...",
+      "media_type": "image/png",
+      "layer": { "z_index": 0, "name": "background", "background": "opaque" }
+    }
+  ]
+}
+```
+
+Cada capa devuelta se cobra como una imagen.
+
+## Facturación
+
+Los modelos de imagen cobran por imagen completada o por token de imagen. Los campos de facturación están en `usage` para OpenAI, xAI y OpenRouter, y en `usageMetadata` para Gemini. `opencode.tokens` refleja los recuentos de tokens de la misma respuesta. OpenAI suma su cargo por imagen a los cargos por tokens de entrada y salida; el ejemplo de xAI no informa de recuentos de tokens, así que sus contadores son cero. Los recuentos de tokens y los importes son ilustrativos. Consulta [Costo](/console/api/inference#cost).
+
+## Errores
+
+Si falta la credencial, la respuesta es `401`. OpenAI, xAI y OpenRouter usan una estructura de error al estilo de OpenAI.
+
+```json
+{ "error": { "type": "authentication_error", "message": "A credential is required" } }
+```
+
+Google usa la suya.
+
+```json
+{ "error": { "code": 401, "status": "UNAUTHENTICATED", "message": "A credential is required" } }
+```
+
+| Estado | Significado                                                                                      |
+| ------ | ------------------------------------------------------------------------------------------------ |
+| `400`  | El cuerpo o una opción no son válidos, o el modelo no admite la solicitud.                       |
+| `401`  | La clave de API falta, no es válida o ha caducado.                                               |
+| `402`  | El saldo del espacio de trabajo no cubre la solicitud.                                           |
+| `403`  | La clave o el espacio de trabajo no puede usar el modelo, o lo bloqueó la política de contenido. |
+| `410`  | El modelo está obsoleto.                                                                         |
+| `413`  | El cuerpo de la solicitud o la carga de la edición es demasiado grande.                          |
+| `429`  | La solicitud superó un límite de solicitudes o de uso.                                           |
+| `502`  | El proveedor falló o no devolvió ninguna imagen utilizable.                                      |
+| `503`  | La generación de imágenes no está disponible temporalmente.                                      |
+| `504`  | Una solicitud de imagen al proveedor agotó el tiempo de espera.                                  |
+
+Una imagen fallida nunca se cobra. Console no almacena las imágenes generadas; guarda los bytes en base64 de la respuesta.
+
+## Relacionado
+
+- La [Batch API](/console/api/batches#generate-images) genera imágenes a partir de prompts en modelos de imagen compatibles con lotes, a un precio de lote.
+- [`generate_image`](/tools#image-generate) usa un modelo de imagen desde una sesión de OpenCode.
+- La [API de videos](/console/api/videos) crea trabajos de video asíncronos.

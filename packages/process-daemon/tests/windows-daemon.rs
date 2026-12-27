@@ -7,6 +7,7 @@ mod terminal_fixture;
 
 use std::io::Write;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -20,10 +21,10 @@ use opencode_pty::protocol::{
 };
 use opencode_pty::service::{CreatePty, ProcessInfo, ProcessMode, TerminalLifecycle};
 use terminal_fixture::{Command as FixtureCommand, Deadline, Fixture, TempDir};
-use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+use windows_sys::Win32::Foundation::{STATUS_CONTROL_C_EXIT, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{
-    GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-    WaitForSingleObject,
+    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS, GetExitCodeProcess, OpenProcess,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
 
 struct Daemon {
@@ -35,9 +36,13 @@ struct Daemon {
 
 impl Daemon {
     fn start() -> Self {
+        Self::start_with_flags(0)
+    }
+
+    fn start_with_flags(creation_flags: u32) -> Self {
         let root = TempDir::new();
         let directory = root.0.join("runtime");
-        let mut child = spawn(&directory);
+        let mut child = spawn_with_flags(&directory, creation_flags);
         let registration = registration(&mut child, &directory);
         Self {
             child,
@@ -178,15 +183,23 @@ impl Drop for Daemon {
 }
 
 fn spawn(directory: &Path) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_opencode-pty"))
+    spawn_with_flags(directory, 0)
+}
+
+fn spawn_with_flags(directory: &Path, creation_flags: u32) -> Child {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_opencode-pty"));
+    command
         .args(["daemon", "--name"])
         .arg(directory.file_name().unwrap())
         .arg("--runtime-dir")
         .arg(directory.parent().unwrap())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .spawn()
-        .unwrap()
+        .creation_flags(creation_flags);
+    if creation_flags != 0 {
+        command.stderr(Stdio::null());
+    }
+    command.spawn().unwrap()
 }
 
 fn registration(child: &mut Child, directory: &Path) -> Registration {
@@ -700,4 +713,119 @@ fn observer_disconnect_and_control_input_preserve_independent_terminals() {
     assert!(matches!(daemon.request(Request::Shutdown), Response::Ok));
     drop(owner);
     daemon.wait();
+}
+
+const CTRL_C_FIXTURE_ENV: &str = "OPENCODE_PTY_CTRL_C_FIXTURE";
+
+#[test]
+#[ignore = "subprocess fixture, launched inside a ConPTY"]
+fn ctrl_c_child() {
+    // `cargo test -- --include-ignored` runs this entry directly; only the
+    // Ctrl+C regression test sets the marker variable.
+    if std::env::var_os(CTRL_C_FIXTURE_ENV).is_none() {
+        return;
+    }
+    // Leave the inherited console mode and Ctrl+C handler untouched so
+    // `CTRL_C_EVENT` hits Windows' default handler (`STATUS_CONTROL_C_EXIT`).
+    let mut stdout = std::io::stdout().lock();
+    stdout.write_all(b"CTRL_C_READY\r\n").unwrap();
+    stdout.flush().unwrap();
+    drop(stdout);
+    thread::sleep(Duration::from_secs(30));
+}
+
+#[test]
+fn detached_daemon_delivers_ctrl_c_to_pty_child() {
+    let _deadline = Deadline::new();
+    // Node/Bun `detached: true` sets `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`;
+    // also cover a hidden-console launcher (`CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`).
+    for flags in [
+        DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+        CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
+    ] {
+        let mut daemon = Daemon::start_with_flags(flags);
+        let (owner, response) = daemon.own(None);
+        assert!(matches!(response, Response::Owned));
+        let terminal = daemon.create(CreatePty {
+            program: std::env::current_exe()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned(),
+            args: [
+                "--ignored",
+                "--exact",
+                "ctrl_c_child",
+                "--nocapture",
+                "--test-threads=1",
+            ]
+            .map(str::to_owned)
+            .into(),
+            cwd: std::env::current_dir().unwrap(),
+            title: "ctrl-c-fixture".into(),
+            group_id: "ctrl-c-fixture".into(),
+            env: [(CTRL_C_FIXTURE_ENV.into(), "1".into())].into(),
+            cols: 80,
+            rows: 24,
+        });
+        // Capture a stable process handle before sending Ctrl+C.
+        // SAFETY: `terminal.pid` identifies the newly created live PTY child.
+        let process = unsafe {
+            OpenProcess(
+                PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                terminal.pid.unwrap(),
+            )
+        };
+        assert!(!process.is_null());
+        // SAFETY: `OpenProcess` returned a new, non-null owned handle.
+        let process = unsafe { OwnedHandle::from_raw_handle(process) };
+
+        let ready_deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let snapshot = daemon.snapshot(terminal.id);
+            if snapshot.1.contains("CTRL_C_READY") {
+                break;
+            }
+            assert!(
+                Instant::now() < ready_deadline,
+                "missing CTRL_C_READY under flags {flags:#x}: {snapshot:?}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(matches!(
+            daemon.request(Request::Write {
+                id: terminal.id,
+                attachment_id: None,
+                data_base64: base64::engine::general_purpose::STANDARD.encode(b"\x03"),
+            }),
+            Response::Ok
+        ));
+        // SAFETY: `process` is a live owned handle with synchronize and query access.
+        assert_eq!(
+            unsafe { WaitForSingleObject(process.as_raw_handle(), 10_000) },
+            WAIT_OBJECT_0,
+            "PTY child ignored Ctrl+C under daemon creation flags {flags:#x}"
+        );
+        let mut exit_code = 0;
+        // SAFETY: `process` is signaled and permits exit-code queries.
+        assert_ne!(
+            unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut exit_code) },
+            0
+        );
+        assert_eq!(exit_code, STATUS_CONTROL_C_EXIT as u32);
+
+        // Ctrl+C inside the ConPTY must leave the daemon alive and responsive.
+        assert!(matches!(
+            daemon.request(Request::Ping),
+            Response::Pong { .. }
+        ));
+        assert!(matches!(
+            daemon.request(Request::Terminate { id: terminal.id }),
+            Response::Ok
+        ));
+        assert!(matches!(daemon.request(Request::Shutdown), Response::Ok));
+        drop(owner);
+        daemon.wait();
+    }
 }

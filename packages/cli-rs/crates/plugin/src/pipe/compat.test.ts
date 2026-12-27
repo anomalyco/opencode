@@ -178,6 +178,16 @@ test("reads past the host's bound are released, not lost", async () => {
   expect(text(mount.draw())).toBe("n 1")
 })
 
+test("a disposed slot draws a hidden box, which takes no row or gap", () => {
+  const fake = host()
+  const ctx = plugin("t.disposed", fake)
+  const dispose = ctx.ui.slot({ append: "sidebar.content", render: () => h("text", { children: "probe" }) })
+  const mount = view(fake, 0, "a", { session_id: "s1" })
+  expect(text(mount.draw())).toBe("probe")
+  dispose()
+  expect(mount.draw()).toEqual({ type: "box", visible: false })
+})
+
 test("a read the host could not answer rejects its sync", async () => {
   const fake = host((key) => (key === "messages:big" ? "error:the read is 300000 bytes, over 262144" : []))
   const ctx = plugin("t.errors", fake)
@@ -394,6 +404,19 @@ test("a layer's commands without an id keep their names when it mounts again", (
   expect([...fake.commands.keys()].filter((name) => name.startsWith("t.inline.inline-"))).toEqual(first)
   for (const name of first) fake.commands.get(name)!()
   expect(ran).toEqual(["back 2", "j 2", "j again 2"])
+})
+
+test("the client uses the server's status and body even when the message looks like a transport error", async () => {
+  const fake = host()
+  const ctx = plugin("t.errors", fake)
+  const get = () => ctx.client.session.get({ sessionID: "ses_missing" })
+  const body = { _tag: "SessionNotFoundError", sessionID: "ses_missing", message: "Transport: offline" }
+  fake.fetch = async () => ({ Err: body.message, status: 404, body })
+  await expect(get()).rejects.toMatchObject({ name: body._tag, ...body })
+  fake.fetch = async () => ({ Err: body.message })
+  await expect(get()).rejects.toMatchObject({ name: "ClientError", reason: "Transport" })
+  fake.fetch = async () => ({ Err: "UnexpectedStatus: 502: offline" })
+  await expect(get()).rejects.toMatchObject({ name: "ClientError", reason: "UnexpectedStatus", cause: { status: 502 } })
 })
 
 test("client.rpc calls a plugin's own server RPC and hears its events", async () => {

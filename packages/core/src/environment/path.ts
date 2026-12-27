@@ -32,6 +32,18 @@ export class NotAbsolute extends Schema.TaggedError<NotAbsolute>()("Machine.NotA
   }
 }
 
+export class WindowsShareNotAllowed extends Schema.TaggedError<WindowsShareNotAllowed>()(
+  "Machine.WindowsShareNotAllowed",
+  {
+    machine: Environment.ID,
+    text: Schema.String,
+  },
+) {
+  override get message() {
+    return `Windows network shares and device paths are not read on machines: ${JSON.stringify(this.text)}. Write ${this.machine}:C:\\… or ${this.machine}:~/…`
+  }
+}
+
 const isWorkspaceID = Schema.is(Workspace.ID)
 const isMachineName = Schema.is(Machine.Name)
 
@@ -105,6 +117,55 @@ export const typed = Effect.fnUntraced(function* (text: string, has: (id: Enviro
 
 /** An environment path's text: what `parse` reads back. */
 export const format = (environment: Environment.ID, path: string) => `${environment}:${path}`
+
+export interface ResolvePrefixedInput<E = never> {
+  readonly machine: Environment.ID
+  readonly written: string
+  readonly rules: PlatformPath
+  /** Raw typed text used when rejecting Windows network shares or device paths. */
+  readonly text?: string
+  /** Resolves the target environment's home directory when `written` starts with `~` or `~/` (or `~\` on Windows). */
+  readonly home?: Effect.Effect<string | undefined, E>
+  /** Base directory for resolving relative paths when `requireAbsolute` is false. */
+  readonly origin?: string
+  /** Whether `written` (after `~` expansion) must be absolute under `rules`. Defaults to `true`. */
+  readonly requireAbsolute?: boolean
+  /** Reject Windows UNC shares (`\\server\share`) and device paths (`\\.\…`, `\\?\…`). Defaults to `false`. */
+  readonly rejectWindowsShare?: boolean
+}
+
+/** Whether `written` requests home expansion under `rules` (`~`, `~/…`, and `~\…` on Windows). */
+export const isHomePath = (written: string, rules: PlatformPath) =>
+  written === "~" || written.startsWith("~/") || (rules.sep === "\\" && written.startsWith("~\\"))
+
+/**
+ * Expands a leading `~` (when supported by `rules` and `home`), validates Windows drive-root / absoluteness rules,
+ * optionally refuses Windows UNC shares and device paths, and returns the resolved or normalized target path.
+ */
+export const resolvePrefixed = <E = never>(
+  input: ResolvePrefixedInput<E>,
+): Effect.Effect<string, NotAbsolute | WindowsShareNotAllowed | E> =>
+  Effect.gen(function* () {
+    const windows = input.rules.sep === "\\"
+    const home = isHomePath(input.written, input.rules) && input.home ? yield* input.home : undefined
+    const rooted = home !== undefined ? input.rules.join(home, input.written.slice(1)) : input.written
+    // A UNC share (`\\server\share`, `\\?\UNC\…`) or a device path (`\\.\…`, `\\?\…`) is refused when requested:
+    // reaching for a share signs the machine in to that server, which a path in a markdown image could name.
+    if (input.rejectWindowsShare && windows && /^[\\/]{2}/.test(rooted))
+      return yield* new WindowsShareNotAllowed({
+        machine: input.machine,
+        text: input.text ?? format(input.machine, input.written),
+      })
+    // A prefixed path must be absolute by its machine's own rules, or it would resolve against this server's working
+    // directory (`gpu:C:/x` on a POSIX machine, `ghost:C:/x` on an unknown one) or the worker's current drive
+    // (`win:/x`). On Windows only a drive with its root (`C:\`) or a whole UNC share is: a bare drive (`C:sub`)
+    // is relative to that drive's own directory, wherever it is written.
+    const winRoot = windows ? input.rules.parse(rooted).root.length : 0
+    const absolute = windows ? winRoot > 2 : input.rules.isAbsolute(rooted)
+    if (rooted.startsWith("~") || (input.requireAbsolute !== false && !absolute) || winRoot === 2)
+      return yield* new NotAbsolute({ machine: input.machine, ...(windows ? { windows } : {}) })
+    return input.origin !== undefined ? input.rules.resolve(input.origin, rooted) : input.rules.normalize(rooted)
+  })
 
 /** A local path's text, kept from reading as an environment path via a leading `./`. */
 export const local = (path: string, options?: { readonly reservedOnly?: boolean }) => {

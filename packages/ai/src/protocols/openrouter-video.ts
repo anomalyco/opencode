@@ -132,38 +132,36 @@ const resolution = (value: string) => (/^\dk$/.test(value) ? value.toUpperCase()
 // 5. Response decoding
 // ---------------------------------------------------------------------------
 
-const decodeStart = route.decodeStarted(StartResponse, (value) => ({
-  token: value.id,
-  status: MediaProtocol.status(STATUS, value.status ?? "pending"),
-}))
+const decodeStartResponse = route.decodeJson(StartResponse)
 
 const decodeJob = route.decodeJson(Job)
 
-const decodeStatus = Effect.fn("OpenRouterVideo.decodeStatus")(function* (
+const failed = (output: Effect.Success<ReturnType<typeof route.text>>, error: string | null | undefined) => {
+  const message = `${route.name} generation failed${error ? `: ${error}` : ""}`
+  if (error && /content policy|moderat/i.test(error)) return output.contentPolicy(message)
+  return output.failed(message)
+}
+
+const decodeStart = Effect.fn("OpenRouterVideo.decodeStart")(function* (
   response: HttpClientResponse.HttpClientResponse,
 ) {
-  const output = yield* decodeJob(response)
-  return MediaProtocol.status(STATUS, output.value.status)
+  const output = yield* decodeStartResponse(response)
+  const raw = output.value.status ?? "pending"
+  if (!Object.hasOwn(STATUS, raw)) return { token: output.value.id, status: { status: "running" as const } }
+  return {
+    token: output.value.id,
+    status: yield* output.status(STATUS, raw, () => failed(output, undefined)),
+  }
 })
 
+const jobStatus = (output: Effect.Success<ReturnType<typeof decodeJob>>) =>
+  output.status(STATUS, output.value.status, () => failed(output, output.value.error))
+
 const decodeResult = Effect.fn("OpenRouterVideo.decodeResult")(function* (
-  response: HttpClientResponse.HttpClientResponse,
+  output: Effect.Success<ReturnType<typeof decodeJob>>,
   context: MediaProtocol.PollContext<Token>,
 ) {
-  const output = yield* decodeJob(response)
   const job = output.value
-  const status = MediaProtocol.state(STATUS, job.status)
-  if (status === "running") return yield* output.pending(context.token)
-  if (status === "failed") {
-    const message = `${route.name} generation failed${job.error ? `: ${job.error}` : ""}`
-    if (job.error && /content policy|moderat/i.test(job.error)) return yield* output.contentPolicy(message)
-    return yield* output.ended("failed", message)
-  }
-  if (status !== "completed")
-    return yield* output.ended(
-      status,
-      `${route.name} job ${context.token} ${status}${job.error ? `: ${job.error}` : ""}`,
-    )
   const urls = job.unsigned_urls ?? []
   if (urls.length === 0) return yield* output.invalid(`${route.name} completed without a video URL`)
   // The content URLs are OpenRouter's own and only download with the API key.
@@ -203,8 +201,13 @@ const jobPath = (token: Token) => `${PATH}/${encodeURIComponent(token)}`
 export const protocol = MediaProtocol.queued<Request, VideoResponse, Token>(route, {
   token: Token,
   start: { body: { from: fromRequest }, decode: decodeStart },
-  status: { path: jobPath, decode: decodeStatus },
-  result: { path: jobPath, decode: decodeResult },
+  job: route.job({
+    path: jobPath,
+    decode: decodeJob,
+    status: jobStatus,
+    result: decodeResult,
+    unfinishedDetail: (job) => job.error || undefined,
+  }),
 })
 
 /** The API any host of this format binds with its own base URL and auth. */
