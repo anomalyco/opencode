@@ -233,6 +233,13 @@ for (const [name, events] of Object.entries({
     { type: "response.completed", response: { id: "resp_1", output: [checkpoint, { ...checkpoint, id: "cmp_2" }] } },
   ],
   duplicateSlots: [{ type: "response.completed", response: { id: "resp_1", output: [checkpoint, checkpoint] } }],
+  overlappingSlot: [
+    { type: "response.output_item.added", output_index: 0, item: { type: "compaction", id: "cmp_1" } },
+    { type: "response.output_item.added", output_index: 0, item: { type: "compaction", id: "cmp_2" } },
+    { type: "response.output_item.done", output_index: 0, item: checkpoint },
+    { type: "response.output_item.done", output_index: 0, item: idless },
+    { type: "response.completed", response: { id: "resp_1", output: [] } },
+  ],
   malformed: [
     { type: "response.completed", response: { id: "resp_1", output: [{ type: "compaction", id: "cmp_1" }] } },
   ],

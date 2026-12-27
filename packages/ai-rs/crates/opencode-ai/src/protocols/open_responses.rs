@@ -1449,7 +1449,11 @@ impl ParserState {
     /// slot, so an id opened in that slot names its own item.
     fn slot_item_id(&self, id: Option<&str>, output_index: Option<u64>) -> Option<&String> {
         let output_index = output_index?;
-        if id.and_then(|id| self.item_slots.get(id)) == Some(&output_index) {
+        if id
+            .filter(|id| !id.is_empty())
+            .and_then(|id| self.item_slots.get(id))
+            == Some(&output_index)
+        {
             return None;
         }
         self.output_items.get(&output_index)
@@ -3279,6 +3283,20 @@ mod tests {
                 .unwrap()
                 .as_deref(),
             Some("fc_1")
+        );
+        // An empty id does not stay pinned after a newer item takes the slot, matching @opencode/ai.
+        for id in ["", "fc_3"] {
+            let frame = json!({"type":"response.output_item.added","output_index":5,"item":{"type":"function_call","id":id,"call_id":id,"name":"lookup","arguments":""}});
+            parser.step(&frame, &frame.to_string()).unwrap();
+        }
+        let empty =
+            json!({"type":"response.function_call_arguments.delta","output_index":5,"item_id":""});
+        assert_eq!(
+            parser
+                .route_item_id(empty.as_object().unwrap())
+                .unwrap()
+                .as_deref(),
+            Some("fc_3")
         );
     }
 

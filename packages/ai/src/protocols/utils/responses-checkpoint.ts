@@ -15,10 +15,13 @@ const onOutputItem = Effect.fnUntraced(function* (state: State, input: OpenRespo
   const event = OpenResponses.normalize(state.parser, input)
   const item = event.item
   if (!item) return state
+  // Only a new item or an empty slot claims the slot, so a late done cannot rewind it.
   const parser =
-    event.output_index === undefined || state.parser.outputItems[event.output_index] === item.id
-      ? state.parser
-      : { ...state.parser, ...OpenResponses.registerItem(state.parser, event.output_index, item.id) }
+    event.output_index !== undefined &&
+    (event.type === "response.output_item.added" || state.parser.outputItems[event.output_index] === undefined) &&
+    state.parser.outputItems[event.output_index] !== item.id
+      ? { ...state.parser, ...OpenResponses.registerItem(state.parser, event.output_index, item.id) }
+      : state.parser
   const next = parser === state.parser ? state : { ...state, parser }
   if (event.type === "response.output_item.added" || item.type !== "compaction") return next
   if (

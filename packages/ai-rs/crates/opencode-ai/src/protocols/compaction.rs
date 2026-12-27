@@ -893,7 +893,10 @@ impl CheckpointCollector {
         let id = item.get("id").and_then(Value::as_str);
         // An id opened in this slot names its own item, even after another item took the slot.
         if let Some(idx) = output_index
-            && id.and_then(|id| self.item_slots.get(id)) != Some(&idx)
+            && id
+                .filter(|id| !id.is_empty())
+                .and_then(|id| self.item_slots.get(id))
+                != Some(&idx)
             && let Some(existing) = self.output_items.get(&idx)
         {
             return existing.clone();
@@ -919,7 +922,9 @@ impl CheckpointCollector {
             crate::protocols::open_responses::item_resolution_index(is_added, item, output_index),
         );
         let prev_slot_id = output_index.and_then(|i| self.output_items.get(&i).cloned());
+        // Only a new item or an empty slot claims the slot, so a late done cannot rewind it.
         if let Some(idx) = output_index
+            && (is_added || prev_slot_id.is_none())
             && prev_slot_id.as_deref() != Some(item_id.as_str())
         {
             // Check duplicate ID across distinct output slots BEFORE registering.
