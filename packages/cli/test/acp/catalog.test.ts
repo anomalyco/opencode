@@ -39,6 +39,18 @@ describe("acp catalog and config options over the wire", () => {
     expect(currentValue(await set("model", `${overlap}/low`), "effort")).toBe("low")
   })
 
+  test("reports the default agent's pinned model and variant for a new session (#71008)", async () => {
+    await using acp = await startWire()
+    const [build] = acp.server.catalog.agents
+    if (!build) throw new Error("missing build agent")
+    acp.server.catalog.agents[0] = { ...build, model: { providerID: "test", id: secondModel.id, variant: "medium" } }
+    await acp.initialize()
+    const session = await acp.newSession()
+
+    expect(currentValue(session, "model")).toBe("test/second-model")
+    expect(currentValue(session, "effort")).toBe("medium")
+  })
+
   test("keeps the previous selection when a model or agent switch fails (#59789)", async () => {
     const failing = new Set<string>()
     await using acp = await startSession({
