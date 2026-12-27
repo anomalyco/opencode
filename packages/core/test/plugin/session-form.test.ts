@@ -2,12 +2,15 @@ import { expect } from "bun:test"
 import { Bus } from "@opencode/core/bus"
 import { Form } from "@opencode/core/form"
 import { Location } from "@opencode/core/location"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { PluginPromise } from "@opencode/core/plugin/promise"
 import { Session } from "@opencode/core/session"
+import { AbsolutePath } from "@opencode/core/schema"
 import { Event } from "@opencode/schema/event"
 import { Effect, Fiber } from "effect"
+import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 
@@ -157,5 +160,47 @@ it.live("plugin session forms created outside the Location still publish it", ()
     expect(created).toHaveLength(1)
     expect(created[0]?.location).toEqual({ directory: location.directory, workspaceID: location.workspaceID })
     expect(created[0]?.data).toMatchObject({ form: { id: form.id } })
+  }),
+)
+
+it.live("listing forms does not boot a cold session location", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const locations = yield* LocationServiceMap.Service
+    const context = yield* PluginHost.make(plugins, "test")
+    const ref = Location.Ref.make({ directory: AbsolutePath.make((yield* tmpdirScoped()).path) })
+    const session = yield* context.session.create({ location: ref })
+
+    expect(yield* locations.has(ref)).toBe(false)
+    expect(yield* context.session.form.list({ sessionID: session.id })).toEqual([])
+    expect(yield* locations.has(ref)).toBe(false)
+
+    yield* PluginPromise.fromPromise({
+      id: "test.cold-session-form",
+      async setup(ctx) {
+        expect(await ctx.session.form.list({ sessionID: session.id })).toEqual([])
+      },
+    }).effect(context)
+    expect(yield* locations.has(ref)).toBe(false)
+  }),
+)
+
+it.live("listing forms still reads a live session location and rejects missing sessions", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const locations = yield* LocationServiceMap.Service
+    const context = yield* PluginHost.make(plugins, "test")
+    const ref = Location.Ref.make({ directory: AbsolutePath.make((yield* tmpdirScoped()).path) })
+    const session = yield* context.session.create({ location: ref })
+    const created = yield* context.session.form.create({ sessionID: session.id, title: "Remote", fields })
+    expect(yield* locations.has(ref)).toBe(true)
+    expect((yield* context.session.form.list({ sessionID: session.id })).map((form) => form.id)).toEqual([created.id])
+    yield* context.session.form.cancel({ sessionID: session.id, formID: created.id })
+    expect(yield* context.session.form.list({ sessionID: session.id })).toEqual([])
+    const missing = Session.ID.create()
+    expect(yield* context.session.form.list({ sessionID: missing }).pipe(Effect.flip)).toMatchObject({
+      _tag: "Session.NotFoundError",
+      sessionID: missing,
+    })
   }),
 )

@@ -7,7 +7,7 @@ import { EventManifest } from "@opencode/schema/event-manifest"
 import type { Event } from "@opencode/schema/event"
 import { ServerConfig } from "@opencode/schema/mcp"
 import { App } from "../app.js"
-import { Clock, Effect, Schema, Stream } from "effect"
+import { Clock, Context, Effect, Option, Schema, Stream } from "effect"
 import { Agent } from "../agent.js"
 import { Artifact } from "../artifact.js"
 import { AISDK } from "../aisdk.js"
@@ -658,7 +658,16 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
       wait: (input) => sessions.wait(input.sessionID),
       context: (input) => sessions.context(input.sessionID),
       form: {
-        list: (input) => sessionForms(input.sessionID, (forms) => forms.list({ sessionID: input.sessionID })),
+        list: (input) =>
+          Effect.gen(function* () {
+            const sessionID = yield* Schema.decodeUnknownEffect(Session.ID)(input.sessionID)
+            const session = yield* sessions.get(sessionID)
+            if (isCurrentLocation(session.location)) return yield* forms.list({ sessionID })
+            // Pending forms only exist in memory; borrow the cached instance without booting a cold Location.
+            const cached = yield* locations.contextEffectOption(session.location)
+            if (Option.isNone(cached)) return []
+            return yield* Context.get(cached.value, Form.Service).list({ sessionID })
+          }).pipe(Effect.scoped),
         create: (input) =>
           sessionForms(input.sessionID, (forms) =>
             forms.create({
