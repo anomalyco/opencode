@@ -584,6 +584,10 @@ impl LanguageProtocol for OpenAiResponsesProtocol {
         true
     }
 
+    fn supports_namespaces(&self) -> bool {
+        true
+    }
+
     fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
         OPENAI_TOOL_UPDATE_KINDS
     }
