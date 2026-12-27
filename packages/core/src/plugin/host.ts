@@ -134,15 +134,24 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
       )
 
   // Forms live in the Location that owns their Session, like the HTTP routes resolve them.
-  const sessionForms = <A, E>(sessionID: string, use: (forms: Form.Interface) => Effect.Effect<A, E>) =>
+  const sessionForms = <A, E>(
+    sessionID: string,
+    use: (forms: Form.Interface) => Effect.Effect<A, E>,
+    unloaded?: () => A,
+  ) =>
     Schema.decodeUnknownEffect(Session.ID)(sessionID).pipe(
       Effect.flatMap(sessions.get),
-      Effect.flatMap((session) =>
-        isCurrentLocation(session.location)
-          ? // Plugin callbacks may run outside this Location; its form events must still carry it.
-            use(forms).pipe(Effect.provideService(Location.Service, location))
-          : Effect.flatMap(Form.Service, use).pipe(Effect.provide(locations.get(session.location))),
-      ),
+      Effect.flatMap((session) => {
+        if (isCurrentLocation(session.location))
+          // Plugin callbacks may run outside this Location; its form events must still carry it.
+          return use(forms).pipe(Effect.provideService(Location.Service, location))
+        const other = Effect.flatMap(Form.Service, use).pipe(Effect.provide(locations.get(session.location)))
+        if (!unloaded) return other
+        // Forms live in memory, so an unloaded Location has none pending; reading must not boot it.
+        return locations
+          .has(session.location)
+          .pipe(Effect.flatMap((loaded) => (loaded ? other : Effect.succeed(unloaded()))))
+      }),
     )
   const ownedForm = (forms: Form.Interface, sessionID: string, formID: Form.ID) =>
     forms
@@ -658,7 +667,12 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
       wait: (input) => sessions.wait(input.sessionID),
       context: (input) => sessions.context(input.sessionID),
       form: {
-        list: (input) => sessionForms(input.sessionID, (forms) => forms.list({ sessionID: input.sessionID })),
+        list: (input) =>
+          sessionForms(
+            input.sessionID,
+            (forms) => forms.list({ sessionID: input.sessionID }),
+            () => [],
+          ),
         create: (input) =>
           sessionForms(input.sessionID, (forms) =>
             forms.create({
