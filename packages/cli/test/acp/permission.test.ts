@@ -748,6 +748,54 @@ describe("acp edit previews over the wire", () => {
     expect(acp.permissions[0]?.toolCall.locations).toEqual([{ path: file("link.txt") }])
     expect(JSON.stringify(acp.permissions)).not.toContain("top secret contents")
   })
+
+  test("previews files in the project root and the client's additional directories", async () => {
+    await using project = await tmpdir()
+    await using shared = await tmpdir()
+    await using outside = await tmpdir()
+    const cwd = path.join(project.path, "packages", "foo")
+    await fs.mkdir(cwd, { recursive: true })
+    const root = path.join(project.path, "package.json")
+    const extra = path.join(shared.path, "notes.md")
+    const secret = path.join(outside.path, "secret.txt")
+    await fs.writeFile(root, "root\n")
+    await fs.writeFile(extra, "extra\n")
+    await fs.writeFile(secret, "top secret contents\n")
+    const remove = (sessionID: string, call: string, file: string) => [
+      toolStarted(sessionID, call, "patch"),
+      toolCalled(sessionID, call, {
+        patchText: ["*** Begin Patch", `*** Delete File: ${file}`, "*** End Patch"].join("\n"),
+      }),
+      permissionAsked(sessionID, `perm_${call}`, {
+        action: "edit",
+        metadata: {},
+        source: { type: "tool", messageID: "msg_edit", id: call },
+      }),
+    ]
+    await using acp = await startWire({
+      onPrompt: ({ sessionID, id }) =>
+        turn(
+          sessionID,
+          id,
+          ...remove(sessionID, "call_root", root),
+          ...remove(sessionID, "call_extra", extra),
+          ...remove(sessionID, "call_outside", secret),
+        ),
+      permission: () => ({ outcome: { outcome: "selected", optionId: "reject" } }),
+    })
+    acp.server.catalog.projectDirectory = project.path
+    await acp.initialize()
+    const session = await acp.request("session/new", { cwd, additionalDirectories: [shared.path], mcpServers: [] })
+
+    await acp.prompt(session.sessionId, "hello")
+
+    expect(acp.permissions.map((request) => request.toolCall.content)).toEqual([
+      [{ type: "diff", path: root, oldText: "root\n", newText: "" }],
+      [{ type: "diff", path: extra, oldText: "extra\n", newText: "" }],
+      undefined,
+    ])
+    expect(JSON.stringify(acp.permissions)).not.toContain("top secret contents")
+  })
 })
 
 function untilWithdrawn(_request: unknown, signal: AbortSignal) {
