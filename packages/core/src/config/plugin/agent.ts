@@ -172,13 +172,17 @@ const decode = Effect.fnUntraced(function* (
     frontmatter.disable = frontmatter.disabled ?? frontmatter.disable
     delete frontmatter.disabled
   }
+  // An empty body leaves the prompt unset, so a frontmatter-only file keeps the agent's existing prompt.
   // Native files join a legacy model + variant without sending request/permissions through migration.
   const decoded = legacy
     ? Result.map(
-        decodeLegacyAgent({ name, ...frontmatter, prompt: body }, { errors: "all" }),
+        decodeLegacyAgent({ name, ...frontmatter, ...(body ? { prompt: body } : {}) }, { errors: "all" }),
         ConfigMigrateV1.migrateAgent,
       )
-    : decodeAgent({ ...ConfigMarkdown.joinLegacyVariant(frontmatter), system: body }, { errors: "all" })
+    : decodeAgent(
+        { ...ConfigMarkdown.joinLegacyVariant(frontmatter), ...(body ? { system: body } : {}) },
+        { errors: "all" },
+      )
   if (Result.isFailure(decoded)) {
     yield* Effect.logWarning("agent file skipped", {
       filepath: file.filepath,
