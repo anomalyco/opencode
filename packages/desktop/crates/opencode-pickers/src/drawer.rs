@@ -267,7 +267,13 @@ pub(crate) const fn menu_scroll_key(kind: Kind) -> &'static str {
 fn menu<S: PickerHost>(s: &S, p: &Pal, kind: Kind) -> El {
     let selected = s.picker_current(kind);
     let list = s.picker_items().into_iter().fold(
-        col().key("picker-drawer-options").w_full().gap(2.0).padding(2.0),
+        col()
+            .key("picker-drawer-options")
+            .role("listbox")
+            .label_static(kind.choose_label())
+            .w_full()
+            .gap(2.0)
+            .padding(2.0),
         |list, item| {
             let pick = item.key.clone();
             let on = item.key == selected;
@@ -275,6 +281,7 @@ fn menu<S: PickerHost>(s: &S, p: &Pal, kind: Kind) -> El {
                 with_prefixed_key("option-", item.key.as_str(), |k| row().key(k))
                     .role("option")
                     .label(item.label.clone())
+                    .checked(on)
                     .w_full()
                     .min_h(44.0)
                     .py(4.0)
