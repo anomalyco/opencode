@@ -342,6 +342,10 @@ impl App {
             if ty == "session.inbox.delivered" && let Some(id) = data["inboxID"].as_str().filter(|id| !id.is_empty()) {
                 crate::stop::send_settled(self, sid, id);
             } else if ty == "session.inbox.cancelled" && let Some(id) = data["inboxID"].as_str().filter(|id| !id.is_empty()) {
+                if crate::stop::drop_cancelled_idle_send(self, sid, id) {
+                    done.transcript = true;
+                    done.inbox = true;
+                }
                 crate::stop::send_failed(self, sid, id);
             } else if ty == "session.inbox.enqueued"
                 && data["item"]["type"] == "user"
