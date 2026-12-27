@@ -170,8 +170,8 @@ pub trait QueueHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         let _ = (session, draft);
     }
     /// Merges text, attachments, and quotes into the saved/parked draft of a non-shown `session`.
-    fn merge_parked_draft(&mut self, session: &str, text: String, files: Vec<Attachment>, paths: Vec<PathAttachment>, quotes: Vec<opencode_kit::model::PromptComment>) {
-        let _ = (session, text, files, paths, quotes);
+    fn merge_parked_draft(&mut self, session: &str, entry: opencode_ui::prompt_history::Entry, files: Vec<Attachment>, paths: Vec<PathAttachment>, quotes: Vec<opencode_kit::model::PromptComment>) {
+        let _ = (session, entry, files, paths, quotes);
     }
     /// Encodes current composer mentions into wire fields for confirming an edited queued prompt.
     fn edit_wire(&self) -> EditWire;
@@ -405,12 +405,9 @@ pub fn undo_queued(host: &mut dyn QueueHost, session: &str, id: &str) {
     let Some(item) = host.inboxes().get(session).and_then(|i| i.items.iter().find(|i| i.id == id)).cloned() else { return };
     #[cfg(target_arch = "wasm32")]
     rewrite_bridge::cancel_for_session(host, session, Some(&item.id));
-    let files = model::user_files(&item.id);
-    let files = if files.is_empty() { item.files } else { files.to_vec() };
-    let paths = opencode_kit::mention::user_path_attachments(&item.id).to_vec();
-    let comments = model::user_comments(&item.id).to_vec();
+    let draft = edit::queued_draft(&item, true);
     let (shell, now) = (host.composer_shell(), host.clock());
-    step_queue(host, session, Event::UndoRequested { id: item.id, text: item.text, files, paths, quotes: comments, shell, now });
+    step_queue(host, session, Event::UndoRequested { id: item.id, text: draft.entry.text, pills: draft.entry.pills, files: draft.files, paths: draft.paths, quotes: draft.quotes, shell, now });
 }
 
 /// A row dropped in a new place: the queue is rewritten in `ids`' order (`reorder.requested`).

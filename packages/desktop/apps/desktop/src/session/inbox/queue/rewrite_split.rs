@@ -185,7 +185,7 @@ mod imp {
     }
     fn restore_removed_for_server(s: &mut App, server: &ServerKey, session: &str, removed: Removed) {
         if !(crate::restore::composer_holds(s, session) && drafts::owns_session_draft_for(s, server, session)) {
-            drafts::merge_parked_draft_for(s, server.clone(), session, removed.text, removed.files, removed.paths, removed.comments);
+            drafts::merge_parked_draft_for(s, server.clone(), session, opencode_ui::prompt_history::Entry { text: removed.text, pills: Vec::new() }, removed.files, removed.paths, removed.comments);
             return;
         }
         let merged = machine::merged_text(&s.composer.text, &removed.text);

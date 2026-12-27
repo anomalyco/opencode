@@ -67,6 +67,7 @@ pub enum ReorderKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct UndoPayload {
     pub text: String,
+    pub pills: Vec<(std::ops::Range<usize>, String)>,
     pub files: Vec<Attachment>,
     pub paths: Vec<PathAttachment>,
     pub quotes: Vec<PromptComment>,
@@ -225,6 +226,7 @@ pub enum Stage {
 pub struct Undone {
     pub id: String,
     pub(super) text: String,
+    pub(super) pills: Vec<(std::ops::Range<usize>, String)>,
     pub(super) files: Vec<Attachment>,
     pub(super) paths: Vec<PathAttachment>,
     pub(super) quotes: Vec<PromptComment>,
@@ -247,7 +249,7 @@ pub enum Event {
     /// Steer the first queued prompt (`steer-first.requested`, `#63111`), only when idle.
     SteerFirstRequested { now: f64 },
     Requested { operation: Operation, now: f64 },
-    UndoRequested { id: String, text: String, files: Vec<Attachment>, paths: Vec<PathAttachment>, quotes: Vec<PromptComment>, shell: bool, now: f64 },
+    UndoRequested { id: String, text: String, pills: Vec<(std::ops::Range<usize>, String)>, files: Vec<Attachment>, paths: Vec<PathAttachment>, quotes: Vec<PromptComment>, shell: bool, now: f64 },
     Moved { attempt: Attempt, moved: Vec<(String, String)> },
     Admitted { attempt: Attempt },
     /// Target item already satisfied or gone when a deferred operation reached `Run`.
@@ -282,7 +284,7 @@ pub enum Effect {
     /// that prompt joins it (`edited` when the session was parked).
     Restore(Box<RestoreEdit>),
     /// Words join what the composer holds: an undone prompt's, or a failed edit's.
-    Merge { text: String, files: Vec<Attachment>, paths: Vec<PathAttachment>, quotes: Vec<PromptComment> },
+    Merge { text: String, pills: Vec<(std::ops::Range<usize>, String)>, files: Vec<Attachment>, paths: Vec<PathAttachment>, quotes: Vec<PromptComment> },
     /// Restores an admitted optimistic pose strictly before advancing to the next pending operation.
     Rollback(AdmittedPose),
     Run { attempt: Attempt, operation: Operation },
