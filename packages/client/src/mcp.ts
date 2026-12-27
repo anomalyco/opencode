@@ -34,6 +34,7 @@ export type ClientMcpToolResult = {
     | { readonly type: "image"; readonly data: string; readonly mimeType: string }
   >
   readonly isError?: boolean
+  readonly _meta?: Record<string, unknown>
 }
 
 export type ClientMcpConnection = {

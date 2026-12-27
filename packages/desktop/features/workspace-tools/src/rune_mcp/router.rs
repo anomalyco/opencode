@@ -3,17 +3,20 @@
 
 use std::collections::HashMap;
 use std::ops::ControlFlow;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, Weak};
 
 use opencode_kit::client::Server;
 use opencode_kit::client_mcp::{ClientMcp, McpCall, McpResult};
-use rune::Waker;
+use opencode_kit::servers::ServerKey;
 use rune::task::Queue;
+use rune::{Tx, Waker};
 
 use super::{
-    EndpointKey, FolderKey, RoutedCall, RuneMcpHub, SESSION_NOT_OPEN_ERROR, WindowEntry, clean_dir,
-    folder_key, is_browser_tool, is_host_control_tool, lock, parents,
+    EndpointKey, FolderKey, RoutedCall, RuneMcpHost, RuneMcpHub, SESSION_NOT_OPEN_ERROR,
+    WindowEntry, clean_dir, folder_key, is_browser_tool, is_host_control_tool, lock, parents,
+    tools,
 };
 
 /// Cached `(endpoint_key, session_id) -> parent_id` entries discovered via `/api/session/<id>`,
@@ -60,12 +63,12 @@ fn route(
     call: McpCall,
 ) -> ControlFlow<()> {
     let Some(hub) = weak_hub.upgrade() else {
-        call.respond(McpResult::error(SESSION_NOT_OPEN_ERROR));
+        call.respond(McpResult::session_not_open(SESSION_NOT_OPEN_ERROR));
         return ControlFlow::Break(());
     };
     let fk: FolderKey = (server.endpoint_key(), folder_key(&clean_dir(&call.directory)));
-    if !hub.is_connection_active(&fk) {
-        call.respond(McpResult::error(SESSION_NOT_OPEN_ERROR));
+    if !hub.has_connection(&fk) {
+        call.respond(McpResult::session_not_open(SESSION_NOT_OPEN_ERROR));
         return ControlFlow::Continue(());
     }
     // Hard enforcement at execution time (not merely hiding from `tools/list`): refuse `browser_*`
@@ -92,8 +95,8 @@ fn route(
         return ControlFlow::Continue(());
     };
 
-    if let Some((tx, waker, target_session)) = match_window(&hub, server, &fk, &sid, parent_cache) {
-        if tx.send(RoutedCall { target_session, call, folder: fk }).is_ok() {
+    if let Some((tx, waker, server_key, target_session)) = match_window(&hub, server, &fk, &sid, parent_cache) {
+        if tx.send(RoutedCall { server: server_key, target_session, call, folder: fk }).is_ok() {
             waker();
         }
         return ControlFlow::Continue(());
@@ -108,21 +111,21 @@ fn route(
         drop(opencode_kit::async_task::spawn_async("desktop-rune-mcp-lookup", async move {
             parents::fetch_chain(&lookup_srv, &sid, &cache).await;
             let Some(hub) = weak_hub.upgrade() else {
-                call.respond(McpResult::error(SESSION_NOT_OPEN_ERROR));
+                call.respond(McpResult::session_not_open(SESSION_NOT_OPEN_ERROR));
                 return;
             };
-            if let Some((tx, waker, target_session)) = match_window(&hub, &lookup_srv, &fk, &sid, &cache) {
-                if tx.send(RoutedCall { target_session, call, folder: fk }).is_ok() {
+            if let Some((tx, waker, server_key, target_session)) = match_window(&hub, &lookup_srv, &fk, &sid, &cache) {
+                if tx.send(RoutedCall { server: server_key, target_session, call, folder: fk }).is_ok() {
                     waker();
                 }
                 return;
             }
-            call.respond(McpResult::error(SESSION_NOT_OPEN_ERROR));
+            call.respond(McpResult::session_not_open(SESSION_NOT_OPEN_ERROR));
         }));
         return ControlFlow::Continue(());
     }
 
-    call.respond(McpResult::error(SESSION_NOT_OPEN_ERROR));
+    call.respond(McpResult::session_not_open(SESSION_NOT_OPEN_ERROR));
     ControlFlow::Continue(())
 }
 
@@ -132,7 +135,7 @@ fn match_window(
     folder: &FolderKey,
     sid: &str,
     extra_parents: &Mutex<ParentCache>,
-) -> Option<(Sender<RoutedCall>, Waker, String)> {
+) -> Option<(Sender<RoutedCall>, Waker, ServerKey, String)> {
     let ep = server.endpoint_key();
     // Snapshot only entries for `ep` before acquiring `hub.inner` so the two locks never nest.
     let cached_for_ep: Vec<(String, Option<String>)> = {
@@ -149,9 +152,10 @@ fn match_window(
     };
 
     let inner = lock(&hub.inner);
-    if !inner.connections.get(folder).is_some_and(|entry| entry.left_at.is_none()) {
-        return None;
-    }
+    // Route on both active and leave-grace connections so a session whose tab is still open
+    // isn't rejected during the 10 s leave-grace window.
+    let conn = inner.connections.get(folder)?;
+    let in_grace = conn.left_at.is_some();
     let mut merged_parents: HashMap<&str, Option<&str>> = HashMap::new();
     for (k, v) in &cached_for_ep {
         merged_parents.insert(k.as_str(), v.as_deref());
@@ -168,12 +172,22 @@ fn match_window(
         });
     }
 
+    struct BestMatch {
+        score: u8,
+        active_folder: bool,
+        wid: u64,
+        tx: Sender<RoutedCall>,
+        waker: Waker,
+        server: ServerKey,
+        target: String,
+    }
+
     let root = parents::resolve_root(sid, &merged_parents);
-    let mut best: Option<(u8, u64, Sender<RoutedCall>, Waker, String)> = None;
+    let mut best: Option<BestMatch> = None;
 
     for ((wid, win_ep), win) in &inner.windows {
         let wid = *wid;
-        if win_ep != &ep || !win.folders.contains_key(&folder.1) {
+        if win_ep != &ep || (!in_grace && !win.folders.contains_key(&folder.1)) {
             continue;
         }
         let score = if win.routed_exact.as_deref() == Some(sid) {
@@ -190,6 +204,7 @@ fn match_window(
         if score == 0 {
             continue;
         }
+        let active_folder = win.folders.contains_key(&folder.1);
         let target = if win.routed_exact.as_deref() == Some(sid) || win.open_roots.contains(sid) {
             sid.to_owned()
         } else if let Some(routed) = &win.routed_exact
@@ -201,14 +216,27 @@ fn match_window(
         };
         let replace = match &best {
             None => true,
-            Some((best_score, best_wid, ..)) => score > *best_score || (score == *best_score && wid < *best_wid),
+            Some(prev) => {
+                score > prev.score
+                    || (score == prev.score
+                        && ((active_folder && !prev.active_folder)
+                            || (active_folder == prev.active_folder && wid < prev.wid)))
+            }
         };
         if replace {
-            best = Some((score, wid, win.tx.clone(), win.waker.clone(), target));
+            best = Some(BestMatch {
+                score,
+                active_folder,
+                wid,
+                tx: win.tx.clone(),
+                waker: win.waker.clone(),
+                server: win.runtime.clone(),
+                target,
+            });
         }
     }
 
-    best.map(|(_, _, tx, waker, target)| (tx, waker, target))
+    best.map(|m| (m.tx, m.waker, m.server, m.target))
 }
 
 fn should_probe_ancestors(
@@ -223,12 +251,13 @@ fn should_probe_ancestors(
         return false;
     }
     let inner = lock(&hub.inner);
-    if !inner.connections.get(folder).is_some_and(|entry| entry.left_at.is_none()) {
+    let Some(conn) = inner.connections.get(folder) else {
         return false;
-    }
+    };
+    let in_grace = conn.left_at.is_some();
     let mut has_open = false;
     for ((_, win_ep), win) in &inner.windows {
-        if win_ep != &ep || !win.folders.contains_key(&folder.1) {
+        if win_ep != &ep || (!in_grace && !win.folders.contains_key(&folder.1)) {
             continue;
         }
         if win.known_parents.contains_key(sid) {
@@ -259,4 +288,79 @@ pub(super) fn close_later(
     opencode_ui::drop_off_ui((conns, retired));
     #[cfg(target_arch = "wasm32")]
     drop((conns, retired));
+}
+
+/// Non-blocking pop of one queued incoming routed MCP call, if any.
+pub fn try_recv_call(host: &dyn RuneMcpHost) -> Option<RoutedCall> {
+    let mcp = host.rune_mcp();
+    if !mcp.has_mail.load(Ordering::Acquire) {
+        return None;
+    }
+    match mcp.rx.try_recv() {
+        Ok(call) => Some(call),
+        Err(_) => {
+            mcp.has_mail.swap(false, Ordering::SeqCst);
+            match mcp.rx.try_recv() {
+                Ok(call) => {
+                    mcp.has_mail.store(true, Ordering::SeqCst);
+                    Some(call)
+                }
+                Err(_) => None,
+            }
+        }
+    }
+}
+
+fn dispatch_routed(host: &mut dyn RuneMcpHost, routed: RoutedCall, tx: &mut Tx) -> bool {
+    let mcp = host.rune_mcp();
+    if !mcp.hub.is_session_open_for_window(mcp.window_id, &routed.folder, &routed.target_session) {
+        routed.call.respond(McpResult::session_not_open(SESSION_NOT_OPEN_ERROR));
+        return false;
+    }
+    let RoutedCall { server, target_session, call, folder } = routed;
+    let mut pending = Some(call);
+    let ok = host.with_routed_server(&server, &mut |host| {
+        if !super::sync::is_mcp_active_for_endpoint(host, &folder.0) {
+            return;
+        }
+        if let Some(call) = pending.take() {
+            tools::execute(host, &target_session, call, tx);
+        }
+    });
+    if !ok || pending.is_some() {
+        if let Some(call) = pending.take() {
+            call.respond(McpResult::session_not_open(SESSION_NOT_OPEN_ERROR));
+        }
+        return false;
+    }
+    true
+}
+
+/// Executes an already-popped routed MCP call (`first`), drains any remaining queued calls, and
+/// expires timed-out plugin calls without re-running `sync_window`.
+pub fn finish_poll_calls(host: &mut dyn RuneMcpHost, first: Option<RoutedCall>, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    if let Some(routed) = first {
+        changed |= dispatch_routed(host, routed, tx);
+        loop {
+            while let Ok(routed) = host.rune_mcp().rx.try_recv() {
+                changed |= dispatch_routed(host, routed, tx);
+            }
+            host.rune_mcp().has_mail.swap(false, Ordering::SeqCst);
+            match host.rune_mcp().rx.try_recv() {
+                Ok(routed) => {
+                    host.rune_mcp().has_mail.store(true, Ordering::SeqCst);
+                    changed |= dispatch_routed(host, routed, tx);
+                }
+                Err(_) => break,
+            }
+        }
+    }
+    changed | host.expire_plugin_calls(tx)
+}
+
+/// Drains incoming routed MCP calls and expires timed-out plugin calls without re-running `sync_window`.
+pub fn poll_calls_only(host: &mut dyn RuneMcpHost, tx: &mut Tx) -> bool {
+    let first = try_recv_call(host);
+    finish_poll_calls(host, first, tx)
 }

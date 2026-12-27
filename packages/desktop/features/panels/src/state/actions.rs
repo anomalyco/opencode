@@ -119,7 +119,7 @@ pub fn show_pane_tab<H: PanelsHost, R>(host: &mut H, tx: &mut Tx, show: impl FnO
 /// `panels.tsx` `panelInput(view)`), else the strip's own.
 fn view_session(host: &dyn PanelsHost, strip: &str) -> String {
     match host.active_session_id() {
-        Some(routed) if host.panel_session_id() == Some(strip) => routed.to_owned(),
+        Some(routed) if host.is_checked_out_server_routed() && host.panel_session_id() == Some(strip) => routed.to_owned(),
         _ => strip.to_owned(),
     }
 }

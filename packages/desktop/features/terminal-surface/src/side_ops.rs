@@ -454,10 +454,34 @@ pub enum Asked {
     First { server: String, session: String },
 }
 
+
+
 /// Does the terminal asked for while its session wasn't listed, now that it is; forgets it
 /// when the page moved to another session or server.
 pub fn poll_asked(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
-    let Some(asked) = host.terminal_untracked().asked.clone() else { return false };
+    let mut changed = false;
+    if host.is_checked_out_server_routed() && !host.terminal_untracked().parked_opens.is_empty() {
+        let server = ops::server_id_str(host).to_owned();
+        let mut ready = Vec::new();
+        let mut i = 0;
+        while i < host.terminal_untracked().parked_opens.len() {
+            let matches_srv = host.terminal_untracked().parked_opens[i].server == server;
+            let sid = matches_srv.then(|| host.terminal_untracked().parked_opens[i].session.clone());
+            if let Some(sid) = sid
+                && !ops::waits_for_folder(host, &sid)
+                && !calls::listing(host, &ops::terminal_workspace_key_for_session(host, &sid))
+            {
+                ready.push(host.terminal_mut().parked_opens.remove(i));
+                continue;
+            }
+            i += 1;
+        }
+        for req in ready {
+            drop(ops::open_terminal_for_session(host, &req.session, req.new_tab));
+            changed = true;
+        }
+    }
+    let Some(asked) = host.terminal_untracked().asked.clone() else { return changed };
     let (Asked::Toggle { server, session }
     | Asked::Create { server, session, .. }
     | Asked::Open { server, session, .. }
@@ -467,10 +491,10 @@ pub fn poll_asked(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
         || host.active_session_id() != Some(session.as_str())
     {
         host.terminal_mut().asked = None;
-        return false;
+        return changed;
     }
     if ops::waits_for_folder(host, session) || calls::listing(host, &ops::terminal_workspace_key_for_session(host, session)) {
-        return false;
+        return changed;
     }
     host.terminal_mut().asked = None;
     match asked {

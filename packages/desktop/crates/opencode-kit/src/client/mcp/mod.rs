@@ -26,6 +26,7 @@ use protocol::{FrameAction, SendOutcome, handle_frame, outbound_message};
 
 pub const PROTOCOL_VERSION: &str = "2025-11-25";
 pub const SESSION_ID_META_KEY: &str = "ai.opencode/sessionID";
+pub const SESSION_NOT_OPEN_META_KEY: &str = "ai.opencode/sessionNotOpen";
 pub const RECONNECT_MIN: Duration = Duration::from_millis(500);
 pub const RECONNECT_MAX: Duration = Duration::from_secs(10);
 pub const UNSUPPORTED_RETRY: Duration = Duration::from_secs(60);
@@ -76,11 +77,14 @@ impl McpContent {
 pub struct McpResult {
     pub content: Vec<McpContent>,
     pub is_error: bool,
+    /// Set when the client declined routing before executing the tool because the calling session
+    /// is not open in this client, allowing a multi-client server stack to try an earlier client.
+    pub session_not_open: bool,
 }
 
 impl McpResult {
     pub fn text(text: impl Into<String>) -> Self {
-        Self { content: vec![McpContent::text(text)], is_error: false }
+        Self { content: vec![McpContent::text(text)], is_error: false, session_not_open: false }
     }
 
     pub fn json(value: Value) -> Self {
@@ -91,16 +95,27 @@ impl McpResult {
         Self {
             content: vec![McpContent::text(text), McpContent::image(base64_data, mime_type)],
             is_error: false,
+            session_not_open: false,
         }
     }
 
     pub fn error(message: impl Into<String>) -> Self {
-        Self { content: vec![McpContent::text(message)], is_error: true }
+        Self { content: vec![McpContent::text(message)], is_error: true, session_not_open: false }
+    }
+
+    pub fn session_not_open(message: impl Into<String>) -> Self {
+        Self { content: vec![McpContent::text(message)], is_error: true, session_not_open: true }
     }
 
     pub(super) fn to_json(&self) -> Value {
         let content: Vec<Value> = self.content.iter().map(McpContent::to_json).collect();
-        if self.is_error { json!({ "content": content, "isError": true }) } else { json!({ "content": content }) }
+        if self.session_not_open {
+            json!({ "content": content, "isError": true, "_meta": { SESSION_NOT_OPEN_META_KEY: true } })
+        } else if self.is_error {
+            json!({ "content": content, "isError": true })
+        } else {
+            json!({ "content": content })
+        }
     }
 }
 

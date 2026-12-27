@@ -83,6 +83,7 @@ impl PanelsHost for App {
         fn place_narrow(&mut self, session_id: &str, key: &str, was: (Visibility, bool)) -> bool;
         fn browser_tab_external_url(&self, id: u64) -> Option<String>;
         fn open_browser_tab_externally(&mut self, id: u64, tx: &mut Tx);
+        fn is_checked_out_server_routed(&self) -> bool;
         fn side_tab_on_active_server(&self, key: &str) -> bool;
     }
     crate::kernel::forward_self_to!(crate::keymap =>

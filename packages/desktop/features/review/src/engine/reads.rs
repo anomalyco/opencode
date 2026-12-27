@@ -419,6 +419,7 @@ pub fn set_session_mode(host: &mut dyn ReviewHost, sid: &str, mode: ChangeMode) 
 }
 
 pub(super) fn set_session_mode_with_scope(host: &mut dyn ReviewHost, sid: &str, mode: ChangeMode, scope: ReviewFetchScope) {
+    let routed = host.route_matches_server();
     let directory = host.session_directory(sid).unwrap_or_default().to_owned();
     let server_base = host.live_server().map(|s| s.base.clone()).unwrap_or_default();
     let wrap = host.wrap_lines();
@@ -451,13 +452,16 @@ pub(super) fn set_session_mode_with_scope(host: &mut dyn ReviewHost, sid: &str, 
             }
         };
         let mut cleared_fetch = false;
-        if changed {
+        if changed && routed {
             review.clear_asked_for(sid);
             cleared_fetch = review.file_fetch_session.as_deref() == Some(sid);
             review.clear_file_fetch_for(sid);
         }
         (changed, cleared_fetch)
     };
+    if !routed {
+        return;
+    }
     if changed { host.on_review_changed(sid); }
     ensure_session_with_scope(host, sid, scope);
     if cleared_fetch { super::drain_deferred_file_texts(host); }

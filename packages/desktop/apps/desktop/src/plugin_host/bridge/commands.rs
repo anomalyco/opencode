@@ -572,7 +572,9 @@ pub(in crate::plugin_host) fn run_mcp_call_impl(app: &mut App, i: usize, f: &JsF
     app.plugins.mcp_calls.borrow_mut().insert(id, (call, rune::time::Instant::now() + TOOL_TIMEOUT));
     let spawn_res = cx::enter(app, || script.spawn_fn_with(&wrap, move |ctx| [f.val(ctx), Val::num(id as f64), input.to_val(ctx), context.to_val(ctx), ctx.new_str(session), ctx.new_str(&caller)], Some(&mut *tx)));
     if let Err(e) = spawn_res && let Some((call, _)) = app.plugins.mcp_calls.borrow_mut().remove(&id) { call.respond(McpResult::error(e.message)); }
-    super::requests::carry_out(app, tx);
+    if app.is_checked_out_server_routed() {
+        super::requests::carry_out(app, tx);
+    }
     expire_calls(app, tx);
 }
 

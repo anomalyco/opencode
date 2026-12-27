@@ -9,7 +9,7 @@ use opencode_kit::path;
 use opencode_kit::servers::ServerKey;
 
 use super::router::close_later;
-use super::{McpRoute, McpTab, ParkedBusy, RuneMcpHost, WindowEntry, clean_dir, folder_key, parents, tools};
+use super::{McpRoute, McpTab, ParkedServers, RuneMcpHost, WindowEntry, clean_dir, folder_key, parents, tools};
 
 /// Explicit window-registration sync state machine (`Absent <-> Published`).
 #[derive(Clone, Copy, Default)]
@@ -30,6 +30,10 @@ impl Registration {
             (_, Some((routing, sessions))) => { *self = Self::Published { routing, sessions }; Publish::Update }
         }
     }
+}
+
+pub(super) fn is_mcp_active_for_endpoint(host: &dyn RuneMcpHost, endpoint: &super::EndpointKey) -> bool {
+    mcp_active(host).is_some_and(|server| server.endpoint_key() == *endpoint)
 }
 
 fn mcp_active(host: &dyn RuneMcpHost) -> Option<&Server> {
@@ -98,11 +102,11 @@ fn hash_clean_folder_key(raw: &str) -> Option<u64> {
 /// on the shared `ClientMcp` connection, matching `reconcile_locked`'s normalized key dedup).
 fn routing_stamp(host: &dyn RuneMcpHost, server: &Server, tabs: &[McpTab<'_>]) -> u64 {
     let active = host.active_server();
-    let (mut active_folders, mut parked_busy, mut open_roots, mut keep_servers) =
-        (DigestSet::new(), DigestSet::new(), DigestSet::new(), DigestSet::new());
+    let (mut active_folders, mut parked_busy, mut parked_open_roots, mut open_roots, mut keep_servers) =
+        (DigestSet::new(), DigestSet::new(), DigestSet::new(), DigestSet::new(), DigestSet::new());
     keep_servers.insert(hash_val(active));
     let routed = match host.route() {
-        McpRoute::Session { server: route_srv, id: sid } if route_srv == active => {
+        McpRoute::Session { server: route_srv, id: sid } if host.same_server(route_srv, active) => {
             if let Some(fk) = host.session(sid).and_then(|i| hash_clean_folder_key(&i.directory)) {
                 active_folders.insert(fk);
             }
@@ -119,19 +123,23 @@ fn routing_stamp(host: &dyn RuneMcpHost, server: &Server, tabs: &[McpTab<'_>]) -
     };
     for t in tabs {
         keep_servers.insert(hash_val(t.server));
-        if t.server == active {
+        if host.same_server(t.server, active) {
             open_roots.insert(hash_val(t.id));
             if t.busy {
                 let dir = host.session(t.id).map_or(t.directory, |i| i.directory.as_str());
                 if let Some(fk) = hash_clean_folder_key(dir) { active_folders.insert(fk); }
             }
-        } else if t.busy && let Some(fk) = hash_clean_folder_key(t.directory) {
-            parked_busy.insert(hash_val((t.server, fk)));
+        } else {
+            parked_open_roots.insert(hash_val((t.server, t.id)));
+            if t.busy && let Some(fk) = hash_clean_folder_key(t.directory) {
+                parked_busy.insert(hash_val((t.server, fk)));
+            }
         }
     }
     hash_val((
         server.endpoint_key(), server.is_local(), active, tools::generation(), routed,
-        active_folders.digest(), parked_busy.digest(), open_roots.digest(), keep_servers.digest(),
+        active_folders.digest(), parked_busy.digest(), parked_open_roots.digest(),
+        open_roots.digest(), keep_servers.digest(),
     ))
 }
 
@@ -178,7 +186,7 @@ pub fn sync_window(host: &dyn RuneMcpHost) {
         }
     };
     match host.route() {
-        McpRoute::Session { server: route_srv, id: sid } if route_srv == &active => {
+        McpRoute::Session { server: route_srv, id: sid } if host.same_server(route_srv, &active) => {
             if let Some(info) = host.session(sid) {
                 add(&info.directory);
             }
@@ -190,30 +198,32 @@ pub fn sync_window(host: &dyn RuneMcpHost) {
     // above): idle background tabs do not invoke MCP tools, and holding a persistent WebSocket
     // per idle tab boots every restored tab's server location (and its stdio MCP servers) at
     // launch and re-boots evicted locations on reconnect.
-    let mut parked_busy: ParkedBusy = HashMap::new();
+    let mut parked: ParkedServers = HashMap::new();
     let mut open_roots: HashSet<String> = HashSet::new();
     // The servers the window has tabs on keep their entries (and connections) while it shows another.
     let mut keep: HashSet<ServerKey> = HashSet::new();
     keep.insert(active.clone());
     for &t in &tabs {
-        if t.busy {
-            if t.server == &active {
+        if host.same_server(t.server, &active) {
+            open_roots.insert(t.id.to_owned());
+            if t.busy {
                 add(host.session(t.id).map_or(t.directory, |info| info.directory.as_str()));
-            } else {
+            }
+        } else {
+            let slot = parked.entry(t.server.clone()).or_default();
+            slot.open_roots.insert(t.id.to_owned());
+            if t.busy {
                 let d = clean_dir(t.directory);
                 if !d.is_empty() {
-                    parked_busy.entry(t.server.clone()).or_default().entry(folder_key(&d)).or_insert(d);
+                    slot.folders.entry(folder_key(&d)).or_insert(d);
                 }
             }
-        }
-        if t.server == &active {
-            open_roots.insert(t.id.to_owned());
         }
         keep.insert(t.server.clone());
     }
 
     let (routed_exact, routed_root) = match host.route() {
-        McpRoute::Session { server: route_srv, id: sid } if route_srv == &active => {
+        McpRoute::Session { server: route_srv, id: sid } if host.same_server(route_srv, &active) => {
             let root = host.root_of(sid).to_owned();
             open_roots.insert(sid.to_owned());
             open_roots.insert(root.clone());
@@ -235,5 +245,5 @@ pub fn sync_window(host: &dyn RuneMcpHost) {
         tx: mcp.tx.clone(),
         waker: mcp.waker.clone(),
     };
-    mcp.hub.update_window(mcp.window_id, entry, &keep, &parked_busy, retired);
+    mcp.hub.update_window(mcp.window_id, entry, &keep, &parked, |a, b| host.same_server(a, b), retired);
 }

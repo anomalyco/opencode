@@ -356,7 +356,7 @@ pub(crate) fn cancel_for_server(s: &mut App, key: &ServerKey) {
 pub(crate) fn prune_stale_pending(s: &mut App) {
     let Some(mut pending) = s.kernel.slots.try_get_mut_untracked(&WORKSPACE_CODE_SPLIT).map(|st| std::mem::take(&mut st.pending)) else { return; };
     let before = pending.len();
-    pending.retain(|a| a.origin().is_none_or(|o| o.matches_server(s)));
+    pending.retain(|a| a.origin().is_none_or(|o| if a.runs_off_checkout() { o.is_server_alive(s) } else { o.matches_server(s) }));
     let removed = pending.len() != before;
     if let Some(st) = s.kernel.slots.try_get_mut_untracked(&WORKSPACE_CODE_SPLIT) {
         st.pending = pending;

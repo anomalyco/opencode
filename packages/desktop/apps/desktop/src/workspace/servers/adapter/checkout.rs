@@ -393,6 +393,38 @@ pub(crate) fn with_server_no_snap<R>(
     with_server_inner(s, key, false, f)
 }
 
+/// Like [`with_server_no_snap`], resolving `wasm32` peer aliases first so callers can target
+/// either the active server or a parked server checkout uniformly.
+#[inline]
+pub(crate) fn with_resolved_server_no_snap<R>(
+    s: &mut App,
+    key: &ServerKey,
+    f: impl FnOnce(&mut App) -> R,
+) -> Option<R> {
+    if runtime::same_peer_key(key, runtime::active(s)) {
+        return Some(f(s));
+    }
+    let resolved = s.checkout.resolve_server(key);
+    let target = resolved.as_ref().unwrap_or(key);
+    with_server_no_snap(s, target, f)
+}
+
+impl App {
+    /// Whether the currently checked-out server matches the window's active route (false during a
+    /// temporary parked-server checkout or while switching servers).
+    pub(crate) fn is_checked_out_server_routed(&self) -> bool {
+        let current = runtime::active(self);
+        match rune::Tracked::untracked(&self.route) {
+            crate::Route::Session { server, .. } => runtime::same_peer_key(server, current),
+            crate::Route::Draft(id) => match rune::Tracked::untracked(&self.tabs).iter().find(|t| t.id == *id) {
+                Some(tab) => runtime::same_peer_key(&tab.server, current),
+                None => runtime::same_peer_key(&crate::projects::home::server(self), current),
+            },
+            crate::Route::Home | crate::Route::Automations => runtime::same_peer_key(&runtime::desired(self), current),
+        }
+    }
+}
+
 #[inline]
 pub(super) fn with_server_inner<R>(
     s: &mut App,

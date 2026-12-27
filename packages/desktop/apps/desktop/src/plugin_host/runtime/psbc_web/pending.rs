@@ -75,6 +75,7 @@ pub(super) enum PendingAction {
     Mcp {
         call: McpCall,
         server: ServerKey,
+        token: std::sync::Weak<()>,
         session: String,
         directory: String,
     },
@@ -601,6 +602,7 @@ pub(crate) fn queue_mcp_if_loading(
     let action = PendingAction::Mcp {
         call,
         server: crate::servers::runtime::active(app).clone(),
+        token: app.server_jobs_token(),
         session: session.to_owned(),
         directory: directory.to_owned(),
     };
@@ -695,19 +697,39 @@ pub(super) fn replay_actions(
                 }
                 let _ = crate::plugin_host::bridge::commands::open_link(app, &href, tx);
             }
-            PendingAction::Mcp { call, server, session, directory } => {
-                let active_server = crate::servers::runtime::active(app);
-                if !same_peer_key(&server, active_server) {
-                    call.respond(McpResult::error(
-                        "Tool call cancelled: active server changed before plugin finished loading",
-                    ));
-                    continue;
-                }
-                if let Some(unhandled) =
-                    crate::plugin_host::bridge::commands::mcp_call(app, call, &session, &directory, tx)
+            PendingAction::Mcp { call, server, token, session, directory } => {
+                let mut pending = Some(call);
+                let ok = (token.upgrade().is_some() && !crate::servers::runtime::signed_out(&server))
+                    .then(|| {
+                        crate::servers::runtime::with_resolved_server_no_snap(app, &server, |app| {
+                            if !std::sync::Weak::ptr_eq(&token, &app.server_jobs_token()) {
+                                return;
+                            }
+                            let root = app.panel_root(&session).to_owned();
+                            let open = app.tabs.iter().any(|t| {
+                                !t.is_draft()
+                                    && same_peer_key(&t.server, &server)
+                                    && (t.id == session || t.id == root)
+                            });
+                            if !open {
+                                return;
+                            }
+                            let Some(call) = pending.take() else { return };
+                            if let Some(unhandled) =
+                                crate::plugin_host::bridge::commands::mcp_call(app, call, &session, &directory, tx)
+                            {
+                                let name = unhandled.name.clone();
+                                unhandled.respond(McpResult::error(format!("Unknown tool: {name}")));
+                            }
+                        })
+                    })
+                    .flatten();
+                if (ok.is_none() || pending.is_some())
+                    && let Some(call) = pending.take()
                 {
-                    let name = unhandled.name.clone();
-                    unhandled.respond(McpResult::error(format!("Unknown tool: {name}")));
+                    call.respond(McpResult::session_not_open(
+                        opencode_feature_workspace_tools::rune_mcp::SESSION_NOT_OPEN_ERROR,
+                    ));
                 }
             }
             PendingAction::Callback { origin, run } => {

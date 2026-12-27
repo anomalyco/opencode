@@ -39,16 +39,22 @@ pub fn carry_out(app: &mut App, tx: &mut Tx) {
     carry_out_bounded(app, tx, None);
 }
 
-fn dismisses_message_popup(request: &Request) -> bool {
-    matches!(
-        request,
+fn dismisses_message_popup(app: &App, request: &Request) -> bool {
+    if !app.is_checked_out_server_routed() {
+        return false;
+    }
+    match request {
+        Request::OpenPanel { server: Some((srv, _)), .. } => {
+            crate::servers::runtime::same_peer_key(srv, crate::servers::runtime::active(app))
+        }
         Request::ClosePopover | Request::CopyText(_) | Request::PromptDialog(_)
             | Request::OpenExternal(_) | Request::Reveal(_) | Request::OpenSettings(_)
             | Request::OpenDraft { .. } | Request::NewDraft { .. } | Request::OpenProject { .. }
             | Request::Toast { .. } | Request::OpenDialog { .. } | Request::OpenPopover { .. }
             | Request::OpenIn { .. } | Request::RunCommand { .. } | Request::ConnectServer(_) | Request::OpenPanel { .. }
-            | Request::TogglePanel { .. } | Request::HidePanel { .. } | Request::OpenLink { .. }
-    )
+            | Request::TogglePanel { .. } | Request::HidePanel { .. } | Request::OpenLink { .. } => true,
+        _ => false,
+    }
 }
 
 /// Drains queued plugin requests in strict FIFO order, optionally capped at `limit` per poll pass.
@@ -93,7 +99,7 @@ pub(in crate::plugin_host) fn carry_out_bounded_impl(app: &mut App, tx: &mut Tx,
                 _ => std::mem::take(&mut *q),
             }
         };
-        if asked.iter().any(|(_, r)| dismisses_message_popup(r))
+        if asked.iter().any(|(_, r)| dismisses_message_popup(app, r))
             && app.popup.tag_str().is_some_and(|t| t.starts_with("session.message\0"))
         {
             crate::popup::dismiss(app, tx);

@@ -268,7 +268,7 @@ mod native {
                 .session_tabs
                 .iter()
                 .find(|(_, ids)| ids.contains(&id))
-                .is_none_or(|((srv, _), _)| *srv == *active)
+                .is_none_or(|((srv, _), _)| crate::servers::runtime::same_peer_key(srv, active))
         }
 
         pub fn setup_browser(&mut self, waker: Waker) {

@@ -37,7 +37,8 @@ pub(super) use self::refit::{bind_host, leave_all_host, moved_host};
 pub(crate) use super::adapter::{all_cache_refs, live_server_for_key, same_cache_refs, visit_parked_stores};
 pub(crate) use super::adapter::{
     runtime_drop_peer as drop_peer, runtime_keep_peer as keep_peer, runtime_peer as peer,
-    with_parked_browser_rpc_data, with_parked_session_data, with_server_no_snap,
+    with_parked_browser_rpc_data, with_parked_session_data, with_resolved_server_no_snap,
+    with_server_no_snap,
 };
 pub use super::adapter::{
     runtime_active as active, runtime_bind as bind, runtime_desired as desired,

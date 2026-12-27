@@ -57,6 +57,10 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     fn narrow(&self) -> bool {
         false
     }
+    /// Whether the currently checked-out server matches the window's active route.
+    fn is_checked_out_server_routed(&self) -> bool {
+        true
+    }
     /// Whether a Storybook stage is currently mounted over the window.
     fn stage_active(&self) -> bool {
         false

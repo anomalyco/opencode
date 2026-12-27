@@ -137,20 +137,27 @@ pub(super) struct ParentsCache {
 }
 
 impl ParentsCache {
-    fn get(&self, server: &ServerKey, endpoint: &EndpointKey, version: (u64, u64)) -> Option<KnownParents> {
+    fn get(
+        &self,
+        host: &dyn RuneMcpHost,
+        server: &ServerKey,
+        endpoint: &EndpointKey,
+        version: (u64, u64),
+    ) -> Option<KnownParents> {
         self.entries
             .iter()
-            .find(|e| e.server == *server && e.endpoint == *endpoint && e.version == version)
+            .find(|e| host.same_server(&e.server, server) && e.endpoint == *endpoint && e.version == version)
             .map(|e| e.map.clone())
     }
 
-    fn begin_scan(&mut self, server: &ServerKey) -> (Option<KnownParents>, ScanScratch) {
-        let prev = self.entries.iter().find(|e| e.server == *server).map(|e| e.map.clone());
+    fn begin_scan(&mut self, host: &dyn RuneMcpHost, server: &ServerKey) -> (Option<KnownParents>, ScanScratch) {
+        let prev = self.entries.iter().find(|e| host.same_server(&e.server, server)).map(|e| e.map.clone());
         (prev, std::mem::take(&mut self.scratch))
     }
 
     fn commit(
         &mut self,
+        host: &dyn RuneMcpHost,
         server: ServerKey,
         endpoint: EndpointKey,
         version: (u64, u64),
@@ -159,7 +166,8 @@ impl ParentsCache {
     ) -> Option<KnownParents> {
         scratch.removed.clear();
         self.scratch = scratch;
-        if let Some(slot) = self.entries.iter_mut().find(|e| e.server == server) {
+        if let Some(slot) = self.entries.iter_mut().find(|e| host.same_server(&e.server, &server)) {
+            slot.server = server;
             slot.endpoint = endpoint;
             slot.version = version;
             if slot.map.same_snapshot(map) {
@@ -173,10 +181,10 @@ impl ParentsCache {
         }
     }
 
-    fn retain_servers(&mut self, keep: &HashSet<ServerKey>, retired: &mut Vec<ParentsMap>) {
+    fn retain_servers(&mut self, host: &dyn RuneMcpHost, keep: &HashSet<ServerKey>, retired: &mut Vec<ParentsMap>) {
         let mut i = 0;
         while i < self.entries.len() {
-            if keep.contains(&self.entries[i].server) {
+            if keep.iter().any(|k| host.same_server(k, &self.entries[i].server)) {
                 i += 1;
             } else {
                 collect_retirable(self.entries.swap_remove(i).map, retired);
@@ -207,17 +215,21 @@ pub(super) fn resolve(
 ) -> (KnownParents, bool) {
     let version = host.sessions_version();
     let cache = &host.rune_mcp().parents;
-    let cached = cache.borrow().get(server, &endpoint, version);
+    let cached = cache.borrow().get(host, server, &endpoint, version);
     if let Some(cached) = cached {
         if let Some(keep) = keep {
-            let needs_prune = cache.borrow().entries.iter().any(|e| !keep.contains(&e.server));
+            let needs_prune = cache
+                .borrow()
+                .entries
+                .iter()
+                .any(|e| !keep.iter().any(|k| host.same_server(k, &e.server)));
             if needs_prune {
-                cache.borrow_mut().retain_servers(keep, retired);
+                cache.borrow_mut().retain_servers(host, keep, retired);
             }
         }
         return (cached, false);
     }
-    let (prev_map, mut scratch) = cache.borrow_mut().begin_scan(server);
+    let (prev_map, mut scratch) = cache.borrow_mut().begin_scan(host, server);
     let sessions = host.sessions();
     let (next, changed) = match prev_map {
         Some(prev) => match diff(&prev, sessions, &mut scratch) {
@@ -258,13 +270,16 @@ pub(super) fn resolve(
         None => (build(sessions), true),
     };
     let mut cache_mut = cache.borrow_mut();
-    if let Some(old) = cache_mut.commit(server.clone(), endpoint, version, &next, scratch) {
+    if let Some(old) = cache_mut.commit(host, server.clone(), endpoint, version, &next, scratch) {
         collect_retirable(old, retired);
     }
     if let Some(keep) = keep
-        && cache_mut.entries.iter().any(|e| !keep.contains(&e.server))
+        && cache_mut
+            .entries
+            .iter()
+            .any(|e| !keep.iter().any(|k| host.same_server(k, &e.server)))
     {
-        cache_mut.retain_servers(keep, retired);
+        cache_mut.retain_servers(host, keep, retired);
     }
     (next, changed)
 }

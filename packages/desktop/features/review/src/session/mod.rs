@@ -435,7 +435,7 @@ impl SessionReview {
 
     /// Binds this entry to `server_base`, clearing retained state when switching servers or
     /// moving from loaded fixture state (`""`) to a live server. Returns `true` if cleared.
-    pub(crate) fn bind_server(&mut self, server_base: &str) -> bool {
+    pub fn bind_server(&mut self, server_base: &str) -> bool {
         if self.server_base == server_base {
             return false;
         }
