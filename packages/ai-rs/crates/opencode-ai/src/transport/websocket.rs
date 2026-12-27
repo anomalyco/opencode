@@ -408,6 +408,7 @@ async fn execute_direct(
     options: &WebSocketOptions,
     mut exchange: WebSocketChannelExchange,
 ) -> Result<WebSocketChannelExecution> {
+    let idle_timeout = resolve_idle_timeout(options, exchange.request.as_ref())?;
     let url = exchange.handshake.url.clone();
     let mut channel = connector
         .connect(&options.session, exchange.handshake)
@@ -432,7 +433,6 @@ async fn execute_direct(
         return Err(attach_http_if_missing(err, http_ctx.as_ref()));
     }
 
-    let idle_timeout = resolve_idle_timeout(options, exchange.request.as_ref());
     let frames: FrameStream = Box::pin(DirectWsStream {
         phase: DirectStreamPhase::Ready(DirectWsState {
             channel,
@@ -1836,6 +1836,7 @@ impl WebSocketPool {
         options: &WebSocketOptions,
         mut exchange: WebSocketChannelExchange,
     ) -> Result<WebSocketChannelExecution> {
+        let idle_timeout = resolve_idle_timeout(options, exchange.request.as_ref())?;
         let (owner, user_guard) = self.acquire_session(&options.session);
         let permit = owner.lock.clone().acquire_owned().await.map_err(|_| {
             owner_closed_error("Session WebSocket owner is closed", NetworkPhase::Queue)
@@ -2088,7 +2089,6 @@ impl WebSocketPool {
 
         self.emit(&owner.session, WebSocketEventType::Send, &[]);
 
-        let idle_timeout = resolve_idle_timeout(options, exchange.request.as_ref());
         let token = self.next_id.fetch_add(1, Ordering::Relaxed);
         let http_slot = Arc::new(Mutex::new(socket.http.clone()));
 
@@ -2185,25 +2185,28 @@ fn handshake_affinity(hs: &WebSocketHandshake) -> String {
     format!("{}:{headers_json}", hs.url)
 }
 
-fn resolve_idle_timeout(options: &WebSocketOptions, request: Option<&Request>) -> Option<Duration> {
+fn resolve_idle_timeout(
+    options: &WebSocketOptions,
+    request: Option<&Request>,
+) -> Result<Option<Duration>> {
+    let request_timeout = request.and_then(|req| req.model.http().merge(&req.http).timeout);
+    if let Some(cfg) = request_timeout {
+        cfg.validate()?;
+    }
     if let Some(t) = options.idle_timeout {
-        return match t {
+        t.validate()?;
+        return Ok(match t {
             Timeout::Duration(d) => Some(d),
             Timeout::Disabled => None,
-        };
+        });
     }
-    if let Some(req) = request {
-        let merged = req.model.http().merge(&req.http);
-        if let Some(cfg) = merged.timeout
-            && let Some(chunk) = cfg.chunk
-        {
-            return match chunk {
-                Timeout::Duration(d) => Some(d),
-                Timeout::Disabled => None,
-            };
-        }
+    if let Some(chunk) = request_timeout.and_then(|cfg| cfg.chunk) {
+        return Ok(match chunk {
+            Timeout::Duration(d) => Some(d),
+            Timeout::Disabled => None,
+        });
     }
-    Some(DEFAULT_IDLE_TIMEOUT)
+    Ok(Some(DEFAULT_IDLE_TIMEOUT))
 }
 
 struct PooledExchangeState {

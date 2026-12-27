@@ -294,6 +294,7 @@ impl Client {
                 let merged_http = resolved.model.http().merge(&resolved.http);
                 apply_request_auth(&resolved, &merged_http, &mut compiled.http_request).await?;
                 let timeouts = merged_http.timeout.unwrap_or_default();
+                timeouts.validate()?;
                 let pricing = PricingContext::from_request(&resolved, Some(&compiled.body));
                 let route = format!(
                     "{}/{}",
