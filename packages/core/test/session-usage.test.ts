@@ -16,6 +16,24 @@ test("prices the tokens from the catalog when the endpoint reports no cost", () 
   expect(SessionUsage.record(new Usage({ nonCachedInputTokens: 1_000_000 }), costs).cost).toBe(Money.USD.make(1))
 })
 
+test("prices Anthropic cache writes by lifetime without counting the total twice", () => {
+  const rates = { "5m": Money.USDPerMillionTokens.make(5), "1h": Money.USDPerMillionTokens.make(8) }
+  const prices = [
+    {
+      ...costs[0]!,
+      cache: { read: Money.USDPerMillionTokens.zero, write: rates["5m"], experimental: { writeByTTL: rates } },
+    },
+  ]
+  const usage = new Usage({
+    cacheWriteInputTokens: 100_000,
+    native: { anthropic: { cache_creation: { ephemeral_5m_input_tokens: 50_000, ephemeral_1h_input_tokens: 50_000 } } },
+  })
+  const recorded = SessionUsage.record(usage, prices)
+  expect(recorded.tokens.cache.write).toBe(100_000)
+  expect(recorded.tokens.cache.experimental?.writeByTTL).toEqual({ "5m": 50_000, "1h": 50_000 })
+  expect(recorded.cost).toBeCloseTo(0.65, 10)
+})
+
 test("keeps a reported zero cost, as for a request a subscription covered", () => {
   const recorded = SessionUsage.record(
     new Usage({ nonCachedInputTokens: 1_000_000, cost: { usd: 0, source: "provider" } }),

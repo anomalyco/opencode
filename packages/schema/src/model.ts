@@ -115,6 +115,9 @@ export const Cost = Schema.Struct({
   cache: Schema.Struct({
     read: Money.USDPerMillionTokens,
     write: Money.USDPerMillionTokens,
+    experimental: Schema.Struct({
+      writeByTTL: Schema.Record(Schema.String, Money.USDPerMillionTokens),
+    }).pipe(optional),
   }),
 }).annotate({ identifier: "Model.Cost" })
 

@@ -1,6 +1,7 @@
 export * as TokenUsage from "./token-usage.js"
 
 import { Schema } from "effect"
+import { NonNegativeInt, optional } from "./schema.js"
 
 export interface Info extends Schema.Schema.Type<typeof Info> {}
 export const Info = Schema.Struct({
@@ -10,6 +11,9 @@ export const Info = Schema.Struct({
   cache: Schema.Struct({
     read: Schema.Finite,
     write: Schema.Finite,
+    experimental: Schema.Struct({
+      writeByTTL: Schema.Struct({ "5m": NonNegativeInt, "1h": NonNegativeInt }),
+    }).pipe(optional),
   }),
 }).annotate({ identifier: "TokenUsage.Info" })
 

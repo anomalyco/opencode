@@ -662,6 +662,7 @@ export const layer = Layer.effect(
         credential,
         dependencies,
       )
+      const ttl = runtimeInfo.settings?.cache?.ttl
       return {
         model,
         ref: Ref.make({
@@ -671,7 +672,14 @@ export const layer = Layer.effect(
         }),
         credentialID,
         capabilities: selected.capabilities,
-        cost: selected.cost,
+        // Without a provider breakdown, price writes at the requested lifetime when listed.
+        cost:
+          ttl === undefined
+            ? selected.cost
+            : selected.cost.map((cost) => {
+                const write = cost.cache.experimental?.writeByTTL[ttl]
+                return write === undefined ? cost : { ...cost, cache: { ...cost.cache, write } }
+              }),
         limit: selected.limit,
         compaction: runtimeInfo.settings?.compaction,
         cache: runtimeInfo.settings?.cache,

@@ -696,11 +696,27 @@ pub struct SessionInfoFork {
 pub type MoneyUSD = f64;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct TokenUsageInfoCacheExperimentalWriteByTTL {
+    #[serde(rename = "5m")]
+    pub v5m: i64,
+    #[serde(rename = "1h")]
+    pub v1h: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct TokenUsageInfoCacheExperimental {
+    #[serde(rename = "writeByTTL")]
+    pub write_by_ttl: TokenUsageInfoCacheExperimentalWriteByTTL,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct TokenUsageInfoCache {
     #[serde(serialize_with = "crate::ser::number")]
     pub read: f64,
     #[serde(serialize_with = "crate::ser::number")]
     pub write: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<TokenUsageInfoCacheExperimental>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -5905,11 +5921,19 @@ pub struct ModelCostTier {
 pub type MoneyUSDPerMillionTokens = f64;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ModelCostCacheExperimental {
+    #[serde(rename = "writeByTTL")]
+    pub write_by_ttl: IndexMap<String, MoneyUSDPerMillionTokens>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ModelCostCache {
     #[serde(serialize_with = "crate::ser::number")]
     pub read: MoneyUSDPerMillionTokens,
     #[serde(serialize_with = "crate::ser::number")]
     pub write: MoneyUSDPerMillionTokens,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<ModelCostCacheExperimental>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

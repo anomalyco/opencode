@@ -546,7 +546,7 @@ function cost(input: SourceCost | undefined): Model.Info["cost"] {
   const base = {
     input: textInput.price,
     output: textOutput.price,
-    cache: { read: textInput.cache?.read ?? zero, write: cacheWrite(textInput.cache) ?? zero },
+    cache: cachePrices(textInput.cache),
   }
   // An override merges field by field, so a tier keeps every base price it doesn't set.
   const tiers = new Map<number, Model.Info["cost"][number]>()
@@ -564,10 +564,7 @@ function cost(input: SourceCost | undefined): Model.Info["cost"] {
     tiers.set(entry.tier!.size, {
       ...entry,
       input: override.price ?? entry.input,
-      cache: {
-        read: override.cache?.read ?? entry.cache.read,
-        write: cacheWrite(override.cache) ?? entry.cache.write,
-      },
+      cache: cachePrices(override.cache, entry.cache),
     })
   }
   for (const override of textOutput.overrides ?? []) {
@@ -585,11 +582,16 @@ function perTokenText(source: SourceCost | undefined) {
   return { input: text.input, output: text.output }
 }
 
-// opencode has one cache write price: the first TTL listed, else the explicit cache's.
-function cacheWrite(cache: typeof CachePrices.Type | undefined) {
-  const first = (write: typeof CacheWrite.Type | undefined) =>
-    typeof write === "object" ? Object.values(write)[0] : write
-  return first(cache?.write) ?? first(cache?.explicit?.write)
+// Keep the first listed price as the fallback for requests with no known lifetime.
+function cachePrices(cache: typeof CachePrices.Type | undefined, base?: Model.Info["cost"][number]["cache"]) {
+  const read = cache?.read ?? base?.read ?? zero
+  for (const prices of [cache?.write, cache?.explicit?.write]) {
+    if (typeof prices === "number") return { read, write: prices }
+    if (!prices) continue
+    const write = Object.values(prices)[0]
+    if (write !== undefined) return { read, write, experimental: { writeByTTL: prices } }
+  }
+  return { ...(base ?? { write: zero }), read }
 }
 
 const utcDay = () => new Date().toISOString().slice(0, 10)
@@ -606,6 +608,7 @@ function matchesDate(date: DateRange, today: string) {
 function scaleModeCost(base: Model.Info["cost"], factor: Factor): Model.Info["cost"] {
   const [baseDefault, ...baseTiers] = base
   if (!baseDefault) return base
+  const rates = baseDefault.cache.experimental?.writeByTTL
   const scale = (price: Money.USDPerMillionTokens, path: readonly string[]) =>
     Money.USDPerMillionTokens.make(Math.round(price * factorAt(factor, path) * 1e10) / 1e10)
   return [
@@ -615,6 +618,16 @@ function scaleModeCost(base: Model.Info["cost"], factor: Factor): Model.Info["co
       cache: {
         read: scale(baseDefault.cache.read, ["text", "input", "cache", "read"]),
         write: scale(baseDefault.cache.write, ["text", "input", "cache", "write"]),
+        ...(rates && {
+          experimental: {
+            writeByTTL: Object.fromEntries(
+              Object.entries(rates).map(([ttl, price]) => [
+                ttl,
+                scale(price, ["text", "input", "cache", "write", ttl]),
+              ]),
+            ),
+          },
+        }),
       },
     },
     ...baseTiers,
@@ -742,7 +755,7 @@ function tierPrices(source: SourceCost | undefined, base: Model.Info["cost"][num
     ...base,
     input: input?.price ?? base.input,
     output: output?.price ?? base.output,
-    cache: { read: input?.cache?.read ?? base.cache.read, write: cacheWrite(input?.cache) ?? base.cache.write },
+    cache: cachePrices(input?.cache, base.cache),
   }
 }
 
@@ -784,7 +797,7 @@ function factorAt(factor: Factor, path: readonly string[]): number {
   )
   if (node === undefined) return 1
   if (typeof node === "number") return node
-  // A cache write factor is keyed by TTL; opencode keeps the first one.
+  // Use the first factor for the fallback write price.
   const first = Object.values(node)[0]
   return typeof first === "number" ? first : 1
 }
