@@ -373,7 +373,11 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     root
         // A text field's menu shows and flips Settings › General › Spellcheck (`spellcheck.ts`), and picks dictionaries off macOS.
         .on_spellcheck(s.settings.spellcheck, |s: &mut App, on, _| s.change_settings(|x| x.spellcheck = on))
-        .on_spellcheck_languages(|s: &mut App, tags, _| s.change_settings(|x| x.spellcheck_languages = tags))
+        .on_spellcheck_languages(|s: &mut App, tags, _| {
+            let empty = tags.is_empty();
+            s.change_settings(|x| x.spellcheck_languages = tags);
+            if empty { crate::language::apply_spellcheck_languages(&[]); }
+        })
         .w_full().h_full().center()
         // Hovers land and leave at once, like Desktop.
         .hover_motion_within(INSTANT, INSTANT)
