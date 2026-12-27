@@ -109,7 +109,11 @@ const adc = (project: Lazy<string | undefined>) => {
           catch: (cause) => adcError(cause instanceof Error ? cause.message : String(cause), cause),
         }),
       ),
-      Effect.map((token) => Headers.set(input.headers, "authorization", `Bearer ${token}`)),
+      Effect.map((token) =>
+        Headers.has(Headers.fromInput(input.request.http?.headers), "authorization")
+          ? input.headers
+          : Headers.set(input.headers, "authorization", `Bearer ${token}`),
+      ),
     ),
   )
 }
