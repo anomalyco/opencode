@@ -60,9 +60,18 @@ function EditBody(props: Pick<PermissionPresentation, "file" | "diff" | "patch" 
             {(item) => (
               <box flexDirection="column" flexShrink={0} paddingBottom={props.files ? 1 : 0}>
                 <Show when={props.files}>
-                  <text fg={theme.text.base}>{item.file}</text>
+                  <text paddingLeft={1} fg={theme.text.base}>
+                    {item.file}
+                  </text>
                 </Show>
-                <Show when={item.diff} fallback={<text fg={theme.text.muted}>No diff provided</text>}>
+                <Show
+                  when={item.diff}
+                  fallback={
+                    <text paddingLeft={1} fg={theme.text.muted}>
+                      No diff provided
+                    </text>
+                  }
+                >
                   <PatchDiff
                     diff={item.diff}
                     hunkFg={theme.diff.text.hunkHeader}

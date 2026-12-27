@@ -465,14 +465,14 @@ export function RunPermissionBody(props: {
                         {(item) => (
                           <box width="100%" flexDirection="column" flexShrink={0}>
                             <Show when={info().files}>
-                              <text width="100%" fg={props.theme.text} wrapMode="word" flexShrink={0}>
+                              <text width="100%" paddingLeft={1} fg={props.theme.text} wrapMode="word" flexShrink={0}>
                                 {item.file}
                               </text>
                             </Show>
                             <Show
                               when={item.diff}
                               fallback={
-                                <text width="100%" fg={props.theme.muted} flexShrink={0}>
+                                <text width="100%" paddingLeft={1} fg={props.theme.muted} flexShrink={0}>
                                   No diff provided
                                 </text>
                               }
