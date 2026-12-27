@@ -317,8 +317,8 @@
     "expected": { "reason": "Provider", "problem": "internal", "retryable": true, "code": "overloaded_error" }
   },
   {
-    "name": "statusless unrecognized error stays unknown retryable",
+    "name": "statusless unrecognized error stays unknown non-retryable",
     "body": "{\"error\":{\"message\":\"Something unexpected happened\"}}",
-    "expected": { "reason": "Provider", "problem": "unknown", "retryable": true }
+    "expected": { "reason": "Provider", "problem": "unknown", "retryable": false }
   }
 ]

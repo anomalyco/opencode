@@ -63,6 +63,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **Unknown provider failures and Open Responses `response.failed`:** `AiErrorReason::Provider` with `ProviderProblem::Unknown` is no longer retryable by default (unless a failed HTTP response sets `x-should-retry: true`), stopping retry loops on `response.failed` events with `error: null` or missing `error`. When a failed Responses frame carries no error message or code, `response.incomplete_details.reason` (such as `content_filter`) is now preserved as the message and passed to error classification.
 - **Bedrock Converse:** lower portable `reasoning` toggles on non-Anthropic models to `reasoningConfig: { type: "disabled" | "enabled" }` for `amazon.nova` and `effort: "none" | "high"` for other models (omitting Claude-only `thinking` budgets) instead of Anthropic `thinking`.
 - **Bedrock Converse:** send `reasoningConfig` only for `amazon.nova` models, send `reasoning: { effort }` for `amazon.ergo` alongside non-`gpt-oss` `openai.` and `xai.` models, and default all other non-Anthropic models to flat `reasoning_effort`.
 - **Anthropic error classification:** read `error.details.error_code` and classify `contract_spend_limit_reached` and `enforced_spend_limit_reached` as `QuotaExceeded` instead of retryable `RateLimit`.

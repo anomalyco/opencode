@@ -7921,11 +7921,13 @@ describe("SessionRunnerLLM", () => {
     ])
   })
 
-  scenario("retries after an unrecognized mid-stream provider failure when no tool ran", function* (s) {
+  scenario("does not retry after an unrecognized mid-stream provider failure", function* (s) {
     const failure = new AIError({
-      reason: new AIError.Provider({ problem: "unknown", message: "Provider returned error" }),
+      reason: new AIError.Provider({
+        problem: "unknown",
+        message: '{"type":"response.failed","response":{"error":null}}',
+      }),
     })
-    yield* s.admit("Continue after unknown failure")
     yield* s.llm.push(
       TestLLM.failAfter(
         failure,
@@ -7933,22 +7935,13 @@ describe("SessionRunnerLLM", () => {
         StreamEvent.textDelta({ id: "unknown-failure-partial", text: "Partial" }),
       ),
     )
-    yield* s.llm.push(TestLLM.text("Recovered", "unknown-failure-continuation"))
 
-    const scheduled = yield* subscribeRetries(s)
-    const run = yield* s.resume.pipe(Effect.forkChild)
-    yield* Queue.take(scheduled)
-    yield* TestClock.adjust("2400 millis")
-    yield* Fiber.join(run)
-
-    expect(s.requests).toHaveLength(2)
-    expect(s.requests[1]?.messages).toMatchObject([
-      { role: "user", content: [{ type: "text", text: "Continue after unknown failure" }] },
-    ])
+    expect(yield* s.runPrompt("Stop after unknown failure").pipe(Effect.flip)).toBe(failure)
+    expect(s.requests).toHaveLength(1)
+    expect(yield* recordedEventTypes(sessionID)).not.toContain("session.retry.scheduled.1")
     expect(yield* s.context).toMatchObject([
-      Expected.user("Continue after unknown failure"),
+      Expected.user("Stop after unknown failure"),
       Expected.assistant({ finish: "error", error: { type: "provider.unknown" } }, [Expected.text("Partial")]),
-      Expected.assistant({ finish: "stop" }, [Expected.text("Recovered")]),
     ])
   })
 

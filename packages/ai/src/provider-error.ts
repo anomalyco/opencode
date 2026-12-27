@@ -288,12 +288,10 @@ export interface ProviderFailure {
   readonly rateLimit?: HttpRateLimitDetails | undefined
 }
 
-// Classification records affirmative evidence about a failure. Deterministic
-// failures need positive identification (a 4xx status, quota/auth/policy
-// signals); anything unrecognized stays an `unknown` Provider failure, which the session
-// retry policy treats as retry-eligible because transient failures arrive in
-// unpredictable shapes while deterministic rejections almost always carry a
-// status or known code.
+// Classification records affirmative evidence about a failure. Known transient
+// failures (408/409/429/5xx, server/overload codes and phrasing) classify as
+// retryable; anything unrecognized stays an `unknown` Provider failure, which
+// is not retried by default unless a failed response sets `x-should-retry: true`.
 export function classifyProviderFailure(input: ProviderFailure): AIError["reason"] {
   const details = {
     message: input.message,
