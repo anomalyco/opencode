@@ -10,7 +10,7 @@ use std::sync::Arc;
 use opencode_plugin_abi::interact::{Event, Handled};
 use opencode_plugin_abi::v2::{self, ContentRef};
 use opencode_plugin_abi::{Changed, HostRequest, InputTo, Manifest, Request, Scope, Span};
-use opencode_ui::keymap::TuiCommand;
+use opencode_tui_ui::keymap::TuiCommand;
 use opentui::keymap::Disposer;
 
 use super::proto::{Down, Listener, Revision};

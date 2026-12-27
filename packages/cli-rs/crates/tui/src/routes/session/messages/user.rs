@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 use opencode_api::generated::{
     PromptBase64, PromptFileAttachment, PromptFileSource, SessionInboxDelivery, SessionMessageUser,
 };
-use opencode_ui::theme::ThemeMode;
+use opencode_tui_ui::theme::ThemeMode;
 use regex::Regex;
 
 use super::super::find::{FindMatch, FindPartKey, find_ranges, paint_spans, wrapped_row};

@@ -550,20 +550,15 @@ impl ImageRouteProtocol for OpenAiImagesProtocol {
     ) -> ImageEventStream {
         let http = response.http_context();
         let provider = context.request.model.provider().as_str().to_owned();
-        let is_sse = response
-            .header("content-type")
-            .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
-
-        let state = if is_sse {
-            OpenAiImageStreamState::Sse {
+        let state = match context.mode {
+            MediaMode::Stream => OpenAiImageStreamState::Sse {
                 sse: SseStream::new(response.body, SseOptions::default()),
                 phase: ImageStreamPhase::AwaitingImages,
-            }
-        } else {
-            OpenAiImageStreamState::Json {
+            },
+            MediaMode::Generate => OpenAiImageStreamState::Json {
                 text_fut: Box::pin(async move { response.text().await }),
                 phase: ImageStreamPhase::AwaitingImages,
-            }
+            },
         };
 
         ImageEventStream::new(OpenAiImageStream {
@@ -812,14 +807,28 @@ fn handle_json_document(phase: &mut ImageStreamPhase, body: &str) -> Result<Vec<
 }
 
 #[derive(Debug, Deserialize)]
-struct OpenAiImageSseFrame<'a> {
+struct OpenAiImageSseTag<'a> {
     #[serde(rename = "type", borrow)]
     event_type: Cow<'a, str>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiImagePartialFrame<'a> {
     #[serde(borrow)]
-    b64_json: Option<Cow<'a, str>>,
-    partial_image_index: Option<usize>,
+    b64_json: Cow<'a, str>,
+    partial_image_index: usize,
     #[serde(borrow)]
-    output_format: Option<Cow<'a, str>>,
+    output_format: Cow<'a, str>,
+    #[serde(borrow)]
+    size: Option<Cow<'a, str>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiImageCompletedFrame<'a> {
+    #[serde(borrow)]
+    b64_json: Cow<'a, str>,
+    #[serde(borrow)]
+    output_format: Cow<'a, str>,
     #[serde(borrow)]
     size: Option<Cow<'a, str>>,
     #[serde(borrow)]
@@ -827,6 +836,11 @@ struct OpenAiImageSseFrame<'a> {
     #[serde(borrow)]
     background: Option<Cow<'a, str>>,
     usage: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiImageErrorFrame<'a> {
+    #[serde(borrow)]
     error: Option<OpenAiImageSseError<'a>>,
 }
 
@@ -837,41 +851,40 @@ struct OpenAiImageSseError<'a> {
 }
 
 fn handle_sse_frame(phase: &mut ImageStreamPhase, frame: &str) -> Result<Vec<ImageEvent>> {
-    let invalid = || {
-        ROUTE.frame_error(
-            format!("{} sent an invalid stream event", ROUTE.name),
-            Some(frame.to_owned()),
-        )
-    };
-    let parsed: OpenAiImageSseFrame<'_> = serde_json::from_str(frame).map_err(|err| {
+    let invalid = |err: serde_json::Error| {
         ROUTE
             .frame_error(
                 format!("{} sent an invalid stream event", ROUTE.name),
                 Some(frame.to_owned()),
             )
             .with_source(err)
-    })?;
+    };
+    let tag: OpenAiImageSseTag<'_> = serde_json::from_str(frame).map_err(invalid)?;
 
-    match parsed.event_type.as_ref() {
+    match tag.event_type.as_ref() {
         "image_generation.partial_image" | "image_edit.partial_image" => {
-            let b64 = parsed.b64_json.as_deref().ok_or_else(invalid)?;
-            let index = parsed.partial_image_index.ok_or_else(invalid)?;
-            let format = parsed.output_format.as_deref().ok_or_else(invalid)?;
+            let parsed: OpenAiImagePartialFrame<'_> =
+                serde_json::from_str(frame).map_err(invalid)?;
+            let format = parsed.output_format.as_ref();
             let media_type = format!("image/{format}");
             let info = parse_size_info(Some(format), parsed.size.as_deref());
             let image = decoded_asset(
                 |msg| ROUTE.frame_error(msg, Some(frame.to_owned())),
                 &format!("{} partial image", ROUTE.name),
-                b64,
+                parsed.b64_json.as_ref(),
                 Some(&media_type),
                 info,
                 None,
             )?;
-            Ok(vec![ImageEvent::ImagePartial { index, image }])
+            Ok(vec![ImageEvent::ImagePartial {
+                index: parsed.partial_image_index,
+                image,
+            }])
         }
         "image_generation.completed" | "image_edit.completed" => {
-            let b64 = parsed.b64_json.as_deref().ok_or_else(invalid)?;
-            let format = parsed.output_format.as_deref().ok_or_else(invalid)?;
+            let parsed: OpenAiImageCompletedFrame<'_> =
+                serde_json::from_str(frame).map_err(invalid)?;
+            let format = parsed.output_format.as_ref();
             let size = parsed.size.map(Cow::into_owned);
             let quality = parsed.quality.map(Cow::into_owned);
             let background = parsed.background.map(Cow::into_owned);
@@ -881,7 +894,7 @@ fn handle_sse_frame(phase: &mut ImageStreamPhase, frame: &str) -> Result<Vec<Ima
             let image = decoded_asset(
                 |msg| ROUTE.frame_error(msg, Some(frame.to_owned())),
                 &format!("{} result {idx}", ROUTE.name),
-                b64,
+                parsed.b64_json.as_ref(),
                 Some(&media_type),
                 info,
                 None,
@@ -899,6 +912,7 @@ fn handle_sse_frame(phase: &mut ImageStreamPhase, frame: &str) -> Result<Vec<Ima
             Ok(vec![ImageEvent::Image { index: idx, image }])
         }
         "error" => {
+            let parsed: OpenAiImageErrorFrame<'_> = serde_json::from_str(frame).map_err(invalid)?;
             let msg = parsed
                 .error
                 .and_then(|e| e.message)

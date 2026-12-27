@@ -401,8 +401,9 @@ const bind = <A extends Apis, K extends Api.Kind>(
 ): Model<K> => {
   // `providerOptions` is the earlier name for `native`; config files may still set it, so it spreads the same way.
   const { apiKey, baseURL, headers, body, native: named, providerOptions: earlier, ...flat } = settings
-  // `authToken` is a credential: only a provider that takes one reads it, and it is never a provider option.
-  const { authToken, ...rest } = flat
+  // Credentials are never provider options: `authToken` is read below when the provider accepts one, and
+  // `accessToken` / `gatewayApiKey` are consumed by their own providers before calling `Provider.make`.
+  const { authToken, accessToken: _accessToken, gatewayApiKey: _gatewayApiKey, ...rest } = flat
   const token = input.auth?.authToken === true ? authToken : undefined
   const native = { ...rest, ...(isRecord(earlier) ? earlier : undefined), ...named }
   const connection = {

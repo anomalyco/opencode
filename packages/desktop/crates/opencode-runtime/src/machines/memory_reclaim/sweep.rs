@@ -1,0 +1,279 @@
+//! Explicit per-window state machine for the periodic quiet memory sweep.
+//!
+//! Visible sustained-drawing windows (native desktop and `wasm32`) are driven by Rune's 30 s
+//! `App::on_active_trim` hook (`RestEffect::TrimUnused`) with zero extra wake timers; `poll`
+//! falls back passively at `SWEEP_INTERVAL_SECS` (35 s) without arming `tx.wake_at` when a
+//! hidden or headless window stays active without drawing frames. Only Linux's 5 s sharp live-heap
+//! drop release arms `tx.wake_at`.
+
+use std::time::Duration;
+
+use rune::time::Instant;
+
+/// Periodic passive fallback cadence when `App::on_active_trim` does not drive the window, giving
+/// Rune's 30 s `SUSTAINED_TRIM_AFTER` a 5 s margin so visible drawing windows never double-sweep
+/// with the passive hidden/headless fallback.
+const SWEEP_INTERVAL_SECS: f64 = 35.0;
+
+/// Window after an `input_waiting` poll during which `App::on_active_trim` defers so active typing
+/// or scrolling does not collect dirty plugin VMs mid-burst.
+pub const INPUT_QUIET_SECS: f64 = 0.5;
+
+/// Debounce delay (seconds) before running an accelerated post-drop sweep.
+pub const FAST_DROP_DELAY_SECS: f64 = 5.0;
+
+/// Minimum interval between process-wide periodic `mimalloc` purges across open windows, matching
+/// `APP_HALF_MIN_SAMPLE_GAP` (`25 s`) so multi-window `on_active_trim` callbacks do not double-step.
+const PERIODIC_PURGE_MIN_GAP: Duration = Duration::from_secs(25);
+
+/// Explicit per-window recent-input state stored in a `Cell` on `SweepSlot` so keystrokes never
+/// bump `SWEEP`'s tracked version stamp and quiet intermediate polls do not erase the retention
+/// window (`0.5 s` for `ActiveTrim`, `2.0 s` on Windows for active `SegmentHeap` compaction).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum InputActivity {
+    #[default]
+    Quiet,
+    Recent {
+        at: f64,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum InputEvent {
+    Poll { now: f64, input_waiting: bool },
+    Rested,
+}
+
+impl InputActivity {
+    fn is_within(self, now: f64, secs: f64) -> bool {
+        matches!(self, Self::Recent { at } if now >= at && now - at < secs)
+    }
+
+    pub fn is_recent(self, now: f64) -> bool {
+        self.is_within(now, INPUT_QUIET_SECS)
+    }
+
+    pub fn is_quiet_for(self, now: f64, secs: f64) -> bool {
+        !self.is_within(now, secs)
+    }
+}
+
+pub fn step_input_activity(state: &mut InputActivity, event: InputEvent, retention_secs: f64) {
+    *state = match (*state, event) {
+        (_, InputEvent::Rested) => InputActivity::Quiet,
+        (
+            _,
+            InputEvent::Poll {
+                now,
+                input_waiting: true,
+            },
+        ) => InputActivity::Recent { at: now },
+        (
+            cur @ InputActivity::Recent { .. },
+            InputEvent::Poll {
+                now,
+                input_waiting: false,
+            },
+        ) if cur.is_within(now, retention_secs) => cur,
+        (
+            _,
+            InputEvent::Poll {
+                input_waiting: false,
+                ..
+            },
+        ) => InputActivity::Quiet,
+    };
+}
+
+/// Process-wide (UI-thread) gate deduplicating periodic Linux `mimalloc` purges across windows.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum PeriodicPurgeGate {
+    #[default]
+    Ready,
+    Cooling {
+        until: Instant,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum PeriodicPurgeEvent {
+    Claim { now: Instant },
+    ExternalPurge { now: Instant },
+    FullRest,
+}
+
+pub fn step_periodic_purge(state: &mut PeriodicPurgeGate, event: PeriodicPurgeEvent) -> bool {
+    match (*state, event) {
+        (PeriodicPurgeGate::Cooling { until }, PeriodicPurgeEvent::Claim { now })
+            if now < until =>
+        {
+            false
+        }
+        (_, PeriodicPurgeEvent::Claim { now }) => {
+            *state = PeriodicPurgeGate::Cooling {
+                until: now + PERIODIC_PURGE_MIN_GAP,
+            };
+            true
+        }
+        (_, PeriodicPurgeEvent::ExternalPurge { now }) => {
+            *state = PeriodicPurgeGate::Cooling {
+                until: now + PERIODIC_PURGE_MIN_GAP,
+            };
+            false
+        }
+        (_, PeriodicPurgeEvent::FullRest) => {
+            *state = PeriodicPurgeGate::Ready;
+            false
+        }
+    }
+}
+
+/// Explicit state machine for the periodic quiet memory sweep.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum MemorySweep {
+    /// Window is idle/rested; no periodic timer is armed until activity resumes.
+    #[default]
+    Rested,
+    /// Active; passive fallback due at `due`.
+    Scheduled { due: f64 },
+    /// `App::on_active_trim` arrived within `INPUT_QUIET_SECS` of user input; drains on the next
+    /// `poll` or `App::on_active_trim` once input has been quiet for at least `INPUT_QUIET_SECS`
+    /// (preventing mid-burst trims during typing and stalls on `only_loops` windows that skip `poll`).
+    DeferredTrim,
+    /// Accelerated post-drop sweep armed after a sharp live-heap drop (>= 16 MiB).
+    DropScheduled { due: f64, epoch: u64 },
+}
+
+impl MemorySweep {
+    pub fn is_scheduled(self) -> bool {
+        matches!(self, Self::Scheduled { .. } | Self::DropScheduled { .. })
+    }
+
+    pub fn next_due(self) -> Option<f64> {
+        match self {
+            Self::Scheduled { due } | Self::DropScheduled { due, .. } => Some(due),
+            Self::Rested | Self::DeferredTrim => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum SweepEvent {
+    Poll {
+        now: f64,
+        active: bool,
+        last_input: InputActivity,
+    },
+    ActiveTrim {
+        now: f64,
+        last_input: InputActivity,
+    },
+    SharpDrop {
+        now: f64,
+        epoch: u64,
+    },
+    Rested,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SweepEffect {
+    None,
+    Schedule(f64),
+    Run,
+    RunFastDrop { epoch: u64 },
+}
+
+fn finish_due_run(state: &mut MemorySweep, now: f64, active: bool) -> SweepEffect {
+    if active {
+        *state = MemorySweep::Scheduled {
+            due: now + SWEEP_INTERVAL_SECS,
+        };
+    } else {
+        *state = MemorySweep::Rested;
+    }
+    SweepEffect::Run
+}
+
+pub fn step_sweep(state: &mut MemorySweep, event: SweepEvent) -> SweepEffect {
+    match (*state, event) {
+        (
+            MemorySweep::Rested,
+            SweepEvent::Poll {
+                now, active: true, ..
+            },
+        ) => {
+            *state = MemorySweep::Scheduled {
+                due: now + SWEEP_INTERVAL_SECS,
+            };
+            SweepEffect::None
+        }
+        (MemorySweep::Rested, SweepEvent::Poll { active: false, .. }) => SweepEffect::None,
+        (
+            MemorySweep::DeferredTrim,
+            SweepEvent::Poll {
+                now,
+                active,
+                last_input,
+            },
+        ) if !last_input.is_recent(now) => finish_due_run(state, now, active),
+        (MemorySweep::DeferredTrim, SweepEvent::Poll { .. }) => SweepEffect::None,
+        (MemorySweep::Scheduled { due }, SweepEvent::Poll { now, active, .. })
+            if now + 1e-6 >= due =>
+        {
+            finish_due_run(state, now, active)
+        }
+        (MemorySweep::DropScheduled { due, epoch }, SweepEvent::Poll { now, active, .. })
+            if now + 1e-6 >= due =>
+        {
+            *state = if active {
+                MemorySweep::Scheduled {
+                    due: now + SWEEP_INTERVAL_SECS,
+                }
+            } else {
+                MemorySweep::Rested
+            };
+            SweepEffect::RunFastDrop { epoch }
+        }
+        // Already tracking an active window; do not arm a new wake timer on every poll.
+        (
+            MemorySweep::Scheduled { .. } | MemorySweep::DropScheduled { .. },
+            SweepEvent::Poll { .. },
+        ) => SweepEffect::None,
+        (MemorySweep::DropScheduled { .. }, SweepEvent::ActiveTrim { now, last_input })
+            if last_input.is_recent(now) =>
+        {
+            // Keep the armed 5 s fast-drop wake and cross-window lease intact while input is active.
+            SweepEffect::None
+        }
+        (MemorySweep::DeferredTrim, SweepEvent::ActiveTrim { now, last_input })
+            if last_input.is_recent(now) =>
+        {
+            SweepEffect::None
+        }
+        (_, SweepEvent::ActiveTrim { now, last_input }) if last_input.is_recent(now) => {
+            *state = MemorySweep::DeferredTrim;
+            SweepEffect::None
+        }
+        (_, SweepEvent::ActiveTrim { now, .. }) => {
+            *state = MemorySweep::Scheduled {
+                due: now + SWEEP_INTERVAL_SECS,
+            };
+            SweepEffect::Run
+        }
+        (MemorySweep::Scheduled { due }, SweepEvent::SharpDrop { now, epoch })
+            if now + FAST_DROP_DELAY_SECS + 1e-6 < due =>
+        {
+            let fast_due = now + FAST_DROP_DELAY_SECS;
+            *state = MemorySweep::DropScheduled {
+                due: fast_due,
+                epoch,
+            };
+            SweepEffect::Schedule(fast_due)
+        }
+        (_, SweepEvent::SharpDrop { .. }) => SweepEffect::None,
+        (_, SweepEvent::Rested) => {
+            *state = MemorySweep::Rested;
+            SweepEffect::None
+        }
+    }
+}

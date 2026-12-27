@@ -167,6 +167,57 @@ describe("Google Interactions", () => {
     }),
   )
 
+  it.effect("omits native metadata for unsigned thought and function_call steps", () =>
+    Effect.gen(function* () {
+      const response = yield* generate(
+        { event_type: "step.start", index: 0, step: { type: "thought", summary: [{ type: "text", text: "Plan." }] } },
+        { event_type: "step.stop", index: 0 },
+        {
+          event_type: "step.start",
+          index: 1,
+          step: { type: "function_call", id: "call_1", name: "lookup", arguments: { query: "weather" } },
+        },
+        { event_type: "step.stop", index: 1 },
+        { event_type: "interaction.completed", interaction: { id: "int_1", status: "completed" } },
+      )
+
+      expect(response.message.content.map((part) => part.type)).toEqual(["reasoning", "tool-call"])
+      for (const part of response.message.content) expect(Object.hasOwn(part, "native")).toBe(false)
+    }),
+  )
+
+  it.effect("discards unclosed tool calls at interaction.completed", () =>
+    Effect.gen(function* () {
+      const response = yield* generateResponse(ai.request({ model, prompt: "Hi" })).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              {
+                event_type: "step.start",
+                index: 0,
+                step: { type: "function_call", id: "call_1", name: "lookup", arguments: {} },
+              },
+              {
+                event_type: "step.delta",
+                index: 0,
+                delta: { type: "arguments_delta", arguments: '{"query":"wea' },
+              },
+              { event_type: "interaction.completed", interaction: { id: "int_1", status: "incomplete" } },
+            ),
+          ),
+        ),
+      )
+
+      expect(response.toolCalls).toEqual([])
+      expect(
+        response.events.some(
+          (event) => event.type === "tool-input-end" || event.type === "tool-call" || event.type === "tool-input-error",
+        ),
+      ).toBe(false)
+      expect(response.finish).toEqual({ reason: "length", raw: "incomplete" })
+    }),
+  )
+
   it.effect("marks malformed and unexpected tool-call failures as retryable incomplete streams", () =>
     Effect.gen(function* () {
       const codes = ["malformed_function_call", "malformed_tool_call", "unexpected_tool_call", "malformed_response"]

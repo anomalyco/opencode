@@ -150,7 +150,7 @@ mod tests {
                 _ => None,
             })
             .unwrap();
-            Files::new(&paths, channel::DEFAULT).file
+            Files::new(&paths, "latest").file
         };
         assert_eq!(resolve(None), PathBuf::from("/h/.local/state/opencode/service.json"));
         assert_eq!(resolve(Some("")), PathBuf::from("/h/.local/state/opencode/service.json"));

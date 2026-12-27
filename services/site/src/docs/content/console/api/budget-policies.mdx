@@ -26,20 +26,20 @@ Send an [API key](/console/api#api-keys) as a bearer token. The key acts in the 
 Authorization: Bearer oc_sk_...
 ```
 
-Listing needs **Budgets › Read** (`budgets:read`). Creating, replacing, and deleting need **Budgets › Write**
+Listing needs **Spend limits › Read** (`budgets:read`). Creating, replacing, and deleting need **Spend limits › Write**
 (`budgets:write`), which includes the read.
 
-| Permissions     | What it holds                                           |
-| --------------- | ------------------------------------------------------- |
-| **Full access** | `budgets:read` and `budgets:write`                      |
-| **Read only**   | `budgets:read`                                          |
-| **Custom**      | **Budgets** at **Read**, or **Write** to also change it |
-| **Models only** | Neither scope, so every request here returns `403`      |
+| Permissions     | What it holds                                      |
+| --------------- | -------------------------------------------------- |
+| **Full access** | `budgets:read` and `budgets:write`                 |
+| **Read only**   | `budgets:read`                                     |
+| **Custom**      | **Spend limits** at **Read** or **Write**          |
+| **Models only** | Neither scope, so every request here returns `403` |
 
-**Full access** includes **Budgets › Write**, unlike the member writes on the [Management API](/console/api/management).
+**Full access** includes **Spend limits › Write**, unlike the member writes on the [Management API](/console/api/management).
 
 These endpoints take a [service account key](/console/api#service-accounts), or an owner's or admin's
-[personal API key](/console/api#personal-api-keys) or browser session, with the Budgets scopes. A regular member's key
+[personal API key](/console/api#personal-api-keys) or browser session, with the required budget scopes. A regular member's key
 returns `403`.
 
 ## Budgets only
@@ -317,7 +317,7 @@ Branch on the status code. A failure's body isn't the Management API's `{ error 
 | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `400`  | The JSON body didn't decode, a field fails a check above, a limit isn't in whole cents, the `rules` array is empty or over 20, an audience already has a policy, a rule ID belongs to another policy, a budget changed between daily and monthly, or a named member or service account isn't in the workspace. |
 | `401`  | No credentials, or an invalid, revoked, or expired key.                                                                                                                                                                                                                                                        |
-| `403`  | The key lacks the **Budgets** scope, the caller isn't an owner or admin, the workspace enforces SSO, the key is outside its IP allowlist, a service account key's policy covers its own service account, or a draft breaks the budget-only rules above.                                                        |
+| `403`  | The key lacks the required budget scope, the caller isn't an owner or admin, the workspace enforces SSO, the key is outside its IP allowlist, a service account key's policy covers its own service account, or a draft breaks the budget-only rules above.                                                    |
 | `404`  | No policy has that ID.                                                                                                                                                                                                                                                                                         |
 | `429`  | Over the rate limit. Retry after the seconds in the `Retry-After` header.                                                                                                                                                                                                                                      |
 | `500`  | Console couldn't apply the change. Retry it, and report it if it keeps failing.                                                                                                                                                                                                                                |

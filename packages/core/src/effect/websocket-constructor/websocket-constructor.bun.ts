@@ -12,7 +12,7 @@ export const layer = Layer.succeed(Socket.WebSocketConstructor, (url, input) => 
   const config = constructorOptions(input)
   const selectedProxy = proxy(url)
   // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- Bun extends the browser constructor with handshake and network options.
-  const BunWebSocket = globalThis.WebSocket as unknown as BunWebSocketConstructor
+  const BunWebSocket = globalThis.WebSocket as BunWebSocketConstructor
   return new BunWebSocket(url, {
     headers: config.headers,
     protocols: config.protocols,

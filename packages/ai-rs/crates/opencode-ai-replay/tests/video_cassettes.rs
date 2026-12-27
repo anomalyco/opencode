@@ -1,12 +1,10 @@
-//! In-place cassette replay conformance tests for all 4 video generation cassettes
+//! In-place cassette replay conformance tests for all 5 video generation cassettes
 //! in `packages/ai/test/fixtures/recordings/`.
 
 use std::sync::Arc;
 
-use opencode_ai::providers::{google, minimax, openrouter, xai};
-use opencode_ai::{
-    Client, JobStatus, MediaSource, UsageCostSource, VideoRequest, detect_media_type,
-};
+use opencode_ai::providers::{google, meta, minimax, openrouter, xai};
+use opencode_ai::{Client, MediaSource, UsageCostSource, VideoRequest, detect_media_type};
 use opencode_ai_replay::{CassetteTransport, InstantClock, ReplayOptions};
 
 fn client_for(cassette: &str) -> (Client, CassetteTransport) {
@@ -197,7 +195,7 @@ async fn replays_xai_video_generates_a_video() {
     let last_completed;
     loop {
         let status = client.video().status(&model, &job.id).await.unwrap();
-        if let JobStatus::Running { progress: Some(p) } = status {
+        if let Some(p) = status.progress() {
             progress.push(p);
         } else if status.is_terminal() {
             last_completed = status.is_completed();
@@ -235,5 +233,55 @@ async fn replays_xai_video_generates_a_video() {
             .unwrap()
             .is_empty()
     );
+    transport.assert_exhausted();
+}
+
+#[tokio::test]
+async fn replays_meta_video_generates_a_video() {
+    let (client, transport) = client_for("meta-video/generates-a-video");
+    let model = meta::Meta::from_env()
+        .api_key("fixture")
+        .video("muse-video-2.0");
+
+    let job = client
+        .video()
+        .start(
+            VideoRequest::new(
+                model.clone(),
+                "A single red balloon drifting slowly upward against a clear blue sky. No dialogue.",
+            )
+            .aspect("16:9")
+            .duration(std::time::Duration::from_secs(4)),
+        )
+        .await
+        .unwrap();
+
+    loop {
+        let status = client.video().status(&model, &job.id).await.unwrap();
+        if status.is_terminal() {
+            assert!(status.is_completed());
+            break;
+        }
+    }
+
+    let response = client.video().result(&model, &job.id).await.unwrap();
+    assert_eq!(response.videos.len(), 1);
+    assert!(matches!(response.videos[0].source, MediaSource::Url { .. }));
+    let info = response.videos[0].info.as_ref().unwrap();
+    assert_eq!(
+        (info.width, info.height, info.duration_seconds),
+        (Some(1280), Some(720), Some(4.0))
+    );
+    let output = response
+        .usage
+        .as_ref()
+        .and_then(|u| u.video.as_ref())
+        .and_then(|v| v.output.as_ref())
+        .unwrap();
+    assert_eq!(output.seconds, Some(4.0));
+
+    // The content endpoint only downloads with the API key, which the result attaches to the asset.
+    let bytes = client.media().bytes(&response.videos[0]).await.unwrap();
+    assert_eq!(detect_media_type(&bytes), Some("video/mp4"));
     transport.assert_exhausted();
 }

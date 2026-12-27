@@ -1587,11 +1587,26 @@ describe("CodeMode public contract", () => {
     expect(compiled.ok).toBe(true)
     if (compiled.ok)
       expect(await Effect.runPromise(CodeMode.make().execute(compiled.value))).toMatchObject({ ok: true, value: 2 })
-    for (const code of ["const x: string = 'a'", "return (", "  \n "]) {
+    for (const code of ["enum E { A }", "return (", "  \n "]) {
       const result = await Effect.runPromise(CodeMode.execute({ code }))
       expect(result.ok).toBe(false)
       if (!result.ok) expect(CodeMode.compile(code)).toStrictEqual({ ok: false, error: result.error })
     }
+  })
+})
+
+describe("CodeMode TypeScript", () => {
+  test("erases type-only syntax in programs, sessions and compiled scripts", async () => {
+    const code =
+      "const add = (a: number, b: number): number => a + b\ninterface P { x: number }\nreturn add(({ x: 1 } as P).x, 2)"
+    expect(await Effect.runPromise(CodeMode.make().execute(code))).toMatchObject({ ok: true, value: 3 })
+    const compiled = CodeMode.compile(code)
+    expect(compiled.ok).toBe(true)
+    if (compiled.ok)
+      expect(await Effect.runPromise(CodeMode.make().execute(compiled.value))).toMatchObject({ ok: true, value: 3 })
+    const session = CodeMode.make({}).experimental.session()
+    expect(await Effect.runPromise(session.eval("const n: number = 2"))).toMatchObject({ ok: true })
+    expect(await Effect.runPromise(session.eval("n! * 2"))).toMatchObject({ ok: true, value: 4 })
   })
 })
 
@@ -1628,5 +1643,54 @@ describe("CodeMode globalThis", () => {
     })
     expect(await Effect.runPromise(runtime.execute("globalThis.mine"))).toMatchObject({ ok: true, value: true })
     expect(() => runtime.experimental.session()).toThrow("already a global")
+  })
+})
+
+describe("CodeMode typed arrays", () => {
+  test("exposes all standard typed array views over shared ArrayBuffers", async () => {
+    const result = await Effect.runPromise(
+      CodeMode.execute({
+        code: `
+          const buf = new ArrayBuffer(16)
+          const u32 = new Uint32Array(buf, 0, 2)
+          const i32 = new Int32Array(buf, 0, 2)
+          const u16 = new Uint16Array(buf, 0, 4)
+          const f64 = new Float64Array(buf, 8, 1)
+          const bi = new BigInt64Array([10n, -20n])
+          u32[0] = 0x00020001
+          i32[1] = -7
+          f64[0] = 3.5
+          return [u16[0], u16[1], u32[1], i32[1], f64[0], String(bi)]
+        `,
+      }),
+    )
+    expect(result).toMatchObject({
+      ok: true,
+      value: [1, 2, 0xfffffff9, -7, 3.5, "10,-20"],
+    })
+  })
+
+  test("refuses passing ArrayBuffers and typed arrays to tools", async () => {
+    const echo = Tool.make({
+      description: "Echo input",
+      input: Schema.Struct({ v: Schema.Unknown }),
+      output: Schema.Unknown,
+      execute: (input) => Effect.succeed(input),
+    })
+    const runtime = CodeMode.make({ tools: { echo } })
+    for (const [expr, expected] of [
+      ["new ArrayBuffer(2)", "An ArrayBuffer cannot cross to a tool"],
+      ["new Uint8Array([1, 2])", "A Uint8Array cannot cross to a tool"],
+      ["new Float32Array([1, 2])", "A Float32Array cannot cross to a tool"],
+      ["new Int32Array([1, 2])", "An Int32Array cannot cross to a tool"],
+      ["new BigInt64Array([1n, 2n])", "A BigInt64Array cannot cross to a tool"],
+    ] as const) {
+      const result = await Effect.runPromise(runtime.execute(`await tools.echo({ v: ${expr} })`))
+      expect(result.ok).toBe(false)
+      if (!result.ok) {
+        expect(result.error.kind).toBe("InvalidDataValue")
+        expect(result.error.message).toContain(expected)
+      }
+    }
   })
 })

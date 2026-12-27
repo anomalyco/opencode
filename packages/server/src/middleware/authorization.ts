@@ -39,9 +39,10 @@ function decodeCredential(input: string) {
 
 function queryParam(url: string, name: string) {
   const start = url.indexOf("?")
-  if (start === -1) return undefined
-  const end = url.indexOf("#", start + 1)
-  const value = new URLSearchParams(end === -1 ? url.slice(start + 1) : url.slice(start + 1, end)).get(name)
+  const end = url.indexOf("#")
+  if (start === -1 || (end !== -1 && start > end)) return undefined
+  // Keep the leading `?` so URLSearchParams strips only that one, matching URL.searchParams.
+  const value = new URLSearchParams(url.slice(start, end === -1 ? undefined : end)).get(name)
   return value || undefined
 }
 
@@ -79,29 +80,18 @@ export function unauthorizedResponse(request: HttpServerRequest.HttpServerReques
 }
 
 export function authorizedRequest(request: HttpServerRequest.HttpServerRequest, config: ServerAuth.Info) {
-  return credentialFromRequest(request).pipe(
-    Effect.map((credential) => ServerAuth.authorized(credential, config) || authorizedSessionCookie(request, config)),
-  )
+  return credentialFromRequest(request).pipe(Effect.map((credential) => ServerAuth.authorized(credential, config)))
 }
 
-/** Whether the request signs in with a session a pairing link issued rather than the server password, which wins. */
+/** Whether the request signs in with a session token issued by a pairing link rather than the server password. */
 export function pairedRequest(request: HttpServerRequest.HttpServerRequest, config: ServerAuth.Info) {
   return credentialFromRequest(request).pipe(
-    Effect.map((credential) => {
-      const session = ServerAuth.verifySession(Redacted.value(credential.password), config)
-      if (!session && ServerAuth.authorized(credential, config)) return false
-      return session || authorizedSessionCookie(request, config)
-    }),
+    Effect.map(
+      (credential) =>
+        credential.username === config.username &&
+        ServerAuth.verifySession(Redacted.value(credential.password), config),
+    ),
   )
-}
-
-function authorizedSessionCookie(request: HttpServerRequest.HttpServerRequest, config: ServerAuth.Info) {
-  const token = request.cookies[ServerAuth.sessionCookieName(request.headers.host)]
-  if (!token) return false
-  // Same-site pages on other ports still send this cookie, so only same-origin requests may use it.
-  const origin = request.headers.origin
-  if (origin !== undefined && URL.parse(origin)?.host !== request.headers.host) return false
-  return ServerAuth.verifySession(token, config)
 }
 
 export const authorizationLayer = Layer.effect(

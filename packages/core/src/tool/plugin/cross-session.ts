@@ -10,7 +10,6 @@ import { Agent } from "../../agent.js"
 import { Config } from "../../config.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
-import { Flag } from "../../flag.js"
 import { Location } from "../../location.js"
 import { Model } from "../../model.js"
 import { Session } from "../../session.js"
@@ -48,17 +47,14 @@ export const Plugin = {
     const sessions = yield* Session.Service
     const agents = yield* Agent.Service
     const config = yield* Config.Service
-    const flags = yield* Flag.Service
     const models = yield* Model.Service
     const fs = yield* FSUtil.Service
     const environment = yield* Environment.Service
-    const enabled = () => flags.current().session_tools.enabled
 
     // A prompt from another session reads like one from the user, so say where it came from and that it needs no reply.
     // https://github.com/anomalyco/opencode/pull/67208 (`metadata.origin`) replaces this note and key once it lands.
     const notice = (event: SessionHooks["context"]) =>
       Effect.sync(() => {
-        if (!enabled()) return
         event.messages = event.messages.flatMap<SessionRequestMessage>((message) => {
           if (message.role !== "user") return [message]
           const origin = Schema.decodeUnknownOption(Origin)(message.metadata)
@@ -90,7 +86,7 @@ export const Plugin = {
     yield* ctx.tool
       .transform((editor) => {
         // Sessions in other directories need the server's own filesystem, so workspace sandboxes never get these.
-        if (!enabled() || !environment.local) return
+        if (!environment.local) return
         editor.add({
           name: "create",
           description:
@@ -134,7 +130,7 @@ export const Plugin = {
         editor.add({
           name: "prompt",
           description:
-            "Send a user-requested instruction to another independent session, immediately or queued. Use only when the user asks for cross-session communication or it is necessary within an explicitly requested cross-session workflow. Do not use for subagent reporting, progress updates, or parent/child coordination; subagents return results through their normal final response.",
+            "Send a user-requested instruction to another independent session, immediately or queued. Use only when the user asks for cross-session communication or it is necessary within an explicitly requested cross-session workflow.",
           input: PromptInput,
           output: Schema.Struct({ delivered: Schema.Boolean }),
           options: { namespace: "opencode.session", codemode: true },
@@ -142,10 +138,6 @@ export const Plugin = {
             Effect.gen(function* () {
               const from = yield* caller(context.sessionID)
               const target = yield* sessions.get(input.sessionID)
-              if (target.parentID !== undefined)
-                return yield* new ToolFailure({
-                  message: `Session ${target.id} is a subagent. Send it follow-ups with the subagent tool instead.`,
-                })
               yield* sessions.prompt({
                 sessionID: target.id,
                 text: input.text,

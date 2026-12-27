@@ -34,9 +34,10 @@ E16-model-picker and X03-automations-dialog.
 
 ## Items parted by two spaces; `ctrl+p commands` keeps its place
 
-- TypeScript: the footer parts its items by ` · `, and drops the palette hint before the usage when the row is short
-  (`packages/tui/src/feature-plugins/prompt/footer.tsx:36-58`).
-- Rust: two spaces part the items, as the row's own gap does: `⠖ 6 working  ◕ 694k  ctrl+p commands`
+- TypeScript: the footer parts its items by ` · `, progressively sheds lower-priority extras (`$X.XX sub`, then
+  `X% cache`) before core context and cost, and tries keeping the palette hint while shedding extras before dropping
+  the hint (`packages/tui/src/feature-plugins/prompt/footer.tsx:36-76, 174-195`).
+- Rust: two spaces part the items, as the row's own gap does: `⠖ 6 agents  ◕ 694k  ctrl+p commands`
   (X04-subagents-view). The live work keeps its room, the palette hint takes what fits beside them, and the indicator gets the rest, so on
   a narrow screen the indicator's parts go before the hint (`crates/tui/src/plugins/prompt_footer.rs`, `view`).
   `shift+tab agents` shows while nothing else does and goes before the palette hint. With `prompt.hints` off, both
@@ -46,15 +47,19 @@ E16-model-picker and X03-automations-dialog.
 
 ## A context indicator: a ring and compact tokens, the percent only near full
 
-- TypeScript: the footer shows `429.0K (43%) · $3,108.02` (`packages/tui/src/feature-plugins/prompt/footer.tsx:36-43`).
-- Rust: `◑ 429k` (`indicator`, `ring`, `compact`). The ring `○◔◑◕●` fills to the nearest quarter of the
-  context. The percent follows it only from 80%, in the warning role, and from 95% in the error role: `◕ 86% 172k`.
-  While the session's sidebar shows its Context section (`opencode.sidebar.context` active and mounted), the
-  indicator shows the ring only. The footer learns this from a claim of its own in `sidebar.content` that draws
-  nothing (`PROBE`); a plugin that lists the slot's claims sees it. In a short row the indicator drops the cost,
-  then the tokens, then the percent, then the ring (`fitted_in`).
-- Reason: a number shows when it needs attention, and a fact is on screen once. The sidebar's Context section keeps
-  the exact count, percent and cost.
+- TypeScript: the footer shows `429.0K (43%) · $3,108.02 · 99.5% cache · $0.45 sub` (omitting cache on cold start and
+  `sub` on child sessions or zero descendant spend) (`packages/tui/src/feature-plugins/prompt/footer.tsx:36-55`).
+- Rust: `◑ 429k` (`indicator`, `ring`, `compact`), or `◑ 429k $3.1k` with `session.footer_cost` on at 60+ columns (only
+  the single total session cost, below). The ring `○◔◑◕●` fills to the nearest quarter of the context. The percent
+  follows it only from 80%, in the warning role, and from 95% in the error role: `◕ 86% 172k`. Both prompt cache hit
+  rate and the subagent spend breakdown stay out of the inline footer; they show only in the indicator's hover tooltip
+  (`99.5% cached` or `cold start · 0% cached`, and `$0.45 subagents`, below) and the sidebar's Context section. While
+  the session's sidebar shows its Context section (`opencode.sidebar.context` active and mounted), the indicator shows
+  the ring only. The footer learns this from a claim of its own in `sidebar.content` that draws nothing (`PROBE`); a
+  plugin that lists the slot's claims sees it. In a short row the indicator drops cost, then tokens, then percent, then
+  ring (`fitted_in`).
+- Reason: a number shows in the footer only when it needs attention, and a fact is on screen once. The sidebar's
+  Context section keeps the exact count, percent, cache hit / cold-start line, cost, and subagent spend.
 
 ## The ring is an image where the terminal is seen to show one
 
@@ -69,18 +74,24 @@ E16-model-picker and X03-automations-dialog.
 ## The indicator tells its numbers on hover and floats the sidebar on a click
 
 - TypeScript: the footer's usage is plain text.
-- Rust: hovering the indicator shows a tooltip over the footer, `694k of 1M context (69%)` and
-  `$3,108.42 this session` (`words`, `tip`); it takes `text.base` on hover. A click runs `session.sidebar.toggle`
+- Rust: hovering the indicator shows a tooltip over the footer (clamped to the terminal width),
+  `694k of 1.0M context (69%)`, the cache line (`99.5% cached` or `cold start · 0% cached`) when caching is
+  supported, `$3,108.42 this session`, and `$0.45 subagents` for positive root descendant spend (`words`, `tip`); it
+  takes `text.base` on hover. A click runs `session.sidebar.toggle`
   with the input `float`: a hidden sidebar floats over the transcript (see below), and a shown one hides.
 - Reason: the sidebar holds every fact the prompt footer leaves out, one click away.
 
 ## The session's cost is a setting, rounded
 
-- TypeScript: the footer always shows the session's exact cost after the context.
-- Rust: the cost shows only with `session.footer_cost` on in `cli.json`, "Session cost" in the settings
-  dialog's Session category (`crates/tui/src/dialogs/settings.rs`; no palette command). It follows the tokens,
-  rounded: cents under $100, whole dollars from $100, thousands with one decimal from $1,000 and without from
-  $100,000 (`$4.31`, `$312`, `$3.1k`, `$120k`; `short_money`). Below 60 columns it goes first. Plugins read the
+- TypeScript: the footer always shows the session's exact cost after the context, plus the root session's exact
+  descendant cost as `$X.XX sub`.
+- Rust: in the indicator itself, only the single total session cost shows, and only with `session.footer_cost` on in
+  `cli.json`, "Session cost" in the settings dialog's Session category (`crates/tui/src/dialogs/settings.rs`; no
+  palette command). Both prompt cache hit rate and the subagent spend breakdown stay out of the inline footer, showing
+  only with the exact total in the indicator's hover tooltip and the sidebar's Context section. When positive and the
+  terminal is at least 60 columns wide, the total follows the tokens (`429k $3.1k`), rounded with `short_money`: cents
+  under $100, whole dollars from $100, thousands with one decimal from $1,000 and without from $100,000 (`$4.31`,
+  `$312`, `$3.1k`, `$120k`); below 60 columns it is omitted. Plugins read the
   setting as `session.footer_cost`, read-only. TypeScript has no such key; it decodes a `cli.json` that holds it
   and keeps it when it writes. `settings_table_matches_the_typescript_table` skips the row.
 - Reason: a running total is not something a person acts on at a glance; those who want it can keep it.

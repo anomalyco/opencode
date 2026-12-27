@@ -679,6 +679,50 @@ describe("OpenAI-compatible Chat route", () => {
     }),
   )
 
+  it.effect("classifies string, message-less, and numeric-status provider error events", () =>
+    Effect.gen(function* () {
+      const streamError = (error: unknown) =>
+        ai.generate(request).pipe(Effect.provide(fixedResponse(sseEvents({ error }))), Effect.flip)
+
+      const stringMessage = "Rate limit exceeded"
+      const stringError = yield* streamError(stringMessage)
+      expect(stringError).toMatchObject({ reason: { _tag: "RateLimit" }, message: stringMessage })
+      expect(stringError.isRetryable).toBe(true)
+      expect(decodeJson(stringError.reason.body ?? "")).toEqual({ error: stringMessage })
+
+      const messageLess = { code: 502, details: { opaque: true } }
+      const messageLessError = yield* streamError(messageLess)
+      expect(messageLessError).toMatchObject({
+        reason: { _tag: "Provider", problem: "internal" },
+        message: "OpenAI Chat stream error",
+      })
+      expect(messageLessError.isRetryable).toBe(true)
+      expect(decodeJson(messageLessError.reason.body ?? "")).toEqual({ error: messageLess })
+
+      for (const code of [0, 1261, 400003]) {
+        const overflow = { code, type: "context_length_exceeded" }
+        const overflowError = yield* streamError(overflow)
+        expect(overflowError.reason._tag).toBe("ContextOverflow")
+        expect(overflowError.isRetryable).toBe(false)
+        expect(decodeJson(overflowError.reason.body ?? "")).toEqual({ error: overflow })
+      }
+
+      const normalError = { code: 429, message: "Slow down", details: { opaque: true } }
+      const normal = yield* streamError(normalError)
+      expect(normal).toMatchObject({ reason: { _tag: "RateLimit" }, message: "Slow down" })
+      expect(normal.isRetryable).toBe(true)
+      expect(decodeJson(normal.reason.body ?? "")).toEqual({ error: normalError })
+
+      const response = yield* generateResponse(request).pipe(
+        Effect.provide(
+          fixedResponse(sseEvents(deltaChunk({ role: "assistant", content: "Hello" }), deltaChunk({}, "stop"))),
+        ),
+      )
+      expect(response.text).toBe("Hello")
+      expect(response.finish).toEqual({ reason: "stop", raw: "stop" })
+    }),
+  )
+
   it.effect("maps Z.AI's model_context_window_exceeded finish to a length finish", () =>
     Effect.gen(function* () {
       const response = yield* ai

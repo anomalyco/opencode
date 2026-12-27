@@ -8,7 +8,7 @@ use opencode_api::generated::types::{
     ExperimentalSessionStatsInput, ExperimentalSessionStatsInputTools, LocationGetInput, ProjectID, SessionStatsInfo,
     SessionStatsTools,
 };
-use opencode_ui::activity_calendar::{activity_calendar, time_zone};
+use opencode_tui_ui::activity_calendar::{activity_calendar, time_zone};
 use opencode_util::time::{self, Date, Zone};
 use opencode_util::{bail, err, error};
 use serde_json::Value;
@@ -21,7 +21,7 @@ use crate::output::{Exit, print};
 pub fn run(context: &Context, args: &StatsArgs) -> error::Result<()> {
     // The handler catches every failure and prints its bare message with exit 1.
     let Err(error) = stats(context, args) else { return Ok(()) };
-    eprintln!("{}", opencode_ui::terminal_text(&message(&error)));
+    eprintln!("{}", opencode_tui_ui::terminal_text(&message(&error)));
     Err(Exit(1).into())
 }
 
@@ -30,11 +30,13 @@ fn stats(context: &Context, args: &StatsArgs) -> error::Result<()> {
         bail!("--days, --year, and --all cannot be combined");
     }
     let range = Range::new(args, Zone::Local, time::now_ms());
+    // An empty project filters nothing, as when it is omitted.
+    let project = args.project.as_deref().filter(|project| !project.is_empty());
     let details = args.models || args.tools || args.cost || args.full;
     let stats = block_on(async {
         let server = connect(context).await?;
         let url = &server.endpoint().url;
-        let project = match args.project.as_deref() {
+        let project = match project {
             Some(".") => {
                 let location = async {
                     let input = LocationGetInput { location: Some(here()?) };
@@ -68,7 +70,7 @@ fn stats(context: &Context, args: &StatsArgs) -> error::Result<()> {
     }
     let info: SessionStatsInfo =
         serde_json::from_value(data.clone()).map_err(|error| err!("MalformedResponse: {error}"))?;
-    let scope = match args.project.as_deref() {
+    let scope = match project {
         None => "all projects",
         Some(".") => "current project",
         Some(_) => "selected project",
@@ -355,7 +357,7 @@ fn render_models(stats: &SessionStatsInfo, limit: usize, width: usize) -> Vec<St
             .filter(|variant| !variant.is_empty())
             .map(|variant| format!("#{variant}"))
             .unwrap_or_default();
-        opencode_ui::terminal_text(&format!("{}/{}{variant}", item.model.provider_id, item.model.id)).into_owned()
+        opencode_tui_ui::terminal_text(&format!("{}/{}{variant}", item.model.provider_id, item.model.id)).into_owned()
     };
     let mut lines = vec![title];
     if width < 68 {
@@ -409,7 +411,7 @@ fn render_tools(stats: &SessionStatsInfo, limit: usize, width: usize) -> Vec<Str
         tool.duration_p50.map_or_else(|| "-".to_owned(), format_duration)
     };
     let name = |tool: &opencode_api::generated::types::SessionStatsToolUsage| {
-        opencode_ui::terminal_text(&tool.name).into_owned()
+        opencode_tui_ui::terminal_text(&tool.name).into_owned()
     };
     let mut lines = vec![title];
     if width < 68 {
@@ -480,16 +482,18 @@ fn pad_start(value: &str, width: usize) -> String {
 }
 
 fn format_number(value: f64) -> String {
-    if value >= 1_000_000_000.0 {
-        return format!("{}b", trim_decimal(value / 1_000_000_000.0));
+    if value < 1_000.0 {
+        return group(js_round(value) as i64);
     }
-    if value >= 1_000_000.0 {
-        return format!("{}m", trim_decimal(value / 1_000_000.0));
-    }
-    if value >= 1_000.0 {
-        return format!("{}k", trim_decimal(value / 1_000.0));
-    }
-    group(js_round(value) as i64)
+    // Pick the unit after rounding, so 999,960 is 1m rather than 1000k.
+    let units = ["k", "m", "b"];
+    let index = (0..units.len())
+        .find(|&index| {
+            index == units.len() - 1
+                || to_fixed(value / 1_000f64.powi(index as i32 + 1), 1).parse::<f64>().unwrap_or(0.0) < 1_000.0
+        })
+        .unwrap_or(units.len() - 1);
+    format!("{}{}", trim_decimal(value / 1_000f64.powi(index as i32 + 1)), units[index])
 }
 
 fn trim_decimal(value: f64) -> String {
@@ -588,6 +592,16 @@ mod tests {
 
     fn fixture() -> Value {
         serde_json::from_str(include_str!("../../../../parity/fixtures/C.3/stats.json")).unwrap()
+    }
+
+    #[test]
+    fn format_number_moves_to_the_next_unit_when_rounding_reaches_it() {
+        assert_eq!(format_number(999.0), "999");
+        assert_eq!(format_number(999_949.0), "999.9k");
+        assert_eq!(format_number(999_960.0), "1m");
+        assert_eq!(format_number(1_250_000.0), "1.3m");
+        assert_eq!(format_number(999_960_000.0), "1b");
+        assert_eq!(format_number(1_000_000_000_000.0), "1000b");
     }
 
     #[test]

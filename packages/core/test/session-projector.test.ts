@@ -11,7 +11,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Bus } from "@opencode/core/bus"
 import { Event } from "@opencode/schema/event"
-import { EventTable } from "@opencode/core/event/sql"
+import { EventSequenceTable, EventTable } from "@opencode/core/event/sql"
 import { Model } from "@opencode/core/model"
 import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
@@ -381,6 +381,57 @@ describe("SessionProjector", () => {
       expect(fromRow(after).time.idle).toEqual(DateTime.makeUnsafe(10))
       expect(fromRow(after).time.busy).toEqual(DateTime.makeUnsafe(30))
     }),
+  )
+
+  it.effect("publishes after existing messages when the session counter is missing", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      yield* db.insert(SessionMessageTable).values(assistantRow(SessionMessage.ID.create(), 9)).run()
+
+      const event = yield* bus.publish(SessionEvent.Synthetic, { sessionID, text: "after recovery" })
+      expect(event.durable?.seq).toBe(Event.Seq.make(10))
+      expect(
+        yield* db.select().from(EventSequenceTable).where(eq(EventSequenceTable.aggregate_id, sessionID)).get(),
+      ).toMatchObject({ seq: 10 })
+    }).pipe(Effect.provide(sessionsLayer)),
+  )
+
+  it.effect("respects reserved sequences and retained events without a message projection", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      yield* Bus.reserveSequence(db, sessionID, 8)
+      yield* bus.publish(SessionEvent.Renamed, { sessionID, title: "renamed" })
+      yield* db.update(EventSequenceTable).set({ seq: 0 }).where(eq(EventSequenceTable.aggregate_id, sessionID)).run()
+
+      expect(yield* Bus.latestSequence(db, sessionID)).toBe(9)
+      const event = yield* bus.publish(SessionEvent.Synthetic, { sessionID, text: "after rename" })
+      expect(event.durable?.seq).toBe(Event.Seq.make(10))
+    }),
+  )
+
+  it.effect("keeps batches above pending inputs after a session counter is rewound", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      yield* bus.publish(SessionEvent.Synthetic, { sessionID, text: "first" })
+      yield* bus.publish(SessionEvent.InboxEnqueued, {
+        sessionID,
+        inboxID: SessionMessage.ID.create(),
+        item: { type: "user", payload: { text: "pending" }, delivery: "queue" },
+      })
+      // Without retained events the pending inbox entry is the only record of sequence 1.
+      yield* db.delete(EventTable).where(eq(EventTable.aggregate_id, sessionID)).run()
+      yield* db.update(EventSequenceTable).set({ seq: 0 }).where(eq(EventSequenceTable.aggregate_id, sessionID)).run()
+
+      const events = yield* bus.publishAll([
+        [SessionEvent.Synthetic, { sessionID, text: "second" }],
+        [SessionEvent.Synthetic, { sessionID, text: "third" }],
+      ])
+      expect(events.map((event) => event.durable.seq)).toEqual([Event.Seq.make(2), Event.Seq.make(3)])
+      expect(yield* Bus.latestSequence(db, sessionID)).toBe(3)
+    }).pipe(Effect.provide(sessionsLayer)),
   )
 
   it.effect("orders projected messages and context by durable aggregate sequence", () =>

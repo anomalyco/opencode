@@ -564,7 +564,7 @@ fn a_dialog_set_right_after_sizes_and_centers_the_dialog() {
     let (pipe, log) = probe(config);
     let (app, tui) = (&pipe.harness.app, &pipe.harness.tui);
     let presented = || (tui.dialogs.size(), tui.dialogs.centered());
-    let xlarge = (opencode_ui::dialog::DialogSize::XLarge, true);
+    let xlarge = (opencode_tui_ui::dialog::DialogSize::XLarge, true);
     tui.keymap.dispatch("v2probe.centered", None);
     pipe.harness.wait_for("Turn 1");
     assert_eq!(presented(), xlarge);
@@ -1476,6 +1476,52 @@ fn a_global_plugins_package_name_cannot_lead_out_of_its_directory() {
     let refused = matches!(&status, Some(Status::Failed(error)) if error.contains("outside the plugin's directory"));
     assert!(refused, "{status:?}");
     assert!(!marker.exists(), "a module outside the plugin's directory ran");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_global_plugin_whose_directory_link_is_retargeted_loads_the_new_target() {
+    let Some(config) = config() else { return };
+    let root = opencode_util::temp::tempdir().unwrap();
+    let marker = root.path().join("linked.ran");
+    let store = |name: &str| {
+        let dir = root.path().join("store").join(name);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let package = r#"{ "name": "linked", "type": "module", "exports": { "./tui": "./src/index.ts" } }"#;
+        std::fs::write(dir.join("package.json"), package).unwrap();
+        let module = format!(
+            "export default {{ id: \"example.linked\", setup() {{ require(\"node:fs\").appendFileSync({marker:?}, \"{name}\\n\") }} }}\n"
+        );
+        std::fs::write(dir.join("src/index.ts"), module).unwrap();
+        dir
+    };
+    let (first, second) = (store("first"), store("second"));
+    let plugins = root.path().join("config").join("plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    let link = plugins.join("linked");
+    std::os::unix::fs::symlink(&first, &link).unwrap();
+    let harness = support::mount(80, 30, Deps { route: Route::Home, ..support::deps(Arc::new(support::empty())) });
+    let work = root.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let external = External { config_dir: root.path().join("config"), cwd: work };
+    external_with(&harness.tui, external, Some(config));
+    let pipe = Pipe { harness, root };
+    let ran = || std::fs::read_to_string(&marker).unwrap_or_default();
+    pipe.harness.wait("the first target ran", || {
+        pipe.settle();
+        ran().lines().any(|line| line == "first")
+    });
+    // Swap the link the way stow or home-manager do: a new link renamed over the old one.
+    let swap = pipe.root.path().join("config").join("plugins").join(".linked.swap");
+    std::os::unix::fs::symlink(&second, &swap).unwrap();
+    std::fs::rename(&swap, &link).unwrap();
+    opencode_tui::plugins::host::reconcile(&pipe.harness.tui);
+    pipe.harness.wait("the second target ran or the plugin failed", || {
+        pipe.settle();
+        ran().lines().any(|line| line == "second")
+            || matches!(listed(&pipe, &link, "example.linked"), Some(Status::Failed(_)))
+    });
+    assert!(ran().lines().any(|line| line == "second"), "{:?}", listed(&pipe, &link, "example.linked"));
 }
 
 #[test]

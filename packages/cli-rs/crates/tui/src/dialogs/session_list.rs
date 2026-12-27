@@ -12,10 +12,10 @@ use opencode_api::generated::{
 use opencode_local::cli_config::TabsScope;
 use opencode_store::state::State as Store;
 use opencode_store::{Location, SessionStatus};
-use opencode_ui::dialog::DIALOG_LIST_INSET;
-use opencode_ui::motion::Spinner;
-use opencode_ui::path::{Flavor, relative};
-use opencode_ui::select::{FooterHint, Gutter, Select, SelectAction};
+use opencode_tui_ui::dialog::DIALOG_LIST_INSET;
+use opencode_tui_ui::motion::Spinner;
+use opencode_tui_ui::path::{Flavor, relative};
+use opencode_tui_ui::select::{FooterHint, Gutter, Select, SelectAction};
 use opencode_util::time::{self, Zone};
 
 use crate::prelude::*;
@@ -206,7 +206,9 @@ impl List {
 
     /// Repaints after each store flush that touched the projects or the picker location.
     fn sync(&self, tui: &Tui, changes: &Changes) {
-        if changes.projects() || changes.location(&picker_location(tui)) {
+        // A pin read meanwhile joins the list, as `sessionMap` follows the store.
+        let pin = !tui.config().tabs.enabled && pins::list(tui).iter().any(|id| changes.has(id, Touched::INFO));
+        if pin || changes.projects() || changes.location(&picker_location(tui)) {
             self.refresh();
         }
     }
@@ -391,7 +393,7 @@ impl List {
         let picker = picker_location(tui);
         tui.data.read(|store| {
             let location = store.location(Some(&picker)).and_then(|data| data.info.as_ref());
-            self.sessions(store, location).iter().find(|session| &session.id == id).map(title)
+            self.sessions(store, location).iter().find(|session| &session.id == id).or(store.session(id)).map(title)
         })
     }
 
@@ -399,9 +401,11 @@ impl List {
         let picker = picker_location(tui);
         tui.data.read(|store| {
             let location = store.location(Some(&picker)).and_then(|data| data.info.as_ref());
+            // A pin the list left out is a row too.
             self.sessions(store, location)
                 .iter()
                 .find(|session| &session.id == id)
+                .or(store.session(id))
                 .map(|session| Location::from(&session.location))
         })
     }
@@ -472,11 +476,24 @@ impl List {
         let picker = picker_location(&tui);
         tui.data.read(|store| {
             let location = store.location(Some(&picker)).and_then(|data| data.info.as_ref());
-            let sessions: Vec<SessionInfo> = self
+            let mut sessions: Vec<SessionInfo> = self
                 .sessions(store, location)
                 .into_iter()
                 .filter(|session| session.parent_id.is_none() || exact_id.as_deref() == Some(session.id.as_str()))
                 .collect();
+            // Pins are global, even when the current directory or page excludes them.
+            let search = self.state.borrow().filter.trim().to_lowercase();
+            for id in &pinned_ids {
+                let Some(pin) = store.session(id) else { continue };
+                if sessions.iter().any(|session| &session.id == id)
+                    || pin.parent_id.is_some()
+                    || pin.time.archived.is_some()
+                    || !(search.is_empty() || matches(pin, &search))
+                {
+                    continue;
+                }
+                sessions.push(pin.clone());
+            }
             let by_id: HashMap<&SessionID, &SessionInfo> =
                 sessions.iter().map(|session| (&session.id, session)).collect();
             let pinned: Vec<&SessionID> = pinned_ids.iter().filter(|id| by_id.contains_key(id)).collect();
@@ -521,7 +538,7 @@ impl List {
 }
 
 pub fn dialog_theme(tui: &Tui) -> Theme {
-    tui.page().surface(opencode_ui::theme::Surface::Dialog)
+    tui.page().surface(opencode_tui_ui::theme::Surface::Dialog)
 }
 
 fn local_sessions(
@@ -547,13 +564,13 @@ fn local_sessions(
                         session.project_id == current.project.id && session.location.directory == current.directory
                     }))
         })
-        .filter(|session| {
-            query.is_empty()
-                || (session.parent_id.is_none()
-                    && (title(session).to_lowercase().contains(&query) || session.id.0.to_lowercase().contains(&query)))
-        })
+        .filter(|session| query.is_empty() || (session.parent_id.is_none() && matches(session, &query)))
         .cloned()
         .collect()
+}
+
+fn matches(session: &SessionInfo, query: &str) -> bool {
+    title(session).to_lowercase().contains(query) || session.id.0.to_lowercase().contains(query)
 }
 
 fn list_input(location: &LocationPublicInfo, query: &str, all_projects: bool) -> SessionListInput {
@@ -747,7 +764,11 @@ pub mod pins {
         tui.data.read(|state| {
             pinned
                 .into_iter()
-                .filter(|id| state.session(id).is_some_and(|session| session.parent_id.is_none()))
+                .filter(|id| {
+                    state
+                        .session(id)
+                        .is_some_and(|session| session.parent_id.is_none() && session.time.archived.is_none())
+                })
                 .take(9)
                 .collect()
         })
@@ -771,6 +792,8 @@ pub mod pins {
         }
         let key = tui.state_dir();
         PINS.with(|pins| pins.borrow_mut().insert(key.clone(), list));
+        // A pin from a search result is not in the store yet.
+        crate::features::quick_switch::read_pins(tui);
         let Some(state) = key else { return };
         let id = id.0.clone();
         static WRITER: OnceLock<Serial> = OnceLock::new();

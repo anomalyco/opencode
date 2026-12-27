@@ -577,10 +577,12 @@ const missError = <R>(root: ToolNode<R>, segments: ReadonlyArray<string>, prepar
       ns ? segments.slice(1).join(" ") : name,
       index,
     )[0]
+    const suggestion = closest ? toolExpression(closest.description.path) : undefined
+    const attempted = suggestion === name ? toolExpression(name) : name
     return toolRuntimeError(
       "UnknownTool",
-      closest
-        ? `Unknown tool '${name}'. Did you mean ${toolExpression(closest.description.path)}?`
+      suggestion !== undefined
+        ? `Unknown tool '${attempted}'. Did you mean ${suggestion}?`
         : `Unknown tool '${name}'.`,
       ["Use search to find available tools."],
     )
@@ -1032,8 +1034,8 @@ export const globals = <R>(
 
 /**
  * A tool argument as JSON, as `JSON.stringify` would give it, with a few departures so a mistake is not a silent `{}`:
- * an Error gives its name, message, and own fields, a Set its items, a URLSearchParams its query string, and a
- * Uint8Array asks to be encoded as text first. A `__proto__` key is dropped.
+ * an Error gives its name, message, and own fields, a Set its items, a URLSearchParams its query string, and
+ * binary values ask to be encoded first. A `__proto__` key is dropped.
  */
 const toJson = (value: unknown): Json | undefined => {
   if (value === undefined || typeof value === "function") return undefined
@@ -1044,10 +1046,24 @@ const toJson = (value: unknown): Json | undefined => {
   if (value instanceof URL) return value.href
   if (value instanceof URLSearchParams) return value.toString()
   if (value instanceof Headers) return Object.fromEntries(value)
+  if (value instanceof ArrayBuffer) {
+    throw new HostFailure(
+      "InvalidDataValue",
+      "An ArrayBuffer cannot cross to a tool; pass text instead, e.g. `new TextDecoder().decode(buffer)` or `new Uint8Array(buffer).toBase64()`.",
+    )
+  }
   if (value instanceof Uint8Array) {
     throw new HostFailure(
       "InvalidDataValue",
       "A Uint8Array cannot cross to a tool; pass text instead, e.g. `new TextDecoder().decode(bytes)` or `bytes.toBase64()`.",
+    )
+  }
+  if (ArrayBuffer.isView(value)) {
+    const kind = value.constructor.name || "TypedArray"
+    const article = /^[AEIO]/.test(kind) ? "An" : "A"
+    throw new HostFailure(
+      "InvalidDataValue",
+      `${article} ${kind} cannot cross to a tool; pass plain values instead, e.g. \`Array.from(values)\`.`,
     )
   }
   const items = Array.isArray(value) ? value : value instanceof Set ? [...value] : undefined

@@ -651,8 +651,9 @@ Set `todo` to `true` to give agents a `todowrite` tool for tracking multi-step w
 
 ### Subagent depth
 
-`subagent_depth` sets how deeply subagents can start their own subagents. Defaults to `1`, so a subagent cannot
-start another subagent.
+`subagent_depth` sets how deeply subagents can start their own subagents. Defaults to `2`, so a subagent can start its own
+subagents, but those cannot start any more.
+The built-in `general` subagent can start subagents up to this limit, but `explore` can't.
 
 ### Image generation
 
@@ -665,6 +666,26 @@ picks another image model automatically.
   "experimental": {
     "image_generate": {
       "model": "openai/gpt-image-2",
+    },
+  },
+}
+```
+
+### Video generation
+
+`video_generate` sets the default model for the `generate_video` tool, as
+`providerID/modelID`, optionally with `#variant`. When that model isn't available, OpenCode picks another video model
+automatically.
+
+`duration` sets a default length in seconds, sent only when the configured model is used and the agent doesn't set a
+length. Other models keep their own default, since many only accept short clips.
+
+```jsonc
+{
+  "experimental": {
+    "video_generate": {
+      "model": "google-vertex/veo-3.1-generate-001",
+      "duration": 8,
     },
   },
 }

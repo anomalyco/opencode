@@ -8,8 +8,9 @@ const patterns = [
   /input is too long for (?:the )?(?:requested|selected) model/i,
   // OpenCode Go
   /too large for the model'?s configured input limit/i,
-  // Tencent TokenHub code 400003, which OpenCode Go passes through for Hy models.
-  /input tokens exceeds? the model'?s? context limit/i,
+  // Tencent TokenHub codes 400001/400003, which OpenCode Go passes through.
+  /(?:input tokens(?:\s*\([\d,]+\))?|which) exceeds? the model'?s? context limit/i,
+  /\bmodel context limit(?:\s+[\d,]+\s+tokens?)?\s+exceeded\b/i,
   // Cloudflare Workers AI reports this as HTTP 413.
   /exceeded this model context window limit/i,
   /exceeds the context window/i,

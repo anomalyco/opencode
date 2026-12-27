@@ -97,6 +97,9 @@ impl LanguageProtocol for OpenRouterChatProtocol {
             request,
             &LoweringHooks {
                 enable_cache_control: true,
+                // OpenRouter accepts continuation details even if the upstream reads reasoning_content.
+                replay_reasoning_details: request.model.compatibility().reasoning_field.as_deref()
+                    == Some("reasoning_content"),
                 assistant_transform: Some(&assistant_transform),
                 ..LoweringHooks::default()
             },
@@ -125,7 +128,11 @@ impl LanguageProtocol for OpenRouterChatProtocol {
         if let Some(r_obj) = request.native.get("reasoning").and_then(Value::as_object) {
             let mut r = r_obj.clone();
             if let Some(budget) = r.get("max_tokens").and_then(Value::as_u64) {
-                let fitted = fit_thinking_budget(budget as i64, request.max_tokens, 1_024) as u64;
+                let fitted = fit_thinking_budget(
+                    i64::try_from(budget).unwrap_or(i64::MAX),
+                    request.max_tokens,
+                    1_024,
+                ) as u64;
                 r.insert("max_tokens".into(), Value::Number(fitted.into()));
             }
             body.insert("reasoning".into(), Value::Object(r));
@@ -262,5 +269,26 @@ impl OpenRouter {
     /// Build the OpenRouter provider reading `OPENROUTER_API_KEY` lazily on each request.
     pub fn from_env() -> Self {
         Self::from_provider(PROVIDER.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Client;
+    use crate::schema::provider_options::OpenRouterOptions;
+
+    #[test]
+    fn reasoning_max_tokens_above_i64_max_does_not_wrap() {
+        let model = OpenRouter::from_env()
+            .api_key("k")
+            .chat("anthropic/claude-sonnet-4-6");
+        let req = Request::prompt(model, "hi")
+            .max_tokens(4_096)
+            .provider_options(
+                OpenRouterOptions::new().reasoning(json!({ "max_tokens": u64::MAX })),
+            );
+        let compiled = Client::default().compile_request(&req).unwrap();
+        assert_eq!(compiled.body["reasoning"]["max_tokens"], json!(2_048));
     }
 }

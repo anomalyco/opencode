@@ -160,9 +160,14 @@ impl Config {
             }
             .or_else(|| bundled.as_deref().and_then(opencode))
             .or_else(|| match server {
-                Server::Local(None) => found_in("opencode", &path, &directory, home.as_deref())
-                    .iter()
-                    .find_map(|found| Self::opencode(found)),
+                Server::Local(None) => opencode_util::bundle::NAMES
+                    .into_iter()
+                    .flat_map(|name| found_in(name, &path, &directory, home.as_deref()))
+                    .filter(|found| {
+                        !opencode_util::bundle::executable()
+                            .is_some_and(|exe| opencode_util::bundle::same_file(found, exe))
+                    })
+                    .find_map(|found| Self::opencode(&found)),
                 Server::Local(Some(_)) | Server::Remote => None,
             })
             .or_else(|| {
@@ -730,7 +735,7 @@ pub struct Scripts {
     /// When each plugin's registrations changed after setup, within the last [`RELOAD_WINDOW`] ([`Scripts::reloaded`]).
     reloads: RefCell<HashMap<String, VecDeque<Instant>>>,
     /// The theme's mode and the theme the JS host was told last.
-    theme: RefCell<Option<(String, opencode_ui::theme::Theme)>>,
+    theme: RefCell<Option<(String, opencode_tui_ui::theme::Theme)>>,
     /// The plugin whose code the JS host said it runs outside any sequenced work.
     entered: RefCell<Option<String>>,
     reconcile: RefCell<Option<Rc<dyn Fn()>>>,
@@ -2685,8 +2690,8 @@ impl Scripts {
 /// `hue.<name>.<step>` and `categorical.<index>.<step>`, which the context's `theme.hue` and `theme.categorical` are.
 fn palette(host: &dyn Host) -> proto::Palette {
     let theme = host.theme();
-    let steps = |name: String, scale: &opencode_ui::theme::Scale| {
-        let steps = opencode_ui::theme::STEPS.into_iter().zip(scale.0);
+    let steps = |name: String, scale: &opencode_tui_ui::theme::Scale| {
+        let steps = opencode_tui_ui::theme::STEPS.into_iter().zip(scale.0);
         steps.map(move |(step, color)| (format!("{name}.{step}"), color)).collect::<Vec<_>>()
     };
     let hues = theme.hues().iter().flat_map(|(name, scale)| steps(format!("hue.{name}"), scale));
@@ -2696,8 +2701,8 @@ fn palette(host: &dyn Host) -> proto::Palette {
     // which the context's `theme.surface(name)` answers.
     let page = theme.list();
     let raised = [
-        (opencode_ui::theme::Surface::Dialog, "@dialog"),
-        (opencode_ui::theme::Surface::DialogFooter, "@dialog.footer"),
+        (opencode_tui_ui::theme::Surface::Dialog, "@dialog"),
+        (opencode_tui_ui::theme::Surface::DialogFooter, "@dialog.footer"),
     ]
     .into_iter()
     .flat_map(|(surface, prefix)| {
@@ -3659,7 +3664,7 @@ mod tests {
         let (host, scripts, seen) = holding();
         let ran = Rc::new(Cell::new(0));
         let (counted, weak) = (ran.clone(), Rc::downgrade(&scripts));
-        let command = opencode_ui::keymap::TuiCommand::new("p.escape", move |_, _| {
+        let command = opencode_tui_ui::keymap::TuiCommand::new("p.escape", move |_, _| {
             let Some(scripts) = weak.upgrade() else { return false };
             if scripts.stepped_aside("p\0escape") {
                 return false;
@@ -3667,8 +3672,8 @@ mod tests {
             counted.set(counted.get() + 1);
             true
         })
-        .bind(opencode_ui::keymap::Bind::Key("escape".into()));
-        let _layer = host.keymap().layer(opencode_ui::keymap::KeymapLayer::global(vec![command])).unwrap();
+        .bind(opencode_tui_ui::keymap::Bind::Key("escape".into()));
+        let _layer = host.keymap().layer(opencode_tui_ui::keymap::KeymapLayer::global(vec![command])).unwrap();
         let key = Keyed::new(stroke("escape"), &scripts, Vec::new(), None, Some("p"));
         scripts.hold_for(1, Some(key));
         scripts.answered(1, true);
@@ -3707,9 +3712,9 @@ mod tests {
         let (host, scripts, seen) = holding();
         let below = Rc::new(Cell::new(0));
         let (ran, weak) = (below.clone(), Rc::downgrade(&scripts));
-        fn command(id: &str, run: impl Fn(Option<&KeyEvent>) -> bool + 'static) -> opencode_ui::keymap::TuiCommand {
-            opencode_ui::keymap::TuiCommand::new(id, move |_, key| run(key))
-                .bind(opencode_ui::keymap::Bind::Key("<leader>n".into()))
+        fn command(id: &str, run: impl Fn(Option<&KeyEvent>) -> bool + 'static) -> opencode_tui_ui::keymap::TuiCommand {
+            opencode_tui_ui::keymap::TuiCommand::new(id, move |_, key| run(key))
+                .bind(opencode_tui_ui::keymap::Bind::Key("<leader>n".into()))
         }
         let taking = command("js.chord", move |key| {
             let Some(scripts) = weak.upgrade() else { return false };
@@ -3724,8 +3729,8 @@ mod tests {
             true
         });
         let keymap = host.keymap();
-        let _lower = keymap.layer(opencode_ui::keymap::KeymapLayer::global(vec![lower])).unwrap();
-        let _taking = keymap.layer(opencode_ui::keymap::KeymapLayer::global(vec![taking]).priority(10)).unwrap();
+        let _lower = keymap.layer(opencode_tui_ui::keymap::KeymapLayer::global(vec![lower])).unwrap();
+        let _taking = keymap.layer(opencode_tui_ui::keymap::KeymapLayer::global(vec![taking]).priority(10)).unwrap();
         host.app.press("ctrl+x");
         host.app.press("n");
         assert_eq!(below.get(), 0, "the chord's command did not take it first");

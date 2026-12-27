@@ -6,6 +6,7 @@ import { Config } from "../../config"
 import { Context, Effect, FileSystem, Option, Queue, Schedule, Semaphore } from "effect"
 import { CliError } from "effect/cli"
 import { ServerConnection } from "../../services/server-connection"
+import { ServiceConfig } from "../../services/service-config"
 import { Updater } from "../../services/updater"
 import { UpdatePreflight } from "../../services/update-preflight"
 import { Npm } from "@opencode/util/npm"
@@ -106,16 +107,19 @@ export default Runtime.handler(Commands, (input) =>
     const runFork = Effect.runForkWith(context)
     const runPromise = Effect.runPromiseWith(context)
     const service = server.service
+    const channel = process.env.OPENCODE_TUI_CHANNEL ?? OPENCODE_CHANNEL
     const { run } = yield* Effect.promise(() => import("@opencode/tui"))
     yield* run({
       app: {
         name: process.env.OPENCODE_CLIENT ?? OPENCODE_ARTIFACT,
         version: OPENCODE_VERSION,
-        channel: process.env.OPENCODE_TUI_CHANNEL ?? OPENCODE_CHANNEL,
+        channel,
         highlights: OPENCODE_HIGHLIGHTS,
       },
       server: {
         endpoint: server.endpoint,
+        storageKey:
+          requestedServer === undefined ? undefined : yield* ServiceConfig.storageKey(requestedServer, channel),
         // Managed and standalone servers run here; an explicit --server may be on another machine.
         local: requestedServer === undefined,
         service: service

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
 import { AI, ai } from "../../src/effect.js"
 import { Anthropic } from "../../src/providers/anthropic.js"
+import { OpenAI } from "../../src/providers/openai.js"
 import { OpenCode, opencode } from "../../src/providers/opencode.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, observe, type Call } from "../lib/http.js"
@@ -111,6 +112,39 @@ describe("OpenCode", () => {
           [`https://opencode.ai/inference/${path}`, value],
         ])
       }
+    }),
+  )
+
+  it.effect("sends a speech language to Zen, which OpenAI's own speech API rejects", () =>
+    Effect.gen(function* () {
+      const calls: Array<Call> = []
+      const layer = AI.layer.pipe(
+        Layer.provide(
+          dynamicResponse((input) =>
+            observe(calls, input).pipe(
+              Effect.as(input.respond(Uint8Array.from([1, 2, 3]), { headers: { "content-type": "audio/mpeg" } })),
+            ),
+          ),
+        ),
+      )
+      yield* ai.speech
+        .generate({ model: provider.speech("gpt-4o-mini-tts"), text: "Hola", voice: "coral", language: "es" })
+        .pipe(Effect.provide(layer))
+      const direct = yield* ai.speech
+        .generate({
+          model: OpenAI.openai({ apiKey: "key" }).speech("gpt-4o-mini-tts", { api: "openai-speech" }),
+          text: "Hola",
+          language: "es",
+        })
+        .pipe(Effect.provide(layer), Effect.flip)
+
+      expect(calls.map((call) => [call.url, JSON.parse(call.body)])).toEqual([
+        [
+          "https://opencode.ai/inference/openai/v1/audio/speech",
+          { model: "gpt-4o-mini-tts", input: "Hola", voice: "coral", language: "es" },
+        ],
+      ])
+      expect(direct.reason).toMatchObject({ _tag: "Unsupported", operation: "media.language" })
     }),
   )
 })

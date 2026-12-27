@@ -23,6 +23,7 @@ import { withEnv } from "../fixture/env"
 import { advance, drain } from "../lib/clock"
 import { eventually } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
+import { chatHeaders, identityHeaders, pick } from "./chat-request"
 import { PluginTestLayer } from "./fixture"
 
 const it = testEffect(PluginTestLayer)
@@ -179,6 +180,21 @@ const chatResponse = Effect.fn(function* (response: Response) {
 })
 
 describe("KongPlugin", () => {
+  // Discovery can't reach the gateway, as for one that is down or a proxy before its sign-in, so the provider has no
+  // name of its own yet.
+  it.effect("names the provider config lists after its integration before discovery succeeds", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const providers = yield* Provider.Service
+        yield* configure({ kong: { settings: { baseURL: "http://127.0.0.1:9/openai" } } })
+        yield* install({ config: true })
+        expect((yield* providers.available()).find((provider) => provider.id === providerID)?.name).toBe(
+          "Kong AI Gateway",
+        )
+      }),
+    ),
+  )
+
   it.effect("is registered", () =>
     Effect.sync(() => expect(ProviderPlugins.map((item) => item.id)).toContain("opencode.provider.kong")),
   )
@@ -419,6 +435,53 @@ describe("KongPlugin", () => {
     ),
   )
 
+  it.effect("keeps sending the key as a bearer token for a provider written with its own package", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const kong = yield* gateway
+        // A `providers.kong` written by hand before Kong was built in, for a route that takes a bearer token.
+        yield* configure({
+          kong: {
+            package: "@opencode/ai/providers/openai-compatible",
+            settings: { baseURL: kong.route, apiKey: "config-key" },
+            models: { "gpt-test": {} },
+          },
+        })
+        yield* install({ config: true })
+        yield* model("gpt-test")
+
+        const configured = yield* chatRequest({ authorization: "Bearer config-key" })
+        expect(configured.get("authorization")).toBe("Bearer config-key")
+        expect(configured.has("apikey")).toBe(false)
+
+        // So does a key saved in /connect, which offered "Manually enter API Key" for such a provider.
+        yield* connect("saved-key")
+        const saved = yield* chatRequest({ authorization: "Bearer saved-key" })
+        expect(saved.get("authorization")).toBe("Bearer saved-key")
+        expect(saved.has("apikey")).toBe(false)
+      }),
+    ),
+  )
+
+  it.effect("discovers with a bearer token for a provider written with its own package", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const kong = yield* gateway
+        kong.state.key = { header: "authorization", value: "Bearer config-key" }
+        yield* configure({
+          kong: {
+            package: "@opencode/ai/providers/openai-compatible",
+            settings: { baseURL: kong.route, apiKey: "config-key" },
+          },
+        })
+        yield* install({ config: true })
+
+        expect(yield* model("house-model")).toBeDefined()
+        expect(kong.state.requests[0]?.headers.has("apikey")).toBe(false)
+      }),
+    ),
+  )
+
   it.effect("serves configured models with Kong's package before the first discovery ends", () =>
     withEnv(unset, () =>
       Effect.gen(function* () {
@@ -463,6 +526,36 @@ describe("KongPlugin", () => {
     ),
   )
 
+  it.effect("asks for a new key when Kong rejects one that worked", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const kong = yield* gateway
+        const integrations = yield* Integration.Service
+        kong.state.key = { header: "apikey", value: "kong-key" }
+        yield* configure()
+        yield* connect("kong-key", { baseURL: kong.route })
+        yield* install()
+        yield* model("gpt-test")
+
+        kong.state.key = { header: "apikey", value: "kong-new" }
+        yield* TestClock.adjust("10 minutes")
+        const integration = yield* eventually(integrations.get(integrationID), (value) =>
+          Boolean(value?.connections.some((connection) => "status" in connection && connection.status !== undefined)),
+        )
+        expect(integration?.connections[0]).toMatchObject({
+          status: {
+            status: "needs_auth",
+            message: "Kong rejected the API key (HTTP 401): Invalid authentication credentials",
+          },
+        })
+        expect(yield* eventually(modelIDs, (ids) => ids.length === 0)).toEqual([])
+
+        yield* connect("kong-new", { baseURL: kong.route })
+        yield* model("gpt-test")
+      }),
+    ),
+  )
+
   it.live("authenticates discovery with the identity the provider names, as chat does", () =>
     withEnv(unset, () =>
       Effect.gen(function* () {
@@ -473,7 +566,7 @@ describe("KongPlugin", () => {
             kong: {
               identity: "corp",
               settings: { baseURL: kong.route },
-              headers: { "X-Tenant": "{identity:corp}" },
+              headers: { "X-Tenant": "platform" },
             },
           },
           {
@@ -492,11 +585,39 @@ describe("KongPlugin", () => {
 
         expect(yield* model("gpt-test")).toBeDefined()
         expect(kong.state.requests[0]?.headers.get("authorization")).toBe("Bearer corp-token")
-        expect(kong.state.requests[0]?.headers.get("x-tenant")).toBe("corp-token")
+        expect(kong.state.requests[0]?.headers.get("x-tenant")).toBe("platform")
         expect(kong.state.requests[0]?.headers.has("apikey")).toBe(false)
       }),
     ),
   )
+
+  for (const headers of identityHeaders("corp-token"))
+    it.live(`sends chat's identity headers in discovery with ${Object.keys(headers.configured)[0]}`, () =>
+      withEnv(unset, () =>
+        Effect.gen(function* () {
+          const kong = yield* gateway
+          yield* configure(
+            { kong: { identity: "corp", settings: { baseURL: kong.route }, headers: headers.configured } },
+            {
+              identities: {
+                corp: {
+                  type: "command",
+                  name: "Corp SSO",
+                  command: [process.execPath, "-e", "process.stdout.write('corp-token')"],
+                },
+              },
+            },
+          )
+          yield* install({ config: true })
+          yield* model("gpt-test")
+
+          const names = ["authorization", "x-corp-token", "apikey"]
+          const chat = pick(yield* chatHeaders(providerID, "gpt-test"), names)
+          expect(chat).toEqual(headers.sent)
+          expect(pick(kong.state.requests[0]?.headers, names)).toEqual(chat)
+        }),
+      ),
+    )
 
   it.live("drops the discovered models while the provider's identity is signed out", () =>
     withEnv(unset, () =>

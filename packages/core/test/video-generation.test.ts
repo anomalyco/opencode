@@ -187,3 +187,65 @@ test("videoPath suffixes Windows drive, UNC, and POSIX paths without stripping d
   )
   expect(VideoGeneration.videoPath("/work/Project.v2/out", 1)).toBe("/work/Project.v2/out-1")
 })
+
+test("toJobProgress maps rendering windows and refining steps onto generic Job.Progress", () => {
+  expect(VideoGeneration.toJobProgress({ status: "running" })).toBeUndefined()
+  expect(
+    VideoGeneration.toJobProgress({
+      status: "running",
+      progress: 0.45,
+      window: 3,
+      totalWindows: 6,
+      renderedSeconds: 15.2,
+      etaSeconds: 42,
+      phase: "rendering",
+      previewUrls: ["https://cdn.example/p0.mp4"],
+    }),
+  ).toEqual({
+    progress: 0.45,
+    message: "15s rendered · Window 3/6",
+    phase: "rendering",
+    etaSeconds: 42,
+    previews: ["https://cdn.example/p0.mp4"],
+  })
+  expect(
+    VideoGeneration.toJobProgress({
+      status: "running",
+      phase: "refining",
+      refineStep: 2,
+      refineTotal: 4,
+      etaSeconds: 18,
+    }),
+  ).toEqual({
+    progress: 2,
+    total: 4,
+    message: "Refining 2 of 4",
+    phase: "refining",
+    etaSeconds: 18,
+  })
+  expect(
+    VideoGeneration.toJobProgress({
+      status: "running",
+      queuePosition: 2,
+      queueWaitSeconds: 14.4,
+    }),
+  ).toEqual({
+    message: "Queued (#2) · ~14s wait",
+    phase: "queued",
+  })
+  expect(
+    VideoGeneration.toJobProgress({
+      status: "running",
+      phase: "rendering",
+      step: 5,
+      totalSteps: 20,
+      etaSeconds: 30,
+    }),
+  ).toEqual({
+    progress: 5,
+    total: 20,
+    message: "Step 5/20",
+    phase: "rendering",
+    etaSeconds: 30,
+  })
+})

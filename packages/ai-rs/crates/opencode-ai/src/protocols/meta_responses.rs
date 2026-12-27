@@ -16,8 +16,10 @@ use crate::protocols::open_responses::{
 };
 use crate::protocols::regional_shared::{parse_opt_bool, parse_opt_obj, parse_opt_str};
 use crate::schema::events::{EventStream, StreamEvent};
-use crate::schema::media::detect_media_type;
-use crate::schema::messages::{AssistantContentPart, AssistantMessage, Message, ToolResultPart};
+use crate::schema::media::{MediaKind, detect_media_type};
+use crate::schema::messages::{
+    AssistantContentPart, AssistantMessage, MediaPart, Message, ToolResultPart,
+};
 use crate::schema::request::Request;
 use crate::schema::tools::{ToolDefinition, ToolResultContentPart, ToolResultValue};
 use crate::transport::ExecutedResponse;
@@ -140,6 +142,14 @@ impl ProviderAdapter for MetaResponsesAdapter {
         NAME
     }
 
+    fn lower_media(&self, part: &MediaPart, _request: &Request) -> Option<Value> {
+        if part.media.kind() != MediaKind::Audio {
+            return None;
+        }
+        let url = part.media.inline_data_url()?;
+        Some(json!({ "type": "input_audio", "audio_url": url }))
+    }
+
     fn restore_hosted_tool_item(&self, item: &Value) -> Option<Value> {
         let obj = item.as_object()?;
         (is_common_hosted_item(obj) || is_image_item(obj)).then(|| item.clone())
@@ -215,7 +225,7 @@ impl DialectAdapter for MetaResponsesAdapter {
                 );
                 synth.insert("output_index".into(), Value::Number((index as u64).into()));
                 synth.insert("item".into(), Value::Object(item_obj.clone()));
-                state.normalize_event(&mut synth);
+                state.normalize_event(&mut synth)?;
                 let Some(norm_item) = synth.get("item").and_then(Value::as_object) else {
                     continue;
                 };
@@ -261,7 +271,11 @@ fn handle_hosted_done(
 ) -> Result<Option<Vec<StreamEvent>>> {
     match item.get("type").and_then(Value::as_str) {
         Some("web_search_call") => {
-            let input = item.get("action").cloned().unwrap_or_else(|| json!({}));
+            let input = item
+                .get("action")
+                .filter(|v| !v.is_null())
+                .cloned()
+                .unwrap_or_else(|| json!({}));
             Ok(Some(emit_hosted_tool_done(
                 state,
                 item,
@@ -345,25 +359,24 @@ fn attach_annotations(
     if item.get("type").and_then(Value::as_str) != Some("message") {
         return Ok(events);
     }
-    let Some(content) = item.get("content").and_then(Value::as_array) else {
-        return Ok(events);
+    let invalid = || {
+        AiError::invalid_output(
+            ADAPTER,
+            "Meta returned invalid message annotations",
+            serde_json::to_string(event).ok(),
+        )
     };
+    let content = item
+        .get("content")
+        .and_then(Value::as_array)
+        .ok_or_else(invalid)?;
     let mut annotations: Vec<Value> = Vec::new();
-    for part in content.iter().filter_map(Value::as_object) {
+    for part in content {
+        let part = part.as_object().ok_or_else(invalid)?;
         if let Some(ann) = part.get("annotations") {
-            let arr = ann.as_array().ok_or_else(|| {
-                AiError::invalid_output(
-                    ADAPTER,
-                    "Meta returned invalid message annotations",
-                    serde_json::to_string(event).ok(),
-                )
-            })?;
+            let arr = ann.as_array().ok_or_else(invalid)?;
             if arr.iter().any(|a| !a.is_object()) {
-                return Err(AiError::invalid_output(
-                    ADAPTER,
-                    "Meta returned invalid message annotations",
-                    serde_json::to_string(event).ok(),
-                ));
+                return Err(invalid());
             }
             annotations.extend(arr.iter().cloned());
         }
@@ -448,7 +461,10 @@ impl LanguageProtocol for MetaResponsesProtocol {
                             other => other.clone(),
                         })
                         .collect();
-                    Message::Assistant(AssistantMessage::new(content))
+                    Message::Assistant(AssistantMessage {
+                        content,
+                        native: assistant.native.clone(),
+                    })
                 }
                 other => other.clone(),
             })

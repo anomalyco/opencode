@@ -27,7 +27,7 @@ import { useEvent } from "../../context/event"
 import { editorSelectionKey, useEditorContext, type EditorSelection } from "../../context/editor"
 import { normalizePromptContent, openEditor } from "../../editor"
 import { useExit } from "../../context/exit"
-import { expandPromptInputPastedText, realignPromptInputMentions } from "../../prompt/mention"
+import { expandPromptInputPastedText, realignPromptInputMentions, typedSkillMentions } from "../../prompt/mention"
 import { parseSlashHead } from "../../prompt/parse"
 import { createStore, produce, unwrap } from "solid-js/store"
 import {
@@ -1049,10 +1049,13 @@ export function Prompt(props: PromptProps) {
         enabled: !!store.prompt.text,
         run: () => {
           if (!store.prompt.text) return
-          stash.push({ prompt: { ...store.prompt, mode: store.mode } })
-          resetComposer()
-          setStore("mode", "normal")
-          dialog.clear()
+          return enqueuePaste(async (changed) => {
+            await stash.push({ prompt: { ...store.prompt, mode: store.mode } })
+            if (changed()) return
+            resetComposer()
+            setStore("mode", "normal")
+            dialog.clear()
+          })
         },
       },
       {
@@ -1060,11 +1063,13 @@ export function Prompt(props: PromptProps) {
         name: "prompt.stash.pop",
         category: "Prompt",
         enabled: stash.list().length > 0,
-        run: () => {
-          const entry = stash.pop()
-          if (entry) restoreStash(entry.prompt)
-          dialog.clear()
-        },
+        run: () =>
+          enqueuePaste(async (changed) => {
+            const entry = await stash.pop()
+            if (entry && changed()) return stash.push(entry)
+            if (entry) restoreStash(entry.prompt)
+            dialog.clear()
+          }),
       },
       {
         title: "Stash list",
@@ -1127,6 +1132,9 @@ export function Prompt(props: PromptProps) {
           bind: "!",
           title: "Shell mode",
           group: "Prompt",
+          // The layer's enabled state can lag behind a burst of typed keys, so check the live input at dispatch:
+          // only a `!` typed into an empty prompt enters shell mode.
+          enabled: () => input?.plainText === "" && input.visualCursor.offset === 0,
           run: () => {
             setStore("placeholder", randomIndex(shell().length))
             setStore("mode", "shell")
@@ -1351,7 +1359,20 @@ export function Prompt(props: PromptProps) {
     // (which may have absorbed mid-flight typing). Failure paths restore the
     // snapshot unless the user has started typing something new.
     const currentMode = store.mode
-    const entry = { ...store.prompt, mode: currentMode }
+    // A skill typed as `@skill-id` instead of picked from the popup still attaches, as the skills docs describe.
+    const typedSkills =
+      currentMode === "shell"
+        ? []
+        : typedSkillMentions(
+            store.prompt,
+            (data.location.skill.list(currentLocation.ref) ?? []).map((skill) => skill.id),
+            renderer.widthMethod,
+          ).map((skill) => ({ id: Skill.ID.make(skill.id), mention: skill.mention }))
+    const entry = {
+      ...store.prompt,
+      skills: typedSkills.length ? [...(store.prompt.skills ?? []), ...typedSkills] : store.prompt.skills,
+      mode: currentMode,
+    }
     if (trimmed) {
       resetComposer()
       props.onSubmit?.()

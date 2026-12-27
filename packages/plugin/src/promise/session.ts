@@ -206,6 +206,20 @@ export interface SessionIdle {
   readonly background: ReadonlyArray<SessionIdleBackground>
 }
 
+/**
+ * Runs before each model step, ahead of the input that step delivers, and again right after a compaction inside a
+ * step. Experimental.
+ */
+export interface SessionStep {
+  readonly sessionID: Session.ID
+  /** The first step since new input started work after the session went idle. */
+  readonly first: boolean
+  /**
+   * Messages recorded in history before the step, sent to the model as user messages. They skip the inbox, so they
+   * never wake the Session or count as a prompt. Hidden from transcripts unless they have a `description`.
+   */
+  readonly messages: Array<{ text: string; description?: string; metadata?: Record<string, unknown> }>
+}
 export interface SessionHooks {
   readonly fork: { readonly sessionID: Session.ID }
   readonly prompt: SessionPrompt
@@ -221,6 +235,7 @@ export interface SessionHooks {
   readonly "experimental.ws.send": SessionWebSocketSend
   readonly "experimental.ws.receive": SessionWebSocketReceive
   readonly retry: SessionRetry
+  readonly "experimental.step": SessionStep
   readonly "experimental.idle": SessionIdle
 }
 

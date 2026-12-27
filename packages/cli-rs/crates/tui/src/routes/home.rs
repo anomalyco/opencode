@@ -1,6 +1,6 @@
 //! Home route, prompt and footer.
 
-use opencode_ui::theme::tint;
+use opencode_tui_ui::theme::tint;
 
 use super::RouteView;
 

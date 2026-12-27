@@ -3,7 +3,6 @@ import { Effect } from "effect"
 import { createConnection } from "node:net"
 import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { it } from "../../core/test/lib/effect"
-import { ServerAuth } from "../src/auth"
 import { ServerProcess } from "../src/process"
 
 it.live("authenticates API requests behind the frontend transform while allowing browser preflight", () =>
@@ -102,6 +101,7 @@ it.live("authenticates API requests behind the frontend transform while allowing
     )
     expect(event.status).toBe(200)
     expect(event.headers.get("content-encoding")).toBeNull()
+    expect(event.headers.get("vary")?.toLowerCase()).toContain("accept-encoding")
     const body = event.body
     if (!body) return yield* Effect.die(new Error("Event response has no body"))
     const reader = body.getReader()
@@ -111,6 +111,47 @@ it.live("authenticates API requests behind the frontend transform while allowing
     yield* server.updated("2.0.0")
     yield* Effect.promise(() => readUntil(reader, "installation.updated"))
     yield* Effect.promise(() => reader.cancel())
+
+    const eventGzip = yield* Effect.promise(() =>
+      fetch(new URL("/api/event", HttpServer.formatAddress(server.address)), {
+        headers: {
+          "accept-encoding": "gzip",
+          authorization: `Basic ${btoa("opencode:secret")}`,
+        },
+      }),
+    )
+    expect(eventGzip.status).toBe(200)
+    expect(eventGzip.headers.get("content-encoding")).toBe("gzip")
+    expect(eventGzip.headers.get("cache-control")?.toLowerCase()).toContain("no-transform")
+    expect(eventGzip.headers.get("vary")?.toLowerCase()).toContain("accept-encoding")
+    const gzipBody = eventGzip.body
+    if (!gzipBody) return yield* Effect.die(new Error("Gzip event response has no body"))
+    const gzipReader = gzipBody.getReader()
+    yield* Effect.promise(() => readUntil(gzipReader, "server.connected"))
+    yield* server.updateAvailable("2.0.1")
+    yield* Effect.promise(() => readUntil(gzipReader, "installation.update-available"))
+    yield* Effect.promise(() => gzipReader.cancel())
+
+    yield* Effect.forEach(["gzip;q=0", "*"], (acceptEncoding) =>
+      Effect.gen(function* () {
+        const plainEvent = yield* Effect.promise(() =>
+          fetch(new URL("/api/event", HttpServer.formatAddress(server.address)), {
+            headers: {
+              "accept-encoding": acceptEncoding,
+              authorization: `Basic ${btoa("opencode:secret")}`,
+            },
+          }),
+        )
+        expect(plainEvent.status).toBe(200)
+        expect(plainEvent.headers.get("content-encoding")).toBeNull()
+        expect(plainEvent.headers.get("vary")?.toLowerCase()).toContain("accept-encoding")
+        const plainBody = plainEvent.body
+        if (!plainBody) return yield* Effect.die(new Error("Plain event response has no body"))
+        const plainReader = plainBody.getReader()
+        yield* Effect.promise(() => readUntil(plainReader, "server.connected"))
+        yield* Effect.promise(() => plainReader.cancel())
+      }),
+    )
 
     const missing = yield* Effect.promise(() =>
       fetch(new URL("/missing", HttpServer.formatAddress(server.address)), {
@@ -202,24 +243,32 @@ it.live("pairing links sign in browsers with a cookie and API clients with a tok
 
     const browser = yield* pair
     expect(browser.expires_in).toBe(300)
+    // Browser HTML navigation redirects to the web app fragment without consuming the code or setting cookies.
     const redirect = yield* request(`/auth/connect/${browser.code}`, { headers: { accept: "text/html" } })
     expect(redirect.status).toBe(302)
-    expect(redirect.headers.get("location")).toBe("/")
-    const setCookie = redirect.headers.get("set-cookie") ?? ""
-    expect(setCookie).toContain(`opencode_session_${new URL(base).port}=`)
-    expect(setCookie).toContain("HttpOnly")
-    expect(setCookie).toContain("SameSite=Lax")
-    expect(setCookie).toContain(`Max-Age=${ServerAuth.SESSION_COOKIE_SECONDS}`)
-    const cookie = setCookie.split(";")[0]
+    expect(redirect.headers.get("location")).toBe(`/#pair=${encodeURIComponent(browser.code)}`)
+    expect(redirect.headers.get("cache-control")).toBe("no-store")
+    expect(redirect.headers.get("set-cookie")).toBeNull()
 
-    const reused = yield* request(`/auth/connect/${browser.code}`, { headers: { accept: "text/html" } })
-    expect(reused.status).toBe(401)
-    expect(yield* Effect.promise(() => reused.text())).toContain("opencode pair")
-
-    expect((yield* request("/api/info", { headers: { cookie } })).status).toBe(200)
-    expect((yield* request("/api/info", { headers: { cookie, origin: base } })).status).toBe(200)
-    expect((yield* request("/api/info", { headers: { cookie, origin: "http://127.0.0.1:1" } })).status).toBe(401)
-    expect((yield* request("/api/info", { headers: { cookie: `${cookie}x` } })).status).toBe(401)
+    // The web app redeems the code explicitly via JSON and authenticates with HTTP Basic token credentials.
+    const browserRedeemed = yield* request(`/auth/connect/${browser.code}`, {
+      headers: { accept: "application/json" },
+    })
+    expect(browserRedeemed.status).toBe(200)
+    const browserSession = (yield* Effect.promise(() => browserRedeemed.json())) as { token: string }
+    expect(
+      (
+        yield* request("/api/info", {
+          headers: { authorization: `Basic ${btoa(`opencode:${browserSession.token}`)}` },
+        })
+      ).status,
+    ).toBe(200)
+    // Legacy session cookies are never accepted.
+    const legacyCookie = `opencode_session_${new URL(base).port}=${browserSession.token}`
+    expect((yield* request("/api/info", { headers: { cookie: legacyCookie } })).status).toBe(401)
+    expect((yield* request(`/auth/connect/${browser.code}`, { headers: { accept: "application/json" } })).status).toBe(
+      401,
+    )
 
     const client = yield* pair
     const redeemed = yield* request(`/auth/connect/${client.code}`)
@@ -316,5 +365,46 @@ it.live("rejects raw path-traversal ticket smuggling, //api cross-site bypass, a
         ),
       ),
     ).toBe(403)
+  }),
+)
+
+it.live("advertises a 60 s HTTP/1.1 Keep-Alive timeout", () =>
+  Effect.gen(function* () {
+    const server = yield* ServerProcess.start<never, never>({
+      hostname: "127.0.0.1",
+      port: 0,
+      password: "secret",
+      database: { path: ":memory:" },
+    })
+    const port = Number(new URL(HttpServer.formatAddress(server.address)).port)
+    const auth = `Basic ${btoa("opencode:secret")}`
+    const head = yield* Effect.promise(
+      () =>
+        new Promise<string>((resolve, reject) => {
+          const socket = createConnection({ host: "127.0.0.1", port })
+          let data = ""
+          let settled = false
+          const done = (fn: () => void) => {
+            if (settled) return
+            settled = true
+            socket.destroy()
+            fn()
+          }
+          socket.on("connect", () => {
+            socket.write(`GET /api/info HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: ${auth}\r\n\r\n`)
+          })
+          socket.on("data", (chunk) => {
+            data += chunk.toString("utf8")
+            const end = data.indexOf("\r\n\r\n")
+            if (end !== -1) done(() => resolve(data.slice(0, end)))
+          })
+          socket.on("end", () => done(() => reject(new Error(`Unexpected EOF: ${JSON.stringify(data.slice(0, 200))}`))))
+          socket.on("error", (err) => done(() => reject(err)))
+        }),
+    )
+
+    expect(head).toMatch(/^HTTP\/1\.1 200\b/)
+    expect(head).toMatch(/\r\nconnection:\s*keep-alive\b/i)
+    expect(head).toMatch(/\r\nkeep-alive:\s*timeout=60\b/i)
   }),
 )

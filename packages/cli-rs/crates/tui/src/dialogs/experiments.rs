@@ -1,7 +1,7 @@
 //! Opt-in feature settings.
 
 use opencode_local::flag::Source;
-use opencode_ui::select::select;
+use opencode_tui_ui::select::select;
 
 use super::settings::{self, set_path};
 
@@ -28,6 +28,12 @@ pub const EXPERIMENTS: &[Experiment] = &[
         id: "session-find",
         title: "Find in session",
         description: "Search the open session's messages with /find or <leader>f",
+        flag: None,
+    },
+    Experiment {
+        id: "terminal-results",
+        title: "Terminal result badges",
+        description: "Report unread completions and errors to terminals that support OSC 7501",
         flag: None,
     },
     Experiment {

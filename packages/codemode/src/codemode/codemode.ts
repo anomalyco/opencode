@@ -26,7 +26,8 @@ export type { Snapshot, SnapshotHeader }
 /** A program parsed and compiled by `compile`, which `execute` and `program` run as they would its source. */
 export type Script = Language.Script
 
-const compiler = Language.make()
+// Models write TypeScript out of habit, so type-only syntax is erased instead of failing the run.
+const compiler = Language.make({ typescript: true })
 
 /**
  * Warms the interpreter up once per process, so programs a long-lived process runs later stay fast. It takes about
@@ -363,10 +364,11 @@ export function make<
       modules: Object.assign({}, ...picked.map((extension) => extension.modules ?? {})),
       // psychoscript's maximum; real JSON such as accessibility trees nests past its default of 32.
       limits: { timeoutMs: limits.timeoutMs, maxOutputBytes: limits.maxOutputBytes, maxValueDepth: 256 },
-      // Arguments cross as JSON would carry them: functions are left out and promises are awaited.
-      translate: { functions: "drop", promises: "await" },
+      // Tool arguments are checked separately for JSON compatibility.
+      translate: { functions: "drop", promises: "await", arrayBuffers: "preserve" },
       // Sessions get a real `globalThis`: a name nothing declares reads and writes its own properties, as in a script.
       globalObject: globalObject ? { name: "globalThis" } : undefined,
+      typescript: true,
     }) as unknown as Language.Runtime<R>
     runtimes.set(key, made)
     return made

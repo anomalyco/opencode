@@ -39,18 +39,18 @@ eller en af de ældre **Codex**-loginmetoder. Forbruget dækkes af abonnementet,
 ```
 
 ### Kontekstgrænser
+Med et ChatGPT-login eller et ældre Codex-login følger OpenCode Codex' standardgrænser for input: 272.000 tokens for
+Astra og modeller før GPT-6.1 og 500.000 for andre modeller fra GPT-6.1 og nyere.
 
-Som standard begrænser OpenCode kontekstvinduet for disse logins til under hver models reelle grænse. Grænserne matcher
-standarderne i Codex, så dit forbrug stiger omtrent lige så hurtigt som i andre OpenAI-produkter.
+Direkte OpenAI API-nøgler bruger også Codex' inputvindue på 500.000 tokens til GPT-6.1 og nyere
+Sol- og Terra-modeller. OpenAIs API-takster for lang kontekst gælder stadig over 272.000 inputtokens.
 
-| Model                 | Inputgrænse |
-| --------------------- | ----------- |
-| GPT-6.1 Sol og nyere  | 500.000     |
-| Ældre modeller        | 272.000     |
+For andre GPT-modeller i API'et og udbydere som Zen og OpenRouter begrænser OpenCode inputtet ved den første
+kontekstlængde, hvor priserne i udbyderens katalog stiger. Modeller uden en registreret prisstigning, f.eks. GPT-4.1,
+beholder deres kataloggrænser. Automatisk komprimering starter før inputgrænsen for at give plads til næste trin.
 
-Hvis du vil slå grænsen fra, skal du deaktivere det plugin, der sætter grænsen, i din konfiguration. Præfikset `-` slår et indbygget plugin fra;
-alle andre plugins forbliver aktiveret.
-
+Hvis du vil slå grænsen fra på tværs af udbydere, skal du deaktivere det plugin, der sætter grænsen, i din
+konfiguration. Præfikset `-` slår et indbygget plugin fra; alle andre plugins forbliver aktiveret.
 ```jsonc title="opencode.jsonc"
 {
   "plugins": ["-opencode.provider.openai-context-caps"],
@@ -330,6 +330,7 @@ det ID, der sendes til udbyderen.
 | `type` | Hvad modellen producerer: `chat`, `decision`, `image`, `video`, `realtime`, `embedding` eller `transcription`. Standardtypen er `chat`, og kun chatmodeller tilbydes til sessioner. Realtidsmodeller, der svarer med tale, kan bruges til stemmesessioner, medmindre `disabled: true` er angivet. |
 | `releaseDate` | Udgivelsesdato som `YYYY-MM-DD` eller `YYYY-MM`. |
 | `package` | En anden runtime til denne model. For en transskriptionsmodel angives transskriptionsprotokollen, f.eks. `@opencode/ai/protocols/openai-transcription`. Feltet bruges ikke for realtidsmodeller, da stemmesessioner startes via modellens API. |
+| `realtime` | Stemmeprotokol (`openai-realtime`, `openai-live`, `xai-realtime` eller `gemini-live`), valgfrie understøttede `transports` (`webrtc`, `websocket`) og valgfri `auth`-tilstand for WebSocket (`ephemeral`, `none` eller `direct`) for lokale realtidsmodeller eller realtidsmodeller bag en brugerdefineret gateway. |
 | `settings` | OpenCode-indstillinger på modelniveau og pakkespecifikke JSON-indstillinger. |
 | `headers` | Ekstra anmodningsheadere med strengværdier. |
 | `body` | Ekstra JSON-felter i anmodningens indhold. |
@@ -434,16 +435,98 @@ altid.
 }
 ```
 
-Din identitet skal have en af disse roller:
+### Azure til organisationer
+
+Hvis du vil konfigurere Azure for alle, skal du levere ressourcenavnet i administreret konfiguration
+(se [Udrul](/enterprise#deploy)). Hver person forbinder derefter Azure i `/connect` med
+**Microsoft Entra ID (Azure CLI)** eller en API-nøgle.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "providers": {
+    "azure": { "settings": { "resourceName": "contoso-ai" } },
+  },
+}
+```
+
+Giv folk en af disse roller på Azure-ressourcen:
 
 - **Cognitive Services OpenAI User** til Azure OpenAI-modeller.
 - **Cognitive Services User** til andre Foundry-modeller.
 
-Hvis en anmodning bruger et token fra den forkerte tenant, skal du logge ind igen med den krævede tenant.
+Har folk også læseadgang til ressourcen, f.eks. **Reader**, viser Azure CLI-forbindelser udrulninger via
+Azure-administrations-API'et (se [Deployments](#deployments)). Se
+[Tillad kun godkendte udbydere](/enterprise#allow-only-approved-providers), hvis du kun vil tillade Azure.
 
-```bash
-az login --tenant TENANT_ID
+### Azure med en identitet
+
+Valgfrit. Angiv en [identitet](/enterprise#company-sign-in) på `azure`, så sender anmodninger dens token i stedet
+for en nøgle eller Azure CLI-forbindelsen, f.eks. så folk kan logge ind med Entra ID uden at installere Azure CLI.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "identities": {
+    "contoso": {
+      "type": "oidc",
+      "name": "Contoso",
+      "issuer": "https://login.microsoftonline.com/<tenant-id>/v2.0",
+      "client_id": "<application-id>",
+      "scope": "openid profile email offline_access https://cognitiveservices.azure.com/.default",
+      "callback_port": 51121,
+    },
+  },
+  "providers": {
+    "azure": { "identity": "contoso", "settings": { "resourceName": "contoso-ai" } },
+  },
+}
 ```
+
+I Microsoft Entra-administrationscenteret:
+
+1. Registrer en applikation, der kun er til din tenant. Under **Authentication** skal du tilføje platformen
+   **Mobile and desktop applications** med `http://127.0.0.1:51121/callback` som omdirigerings-URI og bruge samme port
+   som `callback_port`.
+2. Under **API permissions** skal du tilføje den delegerede tilladelse `user_impersonation` fra
+   **Azure Cognitive Services** og give administratorsamtykke.
+3. Brug tenant-ID'et i `issuer`, ikke `common` eller `organizations`: OpenCode kontrollerer, at tokens kommer fra
+   den udsteder.
+
+Folk skal stadig have [rollerne ovenfor](#azure-for-organizations). Et `az`-login virker også som en
+`command`-identitet. `--query` omdanner outputtet til `token` og `expires_at`, som OpenCode læser.
+Uden flaget finder OpenCode ingen token.
+
+```jsonc
+{
+  "identities": {
+    "azure": {
+      "type": "command",
+      "name": "Azure CLI",
+      "command": [
+        "az",
+        "account",
+        "get-access-token",
+        "--scope",
+        "https://cognitiveservices.azure.com/.default",
+        "--query",
+        "{token:accessToken,expires_at:expires_on}",
+        "--output",
+        "json",
+      ],
+    },
+  },
+  "providers": {
+    "azure": { "identity": "azure", "settings": { "resourceName": "contoso-ai" } },
+  },
+}
+```
+
+- Med en identitet viser OpenCode ikke dine udrulninger. Azure-kataloget vises, og hver model bruger udrulningen med
+  samme navn. Knyt andre udrulninger til modeller under `models` (se [Deployments](#deployments)).
+- Testet: OpenCodes tests kontrollerer, at identitetens token når frem til Azure OpenAIs Responses- og
+  Chat Completions-API'er og Claude i Foundry uden API-nøgle, også når der er gemt en Azure CLI-forbindelse.
+- Endnu ikke testet: Entra-appregistreringen og `az`-kommandoen ovenfor mod selve Azure, og om Claude i Foundry
+  accepterer en token til `https://cognitiveservices.azure.com/.default`. Til Claude anmoder Azure CLI-forbindelsen om
+  `https://ai.azure.com/.default`.
 
 ## Bedrock
 
@@ -517,7 +600,7 @@ gcloud auth application-default login
 
 OpenCode kan også finde projektet via `GOOGLE_VERTEX_PROJECT`, `GOOGLE_CLOUD_PROJECT`, `GCP_PROJECT` eller
 `GCLOUD_PROJECT` i den rækkefølge. OpenCode finder placeringen via `GOOGLE_VERTEX_LOCATION`, `GOOGLE_CLOUD_LOCATION` eller
-`VERTEX_LOCATION` og bruger som standard `us-central1`.
+`VERTEX_LOCATION` og bruger som standard `global`, der giver adgang til flest modeller.
 
 ```bash
 GOOGLE_CLOUD_PROJECT=my-project GOOGLE_VERTEX_LOCATION=europe-west4 opencode --standalone
@@ -534,6 +617,78 @@ opencode --standalone
 
 Brug det ene udbyder-ID `google-vertex` til Gemini-, Anthropic- og OpenAI-kompatible Vertex-katalogmodeller. Det gamle
 udbyder-ID `google-vertex-anthropic` er utilgængeligt i V2.
+
+### Vertex til organisationer
+
+Hvis du vil konfigurere Vertex for alle, skal du levere projekt og placering i administreret konfiguration
+(se [Udrul](/enterprise#deploy)). Hver person opretter derefter ADC med `gcloud auth application-default login`.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "providers": {
+    "google-vertex": { "settings": { "project": "acme-ai", "location": "global" } },
+  },
+}
+```
+
+Giv folk **Vertex AI User** (`roles/aiplatform.user`) på projektet.
+
+Med Workforce Identity Federation logger folk ind i Google Cloud med din identitetsudbyder, f.eks. Okta eller
+Entra ID, via `gcloud`. Levér login-konfigurationen med MDM, hvorefter hver person kører:
+
+```bash
+gcloud iam workforce-pools create-login-config \
+  locations/global/workforcePools/<pool>/providers/<provider> --output-file=login.json
+gcloud auth application-default login --login-config=login.json
+```
+
+### Vertex med en identitet
+
+Valgfrit. Angiv en [identitet](/enterprise#company-sign-in) på `google-vertex`, så sender anmodninger dens token
+i stedet for ADC, f.eks. så folk kan logge ind uden at installere `gcloud`. Vertex tager imod Google
+OAuth-adgangstokens, så en Google-identitet bruger `token: "access"`.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "identities": {
+    "google": {
+      "type": "oidc",
+      "name": "Acme Google",
+      "issuer": "https://accounts.google.com",
+      "client_id": "<client-id>.apps.googleusercontent.com",
+      "client_secret": "<client-secret>",
+      "scope": "openid email https://www.googleapis.com/auth/cloud-platform",
+      "token": "access",
+    },
+  },
+  "providers": {
+    "google-vertex": { "identity": "google", "settings": { "project": "acme-ai", "location": "global" } },
+  },
+}
+```
+
+I Google Cloud-konsollen:
+
+1. Under **Google Auth Platform** skal du sætte målgruppen til **Internal**, så kun din organisation kan logge ind, og
+   Google ikke gennemgår appen. Det kræver Google Workspace eller Cloud Identity.
+2. Opret en klient af typen **Desktop app**. Google kræver dens klienthemmelighed, selvom den ikke er hemmelig
+   i en desktopapp.
+
+Folk skal stadig have rollen Vertex AI User. OpenCode beder Google om en refresh token, så folk kun skal logge ind
+igen, når Google beder dem om det. Et `gcloud`-login virker også som en `command`-identitet:
+
+```jsonc
+{
+  "identities": {
+    "gcloud": { "type": "command", "name": "Google Cloud", "command": ["gcloud", "auth", "print-access-token"] },
+  },
+}
+```
+
+- Testet: OpenCodes tests kontrollerer, at identitetens token når frem til Gemini og Claude på Vertex i stedet for
+  ADC, og at det samme gælder for `{identity:<id>}` i en `Authorization`-header.
+- Endnu ikke testet: OAuth-klienten, `gcloud`-kommandoerne og Workforce Identity Federation ovenfor mod selve
+  Google Cloud.
 
 ## Copilot
 
@@ -565,6 +720,8 @@ Advanced-pluginet i dets almindelige OpenAI-format. Brug rutens URL, som Kong ud
 `KONG_BASE_URL`. Du kan også angive `KONG_API_KEY` på OpenCode-serveren. Nøglen sendes i headeren `apikey`,
 som Kongs [key-auth](https://developer.konghq.com/plugins/key-auth/)-plugin læser som standard. Hvis rutens
 `key_names` angiver en anden header, skal du angive den i `headers` i stedet for at gemme en nøgle.
+En `kong`-udbyder, der angiver sin egen `package`, som udbydere skrevet før Kong-understøttelsen var nødt til,
+sender fortsat sin nøgle som `Authorization: Bearer`.
 
 Kong har intet endpoint, der viser modeller. Hvis en rute besvarer `GET <route>/models` med en OpenAI-modelliste, som Kongs
 vejledninger konfigurerer til klienter, der har brug for en, tilføjer OpenCode disse modeller og opdaterer dem hvert 10. minut. Ellers skal du angive
@@ -647,6 +804,54 @@ LM Studio og vLLM har også indbygget lokal søgning. Deres standardendpoints er
 OpenCode finder sprogmodeller i LM Studio via `/api/v1/models`. For vLLM læser OpenCode `/health` før `/v1/models`. OpenCode kan
 ikke afgøre, om vLLM-modellerne understøtter værktøjer, så værktøjerne er slået fra for de fundne modeller. Hvis du bruger en anden OpenAI-kompatibel
 runtime, skal du følge vejledningen til [brugerdefinerede udbydere](#custom) og angive modellerne eksplicit.
+
+## Bifrost
+
+<Callout type="warning">
+  Understøttelsen af Bifrost er eksperimentel og kan ændres i enhver udgivelse. Den er aktiveret i udviklingsbuilds.
+  I udgivelser skal du aktivere den med `"experimental": { "bifrost": true }` eller `OPENCODE_FLAGS=bifrost`.
+</Callout>
+
+Kør `/connect`, vælg Bifrost, og angiv URL'en til din [Bifrost](https://docs.getbifrost.ai)-gateway, f.eks.
+`http://localhost:8080`, med eller uden `/v1`, samt en
+[virtuel nøgle](https://docs.getbifrost.ai/features/governance/virtual-keys). Du bliver ikke bedt om URL'en, hvis
+den er angivet i konfigurationen eller via `BIFROST_BASE_URL`. Du kan også angive `BIFROST_API_KEY` på
+OpenCode-serveren eller sætte dem i konfigurationen, hvor URL'en indeholder `/v1`. En gateway, der ikke
+håndhæver virtuelle nøgler, virker med URL'en alene.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "experimental": { "bifrost": true },
+  "providers": {
+    "bifrost": {
+      "settings": {
+        "baseURL": "https://bifrost.example.com/v1",
+        "apiKey": "{env:BIFROST_API_KEY}",
+      },
+      "headers": { "x-bf-dim-team": "platform" },
+    },
+  },
+}
+```
+
+OpenCode viser de modeller, som den virtuelle nøgle må bruge, fra `/v1/models` med Bifrosts ID, f.eks.
+`bifrost/openai/gpt-5.2`, med de kontekst- og outputgrænser og priser, som Bifrost rapporterer, og som dens
+budgetter bruger. Understøttelse af værktøjer, billeder og ræsonnering kommer fra samme model på models.dev.
+En model, som models.dev ikke kender, beholder værktøjskald, og embedding-, billed- og lydmodeller udelades.
+Listen opdateres hvert 10. minut, og når nøglen eller konfigurationen ændres. Den seneste liste bevares
+under et udfald. Tilsidesæt en model under `models`. Dine værdier har forrang.
+
+Nøglen sendes i Bifrosts header `x-bf-vk`, som også accepterer nøgler uden præfikset `sk-bf-`. Modelopslag
+sender de samme headere som chatanmodninger. En afvist nøgle vises i `/connect` som en nøgle, der skal udskiftes,
+og Bifrosts afvisninger, f.eks. af en model uden for nøglens tilladelsesliste, fortæller, hvad du skal ændre.
+Fejl om budget og rate limits vises med Bifrosts egne ord.
+
+Bifrost Enterprise accepterer også et token fra din identitetsudbyder i stedet for en virtuel nøgle. Definer
+identiteten under `identities` (se [virksomhedslogin](/enterprise#company-sign-in)), og angiv dens navn som
+udbyderens `identity`: så tilbyder `/connect` kun login med denne identitet, modelopslag og chat sender dens
+token som bearer-token, og mens identiteten er logget ud, skjules de fundne modeller.
+Open source-udgaven af Bifrost validerer ikke disse tokens.
 
 ## Portkey
 
@@ -810,8 +1015,9 @@ OpenCode læser proxyens `/v1/model/info` og tilføjer dens chatmodeller med der
 billed- og PDF-input, ræsonneringsniveauer og priser. Embedding-, billed-, lyd- og andre modeller, der ikke er chatmodeller, udelades. Værktøjer
 og billeder forbliver deaktiveret for en model, medmindre LiteLLM rapporterer dem. Claude-modeller får Anthropic-breakpoints til promptcachen. Når et
 modelnavn har flere deployments, bruger OpenCode de laveste grænser blandt dem. Hvis en nøgle muligvis ikke kan læse modeloplysninger,
-falder OpenCode tilbage til `/v1/models`, som giver grænser, men ingen funktioner. Uden en cachepris prissættes cachede tokens som
-input. Listen opdateres hvert 10. minut, og når nøglen eller konfigurationen ændres. Den seneste liste bevares under et udfald.
+falder OpenCode tilbage til `/v1/models`, som giver grænser, men ingen funktioner, så modeller, du angiver under
+`models`, beholder deres egne. Uden en cachepris prissættes cachede tokens som input. Listen opdateres
+hvert 10. minut, og når nøglen eller konfigurationen ændres. Den seneste liste bevares under et udfald.
 
 Tilsidesæt en fundet model under `models`. Dine værdier har forrang, og resten kommer fra LiteLLM. LiteLLM rapporterer ingen type
 for visse billedmodeller, så deaktiver en model, der vises som chatmodel:

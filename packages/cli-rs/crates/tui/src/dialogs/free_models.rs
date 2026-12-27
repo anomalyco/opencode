@@ -2,8 +2,8 @@
 
 use opencode_api::generated::ModelInfoStatus;
 use opencode_local::model_pref::Model;
-use opencode_ui::fuzzy;
-use opencode_ui::select::{ActionRun, SelectAction};
+use opencode_tui_ui::fuzzy;
+use opencode_tui_ui::select::{ActionRun, SelectAction};
 
 use crate::dialogs::model::{self, is_free};
 use crate::local::Local;

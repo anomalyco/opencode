@@ -15,7 +15,9 @@ use crate::media::job::{
     AwaitOptions, BoxCancelFn, Clock, Job, JobOptions, JobStatus, ProgressEvent, StartedJob,
     poll_stream_with_clock, poll_wait_with_clock, retry_read,
 };
-use crate::media::{MediaBody, MediaMode, MediaSender, SentBodyMeta, execute_media_http};
+use crate::media::{
+    MediaBody, MediaMode, MediaSender, SentBodyMeta, execute_media_http, merge_native_defaults,
+};
 use crate::provider::Model;
 use crate::schema::events::Usage;
 use crate::schema::media::MediaAsset;
@@ -1058,11 +1060,7 @@ fn prepare_request(
         opts.validate_for(protocol_id)?;
         deep_merge_json(&mut request.native, opts.to_wire_map());
     }
-    if !request.model.native_defaults().is_empty() {
-        let mut merged = request.model.native_defaults().clone();
-        deep_merge_json(&mut merged, request.native.clone());
-        request.native = merged;
-    }
+    request.native = merge_native_defaults(&request.model, &request.native);
     request.http = request.model.http().merge(&request.http);
     Ok(request)
 }
