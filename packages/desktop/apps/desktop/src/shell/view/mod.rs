@@ -134,7 +134,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     let system_reduced = cx.system_reduced_motion();
     s.appearance_state.motion.note_system(system_reduced);
     let reduced = s.effective_reduced_motion(system_reduced);
-    crate::appearance::note_reduced_motion(reduced);
+    crate::appearance::note_reduced_motion(reduced); if !rune::is_headless() { opencode_i18n::date::set_24_hour(cx.system_hour_cycle().is_24_hour()); }
     let p = &sync_window_palette(s, cx);
     session_view::knobs::sync_tables(&s.diag.knobs);
     // Pages draw in the app's scheme; use `Pixels` on unsettled CPU frames and software OSR when settled.

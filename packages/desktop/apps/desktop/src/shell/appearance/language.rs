@@ -158,6 +158,7 @@ pub(super) fn sync_setting_host(host: &mut dyn AppearanceHost, tx: &mut Tx) {
 
 fn sync_runtime_locale(host: &dyn AppearanceHost) {
     text_language();
+    opencode_i18n::date::set_24_hour(!rune::is_headless() && rune::system_hour_cycle().is_24_hour());
     rune::labels::set_locale(opencode_i18n::t!("intl.names.locale"));
     // Rune's native menus (text fields', Windows' window menu, macOS's) read the language's way.
     rune::labels::set_direction(host.ui_direction());
