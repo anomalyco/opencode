@@ -583,6 +583,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             let promoted = Tracked::untracked(&s.queue.starts).has(&session) && s.promote_start(&session, None, tx);
             if Tracked::untracked(&s.queue.starts).has_promoted_rollback(&session) { s.confirm_start_turn(&session); }
             let admitted = promoted | s.prompt_accepted(&session, &id) | s.admitted_send(&id);
+            stop::note_idle_send_accepted(s, &session, &id);
             s.pump_outbox();
             return admitted;
         }
@@ -674,6 +675,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             // Overlay execution SSE events received while `Request::Active` was in flight so live
             // transitions supersede the snapshot (`packages/client/src/solid/data.ts:783-807`).
             let deltas = s.stops.active_sync.landed();
+            s.stops.note_active_snapshot(epoch);
             reconnect::sync_current_retry_wakes(s, tx);
             let mut merged: std::collections::HashSet<String> = ids.into_iter().collect();
             for (sid, started) in deltas {
@@ -691,6 +693,8 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 }
             }
             s.stops.reconcile(&reconciled);
+            stop::reconcile_idle_sends(s, &merged, epoch);
+            stop::reconcile_held_stops(s, &merged, epoch);
             reconnect::active(s, &reconciled);
             // A stop the server hasn't confirmed yet stays stopped, whichever window pressed it.
             let next: std::collections::HashSet<String> = merged.into_iter().filter(|id| !s.stops.pending(id)).collect();
