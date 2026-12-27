@@ -1,8 +1,11 @@
+import { constants } from "node:fs"
+import { open, realpath } from "node:fs/promises"
 import type { PermissionOption, SessionUpdate } from "@agentclientprotocol/sdk"
 import type { OpenCodeClient, OpenCodeEvent } from "@opencode/client/effect"
 import { FileDiff } from "@opencode/schema/file-diff"
 import type { Permission } from "@opencode/schema/permission"
 import type { Session } from "@opencode/schema/session"
+import { FSUtil } from "@opencode/util/fs-util"
 import { LineDiff } from "@opencode/util/line-diff"
 import { Patch } from "@opencode/util/patch"
 import { applyPatch, parsePatch, reversePatch, type StructuredPatch } from "diff"
@@ -42,6 +45,11 @@ const options: PermissionOption[] = [
   { optionId: "always", kind: "allow_always", name: "Always allow" },
   { optionId: "reject", kind: "reject_once", name: "Reject" },
 ]
+
+const MAX_PREVIEW_BYTES = 1024 * 1024
+const PREVIEW_CONCURRENCY = 8
+const PREVIEW_OPEN_FLAGS = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0)
+const previewDecoder = new TextDecoder("utf-8")
 
 const decodeFiles = Schema.decodeUnknownOption(Schema.Array(FileDiff.Info))
 
@@ -131,6 +139,34 @@ function ranges(patch: StructuredPatch) {
   return patch.hunks.map((hunk) => `${hunk.oldStart},${hunk.oldLines},${hunk.newStart},${hunk.newLines}`).join(" ")
 }
 
+const readPreviewText = Effect.fnUntraced(function* (path: string, cwd: string) {
+  const root = yield* Effect.tryPromise(() => realpath(cwd))
+  const target = yield* Effect.tryPromise(() => realpath(path))
+  if (!FSUtil.contains(root, target)) return undefined
+  return yield* Effect.tryPromise(async (signal) => {
+    if (signal.aborted) return undefined
+    const handle = await open(target, PREVIEW_OPEN_FLAGS)
+    try {
+      if (signal.aborted) return undefined
+      const info = await handle.stat()
+      if (!info.isFile() || info.size > MAX_PREVIEW_BYTES) return undefined
+      const limit = Math.min(Math.max(info.size, 0) + 1, MAX_PREVIEW_BYTES + 1)
+      const buffer = Buffer.alloc(limit)
+      let offset = 0
+      while (offset < limit) {
+        if (signal.aborted) return undefined
+        const chunk = await handle.read(buffer, offset, limit - offset, null)
+        if (chunk.bytesRead === 0) break
+        offset += chunk.bytesRead
+      }
+      if (offset === limit) return undefined
+      return previewDecoder.decode(buffer.subarray(0, offset))
+    } finally {
+      await handle.close()
+    }
+  })
+})
+
 // Core trims the patch tool's diffs for display, which breaks `applyPatch`, so its previews come from its own hunks.
 const permissionPreviews = Effect.fnUntraced(function* (
   toolName: string,
@@ -145,11 +181,12 @@ const permissionPreviews = Effect.fnUntraced(function* (
     (file) =>
       Effect.gen(function* () {
         const path = absolutePath(file.file, cwd)
-        const oldText = file.status === "added" ? null : yield* Effect.tryPromise(() => Bun.file(path).text())
+        const oldText = file.status === "added" ? null : yield* readPreviewText(path, cwd)
+        if (oldText === undefined) return []
         const newText = yield* Effect.try(() => applyPatch(oldText ?? "", file.patch))
         return newText === false ? [] : [diff(path, oldText, newText)]
-      }),
-    { concurrency: "unbounded" },
+      }).pipe(Effect.orElseSucceed((): Preview[] => [])),
+    { concurrency: PREVIEW_CONCURRENCY },
   )
   return previews.flat()
 })
@@ -160,14 +197,15 @@ function patchPreviews(input: ToolInput, cwd: string) {
     (hunk) =>
       Effect.gen(function* () {
         const path = absolutePath(hunk.path, cwd)
-        if (hunk.type === "add") return diff(path, null, hunk.contents)
-        const oldText = yield* Effect.tryPromise(() => Bun.file(path).text())
-        if (hunk.type === "delete") return diff(path, oldText, "")
+        if (hunk.type === "add") return [diff(path, null, hunk.contents)]
+        const oldText = yield* readPreviewText(path, cwd)
+        if (oldText === undefined) return []
+        if (hunk.type === "delete") return [diff(path, oldText, "")]
         const derived = yield* Effect.try(() => Patch.derive(hunk.path, hunk.chunks, oldText))
-        return diff(hunk.movePath ? absolutePath(hunk.movePath, cwd) : path, oldText, derived.content)
-      }),
-    { concurrency: "unbounded" },
-  )
+        return [diff(hunk.movePath ? absolutePath(hunk.movePath, cwd) : path, oldText, derived.content)]
+      }).pipe(Effect.orElseSucceed((): Preview[] => [])),
+    { concurrency: PREVIEW_CONCURRENCY },
+  ).pipe(Effect.map((items) => items.flat()))
 }
 
 function diff(path: string, oldText: string | null, newText: string) {
@@ -175,8 +213,10 @@ function diff(path: string, oldText: string | null, newText: string) {
 }
 
 function permissionTitle(toolName: string, input: ToolInput, previews: ReadonlyArray<Preview>) {
-  if (previews.length > 1) return `${previews.length} files`
-  switch (canonicalName(toolName)) {
+  const name = canonicalName(toolName)
+  const count = Math.max(previews.length, name === "patch" ? patchHunks(input).length : 0)
+  if (count > 1) return `${count} files`
+  switch (name) {
     case "external_directory":
       return stringValue(input.description) ?? stringValue(input.command) ?? stringValue(input.parentDir)
     case "webfetch":

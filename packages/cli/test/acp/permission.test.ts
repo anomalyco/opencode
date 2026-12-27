@@ -650,6 +650,118 @@ describe("acp edit previews over the wire", () => {
     expect(acp.permissions[4]?.toolCall).not.toHaveProperty("name")
     expect(decisions(acp)).toHaveLength(8)
   })
+
+  test("skips out-of-workspace, symlink-escaping, oversized, and FIFO previews while keeping valid ones", async () => {
+    await using outside = await tmpdir()
+    await using dir = await tmpdir()
+    const secretPath = path.join(outside.path, "outside-secret.txt")
+    const relativeEscape = path.relative(dir.path, secretPath)
+    const linkPath = path.join(dir.path, "escape-link.txt")
+    const hugePath = path.join(dir.path, "huge.txt")
+    const okPath = path.join(dir.path, "ok.ts")
+    await fs.writeFile(secretPath, "top-secret\n")
+    await fs.writeFile(hugePath, `a\n${"x".repeat(1024 * 1024)}`)
+    await fs.writeFile(okPath, "one\n")
+    const hasSymlink = await fs
+      .symlink(secretPath, linkPath)
+      .then(() => true)
+      .catch(() => false)
+    const hasFifo = process.platform !== "win32"
+    const fifoPath = path.join(dir.path, "pipe.fifo")
+    if (hasFifo) {
+      const mkfifo = Bun.spawnSync(["mkfifo", fifoPath])
+      expect(mkfifo.exitCode).toBe(0)
+    }
+
+    const patch = (...lines: string[]) => ["*** Begin Patch", ...lines, "*** End Patch"].join("\n")
+    const edit = (sessionID: string, call: string, tool: string, input: Record<string, unknown>, metadata = {}) => [
+      toolStarted(sessionID, call, tool),
+      toolCalled(sessionID, call, input),
+      permissionAsked(sessionID, `perm_${call}`, {
+        action: "edit",
+        metadata,
+        source: { type: "tool", messageID: "msg_guard", id: call },
+      }),
+    ]
+    await using acp = await startWire({
+      onPrompt: ({ sessionID, id }) =>
+        turn(
+          sessionID,
+          id,
+          ...edit(sessionID, "call_rel", "patch", {
+            patchText: patch(
+              `*** Update File: ${relativeEscape}`,
+              "@@",
+              "-top-secret",
+              "+redacted",
+              "*** Update File: ok.ts",
+              "@@",
+              "-one",
+              "+two",
+            ),
+          }),
+          ...edit(sessionID, "call_abs", "patch", {
+            patchText: patch(`*** Update File: ${secretPath}`, "@@", "-top-secret", "+redacted"),
+          }),
+          ...(hasSymlink
+            ? edit(sessionID, "call_link", "patch", {
+                patchText: patch("*** Update File: escape-link.txt", "@@", "-top-secret", "+redacted"),
+              })
+            : []),
+          ...edit(
+            sessionID,
+            "call_meta",
+            "edit",
+            { path: secretPath, oldString: "top-secret", newString: "redacted" },
+            { files: [fileDiff(secretPath, "top-secret\n", "redacted\n")] },
+          ),
+          ...edit(sessionID, "call_huge", "patch", {
+            patchText: patch("*** Update File: huge.txt", "@@", "-a", "+b", "*** Update File: ok.ts", "@@", "-one", "+two"),
+          }),
+          ...(hasFifo
+            ? edit(sessionID, "call_fifo", "patch", {
+                patchText: patch(
+                  "*** Update File: pipe.fifo",
+                  "@@",
+                  "-a",
+                  "+b",
+                  "*** Update File: ok.ts",
+                  "@@",
+                  "-one",
+                  "+two",
+                ),
+              })
+            : []),
+        ),
+      permission: allowOnce,
+    })
+    await acp.initialize()
+    const session = await acp.newSession(dir.path)
+
+    await acp.prompt(session.sessionId, "hello")
+
+    const contents = JSON.stringify(acp.permissions.map((request) => request.toolCall.content))
+    expect(contents).not.toContain("top-secret")
+    const okPreview = [{ type: "diff" as const, path: okPath, oldText: "one\n", newText: "two\n" }]
+    expect(acp.permissions.map((request) => request.toolCall.content)).toEqual([
+      okPreview,
+      undefined,
+      ...(hasSymlink ? [undefined] : []),
+      undefined,
+      okPreview,
+      ...(hasFifo ? [okPreview] : []),
+    ])
+    expect(acp.permissions[0]?.toolCall).toMatchObject({
+      title: "2 files",
+      locations: [{ path: secretPath }, { path: okPath }],
+    })
+    expect(acp.permissions[1]?.toolCall.locations).toEqual([{ path: secretPath }])
+    if (hasSymlink) expect(acp.permissions[2]?.toolCall.locations).toEqual([{ path: linkPath }])
+    const hugeIndex = hasSymlink ? 4 : 3
+    expect(acp.permissions[hugeIndex]?.toolCall.title).toBe("2 files")
+    if (hasFifo) expect(acp.permissions[hugeIndex + 1]?.toolCall.title).toBe("2 files")
+    expect(decisions(acp)).toHaveLength(4 + (hasSymlink ? 1 : 0) + (hasFifo ? 1 : 0))
+  })
 })
 
 function untilWithdrawn(_request: unknown, signal: AbortSignal) {
