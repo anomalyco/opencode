@@ -142,16 +142,29 @@ pub fn user_media(user: &SessionMessageUser) -> Vec<MediaItem> {
         .collect()
 }
 
+/// Whether [`tool_media`] has any, without copying their data.
+pub fn has_media(tool: &SessionMessageAssistantTool) -> bool {
+    tool_display_content(&tool.state).iter().any(|content| match content {
+        ToolContent::File(file) => {
+            loaded(&file.uri)
+                && media_kind(&file.mime, file.name.as_ref().and_then(|name| name.as_deref())) != MediaKind::Other
+        }
+        _ => false,
+    })
+}
+
+/// An emptied `data:` URI is a payload the store dropped while the transcript hid tool files.
+fn loaded(uri: &str) -> bool {
+    (uri.starts_with("data:") && !uri.ends_with(',')) || media_hash(uri).is_some()
+}
+
 /// The images and videos a tool call returned.
 pub fn tool_media(message: &str, tool: &SessionMessageAssistantTool) -> Vec<MediaItem> {
     tool_display_content(&tool.state)
         .iter()
         .enumerate()
         .filter_map(|(index, content)| match content {
-            // An emptied `data:` URI is a payload the store dropped while the transcript hid tool files.
-            ToolContent::File(file)
-                if (file.uri.starts_with("data:") && !file.uri.ends_with(',')) || media_hash(&file.uri).is_some() =>
-            {
+            ToolContent::File(file) if loaded(&file.uri) => {
                 let id = format!("{message}:tool:{}:{index}", tool.id);
                 item(id, &file.mime, file.uri.clone(), file.name.clone().flatten(), None)
             }

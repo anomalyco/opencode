@@ -869,6 +869,81 @@ fn a_reply_shows_the_videos_it_names_and_the_viewer_lists_them() {
     assert!(screen.contains("image.png"), "{screen}");
 }
 
+/// A folded group shows the media of its tools once, and so does an open one: an activity group's tools show their
+/// own then, while an exploration group keeps it below its rows.
+#[test]
+fn a_group_shows_its_tools_media_once_folded_or_open() {
+    let clip = |id: &str| {
+        let mut read = tool(id, vec![file("clip.mp4", "video/mp4", &fixture("video-only.mp4"))]);
+        read["name"] = json!("read");
+        read["state"]["input"] = json!({ "path": "clip.mp4" });
+        read
+    };
+    for (verbosity, header) in [("medium", "1 read"), ("high", "Explored: 1 read")] {
+        let info: Info = support::decode(&format!(
+            r#"{{ "experimental": {{ "rich_media": true }}, "session": {{ "verbosity": "{verbosity}" }} }}"#
+        ));
+        let (h, _home) = open(100, 40, user("msg_1", 1000, "Look"), vec![clip("call_1")], info);
+        h.wait_for(header);
+        let screen = h.wait_for("▶ 0:0");
+        assert_eq!(screen.matches("▶ 0:0").count(), 1, "{verbosity} folded:\n{screen}");
+        assert!(!screen.contains("Read clip.mp4"), "{verbosity} is not folded:\n{screen}");
+        let (x, y) = h.find(header);
+        h.app.click(x, y);
+        // The activity group opens on its exploration group, still folded.
+        if verbosity == "medium" {
+            h.wait_for("Explored: 1 read");
+            let screen = h.wait_for("▶ 0:0");
+            assert_eq!(screen.matches("▶ 0:0").count(), 1, "the nested group:\n{screen}");
+            let (x, y) = h.find("Explored: 1 read");
+            h.app.click(x, y);
+        }
+        h.wait_for("Read clip.mp4");
+        let screen = h.wait_for("▶ 0:0");
+        assert_eq!(screen.matches("▶ 0:0").count(), 1, "{verbosity} open:\n{screen}");
+    }
+}
+
+/// Quiet hides the calls but not the pictures they returned, which stay above the prose that follows them.
+#[test]
+fn quiet_shows_the_media_of_hidden_calls() {
+    let mut read = tool("call_1", vec![file("clip.mp4", "video/mp4", &fixture("video-only.mp4"))]);
+    read["name"] = json!("read");
+    let content = || vec![read.clone(), json!({ "type": "text", "text": "Here it is." })];
+    let show = |rich: bool| {
+        let info: Info = support::decode(&format!(
+            r#"{{ "experimental": {{ "rich_media": {rich} }}, "session": {{ "verbosity": "low" }} }}"#
+        ));
+        open(100, 40, user("msg_1", 1000, "Look"), content(), info)
+    };
+    let (h, _home) = show(true);
+    h.wait_for("Here it is.");
+    let screen = h.wait_for("▶ 0:0");
+    assert_eq!(screen.matches("▶ 0:0").count(), 1, "{screen}");
+    assert!(!screen.contains("1 read"), "{screen}");
+    assert!(h.find("▶ 0:0").1 < h.find("Here it is.").1, "{screen}");
+    let (h, _home) = show(false);
+    let screen = h.wait_for("Here it is.");
+    assert!(!screen.contains("▶ 0:0"), "{screen}");
+}
+
+/// Without rich media, `session.image_preview` shows an exploration group's images while it is folded, and an activity
+/// group keeps its own hidden, as in TypeScript.
+#[test]
+fn image_previews_show_under_a_folded_exploration_group() {
+    for (verbosity, header, shown) in [("high", "Explored: 1 read", true), ("medium", "1 read", false)] {
+        let mut read = tool("call_1", vec![file("bad.png", "image/png", "AAAA")]);
+        read["name"] = json!("read");
+        let info: Info = support::decode(&format!(
+            r#"{{ "experimental": {{ "rich_media": false }}, "session": {{ "verbosity": "{verbosity}", "image_preview": true }} }}"#
+        ));
+        let (h, _home) = open(100, 40, user("msg_1", 1000, "Look"), vec![read], info);
+        let screen = h.wait_for(header);
+        // An image that does not decode reads as text, which a cell capture can see.
+        assert_eq!(screen.contains("No preview"), shown, "{verbosity}:\n{screen}");
+    }
+}
+
 /// The PiP is a third of the width within 24 to 48 cells and at least two video rows, and wherever it is dragged, it
 /// stays on a screen it fits on.
 #[test]

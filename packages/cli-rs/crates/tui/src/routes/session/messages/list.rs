@@ -1338,7 +1338,8 @@ impl Model {
             .collect();
         let mut specs = if groups.quiet() {
             let working = !self.detached && quiet::working(state, visible.session, around);
-            quiet::project(rows, lookup, &blocked, working, !self.detached, groups.revealed.get())
+            let media = self.settings.rich_media && self.settings.image_preview;
+            quiet::project(rows, lookup, &blocked, working, !self.detached, groups.revealed.get(), media)
         } else {
             let mut specs = grouping::project(rows, lookup, groups.folds());
             grouping::partition_pending(&mut specs, &blocked, lookup);
@@ -2909,7 +2910,9 @@ fn shape(message: &SessionMessageInfo) -> u64 {
                     }
                     // A script that starts its first agent moves from Activity to its own line at Low verbosity.
                     SessionMessageAssistantContentItem::Tool(tool) => {
-                        (2u8, &tool.id, &tool.name, grouping::delegation(tool)).hash(&mut hasher)
+                        // Quiet shows a call once it returns media.
+                        let media = crate::media::model::has_media(tool);
+                        (2u8, &tool.id, &tool.name, grouping::delegation(tool), media).hash(&mut hasher)
                     }
                     SessionMessageAssistantContentItem::Unknown(_) => {}
                 }

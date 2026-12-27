@@ -19,7 +19,8 @@ written unchanged, and either value has no effect. Each verbosity level moves on
   commands and skills, the replies' text, questions, calls that wait on a permission request, errors, retries,
   interruptions, compactions and model switches. The thoughts, calls, agent reports and instructions between them are
   hidden, and so are the footers, except that an error or a retry keeps its notice and an interruption keeps an
-  `Interrupted` row. While the session or its background work runs, the newest reply ends in a live line driven by the
+  `Interrupted` row. With rich media, the images and videos of hidden calls still show, in a strip where the calls
+  ran. While the session or its background work runs, the newest reply ends in a live line driven by the
   trimmed `Living 3×3 + Quiet Ink` indicator (`crates/ui/src/motion/{activity,kitty_sprite,oklab}.rs`, perceptual
   `0.11–0.88` dot mix solved to linear-light RGBA alpha (lifting to `0.98` on the 220 ms arrival impulse), −20% label
   wave with a 4.5:1 WCAG contrast floor at full opacity and a 190 ms left-to-right arrival sweep, amber warning ink only
