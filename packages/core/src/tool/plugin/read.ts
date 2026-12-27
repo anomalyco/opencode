@@ -67,7 +67,6 @@ export const Plugin = {
           execute: (input, context) => {
             return Effect.gen(function* () {
               const workingDirectory = yield* currentWorkingDirectory
-              if (input.limit === 0) return yield* new ToolFailure({ message: "Limit must be a positive integer" })
               if (Skill.isUri(input.path)) {
                 const parsed = Skill.parseAddress(input.path)
                 if (!parsed) return yield* new ToolFailure({ message: `File not found: ${input.path}` })
@@ -81,12 +80,15 @@ export const Plugin = {
                   ...(yield* skills.approval(skill.id)),
                   ...Permission.invocation(context),
                 })
-                yield* permission.assert({
-                  action: "read",
-                  resources: [parsed.uri],
-                  save: ["*"],
-                  ...Permission.invocation(context),
-                })
+                yield* permission.assert(
+                  {
+                    action: "read",
+                    resources: [parsed.uri],
+                    save: ["*"],
+                    ...Permission.invocation(context),
+                  },
+                  { aliases: {} },
+                )
                 const virtualFs = Environment.makeFiles(Environment.makeMemoryDriver())
                 // Only the requested file is loaded. The rest stay empty, which is enough for directory listings.
                 yield* Effect.forEach(
@@ -233,12 +235,15 @@ export const Plugin = {
         return []
       const target = yield* access.resolve({ path: join(root, relative(dirname(root), miss.requested.absolute)) })
       if (!(yield* Environment.exists(target.environment.files, target.absolute))) return []
-      const readable = yield* permission.allows({
-        action: "read",
-        resources: [target.resource],
-        save: ["*"],
-        ...Permission.invocation(miss.context),
-      })
+      const readable = yield* permission.allows(
+        {
+          action: "read",
+          resources: [target.resource],
+          save: ["*"],
+          ...Permission.invocation(miss.context),
+        },
+        { aliases: FileAccess.aliases([target]) },
+      )
       if (!readable) return []
       return [isAbsolute(miss.input) || miss.input.startsWith("~/") ? target.absolute : target.resource]
     })

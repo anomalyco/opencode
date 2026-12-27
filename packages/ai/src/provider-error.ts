@@ -8,8 +8,9 @@ const patterns = [
   /input is too long for (?:the )?(?:requested|selected) model/i,
   // OpenCode Go
   /too large for the model'?s configured input limit/i,
-  // Tencent TokenHub code 400003, which OpenCode Go passes through for Hy models.
-  /input tokens exceeds? the model'?s? context limit/i,
+  // Tencent TokenHub codes 400001/400003, which OpenCode Go passes through.
+  /(?:input tokens(?:\s*\([\d,]+\))?|which) exceeds? the model'?s? context limit/i,
+  /\bmodel context limit(?:\s+[\d,]+\s+tokens?)?\s+exceeded\b/i,
   // Cloudflare Workers AI reports this as HTTP 413.
   /exceeded this model context window limit/i,
   /exceeds the context window/i,
@@ -61,6 +62,9 @@ const payloadPatterns = [
   /\brequest exceeds the maximum (?:size|number of bytes)\b/i,
   // GitHub Copilot answers a body it can't read in time with HTTP 408 user_request_timeout and this hint.
   /\buse a smaller request size\b/i,
+  // Bedrock's OpenAI Responses endpoint rejects a body over its byte cap with HTTP 400 `validation_error` and
+  // exactly this message, even below the token limit. Anchored so other "too long" validation errors don't match.
+  /^input is too long\.?$/im,
 ]
 
 const MEDIA_LIMIT_CODES = new Set(["too_many_images", "too_many_videos", "too_many_pdfs", "too_many_audios"])

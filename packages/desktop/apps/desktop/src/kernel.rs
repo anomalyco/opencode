@@ -292,7 +292,7 @@ pub fn build() -> Kernel<App> {
     crate::model_picker::register_overlay(&mut b);
     b.register_overlay(
         pal_overlay!("overlay.diagram", layer::MEDIA_LIGHTBOX, |s, p, cx| crate::diagram::view(s, &p, cx))
-            .with_is_open(|s| rune::Tracked::untracked(&s.timeline_fx.diagram).is_open()).above("overlay.attachments.viewer")
+            .with_is_open(|s| rune::Tracked::untracked(&s.timeline_fx.diagram).is_open())
             .with_key(crate::diagram::key)
             .after_key("overlay.tool_details"),
     );
@@ -450,7 +450,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     appearance_poll.after("egg.poll");
     #[cfg(target_arch = "wasm32")]
     let _ = appearance_poll;
-    b.schedule(stage::INGEST_LOCAL, "text_rendering.poll", |s, _, tx| { crate::text_rendering::poll(s, tx); false });
+    b.schedule(stage::INGEST_LOCAL, "text_rendering.poll", |s, _, tx| crate::text_rendering::poll(s, tx));
     // Precaution: `updater.poll` reads `I18N` via `t!("common.requestFailed")` before locale changes.
     let language_poll = b.schedule(stage::INGEST_LOCAL, "language.poll", |s, _, tx| crate::language::poll(s, tx));
     #[cfg(not(target_arch = "wasm32"))]

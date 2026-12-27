@@ -407,7 +407,8 @@ pub fn bun_json(command: &mut std::process::Command, input: Option<&Value>) -> V
     drop(stdin);
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    serde_json::from_str(String::from_utf8_lossy(&output.stdout).lines().last().unwrap_or_default()).unwrap()
+    serde_json::from_str(String::from_utf8_lossy(&output.stdout).lines().last().unwrap_or_default())
+        .unwrap_or_else(|error| panic!("invalid oracle JSON: {error}\n{}", String::from_utf8_lossy(&output.stderr)))
 }
 
 pub fn component_info(extra: Value) -> Info {
@@ -467,7 +468,8 @@ pub fn panel_diff(
 
 /// Run one reference configuration operation in `home`, or return `None` without the TypeScript test dependencies.
 pub fn ts_config(home: &Path, op: Value) -> Option<Value> {
-    let root = ts_root()?.canonicalize().unwrap();
+    // Strip Windows' verbatim prefix (`\\?\`), which Bun's ESM loader rejects on `import()`.
+    let root = opencode_util::path::realpath(&ts_root()?).unwrap();
     let mut results = bun_json(
         std::process::Command::new("bun")
             .arg("--cwd")

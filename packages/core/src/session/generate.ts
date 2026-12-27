@@ -15,6 +15,7 @@ import type { Skill } from "../skill.js"
 import { SessionPrompt } from "./prompt.js"
 import { canInline, userContent } from "./runner/to-llm-message.js"
 import { type AgentNotFoundError, AttachmentError, type SkillNotFoundError } from "./error.js"
+import { SessionCompaction } from "./compaction.js"
 import { SessionHistory } from "./history.js"
 import { SessionModelRequest } from "./model-request.js"
 import { ModelRetry } from "../model-retry.js"
@@ -76,13 +77,24 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
     const session = selection.session
     const model = yield* context.resolveModel(session, { kind: "generate", agent: selection.agent.id })
     const history = yield* SessionHistory.preview(database.db, session.id, selection.instructions, model)
+    const attachmentPaths = yield* context.attachmentPaths(history.messages)
     const transcript = SessionModelRequest.baseTranscript({
       agent: selection.agent.info,
       model,
       tools: selection.tools,
       initial: history.initial,
       messages: history.messages,
-      attachmentPaths: yield* context.attachmentPaths(history.messages),
+      attachmentPaths,
+    })
+    const added = [...(history.instructionUpdate ? [Message.system(history.instructionUpdate)] : []), message]
+    const estimate = SessionCompaction.estimatePrompt({
+      session,
+      agent: selection.agent,
+      model,
+      initial: history.initial,
+      messages: history.messages,
+      tools: selection.tools,
+      attachmentPaths,
     })
     const prepared = yield* context.request.generate({
       session,
@@ -90,11 +102,16 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
       model,
       tools: selection.tools,
       system: transcript.system,
-      messages: [
-        ...transcript.messages,
-        ...(history.instructionUpdate ? [Message.system(history.instructionUpdate)] : []),
-        message,
-      ],
+      messages: [...transcript.messages, ...added],
+      inputTokens: {
+        measured: estimate.measured,
+        estimated:
+          estimate.estimated +
+          added.reduce(
+            (sum, item) => sum + item.content.reduce((total, part) => total + SessionCompaction.estimatePart(part), 0),
+            0,
+          ),
+      },
     })
     yield* Effect.logInfo("sending session generation request", {
       sessionID: session.id,

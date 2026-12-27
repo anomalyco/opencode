@@ -172,6 +172,7 @@ thread_local! {
     static SESSION_W: std::cell::Cell<f32> = const { std::cell::Cell::new(CONTENT_W) };
     static NARROW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static POINTER: std::cell::Cell<Pointer> = const { std::cell::Cell::new(Pointer::Hover) };
+    static ANY_POINTER_FINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static SAFE_AREA: std::cell::Cell<[f32; 4]> = const { std::cell::Cell::new([0.0; 4]) };
     static KEYBOARD_INSET: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
     static DIALOG_TOP_INSET: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
@@ -215,12 +216,13 @@ pub fn set_narrow(narrow: bool) { NARROW.set(narrow); }
 pub fn narrow() -> bool { NARROW.get() }
 /// Tells this frame's session views the pointer can't hover (`Cx::hover_none`), so what a
 /// mouse would reveal on hover shows, as Desktop's `@media (hover: none)` rules do.
-pub fn set_pointer(hover_none: bool, touch: bool) {
-    POINTER.set(if touch { Pointer::Touch } else if hover_none { Pointer::NoHover } else { Pointer::Hover });
-}
+pub fn set_pointer(hover_none: bool, touch: bool) { POINTER.set(if touch { Pointer::Touch } else if hover_none { Pointer::NoHover } else { Pointer::Hover }); }
 /// The pointer can't hover this frame.
 pub fn hover_none() -> bool { POINTER.get() != Pointer::Hover }
 pub fn touch_controls() -> bool { POINTER.get() == Pointer::Touch }
+/// Records whether the web host reports a fine pointer (`(any-pointer: fine)`) alongside touch.
+pub fn set_any_pointer_fine(fine: bool) { ANY_POINTER_FINE.set(fine); }
+pub fn any_pointer_fine() -> bool { ANY_POINTER_FINE.get() }
 pub fn set_safe_area(insets: [f32; 4]) { SAFE_AREA.set(insets); }
 /// The window keeps its content clear of these and lets its surfaces (the shell's panel, a
 /// sheet, the touch bar) run under them to the screen's edge. Zero off a phone.
@@ -240,9 +242,7 @@ pub fn set_dialog_top_inset(v: f32) {
     DIALOG_TOP_INSET.set(if v.is_finite() { v.max(0.0) } else { 0.0 });
 }
 /// Top titlebar/caption-control inset in zoomed points for modal dialogs (`0.0` when absent).
-pub fn dialog_top_inset() -> f32 {
-    DIALOG_TOP_INSET.get()
-}
+pub fn dialog_top_inset() -> f32 { DIALOG_TOP_INSET.get() }
 /// Sets whether the host currently shrank the layout viewport for an on-screen software keyboard
 /// (`Cx::keyboard_resizes_viewport`, e.g. `interactive-widget=resizes-content`).
 pub fn set_keyboard_resizes_viewport(resizes: bool) { KEYBOARD_RESIZES_VIEWPORT.set(resizes); }

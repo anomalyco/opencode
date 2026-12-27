@@ -197,14 +197,22 @@ export const layer = (options?: Options) =>
         })
       })
 
+      const loadDocument = Effect.fnUntraced(function* (
+        substitute: Parameters<typeof ConfigVariable.substitute>[0],
+        path?: AbsolutePath,
+      ) {
+        const text = yield* ConfigVariable.substitute(substitute)
+        const source = substitute.type === "path" ? substitute.path : substitute.source
+        const info = yield* parseInfo(text, source)
+        if (!info) return
+        return new Document({ type: "document", ...(path ? { path } : {}), info })
+      })
+
       const loadFile = Effect.fnUntraced(function* (filepath: string, references: Set<string>) {
         const text = yield* fs.readFileStringSafe(filepath)
         if (text === undefined) return
         references.add(filepath)
-        const substituted = yield* ConfigVariable.substitute({ type: "path", path: filepath, text, references })
-        const info = yield* parseInfo(substituted, filepath)
-        if (!info) return
-        return new Document({ type: "document", path: AbsolutePath.make(filepath), info })
+        return yield* loadDocument({ type: "path", path: filepath, text, references }, AbsolutePath.make(filepath))
       })
 
       const loadWellknownEntry = Effect.fnUntraced(function* (entry: WellKnown.Entry, references: Set<string>) {
@@ -224,7 +232,7 @@ export const layer = (options?: Options) =>
             ),
           )
         return yield* Effect.forEach(configs, (config) =>
-          ConfigVariable.substitute({
+          loadDocument({
             type: "virtual",
             source: entry.origin,
             dir: entry.origin,
@@ -232,12 +240,11 @@ export const layer = (options?: Options) =>
             env: variables,
             references,
           }).pipe(
-            Effect.flatMap((text) => parseInfo(text, entry.origin)),
-            Effect.map((info) =>
-              info
+            Effect.map((document) =>
+              document
                 ? new ConfigIntegration.WellKnownDocument({
                     type: "document",
-                    info,
+                    info: document.info,
                     integrationID: entry.integrationID,
                   })
                 : undefined,
@@ -292,15 +299,17 @@ export const layer = (options?: Options) =>
           return []
         }
         references.add(plist)
-        const text = yield* ConfigVariable.substitute({
-          type: "virtual",
-          source: plist,
-          dir: path.dirname(plist),
-          text: ConfigDiscovery.stripPreferenceMetadata(result.value.stdout.toString()),
-          references,
-        })
-        const info = yield* parseInfo(text, plist)
-        return info ? [new Document({ type: "document", path: plist, info })] : []
+        const document = yield* loadDocument(
+          {
+            type: "virtual",
+            source: plist,
+            dir: path.dirname(plist),
+            text: ConfigDiscovery.stripPreferenceMetadata(result.value.stdout.toString()),
+            references,
+          },
+          plist,
+        )
+        return document ? [document] : []
       })
 
       const loadRegistry = Effect.fn("Config.loadRegistry")(function* (references: Set<string>) {
@@ -313,15 +322,14 @@ export const layer = (options?: Options) =>
           ),
         )
         if (value === undefined) return []
-        const text = yield* ConfigVariable.substitute({
+        const document = yield* loadDocument({
           type: "virtual",
           source: ConfigDiscovery.registryKey,
           dir: ConfigDiscovery.systemDirectory(),
           text: value,
           references,
         })
-        const info = yield* parseInfo(text, ConfigDiscovery.registryKey)
-        return info ? [new Document({ type: "document", info })] : []
+        return document ? [document] : []
       })
 
       const loadDirectory = Effect.fnUntraced(function* (directory: AbsolutePath, references: Set<string>) {
@@ -348,15 +356,14 @@ export const layer = (options?: Options) =>
           : []
         const content =
           options?.content !== undefined
-            ? yield* ConfigVariable.substitute({
+            ? yield* loadDocument({
                 type: "virtual",
                 source: "OPENCODE_CONFIG_CONTENT",
                 dir: location.directory,
                 text: options.content,
                 references,
               }).pipe(
-                Effect.flatMap((text) => parseInfo(text, "OPENCODE_CONFIG_CONTENT")),
-                Effect.map((info) => (info ? [new Document({ type: "document", info })] : [])),
+                Effect.map((document) => (document ? [document] : [])),
                 Effect.orDie,
               )
             : []
@@ -439,33 +446,40 @@ export const layer = (options?: Options) =>
           ? yield* ConfigDiscovery.overlay(options)
           : undefined
         const effective = overlay ? { ...sources, project: [...sources.project, overlay] } : sources
+        const documents = [
+          ...below,
+          ...(overlay?.present ? yield* loadDirectory(overlay.path, references).pipe(Effect.orDie) : []),
+          ...above,
+        ]
+        // Resolve after every document, overlay included, has added its references.
+        const targets = yield* ConfigWatch.targets(references)
         return {
           integrationResults: new Map(integrated.map((result) => [result.document.integrationID, result])),
-          configs: [
-            ...below,
-            ...(overlay?.present ? yield* loadDirectory(overlay.path, references).pipe(Effect.orDie) : []),
-            ...above,
-          ],
+          configs: documents,
           sources: effective,
-          isInput: yield* ConfigWatch.inputs(effective, references),
+          targets,
+          isInput: ConfigWatch.inputs(effective, references, targets),
         }
       })
 
       const initial = yield* ConfigDiscovery.discover(options)
-      let { configs, isInput, sources, integrationResults } = yield* load(initial)
+      let { configs, isInput, sources, targets, integrationResults } = yield* load(initial)
       const updates = yield* PubSub.unbounded<Watcher.Update>()
       const reloads = yield* PubSub.sliding<void>(1)
       // Readiness rescans recover writes made before a watch attached.
       const requestReload = PubSub.publish(reloads, undefined).pipe(Effect.asVoid)
       const watched = yield* FiberMap.make<string>()
-      const reconcile = Effect.fn("Config.reconcileWatches")(function* (sources: ConfigDiscovery.Sources) {
+      const reconcile = Effect.fn("Config.reconcileWatches")(function* (
+        sources: ConfigDiscovery.Sources,
+        targets: readonly string[],
+      ) {
         // Config.node builds concurrently with FileSystem.node; skip watching ancestor/global roots when a local
         // location directory is missing so failed Location boots do not subscribe before FileSystem rejects them.
         if (location.workspaceID === undefined && host.available && !(yield* fs.isDir(location.directory))) {
           yield* FiberMap.clear(watched)
           return
         }
-        const plan = ConfigWatch.plan(sources)
+        const plan = ConfigWatch.plan(sources, targets)
         for (const key of Array.from(watched, ([key]) => key)) {
           if (!plan.has(key)) yield* FiberMap.remove(watched, key)
         }
@@ -495,8 +509,9 @@ export const layer = (options?: Options) =>
       const reloadUnlocked = Effect.fn("Config.reload")(function* () {
         const next = yield* load(yield* ConfigDiscovery.discover(options))
         isInput = next.isInput
+        targets = next.targets
         integrationResults = next.integrationResults
-        yield* reconcile(next.sources)
+        yield* reconcile(next.sources, next.targets)
         const compatibilityChanged =
           !isDeepStrictEqual(sources.claude, next.sources.claude) ||
           !isDeepStrictEqual(sources.agents, next.sources.agents)
@@ -561,7 +576,7 @@ export const layer = (options?: Options) =>
         Effect.forkScoped({ startImmediately: true }),
       )
       yield* syncWellknownPoll
-      yield* reloadLock.withPermit(reconcile(sources))
+      yield* reloadLock.withPermit(Effect.suspend(() => reconcile(sources, targets)))
 
       const update = Effect.fn("Config.update")(
         function* (patch: Patch) {

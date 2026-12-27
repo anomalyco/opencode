@@ -101,6 +101,17 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
+/// Pastes already-read clipboard content into the composer when stray keys go there.
+pub(crate) fn paste_content(s: &mut App, content: &ClipboardContent, tx: &mut Tx) -> bool {
+    if !s.takes_stray_keys() {
+        return false;
+    }
+    s.focus_for_stray_key(tx);
+    let draft = paste_target(s);
+    paste(s, content, draft, false, tx);
+    true
+}
+
 /// Reads the system clipboard for a focused native composer keyboard paste (`#2502`).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn request_paste_focused(s: &App, tx: &mut Tx) {

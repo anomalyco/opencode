@@ -1,7 +1,7 @@
 import { statModel } from "@opencode/data-core/domain/model-normalization"
 import { formatPrice, formatTokens, fromFirstUsage } from "../lib/format"
 import { baseUrl } from "../lib/language"
-import { publicModelName } from "../lib/model-name"
+import { modelNameOverride, publicModelName } from "../lib/model-name"
 import { hasProviderIcon, providerIconId } from "../lib/provider-icon"
 import { formatCatalogLabName, isKnownCatalogLab } from "../routes/model-catalog"
 import type { OgCard, OgCompareModel } from "./card"
@@ -33,7 +33,10 @@ type LabCardData = {
 export function modelOgCard(data: ModelCardData): OgCard | undefined {
   const entry = data.catalog.entry
   const stats = data.stats
-  const name = entry?.name ?? (stats ? publicModelName(statModel(stats.model, undefined)) : undefined)
+  const name =
+    modelNameOverride(stats?.model ?? "") ??
+    entry?.name ??
+    (stats ? publicModelName(statModel(stats.model, undefined)) : undefined)
   if (!name) return undefined
   const lab = entry?.lab ?? stats?.provider
   const known = isKnownCatalogLab(

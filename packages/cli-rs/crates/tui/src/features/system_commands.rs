@@ -1,4 +1,4 @@
-//! System commands and settings toggles. Restart is unavailable because the client shares its background service.
+//! System commands and settings toggles.
 
 use opencode_local::cli_config::{CursorStyle, DiffWrap, Info, PromptPaste, Resolved};
 use opentui::native::{Control, MouseTracking};
@@ -13,7 +13,7 @@ pub fn install(tui: &Rc<Tui>) -> Vec<Disposer> {
     let command = |id: &str, title: &str, run: fn(&Tui)| {
         TuiCommand::new(id, bind!(tui, |tui, _, _| run(&tui))).bind(Bind::Off).title(title).group("System")
     };
-    let commands = vec![
+    let mut commands = vec![
         command("location.reload", "Reload configuration", reload).palette().slash("reload"),
         command("docs.open", "Open docs", |tui| {
             let _ = crate::features::links::open_url(DOCS);
@@ -58,6 +58,9 @@ pub fn install(tui: &Rc<Tui>) -> Vec<Disposer> {
             write(tui, &["prompt", "paste"], Value::from(next));
         }),
     ];
+    if tui.startup.args.managed {
+        commands.insert(0, command("service.restart", "Restart service", restart).palette().slash("restart"));
+    }
     let ids: Vec<String> = commands.iter().filter_map(|c| c.id.clone()).filter(|id| id != "terminal.suspend").collect();
     let layers = [
         KeymapLayer::global(commands),
@@ -124,6 +127,16 @@ fn install_effects(tui: &Rc<Tui>) {
         if let Err(error) = tui.app.session().control(Control::Mouse(tracking)) {
             log::debug!("mouse mode not applied: {error}");
         }
+    });
+}
+
+fn restart(tui: &Tui) {
+    tui.dialogs.clear();
+    tui.toasts
+        .show(ToastOptions::new(Variant::Info, "Restarting service…").duration(std::time::Duration::from_secs(30)));
+    let transport = tui.data.client().transport().clone();
+    tui.request(async move { transport.restart().await }, |tui, ()| {
+        tui.toasts.show(ToastOptions::new(Variant::Success, "Service restarted"));
     });
 }
 

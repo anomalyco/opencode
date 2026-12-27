@@ -120,18 +120,23 @@ export const authorize = Effect.fnUntraced(function* (
     ...(invocation ?? { sessionID: session.id, agent: agent.id }),
   })
   const all = ["execute", ...actions]
+  // `resources` holds wildcard rule patterns (not concrete file paths), so keep them verbatim without path aliases.
+  const patternOptions = { aliases: {} }
   // Fail fast on any explicit deny before asking the user to approve earlier tools.
-  yield* Effect.forEach(all, (item) => permission.assertNotDenied(request(item)), { discard: true })
+  yield* Effect.forEach(all, (item) => permission.assertNotDenied(request(item), patternOptions), { discard: true })
   // A capability's approval also covers running the program; otherwise ask to run `execute` itself.
-  const allowed = yield* Effect.forEach(actions, (item) => permission.allows(request(item)))
+  const allowed = yield* Effect.forEach(actions, (item) => permission.allows(request(item), patternOptions))
   yield* Effect.forEach(
     allowed.every(Boolean) ? all : actions,
     (item) =>
-      permission.assert({
-        ...request(item),
-        // No `save`: "always" would save a project-wide allow, while runs are allowed through Unattended.
-        metadata: { automation: name, trigger, unattended: true, code: action.code, tools: [...scanned.tools] },
-      }),
+      permission.assert(
+        {
+          ...request(item),
+          // No `save`: "always" would save a project-wide allow, while runs are allowed through Unattended.
+          metadata: { automation: name, trigger, unattended: true, code: action.code, tools: [...scanned.tools] },
+        },
+        patternOptions,
+      ),
     { discard: true },
   )
 })
@@ -223,7 +228,11 @@ export const run = Effect.fnUntraced(function* (
   // A deny added to config after creation still wins.
   const notDenied = yield* Effect.forEach(
     actions,
-    (item) => permission.assertNotDenied({ action: item, resources: ["*"], sessionID: session.id, agent: agent.id }),
+    (item) =>
+      permission.assertNotDenied(
+        { action: item, resources: ["*"], sessionID: session.id, agent: agent.id },
+        { aliases: {} },
+      ),
     { discard: true },
   ).pipe(Effect.provideService(Permission.Unattended, unattended), Effect.result)
   if (Result.isFailure(notDenied)) return { ok: false as const, error: notDenied.failure.message }

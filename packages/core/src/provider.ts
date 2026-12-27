@@ -28,7 +28,7 @@ import { freeze } from "immer"
 import { AISDKNative } from "./aisdk-native.js"
 import { ProviderPackages } from "./provider-packages.js"
 
-export { AISDK_PREFIX, aisdk, isAISDK, mergeHeaders, mergeOverlay, packageName } from "./aisdk-native.js"
+export { aisdk, isAISDK, mergeHeaders, mergeOverlay, packageName } from "./aisdk-native.js"
 
 export const ID = Provider.ID
 export type ID = typeof ID.Type
@@ -92,16 +92,19 @@ export function modelSettings(settings: Settings | undefined) {
   return settings && Struct.omit(settings, providerOnlyKeys)
 }
 
+/** Settings keys that carry credentials; provider packages receive them separately from native settings. */
+export const CREDENTIAL_KEYS = ["accessToken", "apiKey", "authToken", "gatewayApiKey"] as const
+
 const decodeTimeout = Schema.decodeUnknownOption(HttpTimeout)
 
 /** Applied to `headerTimeout` when provider settings leave it unset or invalid. */
-export const DEFAULT_TIMEOUT_MS = 300_000
+const DEFAULT_TIMEOUT_MS = 300_000
 
 /**
  * Replaces `DEFAULT_TIMEOUT_MS` for model families that can send no response headers for minutes: Gemini while it
  * thinks before a large tool call, and DeepSeek while a request waits in its queue.
  */
-export const LONG_HEADER_TIMEOUT_MS = 600_000
+const LONG_HEADER_TIMEOUT_MS = 600_000
 const longHeaderFamilies = ["gemini", "deepseek"]
 
 /**
@@ -109,7 +112,7 @@ const longHeaderFamilies = ["gemini", "deepseek"]
  * specifically asked clients to allow at least 15 minutes, because their models can stream nothing for minutes while
  * they reason.
  */
-export const DEFAULT_CHUNK_TIMEOUT_MS = 900_000
+const DEFAULT_CHUNK_TIMEOUT_MS = 900_000
 
 /** One timeout setting without a default; invalid values are dropped. */
 export function timeout(value: unknown) {

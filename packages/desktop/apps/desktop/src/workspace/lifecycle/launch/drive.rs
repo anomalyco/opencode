@@ -8,7 +8,7 @@
 //! profile is read or written. Onboarding doesn't run: `--server` lists Drive's server
 //! (`onboarding::first_launch`); `connected` opens Drive's project instead.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use rune::{AppSpec, Tx};
 
@@ -39,6 +39,7 @@ enum Effect {
 }
 
 static PHASE: Mutex<Phase> = Mutex::new(Phase::Off);
+static REQUESTED: OnceLock<bool> = OnceLock::new();
 
 fn step(phase: &mut Phase, event: Event) -> Effect {
     match (*phase, event) {
@@ -60,7 +61,9 @@ fn send(event: Event) -> Effect {
 
 /// Whether this launch is Drive's: `OPENCODE_DRIVE` names a drive manifest.
 pub fn requested() -> bool {
-    std::env::var_os("OPENCODE_DRIVE").is_some_and(|name| !name.is_empty())
+    *REQUESTED.get_or_init(|| {
+        std::env::var_os("OPENCODE_DRIVE").is_some_and(|name| !name.is_empty())
+    })
 }
 
 /// Runs the app under Drive until Drive ends the process.

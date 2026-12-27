@@ -684,7 +684,7 @@ impl crate::App {
                     split_older.retain(|m| !t.contains_id(m.id()) && (m.id().is_empty() || seen_new.insert(m.id().to_owned())));
                 }
                 messages.retain(|m| !t.contains_id(m.id()) && (m.id().is_empty() || seen_new.insert(m.id().to_owned())));
-            } else if page.history || stale_cache {
+            } else if page.history || (stale_cache && !cold) {
                 messages.retain(|m| !t.contains_id(m.id()) && (m.id().is_empty() || seen_new.insert(m.id().to_owned())));
             }
             let before_reconcile = t.messages.len();
@@ -738,7 +738,7 @@ impl crate::App {
                 t.bump_structural_rev();
                 from
             } else if stale_cache {
-                if messages.is_empty() { usize::MAX } else { t.merge_from(messages) }
+                if messages.is_empty() { usize::MAX } else { t.merge_missing(messages) }
             } else {
                 match stream_gap {
                     Some(gapped) => { t.merge_caught(messages, gapped); 0 }
@@ -773,7 +773,7 @@ impl crate::App {
         // true across boot preview -> `LATEST` -> `Filling` -> `Idle` without flipping the
         // `"above"` spacer or row 0's top spacing.
         self.schedule_history(page, tx);
-        if (first || cold || had_gap) && self.route == crate::Route::here(id.clone()) { session_view::line_reveal::settle(self, tx); session_view::jump::settle(self, tx); }
+        if (first || cold || had_gap) && self.route == crate::Route::here(id.clone()) { session_view::line_reveal::settle(self, tx); if first || cold { session_view::jump::settle(self, tx); } else { session_view::jump::settle_in_place(self, tx); } }
         // A place coming back whose row this page brought lands in this commit
         // (`session_view::returning`); one still further up waits on for the next.
         if !self.land_place(id, tx) { self.timeline_fx.ends.progress(id); }

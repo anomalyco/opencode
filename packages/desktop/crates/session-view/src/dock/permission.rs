@@ -391,6 +391,7 @@ fn question(action: &str, count: usize) -> String {
         "edit" => t!("rune.permission.edit"),
         "external_directory" => t!("rune.permission.directory"),
         "webfetch" => t!("rune.permission.fetch"),
+        "opencode_api" => t!("rune.permission.api"),
         "websearch" => t!("rune.permission.search"),
         "glob" => t!("rune.permission.glob"),
         "grep" => t!("rune.permission.grep"),
@@ -426,7 +427,7 @@ fn detail_row(p: &Pal, action: &str, index: usize, line: String, kind: Detail) -
             let glyph = match action {
                 "read" | "edit" => &ic::FILE_DOCUMENT,
                 "external_directory" | "list" => &ic::FOLDER,
-                "webfetch" => &ic::GLOBE,
+                "webfetch" | "opencode_api" => &ic::GLOBE,
                 "websearch" | "glob" | "grep" => &ic::MAGNIFYING_GLASS,
                 _ => return words.dir(Direction::Auto),
             };

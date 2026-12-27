@@ -663,10 +663,10 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
             if !focused {
                 crate::popup::dismiss_rune_fallback(s, tx);
             }
-            crate::view::tab_preview::on_window_focus(s, focused, tx);
             let was_hidden = s.window.hidden;
-            s.window.hidden &= !focused;
             s.window.focused = focused;
+            crate::view::tab_preview::on_window_focus(s, focused, tx);
+            s.window.hidden &= !focused;
             super::set_focused(&s.window.id, focused);
             if focused {
                 if was_hidden {

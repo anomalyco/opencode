@@ -18,7 +18,7 @@ import { PositiveInt } from "@opencode/schema/schema"
 
 // Drop statements whose action or effect is a value this version does not know, so a newer remote source can
 // extend either enum. Malformed statements still fail validation.
-export const Policies = Schema.Array(Schema.Unknown).pipe(
+const Policies = Schema.Array(Schema.Unknown).pipe(
   Schema.decodeTo(Schema.Unknown, {
     decode: SchemaGetter.transform((policies) =>
       policies.filter((policy) => {

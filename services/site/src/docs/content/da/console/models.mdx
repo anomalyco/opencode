@@ -119,6 +119,8 @@ For hver model vises det API, den selv understøtter, men alle tekstmodeller vir
 | Kimi K3.1 Pro Fast          | kimi-k3.1-pro-fast          | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Mistral Large 4             | mistral-large-4             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Nemotron 3.5 Super VL       | nemotron-3.5-super-vl       | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| SubQ Savant 1.5             | subq-savant-1.5             | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| SubQ Savant 1.4             | subq-savant-1.4             | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
 | GPT 6 Luna Decision         | gpt-6-luna-decision         | `https://opencode.ai/inference/systemone/v1/systemone`                                      | -                           |
 | Gemini Decision 1           | gemini-decision-1           | `https://opencode.ai/inference/systemone/v1/systemone`                                      | -                           |
 | Jev 1.14                    | jev-1.14                    | `https://opencode.ai/inference/systemone/v1/systemone`                                      | -                           |
@@ -145,7 +147,7 @@ For hver model vises det API, den selv understøtter, men alle tekstmodeller vir
 | DeepSeek V4.1 Flash 1214 Free    | deepseek-v4.1-flash-free    | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Beam Free                   | beam-free                   | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Flint 1.1 Free              | flint-v1.1-free             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
-| Hy4 flash Free              | hy4-flash-free              | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Hy4.1 flash Free            | hy4-flash-free              | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | MiMo-V2.6-Flash Free        | mimo-v2.6-flash-free        | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Nemotron 3.5 Lightning Free | nemotron-3.5-lightning-free | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Nemotron 3.5 Super VL Free  | nemotron-3.5-super-vl-free  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -304,7 +306,7 @@ I Console betaler du efter forbrug. Nedenfor står priserne **pr. 1 mio. tokens*
 | DeepSeek V4.1 Flash 1214 Free            | Gratis            | Gratis            | Gratis               | -            |
 | Beam Free                           | Gratis            | Gratis            | Gratis               | -            |
 | Flint 1.1 Free                      | Gratis            | Gratis            | Gratis               | -            |
-| Hy4 flash Free                      | Gratis            | Gratis            | Gratis               | -            |
+| Hy4.1 flash Free                    | Gratis            | Gratis            | Gratis               | -            |
 | MiMo-V2.6-Flash Free                | Gratis            | Gratis            | Gratis               | -            |
 | Nemotron 3.5 Lightning Free         | Gratis            | Gratis            | Gratis               | -            |
 | Nemotron 3.5 Super VL Free          | Gratis            | Gratis            | Gratis               | -            |
@@ -329,6 +331,8 @@ I Console betaler du efter forbrug. Nedenfor står priserne **pr. 1 mio. tokens*
 | Kimi K2.5                           | $0.60           | $3.00             | $0.10              | -            |
 | Mistral Large 4 (50% off)           | ~~$1.36~~ $0.68 | ~~$4.18~~ $2.09   | ~~$0.14~~ $0.07    | -            |
 | Nemotron 3.5 Super VL               | $0.15           | $0.50             | $0.02              | -            |
+| SubQ Savant 1.5                     | $0.10           | $0.50             | $0.01              | -            |
+| SubQ Savant 1.4                     | $0.10           | $0.50             | $0.01              | -            |
 | Qwen3.8 Max                         | $2.00           | $6.00             | $0.25              | $2.50        |
 | Qwen3.8 Flash                       | $0.15           | $0.47             | $0.016             | $0.20        |
 | Qwen3.6 Plus                        | $0.50           | $3.00             | $0.05              | $0.625       |
@@ -470,7 +474,7 @@ Embedding-modeller opkræver kun for input-tokens. Priserne er **pr. 1 mio. toke
 - Iceman Free er en stealth-model, der er gratis på OpenCode i en begrænset periode. Teamet bruger tiden på at indsamle feedback og forbedre modellen.
 - Beam Free er gratis på OpenCode i en begrænset periode. Udbyderen bruger ikke dine data til modeltræning og opbevarer dem i 30 dage af sikkerhedshensyn. Den er ikke tilgængelig i Angola, Belarus, Cambodja, Kina (inklusive Hongkong og Macao), Cuba, Den Demokratiske Republik Congo, Ækvatorialguinea, Iran, Irak, Laos, Libyen, Nigeria, Nordkorea, Rusland, Syrien, Turkmenistan, Usbekistan, Venezuela eller regionerne Krim, Donetsk og Luhansk i Ukraine.
 - Flint 1.1 Free er gratis på OpenCode i en begrænset periode. Teamet bruger tiden på at indsamle feedback og forbedre modellen.
-- Hy4 flash Free er gratis på OpenCode i en begrænset periode. Udbyderen følger en politik om nul dataopbevaring og bruger ikke dine data til modeltræning.
+- Hy4.1 flash Free er gratis på OpenCode i en begrænset periode. Udbyderen følger en politik om nul dataopbevaring og bruger ikke dine data til modeltræning.
 - Jev 1.13 Free er tilgængelig på OpenCode i en begrænset periode.
 
 Hvis du vil skjule gratis modeller i OpenCode, skal du angive `OPENCODE_DISABLE_FREE_MODELS=1`. Se [gratis modeller](/models#free-models).
@@ -527,6 +531,8 @@ Alle vores modeller drives på servere i USA og EU. Vores udbydere gemmer ikke d
 - Mistral APIs: Prompts og andre input bruges ikke til træning. Data opbevares i overensstemmelse med [Mistrals dataopbevaringspolitik](https://docs.mistral.ai/admin/monitor-comply/zero-data-retention).
 - Google APIs: Anmodninger opbevares i op til 55 dage til misbrugsovervågning i overensstemmelse med [Googles Gemini API-vilkår](https://ai.google.dev/gemini-api/terms).
 - xAI APIs: Anmodninger opbevares i 30 dage i overensstemmelse med [xAIs privatlivspolitik](https://x.ai/legal/privacy-policy).
+- SubQ Savant 1.5: Bruges ikke til modeltræning. Data opbevares i 30 dage; indhold markeret til sikkerhedsgennemgang kan opbevares længere.
+- SubQ Savant 1.4: Bruges ikke til modeltræning. Data opbevares i 30 dage; indhold markeret til sikkerhedsgennemgang kan opbevares længere.
 - Beam Free: Prompts og andre input bruges ikke til træning. Data opbevares i 30 dage af sikkerhedshensyn.
 
 For abonnementsmodeller, se [Go-privatliv](/console/go#privacy).

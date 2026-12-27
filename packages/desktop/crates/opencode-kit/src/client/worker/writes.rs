@@ -437,6 +437,7 @@ async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake
                 .map(|info| { inbox_tx.send(Incoming::Created(info, None)).ok(); })
         }
         Write::Cancel { session, item } => server.cancel_inbox(&session, &item).await,
+        Write::Unqueue { session, item } => server.unqueue(&session, &item).await,
         Write::Deliver { session, item, delivery } => server.set_delivery(&session, &item, delivery).await,
         Write::Shell { session, id, command } if ticket.is_none() => {
             let srv = server.clone();

@@ -149,7 +149,7 @@ const devSpeedFallback = [
   { model: "muse-spark-1.3", provider: "meta", author: "Meta", name: "Muse Spark 1.3", openWeights: false, tps: 256.5, ttfbMs: 2896 },
   { model: "claude-haiku-5-5", provider: "anthropic", author: "Anthropic", name: "Claude Haiku 5.5", openWeights: false, tps: 242.5, ttfbMs: 639 },
   { model: "gpt-6-luna", provider: "openai", author: "OpenAI", name: "GPT-6 Luna", openWeights: false, tps: 227.4, ttfbMs: 4160 },
-  { model: "hy4-flash", provider: "tencent", author: "Tencent", name: "Hy4 Flash", openWeights: true, tps: 207.4, ttfbMs: 3657 },
+  { model: "hy4-flash", provider: "tencent", author: "Tencent", name: "Hy4.1 flash", openWeights: true, tps: 207.4, ttfbMs: 3657 },
   { model: "gpt-5.6-luna", provider: "openai", author: "OpenAI", name: "GPT-5.6 Luna", openWeights: false, tps: 172.5, ttfbMs: 2388 },
   { model: "nemotron-3.5-lightning", provider: "nvidia", author: "NVIDIA", name: "Nemotron 3.5 Lightning", openWeights: true, tps: 172.0, ttfbMs: 419 },
   { model: "claude-sonnet-5-5", provider: "anthropic", author: "Anthropic", name: "Claude Sonnet 5.5", openWeights: false, tps: 166.5, ttfbMs: 1330 },

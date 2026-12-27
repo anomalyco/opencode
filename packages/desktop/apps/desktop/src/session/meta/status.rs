@@ -166,16 +166,9 @@ impl App {
         }
         let mut queued_by_root: FxHashMap<&str, usize> = FxHashMap::default();
         for (sid, inbox) in &*self.inboxes {
-            let resuming = crate::stop::resuming(inbox);
             let queued = inbox.queued().count();
-            if resuming || queued > 0 {
-                let root = self.root_of(sid);
-                if resuming {
-                    busy_roots.insert(root);
-                }
-                if queued > 0 {
-                    *queued_by_root.entry(root).or_insert(0) += queued;
-                }
+            if queued > 0 {
+                *queued_by_root.entry(self.root_of(sid)).or_insert(0) += queued;
             }
         }
         let pending = &*self.pending;
@@ -254,40 +247,31 @@ impl App {
         }
     }
 
-    /// Whether `id` itself runs, has a prompt or compaction waiting in its inbox, or holds a live
-    /// permission request waiting on approval (`sessionBusy` when `root` is false).
+    /// Whether `id` itself runs or holds a live permission request waiting on approval
+    /// (`sessionBusy` when `root` is false).
     fn own_busy(&self, id: &str) -> bool {
         self.running.contains(id)
-            || self.inbox_busy(id)
             || self.pending.iter().any(|p| matches!(p, Pending::Permission { .. }) && p.session() == id)
     }
 
-    /// Whether anything in `root`'s family runs, has a prompt or compaction waiting in its inbox,
-    /// or holds a live permission request waiting on approval (`sessionBusy`).
+    /// Whether anything in `root`'s family runs or holds a live permission request waiting on
+    /// approval (`sessionBusy`).
     pub fn family_busy(&self, root: &str) -> bool {
         self.has_live_family(root)
-            || self.inboxes.iter().any(|(id, inbox)| crate::stop::resuming(inbox) && self.root_of(id) == root)
             || self.pending.iter().any(|p| matches!(p, Pending::Permission { .. }) && self.root_of(p.session()) == root)
     }
 
-    /// Untracked set of root session IDs with active execution (running, resuming steer/compaction
-    /// inbox work via [`crate::stop::resuming`], or a pending permission request), matching
-    /// [`Self::family_busy`] without counting parked queued-only prompts as busy.
+    /// Untracked set of root session IDs with active execution (running or a pending permission
+    /// request), matching [`Self::family_busy`] without counting undelivered inbox items as busy.
     pub(crate) fn busy_roots_untracked(&self) -> FxHashSet<&str> {
         let running = rune::Tracked::untracked(&self.running);
-        let inboxes = rune::Tracked::untracked(&self.inboxes);
         let pending = rune::Tracked::untracked(&self.pending);
-        if running.is_empty() && inboxes.is_empty() && pending.is_empty() {
+        if running.is_empty() && pending.is_empty() {
             return FxHashSet::default();
         }
         let mut roots = FxHashSet::default();
         for id in running {
             roots.insert(self.root_of(id));
-        }
-        for (id, inbox) in inboxes {
-            if crate::stop::resuming(inbox) {
-                roots.insert(self.root_of(id));
-            }
         }
         for p in pending {
             if matches!(p, Pending::Permission { .. }) {

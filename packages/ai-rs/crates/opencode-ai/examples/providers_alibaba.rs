@@ -38,7 +38,7 @@ mod example {
         let model = provider.responses("qwen3.8-max");
 
         let answer = client
-            .text(
+            .generate(
                 Request::prompt(
                     model,
                     "Use the code interpreter to compute the SHA-256 hash of the UTF-8 string hello (no newline). Reply with only the hash.",
@@ -47,7 +47,9 @@ mod example {
                 .reasoning_effort(opencode_ai::ReasoningEffort::Low)
                 .max_tokens(4096),
             )
-            .await?;
+            .await?
+            .message
+            .text();
         // #endregion
         Ok(answer)
     }

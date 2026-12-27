@@ -1,21 +1,26 @@
 //! Request preparation passes shared across protocols: tool history normalization,
 //! mid-conversation tool & effort updates, automatic cache-breakpoint placement,
-//! canonical JSON, billing extraction, and partial JSON parsing for streamed tool args.
+//! and canonical JSON serialization.
 
+#[cfg(any(
+    test,
+    proto_anthropic_messages,
+    proto_open_responses,
+    feature = "openai-responses"
+))]
+use std::borrow::Cow;
 #[cfg(any(test, proto_anthropic_messages))]
 use std::collections::BTreeMap;
 use std::collections::{HashMap, HashSet};
 
 #[cfg(any(test, proto_anthropic_messages))]
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::api::LanguageProtocol;
 use crate::protocols::shared::flatten_tools;
-#[cfg(any(test, proto_anthropic_messages))]
-use crate::schema::events::{UsageCost, UsageCostSource};
 use crate::schema::messages::{
     AssistantContentPart, AssistantMessage, EffortPart, Message, SystemMessage, SystemPart,
-    ToolCallPart, ToolMessage, ToolResultPart, UserContentPart, UserMessage,
+    ToolMessage, ToolResultPart, UserContentPart, UserMessage,
 };
 use crate::schema::options::{
     CacheHint, CacheMessagesPolicy, CachePolicy, CachePolicyObject, CacheTarget,
@@ -31,44 +36,48 @@ const MISSING_TOOL_RESULT: &str = "Tool result missing";
 // Tool History Normalization (port of `packages/ai/src/tool-history.ts`)
 // =============================================================================
 
+struct PendingCall {
+    id: String,
+    name: String,
+    namespace: Option<String>,
+}
+
 /// Ensure every local tool call has a matching tool result before the next user/assistant turn,
 /// defer system updates until pending tool calls finish, and replace empty tool outputs with a
 /// non-empty sentinel.
 pub fn normalize_tool_history(messages: Vec<Message>) -> Vec<Message> {
     let mut normalized = Vec::with_capacity(messages.len());
-    let mut pending: Vec<(String, ToolCallPart)> = Vec::new();
+    let mut pending: Vec<PendingCall> = Vec::new();
     let mut held: Vec<Message> = Vec::new();
 
-    let release_held = |pending: &[(String, ToolCallPart)],
-                        held: &mut Vec<Message>,
-                        normalized: &mut Vec<Message>| {
-        if !pending.is_empty() {
-            return;
-        }
-        normalized.append(held);
-    };
+    let release_held =
+        |pending: &[PendingCall], held: &mut Vec<Message>, normalized: &mut Vec<Message>| {
+            if !pending.is_empty() {
+                return;
+            }
+            normalized.append(held);
+        };
 
-    let append_missing = |pending: &mut Vec<(String, ToolCallPart)>,
-                          held: &mut Vec<Message>,
-                          normalized: &mut Vec<Message>| {
-        if !pending.is_empty() {
-            let parts = pending
-                .drain(..)
-                .map(|(_, call)| ToolResultPart {
-                    id: call.id,
-                    name: call.name,
-                    namespace: call.namespace,
-                    result: ToolResultValue::error(MISSING_TOOL_RESULT),
-                    running: None,
-                    provider_executed: None,
-                    cache: None,
-                    native: None,
-                })
-                .collect();
-            normalized.push(Message::Tool(ToolMessage { content: parts }));
-        }
-        normalized.append(held);
-    };
+    let append_missing =
+        |pending: &mut Vec<PendingCall>, held: &mut Vec<Message>, normalized: &mut Vec<Message>| {
+            if !pending.is_empty() {
+                let parts = pending
+                    .drain(..)
+                    .map(|call| ToolResultPart {
+                        id: call.id,
+                        name: call.name,
+                        namespace: call.namespace,
+                        result: ToolResultValue::error(MISSING_TOOL_RESULT),
+                        running: None,
+                        provider_executed: None,
+                        cache: None,
+                        native: None,
+                    })
+                    .collect();
+                normalized.push(Message::Tool(ToolMessage { content: parts }));
+            }
+            normalized.append(held);
+        };
 
     for message in messages {
         if matches!(message, Message::User(_) | Message::Assistant(_)) {
@@ -85,9 +94,9 @@ pub fn normalize_tool_history(messages: Vec<Message>) -> Vec<Message> {
                     }
                     let call = pending
                         .iter()
-                        .position(|(id, _)| id == &part.id)
-                        .map(|idx| pending.remove(idx).1);
-                    content.push(normalize_tool_result(part, call.as_ref()));
+                        .position(|call| call.id == part.id)
+                        .map(|idx| pending.remove(idx));
+                    content.push(normalize_tool_result(part, call));
                 }
                 if !content.is_empty() {
                     normalized.push(Message::Tool(ToolMessage { content }));
@@ -102,10 +111,15 @@ pub fn normalize_tool_history(messages: Vec<Message>) -> Vec<Message> {
                     if let AssistantContentPart::ToolCall(call) = part
                         && call.provider_executed != Some(true)
                     {
-                        if let Some(pos) = pending.iter().position(|(id, _)| id == &call.id) {
-                            pending[pos] = (call.id.clone(), call.clone());
+                        let entry = PendingCall {
+                            id: call.id.clone(),
+                            name: call.name.clone(),
+                            namespace: call.namespace.clone(),
+                        };
+                        if let Some(pos) = pending.iter().position(|p| p.id == call.id) {
+                            pending[pos] = entry;
                         } else {
-                            pending.push((call.id.clone(), call.clone()));
+                            pending.push(entry);
                         }
                     }
                 }
@@ -121,10 +135,10 @@ pub fn normalize_tool_history(messages: Vec<Message>) -> Vec<Message> {
     normalized
 }
 
-fn normalize_tool_result(mut part: ToolResultPart, call: Option<&ToolCallPart>) -> ToolResultPart {
+fn normalize_tool_result(mut part: ToolResultPart, call: Option<PendingCall>) -> ToolResultPart {
     if let Some(call) = call {
-        part.name = call.name.clone();
-        part.namespace = call.namespace.clone();
+        part.name = call.name;
+        part.namespace = call.namespace;
     }
     match &mut part.result {
         ToolResultValue::Text { value } if value.is_empty() => {
@@ -157,7 +171,7 @@ pub fn tools_update(message: &Message) -> Option<&ToolChanges> {
     }
 }
 
-#[cfg(any(test, proto_anthropic_messages))]
+#[cfg(any(test, proto_anthropic_messages, feature = "openai-responses"))]
 pub fn adds_tools(request: &Request) -> bool {
     request
         .messages
@@ -185,10 +199,13 @@ pub fn fold_tools(tools: &[ToolEntry], add: &[ToolEntry], remove: &[String]) -> 
                 .unwrap_or_else(|| t.clone())
         })
         .collect();
-    let names: HashSet<String> = kept.iter().map(|t| tool_entry_name(t).to_owned()).collect();
+    let mut names: HashSet<String> = kept.iter().map(|t| tool_entry_name(t).to_owned()).collect();
     for entry in add {
-        if !names.contains(tool_entry_name(entry)) {
-            kept.push(entry.clone());
+        let name = tool_entry_name(entry);
+        if names.insert(name.to_owned())
+            && let Some(latest) = added.get(name)
+        {
+            kept.push((*latest).clone());
         }
     }
     kept
@@ -204,9 +221,66 @@ pub fn withdrawn_tools(before: &[ToolEntry], after: &[ToolEntry]) -> Vec<String>
         .collect()
 }
 
+/// Deduplicate sibling tool entries by `(type, name)` in `request.tools` and every
+/// `Message::System` `tools.add`, recursively into namespaces.
+///
+/// Mirrors JS `new Map(tools.map(t => [`${t.type}:${t.name}`, t])).values()`: the last
+/// definition wins while keeping the first-seen position, and a tool and namespace may share
+/// a name. Avoids cloning or reallocating when no sibling duplicates exist.
+pub(crate) fn dedupe_request_tools(request: &mut Request) {
+    dedupe_tools(&mut request.tools);
+    for msg in &mut request.messages {
+        if let Message::System(sys) = msg
+            && let Some(changes) = &mut sys.tools
+        {
+            dedupe_tools(&mut changes.add);
+        }
+    }
+}
+
+fn dedupe_tools(tools: &mut Vec<ToolEntry>) {
+    if has_duplicate_sibling(tools) {
+        let mut out: Vec<ToolEntry> = Vec::with_capacity(tools.len());
+        let mut index: HashMap<(&'static str, String), usize> = HashMap::with_capacity(tools.len());
+        for entry in tools.drain(..) {
+            let key = (entry.kind_tag(), entry.name().to_owned());
+            if let Some(&pos) = index.get(&key) {
+                out[pos] = entry;
+            } else {
+                index.insert(key, out.len());
+                out.push(entry);
+            }
+        }
+        *tools = out;
+    }
+    for entry in tools {
+        if let ToolEntry::Namespace(ns) = entry {
+            dedupe_tools(&mut ns.tools);
+        }
+    }
+}
+
+fn has_duplicate_sibling(tools: &[ToolEntry]) -> bool {
+    if tools.len() <= 1 {
+        return false;
+    }
+    if tools.len() <= 16 {
+        return tools.iter().enumerate().any(|(i, entry)| {
+            let key = (entry.kind_tag(), entry.name());
+            tools[..i]
+                .iter()
+                .any(|prev| (prev.kind_tag(), prev.name()) == key)
+        });
+    }
+    let mut seen = HashSet::with_capacity(tools.len());
+    tools
+        .iter()
+        .any(|entry| !seen.insert((entry.kind_tag(), entry.name())))
+}
+
 /// Fold tool-update markers up to the last one this route cannot emit in place into top-level
 /// `request.tools`, keeping later markers trimmed to their effective changes.
-pub fn plan_tool_updates(mut request: Request, protocol: &dyn LanguageProtocol) -> Request {
+pub fn plan_tool_updates(mut request: Request, protocol: Option<&dyn LanguageProtocol>) -> Request {
     let has_markers = request
         .messages
         .iter()
@@ -215,7 +289,7 @@ pub fn plan_tool_updates(mut request: Request, protocol: &dyn LanguageProtocol) 
         return request;
     }
 
-    let protocol_kinds = protocol.tool_update_kinds();
+    let protocol_kinds = protocol.map_or(&[][..], LanguageProtocol::tool_update_kinds);
     let caps = request.model.capabilities();
     let supported: Vec<ToolUpdateKind> = caps
         .tools
@@ -278,8 +352,8 @@ pub fn plan_tool_updates(mut request: Request, protocol: &dyn LanguageProtocol) 
                 .add
                 .iter()
                 .chain(removed.iter())
-                .all(|t| protocol.tool_update_declarable(t))
-            && protocol.tool_update_placeable(&request, index);
+                .all(|t| protocol.is_none_or(|p| p.tool_update_declarable(t)))
+            && protocol.is_none_or(|p| p.tool_update_placeable(&request, index));
         for name in added_names {
             declared.insert(name.to_owned());
         }
@@ -318,7 +392,7 @@ pub fn plan_tool_updates(mut request: Request, protocol: &dyn LanguageProtocol) 
                 {
                     sys.tools = Some(changes.clone());
                     new_messages.push(Message::System(sys));
-                } else if !sys.content.is_empty() {
+                } else if !sys.content.is_empty() || sys.effort.is_some() {
                     sys.tools = None;
                     new_messages.push(Message::System(sys));
                 }
@@ -348,8 +422,8 @@ pub fn strip_effort_updates(mut request: Request) -> Request {
     request
 }
 
-pub fn apply_effort_updates(request: Request, protocol: &dyn LanguageProtocol) -> Request {
-    if protocol.supports_effort_updates(&request) {
+pub fn apply_effort_updates(request: Request, protocol: Option<&dyn LanguageProtocol>) -> Request {
+    if protocol.is_some_and(|p| p.supports_effort_updates(&request)) {
         request
     } else {
         strip_effort_updates(request)
@@ -357,14 +431,19 @@ pub fn apply_effort_updates(request: Request, protocol: &dyn LanguageProtocol) -
 }
 
 /// Reverted or forked history can leave the last effort marker disagreeing with the requested effort.
-#[cfg(any(test, proto_anthropic_messages))]
-pub fn resolve_effort_updates(
-    request: &Request,
+#[cfg(any(
+    test,
+    proto_anthropic_messages,
+    proto_open_responses,
+    feature = "openai-responses"
+))]
+pub fn resolve_effort_updates<'a>(
+    request: &'a Request,
     current: Option<&str>,
-) -> (Vec<Message>, Option<String>) {
+) -> (Cow<'a, [Message]>, Option<String>) {
     let updates: Vec<&EffortPart> = request.messages.iter().filter_map(effort_update).collect();
     if updates.is_empty() {
-        return (request.messages.clone(), current.map(str::to_owned));
+        return (Cow::Borrowed(&request.messages), current.map(str::to_owned));
     }
     let last_effort = updates
         .last()
@@ -377,13 +456,13 @@ pub fn resolve_effort_updates(
             .filter(|m| effort_update(m).is_none())
             .cloned()
             .collect();
-        return (stripped, current.map(str::to_owned));
+        return (Cow::Owned(stripped), current.map(str::to_owned));
     }
     let initial = updates
         .first()
         .and_then(|u| u.previous.as_ref())
         .map(|e| e.as_str().to_owned());
-    (request.messages.clone(), initial)
+    (Cow::Borrowed(&request.messages), initial)
 }
 
 // =============================================================================
@@ -551,7 +630,7 @@ fn mark_message(message: &mut Message, hint: &CacheHint, budget: &mut usize) {
 /// Inject automatic `CacheHint`s onto tools, system boundaries, and message tail when the model
 /// accepts explicit inline cache markers and the request's cache policy allows them.
 pub fn apply_cache_policy(mut request: Request) -> Request {
-    let Some(explicit) = request.model.capabilities().explicit_cache.clone() else {
+    let Some(explicit) = request.model.capabilities().explicit_cache() else {
         return request;
     };
 
@@ -659,18 +738,8 @@ pub fn apply_cache_policy(mut request: Request) -> Request {
 }
 
 // =============================================================================
-// Shared Protocol Helpers (Thinking Budget, System Wrap, Billing, Canonical JSON)
+// Shared Protocol Helpers (System Wrap, Canonical JSON)
 // =============================================================================
-
-/// Cap an explicit thinking budget at half the output limit while respecting `minimum`.
-#[cfg(any(test, proto_anthropic_messages, feature = "amazon-bedrock"))]
-pub fn fit_thinking_budget(budget: u64, max_tokens: Option<u64>, minimum: u64) -> u64 {
-    match max_tokens {
-        None => budget,
-        Some(max) if budget <= max / 2 => budget,
-        Some(max) => minimum.max(max / 2),
-    }
-}
 
 /// XML-escape and wrap a chronological system update for models without native mid-conversation
 /// system messages.
@@ -686,39 +755,6 @@ pub fn wrap_system_update(parts: &[SystemPart]) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;");
     format!("<system-update>\n{escaped}\n</system-update>")
-}
-
-/// Extract provider-reported USD billing from `usage.cost` or `copilot_usage.total_nano_aiu`.
-#[cfg(any(test, proto_anthropic_messages))]
-pub fn reported_billing(usage: &Value, frame: Option<&Value>) -> Option<UsageCost> {
-    if let Some(cost) = usage
-        .as_object()
-        .and_then(|o| o.get("cost"))
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && *v >= 0.0)
-    {
-        return Some(UsageCost {
-            usd: cost,
-            source: UsageCostSource::Provider,
-        });
-    }
-    let sources = [Some(usage), frame];
-    for source in sources.into_iter().flatten() {
-        if let Some(nano_aiu) = source
-            .as_object()
-            .and_then(|o| o.get("copilot_usage"))
-            .and_then(Value::as_object)
-            .and_then(|c| c.get("total_nano_aiu"))
-            .and_then(Value::as_f64)
-            .filter(|v| v.is_finite() && *v >= 0.0)
-        {
-            return Some(UsageCost {
-                usd: nano_aiu / 100_000_000_000.0,
-                source: UsageCostSource::Provider,
-            });
-        }
-    }
-    None
 }
 
 /// Deterministic canonical JSON serialization with sorted object keys so equal values hash identically.
@@ -754,10 +790,116 @@ pub fn canonical_json(value: &Value) -> String {
     }
 }
 
-/// Best-effort incremental parser for partial JSON tool-call argument chunks (returns `{}` when
-/// the accumulated prefix is not yet parseable).
-#[cfg(any(test, proto_anthropic_messages))]
-pub fn parse_partial_json(raw: &str) -> Value {
-    crate::partial_json::parse_partial_json(raw, crate::partial_json::allow::ALL)
-        .unwrap_or_else(|_| Value::Object(Map::new()))
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+    use crate::api::Api;
+    use crate::provider::{ModelDefinition, Provider};
+    use crate::schema::events::EventStream;
+    use crate::schema::options::{
+        CacheCapabilities, CacheTierConfig, Capabilities, ReasoningEffort,
+    };
+    use crate::schema::tools::ToolDefinition;
+
+    fn model_with_caps(caps: Capabilities) -> crate::provider::Model {
+        let api = Api::custom_language("stub", |_| {
+            Ok(EventStream::new(futures_util::stream::empty()))
+        });
+        Provider::builder("stub")
+            .api(api)
+            .build()
+            .unwrap()
+            .try_model_with("m", ModelDefinition::default().capabilities(caps))
+            .unwrap()
+    }
+
+    fn tool(name: &str, desc: &str) -> ToolEntry {
+        ToolDefinition::new(name, desc, serde_json::json!({"type": "object"})).into()
+    }
+
+    #[test]
+    fn fold_tools_dedupes_add_last_wins_first_seen_position() {
+        let folded = fold_tools(
+            &[],
+            &[tool("a", "v1"), tool("b", "v1"), tool("a", "v2")],
+            &[],
+        );
+        let pairs: Vec<(&str, &str)> = folded
+            .iter()
+            .map(|e| match e {
+                ToolEntry::Tool(d) => (d.name.as_str(), d.description.as_str()),
+                ToolEntry::Namespace(_) => unreachable!(),
+            })
+            .collect();
+        assert_eq!(pairs, vec![("a", "v2"), ("b", "v1")]);
+    }
+
+    #[test]
+    fn plan_tool_updates_keeps_empty_content_system_message_with_effort() {
+        let req = Request::messages(
+            model_with_caps(Capabilities::default()),
+            vec![
+                Message::System(SystemMessage {
+                    content: Vec::new(),
+                    effort: Some(EffortPart::new(Some(ReasoningEffort::High), None)),
+                    tools: Some(ToolChanges::new().add([tool("a", "v1")])),
+                }),
+                Message::user("hi"),
+            ],
+        );
+        let planned = plan_tool_updates(req, None);
+        assert_eq!(planned.tools.len(), 1);
+        assert_eq!(planned.messages.len(), 2);
+        match &planned.messages[0] {
+            Message::System(sys) => {
+                assert!(sys.tools.is_none());
+                assert!(sys.effort.is_some());
+            }
+            other => panic!("expected SystemMessage, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn apply_cache_policy_honors_cache_false_and_cache_explicit() {
+        // cache: false overrides API-default explicit_cache: Some(All).
+        let disabled = model_with_caps(Capabilities {
+            explicit_cache: Some(ExplicitCacheCapability::All),
+            cache: Some(CacheCapabilities::Enabled(false)),
+            ..Capabilities::default()
+        });
+        let req = Request::prompt(disabled, "hello").system("sys");
+        let applied = apply_cache_policy(req.clone());
+        assert!(applied.system[0].cache.is_none());
+        assert!(!crate::protocols::shared::places_markers(&req));
+
+        // cache.explicit supplies targets and maxBreakpoints when explicit_cache is None.
+        let detailed = model_with_caps(Capabilities {
+            explicit_cache: None,
+            cache: Some(CacheCapabilities::Detailed {
+                implicit: None,
+                explicit: Some(CacheTierConfig::Detailed {
+                    ttl: None,
+                    max_breakpoints: Some(1),
+                    targets: Some(vec![CacheTarget::System]),
+                    min_tokens: None,
+                }),
+                affinity: None,
+            }),
+            ..Capabilities::default()
+        });
+        let req = Request::prompt(detailed, "hello")
+            .system("sys")
+            .tool(ToolDefinition::new(
+                "ping",
+                "ping",
+                serde_json::json!({"type": "object"}),
+            ));
+        assert!(crate::protocols::shared::places_markers(&req));
+        let applied = apply_cache_policy(req);
+        assert!(applied.system[0].cache.is_some());
+        match &applied.tools[0] {
+            ToolEntry::Tool(d) => assert!(d.cache.is_none()),
+            ToolEntry::Namespace(_) => unreachable!(),
+        }
+    }
 }

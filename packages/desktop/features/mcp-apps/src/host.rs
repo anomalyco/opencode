@@ -95,5 +95,6 @@ pub trait McpAppsHost: AppEnv {
     fn view_scale(&self) -> f32;
     fn parent_visible(&self) -> bool;
     fn ime_blocked_by_focus(&self) -> bool;
+    fn blur_composer_and_plugin_fields(&mut self);
     fn loading_shimmer(&self, p: &Pal, label: &str, font: TextStyle) -> El;
 }

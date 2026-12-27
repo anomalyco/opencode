@@ -16,7 +16,8 @@ export function request<A>(run: (signal: AbortSignal) => Promise<A>) {
 }
 
 export const loadIntegrations = Effect.fn("cli.auth.integrations")(function* (client: OpenCodeClient) {
-  yield* waitForPlugins(client, location.directory)
+  // Auth flows work with the integrations loaded so far rather than failing on a slow plugin.
+  yield* waitForPlugins(client, location.directory).pipe(Effect.ignore)
   return yield* request((signal) => client.integration.list({ location }, { signal })).pipe(
     Effect.map((response) =>
       response.data.toSorted((a, b) => Number(b.id === "opencode-go") - Number(a.id === "opencode-go")),
