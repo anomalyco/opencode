@@ -34,6 +34,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Changed
 
+- **SSE framing:** raised the maximum pending SSE event size from 10 MiB to 64 MiB (matching `opencode-ai`).
 - **Breaking: Zero HTTP timeouts are rejected:** `http.timeout` (and `parseTimeouts` / `decodeTimeout`) now rejects zero durations (`0`, `0n`, `Duration.zero`, `"0 millis"`, `"0 seconds"`, `[0, 0]`, `{ seconds: 0 }`, and zero `total`/`headers`/`chunk` fields) with `AIError.InvalidRequest` instead of treating a zero `total` as unlimited, matching `HttpTimeout`. Pass `false` (or `Duration.infinity` in Effect) to disable a timeout.
 - **Open Responses WebSocket:** deferred HTTP fallback body serialization (when auth does not read the body) and request compression (`zstd`/`gzip`) until a WebSocket turn actually falls back to HTTP, avoiding wasted CPU and retained buffers on successful WebSocket turns.
 - **OpenAI Chat hoisted tool attachments:** image, video, and audio attachments hoisted from tool results into the trailing `user` message now emit a preceding text part with the file's `name` (when non-empty) so parallel tool results remain distinguishable; PDF `file` parts continue to carry `file.filename` directly.
