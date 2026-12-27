@@ -517,10 +517,12 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
     proc: NodeChildProcess.ChildProcess,
     closed: ExitSignal,
     stopOutput: Deferred.Deferred<void>,
+    leaf: boolean,
     opts: ChildProcess.KillOptions | undefined,
   ) => {
-    const terminate = (signal: NodeJS.Signals) =>
-      Effect.catch(killGroup(command, proc, signal), () => killOne(command, proc, signal)).pipe(
+    const terminate = (signal: NodeJS.Signals) => {
+      const child = killOne(command, proc, signal)
+      return (leaf ? child : Effect.catch(killGroup(command, proc, signal), () => child)).pipe(
         Effect.andThen(
           signal === "SIGKILL"
             ? Effect.raceFirst(Deferred.await(closed), Deferred.await(stopOutput))
@@ -528,6 +530,7 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
         ),
         Effect.asVoid,
       )
+    }
     const attempt = terminate(opts?.killSignal ?? "SIGTERM")
     if (opts?.forceKillAfter === undefined) return attempt
     return Effect.timeoutOrElse(attempt, {
@@ -569,6 +572,7 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
           const serr = stdio(command.options, "stderr")
           const extra = fds(command.options)
           const dir = yield* cwd(command.options)
+          const leaf = process.platform === "win32" && !command.options.shell && (yield* WindowsLeaf)
 
           const [proc, closed, exited, stopOutput] = yield* Effect.acquireRelease(
             spawn(command, {
@@ -591,7 +595,7 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
                   }
                 }
                 yield* Effect.ignore(
-                  stop(command, proc, closed, stopOutput, {
+                  stop(command, proc, closed, stopOutput, leaf, {
                     killSignal: command.options.killSignal,
                     forceKillAfter: command.options.forceKillAfter ?? RELEASE_FORCE_KILL_AFTER,
                   }),
@@ -635,7 +639,7 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
               // Node reports a signal whenever the exit code is null.
               return Effect.fail(toPlatformError("exitCode", new KilledBySignal(signal!), command))
             }),
-            kill: (opts?: ChildProcess.KillOptions) => stop(command, proc, closed, stopOutput, opts),
+            kill: (opts?: ChildProcess.KillOptions) => stop(command, proc, closed, stopOutput, leaf, opts),
             unref: Effect.sync(() => {
               if (ref) {
                 proc.unref()
@@ -704,6 +708,11 @@ const layer: Layer.Layer<ChildProcessSpawner, never, FileSystem.FileSystem | Pat
   ChildProcessSpawner,
   makeCrossSpawnSpawner,
 )
+
+/** Only for commands known not to spawn children. Skip taskkill /T on Windows. */
+export const WindowsLeaf = Context.Reference<boolean>("@opencode/CrossSpawnSpawner/WindowsLeaf", {
+  defaultValue: () => false,
+})
 
 export const CaptureDeadline = Context.Reference<Duration.Input>("@opencode/CrossSpawnSpawner/CaptureDeadline", {
   defaultValue: () => "1 second",
