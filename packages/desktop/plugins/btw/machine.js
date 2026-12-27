@@ -34,20 +34,9 @@ function running(state, session, id, attempt) {
 
 machine.step = function (state, event) {
     if (event.type === "drafted") {
-        const status = { kind: "draft", editor: event.editor, title: event.title, initial: event.info.model };
+        const status = { kind: "draft", editor: event.editor, title: event.title };
         put(state, event.session, event.id, { status, info: event.info });
         return [{ type: "open-tab", id: event.id, editor: event.editor }];
-    } else if (event.type === "model-selected") {
-        const current = live(state, event.session, event.id);
-        if (current?.status.kind !== "draft") {
-            return [];
-        }
-        put(state, event.session, event.id, {
-            status: current.status,
-            info: { ...current.info, model: event.model },
-        });
-        // An effort picked in the open picker keeps the keyboard there.
-        return event.tuning ? [] : [{ type: "focus", editor: current.status.editor }];
     } else if (event.type === "asked" || event.type === "submitted") {
         const current = live(state, event.session, event.id);
         if (event.type === "submitted" ? current?.status.kind !== "draft" : current) {
@@ -60,7 +49,7 @@ machine.step = function (state, event) {
         state.issued += 1;
         const attempt = state.issued;
         const info = current
-            ? { ...current.info, question, created: event.now, pinned: !!current.info.model }
+            ? { ...current.info, question, created: event.now, agent: event.agent, model: event.model }
             : { ...event.info, question };
         put(state, event.session, event.id, {
             info,
@@ -69,7 +58,7 @@ machine.step = function (state, event) {
         return [
             { type: "persist-question", id: event.id, info },
             ...(current ? [] : [{ type: "open-tab", id: event.id }]),
-            { type: "generate", id: event.id, attempt, info },
+            { type: "generate", id: event.id, attempt, question, target: info.target || null },
         ];
     } else if (event.type === "retried") {
         // A stored chat this window never asked (one restored after a reload) is retryable too.
@@ -82,7 +71,7 @@ machine.step = function (state, event) {
             info = { ...c.info };
         } else if (event.saved && trim(event.saved.answer || "") === "") {
             const s = event.saved;
-            info = { question: s.question, created: s.created, agent: s.agent, model: s.model, target: s.target, pinned: s.pinned };
+            info = { question: s.question, created: s.created, agent: s.agent, model: s.model, target: s.target || null };
         } else {
             return [];
         }
@@ -91,14 +80,12 @@ machine.step = function (state, event) {
         if (event.agent && event.agent !== "") {
             info.agent = event.agent;
         }
-        if (!info.pinned) {
-            info.model = event.model ?? info.model;
-        }
+        info.model = event.model ?? info.model;
         put(state, event.session, event.id, {
             info,
             status: { kind: "running", attempt, started: event.now },
         });
-        return [{ type: "generate", id: event.id, attempt, info }];
+        return [{ type: "generate", id: event.id, attempt, question: info.question, target: info.target || null }];
     } else if (event.type === "succeeded") {
         const [info, started] = running(state, event.session, event.id, event.attempt);
         if (info == null) {

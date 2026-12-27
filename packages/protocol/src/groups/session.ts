@@ -803,7 +803,6 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
         params: { sessionID: Session.ID },
         payload: Schema.Struct({
           prompt: Schema.String,
-          experimental: Schema.optional(Schema.Struct({ model: Schema.optional(Model.Ref) })),
           files: PromptInput.Prompt.fields.files,
           skills: PromptInput.Prompt.fields.skills,
         }),

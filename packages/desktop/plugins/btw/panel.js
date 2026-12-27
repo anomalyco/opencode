@@ -4,7 +4,6 @@
 
 const ui = require("@opencode/ui");
 const machine = require("./machine");
-const picker = require("./picker");
 
 const panel = {};
 
@@ -335,35 +334,6 @@ function failed(env, view, session, id, failure) {
     ]);
 }
 
-function modelPicker(env, session, id, model) {
-    const label = env.I18n.T("ui.promptInput.chooseModel");
-    const entry = model && env.Models.Get(model.providerID, model.id);
-    const provider = model && (entry.providerName || model.providerID);
-    const name = model ? entry.modelName || model.id : label;
-    const variant = model?.variant && model.variant !== "default" ? picker.effortLabel(model.variant) : "";
-    const key = `btw-model-${id}`;
-    return ui.row({
-        key,
-        role: "button",
-        label: model ? `${label}: ${provider} / ${name} ${variant}`.trim() : label,
-        align: "center",
-        gap: 6,
-        h: 28,
-        pl: 11,
-        pr: 7,
-        radius: 6,
-        hover: "surface-hover",
-        shrink: true,
-        minW: 0,
-        onPress: () => picker.open(env, session, id, key),
-    }, [
-        ...(provider ? [ui.text(provider, LABEL_TEXT, { color: "text-faint" }), ui.text("/", LABEL_TEXT, { color: "icon-weaker" })] : []),
-        ui.text(name, LABEL_TEXT, { color: "text-chrome" }),
-        ...(variant ? [ui.text(variant, LABEL_TEXT)] : []),
-        ui.icon("chevron-down", { size: 16, color: "icon-weak" }),
-    ]);
-}
-
 panel.render = function (env, view, props) {
     const id = props.instance ?? "";
     const session = env.owner(props.sessionId, id);
@@ -390,8 +360,8 @@ panel.render = function (env, view, props) {
                         onSubmit: submit,
                     }),
                 ]),
-                ui.row({ w: "full", h: 44, gap: 2, px: 8, align: "center" }, [
-                    modelPicker(env, session, id, info.model),
+                ui.row({ w: "full", h: 44, gap: 8, pl: 16, pr: 8, align: "center" }, [
+                    ui.text(modelLabel(env, env.asker(session, id)[1]), LABEL_TEXT),
                     ui.spacer(),
                     ui.button({
                         key: `btw-send-${id}`,

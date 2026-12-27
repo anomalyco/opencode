@@ -428,9 +428,6 @@ pub fn session_generate(input: &SessionGenerateInput) -> Call<SessionGenerateOut
     call.path = format!("/api/session/{}/generate", call.param(&input.session_id));
     call.object();
     call.field("prompt", &input.prompt);
-    if let Some(value) = &input.experimental {
-        call.field("experimental", value);
-    }
     if let Some(value) = &input.files {
         call.field("files", value);
     }
@@ -2778,7 +2775,6 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             Ok(session_generate(&SessionGenerateInput {
                 session_id: field(input, "sessionID")?,
                 prompt: field(input, "prompt")?,
-                experimental: field(input, "experimental")?,
                 files: field(input, "files")?,
                 skills: field(input, "skills")?,
             })

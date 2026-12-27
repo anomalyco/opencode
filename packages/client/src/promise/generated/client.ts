@@ -1009,12 +1009,7 @@ export function make(options: ClientOptions) {
           {
             method: "POST",
             path: `/api/session/${encodeURIComponent(input.sessionID)}/generate`,
-            body: {
-              prompt: input["prompt"],
-              experimental: input["experimental"],
-              files: input["files"],
-              skills: input["skills"],
-            },
+            body: { prompt: input["prompt"], files: input["files"], skills: input["skills"] },
             successStatus: 200,
             declaredStatuses: [400, 401, 404, 502, 503],
             empty: false,

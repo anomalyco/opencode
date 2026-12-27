@@ -2337,18 +2337,11 @@ pub struct SessionInboxUpdateInput {
     pub delivery: SessionInboxDelivery,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct SessionGenerateInputExperimental {
-    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
-    pub model: Option<Option<ModelRef>>,
-}
-
 /// Input of `Client::session_generate`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SessionGenerateInput {
     pub session_id: SessionID,
     pub prompt: String,
-    pub experimental: Option<Option<SessionGenerateInputExperimental>>,
     pub files: Option<Vec<PromptInputFileAttachment>>,
     pub skills: Option<Vec<PromptInputSkillAttachment>>,
 }

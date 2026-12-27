@@ -744,12 +744,7 @@ const EndpointSessionGenerate = (raw: RawClient["server.session"]) => (input: Se
   preserveEffect<SessionGenerateOutput>()(
     raw["session.generate"]({
       params: { sessionID: input["sessionID"] },
-      payload: {
-        prompt: input["prompt"],
-        experimental: input["experimental"],
-        files: input["files"],
-        skills: input["skills"],
-      },
+      payload: { prompt: input["prompt"], files: input["files"], skills: input["skills"] },
     }).pipe(
       Effect.mapError(mapClientError),
       Effect.map((value) => value.data),

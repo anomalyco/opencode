@@ -38,7 +38,6 @@ export type Result = SessionUsage.Recorded & { readonly text: string }
 export interface Input {
   readonly session: SessionSchema.Info
   readonly prompt: string
-  readonly model?: SessionSchema.Info["model"]
   readonly files?: PromptInput.Prompt["files"]
   readonly skills?: PromptInput.Prompt["skills"]
 }
@@ -75,7 +74,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
     const context = yield* SessionContext.Service
     const message = yield* userMessage(input)
     const selection = yield* context.select(input.session.id)
-    const session = input.model ? { ...selection.session, model: input.model } : selection.session
+    const session = selection.session
     const model = yield* context.resolveModel(session, { kind: "generate", agent: selection.agent.id })
     const history = yield* SessionHistory.preview(database.db, session.id, selection.instructions, model)
     const attachmentPaths = yield* context.attachmentPaths(history.messages)

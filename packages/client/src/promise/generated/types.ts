@@ -4265,10 +4265,6 @@ export type SessionInboxUpdateOutput = void
 export type SessionGenerateInput = {
   readonly sessionID: string
   readonly prompt: string
-  readonly experimental?:
-    | { readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string } | null }
-    | null
-    | undefined
   readonly files?:
     | ReadonlyArray<{
         readonly uri: string
