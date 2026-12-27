@@ -38,7 +38,6 @@ impl Entry {
 /// Exact canonical `scheme://host[:port][/trimmed-path]` identity for transport deduplication:
 /// lowercases scheme & ASCII host and strips default `:80`/`:443` and trailing `/`, while keeping
 /// distinct base paths and distinct ports/hosts strictly separate.
-#[cfg(target_arch = "wasm32")]
 pub(super) fn canonical_endpoint_url(url: &str) -> Option<String> {
     let norm = opencode_kit::servers::key::normalize_server_url(url)?;
     let (scheme, rest) = norm.split_once("://")?;
@@ -56,12 +55,56 @@ pub(super) fn canonical_endpoint_url(url: &str) -> Option<String> {
 }
 
 /// Whether two resolved [`opencode_kit::client::Server`] transports target the exact same
-/// `(canonical_endpoint_url, auth_header)` endpoint (used on `wasm32` to alias duplicate health
-/// probes and SSE streams without dropping logical `servers.json` entries from Settings/tabs).
-#[cfg(target_arch = "wasm32")]
+/// `(canonical_endpoint_url, auth_header)` endpoint (used to deduplicate sidebar server views and,
+/// on `wasm32`, to alias duplicate health probes and SSE streams without dropping logical
+/// `servers.json` entries from Settings/tabs).
 pub(super) fn same_server_endpoint(a: &opencode_kit::client::Server, b: &opencode_kit::client::Server) -> bool {
     a.auth_header() == b.auth_header()
         && canonical_endpoint_url(&a.base).is_some_and(|ca| canonical_endpoint_url(&b.base).as_deref() == Some(ca.as_str()))
+}
+
+fn resolve_listed<'a>(
+    listed: &'a [super::runtime::Listed],
+    own: Option<&'a opencode_kit::client::Server>,
+    key: &ServerKey,
+) -> Option<&'a opencode_kit::client::Server> {
+    listed
+        .iter()
+        .find(|l| l.key == *key)
+        .map(|l| &l.server)
+        .or_else(|| if key.is_sidecar() { own } else { None })
+}
+
+/// Drops duplicate server keys in `keys` that resolve to the same `(canonical_endpoint_url,
+/// auth_header)` endpoint (for example, the built-in `sidecar` alongside a discovered or manually
+/// added HTTP entry for the same local service). Prefers `preferred` when it is present in `keys`
+/// so the active server's live state and selection stay aligned; otherwise keeps the first key in
+/// `keys` (registry order, where `sidecar` leads).
+pub(crate) fn dedup_endpoint_keys(keys: &mut Vec<ServerKey>, preferred: &ServerKey) {
+    if keys.len() < 2 {
+        return;
+    }
+    super::runtime::with_runtime_listed(|listed, own| {
+        let preferred_srv = keys
+            .iter()
+            .any(|k| k == preferred)
+            .then(|| resolve_listed(listed, own, preferred))
+            .flatten();
+        let mut kept: Vec<&opencode_kit::client::Server> = Vec::with_capacity(keys.len());
+        keys.retain(|key| {
+            let Some(srv) = resolve_listed(listed, own, key) else {
+                return true;
+            };
+            if key != preferred && preferred_srv.is_some_and(|p| same_server_endpoint(p, srv)) {
+                return false;
+            }
+            if kept.iter().any(|k| same_server_endpoint(k, srv)) {
+                return false;
+            }
+            kept.push(srv);
+            true
+        });
+    });
 }
 
 /// Invalidation key for the unfiltered registry list.
