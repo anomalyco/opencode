@@ -971,6 +971,35 @@ test("event.subscribe terminates on malformed Promise SSE data", async () => {
   })
 })
 
+test("event.subscribe fails the stream for the reserved SSE failure event", async () => {
+  const event = { id: "evt_ready", created: 1, type: "server.connected", data: {} }
+  const client = OpenCode.make({
+    baseUrl: "http://localhost:3000",
+    fetch: async () =>
+      new Response(
+        `data: ${JSON.stringify(event)}\n\n` +
+          `event: effect/http-api/stream/failure\n` +
+          `data: [{"_tag":"Die","defect":{"name":"Error","message":"log reader failed"}}]\n\n`,
+        { headers: { "content-type": "text/event-stream" } },
+      ),
+  })
+  const received: unknown[] = []
+  const error = await (async () => {
+    try {
+      for await (const item of client.event.subscribe()) received.push(item)
+      return undefined
+    } catch (cause) {
+      return cause
+    }
+  })()
+  expect(received).toEqual([event])
+  expect(error).toMatchObject({
+    name: "ClientError",
+    reason: "SseFailure",
+    message: "SseFailure: log reader failed",
+  })
+})
+
 test("native event signals cancel only their listener and close transport after the last listener", async () => {
   const opened = Promise.withResolvers<Request>()
   const client = OpenCode.make({

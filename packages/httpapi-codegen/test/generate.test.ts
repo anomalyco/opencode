@@ -1391,6 +1391,42 @@ describe("HttpApiCodegen.generate", () => {
     expect(url).toBe("https://example.com/event?after=2")
   })
 
+  test("rejects an emitted Promise SSE stream on the reserved failure event", async () => {
+    const output = emitPromise(
+      compileContract(
+        api(
+          HttpApiEndpoint.get("subscribe", "/event", {
+            success: HttpApiSchema.StreamSse({ data: Schema.Struct({ type: Schema.String }) }),
+          }),
+        ),
+      ),
+    )
+    await using emitted = await emittedModule(output)
+    const client = emitted.module.OpenCode.make({
+      baseUrl: "https://example.com",
+      fetch: async () =>
+        new Response(
+          'data: {"type":"ready"}\n\nevent: effect/http-api/stream/failure\ndata: [{"_tag":"Die","defect":{"name":"Error","message":"log reader failed"}}]\n\n',
+          { headers: { "content-type": "text/event-stream" } },
+        ),
+    })
+    const received: unknown[] = []
+    const error = await (async () => {
+      try {
+        for await (const event of client.session.subscribe()) received.push(event)
+        return undefined
+      } catch (cause) {
+        return cause
+      }
+    })()
+    expect(received).toEqual([{ type: "ready" }])
+    expect(error).toMatchObject({
+      name: "ClientError",
+      reason: "SseFailure",
+      message: "SseFailure: log reader failed",
+    })
+  })
+
   test("preserves public group and endpoint identifiers exactly", () => {
     const output = compile(
       HttpApi.make("test").add(
