@@ -16,7 +16,6 @@ module.exports = plugin.defineWindow((ctx) => {
     const Server = ctx.GetService("Server");
     const Layout = ctx.GetService("Layout");
     const System = ctx.GetService("System");
-    const Toast = ctx.GetService("Toast");
     const Store = ctx.GetService("Store");
     const chats = Store.SessionValue("chats", { chats: [] });
     // Window-half redraw signal: bumps only this plugin half's epoch without invalidating unrelated plugins.
@@ -38,7 +37,9 @@ module.exports = plugin.defineWindow((ctx) => {
                 Server,
                 Layout,
                 System,
-                Toast,
+                createEditor: () => ctx.CreateEditor(""),
+                Composer: ctx.GetService("Composer"),
+                Popover: ctx.GetService("Popover"),
                 Models,
                 Theme,
                 chats,
@@ -60,6 +61,12 @@ module.exports = plugin.defineWindow((ctx) => {
         requiresSession: true,
         enabled: () => !Layout.Narrow(),
         run: (input) => getController().run(input),
+    });
+
+    ctx.AddPopover({
+        id: "models",
+        title: I18n.T("ui.promptInput.chooseModel"),
+        render: (view, props) => getController().models(view, props.data),
     });
 
     // One tab per question, titled by it.

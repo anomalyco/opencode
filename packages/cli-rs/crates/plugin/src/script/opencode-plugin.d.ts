@@ -5952,6 +5952,9 @@ declare module "opencode:plugin" {
       generate: (input: {
         sessionID: string
         prompt: string
+        experimental?: {
+          model?: ModelRef | null
+        } | null
         files?: PromptInputFileAttachment[]
         skills?: PromptInputSkillAttachment[]
       }) => Promise<{

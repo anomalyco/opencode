@@ -365,8 +365,14 @@ fn bare_field(a: &NodeArgs, edit: &TextEdit, plugin: String, index: usize, seed:
         TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04)
     };
     let read_only = a.flag("readOnly");
-    let mut input = session_view::style::field(edit, font)
-        .single_line()
+    let field = if a.flag("multiline") {
+        session_view::style::field(edit, session_view::style::bubble_font(pal.dark))
+            .wrap_anywhere()
+            .animate_edit_layout()
+    } else {
+        session_view::style::field(edit, font).single_line()
+    };
+    let mut input = field
         .spellcheck(false)
         .placeholder(a.string("placeholder").unwrap_or_default().to_owned(), pal.faint)
         .selection_style(pal.field_selection)

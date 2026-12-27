@@ -5,7 +5,6 @@
   "error": "해당 질문에 답변할 수 없습니다",
   "error.empty": "모델이 텍스트 없이 응답했습니다.",
   "modelVariant": "{{model}} ({{variant}})",
-  "question.required": "/btw 뒤에 질문을 추가하세요",
   "retry": "재시도",
   "tab.title": "/btw",
   "tab.unread": "새 답변"

@@ -33,22 +33,43 @@ function running(state, session, id, attempt) {
 }
 
 machine.step = function (state, event) {
-    if (event.type === "asked") {
-        const question = trim(event.info.question);
-        if (question === "" || live(state, event.session, event.id)) {
+    if (event.type === "drafted") {
+        const status = { kind: "draft", editor: event.editor, title: event.title, initial: event.info.model };
+        put(state, event.session, event.id, { status, info: event.info });
+        return [{ type: "open-tab", id: event.id, editor: event.editor }];
+    } else if (event.type === "model-selected") {
+        const current = live(state, event.session, event.id);
+        if (current?.status.kind !== "draft") {
+            return [];
+        }
+        put(state, event.session, event.id, {
+            status: current.status,
+            info: { ...current.info, model: event.model },
+        });
+        // An effort picked in the open picker keeps the keyboard there.
+        return event.tuning ? [] : [{ type: "focus", editor: current.status.editor }];
+    } else if (event.type === "asked" || event.type === "submitted") {
+        const current = live(state, event.session, event.id);
+        if (event.type === "submitted" ? current?.status.kind !== "draft" : current) {
+            return [];
+        }
+        const question = trim(current ? event.question : event.info.question);
+        if (question === "") {
             return [];
         }
         state.issued += 1;
         const attempt = state.issued;
-        const info = { ...event.info, question };
+        const info = current
+            ? { ...current.info, question, created: event.now, pinned: !!current.info.model }
+            : { ...event.info, question };
         put(state, event.session, event.id, {
             info,
             status: { kind: "running", attempt, started: info.created ?? 0 },
         });
         return [
             { type: "persist-question", id: event.id, info },
-            { type: "open-tab", id: event.id },
-            { type: "generate", id: event.id, attempt, question, target: info.target || null },
+            ...(current ? [] : [{ type: "open-tab", id: event.id }]),
+            { type: "generate", id: event.id, attempt, info },
         ];
     } else if (event.type === "retried") {
         // A stored chat this window never asked (one restored after a reload) is retryable too.
@@ -61,7 +82,7 @@ machine.step = function (state, event) {
             info = { ...c.info };
         } else if (event.saved && trim(event.saved.answer || "") === "") {
             const s = event.saved;
-            info = { question: s.question, created: s.created, agent: s.agent, model: s.model, target: s.target || null };
+            info = { question: s.question, created: s.created, agent: s.agent, model: s.model, target: s.target, pinned: s.pinned };
         } else {
             return [];
         }
@@ -70,12 +91,14 @@ machine.step = function (state, event) {
         if (event.agent && event.agent !== "") {
             info.agent = event.agent;
         }
-        info.model = event.model ?? info.model;
+        if (!info.pinned) {
+            info.model = event.model ?? info.model;
+        }
         put(state, event.session, event.id, {
             info,
             status: { kind: "running", attempt, started: event.now },
         });
-        return [{ type: "generate", id: event.id, attempt, question: info.question, target: info.target || null }];
+        return [{ type: "generate", id: event.id, attempt, info }];
     } else if (event.type === "succeeded") {
         const [info, started] = running(state, event.session, event.id, event.attempt);
         if (info == null) {
@@ -117,13 +140,14 @@ machine.step = function (state, event) {
     }
     // A request still running answers into no chat (its attempt is gone), so it needs no abort.
     const chats = state.sessions[event.session];
+    const draft = chats?.[event.id]?.status.kind === "draft";
     if (chats) {
         delete chats[event.id];
         if (Object.keys(chats).length === 0) {
             delete state.sessions[event.session];
         }
     }
-    return [{ type: "delete-chat", id: event.id }];
+    return draft ? [] : [{ type: "delete-chat", id: event.id }];
 };
 
 function find(saved, id) {
@@ -141,7 +165,7 @@ machine.find = find;
 machine.tab = function (state, saved, session, id) {
     const c = live(state, session, id);
     if (c) {
-        return c.info.question;
+        return c.status.kind === "draft" ? c.status.title : c.info.question;
     }
     const s = find(saved, id);
     return s ? s.question : null;
@@ -151,13 +175,7 @@ machine.tab = function (state, saved, session, id) {
 machine.view = function (state, saved, session, id) {
     const c = live(state, session, id);
     if (c) {
-        const st = c.status;
-        if (st.kind === "running") {
-            return [{ kind: "running" }, c.info];
-        } else if (st.kind === "failed") {
-            return [{ kind: "failed", failure: st.failure }, c.info];
-        }
-        return [{ kind: "answered", answer: st.answer, duration: st.duration }, c.info];
+        return [c.status, c.info];
     }
     const s = find(saved, id);
     if (s == null) {

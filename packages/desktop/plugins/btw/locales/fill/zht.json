@@ -5,7 +5,6 @@
   "error": "無法回答該問題",
   "error.empty": "模型的回覆中沒有任何文字。",
   "modelVariant": "{{model}}（{{variant}}）",
-  "question.required": "請在 /btw 後加入問題",
   "retry": "重試",
   "tab.title": "/btw",
   "tab.unread": "新回答"

@@ -5,7 +5,6 @@
   "error": "Não foi possível responder a essa pergunta",
   "error.empty": "O modelo respondeu sem nenhum texto.",
   "modelVariant": "{{model}} ({{variant}})",
-  "question.required": "Adicione uma pergunta após /btw",
   "retry": "Tentar novamente",
   "tab.title": "/btw",
   "tab.unread": "Nova resposta"

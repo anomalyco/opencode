@@ -5,7 +5,6 @@
   "error": "לא ניתן היה לענות על השאלה הזו",
   "error.empty": "המודל השיב בלי טקסט.",
   "modelVariant": "⁨{{model}}⁩ (⁨{{variant}}⁩)",
-  "question.required": "הוסף שאלה אחרי /btw",
   "retry": "ניסיון חוזר",
   "tab.title": "/btw",
   "tab.unread": "תשובה חדשה"
