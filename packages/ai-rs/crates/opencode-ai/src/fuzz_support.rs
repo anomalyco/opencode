@@ -436,7 +436,7 @@ pub fn fuzz_websocket_frames(data: &[u8]) {
     let exec = WebSocketChannelExecution::from_frames(frame_stream, None);
     let mut req = REQ.clone();
     req.include_raw = (data.len() & 1) == 1;
-    let mut events = crate::protocols::openai_responses::decode_ws_frame_stream(&req, exec, true);
+    let mut events = crate::protocols::openai_responses::decode_ws_frame_stream(&req, exec);
     RUNTIME.block_on(async {
         let mut fold = ResponseFold::new();
         while let Some(item) = events.next().await {

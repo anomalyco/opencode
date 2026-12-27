@@ -173,16 +173,26 @@ enum DragOutcome {
 
 fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mut Drag, tx: &mut Tx) {
     tx.instant();
-    let (already_focused, row_offset) = ops::terminal_tab_untracked(host, &input.ws_key, &input.tab_id)
-        .map_or((false, 0), |t| (tab_is_already_focused(host, input, t, tx), t.retained.row_offset.get()));
-    let mut needs_outer = !already_focused;
+    let mods = tx.mods();
+    let button = tx.button();
+    let (already_focused, row_offset, reporting) = ops::terminal_tab_untracked(host, &input.ws_key, &input.tab_id)
+        .map_or((false, 0, false), |t| {
+            let report = match d.phase {
+                Phase::Down => input.reports && !mods.shift,
+                Phase::Move | Phase::Up => t.drag.get().reporting_button().is_some(),
+            };
+            (tab_is_already_focused(host, input, t, tx), t.retained.row_offset.get(), report)
+        });
+    // Non-reporting secondary/middle presses (such as opening the context menu) must not queue a
+    // deferred terminal focus claim that steals focus back from the open menu.
+    let mut needs_outer = !already_focused && (button == PointerButton::Primary || reporting);
     if needs_outer {
-        ops::focus_terminal_surface(host);
+        // A press in a split pane's terminal gives that terminal the keyboard, not the
+        // workspace's previously active one (which may be shown in the other pane).
+        ops::select_terminal_tab(host, &input.ws_key, &input.tab_id);
     }
     let (lx, ly, col, row) = input.cell_with_offset(d.x, d.y, row_offset);
-    let mods = tx.mods();
     let primary_mod = links::primary_link_mod(mods, tx.key_platform());
-    let button = tx.button();
     let outcome = {
         let pane = host.terminal_untracked();
         let Some(t) = ops::terminal_tab_untracked(host, &input.ws_key, &input.tab_id) else {
@@ -269,6 +279,34 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                 t.drag.set(TextDrag::Idle);
             }
             local_outcome(needs_outer, blink_relit)
+        } else if d.touch() && d.clicks == 1 && !mods.shift {
+            // On touch, a single-finger drag scrolls instead of selecting, and clearing an
+            // existing selection waits for a plain tap's release so press-and-hold keeps it
+            // for the context menu (Copy, Quote) and swiping leaves it intact.
+            match d.phase {
+                Phase::Down => {
+                    d.data = 0.0;
+                    t.scroll_px_accum.set(0.0);
+                    t.drag.set(TextDrag::Idle);
+                }
+                Phase::Move => {
+                    let dy = d.dy - d.data;
+                    d.data = d.dy;
+                    let alt_screen = t.session.peek().alt_screen;
+                    scroll_by_px(t, alt_screen, dy, input.cell_h.max(4.0));
+                }
+                Phase::Up => {
+                    t.drag.set(TextDrag::Idle);
+                    if !d.cancelled() && d.data == 0.0 && d.dx.hypot(d.dy) <= 8.0 {
+                        needs_outer |= t.retained.has_rendered_quote_corner();
+                        t.session.select(SelectionOp::Clear);
+                    }
+                }
+            }
+            if t.edge_scroll.take().is_some() {
+                sync_edge_scroll_wake(pane, tx);
+            }
+            local_outcome(needs_outer || (matches!(d.phase, Phase::Up) && !can_retain), blink_relit)
         } else {
             let mut follow_link = false;
             let mut held = false;
@@ -333,7 +371,7 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                     }
                 }
             }
-            // A drag held at or past the text's top or bottom edge scrolls the terminal
+            // A drag held past the text's top or bottom edge scrolls the terminal
             // ([`poll_edge_scroll`]) until it moves back inside or lets go.
             if held {
                 let dir = edge::edge_dir(d.y - input.origin.1, input.avail_h);
@@ -442,28 +480,30 @@ fn handle_wheel(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, ev: W
         tx.live_only();
         return true;
     }
-    let accum = t.scroll_px_accum.get() + ev.dy;
+    scroll_by_px(t, snap.alt_screen, ev.dy, step);
+    tx.live_only();
+    true
+}
+
+fn scroll_by_px(t: &crate::TerminalTab, alt_screen: bool, dy: f32, step: f32) {
+    let accum = t.scroll_px_accum.get() + dy;
     let lines = (accum / step).trunc() as isize;
     if lines == 0 {
         t.scroll_px_accum.set(accum);
-        tx.live_only();
-        return true;
+        return;
     }
     t.scroll_px_accum.set(accum - (lines as f32) * step);
     // The alternate screen has no scrollback: a pager or editor that didn't ask for the
     // mouse scrolls by arrow keys (xterm's alternate scroll, `?1007`), as every terminal does.
-    if snap.alt_screen {
+    if alt_screen {
         let key = if lines > 0 { GhosttyKey::ArrowUp } else { GhosttyKey::ArrowDown };
         for _ in 0..lines.unsigned_abs().min(50) {
             t.session.send_key(KeyInput::press(key));
         }
-        tx.live_only();
-        return true;
+        return;
     }
     // Natural scrolling: positive `dy` moves content down, revealing older lines (`-lines`).
     t.session.scroll(ScrollOp::Delta(-lines));
-    tx.live_only();
-    true
 }
 
 fn handle_secondary_press(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, p: PointerEvent, tx: &mut Tx) {
@@ -673,7 +713,13 @@ pub(super) fn attach_viewport_handlers<H: TerminalSurfaceHost + 'static>(outer: 
 /// press that starts on the text. Selecting, a double-click's word, Shift+click and Ctrl+click on
 /// a link start here; the viewport keeps its own for presses in its padding.
 pub(super) fn attach_text_drag<H: TerminalSurfaceHost + 'static>(text: El, input: ViewportInput) -> El {
+    let menu_in = input.clone();
+    // Attach the secondary-press handler on the text element itself so Rune does not suppress
+    // touch long-press context menus on an `on_drag` target.
     text.on_drag(move |app: &mut H, d: &mut Drag, tx: &mut Tx| handle_drag(app, &input, d, tx))
+        .on_secondary_press_local(move |app: &mut H, p: PointerEvent, tx: &mut Tx| {
+            handle_secondary_press(app, &menu_in, p, tx);
+        })
 }
 
 pub(super) fn render_scrollbar<H: TerminalSurfaceHost + 'static>(

@@ -1392,18 +1392,7 @@ fn compile_language_request(
     protocol: &dyn LanguageProtocol,
     auth_mode: AuthResolution,
 ) -> Result<(Request, CompiledRequest)> {
-    let base_url = request.model.base_url().ok_or_else(|| {
-        AiError::new(
-            AiErrorReason::ProviderConfiguration {
-                provider: request.model.provider().to_owned(),
-            },
-            format!(
-                "Provider `{}` needs a base_url for API `{}`",
-                request.model.provider(),
-                request.model.api().name()
-            ),
-        )
-    })?;
+    let base_url = request.model.require_base_url()?;
 
     validate_request(request)?;
     if let Some(opts) = &request.provider_options {
@@ -1424,9 +1413,7 @@ fn compile_language_request(
 
     let mut body = protocol.encode_request(&resolved)?;
 
-    if let Some(overlay) = merged_http.body_object()?.cloned() {
-        deep_merge_json(&mut body, overlay);
-    }
+    merged_http.merge_body_into(&mut body)?;
 
     let path = resolved
         .model

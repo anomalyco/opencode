@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::api::{ApiImpl, ApiKind};
 use crate::client::RunOptions;
 use crate::error::{AiError, AiErrorReason, Result};
-use crate::media::read_executed_body;
+use crate::media::{merge_native_defaults, read_executed_body};
 use crate::protocols::shared::join_url;
 use crate::provider::Model;
 use crate::schema::events::Usage;
@@ -508,18 +508,7 @@ pub(crate) async fn execute_decision(
         resolved.input = materialized;
     }
 
-    let base_url = resolved.model.base_url().ok_or_else(|| {
-        AiError::new(
-            AiErrorReason::ProviderConfiguration {
-                provider: resolved.model.provider().to_owned(),
-            },
-            format!(
-                "Provider `{}` needs a base_url for API `{}`",
-                resolved.model.provider(),
-                resolved.model.api().name()
-            ),
-        )
-    })?;
+    let base_url = resolved.model.require_base_url()?;
 
     let default_path = protocol.path(resolved.model.id());
     let path = resolved.model.resolve_path(&default_path);
@@ -532,11 +521,7 @@ pub(crate) async fn execute_decision(
     );
     let url = join_url(base_url, &path, &query)?;
 
-    if !resolved.model.native_defaults().is_empty() {
-        let mut effective = resolved.model.native_defaults().clone();
-        deep_merge_json(&mut effective, resolved.native.clone());
-        resolved.native = effective;
-    }
+    resolved.native = merge_native_defaults(&resolved.model, &resolved.native);
     resolved.http = merged_http.clone();
 
     let body = protocol.encode_request(&resolved)?;

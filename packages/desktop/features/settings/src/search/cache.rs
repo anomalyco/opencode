@@ -67,6 +67,7 @@ pub(super) struct IndexStamp {
     projects_hash: u64,
     plugin_pages_hash: u64,
     plugin_entries_hash: u64,
+    unicode_ready: bool,
 }
 
 struct StampRef<'a> {
@@ -83,6 +84,7 @@ struct StampRef<'a> {
     projects_hash: u64,
     plugin_pages_hash: u64,
     plugin_entries_hash: u64,
+    unicode_ready: bool,
 }
 
 impl IndexStamp {
@@ -100,6 +102,7 @@ impl IndexStamp {
             && self.projects_hash == other.projects_hash
             && self.plugin_pages_hash == other.plugin_pages_hash
             && self.plugin_entries_hash == other.plugin_entries_hash
+            && self.unicode_ready == other.unicode_ready
     }
 }
 
@@ -284,6 +287,10 @@ pub(super) fn cached_index_with(s: &dyn SettingsHost, snap: &Snapshot<'_>) -> Ca
     };
     let (plugin_entries_hash, resolved_pages) = hash_plugin_search(s, plugin_search);
 
+    #[cfg(target_arch = "wasm32")]
+    let unicode_ready = opencode_search::has_unicode_ops();
+    #[cfg(not(target_arch = "wasm32"))]
+    let unicode_ready = true;
     let stamp_ref = StampRef {
         locale,
         overrides_ver,
@@ -298,6 +305,7 @@ pub(super) fn cached_index_with(s: &dyn SettingsHost, snap: &Snapshot<'_>) -> Ca
         projects_hash,
         plugin_pages_hash,
         plugin_entries_hash,
+        unicode_ready,
     };
     if catalog_ver != 0
         && let Some(hit) = INDEX_CACHE.with_borrow(|slot| slot.as_ref().filter(|c| c.stamp.matches(&stamp_ref)).cloned())
@@ -336,6 +344,7 @@ pub(super) fn cached_index_with(s: &dyn SettingsHost, snap: &Snapshot<'_>) -> Ca
         projects_hash,
         plugin_pages_hash,
         plugin_entries_hash,
+        unicode_ready,
     };
     let built = CachedIndex { stamp, entries };
     INDEX_CACHE.with_borrow_mut(|slot| *slot = Some(built.clone()));

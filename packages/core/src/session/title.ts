@@ -111,11 +111,14 @@ export const layer = Layer.effect(
           }
           return Effect.void
         }),
-        Effect.catchTag("AI.Error", () =>
-          Effect.sync(() => {
-            failed = true
-          }),
-        ),
+        Effect.catchTag("AI.Error", (error) => {
+          failed = true
+          return Effect.logWarning("session title generation failed", {
+            sessionID: input.session.id,
+            model: input.model.ref,
+            cause: error,
+          })
+        }),
         Effect.onInterrupt(() => recordUsage.pipe(Effect.asVoid)),
       )
       yield* recordUsage

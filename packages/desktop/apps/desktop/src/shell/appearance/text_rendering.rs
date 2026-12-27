@@ -11,8 +11,9 @@
 use rune::machine::Effects;
 use rune::{FontSmoothing, SmoothingSupport, Tx};
 
-pub use opencode_feature_settings::TextRenderer;
+pub use opencode_feature_settings::{HardwareGpu, TextRenderer};
 
+pub(crate) use super::adapter::text_rendering_note_renderer as note_renderer;
 pub use super::adapter::text_rendering_poll as poll;
 use super::host::{self, AppearanceHost};
 
@@ -22,6 +23,10 @@ pub enum Rendering {
     /// Nothing applied yet: the first poll applies the saved choice.
     #[default]
     Unapplied,
+    /// A GPU-only choice is waiting for the window's renderer tier to settle (for example during
+    /// CPU-first boot); draws [`TextRenderer::default_mode`] without logging a fallback or
+    /// overwriting the saved choice.
+    PendingGpu { choice: TextRenderer },
     /// The choice draws as named.
     Applied { choice: TextRenderer, mode: FontSmoothing },
     /// It draws `mode` instead, for `reason`: what the choice falls back to here.
@@ -31,9 +36,10 @@ pub enum Rendering {
 #[derive(Clone, Copy, Debug)]
 pub enum RenderingEvent {
     /// The user picked a choice (Settings, the palette).
-    Pick(TextRenderer),
-    /// A frame, with the saved choice: what this machine can draw may have changed.
-    Poll(TextRenderer),
+    Pick { choice: TextRenderer, hardware_gpu: HardwareGpu },
+    /// A frame, with the saved choice and current GPU readiness: what this window can draw may
+    /// have changed.
+    Poll { choice: TextRenderer, hardware_gpu: HardwareGpu },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -47,17 +53,17 @@ pub enum RenderingEffect {
 impl Rendering {
     pub fn mode(self) -> FontSmoothing {
         match self {
-            Rendering::Unapplied => TextRenderer::default_mode(),
+            Rendering::Unapplied | Rendering::PendingGpu { .. } => TextRenderer::default_mode(),
             Rendering::Applied { mode, .. } | Rendering::FellBack { mode, .. } => mode,
         }
     }
 
     pub fn step(&mut self, event: RenderingEvent) -> Effects<RenderingEffect> {
-        let (choice, picked) = match event {
-            RenderingEvent::Pick(c) => (c, true),
-            RenderingEvent::Poll(c) => (c, false),
+        let (choice, hardware_gpu, picked) = match event {
+            RenderingEvent::Pick { choice, hardware_gpu } => (choice, hardware_gpu, true),
+            RenderingEvent::Poll { choice, hardware_gpu } => (choice, hardware_gpu, false),
         };
-        let next = resolve(choice);
+        let next = resolve(choice, hardware_gpu);
         let changed = next != *self;
         *self = next;
         let mut effects = Effects::none();
@@ -75,8 +81,11 @@ impl Rendering {
     }
 }
 
-fn resolve(choice: TextRenderer) -> Rendering {
-    match (choice.mode(), choice.support()) {
+fn resolve(choice: TextRenderer, hardware_gpu: HardwareGpu) -> Rendering {
+    if choice == TextRenderer::Slug && hardware_gpu == HardwareGpu::Pending {
+        return Rendering::PendingGpu { choice };
+    }
+    match (choice.mode(), choice.support(hardware_gpu)) {
         (Some(mode), SmoothingSupport::Yes) => Rendering::Applied { choice, mode },
         (Some(mode), SmoothingSupport::Fallback(reason)) => Rendering::FellBack { choice, mode, reason },
         (_, SmoothingSupport::No(reason) | SmoothingSupport::Fallback(reason)) => Rendering::FellBack { choice, mode: TextRenderer::default_mode(), reason },
@@ -85,12 +94,14 @@ fn resolve(choice: TextRenderer) -> Rendering {
 }
 
 /// Draws this window's text as Appearance › Text rendering says; Rune redraws only when the
-/// mode changes.
-pub(super) fn poll_host(host: &mut dyn AppearanceHost, tx: &mut Tx) {
+/// mode changes. Returns `true` when the resolved [`Rendering`] state changed.
+pub(super) fn poll_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
     // Every poll comes here: the state is written only when the choice resolves differently.
     let choice = host.settings().text_renderer;
-    if resolve(choice) != host.text_rendering() {
-        let effects = host.text_rendering_mut().step(RenderingEvent::Poll(choice));
+    let hardware_gpu = host.hardware_gpu();
+    let changed = resolve(choice, hardware_gpu) != host.text_rendering();
+    if changed {
+        let effects = host.text_rendering_mut().step(RenderingEvent::Poll { choice, hardware_gpu });
         apply_rendering(host, effects);
     }
     let (mode, name) = match measured() {
@@ -99,6 +110,7 @@ pub(super) fn poll_host(host: &mut dyn AppearanceHost, tx: &mut Tx) {
     };
     host.trace_text_renderer(name);
     tx.set_font_smoothing(mode);
+    changed
 }
 
 /// `--font-smoothing <mode>`, for the launch bench only: the run draws with that mode whatever
@@ -118,9 +130,21 @@ fn measured() -> Option<(FontSmoothing, &'static str)> {
 }
 
 /// Saves Text rendering and says which it is in a toast; [`poll`] redraws with it.
+/// Rejects choices this window cannot draw (such as Slug without a settled hardware GPU) without
+/// persisting them, while leaving any previously saved choice intact across startup.
 pub(super) fn set_text_renderer_host(host: &mut dyn AppearanceHost, r: TextRenderer) {
+    let hardware_gpu = host.hardware_gpu();
+    if let SmoothingSupport::No(reason) = r.support(hardware_gpu) {
+        let text = if reason.is_empty() {
+            r.label().to_owned()
+        } else {
+            [r.label(), " (", reason, ")"].concat()
+        };
+        host.announce_text_renderer(opencode_i18n::t!("rune.textRendering.toast", name = text));
+        return;
+    }
     host::change_settings(host, |s| s.text_renderer = r);
-    let effects = host.text_rendering_mut().step(RenderingEvent::Pick(r));
+    let effects = host.text_rendering_mut().step(RenderingEvent::Pick { choice: r, hardware_gpu });
     apply_rendering(host, effects);
 }
 

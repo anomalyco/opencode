@@ -134,7 +134,7 @@ fn turn_translation() {
                 ),
                 durable_event(
                     "session.text.ended",
-                    json!({ "sessionID": ROOT, "assistantMessageID": "msg_a", "ordinal": 1, "text": "answer" }),
+                    json!({ "sessionID": ROOT, "assistantMessageID": "msg_a", "ordinal": 0, "text": "answer" }),
                 ),
             ]),
             json!({ "updates": [
@@ -196,6 +196,25 @@ fn turn_translation() {
                 { "sessionUpdate": "agent_thought_chunk", "messageId": "msg_a:reasoning:0", "content": { "text": "thi" } },
                 { "sessionUpdate": "agent_thought_chunk", "messageId": "msg_a:reasoning:0", "content": { "text": "nk" } },
                 { "sessionUpdate": "agent_message_chunk", "messageId": "msg_b", "content": { "text": "draft" } },
+            ] }),
+        ),
+        (
+            "streams separate text parts of one message with distinct message IDs",
+            false,
+            live(vec![
+                text_delta(ROOT, "msg_a", "Checking the file.", 0),
+                text_delta(ROOT, "msg_a", " Still checking.", 0),
+                text_delta(ROOT, "msg_a", "Found it.", 1),
+                durable_event(
+                    "session.text.ended",
+                    json!({ "sessionID": ROOT, "assistantMessageID": "msg_a", "ordinal": 1, "text": "Found it. Done." }),
+                ),
+            ]),
+            json!({ "updates": [
+                { "sessionUpdate": "agent_message_chunk", "messageId": "msg_a", "content": { "text": "Checking the file." } },
+                { "sessionUpdate": "agent_message_chunk", "messageId": "msg_a", "content": { "text": " Still checking." } },
+                { "sessionUpdate": "agent_message_chunk", "messageId": "msg_a:text:1", "content": { "text": "Found it." } },
+                { "sessionUpdate": "agent_message_chunk", "messageId": "msg_a:text:1", "content": { "text": " Done." } },
             ] }),
         ),
         (
@@ -800,6 +819,23 @@ fn replay_rows() {
                 { "sessionUpdate": "agent_thought_chunk", "messageId": "msg_a:reasoning:0" },
                 { "sessionUpdate": "agent_message_chunk", "messageId": "msg_a" },
                 { "sessionUpdate": "agent_thought_chunk", "messageId": "msg_a:reasoning:1" },
+            ]),
+        ),
+        (
+            "replays separate text parts with the same message IDs as live text ordinals",
+            false,
+            vec![crate::wire::assistant_message(
+                "msg_a",
+                json!([
+                    { "type": "text", "text": "Checking the file." },
+                    { "type": "reasoning", "text": "think" },
+                    { "type": "text", "text": "Found it." },
+                ]),
+            )],
+            json!([
+                { "sessionUpdate": "agent_message_chunk", "messageId": "msg_a" },
+                { "sessionUpdate": "agent_thought_chunk", "messageId": "msg_a:reasoning:0" },
+                { "sessionUpdate": "agent_message_chunk", "messageId": "msg_a:text:1" },
             ]),
         ),
     ];

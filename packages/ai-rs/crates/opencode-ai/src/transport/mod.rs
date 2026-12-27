@@ -38,8 +38,96 @@ pub(crate) use continuation::ContinuationAttempt;
 pub(crate) use continuation::MemoryContinuation;
 #[cfg(feature = "reqwest-transport")]
 pub use reqwest_transport::ReqwestTransport;
+#[cfg(any(feature = "rustls-ring", feature = "websocket"))]
+pub(crate) use tls::tls_config;
 #[cfg(feature = "websocket")]
 pub use websocket::TungsteniteConnector;
+
+#[cfg(any(feature = "rustls-ring", feature = "websocket"))]
+mod tls {
+    use std::sync::{Arc, LazyLock, OnceLock};
+
+    use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+    use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+    use rustls::{DigitallySignedStruct, SignatureScheme};
+
+    pub(crate) fn tls_config() -> Arc<rustls::ClientConfig> {
+        static CONFIG: LazyLock<Arc<rustls::ClientConfig>> = LazyLock::new(|| {
+            // Match packages/cli-rs: ring avoids CMake/NASM build requirements of aws-lc-sys.
+            #[allow(deprecated)]
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let config = rustls::ClientConfig::builder_with_provider(provider.clone())
+                .with_safe_default_protocol_versions()
+                .expect("ring supports default TLS versions")
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(PlatformVerifier {
+                    provider,
+                    verifier: OnceLock::new(),
+                }))
+                .with_no_client_auth();
+            Arc::new(config)
+        });
+        CONFIG.clone()
+    }
+
+    #[derive(Debug)]
+    struct PlatformVerifier {
+        provider: Arc<rustls::crypto::CryptoProvider>,
+        verifier: OnceLock<Result<rustls_platform_verifier::Verifier, rustls::Error>>,
+    }
+
+    impl PlatformVerifier {
+        fn get(&self) -> Result<&rustls_platform_verifier::Verifier, rustls::Error> {
+            self.verifier
+                .get_or_init(|| rustls_platform_verifier::Verifier::new(self.provider.clone()))
+                .as_ref()
+                .map_err(Clone::clone)
+        }
+    }
+
+    impl ServerCertVerifier for PlatformVerifier {
+        fn verify_server_cert(
+            &self,
+            end_entity: &CertificateDer<'_>,
+            intermediates: &[CertificateDer<'_>],
+            server_name: &ServerName<'_>,
+            ocsp_response: &[u8],
+            now: UnixTime,
+        ) -> Result<ServerCertVerified, rustls::Error> {
+            self.get()?.verify_server_cert(
+                end_entity,
+                intermediates,
+                server_name,
+                ocsp_response,
+                now,
+            )
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            self.get()?.verify_tls12_signature(message, cert, dss)
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            self.get()?.verify_tls13_signature(message, cert, dss)
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            self.provider
+                .signature_verification_algorithms
+                .supported_schemes()
+        }
+    }
+}
 pub(crate) use websocket::{WebSocketChannelDriver, WebSocketChannelExecution};
 pub use websocket::{
     WebSocketEvent, WebSocketEventType, WebSocketFallback, WebSocketHookContext, WebSocketPool,
@@ -282,7 +370,6 @@ impl ExecutedResponse {
             .map(String::as_str)
     }
 
-    #[cfg(any_media_modality)]
     pub fn http_context(&self) -> HttpContext {
         HttpContext {
             url: self.url.clone(),

@@ -39,7 +39,7 @@ pub struct CloudflareWorkersAiImageOptions {
     /// Best-effort deterministic sampling seed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<i64>,
-    /// Completed step responses in execution order.
+    /// Number of diffusion steps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub steps: Option<u32>,
     /// Num steps.
@@ -125,9 +125,7 @@ impl ImageRouteProtocol for CloudflareWorkersAiImagesProtocol {
                 native_overlay.insert(k.clone(), v.clone());
             }
         }
-        if let Some(http_body) = request.http.body_object()? {
-            deep_merge_json(&mut native_overlay, http_body.clone());
-        }
+        request.http.merge_body_into(&mut native_overlay)?;
 
         if !request.model.id().starts_with(MULTIPART_MODEL_PREFIX) {
             if request.images.len() > 1 {

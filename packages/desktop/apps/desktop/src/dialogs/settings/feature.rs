@@ -274,7 +274,10 @@ impl Feature<App> for SettingsFeature {
             "text-rendering.cycle",
             opencode_i18n::key!("rune.textRendering.cycle"),
             crate::commands::order::TEXT_RENDERING_CYCLE,
-            |s, _| s.set_text_renderer(s.settings.text_renderer.cycle()),
+            |s, _| {
+                let next = s.settings.text_renderer.cycle(s.hardware_gpu());
+                s.set_text_renderer(next);
+            },
         ));
         use super::split::{self, SettingsOverlay};
         builder.register_overlay(

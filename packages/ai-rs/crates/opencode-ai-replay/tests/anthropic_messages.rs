@@ -1404,11 +1404,34 @@ async fn maps_finish_reasons_refusal_details_nullable_usage_and_streamed_tools()
     assert_eq!(u.output_tokens, Some(8));
     assert_eq!(u.reasoning_tokens, Some(3));
     assert_eq!(u.total_tokens, Some(15));
+    assert_eq!(u.web_searches, Some(2));
     let nat = &u.native.unwrap()["anthropic"];
     assert_eq!(nat["server_tool_use"]["start_counter"], 2);
     assert_eq!(nat["server_tool_use"]["terminal_counter"], 3);
     assert_eq!(nat["output_tokens_details"]["start_detail"], "preserved");
     assert_eq!(nat["output_tokens_details"]["terminal_detail"], "preserved");
+
+    // web_searches is preserved from message_start when omitted on message_delta
+    let preserved_searches = sse_events(&[
+        json!({
+            "type": "message_start",
+            "message": { "usage": { "input_tokens": 5, "server_tool_use": { "web_search_requests": 3 } } }
+        }),
+        json!({
+            "type": "message_delta",
+            "delta": { "stop_reason": "end_turn" },
+            "usage": { "output_tokens": 8 }
+        }),
+        json!({ "type": "message_stop" }),
+    ]);
+    let (client, _) = client_with_sse(preserved_searches);
+    let u = client
+        .generate(base_request())
+        .await
+        .unwrap()
+        .usage
+        .unwrap();
+    assert_eq!(u.web_searches, Some(3));
 
     // Streamed tool call with raw JSON deltas + orphaned delta ignored + unclosed tool discarded at message_stop
     for (stop_reason, expected_reason, second_delta) in [
@@ -1926,6 +1949,59 @@ async fn compaction_iterations_usage_and_replay_and_malformed_lifecycle() {
     assert_eq!(u.total_tokens, None);
     assert_eq!(u.context_tokens, None);
 
+    let null_iterations = sse_events(&[
+        json!({
+            "type": "message_start",
+            "message": { "usage": { "input_tokens": 2, "output_tokens": 3, "iterations": null } }
+        }),
+        json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" } }),
+        json!({ "type": "message_stop" }),
+    ]);
+    let (client, _) = client_with_sse(null_iterations);
+    let u = client
+        .generate(Request::prompt(model.clone(), "hello"))
+        .await
+        .unwrap()
+        .usage
+        .unwrap();
+    assert_eq!(u.input_tokens, Some(2));
+    assert_eq!(u.output_tokens, Some(3));
+    assert_eq!(u.total_tokens, Some(5));
+    assert_eq!(u.context_tokens, None);
+
+    let top_level_details = sse_events(&[
+        json!({
+            "type": "message_start",
+            "message": {
+                "usage": {
+                    "input_tokens": 10,
+                    "output_tokens": 20,
+                    "output_tokens_details": { "thinking_tokens": 12 },
+                    "server_tool_use": { "web_search_requests": 2 },
+                    "iterations": [
+                        { "type": "compaction", "input_tokens": 4, "output_tokens": 5 },
+                        { "type": "message", "input_tokens": 6, "output_tokens": 15 }
+                    ]
+                }
+            }
+        }),
+        json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" } }),
+        json!({ "type": "message_stop" }),
+    ]);
+    let (client, _) = client_with_sse(top_level_details);
+    let u = client
+        .generate(Request::prompt(model.clone(), "hello"))
+        .await
+        .unwrap()
+        .usage
+        .unwrap();
+    assert_eq!(u.input_tokens, Some(10));
+    assert_eq!(u.output_tokens, Some(20));
+    assert_eq!(u.reasoning_tokens, Some(12));
+    assert_eq!(u.web_searches, Some(2));
+    assert_eq!(u.total_tokens, Some(30));
+    assert_eq!(u.context_tokens, Some(6));
+
     // 3. Successful and failed (null) compaction round-trip + JSON serde round-trip + beta header
     for summary in [Some("Summary of the conversation"), None] {
         let stream_body = sse_events(&[
@@ -2130,12 +2206,17 @@ fn thinking_block_binding_defaults_and_explicit_overrides() {
         );
     }
 
-    // thinking-display-titles-2026-12-01 is emitted only when display is "titles"
+    // thinking-display beta headers are emitted for "titles" and "updates"
     for (id, display, expected) in [
         (
             "claude-opus-5-6",
             "titles",
             "interleaved-thinking-2025-05-14,thinking-binding-controls-2026-08-01,thinking-display-titles-2026-12-01",
+        ),
+        (
+            "claude-opus-5-6",
+            "updates",
+            "interleaved-thinking-2025-05-14,thinking-binding-controls-2026-08-01,thinking-display-updates-2026-08-18",
         ),
         (
             "claude-opus-5-6",
@@ -2146,6 +2227,11 @@ fn thinking_block_binding_defaults_and_explicit_overrides() {
             "claude-opus-4-8",
             "titles",
             "interleaved-thinking-2025-05-14,thinking-display-titles-2026-12-01",
+        ),
+        (
+            "claude-opus-4-8",
+            "updates",
+            "interleaved-thinking-2025-05-14,thinking-display-updates-2026-08-18",
         ),
     ] {
         let compiled = client
@@ -2203,6 +2289,32 @@ fn cache_policy_breakpoints_ttl_cap_and_priority() {
     );
     assert!(sys[4].get("cache_control").is_none());
     assert!(sys[5].get("cache_control").is_none());
+
+    // Top-level cache_control counts against the 4-breakpoint cap (3 inline + 1 top-level)
+    let with_top_level = client
+        .compile_request(
+            &Request::prompt(model.clone(), "hi")
+                .system_parts(["a", "b", "c", "d"].map(|t| SystemPart::new(t).cache(hint.clone())))
+                .provider_options(
+                    AnthropicOptions::new()
+                        .cache_control(anthropic::AnthropicCacheControl::ephemeral()),
+                )
+                .cache(CachePolicy::None),
+        )
+        .unwrap();
+    assert_eq!(
+        with_top_level.body["cache_control"],
+        json!({ "type": "ephemeral" })
+    );
+    let top_sys = with_top_level.body["system"].as_array().unwrap();
+    assert_eq!(
+        top_sys
+            .iter()
+            .filter(|p| p.get("cache_control").is_some())
+            .count(),
+        3
+    );
+    assert!(top_sys[3].get("cache_control").is_none());
 
     // Priority order: tools -> system -> messages
     let priority = client
@@ -2307,6 +2419,80 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
         compiled.http_request.headers["anthropic-beta"]
             .split(',')
             .any(|b| b == "mid-conversation-output-config-2026-07-01")
+    );
+
+    // Resetting effort resolves per-model default, preferring capabilities.reasoning.default
+    for (id, expected) in [
+        ("claude-opus-5", "high"),
+        ("claude-opus-5-5", "medium"),
+        ("claude-opus-5-6", "medium"),
+        ("claude-sonnet-5-5", "high"),
+        ("claude-sonnet-5-6", "medium"),
+        ("claude-haiku-5-5", "medium"),
+        ("claude-fable-5-2", "high"),
+    ] {
+        let reset = client
+            .compile_request(
+                &Request::messages(
+                    anthropic_model(id),
+                    [
+                        Message::user("One."),
+                        Message::effort(Some(ReasoningEffort::Low), None),
+                        Message::user("Two."),
+                        Message::effort(None, Some(ReasoningEffort::Low)),
+                        Message::user("Three."),
+                    ],
+                )
+                .cache(CachePolicy::None),
+            )
+            .unwrap();
+        assert_eq!(
+            reset.body["messages"][3],
+            json!({ "role": "system", "content": [], "output_config": { "effort": expected } }),
+            "model {id}"
+        );
+    }
+
+    let overridden_model = Provider::builder("anthropic")
+        .base_url("https://api.anthropic.test/v1/")
+        .auth(AuthSource::header("x-api-key", "test"))
+        .metadata_key("anthropic")
+        .api(apis::messages())
+        .build()
+        .unwrap()
+        .try_model_with(
+            "claude-opus-5-6",
+            ModelDefinition::default().capabilities(Capabilities {
+                reasoning: Some(opencode_ai::ReasoningCapabilities {
+                    updates: Some(true),
+                    default: Some(opencode_ai::ReasoningDefault {
+                        kind: Some("effort".into()),
+                        value: Some(json!("high")),
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let overridden = client
+        .compile_request(
+            &Request::messages(
+                overridden_model,
+                [
+                    Message::user("One."),
+                    Message::effort(Some(ReasoningEffort::Low), None),
+                    Message::user("Two."),
+                    Message::effort(None, Some(ReasoningEffort::Low)),
+                    Message::user("Three."),
+                ],
+            )
+            .cache(CachePolicy::None),
+        )
+        .unwrap();
+    assert_eq!(
+        overridden.body["messages"][3],
+        json!({ "role": "system", "content": [], "output_config": { "effort": "high" } })
     );
 
     // Walks cache tail breakpoint back past trailing effort marker

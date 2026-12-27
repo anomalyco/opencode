@@ -329,7 +329,7 @@ fn active_dock_stamp(s: &App, pending_stamp: u64) -> Option<ActiveDockStamp> {
                 with_prefixed_key("q-", id, |k| session_view::TimelineHost::code_wrap_row_info(s, k)),
                 session_view::copied::stamp(s),
             );
-            (1u8, id.as_str(), session.as_str(), Some((step, wrap)))
+            (1u8, id.as_str(), session.as_str(), Some((step, wrap, { let subs = rune::spell::system_substitution_prefs(); (subs.smart_period, subs.text_replacement) })))
         }
         opencode_kit::model::Pending::Permission { id, session, .. } => {
             (3u8, id.as_str(), session.as_str(), None)

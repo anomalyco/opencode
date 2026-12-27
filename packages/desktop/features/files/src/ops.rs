@@ -666,6 +666,9 @@ fn open_workspace_file_in_viewer(
     }
     ws.rebuild_tree();
     ws.tree.select(path);
+    if !outside {
+        crate::view::sync_tree_reveal("files-tree", sid, path, origin == OpenOrigin::Elsewhere, ws.tree.contains(path), tx);
+    }
 
     if let Some((start, end)) = lines {
         if let Some(doc) = ws.docs.get_mut(path)

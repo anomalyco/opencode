@@ -680,7 +680,7 @@ impl App {
         self.refresh_recent();
         crate::inbox_model::reset_archived(self);
         crate::reconnect::request_active(self, true);
-        crate::reconnect::request_shared(self);
+        crate::reconnect::request_shared(self, true);
         crate::start_location::cancel_pending_new_session_for_current(self);
         let need_default_dir = (crate::start_location::server_directory(self).is_none()
             || !matches!(*self.route, Route::Session { .. }))
