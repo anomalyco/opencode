@@ -27,6 +27,7 @@ use session_view::images::markdown::MdImagesLoadState;
 use crate::surfaces::split::{ActionOrigin, reload_browser_page, toast_load_failure};
 
 const COPY_SELECTION: &str = "selection-copy";
+const COPY_SELECTION_MARKDOWN: &str = "selection-copy-markdown";
 const COPY_MESSAGE: &str = "message-copy";
 const QUOTE_SELECTION: &str = "selection-quote";
 const PLUGIN_MSG_PREFIX: &str = "plugin-msg:";
@@ -221,6 +222,7 @@ pub fn menu(s: &App, at: &MenuAt) -> Option<Menu> {
     if let Some(selected) = selected.as_deref() {
         menu = menu
             .item(Item::new(COPY_SELECTION, opencode_i18n::t!("ui.message.copy")).icon(&ic::OUTLINE_COPY))
+            .item(Item::new(COPY_SELECTION_MARKDOWN, opencode_i18n::t!("rune.message.copyMarkdown")).icon(&ic::CODE_SLASH))
             .item(Item::new(QUOTE_SELECTION, opencode_i18n::t!("rune.message.quote")).icon(&crate::quote::OUTLINE_QUOTE).enabled(crate::quote::can_quote(s, selected)));
         any = true;
     }
@@ -374,6 +376,21 @@ pub(super) fn show_with(s: &mut App, at: MenuAt, anchor: PopupAnchor, drawn: boo
             COPY_SELECTION => {
                 if let Some(text) = &selected {
                     tx.copy(text.clone());
+                }
+            }
+            COPY_SELECTION_MARKDOWN => {
+                if let Some(text) = &selected {
+                    let copied = at
+                        .session
+                        .as_deref()
+                        .or_else(|| s.active_session_id())
+                        .zip(at.message.as_deref())
+                        .and_then(|(sid, mid)| message_role_and_text(s, sid, mid))
+                        .map_or_else(
+                            || text.clone(),
+                            |(_, raw)| opencode_kit::markdown_selection::extract(&raw, text),
+                        );
+                    tx.copy(copied);
                 }
             }
             COPY_MESSAGE => {

@@ -387,6 +387,7 @@
   "rune.menu.edit.findNext": "Find Next",
   "rune.menu.edit.findPrevious": "Find Previous",
   "rune.menu.file.closeAll": "Close All",
+  "rune.message.copyMarkdown": "Copy as Markdown",
   "rune.message.quote": "Quote",
   "rune.model.details.unsupported": "Not supported",
   "rune.model.favorited": "Favorited",
