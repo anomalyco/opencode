@@ -52,7 +52,7 @@ pub(super) fn dock_request(app: &App) -> Option<(String, String, String)> {
                     .into_iter()
                     .find(|s| !s.trim().is_empty())
                     .or_else(|| resources.first().map(String::as_str).filter(|s| !s.trim().is_empty()));
-                let q = session_view::dock::permission::automation_question(&action);
+                let q = session_view::dock::permission::automation_question(&job, &action);
                 match target {
                     Some(t) => format!("{}: {q}. {t}", job.name),
                     None => format!("{}: {q}", job.name),

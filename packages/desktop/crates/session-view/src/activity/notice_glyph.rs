@@ -58,6 +58,7 @@ impl NoticeGlyph {
                     media_label(description).unwrap_or(Self::Info)
                 }
             }
+            NoticeKind::Event(_) => Self::Info,
             NoticeKind::Text(t) => media_label(t).unwrap_or(Self::Info),
             _ => Self::Info,
         }
@@ -118,7 +119,7 @@ pub(crate) struct NoticeHeading {
 impl NoticeHeading {
     pub(crate) fn new(n: &Notice) -> Option<Self> {
         let (title, style) = match &n.kind {
-            NoticeKind::Text(t) => (first_line(t)?, HeadingStyle::Plain),
+            NoticeKind::Text(t) | NoticeKind::Event(t) => (first_line(t)?, HeadingStyle::Plain),
             NoticeKind::Instructions { .. } => (instructions_updated().into(), HeadingStyle::Plain),
             NoticeKind::Restart => (restart().into(), HeadingStyle::Plain),
             NoticeKind::Job { id, description, script: Some(outcome), .. } => {
@@ -240,7 +241,7 @@ fn tile_plain(p: &Pal, opts: TileOpts, n: &Notice) -> El {
                 notice_row(TileState::Done, left, tiles::right_meta(p, None, None, None)).label(t.as_str())
             }
         }
-        NoticeKind::Text(t) => {
+        NoticeKind::Text(t) | NoticeKind::Event(t) => {
             let left = text(t.as_str()).key("label").font(UI).color(p.muted).truncate_fade().shrink().min_w(0.0);
             notice_row(TileState::Done, left, None).label(t.as_str())
         }
@@ -312,7 +313,7 @@ fn classic_plain(p: &Pal, n: &Notice) -> El {
             ];
             line(true, &said, kids).label(said)
         }
-        NoticeKind::Text(t) | NoticeKind::Job { description: t, script: None, required: false, .. } => {
+        NoticeKind::Text(t) | NoticeKind::Event(t) | NoticeKind::Job { description: t, script: None, required: false, .. } => {
             line(false, t.as_str(), vec![faint_med("label", t.as_str()).help(t.as_str())]).label(t.as_str())
         }
         _ => col(),

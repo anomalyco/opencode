@@ -297,7 +297,7 @@ fn notice_placeholder_label(kind: &NoticeKind) -> Option<&'static str> {
         NoticeKind::Instructions { .. } => Some(opencode_i18n::t!("ui.sessionTimeline.notice.instructionsUpdated")),
         NoticeKind::Restart => Some(opencode_i18n::t!("ui.sessionTimeline.notice.restart")),
         NoticeKind::Job { script: Some(_), .. } => Some(opencode_i18n::t!("ui.timeline.script.title")),
-        NoticeKind::Job { .. } | NoticeKind::Text(_) => Some(""),
+        NoticeKind::Job { .. } | NoticeKind::Text(_) | NoticeKind::Event(_) => Some(""),
         _ => None,
     }
 }

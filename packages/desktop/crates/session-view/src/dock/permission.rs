@@ -8,7 +8,7 @@
 //! (`permission-machine.ts`).
 
 use opencode_i18n::t;
-use opencode_kit::model::{Pending, PermissionAutomation, PermissionInput, capitalize};
+use opencode_kit::model::{AutomationTrigger, Pending, PermissionAutomation, PermissionInput, capitalize};
 use opencode_ui::focus::split_half;
 use rune::{Direction, El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
@@ -370,13 +370,24 @@ fn permission_card_frame(
 }
 
 /// The approval covers future runs of the named automation rather than a single invocation.
-pub fn automation_question(action: &str) -> String {
+pub fn automation_question(automation: &PermissionAutomation, action: &str) -> String {
     let action = action.trim();
+    let event = is_event(automation);
     match action {
-        "" => t!("rune.permission.allowAutomation").to_owned(),
+        "" => allow_label(automation).to_owned(),
+        "read" if event => t!("rune.permission.eventRead").to_owned(),
         "read" => t!("rune.permission.automationRead").to_owned(),
+        _ if event => t!("rune.permission.event", action = action),
         _ => t!("rune.permission.automation", action = action),
     }
+}
+
+fn is_event(automation: &PermissionAutomation) -> bool {
+    matches!(automation.trigger, Some(AutomationTrigger::Event { .. }))
+}
+
+fn allow_label(automation: &PermissionAutomation) -> &'static str {
+    if is_event(automation) { t!("rune.permission.allowEvent") } else { t!("rune.permission.allowAutomation") }
 }
 
 fn question(action: &str, count: usize) -> String {
@@ -461,7 +472,7 @@ fn build_permission_details(
     schedule: Option<String>,
 ) -> (String, Vec<(String, Detail)>, String) {
     let title = match input {
-        _ if automation.is_some() => automation_question(action),
+        _ if let Some(job) = automation => automation_question(job, action),
         Some(PermissionInput::Publish { title, .. }) =>
             t!("rune.permission.publish", title = crate::tools::plain::one_line(title)),
         _ => question(action, resources.len()),
@@ -695,7 +706,7 @@ fn face_inner(s: &dyn face_ops::PermFaceOps, p: &Pal) -> Option<Vec<El>> {
     };
     let deny = answer("perm-deny", t!("ui.permission.deny"), Variant::Neutral, "reject");
     let approve = if !can_save {
-        let label = if automation.is_some() { t!("rune.permission.allowAutomation") } else { t!("ui.permission.allowOnce") };
+        let label = automation.as_deref().map_or_else(|| t!("ui.permission.allowOnce"), allow_label);
         answer("perm-once", label, Variant::Submit, "once")
     } else {
         let main = answer("perm-always", t!("ui.permission.allowAlways"), Variant::Submit, "always");

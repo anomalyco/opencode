@@ -64,6 +64,7 @@ fn notice_memo_ver_ops(s: &dyn ops::NoticeHashOps, t: &Transcript, ctx: &Timelin
         NoticeKind::Restart => (4u8, pt.to_bits()).hash(&mut h),
         NoticeKind::Job { id, description, script: None, required, .. } => (5u8, id.as_str(), description.as_str(), *required, pt.to_bits()).hash(&mut h),
         NoticeKind::Text(body) => (6u8, body.as_str(), pt.to_bits()).hash(&mut h),
+        NoticeKind::Event(body) => (7u8, body.as_str(), pt.to_bits()).hash(&mut h),
         NoticeKind::Finished(_) | NoticeKind::Job { script: Some(_), .. } => return None,
     }
     Some(stamp_cache::hash_content_ver(TAG_NOTICE, h.finish()))

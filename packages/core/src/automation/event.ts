@@ -33,9 +33,9 @@ export const follow = Effect.fnUntraced(function* (trigger: Automation.Event, po
 
 /** Preview the first nonempty top-level string in server-defined event data: description, summary, then title. */
 export function description(name: string, trigger: Automation.Trigger, data?: Message["event"]["data"]) {
-  const label = `Automation "${line(name, 48) || "Unnamed"}"`
-  if (trigger.type !== "event") return label
-  const source = `${label} · ${line(trigger.server, 24)}/${line(trigger.event, 32)}`
+  const title = `"${line(name, 48) || "Unnamed"}"`
+  if (trigger.type !== "event") return `Automation ${title}`
+  const source = `Event ${title} · ${line(trigger.server, 24)}/${line(trigger.event, 32)}`
   const summary = [data?.description, data?.summary, data?.title]
     .map((value) => (typeof value === "string" ? line(value, 80) : ""))
     .find(Boolean)

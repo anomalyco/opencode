@@ -48,10 +48,11 @@ pub fn view<H: AutomationsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El>
 
 #[inline(never)]
 fn view_inner(s: &dyn AutomationsHost, p: &Pal, ops: &dyn DeleteDialogOps) -> Vec<El> {
-    let DeleteModal::Confirm { key, server, id, name } = &s.automations().delete_modal else {
+    let DeleteModal::Confirm { key, server, id, name, event } = &s.automations().delete_modal else {
         return vec![];
     };
     let (key, server, id, name) = (key.clone(), server.clone(), id.clone(), name.clone());
+    let title = if *event { t!("rune.automations.delete.eventTitle") } else { t!("automations.delete.title") };
     let k = &kit(p);
     let cancel = ops
         .wire_cancel(button(t!("common.cancel"), ButtonVariant::Ghost))
@@ -68,7 +69,7 @@ fn view_inner(s: &dyn AutomationsHost, p: &Pal, ops: &dyn DeleteDialogOps) -> Ve
             dialog_card(p, DialogKind::Form)
                 .key("auto-delete-card")
                 .role("dialog")
-                .label_static(t!("automations.delete.title"))
+                .label_static(title)
                 .clip_soft(0.0),
         )
         .child(
@@ -77,7 +78,7 @@ fn view_inner(s: &dyn AutomationsHost, p: &Pal, ops: &dyn DeleteDialogOps) -> Ve
                 .w_full()
                 .padding(16.0)
                 .gap(4.0)
-                .child(text(t!("automations.delete.title")).font(TITLE).color(p.text))
+                .child(text(title).font(TITLE).color(p.text))
                 .child(text(t!("automations.delete.confirm", name = name)).font(BODY).color(p.muted).wrap().w_full()),
         )
         .child(row().key("auto-delete-footer").w_full().padding(16.0).gap(8.0).child(spacer()).child(cancel).child(delete));

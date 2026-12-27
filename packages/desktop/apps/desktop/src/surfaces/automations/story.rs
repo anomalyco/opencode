@@ -160,7 +160,7 @@ fn open(s: &mut App, _play: &mut rune::Play<'_, App>) {
         2 => {
             setup_default(s);
             if let Some(first) = source::entries(s).first() {
-                super::ask_delete(s, first.key.clone(), first.server.clone(), first.row.id.clone(), first.row.name.clone());
+                super::ask_delete(s, first.key.clone(), first.server.clone(), first.row.id.clone(), first.row.name.clone(), matches!(first.row.trigger, AutomationTrigger::Event { .. }));
             }
         }
         3 => setup_long(s),

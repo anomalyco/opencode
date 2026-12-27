@@ -305,7 +305,7 @@ runner.effect("an MCP event wakes an idle session with the full prompt and skips
     const message = yield* f.sessions.message({ sessionID, messageID: id })
     expect(message).toMatchObject({
       type: "synthetic",
-      description: 'Automation "Watch build" · ci/build.changed: Build passed',
+      description: 'Event "Watch build" · ci/build.changed: Build passed',
       metadata: { source: "automation" },
     })
     const requests = yield* model.requests()
@@ -371,7 +371,7 @@ for (const terminal of ["success", "failure"]) {
           delivery: "steer",
           payload: {
             text: `p1 then t2 at ${timestamp}`,
-            description: 'Automation "Watch build" · ci/build.changed',
+            description: 'Event "Watch build" · ci/build.changed',
             metadata: { source: "automation", automation: { trigger: "event", id: info.id, run: 2 } },
           },
         },
@@ -798,6 +798,7 @@ it.effect("does not checkpoint a rejected handoff or commit its terminal state",
         type: "synthetic",
         payload: {
           text: `Automation "Watch build" (${a.id}) paused: Cannot start subagent helper: Permission denied: subagent`,
+          description: 'Event "Watch build" paused',
         },
       },
     ])
@@ -853,7 +854,7 @@ it.effect("validates permission, supported delivery and arguments before creatin
 
 test("automation notices use the first nonempty top-level string and bound every field to one line", () => {
   const label = (data: Record<string, Schema.Json>) => AutomationEvent.description("  Watch\nbuild ", trigger, data)
-  const base = 'Automation "Watch build" · ci/build.changed'
+  const base = 'Event "Watch build" · ci/build.changed'
   expect(label({ description: "  Build\r\n\tready\u2028\u009b\u202e now ", summary: "B", title: "C" })).toBe(
     `${base}: Build ready now`,
   )
@@ -897,7 +898,7 @@ it.effect("plain prompt events stay distinct and quote untrusted fields; an over
       delivery: "steer",
       id: `msg_${a.id}_2`,
       payload: {
-        description: 'Automation "Watch build" · ci/build.changed',
+        description: 'Event "Watch build" · ci/build.changed',
         metadata: {
           source: "automation",
           automation: {

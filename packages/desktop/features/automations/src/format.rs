@@ -407,10 +407,10 @@ pub fn instant_input(at_ms: i64) -> String {
 
 /// Tooltip rows for an instant rendered in the system's local time so the displayed text and
 /// tooltip never contradict each other while still showing the automation's configured zone.
-pub fn instant_zone_tooltip(at_ms: i64, tz: &str) -> (String, Option<String>) {
+pub fn instant_zone_tooltip(at_ms: i64, row: &AutomationInfo) -> (String, Option<String>) {
     let local = rune::LocalTime::at(at_ms);
     let offset = date::zone(local.offset);
-    let tz = tz.trim();
+    let tz = row.tz.trim();
     let local_name = local_tz_name();
 
     if tz.is_empty() {
@@ -438,7 +438,8 @@ pub fn instant_zone_tooltip(at_ms: i64, tz: &str) -> (String, Option<String>) {
         Some(name) => ["Local · ", name, " (", offset.as_str(), ")"].concat(),
         None => ["Local (", offset.as_str(), ")"].concat(),
     };
-    (local_row, Some(["Automation · ", tz].concat()))
+    let owner = if matches!(row.trigger, AutomationTrigger::Event { .. }) { "Event · " } else { "Automation · " };
+    (local_row, Some([owner, tz].concat()))
 }
 
 fn reference_ms(row: &AutomationInfo) -> i64 {

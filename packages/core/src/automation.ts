@@ -524,7 +524,7 @@ const layer = Layer.effect(
         .synthetic({
           sessionID: paused.sessionID,
           text: pauseNotice(paused, reason),
-          description: `Automation "${paused.name}" paused`,
+          description: `${paused.schedule._tag === "Watch" ? "Event" : "Automation"} "${paused.name}" paused`,
           metadata: { automation: { id: paused.id, name: paused.name } },
         })
         .pipe(
