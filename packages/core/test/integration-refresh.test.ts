@@ -113,6 +113,15 @@ it.effect("bounds a stuck integration refresh and allows a later attempt", () =>
           Effect.succeed(Credential.OAuth.make({ ...value, access: "new", expires: Number.MAX_SAFE_INTEGER })),
       }),
     )
+    // The stuck refresh stays locked for 5 minutes so a late rotated token is not lost. Join it just before that
+    // bound so the final resolve runs only after the lock is released.
+    yield* TestClock.adjust("260 seconds")
+    const waiting = yield* services.a.connection
+      .resolve(connection)
+      .pipe(Effect.flip, Effect.forkScoped({ startImmediately: true }))
+    yield* Effect.yieldNow
+    yield* TestClock.adjust("15 seconds")
+    expect(yield* Fiber.join(waiting)).toBeInstanceOf(Integration.AuthorizationError)
     expect(yield* services.a.connection.resolve(connection)).toMatchObject({ access: "new" })
   }),
 )

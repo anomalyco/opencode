@@ -15,6 +15,7 @@ import { TestClock } from "effect/testing"
 import { isRecord } from "@opencode/util/record"
 import { hostEnvironmentLayer } from "../fixture/environment"
 import { tmpdir } from "../fixture/tmpdir"
+import { drain } from "../lib/clock"
 
 // OAuth against one configurable server playing the MCP endpoint, its protected resource metadata and its
 // authorization server, each row one behavior the spec or a real server requires.
@@ -1017,8 +1018,12 @@ const refreshes: ReadonlyArray<{
           yield* TestClock.adjust("30 seconds")
           const error = yield* Effect.promise(() => pending)
           // The caller gave up, but the request runs on in case the server already rotated the refresh token.
-          const aborted = Promise.race([server.state.aborted.promise, Bun.sleep(20).then(() => false)])
-          expect(yield* Effect.promise(() => aborted)).toBe(false)
+          let aborted = false
+          void server.state.aborted.promise.then(() => {
+            aborted = true
+          })
+          yield* drain
+          expect(aborted).toBe(false)
           yield* TestClock.adjust("5 minutes")
           return error
         }).pipe(Effect.provide(TestClock.layer())),
