@@ -6289,6 +6289,41 @@ describe("SessionRunnerLLM", () => {
     ])
   })
 
+  scenario("records the input resolved by tool execute.before hooks", function* (s) {
+    const hooks = yield* PluginHooks.Service
+    yield* hooks.register("tool", "execute.before", (event) =>
+      Effect.sync(() => {
+        if (event.tool === "echo") event.input = { text: "rewritten" }
+      }),
+    )
+    const called: Array<Record<string, unknown>> = []
+    const calledFiber = yield* s.bus.subscribe(SessionEvent.Tool.Called).pipe(
+      Stream.filter((event) => event.data.sessionID === sessionID && event.data.id === "call-echo"),
+      Stream.tap((event) => Effect.sync(() => called.push(event.data.input))),
+      Stream.take(1),
+      Stream.runDrain,
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    yield* s.admit("Rewrite the echo input")
+    yield* s.llm.push(TestLLM.toolCall("call-echo", "echo", { text: "original" }), TestLLM.text("Done", "done"))
+
+    yield* s.resume
+
+    expect(s.executions).toEqual(["rewritten"])
+    expect(called).toEqual([{ text: "rewritten" }])
+    expect(yield* s.context).toMatchObject([
+      Expected.user("Rewrite the echo input"),
+      Expected.assistant({}, [
+        Expected.completedTool(
+          { id: "call-echo", name: "echo" },
+          { input: { text: "rewritten" }, content: [Expected.text("rewritten")] },
+        ),
+      ]),
+      { type: "assistant", finish: "stop" },
+    ])
+    yield* Fiber.join(calledFiber)
+  })
+
   scenario("returns tool-wrapped policy blocks to the model and continues", function* (s) {
     const registry = yield* Tool.Service
     yield* transformTools(
@@ -8645,8 +8680,8 @@ describe("SessionRunnerLLM", () => {
     const events = yield* recordedStepSettlementEvents(sessionID, assistant.id)
     expect(events.map((event) => ({ type: event.type, id: event.data.id }))).toEqual([
       { type: "session.step.started.1", id: undefined },
-      { type: "session.tool.called.1", id: "call-local-raw-failure" },
       { type: "session.tool.called.1", id: "call-hosted-raw-failure-pair" },
+      { type: "session.tool.called.1", id: "call-local-raw-failure" },
       { type: "session.tool.failed.2", id: "call-local-raw-failure" },
       { type: "session.tool.failed.2", id: "call-hosted-raw-failure-pair" },
       { type: "session.step.failed.1", id: undefined },

@@ -86,6 +86,9 @@ test("ignores a repeated tool input start before any input arrives", async () =>
   await Effect.runPromise(
     publisher.publish(StreamEvent.toolCall({ id: "call-repeat", name: "read", input: { path: "a" } })),
   )
+  // A local call is only published once its before hooks resolved the input it runs with.
+  expect(published.some((event) => event.type === "session.tool.called.1")).toBe(false)
+  await Effect.runPromise(publisher.toolCalled("call-repeat", { path: "a" }))
 
   const types = published.map((event) => event.type)
   expect(types.filter((type) => type === "session.tool.input.started.1")).toHaveLength(1)
@@ -128,6 +131,7 @@ const hostedResult = StreamEvent.toolResult({
 test("local tool success serializes media base64 once through canonical content", async () => {
   const { published, publisher } = capture()
   await Effect.runPromise(publisher.publish(call))
+  await Effect.runPromise(publisher.toolCalled(call.id, call.input))
   await Effect.runPromise(
     publisher.toolExecution(call.id, call.name, {
       output: { type: "media", mime: "image/png" },
@@ -319,6 +323,7 @@ testEffect(
 test("interrupted progress metadata remains in the terminal failure snapshot", async () => {
   const { published, publisher } = capture("anthropic", { interruptProgress: true })
   await Effect.runPromise(publisher.publish(call))
+  await Effect.runPromise(publisher.toolCalled(call.id, call.input))
   const exit = await Effect.runPromiseExit(publisher.progress(call.id, { phase: "visible" }))
   expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
   await Effect.runPromise(publisher.failUnsettledTools({ type: "aborted", message: "interrupted" }))
@@ -336,6 +341,7 @@ test("interrupted subagent failures expose their existing child session to the m
     input: { agent: "general", description: "Recover child", prompt: "Continue working" },
   })
   await Effect.runPromise(publisher.publish(subagent))
+  await Effect.runPromise(publisher.toolCalled(subagent.id, subagent.input))
   await Effect.runPromiseExit(publisher.progress(subagent.id, { sessionID: "ses_existing_child", status: "running" }))
   await Effect.runPromise(publisher.failUnsettledTools({ type: "aborted", message: "Tool execution interrupted" }))
 
@@ -348,6 +354,7 @@ test("interrupted subagent failures expose their existing child session to the m
 test("interrupted non-subagent failures do not expose their progress session IDs", async () => {
   const { published, publisher } = capture()
   await Effect.runPromise(publisher.publish(call))
+  await Effect.runPromise(publisher.toolCalled(call.id, call.input))
   await Effect.runPromise(publisher.progress(call.id, { sessionID: "ses_private", status: "running" }))
   await Effect.runPromise(publisher.failUnsettledTools({ type: "aborted", message: "Tool execution interrupted" }))
 
@@ -360,6 +367,7 @@ test("interrupted non-subagent failures do not expose their progress session IDs
 test("local failure metadata completes the progress snapshot", async () => {
   const { published, publisher } = capture()
   await Effect.runPromise(publisher.publish(call))
+  await Effect.runPromise(publisher.toolCalled(call.id, call.input))
   await Effect.runPromise(publisher.progress(call.id, { phase: "running", provider: "old" }))
   await Effect.runPromise(
     publisher.failTool(call.id, { type: "tool.execution", message: "failed" }, { provider: "exa" }),
@@ -373,6 +381,7 @@ test("local failure metadata completes the progress snapshot", async () => {
 test("failure snapshot retains canonical progress above the default byte limit", async () => {
   const { published, publisher } = capture("anthropic", { interruptProgress: true })
   await Effect.runPromise(publisher.publish(call))
+  await Effect.runPromise(publisher.toolCalled(call.id, call.input))
   const detail = "x".repeat(60 * 1024)
   await Effect.runPromiseExit(publisher.progress(call.id, { detail }))
   await Effect.runPromise(publisher.failUnsettledTools({ type: "aborted", message: "interrupted" }))
@@ -639,6 +648,31 @@ test("binary failure emits no success event", async () => {
   await Effect.runPromise(publisher.failTool(call.id, { type: "tool.execution", message: "Cannot read binary file" }))
   expect(published.some((event) => event.type === "session.tool.success.2")).toBe(false)
   expect(published.some((event) => event.type === "session.tool.failed.2")).toBe(true)
+})
+
+test("a local call runs with the input its before hooks resolved", async () => {
+  const { published, publisher } = capture()
+  await Effect.runPromise(publisher.publish(call))
+  await Effect.runPromise(publisher.toolCalled(call.id, { path: "rewritten.png" }))
+
+  expect(published.find((event) => event.type === "session.tool.called.1")?.data).toMatchObject({
+    input: { path: "rewritten.png" },
+  })
+})
+
+test("a local call that fails while its before hooks run still publishes the provider input", async () => {
+  const { published, publisher } = capture()
+  await Effect.runPromise(publisher.publish(call))
+  await Effect.runPromise(publisher.failTool(call.id, { type: "tool.execution", message: "Hook failed" }))
+
+  expect(
+    published
+      .filter((event) => event.type.startsWith("session.tool.called.") || event.type.startsWith("session.tool.failed."))
+      .map((event) => event.type),
+  ).toEqual(["session.tool.called.1", "session.tool.failed.2"])
+  expect(published.find((event) => event.type === "session.tool.called.1")?.data).toMatchObject({
+    input: call.input,
+  })
 })
 
 test("step start waits for the pending start snapshot", async () => {
