@@ -593,7 +593,7 @@ impl App {
             if let Some(handle) = close::handle(&self.window.id) {
                 match token.filter(|t| !t.is_empty()) {
                     Some(token) => handle.activate(token),
-                    None if !revealed => handle.focus(),
+                    None if !revealed => handle.open(),
                     None => {}
                 }
             }
