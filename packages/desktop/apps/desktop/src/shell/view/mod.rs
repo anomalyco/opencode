@@ -120,7 +120,7 @@ pub(crate) fn active_zoom(user_zoom: f32) -> f32 {
 /// points over the zoom at its scale times the zoom (`Cx::zoom`), as Chromium folds a page zoom
 /// into the device scale, so every size, border, icon and motion is the zoomed one.
 pub fn app(s: &App, cx: &mut Cx<App>) -> El {
-    s.bump_view_runs();
+    s.bump_view_runs(); crate::plugin_host::ui::panel_scroll::note_media_scroll_commit(s);
     s.set_active_renderer(cx.renderer_kind());
     s.set_render_tier(cx.render_tier());
     rune::Tracked::untracked(&s.plugins).shared.images.borrow().sync_frame(s.view_runs());
@@ -165,7 +165,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     };
     let narrow = measured && s.fixture_run.stage.is_none();
     if was_narrow != narrow {
-        composer::note_editor_scroll_narrow_flip(s);
+        composer::note_editor_scroll_narrow_flip(s); crate::plugin_host::ui::panel_scroll::note_media_scroll_narrow_flip(s);
         let reading = narrow.then(|| s.active_session_id()).flatten()
             .filter(|id| !s.timeline_fx.ends.due(id) && s.displayed_session(id) == Some(*id) && !s.settings_open())
             .and_then(|id| s.timeline_fx.ends.recall.place(id).map(|(key, y)| (id.to_owned(), key, y)));
@@ -292,10 +292,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         })
         .on_key_up(|s: &mut App, ev, tx| crate::dictation::key_up(s, ev, tx))
         .on_paste_content(|s: &mut App, content, tx| {
-            if crate::terminal::paste_focused_terminal(s, content, tx) {
-                return;
-            }
-            crate::type_to_compose::paste_content(s, content, tx);
+            if !crate::terminal::paste_focused_terminal(s, content, tx) { crate::type_to_compose::paste_content(s, content, tx); }
         })
         .on_window_focus(|s: &mut App, focused, tx| {
             let epoch_before = rune::tracked::current_mutation_epoch();
