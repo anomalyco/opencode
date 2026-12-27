@@ -113,7 +113,10 @@ pub(crate) fn notify_updater_state_changed(app: &mut App, tx: &mut Tx) {
 }
 
 fn dialog_key_for(overlay_id: &str, app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.key != rune::Key::Escape || app.plugins.dialog.is_none() {
+    if ev.key != rune::Key::Escape
+        || app.plugins.dialog.is_none()
+        || rune::Tracked::untracked(&app.composer_ext.attach.store).viewing.is_some()
+    {
         return false;
     }
     if app.kernel.overlays.top().is_some_and(|top| top.id != overlay_id) {

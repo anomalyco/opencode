@@ -292,7 +292,7 @@ pub fn build() -> Kernel<App> {
     crate::model_picker::register_overlay(&mut b);
     b.register_overlay(
         pal_overlay!("overlay.diagram", layer::MEDIA_LIGHTBOX, |s, p, cx| crate::diagram::view(s, &p, cx))
-            .with_is_open(|s| rune::Tracked::untracked(&s.timeline_fx.diagram).is_open()).above("overlay.attachments.viewer")
+            .with_is_open(|s| rune::Tracked::untracked(&s.timeline_fx.diagram).is_open())
             .with_key(crate::diagram::key)
             .after_key("overlay.tool_details"),
     );
