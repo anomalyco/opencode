@@ -1202,7 +1202,7 @@ describe("Code Mode opencode:// fetch", () => {
     expect(sent).toHaveLength(1)
   })
 
-  test("accepts only opencode:///api/... URLs, reports a disabled API, and fails without one", async () => {
+  test("accepts only opencode:///api/... URLs and fails when the API is unavailable", async () => {
     const run = (code: string, api?: Context.Context<CodeModeTool.Api>) =>
       Effect.runPromise(createCodeMode(new Map(), allowAll, undefined, api).execute({ code }, context)).then(
         (result) => result.output.output,
@@ -1212,10 +1212,10 @@ describe("Code Mode opencode:// fetch", () => {
       expect(await run(`try { await fetch(${JSON.stringify(url)}) } catch (e) { return e.message }`, never)).toContain(
         "use opencode:///api/...",
       )
-    const disabled = Context.add(never, CodeModeApi.Service, CodeModeApi.disabled)
-    expect(await run(`try { await fetch("opencode:///api/info") } catch (e) { return e.message }`, disabled)).toContain(
-      "OPENCODE_FLAGS=opencode_api",
-    )
+    const unavailable = Context.add(never, CodeModeApi.Service, CodeModeApi.unavailable)
+    expect(
+      await run(`try { await fetch("opencode:///api/info") } catch (e) { return e.message }`, unavailable),
+    ).toContain("opencode:// URLs are unavailable")
     expect(await run(`try { await fetch("opencode:///api/info") } catch (e) { return e.message }`)).toContain(
       "opencode:// URLs are unavailable",
     )

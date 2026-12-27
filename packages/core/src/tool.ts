@@ -103,7 +103,7 @@ export interface SnapshotOptions {
   readonly mode?: CodeModeTool.Mode
   /** The session's Location and file services, which full Code Mode's `Bun` global acts through. */
   readonly services?: Context.Context<CodeModeTool.Services>
-  /** What `opencode://` fetch sends requests through; see the `opencode_api` flag. */
+  /** What `opencode://` fetch sends requests through; gated by the `opencode_api` permission. */
   readonly api?: Context.Context<CodeModeTool.Api>
   /** What runs Code Mode's agent() and llm() with `mode.agents`. */
   readonly agents?: CodeModeAgents.Interface

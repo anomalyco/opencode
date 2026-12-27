@@ -449,13 +449,13 @@ describe("fetch opencode:// URLs", () => {
     const permission = permissionService({ assert: () => Effect.sync(() => void (asked += 1)) })
     const spy = spyOn(CodeModeBun, "body")
     try {
-      for (const api of [undefined, CodeModeApi.unavailable, CodeModeApi.disabled]) {
+      for (const api of [undefined, CodeModeApi.unavailable]) {
         const outcome = (await run(caught(`await fetch("opencode:///api/session", { method: "POST", body: "{}" })`), {
           permission,
           api,
         })) as { ok: boolean; message?: string }
         expect(outcome.ok).toBe(false)
-        expect(outcome.message).toContain(api === CodeModeApi.disabled ? "OPENCODE_FLAGS=opencode_api" : "unavailable")
+        expect(outcome.message).toContain("unavailable")
       }
       expect(asked).toBe(0)
       expect(spy).not.toHaveBeenCalled()
