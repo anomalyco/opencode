@@ -28,6 +28,13 @@ export function useRichMedia() {
   return () => flagEnabled("rich_media", config.data.experimental, app.channel)
 }
 
+/** Reactive accessor for the `step_undo` feature flag. */
+export function useStepUndo() {
+  const config = useConfig()
+  const app = useTuiApp()
+  return () => flagEnabled("step_undo", config.data.experimental, app.channel)
+}
+
 /**
  * Whether the transcript shows the files tools return: with rich media unless `session.image_preview` is false, and
  * otherwise only when it is true.

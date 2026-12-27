@@ -178,6 +178,10 @@ export const Info = Schema.Struct({
       grouping: Schema.optional(Schema.Literals(["auto", "none"])).annotate({
         description: "Group related transcript items automatically or render each item separately",
       }),
+      steps: Schema.optional(Schema.Literals(["auto", "always", "off"])).annotate({
+        description:
+          "Mark each model inference step in the transcript: 'auto' marks a turn that took more than one step, 'always' marks every step, 'off' marks none",
+      }),
       verbosity: Schema.optional(Schema.Literals(["low", "medium", "high"])).annotate({
         description:
           "Transcript detail level: low summarizes each run of tools and thoughts, high opens exploration and instruction groups",

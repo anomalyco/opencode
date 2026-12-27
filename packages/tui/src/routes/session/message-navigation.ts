@@ -23,6 +23,11 @@ export function findMessageBoundary(input: {
   viewportY: number
   currentID?: string
   userOnly?: boolean
+  /**
+   * Stop on every inference step instead of on prompts and visible assistant text. A step that only
+   * called tools is a rollback target like any other, so step navigation has to reach it.
+   */
+  stepOnly?: boolean
 }) {
   const messages = new Map(input.messages.map((message) => [message.id, message]))
   const visible = input.children
@@ -31,11 +36,13 @@ export function findMessageBoundary(input: {
       const message = messages.get(child.id)
       if (!message) return []
       if (message.type === "user" && message.text.trim()) {
+        if (input.stepOnly) return []
         const y = input.scrollTop + child.y - input.viewportY
         return [{ id: child.id, y, top: y }]
       }
       if (input.userOnly || message.type !== "assistant") return []
-      if (!message.content.some((content) => content.type === "text" && content.text.trim())) return []
+      if (!input.stepOnly && !message.content.some((content) => content.type === "text" && content.text.trim()))
+        return []
       const y = input.scrollTop + child.y - input.viewportY
       return [{ id: child.id, y, top: Math.max(0, y - 1) }]
     })
