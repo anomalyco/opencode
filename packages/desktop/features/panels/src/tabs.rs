@@ -185,7 +185,11 @@ pub fn rebalance_split_pane(tabs: &mut SessionTabs) -> bool {
         .is_some_and(|k| session_tab_pane(tabs, k) == SessionPane::Side && tabs.all.iter().any(|t| t == k));
     if let Some(split_sel) = tabs.selected.remove(&SessionPane::Split) {
         if !side_sel_valid {
-            tabs.selected.insert(SessionPane::Side, split_sel);
+            if session_tab_pane(tabs, &split_sel) == SessionPane::Side && tabs.all.iter().any(|t| t == &split_sel) {
+                tabs.selected.insert(SessionPane::Side, split_sel);
+            } else {
+                tabs.selected.remove(&SessionPane::Side);
+            }
         }
         changed = true;
     } else if !side_sel_valid && tabs.selected.remove(&SessionPane::Side).is_some() {

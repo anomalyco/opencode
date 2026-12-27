@@ -238,7 +238,7 @@ pub fn poll_panels_deferred(
                                     &panels,
                                 );
                             }
-                            crate::state::promote_empty_split_panes(host.side_mut(), &sid);
+                            crate::state::promote_empty_split_panes(host.side_mut(), &sid, true);
                             if let Some(left) = left {
                                 changed |= shut_side_region_left_empty(host, &sid, left, tx);
                             }

@@ -20,7 +20,7 @@ pub use close::{close_side_tab, close_side_tab_for_session, reopen_closed_side_t
 pub(crate) use close::shut_side_region_left_empty;
 pub use place::{open_side_tab, open_side_tab_for_session, show_side_tab};
 
-pub(crate) fn promote_empty_split_panes(side: &mut SideState, sid: &str) {
+pub(crate) fn promote_empty_split_panes(side: &mut SideState, sid: &str, is_foreground: bool) {
     let has_split = side.sessions.get(sid).is_some_and(|st| {
         st.tab_state
             .tabs
@@ -35,6 +35,9 @@ pub(crate) fn promote_empty_split_panes(side: &mut SideState, sid: &str) {
         if n.session_id == sid && n.pane == SessionPane::Split {
             n.pane = SessionPane::Side;
         }
+    }
+    if !is_foreground {
+        return;
     }
     if let Some(chosen) = side.chosen_new_tab.remove(&SessionPane::Split) {
         side.chosen_new_tab.entry(SessionPane::Side).or_insert(chosen);
@@ -603,7 +606,7 @@ pub fn move_side_tab(host: &mut dyn PanelsHost, key: &str, pane: SessionPane, be
             }
             actual
         });
-        promote_empty_split_panes(side, &sid);
+        promote_empty_split_panes(side, &sid, true);
         if actual_pane != SessionPane::Bottom {
             set_side_open(side, shared, &sid, true);
         }
