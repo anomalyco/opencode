@@ -611,6 +611,9 @@ impl ComposerHost for App {
         super::splits::editor_viewport(viewport)
     }
     fn composer_on_change(&mut self, tx: &mut Tx) {
+        if opencode_ui::style::touch_controls() && crate::popup::field_menu_open(self) {
+            crate::popup::dismiss(self, tx);
+        }
         // A commit can arrive before the sequence's focus poll ever sees the preedit.
         if tx.input_cause() == Some(rune::InputCause::ImeCommit) {
             crate::key_sequence::cancel(self, tx);

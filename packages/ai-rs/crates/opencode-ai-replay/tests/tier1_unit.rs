@@ -24,11 +24,12 @@ use opencode_ai::providers::{
 };
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, CacheHint, CacheMessagesPolicy,
-    CachePolicy, CachePolicyObject, Client, FinishReason, HttpOptions, HttpRequest, HttpResponse,
-    MediaAsset, MediaPart, Message, ModelDefinition, NativeMetadata, ProviderProblem,
-    ReasoningPart, Request, StreamEvent, SystemPart, TextPart, TimeoutConfig, ToolCallPart,
-    ToolChoice, ToolDefinition, ToolEntry, ToolNamespace, ToolResultContentPart, ToolResultPart,
-    ToolResultValue, Transport, TransportError, UserContentPart,
+    CachePolicy, CachePolicyObject, Capabilities, Client, FinishReason, HttpOptions, HttpRequest,
+    HttpResponse, MediaAsset, MediaPart, Message, ModelDefinition, NativeMetadata, ProviderProblem,
+    ReasoningCapabilities, ReasoningPart, Request, StreamEvent, SystemPart, TextPart,
+    TimeoutConfig, ToolCallPart, ToolChoice, ToolDefinition, ToolEntry, ToolNamespace,
+    ToolResultContentPart, ToolResultPart, ToolResultValue, Transport, TransportError,
+    UserContentPart,
 };
 use serde_json::{Map, Value, json};
 
@@ -314,6 +315,69 @@ fn groq_replays_reasoning_only_when_present_and_omits_format_for_gpt_oss() {
         assert!(!c.body.contains_key("reasoning_format"));
         assert!(!c.body.contains_key("include_reasoning"));
     }
+}
+
+#[test]
+fn groq_omits_reasoning_format_for_non_reasoning_models() {
+    let provider = groq::Groq::from_env().api_key("fixture");
+    for id in [
+        "allam-2-7b",
+        "meta-llama/llama-prompt-guard-2-22m",
+        "meta-llama/llama-prompt-guard-2-86m",
+    ] {
+        let compiled = compiler()
+            .compile_request(&Request::prompt(provider.model(id), "Hello"))
+            .unwrap();
+        assert!(
+            !compiled.body.contains_key("reasoning_format"),
+            "unexpected reasoning_format for {id}"
+        );
+    }
+
+    let unsupported = provider
+        .model_with(
+            "llama-3.3-70b-versatile",
+            ModelDefinition::default().capabilities(Capabilities {
+                reasoning: Some(ReasoningCapabilities {
+                    supported: Some(false),
+                    ..ReasoningCapabilities::default()
+                }),
+                ..Capabilities::default()
+            }),
+        )
+        .unwrap();
+    let compiled = compiler()
+        .compile_request(&Request::prompt(unsupported, "Hello"))
+        .unwrap();
+    assert!(!compiled.body.contains_key("reasoning_format"));
+
+    let supported = provider
+        .model_with(
+            "allam-2-7b",
+            ModelDefinition::default().capabilities(Capabilities {
+                reasoning: Some(ReasoningCapabilities {
+                    supported: Some(true),
+                    ..ReasoningCapabilities::default()
+                }),
+                ..Capabilities::default()
+            }),
+        )
+        .unwrap();
+    let compiled = compiler()
+        .compile_request(&Request::prompt(supported, "Hello"))
+        .unwrap();
+    assert_eq!(
+        compiled.body.get("reasoning_format"),
+        Some(&json!("parsed"))
+    );
+
+    let standalone = compiler()
+        .compile_request(&Request::prompt(provider.model("qwen/qwen3-32b"), "Hello"))
+        .unwrap();
+    assert_eq!(
+        standalone.body.get("reasoning_format"),
+        Some(&json!("parsed"))
+    );
 }
 
 #[test]

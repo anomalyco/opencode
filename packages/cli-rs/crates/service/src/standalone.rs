@@ -16,6 +16,9 @@ use crate::stop::{self, Signal};
 /// How long `shutdown` waits after SIGTERM before SIGKILL (`forceKillAfter`).
 const FORCE_KILL_AFTER: Duration = Duration::from_secs(3);
 
+/// How long `start` waits for the server's ready line before giving up (`readyTimeout`).
+const READY_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// A running standalone server. Dropping it ends the lease and sends SIGTERM.
 #[derive(Debug)]
 pub struct Server {
@@ -71,12 +74,20 @@ pub async fn start(command: &[OsString], cwd: &Path, print_logs: bool) -> Result
     let pid = child.id().unwrap_or_default();
     let lease = child.stdin.take();
     let mut lines = BufReader::new(child.stdout.take().expect("stdout is piped")).lines();
-    let ready = lines.next_line().await.ok().flatten();
+    let mut server = Server { endpoint: Endpoint::new(String::new(), Some(password)), pid, child, lease };
+    // A child that stalls without exiting would otherwise leave the caller waiting forever.
+    let ready = tokio::time::timeout(READY_TIMEOUT, lines.next_line()).await;
     // Keep draining stdout after readiness so later server writes cannot hit EPIPE.
     tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-    let mut server = Server { endpoint: Endpoint::new(String::new(), Some(password)), pid, child, lease };
+    let Ok(ready) = ready else {
+        server.shutdown().await;
+        return Err(Error(
+            "Standalone server did not report readiness within 1m; set OPENCODE_PRINT_LOGS=1 to see its logs"
+                .to_owned(),
+        ));
+    };
     // An early return drops `server`, which ends the lease and stops the child.
-    let Some(ready) = ready else {
+    let Some(ready) = ready.ok().flatten() else {
         return Err(Error("Standalone server exited before reporting readiness".to_owned()));
     };
     server.endpoint.url = serde_json::from_str::<serde_json::Value>(&ready)

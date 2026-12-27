@@ -23,7 +23,7 @@ use super::host::{
     PluginLifecycleHost, PluginLifecycleVmHost, StartInputs, VmOptU64, VmQuery as VQ,
     VmRoAction as VR,
 };
-use super::{drive_host, reap, restart_later, sync};
+use super::{drive_host_inner, reap, restart_later, sync};
 use crate::App;
 
 /// [`LifeEffect::Start`]: plugin `i`'s stores, `.psbcpack` (on `wasm32`), lazy `psychoscript`
@@ -240,7 +240,8 @@ fn start_loaded_host(host: &mut dyn PluginLifecycleVmHost, i: usize) {
             error.unwrap_or_else(|| "its setup contributed nothing".to_owned()),
         ),
     };
-    drive_host(host.as_lifecycle_mut(), i, event);
+    let will_retry = spawned.timed_out && host.restarts().can_restart(&id);
+    drive_host_inner(host.as_lifecycle_mut(), i, event, !will_retry);
     if let Some(started_vm) = keep_vm
         && host.vm_opt_u64(VmOptU64::ScriptVmId(i)) != Some(started_vm)
     {
