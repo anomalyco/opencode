@@ -650,6 +650,104 @@ describe("acp edit previews over the wire", () => {
     expect(acp.permissions[4]?.toolCall).not.toHaveProperty("name")
     expect(decisions(acp)).toHaveLength(8)
   })
+
+  test("does not read a file outside the workspace for an external directory ask", async () => {
+    await using dir = await tmpdir()
+    await using outside = await tmpdir()
+    const secret = path.join(outside.path, "secret.txt")
+    await fs.writeFile(secret, "secret\n")
+    const patchText = ["*** Begin Patch", `*** Delete File: ${secret}`, "*** End Patch"].join("\n")
+    await using acp = await startWire({
+      onPrompt: ({ sessionID, id }) =>
+        turn(
+          sessionID,
+          id,
+          toolStarted(sessionID, "call_patch", "patch"),
+          toolCalled(sessionID, "call_patch", { patchText }),
+          permissionAsked(sessionID, "perm_external", {
+            action: "external_directory",
+            metadata: { filepath: secret, parentDir: outside.path },
+            source: { type: "tool", messageID: "msg_external", id: "call_patch" },
+          }),
+        ),
+      permission: () => ({ outcome: { outcome: "selected", optionId: "reject" } }),
+    })
+    await acp.initialize()
+    const session = await acp.newSession(dir.path)
+
+    await acp.prompt(session.sessionId, "hello")
+
+    expect(acp.permissions).toHaveLength(1)
+    expect(acp.permissions[0]?.toolCall).toMatchObject({ title: secret, locations: [{ path: secret }] })
+    expect(acp.permissions[0]?.toolCall.content).toBeUndefined()
+    expect(JSON.stringify(acp.permissions[0])).not.toContain("secret\\n")
+  })
+
+  test("previews only regular files whose real path stays inside the workspace", async () => {
+    await using dir = await tmpdir()
+    await using outside = await tmpdir()
+    const secret = path.join(outside.path, "secret.txt")
+    await fs.writeFile(secret, "top secret contents\n")
+    await fs.writeFile(path.join(dir.path, "inside.ts"), "one\n")
+    await fs.writeFile(path.join(dir.path, "big.txt"), "x".repeat(1024 * 1024 + 1))
+    await fs.symlink(secret, path.join(dir.path, "link.txt"))
+    const relative = path.relative(dir.path, secret)
+    const file = (name: string) => path.join(dir.path, name)
+    const patch = (...lines: string[]) => ["*** Begin Patch", ...lines, "*** End Patch"].join("\n")
+    const edit = (sessionID: string, call: string, tool: string, input: Record<string, unknown>, metadata = {}) => [
+      toolStarted(sessionID, call, tool),
+      toolCalled(sessionID, call, input),
+      permissionAsked(sessionID, `perm_${call}`, {
+        action: "edit",
+        metadata,
+        source: { type: "tool", messageID: "msg_edit", id: call },
+      }),
+    ]
+    await using acp = await startWire({
+      onPrompt: ({ sessionID, id }) =>
+        turn(
+          sessionID,
+          id,
+          ...edit(sessionID, "call_symlink", "patch", { patchText: patch("*** Delete File: link.txt") }),
+          ...edit(sessionID, "call_relative", "patch", {
+            patchText: patch(`*** Update File: ${relative}`, "@@", "-secret", "+changed"),
+          }),
+          ...edit(sessionID, "call_big", "patch", { patchText: patch("*** Delete File: big.txt") }),
+          ...edit(
+            sessionID,
+            "call_files",
+            "edit",
+            { path: relative, oldString: "secret", newString: "changed" },
+            { files: [fileDiff(relative, "secret\n", "changed\n")] },
+          ),
+          ...edit(sessionID, "call_mixed", "patch", {
+            patchText: patch("*** Delete File: link.txt", "*** Update File: inside.ts", "@@", "-one", "+two"),
+          }),
+        ),
+      permission: () => ({ outcome: { outcome: "selected", optionId: "reject" } }),
+    })
+    await acp.initialize()
+    const session = await acp.newSession(dir.path)
+
+    await acp.prompt(session.sessionId, "hello")
+
+    expect(acp.permissions.map((request) => request.toolCall.content)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      [{ type: "diff", path: file("inside.ts"), oldText: "one\n", newText: "two\n" }],
+    ])
+    expect(acp.permissions.map((request) => request.toolCall.title)).toEqual([
+      "link.txt",
+      relative,
+      "big.txt",
+      relative,
+      "2 files",
+    ])
+    expect(acp.permissions[0]?.toolCall.locations).toEqual([{ path: file("link.txt") }])
+    expect(JSON.stringify(acp.permissions)).not.toContain("top secret contents")
+  })
 })
 
 function untilWithdrawn(_request: unknown, signal: AbortSignal) {
