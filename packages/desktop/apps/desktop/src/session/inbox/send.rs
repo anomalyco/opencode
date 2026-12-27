@@ -590,8 +590,8 @@ impl App {
             }
         };
         crate::plugin_host::composer_submitted(self, sub_sid.or_else(|| Some(id.clone())), sub_dir, sub_mode);
-        // A prompt sent while a stop settles runs next, so its Working shows; keep a held stop
-        // intact so cancelling an earlier in-flight prompt is not discarded before it lands.
+        // A prompt sent while a stop settles runs next, so its Working shows; keep a stop held for
+        // an earlier prompt the server hasn't accepted yet, so it isn't discarded before it lands.
         self.note_idle_send(&id, &local, starting);
         opencode_kit::model::set_user_files(&local, std::mem::take(&mut self.composer_ext.attach.files));
         opencode_kit::mention::set_user_path_attachments(&local, refs);
@@ -693,9 +693,17 @@ impl App {
         }
     }
 
-    /// Tracks a live prompt submitted while idle (until promoted) and clears any non-held stop.
+    /// Tracks a live prompt submitted while idle (until promoted) and clears any stop, except one
+    /// held for a prompt the server hasn't accepted yet. The server delivers an accepted one
+    /// together with this prompt, so its held interrupt would stop this prompt too.
     fn note_idle_send(&mut self, id: &str, local: &str, starting: bool) {
-        let holding = rune::Tracked::untracked(&self.stops).is_holding(id);
+        let (holding, resumes) = {
+            let stops = rune::Tracked::untracked(&self.stops);
+            let accepted = stops.held_prompt(id).is_some_and(|held| {
+                rune::Tracked::untracked(&self.unsent).state(held) == Some(crate::send_failed::State::Accepted)
+            });
+            (stops.is_holding(id) && !accepted, accepted && stops.held_server_running(id))
+        };
         if matches!(*self.source, Source::Live { .. })
             && self.fixture_run.stage.is_none()
             && !starting
@@ -709,6 +717,9 @@ impl App {
         }
         if !holding && rune::Tracked::untracked(&self.stops).has(id) {
             self.stops.forget(id);
+        }
+        if resumes {
+            self.running.insert(id.to_owned());
         }
     }
 

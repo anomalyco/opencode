@@ -488,8 +488,10 @@ pub fn failed(s: &mut App, sid: &str, attempt: u32, e: &opencode_kit::wire_error
 }
 
 /// Each frame: a stop the server hasn't confirmed in time shows the run again and re-reads
-/// what's running. A terminal event is definitive: an interrupted execution can
-/// leave a user prompt or an unfinished assistant at the tail indefinitely.
+/// what's running. One held for a prompt that can still be delivered keeps waiting, however long
+/// that takes (a slow plugin hook, plugins reloading after a restart). A terminal event is
+/// definitive: an interrupted execution can leave a user prompt or an unfinished assistant at the
+/// tail indefinitely.
 pub fn poll(s: &mut App) -> bool {
     let stops = rune::Tracked::untracked(&s.stops);
     if stops.is_empty() && !stops.has_expiring_idle_send() {
@@ -501,7 +503,11 @@ pub fn poll(s: &mut App) -> bool {
     let mut late = false;
     for sid in due {
         let held_prompt = rune::Tracked::untracked(&s.stops).held_prompt(&sid).map(str::to_owned);
-        for effect in s.stops.step(&sid, Event::Due { now }) {
+        // Delivery and cancellation end the hold themselves (`send_settled`, `send_failed`), so an
+        // accepted prompt still held is undelivered, even when its run hasn't started yet or ended
+        // without delivering it.
+        let in_flight = held_prompt.as_deref().is_some_and(|pid| is_pending_promotion(rune::Tracked::untracked(&s.unsent), pid));
+        for effect in s.stops.step(&sid, Event::Due { now, in_flight }) {
             match effect {
                 Effect::Resume { failed: false } => {
                     late = true;
