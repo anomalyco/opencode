@@ -900,6 +900,22 @@ describe("CodeMode public contract", () => {
     expect(await Effect.runPromise(runtime.execute('return await tools.plain("a")'))).toMatchObject({ ok: false })
   })
 
+  test("a named string field keeps the freeform signature and calling convention", async () => {
+    const patch = Tool.make({
+      description: "Apply a patch",
+      input: Schema.Struct({ text: Schema.String.annotate({ identifier: "PatchText", description: "Unified diff" }) }),
+      freeform: true,
+      output: Schema.String,
+      execute: ({ text }) => Effect.succeed(text),
+    })
+    const runtime = CodeMode.make({ tools: { patch } })
+    expect(runtime.catalog[0]?.signature).toBe("tools.patch(/** Unified diff */ text: string): Promise<string>")
+    const result = await Effect.runPromise(
+      runtime.execute('return [await tools.patch("a"), await tools.patch({ text: "b" })]'),
+    )
+    expect(result).toMatchObject({ ok: true, value: ["a", "b"] })
+  })
+
   test("renders equivalent catalogs identically regardless of tool insertion order", () => {
     const alpha = Tool.make({
       description: "Alpha tool",

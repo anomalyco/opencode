@@ -45,6 +45,11 @@ type RenderContext = {
   readonly pretty: boolean
 }
 
+const scopedDefinitions = (schema: JsonSchema, inherited: RenderContext["definitions"]) =>
+  schema.definitions === undefined && schema.$defs === undefined
+    ? inherited
+    : { ...inherited, ...schema.definitions, ...schema.$defs }
+
 const hasUnresolvedRef = (schema: JsonSchema, definitions: Readonly<Record<string, JsonSchema>>): boolean => {
   // A node that resolved without reaching a node already on its path reaches no cycle, so it resolves on every path.
   const clean = new Set<JsonSchema>()
@@ -104,8 +109,8 @@ const docTags = (schema: JsonSchema): Array<string> => {
   return tags
 }
 
-const docLines = (schema: JsonSchema, width: number): Array<string> => {
-  const summary = docTags(schema).join(" ")
+const docLines = (schema: JsonSchema, width: number, tags = docTags(schema)): Array<string> => {
+  const summary = tags.join(" ")
   const lines = (schema.description ?? "").split("\n").map((line) => line.replace(/\s+$/, ""))
   while (lines.length > 0 && lines[0]!.trim() === "") lines.shift()
   while (lines.length > 0 && lines[lines.length - 1]!.trim() === "") lines.pop()
@@ -126,9 +131,9 @@ const documented = (schema: JsonSchema): JsonSchema => {
 }
 
 // Neutralize `*\/` so model-provided schema text cannot terminate generated documentation.
-const jsdoc = (field: JsonSchema, pad: string): string => {
+const jsdoc = (field: JsonSchema, pad: string, tags?: string[]): string => {
   const schema = documented(field)
-  const content = docLines(schema, pad.length)
+  const content = docLines(schema, pad.length, tags)
   const types = typeof schema.type === "string" ? [schema.type] : (schema.type ?? [])
 
   const append = (label: string, child: JsonSchema) => {
@@ -162,10 +167,8 @@ const renderSchema = (
   seen: ReadonlySet<string> = new Set(),
 ): string => {
   if (depth > MAX_RENDER_DEPTH) return "unknown"
-  const nested =
-    schema.definitions === undefined && schema.$defs === undefined
-      ? ctx
-      : { ...ctx, definitions: { ...ctx.definitions, ...(schema.definitions ?? {}), ...(schema.$defs ?? {}) } }
+  const definitions = scopedDefinitions(schema, ctx.definitions)
+  const nested = definitions === ctx.definitions ? ctx : { ...ctx, definitions }
   if (schema.$ref) {
     const name = definitionName(schema.$ref)
     if (!name || !nested.definitions[name] || seen.has(name)) return "unknown"
@@ -269,14 +272,14 @@ export type InputProperty = {
 
 export const inputProperties = <R>(tool: Tool<R>): Array<InputProperty> => {
   try {
-    const schema = inputDocument(tool)?.schema
-    const required = new Set(schema?.required ?? [])
-    return Object.entries(schema?.properties ?? {}).map(([name, value]) => {
-      const description = documented(value).description
+    const document = inputDocument(tool)
+    if (!document) return []
+    return Array.from(document.fields, ([name, parts]) => {
+      const description = documented(annotations(parts)).description
       return {
         name,
         description: typeof description === "string" ? description : undefined,
-        required: required.has(name),
+        required: document.required.has(name),
       }
     })
   } catch {
@@ -289,16 +292,43 @@ export const stringParameter = <R>(tool: Tool<R>) => {
   if (!tool.freeform) return undefined
   try {
     const document = inputDocument(tool)
-    const fields = Object.entries(document?.schema.properties ?? {})
-    if (document === undefined || fields.length !== 1) return undefined
-    const [name, field] = fields[0]!
-    if (field.type !== "string" || !document.schema.required?.includes(name)) return undefined
+    if (!document || document.unresolved || document.fields.size !== 1 || document.required.size !== 1) return undefined
+    const [name] = document.required
+    const parts = document.fields.get(name)
+    if (!parts) return undefined
+    const types = parts.map(({ schema }) => schema.type).filter((type) => type !== undefined)
+    if (!types.includes("string")) return undefined
+    if (!types.every((type) => type === "string" || (Array.isArray(type) && type.includes("string")))) return undefined
     const label = identifierSegment.test(name) ? name : "input"
-    const type = renderSchema(field, { definitions: document.definitions, pretty: false })
-    return { name, signature: `(${jsdoc(field, "").replace(/\n$/, " ")}${label}: ${type})` }
+    const type = intersection(
+      parts.map(({ schema, definitions }) => renderSchema(schema, { definitions, pretty: false })),
+    )
+    return { name, signature: `(${stringDocs(parts).replace(/\n$/, " ")}${label}: ${type})` }
   } catch {
     return undefined
   }
+}
+
+type ScopedSchema = { schema: JsonSchema; definitions: RenderContext["definitions"] }
+
+const annotations = (parts: ScopedSchema[]) =>
+  parts.map((part) => part.schema).reduce((base, local) => ({ ...base, ...local }))
+
+const stringDocs = (parts: ScopedSchema[]) => {
+  if (parts.length === 1) return jsdoc(parts[0].schema, "")
+  const schemas = parts.map(({ schema }) => documented(schema))
+  const min = schemas.flatMap((schema) => schema.minLength ?? [])
+  const max = schemas.flatMap((schema) => schema.maxLength ?? [])
+  const patterns = new Set(schemas.flatMap((schema) => schema.pattern ?? []))
+  const field = documented(annotations(parts))
+  const tags = docTags({
+    ...field,
+    minLength: min.length ? Math.max(...min) : undefined,
+    maxLength: max.length ? Math.min(...max) : undefined,
+    pattern: undefined,
+  })
+  for (const pattern of patterns) tags.push(`@pattern ${pattern}`)
+  return jsdoc(field, "", tags)
 }
 
 const inputDocument = <R>(tool: Tool<R>) => {
@@ -307,14 +337,40 @@ const inputDocument = <R>(tool: Tool<R>) => {
         readonly schema: JsonSchema
         readonly definitions: Readonly<Record<string, JsonSchema>>
       })
-    : {
-        schema: tool.input,
-        definitions: { ...(tool.input.definitions ?? {}), ...(tool.input.$defs ?? {}) },
-      }
-  if (document.schema.$ref === undefined) return document
-  const name = definitionName(document.schema.$ref)
-  const schema = name === undefined ? undefined : document.definitions[name]
-  return schema && { schema, definitions: document.definitions }
+    : { schema: tool.input, definitions: {} }
+  const roots = inputSchemas(document.schema, document.definitions)
+  if (!roots) return undefined
+  const fields = new Map<string, ScopedSchema[]>()
+  const required = new Set<string>()
+  let unresolved = false
+  for (const { schema, definitions } of roots) {
+    for (const key of schema.required ?? []) required.add(key)
+    for (const [name, value] of Object.entries(schema.properties ?? {})) {
+      const parts = inputSchemas(value, definitions)
+      if (!parts) unresolved = true
+      const field = parts ?? [{ schema: value, definitions }]
+      const inherited = fields.get(name)
+      fields.set(name, inherited ? inherited.concat(field) : field)
+    }
+  }
+  return { fields, required, unresolved }
+}
+
+const inputSchemas = (schema: JsonSchema, definitions: RenderContext["definitions"]) => {
+  definitions = scopedDefinitions(schema, definitions)
+  if (schema.$ref === undefined) return [{ schema, definitions }]
+  const parts: ScopedSchema[] = []
+  const seen = new Set<JsonSchema>()
+  while (schema.$ref !== undefined) {
+    const name = definitionName(schema.$ref)
+    if (name === undefined || seen.has(schema) || !Object.hasOwn(definitions, name)) return undefined
+    seen.add(schema)
+    parts.push({ schema: { ...schema, $ref: undefined }, definitions })
+    schema = definitions[name]
+    definitions = scopedDefinitions(schema, definitions)
+  }
+  parts.push({ schema, definitions })
+  return parts.reverse()
 }
 
 export const inputTypeScript = <R>(tool: Tool<R>, pretty = false): string =>

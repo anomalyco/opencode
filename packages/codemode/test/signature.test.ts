@@ -7,6 +7,7 @@ import {
   inputTypeScript,
   jsonSchemaToTypeScript,
   outputTypeScript,
+  stringParameter,
 } from "../src/codemode/tool-schema.js"
 import type { JsonSchema } from "../src/codemode/tool.js"
 
@@ -572,6 +573,113 @@ describe("pretty signature rendering", () => {
 })
 
 describe("JSON Schema definition scope", () => {
+  const freeform = (input: JsonSchema) =>
+    Tool.make({ description: "Edit", input, freeform: true, execute: () => Effect.void })
+
+  test("preserves a string constraint next to a nullable reference", () => {
+    const tool = freeform({
+      $defs: { Value: { type: ["string", "null"] } },
+      properties: { text: { $ref: "#/$defs/Value", type: "string" } },
+      required: ["text"],
+    })
+    expect(stringParameter(tool)?.signature).toBe("(text: (string | null) & string)")
+  })
+
+  test("resolves an alias shadowed by a different definition of the same name", () => {
+    const $ref = "#/$defs/Text"
+    const Text = { $ref, $defs: { Text: { type: "string", description: "Inner" } } }
+    const tool = freeform({ $defs: { Text }, properties: { text: { $ref } }, required: ["text"] })
+    expect(stringParameter(tool)?.signature).toBe("(/** Inner */ text: string)")
+  })
+
+  test("a local constraint cannot relax the referenced string constraints", () => {
+    const Text = { type: "string", minLength: 6, maxLength: 10, pattern: "^x" }
+    const text = { $ref: "#/$defs/Text", minLength: 1, maxLength: 12, pattern: "z$" }
+    const tool = freeform({ $defs: { Text }, properties: { text }, required: ["text"] })
+    expect(stringParameter(tool)?.signature).toBe(
+      "(/** @minLength 6 @maxLength 10 @pattern ^x @pattern z$ */ text: string)",
+    )
+  })
+
+  test("intersects referenced choices with constraints beside the reference", () => {
+    const tool = freeform({
+      $defs: { Text: { type: "string", enum: ["a", "b"] } },
+      properties: { text: { $ref: "#/$defs/Text", enum: ["b", "c"] } },
+      required: ["text"],
+    })
+    expect(stringParameter(tool)?.signature).toBe('(text: ("a" | "b") & ("b" | "c"))')
+  })
+
+  test("keeps both scopes when an inherited field has local constraints", () => {
+    const tool = freeform({
+      $ref: "#/$defs/Base",
+      $defs: {
+        Base: {
+          $defs: { Choice: { enum: ["a", "b"] } },
+          properties: { text: { type: "string", allOf: [{ $ref: "#/$defs/Choice" }] } },
+          required: ["text"],
+        },
+        Choice: { const: "b" },
+      },
+      properties: { text: { $ref: "#/$defs/Choice" } },
+    })
+    expect(stringParameter(tool)?.signature).toBe('(text: (string & ("a" | "b")) & "b")')
+  })
+
+  test("follows root and field aliases, preferring descriptions on the field", () => {
+    const input = {
+      $ref: "#/$defs/Alias",
+      $defs: {
+        Alias: { $ref: "#/$defs/Input" },
+        Input: { properties: { text: { $ref: "#/definitions/Text" } }, required: ["text"] },
+        Source: { type: "string", description: "Source text" },
+      },
+      definitions: { Text: { $ref: "#/$defs/Source" } },
+    }
+    const tool = freeform(input)
+    expect(inputProperties(tool)).toEqual([{ name: "text", description: "Source text", required: true }])
+    expect(stringParameter(tool)?.signature).toBe("(/** Source text */ text: string)")
+    const text = { $ref: "#/$defs/Source", description: "Local text" }
+    const local = { ...tool, input: { $defs: input.$defs, properties: { text }, required: ["text"] } }
+    expect(inputProperties(local)[0]?.description).toBe("Local text")
+    expect(stringParameter(local)?.signature).toBe("(/** Local text */ text: string)")
+  })
+
+  test("keeps required properties beside a root reference", () => {
+    const tool = freeform({
+      $ref: "#/$defs/Base",
+      $defs: { Base: { properties: { id: { type: "number" } }, required: ["id"] } },
+      properties: { text: { type: "string" } },
+      required: ["text"],
+    })
+    expect(inputProperties(tool).map((field) => [field.name, field.required])).toEqual([
+      ["id", true],
+      ["text", true],
+    ])
+    expect(stringParameter(tool)).toBeUndefined()
+  })
+
+  test("a local non-string definition prevents freeform calls", () => {
+    const text = { $ref: "#/$defs/Value", type: "string", $defs: { Value: { type: "number", description: "Count" } } }
+    const tool = freeform({
+      $defs: { Value: { type: "string" } },
+      properties: { text },
+      required: ["text"],
+    })
+    expect(inputProperties(tool)[0]?.description).toBe("Count")
+    expect(stringParameter(tool)).toBeUndefined()
+  })
+
+  test.each(["#/$defs/Missing", "#/$defs/Loop"])("does not infer a freeform string from %s", ($ref) => {
+    const tool = freeform({
+      properties: { text: { $ref } },
+      required: ["text"],
+      $defs: { Loop: { $ref: "#/$defs/Loop", type: "string" } },
+    })
+    expect(stringParameter(tool)).toBeUndefined()
+    expect(inputProperties(tool)).toEqual([{ name: "text", description: undefined, required: true }])
+  })
+
   test.each(["Lookup Input", "café", "A/B~C% D#E"])(
     "resolves Effect definition %s in signatures and input metadata",
     (identifier) => {
