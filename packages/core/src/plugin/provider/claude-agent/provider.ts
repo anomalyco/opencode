@@ -3,10 +3,11 @@ export * as ClaudeProvider from "./provider.js"
 import type { AccountInfo } from "@anthropic-ai/claude-agent-sdk"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Option, Schema, Stream } from "effect"
+import { IntegrationConnection } from "../../../integration/connection.js"
 import { Model } from "../../../model.js"
 import { Provider } from "../../../provider.js"
 import type { ClaudeIO } from "./claude/io.js"
-import type { ClaudeProbe } from "./claude/probe.js"
+import { ClaudeProbe } from "./claude/probe.js"
 import { ClaudeQueryOptions } from "./claude/query-options.js"
 import type { ClaudeStatus } from "./claude/status.js"
 
@@ -49,7 +50,12 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
   io: ClaudeIO.Interface,
 ) {
   const saved = Schema.decodeUnknownOption(Catalog)(yield* ctx.storage.get(CATALOG_KEY))
-  const current = { catalog: Option.getOrElse(saved, (): Catalog => ({ models: [] })) }
+  const current = {
+    catalog: Option.getOrElse(saved, (): Catalog => ({ models: [] })),
+    // Bind the catalog to the connection that was active at startup or last passed a check, so a
+    // reconnect ("Check again") does not expose stale models before its own probe finishes.
+    connection: yield* ctx.integration.connection.active(ID),
+  }
 
   yield* ctx.provider.transform((editor) => {
     const source = current.catalog.priceSource
@@ -62,7 +68,8 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
         activation: "auto",
         package: Provider.aisdk(PACKAGE),
       },
-      models: current.catalog.models.map((model) => toModel(model, catalog, !!source)),
+      models: current.connection ? current.catalog.models.map((model) => toModel(model, catalog, !!source)) : [],
+      sourceConnection: current.connection,
     })
   })
 
@@ -70,6 +77,13 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
   yield* status.updates.pipe(
     Stream.runForEach((state) =>
       Effect.gen(function* () {
+        // A logged-out or too-old Claude Code still returns models on startup; skip them so they
+        // neither race with `needs_auth` during connect nor suppress the re-check on next startup.
+        if (
+          state.type === "ready" &&
+          (ClaudeProbe.versionError(state.probe.version) || !ClaudeProbe.isLoggedIn(state.probe.account))
+        )
+          return
         // Another project folder may have saved IDs since this one loaded
         const stored = Schema.decodeUnknownOption(Catalog)(yield* ctx.storage.get(CATALOG_KEY))
         const previous = Option.getOrElse(stored, () => current.catalog)
@@ -99,20 +113,24 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
           for (const model of unknown) checked.add(model.id)
           yield* status.refresh().pipe(Effect.forkScoped)
         }
+        const active = state.type === "ready" ? yield* ctx.integration.connection.active(ID) : current.connection
         const sameModels =
           next.priceSource === current.catalog.priceSource &&
           JSON.stringify(next.models) === JSON.stringify(current.catalog.models)
-        if (sameModels && next.stamp === current.catalog.stamp) return
+        const catalogChanged = !sameModels || next.stamp !== current.catalog.stamp
+        const connectionChanged = IntegrationConnection.key(active) !== IntegrationConnection.key(current.connection)
+        if (!catalogChanged && !connectionChanged) return
         current.catalog = next
-        yield* ctx.storage.set(CATALOG_KEY, current.catalog)
-        if (!sameModels) yield* ctx.provider.reload()
+        current.connection = active
+        if (catalogChanged) yield* ctx.storage.set(CATALOG_KEY, current.catalog)
+        if (!sameModels || connectionChanged) yield* ctx.provider.reload()
       }),
     ),
     Effect.forkScoped,
   )
 
   // Without a saved list there is no model to pick, and an upgraded binary can move aliases or add models.
-  if (yield* ctx.integration.connection.active(ID)) {
+  if (current.connection) {
     const executable = current.catalog.models.length > 0 ? io.which() : undefined
     const stamp = executable ? yield* Effect.promise(() => io.stamp(executable)) : undefined
     if (current.catalog.models.length === 0 || (stamp !== undefined && stamp !== current.catalog.stamp)) {
