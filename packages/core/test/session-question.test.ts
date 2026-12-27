@@ -8,13 +8,16 @@ import { ProjectTable } from "@opencode/core/project/sql"
 import { SessionQuestion } from "@opencode/core/session/question"
 import { SessionTable } from "@opencode/core/session/sql"
 import { Form } from "@opencode/core/form"
+import { Location } from "@opencode/core/location"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Bus } from "@opencode/core/bus"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Project } from "@opencode/schema/project"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { SessionID } from "@opencode/schema/session-id"
+import { WorkspaceID } from "@opencode/schema/workspace-id"
 import { Global } from "@opencode/util/global"
+import { location } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { TestDatabase } from "./lib/database"
 import { it } from "./lib/effect"
@@ -174,6 +177,31 @@ const shared = Effect.fnUntraced(function* () {
   const ask = forms.ask({ ...form, id }, { question: { messageID: "msg_2", toolID: "call_2" } })
   return { db, bus, forms, id, ask }
 })
+
+it.effect("session form lists only include shared questions from the current location", () =>
+  Effect.gen(function* () {
+    const { forms } = yield* shared()
+    const list = (ref: Location.Ref) =>
+      forms.list({ sessionID }).pipe(Effect.provideService(Location.Service, location(ref)))
+    expect(yield* list(Location.Ref.make({ directory: AbsolutePath.make("/other") }))).toEqual([])
+    expect(yield* list(Location.Ref.make({ directory, workspaceID: WorkspaceID.make("wrk_other") }))).toEqual([])
+    expect(yield* list(Location.Ref.make({ directory }))).toEqual([form])
+  }).pipe(Effect.provide(TestDatabase.layer)),
+)
+
+it.effect("shared questions use the canonical location of an imported session", () =>
+  Effect.gen(function* () {
+    const { db, forms } = yield* shared()
+    const workspaceID = WorkspaceID.make("wrk_import")
+    yield* db
+      .update(SessionTable)
+      .set({ directory: `${directory}/.`, workspace_id: workspaceID })
+      .run()
+    const here = location(Location.Ref.make({ directory, workspaceID }))
+    expect(yield* forms.get(form.id).pipe(Effect.provideService(Location.Service, here))).toEqual(form)
+    expect(yield* forms.list({ sessionID }).pipe(Effect.provideService(Location.Service, here))).toEqual([form])
+  }).pipe(Effect.provide(TestDatabase.layer)),
+)
 
 it.effect("a failed question creation event leaves no pending form", () =>
   Effect.gen(function* () {

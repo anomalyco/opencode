@@ -229,7 +229,10 @@ export const layer = Layer.effect(
         .filter((entry) => input?.sessionID === undefined || entry.form.sessionID === input.sessionID)
         .map((entry) => entry.form)
       if (!db || input?.sessionID === "global") return pending
-      if (input?.sessionID !== undefined) return [...pending, ...(yield* SessionQuestion.list(db, input.sessionID))]
+      if (input?.sessionID !== undefined) {
+        const location = Option.getOrUndefined(yield* Effect.serviceOption(Location.Service))
+        return [...pending, ...(yield* SessionQuestion.list(db, input.sessionID, location))]
+      }
       // The unscoped API lists forms for this Location only.
       if (questions.size === 0) return pending
       return [...pending, ...(yield* SessionQuestion.list(db, [...questions.keys()]))]

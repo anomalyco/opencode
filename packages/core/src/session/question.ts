@@ -3,9 +3,10 @@ export * as SessionQuestion from "./question.js"
 import type { Form } from "@opencode/schema/form"
 import type { Location } from "@opencode/schema/location"
 import { AbsolutePath } from "@opencode/schema/schema"
-import { and, asc, desc, eq, exists, gte, inArray, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm"
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm"
 import { Clock, Effect } from "effect"
 import { Database } from "../database/database.js"
+import { LocationServiceMap } from "../location-service-map.js"
 import { SessionQuestionTable, SessionTable } from "./sql.js"
 
 type DB = Database.Interface["db"]
@@ -103,13 +104,33 @@ function prune(db: DB, now: number, id?: Form.ID) {
     .pipe(Effect.orDie)
 }
 
-const read = Effect.fnUntraced(function* (db: DB, ...where: SQL[]) {
-  const rows = yield* db
-    .select(columns)
+// Imported sessions can retain a trailing separator or dot segment. Match the
+// Location cache's identity before exposing a question or reconciling its state.
+function atLocation(db: DB, location: Location.Ref, filter: SQL | undefined) {
+  return db
+    .select({ question: columns, directory: SessionTable.directory, workspace: SessionTable.workspace_id })
     .from(table)
-    .where(and(...where))
+    .innerJoin(SessionTable, eq(SessionTable.id, table.session_id))
+    .where(filter)
+    .orderBy(asc(table.time_created), asc(table.id))
     .all()
-    .pipe(Effect.orDie, reconcile(db))
+    .pipe(
+      Effect.map((rows) =>
+        rows
+          .filter((row) =>
+            LocationServiceMap.equal(location, {
+              directory: AbsolutePath.make(row.directory),
+              workspaceID: row.workspace ?? undefined,
+            }),
+          )
+          .map((row) => row.question),
+      ),
+    )
+}
+
+const read = Effect.fnUntraced(function* (db: DB, filter: SQL | undefined, location?: Location.Ref) {
+  const query = location ? atLocation(db, location, filter) : db.select(columns).from(table).where(filter).all()
+  const rows = yield* query.pipe(Effect.orDie, reconcile(db))
   const row = rows[0]
   if (!row || row.settled === null) return row
   const now = yield* Clock.currentTimeMillis
@@ -120,45 +141,33 @@ const read = Effect.fnUntraced(function* (db: DB, ...where: SQL[]) {
 export type Entry = NonNullable<Effect.Success<ReturnType<typeof read>>>
 
 export function get(db: DB, id: Form.ID, location?: Location.Ref) {
-  if (!location) return read(db, eq(table.id, id))
-  // Explicit form IDs have always been local to a Location. A shared question
-  // must not reserve the same ID in a different directory or workspace.
-  const session = db
-    .select({ id: SessionTable.id })
-    .from(SessionTable)
-    .where(
-      and(
-        eq(SessionTable.id, table.session_id),
-        eq(SessionTable.directory, location.directory),
-        location.workspaceID === undefined
-          ? isNull(SessionTable.workspace_id)
-          : eq(SessionTable.workspace_id, location.workspaceID),
-      ),
-    )
-  return read(db, eq(table.id, id), exists(session))
+  return read(db, eq(table.id, id), location)
 }
 
 export function find(db: DB, sessionID: string, messageID: string, toolID: string) {
-  return read(db, eq(table.session_id, sessionID), eq(table.message_id, messageID), eq(table.tool_id, toolID))
+  return read(db, and(eq(table.session_id, sessionID), eq(table.message_id, messageID), eq(table.tool_id, toolID)))
 }
 
-export function list(db: DB, scope?: string | Form.ID[]) {
+export function list(db: DB, scope?: string | Form.ID[], location?: Location.Ref) {
   const filter = Array.isArray(scope)
     ? inArray(table.id, scope)
     : scope === undefined
       ? undefined
       : eq(table.session_id, scope)
-  return db
-    .select({ form: table.form, owner: table.owner, pid: table.pid, settled: table.time_settled, ended })
-    .from(table)
-    .where(and(isNull(table.time_settled), filter))
-    .orderBy(asc(table.time_created), asc(table.id))
-    .all()
-    .pipe(
-      Effect.orDie,
-      reconcile(db),
-      Effect.map((rows) => rows.map((row) => row.form)),
-    )
+  const pending = and(isNull(table.time_settled), filter)
+  const query = location
+    ? atLocation(db, location, pending)
+    : db
+        .select({ form: table.form, owner: table.owner, pid: table.pid, settled: table.time_settled, ended })
+        .from(table)
+        .where(pending)
+        .orderBy(asc(table.time_created), asc(table.id))
+        .all()
+  return query.pipe(
+    Effect.orDie,
+    reconcile(db),
+    Effect.map((rows) => rows.map((row) => row.form)),
+  )
 }
 
 export const create = Effect.fnUntraced(function* (db: DB, form: Form.Info, messageID: string, toolID: string) {
