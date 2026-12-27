@@ -323,4 +323,61 @@ describe("experimental Realtime", () => {
       expect(missingDirectKey.reason._tag).toBe("InvalidRequest")
     }).pipe(Effect.provide(dynamicResponse(() => Effect.die("direct or keyless auth should not hit HTTP")))),
   )
+
+  it.effect("lets caller headers override auth and JSON content-type while keeping multipart boundary", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(1760000000_000)
+
+      yield* Realtime.connect({
+        engine: Realtime.engines[1],
+        model: "gpt-realtime",
+        apiKey: Secret.make("sk-openai"),
+        headers: {
+          Authorization: "Bearer caller-rt",
+          "Content-Type": "application/json; charset=utf-8",
+        },
+        transport: { type: "websocket" },
+      })
+
+      yield* Realtime.connect({
+        engine: Realtime.engines[3],
+        model: "gemini-3.8-live",
+        apiKey: Secret.make("gemini-key"),
+        headers: { "X-Goog-Api-Key": "caller-gemini" },
+        transport: { type: "websocket" },
+      })
+
+      yield* Realtime.connect({
+        engine: Realtime.engines[1],
+        model: "gpt-realtime",
+        apiKey: Secret.make("sk-openai"),
+        headers: {
+          Authorization: "Bearer caller-rtc",
+          "Content-Type": "application/json",
+        },
+        transport: { type: "webrtc", sdp: "v=0\r\no=offer\r\n" },
+      })
+    }).pipe(
+      Effect.provide(
+        dynamicResponse((input) =>
+          Effect.gen(function* () {
+            const req = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
+            if (req.url.endsWith("/realtime/client_secrets")) {
+              expect(req.headers.get("authorization")).toBe("Bearer caller-rt")
+              expect(req.headers.get("content-type")).toBe("application/json; charset=utf-8")
+              return input.respond(JSON.stringify({ value: "ek_1", expires_at: 1760000060 }))
+            }
+            if (req.url.endsWith("/auth_tokens")) {
+              expect(req.headers.get("x-goog-api-key")).toBe("caller-gemini")
+              return input.respond(JSON.stringify({ name: "auth_tokens/ek_2" }))
+            }
+            expect(req.url.endsWith("/realtime/calls")).toBe(true)
+            expect(req.headers.get("authorization")).toBe("Bearer caller-rtc")
+            expect(req.headers.get("content-type")).toMatch(/^multipart\/form-data;\s*boundary=/)
+            return input.respond("v=0\r\no=answer\r\n", { headers: { "content-type": "application/sdp" } })
+          }),
+        ),
+      ),
+    ),
+  )
 })

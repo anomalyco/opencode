@@ -412,6 +412,13 @@ impl GoogleVertexBuilder {
         self
     }
 
+    /// Send no authentication header and disable Express Mode routing (including ambient
+    /// `GOOGLE_VERTEX_API_KEY`). Cannot be combined with [`Self::api_key`].
+    pub fn no_auth(mut self) -> Self {
+        self.custom_auth = Some(AuthSource::None);
+        self
+    }
+
     /// Set auth.
     pub fn auth(mut self, auth: AuthSource) -> Self {
         self.custom_auth = Some(auth);
@@ -525,7 +532,9 @@ impl GoogleVertexBuilder {
                 AuthSource::custom(move |req, override_key| {
                     if let Some(key) = override_key {
                         let raw = crate::provider::validate_explicit_key(PROVIDER_ID, key)?;
-                        req.set_header("x-goog-api-key", raw);
+                        if !req.headers.contains_key("x-goog-api-key") {
+                            req.set_header("x-goog-api-key", raw);
+                        }
                         return Ok(());
                     }
                     (inner.0)(req, None)
@@ -1198,6 +1207,44 @@ mod tests {
         assert!(!dbg.contains("VERTEX-SECRET-KEY"));
         assert!(!dbg.contains("URL-SECRET"));
         assert!(!dbg.contains("HDR-SECRET"));
+    }
+
+    #[test]
+    fn builder_no_auth_disables_express_mode_and_rejects_api_key() {
+        let fake_env = |name: &str| match name {
+            "GOOGLE_VERTEX_API_KEY" => Some("ambient-secret".to_owned()),
+            "GOOGLE_VERTEX_PROJECT" => Some("env-proj".to_owned()),
+            _ => None,
+        };
+        let provider = GoogleVertex::builder()
+            .no_auth()
+            .build_provider_with_env(&fake_env);
+        let model = provider.try_model("gemini-2.5-flash").unwrap();
+        assert_eq!(
+            model.base_url(),
+            Some(
+                "https://aiplatform.googleapis.com/v1beta1/projects/env-proj/locations/global/publishers/google"
+            )
+        );
+        assert_eq!(model.auth().resolve(PROVIDER_ID, None).unwrap(), None);
+        assert_eq!(
+            model
+                .auth()
+                .resolve(PROVIDER_ID, Some(&Secret::new("req-k")))
+                .unwrap(),
+            Some(("x-goog-api-key".to_owned(), "req-k".to_owned()))
+        );
+
+        for conflict in [
+            GoogleVertex::builder().api_key("k").no_auth().build(),
+            GoogleVertex::builder().no_auth().api_key("k").build(),
+        ] {
+            let err = conflict.model("gemini-2.5-flash").unwrap_err();
+            assert!(
+                matches!(err.reason(), AiErrorReason::ProviderConfiguration { .. }),
+                "expected ProviderConfiguration, got {err:?}"
+            );
+        }
     }
 
     #[test]

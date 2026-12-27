@@ -133,18 +133,6 @@ describe("HTTP transport timeouts", () => {
     }),
   )
 
-  it.effect("treats a zero whole-request timeout as no limit", () =>
-    Effect.gen(function* () {
-      const fiber = yield* ai
-        .generate(ai.request({ model, prompt: "Hello", http: { timeout: 0 } }))
-        .pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
-      yield* TestClock.adjust("5 minutes")
-      const error = yield* Fiber.join(fiber)
-
-      expect(error.reason).toMatchObject({ _tag: "Timeout", scope: "headers" })
-    }),
-  )
-
   it.effect("keeps all documented and core no-timeout and large finite timeout forms working", () =>
     Effect.gen(function* () {
       const embeddingModel = openai.embedding("text-embedding-3-small")
@@ -158,8 +146,8 @@ describe("HTTP transport timeouts", () => {
         ),
       )
 
-      // Whole-request false and zero keep default header/chunk limits without adding a total limit.
-      for (const timeout of [false, 0, { total: false }, { total: 0 }, Duration.infinity, "Infinity"] as const) {
+      // Whole-request false and infinity keep default header/chunk limits without adding a total limit.
+      for (const timeout of [false, { total: false }, Duration.infinity, "Infinity"] as const) {
         const fiber = yield* ai
           .generate(ai.request({ model, prompt: "Hello", http: { timeout } }))
           .pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
@@ -247,7 +235,7 @@ describe("HTTP transport timeouts", () => {
     }),
   )
 
-  it.effect("applies Effect Duration.Input and zero timeouts on media, decision, and embedding calls", () =>
+  it.effect("applies Effect Duration.Input timeouts on media, decision, and embedding calls", () =>
     Effect.gen(function* () {
       const embeddingModel = openai.embedding("text-embedding-3-small")
 
@@ -305,23 +293,22 @@ describe("HTTP transport timeouts", () => {
         scope: "total",
         timeoutMs: 30_000,
       })
-
-      const zeroFiber = yield* ai.embedding
-        .generate({ model: embeddingModel, values: ["hi"], http: { timeout: 0 } })
-        .pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
-      yield* TestClock.adjust("5 minutes")
-      expect((yield* Fiber.join(zeroFiber)).reason).toMatchObject({
-        _tag: "Timeout",
-        operation: "request",
-        scope: "headers",
-        timeoutMs: 300_000,
-      })
     }),
   )
 
-  it.effect("rejects invalid, negative, and non-finite http.timeout values as InvalidRequest", () =>
+  it.effect("rejects invalid, zero, negative, and non-finite http.timeout values as InvalidRequest", () =>
     Effect.gen(function* () {
       const invalid: ReadonlyArray<unknown> = [
+        0,
+        0n,
+        Duration.zero,
+        "0 millis",
+        "0 seconds",
+        [0, 0],
+        { seconds: 0 },
+        { total: 0 },
+        { headers: 0 },
+        { chunk: 0 },
         "not-a-duration",
         "-Infinity",
         "-5 seconds",

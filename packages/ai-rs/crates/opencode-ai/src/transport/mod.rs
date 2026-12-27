@@ -426,6 +426,7 @@ impl RequestExecutor {
         timeouts: TimeoutConfig,
         call_middlewares: &[Arc<dyn HttpMiddleware>],
     ) -> Result<ExecutedResponse> {
+        timeouts.validate()?;
         let method = request.method.clone();
         let url = request.url.clone();
 
@@ -885,5 +886,40 @@ mod tests {
             .unwrap();
         let body = resp.text().await.unwrap();
         assert_eq!(body, "ok");
+    }
+
+    #[tokio::test]
+    async fn rejects_zero_timeouts_as_invalid_request() {
+        use crate::schema::options::Timeout;
+
+        let exec = RequestExecutor::new(
+            Arc::new(SlowTransport {
+                delay: Duration::from_secs(60),
+            }),
+            vec![],
+        );
+        let cases = [
+            TimeoutConfig::total(Duration::ZERO),
+            TimeoutConfig {
+                headers: Some(Timeout::Duration(Duration::ZERO)),
+                ..TimeoutConfig::default()
+            },
+            TimeoutConfig {
+                chunk: Some(Timeout::Duration(Duration::ZERO)),
+                ..TimeoutConfig::default()
+            },
+        ];
+        for timeouts in cases {
+            let err = exec
+                .execute(
+                    HttpRequest::new("POST", "https://example.test/v1"),
+                    timeouts,
+                    &[],
+                )
+                .await
+                .unwrap_err();
+            assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+        }
+        assert!(TimeoutConfig::disabled().validate().is_ok());
     }
 }

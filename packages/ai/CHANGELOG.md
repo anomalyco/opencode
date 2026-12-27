@@ -34,6 +34,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Changed
 
+- **Breaking: Zero HTTP timeouts are rejected:** `http.timeout` (and `parseTimeouts` / `decodeTimeout`) now rejects zero durations (`0`, `0n`, `Duration.zero`, `"0 millis"`, `"0 seconds"`, `[0, 0]`, `{ seconds: 0 }`, and zero `total`/`headers`/`chunk` fields) with `AIError.InvalidRequest` instead of treating a zero `total` as unlimited, matching `HttpTimeout`. Pass `false` (or `Duration.infinity` in Effect) to disable a timeout.
 - **Open Responses WebSocket:** deferred HTTP fallback body serialization (when auth does not read the body) and request compression (`zstd`/`gzip`) until a WebSocket turn actually falls back to HTTP, avoiding wasted CPU and retained buffers on successful WebSocket turns.
 - **OpenAI Chat hoisted tool attachments:** image, video, and audio attachments hoisted from tool results into the trailing `user` message now emit a preceding text part with the file's `name` (when non-empty) so parallel tool results remain distinguishable; PDF `file` parts continue to carry `file.filename` directly.
 - **OpenAI Chat streaming:** added a fast-path decoder for common SSE delta frames to reduce per-chunk CPU overhead.
@@ -61,6 +62,8 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 ### Fixed
 
 - **Bedrock OpenAI Responses:** HTTP 400 `Input is too long.`, sent when the request body exceeds Bedrock's byte limit, classifies as payload-too-large so callers can trim media or compact.
+- **Anthropic Messages and Bedrock Converse:** serialize `undefined` historical tool-call `input` (including Anthropic `server_tool_use`) as `{}` instead of omitting the required `input` field.
+- **HTTP header precedence:** caller `http.headers` (and `Realtime.connect` `headers`) now override auth headers and the default `content-type: application/json` header case-insensitively across language, media, compaction, WebSocket, and realtime requests, matching `HttpOptions.headers`. Bedrock SigV4 signing headers, generated multipart `content-type` boundaries, Azure's removal of `authorization` when sending an API key, and missing-credential checks are unchanged.
 - **Bedrock Converse:** send `thinking-display-updates-2026-08-18` in `additionalModelRequestFields.anthropic_beta` when `thinking.display` is `"updates"`.
 - **Groq:** omit `reasoning_format: "parsed"` when `capabilities.reasoning.supported` is `false`, and for known non-reasoning Groq chat models (`allam-2-*`, `meta-llama/llama-prompt-guard-*`) when `capabilities.reasoning.supported` is unset.
 - **Anthropic Messages:** reset mid-conversation effort updates using `capabilities.reasoning.default` and per-model Claude defaults (`"medium"` for Opus 5.5+, Haiku 5.5+, and Sonnet 5.6+; `"high"` otherwise), attach `thinking-display-updates-2026-08-18` when `thinking.display` is `"updates"`, count top-level `cache_control` against the 4-breakpoint cap, fall back to top-level `output_tokens_details.thinking_tokens` and `server_tool_use.web_search_requests` when `usage.iterations` is non-empty, map `server_tool_use.web_search_requests` to `Usage.webSearches` (right-biased on `message_delta`), and accept `usage.iterations: null`.
