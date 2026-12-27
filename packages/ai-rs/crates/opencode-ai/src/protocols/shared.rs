@@ -1222,20 +1222,14 @@ pub(crate) fn prompt_cache_key(request: &crate::schema::request::Request) -> Opt
 /// Format a [`ToolResultPart`] as wire text (matching `ProviderShared.toolResultText`).
 #[cfg(any(test, any_language_protocol))]
 pub(crate) fn tool_result_text(part: &ToolResultPart) -> String {
-    use crate::schema::tools::ToolResultContentPart;
     match &part.result {
         ToolResultValue::Json { value } => {
             serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned())
         }
         ToolResultValue::Text { value } | ToolResultValue::Error { value } => value.clone(),
-        ToolResultValue::Content { value } => value
-            .iter()
-            .filter_map(|item| match item {
-                ToolResultContentPart::Text { text } => Some(text.as_str()),
-                ToolResultContentPart::File { .. } => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
+        ToolResultValue::Content { value } => {
+            serde_json::to_string(value).unwrap_or_else(|_| "[]".to_owned())
+        }
     }
 }
 
@@ -1841,5 +1835,36 @@ mod flatten_tools_tests {
                 asset.source
             );
         }
+    }
+
+    #[test]
+    fn tool_result_text_json_encodes_content() {
+        use crate::schema::messages::ToolResultPart;
+        use crate::schema::tools::{ToolResultContentPart, ToolResultValue};
+
+        let empty = ToolResultPart::new("c1", "read", ToolResultValue::Content { value: vec![] });
+        assert_eq!(super::tool_result_text(&empty), "[]");
+
+        let part = ToolResultPart::new(
+            "c2",
+            "read",
+            ToolResultValue::Content {
+                value: vec![
+                    ToolResultContentPart::Text {
+                        text: "first".into(),
+                    },
+                    ToolResultContentPart::File {
+                        uri: Some("https://example.com/a.png".into()),
+                        data: None,
+                        mime: "image/png".into(),
+                        filename: Some("a.png".into()),
+                    },
+                ],
+            },
+        );
+        assert_eq!(
+            super::tool_result_text(&part),
+            r#"[{"type":"text","text":"first"},{"type":"file","uri":"https://example.com/a.png","mime":"image/png","name":"a.png"}]"#
+        );
     }
 }
