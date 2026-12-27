@@ -3,7 +3,7 @@ import { gatewayCache } from "../cache-policy.js"
 import { Api } from "../api.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
 import { OpenAIEmbeddings } from "../protocols/openai-embeddings.js"
-import { OpenAIImages, type OpenAIImageSizing } from "../protocols/openai-images.js"
+import { OpenAIImages, openRouterSizing } from "../protocols/openai-images.js"
 import { OpenResponses } from "../protocols/open-responses.js"
 import { OpenRouterVideo } from "../protocols/openrouter-video.js"
 import { isRecord, JsonObject, lenient, ProviderShared } from "../protocols/shared.js"
@@ -158,21 +158,6 @@ const bodyOptions = (body: OpenAIChat.OpenAIChatBody, input: unknown, maxTokens:
   }
 }
 
-const IMAGE_RESOLUTIONS = new Set(["512", "768", "1K", "1.5K", "2K", "4K"])
-
-// A pixel `size` renders at the upstream's own tier (Gemini 2K comes back as 4K) and FLUX 3 rejects it, so sizing goes
-// out as an aspect ratio and a resolution tier. Values OpenRouter doesn't list are left out.
-const imageSizing: OpenAIImageSizing = (request) => {
-  const resolution = request.resolution
-    ?.toUpperCase()
-    .replace(/^0\.5K$/, "512")
-    .replace(/^0\.75K$/, "768")
-  return {
-    aspect_ratio: request.aspect,
-    resolution: resolution !== undefined && IMAGE_RESOLUTIONS.has(resolution) ? resolution : undefined,
-  }
-}
-
 const sharedOptions = (known: typeof SharedOptions.Type) => ({
   ...(known.models !== undefined ? { models: known.models } : {}),
   ...(known.provider !== undefined ? { provider: known.provider } : {}),
@@ -207,7 +192,7 @@ export const openrouter = Provider.make({
         transport: HttpTransport.sseJson.with<OpenRouterResponsesBody>(),
       }).with<OpenRouterResponsesNativeOptionsInput>({ options: statelessResponses }),
     ],
-    image: OpenAIImages.variant({ sizing: imageSizing, imageInput: "references" }),
+    image: OpenAIImages.variant({ sizing: openRouterSizing, imageInput: "references" }),
     video: OpenRouterVideo.api,
     decision: SystemOne.api.with<OpenRouterDecisionOptions>({ compatibility: { mediaInput: "state" } }),
     embedding: OpenAIEmbeddings.api.with<OpenRouterEmbeddingOptions>({}),

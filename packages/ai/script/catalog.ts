@@ -6,27 +6,114 @@
  *   bun run catalog [path-or-url]
  *   bun script/catalog.ts [path-or-url]
  *
- * A file holds a provider's chat models grouped by the API they default to, one model per line. A model's API is its
- * `recommended_api` when the provider serves it, else the first one it serves; the `sdk.opencodeai` entrypoint names
- * the provider's API. APIs the provider doesn't serve at its own base URL are skipped.
+ * A file holds a provider's models across the SDK's seven kinds (chat, image, video, speech, transcription, embedding,
+ * decision; realtime has no Provider accessor and is skipped) grouped by the API they default to, one model per line.
+ * A model gets at most one API per SDK kind: its `recommended_api` when the provider serves it for that kind, else the
+ * first one it serves for that kind (so a model served across two kinds appears in both). Only `language` entries for
+ * `chat` models carry metadata; all other entries are `{}` for API routing and model IDs. The `sdk.opencodeai`
+ * entrypoint names the provider's API; APIs the provider doesn't serve at its own base URL are skipped.
  */
 import path from "node:path"
 import { syncCatalogs } from "../../ai-rs/script/sync-catalog.ts"
 
-// models.dev provider -> `sdk.opencodeai` entrypoint -> [API name, base URL the provider sends that API to].
-const PROVIDERS: Record<string, Record<string, readonly [string, string]>> = {
-  anthropic: { "@opencode/ai/providers/anthropic": ["messages", "https://api.anthropic.com/v1"] },
+const MODEL_TYPES = ["chat", "image", "video", "speech", "transcription", "embedding", "decision"] as const
+type ModelType = (typeof MODEL_TYPES)[number]
+const MODEL_TYPE_SET: ReadonlySet<unknown> = new Set(MODEL_TYPES)
+type ApiKind = "language" | "image" | "video" | "speech" | "transcription" | "embedding" | "decision"
+
+// models.dev provider -> `sdk.opencodeai` entrypoint -> [API name, base URL the provider sends that API to, kind].
+const PROVIDERS: Record<string, Record<string, readonly [string, string, ApiKind]>> = {
+  anthropic: { "@opencode/ai/providers/anthropic": ["messages", "https://api.anthropic.com/v1", "language"] },
   openai: {
-    "@opencode/ai/providers/openai/responses": ["responses", "https://api.openai.com/v1"],
-    "@opencode/ai/providers/openai/chat": ["chat-completions", "https://api.openai.com/v1"],
+    "@opencode/ai/providers/openai/responses": ["responses", "https://api.openai.com/v1", "language"],
+    "@opencode/ai/providers/openai/chat": ["chat-completions", "https://api.openai.com/v1", "language"],
+    "@opencode/ai/providers/openai/images": ["openai-images", "https://api.openai.com/v1", "image"],
+    "@opencode/ai/providers/openai/speech": ["openai-speech", "https://api.openai.com/v1", "speech"],
+    "@opencode/ai/providers/openai/transcriptions": [
+      "openai-transcription",
+      "https://api.openai.com/v1",
+      "transcription",
+    ],
+    "@opencode/ai/providers/openai/embeddings": ["openai-embeddings", "https://api.openai.com/v1", "embedding"],
+    "@opencode/ai/providers/openai/decisions": ["openai-decisions", "https://api.openai.com/v1", "decision"],
   },
   opencode: {
-    "@opencode/ai/providers/openai-compatible": ["chat-completions", "https://opencode.ai/inference/openai/v1"],
-    "@opencode/ai/providers/anthropic": ["messages", "https://opencode.ai/inference/anthropic/v1"],
-    "@opencode/ai/providers/openai/responses": ["responses", "https://opencode.ai/inference/openai/v1"],
-    "@opencode/ai/providers/google": ["generate-content", "https://opencode.ai/inference/google/v1beta"],
-    "@opencode/ai/providers/google/interactions": ["interactions", "https://opencode.ai/inference/google/v1beta"],
-    "@opencode/ai/providers/mistral": ["mistral-chat", "https://opencode.ai/inference/openai/v1"],
+    "@opencode/ai/providers/openai-compatible": [
+      "chat-completions",
+      "https://opencode.ai/inference/openai/v1",
+      "language",
+    ],
+    "@opencode/ai/providers/anthropic": ["messages", "https://opencode.ai/inference/anthropic/v1", "language"],
+    "@opencode/ai/providers/openai/responses": ["responses", "https://opencode.ai/inference/openai/v1", "language"],
+    "@opencode/ai/providers/google": ["generate-content", "https://opencode.ai/inference/google/v1beta", "language"],
+    "@opencode/ai/providers/google/interactions": [
+      "interactions",
+      "https://opencode.ai/inference/google/v1beta",
+      "language",
+    ],
+    "@opencode/ai/providers/mistral": ["mistral-chat", "https://opencode.ai/inference/openai/v1", "language"],
+    "@opencode/ai/providers/openai/images": ["openai-images", "https://opencode.ai/inference/openai/v1", "image"],
+    "@opencode/ai/providers/google/images": ["google-images", "https://opencode.ai/inference/google/v1beta", "image"],
+    "@opencode/ai/providers/google/interactions-images": [
+      "interactions-images",
+      "https://opencode.ai/inference/google/v1beta",
+      "image",
+    ],
+    "@opencode/ai/providers/xai/images": ["xai-images", "https://opencode.ai/inference/xai/v1", "image"],
+    "@opencode/ai/providers/openrouter/images": [
+      "openrouter-images",
+      "https://opencode.ai/inference/openrouter/api/v1",
+      "image",
+    ],
+    "@opencode/ai/providers/openai-compatible/images": [
+      "minimax-openai-images",
+      "https://opencode.ai/inference/minimax/v1",
+      "image",
+    ],
+    "@opencode/ai/providers/google/videos": [
+      "google-interactions-video",
+      "https://opencode.ai/inference/google/v1beta",
+      "video",
+    ],
+    "@opencode/ai/providers/xai/videos": ["xai-video", "https://opencode.ai/inference/xai/v1", "video"],
+    "@opencode/ai/providers/minimax/videos": ["minimax-video", "https://opencode.ai/inference/minimax", "video"],
+    "@opencode/ai/providers/byteplus/videos": [
+      "seedance-video",
+      "https://opencode.ai/inference/byteplus/api/v3",
+      "video",
+    ],
+    "@opencode/ai/providers/meta/videos": ["meta-video", "https://opencode.ai/inference/meta/v1", "video"],
+    "@opencode/ai/providers/openrouter/videos": [
+      "openrouter-video",
+      "https://opencode.ai/inference/openrouter/api/v1",
+      "video",
+    ],
+    "@opencode/ai/providers/opencode/speech": ["openai-speech", "https://opencode.ai/inference/openai/v1", "speech"],
+    "@opencode/ai/providers/opencode/transcriptions": [
+      "openai-transcription",
+      "https://opencode.ai/inference/openai/v1",
+      "transcription",
+    ],
+    "@opencode/ai/providers/openai/embeddings": [
+      "openai-embeddings",
+      "https://opencode.ai/inference/openai/v1",
+      "embedding",
+    ],
+    "@opencode/ai/providers/openai-compatible/embeddings": [
+      "openai-embeddings",
+      "https://opencode.ai/inference/openai/v1",
+      "embedding",
+    ],
+    "@opencode/ai/providers/opencode/decisions": [
+      "system-one",
+      "https://opencode.ai/inference/systemone/v1",
+      "decision",
+    ],
+    "@opencode/ai/providers/openai/decisions": [
+      "openai-decisions",
+      "https://opencode.ai/inference/openai/v1",
+      "decision",
+    ],
   },
 }
 
@@ -57,7 +144,7 @@ type ParsedCapabilities = {
 
 type ParsedModel = {
   id: string
-  type: "chat" | "image"
+  type: ModelType
   recommendedApi?: string
   apis: ReadonlyArray<{ protocol: string; entry: ParsedApi }>
   capabilities: ParsedCapabilities
@@ -102,7 +189,7 @@ function parseModel(raw: unknown): { ok: true; model: ParsedModel } | { ok: fals
   if (!isRecord(raw) || typeof raw.id !== "string" || raw.id.length === 0) {
     return { ok: false, reason: "expected object with string id" }
   }
-  if (raw.type !== "chat" && raw.type !== "image") return undefined
+  if (!MODEL_TYPE_SET.has(raw.type)) return undefined
   if (raw.api !== undefined && !isRecord(raw.api)) {
     return { ok: false, reason: "expected api object" }
   }
@@ -128,7 +215,7 @@ function parseModel(raw: unknown): { ok: true; model: ParsedModel } | { ok: fals
     ok: true,
     model: {
       id: raw.id,
-      type: raw.type,
+      type: raw.type as ModelType,
       recommendedApi: typeof raw.recommended_api === "string" ? raw.recommended_api : undefined,
       apis,
       capabilities: parseCapabilities(raw.capabilities),
@@ -175,13 +262,17 @@ for (const [provider, entrypoints] of Object.entries(PROVIDERS)) {
   for (const model of models) {
     const served = model.apis.flatMap(({ protocol, entry }) => {
       const api = entry.sdk ? entrypoints[entry.sdk] : undefined
-      return api && api[1] === entry.baseUrl ? [{ protocol, entry, name: api[0] }] : []
+      return api && api[1] === entry.baseUrl ? [{ protocol, entry, name: api[0], kind: api[2] }] : []
     })
-    const api = served.find((item) => item.protocol === model.recommendedApi) ?? served[0]
-    if (!api) continue
-    const entry = model.type === "chat" ? (definition(model, api.entry, api.name) ?? {}) : {}
-    const line = `${JSON.stringify(model.id)}:${JSON.stringify(entry)}`
-    groups.set(api.name, [...(groups.get(api.name) ?? []), line])
+    const byKind = new Map<ApiKind, typeof served>()
+    for (const item of served) byKind.set(item.kind, [...(byKind.get(item.kind) ?? []), item])
+    for (const [kind, items] of byKind) {
+      const api = items.find((item) => item.protocol === model.recommendedApi) ?? items[0]
+      if (!api) continue
+      const entry = kind === "language" && model.type === "chat" ? (definition(model, api.entry, api.name) ?? {}) : {}
+      const line = `${JSON.stringify(model.id)}:${JSON.stringify(entry)}`
+      groups.set(api.name, [...(groups.get(api.name) ?? []), line])
+    }
   }
   const body = [...groups].map(([api, lines]) => `${JSON.stringify(api)}:{\n${lines.join(",\n")}\n}`).join(",\n")
   await Bun.write(path.join(import.meta.dir, `../src/providers/catalog/${provider}.json`), `{\n${body}\n}\n`)
