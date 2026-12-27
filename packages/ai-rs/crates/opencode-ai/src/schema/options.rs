@@ -741,7 +741,10 @@ impl HttpOptions {
     /// Return merge.
     pub fn merge(&self, overlay: &Self) -> Self {
         let mut headers = self.headers.clone();
-        headers.extend(overlay.headers.iter().map(|(k, v)| (k.clone(), v.clone())));
+        for (k, v) in &overlay.headers {
+            headers.retain(|existing, _| !existing.eq_ignore_ascii_case(k));
+            headers.insert(k.clone(), v.clone());
+        }
         let mut query = self.query.clone();
         query.extend(overlay.query.iter().map(|(k, v)| (k.clone(), v.clone())));
         let timeout = match (&self.timeout, &overlay.timeout) {

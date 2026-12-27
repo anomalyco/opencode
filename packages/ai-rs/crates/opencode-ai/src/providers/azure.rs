@@ -484,7 +484,9 @@ fn azure_header_auth(header: &'static str, configured: AzureKey) -> AuthSource {
                 })?,
         };
         request.headers.remove("authorization");
-        request.set_header(header, raw);
+        if !request.headers.contains_key(header) {
+            request.set_header(header, raw);
+        }
         Ok(())
     })
 }
