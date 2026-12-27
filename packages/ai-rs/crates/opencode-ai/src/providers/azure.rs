@@ -326,7 +326,7 @@ impl AzureBuilder {
 
     /// Send no Azure key: the caller's `authorization` header, such as a Microsoft Entra ID token set with
     /// [`Self::header`], is the credential. A per-request `api_key` still replaces it.
-    pub fn without_api_key(mut self) -> Self {
+    pub fn no_auth(mut self) -> Self {
         self.api_key = AzureKey::None;
         self
     }
