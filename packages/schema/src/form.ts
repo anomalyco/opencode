@@ -1,8 +1,10 @@
 export * as Form from "./form.js"
 
 import { Schema } from "effect"
+import { Credential } from "./credential.js"
 import { ephemeral, inventory } from "./event.js"
 import { ascending } from "./identifier.js"
+import { IntegrationID } from "./integration-id.js"
 import { NonNegativeInt, optional, statics } from "./schema.js"
 
 const IDSchema = Schema.String.check(Schema.isStartingWith("frm_")).pipe(
@@ -64,6 +66,21 @@ export const StringField = Schema.Struct({
 }).annotate({ identifier: "Form.StringField" })
 export interface StringField extends Schema.Schema.Type<typeof StringField> {}
 
+// A write-only input for an API key or other secret. The value never becomes part of a
+// `Form.Answer`; the submit endpoint stores it and settles the form with a `CredentialRef`.
+export const SecretField = Schema.Struct({
+  ...FieldBase,
+  type: Schema.Literal("secret"),
+  minLength: NonNegativeInt.pipe(optional),
+  maxLength: NonNegativeInt.pipe(optional),
+  placeholder: Schema.String.pipe(optional),
+  store: Schema.Struct({
+    integrationID: IntegrationID,
+    label: Schema.String.pipe(optional),
+  }),
+}).annotate({ identifier: "Form.SecretField" })
+export interface SecretField extends Schema.Schema.Type<typeof SecretField> {}
+
 export const NumberField = Schema.Struct({
   ...FieldBase,
   type: Schema.Literal("number"),
@@ -111,13 +128,21 @@ export interface ExternalField extends Schema.Schema.Type<typeof ExternalField> 
 
 export const Field = Schema.Union([
   StringField,
+  SecretField,
   NumberField,
   IntegerField,
   BooleanField,
   MultiselectField,
   ExternalField,
 ]).pipe(Schema.toTaggedUnion("type"), Schema.annotate({ identifier: "Form.Field" }))
-export type Field = StringField | NumberField | IntegerField | BooleanField | MultiselectField | ExternalField
+export type Field =
+  | StringField
+  | SecretField
+  | NumberField
+  | IntegerField
+  | BooleanField
+  | MultiselectField
+  | ExternalField
 
 export const Fields = Schema.NonEmptyArray(Field).annotate({ identifier: "Form.Fields" })
 export type Fields = typeof Fields.Type
@@ -139,11 +164,24 @@ export const Info = Schema.Struct({
 }).annotate({ identifier: "Form.Info" })
 export interface Info extends Schema.Schema.Type<typeof Info> {}
 
-export const Value = Schema.Union([Schema.String, Schema.Number, Schema.Boolean, Schema.Array(Schema.String)]).annotate(
-  {
-    identifier: "Form.Value",
-  },
-)
+/** A safe reference to a stored credential. Carries no secret value. */
+export const CredentialRef = Schema.Struct({
+  type: Schema.Literal("credential"),
+  id: Credential.ID,
+  label: Schema.String,
+  integrationID: IntegrationID,
+}).annotate({ identifier: "Form.CredentialRef" })
+export interface CredentialRef extends Schema.Schema.Type<typeof CredentialRef> {}
+
+export const Value = Schema.Union([
+  Schema.String,
+  Schema.Number,
+  Schema.Boolean,
+  Schema.Array(Schema.String),
+  CredentialRef,
+]).annotate({
+  identifier: "Form.Value",
+})
 export type Value = typeof Value.Type
 
 export const Answer = Schema.Record(Schema.String, Value).annotate({ identifier: "Form.Answer" })

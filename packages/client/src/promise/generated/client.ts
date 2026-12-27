@@ -79,6 +79,8 @@ import type {
   SessionFormGetOutput,
   SessionFormReplyInput,
   SessionFormReplyOutput,
+  SessionFormSecretInput,
+  SessionFormSecretOutput,
   SessionFormCancelInput,
   SessionFormCancelOutput,
   SessionEnvironmentInput,
@@ -1099,6 +1101,18 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ),
+        secret: (input: SessionFormSecretInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: SessionFormSecretOutput }>(
+            {
+              method: "POST",
+              path: `/api/session/${encodeURIComponent(input.sessionID)}/form/${encodeURIComponent(input.formID)}/secret`,
+              body: { value: input["value"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 409],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
         cancel: (input: SessionFormCancelInput, requestOptions?: RequestOptions) =>
           request<SessionFormCancelOutput>(
             {

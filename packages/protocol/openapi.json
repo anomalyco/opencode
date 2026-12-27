@@ -5120,6 +5120,119 @@
         }
       }
     },
+    "/api/session/{sessionID}/form/{formID}/secret": {
+      "post": {
+        "tags": ["session"],
+        "operationId": "session.form.secret",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "formID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Form.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Form.CredentialRef"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "FormInvalidAnswerError | InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/FormInvalidAnswerErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError | FormNotFoundError | LocationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/FormNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "FormAlreadySettledError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormAlreadySettledErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Store the value of a pending secret form field and settle the form with a credential reference. The value is never returned or included in the form answer.",
+        "summary": "Submit secret form",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Form.SecretPayload"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/session/{sessionID}/environment": {
       "put": {
         "tags": ["session"],
@@ -22905,6 +23018,26 @@
         "required": ["title", "fields"],
         "additionalProperties": false
       },
+      "Form.CredentialRef": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["credential"]
+          },
+          "id": {
+            "$ref": "#/components/schemas/Credential.ID"
+          },
+          "label": {
+            "type": "string"
+          },
+          "integrationID": {
+            "$ref": "#/components/schemas/Integration.ID"
+          }
+        },
+        "required": ["type", "id", "label", "integrationID"],
+        "additionalProperties": false
+      },
       "Form.Detail": {
         "type": "object",
         "properties": {
@@ -22959,6 +23092,9 @@
             "$ref": "#/components/schemas/Form.StringField"
           },
           {
+            "$ref": "#/components/schemas/Form.SecretField"
+          },
+          {
             "$ref": "#/components/schemas/Form.NumberField"
           },
           {
@@ -22979,6 +23115,9 @@
         "anyOf": [
           {
             "$ref": "#/components/schemas/Form.StringField_1"
+          },
+          {
+            "$ref": "#/components/schemas/Form.SecretField_1"
           },
           {
             "$ref": "#/components/schemas/Form.NumberField_1"
@@ -23472,6 +23611,132 @@
         "required": ["answer"],
         "additionalProperties": false
       },
+      "Form.SecretField": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "hidden": {
+            "type": "boolean"
+          },
+          "when": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Form.When"
+            }
+          },
+          "type": {
+            "type": "string",
+            "enum": ["secret"]
+          },
+          "minLength": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "maxLength": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "placeholder": {
+            "type": "string"
+          },
+          "store": {
+            "type": "object",
+            "properties": {
+              "integrationID": {
+                "$ref": "#/components/schemas/Integration.ID"
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": ["integrationID"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["key", "type", "store"],
+        "additionalProperties": false
+      },
+      "Form.SecretField_1": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "hidden": {
+            "type": "boolean"
+          },
+          "when": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Form.When_1"
+            }
+          },
+          "type": {
+            "type": "string",
+            "enum": ["secret"]
+          },
+          "minLength": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "maxLength": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "placeholder": {
+            "type": "string"
+          },
+          "store": {
+            "type": "object",
+            "properties": {
+              "integrationID": {
+                "$ref": "#/components/schemas/Integration.ID"
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": ["integrationID"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["key", "type", "store"],
+        "additionalProperties": false
+      },
+      "Form.SecretPayload": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": ["value"],
+        "additionalProperties": false
+      },
       "Form.State": {
         "anyOf": [
           {
@@ -23663,6 +23928,9 @@
             "items": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/schemas/Form.CredentialRef"
           }
         ]
       },
@@ -23686,6 +23954,9 @@
             "items": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/schemas/Form.CredentialRef"
           }
         ]
       },

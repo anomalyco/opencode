@@ -5,6 +5,8 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
 import { Form } from "@opencode/core/form"
 import { SessionSchema } from "@opencode/core/session/schema"
+import { Credential } from "@opencode/schema/credential"
+import { IntegrationID } from "@opencode/schema/integration-id"
 import { testEffect } from "./lib/effect"
 
 const forms = AppNodeBuilder.build(LayerNode.group([Bus.node, Form.node]))
@@ -352,6 +354,159 @@ describe("Form", () => {
       yield* unsubscribe
       yield* service.reply({ id: formID, answer: { name: "Ava" } })
       expect(yield* service.state(formID)).toEqual({ status: "answered", answer: { name: "Ava" } })
+    }),
+  )
+
+  it.effect("validates secret field shape at creation", () =>
+    Effect.gen(function* () {
+      const service = yield* Form.Service
+      const store = { integrationID: IntegrationID.make("acme") }
+      const flipCreate = (fields: Form.CreateInput["fields"]) =>
+        service.create({ sessionID: "global", title: "Secret form", fields }).pipe(Effect.flip)
+
+      expect(
+        yield* flipCreate([
+          { key: "secret", type: "secret", store },
+          { key: "extra", type: "string" },
+        ]),
+      ).toEqual(new Form.InvalidFormError({ message: "Secret form must contain only the secret field" }))
+      expect(
+        yield* flipCreate([
+          { key: "a", type: "secret", store },
+          { key: "b", type: "secret", store },
+        ]),
+      ).toEqual(new Form.InvalidFormError({ message: "Form must contain at most one secret field" }))
+      expect(yield* flipCreate([{ key: "secret", type: "secret", store, hidden: true }])).toEqual(
+        new Form.InvalidFormError({ message: "Secret form field cannot be hidden" }),
+      )
+      const created = yield* service.create({
+        sessionID: "global",
+        title: "Secret form",
+        fields: [{ key: "secret", type: "secret", store }],
+      })
+      expect(created.fields).toHaveLength(1)
+    }),
+  )
+
+  it.effect("rejects secret answers through form reply without echoing values", () =>
+    Effect.gen(function* () {
+      const service = yield* Form.Service
+      const bus = yield* Bus.Service
+      const events: unknown[] = []
+      const unsubscribe = yield* bus.listen((event) =>
+        Effect.sync(() => {
+          events.push(event)
+        }),
+      )
+      yield* Effect.addFinalizer(() => unsubscribe)
+      const secret = "sk-live-do-not-echo-123456"
+      const ref: Form.CredentialRef = {
+        type: "credential",
+        id: Credential.ID.create(),
+        label: "Acme",
+        integrationID: IntegrationID.make("acme"),
+      }
+      const created = yield* service.create({
+        sessionID: "global",
+        title: "Secret form",
+        fields: [{ key: "secret", type: "secret", store: { integrationID: IntegrationID.make("acme") } }],
+      })
+
+      for (const answer of [{ secret }, { secret: ref }, {}] as Form.Answer[]) {
+        const failure = yield* service.reply({ id: created.id, answer }).pipe(Effect.flip)
+        expect(failure).toBeInstanceOf(Form.InvalidAnswerError)
+        expect(failure.message).not.toContain(secret)
+      }
+      expect(yield* service.state(created.id)).toEqual({ status: "pending" })
+      expect(JSON.stringify(events)).not.toContain(secret)
+    }),
+  )
+
+  it.effect("stores a secret through submitSecret and settles with only a credential reference", () =>
+    Effect.gen(function* () {
+      const service = yield* Form.Service
+      const bus = yield* Bus.Service
+      const events: string[] = []
+      const unsubscribe = yield* bus.listen((event) =>
+        Effect.sync(() => {
+          events.push(JSON.stringify(event))
+        }),
+      )
+      yield* Effect.addFinalizer(() => unsubscribe)
+      const secret = "sk-live-super-secret-value"
+      const integrationID = IntegrationID.make("acme")
+      const ref: Form.CredentialRef = { type: "credential", id: Credential.ID.create(), label: "Acme", integrationID }
+      const created = yield* service.create({
+        sessionID: "global",
+        title: "Secret form",
+        fields: [{ key: "secret", type: "secret", store: { integrationID } }],
+      })
+      let storedWith: string | undefined
+      const returned = yield* service.submitSecret({
+        id: created.id,
+        value: secret,
+        store: (field) =>
+          Effect.sync(() => {
+            expect(field.store.integrationID).toBe(integrationID)
+            storedWith = field.key
+            return ref
+          }),
+      })
+      expect(returned).toEqual(ref)
+      expect(storedWith).toBe("secret")
+      expect(yield* service.state(created.id)).toEqual({ status: "answered", answer: { secret: ref } })
+      expect(events.join("\n")).toContain(ref.id)
+      expect(events.join("\n")).not.toContain(secret)
+
+      const again = yield* service
+        .submitSecret({
+          id: created.id,
+          value: "another-secret",
+          store: () => Effect.succeed(ref),
+        })
+        .pipe(Effect.flip)
+      expect(again).toBeInstanceOf(Form.AlreadySettledError)
+    }),
+  )
+
+  it.effect("keeps a secret form pending when storage fails or the form was cancelled", () =>
+    Effect.gen(function* () {
+      const service = yield* Form.Service
+      const created = yield* service.create({
+        sessionID: "global",
+        title: "Secret form",
+        fields: [{ key: "secret", type: "secret", store: { integrationID: IntegrationID.make("acme") } }],
+      })
+      const failed = yield* service
+        .submitSecret({
+          id: created.id,
+          value: "sk-failing-secret",
+          store: () => Effect.fail("storage down"),
+        })
+        .pipe(Effect.flip)
+      expect(failed).toBe("storage down")
+      expect(yield* service.state(created.id)).toEqual({ status: "pending" })
+
+      yield* service.cancel(created.id)
+      let stored = false
+      const afterCancel = yield* service
+        .submitSecret({
+          id: created.id,
+          value: "sk-late-secret",
+          store: () =>
+            Effect.sync(() => {
+              stored = true
+              return {
+                type: "credential" as const,
+                id: Credential.ID.create(),
+                label: "Acme",
+                integrationID: IntegrationID.make("acme"),
+              }
+            }),
+        })
+        .pipe(Effect.flip)
+      expect(afterCancel).toBeInstanceOf(Form.AlreadySettledError)
+      expect(stored).toBe(false)
     }),
   )
 })

@@ -87,6 +87,10 @@ pub trait DockHost: ComposerHost {
     fn dock_reply_permission(&mut self, id: &str, decision: &str);
     /// Sends form `id`'s answer (`Dock::answer`).
     fn dock_submit_form(&mut self, id: &str);
+    /// Sends a secret form value to the write-only secret endpoint. Returns whether the write was accepted.
+    fn dock_submit_secret(&mut self, _id: &str, _value: std::sync::Arc<rune::SecretString>) -> bool {
+        false
+    }
     fn dock_dismiss_form(&mut self, id: &str);
     /// Whether request `id` still waits.
     fn dock_waiting(&self, id: &str) -> bool;

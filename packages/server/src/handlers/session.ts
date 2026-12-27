@@ -11,7 +11,9 @@ import { SessionStats } from "@opencode/core/session/stats"
 import { SessionTitle } from "@opencode/core/session/title"
 import { SessionTransfer } from "@opencode/core/session/transfer"
 import { InstructionEntry } from "@opencode/core/session/instruction-entry"
+import { Credential } from "@opencode/core/credential"
 import { Form } from "@opencode/core/form"
+import { Integration } from "@opencode/core/integration"
 import { DateTime, Effect, Stream } from "effect"
 import { HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
@@ -34,6 +36,7 @@ import {
   SkillNotFoundError,
 } from "@opencode/protocol/errors"
 import { AbsolutePath } from "@opencode/core/schema"
+import { requireConnectable } from "./integration"
 import { locationErrors } from "../location"
 import { failedMessageDecode, failedSnapshot, missingMessage, missingSession, skillLoadFailed } from "./session-error"
 
@@ -794,6 +797,53 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
             }),
           )
           return HttpApiSchema.NoContent.make()
+        }),
+      )
+      .handle(
+        "session.form.secret",
+        Effect.fnUntraced(function* (ctx) {
+          const owned = yield* requireOwnedForm(ctx.params.sessionID, ctx.params.formID)
+          const credentials = yield* Credential.Service
+          const integrations = yield* Integration.Service
+          const value = ctx.payload.value
+          const ref = yield* owned.form
+            .submitSecret({
+              id: ctx.params.formID,
+              value,
+              store: (field) =>
+                Effect.gen(function* () {
+                  const integration = yield* integrations.get(field.store.integrationID)
+                  if (!integration) {
+                    return yield* new InvalidRequestError({
+                      message: `Integration not found: ${field.store.integrationID}`,
+                      field: "integrationID",
+                    })
+                  }
+                  yield* requireConnectable(field.store.integrationID)
+                  const label = field.store.label?.trim() || integration.name || field.store.integrationID
+                  const created = yield* credentials.create({
+                    integrationID: field.store.integrationID,
+                    label,
+                    value: { type: "key", key: value },
+                  })
+                  return {
+                    type: "credential" as const,
+                    id: created.id,
+                    label: created.label,
+                    integrationID: created.integrationID,
+                  }
+                }),
+            })
+            .pipe(
+              Effect.catchTags({
+                "Form.AlreadySettledError": (error) =>
+                  new FormAlreadySettledError({ id: error.id, message: error.message }),
+                "Form.InvalidAnswerError": (error) =>
+                  new FormInvalidAnswerError({ id: error.id, message: error.message }),
+                "Form.NotFoundError": () => missingForm(ctx.params.formID),
+              }),
+            )
+          return { data: ref }
         }),
       )
       .handle(

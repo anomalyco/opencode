@@ -266,7 +266,7 @@ pub fn failed_request_id(e: &WireError) -> Option<&str> {
     match e.method {
         "POST" => path
             .strip_prefix("/api/session/")
-            .and_then(|r| r.strip_suffix("/reply"))
+            .and_then(|r| r.strip_suffix("/reply").or_else(|| r.strip_suffix("/secret")))
             .and_then(|r| r.split_once("/permission/").or_else(|| r.split_once("/form/"))),
         "DELETE" => path.strip_prefix("/api/session/").and_then(|r| r.split_once("/form/")),
         _ => None,
@@ -371,6 +371,12 @@ fn form_effects(host: &mut dyn PermissionHost, id: &str, session: &str, effects:
                 let directory = (session == "global").then(|| host.pending_directory(id)).flatten();
                 let w = match action {
                     Action::Reply(answer) => Write::Form { session: session.to_owned(), form: id.to_owned(), answer, directory },
+                    Action::Secret(value) => Write::SecretForm {
+                        session: session.to_owned(),
+                        form: id.to_owned(),
+                        value: value.expose_secret(str::to_owned),
+                        directory,
+                    },
                     Action::Dismiss => Write::CancelForm { session: session.to_owned(), form: id.to_owned(), directory },
                 };
                 if !host.write(w) {

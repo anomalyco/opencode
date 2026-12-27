@@ -2490,6 +2490,39 @@ pub struct FormStringField {
     pub custom: Option<bool>,
 }
 
+string_type!(IntegrationID, "`Integration.ID`");
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FormSecretFieldStore {
+    #[serde(rename = "integrationID")]
+    pub integration_id: IntegrationID,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FormSecretField {
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<Vec<FormWhen>>,
+    pub r#type: tag::Secret,
+    #[serde(rename = "minLength", default, skip_serializing_if = "Option::is_none")]
+    pub min_length: Option<i64>,
+    #[serde(rename = "maxLength", default, skip_serializing_if = "Option::is_none")]
+    pub max_length: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
+    pub store: FormSecretFieldStore,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct FormNumberField {
     pub key: String,
@@ -2593,6 +2626,7 @@ pub struct FormExternalField {
 #[serde(untagged)]
 pub enum FormField {
     String(FormStringField),
+    Secret(FormSecretField),
     Number(FormNumberField),
     Integer(FormIntegerField),
     Boolean(FormBooleanField),
@@ -2612,6 +2646,7 @@ impl FormField {
     pub fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
         match raw.field("type").as_str() {
             Some("string") => raw.variant().map(Self::String),
+            Some("secret") => raw.variant().map(Self::Secret),
             Some("number") => raw.variant().map(Self::Number),
             Some("integer") => raw.variant().map(Self::Integer),
             Some("boolean") => raw.variant().map(Self::Boolean),
@@ -2627,6 +2662,7 @@ impl FormField {
     pub fn tag(&self) -> &str {
         match self {
             Self::String(value) => value.r#type.as_str(),
+            Self::Secret(value) => value.r#type.as_str(),
             Self::Number(value) => value.r#type.as_str(),
             Self::Integer(value) => value.r#type.as_str(),
             Self::Boolean(value) => value.r#type.as_str(),
@@ -2640,6 +2676,7 @@ impl FormField {
     pub fn key(&self) -> &str {
         match self {
             Self::String(value) => value.key.as_str(),
+            Self::Secret(value) => value.key.as_str(),
             Self::Number(value) => value.key.as_str(),
             Self::Integer(value) => value.key.as_str(),
             Self::Boolean(value) => value.key.as_str(),
@@ -2653,6 +2690,7 @@ impl FormField {
     pub fn title(&self) -> Option<&str> {
         match self {
             Self::String(value) => value.title.as_deref(),
+            Self::Secret(value) => value.title.as_deref(),
             Self::Number(value) => value.title.as_deref(),
             Self::Integer(value) => value.title.as_deref(),
             Self::Boolean(value) => value.title.as_deref(),
@@ -2666,6 +2704,7 @@ impl FormField {
     pub fn description(&self) -> Option<&str> {
         match self {
             Self::String(value) => value.description.as_deref(),
+            Self::Secret(value) => value.description.as_deref(),
             Self::Number(value) => value.description.as_deref(),
             Self::Integer(value) => value.description.as_deref(),
             Self::Boolean(value) => value.description.as_deref(),
@@ -2679,6 +2718,7 @@ impl FormField {
     pub fn required(&self) -> Option<bool> {
         match self {
             Self::String(value) => value.required,
+            Self::Secret(value) => value.required,
             Self::Number(value) => value.required,
             Self::Integer(value) => value.required,
             Self::Boolean(value) => value.required,
@@ -2691,6 +2731,7 @@ impl FormField {
     pub fn hidden(&self) -> Option<bool> {
         match self {
             Self::String(value) => value.hidden,
+            Self::Secret(value) => value.hidden,
             Self::Number(value) => value.hidden,
             Self::Integer(value) => value.hidden,
             Self::Boolean(value) => value.hidden,
@@ -2703,6 +2744,7 @@ impl FormField {
     pub fn when(&self) -> Option<&[FormWhen]> {
         match self {
             Self::String(value) => value.when.as_deref(),
+            Self::Secret(value) => value.when.as_deref(),
             Self::Number(value) => value.when.as_deref(),
             Self::Integer(value) => value.when.as_deref(),
             Self::Boolean(value) => value.when.as_deref(),
@@ -2711,12 +2753,59 @@ impl FormField {
         }
     }
 
+    /// The `minLength` field, of the members that have it.
+    pub fn min_length(&self) -> Option<i64> {
+        match self {
+            Self::String(value) => value.min_length,
+            Self::Secret(value) => value.min_length,
+            Self::Number(_)
+            | Self::Integer(_)
+            | Self::Boolean(_)
+            | Self::Multiselect(_)
+            | Self::External(_)
+            | Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `maxLength` field, of the members that have it.
+    pub fn max_length(&self) -> Option<i64> {
+        match self {
+            Self::String(value) => value.max_length,
+            Self::Secret(value) => value.max_length,
+            Self::Number(_)
+            | Self::Integer(_)
+            | Self::Boolean(_)
+            | Self::Multiselect(_)
+            | Self::External(_)
+            | Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `placeholder` field, of the members that have it.
+    pub fn placeholder(&self) -> Option<&str> {
+        match self {
+            Self::String(value) => value.placeholder.as_deref(),
+            Self::Secret(value) => value.placeholder.as_deref(),
+            Self::Number(_)
+            | Self::Integer(_)
+            | Self::Boolean(_)
+            | Self::Multiselect(_)
+            | Self::External(_)
+            | Self::Unknown(_) => None,
+        }
+    }
+
     /// The `custom` field, of the members that have it.
     pub fn custom(&self) -> Option<bool> {
         match self {
             Self::String(value) => value.custom,
             Self::Multiselect(value) => value.custom,
-            Self::Number(_) | Self::Integer(_) | Self::Boolean(_) | Self::External(_) | Self::Unknown(_) => None,
+            Self::Secret(_)
+            | Self::Number(_)
+            | Self::Integer(_)
+            | Self::Boolean(_)
+            | Self::External(_)
+            | Self::Unknown(_) => None,
         }
     }
 
@@ -2725,7 +2814,12 @@ impl FormField {
         match self {
             Self::Number(value) => value.minimum.as_ref(),
             Self::Integer(value) => value.minimum.as_ref(),
-            Self::String(_) | Self::Boolean(_) | Self::Multiselect(_) | Self::External(_) | Self::Unknown(_) => None,
+            Self::String(_)
+            | Self::Secret(_)
+            | Self::Boolean(_)
+            | Self::Multiselect(_)
+            | Self::External(_)
+            | Self::Unknown(_) => None,
         }
     }
 
@@ -2734,7 +2828,12 @@ impl FormField {
         match self {
             Self::Number(value) => value.maximum.as_ref(),
             Self::Integer(value) => value.maximum.as_ref(),
-            Self::String(_) | Self::Boolean(_) | Self::Multiselect(_) | Self::External(_) | Self::Unknown(_) => None,
+            Self::String(_)
+            | Self::Secret(_)
+            | Self::Boolean(_)
+            | Self::Multiselect(_)
+            | Self::External(_)
+            | Self::Unknown(_) => None,
         }
     }
 }
@@ -2781,6 +2880,15 @@ pub struct FormStatePending {
     pub status: tag::Pending,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FormCredentialRef {
+    pub r#type: String,
+    pub id: CredentialID,
+    pub label: String,
+    #[serde(rename = "integrationID")]
+    pub integration_id: IntegrationID,
+}
+
 /// `Form.Value`
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
@@ -2789,6 +2897,7 @@ pub enum FormValue {
     Number(#[serde(serialize_with = "crate::ser::number")] f64),
     Bool(bool),
     Array(Vec<String>),
+    CredentialRef(FormCredentialRef),
     /// A shape this client does not know, kept as it arrived.
     Unknown(serde_json::Value),
 }
@@ -2812,6 +2921,11 @@ impl FormValue {
         }
         if let Ok(member) = raw.decode() {
             return Ok(Self::Array(member));
+        }
+        if raw.field("type").as_str() == Some("credential") {
+            if let Ok(member) = raw.decode() {
+                return Ok(Self::CredentialRef(member));
+            }
         }
         raw.unknown().map(Self::Unknown)
     }
@@ -2895,6 +3009,17 @@ pub struct SessionFormReplyInput {
     pub form_id: FormID,
     pub answer: FormAnswer,
 }
+
+/// Input of `Client::session_form_secret`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SessionFormSecretInput {
+    pub session_id: String,
+    pub form_id: FormID,
+    pub value: String,
+}
+
+/// Output of `Client::session_form_secret`.
+pub type SessionFormSecretOutput = FormCredentialRef;
 
 /// Input of `Client::session_form_cancel`.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -6979,8 +7104,6 @@ pub struct ExperimentalVoiceSessionOutput {
 pub struct ProviderListInput {
     pub location: Option<LocationQueryInput>,
 }
-
-string_type!(IntegrationID, "`Integration.ID`");
 
 literal_enum! {
 ProviderInfoActivation {
@@ -15901,7 +16024,7 @@ pub mod tag {
         ProviderUpdated = "provider.updated", PtyCreated = "pty.created", PtyDeleted = "pty.deleted",
         PtyExited = "pty.exited", PtyUpdated = "pty.updated", Reasoning = "reasoning",
         ReferenceUpdated = "reference.updated", Remote = "remote", Retry = "retry", Running = "running",
-        Score = "score", Sdk = "sdk", ServerConnected = "server.connected",
+        Score = "score", Sdk = "sdk", Secret = "secret", ServerConnected = "server.connected",
         SessionAgentSelected = "session.agent.selected", SessionArchived = "session.archived",
         SessionAssetAdded = "session.asset.added", SessionAssetRemoved = "session.asset.removed",
         SessionAssetUpdated = "session.asset.updated", SessionCompactionDelta = "session.compaction.delta",

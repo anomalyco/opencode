@@ -203,7 +203,7 @@ export function RunFormBody(props: {
         setState((previous) => formSetError(previous, `Acknowledge ${formLabel(field)}`))
         return
       }
-    } else if (field) {
+    } else if (field && field.type !== "secret") {
       const invalid = formValidateValue(field, state().answers[field.key])
       if (invalid) {
         setState((previous) => formSetError(previous, invalid))
@@ -533,7 +533,9 @@ export function RunFormBody(props: {
                       ? state().answers[field.key] === true
                         ? "acknowledged"
                         : "required"
-                      : formDisplay(field, state().answers[field.key]) || "(not answered)"}
+                      : field.type === "secret"
+                        ? "(unsupported)"
+                        : formDisplay(field, state().answers[field.key]) || "(not answered)"}
                   </text>
                 )}
               </For>

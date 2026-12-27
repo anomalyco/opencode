@@ -24,8 +24,14 @@ export const answerForm = Effect.fn("cli.auth.form")(function* (
     supplied.set(key, item.slice(separator + 1))
   }
   if (!fields) return undefined
+  if (fields.some((field) => field.type === "secret")) {
+    return yield* Effect.fail(new Error("Secret form fields cannot be answered in the CLI; use the desktop app to enter this secret."))
+  }
   const answer: FormAnswer = {}
   for (const field of fields) {
+    if (field.type === "secret") {
+      return yield* Effect.fail(new Error("Secret form fields cannot be answered in the CLI; use the desktop app to enter this secret."))
+    }
     if (!active(field, answer)) {
       if (supplied.has(field.key)) {
         return yield* Effect.fail(new Error(`Form field is not active: ${field.key}`))
@@ -49,6 +55,9 @@ export const answerForm = Effect.fn("cli.auth.form")(function* (
 })
 
 const suppliedAnswer = Effect.fn("cli.auth.form.answer")(function* (field: FormField, input: string) {
+  if (field.type === "secret") {
+    return yield* Effect.fail(new Error("Secret form fields cannot be supplied as command-line answers"))
+  }
   if (field.type === "external") {
     return yield* Effect.fail(new Error(`External form field requires interactive confirmation: ${field.key}`))
   }
@@ -57,7 +66,11 @@ const suppliedAnswer = Effect.fn("cli.auth.form.answer")(function* (field: FormF
   if (value._tag === "None") {
     return yield* Effect.fail(new Error(`Expected a JSON value for form field: ${field.key}`))
   }
-  return typeof value.value === "object" ? [...value.value] : value.value
+  if (Array.isArray(value.value)) return [...value.value]
+  if (typeof value.value === "object") {
+    return yield* Effect.fail(new Error(`Expected a string or list for form field: ${field.key}`))
+  }
+  return value.value
 })
 
 export const secret = Effect.fn("cli.auth.secret")(function* (message: string) {
@@ -69,6 +82,9 @@ const answerField = Effect.fn("cli.auth.form.field")(function* (field: FormField
   yield* requireInteractive("Authentication form input requires an interactive terminal")
   const message = field.title ?? field.key
   if (field.description) log.info(field.description)
+  if (field.type === "secret") {
+    return yield* Effect.fail(new Error("Secret form fields cannot be collected in the CLI; use the desktop app to enter this secret."))
+  }
   if (field.type === "external") {
     log.info(field.url)
     yield* openUrl(field.url)
@@ -163,7 +179,10 @@ function required(value: string | undefined) {
   return value ? undefined : "Required"
 }
 
-function validateText(field: Exclude<FormField, { type: "boolean" | "external" | "multiselect" }>, value?: string) {
+function validateText(
+  field: Exclude<FormField, { type: "boolean" | "external" | "multiselect" | "secret" }>,
+  value?: string,
+) {
   if (!value) return field.required ? "Required" : undefined
   if (field.type === "number" || field.type === "integer") {
     const number = Number(value)

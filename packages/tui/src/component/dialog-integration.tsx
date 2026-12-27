@@ -1045,6 +1045,7 @@ function OAuthView(props: {
 async function formAnswer(dialog: ReturnType<typeof useDialog>, title: string, fields: FormFields) {
   const answer: FormAnswer = {}
   for (const field of fields) {
+    if (field.type === "secret") return null
     if (!active(field, answer)) continue
     const value = field.type !== "external" && field.hidden ? field.default : await fieldAnswer(dialog, title, field)
     if (value === CANCELLED) return null
@@ -1069,6 +1070,7 @@ function fieldAnswer(
   field: FormField,
 ): Promise<FormValue | undefined | typeof CANCELLED> {
   if (field.type === "external") return externalAnswer(dialog, title, field)
+  if (field.type === "secret") return Promise.resolve(CANCELLED)
   if (field.type === "multiselect") return multiselectAnswer(dialog, title, field)
   if (field.type === "boolean" || (field.type === "string" && field.options)) {
     return selectAnswer(dialog, title, field)

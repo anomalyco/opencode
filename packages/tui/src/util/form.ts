@@ -1,6 +1,6 @@
 import type { FormField, FormValue } from "@opencode/client"
 
-export type FormAnswerField = Exclude<FormField, { type: "external" }>
+export type FormAnswerField = Exclude<FormField, { type: "external" } | { type: "secret" }>
 
 export type FormRow = {
   value: string | boolean
@@ -9,7 +9,7 @@ export type FormRow = {
 }
 
 export function isFormAnswerField(field: FormField): field is FormAnswerField {
-  return field.type !== "external"
+  return field.type !== "external" && field.type !== "secret"
 }
 
 export function formLabel(field: FormField) {
@@ -114,6 +114,7 @@ export function formDisplayValue(field: FormAnswerField, value: FormValue | unde
   const label = (item: string | number | boolean) =>
     formRows(field).find((row) => row.value === item)?.label ?? String(item)
   if (Array.isArray(value)) return value.length === 0 ? emptyMultiselect : value.map(label).join(", ")
+  if (typeof value === "object") return ""
   return label(value)
 }
 

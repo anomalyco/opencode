@@ -114,12 +114,12 @@ export function formSetExternalReady(state: FormBodyState, key: string): FormBod
 }
 
 export function formInput(state: FormBodyState, field: FormField | undefined) {
-  if (!field || field.type === "external") return ""
+  if (!field || field.type === "external" || field.type === "secret") return ""
   return state.custom[field.key] ?? formDisplay(field, state.answers[field.key])
 }
 
 export function formSetDraft(state: FormBodyState, field: FormField | undefined, value: string): FormBodyState {
-  if (!field || field.type === "external") return state
+  if (!field || field.type === "external" || field.type === "secret") return state
   return { ...state, custom: { ...state.custom, [field.key]: value } }
 }
 
@@ -131,6 +131,7 @@ export function formValidate(form: FormInfo, state: FormBodyState): string | und
       if (state.answers[field.key] !== true) return `Acknowledge ${formLabel(field)}`
       continue
     }
+    if (field.type === "secret") return "Secret form fields cannot be answered here."
     const invalid = formValidateValue(field, state.answers[field.key])
     if (invalid) return `${formLabel(field)}: ${invalid}`
   }
@@ -166,7 +167,7 @@ export function formSetField(state: FormBodyState, form: FormInfo, index: number
 
 export function formPick(state: FormBodyState, form: FormInfo): FormBodyState {
   const field = formCurrent(form, state)
-  if (!field || field.type === "external" || formTextual(field)) return state
+  if (!field || field.type === "external" || field.type === "secret" || formTextual(field)) return state
   const rows = formRows(field)
   if (state.selected === rows.length && formCustom(field)) return formSetEditing(state, true)
   const row = rows[state.selected]
@@ -188,7 +189,7 @@ export function formPick(state: FormBodyState, form: FormInfo): FormBodyState {
 
 export function formCommitInput(state: FormBodyState, form: FormInfo, text: string): FormBodyState {
   const field = formCurrent(form, state)
-  if (!field || field.type === "external" || field.type === "boolean") return state
+  if (!field || field.type === "external" || field.type === "secret" || field.type === "boolean") return state
   const input = text.trim()
   const value = !input ? undefined : field.type === "number" || field.type === "integer" ? Number(input) : input
   if (field.type === "multiselect") {

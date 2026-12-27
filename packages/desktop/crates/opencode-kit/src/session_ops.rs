@@ -36,6 +36,11 @@ struct FormReplyBody<'a> {
     answer: &'a Value,
 }
 
+#[derive(Serialize)]
+struct FormSecretBody<'a> {
+    value: &'a str,
+}
+
 impl Server {
     /// Runs `command` in the session's directory; the server reports it as `shell.*` events.
     /// Waits until the command finishes (`packages/app/src/composer/submit.ts`), with no 15 s cap.
@@ -317,6 +322,15 @@ impl Server {
                 .map_err(|e| WireError::new("POST", &path, WireKind::Other(e.to_string())))?;
             self.write_form("POST", &path, Some(&body), session, directory).await
         })
+    }
+
+    /// Submits a secret form field's value to the write-only endpoint (`POST /api/session/:id/form/:form/secret`).
+    /// The response is a credential reference only; the value is never echoed back.
+    pub async fn secret_form_in(&self, session: &str, form: &str, value: &str, directory: Option<&str>) -> Result<(), WireError> {
+        let path = format!("/api/session/{session}/form/{form}/secret");
+        let body = serde_json::to_vec(&FormSecretBody { value })
+            .map_err(|e| WireError::new("POST", &path, WireKind::Other(e.to_string())))?;
+        self.write_form("POST", &path, Some(&body), session, directory).await
     }
 
     /// Cancels structured form `form` in `session` (`DELETE /api/session/:id/form/:form`).

@@ -1830,6 +1830,13 @@ declare module "opencode:plugin" {
     form: FormInfo1
   }>
 
+  export type FormCredentialRef = {
+    type: "credential"
+    id: CredentialID
+    label: string
+    integrationID: IntegrationID
+  }
+
   export type FormDetail = {
     id: FormID
     sessionID: string
@@ -1847,9 +1854,9 @@ declare module "opencode:plugin" {
     description?: string
   }
 
-  export type FormField = FormStringField | FormNumberField | FormIntegerField | FormBooleanField | FormMultiselectField | FormExternalField
+  export type FormField = FormStringField | FormSecretField | FormNumberField | FormIntegerField | FormBooleanField | FormMultiselectField | FormExternalField
 
-  export type FormField1 = FormStringField1 | FormNumberField1 | FormIntegerField1 | FormBooleanField1 | FormMultiselectField1 | FormExternalField
+  export type FormField1 = FormStringField1 | FormSecretField1 | FormNumberField1 | FormIntegerField1 | FormBooleanField1 | FormMultiselectField1 | FormExternalField
 
   export type FormFields = [FormField, ...FormField[]]
 
@@ -1969,6 +1976,40 @@ declare module "opencode:plugin" {
     answer: FormAnswer1
   }>
 
+  export type FormSecretField = {
+    key: string
+    title?: string
+    description?: string
+    required?: boolean
+    hidden?: boolean
+    when?: FormWhen[]
+    type: "secret"
+    minLength?: number
+    maxLength?: number
+    placeholder?: string
+    store: {
+      integrationID: IntegrationID
+      label?: string
+    }
+  }
+
+  export type FormSecretField1 = {
+    key: string
+    title?: string
+    description?: string
+    required?: boolean
+    hidden?: boolean
+    when?: FormWhen1[]
+    type: "secret"
+    minLength?: number
+    maxLength?: number
+    placeholder?: string
+    store: {
+      integrationID: IntegrationID
+      label?: string
+    }
+  }
+
   export type FormState = {
     status: "pending"
   } | {
@@ -2015,9 +2056,9 @@ declare module "opencode:plugin" {
     custom?: boolean
   }
 
-  export type FormValue = string | number | "Infinity" | "-Infinity" | "NaN" | boolean | string[]
+  export type FormValue = string | number | "Infinity" | "-Infinity" | "NaN" | boolean | string[] | FormCredentialRef
 
-  export type FormValue1 = string | number | "NaN" | "Infinity" | "-Infinity" | boolean | string[]
+  export type FormValue1 = string | number | "NaN" | "Infinity" | "-Infinity" | boolean | string[] | FormCredentialRef
 
   export type FormWhen = {
     key: string
@@ -5948,6 +5989,11 @@ declare module "opencode:plugin" {
           formID: string
           answer: FormAnswer
         }) => Promise<void>
+        secret: (input: {
+          sessionID: string
+          formID: string
+          value: string
+        }) => Promise<FormCredentialRef>
       }
       generate: (input: {
         sessionID: string

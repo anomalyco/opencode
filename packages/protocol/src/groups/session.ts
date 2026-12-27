@@ -103,6 +103,10 @@ const FormCreatePayload = Schema.Struct({
   fields: Form.Info.fields.fields,
 }).annotate({ identifier: "Form.CreatePayload" })
 
+const FormSecretPayload = Schema.Struct({
+  value: Schema.String,
+}).annotate({ identifier: "Form.SecretPayload" })
+
 const BooleanFromString = Schema.Literals(["true", "false"]).pipe(
   Schema.decodeTo(Schema.Boolean, {
     decode: SchemaGetter.transform((value) => value === "true"),
@@ -956,6 +960,29 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
             identifier: "session.form.reply",
             summary: "Reply to form",
             description: "Submit an answer to a pending form.",
+          }),
+        ),
+    )
+    .add(
+      HttpApiEndpoint.post("session.form.secret", "/api/session/:sessionID/form/:formID/secret", {
+        params: { sessionID: Schema.String, formID: Form.ID },
+        payload: FormSecretPayload,
+        success: Schema.Struct({ data: Form.CredentialRef }),
+        error: [
+          SessionNotFoundError,
+          FormAlreadySettledError,
+          FormInvalidAnswerError,
+          FormNotFoundError,
+          InvalidRequestError,
+        ],
+      })
+        .middleware(formLocationMiddleware)
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "session.form.secret",
+            summary: "Submit secret form",
+            description:
+              "Store the value of a pending secret form field and settle the form with a credential reference. The value is never returned or included in the form answer.",
           }),
         ),
     )
