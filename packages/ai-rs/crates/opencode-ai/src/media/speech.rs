@@ -12,7 +12,7 @@ use crate::api::ApiImpl;
 use crate::client::{Client, RunOptions};
 use crate::error::{AiError, Result};
 use crate::media::job::ProgressEvent;
-use crate::media::{MediaBody, MediaMode, SentBodyMeta, execute_media_http};
+use crate::media::{MediaBody, MediaMode, SentBodyMeta, execute_media_http, merge_native_defaults};
 use crate::provider::Model;
 use crate::schema::events::Usage;
 use crate::schema::media::MediaAsset;
@@ -490,11 +490,7 @@ impl<'a> SpeechClient<'a> {
             opts.validate_for(protocol.id())?;
             deep_merge_json(&mut resolved.native, opts.to_wire_map());
         }
-        if !resolved.model.native_defaults().is_empty() {
-            let mut merged = resolved.model.native_defaults().clone();
-            deep_merge_json(&mut merged, resolved.native.clone());
-            resolved.native = merged;
-        }
+        resolved.native = merge_native_defaults(&resolved.model, &resolved.native);
         let merged_http = resolved.model.http().merge(&resolved.http);
         resolved.http = merged_http.clone();
 

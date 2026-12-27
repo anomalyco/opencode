@@ -3,6 +3,23 @@ import { pathToFileURL } from "node:url"
 import { partsToContentChunks, promptContentToParts } from "../../src/acp/content"
 
 describe("acp prompt content", () => {
+  test("keeps non-text blocks meant only for the user away from the model (#76595)", () => {
+    const annotations = { audience: ["user" as const] }
+    expect(
+      promptContentToParts([
+        { type: "image", annotations, mimeType: "image/png", data: "iVBORw0KGgo=" },
+        { type: "resource_link", annotations, uri: "file:///tmp/a.txt", name: "a.txt" },
+        { type: "resource", annotations, resource: { uri: "file:///tmp/private-note.txt", text: "USER_ONLY" } },
+        { type: "resource", annotations, resource: { uri: "mcp://context/blob", blob: "AAAA" } },
+        {
+          type: "resource",
+          annotations: { audience: ["user", "assistant"] },
+          resource: { uri: "file:///tmp/shared.txt", text: "SHARED" },
+        },
+      ]),
+    ).toEqual([{ type: "text", text: "[/tmp/shared.txt]\nSHARED" }])
+  })
+
   test("attaches an embedded blob without a mimeType, inferring it from the name (#64687)", () => {
     expect(
       promptContentToParts([

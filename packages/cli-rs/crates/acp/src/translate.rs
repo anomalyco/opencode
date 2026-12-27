@@ -501,7 +501,8 @@ fn session_event<'a>(
                 data.ordinal,
                 &data.delta,
             );
-            Kind::AgentMessageChunk(chunk(Id::Message(data.assistant_message_id.as_str()), &data.delta)).into()
+            Kind::AgentMessageChunk(chunk(Id::Text(data.assistant_message_id.as_str(), data.ordinal), &data.delta))
+                .into()
         }
         V2Event::SessionReasoningDelta(delta) => {
             let data = &delta.data;
@@ -523,7 +524,8 @@ fn session_event<'a>(
                 state.streamed.swap_remove(&PartRef(PartKind::Text, data.assistant_message_id.as_str(), data.ordinal));
             match data.text.strip_prefix(streamed.as_deref().unwrap_or("")) {
                 Some(missing) if !missing.is_empty() => {
-                    Kind::AgentMessageChunk(chunk(Id::Message(data.assistant_message_id.as_str()), missing)).into()
+                    Kind::AgentMessageChunk(chunk(Id::Text(data.assistant_message_id.as_str(), data.ordinal), missing))
+                        .into()
                 }
                 _ => return Folded::default(),
             }

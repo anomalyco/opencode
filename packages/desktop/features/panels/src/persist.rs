@@ -48,6 +48,7 @@ fn scrub_legacy_perf(tab_state: &mut SessionTabState, visibility: &mut Visibilit
     if had_perf_in_side && !tabs.all.iter().any(|k| session_tab_pane(tabs, k) != SessionPane::Bottom) {
         *visibility = Visibility::Unseen;
     }
+    crate::tabs::rebalance_split_pane(tabs);
 }
 
 impl SessionSideState {

@@ -126,9 +126,10 @@ impl List {
     }
 }
 
-/// `getStashPreview`: the first line, trimmed, at most 50 characters.
+/// `stashPreview`: the first nonblank line, trimmed, at most 50 characters.
 fn preview(text: &str) -> String {
-    select::truncate(text.split('\n').next().unwrap_or_default().trim(), 50)
+    let line = text.split('\n').map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
+    select::truncate(line, 50)
 }
 
 fn relative_time(timestamp: f64, now: f64) -> String {
@@ -154,4 +155,19 @@ fn relative_time(timestamp: f64, now: f64) -> String {
 fn datetime(timestamp: f64) -> String {
     let date = Zone::Local.at(timestamp as i64).map(|date| date.numeric_date()).unwrap_or_default();
     format!("{} · {date}", crate::dialogs::timeline::time(timestamp))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::preview;
+
+    #[test]
+    fn preview_uses_the_first_nonblank_line() {
+        assert_eq!(preview("Review payouts\nsecond line"), "Review payouts");
+        assert_eq!(preview("\nReview payouts"), "Review payouts");
+        assert_eq!(preview("    \nCheck the ledger"), "Check the ledger");
+        assert_eq!(preview("\r\n  \t \r\n  Check the ledger  \r\n"), "Check the ledger");
+        assert_eq!(preview(" \n\t\n"), "");
+        assert_eq!(preview(&format!("\n{}", "a".repeat(60))).chars().count(), 50);
+    }
 }
