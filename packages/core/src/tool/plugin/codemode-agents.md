@@ -12,15 +12,17 @@ Use `agent()` when a step needs tools or its own child session, `agent.start()` 
 
 ## agent()
 
+Set `role` to an available subagent ID from the Code Mode instructions.
+
 ```js
-const text = await agent("Summarize how auth works in src/auth. Cite files.")
-const review = await agent(`Review ${file} for bugs`, { schema: Findings, label: `review ${file}` })
+const text = await agent("Summarize how auth works in src/auth. Cite files.", { agent: role })
+const review = await agent(`Review ${file} for bugs`, { agent: role, schema: Findings, label: `review ${file}` })
 ```
 
 Options (anything else is an error):
 
 - `schema`: return a value checked against this schema instead of text. See Schemas.
-- `agent`: the subagent role, default `"general"`. Use `"explore"` for read-only research.
+- `agent`: choose a role from the available subagents in the Code Mode instructions. If no default is listed, pass the role explicitly.
 - `model`: `"providerID/modelID"`, or `"providerID/modelID#variant"` to pick a variant (for example `#low` for fast mechanical workers). Look ids and variants up with `tools.opencode.models`. Omit it to use the agent's or the session's model.
 - `label`: a short title for the child session and the progress row, not part of the prompt.
 - `retries`: 0 to 3 extra attempts after a failure that is not a usage or rate limit. Default 0.
@@ -34,7 +36,7 @@ Each child stays readable in history and the UI once closed, but cannot be promp
 Use `agent.start()` when one worker should keep its conversation history across several turns in the same script (for example implement, run tests in the script, and ask the same worker to fix failures):
 
 ```js
-const worker = await agent.start({ agent: "general", label: "fix auth" })
+const worker = await agent.start({ agent: role, label: "fix auth" })
 try {
   await worker.ask("Implement the fix in src/auth.ts")
   const check = await tools.shell({ command: "bun test test/auth.test.ts" })
