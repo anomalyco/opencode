@@ -15,20 +15,13 @@ use crate::servers::runtime::same_peer_key;
 use crate::{App, Route};
 
 fn merge_input_draft(
-    text: String,
+    entry: opencode_ui::prompt_history::Entry,
     files: Vec<Attachment>,
     paths: Vec<PathAttachment>,
     quotes: Vec<PromptComment>,
 ) -> machine::Draft {
-    let caret = text.len();
-    machine::Draft {
-        caret,
-        entry: opencode_ui::prompt_history::Entry { text, pills: Vec::new() },
-        files,
-        paths,
-        quotes,
-        ..Default::default()
-    }
+    let caret = entry.text.len();
+    machine::Draft { caret, entry, files, paths, quotes, ..Default::default() }
 }
 
 pub(super) fn append_shifted_pills(
@@ -95,13 +88,13 @@ pub(super) fn merge_parked_drafts(into: &mut ParkedDraft, incoming: ParkedDraft)
     }
 }
 
-pub(super) fn merge_parked_draft(app: &mut App, session: &str, text: String, files: Vec<Attachment>, paths: Vec<PathAttachment>, quotes: Vec<PromptComment>) {
+pub(super) fn merge_parked_draft(app: &mut App, session: &str, entry: opencode_ui::prompt_history::Entry, files: Vec<Attachment>, paths: Vec<PathAttachment>, quotes: Vec<PromptComment>) {
     let server = app.checkout.active_untracked().clone();
-    merge_parked_draft_for(app, server, session, text, files, paths, quotes);
+    merge_parked_draft_for(app, server, session, entry, files, paths, quotes);
 }
-pub(super) fn merge_parked_draft_for(app: &mut App, server: ServerKey, session: &str, text: String, files: Vec<Attachment>, paths: Vec<PathAttachment>, quotes: Vec<PromptComment>) {
+pub(super) fn merge_parked_draft_for(app: &mut App, server: ServerKey, session: &str, entry: opencode_ui::prompt_history::Entry, files: Vec<Attachment>, paths: Vec<PathAttachment>, quotes: Vec<PromptComment>) {
     if !owns_session_draft_for(app, &server, session) {
-        let draft = merge_input_draft(text, files, paths, quotes);
+        let draft = merge_input_draft(entry, files, paths, quotes);
         if draft_has_content(&draft) {
             let owns_restore = !session.starts_with("draft_")
                 && app.kernel.slots.try_untracked(&crate::restore::RESTORE)
@@ -116,10 +109,15 @@ pub(super) fn merge_parked_draft_for(app: &mut App, server: ServerKey, session: 
     let prior = take_parked_draft(app, &server, session);
     if let Some(key) = crate::restore::draft_key(&Route::session(server.clone(), session)) {
         if let Some(mut prior) = prior {
-            merge_drafts(&mut prior.draft, merge_input_draft(text, files, paths, quotes));
+            merge_drafts(&mut prior.draft, merge_input_draft(entry, files, paths, quotes));
             merge_full_draft_into_restore(app, &server, key, prior);
             return;
         }
+        if !entry.pills.is_empty() {
+            merge_full_draft_into_restore(app, &server, key, ParkedDraft::from_draft(merge_input_draft(entry, files, paths, quotes)));
+            return;
+        }
+        let text = entry.text;
         let r = app.kernel.slots.get_mut(&crate::restore::RESTORE);
         let current = r.draft_text_owned(&key).unwrap_or_default();
         let merged = machine::merged_text(&current, &text);

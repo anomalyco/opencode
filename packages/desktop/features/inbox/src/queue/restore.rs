@@ -202,7 +202,7 @@ fn to_composer(host: &mut dyn QueueHost, session: &str, removed: Removed, title:
     let _rest = super::core_ops::apply_draft_effect(
         host,
         session,
-        Effect::Merge { text: removed.text, files: removed.files, paths: removed.paths, quotes: removed.comments },
+        Effect::Merge { text: removed.text, pills: Vec::new(), files: removed.files, paths: removed.paths, quotes: removed.comments },
     );
     if !title.is_empty() {
         host.toast_say(title.into(), description.into());
