@@ -293,6 +293,37 @@ describe("PatchTool", () => {
     ),
   )
 
+  it.live("omits binary and oversized deleted content from the diff", () =>
+    withTempTool((directory, registry) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() =>
+          Promise.all([
+            fs.writeFile(path.join(directory, "archive.bin"), Buffer.from([0xff, 0xfe, 0x00, 0x80, 0x0a, 0xc3])),
+            fs.writeFile(path.join(directory, "large.txt"), "line\n".repeat(300_000)),
+          ]),
+        )
+        const settled = yield* executeTool(
+          registry,
+          call("*** Begin Patch\n*** Delete File: archive.bin\n*** Delete File: large.txt\n*** End Patch"),
+        )
+        expect(settled.status).toBe("completed")
+        if (settled.status !== "completed") return
+        expect(settled.metadata?.files).toMatchObject([
+          { file: "archive.bin", status: "deleted", additions: 0, deletions: 0 },
+          { file: "large.txt", status: "deleted", additions: 0, deletions: 0 },
+        ])
+        expect(JSON.stringify(settled.metadata).length).toBeLessThan(2_000)
+        expect(JSON.stringify(assertions.find((input) => input.action === "edit")?.metadata).length).toBeLessThan(2_000)
+        yield* Effect.promise(() =>
+          Promise.all([
+            expect(fs.access(path.join(directory, "archive.bin"))).rejects.toThrow(),
+            expect(fs.access(path.join(directory, "large.txt"))).rejects.toThrow(),
+          ]),
+        )
+      }),
+    ),
+  )
+
   it.live("serializes concurrent patch transactions", () =>
     withTempTool((directory, registry) => {
       const target = path.join(directory, "concurrent.txt")

@@ -3,6 +3,7 @@ export * as PatchTool from "./patch.js"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
 import { FileDiff } from "@opencode/schema/file-diff"
+import { isUtf8 } from "node:buffer"
 import { Effect, Result, Schema } from "effect"
 import { Bom } from "@opencode/util/bom"
 import { Flag } from "../../flag.js"
@@ -152,14 +153,14 @@ export const Plugin = {
                     const before =
                       previous !== undefined
                         ? Bom.split(previous).text
-                        : (yield* FileMutation.readText(target.environment.files, target.absolute).pipe(
+                        : yield* deletedText(target.environment.files, target.absolute).pipe(
                             Effect.mapError(
                               (error) =>
                                 new ToolFailure({
                                   message: `patch verification failed: Failed to delete ${target.resource}: ${errorMessage(error)}`,
                                 }),
                             ),
-                          )).text
+                          )
                     prepared.push({ ...hunk, target, before, after: "" })
                     updates.set(file, { target, content: null })
                     return
@@ -310,6 +311,21 @@ export const Plugin = {
       .pipe(Effect.orDie)
   }),
 }
+
+/** Deleted files larger than this are reported without their content, so a deletion diff stays small. */
+const DELETE_DIFF_MAX_BYTES = 1024 * 1024
+
+/**
+ * The text a deletion diff shows as removed. A binary (not UTF-8) or oversized file contributes no content: decoding
+ * it would only embed every byte, as U+FFFD-laden text, in the permission request and the tool metadata.
+ */
+const deletedText = Effect.fnUntraced(function* (files: Environment.Files, file: string) {
+  const info = yield* files.stat(file)
+  if (info.type === "file" && info.size > DELETE_DIFF_MAX_BYTES) return ""
+  const result = yield* files.read(file)
+  if (result.info.size > DELETE_DIFF_MAX_BYTES || !isUtf8(result.bytes)) return ""
+  return Bom.decodeBytes(result.bytes).text
+})
 
 function errorMessage(error: unknown) {
   if (error instanceof Environment.NotFound) return "file does not exist"
