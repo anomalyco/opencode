@@ -191,7 +191,7 @@ fn safe_local_dir(candidates: &[&str]) -> Option<std::path::PathBuf> {
     }
 }
 
-fn is_portal_unavailable(err: &str) -> bool {
+pub(crate) fn is_portal_unavailable(err: &str) -> bool {
     let lower = err.to_ascii_lowercase();
     lower.contains("xdg desktop portal")
         || lower.contains("xdg-desktop-portal")
@@ -201,7 +201,7 @@ fn is_portal_unavailable(err: &str) -> bool {
 
 /// Opens the in-app `DirectoryPickerDialog` for `server`. Returns `false` when no connection is
 /// available and local-filesystem fallback is disallowed.
-fn open_dialog(
+pub(crate) fn open_dialog(
     host: &mut dyn ProjectsHost,
     server: &ServerKey,
     title: String,

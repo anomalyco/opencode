@@ -571,10 +571,11 @@ pub(crate) fn spawn_job_impl(s: &mut App, job: ProjectsJob) {
             });
         }
         #[cfg(not(target_arch = "wasm32"))]
-        ProjectsJob::Clone { attempt, url, target } => {
+        ProjectsJob::Clone { attempt, url, target, control } => {
             let deliver = s.deliverer();
             crate::plugin_host::tasks::run_foreground(move || {
-                let reply = opencode_feature_projects::execute_clone(attempt, url, target);
+                let env = crate::servers::sidecar::login_env();
+                let reply = opencode_feature_projects::execute_clone(attempt, url, target, control, env);
                 deliver(Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)));
             });
         }
@@ -713,6 +714,7 @@ impl Feature<App> for ProjectsFeature {
                     opencode_feature_projects::add_project::view(s, p, cx)
                 })
                 .above(crate::settings::PROVIDER_REMOVAL_OVERLAY_ID)
+                .after_key(REMOTE_PICKER_OVERLAY_ID)
                 .with_key(|s, ev, tx| opencode_feature_projects::add_project::key(s, ev, tx))
                 .with_dismiss(|s, tx| opencode_feature_projects::add_project::dismiss(s, tx)),
         );

@@ -10,6 +10,8 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod add_project;
+#[cfg(not(target_arch = "wasm32"))]
+mod git_clone;
 pub mod home;
 pub mod host;
 pub mod import;

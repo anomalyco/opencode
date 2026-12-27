@@ -45,6 +45,7 @@ pub enum ProjectsJob {
         attempt: Attempt,
         url: String,
         target: String,
+        control: Arc<crate::add_project::CloneControl>,
     },
 }
 
@@ -134,8 +135,14 @@ pub fn execute_local(home: String, start: String, request: RemoteRequest) -> Pro
 
 /// Executes a local `git clone` off the UI thread for the Add project dialog.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn execute_clone(attempt: Attempt, url: String, target: String) -> ProjectsReply {
-    ProjectsReply::Cloned { attempt, result: crate::add_project::clone_repo(&url, &target) }
+pub fn execute_clone(
+    attempt: Attempt,
+    url: String,
+    target: String,
+    control: Arc<crate::add_project::CloneControl>,
+    env: Option<std::collections::BTreeMap<String, String>>,
+) -> ProjectsReply {
+    ProjectsReply::Cloned { attempt, result: crate::git_clone::clone_repo(&url, &target, &control, env.as_ref()) }
 }
 
 /// Executes any [`ProjectsJob`] off the UI thread, returning `None` if an active-server job has no
@@ -147,7 +154,7 @@ pub async fn execute_job(active_server: Option<&Server>, job: ProjectsJob) -> Op
         #[cfg(not(target_arch = "wasm32"))]
         ProjectsJob::Local { home, start, request } => Some(execute_local(home, start, request)),
         #[cfg(not(target_arch = "wasm32"))]
-        ProjectsJob::Clone { attempt, url, target } => Some(execute_clone(attempt, url, target)),
+        ProjectsJob::Clone { attempt, url, target, control } => Some(execute_clone(attempt, url, target, control, None)),
     }
 }
 
