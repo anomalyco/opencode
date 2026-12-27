@@ -1,6 +1,6 @@
 import { EOL } from "node:os"
 import path from "node:path"
-import { mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises"
+import { mkdir, readFile, readlink, realpath, rename, writeFile } from "node:fs/promises"
 import { Effect } from "effect"
 import { applyEdits, modify, parse, type ParseError } from "jsonc-parser"
 import { Global } from "@opencode/util/global"
@@ -90,7 +90,14 @@ export async function writePluginConfig(configPath: string, spec: string) {
   )
   await mkdir(path.dirname(configPath), { recursive: true })
   // Rename onto the file a symlinked config points to, so the link (e.g. into a dotfiles repo) is kept.
-  const target = await realpath(configPath).catch(() => configPath)
+  const target = await realpath(configPath).catch(() =>
+    // A link whose target does not exist yet: create the file it points to.
+    readlink(configPath).then(
+      (link) => path.resolve(path.dirname(configPath), link),
+      () => configPath,
+    ),
+  )
+  await mkdir(path.dirname(target), { recursive: true })
   const temporary = target + ".tmp"
   await writeFile(temporary, updated.endsWith("\n") ? updated : updated + "\n", { mode: 0o600 })
   await rename(temporary, target)

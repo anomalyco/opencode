@@ -37,6 +37,18 @@ test("adding and removing plugins keeps a symlinked config and updates its targe
   expect(await Bun.file(target).json()).toEqual({ plugins: ["opencode-b", "opencode-c"] })
 })
 
+test("adding a plugin through a symlink whose target does not exist creates the target", async () => {
+  await using root = await tmpdir()
+  const target = path.join(root.path, "dotfiles", "opencode.json")
+  const link = path.join(root.path, "config", "opencode.json")
+  await mkdir(path.dirname(link), { recursive: true })
+  await symlink(target, link)
+
+  expect(await writePluginConfig(link, "opencode-a")).toBe(true)
+  expect((await lstat(link)).isSymbolicLink()).toBe(true)
+  expect(await Bun.file(target).json()).toEqual({ plugins: ["opencode-a"] })
+})
+
 test("changing a plugin version preserves its options and JSONC comments", async () => {
   await using root = await tmpdir()
   const file = path.join(root.path, "opencode.jsonc")
