@@ -13,7 +13,7 @@ import { classifyProviderFailure } from "../provider-error.js"
 import { Framing } from "../route/framing.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { AIError, mergeJsonRecords, ProviderID, Usage, type OpenString } from "../schema/index.js"
-import { lenient, optionalNull, ProviderShared } from "./shared.js"
+import { lenient, optionalNull, optionalNullish, ProviderShared } from "./shared.js"
 import { ImageSizing } from "./utils/image-sizing.js"
 import { MediaInput } from "./utils/media-input.js"
 
@@ -61,17 +61,17 @@ const NativeUsage = Schema.Struct({
 
 /** What the provider actually rendered; it can differ from the request when `auto` or a default applied. */
 const Settings = {
-  output_format: Schema.optional(Schema.String),
-  size: Schema.optional(Schema.String),
-  quality: Schema.optional(Schema.String),
-  background: Schema.optional(Schema.String),
+  output_format: optionalNullish(Schema.String),
+  size: optionalNullish(Schema.String),
+  quality: optionalNullish(Schema.String),
+  background: optionalNullish(Schema.String),
 }
 
 const OpenAIImageResponse = Schema.Struct({
   // GPT Image models always return `b64_json`; compatible hosts that default to `url` can return either.
   data: Schema.Array(Schema.Struct({ b64_json: optionalNull(Schema.String), url: optionalNull(Schema.String) })),
   ...Settings,
-  usage: Schema.optional(NativeUsage),
+  usage: optionalNullish(NativeUsage),
 })
 
 // ---------------------------------------------------------------------------
@@ -107,7 +107,7 @@ const StreamEvent = Schema.Union([
     b64_json: Schema.String,
     ...Settings,
     output_format: Schema.String,
-    usage: Schema.optional(NativeUsage),
+    usage: optionalNullish(NativeUsage),
   }),
   Schema.Struct({
     type: Schema.Literal("error"),

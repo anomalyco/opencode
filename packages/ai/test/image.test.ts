@@ -206,6 +206,56 @@ describe("Image", () => {
     }),
   )
 
+  describe("OpenAI-compatible hosts that send null for optional fields", () => {
+    const generate = (body: Record<string, unknown>) =>
+      ai.image
+        .generate({
+          model: model("Z-Image-Turbo", { apiKey: "test", baseURL: "https://compatible.test/v1" }),
+          prompt: "a red apple",
+        })
+        .pipe(Effect.provide(layer((input) => Effect.succeed(json(input, body)))))
+
+    it.effect("decodes null background and quality as absent", () =>
+      Effect.gen(function* () {
+        const response = yield* generate({
+          created: 1793269164,
+          background: null,
+          data: [{ b64_json: "AQID", revised_prompt: null, url: null }],
+          output_format: "png",
+          quality: null,
+          size: "1024x1024",
+          usage: { total_tokens: 0, input_tokens: 0, output_tokens: 0 },
+        })
+        expect(response.images[0].source).toEqual({
+          type: "bytes",
+          data: Uint8Array.from([1, 2, 3]),
+          mediaType: "image/png",
+        })
+        expect(response.native).toEqual({ "openai-compatible": { outputFormat: "png", size: "1024x1024" } })
+      }),
+    )
+
+    it.effect("sniffs bytes when output_format and size are null", () =>
+      Effect.gen(function* () {
+        const response = yield* generate({ data: [{ b64_json: "/9j/4AAQ" }], output_format: null, size: null })
+        expect(response.images[0].source).toEqual({
+          type: "bytes",
+          data: Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]),
+          mediaType: "image/jpeg",
+        })
+        expect(response.native).toEqual({ "openai-compatible": {} })
+      }),
+    )
+
+    it.effect("reports no usage when usage is null", () =>
+      Effect.gen(function* () {
+        const response = yield* generate({ data: [{ b64_json: "AQID", url: null }], usage: null })
+        expect(response.images).toHaveLength(1)
+        expect(response.usage).toBeUndefined()
+      }),
+    )
+  })
+
   describe("OpenAI-style url results", () => {
     const generate = (data: unknown) =>
       ai.image
@@ -314,6 +364,40 @@ describe("Image", () => {
               ]
                 .map((event) => `data: ${JSON.stringify(event)}\n\n`)
                 .join(""),
+              { headers: { "content-type": "text/event-stream" } },
+            ),
+          ),
+        ),
+      ),
+    ),
+  )
+
+  it.effect("decodes a completed OpenAI image stream event whose optional fields are null", () =>
+    Effect.gen(function* () {
+      const events = yield* ai.image
+        .stream({
+          model: OpenAI.openai({ apiKey: "test", baseURL: "https://openai.test/v1" }).image("gpt-image-1-mini", {
+            api: "openai-images",
+          }),
+          prompt: "A lighthouse",
+        })
+        .pipe(Stream.runCollect)
+      const finish = Array.from(events).find((event) => event.type === "finish")
+      expect(finish).toMatchObject({ usage: undefined, native: { openai: { outputFormat: "png" } } })
+    }).pipe(
+      Effect.provide(
+        layer((input) =>
+          Effect.succeed(
+            input.respond(
+              `data: ${JSON.stringify({
+                type: "image_generation.completed",
+                b64_json: Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64"),
+                output_format: "png",
+                size: null,
+                quality: null,
+                background: null,
+                usage: null,
+              })}\n\n`,
               { headers: { "content-type": "text/event-stream" } },
             ),
           ),

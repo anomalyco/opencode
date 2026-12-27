@@ -60,6 +60,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Fixed
 
+- **OpenAI Images:** responses and streamed events that send an optional field such as `quality`, `background` or `usage` as `null`, as some OpenAI-compatible hosts do, now decode with that field absent instead of failing as an invalid response.
 - **Groq:** omit `reasoning_format: "parsed"` when `capabilities.reasoning.supported` is `false`, and for known non-reasoning Groq chat models (`allam-2-*`, `meta-llama/llama-prompt-guard-*`) when `capabilities.reasoning.supported` is unset.
 - **Anthropic Messages:** reset mid-conversation effort updates using `capabilities.reasoning.default` and per-model Claude defaults (`"medium"` for Opus 5.5+, Haiku 5.5+, and Sonnet 5.6+; `"high"` otherwise), attach `thinking-display-updates-2026-08-18` when `thinking.display` is `"updates"`, count top-level `cache_control` against the 4-breakpoint cap, fall back to top-level `output_tokens_details.thinking_tokens` and `server_tool_use.web_search_requests` when `usage.iterations` is non-empty, map `server_tool_use.web_search_requests` to `Usage.webSearches` (right-biased on `message_delta`), and accept `usage.iterations: null`.
 - **Google Interactions:** unsigned `thought` and `function_call` steps no longer carry `native: { google: { interactionSignature: undefined } }`; `native` is omitted when there is no signature, matching Gemini and Rust.
