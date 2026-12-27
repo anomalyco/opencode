@@ -19,24 +19,39 @@ import { CodeModeSnapshots } from "./snapshots.js"
 const keep = Effect.fn("CodeModeSnapshotSweep.keep")(function* (db: Database.Interface["db"]) {
   // Only a session holding an execution claim can have a running call. A backgrounded script's session may be idle,
   // so its running job rows are included too; the part and message reads are then bounded by the session_id indexes.
+  // Each arm repeats its active-session subquery instead of sharing one `UNION` CTE: a compound CTE is materialized
+  // and makes the planner scan every session row, while a plain `IN (SELECT ... WHERE time_suspended IS NOT NULL)`
+  // reads the partial index. The arms overlap for a session that is both suspended and running a job; the Set below
+  // dedups.
   const runs = yield* db
     .all<{ readonly runID: unknown }>(
       sql`
-        WITH active AS (
-          SELECT id FROM ${SessionTable} WHERE time_suspended IS NOT NULL
-          UNION
-          SELECT session_id FROM ${JobTable} WHERE kind = 'codemode' AND status = 'running'
-        )
         SELECT json_extract(part.data, '$.state.data.runID') AS runID
         FROM ${SessionPartTable} AS part
-        WHERE part.session_id IN (SELECT id FROM active)
+        WHERE part.session_id IN (SELECT id FROM ${SessionTable} WHERE time_suspended IS NOT NULL)
+          AND part.type = 'tool'
+          AND json_extract(part.data, '$.state.status') = 'running'
+          AND json_extract(part.data, '$.state.data.runID') IS NOT NULL
+        UNION ALL
+        SELECT json_extract(part.data, '$.state.data.runID') AS runID
+        FROM ${SessionPartTable} AS part
+        WHERE part.session_id IN (SELECT session_id FROM ${JobTable} WHERE kind = 'codemode' AND status = 'running')
           AND part.type = 'tool'
           AND json_extract(part.data, '$.state.status') = 'running'
           AND json_extract(part.data, '$.state.data.runID') IS NOT NULL
         UNION ALL
         SELECT json_extract(content.value, '$.state.data.runID') AS runID
         FROM ${SessionMessageTable} AS message, json_each(message.data, '$.content') AS content
-        WHERE message.session_id IN (SELECT id FROM active)
+        WHERE message.session_id IN (SELECT id FROM ${SessionTable} WHERE time_suspended IS NOT NULL)
+          AND message.type = 'assistant'
+          AND json_array_length(message.data, '$.content') > 0
+          AND json_extract(content.value, '$.type') = 'tool'
+          AND json_extract(content.value, '$.state.status') = 'running'
+          AND json_extract(content.value, '$.state.data.runID') IS NOT NULL
+        UNION ALL
+        SELECT json_extract(content.value, '$.state.data.runID') AS runID
+        FROM ${SessionMessageTable} AS message, json_each(message.data, '$.content') AS content
+        WHERE message.session_id IN (SELECT session_id FROM ${JobTable} WHERE kind = 'codemode' AND status = 'running')
           AND message.type = 'assistant'
           AND json_array_length(message.data, '$.content') > 0
           AND json_extract(content.value, '$.type') = 'tool'
