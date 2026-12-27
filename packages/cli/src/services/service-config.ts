@@ -314,12 +314,11 @@ export const set = Effect.fn("cli.service-config.set")(function* (key: string, v
       const stopOptions = yield* options()
       // A tunnel that cannot be created leaves remote access off instead of a service that keeps retrying.
       if (value === "true") yield* RemoteTunnel.ensure()
+      // Persist the setting before stopping the service: a client that auto-starts a replacement service the
+      // moment this one stops must read a config that already has the route (or no longer has it), or that
+      // service never opens or drops the tunnel.
+      yield* value === "true" ? remote() : disableRemote()
       yield* Service.stop(stopOptions)
-      if (value === "true") {
-        yield* remote()
-        return
-      }
-      yield* disableRemote()
       return
     }
     case "hostname": {
@@ -372,8 +371,8 @@ export const unset = Effect.fn("cli.service-config.unset")(function* (key: strin
       return
     }
     case "remote": {
-      yield* Service.stop(yield* options())
       yield* disableRemote()
+      yield* Service.stop(yield* options())
       return
     }
     case "hostname": {
