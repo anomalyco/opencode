@@ -5,11 +5,10 @@
 //! elsewhere the traffic lights share the sidebar's header line. Below a Windows row the shell
 //! sits 1pt down, elsewhere 8pt.
 //!
-//! Linux takes Windows' row where the window has no frame but Rune's (a Wayland compositor that
-//! draws none, GNOME's: `Cx::chrome_insets` then has a height): the window's controls sit in the
-//! row, in place of a second bar above it. Desktop itself keeps the system's frame on Linux, so
-//! this row is ours alone (#1146). Under X11 and compositors that draw the frame, Linux is as
-//! before.
+//! Linux takes Windows' row when Rune draws the window's frame (`Titlebar::own_frame(true)` in
+//! `lib.rs`, or on Wayland compositors without server-side decorations such as GNOME;
+//! `Cx::chrome_insets` then has a height): the window's controls sit in the row, in place of a
+//! second bar above it. Under `RUNE_LINUX_FRAME=0`, Linux falls back to the native frame.
 
 use std::cell::Cell;
 

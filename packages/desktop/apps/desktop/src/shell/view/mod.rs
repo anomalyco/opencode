@@ -196,11 +196,10 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     // The caption buttons line up with the titlebar row at every zoom; on macOS the traffic
     // lights move to the layout's titlebar (or the 42 pt Settings window bar, `opencode#67759`).
     if cfg!(target_os = "macos") {
-        cx.set_titlebar(if s.window.is_settings() {
-            settings_mac_titlebar()
-        } else {
-            mac_titlebar(layout, zoom, chrome().bottom)
-        });
+        cx.set_titlebar(if s.window.is_settings() { settings_mac_titlebar() } else { mac_titlebar(layout, zoom, chrome().bottom) });
+    } else if cfg!(target_os = "linux") {
+        // Keep Rune's own caption buttons hidden so OpenCode draws its own controls.
+        cx.set_titlebar(rune::Titlebar::new(layout_titlebar_height(layout, zoom)).controls(false));
     } else {
         cx.titlebar_height(layout_titlebar_height(layout, zoom));
     }
