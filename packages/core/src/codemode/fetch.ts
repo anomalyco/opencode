@@ -96,11 +96,22 @@ const fetch = (input: string | URL, given: Init = {}) =>
     let target = url
     let request = init
     for (let redirects = 0; ; redirects++) {
-      const body = fileBody ? yield* fileBody.open() : request.body
-      const response = yield* Effect.tryPromise({
-        try: () => globalThis.fetch(target, { ...request, body, redirect: "manual", signal }),
-        catch: (error) => error,
-      })
+      // Cancel an unlocked stream when fetch rejects before taking it (such as GET/HEAD with a body) so its fiber and
+      // underlying file handle close instead of leaking until GC.
+      const response = yield* fileBody
+        ? Effect.acquireUseRelease(
+            fileBody.open(),
+            (body) =>
+              Effect.tryPromise({
+                try: () => globalThis.fetch(target, { ...request, body, redirect: "manual", signal }),
+                catch: (error) => error,
+              }),
+            (body) => (body.locked ? Effect.void : Effect.tryPromise(() => body.cancel()).pipe(Effect.ignore)),
+          )
+        : Effect.tryPromise({
+            try: () => globalThis.fetch(target, { ...request, redirect: "manual", signal }),
+            catch: (error) => error,
+          })
       const location = response.headers.get("location")
       if (!redirectStatuses.has(response.status) || location === null || init.redirect === "manual")
         return streamingResponse(response, redirects > 0)

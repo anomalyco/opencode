@@ -219,19 +219,35 @@ const copy = (to: WholeHandle, from: Handle, mode: WriteMode) =>
       const fromError = (error: unknown) => nodeError(error, "open", from.name)
       const source = yield* host.access.authorizeRead(from.name, host.context).pipe(Effect.mapError(fromError))
       const target = yield* host.fileWrite.target(to.name, host.context)
+      const realpath = mode === "write" ? target.environment.files.realpath : undefined
+      // Follow an existing destination symlink so writeStream's atomic rename updates its target instead of replacing the link.
+      const resolved = realpath
+        ? yield* target.environment.files.stat(target.absolute).pipe(
+            Effect.flatMap((info) =>
+              info.type === "symlink" ? realpath(target.absolute) : Effect.succeed(target.absolute),
+            ),
+            Effect.catchTag("Environment.NotFound", () => Effect.succeed(target.absolute)),
+          )
+        : target.absolute
+      const destination =
+        resolved === target.absolute
+          ? target
+          : yield* host.access.resolve({ path: resolved, kind: "file", base: target })
+      if (destination !== target) yield* host.access.authorizeExternal([destination], host.context)
+      const targets = destination === target ? [target] : [target, destination]
       return yield* Effect.gen(function* () {
         const sourceInfo = yield* followedFile(source.environment.files, source.absolute).pipe(Effect.mapError(fromError))
         const range = from._tag === "slice" ? resolveRange(from.slices, sourceInfo.size) : undefined
-        const existing = yield* statOption(target.environment.files, target.absolute)
+        const existing = yield* followedOption(destination.environment.files, destination.absolute)
         if (existing?.type === "directory")
           return yield* new Environment.WrongKind({ path: target.absolute, actual: existing.type })
         const status = existing === undefined ? "added" : "modified"
-        yield* host.fileWrite.authorize(target, host.context)
+        yield* host.fileWrite.authorize(targets, host.context)
         const same =
-          source.environment.id === target.environment.id &&
+          source.environment.id === destination.environment.id &&
           (source.environment.local
-            ? FSUtil.resolve(source.absolute) === FSUtil.resolve(target.absolute)
-            : source.absolute === target.absolute)
+            ? FSUtil.resolve(source.absolute) === FSUtil.resolve(destination.absolute)
+            : source.absolute === destination.absolute)
         if (same && range === undefined && mode === "write") return sourceInfo.size
         if (same && range === undefined && sourceInfo.size === 0) return 0
         // Bound non-empty appends to the starting size so self-appends (including via links) never chase new bytes,
@@ -248,13 +264,13 @@ const copy = (to: WholeHandle, from: Handle, mode: WriteMode) =>
             : Environment.stream(source.environment.files, source.absolute, options).pipe(Stream.mapError(fromError))
         const result =
           mode === "write"
-            ? yield* host.fileMutation.writeStream({ target, content })
-            : yield* host.fileMutation.appendStream({ target, content })
+            ? yield* host.fileMutation.writeStream({ target: destination, content })
+            : yield* host.fileMutation.appendStream({ target: destination, content })
         yield* mode === "write"
           ? CodeModeDiffs.written(target, status, undefined)
           : CodeModeDiffs.appended(target, status, undefined)
         return result.bytesWritten
-      }).pipe(host.fileMutation.withLock([target]))
+      }).pipe(host.fileMutation.withLock(targets))
     }),
   )
 
@@ -263,7 +279,7 @@ const put = (to: WholeHandle, bytes: Uint8Array, mode: WriteMode) =>
     Effect.gen(function* () {
       const target = yield* host.fileWrite.target(to.name, host.context)
       return yield* Effect.gen(function* () {
-        const existing = yield* statOption(target.environment.files, target.absolute)
+        const existing = yield* followedOption(target.environment.files, target.absolute)
         if (existing?.type === "directory")
           return yield* new Environment.WrongKind({ path: target.absolute, actual: existing.type })
         const status = existing === undefined ? "added" : "modified"
@@ -313,6 +329,9 @@ const remove = (handle: WholeHandle) =>
 const statOption = (files: Environment.Files, absolute: string) =>
   files.stat(absolute).pipe(Effect.catchTag("Environment.NotFound", () => Effect.undefined))
 
+const followedOption = (files: Environment.Files, absolute: string) =>
+  followed(files, absolute).pipe(Effect.catchTag("Environment.NotFound", () => Effect.undefined))
+
 /** A `file()` handle given as a `fetch` body, read into a Blob of its MIME type. Any other value is left as it is. */
 export const body = <A>(value: A) => {
   const from = handleOf(value)
@@ -342,6 +361,7 @@ export const streamBody = (value: unknown) => {
         open: () =>
           Stream.toReadableStreamEffect(
             range?.length === 0 ? Stream.empty : Environment.stream(files, target.absolute, options),
+            { strategy: { highWaterMark: 0 } },
           ),
       }
       return prepared

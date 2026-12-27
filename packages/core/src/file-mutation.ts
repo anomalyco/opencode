@@ -175,10 +175,15 @@ const layer = Layer.effect(
           const files = input.target.environment.files
           const absolute = input.target.absolute
           const dir = input.target.environment.path.dirname(absolute)
-          const existed = yield* files.stat(absolute).pipe(
-            Effect.as(true),
-            Effect.catchTag("Environment.NotFound", () => Effect.succeed(false)),
-          )
+          const existing = yield* files
+            .stat(absolute)
+            .pipe(Effect.catchTag("Environment.NotFound", () => Effect.undefined))
+          if (existing?.type === "directory")
+            return yield* new Environment.Failed({
+              path: absolute,
+              cause: new Environment.WrongKind({ path: absolute, actual: existing.type }),
+            })
+          const existed = existing !== undefined
           if (!existed) yield* files.mkdir(dir)
           if (mode === "append") {
             const bytesWritten = yield* Stream.runFoldEffect(input.content, () => 0, (total, chunk) =>
