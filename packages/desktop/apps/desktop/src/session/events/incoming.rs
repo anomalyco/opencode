@@ -705,8 +705,11 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             }
             resync::on_active_landed(s, epoch, tx);
         }
-        Incoming::Projects(mut projects) => {
-            s.stops.active_sync.projects_landed();
+        Incoming::Projects { mut projects, epoch } => {
+            if !s.stops.active_sync.projects_landed(epoch) {
+                if !projects.is_empty() { opencode_ui::drop_off_ui(projects); }
+                return link_changed;
+            }
             reconnect::sync_current_retry_wakes(s, tx);
             crate::projects::preserve_project_activity(Tracked::untracked(&s.projects), &mut projects);
             let latest: HashMap<&str, i64> = Tracked::untracked(&s.sessions).iter().fold(HashMap::new(), |mut m, info| {
@@ -728,6 +731,8 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         Incoming::DefaultDirectory(seq, directory) => { let empty = directory.is_empty(); crate::start_location::answered(s, seq, directory); if empty { return false; } }
         Incoming::Flags { directory, req, outcome } => crate::session::meta::flags::answered(s, req, directory, outcome, tx),
         Incoming::ProjectOpened { requested, location, projects, session } => {
+            s.stops.active_sync.note_projects_opened();
+            reconnect::sync_current_retry_wakes(s, tx);
             let pid = location.project_id.clone();
             s.apply_project_opened(&requested, location, projects, session, tx);
             // Home already lists worktrees when its selection settles.
