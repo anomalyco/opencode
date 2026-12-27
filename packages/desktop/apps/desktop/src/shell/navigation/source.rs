@@ -641,6 +641,8 @@ pub fn collect_input(s: &App) -> ViewInput {
         .collect();
     extras.sort_unstable();
     ordered_keys.extend(extras);
+    crate::servers::registry::dedup_endpoint_keys(&mut ordered_keys, &here);
+    servers.retain(|srv| ordered_keys.contains(&srv.key));
 
     let nav_state = super::state(s);
     let new_nav_ver = (s.kernel.slots.cell_id(&super::NEW_NAV), s.kernel.slots.version(&super::NEW_NAV));
