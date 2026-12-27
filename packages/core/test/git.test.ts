@@ -254,7 +254,7 @@ describe("Git trees", () => {
         await $`git commit -m initial`.cwd(project).quiet()
         await $`git repack -a -d --write-midx`.cwd(project).quiet()
         // A store as earlier versions created it: SHA-1, borrowing the project's objects.
-        await $`git init --bare -q ${storage}`.quiet()
+        await $`git init --bare -q --object-format=sha1 ${storage}`.quiet()
         await Bun.write(
           path.join(storage, "objects", "info", "alternates"),
           path.join(project, ".git", "objects") + "\n",

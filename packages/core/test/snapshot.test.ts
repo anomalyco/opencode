@@ -137,7 +137,8 @@ describe.concurrent("Snapshot", () => {
           await $`git repack -a -d --write-midx`.cwd(project).quiet()
         })
         const capture = Effect.gen(function* () {
-          return yield* (yield* Snapshot.Service).capture()
+          const snapshot = yield* Snapshot.Service
+          return yield* snapshot.capture()
         }).pipe(Effect.provide(snapshotLayer(tmp.path, project)))
         expect(yield* capture).toBeDefined()
 
@@ -145,7 +146,7 @@ describe.concurrent("Snapshot", () => {
         const store = yield* snapshotDirectory(tmp.path)
         yield* Effect.promise(async () => {
           await fs.rm(store, { recursive: true, force: true })
-          await $`git init --bare -q ${store}`.quiet()
+          await $`git init --bare -q --object-format=sha1 ${store}`.quiet()
           await fs.writeFile(
             path.join(store, "objects", "info", "alternates"),
             path.join(project, ".git", "objects") + "\n",
