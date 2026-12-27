@@ -438,6 +438,8 @@ interface RequestDescriptor {
 }
 
 const maxSseEventBytes = 16 * 1024 * 1024
+// Effect's HttpApi server ends a failed stream with this reserved event, carrying the encoded Cause.
+const streamFailureEvent = "effect/http-api/stream/failure"
 
 export function make(options: ClientOptions) {
   const fetch = options.fetch ?? globalThis.fetch
@@ -536,16 +538,23 @@ export function make(options: ClientOptions) {
           while (boundary >= 0) {
             const block = buffer.slice(0, boundary)
             buffer = buffer.slice(boundary + 2)
-            const data = block
-              .split("\n")
+            const lines = block.split("\n")
+            const event = lines
+              .findLast((line) => line.startsWith("event:"))
+              ?.slice(6)
+              .trim()
+            const data = lines
               .flatMap((line) => (line.startsWith("data:") ? [line.slice(5).trimStart()] : []))
               .join("\n")
             if (data !== "") {
+              let value: unknown
               try {
-                yield JSON.parse(data) as A
+                value = JSON.parse(data)
               } catch (cause) {
                 throw new ClientError("MalformedResponse", { cause })
               }
+              if (event === streamFailureEvent) throw streamFailure(value)
+              yield value as A
             }
             boundary = buffer.indexOf("\n\n")
           }
@@ -3564,6 +3573,21 @@ function declared(body: DeclaredErrorBody) {
   const error = Object.assign(new Error(body.message ?? body.data?.message), body)
   if (body._tag) error.name = body._tag
   return error
+}
+
+/** Turn the encoded Cause of a reserved stream failure event into an error, keeping the first failure's message. */
+function streamFailure(cause: unknown) {
+  const reasons: ReadonlyArray<{ readonly _tag?: unknown; readonly error?: unknown; readonly defect?: unknown }> =
+    Array.isArray(cause) ? cause : []
+  const reason = reasons.find((item) => item?._tag === "Fail") ?? reasons.find((item) => item?._tag === "Die")
+  const value = reason?._tag === "Fail" ? reason.error : reason?.defect
+  const message =
+    typeof value === "string"
+      ? value
+      : typeof value === "object" && value !== null && "message" in value && typeof value.message === "string"
+        ? value.message
+        : undefined
+  return new ClientError("StreamFailure", { cause, detail: message ?? null })
 }
 
 function isContentType(response: Response, expected: string) {
