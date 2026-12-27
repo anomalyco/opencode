@@ -118,7 +118,11 @@ export interface Connection {
   readonly skills: ReadonlyArray<McpClient.Skill> | undefined
   /** Connects and lists tools; a failure is reported through `failed`. */
   readonly start: Effect.Effect<void>
+  /** Like `start`, and re-lists catalogs when joining an already-open shared connection. */
+  readonly reconnect: Effect.Effect<void>
   readonly stop: Effect.Effect<void>
+  /** Re-lists the live connection's catalogs and announces each change. Expects the caller to hold the lock. */
+  readonly refresh: Effect.Effect<void>
   /**
    * Runs a request against `client` and, if that request observed a session expiry or was cut off by the
    * reconnect after one, reconnects and runs it once more against the replacement. Any other failure passes through.
@@ -148,19 +152,24 @@ type Opened =
   | { readonly _tag: "Listed"; readonly client: McpClient.Connection; readonly tools: ReadonlyArray<McpClient.Tool> }
 
 /** A server whose config could not be parsed: every attempt fails with the reason, and nothing ever connects. */
-export const invalid = (events: Events, error: McpError.InvalidConfigError): Connection => ({
-  client: undefined,
-  tools: undefined,
-  prompts: undefined,
-  skills: undefined,
-  start: events.connecting.pipe(
+export const invalid = (events: Events, error: McpError.InvalidConfigError): Connection => {
+  const start = events.connecting.pipe(
     Effect.andThen(events.failed({ status: "failed", error: error.message })),
     Effect.ensuring(events.settled),
-  ),
-  stop: Effect.void,
-  recovering: (client, run) => run(client),
-  catalog: readCatalog,
-})
+  )
+  return {
+    client: undefined,
+    tools: undefined,
+    prompts: undefined,
+    skills: undefined,
+    start,
+    reconnect: start,
+    stop: Effect.void,
+    refresh: Effect.void,
+    recovering: (client, run) => run(client),
+    catalog: readCatalog,
+  }
+}
 
 export function make(input: Input): Connection {
   let state: State = { _tag: "Idle" }
@@ -355,6 +364,21 @@ export function make(input: Input): Connection {
     ),
   )
 
+  const refresh = Effect.gen(function* () {
+    const client = current()?.client
+    if (!client) return
+    yield* refreshTools(client).pipe(
+      Effect.andThen(input.events.changed("tools")),
+      // A failed refresh keeps the last list, so other holders of a shared connection stay usable.
+      Effect.catch((error) =>
+        Effect.logWarning("mcp tools list failed", { server: input.spec.name, error: error.message }),
+      ),
+    )
+    yield* input.events.changed("resources")
+    whenLive(client)(refreshPrompts(client))
+    whenLive(client)(refreshSkills(client))
+  })
+
   const stop = Effect.gen(function* () {
     const scope = current()?.scope
     if (!scope) return
@@ -377,7 +401,9 @@ export function make(input: Input): Connection {
       return current()?.skills
     },
     start,
+    reconnect: start,
     stop,
+    refresh,
     recovering,
     catalog: (client) => recovering(client, readCatalog),
   }
