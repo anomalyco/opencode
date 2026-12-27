@@ -194,14 +194,14 @@ pub fn request_active(s: &mut App, reset_synced: bool) {
     }
 }
 
-/// Requests `/api/session` and `/api/project` on reconnect, collapsing duplicate in-flight reads.
-pub fn request_shared(s: &mut App) {
+/// Requests `/api/session` and `/api/project` on stream open or reconnect, collapsing in-flight reads.
+pub fn request_shared(s: &mut App, reset: bool) {
     if !matches!(&*s.source, Source::Live { requests: Some(_), .. }) {
         return;
     }
     let (owner, now) = (crate::windows::peer::token(s), Instant::now());
-    let ask_sessions = s.stops.active_sync.sessions.start(true, true, owner, now);
-    let ask_projects = s.stops.active_sync.projects.start(true, true, owner, now);
+    let ask_sessions = s.stops.active_sync.sessions.start(reset, true, owner, now);
+    let ask_projects = s.stops.active_sync.projects.start(reset, true, owner, now);
     let sessions_epoch = ask_sessions.then(|| s.stops.active_sync.next_epoch());
     if let Source::Live { requests: Some(r), .. } = &*s.source {
         if let Some(epoch) = sessions_epoch {
