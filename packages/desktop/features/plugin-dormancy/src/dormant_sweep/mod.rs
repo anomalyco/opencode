@@ -66,7 +66,10 @@ fn sleep_one(
     sleep_window_half(host, i, id, record);
     host.warmth_untracked().note_slept(id, now);
     #[cfg(not(target_arch = "wasm32"))]
-    eprintln!("plugins: {id} sleeps again ({reason})");
+    {
+        use std::io::Write as _;
+        writeln!(std::io::stderr(), "plugins: {id} sleeps again ({reason})").ok();
+    }
 }
 
 /// Sleeps bundled plugin `id` right after `boot::start_one_later` finished booting it solely to
@@ -99,7 +102,10 @@ pub fn sleep_recorded(host: &mut dyn PluginDormancyHost, id: &str) -> bool {
     sleep_window_half(host, i, id, record);
     host.run(DormancyAction::ForgetActiveOnly(id));
     #[cfg(not(target_arch = "wasm32"))]
-    eprintln!("plugins: {id} sleeps again (recorded at boot)");
+    {
+        use std::io::Write as _;
+        writeln!(std::io::stderr(), "plugins: {id} sleeps again (recorded at boot)").ok();
+    }
     true
 }
 
