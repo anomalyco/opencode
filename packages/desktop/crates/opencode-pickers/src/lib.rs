@@ -378,6 +378,7 @@ impl Pickers {
             && st.provider_filter.is_none()
             && st.collapsed_providers.is_empty()
             && st.collapsed_providers.capacity() == 0
+            && matches!(st.drawer_pull, opencode_ui::sheet::Pull::Rest)
             && !st.header_menu.is_open()
             && !search.focused
             && !search.is_composing()
