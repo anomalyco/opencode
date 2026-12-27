@@ -22,6 +22,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(1_500);
 
 static RETRY: AtomicU64 = AtomicU64::new(0);
 static NEXT_STREAM_ID: AtomicU64 = AtomicU64::new(1);
+static SAW_ONLINE: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static CONTROLS: RefCell<Vec<Weak<RefCell<PageControl>>>> = const { RefCell::new(Vec::new()) };
@@ -119,12 +120,32 @@ pub(in crate::client) fn wake_reconnects() {
     }
 }
 
-fn is_window_online(window: &web_sys::Window, loopback: bool) -> bool {
-    loopback || window.navigator().on_line()
+/// Records that the browser reported an online state so later `navigator.onLine == false` readings
+/// can be trusted as a real disconnect.
+pub(in crate::client) fn note_window_online() {
+    SAW_ONLINE.store(true, Ordering::Relaxed);
+}
+
+/// Whether `window` should be treated as able to reach a server.
+///
+/// Embedded WebViews such as HarmonyOS ArkWeb without `ohos.permission.GET_NETWORK_INFO` (and some
+/// sandboxed or isolated-LAN browsers) report `navigator.onLine === false` permanently and never
+/// fire `online`, even while `fetch` and `WebSocket` succeed. Until the page has observed
+/// `navigator.onLine == true` (or a `window` `online` event), treat `false` as unverified instead
+/// of parking non-loopback streams indefinitely.
+pub(in crate::client) fn is_window_online(window: &web_sys::Window, loopback: bool) -> bool {
+    if loopback {
+        return true;
+    }
+    if window.navigator().on_line() {
+        SAW_ONLINE.store(true, Ordering::Relaxed);
+        return true;
+    }
+    !SAW_ONLINE.load(Ordering::Relaxed)
 }
 
 fn is_online_for(loopback: bool) -> bool {
-    loopback || web_sys::window().is_none_or(|w| w.navigator().on_line())
+    loopback || web_sys::window().is_none_or(|w| is_window_online(&w, false))
 }
 
 /// Phase of the current `/api/event` attempt registered with [`PageControl`].
@@ -479,12 +500,15 @@ impl PageListeners {
         };
         let on_online = {
             let c = Rc::clone(control);
-            Closure::<dyn FnMut()>::new(move || apply_page_event(&c, PageEvent::Online { now: ClockSample::now() }))
+            Closure::<dyn FnMut()>::new(move || {
+                note_window_online();
+                apply_page_event(&c, PageEvent::Online { now: ClockSample::now() });
+            })
         };
         let on_offline = {
             let c = Rc::clone(control);
             Closure::<dyn FnMut()>::new(move || {
-                if !loopback {
+                if !is_online_for(loopback) {
                     apply_page_event(&c, PageEvent::Offline);
                 }
             })
