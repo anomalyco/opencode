@@ -91,7 +91,7 @@
 "experimental.mcp.app.resource":{"method":"POST","path":"/api/experimental/mcp/:server/app/resource","fields":[["server","params",false,"string"],["location","query",true,"{ directory: string? }?"],["sessionID","payload",false,null],["uri","payload",false,null]],"body":"object","reply":"json"},
 "experimental.mcp.app.call":{"method":"POST","path":"/api/experimental/mcp/:server/app/call","fields":[["server","params",false,"string"],["location","query",true,"{ directory: string? }?"],["sessionID","payload",false,null],["name","payload",false,null],["arguments","payload",true,null]],"body":"object","reply":"json"},
 "experimental.mcp.client.token":{"method":"POST","path":"/api/experimental/client-mcp/token","fields":[["location","query",true,"{ directory: string? }?"],["name","query",false,"string"],["x-opencode-ticket","headers",true,"string?"]],"body":null,"reply":"json"},
-"credential.list":{"method":"GET","path":"/api/credential","fields":[],"body":null,"reply":"data"},
+"credential.list":{"method":"GET","path":"/api/credential","fields":[["reveal","query",true,"boolean?"]],"body":null,"reply":"data"},
 "credential.create":{"method":"POST","path":"/api/credential","fields":[["id","payload",true,null],["integrationID","payload",false,null],["label","payload",true,null],["value","payload",false,null],["activate","payload",true,null]],"body":"object","reply":"data"},
 "credential.update":{"method":"PATCH","path":"/api/credential/:credentialID","fields":[["credentialID","params",false,"string"],["label","payload",false,null]],"body":"object","reply":"empty"},
 "credential.activate":{"method":"POST","path":"/api/credential/:credentialID/activate","fields":[["credentialID","params",false,"string"]],"body":null,"reply":"empty"},
