@@ -84,8 +84,9 @@ export const ensure = Effect.fn("SessionSearchIndex.ensure")(function* (
     .all<{
       name: string
       type: string
+      sql: string | null
     }>(
-      sql`SELECT name, type FROM sqlite_master WHERE name GLOB 'session_search*' AND type IN ('table', 'view', 'trigger', 'index')`,
+      sql`SELECT name, type, sql FROM sqlite_master WHERE name GLOB 'session_search*' AND type IN ('table', 'view', 'trigger', 'index')`,
     )
     .pipe(Effect.orDie)
   const names = new Set(objects.map((object) => object.name))
@@ -109,15 +110,21 @@ export const ensure = Effect.fn("SessionSearchIndex.ensure")(function* (
               (state !== undefined && state.version < Version && hooks.length > 0)
             if (!stale) return "kept" as const
             yield* unlink(db)
-            if (state && state.version < Version) yield* db.delete(KVTable).where(eq(KVTable.key, StateKey)).run()
+            if (state && state.version <= Version) yield* db.delete(KVTable).where(eq(KVTable.key, StateKey)).run()
             return "detached" as const
           }),
         )
       : "kept"
   if (detached === "newer") return { status: "newer" }
-  const unsupported = yield* probe(db, names.has("session_search"))
+  const indexObject = objects.find((object) => object.name === "session_search")
+  // An external-content text table cannot be queried without session_search_document; skip probing it so reset()
+  // rebuilds both, while still probing compact so older SQLite never tries to drop contentless_delete=1.
+  const missingContent =
+    indexObject?.sql?.includes("content='session_search_document'") === true && !names.has("session_search_document")
+  const unsupported = yield* probe(db, indexObject !== undefined && !missingContent)
   if (unsupported) return { status: "unsupported", reason: unsupported }
-  if (detached === "kept" && current(before) && expected().every((name) => names.has(name)))
+  // Skip the fast path whenever legacy/stale hooks were observed so racing callers re-read state under IMMEDIATE.
+  if (!hasLegacy && !hasStaleHooks && current(before) && expected().every((name) => names.has(name)))
     return { status: "ready", state: before }
   // An index this version built keeps its layout while this SQLite can still create it.
   const kept = current(before) && (yield* creatable(db, before.layout)) === undefined ? before.layout : undefined
@@ -242,15 +249,21 @@ const drain = (
         Effect.gen(function* () {
           const state = yield* readState(db)
           if (!current(state) || state.status === "failed") return { done: true, processed: 0 }
-          const rows = yield* db.all<{ kind: "p" | "s" | "m"; id: string }>(sql`
-            SELECT kind, id FROM session_search_dirty
-            ORDER BY CASE kind WHEN 'p' THEN 0 WHEN 's' THEN 1 ELSE 2 END, id
-            LIMIT ${limit}
-          `)
+          // Query each kind in priority order so SQLite uses PRIMARY KEY (kind, id) instead of sorting the whole queue.
+          const rows: Array<{ kind: "p" | "s" | "m"; id: string }> = []
+          for (const kind of ["p", "s", "m"] as const) {
+            const remaining = limit - rows.length
+            if (remaining <= 0) break
+            const found = yield* db.all<{ id: string }>(
+              sql`SELECT id FROM session_search_dirty WHERE kind = ${kind} ORDER BY id LIMIT ${remaining}`,
+            )
+            for (const row of found) rows.push({ kind, id: row.id })
+          }
           const first = rows[0]
           if (!first) return { done: true, processed: 0 }
           if (options.skip) {
             yield* db.run(sql`DELETE FROM session_search_dirty WHERE kind = ${first.kind} AND id = ${first.id}`)
+            yield* writeState(db, { ...state, skipped: state.skipped + 1 })
             return { done: false, processed: 1 }
           }
           const purges = rows.filter((row) => row.kind === "p").map((row) => row.id)
@@ -293,8 +306,8 @@ const drain = (
  * Drains `session_search_dirty` up to `budgetMs` before a search, skipping any write lock when the queue is empty.
  * Uses a deferred transaction: because `drain` reads before writing, SQLite fails the write-lock upgrade with
  * `SQLITE_BUSY` at once instead of waiting out the shared connection's `busy_timeout` (and without mutating it for
- * concurrent fibers). Lock contention, read-only/full storage, and SQL query errors return `{ done: false }` so callers
- * can still read existing results as partial (or surface a missing index on the query itself).
+ * concurrent fibers). Any non-interrupt SQLite error returns `{ done: false }` so callers can still read existing
+ * results as partial (or surface a missing/broken index on the query itself).
  */
 export const flush = Effect.fn("SessionSearchIndex.flush")(function* (
   db: DatabaseService,
@@ -314,9 +327,7 @@ export const flush = Effect.fn("SessionSearchIndex.flush")(function* (
     }
   }).pipe(
     Effect.catchCauseIf(
-      (cause) =>
-        !Cause.hasInterrupts(cause) &&
-        (isBusy(cause) || isTransientStorage(cause) || isQueryError(Cause.squash(cause))),
+      (cause) => !Cause.hasInterrupts(cause) && sqlError(Cause.squash(cause)) !== undefined,
       () => Effect.succeed({ done: false }),
     ),
   )
@@ -423,8 +434,9 @@ const parentFinished = (row: string) =>
   `EXISTS (SELECT 1 FROM session_message AS m WHERE m.id = ${row}.message_id AND m.type = 'assistant' AND json_valid(m.data) AND json_extract(m.data, '$.time.completed') IS NOT NULL)`
 const active =
   "EXISTS (SELECT 1 FROM kv WHERE key = 'session.search' AND json_valid(value) AND json_extract(value, '$.status') IN ('building', 'done'))"
+// ON CONFLICT DO NOTHING (not INSERT OR IGNORE) so an outer ON CONFLICT DO UPDATE or OR ABORT cannot override it.
 const mark = (kind: "p" | "s" | "m", id: string) =>
-  `INSERT OR IGNORE INTO session_search_dirty (kind, id) VALUES ('${kind}', ${id});`
+  `INSERT INTO session_search_dirty (kind, id) VALUES ('${kind}', ${id}) ON CONFLICT DO NOTHING;`
 
 /**
  * Distinct from the v1 trigger names so the v1 cleanup migration leaves them alone. A streaming assistant is not
@@ -432,7 +444,7 @@ const mark = (kind: "p" | "s" | "m", id: string) =>
  */
 const DirtyTriggers = {
   session_search_dirty_message_insert: `AFTER INSERT ON session_message WHEN NEW.type IN (${Indexed}) AND ${finished("NEW")} AND ${active} BEGIN ${mark("m", "NEW.id")} END`,
-  session_search_dirty_message_update: `AFTER UPDATE OF type, data ON session_message WHEN ((NEW.type IN (${Indexed}) AND ${finished("NEW")}) OR (OLD.type IN (${Indexed}) AND NEW.type NOT IN (${Indexed}))) AND ${active} BEGIN ${mark("m", "NEW.id")} END`,
+  session_search_dirty_message_update: `AFTER UPDATE OF type, data, time_created ON session_message WHEN ((NEW.type IN (${Indexed}) AND ${finished("NEW")}) OR (OLD.type IN (${Indexed}) AND NEW.type NOT IN (${Indexed}))) AND ${active} BEGIN ${mark("m", "NEW.id")} END`,
   // Skip per-message enqueue during a session_v2 ON DELETE CASCADE; the session trigger queues one 'p' purge instead.
   session_search_dirty_message_delete: `AFTER DELETE ON session_message WHEN OLD.type IN (${Indexed}) AND EXISTS (SELECT 1 FROM session_v2 AS s WHERE s.id = OLD.session_id) AND ${active} BEGIN ${mark("m", "OLD.id")} END`,
   session_search_dirty_part_insert: `AFTER INSERT ON session_part WHEN NEW.type = 'text' AND ${parentFinished("NEW")} AND ${active} BEGIN ${mark("m", "NEW.message_id")} END`,
@@ -440,7 +452,7 @@ const DirtyTriggers = {
   // In a cascade from session_message or session_v2, the parent row is already gone, so this is skipped.
   session_search_dirty_part_delete: `AFTER DELETE ON session_part WHEN OLD.type = 'text' AND EXISTS (SELECT 1 FROM session_v2 AS s WHERE s.id = OLD.session_id) AND ${parentFinished("OLD")} AND ${active} BEGIN ${mark("m", "OLD.message_id")} END`,
   session_search_dirty_session_insert: `AFTER INSERT ON session_v2 WHEN trim(coalesce(NEW.title, '')) <> '' AND ${active} BEGIN ${mark("s", "NEW.id")} END`,
-  session_search_dirty_session_update: `AFTER UPDATE OF title ON session_v2 WHEN NEW.title IS NOT OLD.title AND ${active} BEGIN ${mark("s", "NEW.id")} END`,
+  session_search_dirty_session_update: `AFTER UPDATE OF title, time_created ON session_v2 WHEN (NEW.title IS NOT OLD.title OR NEW.time_created IS NOT OLD.time_created) AND ${active} BEGIN ${mark("s", "NEW.id")} END`,
   session_search_dirty_session_delete: `AFTER DELETE ON session_v2 WHEN ${active} BEGIN ${mark("p", "OLD.id")} END`,
 }
 
@@ -465,7 +477,7 @@ const fts = (name: string, layout: Layout) =>
     : `CREATE VIRTUAL TABLE ${name} USING fts5(${Columns}, content='session_search_document', content_rowid='id', ${Tokenizer})`
 
 const DirtyTable =
-  "CREATE TABLE session_search_dirty (kind TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (kind, id)) WITHOUT ROWID"
+  "CREATE TABLE session_search_dirty (kind TEXT NOT NULL CHECK (kind IN ('p', 's', 'm')), id TEXT NOT NULL, PRIMARY KEY (kind, id)) WITHOUT ROWID"
 const DocumentSessionIndex = "session_search_document_session_idx"
 const DocumentSessionIndexSql = `CREATE INDEX ${DocumentSessionIndex} ON session_search_document (session_id)`
 
@@ -657,7 +669,13 @@ const purgeSession = Effect.fnUntraced(function* (db: DatabaseService, layout: L
     (yield* db.get<{ ok: number }>(sql`SELECT 1 AS ok FROM session_v2 WHERE id = ${sessionID}`)) !== undefined
   // If the session ID was deleted and recreated, remove only orphaned message entries so new messages survive.
   const filter = exists
-    ? sql`session_id = ${sessionID} AND source_id <> ${sessionID} AND NOT EXISTS (SELECT 1 FROM session_message AS m WHERE m.id = session_search_document.source_id)`
+    ? sql`session_id = ${sessionID} AND source_id <> ${sessionID} AND NOT EXISTS (
+        SELECT 1 FROM session_message AS m
+        WHERE m.id = session_search_document.source_id
+          AND m.session_id = ${sessionID}
+          AND m.type IN (${sql.raw(Indexed)})
+          AND ${sql.raw(finished("m"))}
+      )`
     : sql`session_id = ${sessionID}`
   const limit = sql.raw(String(PurgeLimit))
   const removed = yield* layout === "compact"
@@ -702,6 +720,7 @@ const applyBatch = Effect.fnUntraced(function* (
   removeIDs: ReadonlyArray<string>,
   docs: ReadonlyArray<Doc>,
 ) {
+  const removed: TextRow[] = []
   if (layout === "compact") {
     for (const batch of DatabaseBatch.batches(removeIDs, 1)) {
       const ids = inList(batch)
@@ -712,7 +731,6 @@ const applyBatch = Effect.fnUntraced(function* (
     }
   }
   if (layout === "text") {
-    const removed: TextRow[] = []
     for (const batch of DatabaseBatch.batches(removeIDs, 1)) {
       removed.push(
         ...(yield* db.all<TextRow>(
@@ -720,12 +738,10 @@ const applyBatch = Effect.fnUntraced(function* (
         )),
       )
     }
-    yield* deleteTextEntries(db, removed)
   }
-  if (docs.length === 0) return
 
   const rowids = new Map<string, number>()
-  if (layout === "compact") {
+  if (docs.length > 0 && layout === "compact") {
     for (const batch of DatabaseBatch.batches(docs, 3)) {
       const values = sql.join(
         batch.map((doc) => sql`(${doc.source_id}, ${doc.session_id}, ${doc.time_created})`),
@@ -737,7 +753,7 @@ const applyBatch = Effect.fnUntraced(function* (
       for (const row of inserted) rowids.set(row.source_id, row.id)
     }
   }
-  if (layout === "text") {
+  if (docs.length > 0 && layout === "text") {
     for (const batch of DatabaseBatch.batches(docs, 7)) {
       const values = sql.join(
         batch.map(
@@ -753,6 +769,8 @@ const applyBatch = Effect.fnUntraced(function* (
     }
   }
 
+  // Run text-layout FTS5 deletes right before inserts (after all RETURNING writes) so mixed batches flush one segment.
+  if (removed.length > 0) yield* deleteTextEntries(db, removed)
   for (const doc of docs) {
     const rowid = rowids.get(doc.source_id)
     if (rowid === undefined) continue

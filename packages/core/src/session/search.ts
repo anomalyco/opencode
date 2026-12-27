@@ -237,7 +237,7 @@ const searchSessions = Effect.fnUntraced(function* (
   const where = filters.length > 0 ? sql` AND ${and(...filters)}` : sql``
   // Read index state before querying so a build finishing mid-query does not hide partial results.
   const indexState = yield* SessionSearchIndex.state(db)
-  if (!indexState || indexState.version < SessionSearchIndex.Version) {
+  if (!indexState || (indexState.version <= SessionSearchIndex.Version && !SessionSearchIndex.current(indexState))) {
     return yield* Effect.fail(new IndexUnavailableError({ reason: "Session search index is unavailable." }))
   }
   const flushed =

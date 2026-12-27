@@ -70,8 +70,8 @@ export const layer = Layer.effect(
           continue
         }
         if (Cause.hasInterrupts(exit.cause)) return yield* Effect.failCause(exit.cause)
-        if (label === "drain" && SessionSearchIndex.isTransientStorage(exit.cause)) {
-          yield* Effect.logWarning("session search drain deferred due to storage error", { cause: exit.cause })
+        if (SessionSearchIndex.isTransientStorage(exit.cause)) {
+          yield* Effect.logWarning(`session search ${label} deferred due to storage error`, { cause: exit.cause })
           return { status: "deferred" as const, chunks: stats.chunks, slowest: stats.slowest }
         }
         if (stats.single === 0) {
@@ -84,24 +84,44 @@ export const layer = Layer.effect(
           yield* Effect.logError(`session search ${label} failed`, { cause: exit.cause })
           return { status: "failed" as const, chunks: stats.chunks, slowest: stats.slowest }
         }
+        const skipped = yield* chunk({ limit: 1, skip: true }).pipe(Effect.exit)
+        if (Exit.isFailure(skipped)) {
+          if (Cause.hasInterrupts(skipped.cause)) return yield* Effect.failCause(skipped.cause)
+          if (SessionSearchIndex.isTransientStorage(skipped.cause)) {
+            yield* Effect.logWarning(`session search ${label} deferred due to storage error`, { cause: skipped.cause })
+            return { status: "deferred" as const, chunks: stats.chunks, slowest: stats.slowest }
+          }
+          return yield* Effect.failCause(skipped.cause)
+        }
         yield* Effect.logWarning("session search skipped a row it could not index", { cause: exit.cause })
-        yield* chunk({ limit: 1, skip: true })
       }
     })
 
     const build = Effect.gen(function* () {
       const began = yield* Clock.currentTimeMillis
+      const totals = { chunks: 0, slowest: 0 }
       yield* Effect.logInfo("session search build started")
-      const result = yield* pump("build", (options) => SessionSearchIndex.buildChunk(db, options))
-      if (result.status !== "done") return "failed" as const
-      const state = yield* retryOnBusy(SessionSearchIndex.state(db))
-      yield* Effect.logInfo("session search build finished", {
-        ms: (yield* Clock.currentTimeMillis) - began,
-        chunks: result.chunks,
-        slowestChunkMs: result.slowest,
-        skipped: state && "skipped" in state ? state.skipped : 0,
-      })
-      return "done" as const
+      while (true) {
+        const result = yield* pump("build", (options) => SessionSearchIndex.buildChunk(db, options))
+        totals.chunks += result.chunks
+        totals.slowest = Math.max(totals.slowest, result.slowest)
+        if (result.status === "failed") return "failed" as const
+        if (result.status === "deferred") {
+          yield* Effect.sleep(DRAIN_INTERVAL)
+          const state = yield* retryOnBusy(SessionSearchIndex.state(db))
+          if (!SessionSearchIndex.current(state) || state.status === "failed") return "failed" as const
+          if (state.status === "done") return "done" as const
+          continue
+        }
+        const state = yield* retryOnBusy(SessionSearchIndex.state(db))
+        yield* Effect.logInfo("session search build finished", {
+          ms: (yield* Clock.currentTimeMillis) - began,
+          chunks: totals.chunks,
+          slowestChunkMs: totals.slowest,
+          skipped: state && "skipped" in state ? state.skipped : 0,
+        })
+        return "done" as const
+      }
     })
 
     const run = Effect.gen(function* () {
