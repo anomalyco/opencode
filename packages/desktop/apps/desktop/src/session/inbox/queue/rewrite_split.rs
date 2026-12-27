@@ -185,7 +185,7 @@ mod imp {
     }
     fn restore_removed_for_server(s: &mut App, server: &ServerKey, session: &str, removed: Removed) {
         if !(crate::restore::composer_holds(s, session) && drafts::owns_session_draft_for(s, server, session)) {
-            drafts::merge_parked_draft_for(s, server.clone(), session, removed.text, removed.files, Vec::new());
+            drafts::merge_parked_draft_for(s, server.clone(), session, removed.text, removed.files, removed.paths, removed.comments);
             return;
         }
         let merged = machine::merged_text(&s.composer.text, &removed.text);
@@ -193,6 +193,14 @@ mod imp {
         s.composer.replace_text(merged); s.composer.set_caret(caret);
         if !opencode_ui::style::touch_controls() { s.composer.focused = true; }
         s.composer_ext.attach.files.extend(removed.files);
+        s.composer_ext.attach.paths.extend(removed.paths);
+        if !removed.comments.is_empty() {
+            let q = s.kernel.slots.get_mut(&crate::quote::QUOTE);
+            let existing = q.quotes();
+            for c in removed.comments {
+                if !existing.contains(&c) { q.push(c); }
+            }
+        }
     }
     fn recover_one_unwithdraw(s: &mut App, u: PendingUnwithdraw, allow_dead: bool) -> bool {
         let Some(CapturedOrigin::Server { origin, session_known, session_dir }) = take_origin(u.origin_id) else { return false };

@@ -11,6 +11,7 @@
 #![deny(unsafe_code)]
 
 mod drafts;
+mod drafts_merge;
 #[cfg(target_arch = "wasm32")]
 mod rewrite_split;
 // Keep `queue*` scenes registered without `stories` for `pgo-train-macos.sh` (`--scene queue`).
@@ -352,7 +353,7 @@ impl QueueHost for App {
     fn clear_line_comments(&mut self, session: &str) { App::clear_line_comments(self, session); }
     fn composer_holds_session(&self, session: &str) -> bool { drafts::composer_holds_session(self, session) }
     fn set_parked_draft(&mut self, session: &str, draft: machine::Draft) { drafts::set_parked_draft(self, session, draft); }
-    fn merge_parked_draft(&mut self, session: &str, text: String, files: Vec<Attachment>, paths: Vec<PathAttachment>) { drafts::merge_parked_draft(self, session, text, files, paths); }
+    fn merge_parked_draft(&mut self, session: &str, text: String, files: Vec<Attachment>, paths: Vec<PathAttachment>, quotes: Vec<PromptComment>) { drafts::merge_parked_draft(self, session, text, files, paths, quotes); }
     fn edit_wire(&self) -> EditWire {
         let wire = self.mention_wire();
         EditWire { text: wire.text, display: wire.display, agents: wire.agents, skills: wire.skills, files: wire.files, attachment_mentions: wire.attachment_mentions }

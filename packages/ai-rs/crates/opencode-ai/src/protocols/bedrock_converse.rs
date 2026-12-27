@@ -16,7 +16,8 @@ use crate::api::{Api, LanguageProtocol};
 use crate::classify::{ProviderFailureInput, classify_provider_failure, reported_code};
 use crate::error::{AiError, AiErrorReason, HttpContext, ProviderProblem, Result};
 use crate::protocols::anthropic_messages::{
-    THINKING_BINDING_BETA, THINKING_TITLES_BETA, claude_version, supports_thinking_block_binding,
+    THINKING_BINDING_BETA, THINKING_TITLES_BETA, THINKING_UPDATES_BETA, claude_version,
+    supports_thinking_block_binding,
 };
 use crate::protocols::prepare::wrap_system_update;
 use crate::protocols::shared::{
@@ -810,8 +811,10 @@ fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
         if t.contains_key("block_binding") {
             betas.push(Value::String(THINKING_BINDING_BETA.to_owned()));
         }
-        if t.get("display").and_then(Value::as_str) == Some("titles") {
-            betas.push(Value::String(THINKING_TITLES_BETA.to_owned()));
+        match t.get("display").and_then(Value::as_str) {
+            Some("titles") => betas.push(Value::String(THINKING_TITLES_BETA.to_owned())),
+            Some("updates") => betas.push(Value::String(THINKING_UPDATES_BETA.to_owned())),
+            _ => {}
         }
     }
     if let Some(t) = thinking {
