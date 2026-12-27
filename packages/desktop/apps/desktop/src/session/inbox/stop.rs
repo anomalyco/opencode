@@ -206,14 +206,18 @@ pub fn key(s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
         return false;
     }
     if s.queue.starts.has_rollback(&id) {
-        press(s, tx);
+        if !tx.key_repeat() {
+            press(s, tx);
+        }
         return true;
     }
     if !s.has_composer() || !s.composer.focused {
         return false;
     }
     if s.busy(&id) {
-        press(s, tx);
+        if !tx.key_repeat() {
+            press(s, tx);
+        }
         return true;
     }
     s.stopping(&id)
