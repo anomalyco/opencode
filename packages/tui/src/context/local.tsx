@@ -123,12 +123,12 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             })
           batch(() => {
             const changed = this.current()?.id !== id
+            const previous = model.selection()
             if (changed) model.remember()
             setAgentStore("current", id)
             if (route.data.type === "session") setAgentStore("draftBySession", route.data.sessionID, { agent: id })
             // Retain both selections while agent and model commits arrive separately.
-            const selected = changed && route.data.type === "session" ? model.current() : undefined
-            if (selected) model.set(selected)
+            if (changed) model.inherit(previous)
           })
         },
         move(direction: 1 | -1) {
@@ -376,6 +376,25 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           const selection = currentSelection()
           if (route.data.type !== "session" || !current || !selection) return
           setSessionSelection(route.data.sessionID, current.id, { ...selection })
+        },
+        // An agent without a choice in this session keeps the session's model unless its config sets one.
+        inherit(previous: ModelSelection | undefined) {
+          const current = agent.current()
+          if (route.data.type !== "session" || !current) return
+          const sessionID = route.data.sessionID
+          const session = data.session.get(sessionID)
+          const saved =
+            selectionState.selectionBySessionAgent[sessionID]?.[current.id] ??
+            (!session?.agent || session.agent === current.id ? durableSelection(sessionID) : undefined)
+          const configured = current.model && { providerID: current.model.providerID, modelID: current.model.id }
+          const selected = saved
+            ? currentSelection()
+            : configured && isModelValid(configured)
+              ? preferredSelection(configured)
+              : previous && isModelValid(previous)
+                ? previous
+                : currentSelection()
+          if (selected && isModelValid(selected)) setSessionDraft(sessionID, selected)
         },
         available(model = currentModel()) {
           return model ? isModelValid(model) : false
