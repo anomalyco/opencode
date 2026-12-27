@@ -79,7 +79,7 @@ pub enum ProjectsReply {
     #[cfg(not(target_arch = "wasm32"))]
     Cloned {
         attempt: Attempt,
-        result: Result<(), crate::add_project::Error>,
+        outcome: crate::add_project::CloneOutcome,
     },
 }
 
@@ -142,7 +142,7 @@ pub fn execute_clone(
     control: Arc<crate::add_project::CloneControl>,
     env: Option<std::collections::BTreeMap<String, String>>,
 ) -> ProjectsReply {
-    ProjectsReply::Cloned { attempt, result: crate::git_clone::clone_repo(&url, &target, &control, env.as_ref()) }
+    ProjectsReply::Cloned { attempt, outcome: crate::git_clone::clone_repo(&url, &target, &control, env.as_ref()) }
 }
 
 /// Executes any [`ProjectsJob`] off the UI thread, returning `None` if an active-server job has no
@@ -200,6 +200,6 @@ pub fn apply_reply(host: &mut dyn ProjectsHost, reply: ProjectsReply, tx: &mut T
             apply_remote_reply(host, reply, tx);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        ProjectsReply::Cloned { attempt, result } => crate::add_project::apply_cloned(host, attempt, result, tx),
+        ProjectsReply::Cloned { attempt, outcome } => crate::add_project::apply_cloned(host, attempt, outcome, tx),
     }
 }

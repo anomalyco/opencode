@@ -39,7 +39,14 @@ pub enum Error {
     DestinationNotFound,
     GitNotFound,
     CloneFailed(String),
+}
+
+/// Result of a clone job: finished, cancelled by the user, or failed with a message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CloneOutcome {
+    Done,
     Cancelled,
+    Failed(Error),
 }
 
 /// What the dialog is doing.
@@ -111,7 +118,7 @@ enum Event<'a> {
     DestinationPicked(String),
     ChooseExisting,
     Cancelled,
-    Cloned { attempt: Attempt, result: Result<(), Error> },
+    Cloned { attempt: Attempt, outcome: CloneOutcome },
 }
 
 enum Effect {
@@ -121,7 +128,7 @@ enum Effect {
     ExistingFolder { server: ServerKey, title: String, on_pick: OnPick, on_cancel: Option<OnCancel> },
     Clone { attempt: Attempt, url: String, target: String, control: Arc<CloneControl> },
     AbortClone { control: Arc<CloneControl> },
-    Browse { server: ServerKey, start: String, home: String },
+    Browse { server: ServerKey, start: String },
 }
 
 fn step(seq: &mut Seq, state: &mut State, event: Event<'_>) -> Effects<Effect> {
@@ -167,7 +174,7 @@ fn step(seq: &mut Seq, state: &mut State, event: Event<'_>) -> Effects<Effect> {
             } else {
                 crate::remote_picker::resolve(typed, &o.home, &o.home)
             };
-            Effects::one(Effect::Browse { server: o.server.clone(), start, home: o.home.clone() })
+            Effects::one(Effect::Browse { server: o.server.clone(), start })
         }
         Event::DestinationPicked(path) => {
             let State::Open(o) = state else { return Effects::none() };
@@ -209,19 +216,19 @@ fn step(seq: &mut Seq, state: &mut State, event: Event<'_>) -> Effects<Effect> {
                 Mode::Editing | Mode::Failed { .. } => Effects::one(Effect::Cancelled { on_cancel }),
             }
         }
-        Event::Cloned { attempt, result } => {
+        Event::Cloned { attempt, outcome } => {
             let State::Open(o) = state else { return Effects::none() };
             let Mode::Cloning { attempt: current, .. } = o.mode else { return Effects::none() };
             if current != attempt {
                 return Effects::none();
             }
-            match result {
-                Ok(()) => {
+            match outcome {
+                CloneOutcome::Done => {
                     let State::Open(o) = std::mem::replace(state, State::Closed) else { unreachable!() };
                     Effects::one(Effect::Picked { target: o.target, on_pick: o.on_pick })
                 }
-                Err(Error::Cancelled) => step(seq, state, Event::Cancelled),
-                Err(error) => {
+                CloneOutcome::Cancelled => step(seq, state, Event::Cancelled),
+                CloneOutcome::Failed(error) => {
                     o.mode = Mode::Failed { error };
                     Effects::none()
                 }
@@ -310,7 +317,7 @@ fn dispatch(host: &mut dyn ProjectsHost, event: Event<'_>, tx: &mut Tx) {
             Effect::Clone { attempt, url, target, control } => {
                 host.spawn_job(ProjectsJob::Clone { attempt, url, target, control });
             }
-            Effect::Browse { server, start, home } => browse(host, server, &start, &home, tx),
+            Effect::Browse { server, start } => browse(host, server, &start, tx),
         }
     }
 }
@@ -350,7 +357,7 @@ pub fn dismiss(host: &mut dyn ProjectsHost, tx: &mut Tx) {
     cancel(host, tx);
 }
 
-/// Overlay Escape handler; a clone in flight keeps the dialog open.
+/// Overlay Escape handler; Escape cancels the dialog, including a clone in flight.
 pub fn key(host: &mut dyn ProjectsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !host.add_project().is_open() || ev.key != Key::Escape {
         return false;
@@ -360,8 +367,8 @@ pub fn key(host: &mut dyn ProjectsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// Applies a clone job reply on the UI thread.
-pub fn apply_cloned(host: &mut dyn ProjectsHost, attempt: Attempt, result: Result<(), Error>, tx: &mut Tx) {
-    dispatch(host, Event::Cloned { attempt, result }, tx);
+pub fn apply_cloned(host: &mut dyn ProjectsHost, attempt: Attempt, outcome: CloneOutcome, tx: &mut Tx) {
+    dispatch(host, Event::Cloned { attempt, outcome }, tx);
 }
 
 fn error_text(error: &Error) -> String {
@@ -372,7 +379,6 @@ fn error_text(error: &Error) -> String {
         Error::DestinationNotFound => t!("rune.addProject.error.destinationNotFound").to_owned(),
         Error::GitNotFound => t!("rune.addProject.error.gitNotFound").to_owned(),
         Error::CloneFailed(message) => t!("rune.addProject.error.cloneFailed", message = message.as_str()),
-        Error::Cancelled => t!("rune.addProject.error.cancelled").to_owned(),
     }
 }
 
@@ -434,13 +440,8 @@ fn repo_folder(url: &str) -> Result<String, Error> {
     Ok(name.to_owned())
 }
 
-fn browse(host: &mut dyn ProjectsHost, server: ServerKey, start: &str, home: &str, tx: &mut Tx) {
-    let directory = [start, home]
-        .into_iter()
-        .map(str::trim)
-        .filter(|d| !d.is_empty())
-        .map(std::path::PathBuf::from)
-        .find(|p| p.is_dir());
+fn browse(host: &mut dyn ProjectsHost, server: ServerKey, start: &str, tx: &mut Tx) {
+    let directory = (!start.trim().is_empty()).then(|| std::path::PathBuf::from(start.trim()));
     let title = t!("rune.addProject.destination").to_owned();
     let options = FileDialogOptions {
         title: title.clone(),
@@ -555,7 +556,7 @@ pub fn view<H: ProjectsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
             .role("alert")
             .font(TextStyle::new(12.0, 440.0).lh(18.0))
             .color(p.danger)
-            .wrap()
+            .wrap_anywhere()
             .w_full()
     });
 

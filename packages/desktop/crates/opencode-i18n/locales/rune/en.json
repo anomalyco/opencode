@@ -26,7 +26,6 @@
   "rune.addProject.destination": "Destination folder",
   "rune.addProject.destinationHint": "Cloned into a new folder named after the repository inside this folder.",
   "rune.addProject.destinationPlaceholder": "Parent folder",
-  "rune.addProject.error.cancelled": "Clone cancelled.",
   "rune.addProject.error.cloneFailed": "Couldn't clone the repository: {{message}}",
   "rune.addProject.error.destinationMissing": "Choose a destination folder.",
   "rune.addProject.error.destinationNotFound": "The destination folder doesn't exist.",
