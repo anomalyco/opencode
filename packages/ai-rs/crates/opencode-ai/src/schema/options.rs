@@ -29,6 +29,52 @@ pub(crate) fn deep_merge_json(base: &mut Map<String, Value>, overlay: Map<String
     }
 }
 
+fn array_at<'a>(record: &'a Map<String, Value>, path: &[&str]) -> Option<&'a Vec<Value>> {
+    let (last, parents) = path.split_last()?;
+    let mut current = record;
+    for key in parents {
+        current = current.get(*key)?.as_object()?;
+    }
+    current.get(*last)?.as_array()
+}
+
+/// Set each array at `paths` in `target` to the deduplicated union of that array across `sources`, in order. A path
+/// fewer than two sources hold an array at keeps `target` as it is, so every other array keeps replacement semantics.
+pub(crate) fn union_json_arrays(
+    target: &mut Map<String, Value>,
+    paths: &[&[&str]],
+    sources: &[&Map<String, Value>],
+) {
+    for path in paths {
+        let arrays: Vec<&Vec<Value>> = sources
+            .iter()
+            .filter_map(|source| array_at(source, path))
+            .collect();
+        if arrays.len() < 2 {
+            continue;
+        }
+        let mut union: Vec<Value> = Vec::new();
+        for value in arrays.into_iter().flatten() {
+            if !union.contains(value) {
+                union.push(value.clone());
+            }
+        }
+        let Some((last, parents)) = path.split_last() else {
+            continue;
+        };
+        let mut current = Some(&mut *target);
+        for key in parents {
+            current = current
+                .and_then(|map| map.get_mut(*key))
+                .and_then(Value::as_object_mut);
+        }
+        // At least one source holds the array, so its parents exist in the merged target.
+        if let Some(parent) = current {
+            parent.insert((*last).to_owned(), Value::Array(union));
+        }
+    }
+}
+
 /// Forward-compatible reasoning effort value (`Known | (string & {})` in TS).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]

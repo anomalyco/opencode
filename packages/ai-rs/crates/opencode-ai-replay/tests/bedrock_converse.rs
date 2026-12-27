@@ -1192,6 +1192,48 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
             "anthropic_beta": ["thinking-display-titles-2026-12-01"]
         })
     );
+
+    // thinking-display-updates-2026-08-18 is emitted when display is "updates"
+    let updates_56 = client
+        .compile_request(
+            &Request::prompt(test_model("global.anthropic.claude-opus-5-6"), "Hi")
+                .provider_options(
+                    BedrockConverseOptions::new()
+                        .thinking(BedrockThinking::adaptive_display("updates")),
+                )
+                .cache(CachePolicy::None),
+        )
+        .unwrap()
+        .body;
+    assert_eq!(
+        updates_56["additionalModelRequestFields"],
+        json!({
+            "thinking": { "type": "adaptive", "display": "updates", "block_binding": binding },
+            "anthropic_beta": [THINKING_BINDING_BETA, "thinking-display-updates-2026-08-18"]
+        })
+    );
+
+    // http.body anthropic_beta joins the required betas instead of replacing them
+    let beta_overlay: Map<String, Value> = serde_json::from_value(json!({
+        "additionalModelRequestFields": { "anthropic_beta": ["custom-beta", THINKING_BINDING_BETA] },
+        "stop": ["a"]
+    }))
+    .unwrap();
+    let req_body_beta = Request::prompt(
+        test_model_with(
+            "global.anthropic.claude-fable-5-1",
+            ModelDefinition::default().http(HttpOptions::default().body(beta_overlay)),
+        ),
+        "Hi",
+    )
+    .cache(CachePolicy::None);
+    assert_eq!(
+        client.compile_request(&req_body_beta).unwrap().body["additionalModelRequestFields"],
+        json!({
+            "thinking": { "type": "adaptive", "block_binding": binding },
+            "anthropic_beta": [THINKING_BINDING_BETA, "custom-beta"]
+        })
+    );
 }
 
 #[test]

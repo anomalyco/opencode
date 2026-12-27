@@ -1,6 +1,7 @@
 import { Schema, type Effect } from "effect"
 import {
   mergeJsonRecords,
+  unionJsonArrays,
   type AIError,
   type LanguageModelSanitizerCompatibility,
   type StreamEvent,
@@ -62,6 +63,8 @@ export interface Protocol<Body, Frame, Event, State> {
   readonly nativeKeys: ReadonlyArray<string>
   /** The body field unknown `native` keys merge into, instead of the top level. */
   readonly nativeField?: string
+  /** Body array paths whose `native` and `http.body` values are unioned with the built body's instead of replacing it. */
+  readonly unionArrays?: ReadonlyArray<ReadonlyArray<string>>
 }
 
 export interface ProtocolBody<Body> {
@@ -141,7 +144,7 @@ export const extend = <
 
 /** `body` with the request's unknown `native` keys merged under it: a field `body.from` mapped wins a collision. */
 export const withNative = <Body>(
-  protocol: Pick<Protocol<Body, unknown, unknown, unknown>, "nativeKeys" | "nativeField">,
+  protocol: Pick<Protocol<Body, unknown, unknown, unknown>, "nativeKeys" | "nativeField" | "unionArrays">,
   request: LLMRequest,
   body: Body,
 ): Body => {
@@ -153,8 +156,12 @@ export const withNative = <Body>(
   if (Object.keys(unknown).length === 0) return body
   const record = body as Record<string, unknown>
   const field = protocol.nativeField
-  if (field === undefined) return mergeJsonRecords(unknown, record) as Body
-  return { ...record, [field]: mergeJsonRecords(unknown, record[field] as Record<string, unknown> | undefined) } as Body
+  const native = field === undefined ? unknown : { [field]: unknown }
+  const merged =
+    field === undefined
+      ? (mergeJsonRecords(unknown, record) ?? {})
+      : { ...record, [field]: mergeJsonRecords(unknown, record[field] as Record<string, unknown> | undefined) }
+  return unionJsonArrays(merged, protocol.unionArrays ?? [], record, native) as Body
 }
 
 export const jsonEvent = <const S extends Schema.Top>(schema: S) => Schema.fromJsonString(schema)

@@ -31,6 +31,39 @@ export const mergeJsonRecords = (
   return Object.keys(result).length === 0 ? undefined : result
 }
 
+const arrayAt = (record: Record<string, unknown> | undefined, path: ReadonlyArray<string>) => {
+  const value = path.reduce<unknown>((value, key) => (isRecord(value) ? value[key] : undefined), record)
+  return Array.isArray(value) ? (value as ReadonlyArray<unknown>) : undefined
+}
+
+const setAt = (
+  record: Record<string, unknown>,
+  path: ReadonlyArray<string>,
+  value: unknown,
+): Record<string, unknown> => {
+  const [key, ...rest] = path
+  if (key === undefined) return record
+  if (rest.length === 0) return { ...record, [key]: value }
+  const child = record[key]
+  return { ...record, [key]: setAt(isRecord(child) ? child : {}, rest, value) }
+}
+
+/**
+ * Sets each array at `paths` in `target` to the deduplicated union of that array across `sources`, in order. A path
+ * fewer than two sources hold an array at keeps `target` as it is, so every other array keeps replacement semantics.
+ */
+export const unionJsonArrays = (
+  target: Record<string, unknown>,
+  paths: ReadonlyArray<ReadonlyArray<string>>,
+  ...sources: ReadonlyArray<Record<string, unknown> | undefined>
+): Record<string, unknown> =>
+  paths.reduce((result, path) => {
+    const arrays = sources.flatMap((source) => arrayAt(source, path) ?? [])
+    const count = sources.filter((source) => arrayAt(source, path) !== undefined).length
+    if (count < 2) return result
+    return setAt(result, path, [...new Set(arrays)])
+  }, target)
+
 const mergeStringRecords = (
   ...items: ReadonlyArray<Record<string, string> | undefined>
 ): Record<string, string> | undefined => {

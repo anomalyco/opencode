@@ -1413,7 +1413,13 @@ fn compile_language_request(
 
     let mut body = protocol.encode_request(&resolved)?;
 
+    // Protocol-required arrays (e.g. Bedrock's `anthropic_beta`) join the overlay's instead of being replaced.
+    let union_arrays = protocol.union_arrays();
+    let built = (!union_arrays.is_empty()).then(|| body.clone());
     merged_http.merge_body_into(&mut body)?;
+    if let (Some(built), Some(overlay)) = (built, merged_http.body_object()?) {
+        crate::schema::options::union_json_arrays(&mut body, union_arrays, &[&built, overlay]);
+    }
 
     let path = resolved
         .model

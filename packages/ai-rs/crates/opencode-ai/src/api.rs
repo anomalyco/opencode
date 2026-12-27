@@ -205,6 +205,11 @@ pub(crate) trait LanguageProtocol: Send + Sync + 'static {
         &[]
     }
 
+    /// Body array paths whose `http.body` values are unioned with the encoded body's instead of replacing it.
+    fn union_arrays(&self) -> &'static [&'static [&'static str]] {
+        &[]
+    }
+
     /// Dynamic headers computed after body encoding (e.g. `anthropic-beta` merging or Vertex service tier).
     fn extra_headers(
         &self,

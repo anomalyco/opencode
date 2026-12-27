@@ -47,6 +47,8 @@ use crate::transport::aws_eventstream::{
 const ADAPTER: &str = "bedrock-converse";
 const MIN_THINKING_BUDGET: i64 = 1_024;
 const BEDROCK_BREAKPOINT_CAP: usize = 4;
+/// Beta Converse requires for `thinking.display: "updates"`.
+const THINKING_UPDATES_BETA: &str = "thinking-display-updates-2026-08-18";
 
 const NATIVE_KEYS: &[&str] = &[
     "thinking",
@@ -302,6 +304,11 @@ impl LanguageProtocol for BedrockConverseProtocol {
 
     fn path(&self) -> &'static str {
         "/converse-stream"
+    }
+
+    fn union_arrays(&self) -> &'static [&'static [&'static str]] {
+        // Caller betas from `http.body` join the ones this body needs instead of replacing them.
+        &[&["additionalModelRequestFields", "anthropic_beta"]]
     }
 
     fn request_path(&self, request: &Request, body: &Map<String, Value>) -> String {
@@ -810,8 +817,10 @@ fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
         if t.contains_key("block_binding") {
             betas.push(Value::String(THINKING_BINDING_BETA.to_owned()));
         }
-        if t.get("display").and_then(Value::as_str) == Some("titles") {
-            betas.push(Value::String(THINKING_TITLES_BETA.to_owned()));
+        match t.get("display").and_then(Value::as_str) {
+            Some("titles") => betas.push(Value::String(THINKING_TITLES_BETA.to_owned())),
+            Some("updates") => betas.push(Value::String(THINKING_UPDATES_BETA.to_owned())),
+            _ => {}
         }
     }
     if let Some(t) = thinking {

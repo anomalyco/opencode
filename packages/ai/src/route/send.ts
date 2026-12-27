@@ -6,15 +6,25 @@ import type { HttpMiddleware, Interface } from "./executor-service.js"
 import { RequestExecutor } from "./executor.js"
 import type { TransportPrepareInput } from "./transport/index.js"
 import { ProviderShared } from "../protocols/shared.js"
-import { mergeJsonRecords, type LLMRequest, type RequestHttpOptions } from "../schema/index.js"
+import { mergeJsonRecords, unionJsonArrays, type LLMRequest, type RequestHttpOptions } from "../schema/index.js"
 
 type Execute = Interface["execute"]
 
-const bodyWithOverlay = <Body>(body: Body, request: LLMRequest, encodeBody: (body: Body) => string) => {
+const bodyWithOverlay = <Body>(
+  body: Body,
+  request: LLMRequest,
+  encodeBody: (body: Body) => string,
+  unionArrays: ReadonlyArray<ReadonlyArray<string>> = [],
+) => {
   if (request.http?.body === undefined) return Effect.succeed({ jsonBody: body, encode: () => encodeBody(body) })
   if (!ProviderShared.isRecord(body))
     return ProviderShared.invalidRequest("http.body can only overlay JSON object request bodies")
-  const overlaid = mergeJsonRecords(body, request.http.body) ?? {}
+  const overlaid = unionJsonArrays(
+    mergeJsonRecords(body, request.http.body) ?? {},
+    unionArrays,
+    body,
+    request.http.body,
+  )
   return Effect.succeed({ jsonBody: overlaid, encode: () => ProviderShared.encodeJson(overlaid) })
 }
 
@@ -25,7 +35,7 @@ export const jsonParts = <Body>(input: TransportPrepareInput<Body>, options?: { 
       input.request.http?.query,
     )
     const url = endpoint.toString()
-    const body = yield* bodyWithOverlay(input.body, input.request, input.encodeBody)
+    const body = yield* bodyWithOverlay(input.body, input.request, input.encodeBody, input.unionArrays)
     let encoded: string | undefined
     const bodyText = () => {
       if (encoded === undefined) encoded = body.encode()

@@ -39,6 +39,8 @@ export interface TransportPrepareInput<Body> {
   readonly endpoint: Endpoint.Resolved<Body>
   readonly auth: Auth.Definition
   readonly encodeBody: (body: Body) => string
+  /** Body array paths the `http.body` overlay unions with the body's instead of replacing them. */
+  readonly unionArrays?: ReadonlyArray<ReadonlyArray<string>>
   readonly headers?: (input: { readonly request: LLMRequest }) => Record<string, string>
   readonly middleware?: HttpMiddleware
   readonly webSocket?: WebSocketChannelExecutor

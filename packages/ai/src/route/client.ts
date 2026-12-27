@@ -251,6 +251,7 @@ export const prepareTransport = <Body>(
     endpoint: endpoint(api),
     auth: resolve(api.auth, request.model.auth, request.apiKey),
     encodeBody: ProviderShared.encodeJson,
+    unionArrays: api.protocol.unionArrays,
     middleware: RequestExecutor.withFetch(request.http?.fetch, options?.http),
     webSocket: options?.webSocket,
   })

@@ -5,6 +5,7 @@ import { compileRequest } from "../../src/route/client.js"
 import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
 import { it } from "../lib/effect.js"
 import { languageModel } from "../lib/model.js"
+import { dynamicResponse } from "../lib/http.js"
 
 const binding = { prefix_mismatch_behavior: "drop_block" }
 const beta = ["thinking-binding-controls-2026-08-01"]
@@ -133,6 +134,65 @@ describe("Bedrock Converse thinking block binding", () => {
       ).toEqual({
         thinking: { type: "adaptive", display: "summarized", block_binding: binding },
         anthropic_beta: beta,
+      })
+    }),
+  )
+
+  it.effect("adds the thinking-updates beta when display is updates", () =>
+    Effect.gen(function* () {
+      expect(
+        yield* fields(
+          bedrock("global.anthropic.claude-opus-5-6", { thinking: { type: "adaptive", display: "updates" } }),
+        ),
+      ).toEqual({
+        thinking: { type: "adaptive", display: "updates", block_binding: binding },
+        anthropic_beta: ["thinking-binding-controls-2026-08-01", "thinking-display-updates-2026-08-18"],
+      })
+    }),
+  )
+
+  it.effect("merges native anthropic_beta with the required betas", () =>
+    Effect.gen(function* () {
+      expect(
+        yield* fields(
+          bedrock("global.anthropic.claude-fable-5-1", {
+            native: { anthropic_beta: ["custom-beta", "thinking-binding-controls-2026-08-01"] },
+          }),
+        ),
+      ).toEqual({
+        thinking: { type: "adaptive", block_binding: binding },
+        anthropic_beta: ["thinking-binding-controls-2026-08-01", "custom-beta"],
+      })
+    }),
+  )
+
+  it.effect("merges http.body anthropic_beta with the required betas", () =>
+    Effect.gen(function* () {
+      const sent: string[] = []
+      yield* ai
+        .generate(
+          ai.request({
+            model: bedrock("global.anthropic.claude-fable-5-1", {
+              body: { additionalModelRequestFields: { anthropic_beta: ["custom-beta"] }, stop: ["a"] },
+            }),
+            prompt: "Say hello.",
+            cache: "none",
+          }),
+        )
+        .pipe(
+          Effect.provide(
+            dynamicResponse((input) =>
+              Effect.sync(() => {
+                sent.push(input.text)
+                return input.respond("{}", { status: 400 })
+              }),
+            ),
+          ),
+          Effect.ignore,
+        )
+      expect(JSON.parse(sent[0]!).additionalModelRequestFields).toEqual({
+        thinking: { type: "adaptive", block_binding: binding },
+        anthropic_beta: ["thinking-binding-controls-2026-08-01", "custom-beta"],
       })
     }),
   )
