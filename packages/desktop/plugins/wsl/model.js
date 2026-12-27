@@ -159,7 +159,7 @@ function primary(state, selected, check, busy, installingOpencode, adding, probi
             disabled: true,
             action: null,
             loading: probingSelected,
-            width: null,
+            minWidth: null,
         };
     }
     const opencodeReady = check != null && check.resolvedPath != null && check.error == null;
@@ -170,7 +170,7 @@ function primary(state, selected, check, busy, installingOpencode, adding, probi
             disabled: busy,
             action: "install-opencode",
             loading: installing,
-            width: 129,
+            minWidth: 129,
         };
     }
     return {
@@ -179,7 +179,7 @@ function primary(state, selected, check, busy, installingOpencode, adding, probi
         disabled: busy,
         action: "add",
         loading: adding,
-        width: null,
+        minWidth: null,
     };
 }
 
