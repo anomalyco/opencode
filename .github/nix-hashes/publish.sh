@@ -32,7 +32,8 @@ if ! git diff --quiet "$GITHUB_SHA" origin/dev -- \
   packages/desktop/crates/terminal/build.rs \
   packages/desktop/crates/terminal/build_support.rs \
   .github/nix-hashes \
-  .github/workflows/bot-nix-hashes.yml; then
+  .github/workflows/bot-nix-hashes.yml \
+  .github/workflows/compute-nix-hashes.yml; then
   echo "::notice::dev changed the hash inputs since $GITHUB_SHA; leaving it to the newer run"
   exit 0
 fi

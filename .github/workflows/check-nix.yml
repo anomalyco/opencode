@@ -45,7 +45,7 @@ jobs:
 
           # Cargo.lock and terminal/build_support.rs bumps are updated asynchronously on dev by bot-nix-hashes.yml
           # (just like bun.lock), so only Nix / hashes.json / Nix workflow edits run the full sandboxed desktop build.
-          if printf '%s\n' "$changed" | grep -Eq '^(flake\.(nix|lock)|nix/.*|\.github/nix-hashes/.*|\.github/workflows/(check-nix|bot-nix-hashes)\.yml)$'; then
+          if printf '%s\n' "$changed" | grep -Eq '^(flake\.(nix|lock)|nix/.*|\.github/nix-hashes/.*|\.github/workflows/(check-nix|bot-nix-hashes|compute-nix-hashes)\.yml)$'; then
             echo "build_desktop=true" >> "$GITHUB_OUTPUT"
           else
             echo "build_desktop=false" >> "$GITHUB_OUTPUT"
