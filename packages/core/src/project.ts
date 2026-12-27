@@ -228,11 +228,33 @@ const layer = Layer.effect(
       yield* fs.rename(source, target)
     })
 
+    // A repository is identified by its root commit until it gets a remote. Finds this checkout's directories
+    // still registered under that ID. Reading the root walks all history, so only do it when a directory has another
+    // owner, and require a match so an unrelated repository at a reused path adopts nothing.
+    const formerCheckout = Effect.fnUntraced(function* (project: Resolved, root: Effect.Effect<ID | undefined>) {
+      const rows = yield* db
+        .select({ id: WorktreeTable.project_id, directory: WorktreeTable.directory })
+        .from(WorktreeTable)
+        .where(
+          and(
+            inArray(WorktreeTable.directory, [project.canonical, project.directory]),
+            ne(WorktreeTable.project_id, project.id),
+          ),
+        )
+        .all()
+        .pipe(Effect.orDie)
+      if (rows.length === 0) return undefined
+      const id = yield* root
+      const directories = rows.filter((row) => row.id === id).map((row) => row.directory)
+      return id && directories.length ? { id, directories } : undefined
+    })
+
     const persist = Effect.fnUntraced(function* (
       project: Resolved,
       local = true,
-      legacy?: ID,
+      alias?: ID,
       remoteContext?: { readonly workspaceID: Workspace.ID; readonly input: AbsolutePath },
+      root?: Effect.Effect<ID | undefined>,
     ) {
       if (!local) {
         yield* upsertProject(db, project, false).pipe(Effect.orDie)
@@ -310,10 +332,13 @@ const layer = Layer.effect(
         .where(eq(ProjectTable.id, project.id))
         .get()
         .pipe(Effect.orDie)
-      const legacyRow =
-        legacy && legacy !== project.id
-          ? yield* db.select().from(ProjectTable).where(eq(ProjectTable.id, legacy)).get().pipe(Effect.orDie)
-          : undefined
+      const findProject = (id: ID) =>
+        db.select().from(ProjectTable).where(eq(ProjectTable.id, id)).get().pipe(Effect.orDie)
+      const aliasRow = alias && alias !== project.id ? yield* findProject(alias) : undefined
+      // One identity is adopted per resolve: the root-commit registration stays until the alias has been.
+      const former = root && aliasRow?.time_archived !== null ? yield* formerCheckout(project, root) : undefined
+      const legacy = former?.id ?? alias
+      const legacyRow = former ? yield* findProject(former.id) : aliasRow
       yield* upsertProject(db, project).pipe(Effect.orDie)
       if (!existing && legacyRow) {
         yield* db
@@ -390,7 +415,7 @@ const layer = Layer.effect(
             .where(and(eq(WorktreeTable.project_id, item.projectID), eq(WorktreeTable.directory, item.directory)))
             .get()
             .pipe(Effect.orDie)
-          if (stored) return
+          if (stored && !former?.directories.includes(item.directory)) return
           if (legacy && legacy !== item.projectID) {
             yield* migrateSnapshot(legacy, item.projectID, item.directory).pipe(Effect.ignore)
           }
@@ -450,17 +475,32 @@ const layer = Layer.effect(
             },
             {
               commit: () =>
-                db
-                  .insert(WorktreeTable)
-                  .values({ project_id: item.projectID, directory: item.directory, strategy: item.strategy })
-                  .onConflictDoNothing()
-                  .run()
-                  .pipe(Effect.orDie, Effect.asVoid),
+                Effect.gen(function* () {
+                  yield* db
+                    .insert(WorktreeTable)
+                    .values({ project_id: item.projectID, directory: item.directory, strategy: item.strategy })
+                    .onConflictDoNothing()
+                    .run()
+                  if (!former) return
+                  yield* db
+                    .delete(WorktreeTable)
+                    .where(and(eq(WorktreeTable.project_id, former.id), eq(WorktreeTable.directory, item.directory)))
+                    .run()
+                }).pipe(Effect.orDie),
             },
           )
         }).pipe(Effect.ensuring(Effect.sync(() => announcing.delete(key))))
       }
-      if (legacyRow && legacyRow.time_archived === null) {
+      // Another clone without the remote still belongs to the root-commit project.
+      const shared = former
+        ? yield* db
+            .select({ directory: WorktreeTable.directory })
+            .from(WorktreeTable)
+            .where(eq(WorktreeTable.project_id, former.id))
+            .get()
+            .pipe(Effect.orDie)
+        : undefined
+      if (legacyRow && legacyRow.time_archived === null && !shared) {
         const archived = yield* db
           .update(ProjectTable)
           .set({ time_archived: now(), time_updated: sql`${ProjectTable.time_updated}` })
@@ -560,7 +600,7 @@ const layer = Layer.effect(
     // Failures resolve like dev (no remote / no root / own worktree) but aren't cached.
     const gitDiscover = Effect.fnUntraced(function* (dotGit: AbsolutePath) {
       const repo = yield* git.repo.discover(AbsolutePath.make(path.dirname(dotGit)))
-      if (!repo) return { resolved: undefined, legacy: undefined, cacheable: false }
+      if (!repo) return { resolved: undefined, legacy: undefined, root: undefined, cacheable: false }
       let cacheable = true
       const fallback = <A>(value: A) =>
         Effect.orElseSucceed(() => {
@@ -587,7 +627,16 @@ const layer = Layer.effect(
         canonical,
         vcs: { type: "git" as const, store: repo.commonDirectory },
       }
-      return { resolved, legacy, cacheable }
+      return {
+        resolved,
+        legacy,
+        // Userless scp remotes already adopt their root commit's project through `legacy`.
+        root:
+          origin && !origin.userlessScp
+            ? yield* Effect.cached(rootCommit(repo).pipe(Effect.orElseSucceed(() => undefined)))
+            : undefined,
+        cacheable,
+      }
     })
 
     // Keyed by `.git` path plus its metadata fingerprint, so repeat resolves spawn no git.
@@ -784,7 +833,8 @@ const layer = Layer.effect(
         project: Resolved,
         legacy?: ID,
         remoteContext?: { readonly workspaceID: Workspace.ID; readonly input: AbsolutePath },
-      ) => (options?.persist === false ? Effect.succeed(project) : persist(project, local, legacy, remoteContext))
+        root?: Effect.Effect<ID | undefined>,
+      ) => (options?.persist === false ? Effect.succeed(project) : persist(project, local, legacy, remoteContext, root))
       if (!local) {
         const resolved = options?.workspaceID ? yield* remoteResolve(options.workspaceID, input) : undefined
         return yield* save(
@@ -818,7 +868,7 @@ const layer = Layer.effect(
               Effect.tap((entry) => (entry.cacheable ? Effect.void : Cache.invalidate(gitCache, key))),
             )
           : yield* gitDiscover(dotGit)
-        if (discovered.resolved) return yield* save(discovered.resolved, discovered.legacy)
+        if (discovered.resolved) return yield* save(discovered.resolved, discovered.legacy, undefined, discovered.root)
       }
 
       const hg = native && path.basename(native) === ".hg" ? yield* hgDiscover(AbsolutePath.make(native)) : undefined

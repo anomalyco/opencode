@@ -22,6 +22,7 @@ import { Session } from "@opencode/core/session"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionTable } from "@opencode/core/session/sql"
 import { Workspace } from "@opencode/core/workspace"
+import { WorktreeTable } from "@opencode/core/worktree/sql"
 import { Global } from "@opencode/util/global"
 import { Hash } from "@opencode/util/hash"
 import { initGit } from "./fixture/git"
@@ -1271,6 +1272,80 @@ describe("Project.resolve", () => {
           expect(yield* Effect.promise(() => Bun.file(path.join(oldSnapshot, "HEAD")).exists())).toBe(false)
         }).pipe(Effect.provide(layer))
       }),
+  )
+
+  testEffect(Layer.empty).live("moves a checkout's root-commit project to its remote once one is added", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const app = path.join(tmp.path, "app")
+      const clone = path.join(tmp.path, "clone")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(app)
+        await initRepo(app, { commit: true })
+        await $`git clone -q ${app} ${clone}`.quiet()
+        await $`git remote remove origin`.cwd(clone).quiet()
+      })
+      const root = yield* real(app)
+      const cloneRoot = yield* real(clone)
+      const rootID = Project.ID.make(yield* Effect.promise(() => rootCommit(app)))
+      const addedID = remoteID("github.com/owner/added")
+
+      const layer = AppNodeBuilder.build(
+        LayerNode.group([Project.node, Session.node, SessionProjector.node, Database.node, Bus.node]),
+      )
+      yield* Effect.gen(function* () {
+        const db = (yield* Database.Service).db
+        const bus = yield* Bus.Service
+        const project = yield* Project.Service
+        const session = yield* Session.Service
+        const create = (directory: AbsolutePath) => session.create({ location: Location.Ref.make({ directory }) })
+        const projectOf = (id: Session.ID) => session.get(id).pipe(Effect.map((info) => info.projectID))
+
+        const before = yield* create(root)
+        const other = yield* create(cloneRoot)
+        yield* project.update({ projectID: rootID, name: "Named" })
+        yield* Effect.promise(() => $`git remote add origin git@github.com:owner/added.git`.cwd(app).quiet())
+        const after = yield* create(root)
+
+        expect([before.projectID, other.projectID, after.projectID]).toEqual([rootID, rootID, addedID])
+        expect(yield* projectOf(before.id)).toBe(addedID)
+        // The clone has no remote, so it keeps the root-commit project.
+        expect(yield* projectOf(other.id)).toBe(rootID)
+        expect((yield* project.list()).map((item) => item.id).toSorted()).toEqual([rootID, addedID].toSorted())
+        expect((yield* project.list()).find((item) => item.id === addedID)?.name).toBe("Named")
+
+        // Checkouts split by earlier versions have both rows registered; the next resolve repairs them once.
+        yield* db.insert(WorktreeTable).values({ project_id: rootID, directory: root }).run()
+        yield* db.update(SessionTable).set({ project_id: rootID }).where(eq(SessionTable.id, before.id)).run()
+        const announced: string[] = []
+        yield* bus.subscribe(Worktree.Event.Resolved).pipe(
+          Stream.runForEach((event) => Effect.sync(() => announced.push(event.data.previous))),
+          Effect.forkScoped({ startImmediately: true }),
+        )
+        yield* project.resolve(root)
+        yield* project.resolve(root)
+        expect(yield* projectOf(before.id)).toBe(addedID)
+
+        // The last checkout to leave archives the root-commit project.
+        yield* Effect.promise(() => $`git remote add origin git@github.com:owner/added.git`.cwd(clone).quiet())
+        yield* project.resolve(cloneRoot)
+        expect(yield* projectOf(other.id)).toBe(addedID)
+        expect((yield* project.list()).map((item) => item.id)).toEqual([addedID])
+        expect(announced).toEqual([rootID, rootID])
+
+        // An unrelated repository at the same path adopts nothing.
+        yield* Effect.promise(async () => {
+          await fs.rm(app, { recursive: true, force: true })
+          await fs.mkdir(app)
+          await initRepo(app, { commit: true, remote: "git@github.com:owner/unrelated.git" })
+          await $`git -c user.name=a -c user.email=a@example.com commit -q --amend --allow-empty -m unrelated`
+            .cwd(app)
+            .quiet()
+        })
+        expect((yield* project.resolve(root)).id).toBe(remoteID("github.com/owner/unrelated"))
+        expect(yield* projectOf(before.id)).toBe(addedID)
+      }).pipe(Effect.provide(layer), Effect.scoped)
+    }),
   )
 
   testEffect(Layer.empty).effect(
