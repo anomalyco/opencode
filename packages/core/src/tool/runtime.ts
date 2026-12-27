@@ -267,8 +267,25 @@ const inputJsonSchema = (schema: Tool.ValueSchema<any>): JsonSchema.JsonSchema =
   if (schema === undefined || schema === null) return {}
   if (isStandardSchema(schema)) return cached(inputJsonSchemas, schema, () => standardJsonSchema(schema, "input"))
   if (!Schema.isSchema(schema)) return schema
-  return cached(inputJsonSchemas, schema, () => emptyInputJsonSchema(schema) ?? toJsonSchema(schema))
+  return cached(
+    inputJsonSchemas,
+    schema,
+    () => emptyInputJsonSchema(schema) ?? withProperties(schema, toJsonSchema(schema)),
+  )
 }
+
+// Inputs with no fields, such as `Record(String, Unknown)` or `StructWithRest(Struct({}), [Record(...)])`, emit an object
+// schema without `properties`. Some providers (LM Studio) reject tool parameters without it, failing the whole request.
+// Explicit `toJsonSchema` overrides are left as written.
+const withProperties = (schema: Schema.Top, json: JsonSchema.JsonSchema): JsonSchema.JsonSchema =>
+  json.type === "object" && !("properties" in json) && !hasJsonSchemaOverride(schema.ast)
+    ? { ...json, properties: {} }
+    : json
+
+const hasJsonSchemaOverride = (ast: SchemaAST.AST) =>
+  [ast.annotations, ...(ast.checks ?? []).map((check) => check.annotations)].some(
+    (annotations) => annotations?.toJsonSchema !== undefined,
+  )
 
 // Effect emits `{ not: { type: "null" } }` for an empty struct; providers need tool parameters to describe an object.
 const emptyInputJsonSchema = (schema: Schema.Top): JsonSchema.JsonSchema | undefined => {
