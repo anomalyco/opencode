@@ -13,7 +13,7 @@ export function render(catalog: CodeModeCatalog.Catalog) {
   const text = (blocks: ReadonlyArray<CodeModeCatalog.Block>) => blocks.map((block) => block.text).join("\n")
   return [
     catalog.header,
-    ...section("## Tools\n", text(catalog.blocks.filter(standalone))),
+    ...section("## SDK\n", text(catalog.blocks.filter(standalone))),
     ...section(
       "## Namespaces\n\nA namespace is not a tool. Call `search({ namespace })` to find its tools.",
       text(catalog.blocks.filter((block) => !standalone(block))),
