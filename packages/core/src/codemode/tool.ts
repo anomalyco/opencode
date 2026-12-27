@@ -276,8 +276,8 @@ const description = (full: boolean, repl: boolean) =>
     ...(full
       ? [
           `If a script is still running after its timeout (${formatTimeout(DEFAULT_TIMEOUT_MS)} by default), it moves to the background and keeps going; \`background: true\` starts it there. You will be notified when it finishes. Don't poll, sleep, or run it again.`,
-          // Only described with full Code Mode, where scripts can call write, edit and shell.
-          "Put multi-line text in an input block and read it as `inputs.<name>`; nothing in it needs escaping. Pick a tag absent from the text and close with a line of just that tag, not a comment; for a trailing newline, leave an empty line before it.",
+          // Only described with full Code Mode, where scripts pass multi-line text to calls.
+          `Put any multi-line text (a file body, patch, replacement, or command) in an input block at the top of \`code\` and read it as \`inputs.<name>\`. Nothing inside needs escaping. Pick a tag absent from the text and close with a line of just that tag, not a comment; for a trailing newline, leave an empty line before it.${repl ? " Input blocks only exist for the call that defines them and do not carry over." : ""}`,
           "// @input: readme <<'END'",
           "Run `npm run ${task}` from C:\\work\\app",
           "END",
@@ -709,7 +709,13 @@ export const create = (options: {
     cancelWork({ state, context, tools: cancelTools, durable: options.durable })
 
   // Runs a program, or a saved one resumed with its rows, in a fiber of its own that outlives the call that started it.
-  const launch = <E>(runID: string, context: ToolContext, run: CodeMode.Program<RunServices, E>, restored?: RunState) =>
+  const launch = <E>(
+    runID: string,
+    context: ToolContext,
+    run: CodeMode.Program<RunServices, E>,
+    restored?: RunState,
+    hasInputs = true,
+  ) =>
     Effect.gen(function* () {
       const offers = (yield* DirectOffers) ?? options.offers ?? (() => false)
       const callIndex = yield* Ref.make(restored?.callIndex ?? 0)
@@ -906,7 +912,7 @@ export const create = (options: {
           .toSorted((left, right) => left.index - right.index)
           .flatMap((item) => item.files)
         const value: typeof ExecuteOutput.Type = {
-          output: formatResult(executed, toolCalls),
+          output: formatResult(executed, toolCalls, hasInputs),
           // A call's metadata is for the app, which reads it from the execute call's metadata.
           toolCalls: toolCalls.map(({ metadata: _, ...call }) => call),
           files: collected,
@@ -1074,6 +1080,8 @@ export const create = (options: {
               bindings: bindings(context.sessionID, blocks.inputs),
               onParseError: (error) => CodeModeInputBlocks.explain(blocks, error),
             }),
+            undefined,
+            blocks.inputs !== undefined,
           )
           return { runID }
         }
@@ -1087,6 +1095,8 @@ export const create = (options: {
             extensions: runExtensions(options.mode),
             runId: runID,
           }),
+          undefined,
+          program.inputs !== undefined,
         )
         return { runID }
       }),
@@ -1541,12 +1551,24 @@ function capInput(input: Record<string, typeof Schema.Json.Type>, shown: { chars
   return Object.fromEntries(Object.entries(input).map(([key, value]) => [key, cap(value)]))
 }
 
-function formatResult(result: CodeMode.Result, calls: ReadonlyArray<ExecuteCall>) {
+const MISSING_INPUTS_HINT = [
+  "No // @input: block was defined in this call; input blocks do not carry over between calls. Define it at the top of `code`:",
+  "// @input: name <<'END'",
+  "...",
+  "END",
+].join("\n")
+
+function formatResult(result: CodeMode.Result, calls: ReadonlyArray<ExecuteCall>, hasInputs = true) {
   const output = result.ok
     ? formatValue(result.value)
     : [
         result.error.message,
         ...(result.error.suggestions ?? []).filter((hint) => !result.error.message.includes(hint)),
+        ...(!hasInputs &&
+        result.error.kind === "ExecutionFailure" &&
+        result.error.message.split("\n", 1)[0] === "ReferenceError: Unknown identifier 'inputs'."
+          ? [MISSING_INPUTS_HINT]
+          : []),
         ...(result.error.kind === "ToolFailure" ? failedCall(calls) : []),
         ...ranCalls(calls),
       ]
