@@ -120,7 +120,8 @@ for (const [name, api, id] of [
     api: api.with({ baseURL: "https://api.example.test/v1", auth: Auth.bearer("test") }),
   })
   const toolUse = (body: { messages: Array<{ role: string; content: Array<Record<string, unknown>> }> }) => {
-    const block = body.messages.find((message) => message.role === "assistant")?.content[0]
+    const wire = JSON.parse(JSON.stringify(body)) as typeof body
+    const block = wire.messages.find((message) => message.role === "assistant")?.content[0]
     return (block?.toolUse ?? block) as Record<string, unknown>
   }
 
@@ -161,3 +162,43 @@ for (const [name, api, id] of [
     }),
   )
 }
+
+it.effect("anthropic-messages serializes undefined server_tool_use input as an empty object", () =>
+  Effect.gen(function* () {
+    const model = languageModel({
+      id: "claude-sonnet-4-5",
+      provider: "anthropic-messages",
+      api: AnthropicMessages.api.with({ baseURL: "https://api.example.test/v1", auth: Auth.bearer("test") }),
+    })
+    const prepared = yield* compileRequest(
+      ai.request({
+        model,
+        messages: [
+          Message.user("Search for it."),
+          Schema.decodeUnknownSync(Message)({
+            role: "assistant",
+            content: [
+              {
+                type: "tool-call",
+                id: "srvtoolu_1",
+                name: "web_search",
+                input: undefined,
+                providerExecuted: true,
+              },
+            ],
+          }),
+          Message.user("Thanks."),
+        ],
+      }),
+    )
+    const wire = JSON.parse(JSON.stringify(prepared.body)) as {
+      messages: Array<{ role: string; content: Array<Record<string, unknown>> }>
+    }
+    expect(wire.messages.find((message) => message.role === "assistant")?.content[0]).toEqual({
+      type: "server_tool_use",
+      id: "srvtoolu_1",
+      name: "web_search",
+      input: {},
+    })
+  }),
+)
