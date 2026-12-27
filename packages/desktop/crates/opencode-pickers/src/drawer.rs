@@ -12,7 +12,7 @@ use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::popover as pop;
 use opencode_ui::virtual_key::with_prefixed_key;
-use rune::{El, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Drag, El, Phase, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::{FREE, Item, Kind, ModelAction, PickerHost};
@@ -32,10 +32,29 @@ pub const SHEET: &str = "picker-drawer";
 pub fn layer<S: PickerHost>(s: &S, p: &Pal, win_h: f32) -> Vec<El> {
     let Some(kind) = s.pickers().open() else { return Vec::new() };
     let content = if kind == Kind::Model { models(s, p) } else { menu(s, p, kind) };
-    opencode_ui::sheet::sheet(p, SHEET, false, win_h, win_h, content, |s: &mut S, tx: &mut Tx| {
-        tx.instant();
-        s.close_picker(true);
-    })
+    // The handle drags the sheet down as the narrow window's tabs and More drawers do
+    // (`features/narrow/src/sheet.rs`), past halfway (or fast enough) closing it.
+    let travel = rune::memo::layout_with(SHEET, |r| r[3]).unwrap_or(win_h);
+    let mut handle = opencode_ui::sheet::handle(p);
+    if opencode_ui::style::touch_controls() {
+        handle = handle.on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| {
+            let zoom = s.picker_zoom();
+            if s.pickers_mut().drawer_pull.step(SHEET, d, travel, zoom) {
+                dismiss(s, tx);
+            } else if d.phase == Phase::Up {
+                tx.animated();
+            } else {
+                tx.instant();
+            }
+        });
+    }
+    let dy = s.pickers().drawer_pull.offset(SHEET);
+    opencode_ui::sheet::draggable_sheet(p, SHEET, false, travel, win_h, content, dismiss::<S>, dy, handle)
+}
+
+fn dismiss<S: PickerHost>(s: &mut S, tx: &mut Tx) {
+    tx.instant();
+    s.close_picker(true);
 }
 
 fn models<S: PickerHost>(s: &S, p: &Pal) -> El {
