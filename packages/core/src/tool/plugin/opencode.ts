@@ -225,12 +225,15 @@ export const Plugin = {
               Effect.gen(function* () {
                 // Removing a worktree deletes files, so it requires the same approval as editing them.
                 const target = yield* access.resolve({ path: input.directory, kind: "directory" })
-                yield* permission.assert({
-                  action: "edit",
-                  resources: [target.resource],
-                  save: [FileAccess.always(target)],
-                  ...Permission.invocation(context),
-                })
+                yield* permission.assert(
+                  {
+                    action: "edit",
+                    resources: [target.resource],
+                    save: [FileAccess.always(target)],
+                    ...Permission.invocation(context),
+                  },
+                  { aliases: FileAccess.aliases([target]) },
+                )
                 yield* ctx.worktree
                   .remove({
                     projectID: ctx.location.project.id,

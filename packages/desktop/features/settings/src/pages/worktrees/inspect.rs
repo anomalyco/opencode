@@ -25,7 +25,7 @@ pub(super) fn messages(i: Inspection) -> Vec<String> {
 
 /// A worktree's check (`inspect`, `workspaces.tsx:208-235`, `opencode#67891`): working changes,
 /// branch changes, project checkout presence, active folder, and linked sessions.
-pub(crate) fn inspect_on_server(
+pub(crate) async fn inspect_on_server(
     srv: &Server,
     directory: &str,
     project_worktree: &str,
@@ -33,11 +33,11 @@ pub(crate) fn inspect_on_server(
     linked: bool,
 ) -> Option<Inspection> {
     let loc = format!("location%5Bdirectory%5D={}", percent_encode(directory));
-    let working = has_non_empty_list(srv, &format!("/api/vcs/status?{loc}")).ok()?;
-    let branch = has_non_empty_list(srv, &format!("/api/vcs/diff?{loc}&mode=branch&context=0")).ok()?;
+    let working = has_non_empty_list(srv, &format!("/api/vcs/status?{loc}")).await.ok()?;
+    let branch = has_non_empty_list(srv, &format!("/api/vcs/diff?{loc}&mode=branch&context=0")).await.ok()?;
     // A worktree's repository lives in the project's checkout; without it git can't read the
     // worktree and status/diff above come back empty instead of failing (`workspaces.tsx:219-227`).
-    let checkout = match check_json_ok(srv, &format!("/api/fs/list?{loc}&path={}", percent_encode(project_worktree))) {
+    let checkout = match check_json_ok(srv, &format!("/api/fs/list?{loc}&path={}", percent_encode(project_worktree))).await {
         Ok(_) => true,
         Err(e) if matches!(e.kind, opencode_kit::wire_error::WireKind::Status { status: 404, .. }) => false,
         Err(_) => return None,

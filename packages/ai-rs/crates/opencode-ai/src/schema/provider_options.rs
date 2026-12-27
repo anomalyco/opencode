@@ -1332,6 +1332,7 @@ impl ProviderOptions {
                     | "zai-chat"
                     | "moonshot-chat"
                     | "minimax-chat"
+                    | "vercel-ai-gateway-chat"
             ),
             #[cfg(any(
                 feature = "openai-responses",
@@ -1803,6 +1804,8 @@ pub enum VideoProviderOptions {
     Seedance(Box<crate::protocols::seedance_video::SeedanceVideoOptions>),
     /// Typed options for `OpenRouter`.
     OpenRouter(crate::protocols::openrouter_video::OpenRouterVideoOptions),
+    /// Typed options for `Meta`.
+    Meta(crate::protocols::meta_video::MetaVideoOptions),
 }
 
 #[cfg(feature = "video")]
@@ -1814,6 +1817,7 @@ impl VideoProviderOptions {
             Self::MiniMax(_) => protocol_id == "minimax-video",
             Self::Seedance(_) => protocol_id == "seedance-video",
             Self::OpenRouter(_) => protocol_id == "openrouter-video",
+            Self::Meta(_) => protocol_id == "meta-video",
         };
         if valid {
             return Ok(());
@@ -1828,6 +1832,7 @@ impl VideoProviderOptions {
             Self::MiniMax(o) => serialize_options(o),
             Self::Seedance(o) => serialize_options(o.as_ref()),
             Self::OpenRouter(o) => serialize_options(o),
+            Self::Meta(o) => serialize_options(o),
         }
     }
 }
@@ -1862,6 +1867,12 @@ impl From<crate::protocols::seedance_video::SeedanceVideoOptions> for VideoProvi
 impl From<crate::protocols::openrouter_video::OpenRouterVideoOptions> for VideoProviderOptions {
     fn from(o: crate::protocols::openrouter_video::OpenRouterVideoOptions) -> Self {
         Self::OpenRouter(o)
+    }
+}
+#[cfg(feature = "video")]
+impl From<crate::protocols::meta_video::MetaVideoOptions> for VideoProviderOptions {
+    fn from(o: crate::protocols::meta_video::MetaVideoOptions) -> Self {
+        Self::Meta(o)
     }
 }
 
@@ -2169,5 +2180,19 @@ impl From<crate::protocols::google_decisions::GoogleDecisionOptions> for Decisio
 impl From<crate::providers::baseten::BasetenDecisionOptions> for DecisionProviderOptions {
     fn from(o: crate::providers::baseten::BasetenDecisionOptions) -> Self {
         Self::Baseten(o)
+    }
+}
+
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+
+    #[test]
+    fn openai_chat_options_accept_vercel_ai_gateway_chat() {
+        let opts = ProviderOptions::OpenAiChat(OpenAiChatOptions::default());
+        assert!(
+            opts.validate_for("vercel-ai-gateway-chat", "vercel-ai-gateway")
+                .is_ok()
+        );
     }
 }

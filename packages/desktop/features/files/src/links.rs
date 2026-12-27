@@ -6,7 +6,7 @@
 //! | --- | --- |
 //! | `https:`, `mailto:`, `opencode-rune:`, any scheme but `file:` | The browser or the app that owns it (live runs only) |
 //! | `docs/plan.md`, `./x.md`, `../x.md`, `/abs/in/folder`, `~/…`, `file://…` | The file's tab, at `#L12`, `#L12-L20`, `:12` or `:12-20`; a `#heading` scrolls a rendered file to it |
-//! | An HTML file in the session's folder, on the app's own server with the browser on and the window wide | A page in the browser pane (`fileOrPage`, [`FilesHost::opens_as_page`]) |
+//! | An HTML file in the session's folder | The file's tab, previewing the inert HTML inline in the Files viewer |
 //! | A file outside the session's folder | The usual viewer, with a single-document browser preview for HTML (UNC/device paths refused) |
 //! | `skill://<id>/<file>`, a skill's virtual file | The file's tab, read through the server, at `:12` or `:12-20` |
 //! | `lnx:/home/kit/a.md`, `win:C:\a.png`, a machine's file (`opencode_kit::machine_path`) | The file's tab, read through the server's machine route, at `#L12`, `:12` or `:12-20` |
@@ -26,7 +26,7 @@ mod parse;
 mod reveal;
 
 use file::open_file_link;
-pub(crate) use file::finish_file_link;
+pub(crate) use file::{finish_file_link, open_workspace_directory};
 use parse::{collapse, decode, machine, parse_l_fragment, scheme, split_line_suffix};
 pub use parse::slug;
 use reveal::reveal_reply_file;
@@ -150,6 +150,14 @@ pub(crate) fn is_bare_word(path: &str) -> bool {
         && !path.contains(char::is_whitespace)
 }
 
+/// Whether `path` equals the session's workspace root `dir` or its pinned physical root `phys`.
+pub(crate) fn is_workspace_root(path: &str, dir: &str, phys: Option<&str>) -> bool {
+    let target = opencode_kit::path::trim(path);
+    let matches_root =
+        |root: &str| !root.is_empty() && opencode_kit::path::same(target, opencode_kit::path::trim(root));
+    matches_root(dir) || phys.is_some_and(matches_root)
+}
+
 /// The folder links in session `sid` resolve against.
 pub fn link_directory(host: &dyn FilesHost, sid: &str) -> String {
     host.session_directory(sid)
@@ -271,13 +279,16 @@ pub fn open_link(host: &mut dyn FilesHost, sid: &str, from: Option<&str>, href: 
     let dir = link_directory(host, sid);
     let home = host.home_directory().into_owned();
     let mut classified = classify(href, base, &dir, &home);
-    if matches!(classified, Link::Outside { .. })
-        && let Some(phys) = host.session_physical_directory(sid)
-        && phys != dir
-    {
-        let phys_link = classify(href, base, &phys, &home);
-        if matches!(phys_link, Link::Inside { .. }) {
-            classified = phys_link;
+    let mut phys = None;
+    if matches!(classified, Link::Outside { .. }) {
+        phys = host.session_physical_directory(sid);
+        if let Some(ref p) = phys
+            && p != &dir
+        {
+            let phys_link = classify(href, base, p, &home);
+            if matches!(phys_link, Link::Inside { .. }) {
+                classified = phys_link;
+            }
         }
     }
     match classified {
@@ -292,15 +303,15 @@ pub fn open_link(host: &mut dyn FilesHost, sid: &str, from: Option<&str>, href: 
                 markdown::scroll_to_heading(host, sid, &path, &h, tx);
             }
         }
-        Link::Inside { path, lines: None, .. } if host.opens_as_page(&path) => {
-            host.open_workspace_preview(sid, &path, tx);
-        }
         Link::Inside { path, lines, heading } => open_file_link(host, sid, &path, lines, heading, tx),
         Link::Outside { path, lines, heading } => {
             let drive = path.as_bytes().get(1) == Some(&b':');
             if !is_absolute(&path) || browser_policy::is_unc_or_device_path_for(&path, drive) {
                 host.toast_say(opencode_i18n::t!("rune.files.link.outside").to_owned(), path);
                 return;
+            }
+            if is_workspace_root(&path, &dir, phys.as_deref()) {
+                return open_workspace_directory(host, sid, "", tx);
             }
             // packages/gui-plugins/src/file/renderer.tsx rejects even readable temp reports.
             // Preview just the clicked document; a line reference always goes to source.

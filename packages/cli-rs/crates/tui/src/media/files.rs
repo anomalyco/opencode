@@ -11,18 +11,17 @@ use futures_util::StreamExt;
 use futures_util::future::{BoxFuture, Shared};
 use opencode_api::calls;
 use opencode_api::client::{Call, Client};
+use opencode_api::error::Error as ApiError;
 use opencode_api::generated::{
-    ExperimentalMediaGetInput, FileReadInput, LocationQueryInput, MediaHash, SessionID, SessionMessageGetInput,
-    SessionMessageID,
+    BlobID, ExperimentalBlobContentInput, ExperimentalMediaGetInput, FileNotFoundError, FileReadInput,
+    LocationQueryInput, MediaHash, SessionID, SessionMessageGetInput, SessionMessageID,
 };
 use opencode_plugin::image::Pixels;
 use opencode_tui_ui::prompt_input::attach::data_uri;
 
 use tokio::io::AsyncWriteExt;
 
-use super::model::{
-    MEDIA_EXTENSIONS, MediaItem, lazy, location_path, media_hash, media_mime, message_media, percent_decode,
-};
+use super::model::{MEDIA_EXTENSIONS, MediaItem, blob, lazy, location_path, media_hash, message_media, percent_decode};
 use opencode_util::path::Flavor;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -209,7 +208,17 @@ async fn open(
         return Ok((version.as_ref() != Some(&found)).then_some(Origin { path, version: found }));
     }
     let extension = extension(&item);
-    // A media ref or data URI never changes, so its version is the hash or `DATA`, and that version reads nothing again.
+    // A blob, media ref or data URI never changes, so its version is its key or `DATA` and reads nothing again.
+    if let Some((blob_id, hash)) = blob(&item.uri) {
+        let key = hash.unwrap_or(blob_id);
+        if version.as_deref() == Some(key) {
+            return Ok(None);
+        }
+        let input = ExperimentalBlobContentInput { blob_id: BlobID(blob_id.to_owned()) };
+        let call = calls::experimental_blob_content(&input);
+        let origin = download(&sources, call.try_into()?, (Some(key), extension), limit, None).await?;
+        return Ok(origin.map(|origin| Origin { version: key.to_owned(), ..origin }));
+    }
     if let Some(hash) = media_hash(&item.uri) {
         if version.as_deref() == Some(hash) {
             return Ok(None);
@@ -235,11 +244,33 @@ async fn open(
     Ok(Some(Origin { path, version: DATA.to_owned() }))
 }
 
+/// Extra extensions indexed by `session_asset` beyond `MEDIA_EXTENSIONS` (which stays aligned with TypeScript).
+const EXTRA_EXTENSIONS: &[(&str, &str)] = &[
+    (".webm", "video/webm"),
+    (".mkv", "video/x-matroska"),
+    (".avi", "video/x-msvideo"),
+    (".ogv", "video/ogg"),
+    (".svg", "image/svg+xml"),
+    (".avif", "image/avif"),
+    (".bmp", "image/bmp"),
+    (".tif", "image/tiff"),
+    (".tiff", "image/tiff"),
+    (".heic", "image/heic"),
+    (".heif", "image/heif"),
+    (".ico", "image/x-icon"),
+];
+
 /// The extension of the item's file in the media files.
 fn extension(item: &MediaItem) -> &'static str {
-    let find = |mime: &str| MEDIA_EXTENSIONS.iter().find(|(_, known)| *known == mime).map(|(extension, _)| *extension);
+    let all = || MEDIA_EXTENSIONS.iter().chain(EXTRA_EXTENSIONS);
+    let mime = item.mime.to_lowercase();
+    if let Some((ext, _)) = all().find(|(_, known)| *known == mime) {
+        return ext;
+    }
     let named = item.path.as_deref().or(item.name.as_deref()).unwrap_or_default();
-    find(&item.mime.to_lowercase()).or_else(|| media_mime(named, Flavor::NATIVE).and_then(find)).unwrap_or(".mp4")
+    let base = Flavor::NATIVE.basename(named);
+    let ext = base.rfind('.').filter(|dot| *dot > 0).map(|dot| base[dot..].to_lowercase());
+    ext.and_then(|ext| all().find(|(known, _)| *known == ext).map(|(known, _)| *known)).unwrap_or(".mp4")
 }
 
 /// A [`lazy`] item as its file in the media files, unless the file it was read from is here: from there, or from its
@@ -256,11 +287,14 @@ async fn resolve(item: MediaItem, sources: &Sources) -> Result<MediaItem, String
     };
     let path = match existing().await? {
         Some(path) => path,
-        None => {
-            let message = item.id.split(':').next().unwrap_or_default();
-            read_message(sources, session, message).await?;
-            existing().await?.ok_or_else(|| format!("{message} no longer holds this file"))?
-        }
+        None => match try_media_blob(sources, hash, extension).await? {
+            Some(path) => path,
+            None => {
+                let message = item.id.split(':').next().unwrap_or_default();
+                read_message(sources, session, message).await?;
+                existing().await?.ok_or_else(|| format!("{message} no longer holds this file"))?
+            }
+        },
     };
     Ok(MediaItem { path: Some(path.to_string_lossy().into_owned()), ..item })
 }
@@ -381,6 +415,9 @@ pub async fn image_bytes(item: MediaItem, sources: Sources) -> Result<Vec<u8>, S
     if item.uri.starts_with("data:") {
         return data_uri(&item.uri).ok_or_else(|| "Invalid data URI".into());
     }
+    if let Some((blob_id, hash)) = blob(&item.uri) {
+        return read_blob(&sources, blob_id, hash, extension(&item)).await;
+    }
     if let Some(hash) = media_hash(&item.uri) {
         return read_media(&sources.client, hash).await;
     }
@@ -424,6 +461,46 @@ async fn local_file(item: &MediaItem, local_server: bool) -> Option<PathBuf> {
     exists(file).await
 }
 
+async fn read_blob(
+    sources: &Sources,
+    blob_id: &str,
+    hash: Option<&str>,
+    extension: &'static str,
+) -> Result<Vec<u8>, String> {
+    let key = hash.unwrap_or(blob_id);
+    let input = ExperimentalBlobContentInput { blob_id: BlobID(blob_id.to_owned()) };
+    let call: Call =
+        calls::experimental_blob_content(&input).try_into().map_err(|error: ApiError| error.to_string())?;
+    let origin = download(sources, call, (Some(key), extension), None, None).await.map_err(|error| match error {
+        Refused::TooLarge => "No file".into(),
+        Refused::Failed(message) => message,
+    })?;
+    let path = origin.ok_or_else(|| "No file".to_owned())?.path;
+    tokio::fs::read(path).await.map_err(|error| error.to_string())
+}
+
+/// Tries `/api/experimental/media/:hash` for legacy blobs before falling back to reading the whole message.
+async fn try_media_blob(sources: &Sources, hash: &str, extension: &'static str) -> Result<Option<PathBuf>, String> {
+    let input = ExperimentalMediaGetInput { hash: MediaHash(hash.to_owned()) };
+    let call: Call = calls::experimental_media_get(&input).try_into().map_err(|error: ApiError| error.to_string())?;
+    match sources.client.reply_bytes(call).await {
+        Ok(bytes) => {
+            let (files, name) = (sources.files.clone(), hash.to_owned());
+            blocking(move || files.ensure(&name, extension, &bytes).map_err(|error| error.to_string())).await.map(Some)
+        }
+        Err(error) if is_not_found(&error) => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn is_not_found(error: &ApiError) -> bool {
+    match error {
+        ApiError::Declared(declared) => declared.status == 404 || declared.is::<FileNotFoundError>(),
+        ApiError::UnexpectedStatus { status } | ApiError::Status { status, .. } => *status == 404,
+        _ => false,
+    }
+}
+
 async fn read_media(client: &Client, hash: &str) -> Result<Vec<u8>, String> {
     let input = ExperimentalMediaGetInput { hash: MediaHash(hash.to_owned()) };
     client.experimental_media_get(&input).await.map(|bytes| bytes.to_vec()).map_err(|error| error.to_string())
@@ -453,4 +530,91 @@ fn server_file(item: &MediaItem) -> Result<FileReadInput, String> {
         location: Some(LocationQueryInput { directory: Some(location.directory.0.clone()) }),
         path: relative,
     })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::model::MediaKind;
+    use opencode_api::memory::{Memory, Route};
+
+    fn item(uri: &str, mime: &str, name: Option<&str>) -> MediaItem {
+        MediaItem {
+            id: "msg_1:file:0".into(),
+            kind: MediaKind::Image,
+            mime: mime.into(),
+            uri: uri.into(),
+            name: name.map(str::to_owned),
+            path: None,
+            source: None,
+            location: None,
+        }
+    }
+
+    #[test]
+    fn extension_preserves_extra_types() {
+        assert_eq!(extension(&item("u", "video/webm", None)), ".webm");
+        assert_eq!(extension(&item("u", "application/octet-stream", Some("clip.MKV"))), ".mkv");
+        assert_eq!(extension(&item("u", "image/avif", None)), ".avif");
+        assert_eq!(extension(&item("u", "application/octet-stream", Some("unknown"))), ".mp4");
+    }
+
+    #[tokio::test]
+    async fn blob_caches_by_hash_and_lazy_tries_media_before_message() {
+        let dir = opencode_util::temp::tempdir().unwrap();
+        let hash = opencode_util::hash::sha256_hex(b"blob-bytes");
+        let legacy_hash = opencode_util::hash::sha256_hex(b"legacy-bytes");
+        let inline_hash = opencode_util::hash::sha256_hex(b"inline-bytes");
+        let inline_b64 = base64::engine::general_purpose::STANDARD.encode(b"inline-bytes");
+        let memory = Memory::new(vec![
+            Route::body(
+                "GET",
+                "/api/experimental/blob/blob_1/content",
+                200,
+                Some("image/png"),
+                b"blob-bytes".as_slice(),
+            ),
+            Route::body(
+                "GET",
+                &format!("/api/experimental/media/{legacy_hash}"),
+                200,
+                Some("image/png"),
+                b"legacy-bytes".as_slice(),
+            ),
+            Route::json(
+                "GET",
+                &format!("/api/experimental/media/{inline_hash}"),
+                404,
+                &serde_json::json!({ "_tag": "FileNotFoundError", "path": "x", "message": "missing" }),
+            ),
+            Route::json(
+                "GET",
+                "/api/session/ses_1/message/msg_1",
+                200,
+                &serde_json::json!({
+                    "data": {
+                        "id": "msg_1", "type": "user", "text": "", "time": { "created": 1 },
+                        "files": [{ "mime": "image/png", "data": inline_b64, "source": { "type": "inline" } }]
+                    }
+                }),
+            ),
+        ]);
+        let sources = Sources {
+            files: MediaFiles::new(dir.path().to_path_buf(), LIMITS),
+            local_server: false,
+            client: Client::with_transport("http://opencode.local", Arc::new(memory.clone())).unwrap(),
+        };
+
+        let blob_item = item(&format!("blob:blob_1:{hash}"), "image/png", None);
+        assert_eq!(image_bytes(blob_item.clone(), sources.clone()).await.unwrap(), b"blob-bytes");
+        assert_eq!(image_bytes(blob_item, sources.clone()).await.unwrap(), b"blob-bytes");
+        assert_eq!(memory.requests().iter().filter(|r| r.path.contains("/blob/")).count(), 1);
+
+        let legacy_item = item(&format!("lazy:ses_1:{legacy_hash}"), "image/png", None);
+        assert_eq!(image_bytes(legacy_item, sources.clone()).await.unwrap(), b"legacy-bytes");
+        assert_eq!(memory.requests().iter().filter(|r| r.path.contains("/message/")).count(), 0);
+
+        let inline_item = item(&format!("lazy:ses_1:{inline_hash}"), "image/png", None);
+        assert_eq!(image_bytes(inline_item, sources).await.unwrap(), b"inline-bytes");
+        assert_eq!(memory.requests().iter().filter(|r| r.path.contains("/message/")).count(), 1);
+    }
 }

@@ -209,11 +209,11 @@ export const layer = Layer.effect(
     // A view acts for the user, so a denial or decline goes back to it rather than ending a step as a tool call's does.
     const ask = (input: Permission.AssertInput) =>
       permission.assert(input).pipe(
-        Effect.catchDefect((defect) =>
-          defect instanceof Permission.DeclinedError
-            ? Effect.fail(refuse("The user declined the request"))
-            : Effect.die(defect),
-        ),
+        Effect.catchDefect((defect) => {
+          if (defect instanceof Permission.CancelledError) return Effect.fail(refuse(defect.message))
+          if (defect instanceof Permission.DeclinedError) return Effect.fail(refuse("The user declined the request"))
+          return Effect.die(defect)
+        }),
         Effect.catchTags({
           "Permission.BlockedError": (error) => Effect.fail(refuse(error.message)),
           "Permission.CorrectedError": (error) => Effect.fail(refuse(error.feedback)),

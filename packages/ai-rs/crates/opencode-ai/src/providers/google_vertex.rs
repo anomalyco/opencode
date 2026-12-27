@@ -14,40 +14,27 @@
 //!   OAuth/ADC only)
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use futures_util::StreamExt;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 use crate::api::{Api, BaseUrlFn, CompiledRequest, LanguageProtocol};
 use crate::auth::google_adc::GoogleAdcAuth;
-use crate::classify::{ProviderFailureInput, classify_provider_failure, reported_code};
 use crate::client::RunOptions;
-use crate::error::{AiError, AiErrorReason, HttpContext, ProviderProblem, Result};
-use crate::protocols::shared::{
-    flatten_tools, json_number_f64, subtract_tokens, tool_call_from_json_text, tool_result_text,
-    total_tokens, wrap_system_update,
-};
+use crate::error::{AiError, AiErrorReason, Result};
 use crate::protocols::{
-    anthropic_messages, gemini, google_interactions, mistral_content, openai_chat,
+    anthropic_messages, gemini, google_interactions, mistral_chat, open_responses, openai_chat,
 };
 use crate::provider::{AuthResolver, AuthSource, Model, ModelDefinition, Provider};
-use crate::schema::events::{
-    EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
-    ReasoningStartEvent, StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent, ToolCallEvent,
-    ToolInputDeltaEvent, ToolInputEndEvent, ToolInputStartEvent, Usage,
-};
-use crate::schema::finish::{FinishDetails, FinishReason};
-use crate::schema::messages::{AssistantContentPart, Message, UserContentPart};
+use crate::schema::events::EventStream;
 use crate::schema::options::{
-    ExplicitCacheCapability, HttpOptions, NativeMetadata, NativeOptions, TimeoutConfig,
-    ToolSchemaSanitizer, ToolUpdateKind,
+    ExplicitCacheCapability, HttpOptions, NativeOptions, TimeoutConfig, ToolSchemaSanitizer,
+    ToolUpdateKind,
 };
 use crate::schema::request::Request;
-use crate::schema::tools::{ToolChoice, ToolDefinition, ToolEntry};
+use crate::schema::tools::ToolEntry;
 use crate::secret::Secret;
-use crate::transport::sse::{SseOptions, SseStream};
 use crate::transport::{BoxFuture, ExecutedResponse, RequestExecutor};
 
 pub(crate) const PROVIDER_ID: &str = "google-vertex";
@@ -108,15 +95,111 @@ fn service_tier_header(request: &Request) -> BTreeMap<String, String> {
     headers
 }
 
-define_provider_handle! {
-    /// Typed Google Vertex AI provider handle serving Gemini GenerateContent, Interactions,
-    /// OpenAI Chat/Responses, Anthropic Messages, Mistral, images, embeddings, speech, and
-    /// transcription.
-    ///
-    /// Model constructors return `Result<Model>` because Vertex resolves regional/project/Express
-    /// endpoints per model ID and validates configuration (e.g. missing project or tuned model
-    /// under Express Mode) without panicking.
-    pub struct GoogleVertex;
+/// Typed Google Vertex AI provider handle serving Gemini GenerateContent, Interactions,
+/// OpenAI Chat/Responses, Anthropic Messages, Mistral, images, decisions, embeddings, speech, and
+/// transcription.
+///
+/// Model constructors return `Result<Model>` because Vertex resolves regional/project/Express
+/// endpoints per model ID and validates configuration (e.g. missing project or tuned model
+/// under Express Mode) without panicking.
+#[derive(Clone)]
+pub struct GoogleVertex {
+    inner: Provider,
+    config: GoogleVertexBuilder,
+}
+
+impl std::fmt::Debug for GoogleVertex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GoogleVertex")
+            .field("inner", &self.inner)
+            .finish()
+    }
+}
+
+impl GoogleVertex {
+    fn rebuild(mut self) -> Self {
+        self.inner = self.config.build_provider();
+        self
+    }
+
+    /// Return ID.
+    pub fn id(&self) -> &crate::schema::ids::ProviderId {
+        self.inner.id()
+    }
+
+    /// All model IDs bundled in this provider's models.dev catalog (empty if none).
+    pub fn models(&self) -> Vec<&str> {
+        self.inner.models()
+    }
+
+    /// Return a modified copy with an explicit Express Mode API key (`x-goog-api-key`).
+    pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
+        let secret = key.into();
+        if secret.expose().is_empty() {
+            return self;
+        }
+        self.config.access_token = None;
+        self.config.custom_auth = None;
+        self.config.api_key = Some(secret);
+        self.rebuild()
+    }
+
+    /// Return a modified copy that sends no authentication header and disables Express Mode routing
+    /// (including ambient `GOOGLE_VERTEX_API_KEY`).
+    pub fn no_auth(mut self) -> Self {
+        self.config.api_key = None;
+        self.config.access_token = None;
+        self.config.custom_auth = Some(AuthSource::None);
+        self.rebuild()
+    }
+
+    /// Return a modified copy replacing the authentication source.
+    pub fn auth(mut self, auth: AuthSource) -> Self {
+        if matches!(auth, AuthSource::None) {
+            return self.no_auth();
+        }
+        self.config.api_key = None;
+        self.config.access_token = None;
+        self.config.custom_auth = Some(auth);
+        self.rebuild()
+    }
+
+    /// Return a modified copy overriding `base_url` while keeping Vertex configuration checks.
+    pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.config.base_url = Some(base_url.into());
+        self.rebuild()
+    }
+
+    /// Return a modified copy with an additional default request header.
+    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        let name = name.into().to_ascii_lowercase();
+        let value = value.into();
+        self.config.headers.insert(name.clone(), value.clone());
+        self.inner = self.inner.header(name, value);
+        self
+    }
+
+    /// Borrow the underlying dynamic [`Provider`].
+    pub fn as_provider(&self) -> &Provider {
+        &self.inner
+    }
+
+    /// Convert into the underlying dynamic [`Provider`].
+    pub fn into_provider(self) -> Provider {
+        self.inner
+    }
+}
+
+impl AsRef<Provider> for GoogleVertex {
+    fn as_ref(&self) -> &Provider {
+        &self.inner
+    }
+}
+
+impl From<GoogleVertex> for Provider {
+    fn from(provider: GoogleVertex) -> Self {
+        provider.inner
+    }
 }
 impl_provider_default_from_env!(GoogleVertex);
 
@@ -180,6 +263,22 @@ impl GoogleVertex {
     pub fn mistral(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Result<Model> {
         self.inner
             .try_model_with(model_id, ModelDefinition::api("mistral-chat"))
+    }
+
+    /// Build a Vertex decision [`Model`].
+    #[cfg(feature = "decision")]
+    pub fn decision(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Result<Model> {
+        self.inner.try_decision(model_id)
+    }
+
+    /// Build a Vertex decision [`Model`] with explicit overrides.
+    #[cfg(feature = "decision")]
+    pub fn decision_with(
+        &self,
+        model_id: impl Into<crate::schema::ids::ModelId>,
+        definition: ModelDefinition,
+    ) -> Result<Model> {
+        self.inner.try_decision_with(model_id, definition)
     }
 
     /// Build a Vertex default image [`Model`].
@@ -355,8 +454,18 @@ impl GoogleVertexBuilder {
 
     /// Build a Vertex [`GoogleVertex`] provider serving all 6 language APIs.
     pub fn build(self) -> GoogleVertex {
-        let read_env = |name: &str| std::env::var(name).ok();
+        let inner = self.build_provider();
+        GoogleVertex {
+            inner,
+            config: self,
+        }
+    }
 
+    fn build_provider(&self) -> Provider {
+        self.build_provider_with_env(&|name| std::env::var(name).ok())
+    }
+
+    fn build_provider_with_env(&self, read_env: &dyn Fn(&str) -> Option<String>) -> Provider {
         let invalid: Option<&'static str> = if self.api_key.is_some()
             && (self.access_token.is_some() || self.custom_auth.is_some())
         {
@@ -408,10 +517,25 @@ impl GoogleVertexBuilder {
             AuthSource::async_resolver(Arc::new(GoogleAdcAuth::new()))
         };
 
-        let express_or_oauth_auth = AuthSource::async_resolver(Arc::new(VertexHybridAuth {
-            express_key: express_key.clone(),
-            oauth: oauth_auth.clone(),
-        }));
+        // `apply_custom` only runs when the outer `AuthSource` is `Custom`, so keep `Custom`
+        // outermost instead of burying it inside `VertexHybridAuth` (`AuthSource::Async`).
+        let express_or_oauth_auth = match (&express_key, &oauth_auth) {
+            (None, AuthSource::Custom(inner)) => {
+                let inner = inner.clone();
+                AuthSource::custom(move |req, override_key| {
+                    if let Some(key) = override_key {
+                        let raw = crate::provider::validate_explicit_key(PROVIDER_ID, key)?;
+                        req.set_header("x-goog-api-key", raw);
+                        return Ok(());
+                    }
+                    (inner.0)(req, None)
+                })
+            }
+            _ => AuthSource::async_resolver(Arc::new(VertexHybridAuth {
+                express_key: express_key.clone(),
+                oauth: oauth_auth.clone(),
+            })),
+        };
 
         let base_url_opt = self.base_url.clone();
         let publisher_url: BaseUrlFn = {
@@ -541,6 +665,7 @@ impl GoogleVertexBuilder {
             Api::language("generate-content", Arc::new(VertexGeminiProtocol)).with(|o| {
                 o.base_url_fn = Some(publisher_url.clone());
                 o.auth = Some(express_or_oauth_auth.clone());
+                o.request_headers = Some(Arc::new(service_tier_header));
             });
 
         let interactions_api = Api::language("interactions", Arc::new(VertexInteractionsProtocol))
@@ -548,6 +673,7 @@ impl GoogleVertexBuilder {
                 o.base_url_fn = Some(interactions_url.clone());
                 o.auth = Some(express_or_oauth_auth.clone());
                 o.query.insert("alt".into(), "sse".into());
+                o.request_headers = Some(Arc::new(service_tier_header));
             });
 
         let chat_api = openai_chat::api().with(|o| {
@@ -555,11 +681,11 @@ impl GoogleVertexBuilder {
             o.auth = Some(oauth_auth.clone());
         });
 
-        let responses_api =
-            Api::language("responses", Arc::new(VertexResponsesProtocol)).with(|o| {
-                o.base_url_fn = Some(make_oauth_url("Responses", openapi_url));
-                o.auth = Some(oauth_auth.clone());
-            });
+        let responses_api = open_responses::api().with(|o| {
+            o.base_url_fn = Some(make_oauth_url("Responses", openapi_url));
+            o.auth = Some(oauth_auth.clone());
+            o.native_defaults = open_responses::stateless_responses();
+        });
 
         let messages_api = Api::language("messages", Arc::new(VertexMessagesProtocol)).with(|o| {
             o.base_url_fn = Some(make_oauth_url("Messages", anthropic_url));
@@ -581,8 +707,8 @@ impl GoogleVertexBuilder {
             .api(responses_api)
             .api(messages_api)
             .api(mistral_api)
-            .http(self.http)
-            .native_defaults(self.native_defaults);
+            .http(self.http.clone())
+            .native_defaults(self.native_defaults.clone());
 
         #[cfg(feature = "image")]
         {
@@ -596,6 +722,13 @@ impl GoogleVertexBuilder {
                     o.auth = Some(express_or_oauth_auth.clone());
                 });
             builder = builder.api(google_img_api).api(interactions_img_api);
+        }
+        #[cfg(feature = "decision")]
+        {
+            builder = builder.api(crate::protocols::google_decisions::api().with(|o| {
+                o.base_url_fn = Some(interactions_url);
+                o.auth = Some(express_or_oauth_auth.clone());
+            }));
         }
         #[cfg(feature = "embedding")]
         {
@@ -648,11 +781,11 @@ impl GoogleVertexBuilder {
             builder = builder.api(tx_api);
         }
 
-        for (k, v) in self.headers {
-            builder = builder.header(k, v);
+        for (k, v) in &self.headers {
+            builder = builder.header(k.clone(), v.clone());
         }
 
-        GoogleVertex::from_provider(builder.build_builtin())
+        builder.build_builtin()
     }
 }
 
@@ -723,15 +856,6 @@ impl LanguageProtocol for VertexGeminiProtocol {
         }
     }
 
-    fn extra_headers(
-        &self,
-        request: &Request,
-        _body: &Map<String, Value>,
-        _existing_headers: &BTreeMap<String, String>,
-    ) -> BTreeMap<String, String> {
-        service_tier_header(request)
-    }
-
     fn sanitizer(&self) -> Option<ToolSchemaSanitizer> {
         Some(ToolSchemaSanitizer::Gemini)
     }
@@ -785,15 +909,6 @@ impl LanguageProtocol for VertexInteractionsProtocol {
 
     fn path(&self) -> &'static str {
         "/interactions"
-    }
-
-    fn extra_headers(
-        &self,
-        request: &Request,
-        _body: &Map<String, Value>,
-        _existing_headers: &BTreeMap<String, String>,
-    ) -> BTreeMap<String, String> {
-        service_tier_header(request)
     }
 
     fn sanitizer(&self) -> Option<ToolSchemaSanitizer> {
@@ -896,510 +1011,16 @@ impl LanguageProtocol for VertexMessagesProtocol {
         anthropic_messages::AnthropicMessagesProtocol.decode_stream(request, response)
     }
 }
-// =============================================================================
-// 4. Vertex OpenAI Responses Protocol (`/responses`, stateless `store: false`)
-// =============================================================================
-
-struct VertexResponsesProtocol;
-
-impl LanguageProtocol for VertexResponsesProtocol {
-    fn id(&self) -> &'static str {
-        "open-responses"
-    }
-
-    fn path(&self) -> &'static str {
-        "/responses"
-    }
-
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
-        let definitions = flatten_tools(&request.tools);
-        let mut body = Map::new();
-        body.insert(
-            "model".into(),
-            Value::String(request.model.id().as_str().to_owned()),
-        );
-        body.insert("stream".into(), Value::Bool(true));
-        body.insert(
-            "store".into(),
-            Value::Bool(
-                request
-                    .native
-                    .get("store")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-            ),
-        );
-
-        let mut input = Vec::new();
-        if !request.system.is_empty() {
-            let text = request
-                .system
-                .iter()
-                .map(|p| p.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
-            body.insert("instructions".into(), Value::String(text));
-        }
-
-        for msg in &request.messages {
-            match msg {
-                Message::System(sys) => {
-                    if !sys.content.is_empty() {
-                        input.push(json!({
-                            "role": "user",
-                            "content": [{ "type": "input_text", "text": wrap_system_update(&sys.content) }],
-                        }));
-                    }
-                }
-                Message::User(user) => {
-                    let mut content = Vec::new();
-                    for p in &user.content {
-                        match p {
-                            UserContentPart::Text(t) => {
-                                content.push(json!({ "type": "input_text", "text": t.text }));
-                            }
-                            UserContentPart::Media(m) => {
-                                let url = m.media.wire_url().ok_or_else(|| {
-                                    AiError::invalid_request(
-                                        "Vertex Responses requires inline media or a URL",
-                                    )
-                                })?;
-                                if m.media.media_type.eq_ignore_ascii_case("application/pdf") {
-                                    content.push(json!({
-                                        "type": "input_file",
-                                        "filename": m.filename.as_deref().unwrap_or("document.pdf"),
-                                        "file_data": url,
-                                    }));
-                                } else {
-                                    content.push(json!({
-                                        "type": "input_image",
-                                        "image_url": url,
-                                    }));
-                                }
-                            }
-                        }
-                    }
-                    input.push(json!({ "role": "user", "content": content }));
-                }
-                Message::Assistant(assistant) => {
-                    let mut text_parts = Vec::new();
-                    for p in &assistant.content {
-                        match p {
-                            AssistantContentPart::Text(t) => {
-                                text_parts.push(json!({ "type": "output_text", "text": t.text }));
-                            }
-                            AssistantContentPart::ToolCall(c) => {
-                                if !text_parts.is_empty() {
-                                    input.push(json!({
-                                        "role": "assistant",
-                                        "content": std::mem::take(&mut text_parts),
-                                    }));
-                                }
-                                input.push(json!({
-                                    "type": "function_call",
-                                    "call_id": c.id,
-                                    "name": c.name,
-                                    "arguments": serde_json::to_string(&c.input).unwrap_or_else(|_| "{}".into()),
-                                }));
-                            }
-                            _ => {}
-                        }
-                    }
-                    if !text_parts.is_empty() {
-                        input.push(json!({ "role": "assistant", "content": text_parts }));
-                    }
-                }
-                Message::Tool(tool_msg) => {
-                    for tr in &tool_msg.content {
-                        input.push(json!({
-                            "type": "function_call_output",
-                            "call_id": tr.id,
-                            "output": tool_result_text(tr),
-                        }));
-                    }
-                }
-            }
-        }
-        body.insert("input".into(), Value::Array(input));
-
-        if !definitions.is_empty() {
-            let tools: Vec<Value> = definitions
-                .iter()
-                .map(|t| {
-                    json!({
-                        "type": "function",
-                        "name": t.name,
-                        "description": t.description,
-                        "parameters": t.input_schema,
-                        "strict": false,
-                    })
-                })
-                .collect();
-            body.insert("tools".into(), Value::Array(tools));
-        }
-
-        if !definitions.is_empty()
-            && let Some(choice) = &request.tool_choice
-        {
-            let tc = match choice {
-                ToolChoice::Auto { .. } => Value::String("auto".into()),
-                ToolChoice::None => Value::String("none".into()),
-                ToolChoice::Required { .. } => Value::String("required".into()),
-                ToolChoice::Tool { name, .. } => json!({ "type": "function", "name": name }),
-            };
-            body.insert("tool_choice".into(), tc);
-        }
-
-        if let Some(max_tokens) = request.max_tokens {
-            body.insert("max_output_tokens".into(), Value::Number(max_tokens.into()));
-        }
-        if let Some(temp) = request.temperature.and_then(json_number_f64) {
-            body.insert("temperature".into(), temp);
-        }
-        if let Some(top_p) = request.top_p.and_then(json_number_f64) {
-            body.insert("top_p".into(), top_p);
-        }
-
-        Ok(body)
-    }
-
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
-        let metadata_key = request.model.metadata_key().to_owned();
-        let include_raw = request.include_raw;
-        let http = HttpContext {
-            url: request.model.base_url().unwrap_or_default().to_owned(),
-            status: response.status,
-            headers: response.headers.clone(),
-        };
-        let sse = SseStream::new(response.body, SseOptions::default());
-
-        struct State {
-            metadata_key: String,
-            http: HttpContext,
-            open_text: Option<String>,
-            open_reasoning: Option<String>,
-            tools: HashMap<String, (String, String, String)>,
-            has_tool_calls: bool,
-            finished: bool,
-        }
-
-        let state = State {
-            metadata_key,
-            http,
-            open_text: None,
-            open_reasoning: None,
-            tools: HashMap::new(),
-            has_tool_calls: false,
-            finished: false,
-        };
-
-        let stream = futures_util::stream::unfold(
-            (sse, state, VecDeque::<StreamEvent>::new(), include_raw),
-            |(mut sse, mut st, mut pending, include_raw)| async move {
-                loop {
-                    if let Some(ev) = pending.pop_front() {
-                        return Some((Ok(ev), (sse, st, pending, include_raw)));
-                    }
-                    if st.finished {
-                        return None;
-                    }
-                    match sse.next().await {
-                        Some(Ok(frame)) => {
-                            let val: Value = match serde_json::from_str(&frame.data) {
-                                Ok(v) => v,
-                                Err(err) => {
-                                    st.finished = true;
-                                    return Some((
-                                        Err(AiError::invalid_output(
-                                            "open-responses",
-                                            format!("Invalid JSON in Vertex Responses SSE: {err}"),
-                                            Some(frame.data),
-                                        )),
-                                        (sse, st, pending, include_raw),
-                                    ));
-                                }
-                            };
-                            if include_raw {
-                                pending.push_back(StreamEvent::Raw(RawEvent { data: val.clone() }));
-                            }
-                            let ty = val.get("type").and_then(Value::as_str).unwrap_or("");
-                            match ty {
-                                "response.output_item.added" => {
-                                    if let Some(item) = val.get("item").and_then(Value::as_object) {
-                                        let item_ty =
-                                            item.get("type").and_then(Value::as_str).unwrap_or("");
-                                        let item_id = item
-                                            .get("id")
-                                            .and_then(Value::as_str)
-                                            .unwrap_or("item-0")
-                                            .to_owned();
-                                        if item_ty == "message" {
-                                            st.open_text = Some(item_id.clone());
-                                            pending.push_back(StreamEvent::TextStart(
-                                                TextStartEvent {
-                                                    id: item_id,
-                                                    native: None,
-                                                },
-                                            ));
-                                        } else if item_ty == "function_call" {
-                                            let call_id = item
-                                                .get("call_id")
-                                                .and_then(Value::as_str)
-                                                .unwrap_or(&item_id)
-                                                .to_owned();
-                                            let name = item
-                                                .get("name")
-                                                .and_then(Value::as_str)
-                                                .unwrap_or("")
-                                                .to_owned();
-                                            st.has_tool_calls = true;
-                                            st.tools.insert(
-                                                item_id,
-                                                (call_id.clone(), name.clone(), String::new()),
-                                            );
-                                            pending.push_back(StreamEvent::ToolInputStart(
-                                                ToolInputStartEvent {
-                                                    id: call_id,
-                                                    name,
-                                                    namespace: None,
-                                                    provider_executed: None,
-                                                    native: None,
-                                                },
-                                            ));
-                                        }
-                                    }
-                                }
-                                "response.output_text.delta" => {
-                                    let id = val
-                                        .get("item_id")
-                                        .and_then(Value::as_str)
-                                        .map(str::to_owned)
-                                        .or_else(|| st.open_text.clone())
-                                        .unwrap_or_else(|| "text-0".into());
-                                    if st.open_text.is_none() {
-                                        st.open_text = Some(id.clone());
-                                        pending.push_back(StreamEvent::TextStart(TextStartEvent {
-                                            id: id.clone(),
-                                            native: None,
-                                        }));
-                                    }
-                                    if let Some(delta) = val.get("delta").and_then(Value::as_str) {
-                                        pending.push_back(StreamEvent::TextDelta(TextDeltaEvent {
-                                            id,
-                                            text: delta.to_owned(),
-                                            native: None,
-                                        }));
-                                    }
-                                }
-                                "response.reasoning_summary_text.delta" => {
-                                    let id = val
-                                        .get("item_id")
-                                        .and_then(Value::as_str)
-                                        .map(str::to_owned)
-                                        .or_else(|| st.open_reasoning.clone())
-                                        .unwrap_or_else(|| "reasoning-0".into());
-                                    if st.open_reasoning.is_none() {
-                                        st.open_reasoning = Some(id.clone());
-                                        pending.push_back(StreamEvent::ReasoningStart(
-                                            ReasoningStartEvent {
-                                                id: id.clone(),
-                                                native: None,
-                                            },
-                                        ));
-                                    }
-                                    if let Some(delta) = val.get("delta").and_then(Value::as_str) {
-                                        pending.push_back(StreamEvent::ReasoningDelta(
-                                            ReasoningDeltaEvent {
-                                                id,
-                                                text: delta.to_owned(),
-                                                native: None,
-                                            },
-                                        ));
-                                    }
-                                }
-                                "response.function_call_arguments.delta" => {
-                                    let item_id =
-                                        val.get("item_id").and_then(Value::as_str).unwrap_or("");
-                                    if let Some((call_id, name, args)) = st.tools.get_mut(item_id)
-                                        && let Some(delta) =
-                                            val.get("delta").and_then(Value::as_str)
-                                    {
-                                        args.push_str(delta);
-                                        pending.push_back(StreamEvent::ToolInputDelta(
-                                            ToolInputDeltaEvent {
-                                                id: call_id.clone(),
-                                                name: name.clone(),
-                                                namespace: None,
-                                                text: delta.to_owned(),
-                                                input: None,
-                                            },
-                                        ));
-                                    }
-                                }
-                                "response.output_item.done" => {
-                                    if let Some(item) = val.get("item").and_then(Value::as_object) {
-                                        let item_id =
-                                            item.get("id").and_then(Value::as_str).unwrap_or("");
-                                        if let Some((call_id, name, args)) =
-                                            st.tools.remove(item_id)
-                                        {
-                                            pending.push_back(StreamEvent::ToolInputEnd(
-                                                ToolInputEndEvent {
-                                                    id: call_id.clone(),
-                                                    name: name.clone(),
-                                                    namespace: None,
-                                                    native: None,
-                                                },
-                                            ));
-                                            pending.push_back(tool_call_from_json_text(
-                                                call_id, name, None, args, None, None,
-                                            ));
-                                        }
-                                    }
-                                }
-                                "response.completed" | "response.incomplete" => {
-                                    st.finished = true;
-                                    if let Some(id) = st.open_reasoning.take() {
-                                        pending.push_back(StreamEvent::ReasoningEnd(
-                                            ReasoningEndEvent {
-                                                id,
-                                                text: None,
-                                                native: None,
-                                            },
-                                        ));
-                                    }
-                                    if let Some(id) = st.open_text.take() {
-                                        pending.push_back(StreamEvent::TextEnd(TextEndEvent {
-                                            id,
-                                            text: None,
-                                            native: None,
-                                        }));
-                                    }
-                                    let reason = if ty == "response.incomplete" {
-                                        FinishReason::Length
-                                    } else if st.has_tool_calls {
-                                        FinishReason::ToolCalls
-                                    } else {
-                                        FinishReason::Stop
-                                    };
-                                    let usage = val
-                                        .get("response")
-                                        .and_then(|r| r.get("usage"))
-                                        .and_then(Value::as_object)
-                                        .map(|u| {
-                                            let input =
-                                                u.get("input_tokens").and_then(Value::as_u64);
-                                            let output =
-                                                u.get("output_tokens").and_then(Value::as_u64);
-                                            let cached = u
-                                                .get("input_tokens_details")
-                                                .and_then(|d| d.get("cached_tokens"))
-                                                .and_then(Value::as_u64);
-                                            let reasoning = u
-                                                .get("output_tokens_details")
-                                                .and_then(|d| d.get("reasoning_tokens"))
-                                                .and_then(Value::as_u64);
-                                            let mut native = NativeMetadata::new();
-                                            native.insert(st.metadata_key.clone(), u.clone());
-                                            Usage {
-                                                context_tokens: None,
-                                                input_tokens: input,
-                                                output_tokens: output,
-                                                non_cached_input_tokens: subtract_tokens(
-                                                    input, cached,
-                                                ),
-                                                cache_read_input_tokens: cached,
-                                                cache_write_input_tokens: None,
-                                                reasoning_tokens: reasoning,
-                                                total_tokens: total_tokens(
-                                                    input,
-                                                    output,
-                                                    u.get("total_tokens").and_then(Value::as_u64),
-                                                ),
-                                                web_searches: None,
-                                                cost: None,
-                                                native: Some(native),
-                                                ..Usage::default()
-                                            }
-                                        });
-                                    pending.push_back(StreamEvent::Finish(FinishEvent {
-                                        finish: FinishDetails::new(reason),
-                                        usage,
-                                        message: None,
-                                        native: None,
-                                    }));
-                                }
-                                "response.failed" | "error" => {
-                                    st.finished = true;
-                                    let msg = val
-                                        .get("response")
-                                        .and_then(|r| r.get("error"))
-                                        .or_else(|| val.get("error"))
-                                        .and_then(|e| e.get("message"))
-                                        .and_then(Value::as_str)
-                                        .unwrap_or("Vertex Responses stream error")
-                                        .to_owned();
-                                    let err = classify_provider_failure(ProviderFailureInput {
-                                        message: msg,
-                                        status: None,
-                                        raw_body: Some(frame.data),
-                                        data: Some(val),
-                                        http: Some(st.http.clone()),
-                                        retry_after_ms: None,
-                                        rate_limit: None,
-                                    });
-                                    return Some((Err(err), (sse, st, pending, include_raw)));
-                                }
-                                _ => {}
-                            }
-                        }
-                        Some(Err(err)) => {
-                            st.finished = true;
-                            return Some((Err(err), (sse, st, pending, include_raw)));
-                        }
-                        None => {
-                            st.finished = true;
-                            return Some((
-                                Err(AiError::new(
-                                    AiErrorReason::Provider {
-                                        problem: ProviderProblem::IncompleteStream,
-                                        retry_after: None,
-                                    },
-                                    "Vertex Responses stream ended without response.completed",
-                                )
-                                .with_http(Some(st.http.clone()))),
-                                (sse, st, pending, include_raw),
-                            ));
-                        }
-                    }
-                }
-            },
-        );
-        EventStream::new(stream)
-    }
-}
 
 // =============================================================================
 // 5. Vertex Mistral Chat Protocol (`:streamRawPredict`, omits `prompt_cache_key`)
 // =============================================================================
 
-fn normalize_mistral_tool_id(id: &str) -> String {
-    let mut cleaned: String = id
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .take(9)
-        .collect();
-    while cleaned.len() < 9 {
-        cleaned.push('0');
-    }
-    cleaned
-}
-
 struct VertexMistralProtocol;
 
 impl LanguageProtocol for VertexMistralProtocol {
     fn id(&self) -> &'static str {
-        "mistral-chat"
+        mistral_chat::MistralChatProtocol.id()
     }
 
     fn path(&self) -> &'static str {
@@ -1411,459 +1032,264 @@ impl LanguageProtocol for VertexMistralProtocol {
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
-        if request.native.contains_key("reasoningEffort")
-            && request.native.contains_key("promptMode")
-        {
-            return Err(AiError::invalid_request(
-                "Mistral Chat reasoningEffort and promptMode provider options are mutually exclusive",
-            ));
-        }
-        let definitions = flatten_tools(&request.tools);
-        let mut messages = Vec::new();
-        if !request.system.is_empty() {
-            if request.system.len() == 1 {
-                messages.push(json!({ "role": "system", "content": request.system[0].text }));
-            } else {
-                let parts: Vec<Value> = request
-                    .system
-                    .iter()
-                    .map(|p| json!({ "type": "text", "text": p.text }))
-                    .collect();
-                messages.push(json!({ "role": "system", "content": parts }));
-            }
-        }
-        for msg in &request.messages {
-            match msg {
-                Message::System(sys) => {
-                    if !sys.content.is_empty() {
-                        messages.push(
-                            json!({ "role": "user", "content": wrap_system_update(&sys.content) }),
-                        );
-                    }
-                }
-                Message::User(user) => messages.push(mistral_content::user(user)?),
-                Message::Assistant(assistant) => {
-                    let mut text = String::new();
-                    let mut tool_calls = Vec::new();
-                    for p in &assistant.content {
-                        match p {
-                            AssistantContentPart::Text(t) => text.push_str(&t.text),
-                            AssistantContentPart::ToolCall(c) => {
-                                tool_calls.push(json!({
-                                    "id": normalize_mistral_tool_id(&c.id),
-                                    "type": "function",
-                                    "function": {
-                                        "name": c.name,
-                                        "arguments": serde_json::to_string(&c.input).unwrap_or_else(|_| "{}".into()),
-                                    },
-                                }));
-                            }
-                            _ => {}
-                        }
-                    }
-                    if tool_calls.is_empty() && text.trim().is_empty() {
-                        continue;
-                    }
-                    let mut obj = Map::new();
-                    obj.insert("role".into(), Value::String("assistant".into()));
-                    obj.insert("content".into(), Value::String(text));
-                    if !tool_calls.is_empty() {
-                        obj.insert("tool_calls".into(), Value::Array(tool_calls));
-                    }
-                    messages.push(Value::Object(obj));
-                }
-                Message::Tool(tool_msg) => {
-                    for tr in &tool_msg.content {
-                        messages.push(json!({
-                            "role": "tool",
-                            "tool_call_id": normalize_mistral_tool_id(&tr.id),
-                            "name": tr.name,
-                            "content": mistral_content::tool(tr)?,
-                        }));
-                    }
-                }
-            }
-        }
-        if let Some(last) = messages.last_mut().and_then(Value::as_object_mut)
-            && last.get("role").and_then(Value::as_str) == Some("assistant")
-            && !last.contains_key("tool_calls")
-        {
-            last.insert("prefix".into(), Value::Bool(true));
-        }
-
-        let mut body = Map::new();
-        body.insert(
-            "model".into(),
-            Value::String(request.model.id().as_str().to_owned()),
-        );
-        body.insert("messages".into(), Value::Array(messages));
-        body.insert("stream".into(), Value::Bool(true));
-
-        if !definitions.is_empty() {
-            let tools: Vec<Value> = definitions
-                .iter()
-                .map(|t: &ToolDefinition| {
-                    json!({
-                        "type": "function",
-                        "function": {
-                            "name": t.name,
-                            "description": t.description,
-                            "parameters": t.input_schema,
-                            "strict": false,
-                        }
-                    })
-                })
-                .collect();
-            body.insert("tools".into(), Value::Array(tools));
-        }
-
-        if let Some(choice) = &request.tool_choice {
-            let tc = match choice {
-                ToolChoice::Auto { .. } => Value::String("auto".into()),
-                ToolChoice::None => Value::String("none".into()),
-                ToolChoice::Required { .. } => Value::String("any".into()),
-                ToolChoice::Tool { name, .. } => {
-                    json!({ "type": "function", "function": { "name": name } })
-                }
-            };
-            body.insert("tool_choice".into(), tc);
-        }
-        if let Some(max_tokens) = request.max_tokens {
-            body.insert("max_tokens".into(), Value::Number(max_tokens.into()));
-        }
-        if let Some(seed) = request.seed {
-            body.insert("random_seed".into(), Value::Number(seed.into()));
-        }
-        if let Some(temp) = request.temperature.and_then(json_number_f64) {
-            body.insert("temperature".into(), temp);
-        }
-        if let Some(top_p) = request.top_p.and_then(json_number_f64) {
-            body.insert("top_p".into(), top_p);
-        }
-        if let Some(fp) = request.frequency_penalty.and_then(json_number_f64) {
-            body.insert("frequency_penalty".into(), fp);
-        }
-        if let Some(pp) = request.presence_penalty.and_then(json_number_f64) {
-            body.insert("presence_penalty".into(), pp);
-        }
-        if let Some(stop) = &request.stop {
-            body.insert(
-                "stop".into(),
-                Value::Array(stop.iter().cloned().map(Value::String).collect()),
-            );
-        }
-        if let Some(sp) = request.native.get("safePrompt").and_then(Value::as_bool) {
-            body.insert("safe_prompt".into(), Value::Bool(sp));
-        }
-        if let Some(v) = request
-            .native
-            .get("documentImageLimit")
-            .and_then(Value::as_u64)
-        {
-            body.insert("document_image_limit".into(), Value::Number(v.into()));
-        }
-        if let Some(v) = request
-            .native
-            .get("documentPageLimit")
-            .and_then(Value::as_u64)
-        {
-            body.insert("document_page_limit".into(), Value::Number(v.into()));
-        }
-        if let Some(v) = request
-            .native
-            .get("parallelToolCalls")
-            .and_then(Value::as_bool)
-        {
-            body.insert("parallel_tool_calls".into(), Value::Bool(v));
-        }
-        if let Some(v) = request
-            .native
-            .get("reasoningEffort")
-            .and_then(Value::as_str)
-        {
-            body.insert("reasoning_effort".into(), Value::String(v.to_owned()));
-        }
-        if let Some(v) = request.native.get("promptMode").and_then(Value::as_str) {
-            body.insert("prompt_mode".into(), Value::String(v.to_owned()));
-        }
-        // Vertex rejects `prompt_cache_key` strictly on Mistral `:streamRawPredict`.
+        let mut body = mistral_chat::MistralChatProtocol.encode_request(request)?;
+        // Vertex validates the body strictly and rejects `prompt_cache_key`.
+        body.remove("prompt_cache_key");
         Ok(body)
     }
 
     fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
-        let include_raw = request.include_raw;
-        let http = HttpContext {
-            url: request.model.base_url().unwrap_or_default().to_owned(),
-            status: response.status,
-            headers: response.headers.clone(),
-        };
-        let sse = SseStream::new(
-            response.body,
-            SseOptions {
-                include_done: true,
-                allowed_events: None,
-            },
+        mistral_chat::MistralChatProtocol.decode_stream(request, response)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Client;
+
+    #[test]
+    fn post_build_api_key_enables_express_mode_and_x_goog_api_key() {
+        let client = Client::default();
+        let gv = GoogleVertex::from_env()
+            .header("x-trace", "1")
+            .api_key("express-key");
+        let model = gv.model("gemini-2.5-flash").unwrap();
+        assert_eq!(model.base_url(), Some(EXPRESS_BASE_URL));
+        let compiled = client
+            .compile_request(&Request::prompt(model, "hi"))
+            .unwrap();
+        assert_eq!(
+            compiled
+                .http_request
+                .headers
+                .get("x-goog-api-key")
+                .map(String::as_str),
+            Some("express-key")
+        );
+        assert!(!compiled.http_request.headers.contains_key("authorization"));
+        assert_eq!(
+            compiled
+                .http_request
+                .headers
+                .get("x-trace")
+                .map(String::as_str),
+            Some("1")
         );
 
-        struct State {
-            http: HttpContext,
-            text_started: bool,
-            tool_calls: Vec<StreamEvent>,
-            usage: Option<Usage>,
-            finish: Option<FinishDetails>,
-            finished: bool,
+        // Express Mode validation applies to post-build `api_key`.
+        assert!(gv.model("endpoints/123").is_err());
+        assert!(gv.messages("claude-sonnet-4-6").is_err());
+        // Post-build `api_key` replaces prior `access_token` or custom `auth` (last call wins),
+        // while `GoogleVertexBuilder` still rejects combining them at build time.
+        for replaced in [
+            GoogleVertex::builder()
+                .access_token("tok")
+                .build()
+                .api_key("express-key"),
+            GoogleVertex::builder()
+                .auth(AuthSource::bearer("tok"))
+                .build()
+                .api_key("express-key"),
+        ] {
+            let m = replaced.model("gemini-2.5-flash").unwrap();
+            assert_eq!(m.base_url(), Some(EXPRESS_BASE_URL));
+            assert_eq!(
+                m.auth().resolve(PROVIDER_ID, None).unwrap(),
+                Some(("x-goog-api-key".to_owned(), "express-key".to_owned()))
+            );
         }
 
-        let state = State {
-            http,
-            text_started: false,
-            tool_calls: Vec::new(),
-            usage: None,
-            finish: None,
-            finished: false,
-        };
-
-        let stream = futures_util::stream::unfold(
-            (sse, state, VecDeque::<StreamEvent>::new(), include_raw),
-            |(mut sse, mut st, mut pending, include_raw)| async move {
-                loop {
-                    if let Some(ev) = pending.pop_front() {
-                        return Some((Ok(ev), (sse, st, pending, include_raw)));
-                    }
-                    if st.finished {
-                        return None;
-                    }
-                    match sse.next().await {
-                        Some(Ok(frame)) => {
-                            if frame.data == "[DONE]" {
-                                st.finished = true;
-                                if let Err(err) = finalize_mistral(&mut st, &mut pending) {
-                                    return Some((Err(err), (sse, st, pending, include_raw)));
-                                }
-                                continue;
-                            }
-                            let val: Value = match serde_json::from_str(&frame.data) {
-                                Ok(v) => v,
-                                Err(err) => {
-                                    st.finished = true;
-                                    return Some((
-                                        Err(AiError::invalid_output(
-                                            "mistral-chat",
-                                            format!("Invalid JSON in Vertex Mistral SSE: {err}"),
-                                            Some(frame.data),
-                                        )),
-                                        (sse, st, pending, include_raw),
-                                    ));
-                                }
-                            };
-                            if include_raw {
-                                pending.push_back(StreamEvent::Raw(RawEvent { data: val.clone() }));
-                            }
-                            if let Some(err_obj) = val.get("error").and_then(Value::as_object) {
-                                st.finished = true;
-                                let msg = err_obj
-                                    .get("message")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("Mistral error")
-                                    .to_owned();
-                                let status = err_obj
-                                    .get("code")
-                                    .and_then(Value::as_u64)
-                                    .and_then(|n| u16::try_from(n).ok());
-                                let err = classify_provider_failure(ProviderFailureInput {
-                                    message: msg,
-                                    status,
-                                    raw_body: Some(frame.data),
-                                    data: Some(val),
-                                    http: Some(st.http.clone()),
-                                    retry_after_ms: None,
-                                    rate_limit: None,
-                                });
-                                return Some((Err(err), (sse, st, pending, include_raw)));
-                            }
-                            if let Some(u) = val.get("usage").and_then(Value::as_object) {
-                                let input = u.get("prompt_tokens").and_then(Value::as_u64);
-                                let output = u.get("completion_tokens").and_then(Value::as_u64);
-                                let cached = u
-                                    .get("num_cached_tokens")
-                                    .and_then(Value::as_u64)
-                                    .or_else(|| {
-                                        u.get("prompt_tokens_details")
-                                            .and_then(|d| d.get("cached_tokens"))
-                                            .and_then(Value::as_u64)
-                                    });
-                                let mut native = NativeMetadata::new();
-                                native.insert("mistral".into(), u.clone());
-                                st.usage = Some(Usage {
-                                    context_tokens: None,
-                                    input_tokens: input,
-                                    output_tokens: output,
-                                    non_cached_input_tokens: subtract_tokens(input, cached),
-                                    cache_read_input_tokens: cached,
-                                    cache_write_input_tokens: None,
-                                    reasoning_tokens: None,
-                                    total_tokens: total_tokens(
-                                        input,
-                                        output,
-                                        u.get("total_tokens").and_then(Value::as_u64),
-                                    ),
-                                    web_searches: None,
-                                    cost: None,
-                                    native: Some(native),
-                                    ..Usage::default()
-                                });
-                            }
-                            if let Some(choice) = val
-                                .get("choices")
-                                .and_then(Value::as_array)
-                                .and_then(|a| a.first())
-                                .and_then(Value::as_object)
-                            {
-                                if let Some(delta) = choice.get("delta").and_then(Value::as_object)
-                                {
-                                    if let Some(text) = delta.get("content").and_then(Value::as_str)
-                                        && !text.is_empty()
-                                    {
-                                        if !st.text_started {
-                                            st.text_started = true;
-                                            pending.push_back(StreamEvent::TextStart(
-                                                TextStartEvent {
-                                                    id: "text-0".into(),
-                                                    native: None,
-                                                },
-                                            ));
-                                        }
-                                        pending.push_back(StreamEvent::TextDelta(TextDeltaEvent {
-                                            id: "text-0".into(),
-                                            text: text.to_owned(),
-                                            native: None,
-                                        }));
-                                    }
-                                    if let Some(tcs) =
-                                        delta.get("tool_calls").and_then(Value::as_array)
-                                    {
-                                        for tc in tcs {
-                                            if let Some(obj) = tc.as_object()
-                                                && let Some(func) =
-                                                    obj.get("function").and_then(Value::as_object)
-                                                && let Some(name) =
-                                                    func.get("name").and_then(Value::as_str)
-                                            {
-                                                let id = obj
-                                                    .get("id")
-                                                    .and_then(Value::as_str)
-                                                    .map(normalize_mistral_tool_id)
-                                                    .unwrap_or_else(|| "000000000".into());
-                                                let input = match func.get("arguments") {
-                                                    Some(Value::String(s)) => {
-                                                        serde_json::from_str(s)
-                                                            .unwrap_or_else(|_| json!({}))
-                                                    }
-                                                    Some(v) if v.is_object() => v.clone(),
-                                                    _ => json!({}),
-                                                };
-                                                st.tool_calls.push(StreamEvent::ToolCall(
-                                                    ToolCallEvent {
-                                                        id,
-                                                        name: name.to_owned(),
-                                                        namespace: None,
-                                                        input,
-                                                        provider_executed: None,
-                                                        native: None,
-                                                    },
-                                                ));
-                                            }
-                                        }
-                                    }
-                                }
-                                if let Some(raw_reason) =
-                                    choice.get("finish_reason").and_then(Value::as_str)
-                                {
-                                    let mapped = match raw_reason {
-                                        "stop" => FinishReason::Stop,
-                                        "length" | "model_length" => FinishReason::Length,
-                                        "tool_calls" => FinishReason::ToolCalls,
-                                        "content_filter" => FinishReason::ContentFilter,
-                                        "error" | "network_error" => {
-                                            st.finished = true;
-                                            let err = AiError::new(
-                                                AiErrorReason::Provider {
-                                                    problem: if raw_reason == "network_error" {
-                                                        ProviderProblem::Internal
-                                                    } else {
-                                                        ProviderProblem::Unknown
-                                                    },
-                                                    retry_after: None,
-                                                },
-                                                format!("Mistral Chat stopped with {raw_reason}"),
-                                            )
-                                            .with_body(Some(frame.data.clone()))
-                                            .with_http(Some(st.http.clone()))
-                                            .with_code(reported_code(
-                                                Some(&frame.data),
-                                                Some(&st.http),
-                                            ));
-                                            return Some((
-                                                Err(err),
-                                                (sse, st, pending, include_raw),
-                                            ));
-                                        }
-                                        _ => FinishReason::Unknown,
-                                    };
-                                    st.finish =
-                                        Some(FinishDetails::new(mapped).with_raw(raw_reason));
-                                }
-                            }
-                        }
-                        Some(Err(err)) => {
-                            st.finished = true;
-                            return Some((Err(err), (sse, st, pending, include_raw)));
-                        }
-                        None => {
-                            st.finished = true;
-                            if let Err(err) = finalize_mistral(&mut st, &mut pending) {
-                                return Some((Err(err), (sse, st, pending, include_raw)));
-                            }
-                        }
-                    }
-                }
-            },
+        // `.no_auth().api_key("k")` re-enables Express Mode cleanly.
+        let rekeyed = GoogleVertex::from_env()
+            .no_auth()
+            .api_key("rekeyed")
+            .model("gemini-2.5-flash")
+            .unwrap();
+        assert_eq!(rekeyed.base_url(), Some(EXPRESS_BASE_URL));
+        assert_eq!(
+            rekeyed.auth().resolve(PROVIDER_ID, None).unwrap(),
+            Some(("x-goog-api-key".to_owned(), "rekeyed".to_owned()))
         );
-        return EventStream::new(stream);
+    }
 
-        fn finalize_mistral(st: &mut State, pending: &mut VecDeque<StreamEvent>) -> Result<()> {
-            let Some(mut finish) = st.finish.take() else {
-                return Err(AiError::new(
-                    AiErrorReason::Provider {
-                        problem: ProviderProblem::IncompleteStream,
-                        retry_after: None,
-                    },
-                    "Mistral Chat stream ended without finish_reason",
+    #[test]
+    fn post_build_base_url_preserves_config_validation() {
+        let conflict = GoogleVertex::builder()
+            .api_key("k")
+            .access_token("tok")
+            .build()
+            .base_url("https://proxy.test");
+        assert!(conflict.model("gemini-2.5-flash").is_err());
+
+        let express = GoogleVertex::builder()
+            .api_key("k")
+            .build()
+            .header("x-trace", "2")
+            .base_url("https://proxy.test");
+        assert!(express.model("endpoints/123").is_err());
+        assert!(express.messages("claude-sonnet-4-6").is_err());
+
+        let ok = express.model("gemini-2.5-flash").unwrap();
+        assert_eq!(ok.base_url(), Some("https://proxy.test"));
+        assert_eq!(ok.headers().get("x-trace").map(String::as_str), Some("2"));
+    }
+
+    #[test]
+    fn post_build_no_auth_drops_express_mode_routing() {
+        let with_project = GoogleVertex::builder()
+            .project("proj")
+            .location("us-central1")
+            .api_key("k")
+            .build()
+            .no_auth();
+        let model = with_project.model("gemini-2.5-flash").unwrap();
+        assert_eq!(
+            model.base_url(),
+            Some(
+                "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/proj/locations/us-central1/publishers/google"
+            )
+        );
+        assert_eq!(model.auth().resolve(PROVIDER_ID, None).unwrap(), None);
+        assert_eq!(
+            model
+                .auth()
+                .resolve(PROVIDER_ID, Some(&Secret::new("req-k")))
+                .unwrap(),
+            Some(("x-goog-api-key".to_owned(), "req-k".to_owned()))
+        );
+
+        // Ambient `GOOGLE_VERTEX_API_KEY` Express Mode routing is also dropped by `.no_auth()`.
+        let fake_env = |name: &str| match name {
+            "GOOGLE_VERTEX_API_KEY" => Some("ambient-secret".to_owned()),
+            "GOOGLE_VERTEX_PROJECT" => Some("env-proj".to_owned()),
+            _ => None,
+        };
+        let config = GoogleVertexBuilder::default();
+        let initial = GoogleVertex {
+            inner: config.build_provider_with_env(&fake_env),
+            config,
+        };
+        assert_eq!(
+            initial.model("gemini-2.5-flash").unwrap().base_url(),
+            Some(EXPRESS_BASE_URL)
+        );
+        let cleared = initial.no_auth();
+        let rebuilt = cleared.config.build_provider_with_env(&fake_env);
+        let rebuilt_model = rebuilt.try_model("gemini-2.5-flash").unwrap();
+        assert_eq!(
+            rebuilt_model.base_url(),
+            Some(
+                "https://aiplatform.googleapis.com/v1beta1/projects/env-proj/locations/global/publishers/google"
+            )
+        );
+        assert_eq!(
+            rebuilt_model.auth().resolve(PROVIDER_ID, None).unwrap(),
+            None
+        );
+
+        // `Debug` does not leak configured credentials or URL userinfo.
+        let secret_gv = GoogleVertex::builder()
+            .api_key("VERTEX-SECRET-KEY")
+            .base_url("https://user:URL-SECRET@vertex.test")
+            .header("authorization", "Bearer HDR-SECRET")
+            .build();
+        let dbg = format!("{secret_gv:?}");
+        assert!(!dbg.contains("VERTEX-SECRET-KEY"));
+        assert!(!dbg.contains("URL-SECRET"));
+        assert!(!dbg.contains("HDR-SECRET"));
+    }
+
+    #[test]
+    fn service_tier_header_yields_to_request_http_headers() {
+        let client = Client::default();
+        let gv = GoogleVertex::builder()
+            .api_key("k")
+            .service_tier("flex")
+            .build();
+        for model in [
+            gv.gemini("gemini-2.5-flash").unwrap(),
+            gv.interactions("gemini-3.8-flash").unwrap(),
+        ] {
+            let default_req = client
+                .compile_request(&Request::prompt(model.clone(), "hi"))
+                .unwrap();
+            assert_eq!(
+                default_req
+                    .http_request
+                    .headers
+                    .get("x-vertex-ai-llm-shared-request-type")
+                    .map(String::as_str),
+                Some("flex")
+            );
+            let override_req = client
+                .compile_request(
+                    &Request::prompt(model, "hi").http(
+                        HttpOptions::default()
+                            .header("x-vertex-ai-llm-shared-request-type", "priority"),
+                    ),
                 )
-                .with_http(Some(st.http.clone())));
-            };
-            if st.text_started {
-                st.text_started = false;
-                pending.push_back(StreamEvent::TextEnd(TextEndEvent {
-                    id: "text-0".into(),
-                    text: None,
-                    native: None,
-                }));
-            }
-            let has_tools = !st.tool_calls.is_empty();
-            for tc in st.tool_calls.drain(..) {
-                pending.push_back(tc);
-            }
-            if finish.reason == FinishReason::Stop && has_tools {
-                finish.reason = FinishReason::ToolCalls;
-            }
-            pending.push_back(StreamEvent::Finish(FinishEvent {
-                finish,
-                usage: st.usage.take(),
-                message: None,
-                native: None,
-            }));
-            Ok(())
+                .unwrap();
+            assert_eq!(
+                override_req
+                    .http_request
+                    .headers
+                    .get("x-vertex-ai-llm-shared-request-type")
+                    .map(String::as_str),
+                Some("priority")
+            );
+        }
+    }
+
+    #[test]
+    fn custom_auth_runs_on_express_capable_apis_and_yields_to_request_api_key() {
+        let client = Client::default();
+        let make_custom = || {
+            AuthSource::custom(|req, _| {
+                req.set_header("x-custom-auth", "signed");
+                Ok(())
+            })
+        };
+        for gv in [
+            GoogleVertex::builder()
+                .project("p")
+                .auth(make_custom())
+                .build(),
+            GoogleVertex::builder()
+                .project("p")
+                .build()
+                .auth(make_custom()),
+        ] {
+            let model = gv.model("gemini-2.5-pro").unwrap();
+            let req = client
+                .compile_request(&Request::prompt(model.clone(), "hi"))
+                .unwrap();
+            assert_eq!(
+                req.http_request
+                    .headers
+                    .get("x-custom-auth")
+                    .map(String::as_str),
+                Some("signed")
+            );
+            assert!(!req.http_request.headers.contains_key("x-goog-api-key"));
+
+            let overridden = client
+                .compile_request(&Request::prompt(model, "hi").api_key("r"))
+                .unwrap();
+            assert_eq!(
+                overridden
+                    .http_request
+                    .headers
+                    .get("x-goog-api-key")
+                    .map(String::as_str),
+                Some("r")
+            );
+            assert!(
+                !overridden
+                    .http_request
+                    .headers
+                    .contains_key("x-custom-auth")
+            );
         }
     }
 }

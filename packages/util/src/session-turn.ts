@@ -11,7 +11,12 @@ export interface Message {
     readonly streamed?: number
     readonly completed?: number
   }
-  readonly tokens?: { readonly output: number; readonly reasoning: number }
+  readonly tokens?: {
+    readonly input?: number
+    readonly output: number
+    readonly reasoning: number
+    readonly cache?: { readonly read: number; readonly write: number }
+  }
   readonly content?: readonly { readonly type: string; readonly text?: string }[]
 }
 
@@ -70,6 +75,30 @@ export function tokensPerSecond(messages: readonly Message[], message: Message, 
   if (output <= 0 || total <= 0) return
   // Aggregate before dividing so each step is weighted by its provider-active duration.
   return output / (total / 1_000)
+}
+
+/**
+ * Prompt cache hit percentage `cache.read / (input + cache.read + cache.write) * 100`,
+ * or undefined when the step has no prompt tokens. Keeps one decimal between 99% and 100%
+ * (e.g. `99.9`) so near-full warm cache hits stay visibly distinct from 100%.
+ */
+export function cacheHitPercent(
+  tokens:
+    | {
+        readonly input?: number
+        readonly cache?: { readonly read: number; readonly write: number }
+      }
+    | undefined,
+): number | undefined {
+  if (!tokens?.cache) return undefined
+  const read = Math.max(0, tokens.cache.read)
+  const write = Math.max(0, tokens.cache.write)
+  const input = Math.max(0, tokens.input ?? 0)
+  const prompt = input + read + write
+  if (prompt <= 0) return undefined
+  const raw = (read / prompt) * 100
+  if (raw >= 99 && raw < 100) return Math.floor(raw * 10) / 10
+  return Math.round(raw)
 }
 
 function hiddenReasoning(step: Message) {

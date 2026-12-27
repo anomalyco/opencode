@@ -12,8 +12,9 @@ use opencode_plugin_runtime::js::{
     arg_str, arg_val, call_fn_val, json_to_val, method,
 };
 use opencode_plugin_spec::{
-    self as spec, Capability, ContributionKind, Half as SpecHalf, ServiceName,
+    self as spec, Capability, ContributionKind, Half as SpecHalf, ServiceName, SlotName,
 };
+use opencode_ui::virtual_key::with_stack_key_parts;
 
 use crate::plugin_host::icons::intern;
 use crate::plugin_host::plugin::{Contribs, Kind};
@@ -311,7 +312,7 @@ fn add(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, kind: ContributionKind, spec_val: V
     if id.is_empty() {
         return Err(JsError::runtime(format!("{}: the spec needs an id", kind.method())));
     }
-    let key = intern(&format!("{}.{id}", half.id));
+    let key = with_stack_key_parts(&[half.id.as_ref(), ".", id.as_str()], intern);
     let added_slot = vmx.with_contribs(|c| {
         c.add(ctx, kind, spec_val, key, &|msg| vmx.warn(msg))?;
         JsResult::Ok((kind == ContributionKind::Slot).then(|| c.slots.last().map(|s| s.spec.at)).flatten())
@@ -319,11 +320,17 @@ fn add(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, kind: ContributionKind, spec_val: V
     half.epoch.set(half.epoch.get() + 1);
     crate::plugin_host::contrib::bump();
     crate::plugin_host::bump_contribution(kind, added_slot);
-    contribution(ctx, vmx, kind, id)
+    contribution(ctx, vmx, kind, id, added_slot)
 }
 
 /// The `Contribution` an `Add*` returns: `Withdraw` takes it out, `Refresh` redraws it.
-fn contribution(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, kind: ContributionKind, id: String) -> JsResult<Val> {
+fn contribution(
+    ctx: &mut HostCtx<'_>,
+    vmx: &Rc<Vmx>,
+    kind: ContributionKind,
+    id: String,
+    added_slot: Option<SlotName>,
+) -> JsResult<Val> {
     let is_server_source = kind == ContributionKind::ServerSource;
     let handle = ctx.new_object(if is_server_source { 3 } else { 2 });
 
@@ -331,7 +338,7 @@ fn contribution(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, kind: ContributionKind, id
     method(ctx, handle, "Refresh", move |_, _| {
         v.half.epoch.set(v.half.epoch.get().wrapping_add(1));
         if v.half.kind != Kind::Window {
-            crate::plugin_host::bump_all_scopes();
+            crate::plugin_host::bump_contribution(kind, added_slot);
         }
         Ok(Val::UNDEFINED)
     });
@@ -356,6 +363,7 @@ fn contribution(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, kind: ContributionKind, id
         let (v, source) = (vmx.clone(), id);
         method(ctx, handle, "Withdraw", move |_, _| {
             v.with_contribs(|c: &mut Contribs| c.withdraw(kind, &source));
+            v.half.epoch.set(v.half.epoch.get().wrapping_add(1));
             crate::plugin_host::contrib::bump();
             super::server_sources::withdraw(&v.half.id, &source);
             super::cx::ask(&v.half.id, super::cx::Request::ServersChanged);

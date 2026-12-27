@@ -4,6 +4,7 @@
 mod common;
 
 mod asks;
+mod assets;
 mod compaction;
 mod data;
 mod eviction;

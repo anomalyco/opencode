@@ -6,11 +6,25 @@
 //! Official Desktop's main-process plugin host keeps a plugin's life in `lifecycle-machine.ts`;
 //! trust and hot reload have no Desktop counterpart.
 
+use std::any::Any;
 use std::rc::Rc;
 
-use rune_psychoscript::Script;
+use rune_psychoscript::{Metrics, ScriptError};
 
 use crate::hot::Prepared;
+
+/// Object-safe handle to a hosted PsychoScript VM so `Life` and `AppHalf` store VMs without
+/// referencing `rune_psychoscript::Script` (or its `Drop` glue) from the initial Wasm module.
+pub trait LiveVm: 'static {
+    fn as_any(&self) -> &dyn Any;
+    fn vm_id(&self) -> Option<u64>;
+    fn version(&self) -> u64;
+    fn next_deadline(&self) -> Option<f64>;
+    fn is_entered(&self) -> bool;
+    fn memory(&self) -> usize;
+    fn metrics(&self) -> Metrics;
+    fn error(&self) -> Option<ScriptError>;
+}
 
 // ---- Life ------------------------------------------------------------------------------------
 
@@ -43,11 +57,11 @@ pub enum Life {
     Dormant,
     /// Its window half's script is being started.
     Loading,
-    Running(Script),
+    Running(Box<dyn LiveVm>),
     /// A new VM for its new files is being swapped in; the running one keeps serving until then.
-    Reloading(Script),
-    /// Its setup failed. The script stays, so its surfaces show the error card with Reload.
-    Errored { error: String, script: Script },
+    Reloading(Box<dyn LiveVm>),
+    /// Its setup failed. When a VM was created, the script stays so surfaces show the error card.
+    Errored { error: String, script: Option<Box<dyn LiveVm>> },
 }
 
 pub enum LifeEvent {
@@ -60,8 +74,8 @@ pub enum LifeEvent {
     /// its script stops, and `Doze` follows with its record.
     Sleep,
     Load,
-    Started(Script),
-    StartFailed(Script, String),
+    Started(Box<dyn LiveVm>),
+    StartFailed(Option<Box<dyn LiveVm>>, String),
     Reload,
     Reloaded(Result<(), String>),
 }
@@ -70,7 +84,7 @@ pub enum LifeEffect {
     /// Start the window half's script.
     Start,
     /// Stop this script: fire `Disposing`, withdraw what it contributed, reap its processes.
-    Stop(Script),
+    Stop(Box<dyn LiveVm>),
     /// Write a line to the console.
     Report(String),
 }
@@ -84,13 +98,15 @@ impl Life {
             (L::Discovered, E::Refuse(why)) => (L::Refused(why), vec![]),
             (L::Discovered | L::Disabled, E::NeedTrust) => (L::AwaitingTrust, vec![]),
             // Its files changed under it: it stops until the user OKs the new ones.
-            (L::Running(s) | L::Reloading(s) | L::Errored { script: s, .. }, E::NeedTrust) => (L::AwaitingTrust, vec![F::Stop(s)]),
-            (L::Discovered | L::AwaitingTrust | L::Dormant, E::Disable) => (L::Disabled, vec![]),
-            (L::Discovered, E::Doze) => (L::Dormant, vec![]),
+            (L::Running(s) | L::Reloading(s) | L::Errored { script: Some(s), .. }, E::NeedTrust) => (L::AwaitingTrust, vec![F::Stop(s)]),
+            (L::Errored { script: None, .. }, E::NeedTrust) => (L::AwaitingTrust, vec![]),
+            (L::Discovered | L::AwaitingTrust | L::Dormant | L::Errored { script: None, .. }, E::Disable) => (L::Disabled, vec![]),
+            (L::Discovered | L::Loading, E::Doze) => (L::Dormant, vec![]),
             (L::Running(s), E::Sleep) => (L::Discovered, vec![F::Stop(s)]),
-            (L::Running(s) | L::Reloading(s) | L::Errored { script: s, .. }, E::Disable) => (L::Disabled, vec![F::Stop(s)]),
+            (L::Running(s) | L::Reloading(s) | L::Errored { script: Some(s), .. }, E::Disable) => (L::Disabled, vec![F::Stop(s)]),
             (L::Discovered | L::AwaitingTrust | L::Disabled | L::Dormant, E::Load) => (L::Loading, vec![F::Start]),
-            (L::Errored { script, .. }, E::Load | E::Reload) => (L::Loading, vec![F::Stop(script), F::Start]),
+            (L::Errored { script: Some(script), .. }, E::Load | E::Reload) => (L::Loading, vec![F::Stop(script), F::Start]),
+            (L::Errored { script: None, .. }, E::Load | E::Reload) => (L::Loading, vec![F::Start]),
             (L::Loading, E::Started(s)) => (L::Running(s), vec![]),
             (L::Loading, E::StartFailed(script, error)) => (L::Errored { error: error.clone(), script }, vec![F::Report(error)]),
             (L::Running(s), E::Reload) => (L::Reloading(s), vec![]),
@@ -102,9 +118,9 @@ impl Life {
     }
 
     /// The script, in the states that have one.
-    pub fn script(&self) -> Option<&Script> {
+    pub fn script(&self) -> Option<&dyn LiveVm> {
         match self {
-            Life::Running(s) | Life::Reloading(s) | Life::Errored { script: s, .. } => Some(s),
+            Life::Running(s) | Life::Reloading(s) | Life::Errored { script: Some(s), .. } => Some(s.as_ref()),
             _ => None,
         }
     }

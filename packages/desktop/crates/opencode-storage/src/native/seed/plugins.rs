@@ -18,8 +18,9 @@
 //! - `plugin.browser/{history,tabs,restore:*}` (incompatible URI schemes / `tab_<UUID>` vs `u64` IDs)
 //! - `plugin.browser/preferences.welcomed` (kept unset so browser cookie-import hint remains visible)
 
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
+use super::json;
 use super::legacy::OfficialState;
 use super::server::{bounded_str, copy_bool_keys, parse_trimmed_url};
 
@@ -227,10 +228,10 @@ pub(super) fn collect_plugin_prefs(
     }
     if let Some(addr) = read_renderer_plugin(state, "pairing", "address")? {
         match addr.get("url") {
-            Some(Value::Null) => push("plugin.pairing", "address", json!({ "url": null })),
+            Some(Value::Null) => push("plugin.pairing", "address", json::pair("url", Value::Null)),
             Some(Value::String(u)) => {
                 if let Some(clean_url) = validate_pairing_address(u) {
-                    push("plugin.pairing", "address", json!({ "url": clean_url }));
+                    push("plugin.pairing", "address", json::pair("url", Value::String(clean_url)));
                 }
             }
             _ => {}
@@ -249,7 +250,7 @@ pub(super) fn collect_plugin_prefs(
                 .and_then(|v| v.get("app").and_then(Value::as_str).or_else(|| v.as_str()).map(str::to_owned))
         });
     if let Some(app) = open_app.filter(|a| ALLOWED_OPEN_IN_APPS.contains(&a.as_str())) {
-        push("plugin.file", "openInApp", json!(app));
+        push("plugin.file", "openInApp", Value::String(app));
     }
 
     // 6. `plugin.review.diff` (fallback `layout.review.diffStyle`) -> `plugin.review / diff`
@@ -257,7 +258,7 @@ pub(super) fn collect_plugin_prefs(
         .and_then(|v| v.get("diffStyle")?.as_str().map(str::to_owned))
         .or_else(|| raw_layout.and_then(|l| l.get("review")?.get("diffStyle")?.as_str().map(str::to_owned)));
     if let Some(ds) = diff_style.filter(|s| matches!(s.as_str(), "unified" | "split")) {
-        push("plugin.review", "diff", json!({ "diffStyle": ds }));
+        push("plugin.review", "diff", json::pair("diffStyle", Value::String(ds)));
     }
 
     // 7. `plugin.review.panel` (fallback `review-panel-v2.expandMode`) -> `plugin.review / panel`
@@ -265,16 +266,16 @@ pub(super) fn collect_plugin_prefs(
         .and_then(|v| v.get("expandMode")?.as_str().map(str::to_owned))
         .or_else(|| raw_review_panel.and_then(|r| r.get("expandMode")?.as_str().map(str::to_owned)));
     if let Some(em) = expand_mode.filter(|s| matches!(s.as_str(), "expand" | "collapse")) {
-        push("plugin.review", "panel", json!({ "expandMode": em }));
+        push("plugin.review", "panel", json::pair("expandMode", Value::String(em)));
     }
 
     // 8. `plugin.updater`: releaseNotes, autoCheck, installOnQuit, seen (never `ready`)
     if let Some(on) = read_updater_release_notes(state)? {
-        push("plugin.updater", "releaseNotes", json!({ "enabled": on }));
+        push("plugin.updater", "releaseNotes", json::pair("enabled", Value::Bool(on)));
     }
     for key in ["autoCheck", "installOnQuit"] {
         if let Some(on) = read_main_plugin_strict(state, "updater", key)?.into_option().and_then(parse_bool_or_enabled) {
-            push("plugin.updater", key, json!({ "enabled": on }));
+            push("plugin.updater", key, json::pair("enabled", Value::Bool(on)));
         }
     }
     if let Some(seen) = read_updater_seen(state)? {
@@ -417,7 +418,7 @@ fn sanitize_ssh_servers(raw: Value, notes: &mut Vec<String>) -> Option<Value> {
         let id = item.get("id").and_then(super::server::nonempty_str)?;
         let target = item.get("target").and_then(super::server::nonempty_str)?;
         let name = item["name"].as_str().unwrap_or("");
-        Some(json!({ "id": id, "target": target, "name": name }))
+        Some(json::str_obj(&[("id", id), ("target", target), ("name", name)]))
     }).collect();
     if out.len() != list.len() {
         notes.push(format!("skipped {} saved SSH hosts without an ID or target", list.len() - out.len()));
@@ -438,10 +439,10 @@ fn sanitize_wsl_servers(raw: Value) -> Option<Value> {
                 .get("id")
                 .and_then(|x| bounded_str(x, 256))
                 .map_or_else(|| format!("wsl:{distro}"), str::to_owned);
-            Some(json!({ "id": id, "distro": distro }))
+            Some(json::obj(&mut [("id", Value::String(id)), ("distro", Value::from(distro))]))
         })
         .collect();
-    (!out.is_empty()).then(|| json!({ "servers": out }))
+    (!out.is_empty()).then(|| json::pair("servers", Value::Array(out)))
 }
 
 fn sanitize_plugin_servers(v: &Value) -> Option<Value> {
@@ -463,10 +464,10 @@ fn sanitize_plugin_servers(v: &Value) -> Option<Value> {
                 let id = bounded_str(sm.get("id")?, 256)?;
                 let name = sm.get("name")?.as_str().filter(|x| x.len() <= 256)?;
                 let mut rec = Map::new();
-                rec.insert("id".into(), json!(id));
-                rec.insert("name".into(), json!(name));
+                rec.insert("id".into(), Value::from(id));
+                rec.insert("name".into(), Value::from(name));
                 if let Some(label) = sm.get("label").and_then(|x| bounded_str(x, 256)) {
-                    rec.insert("label".into(), json!(label));
+                    rec.insert("label".into(), Value::from(label));
                 }
                 if let Some(listed) = sm.get("listed").and_then(Value::as_bool) {
                     rec.insert("listed".into(), Value::Bool(listed));
@@ -474,7 +475,7 @@ fn sanitize_plugin_servers(v: &Value) -> Option<Value> {
                 Some(Value::Object(rec))
             })
             .collect();
-        out.insert(plugin_id.clone(), json!({ "order": order, "servers": servers }));
+        out.insert(plugin_id.clone(), json::obj(&mut [("order", Value::from(order)), ("servers", Value::Array(servers))]));
     }
     (!out.is_empty()).then_some(Value::Object(out))
 }
@@ -512,7 +513,7 @@ fn sanitize_site_permissions(v: &Value) -> Option<Value> {
             let origin = canonical_persistable_origin(obj.get("origin")?.as_str()?)?;
             let perm = obj.get("permission")?.as_str().filter(|p| ALLOWED_SITE_PERMISSIONS.contains(p))?;
             let setting = obj.get("setting")?.as_str().filter(|s| matches!(*s, "allow" | "block"))?;
-            Some(json!({ "origin": origin, "permission": perm, "setting": setting }))
+            Some(json::obj(&mut [("origin", Value::String(origin)), ("permission", Value::from(perm)), ("setting", Value::from(setting))]))
         })
         .collect();
     (!out.is_empty()).then_some(Value::Array(out))

@@ -72,6 +72,22 @@ export const Reasoning = Schema.Union([
 ]).annotate({ identifier: "Config.Model.Reasoning" })
 export type Reasoning = typeof Reasoning.Type
 
+export const DiscoveryFormat = Schema.Literals(["openai", "openrouter", "litellm"]).annotate({
+  identifier: "Config.Provider.DiscoveryFormat",
+  description:
+    "How to read the gateway's model list: `openai` reads model IDs, `openrouter` also limits, modalities, tool and reasoning support and prices, `litellm` reads LiteLLM's `/v1/model/info`.",
+})
+
+export class Discovery extends Schema.Class<Discovery>("Config.Provider.Discovery")({
+  format: DiscoveryFormat,
+  path: Schema.String.check(Schema.isPattern(/^\/(?![/\\])[^\\\s]*$/u))
+    .annotate({
+      description:
+        "The model list's URL path on the host of `settings.baseURL`, such as `/v1/models`. It isn't appended to the base URL's path. Defaults to the base URL's path plus `/models`, or for `litellm` that path without a trailing `/v1` plus `/v1/model/info`.",
+    })
+    .pipe(optional),
+}) {}
+
 class ModelConfig extends Schema.Class<ModelConfig>("Config.Model")({
   modelID: ID.pipe(optional),
   type: Type.pipe(optional),
@@ -121,6 +137,9 @@ export class Info extends Schema.Class<Info>("Config.Provider")({
   ...Overlays,
   identity: Schema.String.pipe(optional).annotate({
     description: "ID of an entry in `identities` whose token is sent as `Authorization: Bearer <token>`.",
+  }),
+  discovery: Discovery.pipe(optional).annotate({
+    description: "Discover the provider's models from its gateway's model list.",
   }),
   models: Schema.Record(Schema.String, ModelConfig).pipe(optional),
 }) {}

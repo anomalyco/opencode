@@ -177,14 +177,12 @@ impl Hex {
         body: &[u8],
         wait: Duration,
     ) -> Result<Value, String> {
-        let agent = net_trust::build_agent(
-            net_trust::agent_config_for(&self.base)
-                .timeout_global(Some(wait))
-                .http_status_as_error(false)
-                .build(),
-        );
-        let mut req = agent
+        let mut req = self
+            .agent
             .post(format!("{}{path}", self.base))
+            .config()
+            .timeout_global(Some(wait))
+            .build()
             .header("Authorization", &format!("Bearer {}", self.token))
             .header("Content-Type", kind);
         if let Some(s) = s {
@@ -192,7 +190,7 @@ impl Hex {
         }
         let mut resp = req.send(body).map_err(|_| NOT_RUNNING.to_owned())?;
         let status = resp.status().as_u16();
-        let v: Value = serde_json::from_str(&resp.body_mut().read_to_string().unwrap_or_default())
+        let v: Value = serde_json::from_str(&net_trust::read_body_string_lossy_limited(resp.body_mut(), net_trust::DEFAULT_BODY_LIMIT).unwrap_or_default())
             .unwrap_or(Value::Null);
         if status >= 400 {
             return Err(v["code"].as_str().unwrap_or("refused").to_owned());
@@ -264,18 +262,14 @@ impl Hex {
 
     /// The stream's events, from its start until it ends. Read them on their own thread.
     pub fn stream_events(&self, s: &Stream) -> Result<StreamEvents, String> {
-        let agent = net_trust::build_agent(
-            net_trust::agent_config_for(&self.base)
-                .timeout_connect(Some(Duration::from_secs(5)))
-                .http_status_as_error(false)
-                .build(),
-        );
-        let resp = agent
+        let req = self
+            .agent
             .get(format!("{}/streams/{}/events", self.base, s.id))
             .header("Authorization", &format!("Bearer {}", self.token))
-            .header("x-hex-stream-token", &s.owner)
-            .call()
-            .map_err(|_| NOT_RUNNING.to_owned())?;
+            .header("x-hex-stream-token", &s.owner);
+        #[cfg(not(target_arch = "wasm32"))]
+        let req = req.config().timeout_connect(Some(Duration::from_secs(5))).build();
+        let resp = req.call().map_err(|_| NOT_RUNNING.to_owned())?;
         if resp.status().as_u16() >= 400 {
             return Err(format!("events refused: {}", resp.status().as_u16()));
         }

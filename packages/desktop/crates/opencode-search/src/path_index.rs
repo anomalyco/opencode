@@ -85,6 +85,7 @@ impl PathIndex {
     pub fn from_packed(paths: Arc<PackedPaths>) -> Self {
         let mut arena = SearchArena::from_packed(Arc::clone(&paths));
         arena.prepare_first_letters(MOST);
+        arena.compact();
         Self { storage: PathStorage::Shared(paths), arena }
     }
 
@@ -237,6 +238,11 @@ impl LivePaths {
         matches!(self.state, PathsState::Building { .. })
     }
 
+    /// Whether a built index is waiting to land on the next [`Self::poll`].
+    pub fn has_ready(&self) -> bool {
+        self.is_building() && self.worker.has_ready()
+    }
+
     /// Lands a built index: true when the answers change.
     pub fn poll(&mut self) -> bool {
         let Some((generation, index)) = self.worker.take() else {
@@ -285,7 +291,7 @@ impl LivePaths {
 #[cfg(not(target_arch = "wasm32"))]
 mod worker {
     use std::panic::{AssertUnwindSafe, catch_unwind};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, TryLockError};
 
     use super::{BuildInput, PathIndex, Waker};
 
@@ -492,6 +498,23 @@ mod worker {
             }
         }
 
+        pub(super) fn has_ready(&self) -> bool {
+            let slot = match self.inner.slot.try_lock() {
+                Ok(slot) => slot,
+                Err(TryLockError::Poisoned(e)) => e.into_inner(),
+                // Contended during a brief transition (e.g. `Draining(Some(_)) -> Ready`);
+                // report ready so a wake is never missed without blocking the caller.
+                Err(TryLockError::WouldBlock) => return true,
+            };
+            matches!(
+                &*slot,
+                Slot::Active {
+                    phase: Phase::Ready(_, _) | Phase::Draining(Some(_)),
+                    ..
+                }
+            )
+        }
+
         pub(super) fn take(&mut self) -> Option<(u64, Arc<PathIndex>)> {
             match self.inner.step(SlotEvent::Take) {
                 SlotEffect::Taken(landed) => landed,
@@ -550,6 +573,10 @@ mod worker {
             if let Some(waker) = self.waker.clone() {
                 waker();
             }
+        }
+
+        pub(super) fn has_ready(&self) -> bool {
+            self.landed.is_some()
         }
 
         pub(super) fn take(&mut self) -> Option<(u64, Arc<PathIndex>)> {

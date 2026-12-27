@@ -24,6 +24,18 @@ fn has_sources(sources_enabled: bool, t: &Transcript, index: usize) -> bool {
     sources_enabled && crate::sources_chip::of(t, index).is_some()
 }
 
+fn last_run_step_has_error(before: &[Message]) -> bool {
+    for m in before.iter().rev() {
+        match m {
+            Message::Assistant(a) => return a.has_error() && !a.failure().is_some_and(|f| interrupted(&f.kind)),
+            Message::User { .. } => return false,
+            Message::Notice(n) if n.is_idle() => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
 #[inline(never)]
 pub(super) fn project_inner(
     host: &ProjectHost<'_>,
@@ -45,7 +57,9 @@ pub(super) fn project_inner(
     let turn_diffs = inp.turn_diffs();
     let mut turn_build = TurnBuild::Idle;
     // The run under way (`execution`): its first prompt and the files its steps changed.
-    let mut run = if base { run_at(t, range.start, fork_at) } else { None };
+    // Only needed when `turn_diffs` is enabled and an `Idle` notice inside `range` can flush it.
+    let track_run = turn_diffs && t.prev_idle_before(range.end).is_some_and(|i| i >= range.start);
+    let mut run = if base && track_run { run_at(t, range.start, fork_at) } else { None };
     let mut open = Open {
         turn: messages
             .get(range.start)
@@ -54,6 +68,11 @@ pub(super) fn project_inner(
         reply: None,
         last_step: None,
         aborted: false,
+        reply_emitted: false,
+        can_reply: matches!(
+            messages.get(range.start),
+            Some(Message::User { .. } | Message::Assistant(_))
+        ),
     };
     let mut at = messages[range.clone()]
         .iter()
@@ -62,10 +81,18 @@ pub(super) fn project_inner(
         .peekable();
     while let Some((mi, m)) = at.next() {
         if fork_at == Some(mi) {
-            turn_build.flush(&host.cache, t, &mut out, mi, false, detail, script_diffs, flatten_cm, turn_diffs);
+            turn_build.flush(&host.cache, t, &mut out, mi, false, detail, script_diffs, flatten_cm, turn_diffs, !open.reply_emitted);
             seal(host.sources_enabled, t, &mut out, &open, inp.hint_footer);
             out.push(RowSpec { key: super::super::fork_origin::ROW_KEY.to_owned(), content: RowContent::ForkOrigin(Run::default()), streaming: false });
-            open = Open { turn: Box::from(m.id()), first: u32::try_from(out.len()).unwrap_or(u32::MAX), reply: None, last_step: None, aborted: false };
+            open = Open {
+                turn: Box::from(m.id()),
+                first: u32::try_from(out.len()).unwrap_or(u32::MAX),
+                reply: None,
+                last_step: None,
+                aborted: false,
+                reply_emitted: false,
+                can_reply: matches!(m, Message::User { .. } | Message::Assistant(_)),
+            };
             run = None;
         }
         match m {
@@ -82,8 +109,10 @@ pub(super) fn project_inner(
                         script_diffs,
                         flatten_cm,
                         turn_diffs,
+                        false,
                     );
                 }
+                open.can_reply = true;
                 if matches!(turn_build, TurnBuild::Idle)
                     && let Some(hit) = turn_cache::prefix(
                         &host.cache,
@@ -129,7 +158,7 @@ pub(super) fn project_inner(
                 // Interrupted divider: the user stopped the turn, so the timeline confirms it
                 // whatever the setting (`timeline-next/projection.ts`'s `turnRows`).
                 if step_aborted && matches!(messages.get(mi + 1), Some(Message::Assistant(_))) {
-                    turn_build.flush(
+                    open.reply_emitted |= turn_build.flush(
                         &host.cache,
                         t,
                         &mut out,
@@ -139,9 +168,10 @@ pub(super) fn project_inner(
                         script_diffs,
                         flatten_cm,
                         turn_diffs,
+                        !open.reply_emitted,
                     );
                     out.push(RowSpec {
-                        key: format!("d-{}", a.id),
+                        key: ["d-", a.id.as_str()].concat(),
                         content: RowContent::TurnDivider(Run::default()),
                         streaming: false,
                     });
@@ -149,23 +179,38 @@ pub(super) fn project_inner(
                     open.aborted = false;
                 }
             }
-            // A run ends: with Changed files on, the files it changed list after its work.
-            Message::Notice(n) if n.kind == model::NoticeKind::Idle => {
-                match run.take().filter(|r| turn_diffs && !r.1.is_empty()) {
-                    Some((from, files)) => {
-                        turn_build.flush(
-                            &host.cache,
-                            t,
-                            &mut out,
-                            mi,
-                            false,
-                            detail,
-                            script_diffs,
-                            flatten_cm,
-                            turn_diffs,
-                        );
+            // A run ends: surface any failed-idle error that no assistant step in this run
+            // already reported (e.g. provider.no-route before creating an assistant message), and
+            // with Changed files on, list the files it changed after its work.
+            Message::Notice(n) if matches!(n.kind, model::NoticeKind::Idle(_)) => {
+                let is_failed_idle = n.idle_error().is_some_and(|e| !interrupted(&e.kind));
+                let has_idle_err = is_failed_idle && !last_run_step_has_error(&messages[..mi]);
+                let diff = run.take().filter(|r| turn_diffs && !r.1.is_empty());
+                if is_failed_idle || diff.is_some() {
+                    open.reply_emitted |= turn_build.flush(
+                        &host.cache,
+                        t,
+                        &mut out,
+                        mi,
+                        false,
+                        detail,
+                        script_diffs,
+                        flatten_cm,
+                        turn_diffs,
+                        !open.reply_emitted,
+                    );
+                    if has_idle_err {
+                        let reply_head = open.can_reply && !open.reply_emitted;
+                        open.reply_emitted |= reply_head;
                         out.push(RowSpec {
-                            key: format!("td-{}", n.id),
+                            key: ["e-", n.id.as_str()].concat(),
+                            content: RowContent::Error { message: mi, pt: 24.0, reply_head },
+                            streaming: false,
+                        });
+                    }
+                    if let Some((from, files)) = diff {
+                        out.push(RowSpec {
+                            key: ["td-", n.id.as_str()].concat(),
                             content: RowContent::TurnDiff {
                                 from: from.into_boxed_str(),
                                 detail: Box::new(TurnDiffDetail {
@@ -177,7 +222,8 @@ pub(super) fn project_inner(
                             streaming: false,
                         });
                     }
-                    None => turn_build.push_if_open(Entry::Idle),
+                } else {
+                    turn_build.push_if_open(Entry::Idle);
                 }
             }
             Message::Notice(n) if echoes_user_shell_in(t, shown, n) => {
@@ -192,7 +238,7 @@ pub(super) fn project_inner(
                     }
                     Placement::Hidden => turn_build.push_if_open(Entry::Skip),
                     _ => {
-                        turn_build.flush(
+                        open.reply_emitted |= turn_build.flush(
                             &host.cache,
                             t,
                             &mut out,
@@ -202,6 +248,7 @@ pub(super) fn project_inner(
                             script_diffs,
                             flatten_cm,
                             turn_diffs,
+                            !open.reply_emitted,
                         );
                         let pt = if crate::turn_errors::is_divider(n) {
                             0.0
@@ -209,7 +256,7 @@ pub(super) fn project_inner(
                             rhythm::NOTICE_PT
                         };
                         out.push(RowSpec {
-                            key: format!("n-{}", n.id),
+                            key: ["n-", n.id.as_str()].concat(),
                             content: RowContent::Notice {
                                 message: mi as u32,
                                 alongside: None,
@@ -230,7 +277,7 @@ pub(super) fn project_inner(
                         rhythm::NOTICE_PT
                     };
                     out.push(RowSpec {
-                        key: format!("n-{}", n.id),
+                        key: ["n-", n.id.as_str()].concat(),
                         content: RowContent::Notice {
                             message: mi as u32,
                             alongside: None,
@@ -243,7 +290,9 @@ pub(super) fn project_inner(
                 }
             }
             Message::User { id, .. } => {
-                run.get_or_insert_with(|| (id.clone(), Default::default()));
+                if track_run {
+                    run.get_or_insert_with(|| (id.clone(), Default::default()));
+                }
                 let mut end = delivery::end(
                     turn_build.prefix_range(),
                     turn_build.steps(),
@@ -268,6 +317,7 @@ pub(super) fn project_inner(
                     script_diffs,
                     flatten_cm,
                     turn_diffs,
+                    !open.reply_emitted,
                 );
                 seal(host.sources_enabled, t, &mut out, &open, inp.hint_footer);
                 let has_prior = out.has_prior();
@@ -291,6 +341,8 @@ pub(super) fn project_inner(
                     reply: None,
                     last_step: None,
                     aborted: false,
+                    reply_emitted: false,
+                    can_reply: true,
                 };
                 while at.next_if(|(i, _)| *i < end).is_some() {}
             }
@@ -305,6 +357,7 @@ pub(super) fn project_inner(
                     script_diffs,
                     flatten_cm,
                     turn_diffs,
+                    !open.reply_emitted,
                 );
                 seal(host.sources_enabled, t, &mut out, &open, inp.hint_footer);
                 open = Open {
@@ -313,6 +366,8 @@ pub(super) fn project_inner(
                     reply: None,
                     last_step: None,
                     aborted: false,
+                    reply_emitted: false,
+                    can_reply: false,
                 };
                 let gap = if out.is_empty() && !base { 8.0 } else { 16.0 };
                 out.shell_gaps.push((out.pending.len(), mi, gap));
@@ -322,7 +377,7 @@ pub(super) fn project_inner(
                 };
             }
             Message::Compaction(c) => {
-                turn_build.flush(
+                open.reply_emitted |= turn_build.flush(
                     &host.cache,
                     t,
                     &mut out,
@@ -332,6 +387,7 @@ pub(super) fn project_inner(
                     script_diffs,
                     flatten_cm,
                     turn_diffs,
+                    !open.reply_emitted,
                 );
                 for piece in crate::compaction::pieces(c) {
                     out.push(RowSpec {
@@ -372,6 +428,7 @@ pub(super) fn project_inner(
             script_diffs,
             flatten_cm,
             turn_diffs,
+            !open.reply_emitted,
         );
         seal(host.sources_enabled, t, &mut out, &open, inp.hint_footer);
         return out.finish(t);
@@ -389,6 +446,7 @@ pub(super) fn project_inner(
         script_diffs,
         flatten_cm,
         turn_diffs,
+        !open.reply_emitted,
     );
     // Background shells and subagents that came back wait, each a notice of its own, in the
     // order the server admitted them (`visibleTimelineMessages`): above the run's tail, where
@@ -418,7 +476,7 @@ pub(super) fn project_inner(
                 || host.has_host_waiting;
             let assistant_settled = !has_pending_work
                 && matches!(&messages[last], Message::Assistant(a) if {
-                    let idle_after = messages[last + 1..].iter().any(|m| matches!(m, Message::Notice(n) if n.kind == model::NoticeKind::Idle));
+                    let idle_after = messages[last + 1..].iter().any(|m| matches!(m, Message::Notice(n) if matches!(n.kind, model::NoticeKind::Idle(_))));
                     idle_after || !assistant_step_live(a, inp.executing())
                 });
             let tail_busy = inp.busy() && inp.revert.is_none() && !assistant_settled;
@@ -448,7 +506,7 @@ pub(super) fn project_inner(
             out.pending.insert(
                 at,
                 RowSpec {
-                    key: format!("tail-{}", open.turn),
+                    key: ["tail-", &open.turn].concat(),
                     content: RowContent::TurnTail {
                         reply: open.reply.map(MsgIx::get_u32),
                         anchor: last_ix.get_u32(),
@@ -497,7 +555,7 @@ pub(super) fn project_inner(
     }
     if let Some(id) = inp.queued {
         out.push(RowSpec {
-            key: format!("cmpq-{id}"),
+            key: ["cmpq-", id].concat(),
             content: RowContent::CompactionQueued(Run::default()),
             streaming: false,
         });
@@ -523,7 +581,7 @@ pub(super) fn project_inner(
             || !super::super::attachments::any(&item.id)
         {
             out.push(RowSpec {
-                key: format!("u-{}", item.id),
+                key: ["u-", item.id.as_str()].concat(),
                 content: RowContent::Pending {
                     id: item.id.clone(),
                     above,
@@ -537,7 +595,7 @@ pub(super) fn project_inner(
     }
     if !pending.is_empty() {
         out.push(RowSpec {
-            key: format!("pending-footer-{}", t.session),
+            key: ["pending-footer-", t.session.as_str()].concat(),
             content: RowContent::PendingFooter,
             streaming: false,
         });
@@ -581,7 +639,7 @@ fn seal(
     out.pending.insert(
         at,
         RowSpec {
-            key: format!("tail-{}", open.turn),
+            key: ["tail-", &open.turn].concat(),
             content: RowContent::TurnFooter {
                 reply: open.reply.map(MsgIx::get_u32),
                 anchor,

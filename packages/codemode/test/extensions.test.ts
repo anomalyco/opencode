@@ -695,7 +695,7 @@ describe("host values with overridden methods still cross as copies", () => {
         `try { sample(); return "crossed" } catch (e) { return [typeof e.message, e.message] }`,
         returning(host),
       ),
-    ).toEqual(["string", ""])
+    ).toEqual(["string", "sample produced an object that could not be read."])
     expect(counter.conversions).toBe(0)
   })
 

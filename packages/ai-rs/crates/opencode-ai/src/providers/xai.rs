@@ -30,8 +30,8 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
     let chat_api = openai_chat::api().with(|o| {
         o.request_headers = Some(Arc::new(|request: &Request| {
             let mut map = BTreeMap::new();
-            if let Some(affinity) = &request.affinity {
-                map.insert("x-grok-conv-id".into(), affinity.clone());
+            if let Some(affinity) = request.affinity.as_deref().filter(|s| !s.is_empty()) {
+                map.insert("x-grok-conv-id".into(), affinity.to_owned());
             }
             map
         }));
@@ -84,5 +84,31 @@ impl Xai {
     /// Build the xAI provider reading `XAI_API_KEY` lazily on each request.
     pub fn from_env() -> Self {
         Self::from_provider(PROVIDER.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chat_affinity_header_skips_empty_string() {
+        let model = Xai::from_env().chat("grok-3");
+        let header_fn = model
+            .api()
+            .overrides
+            .request_headers
+            .as_ref()
+            .expect("xai chat sets request_headers");
+
+        let mut req = Request::prompt(model.clone(), "hi");
+        req.affinity = Some(String::new());
+        assert!(header_fn(&req).is_empty());
+
+        req.affinity = Some("conv-1".to_owned());
+        assert_eq!(
+            header_fn(&req).get("x-grok-conv-id").map(String::as_str),
+            Some("conv-1")
+        );
     }
 }

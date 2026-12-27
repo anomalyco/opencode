@@ -1,4 +1,4 @@
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, IsTerminal, Write};
 
 use futures_util::{Stream, StreamExt};
 use opencode_api::client::Auth;
@@ -57,7 +57,7 @@ pub fn run(context: &Context, args: &ApiArgs) -> error::Result<()> {
         let mut headers = auth;
         for header in &args.header {
             let Some((name, value)) = header.split_once(':').filter(|(name, _)| !name.is_empty()) else {
-                bail!("Invalid header, expected name:value: {header}");
+                bail!("Invalid header, expected name:value");
             };
             // `headers.set`: a later value replaces an earlier one of the same name.
             let name = name.trim().to_ascii_lowercase();
@@ -69,13 +69,16 @@ pub fn run(context: &Context, args: &ApiArgs) -> error::Result<()> {
         }
         let url = opencode_api::js::join_url(&opencode_api::js::parse_url(&endpoint.url)?, &path)?;
         let location = directory(&url, &headers).map(|directory| LocationQueryInput { directory: Some(directory) });
-        wait_for_plugins(&server.client, location).await;
+        // Any endpoint can be called here, including ones that need no plugins, so a slow plugin does not block the request.
+        let _ = wait_for_plugins(&server.client, location).await;
         let response = transport
             .send(Request { method, url, headers, body: args.data.clone().map(Into::into) })
             .await
             .map_err(error::Error::msg)?;
         let status = response.status;
-        write_body(response.body, std::io::stdout().lock()).await?;
+        let stdout = std::io::stdout().lock();
+        let newline = stdout.is_terminal();
+        write_body(response.body, stdout, newline).await?;
         if !(200..300).contains(&status) {
             let text = reqwest::StatusCode::from_u16(status)
                 .ok()
@@ -102,9 +105,10 @@ fn directory(url: &url::Url, headers: &[(String, String)]) -> Option<String> {
 }
 
 /// Writes each chunk of `body` as it arrives, so a streamed response such as `/api/event` shows up
-/// before it ends. A body that does not end with a newline gets one, and a reader that closes its pipe
-/// stops the read instead of failing it.
-async fn write_body<B, S, W>(mut body: S, mut output: W) -> error::Result<()>
+/// before it ends. A missing final newline is only added for a terminal (`newline`), so output
+/// redirected to a file or pipe is written byte for byte, and a reader that closes its pipe stops the
+/// read instead of failing it.
+async fn write_body<B, S, W>(mut body: S, mut output: W, newline: bool) -> error::Result<()>
 where
     B: AsRef<[u8]>,
     S: Stream<Item = Result<B, String>> + Unpin,
@@ -124,7 +128,7 @@ where
             Ok(()) => last = Some(byte),
         }
     }
-    if open && last.is_some_and(|byte| byte != b'\n') {
+    if open && newline && last.is_some_and(|byte| byte != b'\n') {
         match output.write_all(b"\n").and_then(|()| output.flush()) {
             Err(error) if error.kind() != ErrorKind::BrokenPipe => return Err(error.into()),
             _ => {}
@@ -216,7 +220,7 @@ fn interpolate(path: &str, params: &[(String, String)]) -> error::Result<String>
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use futures_util::stream;
+    use futures_util::{FutureExt, stream};
     use tokio::sync::Notify;
 
     use super::*;
@@ -254,7 +258,7 @@ mod tests {
         let writer = output.clone();
         let bytes = output.bytes.clone();
 
-        let writing = tokio::spawn(write_body(body, writer));
+        let writing = tokio::spawn(write_body(body, writer, true));
         sender.send(Ok(b"data: first\n\n".to_vec())).unwrap();
         output.wrote.notified().await;
         assert_eq!(bytes.lock().unwrap().as_slice(), b"data: first\n\n".as_slice());
@@ -271,6 +275,13 @@ mod tests {
         assert_eq!(directory(&url("/api/skill?location%5Bdirectory%5D=%2Fquery"), &header).as_deref(), Some("/query"));
         assert_eq!(directory(&url("/api/skill"), &header).as_deref(), Some("/header dir"));
         assert_eq!(directory(&url("/api/skill"), &[]), None);
+    }
+
+    #[test]
+    fn leaves_body_unchanged_without_terminal() {
+        let mut out = Vec::new();
+        write_body(stream::iter([Ok(b"\x00\x01\xff")]), &mut out, false).now_or_never().unwrap().unwrap();
+        assert_eq!(out, b"\x00\x01\xff");
     }
 
     #[test]

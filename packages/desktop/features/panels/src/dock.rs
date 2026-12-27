@@ -4,39 +4,19 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use opencode_ui::palette::{Elevate as _, Pal};
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Cursor, Cx, Drag, El, Phase, Tx, col};
 
 use crate::SessionPane;
 use crate::host::PanelsHost;
 use crate::resize::{
-    DragAxis, DragDirection, ResizeEvent, StepOutcome, split_drag, step_resize_drag,
+    DragAxis, DragDirection, ResizeEvent, SlotPhase, StepOutcome, split_drag, step_resize_drag,
 };
+use crate::state::flight::PaneFlight;
 use crate::state::{BOTTOM_MIN_H, ResolvedEntry, ResolvedRegion, bottom_open, session_side_mut};
 use crate::tabs::session_tab_pane;
-use crate::view::{SIDE_SPRING, pane_box};
+use crate::view::{SIDE_SPRING, SLOT_EPS, apply_slot_height, pane_box};
 use crate::width::bottom_height;
-
-#[inline]
-fn stack_region_key<'a>(
-    buf: &'a mut [u8; 160],
-    overflow: &'a mut String,
-    prefix: &str,
-    id: &str,
-) -> &'a str {
-    let len = prefix.len() + id.len();
-    if let Some(dst) = buf.get_mut(..len) {
-        dst[..prefix.len()].copy_from_slice(prefix.as_bytes());
-        dst[prefix.len()..].copy_from_slice(id.as_bytes());
-        if let Ok(s) = std::str::from_utf8(dst) {
-            return s;
-        }
-    }
-    overflow.clear();
-    overflow.reserve(len);
-    overflow.push_str(prefix);
-    overflow.push_str(id);
-    overflow.as_str()
-}
 
 /// Pinned tabs always live at the side (`resolve_side_region_now`). A bottom tab must
 /// therefore be stored in that pane, or be a New tab in it. Only ask providers then;
@@ -53,7 +33,7 @@ pub fn bottom_has_candidate(host: &dyn PanelsHost) -> bool {
             let tabs = &s.tab_state.tabs;
             tabs.all
                 .iter()
-                .any(|k| session_tab_pane(tabs, k) == SessionPane::Bottom)
+                .any(|k| host.side_tab_on_active_server(k) && session_tab_pane(tabs, k) == SessionPane::Bottom)
         })
 }
 
@@ -78,12 +58,53 @@ pub fn bottom_reserve_height(host: &dyn PanelsHost, reg: Option<&ResolvedRegion>
     0.0
 }
 
+/// Whether the bottom dock is open, actively dragged, or running/starting an open or close
+/// `SIDE_SPRING` flight so `shell()` keeps `SideState::laid_w` fresh and [`bottom_dock`] keeps
+/// its height limit measured.
+pub fn bottom_dock_active(host: &dyn PanelsHost) -> bool {
+    let side = host.side();
+    let phase = side.live_size.bottom_motion.phase.get();
+    let in_flight = matches!(phase, SlotPhase::Arming(_) | SlotPhase::Flying(_));
+    if in_flight {
+        rune::Tracked::token(&side.live_size.bottom_motion.settled).record();
+    }
+    bottom_open(host)
+        || side.bottom_resize.dragging()
+        || in_flight
+        || (!host.reduced_motion()
+            && side.pane_flight.get() == PaneFlight::Owed
+            && matches!(phase, SlotPhase::Resting(h) if h > SLOT_EPS))
+}
+
+fn reset_bottom_motion(host: &dyn PanelsHost) {
+    let side = host.side_untracked();
+    side.drawn_rects.bottom.set(None);
+    let live = &side.live_size;
+    let phase = live.bottom_motion.phase.get();
+    if phase != SlotPhase::Resting(0.0) {
+        live.bottom_motion.phase.set(SlotPhase::Resting(0.0));
+        live.bottom_dock_h.snap(0.0);
+        if matches!(phase, SlotPhase::Arming(_) | SlotPhase::Flying(_)) {
+            rune::Tracked::touch(&live.bottom_motion.settled);
+        }
+    }
+}
+
 /// The tallest a drag takes the bottom pane: 70% of the main area above `window.bottom`.
+/// Reads only height (`r[3]`) so horizontal-only resizes do not rebuild `shell()` through it.
 fn bottom_pane_max<H: PanelsHost + 'static>(host: &H, cx: &Cx<H>) -> f32 {
     let h = cx
-        .layout_size("window-main")
-        .or_else(|| cx.layout_size("zoom"))
-        .map_or(820.0 / host.zoom(), |[_, h]| h);
+        .layout_with("window-main", |r| {
+            (r[3].is_finite() && r[3] >= 0.0).then_some(r[3])
+        })
+        .flatten()
+        .or_else(|| {
+            cx.layout_with("zoom", |r| {
+                (r[3].is_finite() && r[3] >= 0.0).then_some(r[3])
+            })
+            .flatten()
+        })
+        .unwrap_or_else(|| 820.0 / host.zoom());
     (h * 0.7).round()
 }
 
@@ -102,6 +123,7 @@ struct BottomDockHooks<'a> {
     build_pane_box: &'a BuildPaneBoxFn<'a>,
     wire_handle: &'a dyn Fn(El, f32, f32) -> El,
     wire_card: &'a dyn Fn(El) -> El,
+    wire_outer: &'a dyn Fn(El, f32, bool, bool) -> El,
 }
 
 #[inline(never)]
@@ -113,10 +135,14 @@ fn bottom_dock_inner(
     hooks: &BottomDockHooks<'_>,
 ) -> Option<El> {
     if host.active_session_id().is_none() || host.settings_open() {
+        reset_bottom_motion(host);
         return None;
     }
 
-    let reg = reg?;
+    let Some(reg) = reg else {
+        reset_bottom_motion(host);
+        return None;
+    };
     let entries = reg.pane_entries(SessionPane::Bottom);
     let side = host.side();
     let has_adding = side
@@ -124,11 +150,17 @@ fn bottom_dock_inner(
         .iter()
         .any(|n| n.session_id == reg.session_id && n.pane == SessionPane::Bottom);
     if entries.is_empty() && !has_adding {
+        reset_bottom_motion(host);
         return None;
     }
     let open = bottom_open(host);
     let h = bottom_height(host);
-    let max_h = (hooks.max_h)();
+    // Skip the layout read once the dock is completely closed and settled; reopening reads it fresh.
+    let max_h = if bottom_dock_active(host) {
+        (hooks.max_h)()
+    } else {
+        h.max(BOTTOM_MIN_H)
+    };
     let pane_w = side.laid_w.get() - host.sidebar_shown_w() - 16.0;
     let compact = crate::width::active_compact_in_pane(host, SessionPane::Bottom);
     let compact_key = compact
@@ -288,33 +320,28 @@ fn bottom_dock_inner(
         ),
         eh.finish(),
     );
-    let (mut body_key_buf, mut body_key_owned) = ([0u8; 160], String::new());
-    let body_key = stack_region_key(
-        &mut body_key_buf,
-        &mut body_key_owned,
-        "bottom-body-",
-        &reg.view_session,
-    );
-    let body = rune::region_with(body_key, body_inputs, || {
-        let mut frame = col().key("bottom-body").w_full().grow(1.0).min_h(0.0);
-        frame = match bottom_corners {
-            Some([br, bl]) => frame.clip_corners([10.0, 10.0, br, bl]),
-            None => frame.clip_rounded(10.0),
-        };
-        // The dock spans the window past the sidebar, 8 in from each side.
-        let inner = frame.child(
-            (hooks.build_pane_box)(
-                reg,
-                (body_w, body_h),
-                pose_owner,
-                held,
-                compact_key,
-                (false, open, false, unlisted),
-            )
-            .grow(1.0)
-            .min_h(0.0),
-        );
-        col().w_full().grow(1.0).min_h(0.0).child(inner)
+    let body = with_prefixed_key("bottom-body-", &reg.view_session, |body_key| {
+        rune::region_with(body_key, body_inputs, || {
+            let mut frame = col().key("bottom-body").w_full().grow(1.0).min_h(0.0);
+            frame = match bottom_corners {
+                Some([br, bl]) => frame.clip_corners([10.0, 10.0, br, bl]),
+                None => frame.clip_rounded(10.0),
+            };
+            // The dock spans the window past the sidebar, 8 in from each side.
+            let inner = frame.child(
+                (hooks.build_pane_box)(
+                    reg,
+                    (body_w, body_h),
+                    pose_owner,
+                    held,
+                    compact_key,
+                    (false, open, false, unlisted),
+                )
+                .grow(1.0)
+                .min_h(0.0),
+            );
+            col().w_full().grow(1.0).min_h(0.0).child(inner)
+        })
     });
     let handle = (hooks.wire_handle)(
         rune::el()
@@ -349,22 +376,25 @@ fn bottom_dock_inner(
     // height flies shut and open on the side region's spring. Keeping the height wrapper outside
     // `region_with("bottom-body", ...)` and binding `live_height` during active drags tracks the
     // pointer at 1 px via in-place Taffy relayout with 0 view rebuilds.
-    let mut outer = col()
+    let outer = col()
         .key("bottom-dock")
         .w_full()
-        .h(if open { h + 16.0 } else { 0.0 })
         .clip_soft(0.0)
-        .motion(SIDE_SPRING)
+        .motion(if opencode_ui::style::settled_software() {
+            rune::Spring::NONE
+        } else {
+            SIDE_SPRING
+        })
         .pl(8.0)
         .pr(8.0)
         .child(col().w_full().pb(8.0).child(handle).child(card));
-    if open && resizing_h {
-        side.live_size.bottom_dock_h.snap(h + 16.0);
-        outer = outer.live_height(&side.live_size.bottom_dock_h);
-    }
+    let target_h = if open { h + 16.0 } else { 0.0 };
+    let animate = side.pane_flight.get() == PaneFlight::Owed;
+    let outer = (hooks.wire_outer)(outer, target_h, animate, open && resizing_h);
     Some(if open {
         outer
     } else {
+        host.side_untracked().drawn_rects.bottom.set(None);
         outer.inert().a11y_hidden()
     })
 }
@@ -409,10 +439,23 @@ pub fn bottom_dock<H: PanelsHost + 'static>(
             },
             wire_card: &|card| {
                 card.on_drawn_layout_tx(|s: &mut H, r, tx: &mut Tx| {
-                    s.side_untracked().drawn_rects.bottom.set(Some(r));
+                    let open = bottom_open(s);
+                    s.side_untracked().drawn_rects.bottom.set(open.then_some(r));
                     tx.live_only();
                 })
                 .on_press(|s: &mut H| focus_bottom_pane(s))
+            },
+            wire_outer: &|outer, target, animate, dragging| {
+                let live = &host.side().live_size;
+                apply_slot_height(
+                    host,
+                    outer,
+                    &live.bottom_dock_h,
+                    &live.bottom_motion,
+                    target,
+                    animate,
+                    dragging,
+                )
             },
         },
     )

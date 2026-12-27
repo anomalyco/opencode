@@ -1,18 +1,29 @@
 //! Desktop JS server sources adapter over `opencode_plugin_runtime::server_sources`: persists
 //! inventories via `crate::storage` and dispatches `connect`/`reconnect`/`remove` callbacks.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use opencode_plugin_runtime::js::{Data, JsError, JsFn, JsResult, Val};
 use opencode_plugin_runtime::server_sources::{Registry, ServerRec};
 use opencode_plugin_spec::ServerEntry;
 use rune::Tx;
-use rune_psychoscript::Script;
+use opencode_plugin_runtime::machines::LiveVm;
 
 use crate::App;
 
 thread_local! {
     static REGISTRY: RefCell<Registry> = RefCell::default();
+    static CACHED_VERSION: Cell<Option<u64>> = const { Cell::new(None) };
+    /// Whether `Registry::ensure_known` has already loaded persisted inventories into `REGISTRY`.
+    static KNOWN_LOADED: Cell<bool> = const { Cell::new(false) };
+}
+
+fn with_registry_mut<R>(f: impl FnOnce(&mut Registry) -> R) -> R {
+    CACHED_VERSION.set(None);
+    let out = REGISTRY.with_borrow_mut(f);
+    CACHED_VERSION.set(None);
+    out
 }
 
 #[derive(Clone)]
@@ -46,13 +57,13 @@ fn load_stored() -> Option<serde_json::Value> {
 
 /// `AddServerSource`: source `source` of plugin `plugin`, in `order`, nothing listed yet.
 pub fn add(plugin: &str, source: &str, order: i64) {
-    REGISTRY.with_borrow_mut(|r| r.add(plugin, source, order));
+    with_registry_mut(|r| r.add(plugin, source, order));
     crate::plugin_host::bump();
 }
 
 /// `ServerSource.SetEntries`.
 pub fn set_entries(plugin: &str, source: &str, entries: Vec<ServerEntry>, ready: bool) {
-    let save = REGISTRY.with_borrow_mut(|r| r.set_entries(plugin, source, entries, ready, load_stored));
+    let save = with_registry_mut(|r| r.set_entries(plugin, source, entries, ready, load_stored));
     if let Some(value) = save {
         crate::storage::set_json("opencode.global.dat", "plugin.servers", &value);
     }
@@ -62,7 +73,25 @@ pub fn set_entries(plugin: &str, source: &str, entries: Vec<ServerEntry>, ready:
 /// Every listed server as `(plugin, source order, record)`: a plugin with a complete list lists
 /// its sources' servers; one without lists what it has so far, else its last launch's, stopped.
 pub fn all() -> Vec<(String, i64, ServerRec)> {
-    REGISTRY.with_borrow_mut(|r| r.all(load_stored))
+    // `Registry::all` only mutates on the first call when loading persisted inventories; once
+    // loaded, keep `CACHED_VERSION` intact.
+    if KNOWN_LOADED.get() {
+        return REGISTRY.with_borrow_mut(|r| r.all(load_stored));
+    }
+    let out = with_registry_mut(|r| r.all(load_stored));
+    KNOWN_LOADED.set(true);
+    out
+}
+
+/// Returns the first non-`Ready` server record whose `<plugin>:<id>` key equals `server_key` at
+/// the lowest source `order` (matching a stable sort by `order`), borrowing `REGISTRY` directly
+/// without allocating on a miss or clearing `CACHED_VERSION` once persisted inventories are loaded.
+pub(super) fn find_non_ready(server_key: &str) -> Option<ServerRec> {
+    if !KNOWN_LOADED.get() {
+        with_registry_mut(|r| r.ensure_loaded(load_stored));
+        KNOWN_LOADED.set(true);
+    }
+    REGISTRY.with_borrow(|r| r.find_non_ready(server_key))
 }
 
 /// Keys (`<plugin>:<id>`) of servers whose source may still list them: those of sources whose
@@ -73,24 +102,29 @@ pub fn pending_sources() -> Vec<(String, String)> {
 
 /// A hash of every source's list and display order, for `Servers.Changed` and Home sync.
 pub fn version() -> u64 {
-    REGISTRY.with_borrow(Registry::version)
+    if let Some(version) = CACHED_VERSION.get() {
+        return version;
+    }
+    let version = REGISTRY.with_borrow(Registry::version);
+    CACHED_VERSION.set(Some(version));
+    version
 }
 
 /// `ServerSource.Withdraw`: forgets source `source` of plugin `plugin` and what it listed.
 pub fn withdraw(plugin: &str, source: &str) {
-    REGISTRY.with_borrow_mut(|r| r.withdraw(plugin, source));
+    with_registry_mut(|r| r.withdraw(plugin, source));
     crate::plugin_host::bump();
 }
 
 /// Forgets what plugin `plugin`'s sources listed; its last complete list stays, stopped.
 pub fn forget(plugin: &str) {
-    REGISTRY.with_borrow_mut(|r| r.forget(plugin));
+    with_registry_mut(|r| r.forget(plugin));
     crate::plugin_host::bump();
 }
 
 /// Whether plugin `plugin`'s servers were listed at the last run, so their rows show before it starts.
 pub fn remembers(plugin: &str) -> bool {
-    REGISTRY.with_borrow_mut(|r| r.remembers(plugin, load_stored))
+    with_registry_mut(|r| r.remembers(plugin, load_stored))
 }
 
 /// What a source function's task answers with: true when it returned/resolved to `true`.
@@ -111,11 +145,15 @@ pub fn call(app: &mut App, key: &str, name: &str, settle: Option<Settle>, tx: &m
             crate::plugin_host::ensure_plugin_running(app, &plugin);
         }
     }
-    let window = app.plugins.running().find_map(|(i, pl)| (pl.manifest.id == plugin).then(|| source_fn(&pl.half, &rec.source, name).map(|f| (i, f))).flatten());
+    let window = app.plugins.running().find_map(|(i, pl)| {
+        (pl.manifest.id == plugin && pl.script().is_some())
+            .then(|| source_fn(&pl.half, &rec.source, name).map(|f| (i, f)))
+            .flatten()
+    });
     if let Some((i, f)) = window {
         crate::plugin_host::dormant::note_in_use(app, &plugin);
-        if let Some(script) = app.plugins.list[i].script() {
-            super::cx::enter(app, || run(script, &f, &rec.id, settle, tx));
+        if let (Some(eng), Some(script)) = (crate::plugin_host::runtime::engine::ready(app), app.plugins.list[i].script()) {
+            super::cx::enter(app, || (eng.run_server_source)(script, &f, &rec.id, settle, tx));
         }
         super::requests::carry_out(app, tx);
         return true;
@@ -126,19 +164,44 @@ pub fn call(app: &mut App, key: &str, name: &str, settle: Option<Settle>, tx: &m
             return None;
         }
         let f = source_fn(&a.half, &rec.source, name)?;
-        super::cx::enter(app, || run(&a.script, &f, &rec.id, settle.take(), tx));
+        if let Some(eng) = crate::plugin_host::runtime::engine::ready(app) {
+            super::cx::enter(app, || (eng.run_server_source)(&*a.script, &f, &rec.id, settle.take(), tx));
+        }
         Some(())
     });
     super::requests::carry_out(app, tx);
     !ran.is_empty()
 }
 
+/// Ensures a `Settle` callback runs at most once and settles `false` if dropped unsettled.
+struct SettleOnDrop(Option<Settle>);
+
+impl SettleOnDrop {
+    fn finish(guard: &RefCell<Self>, ok: bool) {
+        let settle = guard.borrow_mut().0.take();
+        if let Some(settle) = settle {
+            settle(ok);
+        }
+    }
+}
+
+impl Drop for SettleOnDrop {
+    fn drop(&mut self) {
+        if let Some(settle) = self.0.take() {
+            settle(false);
+        }
+    }
+}
+
 /// Spawns `f(id)`; with `settle`, catches throws and awaits Promises, telling it what came back.
-fn run(script: &Script, f: &JsFn, id: &str, settle: Option<Settle>, tx: &mut Tx) {
+pub(in crate::plugin_host) fn run_impl(script: &dyn LiveVm, f: &JsFn, id: &str, settle: Option<Settle>, tx: &mut Tx) {
+    let Some(script) = crate::plugin_host::runtime::engine::as_script(script) else { return };
     let Some(settle) = settle else {
         script.spawn_fn(f, &[Data::String(id.to_owned())], Some(tx)).ok();
         return;
     };
+    let guard = Rc::new(RefCell::new(SettleOnDrop(Some(settle))));
+    let cb_guard = Rc::clone(&guard);
     let wrapped = script.with_ctx(|ctx| -> JsResult<(JsFn, JsFn)> {
         let wrapper = match ctx.get_user_data::<SourceRunner>() {
             Some(r) => r.0,
@@ -150,20 +213,24 @@ fn run(script: &Script, f: &JsFn, id: &str, settle: Option<Settle>, tx: &mut Tx)
             }
         };
         let done_val = ctx.new_once_local_fn("server_source.done", move |_, args| {
-            settle(args.get(0).as_bool().unwrap_or(false));
+            SettleOnDrop::finish(&cb_guard, args.get(0).as_bool().unwrap_or(false));
             Ok(Val::UNDEFINED)
         });
         let done = JsFn::pin(ctx, done_val).ok_or_else(|| JsError::runtime("server_source: failed to pin done callback"))?;
         Ok((wrapper, done))
     });
-    if let Some(Ok((wrapper, done))) = wrapped {
-        script
+    let spawned = match wrapped {
+        Some(Ok((wrapper, done))) => script
             .spawn_fn_with(
                 &wrapper,
-                |ctx| vec![f.val(ctx), ctx.new_str(id), done.val(ctx)],
+                |ctx| [f.val(ctx), ctx.new_str(id), done.val(ctx)],
                 Some(tx),
             )
-            .ok();
+            .is_ok(),
+        _ => false,
+    };
+    if !spawned {
+        SettleOnDrop::finish(&guard, false);
     }
 }
 

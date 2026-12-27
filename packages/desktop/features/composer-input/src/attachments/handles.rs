@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Sender;
 
+use opencode_kit::async_task::spawn_async;
 use opencode_kit::client::Server;
 use opencode_kit::model::Attachment;
 use opencode_kit::servers::ServerKey;
@@ -19,8 +20,10 @@ use rune::machine::Attempt;
 use session_view::composer::attachments::audio;
 
 use super::transfer::{
-    PreparedUpload, UploadSource, attach_path, execute_upload, fail_prepared_upload, prepare_upload,
+    PreparedUpload, UploadSource, execute_upload, fail_prepared_upload, prepare_upload,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use super::transfer::attach_path;
 use super::{
     AttachmentsHost, Copied, FailKind, Failed, MAX_BYTES, mime_for, native_mime, native_mime_for,
 };
@@ -167,7 +170,7 @@ fn canonical_native_mime(raw: &str) -> Option<&'static str> {
 fn native_mime_for_handle(
     name: &str,
     handle: &rune::FileHandle,
-    input: session_view::pickers::AttachmentInput,
+    input: opencode_kit::model::AttachmentInput,
 ) -> Option<&'static str> {
     if let Some(mime) = native_mime_for(Path::new(name), input) {
         return Some(mime);
@@ -293,14 +296,15 @@ impl Drop for PendingReadGuard {
     }
 }
 
-/// Attaches a multi-select batch of picked [`rune::FileHandle`]s, preserving desktop fast paths
-/// for path-backed handles and executing all pathless handles (inline and uploaded) sequentially
-/// in one worker so mixed selections complete in strict selection order.
-pub(crate) fn attach_handles(host: &mut dyn AttachmentsHost, handles: Vec<rune::FileHandle>) {
+/// Attaches a multi-select batch of picked or dropped [`rune::FileHandle`]s, preserving desktop
+/// fast paths for path-backed handles and executing all pathless handles (inline and uploaded)
+/// sequentially in one worker so mixed selections complete in strict selection order.
+pub fn attach_handles(host: &mut dyn AttachmentsHost, handles: Vec<rune::FileHandle>) {
     let input = host.attachment_input();
     let live_server = host.live_server();
     let mut jobs = Vec::new();
     for handle in handles {
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(path) = handle.path() {
             attach_path(host, path);
             continue;
@@ -373,13 +377,13 @@ fn spawn_handle_batch(
         (a.runner.uploads_tx.clone(), a.store.waker.clone())
     };
     let remaining_ids = all_read_ids.clone();
-    let spawned = rune::task::spawn("attachment-read", move || {
+    let spawned = spawn_async("attachment-read", async move {
         let mut guard = PendingReadGuard::new(remaining_ids, pending_attempts, out, wake);
         for job in jobs {
             match job {
                 PickedJob::InlineCandidate { read_id, handle, name, mime, fallback_attempt } => {
                     guard.send(Copied::HandlePhase(read_id, PendingHandlePhase::Reading));
-                    match handle.read_range_bytes(0, MAX_BYTES + 1) {
+                    match handle.read_range(0, MAX_BYTES + 1).await {
                         Ok(bytes) => {
                             let inline_ok = bytes.len() <= MAX_BYTES
                                 && (!mime.starts_with("audio/") || audio::has_magic(mime, &bytes));
@@ -442,7 +446,7 @@ fn spawn_handle_batch(
                                     stop,
                                     tag,
                                 };
-                                execute_upload(server, &directory, prepared, &guard.out, &guard.wake);
+                                execute_upload(server, &directory, prepared, guard.out.clone(), guard.wake.clone()).await;
                                 guard.mark_attempt_done(fallback_attempt);
                                 guard.settle_one(read_id, Copied::BatchSettled(vec![read_id]));
                             } else {
@@ -465,7 +469,7 @@ fn spawn_handle_batch(
                     let attempt = prepared.attempt;
                     if let Some(ref server) = live_server {
                         guard.send(Copied::HandlePhase(read_id, PendingHandlePhase::Uploading));
-                        execute_upload(server, &directory, prepared, &guard.out, &guard.wake);
+                        execute_upload(server, &directory, prepared, guard.out.clone(), guard.wake.clone()).await;
                         guard.mark_attempt_done(attempt);
                         guard.settle_one(read_id, Copied::BatchSettled(vec![read_id]));
                     } else {

@@ -39,10 +39,12 @@ export const OpenAIContextCapsPlugin = define({
           const codex = openai && (signedIn || /^gpt-\d+(?:\.\d+)?-(sol|terra)\b/.test(id))
           const input = codex ? cap(id) : standardInput(model)
           if (!input || SessionCompaction.inputWindow(model.limit) <= input) continue
-          models.update(item.provider.id, model.id, (draft) => {
-            const context = Math.min(draft.limit.context || Infinity, input + draft.limit.output)
-            draft.limit = { ...draft.limit, input, context }
-          })
+          // Mutate via get() instead of list() or update() so untouched models across active providers stay uncloned
+          // and models removed by earlier transforms are not recreated as default stubs.
+          const draft = models.get(item.provider.id, model.id)
+          if (!draft) continue
+          const context = Math.min(draft.limit.context || Infinity, input + draft.limit.output)
+          draft.limit = { ...draft.limit, input, context }
         }
       }
     })

@@ -1140,6 +1140,24 @@ describe("ModelResolver", () => {
     }),
   )
 
+  it.effect("keeps Vertex's connection settings out of a canonical google-vertex provider's other packages", () =>
+    Effect.gen(function* () {
+      const resolved = yield* ModelResolver.fromCatalogModel(
+        model("@opencode/ai/providers/anthropic", {
+          providerID: Provider.ID.make("model-garden"),
+          canonical: Provider.ID.googleVertex,
+          settings: { baseURL: "https://proxy.example.com/v1", project: "my-project", location: "global" },
+          body: {},
+        }),
+        Credential.Key.make({ type: "key", key: "secret" }),
+      )
+      const prepared = yield* compileRequest(ai.request({ model: resolved, prompt: "Hello" }))
+
+      expect(prepared.body).not.toHaveProperty("location")
+      expect(prepared.body).not.toHaveProperty("project")
+    }),
+  )
+
   it.effect("maps a v1 config's AI SDK option names onto the native API's typed options", () =>
     Effect.gen(function* () {
       const body = (packageName: string, modelID: string, settings: Info["settings"]) =>

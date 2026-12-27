@@ -189,6 +189,13 @@ pub enum HistoryEffect {
 /// The first history page's size: the latest page and it make Desktop's first 80.
 const FIRST: usize = 80 - LATEST;
 
+/// Result of stepping one session's [`History`], leaving unchanged entries untouched without cloning.
+enum Transition {
+    Keep,
+    Replace(History),
+    Remove,
+}
+
 impl History {
     /// The pagination cursor currently held by this history state, if any.
     pub fn cursor(&self) -> Option<&str> {
@@ -203,30 +210,41 @@ impl History {
     }
 
     pub fn step(state: Option<&History>, seq: &mut Seq, event: HistoryEvent<'_>) -> (Option<History>, Effects<HistoryEffect>) {
+        let (transition, effects) = Self::step_transition(state, seq, event);
+        let next = match transition {
+            Transition::Keep => state.cloned(),
+            Transition::Replace(next) => Some(next),
+            Transition::Remove => None,
+        };
+        (next, effects)
+    }
+
+    fn step_transition(state: Option<&History>, seq: &mut Seq, event: HistoryEvent<'_>) -> (Transition, Effects<HistoryEffect>) {
         use HistoryEffect::*;
-        let keep = || state.cloned();
+        use Transition::{Keep, Remove, Replace};
         match (state, event) {
-            (_, HistoryEvent::Replaced { cursor }) => (Some(cursor.map_or(History::Exhausted, |cursor| History::Idle { cursor, oldest: None })), Effects::none()),
+            (_, HistoryEvent::Replaced { cursor }) => (Replace(cursor.map_or(History::Exhausted, |cursor| History::Idle { cursor, oldest: None })), Effects::none()),
             (_, HistoryEvent::ReplacedFailed { cursor, now }) => (
-                Some(History::Failed { cursor, oldest: None, until: now + COOLDOWN }),
+                Replace(History::Failed { cursor, oldest: None, until: now + COOLDOWN }),
                 Effects::two(Repaint, WakeAfter(COOLDOWN)),
             ),
-            (Some(current), HistoryEvent::InvalidCursor { sent, exhaust }) if current.cursor() == Some(sent) => {
-                (exhaust.then_some(History::Exhausted), Effects::one(Repaint))
-            }
+            (Some(current), HistoryEvent::InvalidCursor { sent, exhaust }) if current.cursor() == Some(sent) => (
+                if exhaust { Replace(History::Exhausted) } else { Remove },
+                Effects::one(Repaint),
+            ),
             (None, HistoryEvent::Latest { key, cursor: Some(cursor), oldest, now }) => (
-                Some(History::Expanding { due: now + EXPAND_AFTER, key, cursor: cursor.to_owned(), oldest }),
+                Replace(History::Expanding { due: now + EXPAND_AFTER, key, cursor: cursor.to_owned(), oldest }),
                 Effects::one(WakeAfter(EXPAND_AFTER)),
             ),
-            (None, HistoryEvent::Latest { cursor: None, .. }) => (Some(History::Exhausted), Effects::none()),
+            (None, HistoryEvent::Latest { cursor: None, .. }) => (Replace(History::Exhausted), Effects::none()),
             (Some(History::Expanding { due, key, cursor, oldest }), HistoryEvent::Tick { now }) => {
                 if *due <= now {
                     (
-                        Some(History::Filling { cursor: cursor.clone(), oldest: oldest.clone(), attempt: seq.next(), at: now }),
+                        Replace(History::Filling { cursor: cursor.clone(), oldest: oldest.clone(), attempt: seq.next(), at: now }),
                         Effects::two(Read { key: Some(key.clone()), cursor: cursor.clone(), limit: FIRST }, WakeAfter(LOAD_TIMEOUT)),
                     )
                 } else {
-                    (keep(), Effects::one(WakeAfter(due.saturating_duration_since(now))))
+                    (Keep, Effects::one(WakeAfter(due.saturating_duration_since(now))))
                 }
             }
             (Some(History::Filling { cursor: expected, oldest: prev, .. }), HistoryEvent::Landed { sent, cursor, oldest, added, gap_open, now }) if sent == expected => {
@@ -238,75 +256,75 @@ impl History {
                     );
                     effects.push(Settle);
                     (
-                        Some(History::Filling { cursor: next_cursor, oldest: next_oldest, attempt: seq.next(), at: now }),
+                        Replace(History::Filling { cursor: next_cursor, oldest: next_oldest, attempt: seq.next(), at: now }),
                         effects,
                     )
                 } else {
-                    (Some(next_state), Effects::one(Settle))
+                    (Replace(next_state), Effects::one(Settle))
                 }
             }
             (Some(History::Filling { cursor: expected, oldest, .. }), HistoryEvent::Failed { sent, now }) if sent == expected => (
-                Some(History::Failed { cursor: expected.clone(), oldest: oldest.clone(), until: now + COOLDOWN }),
+                Replace(History::Failed { cursor: expected.clone(), oldest: oldest.clone(), until: now + COOLDOWN }),
                 Effects::two(Repaint, WakeAfter(COOLDOWN)),
             ),
             (Some(History::Filling { cursor: expected, oldest, .. }), HistoryEvent::Discarded { sent, now }) if sent == expected => (
-                Some(History::Filling { cursor: expected.clone(), oldest: oldest.clone(), attempt: seq.next(), at: now }),
+                Replace(History::Filling { cursor: expected.clone(), oldest: oldest.clone(), attempt: seq.next(), at: now }),
                 Effects::two(Read { key: None, cursor: expected.clone(), limit: FIRST }, WakeAfter(LOAD_TIMEOUT)),
             ),
             (Some(History::Filling { cursor, oldest, at, .. }), HistoryEvent::Tick { now }) => {
                 let waited = now.saturating_duration_since(*at);
                 if waited >= LOAD_TIMEOUT {
                     (
-                        Some(History::Failed { cursor: cursor.clone(), oldest: oldest.clone(), until: now + COOLDOWN }),
+                        Replace(History::Failed { cursor: cursor.clone(), oldest: oldest.clone(), until: now + COOLDOWN }),
                         Effects::two(Repaint, WakeAfter(COOLDOWN)),
                     )
                 } else {
-                    (keep(), Effects::one(WakeAfter(LOAD_TIMEOUT - waited)))
+                    (Keep, Effects::one(WakeAfter(LOAD_TIMEOUT - waited)))
                 }
             }
             (Some(History::Idle { cursor, oldest }), HistoryEvent::NearTop { now }) => (
-                Some(History::Loading { cursor: cursor.clone(), oldest: oldest.clone(), attempt: seq.next(), at: now, slow: false }),
+                Replace(History::Loading { cursor: cursor.clone(), oldest: oldest.clone(), attempt: seq.next(), at: now, slow: false }),
                 Effects::two(Read { key: None, cursor: cursor.clone(), limit: OLDER }, WakeAfter(HOLD)),
             ),
             (Some(History::Failed { cursor, oldest, until }), HistoryEvent::NearTop { now }) => {
                 if *until <= now {
                     (
-                        Some(History::Loading { cursor: cursor.clone(), oldest: oldest.clone(), attempt: seq.next(), at: now, slow: false }),
+                        Replace(History::Loading { cursor: cursor.clone(), oldest: oldest.clone(), attempt: seq.next(), at: now, slow: false }),
                         Effects::two(Read { key: None, cursor: cursor.clone(), limit: OLDER }, WakeAfter(HOLD)),
                     )
                 } else {
-                    (keep(), Effects::one(WakeAfter(until.saturating_duration_since(now))))
+                    (Keep, Effects::one(WakeAfter(until.saturating_duration_since(now))))
                 }
             }
             (Some(History::Loading { cursor: expected, oldest: prev, .. }), HistoryEvent::Landed { sent, cursor, oldest, added, .. }) if sent == expected => {
-                (Some(above(expected, prev.as_ref(), cursor, oldest, added)), Effects::one(Repaint))
+                (Replace(above(expected, prev.as_ref(), cursor, oldest, added)), Effects::one(Repaint))
             }
             (Some(History::Loading { cursor: expected, oldest, .. }), HistoryEvent::Failed { sent, now }) if sent == expected => (
-                Some(History::Failed { cursor: expected.clone(), oldest: oldest.clone(), until: now + COOLDOWN }),
+                Replace(History::Failed { cursor: expected.clone(), oldest: oldest.clone(), until: now + COOLDOWN }),
                 Effects::two(Repaint, WakeAfter(COOLDOWN)),
             ),
             (Some(History::Loading { cursor: expected, oldest, .. }), HistoryEvent::Discarded { sent, .. }) if sent == expected => (
-                Some(History::Idle { cursor: expected.clone(), oldest: oldest.clone() }),
+                Replace(History::Idle { cursor: expected.clone(), oldest: oldest.clone() }),
                 Effects::one(Repaint),
             ),
             (Some(History::Loading { cursor, oldest, attempt, at, slow }), HistoryEvent::Tick { now }) => {
                 let waited = now.saturating_duration_since(*at);
                 if waited >= LOAD_TIMEOUT {
                     return (
-                        Some(History::Failed { cursor: cursor.clone(), oldest: oldest.clone(), until: now + COOLDOWN }),
+                        Replace(History::Failed { cursor: cursor.clone(), oldest: oldest.clone(), until: now + COOLDOWN }),
                         Effects::two(Repaint, WakeAfter(COOLDOWN)),
                     );
                 }
                 if !slow && waited >= HOLD {
                     return (
-                        Some(History::Loading { cursor: cursor.clone(), oldest: oldest.clone(), attempt: *attempt, at: *at, slow: true }),
+                        Replace(History::Loading { cursor: cursor.clone(), oldest: oldest.clone(), attempt: *attempt, at: *at, slow: true }),
                         Effects::two(Repaint, WakeAfter(LOAD_TIMEOUT - waited)),
                     );
                 }
                 let rem = if *slow { LOAD_TIMEOUT - waited } else { HOLD - waited };
-                (keep(), Effects::one(WakeAfter(rem)))
+                (Keep, Effects::one(WakeAfter(rem)))
             }
-            _ => (keep(), Effects::none()),
+            _ => (Keep, Effects::none()),
         }
     }
 }
@@ -406,10 +424,11 @@ impl Histories {
         if let Some(sessions) = self.map.get_mut(server)
             && let Some(cur) = sessions.get_mut(id)
         {
-            let (next, effects) = History::step(Some(&*cur), &mut self.seq, event);
+            let (next, effects) = History::step_transition(Some(&*cur), &mut self.seq, event);
             match next {
-                Some(next) => *cur = next,
-                None => {
+                Transition::Keep => {}
+                Transition::Replace(next) => *cur = next,
+                Transition::Remove => {
                     sessions.remove(id);
                     if sessions.is_empty() {
                         self.map.remove(server);
@@ -418,8 +437,8 @@ impl Histories {
             }
             return effects;
         }
-        let (next, effects) = History::step(None, &mut self.seq, event);
-        if let Some(next) = next {
+        let (next, effects) = History::step_transition(None, &mut self.seq, event);
+        if let Transition::Replace(next) = next {
             match self.map.get_mut(server) {
                 Some(sessions) => {
                     sessions.insert(id.to_owned(), next);

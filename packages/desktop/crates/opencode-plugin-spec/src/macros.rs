@@ -27,6 +27,10 @@ macro_rules! impl_record {
             const FIELDS: &'static [&'static str] = &[$($field),*];
             const CALLBACKS: &'static [&'static str] = &[$($callback),*];
             const HANDLES: &'static [&'static str] = &[$($handle),*];
+
+            fn knows(key: &str) -> bool {
+                $crate::knows_record_key(::core::concat!($($field, "\0",)* $($handle, "\0",)*), Self::CALLBACKS, key)
+            }
         }
     };
 }
@@ -62,23 +66,18 @@ macro_rules! string_enum {
         impl $name {
             /// Every value, in contract order.
             pub const ALL: &'static [$name] = &[$name::$first, $($name::$variant),*];
+            const __VALUES: &str = ::core::concat!($first_value, $(", ", $value),*);
+            const __ENDS: [u16; $name::ALL.len()] = $crate::string_enum_ends(&[$first_value, $($value),*]);
 
             /// The contract's string.
             pub fn as_str(self) -> &'static str {
-                match self {
-                    $name::$first => $first_value,
-                    $($name::$variant => $value,)*
-                }
+                $crate::string_enum_str(Self::__VALUES, &Self::__ENDS, self as usize)
             }
 
             /// The value for a contract string.
             #[allow(clippy::should_implement_trait)]
             pub fn parse(s: &str) -> Option<Self> {
-                match s {
-                    $first_value => Some($name::$first),
-                    $($value => Some($name::$variant),)*
-                    _ => None,
-                }
+                $crate::parse_string_enum(Self::__VALUES, &Self::__ENDS, s).and_then(|i| Self::ALL.get(i).copied())
             }
         }
 
@@ -95,12 +94,10 @@ macro_rules! string_enum {
         }
 
         impl<'de> ::serde::Deserialize<'de> for $name {
+            #[inline]
             fn deserialize<D: ::serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                let s = <::std::borrow::Cow<'de, str> as ::serde::Deserialize>::deserialize(deserializer)?;
-                $name::parse(&s).ok_or_else(|| {
-                    let expected: Vec<&str> = $name::ALL.iter().map(|v| v.as_str()).collect();
-                    ::serde::de::Error::custom(format_args!("unknown {} `{}`, expected one of: {}", stringify!($name), s, expected.join(", ")))
-                })
+                let idx = $crate::deserialize_string_enum(deserializer, stringify!($name), $name::__VALUES, &$name::__ENDS)?;
+                Ok($name::ALL[idx])
             }
         }
     };

@@ -87,6 +87,33 @@ impl<S> Clone for Schedule<S> {
     }
 }
 
+#[cold]
+#[inline(never)]
+fn panic_unresolved_run() -> ! {
+    panic!(
+        "LifecycleScheduler: schedule has unresolved registrations; call resolve() or KernelBuilder::build() before running"
+    );
+}
+
+#[cold]
+#[inline(never)]
+fn panic_unresolved_inspect() -> ! {
+    panic!("LifecycleScheduler: call resolve() before inspecting systems");
+}
+
+#[inline(never)]
+fn phase_meta_slice<'a>(
+    resolved: bool,
+    meta: &'a [SystemMeta],
+    phase_ranges: &[Range<usize>; 4],
+    phase: Phase,
+) -> &'a [SystemMeta] {
+    if !resolved {
+        panic_unresolved_inspect();
+    }
+    &meta[phase_ranges[phase.index()].clone()]
+}
+
 /// Phase-ordered system scheduler and lifecycle hook registry for host state `S`.
 ///
 /// Cloning is O(1) (shared immutable hook lists once built), allowing a host that embeds
@@ -183,18 +210,15 @@ impl<S> LifecycleScheduler<S> {
     }
 
     #[inline]
-    #[track_caller]
     fn resolved_inner(&self) -> Option<&Schedule<S>> {
         let inner = self.inner.as_deref()?;
-        assert!(
-            inner.resolved,
-            "LifecycleScheduler: schedule has unresolved registrations; call resolve() or KernelBuilder::build() before running"
-        );
+        if !inner.resolved {
+            panic_unresolved_run();
+        }
         Some(inner)
     }
 
     /// Runs all four phases in order (`Ingest` -> `Derive` -> `React` -> `Persist`).
-    #[track_caller]
     pub fn run_all(&self, state: &mut S, now: f64, tx: &mut rune::Tx) -> bool {
         let Some(inner) = self.resolved_inner() else { return false };
         let mut changed = false;
@@ -208,7 +232,6 @@ impl<S> LifecycleScheduler<S> {
 
     /// Dense-indexed variant of [`Self::run_all`]: invokes `around` with each system's global
     /// resolved index (`0..system_count()`) without loading `(stage, name)` metadata.
-    #[track_caller]
     pub fn run_all_indexed<F>(
         &self,
         state: &mut S,
@@ -231,7 +254,6 @@ impl<S> LifecycleScheduler<S> {
 
     /// Runs every system marked with [`Scheduled::per_server`] in the global resolved schedule
     /// order across all phases. Returns `true` if any per-server callback reported a change.
-    #[track_caller]
     pub fn run_per_server(&self, state: &mut S, now: f64, tx: &mut rune::Tx) -> bool {
         let Some(inner) = self.resolved_inner() else { return false };
         let mut changed = false;
@@ -244,7 +266,6 @@ impl<S> LifecycleScheduler<S> {
     }
 
     /// Zero-allocation instrumented variant of [`Self::run_per_server`].
-    #[track_caller]
     pub fn run_per_server_timed<F>(
         &self,
         state: &mut S,
@@ -297,27 +318,21 @@ impl<S> LifecycleScheduler<S> {
         }
     }
 
-    /// Iterates the resolved names of systems registered in `phase`.
-    #[track_caller]
-    pub fn system_names(&self, phase: Phase) -> impl Iterator<Item = &'static str> + '_ {
-        if let Some(inner) = self.inner.as_deref() {
-            assert!(inner.resolved, "LifecycleScheduler: call resolve() before inspecting systems");
+    fn phase_meta(&self, phase: Phase) -> &[SystemMeta] {
+        match self.inner.as_deref() {
+            Some(s) => phase_meta_slice(s.resolved, &s.meta, &s.phase_ranges, phase),
+            None => &[],
         }
-        self.inner
-            .as_deref()
-            .into_iter()
-            .flat_map(move |s| s.meta[s.phase_ranges[phase.index()].clone()].iter().map(|m| m.name))
+    }
+
+    /// Iterates the resolved names of systems registered in `phase`.
+    pub fn system_names(&self, phase: Phase) -> impl Iterator<Item = &'static str> + '_ {
+        self.phase_meta(phase).iter().map(|m| m.name)
     }
 
     /// Iterates the resolved `(stage_name, system_name)` pairs in execution order for `phase`.
-    #[track_caller]
     pub fn resolved_systems(&self, phase: Phase) -> impl Iterator<Item = (&'static str, &'static str)> + '_ {
-        if let Some(inner) = self.inner.as_deref() {
-            assert!(inner.resolved, "LifecycleScheduler: call resolve() before inspecting systems");
-        }
-        self.inner.as_deref().into_iter().flat_map(move |s| {
-            s.meta[s.phase_ranges[phase.index()].clone()].iter().map(|m| (m.stage, m.name))
-        })
+        self.phase_meta(phase).iter().map(|m| (m.stage, m.name))
     }
 
     /// Iterates the names of registered rest hooks.
@@ -326,12 +341,12 @@ impl<S> LifecycleScheduler<S> {
     }
 
     /// Total number of tick systems across all phases.
-    #[track_caller]
     pub fn system_count(&self) -> usize {
-        if let Some(inner) = self.inner.as_deref() {
-            assert!(inner.resolved, "LifecycleScheduler: call resolve() before inspecting systems");
+        let Some(inner) = self.inner.as_deref() else { return 0 };
+        if !inner.resolved {
+            panic_unresolved_inspect();
         }
-        self.inner.as_deref().map_or(0, |s| s.runs.len())
+        inner.runs.len()
     }
 }
 

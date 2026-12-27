@@ -156,7 +156,13 @@ const make = Effect.gen(function* () {
       .pipe(Effect.flatMap((text) => Effect.try(() => JSON.parse(text))))
     // Source invocations run inside Bun or Node, which may themselves be npm packages.
     if (!/^@opencode(?:-ai)?\/cli(?:-node)?$/.test(manifest.name)) return
-    if (Object.values(manifest.bin ?? {}).some((bin) => path.resolve(directory, bin) === executable))
+    const server = /^opencode-server(?:\.exe)?$/i.test(path.basename(executable))
+    if (
+      Object.values(manifest.bin ?? {}).some((bin) => {
+        const target = path.resolve(directory, bin)
+        return target === executable || (server && path.dirname(target) === path.dirname(executable))
+      })
+    )
       return manifest.name
   }).pipe(Effect.orElseSucceed(() => undefined))
   // "opencode" is Homebrew Core's formula; the others are published to anomalyco/tap.
@@ -227,13 +233,12 @@ const make = Effect.gen(function* () {
       )
   })
 
-  const curlPath = path.resolve(
-    global.home,
-    ".opencode",
-    "bin",
-    process.platform === "win32" ? "opencode.exe" : "opencode",
-  )
-  const curlBinary = yield* fs.realPath(curlPath).pipe(Effect.orElseSucceed(() => curlPath))
+  const suffix = process.platform === "win32" ? ".exe" : ""
+  const curlBinaries = yield* Effect.forEach(["opencode", "opencode-server"], (name) => {
+    const file = path.resolve(global.home, ".opencode", "bin", `${name}${suffix}`)
+    return fs.realPath(file).pipe(Effect.orElseSucceed(() => file))
+  })
+  const installedCurl = curlBinaries.includes(executable)
 
   // On Windows a bare `bash` may be the WSL launcher, which cannot run the installer against Windows paths.
   const installerBash = Effect.fnUntraced(function* () {
@@ -252,7 +257,7 @@ const make = Effect.gen(function* () {
   })
 
   const method = Effect.fnUntraced(function* () {
-    if (executable === curlBinary) return "curl"
+    if (installedCurl) return "curl"
     if (installedFormula) return "brew"
     if (installedWinget) return "winget"
     if (!installedPackage || installedOwner) return
@@ -435,11 +440,7 @@ const make = Effect.gen(function* () {
     if (process.platform !== "win32" || method === "brew") return effect
     // Only the installed binary is at stake; source checkouts run inside bun or node.
     const owned =
-      method === "curl"
-        ? executable === curlBinary
-        : method === "winget"
-          ? installedWinget
-          : installedPackage !== undefined
+      method === "curl" ? installedCurl : method === "winget" ? installedWinget : installedPackage !== undefined
     if (!owned) return effect
     return Effect.scoped(RetainedImage.retain(directory, "upgrade").pipe(Effect.andThen(effect))).pipe(
       Effect.provideService(FileSystem.FileSystem, fs),

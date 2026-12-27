@@ -121,6 +121,7 @@ fn paste_script(s: &mut App, play: &mut Play<'_, App>) {
 fn spoofed_osc8_link(s: &mut App, play: &mut Play<'_, App>) {
     use opencode_feature_terminal_surface::osc8;
     let pending = osc8::Pending {
+        ws: STORY_WS.to_owned(),
         sid: "story".to_owned(),
         visible: "https://docs.example.com".to_owned(),
         url: "https://evil.example/phish?next=login".to_owned(),

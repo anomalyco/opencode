@@ -100,8 +100,17 @@ describe("acp session lifecycle over the wire", () => {
     expect(currentValue(loaded, "model")).toBe("test/second-model")
     expect(currentValue(loaded, "effort")).toBe("medium")
     expect(currentValue(loaded, "mode")).toBe("plan")
+    expect(loaded.modes).toEqual({
+      currentModeId: "plan",
+      availableModes: [
+        { id: "build", name: "Build" },
+        { id: "plan", name: "Plan", description: "Plan first" },
+      ],
+    })
     expect(currentValue(resumed, "effort")).toBe("low")
+    expect(resumed.modes?.currentModeId).toBe("plan")
     expect(currentValue(forked, "effort")).toBe("medium")
+    expect(forked.modes?.currentModeId).toBe("plan")
     expect(acp.server.sessions.has(forked.sessionId)).toBe(true)
     const replayed = (sessionId: string) =>
       acp.updates.flatMap((item) =>

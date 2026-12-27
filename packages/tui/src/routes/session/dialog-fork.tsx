@@ -54,14 +54,21 @@ export function DialogFork(props: { sessionID: string; messageID?: string; onMov
     if (props.messageID) void fork(props.messageID)
   })
 
+  // Messages from a staged revert on are hidden in the session, so they are not fork points either.
+  const visibleMessages = () => {
+    const messages = data.session.message.list(props.sessionID)
+    const revertID = data.session.get(props.sessionID)?.revert?.messageID
+    const index = revertID ? messages.findIndex((message) => message.id === revertID) : -1
+    return index === -1 ? messages : messages.slice(0, index)
+  }
+
   const options = createMemo((): DialogSelectOption<string | undefined>[] => [
     {
       title: "Full session",
       value: undefined,
       onSelect: () => fork(),
     },
-    ...data.session.message
-      .list(props.sessionID)
+    ...visibleMessages()
       .filter((message) => message.type === "user")
       .toReversed()
       .map((message) => ({

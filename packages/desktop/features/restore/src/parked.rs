@@ -10,165 +10,69 @@
 //! durable on SQLite disk. While another draft shows, the composer's own editor is kept too
 //! (`Restore::edits`), so its undo history is there when it shows again.
 
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::ops::Range;
 use std::sync::Arc;
 
-const MAX_PARKED_UPLOAD_SLOTS: usize = 64;
+use opencode_kit::client::{Mention, PathAttachment};
+use opencode_kit::model::{Attachment, PromptComment};
+use opencode_kit::servers::ServerKey;
+use opencode_runtime::SavedDraft;
+use opencode_runtime::composer_mode::Mode;
+use rune::{Mark, MarkRange, TextEdit};
 
-thread_local! {
-    /// Server-qualified remote uploads parked off the active composer, keyed by
-    /// `(window_id, ServerKey, draft_key)` so remote paths from Server A can never restore onto
-    /// Server B under the same draft key and never pollute persisted `Restore::parked` keys.
-    static PARKED_UPLOADS: RefCell<HashMap<(String, opencode_kit::servers::ServerKey, String), Vec<PathAttachment>>> =
-        RefCell::new(HashMap::new());
-    /// Server-qualified async inline attachments parked off the active composer while another
-    /// draft is shown, keyed identically by `(window_id, ServerKey, draft_key)`.
-    static PARKED_INLINE_FILES: RefCell<HashMap<(String, opencode_kit::servers::ServerKey, String), Vec<Attachment>>> =
-        RefCell::new(HashMap::new());
-}
+mod staging;
 
-fn push_parked_upload(window_id: &str, server: &opencode_kit::servers::ServerKey, draft: &str, r: PathAttachment) {
-    PARKED_UPLOADS.with(|map| {
-        let mut map = map.borrow_mut();
-        if map.len() >= MAX_PARKED_UPLOAD_SLOTS {
-            map.retain(|_, paths| !paths.is_empty());
-        }
-        let key = (window_id.to_owned(), server.clone(), draft.to_owned());
-        let paths = map.entry(key).or_default();
-        if !paths.iter().any(|x| x.path == r.path) {
-            paths.push(r);
-        }
-    });
-}
+pub use staging::{DraftPromotion, promote_draft_state, prune_promoted_sessions, resolve_promoted_draft};
 
-fn take_parked_uploads(window_id: &str, server: &opencode_kit::servers::ServerKey, draft: &str) -> Vec<PathAttachment> {
-    PARKED_UPLOADS.with(|map| {
-        let mut map = map.borrow_mut();
-        let key = (window_id.to_owned(), server.clone(), draft.to_owned());
-        map.remove(&key).unwrap_or_default()
-    })
-}
+pub(crate) use staging::{
+    all_parked_inlines, has_any_staged, has_staged_attachments, merged_inactive_parked,
+    parked_attachment_keys, parked_attachments_only,
+};
+use staging::{
+    clone_parked_inlines, clone_parked_uploads, has_staged_any_server, push_parked_inline,
+    push_parked_upload, server_for_staged, take_parked_inlines, take_parked_uploads,
+};
 
-fn clone_parked_uploads(window_id: &str, server: &opencode_kit::servers::ServerKey, draft: &str) -> Vec<PathAttachment> {
-    PARKED_UPLOADS.with(|map| {
-        let map = map.borrow();
-        let key = (window_id.to_owned(), server.clone(), draft.to_owned());
-        map.get(&key).cloned().unwrap_or_default()
-    })
-}
+use crate::state::{DraftText, shrink_vec_2x, vec_has_slack};
+use crate::{RestoreHost, RestoreRoute};
 
-fn has_parked_uploads(window_id: &str, server: &opencode_kit::servers::ServerKey, draft: &str) -> bool {
-    PARKED_UPLOADS.with(|map| {
-        let map = map.borrow();
-        let key = (window_id.to_owned(), server.clone(), draft.to_owned());
-        map.get(&key).is_some_and(|v| !v.is_empty())
-    })
-}
-
-fn push_parked_inline(window_id: &str, server: &opencode_kit::servers::ServerKey, draft: &str, file: Attachment) {
-    PARKED_INLINE_FILES.with(|map| {
-        let mut map = map.borrow_mut();
-        if map.len() >= MAX_PARKED_UPLOAD_SLOTS {
-            map.retain(|_, files| !files.is_empty());
-        }
-        let key = (window_id.to_owned(), server.clone(), draft.to_owned());
-        let files = map.entry(key).or_default();
-        if !files.iter().any(|x| x.bytes == file.bytes && x.media == file.media) {
-            files.push(file);
-        }
-    });
-}
-
-fn take_parked_inlines(window_id: &str, server: &opencode_kit::servers::ServerKey, draft: &str) -> Vec<Attachment> {
-    PARKED_INLINE_FILES.with(|map| {
-        let mut map = map.borrow_mut();
-        let key = (window_id.to_owned(), server.clone(), draft.to_owned());
-        map.remove(&key).unwrap_or_default()
-    })
-}
-
-fn clone_parked_inlines(window_id: &str, server: &opencode_kit::servers::ServerKey, draft: &str) -> Vec<Attachment> {
-    PARKED_INLINE_FILES.with(|map| {
-        let map = map.borrow();
-        let key = (window_id.to_owned(), server.clone(), draft.to_owned());
-        map.get(&key).cloned().unwrap_or_default()
-    })
-}
-
-fn has_parked_inlines(window_id: &str, server: &opencode_kit::servers::ServerKey, draft: &str) -> bool {
-    PARKED_INLINE_FILES.with(|map| {
-        let map = map.borrow();
-        let key = (window_id.to_owned(), server.clone(), draft.to_owned());
-        map.get(&key).is_some_and(|v| !v.is_empty())
-    })
-}
-
-pub(crate) fn parked_attachment_keys(window_id: &str) -> Vec<(opencode_kit::servers::ServerKey, String)> {
-    let mut keys = Vec::new();
-    PARKED_UPLOADS.with(|m| {
-        for ((w, s, k), v) in m.borrow().iter() {
-            if w == window_id && !v.is_empty() { keys.push((s.clone(), k.clone())); }
-        }
-    });
-    PARKED_INLINE_FILES.with(|m| {
-        for ((w, s, k), v) in m.borrow().iter() {
-            if w == window_id && !v.is_empty() && !keys.iter().any(|(ps, pk)| ps == s && pk == k) {
-                keys.push((s.clone(), k.clone()));
-            }
-        }
-    });
-    keys
-}
-
-pub(crate) fn all_parked_inlines(window_id: &str) -> Vec<Attachment> {
-    PARKED_INLINE_FILES.with(|m| {
-        m.borrow().iter().filter(|((w, _, _), _)| w == window_id).flat_map(|(_, f)| f.iter().cloned()).collect()
-    })
-}
-
-pub(crate) fn owner_server_for_draft(host: &dyn RestoreHost, key: &str) -> opencode_kit::servers::ServerKey {
-    if let Some(opencode_kit::servers::TabKey::Session { server, .. }) = host.tab_key_by_id(key) { return server; }
-    host.tabs().into_iter().find(|t| t.id == key).map_or_else(|| host.active_server(), |t| t.server)
-}
-
-fn merge_parked_attachments(mut p: Parked, uploads: Vec<PathAttachment>, inlines: Vec<Attachment>) -> Parked {
-    for r in uploads {
-        if !p.paths.iter().any(|x| x.path == r.path) { p.paths.push(r); }
+pub(crate) fn owner_server_for_draft(host: &dyn RestoreHost, key: &str) -> ServerKey {
+    if let Some(server) = host.tab_server_by_id(key) {
+        return server;
     }
-    for f in inlines {
-        if !p.files.iter().any(|x| x.as_loaded().is_some_and(|a| a.bytes == f.bytes && a.media == f.media)) {
-            p.files.push(ParkedFile::loaded(f));
-        }
+    let is_draft = key.starts_with("draft_");
+    if !is_draft
+        && let RestoreRoute::Session { server, id } = host.route()
+        && id == key
+    {
+        return server;
     }
-    p
+    let r = host.restore();
+    if !is_draft
+        && let Some(server) = r.draft_owner(key)
+    {
+        return server.clone();
+    }
+    if r.shown.as_deref() == Some(key)
+        && let Some(server) = r.shown_server()
+    {
+        return server.clone();
+    }
+    if is_draft
+        && let Some(server) = server_for_staged(host.window_id(), key)
+    {
+        return server;
+    }
+    host.active_server()
 }
 
-/// Returns a merged [`Parked`] view for inactive draft `key` on `server` when background uploads
-/// or async inline files landed for `(window_id, server, key)`, or `None` on the fast path.
-pub(crate) fn merged_inactive_parked(
-    host: &dyn RestoreHost,
-    server: &opencode_kit::servers::ServerKey,
-    key: &str,
-) -> Option<Parked> {
-    let w = host.window_id();
-    let (uploads, inlines) = (clone_parked_uploads(w, server, key), clone_parked_inlines(w, server, key));
-    if uploads.is_empty() && inlines.is_empty() { return None; }
-    let base = host.restore().parked.get(key).cloned().unwrap_or_default();
-    Some(merge_parked_attachments(base, uploads, inlines))
-}
-
-/// Builds a server-isolated [`Parked`] containing only completed background attachments for
-/// `(window_id, server, key)` (without reading `Restore::parked` belonging to another server).
-pub(crate) fn parked_attachments_only(
-    window_id: &str,
-    server: &opencode_kit::servers::ServerKey,
-    key: &str,
-) -> Option<Parked> {
-    let (uploads, inlines) = (clone_parked_uploads(window_id, server, key), clone_parked_inlines(window_id, server, key));
-    if uploads.is_empty() && inlines.is_empty() { return None; }
-    Some(merge_parked_attachments(Parked::default(), uploads, inlines))
+fn is_parked_shell(host: &dyn RestoreHost, key: &str) -> bool {
+    host.parked_composer_modes()
+        .iter()
+        .rev()
+        .find(|(k, _)| k.as_str() == key)
+        .is_some_and(|(_, m)| *m == Mode::Shell)
 }
 
 /// Delivers background uploads and async inline files that completed for `key` while another draft
@@ -176,7 +80,7 @@ pub(crate) fn parked_attachments_only(
 /// picked during a parked queue edit land onto the resumed edit rather than being stashed away.
 pub(crate) fn deliver_parked_attachments(host: &mut dyn RestoreHost, key: &str) {
     let window_id = host.window_id().to_owned();
-    let server = host.active_server();
+    let server = owner_server_for_draft(host, key);
     for f in take_parked_inlines(&window_id, &server, key) {
         let _ = host.add_attach_file(f);
     }
@@ -184,14 +88,6 @@ pub(crate) fn deliver_parked_attachments(host: &mut dyn RestoreHost, key: &str) 
         host.add_attach_path(r);
     }
 }
-
-use opencode_kit::client::{Mention, PathAttachment};
-use opencode_kit::model::{Attachment, PromptComment};
-use opencode_runtime::SavedDraft;
-use rune::{Mark, MarkRange, TextEdit};
-
-use crate::RestoreHost;
-use crate::state::{DraftText, shrink_vec_2x, vec_has_slack};
 
 pub use opencode_runtime::{ContextFile, DehydratedFile};
 
@@ -555,12 +451,13 @@ pub fn draft_parked(host: &dyn RestoreHost, key: &str) -> Option<Parked> {
     } else {
         host.restore().parked.get(key).cloned().unwrap_or_default()
     };
-    for r in clone_parked_uploads(host.window_id(), &host.active_server(), key) {
+    let owner = owner_server_for_draft(host, key);
+    for r in clone_parked_uploads(host.window_id(), &owner, key) {
         if !p.paths.iter().any(|x| x.path == r.path) {
             p.paths.push(r);
         }
     }
-    for f in clone_parked_inlines(host.window_id(), &host.active_server(), key) {
+    for f in clone_parked_inlines(host.window_id(), &owner, key) {
         if !p.files.iter().any(|x| x.as_loaded().is_some_and(|a| a.bytes == f.bytes && a.media == f.media)) {
             p.files.push(ParkedFile::loaded(f));
         }
@@ -574,16 +471,42 @@ pub fn draft_parked(host: &dyn RestoreHost, key: &str) -> Option<Parked> {
 
 /// Keeps `text` and `parked` as draft `key`'s while another shows.
 pub fn park_draft(host: &mut dyn RestoreHost, key: String, text: String, parked: Parked) {
+    park_draft_for(host, key, text, parked, None);
+}
+
+pub(crate) fn park_draft_for(
+    host: &mut dyn RestoreHost,
+    key: String,
+    text: String,
+    parked: Parked,
+    known_server: Option<ServerKey>,
+) {
     let blank = text.trim().is_empty();
-    let owner = (!blank && !key.starts_with("draft_") && host.restore().draft_owner(&key).is_none()).then(|| owner_server_for_draft(host, &key));
+    let parked_kept = parked.worth_keeping(&text);
+    let owner = if !key.starts_with("draft_") {
+        let resolved = known_server
+            .or_else(|| host.restore().draft_owner(&key).cloned())
+            .unwrap_or_else(|| owner_server_for_draft(host, &key));
+        let keep_owner = !blank
+            || parked_kept
+            || host.restore().blobs.has_any_for(&key)
+            || has_staged_attachments(host.window_id(), &resolved, &key)
+            || is_parked_shell(host, &key);
+        keep_owner.then_some(resolved)
+    } else {
+        None
+    };
     let r = host.restore_mut();
     r.edits.remove(&key);
-    if parked.worth_keeping(&text) { r.parked.insert(key.clone(), parked); } else { r.parked.remove(&key); }
+    if parked_kept { r.parked.insert(key.clone(), parked); } else { r.parked.remove(&key); }
+    if let Some(srv) = owner {
+        r.draft_owners.insert(key.clone(), srv);
+    } else {
+        r.draft_owners.remove(&key);
+    }
     if blank {
         r.drafts.remove(&key);
-        r.draft_owners.remove(&key);
     } else {
-        if let Some(srv) = owner { r.draft_owners.insert(key.clone(), srv); }
         r.drafts.insert(key, DraftText::live(text));
     }
 }
@@ -592,6 +515,28 @@ pub fn park_draft(host: &mut dyn RestoreHost, key: String, text: String, parked:
 /// active unsent drafts, and currently open tabs (session or draft) are always retained, while
 /// undo-only editors for closed empty tabs are pruned past this threshold.
 const MAX_KEPT_EDITS: usize = 32;
+
+/// Whether `composer` matches a fresh `TextEdit::new("")` (ignoring `focused`, `model_id`, and
+/// `content_revision`) so an empty-to-empty switch can reuse it without bumping `Tracked` state.
+pub(crate) fn composer_is_clean_empty(c: &TextEdit) -> bool {
+    c.text.is_empty()
+        && c.anchor == 0
+        && c.focus == 0
+        && c.affinity == rune::edit::Affinity::Downstream
+        && !c.has_extra_carets()
+        && !c.is_composing()
+        && c.is_plain()
+        && c.soft_breaks().is_empty()
+        && c.concealed().is_empty()
+        && c.replacements().is_empty()
+        && c.forced_dir().is_none()
+        && c.history_len() == (0, 0)
+        && !c.is_secure()
+        && !c.is_revealed()
+        && !c.is_rich()
+        && !c.is_single_line()
+        && !c.is_byte_order()
+}
 
 /// Clones `composer` only when it holds text or undo history worth preserving across switches.
 pub(crate) fn snapshot_edit(composer: &TextEdit) -> Option<TextEdit> {
@@ -622,7 +567,7 @@ pub(crate) fn keep_edit(host: &mut dyn RestoreHost, key: String, edit: Option<Te
 }
 
 /// Takes the shown draft out of the composer: its words and the rest, tagging any disk-confirmed
-/// attachments and folding any unhydrated stubs back into `parked.files`.
+/// attachments and folding any pending or unhydrated stubs back into `parked.files`.
 pub(crate) fn take_composer_draft(host: &mut dyn RestoreHost, key: Option<&str>) -> (String, Parked) {
     let (pills, caret) = {
         let c = host.composer();
@@ -639,15 +584,10 @@ pub(crate) fn take_composer_draft(host: &mut dyn RestoreHost, key: Option<&str>)
             })
             .collect()
     };
-    if let Some(k) = key {
-        let has_unhydrated = host.restore().blobs.unhydrated_for(k).is_some();
-        if has_unhydrated {
-            let mut stubs = host.restore_mut().blobs.take_unhydrated(k);
-            stubs.sort_by_key(|(slot, _)| *slot);
-            for (slot, stub) in stubs {
-                let idx = slot.min(files.len());
-                files.insert(idx, ParkedFile::Dehydrated(stub));
-            }
+    if let Some(k) = key && host.restore().blobs.has_any_for(k) {
+        for (slot, stub) in host.restore_mut().blobs.take_all_stubs(k) {
+            let idx = slot.min(files.len());
+            files.insert(idx, ParkedFile::Dehydrated(stub));
         }
     }
     let parked = Parked {
@@ -701,6 +641,14 @@ pub(crate) fn put_composer_draft(host: &mut dyn RestoreHost, key: Option<&str>) 
     }
 }
 
+fn has_staged_for_draft(host: &dyn RestoreHost, key: &str) -> bool {
+    if key.starts_with("draft_") {
+        has_staged_any_server(host.window_id(), key)
+    } else {
+        has_staged_attachments(host.window_id(), &owner_server_for_draft(host, key), key)
+    }
+}
+
 /// Whether draft `key` holds anything worth reopening: words, files, context or cards.
 pub fn draft_has_content(host: &dyn RestoreHost, key: &str) -> bool {
     if composer_holds(host, key) {
@@ -709,14 +657,14 @@ pub fn draft_has_content(host: &dyn RestoreHost, key: &str) -> bool {
             || !host.attach_paths().is_empty()
             || !host.attach_context().is_empty()
             || host.quote_any()
-            || host.restore().blobs.has_any_for(key);
+            || host.restore().blobs.has_any_for(key)
+            || has_staged_for_draft(host, key);
     }
     let r = host.restore();
     r.drafts.contains_key(key)
         || r.parked.get(key).is_some_and(|p| !p.is_empty())
         || r.blobs.has_any_for(key)
-        || has_parked_uploads(host.window_id(), &host.active_server(), key)
-        || has_parked_inlines(host.window_id(), &host.active_server(), key)
+        || has_staged_for_draft(host, key)
 }
 
 /// The shown draft's tab closed but the draft stays (it can be reopened): it's parked as a
@@ -725,11 +673,16 @@ pub fn park_shown_draft(host: &mut dyn RestoreHost) {
     if host.restore().shown.is_none() {
         return;
     }
-    let Some(key) = host.restore_mut().shown.take() else { return };
+    let (key, shown_server) = {
+        let r = host.restore_mut();
+        r.shown_unhydrated = None;
+        (r.shown.take(), r.shown_server.take())
+    };
+    let Some(key) = key else { return };
     host.swap_composer_mode_draft(Some(key.as_str()), None);
     let edit = snapshot_edit(host.composer());
     let (text, parked) = take_composer_draft(host, Some(key.as_str()));
-    park_draft(host, key.clone(), text, parked);
+    park_draft_for(host, key.clone(), text, parked, shown_server);
     keep_edit(host, key, edit);
     let composer = host.composer_mut();
     let focused = composer.focused;
@@ -740,12 +693,38 @@ pub fn park_shown_draft(host: &mut dyn RestoreHost) {
 /// The shown draft is gone (its tab closed or moved to another window): the composer empties
 /// and holds no draft until the next shows.
 pub fn drop_shown_draft(host: &mut dyn RestoreHost) {
-    let dropped = if host.restore().shown.is_some() { host.restore_mut().shown.take() } else { None };
+    let (dropped, shown_server) = {
+        let r = host.restore();
+        if r.shown.is_some() || r.shown_server.is_some() || r.shown_unhydrated.is_some() {
+            let r = host.restore_mut();
+            r.shown_unhydrated = None;
+            (r.shown.take(), r.shown_server.take())
+        } else {
+            (None, None)
+        }
+    };
     if let Some(key) = dropped {
-        let _ = take_parked_uploads(host.window_id(), &host.active_server(), &key);
-        let _ = take_parked_inlines(host.window_id(), &host.active_server(), &key);
-        if host.restore().blobs.has_any_for(&key) {
-            host.restore_mut().blobs.clear_draft(&key);
+        let owner = owner_server_for_draft(host, &key);
+        let window_id = host.window_id().to_owned();
+        let _ = take_parked_uploads(&window_id, &owner, &key);
+        let _ = take_parked_inlines(&window_id, &owner, &key);
+        if let Some(srv) = shown_server.as_ref().filter(|s| *s != &owner) {
+            let _ = take_parked_uploads(&window_id, srv, &key);
+            let _ = take_parked_inlines(&window_id, srv, &key);
+        }
+        let (has_owner, has_blobs, has_promoted) = {
+            let r = host.restore();
+            (
+                r.draft_owners.contains_key(&key),
+                r.blobs.has_any_for(&key),
+                r.promoted_drafts.iter().any(|(_, from, to)| from == &key || to == &key),
+            )
+        };
+        if has_owner || has_blobs || has_promoted {
+            let r = host.restore_mut();
+            if has_owner { r.draft_owners.remove(&key); }
+            if has_blobs { r.blobs.clear_draft(&key); }
+            if has_promoted { r.promoted_drafts.retain(|(_, from, to)| from != &key && to != &key); }
         }
     }
     let _ = take_composer_draft(host, None);
@@ -755,14 +734,31 @@ pub fn drop_shown_draft(host: &mut dyn RestoreHost) {
     composer.focused = focused;
 }
 
+fn can_park_attachment(host: &dyn RestoreHost, server: &ServerKey, key: &str, same_server: bool) -> bool {
+    if host.tabs().iter().any(|t| t.id == key && host.same_peer_key(&t.server, server)) {
+        return true;
+    }
+    if !same_server {
+        return false;
+    }
+    if key.starts_with("draft_") {
+        let r = host.restore();
+        r.drafts.contains_key(key) || r.parked.contains_key(key)
+    } else {
+        host.has_session(key)
+    }
+}
+
 /// A finished upload lands in the draft that started it on `server`, shown or not.
 /// Parks off-composer uploads under `(window_id, server, draft_key)` so remote paths from
 /// Server A can never restore onto Server B under the same draft key.
 pub fn land_upload(host: &mut dyn RestoreHost, server: &opencode_kit::servers::ServerKey, key: Option<&str>, r: PathAttachment) {
-    let same_server = host.active_server() == *server;
+    let redirected = key.and_then(|k| resolve_promoted_draft(host, server, k));
+    let key = redirected.as_deref().or(key);
+    let same_server = host.same_peer_key(&host.active_server(), server);
     match key {
         Some(k) if same_server && composer_holds(host, k) => host.add_attach_path(r),
-        Some(k) if same_server || host.tabs().iter().any(|t| t.id == k && t.server == *server) => {
+        Some(k) if can_park_attachment(host, server, k, same_server) => {
             push_parked_upload(host.window_id(), server, k, r);
             host.restore().note_parked_drafts_changed();
         }
@@ -782,10 +778,12 @@ pub fn land_inline(
     key: Option<&str>,
     file: Attachment,
 ) -> bool {
-    let same_server = host.active_server() == *server;
+    let redirected = key.and_then(|k| resolve_promoted_draft(host, server, k));
+    let key = redirected.as_deref().or(key);
+    let same_server = host.same_peer_key(&host.active_server(), server);
     match key {
         Some(k) if same_server && composer_holds(host, k) => host.add_attach_file(file),
-        Some(k) if same_server || host.tabs().iter().any(|t| t.id == k && t.server == *server) => {
+        Some(k) if can_park_attachment(host, server, k, same_server) => {
             push_parked_inline(host.window_id(), server, k, file);
             host.restore().note_parked_drafts_changed();
             true

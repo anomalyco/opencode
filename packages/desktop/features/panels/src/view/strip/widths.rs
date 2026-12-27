@@ -120,7 +120,8 @@ fn cached_advance(text: &str, style_tag: StyleTag, style: TextStyle) -> f32 {
             let advance = cache.entries[idx].advance;
             let len = cache.entries.len();
             if idx + 1 < len {
-                cache.entries[idx..].rotate_left(1);
+                let item = cache.entries.remove(idx);
+                cache.entries.push(item);
             }
             return advance;
         }

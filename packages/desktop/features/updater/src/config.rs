@@ -94,6 +94,75 @@ pub(crate) fn harness_opt_in() -> bool {
     )
 }
 
+#[cfg(target_os = "macos")]
+const NIX_MACOS_BUNDLE_ID_TAG: &[u8] = b"<string>ai.opencode.desktop.nix</string>";
+#[cfg(target_os = "macos")]
+const INFO_PLIST_MAX_BYTES: u64 = 16 * 1024;
+
+/// True when `OPENCODE_DISABLE_AUTOUPDATE` is set to `1` or `true` (case-insensitive),
+/// matching `packages/cli/src/services/updater.ts`.
+pub(crate) fn env_autoupdate_disabled() -> bool {
+    env("OPENCODE_DISABLE_AUTOUPDATE").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
+#[cfg(unix)]
+fn path_in_nix_store(path: &std::path::Path) -> bool {
+    path.to_string_lossy().contains("/nix/store/")
+}
+
+#[cfg(target_os = "macos")]
+fn has_nix_macos_bundle_id(exe: &std::path::Path) -> bool {
+    use std::io::Read as _;
+
+    let Some(plist) = exe
+        .parent()
+        .and_then(std::path::Path::parent)
+        .map(|contents| contents.join("Info.plist"))
+    else {
+        return false;
+    };
+    let Ok(file) = std::fs::File::open(plist) else {
+        return false;
+    };
+    let mut buf = Vec::new();
+    if file.take(INFO_PLIST_MAX_BYTES).read_to_end(&mut buf).is_err() {
+        return false;
+    }
+    buf.windows(NIX_MACOS_BUNDLE_ID_TAG.len())
+        .any(|window| window == NIX_MACOS_BUNDLE_ID_TAG)
+}
+
+/// True when the running executable belongs to a Nix install: under `/nix/store/` directly or
+/// after resolving symlinks, or on macOS inside a copied `.app` bundle with the Nix bundle ID.
+pub(crate) fn is_nix_install() -> bool {
+    #[cfg(unix)]
+    {
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        if path_in_nix_store(&exe) {
+            return true;
+        }
+        let canonical = std::fs::canonicalize(&exe).ok();
+        if canonical.as_deref().is_some_and(path_in_nix_store) {
+            return true;
+        }
+        #[cfg(target_os = "macos")]
+        if has_nix_macos_bundle_id(&exe)
+            || canonical
+                .as_deref()
+                .is_some_and(|path| path != exe.as_path() && has_nix_macos_bundle_id(path))
+        {
+            return true;
+        }
+        false
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
 pub(crate) fn active_service_url() -> String {
     debug_feed().unwrap_or_else(|| DEFAULT_SERVICE_URL.to_owned())
 }

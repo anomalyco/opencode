@@ -272,6 +272,10 @@ const layer = Layer.effect(
         const options = {
           ...(yield* NpmConfig.load(input.config ?? input.dir)),
           ...(input.update ? { preferOnline: true, noGitRevCache: true } : {}),
+          // Arborist resolves an added dist-tag with the default (abbreviated) manifest, then fetches the full
+          // packument for the same package to build the tree. Asking for full metadata up front lets the
+          // second lookup reuse the first packument instead of downloading the package document twice.
+          fullMetadata: true,
           // Audit reports are unused here, but Arborist waits for them before completing an install.
           audit: false,
           windowsHide: true,

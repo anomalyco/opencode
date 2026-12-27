@@ -1,5 +1,7 @@
 //! Object-safe host boundary for the narrow-window (<768 px) shell feature.
 
+use std::fmt::Write as _;
+
 use rune::{El, PointerPress, Tx};
 use opencode_ui::palette::Pal;
 
@@ -33,6 +35,7 @@ pub struct NarrowTab {
     pub title: String,
     pub is_draft: bool,
     pub has_draft: bool,
+    pub pinned: bool,
     pub status: Option<NarrowTabStatus>,
 }
 
@@ -59,6 +62,29 @@ pub trait NarrowHost: opencode_kernel::AppEnv {
     fn settings_open(&self) -> bool {
         false
     }
+    /// Whether the Home screen is currently shown (and Settings is not open).
+    fn home_shown(&self) -> bool {
+        false
+    }
+    /// Active server key the window currently works against (empty when unscoped).
+    fn active_server_key(&self) -> String {
+        String::new()
+    }
+    /// Whether two server keys refer to the same peer (alias-aware when overridden by the host).
+    fn same_server_key(&self, a: &str, b: &str) -> bool {
+        a == b
+    }
+    /// Appends an injective length-prefixed key for the current route (including server and
+    /// non-session routes) to `out` so [`crate::follow_route`] detects `Home`, `Draft`, and
+    /// cross-server transitions without allocating per frame. Callers clear `out` before calling.
+    fn write_route_key(&self, out: &mut String) {
+        let srv = self.active_server_key();
+        match self.active_session_id() {
+            Some(sid) => write!(out, "{}:{}:s:{sid}", srv.len(), srv),
+            None => write!(out, "{}:{}:n", srv.len(), srv),
+        }
+        .ok();
+    }
 
     /// Window chrome insets/metrics needed by the narrow switcher, location bar, and drawers.
     fn chrome(&self) -> NarrowChrome {
@@ -78,6 +104,10 @@ pub trait NarrowHost: opencode_kernel::AppEnv {
         self.narrow_tabs().into_iter().find(|t| t.uid == uid)
     }
     /// Pure-data descriptors of every open tab, in strip order.
+    /// Optional pin glyph shown beside pinned session rows in the narrow tabs drawer.
+    fn pin_icon(&self) -> Option<&'static rune::Icon> {
+        None
+    }
     fn narrow_tabs(&self) -> Vec<NarrowTab> {
         Vec::new()
     }
@@ -135,7 +165,16 @@ pub trait NarrowHost: opencode_kernel::AppEnv {
     fn new_session(&mut self, tx: &mut Tx) {
         let _ = tx;
     }
+    /// Opens Home (from the tabs drawer).
+    fn open_home(&mut self, tx: &mut Tx) {
+        let _ = tx;
+    }
     /// Opens session search (from the tabs drawer).
+    /// What the drawer's search row says ("Search sessions", or "Search" for the unified dialog).
+    fn search_label(&self) -> &'static str {
+        opencode_i18n::t!("command.session.search")
+    }
+
     fn open_session_search(&mut self, tx: &mut Tx) {
         let _ = tx;
     }

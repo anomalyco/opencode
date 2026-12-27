@@ -212,14 +212,15 @@ fn frecency_at_the_limit_under_contention() {
     stop.store(true, Ordering::SeqCst);
     let reads = reader.join().unwrap();
 
+    let entry = |name: &str| opencode_util::path::Flavor::NATIVE.resolve(&["/w", name]);
     let typescript_read = read(&dir)["frecency"].clone();
     for side in ["ts", "rs"] {
         for i in 0..WRITES {
-            let path = format!("/w/{side}-{i}");
+            let path = entry(&format!("{side}-{i}"));
             assert!(typescript_read.get(&path).is_some(), "{path} was lost");
         }
     }
-    assert_eq!(typescript_read["/w/ts-0"], 2);
+    assert_eq!(typescript_read[entry("ts-0")], 2);
     let lines = std::fs::read_to_string(&file).unwrap().lines().count();
     let loaded = jsonl::Frecency::load(&dir, Path::new("/w"));
     assert_eq!(loaded.data().len(), jsonl::MAX_FRECENCY_ENTRIES);

@@ -186,11 +186,9 @@ settings.create = function (env, refresh) {
             }
         }
 
-        // 3. Open links in (`settings-browser-links`): where a clicked link opens, kept as the `links` boolean.
-        // `settings.tsx:185-194`: an inline `Select` of OpenCode and Default browser. Official passes
-        // `SETTING_COLUMN` (`w-28`, `settings.tsx:409-410`), which loses to the unlayered
-        // `packages/ui/src/forms/select/select.css:193-195` (`width: fit-content; max-width: 100%`), so
-        // the trigger sizes to its label; a 112 wrapper here truncated "Default browser" to "Default br…".
+        // Open links in (`settings-browser-links`): where a clicked link opens, kept as the
+        // `linksInOpenCode` boolean (the default browser unless set). An inline select of the
+        // default browser and OpenCode that sizes to its label.
         const linksOpenCode = i18n.T("settings.links.opencode");
         const linksSystem = i18n.T("settings.links.system");
         const linksLabel = i18n.T("settings.links.title");
@@ -225,16 +223,16 @@ settings.create = function (env, refresh) {
                             align: "end",
                             minWidth: 160,
                             items: [
-                                { id: "opencode", title: linksOpenCode, checked: prefs.links },
-                                { id: "system", title: linksSystem, checked: !prefs.links },
+                                { id: "system", title: linksSystem, checked: !prefs.linksInOpenCode },
+                                { id: "opencode", title: linksOpenCode, checked: prefs.linksInOpenCode },
                             ],
                         });
-                        if ((picked === "opencode" || picked === "system") && (picked === "opencode") !== prefs.links) {
-                            env.updatePreferences({ links: picked === "opencode" });
+                        if ((picked === "opencode" || picked === "system") && (picked === "opencode") !== prefs.linksInOpenCode) {
+                            env.updatePreferences({ linksInOpenCode: picked === "opencode" });
                         }
                     },
                 }, [
-                    ui.text(prefs.links ? linksOpenCode : linksSystem, {
+                    ui.text(prefs.linksInOpenCode ? linksOpenCode : linksSystem, {
                         size: 13,
                         weight: "medium",
                         lineHeight: 16,
@@ -246,6 +244,28 @@ settings.create = function (env, refresh) {
                     ui.icon("select-chevron", { size: 16, color: "icon-weak" }),
                 ])
             ),
+        ]));
+
+        // Sound: whether pages the agent opens start muted, and whether pages whose tab isn't
+        // shown play without sound. A tab's own speaker mutes or unmutes it.
+        const soundRow = (id, pref, name) => ui.settingsRow(
+            {
+                id,
+                title: i18n.T(`settings.sound.${name}.title`),
+                description: i18n.T(`settings.sound.${name}.description`),
+            },
+            ui.switch({
+                key: `${id}-switch`,
+                label: i18n.T(`settings.sound.${name}.title`),
+                checked: prefs[pref] === true,
+                onChange: (event) => {
+                    env.updatePreferences({ [pref]: event != null && event.checked === true });
+                },
+            })
+        );
+        sections.push(ui.settingsList({ key: "settings-browser-sound-section", title: i18n.T("settings.sound.title") }, [
+            soundRow("settings-browser-mute-agent", "muteAgent", "muteAgent"),
+            soundRow("settings-browser-mute-hidden", "muteHidden", "muteHidden"),
         ]));
 
         // 4. Collapsible Advanced disclosure heading (`settings.tsx:172-198`)

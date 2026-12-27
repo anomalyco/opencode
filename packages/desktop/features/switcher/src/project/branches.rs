@@ -3,12 +3,51 @@
 //! its rows under a new search. Picking a branch changes the proposal on the worktrees step;
 //! only picking New worktree copies it to the draft.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use opencode_kit::model::project_git;
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
 use rune::machine::{Attempt, Seq};
 
-use super::{ProjectSwitcherHost, RowKind, StepMode, SwitcherRow, matches_query, open_worktrees};
+use super::{ProjectSwitcherHost, QueryMatcher, RowKind, StepMode, SwitcherRow, open_worktrees};
+
+#[derive(Clone, Debug)]
+pub(crate) struct RowCache {
+    query: String,
+    locale: &'static str,
+    rows: Rc<[SwitcherRow]>,
+}
+
+pub(super) enum CachedRows {
+    Owned(Vec<SwitcherRow>),
+    Shared(Rc<[SwitcherRow]>),
+}
+
+impl CachedRows {
+    pub(super) fn as_slice(&self) -> &[SwitcherRow] {
+        match self {
+            Self::Owned(rows) => rows.as_slice(),
+            Self::Shared(rows) => rows,
+        }
+    }
+
+    pub(super) fn into_vec(self) -> Vec<SwitcherRow> {
+        match self {
+            Self::Owned(rows) => rows,
+            Self::Shared(rows) => rows.to_vec(),
+        }
+    }
+}
+
+impl std::ops::Deref for CachedRows {
+    type Target = [SwitcherRow];
+
+    fn deref(&self) -> &[SwitcherRow] {
+        self.as_slice()
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum List {
@@ -44,9 +83,10 @@ impl List {
 
 pub(super) fn rows(list: &List, query: &str) -> Vec<SwitcherRow> {
     let List::Ready(names) = list else { return Vec::new() };
+    let mut matcher = QueryMatcher::new(query);
     names
         .iter()
-        .filter(|n| matches_query(query, &[n]))
+        .filter(|n| matcher.matches_any(&[n]))
         .map(|name| SwitcherRow {
             key: format!("branch:{name}"),
             title: name.clone(),
@@ -55,6 +95,18 @@ pub(super) fn rows(list: &List, query: &str) -> Vec<SwitcherRow> {
             kind: RowKind::Branch,
         })
         .collect()
+}
+
+pub(super) fn rows_cached(cache: &RefCell<Option<RowCache>>, list: &List, query: &str) -> CachedRows {
+    let List::Ready(_) = list else { return CachedRows::Owned(Vec::new()) };
+    let locale = opencode_i18n::locale().tag();
+    let hit = cache.borrow().as_ref().and_then(|entry| (entry.query == query && entry.locale == locale).then(|| Rc::clone(&entry.rows)));
+    if let Some(cached) = hit {
+        return CachedRows::Shared(cached);
+    }
+    let built: Rc<[SwitcherRow]> = rows(list, query).into();
+    *cache.borrow_mut() = Some(RowCache { query: query.to_owned(), locale, rows: Rc::clone(&built) });
+    CachedRows::Shared(built)
 }
 
 pub(super) fn checkout<'a>(host: &'a dyn ProjectSwitcherHost, server: Option<&ServerKey>, directory: &str) -> Option<&'a str> {
@@ -79,9 +131,15 @@ pub(super) fn worktree_rows(host: &dyn ProjectSwitcherHost, mut rows: Vec<Switch
     if !matches!(host.project_switcher().mode(), Some(StepMode::Worktrees { .. })) {
         return rows;
     }
+    let mut matcher = QueryMatcher::new(q);
+    if matcher.is_empty() {
+        return rows;
+    }
     rows.retain(|r| match &r.kind {
-        RowKind::Worktree { directory, main: true, server, .. } => matches_query(q, &[&r.title, directory, checkout(host, server.as_ref(), directory).unwrap_or("")]),
-        _ => matches_query(q, &[&r.title, &r.subtitle]),
+        RowKind::Worktree { directory, main: true, server, .. } => {
+            matcher.matches_any(&[&r.title, directory, checkout(host, server.as_ref(), directory).unwrap_or("")])
+        }
+        _ => matcher.matches_any(&[&r.title, &r.subtitle]),
     });
     rows
 }
@@ -105,6 +163,8 @@ pub fn open_git_location(host: &mut dyn ProjectSwitcherHost, base: bool, tx: &mu
                 direct: true,
                 list: List::Idle,
             };
+            open.servers_stamp.set(None);
+            *open.branch_rows.get_mut() = None;
         }
         search(host, tx);
     }
@@ -119,6 +179,7 @@ pub(super) fn search(host: &mut dyn ProjectSwitcherHost, tx: &mut Tx) {
         let Some(open) = ps.state.open_state_mut() else { return };
         let StepMode::Branches { directory, server, list, .. } = &mut open.mode else { return };
         let Some(id) = list.step(&mut ps.branch_requests, Event::Search) else { return };
+        *open.branch_rows.get_mut() = None;
         (id, directory.clone(), server.clone(), ps.search.text.clone())
     };
     tx.instant();
@@ -129,7 +190,7 @@ pub(super) fn search(host: &mut dyn ProjectSwitcherHost, tx: &mut Tx) {
 
 /// Installs an asynchronous branch-search answer for `id` if it matches the active attempt.
 pub fn apply_answer(host: &mut dyn ProjectSwitcherHost, id: Attempt, result: Option<Vec<String>>) {
-    if !matches!(host.project_switcher().mode(), Some(StepMode::Branches { .. })) {
+    if !matches!(host.project_switcher().mode(), Some(StepMode::Branches { list: List::Loading(cur), .. }) if *cur == id) {
         return;
     }
     let ps = host.project_switcher_mut();
@@ -137,5 +198,6 @@ pub fn apply_answer(host: &mut dyn ProjectSwitcherHost, id: Attempt, result: Opt
         && let StepMode::Branches { list, .. } = &mut open.mode
     {
         list.step(&mut ps.branch_requests, Event::Answer(id, result));
+        *open.branch_rows.get_mut() = None;
     }
 }

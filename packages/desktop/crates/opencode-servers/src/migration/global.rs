@@ -110,7 +110,7 @@ impl Entry {
 pub fn entries(input: &Legacy<'_>, ctx: &Context) -> Vec<(String, Entry)> {
     let mut urls: Vec<String> = input.ui_json.and_then(Value::as_object).into_iter().flatten().map(|(k, _)| k.clone()).filter(|k| is_server_url(k)).collect();
     for k in input.tabs_json.and_then(Value::as_object).into_iter().flatten().map(|(k, _)| k) {
-        if let Some(url) = k.strip_prefix("projects:").filter(|u| !urls.iter().any(|x| x == u)) {
+        if let Some(url) = k.strip_prefix("projects:").filter(|u| is_server_url(u) && !urls.iter().any(|x| x == u)) {
             urls.push(url.to_owned());
         }
     }
@@ -207,7 +207,7 @@ pub fn migrate(input: &Legacy<'_>, ctx: &Context, existing: Option<&Value>) -> V
         legacy.insert(url.clone(), Value::Object(record));
     }
     let leftovers = |v: Option<&Value>, keep: &dyn Fn(&str) -> bool| -> Map<String, Value> { v.and_then(Value::as_object).into_iter().flatten().filter(|(k, _)| keep(k)).map(|(k, x)| (k.clone(), x.clone())).collect() };
-    let tabs_rest = leftovers(input.tabs_json, &|k| !is_server_url(k) && !k.starts_with("projects:") && k != "zoom");
+    let tabs_rest = leftovers(input.tabs_json, &|k| !is_server_url(k) && !k.strip_prefix("projects:").is_some_and(is_server_url) && k != "zoom");
     let ui_rest = leftovers(input.ui_json, &|k| !is_server_url(k));
     let servers_rest = leftovers(input.servers_json, &|k| k != "list");
     for (name, rest) in [("tabs.json", tabs_rest), ("ui.json", ui_rest), ("servers.json", servers_rest)] {

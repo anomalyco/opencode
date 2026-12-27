@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use rune_core::time::Instant;
 
-use crate::core::VtCore;
+use crate::VtCore;
 
 /// Quiet period after the last terminal activity before trimming `row_cache` and compressing cold
 /// scrollback pages.
@@ -27,6 +27,7 @@ pub(crate) const MAX_STEPS_PER_PASS: usize = 1_024;
 
 /// Result of one `ghostty_terminal_compress(INCREMENTAL)` call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) enum StepOutcome {
     Pending,
     Complete,

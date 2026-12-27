@@ -351,15 +351,27 @@ impl AiError {
         self
     }
 
-    /// Attach HTTP response context to this error if it does not already carry one.
+    /// Attach HTTP response context to this error if it does not already carry one,
+    /// and backfill a missing provider-reported `code` from `body` or `http`.
     pub(crate) fn with_http_context(mut self, context: HttpContext) -> Self {
         if self.0.http.is_none()
-            && !matches!(
-                self.0.reason,
-                AiErrorReason::Unsupported { .. } | AiErrorReason::ProviderConfiguration { .. }
-            )
+            && !matches!(self.0.reason, AiErrorReason::ProviderConfiguration { .. })
         {
             self.0.http = Some(context);
+        }
+        if self.0.code.is_none()
+            && !matches!(
+                self.0.reason,
+                AiErrorReason::Timeout { .. }
+                    | AiErrorReason::Network { .. }
+                    | AiErrorReason::Unsupported { .. }
+                    | AiErrorReason::ProviderConfiguration { .. }
+                    | AiErrorReason::Incomplete { .. }
+                    | AiErrorReason::JobIncomplete { .. }
+            )
+        {
+            self.0.code =
+                crate::classify::reported_code(self.0.body.as_deref(), self.0.http.as_ref());
         }
         self
     }
@@ -515,7 +527,6 @@ impl AiError {
         )
     }
 
-    #[cfg(any(feature = "speech", feature = "transcription"))]
     pub(crate) fn incomplete_stream(message: impl Into<String>) -> Self {
         Self::new(
             AiErrorReason::Provider {
@@ -558,3 +569,94 @@ impl StdError for AiError {
 
 /// Convenience result alias for `opencode-ai`.
 pub type Result<T> = std::result::Result<T, AiError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn http_with_aws_code(code: &str) -> HttpContext {
+        let mut headers = BTreeMap::new();
+        headers.insert("x-amzn-errortype".to_owned(), code.to_owned());
+        HttpContext {
+            url: "https://example.invalid".to_owned(),
+            status: 400,
+            headers,
+        }
+    }
+
+    #[test]
+    fn with_http_context_backfills_provider_code_and_attaches_to_unsupported() {
+        let ctx = http_with_aws_code("ValidationException");
+
+        let provider_err = AiError::new(
+            AiErrorReason::Provider {
+                problem: ProviderProblem::Internal,
+                retry_after: None,
+            },
+            "boom",
+        )
+        .with_http_context(ctx.clone());
+        assert_eq!(provider_err.code(), Some("ValidationException"));
+        assert_eq!(provider_err.status(), Some(400));
+
+        let body_err = AiError::invalid_request("bad")
+            .with_body(Some(r#"{"error":{"code":"model_not_found"}}"#.to_owned()))
+            .with_http_context(ctx.clone());
+        assert_eq!(body_err.code(), Some("model_not_found"));
+
+        let preserved = AiError::invalid_request("bad")
+            .with_code(Some("existing".to_owned()))
+            .with_http_context(ctx.clone());
+        assert_eq!(preserved.code(), Some("existing"));
+
+        let net_err = AiError::new(
+            AiErrorReason::Network {
+                transport: TransportType::Http,
+                operation: TransportOperation::Read,
+                url: None,
+                phase: None,
+                delivery: None,
+                recovery: None,
+            },
+            "reset",
+        )
+        .with_http_context(ctx.clone());
+        assert_eq!(net_err.status(), Some(400));
+        assert_eq!(net_err.code(), None);
+
+        let timeout_err = AiError::new(
+            AiErrorReason::Timeout {
+                scope: None,
+                timeout: None,
+                operation: None,
+                url: None,
+            },
+            "slow",
+        )
+        .with_http_context(ctx.clone());
+        assert_eq!(timeout_err.status(), Some(400));
+        assert_eq!(timeout_err.code(), None);
+
+        let unsupported = AiError::new(
+            AiErrorReason::Unsupported {
+                operation: "compact".to_owned(),
+                provider: None,
+                route: None,
+            },
+            "nope",
+        )
+        .with_http_context(ctx.clone());
+        assert_eq!(unsupported.status(), Some(400));
+        assert_eq!(unsupported.code(), None);
+
+        let cfg_err = AiError::new(
+            AiErrorReason::ProviderConfiguration {
+                provider: "azure".into(),
+            },
+            "missing",
+        )
+        .with_http_context(ctx);
+        assert_eq!(cfg_err.http(), None);
+        assert_eq!(cfg_err.code(), None);
+    }
+}

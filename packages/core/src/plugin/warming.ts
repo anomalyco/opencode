@@ -8,6 +8,7 @@ import { ConfigWarming } from "@opencode/schema/config/warming"
 import { withoutParentSpan } from "@opencode/util/observability/tracing"
 import { Cause, Clock, Data, Deferred, Duration, Effect, FiberMap, Option, Schema, Stream } from "effect"
 import { Config } from "../config.js"
+import { LocationServiceMap } from "../location-service-map.js"
 import { resolveModel } from "./optimize.js"
 
 const decodeWarming = Schema.decodeUnknownOption(ConfigWarming.Warming)
@@ -135,6 +136,10 @@ export const Plugin = define({
       Effect.gen(function* () {
         const session = yield* ctx.session.get({ sessionID: event.sessionID }).pipe(Effect.orDie)
         if (session.parentID) return
+        if (session.time.archived) {
+          outlived.delete(event.sessionID)
+          return yield* FiberMap.remove(loops, event.sessionID)
+        }
         if (tracked && !running.has(event.sessionID)) running.set(event.sessionID, yield* Deferred.make<void>())
         const stop = FiberMap.remove(loops, event.sessionID)
         yield* Decision.$match(yield* decide(event), {
@@ -190,19 +195,32 @@ export const Plugin = define({
           "session.execution.succeeded",
           "session.execution.failed",
           "session.execution.interrupted",
+          "session.archived",
           "session.deleted",
+          "session.moved",
         ],
       })
       .pipe(
         Stream.runForEach((event) =>
           Effect.gen(function* () {
             const sessionID = event.data.sessionID
+            // Plugin instances belong to a Location, and session.moved reaches both the source and the destination.
+            // The source stops its loop so the destination's instance, which the next request schedules, is the only
+            // one warming the session. The destination ignores it: a request may already be running there.
+            if (event.type === "session.moved") {
+              const destination = LocationServiceMap.canonical(event.data.location)
+              const self = LocationServiceMap.canonical(ctx.location)
+              if (destination.directory === self.directory && destination.workspaceID === self.workspaceID) return
+            }
+            if (event.type === "session.execution.failed") yield* FiberMap.remove(loops, sessionID)
+            if (event.type === "session.archived" || event.type === "session.deleted" || event.type === "session.moved") {
+              outlived.delete(sessionID)
+              yield* FiberMap.remove(loops, sessionID)
+              if (event.type === "session.archived") return
+            }
             const request = running.get(sessionID)
             running.delete(sessionID)
             if (request) yield* Deferred.succeed(request, undefined)
-            if (event.type !== "session.deleted") return
-            outlived.delete(sessionID)
-            yield* FiberMap.remove(loops, sessionID)
           }),
         ),
         Effect.forkScoped({ startImmediately: true }),

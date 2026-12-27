@@ -45,13 +45,18 @@ pub(crate) fn start_viewport_anchor(
         return;
     };
 
-    let visible = s.visible_timeline_rows(&session);
-    let vis_opt = visible_hit_range(s, &session, &visible, &index, shape, &results);
+    let prev_row = prev_lit.as_ref().and_then(|(k, _)| index.row_of(k));
+    let (mut bounds, mut prev_visible) = (VisibleBounds::Empty, false);
+    s.with_visible_timeline_rows(&session, &mut |visible| {
+        bounds = visible_row_bounds(visible, &index);
+        prev_visible = prev_row.is_some_and(|r| visible.iter().any(|v| index.row_of(v) == Some(r)));
+    });
+    let vis_opt = visible_hit_range(s, &session, bounds, &index, shape, &results);
     let cold_mount = vis_opt.is_none();
     let vis_rows = vis_opt.unwrap_or(0..results.hits.len());
     let preselect = prev_lit
         .as_ref()
-        .filter(|(k, _)| index.row_of(k).is_some_and(|r| visible.iter().any(|v| index.row_of(v) == Some(r))))
+        .filter(|_| prev_visible)
         .and_then(|(k, byte)| results.at_byte(k, *byte))
         .unwrap_or_else(|| {
             if !cold_mount && !vis_rows.is_empty() {
@@ -130,9 +135,10 @@ fn on_probe_result(s: &mut dyn FindHost, ctx: ProbeContext, batch: HighlightLayo
         return;
     };
 
-    let visible_now = s.visible_timeline_rows(&session);
     if ctx.cold_mount && ctx.retries > 0 && s.timeline_visible() {
-        let remaining = if visible_now.is_empty() { ctx.retries - 1 } else { 0 };
+        let mut empty = true;
+        s.with_visible_timeline_rows(&session, &mut |visible| empty = visible.is_empty());
+        let remaining = if empty { ctx.retries - 1 } else { 0 };
         let prev_lit = s.find().lit_start();
         start_viewport_anchor(s, prev_lit, remaining, tx);
         return;
@@ -149,15 +155,16 @@ fn on_probe_result(s: &mut dyn FindHost, ctx: ProbeContext, batch: HighlightLayo
     // In Rune, `scroll-{id}` ends above `composer-dock` (`session.rs`), so `[vis_top, vp_h]` is
     // clear of both the session header overlay (`header_inset`) and the composer.
     // Even a shift within the padded rows changes which side an unmounted hit is on.
-    if ctx.retries > 0
-        && !visible_now.is_empty()
-        && let Some(index) = s.find().open().and_then(|o| o.index.clone())
-        && let Some(now_range) = visible_hit_range(s, &session, &visible_now, &index, ctx.shape, &ctx.results)
-        && now_range != ctx.vis_rows
-    {
-        let prev_lit = s.find().lit_start();
-        start_viewport_anchor(s, prev_lit, ctx.retries - 1, tx);
-        return;
+    if ctx.retries > 0 && let Some(index) = s.find().open().and_then(|o| o.index.clone()) {
+        let mut bounds = VisibleBounds::Empty;
+        s.with_visible_timeline_rows(&session, &mut |visible| bounds = visible_row_bounds(visible, &index));
+        if let Some(now_range) = visible_hit_range(s, &session, bounds, &index, ctx.shape, &ctx.results)
+            && now_range != ctx.vis_rows
+        {
+            let prev_lit = s.find().lit_start();
+            start_viewport_anchor(s, prev_lit, ctx.retries - 1, tx);
+            return;
+        }
     }
 
     let vis_top = s.timeline_header_inset(&session).clamp(0.0, vp_h);
@@ -170,10 +177,18 @@ fn on_probe_result(s: &mut dyn FindHost, ctx: ProbeContext, batch: HighlightLayo
         let first_hidden = PreparedFold::for_row(s, &session, &hit.key).map_or(hit.ranges.len(), |fold| {
             hit.ranges.partition_point(|rs| !fold.hides(rs.last().map_or(0, |r| r.end)))
         });
-        let fold_row_drawn = (first_hidden < hit.ranges.len()
-            && visible_now.iter().any(|k| k.as_str() == hit.key.as_ref()))
-        .then(|| s.timeline_row_drawn_rect(&session, &hit.key))
-        .flatten();
+        let fold_row_visible = if first_hidden < hit.ranges.len() {
+            let mut found = false;
+            s.with_visible_timeline_rows(&session, &mut |visible| {
+                found = visible.iter().any(|k| k.as_str() == hit.key.as_ref());
+            });
+            found
+        } else {
+            false
+        };
+        let fold_row_drawn = fold_row_visible
+            .then(|| s.timeline_row_drawn_rect(&session, &hit.key))
+            .flatten();
 
         for local in 0..hit.ranges.len() {
             let hl = batch.highlights.get(slot).and_then(Option::as_ref);
@@ -265,18 +280,16 @@ fn is_visible(hl: &HighlightLayout, vis_top: f32, vis_bottom: f32) -> bool {
     }
 }
 
-/// Range of `results.hits` overlapping the visible timeline rows, or `None` when the timeline's
-/// visible rows are empty or not yet resolved in the projection (treated as a bounded cold mount).
-fn visible_hit_range(
-    s: &dyn FindHost,
-    session: &str,
-    visible: &[String],
-    index: &Index,
-    answer_shape: u64,
-    results: &Results,
-) -> Option<Range<usize>> {
+#[derive(Clone, Copy)]
+enum VisibleBounds {
+    Empty,
+    Unindexed,
+    Range(usize, usize),
+}
+
+fn visible_row_bounds(visible: &[String], index: &Index) -> VisibleBounds {
     if visible.is_empty() {
-        return None;
+        return VisibleBounds::Empty;
     }
     let (mut lo, mut hi, mut any) = (usize::MAX, 0usize, false);
     for key in visible {
@@ -286,9 +299,24 @@ fn visible_hit_range(
             any = true;
         }
     }
+    if any { VisibleBounds::Range(lo, hi) } else { VisibleBounds::Unindexed }
+}
+
+/// Range of `results.hits` overlapping the visible timeline rows, or `None` when the timeline's
+/// visible rows are empty or not yet resolved in the projection (treated as a bounded cold mount).
+fn visible_hit_range(
+    s: &dyn FindHost,
+    session: &str,
+    bounds: VisibleBounds,
+    index: &Index,
+    answer_shape: u64,
+    results: &Results,
+) -> Option<Range<usize>> {
     let same_shape = index.source.shape == answer_shape;
-    if any {
-        return Some(split_hits(index, same_shape, results, |r| r < lo, |r| r > hi));
+    match bounds {
+        VisibleBounds::Empty => return None,
+        VisibleBounds::Range(lo, hi) => return Some(split_hits(index, same_shape, results, |r| r < lo, |r| r > hi)),
+        VisibleBounds::Unindexed => {}
     }
     let (prev, next) = s.surrounding_timeline_rows(session, &|k| index.row_of(k).is_some());
     let prev = prev.as_deref().and_then(|k| index.row_of(k));

@@ -2,16 +2,18 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use rune::Tx;
+use rune::{Tx, Waker};
 use rune_update::machine::View;
 use rune_update::policy::{self, Decision, StartInputs};
 use rune_update::service::{QuitDecision, QuitRequester, UpdaterService};
 
 use crate::requests::answer_waiting;
-use crate::state::{Lifecycle, LifecycleEffect, LifecycleEvent, StateView, step};
+use crate::state::{
+    DiagnosticSnapshot, Lifecycle, LifecycleEffect, LifecycleEvent, StateView, step, view_state,
+};
 use crate::{
     AUTO_CHECK_PREF, INSTALL_ON_QUIT_PREF, ISOLATED, UpdaterHost, config, config_os, store,
 };
@@ -45,6 +47,38 @@ static RELAUNCH_ON_QUIT: AtomicBool = AtomicBool::new(false);
 static QUIT_INSTALL_HANDED_OFF: AtomicBool = AtomicBool::new(false);
 static QUIT_INSTALL: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 static HANDOFF_CONSENT: AtomicU8 = AtomicU8::new(HandoffConsent::Idle as u8);
+static WAKE_SEQ: AtomicU64 = AtomicU64::new(0);
+static POLLED_WAKE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Records an incoming updater wake before notifying the host event loop.
+#[inline]
+pub fn note_wake() {
+    WAKE_SEQ.fetch_add(1, Ordering::Release);
+}
+
+/// Monotonic wake counter folded into cadence certificates so pending updater wakes invalidate them.
+#[inline]
+pub fn wake_seq() -> u64 {
+    WAKE_SEQ.load(Ordering::Acquire)
+}
+
+/// True when an updater wake arrived after the last `poll()` snapshot of `WAKE_SEQ`.
+#[inline]
+pub fn has_pending_wake() -> bool {
+    WAKE_SEQ.load(Ordering::Acquire) != POLLED_WAKE_SEQ.load(Ordering::Acquire)
+}
+
+#[inline]
+fn acknowledge_wake(seq: u64) {
+    POLLED_WAKE_SEQ.store(seq, Ordering::Release);
+}
+
+fn wrap_wake(waker: Waker) -> Waker {
+    Arc::new(move || {
+        note_wake();
+        waker();
+    })
+}
 
 fn set_handoff_consent(next: HandoffConsent) {
     HANDOFF_CONSENT.store(next as u8, Ordering::Release);
@@ -109,6 +143,7 @@ impl Updater {
                 }
             }
             SHARED.with(|s| s.borrow_mut().take());
+            acknowledge_wake(WAKE_SEQ.load(Ordering::Acquire));
         }
     }
 }
@@ -202,29 +237,136 @@ fn decide_now(rooted: bool, harness_writes: bool) -> Decision {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HostGate {
+    Policy(Decision),
+    PackageManaged,
+    EnvDisabled,
+}
+
+impl HostGate {
+    fn allowed(self) -> bool {
+        matches!(self, Self::Policy(d) if d.allowed())
+    }
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Policy(decision) => decision_str(decision),
+            Self::PackageManaged => "package_managed",
+            Self::EnvDisabled => "env_disabled",
+        }
+    }
+}
+
+fn eval_host_gate(decision: Decision) -> HostGate {
+    if !decision.allowed() || decision == Decision::OptedIn {
+        return HostGate::Policy(decision);
+    }
+    if config::env_autoupdate_disabled() {
+        return HostGate::EnvDisabled;
+    }
+    if config::is_nix_install() {
+        return HostGate::PackageManaged;
+    }
+    HostGate::Policy(decision)
+}
+
+fn host_gate() -> HostGate {
+    static GATE: OnceLock<HostGate> = OnceLock::new();
+    if crate::registered_config().is_none() {
+        return eval_host_gate(start_decision());
+    }
+    *GATE.get_or_init(|| eval_host_gate(start_decision()))
+}
+
 pub fn is_suppressed() -> bool {
-    !start_decision().allowed()
+    !host_gate().allowed()
+}
+
+const fn decision_str(decision: Decision) -> &'static str {
+    match decision {
+        Decision::Normal => "normal",
+        Decision::Headless => "headless",
+        Decision::HarnessWindowSuppressed => "harness_window_suppressed",
+        Decision::ScratchRootSuppressed => "scratch_root_suppressed",
+        Decision::OptedIn => "opted_in",
+    }
+}
+
+/// Captures a read-only, privacy-safe snapshot of the updater's UI-thread state (zero disk I/O
+/// once the host gate is initialized).
+///
+/// Explicitly omits feed URLs, `rolloutBucket`, raw error text, and filesystem paths.
+pub fn diagnostic_snapshot(s: &dyn UpdaterHost) -> DiagnosticSnapshot {
+    let gate = host_gate();
+    let suppressed = !gate.allowed();
+    let mut snap = DiagnosticSnapshot {
+        phase: if suppressed {
+            "disabled"
+        } else {
+            match s.updater().state {
+                Lifecycle::Idle => "unstarted",
+                Lifecycle::WaitingProfile => "waiting_profile",
+                Lifecycle::Running { .. } => "starting",
+            }
+        },
+        version: None,
+        staging_version: None,
+        stage: None,
+        progress: None,
+        bytes_downloaded: None,
+        total_bytes: None,
+        has_error: false,
+        start_decision: gate.as_str(),
+        suppressed,
+        auto_check: crate::auto_check_enabled(),
+        install_on_quit: crate::install_on_quit_enabled(),
+        supports_install_on_quit: cfg!(any(target_os = "macos", windows)),
+        custom_feed_configured: config::debug_feed().is_some(),
+    };
+    if let Some(service) = s.updater().service_ref() {
+        let service = service.borrow();
+        snap.supports_install_on_quit =
+            cfg!(any(target_os = "macos", windows)) || service.supports_install_on_quit();
+        let raw = service.snapshot();
+        if !matches!(raw.state, View::Starting) {
+            let view = view_state(&raw.state, raw, snap.supports_install_on_quit);
+            snap.phase = view.phase;
+            snap.version = view.version;
+            snap.staging_version = view.staging_version;
+            snap.stage = view.stage.map(rune_update::platform::StageStep::as_str);
+            snap.progress = view.progress;
+            snap.bytes_downloaded = view.bytes_downloaded;
+            snap.total_bytes = view.total_bytes;
+            snap.has_error = matches!(raw.state, View::Error(_));
+        }
+    }
+    snap
 }
 
 pub(crate) fn disabled_view() -> StateView {
     let isolated = matches!(
-        start_decision(),
-        Decision::HarnessWindowSuppressed | Decision::ScratchRootSuppressed
+        host_gate(),
+        HostGate::Policy(Decision::HarnessWindowSuppressed | Decision::ScratchRootSuppressed)
     );
     StateView::plain("disabled", isolated.then(|| ISOLATED.to_owned()))
 }
 
-fn log_suppressed_once(decision: Decision) {
+fn log_suppressed_once(gate: HostGate) {
     static LOGGED: AtomicBool = AtomicBool::new(false);
-    let reason = match decision {
-        Decision::HarnessWindowSuppressed => "harness window (--harness-writes + RUNE_DIRS_ROOT)",
-        Decision::ScratchRootSuppressed => "scratch root (RUNE_DIRS_ROOT)",
-        _ => return,
+    let reason = match gate {
+        HostGate::Policy(Decision::HarnessWindowSuppressed) => {
+            "harness window (--harness-writes + RUNE_DIRS_ROOT); set OPENCODE_RUNE_ALLOW_HARNESS_UPDATES=1 or debug OPENCODE_RUNE_UPDATE_FEED to opt in"
+        }
+        HostGate::Policy(Decision::ScratchRootSuppressed) => {
+            "scratch root (RUNE_DIRS_ROOT); set OPENCODE_RUNE_ALLOW_HARNESS_UPDATES=1 or debug OPENCODE_RUNE_UPDATE_FEED to opt in"
+        }
+        HostGate::PackageManaged => "package-managed install (Nix)",
+        HostGate::EnvDisabled => "disabled via OPENCODE_DISABLE_AUTOUPDATE",
+        HostGate::Policy(_) => return,
     };
     if !LOGGED.swap(true, Ordering::Relaxed) {
-        opencode_kernel::diag_eprintln!(
-            "updater: off ({reason}; set OPENCODE_RUNE_ALLOW_HARNESS_UPDATES=1 or debug OPENCODE_RUNE_UPDATE_FEED to opt in)"
-        );
+        opencode_kernel::diag_eprintln!("updater: off ({reason})");
     }
 }
 
@@ -235,7 +377,7 @@ pub fn poll_owed(s: &mut dyn UpdaterHost) {
     let Some(holds_profile) = opencode_storage::holds_profile() else {
         return;
     };
-    let allowed = start_decision().allowed();
+    let allowed = host_gate().allowed();
     if matches!(
         step(
             &mut s.updater_mut().state,
@@ -251,10 +393,10 @@ pub fn poll_owed(s: &mut dyn UpdaterHost) {
 }
 
 pub fn start_if_packaged(s: &mut dyn UpdaterHost) {
-    let decision = start_decision();
-    let allowed = decision.allowed();
+    let gate = host_gate();
+    let allowed = gate.allowed();
     if !allowed {
-        log_suppressed_once(decision);
+        log_suppressed_once(gate);
         return;
     }
     if matches!(s.updater().state, Lifecycle::Running { .. }) {
@@ -309,7 +451,7 @@ fn make_quit_requester() -> Option<QuitRequester> {
 }
 
 fn attach_service(s: &mut dyn UpdaterHost) {
-    let waker = s.waker();
+    let waker = s.waker().map(wrap_wake);
     let shared = SHARED.with(|shared| shared.borrow().clone());
     let service = match shared {
         Some(service) => {
@@ -370,6 +512,9 @@ pub fn poll(s: &mut dyn UpdaterHost, tx: &mut Tx) -> Polled {
         progress_seen,
     } = &s.updater().state
     else {
+        if SHARED.with(|shared| shared.borrow().is_none()) {
+            acknowledge_wake(WAKE_SEQ.load(Ordering::Acquire));
+        }
         return Polled::Unchanged;
     };
     let (service, seen) = (service.clone(), *seen);
@@ -377,7 +522,9 @@ pub fn poll(s: &mut dyn UpdaterHost, tx: &mut Tx) -> Polled {
     let (quit, relaunch, in_installing, revision, version) = {
         let mut service = service.borrow_mut();
         service.set_app_focused(focused);
+        let polled_seq = WAKE_SEQ.load(Ordering::Acquire);
         service.poll();
+        acknowledge_wake(polled_seq);
         let in_installing = matches!(service.snapshot().state, View::Installing(_));
         let progressed =
             progress_seen.replace(service.progress_revision()) != service.progress_revision();
@@ -408,6 +555,7 @@ pub fn poll(s: &mut dyn UpdaterHost, tx: &mut Tx) -> Polled {
     }
     if quit {
         set_handoff_consent(HandoffConsent::Idle);
+        crate::quit_timing::begin();
         HANDOFF_QUIT.store(true, Ordering::Release);
         #[cfg(target_os = "macos")]
         rune::fast_exit_hide_after_last(true);

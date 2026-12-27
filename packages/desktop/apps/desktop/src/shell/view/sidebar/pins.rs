@@ -23,8 +23,6 @@ pub(crate) fn draft_mark(p: &Pal) -> El {
     icon(&crate::view::tab_strip::DRAFT_PENCIL, 12.0).key("unsent-draft").color(p.icon_faint).help(t!("rune.sidebar.unsentDraft"))
 }
 
-pub(crate) fn draft_mark_right(p: &Pal) -> El { draft_mark(p).help_side(rune::Side::Right) }
-
 /// Narrow untracked draft-indicator stamp for titlebar and tab-strip cache gates: reads
 /// `s.composer` only while Settings covers a session so active typing never invalidates.
 pub(crate) fn draft_stamp(s: &App) -> (u64, bool) {
@@ -33,16 +31,6 @@ pub(crate) fn draft_stamp(s: &App) -> (u64, bool) {
         && r.shown.as_deref().is_some_and(|sh| !sh.starts_with("draft_"))
         && !rune::Tracked::untracked(&s.composer).text.trim().is_empty();
     (r.parked_drafts_version(), shown_under_settings)
-}
-
-/// Whether any inactive existing session tab in `indices` has unsent composer draft text.
-pub(crate) fn any_hidden_tab_draft(s: &App, indices: &[usize]) -> bool {
-    let current = if s.settings_open() { None } else { s.current_tab_str() };
-    indices.iter().any(|&i| {
-        s.tabs.get(i).is_some_and(|t| {
-            !t.is_draft() && current != Some(t.uid_str()) && session_has_draft(s, &t.server, &t.id, false)
-        })
-    })
 }
 
 /// Compact corner pencil badge for icon-only, compressed horizontal, and horizontal pinned tabs.
@@ -91,27 +79,32 @@ pub(crate) fn row_description(mark: Option<TabItemStatus>, muted: bool, has_draf
 /// status (`Needs attention`, `Unread`, `Failed`, `Working`) that the muted bell replaced visually.
 pub(crate) fn muted_description(mark: Option<TabItemStatus>) -> String { row_description(mark, true, false) }
 
-pub(crate) fn inbox_draft_description(status: crate::inbox_model::InboxStatus) -> String {
-    use crate::inbox_model::InboxStatus;
-    if let InboxStatus::Queued(count) = status {
-        return format!("{}, {}", opencode_i18n::plural!("session.queue.count", count), t!("rune.sidebar.unsentDraft"));
-    }
-    let tab_status = match status {
-        InboxStatus::Working => Some(TabItemStatus::Busy),
-        InboxStatus::Approval | InboxStatus::Input => Some(TabItemStatus::Attention),
-        InboxStatus::Done => Some(TabItemStatus::Unread),
-        InboxStatus::Failed => Some(TabItemStatus::Failed),
-        InboxStatus::Ready | InboxStatus::Queued(_) => None,
-    };
-    row_description(tab_status, false, true)
-}
-
 /// The kit's decorated element wraps the entire tab. Reserve a column beside the
 /// pill so its title and close button keep their own space.
 pub(crate) fn marked_slot(slot: El, mark: El, status: Option<TabItemStatus>) -> El {
     slot.description(muted_description(status))
         .pr(22.0)
         .child(el().pin(None, Some(0.0), Some(4.0), Some(0.0)).w(16.0).center().child(mark))
+}
+
+/// Which browser pages you hear, as a stamp (`App::note_browser_heard`).
+pub(crate) static HEARD: opencode_kernel::Slot<u64> = opencode_kernel::Slot::new();
+
+/// A speaker drawn like the other 16 pt outline icons.
+pub(crate) static SPEAKER: Icon = Icon {
+    name: "sidebar-speaker",
+    view: 16.0,
+    body: r#"<path d="M2.5 6V10H5L8.5 13V3L5 6H2.5ZM11 5.5C11.67 6.17 12 7 12 8C12 9 11.67 9.83 11 10.5M12.75 3.75C13.92 4.92 14.5 6.33 14.5 8C14.5 9.67 13.92 11.08 12.75 12.25" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+/// A speaker on a session's row while you hear one of its browser pages: pressing it opens the
+/// session on that page.
+pub(crate) fn speaker_mark(p: &Pal, id: u64) -> El {
+    let label = t!("rune.browser.audio.playing");
+    row().key("speaker").role("button").label(label).help(label).focusable(true)
+        .size(16.0, 16.0).center().radius(4.0).focus_inset(p).hover(p.hover).press(p.pressed)
+        .on_press(move |s: &mut App, tx: &mut Tx| s.reveal_browser_tab(id, tx))
+        .child(icon(&SPEAKER, 14.0).color(p.icon_muted))
 }
 
 pub(crate) const fn slot_marks_pad(muted: bool, has_draft: bool) -> f32 {

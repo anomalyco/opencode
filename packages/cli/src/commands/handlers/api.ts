@@ -29,17 +29,18 @@ export default Runtime.handler(
     const headers = new Headers(Service.headers(endpoint))
     for (const header of input.header) {
       const index = header.indexOf(":")
-      if (index < 1) return yield* Effect.fail(new Error(`Invalid header, expected name:value: ${header}`))
+      if (index < 1) return yield* Effect.fail(new Error("Invalid header, expected name:value"))
       headers.set(header.slice(0, index).trim(), header.slice(index + 1).trim())
     }
     const body = Option.getOrUndefined(input.data)
     if (body !== undefined && !headers.has("content-type")) headers.set("content-type", "application/json")
 
     const url = new URL(request.path, endpoint.url)
+    // Any endpoint can be called here, including ones that need no plugins, so a slow plugin does not block the request.
     yield* waitForPlugins(
       OpenCode.make({ baseUrl: endpoint.url, headers }),
       url.searchParams.get("location[directory]") ?? undefined,
-    )
+    ).pipe(Effect.ignore)
     const response = yield* Effect.tryPromise(() =>
       fetch(url, {
         method: request.method,
@@ -47,7 +48,7 @@ export default Runtime.handler(
         body,
       }),
     )
-    yield* Effect.promise(() => writeBody(response.body, process.stdout))
+    yield* Effect.promise(() => writeBody(response.body, process.stdout, process.stdout.isTTY === true))
     if (!response.ok) {
       process.stderr.write(`HTTP ${response.status} ${response.statusText}${EOL}`)
       process.exitCode = 1
@@ -56,8 +57,13 @@ export default Runtime.handler(
 )
 
 // Write each chunk as it arrives so streaming responses such as `/api/event` show up before they end. A stream like that
-// never ends on its own, so stop reading once the output closes (`| head -1`).
-export async function writeBody(body: ReadableStream<Uint8Array> | null, output: NodeJS.WritableStream) {
+// never ends on its own, so stop reading once the output closes (`| head -1`). A missing final newline is only added for a
+// terminal, so output redirected to a file or pipe (e.g. a `/api/fs/read` download) is written byte for byte.
+export async function writeBody(
+  body: ReadableStream<Uint8Array> | null,
+  output: NodeJS.WritableStream,
+  newline = true,
+) {
   if (!body) return
   const reader = body.getReader()
   const stop = () => void reader.cancel().catch(() => {})
@@ -71,7 +77,7 @@ export async function writeBody(body: ReadableStream<Uint8Array> | null, output:
     last = result.value[result.value.length - 1]
   }
   output.off("error", stop).off("close", stop)
-  if (last !== undefined && last !== 0x0a && output.writable) output.write(EOL)
+  if (newline && last !== undefined && last !== 0x0a && output.writable) output.write(EOL)
 }
 
 export function resolveOperation(spec: OpenApi, operationID: string, params: Record<string, string>) {

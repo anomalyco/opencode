@@ -9,11 +9,13 @@
 import path from "node:path"
 
 export type AuthKind = "api-key" | "auth-token" | "access-token" | "sigv4"
+export type PackageKind = "language" | "image" | "video" | "decision" | "embedding" | "speech" | "transcription"
 
 export interface GeneratedSpec {
   readonly specifier: string
   readonly provider: string
   readonly api: string
+  readonly kind: PackageKind
   readonly auth: AuthKind
 }
 
@@ -35,7 +37,9 @@ function hostSettings(specifier: string): Record<string, unknown> {
   return {}
 }
 
-function attempt<A>(fn: () => A): { readonly ok: true; readonly value: A } | { readonly ok: false; readonly error: string } {
+function attempt<A>(
+  fn: () => A,
+): { readonly ok: true; readonly value: A } | { readonly ok: false; readonly error: string } {
   try {
     return { ok: true, value: fn() }
   } catch (error) {
@@ -100,9 +104,10 @@ export async function generate(): Promise<string> {
     const modelID = initial.kind === "transcription" ? "gemini-3.5-transcribe" : "probe-model"
     const provider = String(initial.provider)
     const api = initial.api?.name ?? ""
+    const kind = initial.kind as PackageKind
     const auth = await probeAuthKind(buildModel, modelID, host, probeRequest)
 
-    rows.push({ specifier, provider, api, auth })
+    rows.push({ specifier, provider, api, kind, auth })
   }
 
   return format(rows)
@@ -145,11 +150,13 @@ function format(rows: readonly GeneratedSpec[]): string {
     "// Regenerate with: bun run --cwd packages/core script/provider-packages.ts",
     "",
     'export type AuthKind = "api-key" | "auth-token" | "access-token" | "sigv4"',
+    'export type PackageKind = "language" | "image" | "video" | "decision" | "embedding" | "speech" | "transcription"',
     "",
     "export interface GeneratedProviderPackage {",
     "  readonly load: () => Promise<unknown>",
     "  readonly provider: string",
     "  readonly api: string",
+    "  readonly kind: PackageKind",
     "  readonly auth: AuthKind",
     "}",
     "",
@@ -160,6 +167,7 @@ function format(rows: readonly GeneratedSpec[]): string {
     lines.push(`    load: () => import(${JSON.stringify(row.specifier)}),`)
     lines.push(`    provider: ${JSON.stringify(row.provider)},`)
     lines.push(`    api: ${JSON.stringify(row.api)},`)
+    lines.push(`    kind: ${JSON.stringify(row.kind)},`)
     lines.push(`    auth: ${JSON.stringify(row.auth)},`)
     lines.push("  },")
   }
@@ -173,7 +181,9 @@ export async function check(): Promise<readonly string[]> {
     .text()
     .catch(() => undefined)
   if (actual === expected) return []
-  return ["packages/core/src/provider-packages.generated.ts is out of date; run `bun run --cwd packages/core script/provider-packages.ts`"]
+  return [
+    "packages/core/src/provider-packages.generated.ts is out of date; run `bun run --cwd packages/core script/provider-packages.ts`",
+  ]
 }
 
 if (import.meta.main) {

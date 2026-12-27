@@ -132,7 +132,11 @@ fn small_button(p: &Pal, key: String, label: String, contrast: bool) -> El {
 /// Renders `SessionGoLimitTray` (`go-limit-tray.tsx:274-345`) when active for `session_id`.
 pub(crate) fn tray(s: &App, p: &Pal, session_id: &str) -> Option<El> {
     let State::Shown(shown) = &s.kernel.slots.get(&GO_LIMIT).state else { return None };
-    if shown.session_id != session_id {
+    let server = match &*s.route {
+        crate::Route::Session { server, id } if id == session_id => server,
+        _ => crate::servers::runtime::active(s),
+    };
+    if !shown.matches_session(server, session_id) {
         return None;
     }
     let current = &shown.limit;

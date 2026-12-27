@@ -4,7 +4,9 @@ pub(in crate::model) mod lenient;
 mod session_wire;
 mod wire;
 
-pub use wire::{MessageStub, MessageStubKind, WireMessagePage, parse_fixture_json, parse_wire_page};
+pub use wire::{MessageStub, MessageStubKind, WireMessagePage, parse_fixture_json, parse_fixture_reader, parse_wire_page};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use wire::{WIRE_PAGE_PARALLEL_MIN_BYTES, parse_wire_page_shared};
 
 use serde_json::Value;
 
@@ -29,7 +31,7 @@ pub fn parse_session(p: &Value) -> SessionInfo {
     let (outcome, custom_outcome) = SessionOutcome::parse(p["outcome"].as_str());
     let revert = p["revert"]["messageID"].as_str().map(Box::<str>::from);
     let archived = OptTimestamp::from_option(p["time"]["archived"].as_i64());
-    SessionInfo {
+    let mut info = SessionInfo {
         id: SharedStr::new(p["id"].as_str().unwrap_or("")),
         parent: intern_parent_opt(p["parentID"].as_str()),
         project: intern_project(p["projectID"].as_str().unwrap_or("")),
@@ -46,7 +48,9 @@ pub fn parse_session(p: &Value) -> SessionInfo {
         outcome,
         cold: SessionCold::pack(revert, custom_outcome, archived, parse_fork_source(&p["fork"])),
         browser: BrowserGrant::of(&p["permissions"]),
-    }
+    };
+    info.set_workspace_id(p["location"]["workspaceID"].as_str().map(Box::from));
+    info
 }
 
 pub fn parse_sessions(v: &Value) -> Vec<SessionInfo> {
@@ -125,10 +129,6 @@ pub fn parse_message(m: &Value) -> Option<Message> {
         "user" => {
             inbox::forget_inbox_payload(&id);
             super::attachment::record_user_files(&id, &m["files"]);
-            let secrets = super::parse_attached_secrets(&m["metadata"]);
-            if !secrets.is_empty() {
-                super::set_user_secrets(&id, secrets);
-            }
             let text = s(&m["text"]);
             // The mentions' offsets count from the user's own words (`request.ts`), which quotes
             // lead since opencode#66247.

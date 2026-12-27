@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 use crate::client::{Client, RunOptions};
 use crate::error::{AiError, AiErrorReason, ProviderProblem, Result};
 use crate::protocols::prepare::{fold_tools, tools_update};
+use crate::protocols::shared::can_finalize_tools;
 use crate::response::ResponseFold;
 use crate::schema::events::{
     AudioMeter, EventStream, ExperimentalUsage, FinishEvent, ImageMeter, StepFinishEvent,
@@ -102,14 +103,14 @@ pub struct Collected {
 
 /// Client tool calls to answer after a step.
 ///
-/// - Returns empty when the step hit `FinishReason::Length` (tool calls may be truncated).
+/// - Returns empty unless the finish reason confirms tool calls (`Stop` or `ToolCalls`).
 /// - Skips provider-executed calls (`provider_executed == Some(true)`).
 /// - Malformed JSON inputs (`ToolInputError`) get an error result and empty-object replayed call.
 pub(crate) fn pending_calls(
     response: &TextResponse,
     invalid: &[ToolInputErrorEvent],
 ) -> Vec<PendingCall> {
-    if response.finish.reason == FinishReason::Length {
+    if !can_finalize_tools(response.finish.reason) {
         return Vec::new();
     }
     let valid_calls = response
@@ -155,7 +156,10 @@ fn with_invalid_calls(message: &AssistantMessage, calls: &[ToolCallPart]) -> Ass
         .cloned()
         .chain(calls.iter().cloned().map(AssistantContentPart::ToolCall))
         .collect();
-    AssistantMessage::new(content)
+    AssistantMessage {
+        content,
+        native: message.native.clone(),
+    }
 }
 
 /// The step's assistant message, appending empty-input replayed calls for malformed tool inputs.
@@ -516,11 +520,7 @@ pub(crate) async fn collect_stream(mut stream: EventStream) -> Result<Collected>
                 fold.push(other);
                 CollectPhase::InStep(fold)
             }
-            (CollectPhase::BetweenSteps { .. }, other) => {
-                let mut fold = Box::new(ResponseFold::new());
-                fold.push(other);
-                CollectPhase::InStep(fold)
-            }
+            (phase @ CollectPhase::BetweenSteps { .. }, _) => phase,
         };
     }
 
@@ -962,4 +962,74 @@ pub(crate) fn drive_loop(
     });
 
     EventStream::new(stream)
+}
+
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+    use crate::schema::events::{RawEvent, StepFinishEvent, ToolResultEvent};
+    use crate::schema::tools::ToolResultValue;
+
+    #[tokio::test]
+    async fn collect_stream_stays_between_steps_on_raw() {
+        let events = vec![
+            StreamEvent::StepStart(StepStartEvent { index: 0 }),
+            StreamEvent::StepFinish(StepFinishEvent {
+                index: 0,
+                finish: FinishDetails::new(FinishReason::ToolCalls),
+                usage: None,
+                native: None,
+            }),
+            StreamEvent::Raw(RawEvent {
+                data: serde_json::json!({"keepalive": true}),
+            }),
+            StreamEvent::ToolResult(ToolResultEvent {
+                id: "c1".into(),
+                name: "ping".into(),
+                namespace: None,
+                result: ToolResultValue::text("pong"),
+                provider_executed: None,
+                native: None,
+            }),
+            StreamEvent::Raw(RawEvent {
+                data: serde_json::json!("[DONE]"),
+            }),
+            StreamEvent::Finish(FinishEvent {
+                finish: FinishDetails::new(FinishReason::Stop),
+                usage: None,
+                message: None,
+                native: None,
+            }),
+        ];
+        let collected = collect_stream(EventStream::new(futures_util::stream::iter(
+            events.into_iter().map(Ok),
+        )))
+        .await
+        .expect("collect_stream should succeed");
+        assert_eq!(collected.steps.len(), 1);
+        assert_eq!(collected.messages.len(), 2);
+        assert!(matches!(collected.messages[1], Message::Tool(_)));
+    }
+
+    #[test]
+    fn with_invalid_calls_preserves_assistant_native() {
+        let mut inner = Map::new();
+        inner.insert("thought_sig".into(), Value::String("sig-1".into()));
+        let mut native = BTreeMap::new();
+        native.insert("google".into(), inner);
+
+        let msg = AssistantMessage::new(Vec::new()).native(native.clone());
+        let call = ToolCallPart {
+            id: "c1".into(),
+            name: "ping".into(),
+            namespace: None,
+            input: Value::Object(Map::new()),
+            provider_executed: None,
+            cache: None,
+            native: None,
+        };
+        let updated = with_invalid_calls(&msg, &[call]);
+        assert_eq!(updated.native, Some(native));
+        assert_eq!(updated.content.len(), 1);
+    }
 }

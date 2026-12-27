@@ -143,7 +143,8 @@ pub fn layout_media_bento(ratios: &[f32], width: f32, options: Options) -> Bento
             max_h = max_h.max(h);
         }
         let natural = (min_h * max_h).sqrt();
-        let height = natural.max(width * 0.3).max(min_tile).min(max_height);
+        let floor = if count >= 5 && indices.len() == 3 { min_tile } else { (width * 0.3).max(min_tile) };
+        let height = natural.max(floor).min(max_height);
         let mut x = 0.0_f32;
         let last = widths.len().saturating_sub(1);
         widths
@@ -318,10 +319,19 @@ pub fn layout_media_bento(ratios: &[f32], width: f32, options: Options) -> Bento
             (Arrangement::HeroTop, capped(hero_top())),
             (Arrangement::Rows, capped(rows())),
         ],
-        _ => vec![
-            (Arrangement::Rows, capped(rows())),
-            (Arrangement::HeroTop, capped(hero_top())),
-        ],
+        // HeroTop puts every remaining tile in one row. Keep at most three across,
+        // even when a host without the Media panel expands a large gallery inline.
+        5 | 6 => {
+            let mut frames = row(&[0, 1, 2], 0.0, width);
+            let second = if count == 5 { &[3, 4][..] } else { &[3, 4, 5][..] };
+            frames.extend(row(second, bottom(&frames) + spacing, width));
+            let frames = capped(frames);
+            return Bento { arrangement: Arrangement::Rows, height: bottom(&frames), frames };
+        }
+        _ => {
+            let frames = rows();
+            return Bento { arrangement: Arrangement::Rows, height: bottom(&frames), frames };
+        }
     };
 
     let mut best_iter = candidates.into_iter();

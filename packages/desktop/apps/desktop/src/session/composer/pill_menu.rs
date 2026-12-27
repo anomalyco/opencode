@@ -1,5 +1,5 @@
-//! Which list over the composer is open: the subagent capsule's activity list, the todo plan or
-//! the session's automations. At most one at a time, and none once you leave the session.
+//! Which list over the composer is open: the subagent capsule's activity list or the todo plan.
+//! At most one at a time, and none once you leave the session.
 //!
 //! The activity list keeps its own machine (`opencode_feature_subagents::activity`), which holds
 //! its detail panels and closes itself when the work ends; it reports each open and close here
@@ -16,7 +16,6 @@ pub enum PillMenu {
     Closed,
     Activity,
     Todos,
-    Automations,
 }
 
 pub(crate) static PILL_MENU: Slot<PillMenu> = Slot::new();
@@ -58,6 +57,11 @@ fn apply(s: &mut App, event: Event) {
     if effects.close_activity {
         crate::subagents::shells::set_open(s, false);
     }
+    if matches!(event, Event::Opened(menu) if menu != PillMenu::Closed)
+        && matches!(rune::Tracked::untracked(&s.plugins).overlay, crate::plugin_host::Overlay::PillMenu { .. })
+    {
+        s.plugins.overlay = crate::plugin_host::Overlay::Closed;
+    }
 }
 
 /// The open list, tracked.
@@ -89,9 +93,4 @@ pub fn dismiss(s: &mut App) {
     apply(s, Event::Dismissed);
     // The activity machine may be open on a detail panel this never heard of (a console row).
     crate::subagents::shells::set_open(s, false);
-}
-
-/// The open list, untracked, for polls that only act when it changes something.
-pub fn current_untracked(s: &App) -> PillMenu {
-    *s.kernel.slots.untracked(&PILL_MENU)
 }
