@@ -359,6 +359,33 @@ fn reply_media_matches_typescript() {
     }
 }
 
+/// A reply's Markdown shows local images: relative, absolute, `file://`, `~/` and Windows paths, with titles, spaces and
+/// parens, but none in code, escaped, on the network or of another type.
+#[test]
+fn a_replys_markdown_names_its_local_images() {
+    let posix: &[(&str, &[&str])] = &[
+        ("![Preview](./screenshot.png)", &["/work/screenshot.png"]),
+        ("a ![x](a.png)![y](/abs/b.JPG) ![z](a.png)", &["/work/a.png", "/abs/b.JPG"]),
+        ("![x](file:///abs/s%20t.png) ![y](~/c.webp)", &["/abs/s t.png", "/home/me/c.webp"]),
+        (
+            "![x](<my shot.png>) ![y](my%20cat.png \"Cat\") ![z](z.png 'Z')",
+            &["/work/my shot.png", "/work/my cat.png", "/work/z.png"],
+        ),
+        ("| ![x](demo(1).png) |", &["/work/demo(1).png"]),
+        ("`![x](a.png)` ``![x](`b.png)`` \\![x](c.png) [x](d.png)", &[]),
+        ("```md\n![x](a.png)\n```\n![x](b.png)\n~~~\n![x](c.png)", &["/work/b.png"]),
+        ("a ` b ![x](a.png)", &["/work/a.png"]),
+        ("![x](https://example.com/a.png) ![x](data:image/png;base64,AA) ![x](//host/a.png) ![x](a.txt) ![x]()", &[]),
+    ];
+    for (text, expected) in posix {
+        let files: Vec<String> =
+            media::markdown_images(text, "/work", Some("/home/me")).into_iter().map(|(file, _)| file).collect();
+        assert_eq!(files, *expected, "{text:?}");
+    }
+    let windows = media::markdown_images("![x](out\\a.png) ![y](D:/b.png)", "C:\\work", None);
+    assert_eq!(windows, [("C:\\work\\out\\a.png".to_owned(), "image/png"), ("D:\\b.png".to_owned(), "image/png")]);
+}
+
 /// Durations and poster times are TypeScript's, from zero to past an hour.
 #[test]
 fn durations_and_posters_match_typescript() {
@@ -913,6 +940,43 @@ fn a_generated_image_shows_under_its_notice() {
         h.app.click(x, y + 3);
         h.app.render();
         assert!(!h.tui.media.viewer_open(), "{state}: {}", h.app.text());
+    }
+}
+
+/// A finished reply shows the image its Markdown names, at every verbosity, and a click opens the viewer on it.
+#[test]
+fn a_reply_shows_the_images_in_its_markdown() {
+    let dir = opencode_util::temp::tempdir().unwrap();
+    let path = dir.path().join("screenshot.png");
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tui/test/fixture/media/image.png"), &path).unwrap();
+    for verbosity in ["low", "high"] {
+        let reply = json!({
+            "id": "msg_2", "type": "assistant", "agent": "build", "model": { "id": "m", "providerID": "p" },
+            "time": { "created": 2000, "completed": 3000 }, "finish": "stop",
+            "tokens": { "input": 1, "output": 1, "reasoning": 0, "cache": { "read": 0, "write": 0 } }, "cost": 0,
+            "content": [{ "type": "text", "id": "t",
+                "text": format!("Rendered.\n\n![Preview](<{}>)\n\n![Gone](./missing.png)", path.display()) }],
+        });
+        let messages = json!([reply, user("msg_1", 1000, "Render it")]);
+        let info: Info = support::decode(&format!(
+            r#"{{ "animations": false, "experimental": {{ "rich_media": true }}, "session": {{ "verbosity": "{verbosity}" }} }}"#
+        ));
+        let args = Args { local: true, ..Args::default() };
+        let (h, _home, _) = mount_as(100, 40, info, args, move |seen| {
+            seen.path.ends_with("/message").then(|| json!({ "data": messages, "cursor": {} }))
+        });
+        h.wait_for("Rendered.");
+        let (x, y) = h.find("Rendered.");
+        // The picture has no text to find: it is the first thing below the reply that opens the viewer.
+        h.wait("no picture under the reply", || {
+            (y + 2..y + 9).any(|row| {
+                h.app.click(x + 2, row);
+                h.app.render();
+                h.tui.media.viewer_open()
+            })
+        });
+        let screen = h.wait_for("1 of 1");
+        assert!(screen.contains("screenshot.png"), "{verbosity}: {screen}");
     }
 }
 

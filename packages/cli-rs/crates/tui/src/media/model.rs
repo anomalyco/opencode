@@ -8,6 +8,8 @@ use opencode_api::generated::{
 };
 use opencode_tui_ui::tool_info::tool_display_content;
 use opencode_util::path::Flavor;
+use regex::Regex;
+use std::sync::LazyLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MediaKind {
@@ -244,7 +246,7 @@ fn item(id: String, mime: &str, uri: String, name: Option<String>, source: Optio
     })
 }
 
-/// `MentionedFiles`: what checks the videos a finished reply names.
+/// `MentionedFiles`: what checks the videos and images a finished reply names.
 pub struct Mentioned<'a> {
     /// This machine's home directory, for `~/` paths, when the server runs here.
     pub home: Option<&'a str>,
@@ -252,8 +254,8 @@ pub struct Mentioned<'a> {
     pub exists: &'a dyn Fn(&str, &LocationRef) -> bool,
 }
 
-/// The existing videos a finished reply's text parts name, each file once at its first mention, with ids
-/// `<message>:text:<part>:<mention>`.
+/// The existing videos a finished reply's text parts name and the local images their Markdown shows, each file once at
+/// its first mention, with ids `<message>:text:<part>:<mention>` and `<message>:text:<part>:image:<mention>`.
 pub fn reply_media(
     message: &opencode_api::generated::SessionMessageAssistant,
     location: &LocationRef,
@@ -271,14 +273,21 @@ pub fn reply_media(
         .enumerate()
         .flat_map(|(part, text)| {
             let videos = mentioned_videos(&text.text, &location.directory.0, mentioned.home);
+            let images = markdown_images(&text.text, &location.directory.0, mentioned.home);
+            let videos =
+                videos.into_iter().enumerate().map(|(index, video)| (MediaKind::Video, index.to_string(), video));
+            let images = images
+                .into_iter()
+                .enumerate()
+                .map(|(index, image)| (MediaKind::Image, format!("image:{index}"), image));
             let mut items = Vec::new();
-            for (index, (file, mime)) in videos.into_iter().enumerate() {
+            for (kind, index, (file, mime)) in videos.chain(images) {
                 if !named.insert(file.clone()) || !(mentioned.exists)(&file, location) {
                     continue;
                 }
                 items.push(MediaItem {
                     id: format!("{}:text:{part}:{index}", message.id.0),
-                    kind: MediaKind::Video,
+                    kind,
                     mime: mime.to_owned(),
                     uri: file_url(&file).into(),
                     name: Some(Flavor::of(&file).basename(&file).to_owned()),
@@ -316,6 +325,88 @@ pub fn mentioned_videos(text: &str, directory: &str, home: Option<&str>) -> Vec<
             (!file.starts_with("\\\\")).then_some((file, mime))
         })
         .collect()
+}
+
+/// The local images `text` shows in Markdown (`![alt](path)`), deduplicated with the first first, as server paths like
+/// [`mentioned_videos`]. Images in fenced or inline code are examples, not pictures.
+pub fn markdown_images(text: &str, directory: &str, home: Option<&str>) -> Vec<(String, &'static str)> {
+    // A target in angle brackets, or one with parens in it, and a title after either.
+    static IMAGE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"!\[[^\[\]\r\n]*\]\(\s*(?:<([^<>\r\n]+)>|([^()\r\n]*(?:\([^()\r\n]*\)[^()\r\n]*)*?))(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^()\r\n]*\)))?\s*\)"#,
+        )
+        .expect("a valid pattern")
+    });
+    static TITLE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"\s+(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^()\r\n]*\))$"#).expect("a valid pattern"));
+    if !text.contains("![") {
+        return Vec::new();
+    }
+    let flavor = Flavor::of(directory);
+    let mut files: Vec<(String, &'static str)> = Vec::new();
+    for line in without_code(text) {
+        for image in IMAGE.captures_iter(&line) {
+            if image.get(0).is_some_and(|whole| line[..whole.start()].ends_with('\\')) {
+                continue;
+            }
+            let target = match (image.get(1), image.get(2)) {
+                (Some(angle), _) => angle.as_str().to_owned(),
+                (_, bare) => TITLE.replace(bare.map_or("", |bare| bare.as_str()).trim(), "").trim().to_owned(),
+            };
+            let target = if has_file_scheme(&target) { target } else { percent_decode(&target).unwrap_or(target) };
+            let Some(file) = mention_path(&target, flavor, home) else { continue };
+            let file = flavor.resolve(&[directory, &file]);
+            let Some(mime) = media_mime(&file, flavor).filter(|mime| mime.starts_with("image/")) else { continue };
+            if !file.starts_with("\\\\") && !files.iter().any(|(known, _)| *known == file) {
+                files.push((file, mime));
+            }
+        }
+    }
+    files
+}
+
+/// The lines of `text` outside fenced code, without their code spans.
+fn without_code(text: &str) -> Vec<String> {
+    let run = |text: &str, c: char| text.len() - text.trim_start_matches(c).len();
+    let mut fence: Option<(char, usize)> = None;
+    let mut lines = Vec::new();
+    for line in text.split('\n') {
+        let bare = line.trim_start_matches(' ');
+        let marker = ['`', '~'].map(|c| (c, run(bare, c))).into_iter().find(|(_, length)| *length >= 3);
+        let marker = marker.filter(|_| line.len() - bare.len() <= 3);
+        if let Some((c, length)) = fence {
+            if marker.is_some_and(|(close, count)| close == c && count >= length && bare[count..].trim().is_empty()) {
+                fence = None;
+            }
+            continue;
+        }
+        if marker.is_some() {
+            fence = marker;
+            continue;
+        }
+        let (mut prose, mut rest) = (String::new(), line);
+        while let Some(open) = rest.find('`') {
+            prose.push_str(&rest[..open]);
+            let ticks = run(&rest[open..], '`');
+            let (span, after) = rest[open..].split_at(ticks);
+            // The span ends at the next run of as many backticks; without one they are text.
+            let mut close = None;
+            let mut at = 0;
+            while let Some(next) = after[at..].find('`') {
+                let count = run(&after[at + next..], '`');
+                if count == ticks {
+                    close = Some(at + next + count);
+                    break;
+                }
+                at += next + count;
+            }
+            prose.push_str(if close.is_some() { " " } else { span });
+            rest = &after[close.unwrap_or(0)..];
+        }
+        prose.push_str(rest);
+        lines.push(prose);
+    }
+    lines
 }
 
 /// `PLAYABLE_EXTENSION`: `.mp4`, `.mov` or `.m4v` anywhere in the line, in any case.
