@@ -95,6 +95,55 @@ describe("acp catalog and config options over the wire", () => {
     ).toBe("test/second-model")
   })
 
+  test("reports the default agent's pinned model variant as the initial effort", async () => {
+    for (const { variant, expected } of [
+      { variant: undefined, expected: "default" },
+      { variant: "high", expected: "high" },
+      { variant: "xhigh", expected: "xhigh" },
+    ] as const) {
+      await using acp = await startWire()
+      acp.server.catalog.models[0] = {
+        ...acp.server.catalog.models[0]!,
+        variants: [...acp.server.catalog.models[0]!.variants, { id: "xhigh" }],
+      }
+      if (variant) {
+        acp.server.catalog.agents[0] = {
+          ...acp.server.catalog.agents[0]!,
+          model: { providerID: "test", id: "test-model", variant },
+        }
+      }
+      await acp.initialize()
+      const session = await acp.newSession()
+
+      expect(currentValue(session, "model")).toBe("test/test-model")
+      expect(currentValue(session, "effort")).toBe(expected)
+      expect(currentValue(session, "mode")).toBe("build")
+
+      if (variant === "high") {
+        const selected = await acp.request("session/set_config_option", {
+          sessionId: session.sessionId,
+          configId: "effort",
+          value: "default",
+        })
+        expect(currentValue(selected, "effort")).toBe("default")
+      }
+    }
+  })
+
+  test("does not apply a pinned variant from an agent using another model", async () => {
+    await using acp = await startWire()
+    acp.server.catalog.agents[0] = {
+      ...acp.server.catalog.agents[0]!,
+      model: { providerID: "test", id: secondModel.id, variant: "medium" },
+    }
+    await acp.initialize()
+    const session = await acp.newSession()
+
+    expect(currentValue(session, "model")).toBe("test/test-model")
+    expect(currentValue(session, "effort")).toBe("default")
+    expect(currentValue(session, "mode")).toBe("build")
+  })
+
   test("answers the first session after a cold location activates its plugins (#52729, #52472)", async () => {
     await using acp = await startWire()
     const plugins = acp.server.catalog.plugins.splice(0)
