@@ -369,6 +369,7 @@ impl<'a> ImageClient<'a> {
                         DecodeContext {
                             request: resolved,
                             body,
+                            mode: MediaMode::Generate,
                             clock: self.client.clock().clone(),
                         },
                     )
@@ -384,6 +385,7 @@ impl<'a> ImageClient<'a> {
                         DecodeContext {
                             request: resolved,
                             body,
+                            mode: MediaMode::Generate,
                             clock: self.client.clock().clone(),
                         },
                     )
@@ -433,6 +435,7 @@ impl<'a> ImageClient<'a> {
                     DecodeContext {
                         request: resolved,
                         body,
+                        mode: MediaMode::Stream,
                         clock: self.client.clock().clone(),
                     },
                 ))
@@ -648,6 +651,7 @@ impl<'a> ImageClient<'a> {
                 DecodeContext {
                     request,
                     body,
+                    mode: MediaMode::Generate,
                     clock: self.client.clock().clone(),
                 },
             )

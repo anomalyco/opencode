@@ -1020,7 +1020,8 @@ fn freeform_multi_param_options_grammar_and_header_replay() {
         "required": ["code"]
     }))
     .unwrap();
-    let def = ToolDefinition::new("execute", "Run JS", schema).freeform(Freeform::text());
+    let def =
+        ToolDefinition::new("execute", "Run JS", schema).freeform(Freeform::text().field("code"));
     let multi = openai_freeform::resolve(&def, ALL_FORMATS).unwrap();
     let grammar = multi.options.as_ref().unwrap().grammar.as_deref().unwrap();
     assert!(grammar.starts_with("start: ff_line ff_body | ff_plain\n"));
@@ -1056,6 +1057,274 @@ fn freeform_multi_param_options_grammar_and_header_replay() {
         false
     ));
 }
+#[test]
+fn freeform_field_requires_single_property_without_field_and_allows_duplicate_required() {
+    let multi = json!({
+        "type": "object",
+        "properties": {
+            "code": { "type": "string" },
+            "timeout": { "type": "integer" }
+        },
+        "required": ["code"]
+    });
+    assert_eq!(
+        ToolDefinition::new("run", "Run", multi.clone())
+            .freeform(Freeform::text())
+            .freeform_field(),
+        None
+    );
+    let err = Tool::raw("run", "Run", multi)
+        .freeform(Freeform::text())
+        .unwrap_err();
+    assert_eq!(
+        err.message(),
+        "A freeform tool needs exactly one parameter, a required string"
+    );
+
+    let dup_required = json!({
+        "type": "object",
+        "properties": { "code": { "type": "string" } },
+        "required": ["code", "code"]
+    });
+    assert_eq!(
+        ToolDefinition::new("run", "Run", dup_required)
+            .freeform(Freeform::text())
+            .freeform_field()
+            .as_deref(),
+        Some("code")
+    );
+
+    let optional = json!({
+        "type": "object",
+        "properties": { "code": { "type": "string" } }
+    });
+    assert_eq!(
+        ToolDefinition::new("run", "Run", optional)
+            .freeform(Freeform::text())
+            .freeform_field(),
+        None
+    );
+
+    let non_string = json!({
+        "type": "object",
+        "properties": { "count": { "type": "integer" } },
+        "required": ["count"]
+    });
+    assert_eq!(
+        ToolDefinition::new("run", "Run", non_string)
+            .freeform(Freeform::text())
+            .freeform_field(),
+        None
+    );
+}
+
+#[test]
+fn freeform_explicit_field_selection_and_serde() {
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "code": { "type": "string" },
+            "path": { "type": "string" },
+            "cwd": { "type": "string" },
+            "timeout": { "type": "integer" }
+        },
+        "required": ["code", "path", "timeout"]
+    });
+
+    assert_eq!(
+        ToolDefinition::new("run", "Run", schema.clone())
+            .freeform(Freeform::text().field("code"))
+            .freeform_field()
+            .as_deref(),
+        Some("code")
+    );
+    assert_eq!(
+        ToolDefinition::new("run", "Run", schema.clone())
+            .freeform(Freeform::regex(".*").field("path"))
+            .freeform_field()
+            .as_deref(),
+        Some("path")
+    );
+
+    for bad in ["missing", "cwd", "timeout"] {
+        let err = Tool::raw("run", "Run", schema.clone())
+            .freeform(Freeform::lark("start: \"a\"").field(bad))
+            .unwrap_err();
+        assert_eq!(
+            err.message(),
+            format!("A freeform tool's `{bad}` parameter must be a required string")
+        );
+    }
+
+    let cases = [
+        (Freeform::text(), json!({ "type": "text" })),
+        (
+            Freeform::text().field("code"),
+            json!({ "type": "text", "field": "code" }),
+        ),
+        (
+            Freeform::regex("^a+$"),
+            json!({ "type": "regex", "pattern": "^a+$" }),
+        ),
+        (
+            Freeform::regex("^a+$").field("code"),
+            json!({ "type": "regex", "pattern": "^a+$", "field": "code" }),
+        ),
+        (
+            Freeform::lark("start: \"a\""),
+            json!({ "type": "lark", "grammar": "start: \"a\"" }),
+        ),
+        (
+            Freeform::lark("start: \"a\"").field("code"),
+            json!({ "type": "lark", "grammar": "start: \"a\"", "field": "code" }),
+        ),
+    ];
+    for (value, expected) in cases {
+        let encoded = serde_json::to_value(&value).unwrap();
+        assert_eq!(encoded, expected);
+        let decoded: Freeform = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, value);
+    }
+    assert_eq!(Freeform::text().field_name(), None);
+    assert_eq!(Freeform::text().field("code").field_name(), Some("code"));
+}
+
+#[test]
+fn tool_result_file_part_uses_name_and_ignores_extra_filename() {
+    let part = ToolResultContentPart::File {
+        uri: Some("file:///tmp/report.pdf".into()),
+        data: None,
+        mime: "application/pdf".into(),
+        filename: Some("report.pdf".into()),
+    };
+    let encoded = serde_json::to_value(&part).unwrap();
+    assert_eq!(
+        encoded,
+        json!({
+            "type": "file",
+            "uri": "file:///tmp/report.pdf",
+            "mime": "application/pdf",
+            "name": "report.pdf"
+        })
+    );
+
+    let from_name: ToolResultContentPart = serde_json::from_value(encoded).unwrap();
+    assert_eq!(from_name, part);
+
+    let with_extra_filename: ToolResultContentPart = serde_json::from_value(json!({
+        "type": "file",
+        "uri": "file:///tmp/a.pdf",
+        "mime": "application/pdf",
+        "name": "a.pdf",
+        "filename": "b.pdf"
+    }))
+    .unwrap();
+    assert_eq!(
+        with_extra_filename,
+        ToolResultContentPart::File {
+            uri: Some("file:///tmp/a.pdf".into()),
+            data: None,
+            mime: "application/pdf".into(),
+            filename: Some("a.pdf".into()),
+        }
+    );
+
+    let unnamed = ToolResultContentPart::File {
+        uri: Some("file:///tmp/report.pdf".into()),
+        data: None,
+        mime: "application/pdf".into(),
+        filename: None,
+    };
+    let unnamed_json = serde_json::to_value(&unnamed).unwrap();
+    assert!(unnamed_json.get("name").is_none());
+    assert!(unnamed_json.get("filename").is_none());
+}
+
+#[tokio::test]
+async fn tool_to_model_output_applies_to_typed_and_handler_tools() {
+    let typed = Tool::typed::<WeatherInput>("weather", "Weather")
+        .execute(|input, _ctx| async move { Ok(json!({ "city": input.city, "temp": 21 })) })
+        .to_model_output(|id, input, output| {
+            vec![ToolResultContentPart::Text {
+                text: format!("{id}:{}:{}", input["city"], output["temp"]),
+            }]
+        });
+    let res = ToolRuntime::dispatch(
+        &[typed],
+        &ToolCallPart::new("c1", "weather", json!({ "city": "Paris" })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res.result, ToolResultValue::text("c1:\"Paris\":21"));
+
+    let overridden = Tool::typed::<WeatherInput>("weather_override", "Weather")
+        .execute_with(|input, _ctx| async move { Ok(json!({ "city": input.city, "temp": 19 })) })
+        .to_model_output(|_| vec![ToolResultContentPart::Text { text: "old".into() }])
+        .build()
+        .to_model_output(|_id, _input, output| {
+            vec![ToolResultContentPart::Text {
+                text: format!("new:{}", output["temp"]),
+            }]
+        });
+    let res = ToolRuntime::dispatch(
+        &[overridden],
+        &ToolCallPart::new("c2", "weather_override", json!({ "city": "Lyon" })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res.result, ToolResultValue::text("new:19"));
+
+    struct EchoHandler;
+    impl crate::tool::ToolHandler for EchoHandler {
+        type Input = WeatherInput;
+        type Output = String;
+
+        fn name(&self) -> &str {
+            "echo_weather"
+        }
+
+        fn description(&self) -> &str {
+            "Echoes city."
+        }
+
+        async fn execute(
+            &self,
+            input: Self::Input,
+            _ctx: ToolExecuteContext,
+        ) -> std::result::Result<Self::Output, ToolFailure> {
+            if input.city == "fail" {
+                return Err(ToolFailure::new("boom"));
+            }
+            Ok(input.city)
+        }
+    }
+
+    let handler_tool = Tool::from_handler(EchoHandler).to_model_output(|id, input, output| {
+        vec![ToolResultContentPart::Text {
+            text: format!(
+                "{id}:{}:{}",
+                input["city"].as_str().unwrap(),
+                output.as_str().unwrap()
+            ),
+        }]
+    });
+    let res = ToolRuntime::dispatch(
+        std::slice::from_ref(&handler_tool),
+        &ToolCallPart::new("c3", "echo_weather", json!({ "city": "Tokyo" })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res.result, ToolResultValue::text("c3:Tokyo:Tokyo"));
+
+    let err_res = ToolRuntime::dispatch(
+        &[handler_tool],
+        &ToolCallPart::new("c4", "echo_weather", json!({ "city": "fail" })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(err_res.result, ToolResultValue::error("boom"));
+}
+
 // =============================================================================
 // Tool Schema Projection
 // =============================================================================

@@ -409,7 +409,7 @@ let answer = second.message.text();
 
 ### Freeform tools
 
-A tool with one required string field can set `.freeform(...)` (`Freeform::text()`, `Freeform::regex(...)`, or `Freeform::lark(...)`) so OpenAI models emit raw text matching the grammar while calls and history stay normalized to JSON objects:
+A single-property tool whose sole field is a required string (or a tool with additional properties that names its required string parameter via `.field("...")`) can set `.freeform(...)` (`Freeform::text()`, `Freeform::regex(...)`, or `Freeform::lark(...)`) so OpenAI models emit raw text matching the grammar while calls and history stay normalized to JSON objects:
 
 <!-- example: tools_freeform#freeform -->
 ```rust

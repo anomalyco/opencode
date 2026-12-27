@@ -32780,15 +32780,8 @@
             "type": "string"
           },
           "expiresAt": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "string",
-                "enum": ["Infinity", "-Infinity", "NaN"]
-              }
-            ]
+            "type": "number",
+            "description": "When the token expires, in Unix seconds."
           }
         },
         "required": ["type", "url", "token", "expiresAt"],

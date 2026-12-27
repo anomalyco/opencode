@@ -57,6 +57,8 @@ interface ToolContinuation {
 
 interface Entry {
   readonly lock: Semaphore.Semaphore
+  // Requests running or waiting for the lock.
+  requests: number
   process?: LiveProcess
   record?: SessionRecord.Record
   configDir?: string
@@ -109,10 +111,24 @@ export function registry() {
     )
   }, Effect.uninterruptible)
 
-  const armIdle = Effect.fn("ClaudeSessions.armIdle")(function* (entry: Entry, delay: number = IDLE_MS) {
+  // The registry outlives locations and an entry keeps the one that ran it in memory, so drop it once its process has
+  // stopped. Its record is saved, so the next request resumes it. A waiting request keeps it, or the session could
+  // get a second entry and process.
+  const evict = (sessionID: string, entry: Entry) => {
+    if (entry.process || entry.requests > 0 || entries.get(sessionID) !== entry) return
+    entries.delete(sessionID)
+  }
+
+  const armIdle = Effect.fn("ClaudeSessions.armIdle")(function* (
+    sessionID: string,
+    entry: Entry,
+    delay: number = IDLE_MS,
+  ) {
     if (entry.idle) yield* Fiber.interrupt(entry.idle)
     entry.idle = yield* Effect.sleep(delay).pipe(
-      Effect.andThen(entry.lock.withPermit(stop(entry))),
+      Effect.andThen(
+        entry.lock.withPermit(stop(entry).pipe(Effect.ensuring(Effect.sync(() => evict(sessionID, entry))))),
+      ),
       Effect.catch((error) => Effect.logWarning(error)),
       Effect.forkDetach,
     )
@@ -170,6 +186,13 @@ export function registry() {
             if (!executable) {
               yield* input.status.report({ type: "missing" })
               return yield* Effect.fail(new Error("Install Claude Code and run `claude auth login` first"))
+            }
+            // The SDK turns a spawn ENOENT/ENOTDIR from a missing cwd into a libc mismatch on the binary.
+            const exists = yield* attempt(() => input.io.directoryExists(input.directory))
+            if (!exists) {
+              return yield* Effect.fail(
+                new Error(`Session directory "${input.directory}" no longer exists. Use /cd to move the session.`),
+              )
             }
             const pending = PendingTools.make()
             const session = yield* attempt(async () =>
@@ -380,7 +403,7 @@ export function registry() {
       // A turn waiting for tool results is still busy. Subagents, permission prompts and questions can take longer
       // than IDLE_MS, so idle() starts the timer once OpenCode stops running the session.
       if (entry.process?.waiting) return
-      yield* armIdle(entry)
+      yield* armIdle(request.sessionID, entry)
     })
 
     const branch = Effect.fn("ClaudeSessions.branch")(function* (
@@ -480,11 +503,11 @@ export function registry() {
       if (request.sessionID) {
         const existing = entries.get(request.sessionID)
         if (existing) return existing
-        const entry: Entry = { lock: Semaphore.makeUnsafe(1) }
+        const entry: Entry = { lock: Semaphore.makeUnsafe(1), requests: 0 }
         entries.set(request.sessionID, entry)
         return entry
       }
-      const entry: Entry = { lock: Semaphore.makeUnsafe(1) }
+      const entry: Entry = { lock: Semaphore.makeUnsafe(1), requests: 0 }
       temporary.add(entry)
       return entry
     }
@@ -492,17 +515,29 @@ export function registry() {
     const run = Effect.fn("ClaudeSessions.run")(function* (asked: Request) {
       const connection = asked.connection && ClaudeQueryOptions.withoutDefaultFolder(asked.connection, input.io)
       const request = { ...asked, connection }
-      const entry = entryFor(request)
-      yield* entry.lock.withPermit(
-        Effect.gen(function* () {
-          if (entry.idle) {
-            yield* Fiber.interrupt(entry.idle)
-            entry.idle = undefined
-          }
-          entry.active = yield* Effect.withFiber(Effect.succeed)
-          const prepared = yield* prepare(entry, request)
-          yield* turn(entry, request, prepared.start, prepared.continuation)
-        }).pipe(Effect.ensuring(release(entry, request))),
+      yield* Effect.acquireUseRelease(
+        Effect.sync(() => {
+          const entry = entryFor(request)
+          entry.requests++
+          return entry
+        }),
+        (entry) =>
+          entry.lock.withPermit(
+            Effect.gen(function* () {
+              if (entry.idle) {
+                yield* Fiber.interrupt(entry.idle)
+                entry.idle = undefined
+              }
+              entry.active = yield* Effect.withFiber(Effect.succeed)
+              const prepared = yield* prepare(entry, request)
+              yield* turn(entry, request, prepared.start, prepared.continuation)
+            }).pipe(Effect.ensuring(release(entry, request))),
+          ),
+        (entry) =>
+          Effect.sync(() => {
+            entry.requests--
+            if (request.sessionID) evict(request.sessionID, entry)
+          }),
       )
     })
 
@@ -510,14 +545,14 @@ export function registry() {
       const entry = entries.get(sessionID)
       // Other processes already have a timer, and a running request starts one when it ends.
       if (!entry?.process?.waiting || entry.active) return
-      yield* armIdle(entry)
+      yield* armIdle(sessionID, entry)
     })
 
     const retire = Effect.fn("ClaudeSessions.retire")(function* (sessionID: string) {
       const entry = entries.get(sessionID)
       if (!entry || entry.active) return
       // Runs as the idle timer, so the caller does not wait for the process to exit and a new request cancels it.
-      yield* armIdle(entry, 0)
+      yield* armIdle(sessionID, entry, 0)
     })
 
     const remove = Effect.fn("ClaudeSessions.remove")(function* (sessionID: string) {

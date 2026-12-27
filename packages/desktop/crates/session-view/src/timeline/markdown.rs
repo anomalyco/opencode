@@ -225,7 +225,7 @@ fn table_bleed_style_inner(
     scan: Option<row_height::TextScan>,
     exact_scan: bool,
 ) -> (rune_kit::MarkdownStyle, bool, f32, f32) {
-    use opencode_ui::readability::{TableWidth, table_width};
+    use opencode_ui::readability::table_width;
     use row_height::{FLAG_DISPLAY_MATH, FLAG_FENCE, FLAG_INDENT_FENCE, FLAG_MERMAID, FLAG_TABLE};
     let col_w = crate::style::content_w().max(0.0);
     let tw = table_width();
@@ -236,7 +236,7 @@ fn table_bleed_style_inner(
     };
     let mut has_table = || *checked_table.get_or_insert_with(|| group_hash::may_have_table(body));
     if allow_bleed
-        && tw != TableWidth::Column
+        && ui::can_bleed(p, tw, col_w)
         && has_table()
         && let Some(bleed) = ui::bleed_style_for(p, tw, col_w, s.pane_width(session))
     {

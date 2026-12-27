@@ -67,7 +67,7 @@ fn more_quotes(s: &mut App, _: &mut Play<App>) {
 /// Asks for the Undo of `session`'s queued prompt `id` and drops the write the machine hands back.
 fn hold_undo(s: &mut App, session: &str, id: &str, text: &str) {
     let (current, base, now) = (rows(&*s, session), base_rows(&*s, session), *s.clock);
-    let undo = machine::Event::UndoRequested { id: id.into(), text: text.into(), files: Vec::new(), shell: false, now };
+    let undo = machine::Event::UndoRequested { id: id.into(), text: text.into(), files: Vec::new(), paths: Vec::new(), quotes: Vec::new(), shell: false, now };
     let _ = s.queue_ops_mut().entry(session.to_owned()).or_default().step(undo, &current, &base);
 }
 

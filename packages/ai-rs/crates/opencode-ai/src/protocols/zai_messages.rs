@@ -86,6 +86,8 @@ impl LanguageProtocol for ZaiMessagesProtocol {
                     std::iter::once(("type".to_owned(), Value::String(ty.to_owned()))).collect(),
                 ),
             );
+        } else {
+            body.remove("thinking");
         }
 
         Ok(body)
@@ -93,5 +95,38 @@ impl LanguageProtocol for ZaiMessagesProtocol {
 
     fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
         anthropic_messages::decode_stream(request, response)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::{ModelDefinition, Provider};
+    use crate::schema::options::ReasoningCapabilities;
+
+    #[test]
+    fn removes_default_injected_thinking_when_option_absent() {
+        let model = Provider::builder("zai-coding-plan")
+            .base_url("https://api.z.ai/api/anthropic/v1")
+            .api(api())
+            .build_builtin()
+            .try_model_with(
+                "glm-5",
+                ModelDefinition::default().capabilities(Capabilities {
+                    reasoning: Some(ReasoningCapabilities {
+                        block_binding: Some(true),
+                        ..ReasoningCapabilities::default()
+                    }),
+                    ..Capabilities::default()
+                }),
+            )
+            .unwrap();
+        let body = ZaiMessagesProtocol
+            .encode_request(&Request::prompt(model, "hi"))
+            .unwrap();
+        assert!(
+            !body.contains_key("thinking"),
+            "unexpected thinking: {body:?}"
+        );
     }
 }
