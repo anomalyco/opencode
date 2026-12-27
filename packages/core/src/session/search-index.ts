@@ -189,7 +189,7 @@ export const buildChunk = Effect.fn("SessionSearchIndex.buildChunk")(function* (
         SELECT message.id,
           CASE WHEN message.type IN (${sql.raw(Indexed)}) THEN 1 ELSE 0 END AS indexed,
           CASE WHEN message.type IN (${sql.raw(Indexed)}) THEN ${size}(message.data) + coalesce((
-            SELECT sum(${size}(part.data)) FROM session_part AS part WHERE part.message_id = message.id
+            SELECT sum(${size}(part.data)) FROM session_part AS part WHERE part.message_id = message.id AND part.type = 'text'
           ), 0) ELSE 0 END AS bytes
         FROM session_message AS message WHERE ${before}
         ORDER BY message.id DESC LIMIT ${limit}
@@ -656,7 +656,7 @@ const pickMessages = Effect.fnUntraced(function* (
     const rows = yield* db.all<{ id: string; bytes: number }>(sql`
       SELECT message.id,
         CASE WHEN message.type IN (${sql.raw(Indexed)}) THEN ${size}(message.data) + coalesce((
-          SELECT sum(${size}(part.data)) FROM session_part AS part WHERE part.message_id = message.id
+          SELECT sum(${size}(part.data)) FROM session_part AS part WHERE part.message_id = message.id AND part.type = 'text'
         ), 0) ELSE 0 END AS bytes
       FROM session_message AS message WHERE message.id IN (${inList(batch)})
     `)
