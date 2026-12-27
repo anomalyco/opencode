@@ -1,7 +1,7 @@
 import { AI } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { ConfigProvider } from "@opencode/schema/config/provider"
-import { Effect, FiberHandle, Option, Result, Schema, Stream } from "effect"
+import { Cause, Effect, Exit, FiberHandle, Option, Result, Schema, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { isDeepStrictEqual } from "node:util"
 import { App } from "../../app.js"
@@ -289,10 +289,22 @@ export const GatewayDiscoveryPlugin = define({
           if (refused && !named && current.delete(id)) yield* ctx.provider.reload()
         },
         (effect, item) =>
-          effect.pipe(Effect.tap(() => (current === states.current ? finish(item.target.providerID) : Effect.void))),
+          effect.pipe(
+            Effect.onExit((exit) => {
+              if (current !== states.current || (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)))
+                return Effect.void
+              return finish(item.target.providerID)
+            }),
+          ),
       )
       yield* Effect.forEach(prepared, load, { concurrency: "unbounded", discard: true })
     })
+    const run = refresh().pipe(
+      Effect.onErrorIf(
+        (cause) => !Cause.hasInterruptsOnly(cause),
+        () => Effect.forEach(pending.keys(), finish, { discard: true }),
+      ),
+    )
 
     // What decides each provider's list, without secrets, to tell a change that needs a new load from any other event.
     const inputs = Effect.fnUntraced(function* (list: readonly Target[]) {
@@ -328,21 +340,21 @@ export const GatewayDiscoveryPlugin = define({
           const next = yield* inputs(yield* targets())
           if (next === watched.inputs) return
           watched.inputs = next
-          yield* FiberHandle.run(loading, refresh())
+          yield* FiberHandle.run(loading, run)
         }),
       ),
       Effect.forkScoped({ startImmediately: true }),
     )
     // A sign-in or sign-out of an identity, or a switch to another saved key.
     yield* bus.subscribe(Credential.Event.Switched).pipe(
-      Stream.runForEach(() => FiberHandle.run(loading, refresh())),
+      Stream.runForEach(() => FiberHandle.run(loading, run)),
       Effect.forkScoped({ startImmediately: true }),
     )
-    yield* FiberHandle.run(loading, refresh())
+    yield* FiberHandle.run(loading, run)
     // SharedCache measures freshness from when the load finishes.
     yield* FiberHandle.awaitEmpty(loading).pipe(
       Effect.andThen(Effect.sleep(SharedCache.interval)),
-      Effect.andThen(FiberHandle.run(loading, refresh(), { onlyIfMissing: true })),
+      Effect.andThen(FiberHandle.run(loading, run, { onlyIfMissing: true })),
       Effect.forever,
       Effect.forkScoped,
     )

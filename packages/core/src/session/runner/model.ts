@@ -106,26 +106,25 @@ const layer = Layer.effect(
       available: () => Effect.Effect<ReadonlyArray<Model.Info>>,
       waitForDiscovery?: boolean,
     ) {
-      const find = (ref: Model.Ref) =>
-        available().pipe(
+      const find = Effect.fnUntraced(function* (ref: Model.Ref) {
+        const pending = waitForDiscovery && (yield* refreshes.pendingDiscovery(ref.providerID))
+        const lookup = Effect.suspend(available).pipe(
           Effect.map((models) => models.find((model) => model.providerID === ref.providerID && model.id === ref.id)),
         )
+        const info = yield* lookup
+        if (info || !pending) return info
+        return yield* bus.subscribe(Model.Event.Updated).pipe(
+          Stream.mapEffect(() => lookup),
+          Stream.filter((model) => model !== undefined),
+          Stream.runHead,
+          Effect.map(Option.getOrUndefined),
+          Effect.race(pending.pipe(Effect.andThen(lookup))),
+        )
+      })
       if (session.model) {
         const ref = session.model
-        const pending = waitForDiscovery && (yield* refreshes.pendingDiscovery(ref.providerID))
-        const lookup = Effect.suspend(() => find(ref))
-        const info = yield* lookup
+        const info = yield* find(ref)
         if (info) return { info, variant: ref.variant }
-        if (pending) {
-          const discovered = yield* bus.subscribe(Model.Event.Updated).pipe(
-            Stream.mapEffect(() => lookup),
-            Stream.filter((model) => model !== undefined),
-            Stream.runHead,
-            Effect.map(Option.getOrUndefined),
-            Effect.race(pending.pipe(Effect.andThen(lookup))),
-          )
-          if (discovered) return { info: discovered, variant: ref.variant }
-        }
         // A provider that uses an identity has no models while it is signed out, so it asks for the sign-in, as chat does.
         const named = (yield* providers.get(ref.providerID))?.experimental?.identity
         if (named !== undefined)

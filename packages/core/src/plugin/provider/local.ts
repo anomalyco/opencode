@@ -123,8 +123,9 @@ export function createLocalProviderPlugin<Discovered>(input: {
 
         const refresh = Effect.fn("LocalProviderPlugin.refresh")(function* () {
           const result = yield* discover()
+          if (result?.source !== source.current) return
           loaded.failing = false
-          if (!result?.models || result.source !== source.current) return
+          if (!result.models) return
           const hash = JSON.stringify([result.connected, result.models])
           if (hash === loaded.hash) return
           loaded.models = result.models
@@ -134,6 +135,8 @@ export function createLocalProviderPlugin<Discovered>(input: {
           yield* ctx.provider.reload()
         })
 
+        const refreshes = yield* ProviderRefresh.Service
+        const ready = source.current.endpoint ? yield* refreshes.beginDiscovery(input.providerID) : Effect.void
         // Keep the last successful inventory through transient outages instead of flickering model availability.
         // Only a configured endpoint is expected to answer, and it is reported once per outage.
         // A reload doesn't wait for the attempt in flight, so a failure for a replaced source is dropped.
@@ -148,10 +151,9 @@ export function createLocalProviderPlugin<Discovered>(input: {
                 cause,
               })
             }),
+            Effect.onExit(() => (current === source.current ? ready : Effect.void)),
           )
         })
-        const refreshes = yield* ProviderRefresh.Service
-        const ready = source.current.endpoint ? yield* refreshes.beginDiscovery(input.providerID) : Effect.void
         const polling = yield* FiberHandle.make<void, never>()
         const repeat = Effect.sleep(interval).pipe(Effect.andThen(attempt), Effect.forever)
         const syncPolling = (poll = repeat) =>
@@ -160,10 +162,16 @@ export function createLocalProviderPlugin<Discovered>(input: {
               ? FiberHandle.run(polling, poll, { onlyIfMissing: true })
               : FiberHandle.clear(polling),
           )
-        yield* syncPolling(attempt.pipe(Effect.ensuring(ready), Effect.andThen(repeat)))
+        yield* syncPolling(attempt.pipe(Effect.andThen(repeat)))
         // Event handlers start discovery without waiting on it, so a slow endpoint doesn't hold up the next event.
         const background = yield* FiberSet.make()
-        yield* ProviderRefresh.onSwitch(input.providerID, FiberSet.run(background, attempt))
+        yield* ProviderRefresh.onSwitch(
+          input.providerID,
+          Effect.suspend(() => {
+            source.current = { ...source.current }
+            return FiberSet.run(background, attempt)
+          }),
+        )
         const reload = Effect.fn("LocalProviderPlugin.reload")(function* () {
           const next = configured(yield* config.entries(), input.providerID, defaultOrigin, suffix)
           if (
@@ -179,7 +187,7 @@ export function createLocalProviderPlugin<Discovered>(input: {
           loaded.failing = false
           yield* ctx.integration.reload()
           yield* ctx.provider.reload()
-          if (source.current.endpoint) yield* FiberSet.run(background, attempt)
+          yield* source.current.endpoint ? FiberSet.run(background, attempt) : ready
           yield* syncPolling()
         })
         yield* ctx.event
