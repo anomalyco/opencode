@@ -276,7 +276,9 @@ pub(super) fn run_queue_op(host: &mut dyn QueueHost, session: &str, attempt: Att
     let write = match &operation {
         Operation::Steer { .. } => Write::Deliver { session: s, item: id, delivery: Delivery::Steer },
         Operation::Requeue { .. } => Write::Deliver { session: s, item: id, delivery: Delivery::Queue },
-        Operation::Remove { .. } | Operation::Undo { .. } | Operation::Delete { .. } => Write::Cancel { session: s, item: id },
+        // A removal offers Undo, so it must not report success for a prompt already delivered.
+        Operation::Remove { .. } | Operation::Delete { .. } => Write::Unqueue { session: s, item: id },
+        Operation::Undo { .. } => Write::Cancel { session: s, item: id },
         Operation::Edit(_) | Operation::First { .. } | Operation::Reorder { .. } => unreachable!(),
     };
     if host.is_fixture() {

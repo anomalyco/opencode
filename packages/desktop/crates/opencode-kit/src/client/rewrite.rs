@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 
 use super::{Prompt, Server, list, message_id};
 use crate::async_task::BoxFuture;
-use crate::wire_error::WireError;
+use crate::wire_error::{WireError, WireKind};
 
 /// How far a rewrite got (`MutationProgress` and the `mutation.*` events).
 #[derive(Clone, Debug, PartialEq)]
@@ -253,6 +253,20 @@ impl Server {
             drop(path);
             page_has_stub_id(page, id)
         })
+    }
+
+    /// Withdraws queued prompt `item`, failing with a 409 when it had already been delivered. The
+    /// cancel answers 204 whether or not it withdrew anything (#56735), so a cancel that lost the
+    /// race to delivery shows only among the session's newest messages.
+    pub async fn unqueue(&self, session: &str, item: &str) -> Result<(), WireError> {
+        self.cancel_inbox(session, item).await?;
+        let path = recent_messages_path(session);
+        if !page_has_stub_id(self.read_message_page(&path, true, false).await, item) {
+            return Ok(());
+        }
+        let message = Some("It was already sent".to_owned());
+        let kind = WireKind::Status { status: 409, tag: Some("Session.InboxConflictError".to_owned()), message };
+        Err(WireError::new("DELETE", &format!("/api/session/{session}/inbox/{item}"), kind))
     }
 
     /// Admits `body` under `id` (`data.session.prompt`).
