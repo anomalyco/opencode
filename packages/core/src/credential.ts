@@ -104,8 +104,7 @@ const layer = Layer.effect(
     const bus = yield* Bus.Service
     const flock = yield* EffectFlock.Service
     const scope = yield* Effect.scope
-    type Pending = { readonly fiber: Fiber.Fiber<OAuth | undefined, unknown>; readonly state: { waiters: number } }
-    const pending = new Map<ID, Pending>()
+    const pending = new Map<ID, Fiber.Fiber<OAuth | undefined, unknown>>()
     // Rows written before v2.1 may carry the old key credential shape.
     const decode = Schema.decodeUnknownSync(CredentialLegacy.Value)
     const stored = (row: typeof CredentialTable.$inferSelect) => {
@@ -159,37 +158,19 @@ const layer = Layer.effect(
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           // A caller waits at most 30 seconds; the refresh itself keeps running and saves its result.
-          const join = (entry: Pending) => {
-            entry.state.waiters++
-            return restore(Fiber.join(entry.fiber).pipe(Effect.timeout("30 seconds"))).pipe(
-              Effect.ensuring(
-                Effect.sync(() => {
-                  entry.state.waiters--
-                }),
-              ),
-            )
-          }
+          const join = (fiber: Fiber.Fiber<OAuth | undefined, unknown>) =>
+            restore(Fiber.join(fiber).pipe(Effect.timeout("30 seconds")))
           const current = pending.get(id)
           if (current) return yield* join(current)
           // The global scope owns the operation, not the first Session or Location waiting for it.
           // The file lock extends this to other processes sharing the database.
-          const state = { waiters: 0 }
           const fiber = yield* operation.pipe(
             flock.withLock(`credential-refresh:${id}`),
-            Effect.onError((cause) =>
-              state.waiters === 0 && !Cause.hasInterruptsOnly(cause)
-                ? Effect.logWarning("credential refresh failed after callers stopped waiting", {
-                    credentialID: id,
-                    errors: ErrorSummary.from(Cause.squash(cause)),
-                  })
-                : Effect.void,
-            ),
             Effect.ensuring(Effect.sync(() => pending.delete(id))),
             Effect.forkIn(scope),
           )
-          const entry = { fiber, state }
-          pending.set(id, entry)
-          return yield* join(entry)
+          pending.set(id, fiber)
+          return yield* join(fiber)
         }),
       )
 
