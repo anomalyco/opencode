@@ -592,6 +592,8 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
           // A slow server can miss every auto probe. Pin its advertised version for the full startup timeout.
           if (protocol === "auto" && error instanceof UnsupportedProtocolVersionError)
             return spawn(error.supported.includes("2026-07-28") ? "2026-07-28" : "legacy")
+          // A server that took the late probe for its handshake (Go SDK) rejects initialize as a duplicate.
+          if (protocol === "auto" && error instanceof ProtocolError) return spawn("legacy")
           if (!(error instanceof SdkError)) return Effect.fail(error)
           if (protocol !== "auto")
             return error.code === SdkErrorCode.EraNegotiationFailed ? spawn(protocol) : Effect.fail(error)
