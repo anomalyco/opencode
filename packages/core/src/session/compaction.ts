@@ -23,6 +23,7 @@ import { Model } from "../model.js"
 import { State } from "../state.js"
 import { Token } from "../util/token.js"
 import { SessionCompactionBackground } from "./compaction-background.js"
+import type { SessionSchema } from "./schema.js"
 import { SessionCompactionSubagents } from "./compaction-subagents.js"
 import type { SessionContext } from "./context.js"
 import { SessionEvent } from "./event.js"
@@ -77,6 +78,21 @@ export interface Interface extends State.Transformable<Editor> {
     context: Effect.Effect<SessionContext.Loaded, E>,
     estimate?: Estimate,
   ) => Effect.Effect<void, E>
+  /**
+   * Marks a foreground request on `model`'s endpoint as about to run, until the returned release runs. Once the
+   * endpoint has rejected a concurrent request with `concurrency_limit`, background summaries on it wait for the
+   * release, and `keep` decides which running ones stop to free the slot: all of them before a step, or only other
+   * sessions' before a compaction, which may swap in its own.
+   */
+  readonly foreground: (
+    sessionID: SessionSchema.ID,
+    model: SessionRunnerModel.Resolved,
+    keep: "own" | "none",
+  ) => Effect.Effect<Effect.Effect<void>>
+  /** A foreground request on `model`'s endpoint was rejected with `concurrency_limit`: stop the background summaries there. */
+  readonly rejectedConcurrent: (model: SessionRunnerModel.Resolved) => Effect.Effect<void>
+  /** Before a step's own request, stops every background summary still being written on a single-slot endpoint. */
+  readonly yieldToStep: (model: SessionRunnerModel.Resolved) => Effect.Effect<void>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionCompaction") {}
@@ -105,6 +121,8 @@ type Streamed = {
 type Background = {
   readonly messages: ReadonlyArray<SessionMessage.Info>
   readonly usage: (usage: SessionUsage.Recorded) => void
+  /** Set when the summary stopped because its endpoint rejected it with `concurrency_limit`. */
+  readonly yielded?: { value: boolean }
 }
 
 /** A background summary of everything before `keepID`, held until automatic compaction is due. */
@@ -115,6 +133,10 @@ type Precomputed = {
   readonly tailLimit: number
   /** Background summaries that failed since the last compaction, this one included once it has. */
   readonly failures: number
+  /** Where the summary request goes; see `endpointKey`. */
+  readonly endpoint: string
+  /** Stopped to free a single-slot endpoint for a foreground request, so it did not fail and is written again later. */
+  readonly yielded: { value: boolean }
   readonly usage: SessionUsage.Recorded[]
   readonly fiber: Fiber.Fiber<Result, Failure>
 }
@@ -171,6 +193,18 @@ const CACHE_MARGIN = 30_000
 const PRECOMPUTED_TAIL_SHARE = 0.4
 /** Failed background summaries after which no new one starts until the next compaction. */
 const PRECOMPUTE_MAX_FAILURES = 2
+
+/**
+ * Whether a provider rejection means the endpoint serves one request at a time and refused this one instead of
+ * queuing it, as llama-swap does with `concurrencyLimit: 1` (HTTP 429, `code: "concurrency_limit"`).
+ */
+export const isConcurrencyLimit = (error: AIError) =>
+  error.code === "concurrency_limit" ||
+  ("body" in error.reason && error.reason.body?.includes('"concurrency_limit"') === true)
+
+/** The endpoint a request goes to: its provider and base URL, which every model served behind one router shares. */
+const endpointKey = (model: SessionRunnerModel.Resolved) =>
+  `${model.ref.providerID}/${typeof model.model.api.baseURL === "string" ? model.model.api.baseURL : ""}`
 
 const SUMMARY_TEMPLATE = `You MUST use this format for your response (you may omit sections that aren't applicable). Do not include the <template> tags in your response.
 <template>
@@ -267,6 +301,68 @@ export const layer = Layer.effect(
 
     const scope = yield* Scope.Scope
     const precomputed = new Map<SessionContext.Loaded["session"]["id"], Precomputed>()
+    /** Endpoints that rejected a concurrent request with `concurrency_limit`, so they serve one request at a time. */
+    const singleSlot = new Set<string>()
+    /** Foreground requests reserved or in flight on each endpoint, across sessions. */
+    const foregrounds = new Map<string, number>()
+    /** Contexts whose background summary waited for a foreground request, by endpoint, to start once it ends. */
+    const deferred = new Map<string, Map<SessionContext.Loaded["session"]["id"], SessionContext.Loaded>>()
+
+    const defer = (endpoint: string, context: SessionContext.Loaded) => {
+      const waiting = deferred.get(endpoint) ?? new Map<SessionContext.Loaded["session"]["id"], SessionContext.Loaded>()
+      waiting.set(context.session.id, context)
+      deferred.set(endpoint, waiting)
+    }
+
+    /** Stops background summaries still being written on `endpoint`, except `keep`'s own, so a foreground request gets the slot. */
+    const yieldBackground = Effect.fnUntraced(function* (
+      endpoint: string,
+      keep?: SessionContext.Loaded["session"]["id"],
+    ) {
+      for (const [sessionID, held] of precomputed) {
+        if (held.endpoint !== endpoint || sessionID === keep || held.fiber.pollUnsafe() !== undefined) continue
+        held.yielded.value = true
+        precomputed.delete(sessionID)
+        yield* Effect.logInfo("background compaction deferred", { sessionID, keepID: held.keepID })
+        yield* Fiber.interrupt(held.fiber)
+      }
+    })
+
+    const foreground: Interface["foreground"] = (sessionID, model, keep) =>
+      Effect.suspend(() => {
+        const endpoint = endpointKey(model)
+        foregrounds.set(endpoint, (foregrounds.get(endpoint) ?? 0) + 1)
+        let released = false
+        const release = Effect.suspend(() => {
+          if (released) return Effect.void
+          released = true
+          const left = (foregrounds.get(endpoint) ?? 1) - 1
+          if (left > 0) {
+            foregrounds.set(endpoint, left)
+            return Effect.void
+          }
+          foregrounds.delete(endpoint)
+          const waiting = deferred.get(endpoint)
+          if (!waiting) return Effect.void
+          deferred.delete(endpoint)
+          return Effect.forEach([...waiting.values()], startSummary, { discard: true })
+        })
+        if (!singleSlot.has(endpoint)) return Effect.succeed(release)
+        return yieldBackground(endpoint, keep === "own" ? sessionID : undefined).pipe(Effect.as(release))
+      })
+
+    const yieldToStep: Interface["yieldToStep"] = (model) =>
+      Effect.suspend(() => {
+        const endpoint = endpointKey(model)
+        return singleSlot.has(endpoint) ? yieldBackground(endpoint) : Effect.void
+      })
+
+    const rejectedConcurrent: Interface["rejectedConcurrent"] = (model) =>
+      Effect.suspend(() => {
+        const endpoint = endpointKey(model)
+        singleSlot.add(endpoint)
+        return yieldBackground(endpoint)
+      })
 
     const state = State.create<Settings, Editor>({
       name: "session-compaction",
@@ -379,15 +475,25 @@ export const layer = Layer.effect(
       if (anchorIndex <= 0 || anchor?.type !== "assistant" || !anchor.tokens) return
 
       const sessionID = context.session.id
+      const endpoint = endpointKey(context.model)
       const existing = precomputed.get(sessionID)
       const exit = existing?.fiber.pollUnsafe()
-      const failed = exit !== undefined && Exit.isFailure(exit)
+      const stopped = exit !== undefined && existing?.yielded.value === true
+      const failed = exit !== undefined && Exit.isFailure(exit) && !stopped
+      // On an endpoint that serves one request at a time, a background summary waits until no foreground request
+      // is reserved or in flight there, and starts when the last one ends.
+      if (singleSlot.has(endpoint) && (foregrounds.get(endpoint) ?? 0) > 0) {
+        defer(endpoint, context)
+        return
+      }
       const failures = (existing?.failures ?? 0) + (failed ? 1 : 0)
       if (existing) {
         const index = heldIndex(existing, context)
-        if (index >= 0 && !failed && tailTokens(context, index) <= existing.tailLimit) return
+        if (index >= 0 && !failed && !stopped && tailTokens(context, index) <= existing.tailLimit) return
         // Summarizing up to the same response again would repeat the same request.
-        if (index >= 0 && (existing.keepID === anchor.id || failures >= PRECOMPUTE_MAX_FAILURES)) return
+        // A summary stopped for a foreground request may be written again from the same response.
+        if (index >= 0 && !stopped && (existing.keepID === anchor.id || failures >= PRECOMPUTE_MAX_FAILURES)) return
+        if (index >= 0 && stopped && failures >= PRECOMPUTE_MAX_FAILURES) return
         yield* Effect.logInfo("background compaction replaced", {
           sessionID,
           keepID: existing.keepID,
@@ -409,13 +515,25 @@ export const layer = Layer.effect(
       if (age > cacheLifetime(context.model.cache?.ttl) - CACHE_MARGIN) return
 
       const model = yield* selectModel(context, settings.buffer, false)
+      // The compaction agent may summarize with another model, on another endpoint.
+      const summaryEndpoint = endpointKey(model.context.model)
+      if (
+        summaryEndpoint !== endpoint &&
+        singleSlot.has(summaryEndpoint) &&
+        (foregrounds.get(summaryEndpoint) ?? 0) > 0
+      ) {
+        defer(summaryEndpoint, context)
+        return
+      }
       const usage: SessionUsage.Recorded[] = []
+      const yielded = { value: false }
       const fiber = yield* summarize({ reason: "auto", context: model.context }, model.cap, settings.keep, {
         messages: context.messages.slice(0, anchorIndex),
         usage: (recorded) => usage.push(recorded),
+        yielded,
       }).pipe(
         Effect.tapCause((cause) =>
-          Cause.hasInterruptsOnly(cause)
+          Cause.hasInterruptsOnly(cause) || yielded.value
             ? Effect.void
             : Effect.logWarning("background compaction failed", { sessionID, keepID: anchor.id, cause }),
         ),
@@ -429,6 +547,8 @@ export const layer = Layer.effect(
         keepID: anchor.id,
         tailLimit: tailLimit(model.cap),
         failures,
+        endpoint: summaryEndpoint,
+        yielded,
         usage,
         fiber,
       })
@@ -579,6 +699,7 @@ export const layer = Layer.effect(
           text: trigger.reason === "overflow",
         },
         background,
+        background?.yielded,
       )
       if (!keepID) return result
       // A compaction hook may choose its own kept range.
@@ -666,6 +787,7 @@ export const layer = Layer.effect(
         history: prepared.request,
       },
       background?: Background,
+      yielded?: { value: boolean },
     ): Effect.fn.Return<Result, Failure> {
       const context = trigger.context
       if (prepared.event.result) return yield* fromHook(context, prepared.event.result, background)
@@ -710,6 +832,20 @@ export const layer = Layer.effect(
         if (!(cause instanceof AIError)) return yield* Effect.fail(cause)
         const error = toSessionError(cause)
         const tooLarge = cause.reason._tag === "PayloadTooLarge"
+
+        // The endpoint serves one request at a time and a foreground request holds it. Retrying would compete with
+        // that request again, so a background summary stops here and is written again once the foreground ends; a
+        // foreground compaction stops the background summaries instead and retries as usual.
+        if (isConcurrencyLimit(cause)) {
+          const endpoint = endpointKey(context.model)
+          singleSlot.add(endpoint)
+          if (background) {
+            if (yielded) yielded.value = true
+            defer(endpoint, context)
+            return yield* Effect.fail<Failure>({ error })
+          }
+          yield* yieldBackground(endpoint, context.session.id)
+        }
 
         if (
           (tooLarge || cause.reason._tag === "MediaLimit") &&
@@ -1005,6 +1141,9 @@ export const layer = Layer.effect(
           Effect.ensuring(Effect.sync(() => spent.delete(trigger.context.session.id))),
         ),
       precompute,
+      foreground,
+      rejectedConcurrent,
+      yieldToStep,
     })
   }),
 )
