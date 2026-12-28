@@ -305,6 +305,7 @@ async fn execute_single(
         http_request.set_header(k.clone(), v.clone());
     }
     http_request.body = Some(Bytes::from(bytes));
+    http_request.apply_encoding(merged_http.encoding)?;
     request
         .model
         .auth()

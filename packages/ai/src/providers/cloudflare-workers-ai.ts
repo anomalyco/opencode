@@ -2,6 +2,7 @@ import { CloudflareRunDecisions } from "../protocols/cloudflare-run-decisions.js
 import { CloudflareWorkersAIImages } from "../protocols/cloudflare-workers-ai-images.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
 import { Provider } from "../provider.js"
+import catalog from "./catalog/cloudflare-workers-ai.json" with { type: "json" }
 import type { OpenAINativeOptionsInput } from "./openai-options.js"
 import { CloudflareShared } from "./cloudflare-shared.js"
 
@@ -30,6 +31,7 @@ export const cloudflareWorkersAI = ({
     id: ID,
     baseURL: CloudflareShared.baseURL(location, ID, "CloudflareWorkersAI"),
     auth,
+    catalog,
     apis: {
       language: OpenAIChat.api.with<OpenAINativeOptionsInput>({
         compatibility: CloudflareShared.workersAICompatibility,

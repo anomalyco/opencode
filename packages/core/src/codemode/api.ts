@@ -10,13 +10,11 @@ export interface Interface {
 /** Sends a Code Mode `opencode://` request to this process's OpenCode API. The server provides the real one. */
 export class Service extends Context.Service<Service, Interface>()("@opencode/CodeModeApi") {}
 
-const failing = (message: string): Interface => ({ fetch: () => Effect.fail(new Error(message)) })
+export const unavailable: Interface = {
+  fetch: () => Effect.fail(new Error("opencode:// URLs are unavailable in this environment.")),
+}
 
-export const unavailable = failing("opencode:// URLs are unavailable in this environment.")
-
-export const disabled = failing(
-  'opencode:// URLs are off. In a local or dev build, enable them with OPENCODE_FLAGS=opencode_api or "experimental": { "opencode_api": true }.',
-)
+export const isAvailable = (api: Interface | undefined) => api !== undefined && api !== unavailable
 
 export const node = makeGlobalNode({
   service: Service,
@@ -88,7 +86,7 @@ export const allowed = [
 ] as const
 
 // HEAD and OPTIONS are intentionally omitted: no OpenAPI route declares them, and HttpRouter auto-routes HEAD to GET,
-// which would bypass `opencode api get ...` permission deny rules.
+// which would bypass `GET ...` `opencode_api` permission deny rules.
 const allowedMethods = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"])
 
 const parsedAllowed = allowed.map((pattern) => {
@@ -128,7 +126,7 @@ function matches(method: string, target: string, template: boolean) {
 }
 
 export function disallowed(method: string, route: string) {
-  return `opencode:// does not expose ${method} ${route}. It only exposes a curated subset of the OpenCode API (see skill://opencode/api.md); use a built-in tool or the \`opencode api\` CLI instead.`
+  return `opencode:// does not expose ${method} ${route}. It only exposes a curated subset of the OpenCode API (see skill://opencode/api.md); use a built-in tool instead.`
 }
 
 // RFC 3986 unreserved characters (`A-Z`, `a-z`, `0-9`, `-`, `.`, `_`, `~`). `encodeURIComponent` never encodes them,

@@ -1515,7 +1515,20 @@ describe("Bedrock Converse route", () => {
               ],
               ["contentBlockStop", { contentBlockIndex: 1 }],
               ["messageStop", { stopReason: "end_turn" }],
-              ["metadata", { usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } }],
+              [
+                "metadata",
+                {
+                  usage: {
+                    inputTokens: 5,
+                    outputTokens: 2,
+                    totalTokens: 7,
+                    serverToolUsage: {},
+                    cacheReadInputTokenCount: 10,
+                    cacheWriteInputTokenCount: 20,
+                    cacheDetails: [{ inputTokens: 20, ttl: "5m" }],
+                  },
+                },
+              ],
             ),
           ),
         ),
@@ -1530,7 +1543,15 @@ describe("Bedrock Converse route", () => {
         { type: "reasoning", text: "", native: { "custom-bedrock": { redactedData } } },
       ])
       expect(response.usage?.native).toEqual({
-        "custom-bedrock": { inputTokens: 5, outputTokens: 2, totalTokens: 7 },
+        "custom-bedrock": {
+          inputTokens: 5,
+          outputTokens: 2,
+          totalTokens: 7,
+          serverToolUsage: {},
+          cacheReadInputTokenCount: 10,
+          cacheWriteInputTokenCount: 20,
+          cacheDetails: [{ inputTokens: 20, ttl: "5m" }],
+        },
       })
 
       const prepared = yield* compileRequest(

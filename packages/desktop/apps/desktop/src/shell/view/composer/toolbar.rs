@@ -320,8 +320,9 @@ fn items_inner(
         else { hidden(crate::add_menu::trigger_face(p, false)) }];
     out.extend(agent.map(hidden));
     if meta.presets {
-        let open = scope.is_empty() && s.composer_ext.pickers.open() == Some(Kind::Model);
-        out.push(hidden(opencode_pickers::presets::view::trigger_for(s, p, fold.chevrons, model, open).shrink().min_w(0.0)));
+        let pickers = &s.composer_ext.pickers;
+        let open = scope.is_empty() && pickers.target.is_none() && pickers.open() == Some(Kind::Model);
+        out.push(hidden(opencode_pickers::presets::view::trigger_face(s, p, model, fold.chevrons, open).shrink().min_w(0.0)));
     } else {
         out.push(hidden(
             opencode_pickers::view::model_trigger(

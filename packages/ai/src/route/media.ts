@@ -448,7 +448,7 @@ const encode = (body: MediaProtocol.Body | undefined, headers: Headers.Headers) 
   if (body === undefined) return { text: "", headers, apply: (request: HttpClientRequest.HttpClientRequest) => request }
   if (body.type === "json") {
     const text = encodeJson(body.value)
-    return { text, headers, apply: HttpClientRequest.bodyText(text, "application/json") }
+    return { text, headers, apply: HttpClientRequest.bodyText(text, headers["content-type"] ?? "application/json") }
   }
   if (body.type === "binary")
     return {

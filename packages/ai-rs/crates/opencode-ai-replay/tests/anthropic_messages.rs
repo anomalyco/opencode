@@ -2406,7 +2406,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
                     Message::user("After."),
                 ],
             )
-            .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+            .reasoning(opencode_ai::ReasoningEffort::Low)
             .cache(CachePolicy::None),
         )
         .unwrap();
@@ -2507,7 +2507,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
                     low_from_high.clone(),
                 ],
             )
-            .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+            .reasoning(opencode_ai::ReasoningEffort::Low)
             .cache(CachePolicy::Auto),
         )
         .unwrap();
@@ -2528,7 +2528,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
                     Message::user("After."),
                 ],
             )
-            .reasoning_effort(opencode_ai::ReasoningEffort::Medium)
+            .reasoning(opencode_ai::ReasoningEffort::Medium)
             .cache(CachePolicy::None),
         )
         .unwrap();
@@ -2579,7 +2579,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
                         Message::user("After."),
                     ],
                 )
-                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+                .reasoning(opencode_ai::ReasoningEffort::Low)
                 .cache(CachePolicy::None),
             )
             .unwrap();
@@ -2612,7 +2612,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
                     Message::user("After."),
                 ],
             )
-            .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+            .reasoning(opencode_ai::ReasoningEffort::Low)
             .cache(CachePolicy::None),
         )
         .unwrap();
@@ -2643,7 +2643,7 @@ fn anthropic_mid_conversation_tool_updates_in_place_vs_folded() {
     let in_place = client
         .compile_request(
             &Request::messages(
-                opus48,
+                opus48.clone(),
                 [
                     Message::user("Start"),
                     Message::tools(ToolChanges {
@@ -2672,6 +2672,35 @@ fn anthropic_mid_conversation_tool_updates_in_place_vs_folded() {
         in_place.http_request.headers["anthropic-beta"]
             .split(',')
             .any(|b| b == "inline-tools-2026-09-15")
+    );
+
+    // A whitespace-only user message lowers to nothing, so the following marker folds
+    let after_empty = client
+        .compile_request(
+            &Request::messages(
+                opus48,
+                [
+                    Message::user("hi"),
+                    Message::assistant_text("hello"),
+                    Message::user("   "),
+                    Message::tools(ToolChanges {
+                        add: vec![t2.clone().into()],
+                        remove: vec![],
+                    }),
+                ],
+            )
+            .tools([t1.clone()])
+            .cache(CachePolicy::None),
+        )
+        .unwrap();
+    assert_eq!(after_empty.body["tools"].as_array().unwrap().len(), 2);
+    assert_eq!(after_empty.body["tools"][1]["name"], "calc");
+    assert!(
+        !after_empty.body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["role"] == "system")
     );
 
     // Without capabilities.tool_updates, folds into top-level tools and omits beta header

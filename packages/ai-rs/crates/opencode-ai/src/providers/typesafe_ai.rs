@@ -17,16 +17,16 @@ impl_provider_decision!(TypeSafeAi);
 impl TypeSafeAi {
     /// Build the TypeSafeAI provider reading `TYPESAFE_API_KEY` lazily on each request.
     pub fn from_env() -> Self {
-        Self::from_provider(
-            Provider::builder("typesafe-ai")
-                .base_url(DEFAULT_BASE_URL)
-                .auth(AuthSource::bearer_env(["TYPESAFE_API_KEY"]))
-                .metadata_key("typesafe")
-                .api(system_one::api().with(|o| {
-                    o.headers
-                        .insert("typesafe-danger-zone-images".into(), "true".into());
-                }))
-                .build_builtin(),
-        )
+        let pb = Provider::builder("typesafe-ai")
+            .base_url(DEFAULT_BASE_URL)
+            .auth(AuthSource::bearer_env(["TYPESAFE_API_KEY"]))
+            .metadata_key("typesafe")
+            .api(system_one::api().with(|o| {
+                o.headers
+                    .insert("typesafe-danger-zone-images".into(), "true".into());
+            }));
+        #[cfg(feature = "catalog")]
+        let pb = pb.catalog(crate::catalog::typesafe_ai());
+        Self::from_provider(pb.build_builtin())
     }
 }

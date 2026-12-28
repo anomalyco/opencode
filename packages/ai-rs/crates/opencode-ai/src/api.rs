@@ -230,6 +230,12 @@ pub(crate) trait LanguageProtocol: Send + Sync + 'static {
         false
     }
 
+    /// Whether this protocol sends tool namespaces natively; otherwise requests are flattened
+    /// before [`Self::encode_request`].
+    fn supports_namespaces(&self) -> bool {
+        false
+    }
+
     /// Mid-conversation tool update kinds this protocol can emit in place.
     fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
         &[]

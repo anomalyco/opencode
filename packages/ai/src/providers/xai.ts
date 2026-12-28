@@ -5,6 +5,7 @@ import { XAISpeech } from "../protocols/xai-speech.js"
 import { XAIVideo } from "../protocols/xai-video.js"
 import { Provider } from "../provider.js"
 import type { LLMRequest } from "../schema/index.js"
+import catalog from "./catalog/xai.json" with { type: "json" }
 import { statelessResponses } from "./open-responses-options.js"
 import type { OpenAIOptionsInput } from "./openai-options.js"
 
@@ -19,6 +20,7 @@ export const xai = Provider.make({
   id: "xai",
   baseURL: "https://api.x.ai/v1",
   auth: Provider.apiKey("XAI_API_KEY"),
+  catalog,
   apis: {
     language: [
       XAIResponses.api.with<XAINativeOptionsInput>({ options: statelessResponses }),
