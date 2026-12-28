@@ -25,7 +25,7 @@ import {
   UserMessage,
   type Capabilities,
   type LanguageModelCompatibility,
-  type LLMRequest,
+  type TextRequest,
   type NativeOptions,
   type NativeOptionsOf,
   type RequestOptions,
@@ -231,7 +231,7 @@ export interface Http<
   readonly protocol: Protocol<Body, unknown, any, any>
   readonly path: EndpointPart<Body>
   /** Wire headers every request on this API sends, such as a version pin. */
-  readonly headers?: (input: { readonly request: LLMRequest }) => Record<string, string>
+  readonly headers?: (input: { readonly request: TextRequest }) => Record<string, string>
   // oxlint-disable-next-line typescript-eslint/no-explicit-any -- the prepared request is internal to the transport
   readonly transport: Transport<Body, any, unknown>
   readonly compact: Compact
@@ -317,7 +317,7 @@ export interface Custom<Name extends string = string, Options extends NativeOpti
   readonly compact: undefined
   /** Normalizes the request and streams the function's events, sending its HTTP through `runtime`. */
   readonly run: (
-    request: LLMRequest,
+    request: TextRequest,
     runtime: TransportRuntime,
     options?: ExecuteOptions,
   ) => Stream.Stream<StreamEvent, AIError>
@@ -336,7 +336,7 @@ export type HttpInput<Name extends string, Compact, Body, Frame, Event, State> =
   readonly kind: "language"
   readonly protocol: Protocol<Body, Frame, Event, State>
   readonly path: EndpointPart<Body>
-  readonly headers?: (input: { readonly request: LLMRequest }) => Record<string, string>
+  readonly headers?: (input: { readonly request: TextRequest }) => Record<string, string>
   readonly capabilities?: ByModel<Capabilities>
   readonly compact?: Compact
 } & ( // oxlint-disable-next-line typescript-eslint/no-explicit-any -- the prepared request is internal to the transport
@@ -483,7 +483,7 @@ export interface Context {
  * status fails with the classified `AIError` as the `HttpClientError`'s cause.
  */
 export type StreamFunction = (
-  request: LLMRequest,
+  request: TextRequest,
   context: Context,
 ) => Stream.Stream<StreamEvent, AIError | HttpClientError.HttpClientError, RequestExecutor.Http>
 
@@ -530,7 +530,7 @@ export const fromClientError = (error: HttpClientError.HttpClientError) => {
   })
 }
 
-const normalize = (request: LLMRequest): LLMRequest => {
+const normalize = (request: TextRequest): TextRequest => {
   const flat = flattenRequest(request)
   return {
     ...flat,

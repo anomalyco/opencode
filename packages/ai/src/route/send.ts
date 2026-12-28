@@ -6,11 +6,11 @@ import type { HttpMiddleware, Interface } from "./executor-service.js"
 import { RequestExecutor } from "./executor.js"
 import type { TransportPrepareInput } from "./transport/index.js"
 import { ProviderShared } from "../protocols/shared.js"
-import { mergeJsonRecords, type LLMRequest, type RequestHttpOptions } from "../schema/index.js"
+import { mergeJsonRecords, type TextRequest, type RequestHttpOptions } from "../schema/index.js"
 
 type Execute = Interface["execute"]
 
-const bodyWithOverlay = <Body>(body: Body, request: LLMRequest, encodeBody: (body: Body) => string) => {
+const bodyWithOverlay = <Body>(body: Body, request: TextRequest, encodeBody: (body: Body) => string) => {
   if (request.http?.body === undefined) return Effect.succeed({ jsonBody: body, encode: () => encodeBody(body) })
   if (!ProviderShared.isRecord(body))
     return ProviderShared.invalidRequest("http.body can only overlay JSON object request bodies")

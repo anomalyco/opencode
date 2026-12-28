@@ -4,7 +4,7 @@ import {
   type AIError,
   type LanguageModelSanitizerCompatibility,
   type StreamEvent,
-  type LLMRequest,
+  type TextRequest,
   type ProtocolID,
 } from "../schema/index.js"
 import { flattenRequest } from "../protocols/shared.js"
@@ -14,7 +14,7 @@ import type { ToolUpdateEncoding } from "../tool-updates.js"
  * The semantic API contract of one model server family.
  *
  * A `Protocol` owns the parts of a route that are intrinsic to "what does
- * this API look like": how a common `LLMRequest` becomes a provider-native
+ * this API look like": how a common `TextRequest` becomes a provider-native
  * body and how the streaming response decodes back into common `StreamEvent`s.
  *
  * Examples:
@@ -49,7 +49,7 @@ export interface Protocol<Body, Frame, Event, State> {
   /** Response side: streaming state machine. */
   readonly stream: ProtocolStream<Frame, Event, State>
   /** Whether `body.from` lowers `Message.effort(...)` markers. */
-  readonly supportsEffortUpdates?: (request: LLMRequest) => boolean
+  readonly supportsEffortUpdates?: (request: TextRequest) => boolean
   /** Tool changes `body.from` can send in place of `Message.tools(...)` markers. */
   readonly toolUpdates?: ToolUpdateEncoding
   /** Whether `body.from` sends async tools and `running` results; other routes fold them into ordinary calls. */
@@ -65,15 +65,15 @@ export interface Protocol<Body, Frame, Event, State> {
 }
 
 export interface ProtocolBody<Body> {
-  /** Build the provider-native body from a common `LLMRequest`. */
-  readonly from: (request: LLMRequest) => Effect.Effect<Body, AIError>
+  /** Build the provider-native body from a common `TextRequest`. */
+  readonly from: (request: TextRequest) => Effect.Effect<Body, AIError>
 }
 
 export interface ProtocolStream<Frame, Event, State> {
   /** Schema for one decoded streaming event, decoded from a transport frame. */
   readonly event: Schema.Codec<Event, Frame>
   /** Initial parser state. Called once per response with the resolved request. */
-  readonly initial: (request: LLMRequest) => State
+  readonly initial: (request: TextRequest) => State
   /** Translate one event into emitted `StreamEvent`s plus the next state. */
   readonly step: (state: State, event: Event) => Effect.Effect<readonly [State, ReadonlyArray<StreamEvent>], AIError>
   /** Optional request-completion signal for transports that do not end naturally. */
@@ -85,7 +85,7 @@ export interface ProtocolStream<Frame, Event, State> {
 /**
  * Construct a `Protocol` from its body and stream pieces:
  *
- * - `body.from` builds the provider body from the common `LLMRequest`.
+ * - `body.from` builds the provider body from the common `TextRequest`.
  * - `stream.event` infers the decoded streaming event and the wire frame.
  * - `stream.initial`, `stream.step`, and `stream.onHalt` infer the parser state.
  *
@@ -122,14 +122,14 @@ export const extend = <
     readonly id?: ProtocolID
     readonly nativeKeys?: ReadonlyArray<string>
     readonly from?: (
-      request: LLMRequest,
-      base: (request: LLMRequest) => Effect.Effect<InnerBody, AIError>,
+      request: TextRequest,
+      base: (request: TextRequest) => Effect.Effect<InnerBody, AIError>,
     ) => Effect.Effect<Body, AIError>
     readonly stream?: ProtocolStream<Frame, Event, State>
   },
 ): Protocol<Body, Frame, Event, State> => {
   const base = (rawFrom.get(inner.body) ?? inner.body.from) as ProtocolBody<InnerBody>["from"]
-  const from = (patch.from ? (request: LLMRequest) => patch.from!(request, base) : base) as ProtocolBody<Body>["from"]
+  const from = (patch.from ? (request: TextRequest) => patch.from!(request, base) : base) as ProtocolBody<Body>["from"]
   return make({
     ...inner,
     id: patch.id ?? inner.id,
@@ -142,7 +142,7 @@ export const extend = <
 /** `body` with the request's unknown `native` keys merged under it: a field `body.from` mapped wins a collision. */
 export const withNative = <Body>(
   protocol: Pick<Protocol<Body, unknown, unknown, unknown>, "nativeKeys" | "nativeField">,
-  request: LLMRequest,
+  request: TextRequest,
   body: Body,
 ): Body => {
   const unknown = Object.fromEntries(

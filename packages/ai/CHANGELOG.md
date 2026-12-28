@@ -37,6 +37,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Changed
 
+- **Breaking: Text request and loop type renames:** renamed `LLMRequest` to `TextRequest`, `LLMRequestInput` to `TextRequestInput`, and `LLMLoopInput` to `LoopInput` (with no deprecated aliases) to match `TextResponse` and the other modality request types.
 - **SSE framing:** raised the maximum pending SSE event size from 10 MiB to 64 MiB (matching `opencode-ai`).
 - **Breaking: Zero HTTP timeouts are rejected:** `http.timeout` (and `parseTimeouts` / `decodeTimeout`) now rejects zero durations (`0`, `0n`, `Duration.zero`, `"0 millis"`, `"0 seconds"`, `[0, 0]`, `{ seconds: 0 }`, and zero `total`/`headers`/`chunk` fields) with `AIError.InvalidRequest` instead of treating a zero `total` as unlimited, matching `HttpTimeout`. Pass `false` (or `Duration.infinity` in Effect) to disable a timeout.
 - **Open Responses WebSocket:** deferred HTTP fallback body serialization (when auth does not read the body) and request compression (`zstd`/`gzip`) until a WebSocket turn actually falls back to HTTP, avoiding wasted CPU and retained buffers on successful WebSocket turns.

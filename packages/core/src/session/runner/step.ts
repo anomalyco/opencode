@@ -1,6 +1,6 @@
 export * as SessionStep from "./step.js"
 
-import { AI, AIError, type LLMRequest, type ToolCall } from "@opencode/ai/effect"
+import { AI, AIError, type TextRequest, type ToolCall } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
 import { Cause, Clock, Context, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
 import { SessionError } from "@opencode/schema/session-error"
@@ -64,7 +64,7 @@ interface Input {
   /** The runner owns compaction policy; the attempt invokes it only before durable output. */
   readonly recoverOverflow: Effect.Effect<boolean>
   /** Tightens learned media bounds after a media-limit or payload-too-large rejection before durable output. */
-  readonly recoverMedia?: (failure: AIError, request: LLMRequest) => Effect.Effect<boolean>
+  readonly recoverMedia?: (failure: AIError, request: TextRequest) => Effect.Effect<boolean>
   /** Records that the route rejects empty thinking signatures, so the retry drops unsigned thinking. */
   readonly recoverSignature: Effect.Effect<boolean>
 }
@@ -458,7 +458,7 @@ function classifyInteraction(error: SessionModelRequest.InteractionError, closed
 }
 
 // Thinking the route streamed with an empty signature goes back the same way unless config requires signatures.
-const sendsEmptySignature = (request: LLMRequest, key: string) =>
+const sendsEmptySignature = (request: TextRequest, key: string) =>
   request.model.compatibility?.requireSignature === undefined &&
   request.messages.some(
     (message) =>

@@ -1,5 +1,5 @@
 import { Effect } from "effect"
-import { StreamEvent, type AIError, type LLMRequest, type ToolResultPart } from "../../schema/index.js"
+import { StreamEvent, type AIError, type TextRequest, type ToolResultPart } from "../../schema/index.js"
 import { OpenResponses } from "../open-responses.js"
 import { Lifecycle } from "./lifecycle.js"
 
@@ -56,7 +56,7 @@ export const stream = (
   ) => Effect.Effect<OpenResponses.StepResult, AIError> | undefined,
 ) => ({
   event: OpenResponses.protocol.stream.event,
-  initial: (request: LLMRequest) => OpenResponses.initial(request, adapter),
+  initial: (request: TextRequest) => OpenResponses.initial(request, adapter),
   step: (state: OpenResponses.ParserState, input: OpenResponses.Event) => {
     const event = OpenResponses.normalize(state, input)
     const handled = override?.(state, event)

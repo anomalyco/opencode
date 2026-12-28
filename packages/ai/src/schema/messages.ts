@@ -435,7 +435,7 @@ export const Message = withStatics(messageSchema, {
   assistant: (input: Message.AssistantContentInput) => make({ role: "assistant", content: input }),
   /**
    * Add an operator-authored instruction at this chronological point in the
-   * conversation. This is distinct from the initial `LLMRequest.system`
+   * conversation. This is distinct from the initial `TextRequest.system`
    * prompt. Keep raw retrieved, tool, and web content out of privileged system
    * updates; pass that untrusted content through ordinary user/tool channels.
    */
@@ -486,7 +486,7 @@ export const ToolChoice: Schema.Codec<ToolChoice> = toolChoiceSchema
  * A normalized text request, the plain object `ai.request(...)` returns. Edit it with a spread, such as
  * `{ ...request, messages: [...request.messages, next] }`, or pass the edited object back to `ai.request`.
  */
-export interface LLMRequest<Model extends LanguageModel = LanguageModel>
+export interface TextRequest<Model extends LanguageModel = LanguageModel>
   extends BaseRequest<Model, NativeOptionsOf<Model>>,
     GenerationOptionsFields {
   readonly system: ReadonlyArray<SystemPart>

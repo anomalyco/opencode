@@ -316,7 +316,7 @@ export const mergeRequestOptions = (
 export type OpenString<Known extends string> = Known | (string & {})
 
 export const ReasoningEfforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const
-/** Portable reasoning level accepted by `LLMRequest.reasoning`; provider-specific strings belong in `native`. */
+/** Portable reasoning level accepted by `TextRequest.reasoning`; provider-specific strings belong in `native`. */
 export type ReasoningLevel = (typeof ReasoningEfforts)[number]
 export const ReasoningLevel = Schema.Literals(ReasoningEfforts)
 export type ReasoningEffort = OpenString<ReasoningLevel>

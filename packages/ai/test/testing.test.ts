@@ -7,7 +7,7 @@ import {
   CompactionPart,
   CompactionResponse,
   StreamEvent,
-  type LLMRequest,
+  type TextRequest,
   Message,
   ProviderID,
 } from "../src/effect.js"
@@ -126,7 +126,7 @@ describe("TestLLM first-class client", () => {
   it.effect("prioritizes queued replies over request-dependent and constant fallbacks", () =>
     Effect.gen(function* () {
       const llm = yield* TestLLM.Test
-      const served: LLMRequest[] = []
+      const served: TextRequest[] = []
       yield* llm.always(TestLLM.text("old fallback", "old"))
       yield* llm.push(TestLLM.text("first", "first"), TestLLM.text("second", "second"))
       yield* llm.serve((request) => {

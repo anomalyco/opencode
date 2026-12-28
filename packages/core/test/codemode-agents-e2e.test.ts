@@ -2,7 +2,7 @@ import { SubagentTool } from "@opencode/core/tool/plugin/subagent"
 import { describe, expect } from "bun:test"
 import path from "path"
 import { AI, AIError, StreamEvent, SystemPart } from "@opencode/ai/effect"
-import type { LLMRequest } from "@opencode/ai/effect"
+import type { TextRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
@@ -227,8 +227,8 @@ const harness = Effect.fnUntraced(function* (
   return { sessions, parent, llm, run, store, restart, implementation, jobs, execution, locations, location }
 })
 
-const toolNames = (request: LLMRequest) => request.tools.map((tool) => tool.name)
-const text = (request: LLMRequest) => JSON.stringify(request.messages)
+const toolNames = (request: TextRequest) => request.tools.map((tool) => tool.name)
+const text = (request: TextRequest) => JSON.stringify(request.messages)
 
 type Harness = Effect.Success<ReturnType<typeof harness>>
 

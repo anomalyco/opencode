@@ -4,7 +4,7 @@ import {
   ai,
   AI,
   AIError,
-  type LLMRequest,
+  type TextRequest,
   Media,
   MediaPart,
   Message,
@@ -195,7 +195,7 @@ export const text = Effect.fn("Generate.text")(function* (
     readonly prompt: string
     readonly system?: string
     readonly output?: JsonSchema.JsonSchema
-    readonly prepare?: (base: LLMRequest) => Effect.Effect<{ request: LLMRequest; options: StreamOptions }>
+    readonly prepare?: (base: TextRequest) => Effect.Effect<{ request: TextRequest; options: StreamOptions }>
   },
 ) {
   const base = ai.request({
@@ -219,7 +219,7 @@ export const text = Effect.fn("Generate.text")(function* (
     toolChoice: input.output === undefined ? undefined : { type: "tool", name: OUTPUT_TOOL },
   })
   const prepared = input.prepare ? yield* input.prepare(base) : { request: base, options: {} }
-  const send = (request: LLMRequest) => llm.generate(request, prepared.options).pipe(ModelRetry.retryOneShot)
+  const send = (request: TextRequest) => llm.generate(request, prepared.options).pipe(ModelRetry.retryOneShot)
   const response = yield* send(prepared.request).pipe(
     // Some providers reject named tool_choice (#45953). Offer just the output tool and ask for it explicitly.
     Effect.catchIf(

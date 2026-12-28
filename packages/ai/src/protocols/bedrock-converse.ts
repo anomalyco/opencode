@@ -10,7 +10,7 @@ import {
   type CacheHint,
   type FinishReason,
   type FinishDetails,
-  type LLMRequest,
+  type TextRequest,
   type LanguageModel,
   type NativeMetadata,
   type NativeOptions,
@@ -244,7 +244,7 @@ const textWithCache = (
   return cachePoint ? [{ text }, cachePoint] : [{ text }]
 }
 
-const lowerToolChoice = (toolChoice: NonNullable<LLMRequest["toolChoice"]>) =>
+const lowerToolChoice = (toolChoice: NonNullable<TextRequest["toolChoice"]>) =>
   ProviderShared.matchToolChoice(toolChoice, {
     auto: () => ({ auto: {} }) as const,
     none: () => undefined,
@@ -302,7 +302,7 @@ const lowerToolResultContent = Effect.fnUntraced(function* (part: ToolResultPart
 // Keep Claude and Nova tool-result images inline; put other models' images beside the result.
 const keepToolImagesInline = (id: string) => id.includes("anthropic.claude-") || id.includes("amazon.nova-")
 
-const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoints: BedrockCache.Breakpoints) {
+const lowerMessages = Effect.fnUntraced(function* (request: TextRequest, breakpoints: BedrockCache.Breakpoints) {
   const messages: BedrockMessage[] = []
   const documentNames = new Set<string>()
   // Mistral can reject replay IDs even when they satisfy Converse's broader ID syntax.
@@ -430,7 +430,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
 
 // System prompts share the cache-point convention: emit the text block, then
 // optionally a positional `cachePoint` marker.
-const lowerSystem = (breakpoints: BedrockCache.Breakpoints, system: ReadonlyArray<LLMRequest["system"][number]>) => {
+const lowerSystem = (breakpoints: BedrockCache.Breakpoints, system: ReadonlyArray<TextRequest["system"][number]>) => {
   const content = system.flatMap((part) => textWithCache(breakpoints, part.text, part.cache))
   return content.length === 0 ? undefined : content
 }
@@ -508,7 +508,7 @@ const isThinkingDisabled = Schema.is(
 
 // Claude 5.1+ binds each thinking signature to the prefix above it. Ask Bedrock to drop the affected blocks instead of
 // failing when that prefix changes. `http.body` overlays this field by field, so callers can still override it.
-const applyThinkingBindingDefault = (request: LLMRequest, thinking: Readonly<Record<string, unknown>> | undefined) => {
+const applyThinkingBindingDefault = (request: TextRequest, thinking: Readonly<Record<string, unknown>> | undefined) => {
   if (thinking?.type === "disabled" || isThinkingDisabled(request.http?.body)) return thinking
   if (!supportsThinkingBlockBinding(request.model)) return thinking
   return {
@@ -518,7 +518,7 @@ const applyThinkingBindingDefault = (request: LLMRequest, thinking: Readonly<Rec
 }
 
 const fromRequest = Effect.fn("BedrockConverse.fromRequest")(function* (
-  request: LLMRequest,
+  request: TextRequest,
 ): Effect.fn.Return<BedrockConverseBody, AIError> {
   const toolChoice = request.toolChoice ? lowerToolChoice(request.toolChoice) : undefined
   const definitions = ProviderShared.flattenTools(request.tools)
