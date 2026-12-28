@@ -80,6 +80,12 @@ impl<'a> MarksSnapshot<'a> {
         }
     }
 
+    /// [`Self::marks_for_root`] with `busy` for an active turn only: background work left running
+    /// after the turn doesn't count, so it can't hide an unread reply.
+    pub(crate) fn turn_marks_for_root(&self, root_id: &str) -> Marks {
+        let marks = self.marks_for_root(root_id);
+        Marks { busy: marks.busy && (self.family_busy(root_id) || self.app.run_expected(root_id)), ..marks }
+    }
 }
 
 /// Missing starts arrive as zero. Keep the earliest known start across all matching jobs.

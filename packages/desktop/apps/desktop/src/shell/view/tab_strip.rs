@@ -714,7 +714,7 @@ fn status_pair_for_session(
         let m = s.checkout.snap(&t.server, &t.id).map(map_tab_status);
         return (m, m);
     }
-    let marks = snap.marks_for_root(&t.id);
+    let marks = snap.turn_marks_for_root(&t.id);
     (
         s.status_from_marks_as(&t.id, marks, false).map(map_tab_status),
         s.status_from_marks_as(&t.id, marks, true).map(map_tab_status),
@@ -733,7 +733,7 @@ pub(super) fn status_pair_with(
         return match s.tab(&t.id) {
             Some(other) if !other.is_draft() => status_pair_for_session(s, here, other, snap),
             _ => {
-                let marks = snap.marks_for_root(&t.id);
+                let marks = snap.turn_marks_for_root(&t.id);
                 (
                     s.status_from_marks_as(&t.id, marks, false).map(map_tab_status),
                     s.status_from_marks_as(&t.id, marks, true).map(map_tab_status),
@@ -749,8 +749,10 @@ fn status_with(
     t: &crate::tabs::Tab,
     snap: &crate::session::meta::status::MarksSnapshot<'_>,
 ) -> Option<TabItemStatus> {
-    let mark = if t.is_draft() { s.tab_status_with(&t.id, snap) } else { s.tab_status_of_with(t, snap) };
-    mark.map(map_tab_status)
+    let here = crate::servers::runtime::active(s);
+    let (closed, open) = status_pair_with(s, here, t, snap);
+    let is_open = matches!(&*s.route, Route::Session { server, id } if server == here && *id == t.id);
+    if is_open { open } else { closed }
 }
 
 /// Desktop's tab mark (`tab-nav.tsx`'s `status`): busy while the family runs, then nothing on
