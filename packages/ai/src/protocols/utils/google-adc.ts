@@ -25,7 +25,13 @@ export const loadClient = async (project?: string) => {
       return this._getApplicationCredentialsFromFilePath(file, options)
     }
   }
-  return new CloudSDKAuth({ projectId: project, scopes: [SCOPE] }).getClient()
+  return new CloudSDKAuth({
+    projectId: project,
+    scopes: [SCOPE],
+    // google-auth-library has no timeout by default, so a silent token endpoint would hang the request forever.
+    // Callers retry failures without a response, so do not also retry them here. Matches `opencode-ai`.
+    clientOptions: { transporterOptions: { timeout: 30_000, retryConfig: { noResponseRetries: 0 } } },
+  }).getClient()
 }
 
 export * as GoogleADC from "./google-adc.js"

@@ -106,7 +106,7 @@ export type HttpOperation = "request" | "read"
 
 const NativeTransportFailure = Schema.Struct({
   message: Schema.String,
-  code: Schema.optionalKey(Schema.String),
+  code: Schema.optional(Schema.String),
   cause: Schema.optionalKey(Schema.Unknown),
 })
 const decodeNativeTransportFailure = Schema.decodeUnknownOption(NativeTransportFailure)
@@ -144,6 +144,8 @@ const NETWORK_CODES = new Set([
   "ECONNRESET",
   "ECONNREFUSED",
   "ETIMEDOUT",
+  // Bun's code for a DNS lookup that timed out.
+  "ETIMEOUT",
   "EPIPE",
   "ENOTFOUND",
   "EAI_AGAIN",

@@ -20,10 +20,10 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::{Mutex, RwLock};
 
-use crate::error::{AiError, AiErrorReason, Result};
+use crate::error::{AiError, AiErrorReason, Result, TransportOperation};
 use crate::provider::AuthResolver;
 use crate::secret::Secret;
-use crate::transport::{BoxFuture, HttpRequest, Transport};
+use crate::transport::{BoxFuture, HttpRequest, Transport, map_transport_error};
 
 pub const CLOUD_PLATFORM_SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
 const DEFAULT_TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
@@ -217,10 +217,7 @@ pub fn load_credentials_from_path(
                 client_id,
                 client_secret: Secret::new(client_secret),
                 refresh_token: Secret::new(refresh_token),
-                token_uri: parsed
-                    .token_uri
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| DEFAULT_TOKEN_URI.to_owned()),
+                token_uri: parse_token_uri(parsed.token_uri)?,
                 quota_project_id,
             })
         }
@@ -236,10 +233,7 @@ pub fn load_credentials_from_path(
             Ok(AdcCredentials::ServiceAccount {
                 client_email,
                 private_key_pem: Secret::new(private_key),
-                token_uri: parsed
-                    .token_uri
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| DEFAULT_TOKEN_URI.to_owned()),
+                token_uri: parse_token_uri(parsed.token_uri)?,
                 project_id: parsed.project_id,
                 quota_project_id,
             })
@@ -333,12 +327,15 @@ impl GoogleAdcAuth {
         };
         let fetched = match fetch_token(&creds, transport.as_ref()).await {
             Ok(tok) => tok,
-            Err(detail) => {
-                // Drop cached credentials on failure so the next request retries cleanly.
+            Err(err) => {
+                // Keep discovered credentials (such as MetadataServer) on retryable transport
+                // failures so a retry does not fall back to a non-retryable discovery error.
                 let mut guard = self.state.write().await;
-                guard.credentials = None;
+                if !err.is_retryable() {
+                    guard.credentials = None;
+                }
                 guard.token = None;
-                return Err(adc_error(detail));
+                return Err(err);
             }
         };
         let secret = fetched.access_token.clone();
@@ -435,6 +432,17 @@ async fn is_metadata_server_available(transport: &dyn Transport) -> bool {
     }
 }
 
+fn parse_token_uri(raw: Option<String>) -> std::result::Result<String, String> {
+    let uri = raw
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_TOKEN_URI.to_owned());
+    // The transport reports a malformed URL as a retryable network failure, so reject it here.
+    match url::Url::parse(&uri) {
+        Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => Ok(uri),
+        _ => Err("Google ADC credentials have an invalid token_uri".to_owned()),
+    }
+}
+
 fn adc_error(detail: impl Into<String>) -> AiError {
     AiError::new(
         AiErrorReason::Authentication,
@@ -448,10 +456,41 @@ struct TokenResponse {
     expires_in: Option<u64>,
 }
 
-async fn fetch_token(
-    creds: &AdcCredentials,
-    transport: &dyn Transport,
-) -> std::result::Result<CachedToken, String> {
+async fn fetch_token(creds: &AdcCredentials, transport: &dyn Transport) -> Result<CachedToken> {
+    let request = token_request(creds).map_err(adc_error)?;
+    let url = request.url.clone();
+    // A connection, DNS, or timeout failure reaching the token endpoint is retryable, not a credential problem.
+    let (status, text) = tokio::time::timeout(TOKEN_REQUEST_TIMEOUT, async {
+        let response = transport
+            .send(request)
+            .await
+            .map_err(|err| map_transport_error(err, TransportOperation::Request, &url))?;
+        let status = response.status;
+        let text = response
+            .text()
+            .await
+            .map_err(|err| map_transport_error(err, TransportOperation::Read, &url))?;
+        Ok::<_, AiError>((status, text))
+    })
+    .await
+    .map_err(|_| {
+        AiError::new(
+            AiErrorReason::Timeout {
+                scope: None,
+                timeout: Some(TOKEN_REQUEST_TIMEOUT),
+                operation: Some(TransportOperation::Request),
+                url: Some(url.clone()),
+            },
+            format!(
+                "Token request timed out after {}s",
+                TOKEN_REQUEST_TIMEOUT.as_secs()
+            ),
+        )
+    })??;
+    parse_token(status, &text).map_err(adc_error)
+}
+
+fn token_request(creds: &AdcCredentials) -> std::result::Result<HttpRequest, String> {
     let request = match creds {
         AdcCredentials::AuthorizedUser {
             client_id,
@@ -499,30 +538,15 @@ async fn fetch_token(
         }
     };
 
-    let (status, text) = tokio::time::timeout(TOKEN_REQUEST_TIMEOUT, async {
-        let response = transport
-            .send(request)
-            .await
-            .map_err(|err| format!("Token request failed: {err}"))?;
-        let status = response.status;
-        let text = response
-            .text()
-            .await
-            .map_err(|err| format!("Failed reading token response: {err}"))?;
-        Ok::<_, String>((status, text))
-    })
-    .await
-    .map_err(|_| {
-        format!(
-            "Token request timed out after {}s",
-            TOKEN_REQUEST_TIMEOUT.as_secs()
-        )
-    })??;
+    Ok(request)
+}
+
+fn parse_token(status: u16, text: &str) -> std::result::Result<CachedToken, String> {
     if status >= 400 {
         return Err(format!("Token endpoint returned HTTP {status}: {text}"));
     }
     let parsed: TokenResponse =
-        serde_json::from_str(&text).map_err(|err| format!("Invalid token JSON response: {err}"))?;
+        serde_json::from_str(text).map_err(|err| format!("Invalid token JSON response: {err}"))?;
     let token = parsed
         .access_token
         .filter(|t| !t.trim().is_empty())
@@ -720,6 +744,143 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reports_unreachable_token_endpoint_as_retryable_network_error() {
+        struct UnreachableTransport;
+        impl Transport for UnreachableTransport {
+            fn send(
+                &self,
+                _request: HttpRequest,
+            ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+                Box::pin(async { Err(TransportError::new("dns error: oauth2.googleapis.com")) })
+            }
+        }
+
+        let dir =
+            std::env::temp_dir().join(format!("vertex-adc-token-unreach-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("application_default_credentials.json"),
+            r#"{"type":"authorized_user","client_id":"cid","client_secret":"csec","refresh_token":"rtok"}"#,
+        )
+        .unwrap();
+        let mut env_map = BTreeMap::new();
+        env_map.insert("HOME".into(), dir.to_string_lossy().into_owned());
+        env_map.insert("CLOUDSDK_CONFIG".into(), dir.to_string_lossy().into_owned());
+        env_map.insert("METADATA_SERVER_DETECTION".into(), "none".into());
+        let adc = GoogleAdcAuth::with_env_and_transport(
+            map_env_reader(env_map),
+            Arc::new(UnreachableTransport),
+        );
+        let err = adc.access_token().await.unwrap_err();
+        assert!(
+            matches!(
+                err.reason(),
+                AiErrorReason::Network {
+                    operation: TransportOperation::Request,
+                    ..
+                }
+            ),
+            "got {:?}",
+            err.reason()
+        );
+        assert!(err.is_retryable());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn reports_token_body_read_failure_as_retryable_network_error() {
+        struct BrokenBodyTransport;
+        impl Transport for BrokenBodyTransport {
+            fn send(
+                &self,
+                _request: HttpRequest,
+            ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+                Box::pin(async {
+                    Ok(HttpResponse {
+                        status: 200,
+                        headers: BTreeMap::new(),
+                        body: Box::pin(futures_util::stream::once(async {
+                            Err(TransportError::new("connection reset while reading"))
+                        })),
+                    })
+                })
+            }
+        }
+
+        let creds = AdcCredentials::MetadataServer {
+            url: METADATA_TOKEN_URL.to_owned(),
+            quota_project_id: None,
+        };
+        let err = fetch_token(&creds, &BrokenBodyTransport).await.unwrap_err();
+        assert!(
+            matches!(
+                err.reason(),
+                AiErrorReason::Network {
+                    operation: TransportOperation::Read,
+                    ..
+                }
+            ),
+            "got {:?}",
+            err.reason()
+        );
+        assert!(err.is_retryable());
+    }
+
+    #[test]
+    fn rejects_malformed_token_uri() {
+        assert_eq!(parse_token_uri(None).as_deref(), Ok(DEFAULT_TOKEN_URI));
+        assert!(parse_token_uri(Some("http://localhost:8080/token".to_owned())).is_ok());
+        assert!(parse_token_uri(Some("not-a-url".to_owned())).is_err());
+        assert!(parse_token_uri(Some("ftp://example.com/token".to_owned())).is_err());
+    }
+
+    #[tokio::test]
+    async fn keeps_cached_credentials_on_retryable_error_and_clears_on_invalid_grant() {
+        struct SequenceTransport(AtomicUsize);
+        impl Transport for SequenceTransport {
+            fn send(
+                &self,
+                _request: HttpRequest,
+            ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+                let step = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async move {
+                    if step == 0 {
+                        return Err(TransportError::new("temporary outage"));
+                    }
+                    Ok(HttpResponse {
+                        status: 400,
+                        headers: BTreeMap::new(),
+                        body: Box::pin(futures_util::stream::once(async {
+                            Ok(Bytes::from_static(br#"{"error":"invalid_grant"}"#))
+                        })),
+                    })
+                })
+            }
+        }
+
+        let mut env_map = BTreeMap::new();
+        env_map.insert("METADATA_SERVER_DETECTION".into(), "none".into());
+        let adc = GoogleAdcAuth::with_env_and_transport(
+            map_env_reader(env_map),
+            Arc::new(SequenceTransport(AtomicUsize::new(0))),
+        );
+        adc.state.write().await.credentials = Some(AdcCredentials::MetadataServer {
+            url: METADATA_TOKEN_URL.to_owned(),
+            quota_project_id: None,
+        });
+
+        let transient = adc.access_token().await.unwrap_err();
+        assert!(transient.is_retryable());
+        assert!(adc.state.read().await.credentials.is_some());
+
+        let rejected = adc.access_token().await.unwrap_err();
+        assert!(matches!(rejected.reason(), AiErrorReason::Authentication));
+        assert!(!rejected.is_retryable());
+        assert!(adc.state.read().await.credentials.is_none());
+    }
+
+    #[tokio::test]
     async fn probes_metadata_server_and_falls_through_when_unreachable() {
         struct UnreachableTransport;
         impl Transport for UnreachableTransport {
@@ -885,7 +1046,11 @@ mod tests {
                     .expect("fetch_token should enforce its own bounded timeout");
             let err = res.unwrap_err();
             assert!(
-                err.contains("timed out"),
+                matches!(err.reason(), AiErrorReason::Timeout { .. }) && err.is_retryable(),
+                "expected retryable timeout error, got: {err:?}"
+            );
+            assert!(
+                err.to_string().contains("timed out"),
                 "expected timeout error, got: {err}"
             );
         }
