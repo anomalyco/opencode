@@ -199,7 +199,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         cx.set_titlebar(if s.window.is_settings() {
             settings_mac_titlebar()
         } else {
-            mac_titlebar(layout, zoom, chrome().bottom)
+            mac_titlebar(chrome().row_h > 0.0, zoom, chrome().bottom)
         });
     } else {
         cx.titlebar_height(layout_titlebar_height(layout, zoom));
