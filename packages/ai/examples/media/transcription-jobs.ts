@@ -7,7 +7,7 @@ export async function main(fetch?: typeof globalThis.fetch) {
   // #region transcription-jobs
   // AssemblyAI is queued: `generate` and `stream` poll it for you, or manage the job yourself.
   const model = assemblyai({ baseURL: "https://api.eu.assemblyai.com" }).transcription("universal-3-5-pro")
-  const audio = await ai.file(fileURLToPath(new URL("../assets/hello.mp3", import.meta.url)))
+  const audio = await ai.media.file(fileURLToPath(new URL("../assets/hello.mp3", import.meta.url)))
 
   const job = await ai.transcription.start({ model, audio, diarize: true }) // uploads the audio, then submits
   const status = await ai.transcription.status(model, job.id)

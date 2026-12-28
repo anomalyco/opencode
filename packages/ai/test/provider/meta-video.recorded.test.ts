@@ -43,7 +43,7 @@ describe("Meta Video recorded", () => {
         expect(response.videos[0].info).toEqual({ width: 1280, height: 720, durationSeconds: 4 })
         expect(response.usage?.video?.output).toEqual({ seconds: 4 })
         // The content endpoint only downloads with the API key, which the result attaches to the asset.
-        const bytes = yield* ai.bytes(response.videos[0])
+        const bytes = yield* ai.media.bytes(response.videos[0])
         expect(Media.detectMediaType(bytes)).toBe("video/mp4")
       }),
     { timeout: 15 * 60 * 1000 },

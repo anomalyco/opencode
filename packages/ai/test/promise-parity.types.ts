@@ -20,7 +20,7 @@ type EffectAI = typeof ai
 type EffectOnly = "ToolFailure" | "ToolRuntime" | "AIErrorReason"
 type MediaEffectOnly = "AspectRatio" | "AssetEncoded" | "AssetSchema" | "ImageAssetSchema" | "Info" | "Kind" | "Source"
 type ApiEffectOnly = "with"
-type Namespaces = "image" | "decision" | "embedding" | "video" | "speech" | "transcription"
+type Namespaces = "media" | "image" | "video" | "speech" | "transcription"
 
 type Signatures<F> = F extends {
   (...args: infer A1): infer R1
@@ -125,9 +125,8 @@ export type Checks = [
   }>,
   Assert<{ keys: Same<keyof PromiseAI, keyof EffectAI> }>,
   Assert<Drift<Omit<PromiseAI, Namespaces>, Omit<EffectAI, Namespaces>>>,
+  Assert<Drift<PromiseAI["media"], EffectAI["media"]>>,
   Assert<Drift<PromiseAI["image"], EffectAI["image"]>>,
-  Assert<Drift<PromiseAI["decision"], EffectAI["decision"]>>,
-  Assert<Drift<PromiseAI["embedding"], EffectAI["embedding"]>>,
   Assert<Drift<PromiseAI["video"], EffectAI["video"]>>,
   Assert<Drift<PromiseAI["speech"], EffectAI["speech"]>>,
   Assert<Drift<PromiseAI["transcription"], EffectAI["transcription"]>>,

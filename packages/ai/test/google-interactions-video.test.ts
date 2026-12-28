@@ -279,7 +279,7 @@ describe("ai.video.status / result / cancel / Google Interactions", () => {
     return Effect.gen(function* () {
       const response = yield* ai.video.result(model, id)
       expect(response.videos[0].source).toEqual({ type: "url", url: uri, mediaType: "video/mp4" })
-      expect([...(yield* ai.bytes(response.videos[0]))]).toEqual([1, 2, 3])
+      expect([...(yield* ai.media.bytes(response.videos[0]))]).toEqual([1, 2, 3])
       expect(calls.map((call) => call.url)).toEqual(["https://google.test/v1beta/interactions/v1_abc", uri])
       expect(calls[1].headers.get("x-goog-api-key")).toBe("test")
       yield* ai.video.start({ model, prompt: "x", references: [response.videos[0]] })

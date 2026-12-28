@@ -212,10 +212,10 @@ describe("Decision recorded", () => {
 
 const assertDecision = <Options extends DecisionOptions>(
   model: DecisionModel<Options>,
-  input: Parameters<typeof ai.decision.generate>[0]["input"] = [{ type: "text", text: ticket }],
+  input: Parameters<typeof ai.decide>[0]["input"] = [{ type: "text", text: ticket }],
 ) =>
   Effect.gen(function* () {
-    const response = yield* ai.decision.generate({ model, input, questions })
+    const response = yield* ai.decide({ model, input, questions })
     const [department, urgency, refund] = response.answers
     if (department.type === "error" || urgency.type === "error" || refund.type === "error")
       throw new Error("expected every question to be answered")

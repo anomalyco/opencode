@@ -3,7 +3,7 @@ import type { FetchMiddleware, Media } from "../src/index.js"
 import type { HttpMiddleware } from "../src/route/executor-service.js"
 
 // The Promise entry's `Media` takes fetch-typed download middleware and has no Effect-returning functions, and
-// `Media.Asset` is plain data: both APIs read assets with `ai.bytes(asset)` and friends.
+// `Media.Asset` is plain data: both APIs read assets with `ai.media.bytes(asset)` and friends.
 
 type Equal<A, B> = [A, B] extends [B, A] ? true : false
 type Assert<T extends Record<string, true>> = T
