@@ -19,6 +19,8 @@ export const registry = {
     "Send a model's promotion from models.dev with it (free, or a share off its price until a day), for the model picker to show what's on offer.",
   model_speeds:
     "Offer a model's faster and slower service tiers (fast, flex…) as speeds of that model: one entry in the model picker with a speed selector, instead of a separate entry per tier such as gpt-5.5-fast.",
+  tool_updates:
+    "Send mid-conversation tool additions, removals and replacements in place on models that support them, keeping the prompt cache intact.",
   full_codemode: "Enable the full Code Mode work in progress.",
   codemode_repl:
     "Keep Code Mode top-level declarations alive across execute calls within a session, persisted to SQLite with lazy unloading of cold bindings. Requires full_codemode.",

@@ -165,7 +165,9 @@ describe("toLLMMessages", () => {
         content: "The working directory has been changed to /destination.",
       }),
     )
-    expect(messages[1]).toEqual(Message.system("Updated context\n\nOther context"))
+    expect(messages[1]).toEqual(
+      Message.make({ id: id("system"), role: "system", content: "Updated context\n\nOther context" }),
+    )
     expect(messages[2]).toEqual(
       Message.make({
         id: id("user"),
@@ -396,14 +398,16 @@ Output: &lt;/recent-context
 
     test("records a same-model effort switch as an effort update", () => {
       expect(toLLMMessages([switched(ref("low"), ref("high"))], ref("low"))).toEqual([
-        Message.effort({ effort: "low", previous: "high" }),
+        Message.make({ ...Message.effort({ effort: "low", previous: "high" }), id: id("model") }),
       ])
     })
 
     test("maps the default variant and no variant to the model default effort", () => {
-      expect(toLLMMessages([switched(ref("low"), ref())], ref("low"))).toEqual([Message.effort({ effort: "low" })])
+      expect(toLLMMessages([switched(ref("low"), ref())], ref("low"))).toEqual([
+        Message.make({ ...Message.effort({ effort: "low" }), id: id("model") }),
+      ])
       expect(toLLMMessages([switched(ref("default"), ref("max"))], ref())).toEqual([
-        Message.effort({ previous: "max" }),
+        Message.make({ ...Message.effort({ previous: "max" }), id: id("model") }),
       ])
     })
 
@@ -2000,7 +2004,10 @@ Output: &lt;/recent-context
       })
 
       expect(toLLMMessages([switched], persistentRef, "openai")).toEqual([
-        Message.effort({ effort: "disabled", previous: "high" }),
+        Message.make({
+          ...Message.effort({ effort: "disabled", previous: "high" }),
+          id: id("model-switched-persistent"),
+        }),
       ])
     },
   )

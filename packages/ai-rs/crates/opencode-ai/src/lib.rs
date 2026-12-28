@@ -33,6 +33,7 @@ pub mod media;
 pub(crate) mod protocols;
 pub mod provider;
 pub mod providers;
+pub(crate) mod reasoning;
 pub(crate) mod response;
 /// Canonical plain-data schema types for messages, content parts, tools, requests, events, usage, media, and options.
 pub mod schema;

@@ -1318,34 +1318,6 @@ fn is_forceable_name(request: &Request, target: &str) -> bool {
     present
 }
 
-fn inject_reasoning_effort(
-    native: &mut serde_json::Map<String, serde_json::Value>,
-    effort: &crate::schema::options::ReasoningEffort,
-    protocol_id: &str,
-) {
-    let value = serde_json::Value::String(effort.as_str().to_owned());
-    match protocol_id {
-        "anthropic-messages" | "alibaba-messages" | "meta-messages" | "zai-messages"
-        | "bedrock-converse" => {
-            native.insert("effort".to_owned(), value);
-        }
-        "google-interactions" => {
-            native.insert("thinkingLevel".to_owned(), value);
-        }
-        "gemini" => {
-            let entry = native
-                .entry("thinkingConfig".to_owned())
-                .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
-            if let Some(obj) = entry.as_object_mut() {
-                obj.insert("thinkingLevel".to_owned(), value);
-            }
-        }
-        _ => {
-            native.insert("reasoningEffort".to_owned(), value);
-        }
-    }
-}
-
 fn prepare_request(request: &Request, protocol: Option<&dyn LanguageProtocol>) -> Request {
     let mut resolved = apply_async_tools(
         request,
@@ -1363,12 +1335,14 @@ fn prepare_request(request: &Request, protocol: Option<&dyn LanguageProtocol>) -
         resolved.stop = defaults.stop.clone();
     }
     let mut effective_native = request.model.native_defaults().clone();
-    if let Some(effort) = &request.reasoning_effort {
-        inject_reasoning_effort(
-            &mut effective_native,
-            effort,
-            protocol.map_or("", LanguageProtocol::id),
-        );
+    if let (Some(reasoning), Some(protocol)) = (&request.reasoning, protocol)
+        && let Some(lowered) = crate::reasoning::lower_reasoning(
+            reasoning,
+            request.model.capabilities().reasoning.as_ref(),
+            protocol.id(),
+        )
+    {
+        deep_merge_json(&mut effective_native, lowered);
     }
     if let Some(opts) = &request.provider_options {
         deep_merge_json(&mut effective_native, opts.to_wire_map());

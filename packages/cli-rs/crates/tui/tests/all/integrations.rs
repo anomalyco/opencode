@@ -103,7 +103,12 @@ fn google() -> Value {
     }])
 }
 
-fn fake(integrations: Arc<Mutex<Value>>, status: Arc<Mutex<Value>>, mode: &'static str) -> Fake {
+fn fake(
+    integrations: Arc<Mutex<Value>>,
+    models: Arc<Mutex<Value>>,
+    status: Arc<Mutex<Value>>,
+    mode: &'static str,
+) -> Fake {
     Fake::new(move |seen| match (seen.method.as_str(), seen.path.as_str()) {
         ("GET", "/api/location") => (
             200,
@@ -111,7 +116,7 @@ fn fake(integrations: Arc<Mutex<Value>>, status: Arc<Mutex<Value>>, mode: &'stat
         ),
         ("GET", "/api/integration") => (200, list(DIRECTORY, integrations.lock().unwrap().clone())),
         ("GET", "/api/session") => (200, json!({ "data": [], "cursor": {} })),
-        ("GET", "/api/model") => (200, list(DIRECTORY, json!([support::model("openai", "m", "Model M")]))),
+        ("GET", "/api/model") => (200, list(DIRECTORY, models.lock().unwrap().clone())),
         ("GET", "/api/provider") => (
             200,
             list(
@@ -167,6 +172,7 @@ fn pending() -> Value {
 struct Kit {
     harness: Harness,
     integrations: Arc<Mutex<Value>>,
+    models: Arc<Mutex<Value>>,
     status: Arc<Mutex<Value>>,
     log: Log,
     opened: Rc<RefCell<Vec<String>>>,
@@ -187,8 +193,9 @@ impl Kit {
     fn sized(integrations: Value, mode: &'static str, width: u16, height: u16) -> Self {
         let home = opencode_util::temp::tempdir().unwrap();
         let integrations = Arc::new(Mutex::new(integrations));
+        let models = Arc::new(Mutex::new(json!([support::model("openai", "m", "Model M")])));
         let status = Arc::new(Mutex::new(pending()));
-        let fake = fake(integrations.clone(), status.clone(), mode);
+        let fake = fake(integrations.clone(), models.clone(), status.clone(), mode);
         let log = fake.log();
         let deps = Deps {
             directory: DIRECTORY.into(),
@@ -207,7 +214,7 @@ impl Kit {
                 Ok(())
             });
         }
-        let kit = Self { harness, integrations, status, log, opened, _home: home };
+        let kit = Self { harness, integrations, models, status, log, opened, _home: home };
         kit.wait_for("Model M");
         // The integrations are read at startup, so the dialog opens on the list.
         let read = kit.app.wait_until(WAIT, || kit.tui.local.integrations().is_some());
@@ -774,6 +781,128 @@ fn claude_agent_is_listed_under_anthropic() {
     let methods = kit.wait_for("Connect Anthropic");
     let claude = methods.find("Claude Agent").expect("the Claude Agent sign-in");
     assert!(methods[claude..].contains("API key"), "{methods}");
+}
+
+fn claude_credential(id: &str, label: &str, status: Option<Value>) -> Value {
+    let mut value = credential(id, label, status);
+    value["method"] = json!("external");
+    value
+}
+
+#[test]
+fn claude_agent_setup_shows_errors_and_replaces_credential_when_ready() {
+    let kit = Kit::with(
+        json!([
+            { "id": "anthropic", "name": "Anthropic", "methods": [{ "type": "key", "label": "API key" }], "connections": [] },
+            {
+                "id": "claude-agent", "name": "Claude Agent",
+                "methods": [{ "type": "external", "id": "claude-login", "label": "Claude Agent" }],
+                "connections": [],
+            },
+        ]),
+        "auto",
+    );
+    let connected: Rc<RefCell<Vec<Option<String>>>> = Rc::default();
+    let reopen = || {
+        let seen = connected.clone();
+        opencode_tui::dialogs::integration::show_auto_connect(
+            &kit.tui,
+            &IntegrationID("anthropic".into()),
+            Some(Rc::new(move |_, id| seen.borrow_mut().push(id))),
+        );
+    };
+    reopen();
+    kit.wait_for("Connect Anthropic");
+    kit.app.press("return");
+    let setup = kit.wait_for("claude auth login");
+    assert!(setup.contains("Connect Claude Agent") && setup.contains("connect enter"), "{setup}");
+    assert!(setup.contains("copy command c") && !setup.contains("https://"), "{setup}");
+    assert!(kit.writes().is_empty() && connected.borrow().is_empty());
+
+    let capture = opencode_tui::features::links::testing::capture();
+    kit.app.press("c");
+    kit.wait_for("Copied to clipboard");
+    assert_eq!(*capture.0.copied.borrow(), ["claude auth login"]);
+
+    let missing = json!({
+        "status": "needs_auth",
+        "message": "Claude Code is not installed. Install it, then run `claude auth login`.",
+        "url": "https://code.claude.com/docs/en/setup",
+    });
+    kit.integrations.lock().unwrap()[1]["connections"] =
+        json!([claude_credential("cred_claude_1", "Work", Some(missing))]);
+    kit.app.press("return");
+    let failed = kit.wait_for("Claude Code is not installed.");
+    assert!(failed.contains("check again enter") && !failed.contains("Connected Claude Agent"), "{failed}");
+    assert!(!failed.contains("code.claude.com") && !failed.contains("https://"), "{failed}");
+    assert!(connected.borrow().is_empty());
+
+    // Reopening the "Sign in required →" row opens setup instead of the status URL.
+    reopen();
+    kit.wait_for("Sign in required →");
+    kit.down(1);
+    kit.wait_for("remove account");
+    kit.app.press("return");
+    let reopened = kit.wait_for("Claude Code is not installed.");
+    assert!(reopened.contains("Connect Claude Agent"), "{reopened}");
+    assert!(kit.opened.borrow().is_empty());
+
+    kit.integrations.lock().unwrap()[1]["connections"] = json!([claude_credential("cred_claude_2", "Work", None)]);
+    *kit.models.lock().unwrap() = json!([support::model("claude-agent", "haiku", "Claude Haiku")]);
+    kit.app.press("return");
+    kit.wait_for("Connected Claude Agent as Work");
+    assert_eq!(*connected.borrow(), [Some("claude-agent".into())]);
+    let path = format!("/api/integration/claude-agent/connect/external?{QUERY}");
+    assert_eq!(
+        kit.writes(),
+        [
+            write("POST", &path, json!({ "methodID": "claude-login" })),
+            write("POST", &path, json!({ "methodID": "claude-login", "label": "Work" })),
+            write("DELETE", "/api/credential/cred_claude_1", Value::Null),
+        ]
+    );
+}
+
+#[test]
+fn claude_agent_setup_times_out_and_accepts_a_late_result() {
+    let kit = Kit::with(
+        json!([{
+            "id": "claude-agent", "name": "Claude Agent",
+            "methods": [{ "type": "external", "id": "claude-login", "label": "Claude Agent" }],
+            "connections": [],
+        }]),
+        "auto",
+    );
+    opencode_tui::dialogs::integration::show_auto_connect(&kit.tui, &IntegrationID("claude-agent".into()), None);
+    kit.wait_for("claude auth login");
+
+    let mut deprecated = support::model("claude-agent", "old", "Old Claude");
+    deprecated["status"] = json!("deprecated");
+    kit.integrations.lock().unwrap()[0]["connections"] =
+        json!([claude_credential("cred_claude_1", "Claude Agent", None)]);
+    *kit.models.lock().unwrap() = json!([deprecated]);
+    let providers = kit.reads("/api/provider");
+    kit.app.press("return");
+    kit.wait_for("Checking Claude Code…");
+    kit.wait("initial check catalog synced", || {
+        kit.tui.local.integration("claude-agent").is_some_and(|item| !item.connections.is_empty())
+            && kit.tui.local.models(|models| models.iter().any(|model| model.id == "old"))
+            && kit.reads("/api/provider") > providers
+    });
+    let timeout = "Couldn't confirm that Claude Code is ready.";
+    let timed_out = (0..20).any(|_| {
+        kit.app.advance(Duration::from_secs(65));
+        kit.app.wait_until(Duration::from_millis(50), || kit.app.text().contains(timeout))
+    });
+    assert!(timed_out, "{}", kit.app.text());
+    assert!(!kit.app.text().contains("Checking Claude Code…"));
+
+    let old = json!({ "status": "needs_auth", "message": "Claude Code is too old." });
+    kit.integrations.lock().unwrap()[0]["connections"] =
+        json!([claude_credential("cred_claude_1", "Claude Agent", Some(old))]);
+    kit.tui.local.load_integrations();
+    let late = kit.wait_for("Claude Code is too old.");
+    assert!(!late.contains(timeout), "{late}");
 }
 
 #[test]

@@ -437,7 +437,7 @@ async fn sends_grok_requests_through_vertex_responses() {
     let res = client_with(resp_t.clone())
         .generate(
             Request::prompt(grok, "Say hello.")
-                .reasoning_effort(opencode_ai::ReasoningEffort::High)
+                .reasoning(opencode_ai::ReasoningEffort::High)
                 .affinity("session-1"),
         )
         .await
