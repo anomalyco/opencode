@@ -2,7 +2,7 @@
 //! a seek; a captured drag seeks the existing player and shows its frame in the loupe.
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{cell::Cell, rc::Rc};
-use rune::{Align, Color, Drag, El, Key, Live, LiveText, Phase, Player, SurfaceFit, Tx, WakeKey, el, text};
+use rune::{Align, Color, Direction, Drag, El, Key, Live, LiveText, Phase, Player, SurfaceFit, Tx, WakeKey, el, text};
 
 use super::{Clip, transport::material};
 use crate::media::{format_clock, toggle_player};
@@ -131,7 +131,8 @@ impl Track {
     pub(super) fn layout(&self, player: &Player) -> Layout {
         let width = self.width.get();
         let extra = if player.duration().is_some_and(|s| s >= 3600.0) { 30.0 } else { 0.0 };
-        if width < 204.0 { Layout::Tiny }
+        if width <= 0.0 { return Layout::Full; }
+        if width < 212.0 { Layout::Tiny }
         else if width < 270.0 + extra { Layout::Compact }
         else if width < 342.0 + extra { Layout::Standard }
         else if width < 430.0 + extra { Layout::Volume }
@@ -215,8 +216,14 @@ impl Track {
 fn peek(c: &Clip) -> El {
     let frame = !c.player.is_audio() && c.track.dragging();
     let [fw, fh] = frame_box(&c.player);
-    let (w, h) = if frame { (fw, fh + 21.0) } else { (STAMP_W, 23.0) };
-    let mut tip = material(el().key("peek").absolute(0.0, mid(&c.player) - h - 11.0).size(w, h), 7.0)
+    // Fit the audio timestamp between the scrubber and the preceding gallery tile.
+    let (w, h, y) = if c.player.is_audio() {
+        (STAMP_W, 18.0, -10.0)
+    } else {
+        let (w, h) = if frame { (fw, fh + 21.0) } else { (STAMP_W, 23.0) };
+        (w, h, mid(&c.player) - h - 11.0)
+    };
+    let mut tip = material(el().key("peek").absolute(0.0, y).size(w, h), 7.0)
         .clip_rounded(7.0).live_offset(&c.track.peek_offset).live_opacity(&c.track.peek_alpha)
         .a11y_hidden().inert();
     if frame {
@@ -330,7 +337,7 @@ fn view_inner(c: &Rc<Clip>, name: &str, wire: &dyn ops::SeekOps) -> El {
     };
     // A message row may spring its children into place; the rail belongs to the
     // pointer, so never add that row motion to its live rects.
-    let mut slider = el().key("seek").w_full().h(if c.player.is_audio() { 24.0 } else { 44.0 }).instant_changes().role("slider").focusable(true)
+    let mut slider = el().key("seek").w_full().h(if c.player.is_audio() { 24.0 } else { 44.0 }).instant_changes().role("slider").dir(Direction::Ltr).focusable(true)
         .label(format!("{}: {name}", opencode_i18n::t!("rune.video.seek")))
         .range_value(t.position(&c.player), 0.0, c.player.duration().unwrap_or_default()).range_step(1.0)
         .focus_ring(1.0, -3.0, Color::WHITE.alpha(0.8))

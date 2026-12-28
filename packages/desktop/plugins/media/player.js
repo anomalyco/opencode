@@ -11,9 +11,8 @@ function step(current, event) {
     if (event.type === "stop") return { next: { status: "idle" } };
     if (event.type === "sound") {
         if (current.run !== event.run) return null;
-        const sound = event.value > 0
-            ? { mode: "audible", level: event.value }
-            : { mode: "muted", level: current.sound.level };
+        const restore = event.committed && event.value > 0 ? event.value : current.sound.restore;
+        const sound = { level: event.value, restore };
         return { next: { ...current, sound }, effect: "sound" };
     }
     if (event.type === "seek") {
@@ -36,7 +35,7 @@ function step(current, event) {
     if (current.src === event.src && current.status === "paused") {
         return { next: { ...current, status: "playing" }, effect: "resume" };
     }
-    return { next: { status: "playing", src: event.src, run: {}, sound: { mode: "audible", level: 1 } }, effect: "play" };
+    return { next: { status: "playing", src: event.src, run: {}, sound: { level: 1, restore: 1 } }, effect: "play" };
 }
 
 async function dispatch(env, event) {
@@ -58,8 +57,8 @@ async function dispatch(env, event) {
     }
     env.changed.Fire();
     if (effect === "sound") {
-        const muted = next.sound.mode === "muted";
-        if (run.video == null) return env.Audio.SetVolume(muted ? 0 : next.sound.level);
+        const muted = next.sound.level === 0;
+        if (run.video == null) return env.Audio.SetVolume(next.sound.level);
         if (!muted) env.Video.SetVolume(run.video, next.sound.level);
         return env.Video.SetMuted(run.video, muted);
     }
@@ -129,12 +128,14 @@ function controls(env, item, expanded, width, button) {
     const speed = env.I18n.T("rune.video.speed");
     const label = `${rate}×`;
     const speedKey = `media-rate-${key}`;
-    const muted = current.sound.mode === "muted";
+    const muted = current.sound.level === 0;
     const expand = run.video != null && !expanded;
-    const showVolume = expanded || width >= (expand ? 246 : 228);
-    const compact = !expanded && width < (expand ? 230 : 205) + (showVolume ? 54 : 0);
     const total = duration ? clock(duration) : "–:––";
-    const sound = (value) => dispatch(env, { type: "sound", run, value });
+    // Reserve space for the widest rate and both timestamps, even at the start.
+    const extra = Math.max(0, total.length - 4);
+    const showVolume = expanded || width >= (expand ? 246 : 228) + extra * 6;
+    const compact = !expanded && width < (expand ? 230 : 205) + (showVolume ? 54 : 0) + extra * 16;
+    const sound = (value, committed) => dispatch(env, { type: "sound", run, value, committed });
     return ui.col({ w: "full", px: 8, pb: 5, gap: 1, dir: "ltr" }, [
         ui.slider({
             key: `media-seek-${key}`, w: "full", size: "small", help: env.I18n.T("rune.video.seek"),
@@ -149,16 +150,16 @@ function controls(env, item, expanded, width, button) {
             ui.row({ grow: 1 }, []),
             ui.iconButton({
                 key: `media-mute-${key}`, icon: muted ? "volume-off" : "volume",
-                label: env.I18n.T(muted ? "voice.unmute" : "voice.mute"), size: "small", variant: "ghost-muted",
-                onPress: () => sound(muted ? current.sound.level : 0),
+                label: env.I18n.T(muted ? "rune.video.unmute" : "rune.video.mute"), size: "small", variant: "ghost",
+                onPress: () => sound(muted ? current.sound.restore : 0, true),
             }),
             showVolume ? ui.slider({
                 key: `media-volume-${key}`, w: expanded ? 72 : 48, size: "small", help: env.I18n.T("rune.video.volume"),
-                value: muted ? 0 : current.sound.level, max: 1, step: 0.01,
-                onChange: (event) => sound(event.numberValue),
+                value: current.sound.level, max: 1, step: 0.01,
+                onChange: (event) => sound(event.numberValue, event.committed),
             }) : null,
             ui.row({
-                key: speedKey, h: 24, px: 4, gap: 3, align: "center", radius: 5, hover: "surface-hover",
+                key: speedKey, w: 54, h: 24, gap: 3, center: true, radius: 5, hover: "surface-hover",
                 role: "button", label: `${speed}: ${label}`, menuTrigger: true,
                 async onPress() {
                     const items = rates.map((r) => ({ id: String(r), title: `${r}×`, checked: r === rate }));

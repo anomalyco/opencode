@@ -232,17 +232,17 @@ fn controls<H: FilesHost + 'static>(sid: &str, path: &str, v: &FileVideo, w: f32
     );
     // A clip with no sound track greys its mute button, as Chromium disables it.
     let mute_btn = match player.has_sound() {
-        Some(false) => disabled_button("media-mute", &sound::SOUND, opencode_i18n::t!("voice.mute")),
+        Some(false) => disabled_button("media-mute", &sound::SOUND, opencode_i18n::t!("rune.video.mute")),
         _ => button::<H>(
-            sid, path, "media-mute", if player.muted() { &sound::MUTED } else { &sound::SOUND }, if player.muted() { opencode_i18n::t!("voice.unmute") } else { opencode_i18n::t!("voice.mute") },
+            sid, path, "media-mute", if player.muted() { &sound::MUTED } else { &sound::SOUND }, if player.muted() { opencode_i18n::t!("rune.video.unmute") } else { opencode_i18n::t!("rune.video.mute") },
             |v| v.player.set_muted(!v.player.muted()),
         ),
     };
     let volume = (w >= 420.0).then(|| {
         let (owner, key) = (sid.to_owned(), path.to_owned());
-        sound::slider(player, move |s: &mut H, value, tx| {
-            on_button_press(s, &owner, &key, |v| sound::set_volume(&v.player, value), tx);
-        }).mr(6.0)
+        sound::slider(player, move |s: &mut H, value, committed, tx| {
+            on_button_press(s, &owner, &key, |v| sound::set_volume(&v.player, &v.volume, value, committed), tx);
+        }).ml(4.0).mr(6.0)
     });
     // In the side panel, Desktop's expand button lies over this slot; in full screen, the
     // exit-fullscreen button sits directly in the bar so it fades and scales with the controls.
@@ -340,7 +340,7 @@ fn timeline_shell(track: f32, played: f32, scrubbing: bool) -> El {
         .instant_changes()
         .pin(Some(0.0), None, Some(0.0), Some(BUTTON))
         .h(TIMELINE)
-        .role("slider")
+        .role("slider").dir(Direction::Ltr)
         .label_static(opencode_i18n::t!("rune.video.seek"))
         .child(
             el().absolute(TRACK_INSET, (TIMELINE - TRACK) * 0.5)

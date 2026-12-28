@@ -11,7 +11,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use opencode_ui::video_overlay::{self, speed, Effect, Event as OverlayEvent, Overlay};
+use opencode_ui::video_overlay::{self, sound, speed, Effect, Event as OverlayEvent, Overlay};
 use opencode_ui::virtual_key::{format_index_key, format_u64};
 use rune_markdown::{Event, Tag};
 use rune::{Direction, El, Player, PlayerState, Tx, WakeKey, col, el, icon, text};
@@ -79,6 +79,7 @@ pub(crate) struct Clip {
     overlay: Cell<Overlay>,
     overlay_wake_key: WakeKey,
     speed: Cell<speed::State>,
+    volume: Cell<sound::State>,
     reported: Cell<Option<Presentation>>,
     track: seek::Track,
 }
@@ -94,6 +95,7 @@ impl Clip {
             overlay: Cell::default(),
             overlay_wake_key: WakeKey::new(NEXT_VIDEO_OVERLAY_WAKE_KEY.fetch_add(2, Ordering::Relaxed)),
             speed: Cell::default(),
+            volume: Cell::default(),
             reported: Cell::default(),
             track: Default::default(),
         }

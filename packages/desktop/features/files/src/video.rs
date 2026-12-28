@@ -27,7 +27,7 @@ pub use scrub::{PreviewSeek, Scrub};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use auth::AuthVideoDownloads;
 
-use opencode_ui::video_overlay::speed;
+use opencode_ui::video_overlay::{sound, speed};
 use self::scrub::{ScrubEvent, step_scrub};
 use crate::{FilesHost, FilesPane};
 
@@ -98,6 +98,7 @@ pub struct FileVideo {
     /// move don't bump the `FILES` slot or trigger panel rebuilds when visibility didn't change.
     overlay: Cell<Overlay>,
     speed: Cell<speed::State>,
+    volume: Cell<sound::State>,
     /// Periodic `timeupdate` timer state while playing with controls visible.
     time_update: Cell<TimeUpdate>,
     /// Last presentation snapshot reported to the Files panel.
@@ -130,6 +131,7 @@ impl FileVideo {
             player,
             overlay: Cell::default(),
             speed: Cell::default(),
+            volume: Cell::default(),
             time_update: Cell::default(),
             reported: Cell::default(),
             scrub: Cell::new(Scrub::Idle),

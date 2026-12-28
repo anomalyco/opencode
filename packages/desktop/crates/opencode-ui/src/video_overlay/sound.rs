@@ -1,25 +1,47 @@
-//! The player owns both settings. Sliding to zero mutes without losing the last
-//! audible level, so a second click on the speaker restores it.
+//! Keep the pre-drag gain across live player updates. At zero the player is
+//! muted and its volume holds the level the speaker button should restore.
+use std::cell::Cell;
 use rune::{El, Icon, Player, Tx};
 use rune_kit::{ControlSize, Slider};
 
 use crate::palette::{kit, pal};
 
-pub fn slider<H: 'static>(player: &Player, change: impl Fn(&mut H, f32, &mut Tx) + 'static) -> El {
+#[derive(Clone, Copy, Default)]
+pub enum State {
+    #[default]
+    Idle,
+    Dragging { restore: f32 },
+}
+
+impl State {
+    fn step(self, volume: f32, value: f32, committed: bool) -> (Self, f32) {
+        let restore = match self {
+            Self::Idle => volume,
+            Self::Dragging { restore } => restore,
+        };
+        let next = if committed { Self::Idle } else { Self::Dragging { restore } };
+        (next, if value > 0.0 { value } else { restore })
+    }
+}
+
+pub fn set_volume(player: &Player, state: &Cell<State>, value: f32, committed: bool) {
+    let (next, gain) = state.get().step(player.volume(), value, committed);
+    state.set(next);
+    if value <= 0.0 { player.set_muted(true); }
+    player.set_volume(gain);
+    if value > 0.0 { player.set_muted(false); }
+}
+
+pub fn slider<H: 'static>(player: &Player, change: impl Fn(&mut H, f32, bool, &mut Tx) + 'static) -> El {
     let value = if player.muted() { 0.0 } else { player.volume() };
     Slider::new("media-volume", value)
         .range(0.0..=1.0).step(0.01).keyboard_step(0.05)
         .value_text(format!("{:.0}%", value * 100.0))
         .control_size(ControlSize::Small).width(68.0).hide_label()
         .disabled(player.has_sound() == Some(false))
-        .on_change_tx(move |s: &mut H, v, _, tx| change(s, v, tx))
+        .on_change_tx(change)
         .build(&kit(&pal(true)))
         .label_static(opencode_i18n::t!("rune.video.volume"))
-}
-
-pub fn set_volume(player: &Player, value: f32) {
-    if value > 0.0 { player.set_volume(value); }
-    player.set_muted(value <= 0.0);
 }
 
 pub static SOUND: Icon = Icon {

@@ -31,7 +31,7 @@ fn skip_glyph(glyph: &'static Icon) -> El {
 
 #[inline(never)]
 fn button_face(key: &'static str, label: Cow<'static, str>, content: El, width: f32, disabled: bool) -> El {
-    let b = el().key(key).size(width, 44.0).center().role("button");
+    let b = el().key(key).size(width, 36.0).center().role("button");
     let b = match label {
         Cow::Borrowed(s) => b.label_static(s).help(s),
         Cow::Owned(s) => {
@@ -39,7 +39,7 @@ fn button_face(key: &'static str, label: Cow<'static, str>, content: El, width: 
             b.help(s)
         }
     };
-    let b = b.focusable(true).focus_ring(1.0, -3.0, Color::WHITE.alpha(0.9)).radius(22.0)
+    let b = b.focusable(true).focus_ring(1.0, -3.0, Color::WHITE.alpha(0.9)).radius(18.0)
         .hover(Color::WHITE.alpha(0.10)).press(Color::WHITE.alpha(0.16)).press_scale(0.96)
         .child(content);
     if disabled { b.disabled(true).opacity(0.35) } else { b }
@@ -62,7 +62,7 @@ fn button<S: TimelineHost>(key: &'static str, label: Cow<'static, str>, content:
 #[inline(never)]
 fn expand_face() -> El {
     let label = opencode_i18n::t!("plugin.file.view.fullscreen");
-    el().key("clip-fullscreen").size(40.0, 44.0).center()
+    el().key("clip-fullscreen").size(40.0, 36.0).center()
         .role("button").label_static(label).help(label)
         .focusable(true).focus_ring(1.0, -3.0, Color::WHITE.alpha(0.9)).radius(20.0)
         .hover(Color::WHITE.alpha(0.10)).press(Color::WHITE.alpha(0.16)).press_scale(0.96)
@@ -77,16 +77,18 @@ fn expand<S: TimelineHost>(c: &Rc<Clip>, name: &str) -> El {
 
 fn mute<S: TimelineHost>(c: &Rc<Clip>, width: f32) -> El {
     let (glyph, label) = if c.player.muted() {
-        (&sound::MUTED, opencode_i18n::t!("voice.unmute"))
+        (&sound::MUTED, opencode_i18n::t!("rune.video.unmute"))
     } else {
-        (&sound::SOUND, opencode_i18n::t!("voice.mute"))
+        (&sound::SOUND, opencode_i18n::t!("rune.video.mute"))
     };
+    let disabled = c.player.has_sound() == Some(false);
+    let b = button_face("media-mute", Cow::Borrowed(label), icon(glyph, 20.0).color(Color::WHITE), width, disabled);
+    if disabled { return b; }
     let clip = c.clone();
-    button_face("media-mute", Cow::Borrowed(label), icon(glyph, 20.0).color(Color::WHITE), width, c.player.has_sound() == Some(false))
-        .on_press(move |s: &mut S, tx: &mut Tx| {
-            clip.player.set_muted(!clip.player.muted());
-            clip.refresh(s, tx);
-        })
+    b.on_press(move |s: &mut S, tx: &mut Tx| {
+        clip.player.set_muted(!clip.player.muted());
+        clip.control_changed(s, tx);
+    })
 }
 
 fn buttons<S: TimelineHost>(c: &Rc<Clip>, name: &str) -> El {
@@ -96,8 +98,7 @@ fn buttons<S: TimelineHost>(c: &Rc<Clip>, name: &str) -> El {
     let wrap = !matches!(layout, Layout::Full | Layout::Volume);
     let speed = speed::control(c.speed.get(), c.player.rate(), wrap, move |s: &mut S, event, tx| {
         clip.speed_event(event);
-        if !clip.player.is_audio() { clip.observe(Event::Moved { now: tx.clock() }, tx); }
-        clip.refresh(s, tx);
+        clip.control_changed(s, tx);
     });
     let buttons = row().key("buttons").dir(Direction::Ltr).pin(Some(0.0), None, Some(0.0), Some(0.0)).h(44.0).center_y();
     if c.speed.get() == speed::State::Choosing {
@@ -118,16 +119,21 @@ fn buttons<S: TimelineHost>(c: &Rc<Clip>, name: &str) -> El {
         .child(mute::<S>(c, width))
         .children((!wrap).then(|| {
             let clip = c.clone();
-            sound::slider(&c.player, move |s: &mut S, value, tx| {
-                sound::set_volume(&clip.player, value);
-                clip.refresh(s, tx);
-            }).mr(6.0)
+            sound::slider(&c.player, move |s: &mut S, value, committed, tx| {
+                sound::set_volume(&clip.player, &clip.volume, value, committed);
+                clip.control_changed(s, tx);
+            }).ml(4.0).mr(6.0)
         }))
         .child(speed)
         .children((!c.player.is_audio()).then(|| expand::<S>(c, name)))
 }
 
 impl Clip {
+    fn control_changed<S: TimelineHost>(&self, s: &mut S, tx: &mut Tx) {
+        if !self.player.is_audio() { self.observe(Event::Moved { now: tx.clock() }, tx); }
+        self.refresh(s, tx);
+    }
+
     pub(crate) fn active_audio(&self) -> bool { self.player.is_playing() || self.track.dragging() }
 
     pub(crate) fn poll_audio(&self, active: bool, tx: &mut Tx) -> bool {
@@ -164,11 +170,11 @@ fn controls<S: TimelineHost>(c: &Rc<Clip>, name: &str) -> El {
 
 #[inline(never)]
 fn controls_readout(c: &Clip, compact: bool, time_w: f32) -> El {
-    let mut readout = col().w(time_w).justify_center()
-        .child(text("0:00").key("time").w_full().align(Align::End)
+    let mut readout = col().ml(4.0).w(time_w).justify_center()
+        .child(text("0:00").key("time").w_full().align(Align::Start)
             .font(UI_SMALL.features("'tnum' 1")).color(Color::WHITE.alpha(0.82)).live_text(&c.track.time));
     if compact && let Some(d) = c.player.duration() {
-        readout.push_child(rune::el::text_fmt(format_args!("/ {}", format_clock(d as u64))).key("total").w_full().align(Align::End)
+        readout.push_child(rune::el::text_fmt(format_args!("/ {}", format_clock(d as u64))).key("total").w_full().align(Align::Start)
             .font(TextStyle::new(10.0, 480.0).lh(12.0).features("'tnum' 1")).color(Color::WHITE.alpha(0.62)));
     }
     readout
