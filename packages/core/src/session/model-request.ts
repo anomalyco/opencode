@@ -33,11 +33,13 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { App } from "../app.js"
+import { Database } from "../database/database.js"
 import { Environment } from "../environment/index.js"
 import { Flag } from "../flag.js"
 import { Instructions } from "../instructions/index.js"
 import { Location } from "../location.js"
 import { Mime } from "../mime.js"
+import { ModelResolver } from "../model-resolver.js"
 import { Pdf } from "../pdf.js"
 import { Permission } from "../permission.js"
 import { PluginHooks } from "../plugin/hooks.js"
@@ -52,6 +54,7 @@ import { SessionProjectFallback } from "./project-fallback.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
 import { SessionSystemPrompt } from "./system-prompt.js"
+import { ToolState } from "./tool-state.js"
 import { type AttachmentPaths, toLLMMessages } from "./runner/to-llm-message.js"
 import type { SessionMessage } from "./message.js"
 
@@ -100,6 +103,8 @@ export interface Input {
   readonly tools?: Tool.Snapshot
   readonly system: Array<SystemPart>
   readonly messages: Array<SessionHookMessage.RequestMessage>
+  /** Stored sequence numbers by message ID. Set only by the durable runner to track in-place tool updates. */
+  readonly messageSeqs?: ReadonlyMap<string, number>
   /** Only the durable runner may use a stateful WebSocket. */
   readonly webSocket?: "session"
   /** Prompt size, measured by the provider or estimated. The default output limit leaves room for it. */
@@ -482,6 +487,7 @@ export const layer = Layer.effect(
     const hooks = yield* PluginHooks.Service
     const transport = yield* SessionModelTransport.Service
     const app = yield* App.Service
+    const database = Option.getOrUndefined(yield* Effect.serviceOption(Database.Service))
     const flags = Option.getOrUndefined(yield* Effect.serviceOption(Flag.Service))
     const mediaLimits = Option.getOrUndefined(yield* Effect.serviceOption(MediaLimit.Service))
     const projectFallback = yield* SessionProjectFallback.make
@@ -532,11 +538,43 @@ export const layer = Layer.effect(
           return t ? [[name, { ...t, description: d.description, inputSchema: d.input }] as const] : []
         }),
       )
+      const toolUpdates = flags !== undefined && (yield* flags.enabled("tool_updates"))
+      const requestModel = toolUpdates ? model.model : ModelResolver.withoutToolUpdates(model.model)
+      const offered = Array.from(hooked, ([name, t]) => ({ ...t, name }))
+      const preparedMessages = boundMedia(
+        unsupportedParts(
+          // Strip the stored metadata hooks could read, so it never reaches the provider.
+          (converted ? shaped.messages.map(SessionHookMessage.fromHook) : input.messages).map((message) => {
+            const { metadata, ...rest } = message
+            return metadata === undefined ? message : Message.make(rest)
+          }),
+          model.capabilities,
+          model.model.provider,
+          model.model.api.name,
+        ),
+        mediaLimits?.bounds(session.id, model),
+      )
+      const tracked =
+        toolUpdates &&
+        kind === "primary" &&
+        database !== undefined &&
+        input.messageSeqs !== undefined &&
+        (requestModel.capabilities?.tools?.updates?.length ?? 0) > 0
+          ? yield* ToolState.apply({
+              db: database.db,
+              sessionID: session.id,
+              model: `${model.ref.providerID}/${model.ref.id}`,
+              tools: offered,
+              messages: preparedMessages,
+              seqs: input.messageSeqs,
+            })
+          : undefined
       const fullCodeMode = flags !== undefined && (yield* flags.enabled("full_codemode"))
-      const system =
-        fullCodeMode && Array.from(hooked.values()).some((t) => t.name === "execute")
-          ? replaceCodeModeParallel(shaped.system)
-          : shaped.system
+      // Follow the tracked baseline (including step 1) so adding, removing, or renaming execute doesn't flip the cached prompt.
+      const hasExecute = tracked
+        ? tracked.tools.some((t) => t.name === "execute")
+        : Array.from(hooked.values()).some((t) => t.name === "execute")
+      const system = fullCodeMode && hasExecute ? replaceCodeModeParallel(shaped.system) : shaped.system
       const entries = Object.entries(shaped.options)
       const generation = Object.fromEntries(
         entries.filter(([k]) => Object.hasOwn(GenerationOptions.fields, k)),
@@ -544,7 +582,7 @@ export const layer = Layer.effect(
       const native = Object.fromEntries(entries.filter(([k]) => !Object.hasOwn(GenerationOptions.fields, k)))
       const affinity = SessionAffinity.get(session)
       const base = ai.request({
-        model: model.model,
+        model: requestModel,
         http: {
           headers: {
             "x-opencode-session-id": session.id,
@@ -560,20 +598,8 @@ export const layer = Layer.effect(
         affinity: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
         cache: model.cache?.ttl === undefined ? undefined : { ttl: model.cache.ttl },
         system,
-        messages: boundMedia(
-          unsupportedParts(
-            // Strip the stored metadata hooks could read, so it never reaches the provider.
-            (converted ? shaped.messages.map(SessionHookMessage.fromHook) : input.messages).map((message) => {
-              const { metadata, ...rest } = message
-              return metadata === undefined ? message : Message.make(rest)
-            }),
-            model.capabilities,
-            model.model.provider,
-            model.model.api.name,
-          ),
-          mediaLimits?.bounds(session.id, model),
-        ),
-        tools: Array.from(hooked, ([name, t]) => ({ ...t, name })),
+        messages: tracked ? tracked.messages : preparedMessages,
+        tools: tracked ? tracked.tools : offered,
         ...generation,
         native: Object.keys(native).length === 0 ? undefined : native,
       })
@@ -720,6 +746,7 @@ export const node = makeLocationNode({
     PluginHooks.node,
     SessionModelTransport.node,
     App.node,
+    Database.node,
     Flag.node,
     MediaLimit.node,
     Location.node,

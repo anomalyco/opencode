@@ -9,6 +9,7 @@ pub const FLAGS: &[&str] = &[
     "console_watches",
     "model_promotions",
     "model_speeds",
+    "tool_updates",
     "full_codemode",
     "codemode_repl",
     "codemode_agents",

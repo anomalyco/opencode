@@ -1939,17 +1939,20 @@ describe("SessionRunnerLLM", () => {
       const after = yield* s.runPrompt("After checkpoint")
       const continued = s.requests.at(-1)
       if (!continued) throw new Error("Expected continuation request")
-      expect(continued.messages[0]).toEqual(replacement[0])
+      expect(continued.messages[0]).toEqual(Message.make({ ...replacement[0]!, id: checkpoint.id }))
       expect(continued.system.map((part) => part.text)).toContain("Checkpoint instructions")
       expect(systemTexts(continued)).toEqual(["Newest instructions"])
 
       const forked = yield* s.session.fork({ sessionID, before: after.id })
       yield* s.session.prompt({ sessionID: forked.id, text: "Fork prompt", resume: false })
       yield* s.session.resume(forked.id)
-      expect(s.requests.at(-1)?.messages[0]).toEqual(replacement[0])
+      const forkedFirst = s.requests.at(-1)?.messages[0]
+      expect(forkedFirst?.id).toBeString()
+      expect(forkedFirst).toEqual(Message.make({ ...replacement[0]!, id: forkedFirst?.id }))
       // The fork keeps the parent's baseline and the copied update, as the parent's request had them.
       expect(s.requests.at(-1)?.system.map((part) => part.text)).toContain("Checkpoint instructions")
-      expect(s.requests.at(-1)?.messages.filter((message) => message.role === "system")).toEqual([
+      const forkedSystem = s.requests.at(-1)?.messages.filter((message) => message.role === "system")
+      expect(forkedSystem?.map(({ id: _, ...rest }) => Message.make(rest))).toEqual([
         Message.system("Newest instructions"),
       ])
       expect(
@@ -1961,9 +1964,12 @@ describe("SessionRunnerLLM", () => {
       yield* s.session.prompt({ sessionID: forked.id, text: "Switched fork", resume: false })
       yield* s.session.resume(forked.id)
       expect(s.requests.at(-1)?.messages[0]?.content).toEqual([TextPart.make("Original request")])
-      expect(s.requests.at(-1)?.messages.filter((message) => message.role === "system")).toEqual([
-        Message.system("Newest instructions"),
-      ])
+      expect(
+        s.requests
+          .at(-1)
+          ?.messages.filter((message) => message.role === "system")
+          .map(({ id: _, ...rest }) => Message.make(rest)),
+      ).toEqual([Message.system("Newest instructions")])
       s.currentModel = original
 
       yield* s.bus.publish(SessionEvent.RevertEvent.Committed, { sessionID, to: checkpoint.id })
@@ -2863,7 +2869,11 @@ describe("SessionRunnerLLM", () => {
     yield* s.runPrompt("Second")
 
     expect(messageRoles(s.requests[1])).toEqual(["user", "assistant", "system", "user"])
-    expect(s.requests[1]?.messages[2]).toEqual(Message.effort({ effort: "low", previous: "high" }))
+    const effortMessage = s.requests[1]?.messages[2]
+    expect(effortMessage?.id).toBeString()
+    expect(effortMessage).toEqual(
+      Message.make({ ...Message.effort({ effort: "low", previous: "high" }), id: effortMessage?.id }),
+    )
 
     const compiled = yield* compileRequest(s.requests[1]!)
     expect(compiled.body).toMatchObject({

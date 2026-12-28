@@ -59,6 +59,7 @@ interface RequestOptions {
 }
 
 function model(packageName: string | undefined, options: RequestOptions = {}) {
+  const { supportsToolUpdates, ...compatibility } = options.compatibility ?? {}
   const info: Model.MutableInfo = {
     id: ID.make("test-model"),
     modelID: ID.make(options.modelID ?? "api-test-model"),
@@ -66,7 +67,12 @@ function model(packageName: string | undefined, options: RequestOptions = {}) {
     canonical: options.canonical,
     family: options.family === undefined ? undefined : Model.Family.make(options.family),
     name: "Test model",
-    compatibility: options.compatibility,
+    compatibility: options.compatibility
+      ? {
+          ...compatibility,
+          ...(supportsToolUpdates === undefined ? {} : { supportsToolUpdates: [...supportsToolUpdates] }),
+        }
+      : undefined,
     package: packageName,
     settings: options.settings ?? {},
     headers: options.headers ?? { "x-test": "header" },
