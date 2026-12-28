@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { AI, ToolDefinition, TextPart } from "@opencode/ai/effect"
+import { AI, Media, Message, ToolDefinition, TextPart } from "@opencode/ai/effect"
 import { azure, openai } from "@opencode/ai/providers"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -17,6 +17,7 @@ import { SessionEvent } from "@opencode/core/session/event"
 import { SessionHistory } from "@opencode/core/session/history"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { InstructionState } from "@opencode/core/session/instruction-state"
+import { MediaLimit } from "@opencode/core/session/media-limit"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionProjector } from "@opencode/core/session/projector"
@@ -25,7 +26,7 @@ import { SessionSchema } from "@opencode/core/session/schema"
 import { SessionStore } from "@opencode/core/session/store"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { SqliteClient } from "@effect/sql-sqlite-bun"
-import { DateTime, Deferred, Effect, Fiber, Layer, Schema } from "effect"
+import { DateTime, Deferred, Effect, Fiber, Layer, Schedule, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { tempGlobalLayer } from "./fixture/global"
 import { testEffect } from "./lib/effect"
@@ -42,6 +43,7 @@ const it = testEffect(
       SessionInbox.node,
       SessionStore.node,
       SessionCompaction.node,
+      MediaLimit.node,
       SessionModelRequest.node,
       PluginHooks.node,
       aiClient,
@@ -64,7 +66,14 @@ const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean } = {})
   const hooks = yield* PluginHooks.Service
   const blocked = Deferred.makeUnsafe<void>()
   const hanging = Promise.withResolvers<Response>()
-  const state = { failure: false, flaky: false, hang: false, overflow: false, calls: 0 }
+  const state = {
+    failure: false,
+    flaky: false,
+    hang: false,
+    overflow: false,
+    rejectPdf: false as false | "http" | "stream",
+    calls: 0,
+  }
   const bodies: Record<string, unknown>[] = []
   const headers: Headers[] = []
   const server = yield* Effect.acquireRelease(
@@ -105,6 +114,17 @@ const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean } = {})
               },
               { status: 400 },
             )
+          if (state.rejectPdf && JSON.stringify(bodies.at(-1)).includes("JVBERi1iYWQ=")) {
+            if (state.rejectPdf === "stream")
+              return new Response(
+                `data: ${JSON.stringify({ type: "error", code: "invalid_request_error", message: "The PDF specified was not valid." })}\n\n`,
+                { headers: { "content-type": "text/event-stream" } },
+              )
+            return Response.json(
+              { error: { message: "The PDF specified was not valid.", type: "invalid_request_error" } },
+              { status: 400 },
+            )
+          }
           const checkpoint = {
             type: "compaction",
             id: `cmp_${state.calls}`,
@@ -146,7 +166,7 @@ const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean } = {})
   const settings = { apiKey: "fixture", baseURL: server.url.toString() }
   const native = endpoint ? azure(settings).model("gpt-5.4-mini") : openai(settings).model("gpt-5.4-mini")
   const model = SessionRunnerModel.resolved(native, {
-    capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
+    capabilities: { tools: true, input: ["text", "image", "pdf"], output: ["text"] },
     cost: [],
     limit: { context: 200_000, output: 32_000 },
     compaction: { type: "native" },
@@ -180,14 +200,21 @@ const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean } = {})
   yield* hooks.register("session", "http.request", (event) =>
     Effect.sync(() => event.request.headers.set("x-http-hook", event.kind)),
   )
-  const prompt = Effect.fnUntraced(function* (text: string, source?: string) {
+  const prompt = Effect.fnUntraced(function* (text: string, source?: string, pdf?: string) {
     const id = SessionMessage.ID.create()
     yield* inbox.admit({
       id,
       sessionID,
       item: source
         ? { type: "synthetic", payload: { text, metadata: { source } }, delivery: "steer" }
-        : { type: "user", payload: { text }, delivery: "steer" },
+        : {
+            type: "user",
+            payload: {
+              text,
+              files: pdf ? [{ mime: "application/pdf", data: pdf, source: { type: "inline" } }] : undefined,
+            },
+            delivery: "steer",
+          },
     })
     yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID: id })
   })
@@ -336,6 +363,63 @@ it.live(
       expect(decode(yield* fixture.checkpoint).filter((message) => message.role === "user")).toHaveLength(3)
     }),
   15000,
+)
+
+it.live("trigger compaction does not retain a previously rejected PDF but keeps a different PDF", () =>
+  Effect.gen(function* () {
+    const fixture = yield* setup()
+    const limits = yield* MediaLimit.Service
+    const bad = "JVBERi1iYWQ="
+    const good = "JVBERi1nb29k"
+    yield* fixture.prompt("Bad document", undefined, bad)
+    yield* fixture.prompt("Different document", undefined, good)
+    const hash = SessionModelRequest.singlePdf([
+      Message.user({ type: "media", media: Media.base64(bad, "application/pdf") }),
+    ])!
+    expect(limits.rejectPdf(fixture.sessionID, fixture.model, hash)).toBe(true)
+    expect(yield* fixture.compact).toEqual({ status: "completed" })
+    const retained = decode(yield* fixture.checkpoint)
+    expect(SessionModelRequest.measureMedia(retained).counts.pdf).toBe(1)
+    expect(JSON.stringify(retained)).toContain(good)
+    expect(JSON.stringify(retained)).not.toContain(bad)
+    expect(JSON.stringify(retained)).toContain("provider rejected")
+  }),
+)
+
+for (const mode of ["http", "stream"] as const)
+  it.live(`trigger compaction remembers a PDF it rejects via ${mode} while retrying as text`, () =>
+    Effect.gen(function* () {
+      const fixture = yield* setup()
+      const bad = "JVBERi1iYWQ="
+      yield* fixture.prompt("Bad document", undefined, bad)
+      fixture.state.rejectPdf = mode
+      expect(yield* fixture.compact).toEqual({ status: "completed" })
+      expect(fixture.state.calls).toBe(2)
+      expect(JSON.stringify(fixture.bodies[0])).toContain(bad)
+      expect(JSON.stringify(fixture.bodies[1])).not.toContain(bad)
+      const retained = decode(yield* fixture.checkpoint)
+      expect(SessionModelRequest.measureMedia(retained).counts.pdf).toBe(0)
+      expect(JSON.stringify(retained)).toContain("provider rejected")
+      yield* fixture.prompt("Good document", undefined, "JVBERi1nb29k")
+      expect(yield* fixture.compact).toEqual({ status: "completed" })
+      expect(fixture.state.calls).toBe(3)
+      expect(JSON.stringify(fixture.bodies[2])).toContain("JVBERi1nb29k")
+      expect(JSON.stringify(fixture.bodies[2])).not.toContain(bad)
+    }),
+  )
+
+it.live("deleting a session forgets its rejected PDF hashes", () =>
+  Effect.gen(function* () {
+    const fixture = yield* setup()
+    const limits = yield* MediaLimit.Service
+    const bus = yield* Bus.Service
+    expect(limits.rejectPdf(fixture.sessionID, fixture.model, "test-hash")).toBe(true)
+    yield* bus.publish(SessionEvent.Deleted, { sessionID: fixture.sessionID })
+    const remaining = yield* Effect.sync(() => limits.bounds(fixture.sessionID, fixture.model)).pipe(
+      Effect.repeat({ until: (bounds) => bounds === undefined, times: 10, schedule: Schedule.spaced(10) }),
+    )
+    expect(remaining).toBeUndefined()
+  }),
 )
 
 it.live("trigger compaction retains earlier users across pages of history in order", () =>

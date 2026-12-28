@@ -1,7 +1,10 @@
 export * as MediaLimit from "./media-limit.js"
 
+import type { AIError } from "@opencode/ai/effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
-import { Context, Layer } from "effect"
+import { Context, Effect, Layer, Option, Stream } from "effect"
+import { Bus } from "../bus.js"
+import { SessionEvent } from "./event.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import type { SessionSchema } from "./schema.js"
 
@@ -16,6 +19,7 @@ export interface Window {
 
 export interface Bounds {
   readonly counts?: Readonly<Partial<Record<MediaKind, Window>>>
+  readonly rejectedPdfs?: ReadonlySet<string>
   readonly totalBytes?: Window
 }
 
@@ -35,11 +39,30 @@ export interface Interface {
     resolved: SessionRunnerModel.Resolved,
     sentBytes: number,
   ) => boolean
-  /** Clears a session's learned per-session media caps after compaction shrinks its history. */
+  /** Remembers one rejected PDF for this session and route, without retaining its bytes. */
+  readonly rejectPdf: (sessionID: SessionSchema.ID, resolved: SessionRunnerModel.Resolved, hash: string) => boolean
+  /** Clears learned size/count caps after compaction, but keeps rejected document hashes. */
   readonly clearSession: (sessionID: SessionSchema.ID) => void
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/MediaLimit") {}
+
+/** A document validation failure is not a request-wide limit on the number of PDFs. */
+export const isPdfRejection = (error: AIError) => {
+  if (error.reason._tag !== "InvalidRequest") return false
+  // Stream errors may be reported even after a successful HTTP response.
+  const streamFailure =
+    (error.status === undefined || error.status === 101 || (error.status >= 200 && error.status < 300)) &&
+    error.reason.body
+  if (error.status !== 400 && error.status !== 422 && !streamFailure) return false
+  const detail = [error.message, error.reason.body].filter(Boolean).join("\n")
+  return (
+    /\b(?:the pdf specified was not valid|invalid pdf|malformed pdf|corrupt(?:ed)? pdf)\b/i.test(detail) ||
+    /\b(?:too many pdf pages|pdf (?:document )?(?:has|with) \d+ pages[^.\n]*exceeds|(?:maximum of|at most|up to|only provide) \d+ pdf pages)\b/i.test(
+      detail,
+    )
+  )
+}
 
 const KIND_PATTERNS: ReadonlyArray<readonly [MediaKind, RegExp]> = [
   ["pdf", /\bpdfs?\b|\bdocuments?\b|\btoo_many_pdfs\b/i],
@@ -102,9 +125,19 @@ const nextCap = (count: number, max: number | undefined, prev: number) => {
 // Fallback halving, per-turn/per-message caps, and payload byte caps stay scoped to (session, route) so model
 // switches don't inherit another route's limit.
 
-export const layer = Layer.sync(Service, () => {
+const make = Effect.gen(function* () {
   const routeCounts = new Map<string, Partial<Record<MediaKind, Window>>>()
   const sessions = new Map<SessionSchema.ID, Map<string, Bounds>>()
+  const bus = Option.getOrUndefined(yield* Effect.serviceOption(Bus.Service))
+  if (bus)
+    yield* bus.subscribe(SessionEvent.Deleted).pipe(
+      Stream.runForEach((event) =>
+        Effect.sync(() => {
+          sessions.delete(event.data.sessionID)
+        }),
+      ),
+      Effect.forkScoped({ startImmediately: true }),
+    )
 
   const setSession = (sessionID: SessionSchema.ID, key: string, patch: Bounds) => {
     const byRoute = sessions.get(sessionID) ?? new Map<string, Bounds>()
@@ -117,8 +150,8 @@ export const layer = Layer.sync(Service, () => {
       const key = SessionRunnerModel.routeKey(resolved)
       const session = sessions.get(sessionID)?.get(key)
       const counts = mergeCounts(routeCounts.get(key), session?.counts)
-      if (counts === undefined && session?.totalBytes === undefined) return undefined
-      return { counts, totalBytes: session?.totalBytes }
+      if (session === undefined && counts === undefined) return undefined
+      return { ...session, counts }
     },
     recordCountFailure: (sessionID, resolved, message, sent) => {
       const parsed = parseMediaCountLimit(message)
@@ -161,10 +194,24 @@ export const layer = Layer.sync(Service, () => {
       setSession(sessionID, key, { totalBytes: { trigger, target: Math.floor(trigger / 2) } })
       return true
     },
+    rejectPdf: (sessionID, resolved, hash) => {
+      const key = SessionRunnerModel.routeKey(resolved)
+      const rejected = sessions.get(sessionID)?.get(key)?.rejectedPdfs
+      if (rejected?.has(hash)) return false
+      setSession(sessionID, key, { rejectedPdfs: new Set(rejected).add(hash) })
+      return true
+    },
     clearSession: (sessionID) => {
-      sessions.delete(sessionID)
+      const routes = sessions.get(sessionID)
+      if (!routes) return
+      for (const [key, bounds] of routes) {
+        if (bounds.rejectedPdfs?.size) routes.set(key, { rejectedPdfs: bounds.rejectedPdfs })
+        else routes.delete(key)
+      }
+      if (routes.size === 0) sessions.delete(sessionID)
     },
   })
 })
 
-export const node = makeGlobalNode({ service: Service, layer, deps: [] })
+export const layer = Layer.effect(Service, make)
+export const node = makeGlobalNode({ service: Service, layer, deps: [Bus.node] })
