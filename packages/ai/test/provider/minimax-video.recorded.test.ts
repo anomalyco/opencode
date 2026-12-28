@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schedule } from "effect"
-import { ai, type VideoModel, type VideoStatus } from "../../src/effect.js"
+import { ai, type VideoModel, type JobStatus } from "../../src/effect.js"
 import { MiniMax } from "../../src/providers/minimax.js"
 import { recordedTests } from "../recorded-test.js"
 import { queuedPoll } from "./queued-recording.js"
@@ -16,7 +16,7 @@ const recorded = recordedTests({
 
 const settle = (model: VideoModel, id: string) =>
   Effect.gen(function* () {
-    const observed: Array<VideoStatus> = []
+    const observed: Array<JobStatus> = []
     yield* ai.video.status(model, id).pipe(
       Effect.tap((status) => Effect.sync(() => observed.push(status))),
       Effect.repeat({

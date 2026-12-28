@@ -3,7 +3,6 @@ import type { Headers, HttpClientRequest } from "effect/http"
 import type {
   AI,
   ai,
-  AssetRunOptions,
   Client,
   ClientOptions,
   ExecutableTool,
@@ -82,7 +81,6 @@ export type Checks = [
   Assert<Leaks<typeof WebSocket, "WebSocket">>,
   Assert<Leaks<ClientOptions, "ClientOptions">>,
   Assert<Leaks<RunOptions, "RunOptions">>,
-  Assert<Leaks<AssetRunOptions, "AssetRunOptions">>,
   Assert<Leaks<GenerationAwaitOptions, "GenerationAwaitOptions">>,
   Assert<Leaks<ExecutableTool<typeof Input, typeof Output>["execute"], "ExecutableTool.execute">>,
   Assert<Leaks<NonNullable<ToolOptions<typeof Input, typeof Output>["execute"]>, "ToolOptions.execute">>,

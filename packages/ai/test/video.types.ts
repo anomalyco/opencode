@@ -10,7 +10,7 @@ import {
   type NativeOptionsOf,
   type VideoOptions,
   type VideoRequest,
-  type VideoStatus,
+  type JobStatus,
 } from "../src/effect.js"
 import { Anthropic } from "../src/providers/anthropic.js"
 import { OpenAI } from "../src/providers/openai.js"
@@ -109,13 +109,13 @@ const generatedVideo = ai.video.generate(request, { poll: { interval: "5 seconds
 type GenerateSuccess = Assert<Equal<Success<typeof generatedVideo>, VideoResponse>>
 void (true satisfies GenerateSuccess)
 
-declare const videoStatus: VideoStatus
+declare const videoStatus: JobStatus
 // @ts-expect-error `error` exists only on a `failed` status.
 void videoStatus.error
 if (videoStatus.status === "failed") void (videoStatus.error satisfies AIError)
 if (videoStatus.status === "running") void (videoStatus.progress satisfies number | undefined)
 
-type StatusSuccess = Assert<Equal<Success<ReturnType<typeof ai.video.status>>, VideoStatus>>
+type StatusSuccess = Assert<Equal<Success<ReturnType<typeof ai.video.status>>, JobStatus>>
 type ResultSuccess = Assert<Equal<Success<ReturnType<typeof ai.video.result>>, VideoResponse>>
 type CancelSuccess = Assert<Equal<Success<ReturnType<typeof ai.video.cancel>>, void>>
 void (true satisfies StatusSuccess)

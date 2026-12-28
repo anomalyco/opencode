@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schedule } from "effect"
-import { ai, Media, type ImageStatus } from "../../src/effect.js"
+import { ai, Media, type JobStatus } from "../../src/effect.js"
 import { Google } from "../../src/providers/google.js"
 import { dimensions } from "../lib/image.js"
 import { recordedTests } from "../recorded-test.js"
@@ -35,7 +35,7 @@ describe("Google Interactions Images recorded", () => {
             generation_config: { thinking_level: "minimal" },
           },
         })
-        const observed: Array<ImageStatus> = []
+        const observed: Array<JobStatus> = []
         yield* ai.image.status(model, job.id).pipe(
           Effect.tap((status) => Effect.sync(() => observed.push(status))),
           Effect.repeat({

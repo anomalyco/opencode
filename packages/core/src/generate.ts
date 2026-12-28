@@ -14,7 +14,7 @@ import {
   type Usage,
   type VideoAspectRatio,
   type VideoModel,
-  type VideoStatus,
+  type JobStatus,
 } from "@opencode/ai/effect"
 import type {
   DecisionRequest,
@@ -157,7 +157,7 @@ export interface Interface {
    */
   readonly video: {
     readonly start: (input: VideoInput) => Effect.Effect<{ readonly id: string }, Error>
-    readonly status: (model: Model.Ref, id: string) => Effect.Effect<VideoStatus, Error>
+    readonly status: (model: Model.Ref, id: string) => Effect.Effect<JobStatus, Error>
     readonly result: (model: Model.Ref, id: string) => Effect.Effect<readonly VideoFile[], Error>
     /** Fails with `InvalidRequestError` when the provider has no way to cancel a job. */
     readonly cancel: (model: Model.Ref, id: string) => Effect.Effect<void, Error>
@@ -629,7 +629,7 @@ export const layer = Layer.effect(
                   "Timeout",
                   (_, error) => Effect.fail(error),
                   (_, error) =>
-                    error.isRetryable ? Effect.fail(error) : Effect.succeed<VideoStatus>({ status: "failed", error }),
+                    error.isRetryable ? Effect.fail(error) : Effect.succeed<JobStatus>({ status: "failed", error }),
                 ),
               ),
             ),
