@@ -1,10 +1,10 @@
 //! Free limit reached panel (`packages/app/src/session/composer/free-limit-panel.tsx`,
 //! `anomalyco/opencode#63531`).
 //!
-//! A `provider.free-limit` refusal from any session shows this panel over the composer until the
-//! next send or a paid provider is connected. OpenCode Console jitters a free-tier refusal's
-//! `retry-after` on purpose, so it is no reset time: the panel names none, persists nothing and
-//! never locks the composer.
+//! A `provider.free-limit` refusal from any session shows this panel over the composer until
+//! dismissed, the next send, or a paid provider is connected. OpenCode Console jitters a free-tier
+//! refusal's `retry-after` on purpose, so it is no reset time: the panel names none, persists
+//! nothing and never locks the composer.
 
 use opencode_ui::focus::FocusExt;
 
@@ -13,14 +13,15 @@ use opencode_kernel::{Feature, KernelBuilder, Slot};
 use opencode_kit::servers::ServerKey;
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::style::{UI, UI_MED, dock_w};
-use rune::{El, Tx, col, row, text};
+use rune::{El, Tx, col, icon, row, text};
+use rune_theme_opencode::icons as ic;
 use serde_json::Value;
 use session_view::composer::{RADIUS, composer_fill, submit_surface};
 
 use crate::servers::runtime::same_peer_key;
 use crate::{App, Route};
 
-const GO_URL: &str = "https://opencode.ai/go";
+const GO_URL: &str = "https://opencode.ai/go?utm_source=opencode-desktop&utm_medium=app&utm_campaign=free-limit";
 /// `MAX_RETRY_AFTER_MS` (`usage-exceeded-dialogs.tsx:21`): 45 days.
 const MAX_RETRY_AFTER_MS: i64 = 45 * 86_400_000;
 
@@ -75,6 +76,15 @@ pub(crate) fn on_send(s: &mut App) {
     forget_server(s, &server);
 }
 
+/// Dismisses the panel for the active session's server until a new refusal arrives.
+pub(crate) fn dismiss(s: &mut App) {
+    let server = match &*s.route {
+        Route::Session { server, .. } => server.clone(),
+        _ => s.checkout.active_untracked().clone(),
+    };
+    forget_server(s, &server);
+}
+
 /// Clears any recorded free-limit refusal for `server` (or an aliased peer).
 pub(crate) fn forget_server(app: &mut App, server: &ServerKey) {
     if !app.kernel.slots.try_untracked(&FREE_LIMIT).is_some_and(|f| f.has(server)) {
@@ -116,10 +126,10 @@ pub(crate) fn panel_ready(p: &Pal) -> El {
     let subscribe_label = t!("session.freeLimit.subscribe");
     let connect_label = t!("session.freeLimit.connect");
 
-    let subscribe = row()
-        .key("session-free-limit-subscribe")
+    let connect = row()
+        .key("session-free-limit-connect")
         .role("button")
-        .label_static(subscribe_label)
+        .label_static(connect_label)
         .h(28.0)
         .px(11.0)
         .center()
@@ -127,17 +137,14 @@ pub(crate) fn panel_ready(p: &Pal) -> El {
         .hover(p.hover)
         .press(p.pressed)
         .focus_inset(p)
-        .on_press(|s: &mut App, tx: &mut Tx| {
-            crate::open_in::open_external(tx, GO_URL);
-            s.open_connect(Some("opencode"), false, tx);
-        })
-        .child(text(subscribe_label).font(UI_MED.features("\"tnum\"")).color(p.text));
+        .on_press(|s: &mut App, tx: &mut Tx| s.open_connect(None, false, tx))
+        .child(text(connect_label).font(UI_MED.features("\"tnum\"")).color(p.text));
 
-    let connect = submit_surface(
+    let subscribe = submit_surface(
         row()
-            .key("session-free-limit-connect")
+            .key("session-free-limit-subscribe")
             .role("button")
-            .label_static(connect_label)
+            .label_static(subscribe_label)
             .h(28.0)
             .px(11.0)
             .center()
@@ -145,8 +152,27 @@ pub(crate) fn panel_ready(p: &Pal) -> El {
         p,
         true,
     )
-    .on_press(|s: &mut App, tx: &mut Tx| s.open_connect(None, false, tx))
-    .child(text(connect_label).font(UI_MED.features("\"tnum\"")).color(p.q.submit_text));
+    .on_press(|s: &mut App, tx: &mut Tx| {
+        crate::open_in::open_external(tx, GO_URL);
+        s.open_connect(Some("opencode"), false, tx);
+    })
+    .child(text(subscribe_label).font(UI_MED.features("\"tnum\"")).color(p.q.submit_text));
+
+    let dismiss = row()
+        .key("session-free-limit-dismiss")
+        .role("button")
+        .label_static(t!("common.dismiss"))
+        .size(24.0, 24.0)
+        .center()
+        .radius(4.0)
+        .hover(p.hover)
+        .press(p.pressed)
+        .focus_inset(p)
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            dismiss(s);
+            tx.instant();
+        })
+        .child(icon(&ic::CLOSE, 14.0).color(p.icon_muted));
 
     let card = col()
         .key("session-free-limit")
@@ -164,16 +190,23 @@ pub(crate) fn panel_ready(p: &Pal) -> El {
     card.padding(8.0)
         .gap(16.0)
         .child(
-            col()
+            row()
                 .w_full()
-                .gap(2.0)
-                .pl(6.0)
-                .pr(4.0)
-                .pt(4.0)
-                .child(text(t!("session.freeLimit.title")).font(UI_MED).color(p.text))
-                .child(text(t!("session.freeLimit.noReset")).font(UI.features("\"tnum\"")).color(p.muted).wrap()),
+                .gap(8.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .pl(6.0)
+                        .pt(4.0)
+                        .child(text(t!("session.freeLimit.title")).font(UI_MED).color(p.text))
+                        .child(text(t!("session.freeLimit.noReset")).font(UI.features("\"tnum\"")).color(p.muted).wrap()),
+                )
+                .child(dismiss),
         )
-        .child(row().w_full().justify_end().center_y().gap(6.0).child(subscribe).child(connect))
+        .child(row().w_full().justify_end().center_y().gap(6.0).child(connect).child(subscribe))
 }
 
 /// Kernel feature registration for the Free Limit Reached panel.
