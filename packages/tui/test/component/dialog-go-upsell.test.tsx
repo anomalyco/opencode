@@ -81,17 +81,21 @@ describe("component.dialog-go-upsell", () => {
     const waiting = await waitForText(app, (frame) => frame.includes("Waiting for OpenCode Go"))
     expect(waiting).toContain(GO_URL)
     expect(waiting).not.toContain("utm_source")
+    expect(waiting).toContain("check again r")
+    expect(waiting).toContain("open link enter")
+    expect(waiting).not.toContain("copy link")
+    expect(waiting).not.toContain("browse models")
     expect(state.order.indexOf("usage")).toBeGreaterThanOrEqual(0)
     expect(state.order.indexOf("usage")).toBeLessThan(state.order.indexOf("model"))
 
     app.mockInput.pressKey("r")
     await waitForText(app, (frame) => frame.includes("No active Go subscription found yet"))
 
-    app.mockInput.pressKey("o")
+    app.mockInput.pressEnter()
     expect(openSpy).toHaveBeenCalledWith(GO_UPSELL_URL)
 
     state.go = true
-    app.mockInput.pressEnter()
+    app.mockInput.pressKey("r")
     await until(() => subscribed === 1)
     expect(app.dialog.stack).toHaveLength(0)
     expect(app.local.model.current()).toMatchObject({ providerID: "opencode-go", modelID: "glm-5-go" })
@@ -148,20 +152,23 @@ describe("component.dialog-go-upsell", () => {
     app.dialog.replace(() => <DialogGoUpsellConnect pollIntervalMs={0} onSubscribed={() => {}} />)
     const missing = await waitForText(app, (frame) => frame.includes("device sign-in is unavailable"))
     expect(missing).not.toContain("Starting authorization…")
-    expect(missing).toContain("retry")
+    expect(missing).toContain("retry r")
+    expect(missing).not.toContain("copy link")
+    expect(missing).not.toContain("browse models")
 
     device = true
-    app.mockInput.pressEnter()
+    app.mockInput.pressKey("r")
     const failed = await waitForText(app, (frame) => frame.includes("UnexpectedStatus: 503"))
-    expect(failed).toContain("retry")
+    expect(failed).toContain("retry r")
 
     failConnect = false
     app.mockInput.pressKey("r")
     const auth = await waitForText(app, (frame) => frame.includes("RTRY-9999"))
     expect(auth).toContain("Step 1: Subscribe to OpenCode Go")
     expect(auth).toContain("Step 2: Connect your OpenCode account")
-    expect(auth).toContain("copy code")
-    expect(auth).toContain("copy link")
+    expect(auth).toContain("copy code c")
+    expect(auth).toContain("open link enter")
+    expect(auth).not.toContain("copy link")
 
     app.dialog.clear()
     await app.renderOnce()

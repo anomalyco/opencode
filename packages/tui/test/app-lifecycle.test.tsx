@@ -2410,7 +2410,7 @@ test("free usage limit Subscribe handles mid-auth/mid-sync Escape, sync failure,
   releaseNeedsAuthOAuth()
   await waitForGoUpsellConnect()
 
-  // 3b. Cached active credential with needs_auth (and status-free inactive backup): goes straight to device sign-in, then once re-authenticated without Go waits for checkout and lets the user browse models.
+  // 3b. Cached active credential with needs_auth (and status-free inactive backup): goes straight to device sign-in, then once re-authenticated without Go waits for checkout and lets the user check again or close.
   oauthGate = Promise.resolve()
   goEntitled = false
   currentNow = baseNow + 4 * 86_400_000
@@ -2438,10 +2438,10 @@ test("free usage limit Subscribe handles mid-auth/mid-sync Escape, sync failure,
     (frame) => frame.includes("Waiting for OpenCode Go") && frame.includes("Finish subscribing to OpenCode Go"),
   )
   expect(oauthConnectCalls).toBe(oauthCallsBeforeCachedExpired + 1)
-  setup.mockInput.pressKey("m")
-  await setup.waitForFrame((frame) => frame.includes("Select model") && frame.includes("Big Pickle"))
+  setup.mockInput.pressKey("r")
+  await setup.waitForFrame((frame) => frame.includes("No active Go subscription found yet"))
   setup.mockInput.pressEscape()
-  await setup.waitForFrame((frame) => !frame.includes("Select model"))
+  await setup.waitForFrame((frame) => !frame.includes("Waiting for OpenCode Go"))
 
   // 3c. Already-connected valid account with Go entitlement: skips device OAuth, refreshes catalog, selects Go, and resends the prompt.
   const oauthCallsBeforeAlreadyConnected = oauthConnectCalls

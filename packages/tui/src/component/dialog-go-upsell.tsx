@@ -13,12 +13,11 @@ import { useLocal } from "../context/local"
 import { useLocation } from "../context/location"
 import { useTheme } from "../context/theme"
 import { tint } from "../theme/color"
-import { DialogFooter, type DialogFooterActions, DialogHeader, DialogLayout, useDialog } from "../ui/dialog"
+import { type DialogFooterActions, DialogHeader, DialogLayout, useDialog } from "../ui/dialog"
 import { Link } from "../ui/link"
 import { useToast } from "../ui/toast"
 import { errorMessage } from "../util/error"
 import { credentialConnections } from "./dialog-integration"
-import { DialogModel } from "./dialog-model"
 import "./go-upsell-art"
 
 export const GO_URL = "https://opencode.ai/go"
@@ -46,7 +45,7 @@ export function waitForGoUpsellConnect() {
 function openGoUrl(toast: ReturnType<typeof useToast>) {
   Open.openUrl(GO_UPSELL_URL).catch(() =>
     toast.show({
-      message: `Could not open the browser. Open ${GO_URL} manually or press u to copy the link.`,
+      message: `Could not open the browser. Open ${GO_URL} manually.`,
       variant: "warning",
     }),
   )
@@ -501,19 +500,12 @@ export function DialogGoUpsellConnect(props: {
     })
   })
 
-  const copyText = (value: string, message: string) => {
-    clipboard
-      .write(value)
-      .then(() => toast.show({ message, variant: "info" }))
-      .catch(toast.error)
-  }
-
   const openAuth = () => {
     const current = attempt()
     if (!current) return
     Open.openUrl(current.url).catch(() =>
       toast.show({
-        message: "Could not open the browser. Press u to copy the link and continue manually.",
+        message: "Could not open the browser. Open the link above manually.",
         variant: "warning",
       }),
     )
@@ -522,18 +514,13 @@ export function DialogGoUpsellConnect(props: {
   const copyCode = () => {
     const value = code()
     if (!value) return
-    copyText(value, "Copied code to clipboard")
-  }
-
-  const copyAuthLink = () => {
-    const current = attempt()
-    if (!current) return
-    copyText(current.url, "Copied link to clipboard")
+    clipboard
+      .write(value)
+      .then(() => toast.show({ message: "Copied code to clipboard", variant: "info" }))
+      .catch(toast.error)
   }
 
   const openGo = () => openGoUrl(toast)
-  const copyGo = () => copyText(GO_URL, "Copied link to clipboard")
-  const browseModels = () => dialog.replace(() => <DialogModel />)
 
   const checkAgain = () => {
     if (closed || syncing) return
@@ -576,9 +563,7 @@ export function DialogGoUpsellConnect(props: {
     enabled: () => phase() === "auth" && Boolean(attempt()),
     commands: [
       { bind: "return", title: "Open authorization URL", group: "Dialog", run: openAuth },
-      { bind: "o", title: "Open authorization URL", group: "Dialog", run: openAuth },
       ...(code() ? [{ bind: "c", title: "Copy authorization code", group: "Dialog", run: copyCode }] : []),
-      { bind: "u", title: "Copy authorization URL", group: "Dialog", run: copyAuthLink },
     ],
   }))
 
@@ -586,23 +571,15 @@ export function DialogGoUpsellConnect(props: {
     mode: "modal",
     enabled: () => phase() === "waiting",
     commands: [
-      { bind: "return", title: "Check Go subscription", group: "Dialog", run: checkAgain },
+      { bind: "return", title: "Open OpenCode Go", group: "Dialog", run: openGo },
       { bind: "r", title: "Check Go subscription", group: "Dialog", run: checkAgain },
-      { bind: "o", title: "Open OpenCode Go", group: "Dialog", run: openGo },
-      { bind: "u", title: "Copy OpenCode Go URL", group: "Dialog", run: copyGo },
-      { bind: "m", title: "Browse models", group: "Dialog", run: browseModels },
     ],
   }))
 
   Keymap.createLayer(() => ({
     mode: "modal",
     enabled: () => phase() === "error",
-    commands: [
-      { bind: "return", title: "Retry connecting", group: "Dialog", run: retry },
-      { bind: "r", title: "Retry connecting", group: "Dialog", run: retry },
-      { bind: "u", title: "Copy OpenCode Go URL", group: "Dialog", run: copyGo },
-      { bind: "m", title: "Browse models", group: "Dialog", run: browseModels },
-    ],
+    commands: [{ bind: "r", title: "Retry connecting", group: "Dialog", run: retry }],
   }))
 
   const title = () => {
@@ -614,73 +591,26 @@ export function DialogGoUpsellConnect(props: {
   const footerActions = (): DialogFooterActions => {
     if (phase() === "auth" && attempt()) {
       return {
-        secondary: [
-          ...(code() ? [{ title: "copy code", key: "c", onTrigger: copyCode }] : []),
-          { title: "copy link", key: "u", onTrigger: copyAuthLink },
-        ],
+        secondary: code() ? [{ title: "copy code", key: "c", onTrigger: copyCode }] : [],
         primary: [{ title: "open link", key: "enter", onTrigger: openAuth }],
       }
     }
     if (phase() === "waiting") {
       return {
-        secondary: [
-          { title: "open link", key: "o", onTrigger: openGo },
-          { title: "copy link", key: "u", onTrigger: copyGo },
-          { title: "browse models", key: "m", onTrigger: browseModels },
-        ],
-        primary: [{ title: "check again", key: "enter", onTrigger: checkAgain, disabled: checking() }],
+        secondary: [{ title: "check again", key: "r", onTrigger: checkAgain, disabled: checking() }],
+        primary: [{ title: "open link", key: "enter", onTrigger: openGo }],
       }
     }
     if (phase() === "error") {
       return {
-        secondary: [
-          { title: "copy link", key: "u", onTrigger: copyGo },
-          { title: "browse models", key: "m", onTrigger: browseModels },
-        ],
-        primary: [{ title: "retry", key: "enter", onTrigger: retry }],
-      }
-    }
-    return {}
-  }
-
-  const legacyActions = (): DialogFooterActions => {
-    if (phase() === "auth" && attempt()) {
-      return {
-        secondary: [
-          { title: "open", key: "o", onTrigger: openAuth },
-          ...(code() ? [{ title: "copy code", key: "c", onTrigger: copyCode }] : []),
-          { title: "copy link", key: "u", onTrigger: copyAuthLink },
-        ],
-      }
-    }
-    if (phase() === "waiting") {
-      return {
-        secondary: [
-          { title: "check again", key: "enter", onTrigger: checkAgain, disabled: checking() },
-          { title: "open", key: "o", onTrigger: openGo },
-          { title: "copy", key: "u", onTrigger: copyGo },
-          { title: "models", key: "m", onTrigger: browseModels },
-        ],
-      }
-    }
-    if (phase() === "error") {
-      return {
-        secondary: [
-          { title: "retry", key: "enter", onTrigger: retry },
-          { title: "copy", key: "u", onTrigger: copyGo },
-          { title: "models", key: "m", onTrigger: browseModels },
-        ],
+        primary: [{ title: "retry", key: "r", onTrigger: retry }],
       }
     }
     return {}
   }
 
   return (
-    <DialogLayout
-      header={<DialogHeader title={title()} />}
-      footer={{ actions: footerActions() }}
-      legacyFooter={<DialogFooter actions={legacyActions()} />}
-    >
+    <DialogLayout header={<DialogHeader title={title()} />} footer={{ actions: footerActions() }}>
       <Switch fallback={<text fg={theme.text.muted}>Starting authorization…</text>}>
         <Match when={phase() === "auth" && attempt()}>
           {(current) => (
