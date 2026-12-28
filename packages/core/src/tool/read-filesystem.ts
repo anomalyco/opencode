@@ -57,6 +57,15 @@ export class DirectoryOffsetError extends Schema.TaggedError<DirectoryOffsetErro
   }
 }
 
+export class MediaPageError extends Schema.TaggedError<MediaPageError>()("ReadTool.MediaPageError", {
+  resource: Schema.String,
+  mime: Schema.String,
+}) {
+  override get message() {
+    return `offset and limit only apply to text files and directories. ${this.resource} is ${this.mime}, which is read whole: read it again without offset and limit`
+  }
+}
+
 export const PageInput = Schema.Struct({
   offset: Schema.optionalKey(Schema.Int),
   limit: Schema.optionalKey(PositiveInt),
@@ -125,6 +134,9 @@ export const read = Effect.fn("ReadTool.read")(function* (
 
   const media = Mime.detectMedia(first.bytes)
   if (media && (MEDIA_MIMES.has(media) || Mime.audioVideo.has(media))) {
+    // Media is attached whole, so paging it would silently attach more than was asked for.
+    if (page.offset !== undefined || page.limit !== undefined)
+      return yield* new MediaPageError({ resource, mime: media })
     if (first.info.size > MAX_MEDIA_INGEST_BYTES)
       return yield* new MediaIngestLimitError({ resource, maximumBytes: MAX_MEDIA_INGEST_BYTES })
     const whole = yield* readFile(files, input, resource)

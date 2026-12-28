@@ -194,6 +194,7 @@ export const Plugin = {
                 const message =
                   error instanceof ReadToolFileSystem.BinaryFileError ||
                   error instanceof ReadToolFileSystem.MediaIngestLimitError ||
+                  error instanceof ReadToolFileSystem.MediaPageError ||
                   error instanceof ReadToolFileSystem.PathKindError ||
                   error instanceof ReadToolFileSystem.DirectoryOffsetError
                     ? error.message
