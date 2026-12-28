@@ -281,6 +281,16 @@ pub const SETTINGS: &[Setting] = &[
         &["approve", "accept", "permission requests"],
     ),
     choice(
+        "Pinned sessions",
+        "Session",
+        &["session", "pinned_scope"],
+        "Show pinned sessions from every directory or only the current session-list scope",
+        S("global"),
+        &[S("global"), S("scoped")],
+        &["all directories", "session list scope"],
+        &["pins", "pinned", "favorites", "directory"],
+    ),
+    choice(
         "Mode",
         "Tabs",
         &["tabs", "mode"],

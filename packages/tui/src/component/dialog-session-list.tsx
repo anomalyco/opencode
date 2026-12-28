@@ -166,12 +166,16 @@ export function DialogSessionList() {
     )
     if (sessionTabs.enabled()) return result
 
-    // Pins are global, even when the current directory or page excludes them.
+    // Pins are global unless session.pinned_scope is scoped, which follows the picker scope.
     const search = query.toLowerCase()
+    const current = data.location.info(pickerLocation())
+    const scoped = config.session.pinned_scope === "scoped" && !allProjects()
     for (const id of local.session.pinned()) {
       if (result.has(id)) continue
       const session = data.session.get(id)
       if (!session || session.parentID || session.time.archived !== undefined) continue
+      if (scoped && !(session.projectID === current?.project.id && session.location.directory === current.directory))
+        continue
       if (search && !matches(session, search)) continue
       result.set(id, session)
     }

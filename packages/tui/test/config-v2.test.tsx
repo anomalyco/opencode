@@ -45,6 +45,8 @@ test("validates the session tabs setting", () => {
   expect(decode({ session: { tps: false } })).toEqual({ session: { tps: false } })
   expect(decode({ session: { new_location: "inherit" } })).toEqual({ session: { new_location: "inherit" } })
   expect(() => decode({ session: { new_location: "current" } })).toThrow()
+  expect(decode({ session: { pinned_scope: "scoped" } })).toEqual({ session: { pinned_scope: "scoped" } })
+  expect(() => decode({ session: { pinned_scope: "cwd" } })).toThrow()
 })
 
 test("resolves nested config and keybind defaults", () => {
@@ -72,6 +74,7 @@ test("resolves nested config and keybind defaults", () => {
     indicators: "status",
   })
   expect(config.session.new_location).toBe("launch")
+  expect(config.session.pinned_scope).toBe("global")
   expect(config.session.tps).toBe(true)
   expect(config.cursor).toEqual({ style: "block", blinking: true })
   expect(resolve({ cursor: { style: "line" } }, { terminalSuspend: true }).cursor).toEqual({
@@ -123,6 +126,14 @@ test("shows the TPS default in session settings", () => {
   const setting = settings.find((setting) => setting.path.join(".") === "session.tps")
   expect(setting?.category).toBe("Session")
   expect(setting?.default).toBe(true)
+})
+
+test("shows the pinned session scope in settings", () => {
+  expect(settings.find((setting) => setting.path.join(".") === "session.pinned_scope")).toMatchObject({
+    category: "Session",
+    default: "global",
+    values: ["global", "scoped"],
+  })
 })
 
 test("shows transcript verbosity in session settings", () => {

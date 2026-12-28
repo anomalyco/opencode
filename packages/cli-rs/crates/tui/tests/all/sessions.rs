@@ -569,6 +569,55 @@ fn a_pin_outside_the_loaded_page_keeps_its_row_and_slot() {
     assert!(screen.contains("Old pin"), "{screen}");
 }
 
+/// `session.pinned_scope: "scoped"` makes the Pinned group follow the session-list scope, while a pin outside the
+/// loaded page still keeps its row and slot in the all-projects view.
+#[test]
+fn scoped_pinned_setting_follows_the_session_list_scope() {
+    use opencode_api::memory::{Memory, Route as MemoryRoute};
+    let local = session("ses_local", Some("Local pin"), noon(3), json!({}));
+    let old = session("ses_old", Some("Old pin"), noon(3), json!({ "location": { "directory": "/elsewhere" } }));
+    let memory = Memory::new(vec![
+        MemoryRoute::json("GET", "/api/session", 200, &json!({ "data": [local], "cursor": {} })),
+        MemoryRoute::json(
+            "GET",
+            "/api/location",
+            200,
+            &json!({
+                "directory": DIRECTORY,
+                "project": { "id": "proj_app", "directory": DIRECTORY, "canonical": DIRECTORY },
+            }),
+        ),
+        MemoryRoute::json("GET", "/api/project", 200, &projects()),
+        MemoryRoute::json("GET", "/api/session/ses_local", 200, &json!({ "data": local })),
+        MemoryRoute::json("GET", "/api/session/ses_old", 200, &json!({ "data": old })),
+    ]);
+    let home = opencode_util::temp::tempdir().unwrap();
+    let paths = support::home_paths(home.path());
+    std::fs::create_dir_all(&paths.state).unwrap();
+    std::fs::write(paths.state.join("session.json"), r#"{"pinned":["ses_old","ses_local"]}"#).unwrap();
+    let deps = Deps {
+        directory: DIRECTORY.into(),
+        config: support::config(support::decode(
+            r#"{ "tabs": { "mode": "off" }, "session": { "pinned_scope": "scoped" }, "animations": false }"#,
+        )),
+        roots: support::roots(paths, "test"),
+        events: true,
+        route: Route::Home,
+        ..support::deps(Arc::new(memory))
+    };
+    let h = support::mount(100, 34, deps);
+    h.app.press("ctrl+x");
+    h.app.press("l");
+    let old_id = SessionID("ses_old".into());
+    h.wait("the scoped-out pin was never read", || h.tui.data.read(|state| state.session(&old_id).is_some()));
+    let screen = h.wait_for("Local pin");
+    assert!(!screen.contains("Old pin"), "{screen}");
+    h.app.press("ctrl+a");
+    h.wait_for("Old pin");
+    h.app.press("ctrl+a");
+    h.wait_gone("Old pin");
+}
+
 /// A pin that lands in the store while the list is open joins it, as TS's `sessionMap` follows the store; a new pin the
 /// store lacks, as from a search result, is read (`local.tsx`'s effect follows the pins). The kit reads nothing else.
 #[test]

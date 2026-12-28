@@ -209,8 +209,9 @@ fn decode_and_resolve_match_typescript() {
         {"terminal": {"copy": "both"}},
         {"terminal": {"copy": "always"}},
         {"prompt": {"editor": true, "paste": "full", "image_preview": false, "hints": false}},
-        {"session": {"sidebar": "hide", "scrollbar": true, "submit_scroll": "keep", "thinking": "show", "grouping": "none", "verbosity": "high", "image_preview": true, "tps": false, "markdown": "rendered", "new_location": "inherit", "permissions": "autoaccept"}},
+        {"session": {"sidebar": "hide", "scrollbar": true, "submit_scroll": "keep", "thinking": "show", "grouping": "none", "verbosity": "high", "image_preview": true, "tps": false, "markdown": "rendered", "new_location": "inherit", "permissions": "autoaccept", "pinned_scope": "scoped"}},
         {"session": {"verbosity": "max"}},
+        {"session": {"pinned_scope": "cwd"}},
         {"tabs": {"mode": "off", "enabled": true, "scope": "global", "layout": "vertical", "indicators": "numbers"}},
         {"tabs": {"enabled": false}},
         {"mini": {"thinking": "hide", "tools": "show", "shell_output": "hide", "turn_summary": "show", "footer": "hide", "splash": "show", "work_spinner": "seed", "mono": true, "replay": false, "replay_limit": 10}},
@@ -241,6 +242,7 @@ fn decode_and_resolve_match_typescript() {
         let mut session = r.info.session.clone().unwrap_or_default();
         session.new_location = Some(r.new_location);
         session.permissions = Some(r.permissions);
+        session.pinned_scope = Some(r.pinned_scope);
         session.tps = Some(r.tps);
         let tabs = r.info.tabs.clone().unwrap_or_default();
         let mut tabs_value = serde_json::to_value(&tabs).unwrap();
