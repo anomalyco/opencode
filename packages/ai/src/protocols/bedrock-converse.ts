@@ -140,13 +140,16 @@ export type BedrockConverseBody = {
   readonly requestMetadata?: Readonly<Record<string, string>>
 }
 
-const BedrockUsageSchema = Schema.Struct({
-  inputTokens: Schema.optional(Schema.Number),
-  outputTokens: Schema.optional(Schema.Number),
-  totalTokens: Schema.optional(Schema.Number),
-  cacheReadInputTokens: Schema.optional(Schema.Number),
-  cacheWriteInputTokens: Schema.optional(Schema.Number),
-})
+const BedrockUsageSchema = Schema.StructWithRest(
+  Schema.Struct({
+    inputTokens: Schema.optional(Schema.Number),
+    outputTokens: Schema.optional(Schema.Number),
+    totalTokens: Schema.optional(Schema.Number),
+    cacheReadInputTokens: Schema.optional(Schema.Number),
+    cacheWriteInputTokens: Schema.optional(Schema.Number),
+  }),
+  [JsonObject],
+)
 type BedrockUsageSchema = Schema.Schema.Type<typeof BedrockUsageSchema>
 
 const BedrockStreamException = Schema.Struct({

@@ -1338,6 +1338,7 @@ struct ActiveMessage {
 
 pub struct ParserState {
     adapter: Arc<dyn ProviderAdapter>,
+    api_name: String,
     provider: ProviderId,
     metadata_key: String,
     custom_tools: BTreeMap<String, CustomToolSpec>,
@@ -1391,6 +1392,7 @@ impl ParserState {
     pub(crate) fn new(request: &Request, adapter: Arc<dyn ProviderAdapter>) -> Self {
         Self {
             adapter,
+            api_name: request.model.api().name().to_owned(),
             provider: request.model.provider().to_owned(),
             metadata_key: request.model.metadata_key().to_owned(),
             custom_tools: openai_freeform::tools(request),
@@ -1683,7 +1685,7 @@ impl ParserState {
         }
         let parsed: Value = serde_json::from_str(trimmed).map_err(|err| {
             AiError::invalid_output(
-                self.adapter.id(),
+                self.api_name.as_str(),
                 format!("Invalid {} stream event: {err}", self.adapter.name()),
                 Some(raw_frame.to_owned()),
             )
@@ -1704,7 +1706,7 @@ impl ParserState {
         }
         let Some(obj) = raw.as_object() else {
             return Err(AiError::invalid_output(
-                self.adapter.id(),
+                self.api_name.as_str(),
                 format!(
                     "Invalid {} stream event: expected object",
                     self.adapter.name()
@@ -1725,7 +1727,7 @@ impl ParserState {
             Some(Value::String(s)) => s.as_str(),
             Some(_) => {
                 return Err(AiError::invalid_output(
-                    self.adapter.id(),
+                    self.api_name.as_str(),
                     format!(
                         "Invalid {} stream event: `type` must be a string",
                         self.adapter.name()
@@ -2940,7 +2942,7 @@ fn step_frame_with_dialect(
     }
     let raw_json: Value = serde_json::from_str(trimmed).map_err(|err| {
         AiError::invalid_output(
-            parser.adapter.id(),
+            parser.api_name.as_str(),
             format!("Invalid {} stream event: {err}", parser.adapter.name()),
             Some(raw_frame.to_owned()),
         )
@@ -3833,5 +3835,30 @@ mod tests {
         .unwrap()
         .clone();
         assert!(parser.normalize_event(&mut event).is_err());
+    }
+
+    #[test]
+    fn malformed_frame_reports_api_name_as_invalid_output_route() {
+        let provider = Provider::builder("fixture").api(api()).build().unwrap();
+        let req = Request::prompt(provider.try_model("model").unwrap(), "hi");
+        let mut parser = ParserState::new(&req, Arc::new(BaseAdapter));
+        let err = parser.step_frame("{not json", false).unwrap_err();
+        assert!(matches!(
+            err.reason(),
+            AiErrorReason::InvalidOutput { route: Some(route) } if route == "responses"
+        ));
+
+        #[cfg(feature = "openai-responses")]
+        {
+            let mut native = ParserState::new(
+                &req,
+                Arc::new(crate::protocols::openai_responses::OpenAiAdapter),
+            );
+            let err = native.step_frame("{not json", false).unwrap_err();
+            assert!(matches!(
+                err.reason(),
+                AiErrorReason::InvalidOutput { route: Some(route) } if route == "responses"
+            ));
+        }
     }
 }
