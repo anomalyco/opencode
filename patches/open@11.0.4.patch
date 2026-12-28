@@ -1,0 +1,11 @@
+diff --git a/index.js b/index.js
+--- a/index.js
++++ b/index.js
+@@ -175,6 +175,7 @@
+ 		if (!isWsl) {
+ 			childProcessOptions.windowsVerbatimArguments = true;
+ 		}
++		childProcessOptions.windowsHide = true;
+ 
+ 		// Convert WSL Linux paths to Windows paths
+ 		if (isWsl && options.target) {
