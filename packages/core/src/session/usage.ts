@@ -10,23 +10,34 @@ import type { Model } from "@opencode/schema/model"
 const finite = (value: number) => (Number.isFinite(value) ? value : 0)
 const safe = (value: number | undefined) => Math.max(0, finite(value ?? 0))
 
-// Anthropic includes the breakdown in its native usage. Ignore partial or inconsistent
-// counts rather than charging a second time for tokens already in the aggregate.
-const creation = Schema.decodeUnknownOption(
+const CacheCreation = Schema.Struct({
+  ephemeral_5m_input_tokens: Schema.optional(NonNegativeInt),
+  ephemeral_1h_input_tokens: Schema.optional(NonNegativeInt),
+})
+const Iteration = Schema.Struct({ cache_creation: Schema.optional(Schema.NullOr(CacheCreation)) })
+const decodeUsage = Schema.decodeUnknownOption(
   Schema.Struct({
-    ephemeral_5m_input_tokens: Schema.optional(NonNegativeInt),
-    ephemeral_1h_input_tokens: Schema.optional(NonNegativeInt),
+    ...Iteration.fields,
+    iterations: Schema.optional(Schema.NullOr(Schema.Array(Iteration))),
   }),
 )
 
 function writes(usage: Usage | undefined) {
   const write = safe(usage?.cacheWriteInputTokens)
   if (!write) return { write }
-  const split = Option.getOrUndefined(creation(usage?.native?.anthropic?.cache_creation))
-  const short = split?.ephemeral_5m_input_tokens ?? 0
-  const long = split?.ephemeral_1h_input_tokens ?? 0
-  if (short + long !== write) return { write }
-  return { write, experimental: { writeByTTL: { "5m": short, "1h": long } } }
+  // Anthropic Messages stores each response under the route's metadata key (e.g. vertex).
+  const native = Object.values(usage?.native ?? {})
+  if (native.length !== 1) return { write }
+  const data = Option.getOrUndefined(decodeUsage(native[0]))
+  if (!data) return { write }
+  // Mirror the protocol's billed iterations. A complete top-level breakdown also suffices.
+  const split = (items: readonly (typeof Iteration.Type)[]) => {
+    const short = items.reduce((sum, item) => sum + (item.cache_creation?.ephemeral_5m_input_tokens ?? 0), 0)
+    const long = items.reduce((sum, item) => sum + (item.cache_creation?.ephemeral_1h_input_tokens ?? 0), 0)
+    return short + long === write ? { "5m": short, "1h": long } : undefined
+  }
+  const writeByTTL = (data.iterations && split(data.iterations)) ?? split([data])
+  return writeByTTL ? { write, experimental: { writeByTTL } } : { write }
 }
 
 export const tokens = (usage: Usage | undefined): TokenUsage.Info => ({
@@ -74,7 +85,7 @@ const contextSizedTokens = (billed: TokenUsage.Info, contextTokens: number | und
   const ratio = contextTokens / prompt
   const read = Math.round(billed.cache.read * ratio)
   const write = Math.min(contextTokens - read, Math.round(billed.cache.write * ratio))
-  const split = billed.cache.experimental?.writeByTTL
+  const split = write > 0 ? billed.cache.experimental?.writeByTTL : undefined
   const short = Math.min(write, Math.round((split?.["5m"] ?? 0) * ratio))
   return {
     ...billed,

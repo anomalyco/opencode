@@ -16,14 +16,15 @@ test("prices the tokens from the catalog when the endpoint reports no cost", () 
   expect(SessionUsage.record(new Usage({ nonCachedInputTokens: 1_000_000 }), costs).cost).toBe(Money.USD.make(1))
 })
 
+const rates = { "5m": Money.USDPerMillionTokens.make(5), "1h": Money.USDPerMillionTokens.make(8) }
+const prices = [
+  {
+    ...costs[0]!,
+    cache: { read: Money.USDPerMillionTokens.zero, write: rates["5m"], experimental: { writeByTTL: rates } },
+  },
+]
+
 test("prices Anthropic cache writes by lifetime without counting the total twice", () => {
-  const rates = { "5m": Money.USDPerMillionTokens.make(5), "1h": Money.USDPerMillionTokens.make(8) }
-  const prices = [
-    {
-      ...costs[0]!,
-      cache: { read: Money.USDPerMillionTokens.zero, write: rates["5m"], experimental: { writeByTTL: rates } },
-    },
-  ]
   const usage = new Usage({
     cacheWriteInputTokens: 100_000,
     native: { anthropic: { cache_creation: { ephemeral_5m_input_tokens: 50_000, ephemeral_1h_input_tokens: 50_000 } } },
@@ -32,6 +33,40 @@ test("prices Anthropic cache writes by lifetime without counting the total twice
   expect(recorded.tokens.cache.write).toBe(100_000)
   expect(recorded.tokens.cache.experimental?.writeByTTL).toEqual({ "5m": 50_000, "1h": 50_000 })
   expect(recorded.cost).toBeCloseTo(0.65, 10)
+})
+
+test("sums cache creation across Anthropic-compatible iterations before scaling to context", () => {
+  const usage = new Usage({
+    cacheWriteInputTokens: 100_000,
+    contextTokens: 50_000,
+    native: {
+      vertex: {
+        iterations: [
+          { cache_creation_input_tokens: 40_000, cache_creation: { ephemeral_5m_input_tokens: 40_000 } },
+          { cache_creation_input_tokens: 60_000, cache_creation: { ephemeral_1h_input_tokens: 60_000 } },
+        ],
+      },
+    },
+  })
+  const recorded = SessionUsage.record(usage, prices)
+  expect(recorded.cost).toBeCloseTo(0.68, 10)
+  expect(recorded.tokens.cache.experimental?.writeByTTL).toEqual({ "5m": 20_000, "1h": 30_000 })
+  expect(SessionUsage.add(recorded, recorded).tokens.cache.experimental?.writeByTTL).toEqual({
+    "5m": 40_000,
+    "1h": 60_000,
+  })
+})
+
+test("omits the cache breakdown when context scaling rounds writes to zero", () => {
+  const usage = new Usage({
+    nonCachedInputTokens: 99,
+    cacheWriteInputTokens: 1,
+    contextTokens: 1,
+    native: { anthropic: { cache_creation: { ephemeral_1h_input_tokens: 1 } } },
+  })
+  const recorded = SessionUsage.record(usage, prices)
+  expect(recorded.tokens.cache).toEqual({ read: 0, write: 0 })
+  expect(recorded.cost).toBeCloseTo(0.000107, 10)
 })
 
 test("keeps a reported zero cost, as for a request a subscription covered", () => {
