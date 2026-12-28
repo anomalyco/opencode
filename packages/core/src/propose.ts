@@ -32,11 +32,17 @@ const FORMATS = { url: "uri", date: "date", "date-time": "date-time" } as const
 export function validate(input: Input) {
   const keys = Object.keys(input.data)
   if (keys.length === 0) return "data must have at least one key"
+  const dotted = keys.find((key) => key.includes("."))
+  if (dotted !== undefined) return `The data key "${dotted}" has a dot, which only separates a list from its column`
+  const forbidden = keys.flatMap((key) => [key, ...columnKeys(input, key)]).find(isForbidden)
+  if (forbidden !== undefined) return `"${forbidden}" can't be a data or column key`
   const paths = new Set(keys.flatMap((key) => [key, ...columnKeys(input, key).map((column) => `${key}.${column}`)]))
   const editable = input.editable?.find((path) => !paths.has(path))
   if (editable !== undefined) return `editable names "${editable}", which is neither a data key nor a "list.column"`
   const hint = input.fields?.find((hint) => !paths.has(hint.key))
   if (hint) return `fields names "${hint.key}", which is neither a data key nor a "list.column"`
+  const repeated = input.fields?.find((hint) => hintFor(input, hint.key) !== hint)
+  if (repeated) return `fields names "${repeated.key}" more than once`
   for (const key of keys) {
     const invalid = invalidValue(input, key)
     if (invalid) return invalid
@@ -65,10 +71,16 @@ export function toFormFields(input: Input): Form.Fields {
 export function plainMessage(input: Input) {
   const context = Object.entries(input.data).flatMap(([key, value]) => {
     const label = hintFor(input, key)?.label ?? key
-    if (isRows(value)) {
-      const rows = value.slice(0, MESSAGE_ROWS).map((row) => `- ${preview(Object.values(row).join(", "))}`)
-      const more = value.length > MESSAGE_ROWS ? [`- … ${value.length - MESSAGE_ROWS} more`] : []
-      return [[`${label}:`, ...rows, ...more].join("\n")]
+    const columns = columnKeys(input, key)
+    if (columns.length > 0) {
+      const rows = isRows(value) ? value : []
+      if (rows.length === 0) return [`${label}: no rows`]
+      const lines = rows.slice(0, MESSAGE_ROWS).map((row) => {
+        const cells = columns.filter((column) => Object.hasOwn(row, column))
+        return `- ${preview(cells.map((column) => `${column}=${row[column]}`).join(", "))}`
+      })
+      const more = rows.length > MESSAGE_ROWS ? [`- … ${rows.length - MESSAGE_ROWS} more`] : []
+      return [[`${label}:`, ...lines, ...more].join("\n")]
     }
     if (isEditable(input, key)) return []
     return [`${label}: ${preview(Array.isArray(value) ? value.join(", ") : String(value))}`]
@@ -80,10 +92,10 @@ export function plainMessage(input: Input) {
 /** The approved values, what the user changed, and a note that tells the model about it. */
 export function apply(input: Input, fields: Form.Fields, answer: Form.Answer) {
   const data = Object.fromEntries(
-    fields.flatMap((field) => {
-      const value = approved(field, input.data[field.key], answer[field.key])
-      return value === undefined ? [] : [[field.key, value] as const]
-    }),
+    fields.map((field) => [
+      field.key,
+      approved(field, input.data[field.key], Object.hasOwn(answer, field.key) ? answer[field.key] : undefined),
+    ]),
   )
   const changed = Object.entries(data).filter(([key, value]) => !Equal.equals(value, input.data[key]))
   if (changed.length === 0) return { data }
@@ -99,13 +111,14 @@ function approved(field: Form.Field, proposed: Propose.Value, value: Form.Answer
   if (field.type === "external" || field.readOnly) return proposed
   if (field.type === "table") {
     // A client that can't show tables leaves them out and approves the rows listed in the message.
-    if (!Array.isArray(value)) return proposed
+    if (!Array.isArray(value) || !isRows(proposed)) return proposed
     const kept = new Map(value.flatMap((row) => (typeof row === "string" ? [] : [[row.id, row.cells] as const])))
     const texts = field.columns.filter((column) => column.type === "string")
-    return field.rows.flatMap((row) => {
-      const cells = kept.get(row.id)
+    return proposed.flatMap((row, index) => {
+      const cells = kept.get(rowID(index))
       if (!cells) return []
-      const cleared = texts.filter((column) => column.key in row.cells && !(column.key in cells))
+      // A text the user cleared, or an empty one they left for what it is, comes back as empty rather than missing.
+      const cleared = texts.filter((column) => Object.hasOwn(row, column.key) && !Object.hasOwn(cells, column.key))
       return [{ ...cells, ...Object.fromEntries(cleared.map((column) => [column.key, ""])) }]
     })
   }
@@ -123,22 +136,34 @@ function toFormField(input: Input, key: string, value: Propose.Value): Form.Fiel
     const rows = isRows(value) ? value : []
     const column = (name: string): Form.TableColumn => {
       const path = `${key}.${name}`
-      const cells = rows.flatMap((row) => (name in row ? [row[name]] : []))
+      const cells = cellsOf(rows, name)
       const hint = hintFor(input, path)
-      const kind = kindOf(hint, cells[0])
+      const editable = isEditable(input, path)
+      // As for a scalar, read-only empty text is shown as it is, whatever its kind would ask of an answer.
+      const kind = !editable && cells.includes("") ? "text" : kindOf(hint, cells[0])
       // A number or boolean every row has can't be cleared, or the script would find it missing.
       const required = hint?.required || (ACCEPTS[kind] !== "string" && cells.length === rows.length)
-      return toScalarField({ key: name, hint, kind, required, editable: isEditable(input, path) })
+      return toScalarField({ key: name, hint, kind, required, editable })
     }
     const columns: Form.TableField["columns"] = [column(first), ...rest.map(column)]
+    // An empty text its column would refuse is there for the user to fill in, so the form gets it as a missing cell.
+    const unfilled = new Set(columns.filter(refusesEmpty).map((column) => column.key))
+    const tableRows = rows.map((row, index) => ({
+      id: rowID(index),
+      cells: Object.fromEntries(Object.entries(row).filter(([name, cell]) => cell !== "" || !unfilled.has(name))),
+    }))
+    // Leaving the table out of an answer approves it as proposed, which must not skip a cell the user has to fill in.
+    const incomplete = columns.some(
+      (column) => column.required && tableRows.some((row) => !Object.hasOwn(row.cells, column.key)),
+    )
     return {
       ...describe(key, hint),
       type: "table",
       columns,
-      rows: rows.map((cells, index) => ({ id: `r${index}`, cells })),
+      rows: tableRows,
       removable: editable,
       readOnly: !editable && columns.every((column) => column.readOnly),
-      ...(editable && hint?.required ? { required: true } : {}),
+      ...((editable && hint?.required) || incomplete ? { required: true } : {}),
     }
   }
   if (Array.isArray(value)) {
@@ -207,12 +232,12 @@ function invalidValue(input: Input, key: string) {
   if (hint?.kind || hint?.options || hint?.min !== undefined || hint?.max !== undefined)
     return `"${key}" is a list of rows, so set kind, options, min and max on its columns, as in "${key}.${columns[0]}"`
   const rows = isRows(value) ? value : []
+  if (hint?.required && rows.length === 0) return `"${key}" is required but has no rows, and the user can't add any`
   for (const column of columns) {
     const path = `${key}.${column}`
     const hint = hintFor(input, path)
     if (hint?.kind === "multiselect") return `"${path}" is a column, which can't be a multiselect`
-    const cells = rows.flatMap((row) => (column in row ? [row[column]] : []))
-    const invalid = invalidHint(path, hint, cells)
+    const invalid = invalidHint(path, hint, cellsOf(rows, column))
     if (invalid) return invalid
   }
 }
@@ -242,6 +267,26 @@ function typeOf(value: Propose.Value) {
 
 function isRows(value: Propose.Value): value is ReadonlyArray<Propose.Row> {
   return Array.isArray(value) && value.length > 0 && typeof value[0] === "object"
+}
+
+function cellsOf(rows: ReadonlyArray<Propose.Row>, column: string) {
+  return rows.flatMap((row) => (Object.hasOwn(row, column) ? [row[column]] : []))
+}
+
+function rowID(index: number) {
+  return `r${index}`
+}
+
+/** Asks the form's own validation, so the two can't disagree on what a proposed row may hold. */
+function refusesEmpty(column: Form.TableColumn) {
+  if (column.type !== "string") return false
+  const rows = [{ id: rowID(0), cells: { [column.key]: "" } }]
+  return Form.validateFields([{ key: "table", type: "table", columns: [column], rows }]) !== undefined
+}
+
+/** Keys every object inherits read as present on an answer that leaves them out. */
+function isForbidden(key: string) {
+  return key === "prototype" || Object.hasOwn(Object.prototype, key)
 }
 
 /** A list's columns: the keys of its rows, then those only a hint names. Empty for any other value. */

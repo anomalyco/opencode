@@ -21,7 +21,6 @@ import { testEffect } from "./lib/effect"
 import { eventually } from "./lib/eventually"
 import { permissionLayer } from "./lib/permission"
 import {
-  codeModeListings,
   executeTool,
   noToolCalls,
   registerToolPlugin,
@@ -169,6 +168,19 @@ describe("toFormFields", () => {
       { fields: [{ key: "a", options: [{ value: "y", label: "y" }] }], editable: ["a"] },
       "Invalid option for form field: a",
     ],
+    ["__proto__ as a data key", { data: JSON.parse('{"__proto__":"x"}') }, '"__proto__" can\'t be'],
+    ["constructor as a data key", { data: { constructor: "x" } }, '"constructor" can\'t be'],
+    ["prototype as a data key", { data: { prototype: "x" } }, '"prototype" can\'t be'],
+    ["an inherited name as a data key", { data: { toString: "x" } as never }, '"toString" can\'t be'],
+    ["__proto__ as a column", { data: { a: [JSON.parse('{"__proto__":"x"}')] } }, '"__proto__" can\'t be'],
+    ["constructor as a hinted column", { data: { a: [] }, fields: [{ key: "a.constructor" }] }, "can't be"],
+    ["dotted data key", { data: { "a.b": "x" } }, 'The data key "a.b" has a dot'],
+    ["repeated hint", { fields: [{ key: "a" }, { key: "a", label: "A" }] }, 'fields names "a" more than once'],
+    [
+      "required list without rows",
+      { data: { a: [] }, fields: [{ key: "a", required: true }, { key: "a.b" }], editable: ["a"] },
+      "has no rows, and the user can't add any",
+    ],
     ["proposed cell out of range", { data: { a: [{ b: 9 }] }, fields: [{ key: "a.b", max: 5 }] }, "too large: a.b"],
   ])("rejects %s", (_name, change, message) => {
     expect(Propose.validate({ title: "t", data: { a: "x" }, ...change })).toContain(message)
@@ -178,6 +190,85 @@ describe("toFormFields", () => {
     const decode = Schema.decodeUnknownExit(Propose.Input)
     expect(Exit.isFailure(decode({ title: "t", data: { a: [{ b: { c: 1 } }] } }))).toBe(true)
     expect(Exit.isFailure(decode({ title: "t", data: { a: { b: 1 } } }))).toBe(true)
+  })
+})
+
+describe("empty table cells", () => {
+  const first = { name: "", site: "", day: "", level: "", note: "" }
+  const second = { name: "b", site: "https://example.com", day: "2026-01-02", level: "low", note: "x" }
+  const blank: Propose.Input = {
+    title: "t",
+    data: {
+      links: [first, second],
+    },
+    fields: [
+      { key: "links.name", required: true },
+      { key: "links.site", kind: "url" },
+      { key: "links.day", kind: "date" },
+      { key: "links.level", options: [{ value: "low", label: "Low" }] },
+    ],
+  }
+  const editable = ["links.name", "links.site", "links.day", "links.level", "links.note"]
+
+  test("are left for the user to fill in where the column refuses empty text", () => {
+    const input = { ...blank, editable }
+    expect(Propose.validate(input)).toBeUndefined()
+    const fields = Propose.toFormFields(input)
+    expect(Form.validateFields(fields)).toBeUndefined()
+    expect(fields[0]).toMatchObject({
+      required: true,
+      rows: [
+        { id: "r0", cells: { note: "" } },
+        { id: "r1", cells: second },
+      ],
+    })
+    // Neither leaving the table out nor leaving the required cell empty approves it.
+    expect(Form.validateAnswer(fields, {})).toBe("Missing required form field: links")
+    const rows = (cells: Form.TableRow["cells"]) => ({
+      links: [
+        { id: "r0", cells },
+        { id: "r1", cells: second },
+      ],
+    })
+    expect(Form.validateAnswer(fields, rows({ note: "" }))).toBe("Missing required form field: links.name")
+    expect(Form.validateAnswer(fields, rows({ name: "a", note: "" }))).toBeUndefined()
+    // Cells still empty come back as proposed, not missing.
+    expect(Propose.apply(input, fields, rows({ name: "a", note: "" })).edited).toEqual({
+      links: [{ name: "a", site: "", day: "", level: "", note: "" }, second],
+    })
+  })
+
+  test("that stay empty are no edit", () => {
+    const input: Propose.Input = {
+      title: "t",
+      data: { links: [{ name: "a", site: "" }] },
+      fields: [{ key: "links.site", kind: "url" }],
+      editable: ["links.site"],
+    }
+    const fields = Propose.toFormFields(input)
+    expect(fields[0]).not.toHaveProperty("required")
+    expect(Propose.apply(input, fields, { links: [{ id: "r0", cells: { name: "a" } }] })).toEqual({ data: input.data })
+    expect(Propose.apply(input, fields, {})).toEqual({ data: input.data })
+  })
+
+  test("are plain text in read-only columns", () => {
+    expect(Propose.validate(blank)).toBeUndefined()
+    const fields = Propose.toFormFields(blank)
+    expect(Form.validateFields(fields)).toBeUndefined()
+    expect(fields[0]).toMatchObject({ readOnly: true, rows: [{ cells: first }, { cells: second }] })
+    expect(Propose.apply(blank, fields, {})).toEqual({ data: blank.data })
+  })
+
+  test("missing from a row make the table required when the column is", () => {
+    const table = (required: boolean) =>
+      Propose.toFormFields({
+        title: "t",
+        data: { list: [{ a: "x" }, { a: "y", b: 1 }] },
+        fields: [{ key: "list.b", kind: "number", required }],
+        editable: ["list.b"],
+      })
+    expect(Form.validateAnswer(table(true), {})).toBe("Missing required form field: list")
+    expect(Form.validateAnswer(table(false), {})).toBeUndefined()
   })
 })
 
@@ -191,14 +282,27 @@ test("plainMessage lists read-only values, tables and permission rules", () => {
     [
       "repo: acme/web",
       "issues:",
-      "- Fix login, 1",
-      "- Fix logout, 2, https://example.com",
+      "- title=Fix login, priority=1",
+      "- title=Fix logout, priority=2, url=https://example.com",
       "Asks permission for:",
       "- shell: gh issue create *",
       "- webfetch: *",
     ].join("\n"),
   )
   expect(Propose.plainMessage({ title: "t", data: { a: "x" }, editable: ["a"] })).toBe("")
+  expect(
+    Propose.plainMessage({
+      title: "t",
+      data: {
+        none: [],
+        list: [
+          { a: 1, b: 2 },
+          { b: 4, a: 3 },
+        ],
+      },
+      fields: [{ key: "none.a" }],
+    }),
+  ).toBe("none: no rows\nlist:\n- a=1, b=2\n- a=3, b=4")
 })
 
 describe("apply", () => {
@@ -414,6 +518,33 @@ describe("ProposeTool", () => {
     }),
   )
 
+  it.live("shows a card with an empty required cell and approves it only once filled in", () =>
+    Effect.gen(function* () {
+      const forms = yield* Form.Service
+      const durable = yield* phases
+      const links = [{ name: "docs", site: "" }]
+      const saved = yield* durable.start(
+        {
+          title: "Add links",
+          data: { links },
+          fields: [{ key: "links.site", kind: "url", required: true }],
+          editable: ["links.site"],
+        },
+        context,
+      )
+      const id = (yield* shown).id
+      expect(yield* forms.reply({ id, answer: {} }).pipe(Effect.flip)).toMatchObject({
+        message: "Missing required form field: links",
+      })
+      const site = "https://example.com"
+      yield* forms.reply({ id, answer: { links: [{ id: "r0", cells: { name: "docs", site } }] } })
+      expect((yield* durable.wait(saved, context)).output).toEqual({
+        data: { links: [{ name: "docs", site }] },
+        edited: { links: [{ name: "docs", site }] },
+      })
+    }),
+  )
+
   it.live("keeps the card when a wait is interrupted and removes it on cancel", () =>
     Effect.gen(function* () {
       const forms = yield* Form.Service
@@ -448,7 +579,7 @@ describe("ProposeTool", () => {
     Effect.gen(function* () {
       const registry = yield* Tool.Service
       const catalog = (yield* registry.snapshot()).codeModeCatalog
-      expect(catalog && codeModeListings(catalog).map((tool) => tool.path)).toEqual(["propose"])
+      expect(catalog?.tools).toMatchObject([{ type: "tool", name: "propose", pinned: true }])
       const rules: Permission.Ruleset = [
         { action: "propose", resource: "*", effect: "deny" },
         { action: "execute", resource: "*", effect: "deny" },

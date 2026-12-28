@@ -3294,6 +3294,9 @@ describe("Automation", () => {
         expect(yield* bad("return await tools.automation.create({})")).toMatchObject({
           reason: "Tool automation.create cannot be used inside an automation",
         })
+        expect(yield* bad("return await tools.propose({})")).toMatchObject({
+          reason: "Tool propose cannot be used inside an automation",
+        })
         expect(
           yield* Effect.flip(
             automations.create({ sessionID, name: "fast", trigger: every("10 seconds"), action: code("return") }),
