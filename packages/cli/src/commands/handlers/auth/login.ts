@@ -312,7 +312,9 @@ const connectedMessage = Effect.fn("cli.auth.login.connected")(function* (
     Effect.orElseSucceed(() => undefined),
   )
   const credential = updated?.connections.find((connection) => connection.type === "credential")
-  if (!credential?.label || credential.label === "default") return `Connected to ${integration.name}`
+  if (!credential?.label || credential.label === "default" || credential.label === integration.name) {
+    return `Connected to ${integration.name}`
+  }
   return `Connected to ${integration.name} (${credential.label})`
 })
 

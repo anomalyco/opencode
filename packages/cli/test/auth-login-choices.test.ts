@@ -103,11 +103,11 @@ test("formats active markers and needs_auth status in auth list output", () => {
     integration({
       id: "anthropic",
       name: "Anthropic",
-      connections: [{ type: "credential", id: "cred_3", label: "default", method: "key" }],
+      connections: [{ type: "credential", id: "cred_3", label: "Anthropic", method: "key" }],
     }),
   ]).split(EOL)
 
   expect(lines[0]).toMatch(/^OpenCode\s+Acme\s+stored \(active\)$/)
   expect(lines[1]).toMatch(/^OpenCode\s+Personal\s+stored \(re-auth required: Session expired\)$/)
-  expect(lines[2]).toMatch(/^Anthropic\s+default\s+stored$/)
+  expect(lines[2]).toMatch(/^Anthropic\s+Anthropic\s+stored$/)
 })

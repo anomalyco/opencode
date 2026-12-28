@@ -132,12 +132,23 @@ describe.concurrent("auth command", () => {
       if (url.pathname === "/api/integration/company/connect/command/con_test" && request.method === "DELETE") {
         return new Response(null, { status: 204 })
       }
+      if (url.pathname === "/api/integration/company" && request.method === "GET") {
+        return Response.json(
+          located({
+            id: "company",
+            name: "Company",
+            methods: [{ id: "login", type: "command", label: "Company login", command: ["company", "login"] }],
+            connections: [{ type: "credential", method: "key", id: "cred_company", label: "Company" }],
+          }),
+        )
+      }
       return new Response("Not found", { status: 404 })
     })
 
     const result = await cli(["auth", "login", "company", "--server", server.url.toString()])
     expect({ exitCode: result.exitCode, stderr: result.stderr }).toEqual({ exitCode: 0, stderr: "" })
     expect(result.stdout).toContain("Connected to Company")
+    expect(result.stdout).not.toContain("Connected to Company (Company)")
     expect(requests).toContainEqual({ method: "POST", path: "/api/integration/company/connect/command" })
     expect(requests).toContainEqual({ method: "GET", path: "/api/integration/company/connect/command/con_test" })
     expect(requests).toContainEqual({ method: "DELETE", path: "/api/integration/company/connect/command/con_test" })
