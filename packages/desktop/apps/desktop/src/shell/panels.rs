@@ -683,14 +683,22 @@ impl App {
                 }
                 (0, transcript, false, false)
             };
-        crate::plugin_host::poll(
+        let changed = crate::plugin_host::poll(
             self,
             watched_changed,
             transcript_changed,
             watched_stamp,
             transcript_stamp,
             tx,
-        )
+        );
+        // Plugin auxiliary windows (e.g. a live desktop pet) can move the OS window from
+        // sidecar output. Unfocused main windows cap redraws at 30 Hz, so keep the parent
+        // window's frame admission urgent while any auxiliary window is open to pump sidecar
+        // callbacks at display rate instead of batching two snapshots per 33 ms frame.
+        if crate::plugin_host::aux_windows::has_open(self) {
+            tx.request_urgent_frame();
+        }
+        changed
     }
 
     fwd_panels! {
