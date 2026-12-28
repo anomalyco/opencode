@@ -108,11 +108,9 @@ export const Plugin = define({
         if (now >= deadline) return
         const request = running.get(sessionID)
         if (request) {
+          if (!settings.ttl) return
           // Wait for the request to finish, but never past the cache or warming window.
-          const waitUntil = settings.ttl ? deadline : Math.min(deadline, sent + interval)
-          const ended = yield* Deferred.await(request).pipe(
-            Effect.timeoutOption(Duration.millis(Math.max(0, waitUntil - now))),
-          )
+          const ended = yield* Deferred.await(request).pipe(Effect.timeoutOption(Duration.millis(deadline - now)))
           if (Option.isNone(ended)) return
         }
 
