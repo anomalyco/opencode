@@ -245,8 +245,8 @@ fn console_link_face(p: &Pal) -> El {
 
 #[inline(never)]
 fn console_key_frame(p: &Pal, console_link: El, form: El) -> El {
-    let about = row().w_full().gap(4.0).center_y().wrap()
-        .child(text(opencode_i18n::t!("provider.connect.console.serviceKeyDescription")).font(BODY).color(p.muted).wrap())
+    let about = col().w_full().gap(4.0).items_start()
+        .child(step_text(p, opencode_i18n::t!("provider.connect.console.serviceKeyDescription").into()))
         .child(console_link);
     col().key("connect-console-key").px(8.0).gap(20.0).pb(4.0).child(about).child(form)
 }
