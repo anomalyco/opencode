@@ -5,9 +5,11 @@
 //! `contextManagement`, lowers video media as `input_file`, and handles xAI hosted tools
 //! (`x_search_call`, `image_generation_call`).
 
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::api::{Api, CompactionProtocol, LanguageProtocol, WebSocketProtocolSupport};
@@ -24,11 +26,19 @@ use crate::protocols::shared::json_number_f64;
 use crate::schema::events::EventStream;
 use crate::schema::messages::MediaPart;
 use crate::schema::request::Request;
+use crate::schema::tools::ToolDefinition;
 use crate::transport::ExecutedResponse;
 
 const ADAPTER: &str = "xai-responses";
 const NAME: &str = "xAI Responses";
 const WEBSOCKET_ROTATE_AFTER: Duration = Duration::from_secs(24 * 60);
+// xAI streams server-side x_search invocations as `custom_tool_call` items (not `x_search_call`).
+const X_SEARCH_SUB_TOOLS: &[&str] = &[
+    "x_user_search",
+    "x_keyword_search",
+    "x_semantic_search",
+    "x_thread_fetch",
+];
 
 // xAI continues a chain only from stored responses: with `store: false` (the route default)
 // `previous_response_id` fails with "Response with id=… not found", so those steps are sent in
@@ -47,6 +57,61 @@ fn xai_continuation(request: &Map<String, Value>) -> Option<Map<String, Value>> 
     Some(fields)
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "type")]
+enum XaiHostedTool {
+    #[serde(rename = "web_search")]
+    WebSearch {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        allowed_domains: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        excluded_domains: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        enable_image_search: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        enable_image_understanding: Option<bool>,
+    },
+    #[serde(rename = "x_search")]
+    XSearch {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        allowed_x_handles: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        excluded_x_handles: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_date: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to_date: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        enable_image_understanding: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        enable_video_understanding: Option<bool>,
+    },
+    #[serde(rename = "code_interpreter")]
+    CodeInterpreter {},
+    #[serde(rename = "file_search")]
+    FileSearch {
+        vector_store_ids: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_num_results: Option<NonZeroU32>,
+    },
+}
+
+impl XaiHostedTool {
+    fn lower(native: &Map<String, Value>, tool_name: &str) -> Result<Value> {
+        let xai = native.get("xai").filter(|v| v.is_object()).ok_or_else(|| {
+            AiError::invalid_request(format!(
+                "{NAME} does not support provider-native tool {tool_name}"
+            ))
+        })?;
+        let parsed: Self = serde_json::from_value(xai.clone()).map_err(|err| {
+            AiError::invalid_request(format!("Invalid xAI native tool `{tool_name}`: {err}"))
+        })?;
+        serde_json::to_value(parsed).map_err(|err| {
+            AiError::invalid_request(format!("Invalid xAI native tool `{tool_name}`: {err}"))
+        })
+    }
+}
+
 struct XaiAdapter;
 
 impl ProviderAdapter for XaiAdapter {
@@ -56,6 +121,11 @@ impl ProviderAdapter for XaiAdapter {
 
     fn name(&self) -> &'static str {
         NAME
+    }
+
+    fn lower_native_tool(&self, tool: &ToolDefinition) -> Option<Result<Value>> {
+        let native = tool.native.as_ref()?;
+        Some(XaiHostedTool::lower(native, &tool.name))
     }
 
     fn lower_media(&self, part: &MediaPart, _request: &Request) -> Option<Value> {
@@ -84,6 +154,12 @@ impl ProviderAdapter for XaiAdapter {
         let ty = obj.get("type").and_then(Value::as_str)?;
         match ty {
             "x_search_call" | "image_generation_call" => Some(item.clone()),
+            "custom_tool_call"
+                if obj.get("call_id").and_then(Value::as_str).is_some()
+                    && obj.get("name").and_then(Value::as_str).is_some() =>
+            {
+                Some(item.clone())
+            }
             _ => None,
         }
     }
@@ -105,6 +181,30 @@ impl ProviderAdapter for XaiAdapter {
             }),
             other => common_hosted_tool(other),
         }
+    }
+
+    fn hosted_tool_for_item(
+        &self,
+        item_type: &str,
+        item: &Map<String, Value>,
+    ) -> Option<HostedToolDef> {
+        if item_type == "custom_tool_call" {
+            let name = item.get("name").and_then(Value::as_str)?;
+            return X_SEARCH_SUB_TOOLS.contains(&name).then_some(HostedToolDef {
+                name: "x_search",
+                input: |item| {
+                    let mut m = Map::new();
+                    if let Some(name) = item.get("name") {
+                        m.insert("name".into(), name.clone());
+                    }
+                    if let Some(input) = item.get("input") {
+                        m.insert("input".into(), input.clone());
+                    }
+                    Value::Object(m)
+                },
+            });
+        }
+        self.hosted_tool_def(item_type)
     }
 
     fn handle_hosted_tools(&self) -> bool {
@@ -406,5 +506,270 @@ mod tests {
         assert_eq!(unstored_json["instructions"], "You are terse.");
         assert_eq!(unstored_json["input"].as_array().unwrap().len(), 2);
         assert!(unstored_json.get("previous_response_id").is_none());
+    }
+
+    #[test]
+    fn lowers_hosted_tools_and_rejects_invalid_ones() {
+        use crate::providers::xai::{
+            self, FileSearchOptions, WebSearchOptions, XSearchOptions, Xai,
+        };
+
+        let model = Xai::from_env().model("grok-4.6");
+        let req = Request::prompt(model.clone(), "Search").tools([
+            xai::web_search(WebSearchOptions {
+                allowed_domains: Some(vec!["x.ai".into()]),
+                enable_image_search: Some(true),
+                enable_image_understanding: Some(true),
+                ..Default::default()
+            }),
+            xai::x_search(XSearchOptions {
+                allowed_x_handles: Some(vec!["xai".into()]),
+                from_date: Some("2026-01-01".into()),
+                to_date: Some("2026-12-28".into()),
+                enable_image_understanding: Some(true),
+                enable_video_understanding: Some(false),
+                ..Default::default()
+            }),
+            xai::code_execution(),
+            xai::file_search(FileSearchOptions {
+                vector_store_ids: vec!["col_1".into(), "col_2".into()],
+                max_num_results: Some(5),
+            }),
+            ToolDefinition::new("lookup", "Lookup", json!({ "type": "object" })),
+        ]);
+
+        let expected = json!([
+            {
+                "type": "web_search",
+                "allowed_domains": ["x.ai"],
+                "enable_image_search": true,
+                "enable_image_understanding": true,
+            },
+            {
+                "type": "x_search",
+                "allowed_x_handles": ["xai"],
+                "from_date": "2026-01-01",
+                "to_date": "2026-12-28",
+                "enable_image_understanding": true,
+                "enable_video_understanding": false,
+            },
+            { "type": "code_interpreter" },
+            { "type": "file_search", "vector_store_ids": ["col_1", "col_2"], "max_num_results": 5 },
+            { "type": "function", "name": "lookup", "description": "Lookup", "parameters": { "type": "object" }, "strict": false },
+        ]);
+
+        let body = XaiResponsesProtocol.encode_request(&req).unwrap();
+        assert_eq!(body.get("tools"), Some(&expected));
+        // Compaction uses `lower_tools_with_adapter` and must lower hosted tools identically.
+        let compacted = open_responses::lower_tools_with_adapter(&req, &XaiAdapter).unwrap();
+        assert_eq!(Value::Array(compacted), expected);
+
+        let excluded = XaiResponsesProtocol
+            .encode_request(&Request::prompt(model.clone(), "Search").tools([
+                xai::web_search(WebSearchOptions {
+                    excluded_domains: Some(vec!["example.com".into()]),
+                    ..Default::default()
+                }),
+                xai::x_search(XSearchOptions {
+                    excluded_x_handles: Some(vec!["spam".into()]),
+                    ..Default::default()
+                }),
+            ]))
+            .unwrap();
+        assert_eq!(
+            excluded.get("tools"),
+            Some(&json!([
+                { "type": "web_search", "excluded_domains": ["example.com"] },
+                { "type": "x_search", "excluded_x_handles": ["spam"] },
+            ]))
+        );
+
+        let defaults = XaiResponsesProtocol
+            .encode_request(&Request::prompt(model.clone(), "Search").tools([
+                xai::web_search(WebSearchOptions::default()),
+                xai::x_search(XSearchOptions::default()),
+                xai::file_search(FileSearchOptions {
+                    vector_store_ids: vec!["col_1".into()],
+                    ..Default::default()
+                }),
+            ]))
+            .unwrap();
+        assert_eq!(
+            defaults.get("tools"),
+            Some(&json!([
+                { "type": "web_search" },
+                { "type": "x_search" },
+                { "type": "file_search", "vector_store_ids": ["col_1"] },
+            ]))
+        );
+
+        for bad in [
+            ToolDefinition::hosted(
+                "foreign",
+                "Foreign",
+                "other",
+                json!({ "type": "web_search" }),
+            ),
+            ToolDefinition::hosted(
+                "unknown",
+                "Unknown",
+                "xai",
+                json!({ "type": "unknown_tool" }),
+            ),
+            xai::file_search(FileSearchOptions {
+                vector_store_ids: vec!["col_1".into()],
+                max_num_results: Some(0),
+            }),
+        ] {
+            let err = XaiResponsesProtocol
+                .encode_request(&Request::prompt(model.clone(), "Hi").tools([bad]))
+                .unwrap_err();
+            assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+        }
+    }
+
+    #[tokio::test]
+    async fn decodes_and_replays_hosted_tools_including_custom_x_search() {
+        use crate::FinishReason;
+        use crate::providers::xai::Xai;
+        use crate::schema::messages::Message;
+
+        let model = Xai::from_env().model("grok-4.6");
+        let x_item = json!({
+            "type": "custom_tool_call",
+            "id": "ctc_1",
+            "call_id": "xs_call_1",
+            "name": "x_keyword_search",
+            "input": "{\"query\":\"from:xai\"}",
+            "status": "completed",
+        });
+        let ws_item = json!({
+            "type": "web_search_call",
+            "id": "ws_1",
+            "status": "completed",
+            "action": { "type": "search", "query": "x" },
+        });
+        let ci_item = json!({
+            "type": "code_interpreter_call",
+            "id": "ci_1",
+            "status": "completed",
+            "code": "print(2)",
+            "outputs": [{ "type": "logs", "logs": "2" }],
+        });
+        let fs_item = json!({
+            "type": "file_search_call",
+            "id": "fs_1",
+            "status": "completed",
+            "queries": ["q"],
+            "results": [{ "file_id": "f1", "filename": "a.txt", "score": 0.9, "text": "hi" }],
+        });
+
+        let frames = [
+            json!({
+                "type": "response.output_item.added",
+                "output_index": 0,
+                "item": {
+                    "type": "custom_tool_call",
+                    "id": "ctc_1",
+                    "call_id": "xs_call_1",
+                    "name": "x_keyword_search",
+                    "input": "",
+                    "status": "in_progress",
+                },
+            }),
+            json!({
+                "type": "response.custom_tool_call_input.delta",
+                "output_index": 0,
+                "item_id": "ctc_1",
+                "delta": "{\"query\":\"from:xai\"}",
+            }),
+            json!({
+                "type": "response.custom_tool_call_input.done",
+                "output_index": 0,
+                "item_id": "ctc_1",
+                "input": "{\"query\":\"from:xai\"}",
+            }),
+            json!({ "type": "response.output_item.done", "output_index": 0, "item": x_item }),
+            json!({ "type": "response.output_item.done", "output_index": 1, "item": ws_item }),
+            json!({ "type": "response.output_item.done", "output_index": 2, "item": ci_item }),
+            json!({ "type": "response.output_item.done", "output_index": 3, "item": fs_item }),
+            json!({
+                "type": "response.completed",
+                "response": { "id": "resp_1", "output": [x_item, ws_item, ci_item, fs_item] },
+            }),
+        ];
+        let payload: String = frames.iter().map(|f| format!("data: {f}\n\n")).collect();
+        let req = Request::prompt(model.clone(), "Go");
+        let resp = ExecutedResponse {
+            url: "https://api.x.ai/v1/responses".to_owned(),
+            status: 200,
+            headers: BTreeMap::new(),
+            body: Box::pin(futures_util::stream::iter(vec![Ok(bytes::Bytes::from(
+                payload,
+            ))])),
+        };
+
+        let collected = XaiResponsesProtocol
+            .decode_stream(&req, resp)
+            .collect_response()
+            .await
+            .unwrap();
+        assert_eq!(collected.finish.reason, FinishReason::Stop);
+        let calls: Vec<_> = collected
+            .message
+            .tool_calls()
+            .into_iter()
+            .map(|c| {
+                (
+                    c.id.as_str(),
+                    c.name.as_str(),
+                    c.provider_executed,
+                    &c.input,
+                )
+            })
+            .collect();
+        assert_eq!(calls.len(), 4);
+        assert_eq!(
+            (calls[0].0, calls[0].1, calls[0].2, calls[0].3),
+            (
+                "ctc_1",
+                "x_search",
+                Some(true),
+                &json!({ "name": "x_keyword_search", "input": "{\"query\":\"from:xai\"}" })
+            )
+        );
+        assert_eq!(
+            (calls[1].0, calls[1].1, calls[1].2),
+            ("ws_1", "web_search", Some(true))
+        );
+        assert_eq!(
+            (calls[2].0, calls[2].1, calls[2].2),
+            ("ci_1", "code_interpreter", Some(true))
+        );
+        assert_eq!(
+            (calls[3].0, calls[3].1, calls[3].2),
+            ("fs_1", "file_search", Some(true))
+        );
+
+        let next = Request::messages(
+            model,
+            vec![
+                Message::user("Go"),
+                Message::Assistant(collected.message),
+                Message::user("Next"),
+            ],
+        );
+        let encoded = XaiResponsesProtocol.encode_request(&next).unwrap();
+        assert_eq!(
+            encoded.get("input"),
+            Some(&json!([
+                { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "Go" }] },
+                x_item,
+                ws_item,
+                ci_item,
+                fs_item,
+                { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "Next" }] },
+            ]))
+        );
     }
 }

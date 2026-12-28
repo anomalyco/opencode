@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer, Stream } from "effect"
-import { AI, ai, StreamEvent, Message } from "../../src/effect.js"
+import { AI, ai, Message, ToolDefinition } from "../../src/effect.js"
 import { XAI } from "../../src/providers/xai.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
 import { OpenAIResponses } from "../../src/protocols/openai-responses.js"
@@ -295,6 +295,191 @@ describe("xAI Responses route", () => {
         ],
       })
       expect(JSON.parse(unstored.message).previous_response_id).toBeUndefined()
+    }),
+  )
+
+  it.effect("lowers xAI hosted tools alongside function tools", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          prompt: "Search",
+          tools: [
+            XAI.webSearch({
+              allowedDomains: ["x.ai"],
+              enableImageSearch: true,
+              enableImageUnderstanding: true,
+            }),
+            XAI.xSearch({
+              allowedXHandles: ["xai"],
+              fromDate: "2026-01-01",
+              toDate: "2026-12-28",
+              enableImageUnderstanding: true,
+              enableVideoUnderstanding: false,
+            }),
+            XAI.codeExecution(),
+            XAI.fileSearch({ vectorStoreIds: ["col_1", "col_2"], maxNumResults: 5 }),
+            ToolDefinition.make({ name: "lookup", description: "Lookup", inputSchema: { type: "object" } }),
+          ],
+        }),
+      )
+
+      expect(JSON.parse(JSON.stringify(prepared.body.tools))).toEqual([
+        {
+          type: "web_search",
+          allowed_domains: ["x.ai"],
+          enable_image_search: true,
+          enable_image_understanding: true,
+        },
+        {
+          type: "x_search",
+          allowed_x_handles: ["xai"],
+          from_date: "2026-01-01",
+          to_date: "2026-12-28",
+          enable_image_understanding: true,
+          enable_video_understanding: false,
+        },
+        { type: "code_interpreter" },
+        { type: "file_search", vector_store_ids: ["col_1", "col_2"], max_num_results: 5 },
+        { type: "function", name: "lookup", description: "Lookup", parameters: { type: "object" }, strict: false },
+      ])
+
+      const excluded = yield* compileRequest(
+        ai.request({
+          model,
+          prompt: "Search",
+          tools: [XAI.webSearch({ excludedDomains: ["example.com"] }), XAI.xSearch({ excludedXHandles: ["spam"] })],
+        }),
+      )
+      expect(JSON.parse(JSON.stringify(excluded.body.tools))).toEqual([
+        { type: "web_search", excluded_domains: ["example.com"] },
+        { type: "x_search", excluded_x_handles: ["spam"] },
+      ])
+
+      const defaults = yield* compileRequest(
+        ai.request({
+          model,
+          prompt: "Search",
+          tools: [XAI.webSearch(), XAI.xSearch(), XAI.fileSearch({ vectorStoreIds: ["col_1"] })],
+        }),
+      )
+      expect(JSON.parse(JSON.stringify(defaults.body.tools))).toEqual([
+        { type: "web_search" },
+        { type: "x_search" },
+        { type: "file_search", vector_store_ids: ["col_1"] },
+      ])
+    }),
+  )
+
+  it.effect("rejects unsupported or invalid native tools", () =>
+    Effect.gen(function* () {
+      for (const tool of [
+        ToolDefinition.make({
+          name: "foreign",
+          description: "Foreign",
+          inputSchema: {},
+          native: { other: { type: "web_search" } },
+        }),
+        ToolDefinition.make({
+          name: "unknown",
+          description: "Unknown",
+          inputSchema: {},
+          native: { xai: { type: "unknown_tool" } },
+        }),
+        XAI.fileSearch({ vectorStoreIds: ["col_1"], maxNumResults: 0 }),
+      ]) {
+        const error = yield* compileRequest(ai.request({ model, prompt: "Hello", tools: [tool] })).pipe(Effect.flip)
+        expect(error.reason._tag).toBe("InvalidRequest")
+      }
+    }),
+  )
+
+  it.effect("decodes and replays xAI hosted tool calls including custom_tool_call x_search", () =>
+    Effect.gen(function* () {
+      const xItem = {
+        type: "custom_tool_call",
+        id: "ctc_1",
+        call_id: "xs_call_1",
+        name: "x_keyword_search",
+        input: '{"query":"from:xai"}',
+        status: "completed",
+      }
+      const wsItem = {
+        type: "web_search_call",
+        id: "ws_1",
+        status: "completed",
+        action: { type: "search", query: "x" },
+      }
+      const ciItem = {
+        type: "code_interpreter_call",
+        id: "ci_1",
+        status: "completed",
+        code: "print(2)",
+        outputs: [{ type: "logs", logs: "2" }],
+      }
+      const fsItem = {
+        type: "file_search_call",
+        id: "fs_1",
+        status: "completed",
+        queries: ["q"],
+        results: [{ file_id: "f1", filename: "a.txt", score: 0.9, text: "hi" }],
+      }
+      const response = yield* generateResponse(ai.request({ model, prompt: "Go" })).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              {
+                type: "response.output_item.added",
+                output_index: 0,
+                item: { ...xItem, input: "", status: "in_progress" },
+              },
+              {
+                type: "response.custom_tool_call_input.delta",
+                output_index: 0,
+                item_id: "ctc_1",
+                delta: xItem.input,
+              },
+              {
+                type: "response.custom_tool_call_input.done",
+                output_index: 0,
+                item_id: "ctc_1",
+                input: xItem.input,
+              },
+              { type: "response.output_item.done", output_index: 0, item: xItem },
+              { type: "response.output_item.done", output_index: 1, item: wsItem },
+              { type: "response.output_item.done", output_index: 2, item: ciItem },
+              { type: "response.output_item.done", output_index: 3, item: fsItem },
+              { type: "response.completed", response: { id: "response_1", output: [xItem, wsItem, ciItem, fsItem] } },
+            ),
+          ),
+        ),
+      )
+
+      expect(response.finish.reason).toBe("stop")
+      expect(response.events.some((e) => e.type === "tool-input-start" || e.type === "tool-input-delta")).toBe(false)
+      expect(response.toolCalls).toMatchObject([
+        {
+          id: "ctc_1",
+          name: "x_search",
+          input: { name: "x_keyword_search", input: '{"query":"from:xai"}' },
+          providerExecuted: true,
+        },
+        { id: "ws_1", name: "web_search", input: { type: "search", query: "x" }, providerExecuted: true },
+        { id: "ci_1", name: "code_interpreter", input: { code: "print(2)" }, providerExecuted: true },
+        { id: "fs_1", name: "file_search", input: { queries: ["q"] }, providerExecuted: true },
+      ])
+
+      const next = yield* compileRequest(
+        ai.request({ model, messages: [Message.user("Go"), response.message, Message.user("Next")] }),
+      )
+      expect(next.body.input).toEqual([
+        { type: "message", role: "user", content: [{ type: "input_text", text: "Go" }] },
+        xItem,
+        wsItem,
+        ciItem,
+        fsItem,
+        { type: "message", role: "user", content: [{ type: "input_text", text: "Next" }] },
+      ])
     }),
   )
 

@@ -135,6 +135,10 @@ pub trait ProviderAdapter: Send + Sync {
         NAME
     }
 
+    fn lower_native_tool(&self, _tool: &ToolDefinition) -> Option<Result<Value>> {
+        None
+    }
+
     fn lower_media(&self, _part: &MediaPart, _request: &Request) -> Option<Value> {
         None
     }
@@ -145,6 +149,14 @@ pub trait ProviderAdapter: Send + Sync {
 
     fn hosted_tool_def(&self, item_type: &str) -> Option<HostedToolDef> {
         common_hosted_tool(item_type)
+    }
+
+    fn hosted_tool_for_item(
+        &self,
+        item_type: &str,
+        _item: &Map<String, Value>,
+    ) -> Option<HostedToolDef> {
+        self.hosted_tool_def(item_type)
     }
 
     fn hosted_tool_result(
@@ -410,7 +422,7 @@ pub fn encode_request_with_adapter(
     request: &Request,
     adapter: &dyn ProviderAdapter,
 ) -> Result<Map<String, Value>> {
-    encode_request_inner(request, adapter, &|_| None)
+    encode_request_inner(request, adapter, &|tool| adapter.lower_native_tool(tool))
 }
 
 #[cfg(any(feature = "alibaba", feature = "meta"))]
@@ -418,7 +430,9 @@ pub(crate) fn encode_request_with_dialect(
     request: &Request,
     dialect: &dyn DialectAdapter,
 ) -> Result<Map<String, Value>> {
-    encode_request_inner(request, dialect, &|tool| dialect.lower_native_tool(tool))
+    encode_request_inner(request, dialect, &|tool| {
+        DialectAdapter::lower_native_tool(dialect, tool)
+    })
 }
 
 /// Lower a request's system prompt and message history into Open Responses `input` items.
@@ -456,7 +470,11 @@ pub(crate) fn lower_tools_with_adapter(
     let custom = openai_freeform::tools(request);
     definitions
         .iter()
-        .map(|def| lower_tool(def, adapter, custom.get(&def.name), &|_| None))
+        .map(|def| {
+            lower_tool(def, adapter, custom.get(&def.name), &|tool| {
+                adapter.lower_native_tool(tool)
+            })
+        })
         .collect()
 }
 
@@ -2029,6 +2047,9 @@ impl ParserState {
                 );
             }
             "function_call" | "custom_tool_call" => {
+                if self.hosted_tool(item_type, item).is_some() {
+                    return;
+                }
                 let Some(call_id) = item.get("call_id").and_then(Value::as_str) else {
                     return;
                 };
@@ -2293,6 +2314,21 @@ impl ParserState {
         events.push(call_ev);
     }
 
+    fn hosted_tool(&self, item_type: &str, item: &Map<String, Value>) -> Option<HostedToolDef> {
+        if !self.adapter.handle_hosted_tools() {
+            return None;
+        }
+        if item_type == "custom_tool_call"
+            && item
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| self.custom_tools.contains_key(name))
+        {
+            return None;
+        }
+        self.adapter.hosted_tool_for_item(item_type, item)
+    }
+
     fn on_output_item_done(
         &mut self,
         item: &Map<String, Value>,
@@ -2303,9 +2339,7 @@ impl ParserState {
             return Ok(());
         };
 
-        if self.adapter.handle_hosted_tools()
-            && let Some(def) = self.adapter.hosted_tool_def(item_type)
-        {
+        if let Some(def) = self.hosted_tool(item_type, item) {
             let mut inner = Map::new();
             inner.insert("itemId".into(), Value::String(item_id.to_owned()));
             let native = Some(self.meta(inner));
