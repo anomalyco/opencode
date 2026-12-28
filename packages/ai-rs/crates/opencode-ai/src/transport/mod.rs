@@ -206,6 +206,12 @@ pub struct HttpRequest {
     pub body: Option<Bytes>,
     /// Whether the transport follows redirects or returns them to the caller.
     pub redirect: RedirectMode,
+    /// True when `content-encoding` was set by [`Self::apply_encoding`] rather than a caller.
+    #[cfg_attr(
+        not(any(test, feature = "google", proto_anthropic_messages)),
+        allow(dead_code)
+    )]
+    pub(crate) auto_content_encoding: bool,
 }
 
 impl HttpRequest {
@@ -217,13 +223,32 @@ impl HttpRequest {
             headers: BTreeMap::new(),
             body: None,
             redirect: RedirectMode::Follow,
+            auto_content_encoding: false,
         }
     }
 
     /// Set set header.
     pub fn set_header(&mut self, name: impl Into<String>, value: impl Into<String>) {
-        self.headers
-            .insert(name.into().to_ascii_lowercase(), value.into());
+        let name = name.into().to_ascii_lowercase();
+        if name == "content-encoding" {
+            self.auto_content_encoding = false;
+        }
+        self.headers.insert(name, value.into());
+    }
+
+    /// Replace the body of a JSON request and re-apply `encoding`, dropping any `content-encoding`
+    /// previously added by [`Self::apply_encoding`] while preserving caller-supplied headers.
+    #[cfg(any(test, feature = "google", proto_anthropic_messages))]
+    pub(crate) fn replace_json_body(
+        &mut self,
+        bytes: impl Into<Bytes>,
+        encoding: Option<RequestEncoding>,
+    ) -> Result<()> {
+        self.body = Some(bytes.into());
+        if std::mem::take(&mut self.auto_content_encoding) {
+            self.headers.remove("content-encoding");
+        }
+        self.apply_encoding(encoding)
     }
 
     /// Compress a non-empty JSON `POST` body according to `encoding` and set `content-encoding`.
@@ -300,6 +325,7 @@ impl HttpRequest {
 
         self.body = Some(Bytes::from(compressed));
         self.set_header("content-encoding", header);
+        self.auto_content_encoding = true;
         Ok(())
     }
 }

@@ -1,5 +1,6 @@
 //! Pure protocol helpers shared across all wire API implementations.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 #[cfg(feature = "google")]
 use std::hash::{BuildHasher, Hasher};
@@ -11,7 +12,7 @@ use serde_json::Number;
 use serde_json::{Map, Value};
 
 use crate::error::{AiError, Result};
-use crate::protocols::prepare::{fold_tools, tools_update, withdrawn_tools};
+use crate::protocols::prepare::{fold_tools, has_duplicate_sibling, tools_update, withdrawn_tools};
 #[cfg(any(test, any_language_protocol))]
 use crate::schema::events::{StreamEvent, ToolCallEvent, ToolInputErrorEvent};
 use crate::schema::finish::FinishReason;
@@ -98,7 +99,10 @@ pub fn flatten_tools(entries: &[ToolEntry]) -> Vec<ToolDefinition> {
 /// The request as a protocol without native namespaces sees it: tools, tool updates, past calls
 /// and results, and a forced choice all use flattened names (mirrors `flattenRequest` in
 /// `packages/ai/src/protocols/shared.ts`).
-pub(crate) fn flatten_request(request: &Request) -> Request {
+pub(crate) fn flatten_request(request: &Request) -> Cow<'_, Request> {
+    if !needs_flattening(request) {
+        return Cow::Borrowed(request);
+    }
     let all: Vec<ToolEntry> = request
         .tools
         .iter()
@@ -156,7 +160,62 @@ pub(crate) fn flatten_request(request: &Request) -> Request {
         .map(ToolEntry::from)
         .collect();
     out.tool_choice = flatten_tool_choice(out.tool_choice, &all, &declared);
-    out
+    Cow::Owned(out)
+}
+
+fn needs_flattening(request: &Request) -> bool {
+    let has_namespace = |entries: &[ToolEntry]| {
+        entries
+            .iter()
+            .any(|entry| matches!(entry, ToolEntry::Namespace(_)))
+    };
+    if has_namespace(&request.tools) || has_duplicate_sibling(&request.tools) {
+        return true;
+    }
+    let is_declared = |name: &str| {
+        request
+            .tools
+            .iter()
+            .chain(
+                request
+                    .messages
+                    .iter()
+                    .filter_map(tools_update)
+                    .flat_map(|changes| changes.add.iter()),
+            )
+            .any(|entry| matches!(entry, ToolEntry::Tool(def) if def.name == name))
+    };
+    let name_changes = |name: &str, namespace: Option<&str>| {
+        if namespace.is_some() {
+            return true;
+        }
+        let clean = !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        !clean && !is_declared(name)
+    };
+    request.messages.iter().any(|message| match message {
+        Message::System(sys) => sys.tools.as_ref().is_some_and(|changes| {
+            !changes.remove.is_empty()
+                || has_namespace(&changes.add)
+                || has_duplicate_sibling(&changes.add)
+        }),
+        Message::Assistant(assistant) => assistant.content.iter().any(|part| match part {
+            AssistantContentPart::ToolCall(call) => {
+                name_changes(&call.name, call.namespace.as_deref())
+            }
+            AssistantContentPart::ToolResult(result) => {
+                name_changes(&result.name, result.namespace.as_deref())
+            }
+            _ => false,
+        }),
+        Message::Tool(tool_msg) => tool_msg
+            .content
+            .iter()
+            .any(|part| name_changes(&part.name, part.namespace.as_deref())),
+        Message::User(_) => false,
+    })
 }
 
 // A forced choice names a namespaced tool by its path (`crm.lookup`); point it at the flattened
@@ -1705,8 +1764,54 @@ mod flatten_tools_tests {
         );
 
         // An unknown dotted choice is left untouched, not rewritten to `foo_bar`.
-        let unknown = super::flatten_request(&req.tool_choice(ToolChoice::tool("foo.bar")));
+        let req = req.tool_choice(ToolChoice::tool("foo.bar"));
+        let unknown = super::flatten_request(&req);
         assert_eq!(unknown.tool_choice, Some(ToolChoice::tool("foo.bar")));
+    }
+
+    #[test]
+    fn flatten_request_borrows_plain_request() {
+        use std::borrow::Cow;
+
+        use crate::api::Api;
+        use crate::provider::Provider;
+        use crate::schema::messages::{
+            AssistantContentPart, AssistantMessage, Message, ToolCallPart, ToolResultPart,
+        };
+        use crate::schema::request::Request;
+        use crate::schema::tools::{ToolChoice, ToolResultValue};
+
+        let model = Provider::builder("stub")
+            .api(Api::custom_language("stub", |_| unreachable!()))
+            .build()
+            .unwrap()
+            .try_model("m")
+            .unwrap();
+        let plain_req = Request::messages(
+            model,
+            vec![
+                Message::user("hi"),
+                Message::assistant(AssistantMessage::new(vec![AssistantContentPart::ToolCall(
+                    ToolCallPart::new("c1", "lookup_user", serde_json::json!({})),
+                )])),
+                Message::tool(ToolResultPart::new(
+                    "c1",
+                    "lookup_user",
+                    ToolResultValue::text("ok"),
+                )),
+            ],
+        )
+        .tools([ToolDefinition::new(
+            "lookup_user",
+            "lookup",
+            serde_json::json!({}),
+        )])
+        .tool_choice(ToolChoice::tool("lookup_user"));
+
+        assert!(matches!(
+            super::flatten_request(&plain_req),
+            Cow::Borrowed(_)
+        ));
     }
 
     #[test]

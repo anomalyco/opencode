@@ -285,7 +285,11 @@ impl Client {
                     resolved.model.provider(),
                     resolved.model.api().name()
                 );
-                let stream = require_terminal_event(custom(flatten_request(&resolved))?, route);
+                let flat = match flatten_request(&resolved) {
+                    std::borrow::Cow::Borrowed(_) => resolved,
+                    std::borrow::Cow::Owned(flat) => flat,
+                };
+                let stream = require_terminal_event(custom(flat)?, route);
                 Ok(price_stream(stream, pricing))
             }
             ApiImpl::Language(protocol) => {

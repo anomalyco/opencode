@@ -8,7 +8,6 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use bytes::Bytes;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -642,17 +641,8 @@ pub(crate) fn execute_interactions_stream(
                         ))
                     })?;
                     let mut next_http = drv.compiled.http_request.clone();
-                    next_http.body = Some(Bytes::from(bytes));
                     let merged_http = drv.request.model.http().merge(&drv.request.http);
-                    if !merged_http
-                        .headers
-                        .keys()
-                        .chain(drv.request.model.headers().keys())
-                        .any(|k| k.eq_ignore_ascii_case("content-encoding"))
-                    {
-                        next_http.headers.remove("content-encoding");
-                    }
-                    next_http.apply_encoding(merged_http.encoding)?;
+                    next_http.replace_json_body(bytes, merged_http.encoding)?;
                     apply_request_auth(&drv.request, &merged_http, &mut next_http).await?;
                     drv.request
                         .model
