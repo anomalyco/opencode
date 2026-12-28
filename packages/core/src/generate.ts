@@ -200,7 +200,15 @@ export const text = Effect.fn("Generate.text")(function* (
   },
 ) {
   const choice = model.model.capabilities?.tools?.choice
-  const forceTool = input.output !== undefined && (choice === undefined || choice.includes("tool"))
+  // Only `respond` is declared, so `required` still forces it when named `tool` choice is unsupported.
+  const forcedChoice =
+    input.output === undefined
+      ? undefined
+      : choice === undefined || choice.includes("tool")
+        ? ({ type: "tool", name: OUTPUT_TOOL } as const)
+        : choice.includes("required")
+          ? ({ type: "required" } as const)
+          : undefined
   const base = ai.request({
     model: model.model,
     prompt: input.prompt,
@@ -219,15 +227,15 @@ export const text = Effect.fn("Generate.text")(function* (
               inputSchema: input.output,
             },
           ],
-    toolChoice: forceTool ? { type: "tool", name: OUTPUT_TOOL } : undefined,
+    toolChoice: forcedChoice,
   })
-  const initial = input.output !== undefined && !forceTool ? withAutoToolChoice(base) : base
+  const initial = input.output !== undefined && forcedChoice === undefined ? withAutoToolChoice(base) : base
   const prepared = input.prepare ? yield* input.prepare(initial) : { request: initial, options: {} }
   const send = (request: LLMRequest) => llm.generate(request, prepared.options).pipe(ModelRetry.retryOneShot)
   const response = yield* send(prepared.request).pipe(
-    // Some providers reject named tool_choice (#45953). Offer just the output tool and ask for it explicitly.
+    // Some providers reject forced tool_choice (#45953). Offer just the output tool and ask for it explicitly.
     Effect.catchIf(
-      (error) => forceTool && isToolChoiceRejected(error),
+      (error) => forcedChoice !== undefined && isToolChoiceRejected(error),
       () => send(withAutoToolChoice(prepared.request)),
     ),
   )

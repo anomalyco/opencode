@@ -5758,6 +5758,16 @@ ModelToolUpdate {
 }
 
 literal_enum! {
+/// `Model.ToolChoice`
+ModelToolChoice {
+    Auto => "auto",
+    None => "none",
+    Required => "required",
+    Tool => "tool",
+}
+}
+
+literal_enum! {
 /// `Model.MediaInput`
 ModelMediaInput {
     Assets => "assets",
@@ -5794,6 +5804,8 @@ pub struct ModelCompatibility {
     pub supports_system_updates: Option<bool>,
     #[serde(rename = "supportsToolUpdates", default, skip_serializing_if = "Option::is_none")]
     pub supports_tool_updates: Option<Vec<ModelToolUpdate>>,
+    #[serde(rename = "toolChoice", default, skip_serializing_if = "Option::is_none")]
+    pub tool_choice: Option<Vec<ModelToolChoice>>,
     #[serde(rename = "mediaInput", default, skip_serializing_if = "Option::is_none")]
     pub media_input: Option<ModelMediaInput>,
 }

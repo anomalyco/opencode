@@ -309,11 +309,12 @@ function overlayFields(
     if (config.modelID !== undefined) model.modelID = config.modelID
     if (config.releaseDate !== undefined) model.time = { released: Date.parse(config.releaseDate) }
     if (config.compatibility !== undefined) {
-      const { supportsToolUpdates, ...rest } = config.compatibility
+      const { supportsToolUpdates, toolChoice, ...rest } = config.compatibility
       model.compatibility = {
         ...model.compatibility,
         ...rest,
         ...(supportsToolUpdates === undefined ? {} : { supportsToolUpdates: [...supportsToolUpdates] }),
+        ...(toolChoice === undefined ? {} : { toolChoice: [...toolChoice] }),
       }
     }
     if (config.package !== undefined) model.package = config.package

@@ -1,7 +1,7 @@
 import { Cause, Clock, Context, Duration, Effect, Layer, Option, Result, Schedule, Schema, Semaphore } from "effect"
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { ConfigProvider } from "@opencode/schema/config/provider"
-import { MaxTokensField, MediaInput, ToolUpdate } from "@opencode/schema/model-compatibility"
+import { MaxTokensField, MediaInput, ToolChoice, ToolUpdate } from "@opencode/schema/model-compatibility"
 import { ModelsDev } from "@opencode/schema/models-dev"
 import { Money } from "@opencode/schema/money"
 import { FreeformFormat } from "@opencode/schema/tool"
@@ -81,6 +81,7 @@ const SourceApi = Schema.Struct({
       // Format names this version doesn't know are skipped when the route is built.
       tools: Schema.optional(
         Schema.Struct({
+          choice: Schema.optional(Schema.Array(Schema.String)),
           freeform: Schema.optional(Schema.Array(Schema.String)),
           // Unknown strings and legacy boolean forms are ignored when building the route.
           updates: Schema.optional(Schema.Unknown),
@@ -175,6 +176,7 @@ const decodeContext = Schema.decodeUnknownOption(ContextCondition)
 const decodeMaxTokensField = Schema.decodeUnknownOption(MaxTokensField)
 const decodeMediaInput = Schema.decodeUnknownOption(MediaInput)
 const knownFreeformFormat = Schema.is(FreeformFormat)
+const knownToolChoice = Schema.is(ToolChoice)
 const knownToolUpdate = Schema.is(ToolUpdate)
 const decodeStatus = Schema.decodeUnknownOption(Schema.Literals(["alpha", "beta", "deprecated"]))
 
@@ -515,6 +517,7 @@ function routeCompatibility(api: SourceApi): Route["compatibility"] {
   const mediaInput = Option.getOrUndefined(decodeMediaInput(api.compatibility?.media_input))
   const rawToolUpdates = api.capabilities?.tools?.updates
   const supportsToolUpdates = Array.isArray(rawToolUpdates) ? [...new Set(rawToolUpdates.filter(knownToolUpdate))] : []
+  const toolChoice = [...new Set((api.capabilities?.tools?.choice ?? []).filter(knownToolChoice))]
   const compatibility = {
     ...(api.compatibility?.reasoning_field ? { reasoningField: api.compatibility.reasoning_field } : {}),
     ...(maxTokensField ? { maxTokensField } : {}),
@@ -524,6 +527,7 @@ function routeCompatibility(api: SourceApi): Route["compatibility"] {
     ...(api.capabilities?.effort_updates === true ? { supportsEffortUpdates: true } : {}),
     ...(api.capabilities?.system_updates === true ? { supportsSystemUpdates: true } : {}),
     ...(supportsToolUpdates.length > 0 ? { supportsToolUpdates } : {}),
+    ...(toolChoice.length > 0 ? { toolChoice } : {}),
   }
   return Object.keys(compatibility).length > 0 ? compatibility : undefined
 }

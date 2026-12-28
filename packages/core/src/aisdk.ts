@@ -327,10 +327,13 @@ function modelFromLanguage(info: RuntimeInfo, entry: LanguageEntry) {
       native: entry.projected.settings,
     },
   })
+  const capabilities = {
+    ...(info.capabilities.temperature === undefined ? {} : { temperature: info.capabilities.temperature }),
+    ...(info.compatibility?.toolChoice === undefined ? {} : { tools: { choice: info.compatibility.toolChoice } }),
+  }
   return AISDKProvider.make(providerID, api).model(modelID, {
     compatibility: info.compatibility,
-    capabilities:
-      info.capabilities.temperature === undefined ? undefined : { temperature: info.capabilities.temperature },
+    capabilities: Object.keys(capabilities).length === 0 ? undefined : capabilities,
   })
 }
 

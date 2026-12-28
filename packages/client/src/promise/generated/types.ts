@@ -252,6 +252,8 @@ export type ModelCacheFormat = "anthropic" | "alibaba"
 
 export type ModelToolUpdate = "add" | "remove" | "replace"
 
+export type ModelToolChoice = "auto" | "none" | "required" | "tool"
+
 export type ModelMediaInput = "assets" | "state" | "root"
 
 export type ModelRealtimeAuth = "ephemeral" | "none" | "direct"
@@ -928,6 +930,7 @@ export type ModelCompatibility = {
   supportsEffortUpdates?: boolean
   supportsSystemUpdates?: boolean
   supportsToolUpdates?: Array<ModelToolUpdate>
+  toolChoice?: Array<ModelToolChoice>
   mediaInput?: ModelMediaInput
 }
 

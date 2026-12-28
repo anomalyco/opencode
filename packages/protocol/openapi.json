@@ -26598,6 +26598,12 @@
               "$ref": "#/components/schemas/Model.ToolUpdate"
             }
           },
+          "toolChoice": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Model.ToolChoice"
+            }
+          },
           "mediaInput": {
             "$ref": "#/components/schemas/Model.MediaInput"
           }
@@ -26883,6 +26889,10 @@
         },
         "required": ["base", "id", "faster"],
         "additionalProperties": false
+      },
+      "Model.ToolChoice": {
+        "type": "string",
+        "enum": ["auto", "none", "required", "tool"]
       },
       "Model.ToolUpdate": {
         "type": "string",

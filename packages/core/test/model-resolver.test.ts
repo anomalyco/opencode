@@ -59,7 +59,7 @@ interface RequestOptions {
 }
 
 function model(packageName: string | undefined, options: RequestOptions = {}) {
-  const { supportsToolUpdates, ...compatibility } = options.compatibility ?? {}
+  const { supportsToolUpdates, toolChoice, ...compatibility } = options.compatibility ?? {}
   const info: Model.MutableInfo = {
     id: ID.make("test-model"),
     modelID: ID.make(options.modelID ?? "api-test-model"),
@@ -71,6 +71,7 @@ function model(packageName: string | undefined, options: RequestOptions = {}) {
       ? {
           ...compatibility,
           ...(supportsToolUpdates === undefined ? {} : { supportsToolUpdates: [...supportsToolUpdates] }),
+          ...(toolChoice === undefined ? {} : { toolChoice: [...toolChoice] }),
         }
       : undefined,
     package: packageName,
