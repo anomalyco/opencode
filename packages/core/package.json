@@ -90,6 +90,11 @@
       "workerd": "./src/machine/x25519.workerd.ts",
       "default": "./src/machine/x25519.ts"
     },
+    "#blob-image-codec": {
+      "workerd": "./src/blob-image/codec.ts",
+      "bun": "./src/blob-image/codec.bun.ts",
+      "default": "./src/blob-image/codec.ts"
+    },
     "#zstd": {
       "bun": "./src/codemode/zstd.bun.ts",
       "default": "./src/codemode/zstd.ts"

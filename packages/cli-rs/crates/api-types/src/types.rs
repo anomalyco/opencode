@@ -11945,6 +11945,22 @@ pub struct ExperimentalMediaGetInput {
     pub hash: MediaHash,
 }
 
+literal_enum! {
+/// `MediaVariant`
+MediaVariant {
+    V320w => "320w",
+    V640w => "640w",
+    V1280w => "1280w",
+}
+}
+
+/// Input of `Client::experimental_media_variant`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExperimentalMediaVariantInput {
+    pub hash: MediaHash,
+    pub variant: MediaVariant,
+}
+
 string_type!(BlobListCursor, "`Blob.ListCursor`");
 
 /// Input of `Client::experimental_blob_list`.
@@ -15762,6 +15778,28 @@ pub struct PtyFeatureUnsupportedError {
 
 impl crate::TaggedError for PtyFeatureUnsupportedError {
     const TAG: &'static str = "PtyFeatureUnsupportedError";
+}
+
+literal_enum! {
+MediaVariantUnavailableErrorReason {
+    OriginalSmaller => "original_smaller",
+    TooLarge => "too_large",
+    Undecodable => "undecodable",
+    Unsupported => "unsupported",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MediaVariantUnavailableError {
+    #[serde(rename = "_tag")]
+    pub tag: String,
+    pub message: String,
+    pub reason: MediaVariantUnavailableErrorReason,
+    pub bytes: i64,
+}
+
+impl crate::TaggedError for MediaVariantUnavailableError {
+    const TAG: &'static str = "MediaVariantUnavailableError";
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

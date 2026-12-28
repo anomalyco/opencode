@@ -41,7 +41,7 @@ import { makeDevice } from "./device"
 import { makeJob } from "./job"
 import { makeDeviceLink } from "./machine"
 import { makePersistentPtyHandoff } from "./persistent-pty-handoff"
-import { makeMediaGet } from "./media"
+import { makeMedia } from "./media"
 import { makePush } from "./push"
 import { makeSpace } from "./space"
 import { type Outbound, runPtySocket } from "./pty-socket"
@@ -74,7 +74,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const artifact = yield* makeArtifact
     const job = yield* makeJob
     const space = yield* makeSpace
-    const mediaGet = yield* makeMediaGet
+    const media = yield* makeMedia
     const blob = yield* makeBlob
     const automation = yield* makeAutomation
     const device = yield* makeDevice
@@ -83,7 +83,8 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const push = yield* makePush
 
     return handlers
-      .handleRaw("media.get", (ctx) => mediaGet(ctx.params.hash, ctx.request))
+      .handleRaw("media.get", (ctx) => media.get(ctx.params.hash, ctx.request))
+      .handleRaw("media.variant", (ctx) => media.variant(ctx.params, ctx.request))
       .handle("blob.list", (ctx) => blob.list(ctx.query))
       .handleRaw("blob.create", (ctx) => blob.create(ctx.query, ctx.request))
       .handle("blob.get", (ctx) => blob.get(ctx.params.blobID))
