@@ -20,6 +20,9 @@ import { CodeModeExecution, later } from "./execution.js"
 /** The session's file services, which the `Bun` global reads and writes through. */
 export type Services = FileAccess.Service | FileWrite.Service | FileMutation.Service
 
+/** Maximum bytes an in-memory Code Mode file read may return (50 MiB). */
+export const MAX_READ_BYTES = 50 * 1024 * 1024
+
 type Host = {
   readonly context: FileAccess.Invocation
   readonly access: FileAccess.Interface
@@ -125,13 +128,39 @@ const file = (handle: Handle, type: string, size: number, lastModified: number) 
   }
 }
 
+export const readTooLarge = (name: string, size?: number) => {
+  const what = size === undefined ? `more than 50 MiB from "${name}"` : `${size} bytes from "${name}"`
+  return new RangeError(
+    `Cannot read ${what} into memory (limit is 50 MiB). Use file(path).slice(startByte, endByte) to read a smaller range, or stream it with file(dest).write(file(src)) or fetch().`,
+  )
+}
+
+export const readWhole = (files: Environment.Files, absolute: string, name: string, size: number) =>
+  Effect.gen(function* () {
+    if (size > MAX_READ_BYTES) return yield* Effect.fail(readTooLarge(name, size))
+    // Cap the read itself so 0-byte pseudo-files and files growing after stat cannot exceed the limit.
+    const bytes = (yield* files.read(absolute, { offset: 0, length: MAX_READ_BYTES + 1 })).bytes
+    if (bytes.byteLength > MAX_READ_BYTES) return yield* Effect.fail(readTooLarge(name))
+    // A plain Uint8Array over the same memory: a driver may give a Buffer.
+    return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  })
+
 const read = (handle: Handle) =>
   call("open", handle.name, () =>
-    Effect.map(
-      handle.target.environment.files.read(handle.target.absolute, handle.range),
-      // A plain Uint8Array over the same memory: a driver may give a Buffer, which Bun's `bytes()` never does.
-      (result) => new Uint8Array(result.bytes.buffer, result.bytes.byteOffset, result.bytes.byteLength),
-    ),
+    Effect.gen(function* () {
+      const files = handle.target.environment.files
+      const absolute = handle.target.absolute
+      if (handle.range !== undefined) {
+        if (handle.range.length > MAX_READ_BYTES)
+          return yield* Effect.fail(readTooLarge(handle.name, handle.range.length))
+        const result = yield* files.read(absolute, handle.range)
+        // A plain Uint8Array over the same memory: a driver may give a Buffer, which Bun's `bytes()` never does.
+        return new Uint8Array(result.bytes.buffer, result.bytes.byteOffset, result.bytes.byteLength)
+      }
+      const info = yield* followed(files, absolute)
+      if (info.type === "directory") return yield* new Environment.WrongKind({ path: absolute, actual: info.type })
+      return yield* readWhole(files, absolute, handle.name, info.size)
+    }),
   )
 
 // Psychoscript copies the buffer into the program. Only shared or partial views need a copy here.
