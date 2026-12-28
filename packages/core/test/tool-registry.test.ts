@@ -703,6 +703,36 @@ describe("Tool", () => {
     }),
   )
 
+  it.effect("ignores wildcard allows when filtering explicitPermission tools in snapshot and check", () =>
+    Effect.gen(function* () {
+      const service = yield* Tool.Service
+      yield* transform(service, { publish: make() }, { explicitPermission: true })
+      const blanket = Permission.Policy.fromRules([
+        { action: "publish", resource: "*", effect: "deny" },
+        { action: "*", resource: "*", effect: "allow" },
+      ])
+      const named = Permission.Policy.override(blanket, [{ action: "publish", resource: "*", effect: "allow" }])
+      const check = (policy: Permission.Policy.Policy) =>
+        service.check({
+          code: 'return await tools.publish({ text: "hi" })',
+          tools: ["publish"],
+          bindings: {},
+          policy,
+          limits: {},
+          context: { sessionID, ...identity, progress: () => Effect.void },
+        })
+
+      expect(yield* check(blanket)).toMatchObject({ ok: false, error: { kind: "UnknownTool" } })
+      expect(yield* check(named)).toMatchObject({ ok: true, value: { text: "hi" } })
+      expect((yield* service.snapshot(blanket)).codeModeCatalog?.tools.map((item) => item.name) ?? []).not.toContain(
+        "publish",
+      )
+      expect((yield* service.snapshot(named)).codeModeCatalog?.tools.map((item) => item.name) ?? []).toContain(
+        "publish",
+      )
+    }),
+  )
+
   it.effect("logs invalid tool definitions without dropping healthy tools", () => {
     const output: unknown[] = []
     const logger = Logger.map(Logger.formatStructured, (entry) => {

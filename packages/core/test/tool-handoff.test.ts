@@ -130,4 +130,33 @@ describe("HandoffTool", () => {
       expect(sent).toEqual([])
     }),
   )
+
+  it.effect("stays hidden when a deny is followed by a blanket allow", () =>
+    Effect.gen(function* () {
+      const registry = yield* Tool.Service
+      const names = (rules: Permission.Ruleset) =>
+        registry
+          .snapshot(Permission.Policy.fromRules(rules))
+          .pipe(Effect.map((snapshot) => snapshot.definitions.map((item) => item.name)))
+
+      expect(
+        yield* names([
+          { action: "handoff", resource: "*", effect: "deny" },
+          { action: "*", resource: "*", effect: "allow" },
+        ]),
+      ).not.toContain("handoff")
+      expect(
+        yield* names([
+          { action: "handoff", resource: "*", effect: "deny" },
+          { action: "handoff", resource: "*", effect: "allow" },
+        ]),
+      ).toContain("handoff")
+      expect(
+        yield* names([
+          { action: "handoff", resource: "*", effect: "deny" },
+          { action: "*", resource: "*", effect: "ask" },
+        ]),
+      ).toContain("handoff")
+    }),
+  )
 })

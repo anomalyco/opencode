@@ -77,6 +77,11 @@ export interface Options<
 > {
   readonly namespace?: string
   readonly permission?: string
+  /**
+   * When true, whole-tool filtering ignores wildcard `allow` rules like `*`, treating this tool's permission action as
+   * granted only by an `allow` rule naming it directly. The tool's executor still enforces permissions itself.
+   */
+  readonly explicitPermission?: boolean
   readonly codemode?:
     | boolean
     | {
