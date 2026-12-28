@@ -7,6 +7,7 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { isRecord } from "@opencode/util/record"
 import type { Session } from "@opencode/schema/session"
 import { extension } from "mime-types"
+import { isDeepStrictEqual } from "node:util"
 import { Bus } from "../bus.js"
 import { Flag } from "../flag.js"
 
@@ -187,7 +188,11 @@ export const layer = Layer.effect(
       .pipe(Effect.forkScoped)
     const reconcile = lock.withPermit(
       Effect.gen(function* () {
+        const previous = discovered
         discovered = yield* mcp.tools()
+        // Calls resolve the live client by name. Keep the Code Mode runtime (and warm REPLs) when
+        // a reconnect only replaced the tool objects, but remember their identities for flush.
+        if (isDeepStrictEqual(previous, discovered)) return
         yield* tools.reload()
       }),
     )

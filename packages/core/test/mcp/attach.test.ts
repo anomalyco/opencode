@@ -1,10 +1,13 @@
 import { describe, expect } from "bun:test"
 import { InMemoryTransport, type JSONRPCMessage, type Transport } from "@modelcontextprotocol/client"
+import { Session } from "@opencode/core/session"
 import { McpEvent } from "@opencode/schema/mcp-event"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
 import { Mcp } from "@opencode/core/mcp/index"
 import { Effect, Exit, Layer, Scope } from "effect"
 import { testEffect } from "../lib/effect"
+import { permissionLayer } from "../lib/permission"
+import { executeTool, toolIdentity } from "../lib/tool"
 import { INSTRUCTIONS, make } from "./fixture/server"
 import { serve } from "./fixture/http"
 import { remote, until, world, type Place } from "./harness"
@@ -31,6 +34,39 @@ const changes = (place: Place) =>
   place.published(McpEvent.ToolsChanged).filter((event) => event.data.server === "client").length
 
 describe("MCP attached clients", () => {
+  it.live("keep the Code Mode catalog across an equivalent client replacement but refresh changed tools", () =>
+    Effect.gen(function* () {
+      const place = yield* (yield* world).open({ permission: permissionLayer({ assert: () => Effect.void }) })
+      const catalog = Effect.gen(function* () {
+        yield* place.mcpTool.flush
+        return (yield* place.tools.snapshot()).codeModeCatalog
+      })
+      const first = yield* Scope.make()
+      yield* attach(place, ["same"], first)
+      const before = yield* catalog
+      expect(before).toBeDefined()
+
+      const next = yield* attach(place, ["same"])
+      yield* Scope.close(first, Exit.void)
+      expect(yield* catalog).toBe(before)
+
+      const result = yield* executeTool(place.tools, {
+        sessionID: Session.ID.make("ses_mcp_reconnect"),
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call_change",
+          name: "execute",
+          input: { code: "await tools.client.change({})" },
+        },
+      })
+      expect(result.status).toBe("completed")
+      expect(next.state.added).toContain("added_2")
+      yield* until("new client tools", names(place), (list) => list.includes("added_2"))
+      expect(yield* catalog).not.toBe(before)
+    }),
+  )
+
   it.live("stack under one name: the newest serves, and the one below takes over when it goes", () =>
     Effect.gen(function* () {
       const place = yield* (yield* world).open({})
