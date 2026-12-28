@@ -779,6 +779,7 @@ pub fn collect_input(s: &App) -> ViewInput {
         servers: SharedSlice::from(servers),
         projects,
         collapsed: nav_state.collapsed.share(),
+        show_closed: nav_state.show_closed.share(),
         subagents,
         user_sections: crate::tabs::sections::state(s)
             .doc

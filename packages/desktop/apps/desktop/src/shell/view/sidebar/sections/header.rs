@@ -114,8 +114,19 @@ fn removable_end_slot(p: &Pal, id: &str, status: Option<TabItemStatus>) -> El {
 }
 
 /// End slot for a project's group in either sort: `status`, swapped for the + on hover.
-pub(crate) fn project_end_slot(p: &Pal, status: Option<TabItemStatus>, server: ServerKey, project: model::Project) -> El {
-    action_end_slot(p, status, project_head::new_button(p, super::row::SLOT, server, project))
+pub(crate) fn project_end_slot(
+    p: &Pal,
+    status: Option<TabItemStatus>,
+    server: ServerKey,
+    project: model::Project,
+    toggle: Option<El>,
+) -> El {
+    let new = project_head::new_button(p, super::row::SLOT, server, project);
+    let action = match toggle {
+        Some(toggle) => row().gap(2.0).center_y().child(toggle).child(new),
+        None => new,
+    };
+    action_end_slot(p, status, action)
 }
 
 /// End slot that swaps `status` for `action` on hover, or lays them side-by-side when

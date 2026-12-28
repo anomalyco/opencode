@@ -12,7 +12,7 @@ use rune_kit::shell::TabItemStatus;
 use rune_theme_opencode::icons as ic;
 
 use super::super::view_model::{DateSection, HiddenMark, Section, SectionHeading, StatusBucket};
-use super::super::state_mut;
+use super::super::{state, state_mut};
 use crate::App;
 use crate::view::sidebar::project_head;
 use crate::view::sidebar::section_head;
@@ -66,6 +66,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
     let hide_all = matches!(heading, SectionHeading::Status(StatusBucket::Idle)) && !(sec.unread.is_empty() && sec.read.is_empty());
     // A project's group, in either sort, has the project's + and menu (`project_head`).
     let project = matches!(heading, SectionHeading::Project { .. });
+    let showing_closed = project && state(s).show_closed.contains(&sec.id);
     let has_context = project || has_marks || hide_all;
     let menu_server: Option<&ServerKey> = has_context.then(|| match heading {
         SectionHeading::Project { server: Some(srv), .. } => srv,
@@ -90,7 +91,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             menu_server.map(ServerKey::as_str),
             s.settings.new_navigation.show_count,
             session_view::style::hover_none(),
-            (options, options && s.popup.open_at(super::super::customize::ANCHOR)),
+            (showing_closed, options, options && s.popup.open_at(super::super::customize::ANCHOR)),
         )
             .hash(&mut h);
         if let Some((srv, pid)) = parked_proj {
@@ -132,6 +133,36 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             (SectionHeading::Project { project_id: Some(_), .. }, Some(pr), Some(srv)) => Some((srv.clone(), pr.clone())),
             _ => None,
         };
+        let closed_toggle = owner.as_ref().map(|_| {
+            let toggle_id = sec.id.clone();
+            let label = t!("rune.navigation.section.hidden");
+            let help = label.clone();
+            row()
+                .key("project-closed-toggle")
+                .role("button")
+                .label_static(label)
+                .help(help)
+                .size(28.0, 28.0)
+                .center()
+                .radius(4.0)
+                .focus_inset(p)
+                .hover(p.hover)
+                .press(p.pressed)
+                .fill(if showing_closed { p.pressed } else { rune::Color::TRANSPARENT })
+                .on_press(move |s: &mut App, _: &mut Tx| {
+                    let set = &mut state_mut(s).show_closed;
+                    if !set.remove(&toggle_id) {
+                        set.insert(toggle_id.clone());
+                    }
+                })
+                .child(
+                    icon(
+                        if showing_closed { &super::super::row_actions::EYE } else { &super::super::row_actions::EYE_OFF },
+                        14.0,
+                    )
+                    .color(if showing_closed { p.text } else { p.icon_muted }),
+                )
+        });
         let sec_id = sec.id.clone();
         // Match `packages/app/src/shell/navigation/list.tsx` (`SectionView` `leading`): project
         // avatar or server icon, followed by title.
@@ -163,7 +194,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             })
         };
         let end = section_head::tail(match &owner {
-            Some((server, project)) => crate::view::sidebar::sections::project_end_slot(p, status, server.clone(), project.clone()),
+            Some((server, project)) => crate::view::sidebar::sections::project_end_slot(p, status, server.clone(), project.clone(), closed_toggle),
             None => crate::view::sidebar::sections::head_end_slot(p, status, false),
         });
         let collapsed_count = section_head::folded_count(s, p, sec.collapsible && sec.collapsed, sec.hidden_sessions.len() + sec.rows.len());
