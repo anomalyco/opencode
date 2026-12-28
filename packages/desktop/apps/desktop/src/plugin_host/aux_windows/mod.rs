@@ -536,14 +536,20 @@ mod native {
         let plugins = rune::Tracked::untracked(&app.plugins);
         let reads = plugins.list[i].half.reads.borrow().get(&surface_key).cloned().unwrap_or_default();
         let mut h = std::hash::DefaultHasher::new();
-        (
-            plugins.list[i].half.surface_version(plugins.list[i].script()),
-            p.theme, p.generation, p.dark, app.settings.scheme, *app.appearance_state.reduced_motion,
-            font_smoothing, &font_sans, &font_mono,
-            surfaces::stamp_surface_deps(app, plugins, &reads),
-            &title, focused, width.to_bits(), height.to_bits(),
-        )
-            .hash(&mut h);
+        plugins.list[i].half.surface_version(plugins.list[i].script()).hash(&mut h);
+        p.theme.hash(&mut h);
+        p.generation.hash(&mut h);
+        p.dark.hash(&mut h);
+        app.settings.scheme.hash(&mut h);
+        app.appearance_state.reduced_motion.hash(&mut h);
+        font_smoothing.hash(&mut h);
+        font_sans.hash(&mut h);
+        font_mono.hash(&mut h);
+        surfaces::stamp_surface_deps(app, plugins, &reads).hash(&mut h);
+        title.hash(&mut h);
+        focused.hash(&mut h);
+        width.to_bits().hash(&mut h);
+        height.to_bits().hash(&mut h);
         let stamp = h.finish();
         if !force && stamp == prev_stamp {
             return false;
