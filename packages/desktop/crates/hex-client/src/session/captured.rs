@@ -10,7 +10,7 @@ use std::time::Duration;
 use web_time::Instant;
 
 use super::{Cmd, Heard, Problem, TAIL};
-use crate::{Capture, Hex, NO_ENGINE};
+use crate::{Capture, Hex, NOT_READY};
 
 /// How long a Hex that's just started has to load its model before its listener records.
 const WARM_UP: Duration = Duration::from_secs(30);
@@ -85,7 +85,7 @@ fn start(hex: &Hex, cmds: &Receiver<Cmd>, warming: bool, records: bool) -> Optio
     let since = Instant::now();
     loop {
         match hex.start(records) {
-            Err(why) if warming && why == NO_ENGINE && since.elapsed() < WARM_UP => {}
+            Err(why) if warming && why == NOT_READY && since.elapsed() < WARM_UP => {}
             other => return Some(other),
         }
         match cmds.recv_timeout(Duration::from_millis(500)) {

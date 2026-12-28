@@ -404,7 +404,8 @@ mod stories {
                 let next = match s.kernel.slots.get(&super::DICTATION).error() {
                     Some(hex_client::NOT_RUNNING) => hex_client::BUSY,
                     Some(hex_client::BUSY) => hex_client::OUTDATED,
-                    Some(hex_client::OUTDATED) => hex_client::NOT_INSTALLED,
+                    Some(hex_client::OUTDATED) => hex_client::NOT_READY,
+                    Some(hex_client::NOT_READY) => hex_client::NOT_INSTALLED,
                     Some(hex_client::NOT_INSTALLED) => hex_client::MIC_BLOCKED,
                     _ => hex_client::NOT_RUNNING,
                 };

@@ -84,6 +84,9 @@ pub struct Capabilities {
 pub const NOT_RUNNING: &str = "Hex isn't running";
 pub const BUSY: &str = "Hex is already recording";
 pub const OUTDATED: &str = "This Hex can't record and needs an update";
+/// This Hex records captures, but not yet: its setup isn't finished, its listener is off, or its
+/// model is still loading.
+pub const NOT_READY: &str = "Hex isn't ready to record. Open it to finish setup";
 
 /// Hex's endpoint file: `SEER_HEX` names one (tests, or a Hex elsewhere), else Hex's own in
 /// `HEX_APPLICATION_SUPPORT_DIR` or `support` (the app passes Hex's Application Support folder).
@@ -157,12 +160,12 @@ impl Hex {
 
     /// Starts a capture on Hex's microphone, asking for the words so far (`partials`), which a
     /// Hex without them ignores. `records`: this Hex said it records captures, so one it can't
-    /// start yet has its listener off or still loading its model, rather than being too old.
+    /// start yet (`NOT_READY`) is still being set up or loading its model, rather than too old.
     pub fn start(&self, records: bool) -> Result<Capture, String> {
         let body = json!({ "source": self.source, "partials": true });
         let v = self.call("/dictations", None, Some(body), Duration::from_secs(10)).map_err(|code| match code.as_str() {
             "dictation-busy" => BUSY.to_owned(),
-            "service-capture-unavailable" | "service-capture-busy" if records => NO_ENGINE.to_owned(),
+            "service-capture-unavailable" | "service-capture-busy" if records => NOT_READY.to_owned(),
             // An older Hex has the API but no capture behind it, or no `/dictations` at all.
             "service-capture-unavailable" | "not_found" => self.outdated.clone(),
             _ if code.contains("running") => code,

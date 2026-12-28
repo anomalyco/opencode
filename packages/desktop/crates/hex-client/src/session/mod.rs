@@ -84,7 +84,7 @@ impl Problem {
     #[inline(never)]
     fn of_string(says: String) -> Problem {
         let fix = match says.as_str() {
-            NOT_RUNNING | crate::NO_MODEL | crate::NO_ENGINE => Some(Fix::OpenHex),
+            NOT_RUNNING | crate::NOT_READY | crate::NO_MODEL | crate::NO_ENGINE => Some(Fix::OpenHex),
             NOT_INSTALLED | OUTDATED => Some(Fix::Install),
             MIC_BLOCKED => Some(Fix::MicSettings),
             _ => None,
@@ -112,10 +112,12 @@ pub fn dictate(file: &Path, support: &Path, source: &str, cmds: &Receiver<Cmd>, 
     }
 }
 
-/// Hex's own capture: every Hex off Windows has one.
+/// Hex's own capture, the only transport off Windows. Hex says whether it has one, so a Hex that
+/// is still being set up isn't taken for one that's too old.
 #[cfg(not(windows))]
 fn run(hex: &Hex, cmds: &Receiver<Cmd>, warming: bool, heard: &mut dyn FnMut(Heard)) {
-    captured::run(hex, cmds, warming, false, heard);
+    let records = hex.capabilities().is_some_and(|c| c.capture);
+    captured::run(hex, cmds, warming, records, heard);
 }
 
 /// Hex's own capture when this Windows Hex says it has one, else a stream the app records for.
