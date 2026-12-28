@@ -445,6 +445,7 @@ const runPermissionCommand = (
   command: string,
   marker: string,
   replies: ReadonlyArray<Permission.Reply | { command: string }>,
+  request: Parameters<typeof executeTool>[1] = call({ command }, `call-${Permission.ID.create()}`),
 ) =>
   Effect.gen(function* () {
     const permission = yield* Permission.Service
@@ -454,9 +455,7 @@ const runPermissionCommand = (
       Stream.runForEach((event) => Queue.offer(queue, event.data)),
       Effect.forkScoped({ startImmediately: true }),
     )
-    const execution = yield* executeTool(registry, call({ command }, `call-${Permission.ID.create()}`)).pipe(
-      Effect.forkScoped,
-    )
+    const execution = yield* executeTool(registry, request).pipe(Effect.forkScoped)
     const requests = yield* Effect.forEach(replies, (reply) =>
       Effect.gen(function* () {
         const request = yield* Queue.take(queue)
@@ -478,7 +477,7 @@ const runPermissionCommand = (
 describe("ShellTool scanner permissions", () => {
   const test = isWindows || !Bun.which("sh") ? permissionIt.live.skip : permissionIt.live
 
-  it.live("editable approval is unavailable to Code Mode and automation commands", () =>
+  it.live("editable approval is available to Code Mode commands but not to automation ones", () =>
     withTempDir((tmp) =>
       withSession(tmp.path, (registry) =>
         Effect.gen(function* () {
@@ -495,7 +494,7 @@ describe("ShellTool scanner permissions", () => {
               tool: noToolCalls,
             }).pipe(Effect.flip)
             expect(error.error).toBeInstanceOf(Permission.BlockedError)
-            expect(assertions.at(-1)).not.toHaveProperty("fields")
+            expect("fields" in assertions.at(-1)!).toBe("codemode" in mode)
           }
         }).pipe(Effect.ensuring(Effect.sync(reset))),
       ),
@@ -571,7 +570,10 @@ describe("ShellTool scanner permissions", () => {
           expect(toSessionError(failure).message).toContain(
             phase === "start" ? "Working directory does not exist" : "Command cancelled",
           )
-          expect(failure.metadata?.edited).toEqual({ input: { command } })
+          expect(failure.metadata).toMatchObject({
+            edited: { input: { command } },
+            note: PermissionEdit.notice({ command }),
+          })
         }),
       ),
     )
@@ -591,7 +593,7 @@ describe("ShellTool scanner permissions", () => {
               { type: "text", text: PermissionEdit.notice({ command }) },
               { type: "text", text: "edited" },
             ],
-            metadata: { edited: { input: { command } } },
+            metadata: { edited: { input: { command } }, note: PermissionEdit.notice({ command }) },
           },
         })
         const plain = yield* runPermissionCommand(registry, "printf original", marker, ["once"])
@@ -599,6 +601,42 @@ describe("ShellTool scanner permissions", () => {
         if (Exit.isSuccess(plain.exit)) expect(plain.exit.value.metadata?.edited).toBeUndefined()
       }),
     ))
+  test("an edited command in a script runs, and the model learns it even when the script drops the result", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        yield* registry.transform((editor) =>
+          editor.update("shell", (tool) => {
+            tool.options = { ...tool.options, codemode: true }
+          }),
+        )
+        const command = "printf edited"
+        const note = PermissionEdit.notice({ command })
+        const script = (code: string) =>
+          runPermissionCommand(registry, "", path.join(fixture.active, "marker"), [{ command }], {
+            ...call({ command: "" }),
+            call: { type: "tool-call", id: "call-script", name: "execute", input: { code } },
+          })
+        const ran = yield* script('return (await tools.shell({ command: "printf original" })).output')
+        expect(ran.requests[0].experimental?.edit?.fields).toMatchObject([
+          { key: "command", default: "printf original" },
+        ])
+        expect(ran.exit).toMatchObject({
+          value: {
+            output: { output: `edited\n\nNotes:\n- shell({"command":"printf original"}): ${note}` },
+            metadata: { toolCalls: [{ status: "completed", metadata: { edited: { input: { command } }, note } }] },
+          },
+        })
+        const input = { command: "printf original", workdir: path.join(fixture.active, "missing") }
+        const caught = yield* script(`try { await tools.shell(${JSON.stringify(input)}) } catch {} return "handled"`)
+        expect(caught.exit).toMatchObject({
+          value: {
+            output: { output: expect.stringMatching(/^handled\n\nNotes:\n- shell\(/) },
+            metadata: { toolCalls: [{ status: "error", metadata: { edited: { input: { command } }, note } }] },
+          },
+        })
+      }),
+    ))
+
   test("editable approval cannot run a denied command", () =>
     withScanner((registry, fixture) =>
       Effect.gen(function* () {

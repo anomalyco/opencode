@@ -1905,15 +1905,26 @@ describe("editable permission requests", () => {
     }),
   )
 
-  edit.effect("does not offer edits on ordinary, empty, malformed, invalid or nested calls", () =>
+  edit.effect("offers edits on a nested call's request, shown on its parent's row", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const source = { type: "tool", messageID: "msg_test", id: "call_child" } as const
+      yield* (yield* Permission.Service).nested(Tool.CallID.make(source.id), Tool.CallID.make("call_parent"))
+      const { service, request, fiber } = yield* waitForRequest({ source }, fields)
+      expect(request.source).toEqual({ ...source, id: "call_parent" })
+      expect(request.experimental?.edit?.fields).toEqual(fields)
+      yield* service.reply({ requestID: request.id, reply: "once", answer })
+      expect(yield* Fiber.join(fiber)).toEqual(answer)
+    }),
+  )
+
+  edit.effect("does not offer edits on ordinary, empty, malformed or invalid calls", () =>
     Effect.gen(function* () {
       yield* setup()
       const service = yield* Permission.Service
-      const source = { type: "tool", messageID: "msg_test", id: "call_child" } as const
-      yield* service.nested(Tool.CallID.make(source.id), Tool.CallID.make("call_parent"))
       const malformed = [{ key: "bad", type: "string", default: 123 } as unknown as Permission.EditableInput["fields"][number]]
-      for (const item of [undefined, [], malformed, [fields[0], fields[0]], fields] as const) {
-        const { request, fiber } = yield* waitForRequest(item === fields ? { source } : {}, item)
+      for (const item of [undefined, [], malformed, [fields[0], fields[0]]] as const) {
+        const { request, fiber } = yield* waitForRequest({}, item)
         expect(request.experimental).toBeUndefined()
         const requestID = request.id
         const error = yield* service.reply({ requestID, reply: "once", answer }).pipe(Effect.flip)

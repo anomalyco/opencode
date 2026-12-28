@@ -94,13 +94,8 @@ type Tools = {
  * `cancel` stops it on a real abort.
  */
 export type Durable = {
-  readonly start: (
-    name: string,
-    tool: Info,
-    input: unknown,
-    context: ToolContext,
-  ) => Effect.Effect<Schema.Json, unknown>
-  readonly wait: (name: string, tool: Info, data: Schema.Json, context: ToolContext) => Effect.Effect<Result, unknown>
+  readonly start: (name: string, tool: Info, input: unknown, context: ToolContext) => Effect.Effect<Schema.Json, Error>
+  readonly wait: (name: string, tool: Info, data: Schema.Json, context: ToolContext) => Effect.Effect<Result, Error>
   readonly cancel: (name: string, tool: Info, data: Schema.Json, context: ToolContext) => Effect.Effect<void, unknown>
 }
 
@@ -661,10 +656,12 @@ export const discardSaved: Effect.Effect<void> = Effect.gen(function* () {
 
 // A nested call runs as the execute call's child. The program sees the same failure text the model gets for a
 // direct call.
-const nestedCall = <A, E>(parentID: CallID, effect: Effect.Effect<A, E>) =>
+const nestedCall = <A>(parentID: CallID, effect: Effect.Effect<A, Error>) =>
   effect.pipe(
     Effect.provideService(Parent, parentID),
-    Effect.mapError((error) => new ToolFailure({ message: toSessionError(error).message, error })),
+    Effect.mapError(
+      (error) => new ToolFailure({ message: toSessionError(error).message, error, metadata: error.metadata }),
+    ),
   )
 
 // A durable tool's phases as nested calls of the execute call `context` runs under (already marked `codemode`).
@@ -785,6 +782,26 @@ export const create = (options: {
           ? Ref.update(files, (items) => [...items, { index, files: outputFileParts }])
           : Effect.void
       }
+      const recordMetadata = (key: string, input: unknown, reported: Metadata | undefined) => {
+        const metadata = rowMetadata(reported)
+        if (metadata === undefined) return Effect.void
+        return record((items) => {
+          const row = keys.get(key)
+          if (row === undefined || row >= items.length) return
+          // What the metadata drives, such as an MCP App view, reads the call's own input rather than the row's capped
+          // copy. Both count toward the rows' budget, since every update resends them; past it, the row keeps only the
+          // note the model must see.
+          const args = displayInput(input)
+          const size = JSON.stringify(metadata).length + JSON.stringify(args ?? {}).length
+          if (shown.chars + size > ROW_BUDGET_CHARS) {
+            if (typeof metadata.note === "string") items[row] = { ...items[row], metadata: { note: metadata.note } }
+            return
+          }
+          shown.chars += size
+          const entry = { ...items[row], metadata }
+          items[row] = args === undefined ? entry : { ...entry, input: args }
+        })
+      }
       const settled = Effect.gen(function* () {
         const executed = yield* run.run().pipe(
           // Only a resume fails: the saved state can't be continued in this runtime, so its inner work is stopped.
@@ -802,7 +819,8 @@ export const create = (options: {
               Effect.gen(function* () {
                 const index = yield* nextIndex
                 const key = callContext.key
-                // A call run again after a suspend reuses its ID and the input its before hook produced.
+                // A call run again after a suspend reuses its ID and the input its before hook produced. Arguments the
+                // user edited at its approval are not kept, so it asks again with that input.
                 const recorded = callContext.again === true ? beforeCalls.get(key) : undefined
                 // Its own ID, so plugin hooks and traces can tell the program's calls apart. It has no row, so
                 // until the program ends its permission requests show on this call's.
@@ -831,7 +849,7 @@ export const create = (options: {
                       },
                     },
                   }),
-                )
+                ).pipe(Effect.tapError((error) => recordMetadata(key, input, error.metadata)))
                 // The name the program called, so a namespaced tool that happens to be named edit or write records nothing.
                 const executed = yield* CodeModeDiffs.around(diffs, name, input, call).pipe(
                   // A suspend keeps the record for the call's re-run; any other end settles it.
@@ -841,21 +859,7 @@ export const create = (options: {
                   }),
                 )
                 yield* collect(index, executed)
-                const metadata = rowMetadata(executed.metadata)
-                if (metadata !== undefined)
-                  yield* record((items) => {
-                    const row = keys.get(key)
-                    if (row === undefined || row >= items.length) return
-                    // What the metadata drives, such as an MCP App view, reads the call's own input rather than the
-                    // row's capped copy. Both count toward the rows' budget, since every update resends them; past
-                    // it, the row keeps no metadata.
-                    const args = displayInput(input)
-                    const size = JSON.stringify(metadata).length + JSON.stringify(args ?? {}).length
-                    if (shown.chars + size > ROW_BUDGET_CHARS) return
-                    shown.chars += size
-                    const entry = { ...items[row], metadata }
-                    items[row] = args === undefined ? entry : { ...entry, input: args }
-                  })
+                yield* recordMetadata(key, input, executed.metadata)
                 return resultValue(executed)
               }),
             durable:
@@ -871,14 +875,19 @@ export const create = (options: {
                         durableCalls.set(key, call)
                         return yield* phases.start(name, tool, input).pipe(
                           Effect.tap((data) => Effect.sync(() => durableCalls.set(key, { ...call, data }))),
-                          Effect.tapError(() => Effect.sync(() => durableCalls.delete(key))),
+                          Effect.tapError((error) => {
+                            durableCalls.delete(key)
+                            return recordMetadata(key, call.input, error.metadata)
+                          }),
                         )
                       }),
                     wait: (name, tool, data, key) =>
                       Effect.gen(function* () {
                         const started = durableCalls.get(key)
                         const index = started?.index ?? (yield* nextIndex)
-                        const waited = yield* phases.wait(name, tool, data)
+                        const waited = yield* phases
+                          .wait(name, tool, data)
+                          .pipe(Effect.tapError((error) => recordMetadata(key, started?.input, error.metadata)))
                         settledCalls.set(key, { name, input: started?.input, index, result: waited })
                         return resultValue(waited)
                       }),
@@ -894,6 +903,7 @@ export const create = (options: {
                 // The name the program called, so a namespaced tool that happens to be named edit or write records nothing.
                 yield* CodeModeDiffs.around(diffs, settled.name, settled.input, Effect.succeed(settled.result))
                 yield* collect(settled.index, settled.result)
+                yield* recordMetadata(call.key, settled.input, settled.result.metadata)
               }),
             ),
           }),
@@ -1588,9 +1598,20 @@ function formatResult(result: CodeMode.Result, calls: ReadonlyArray<ExecuteCall>
       ? `Warnings:\n${result.warnings.map((item) => `- [${item.kind}] ${item.message}`).join("\n")}`
       : undefined
   const logs = result.logs && result.logs.length > 0 ? `Logs:\n${result.logs.join("\n")}` : undefined
+  const notes = callNotes(calls)
   // A program that only logs returns undefined (sent as null); a "null" line before its logs says nothing.
-  const value = result.ok && result.value === null && (warnings || logs) ? undefined : output
-  return [value, warnings, logs].filter((part) => part !== undefined && part !== "").join("\n\n")
+  const value = result.ok && result.value === null && (warnings || logs || notes) ? undefined : output
+  return [value, warnings, logs, notes].filter((part) => part !== undefined && part !== "").join("\n\n")
+}
+
+// What the model must know about its calls even when the script drops it, such as arguments the user edited.
+function callNotes(calls: ReadonlyArray<ExecuteCall>) {
+  const notes = new Set(
+    calls.flatMap((call) =>
+      typeof call.metadata?.note === "string" ? [`- ${callLine(call, 150)}: ${call.metadata.note}`] : [],
+    ),
+  )
+  return notes.size > 0 ? `Notes:\n${Array.from(notes).join("\n")}` : undefined
 }
 
 // Which call failed, only when one of several calls failed: the row is then the one that stopped the script, and a

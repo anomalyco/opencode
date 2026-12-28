@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { Form } from "@opencode/core/form"
 import { PermissionEdit } from "@opencode/core/permission/edit"
 
 test("maps scalar constraints and defaults in schema order, including absent required fields", () => {
@@ -93,7 +94,7 @@ test("unwraps nullable types only for non-null values", () => {
   expect(PermissionEdit.fields(schema, {})).toEqual([])
 })
 
-test("skips unsupported shapes and mismatched defaults", () => {
+test("offers nothing when no argument is editable", () => {
   const properties = {
     ref: { type: "string", $ref: "#/ref" },
     constant: { type: "string", const: "x" },
@@ -170,7 +171,7 @@ test("annotates model content without losing structured output or metadata", () 
   const output = { ok: true }
   expect(PermissionEdit.annotate({ output, metadata: { key: "value" } }, input)).toEqual({
     output,
-    metadata: { key: "value", edited: { input } },
+    metadata: { key: "value", edited: { input }, note: text },
     content: [
       { type: "text", text },
       { type: "text", text: '{"ok":true}' },
@@ -196,7 +197,7 @@ test("preserves optional empty-string defaults when untouched and removes only w
   expect(PermissionEdit.apply(input, fields, { prefix: "v2", keep: "ok" })).toEqual({ prefix: "v2", keep: "ok" })
 })
 
-test("skips forbidden keys, unsupported constraints, and invalid proposed defaults alongside valid siblings", () => {
+test("skips forbidden keys and previews unsupported constraints and invalid proposed defaults", () => {
   const properties = {
     ["__proto__"]: { type: "string" },
     constructor: { type: "string" },
@@ -225,5 +226,68 @@ test("skips forbidden keys, unsupported constraints, and invalid proposed defaul
       valid: "hello",
     },
   )
-  expect(fields.map((field) => field.key)).toEqual(["valid"])
+  const readOnly = ["emptyRequired", "numEnum", "boolEnum", "negated", "exclusive", "exclusiveMax", "stepped"]
+  expect(fields.map((field) => field.key)).toEqual([...readOnly, "valid"])
+  expect(fields.filter((field) => "readOnly" in field && field.readOnly).map((field) => field.key)).toEqual(readOnly)
+})
+
+test("previews arguments it cannot edit and never changes them", () => {
+  const input = {
+    labels: ["a\nb", "c"],
+    title: "old",
+    target: { repo: "x".repeat(300) },
+    mode: "strict",
+    undeclared: 1,
+  }
+  const fields = PermissionEdit.fields(
+    {
+      type: "object",
+      properties: {
+        labels: { type: "array", title: "Labels", description: "Free-form", items: { type: "string" } },
+        title: { type: "string" },
+        target: { $ref: "#/target" },
+        mode: { type: "string", const: "strict" },
+        absent: { type: "object" },
+      },
+      required: ["title", "absent"],
+    },
+    input,
+  )
+  expect(fields).toMatchObject([
+    {
+      key: "labels",
+      type: "string",
+      title: "Labels",
+      description: "Free-form",
+      readOnly: true,
+      default: '["a\\nb","c"]',
+    },
+    { key: "title", type: "string", default: "old" },
+    { key: "target", readOnly: true, default: '{"repo":"' + "x".repeat(191) + "…" },
+    { key: "mode", readOnly: true, default: '"strict"' },
+    { key: "undeclared", readOnly: true, default: "1" },
+  ])
+  expect(fields[1]).not.toHaveProperty("readOnly")
+  expect(Form.validateFields(fields)).toBeUndefined()
+  const answers: Form.Answer[] = [{ title: "new" }, { title: "new", mode: '"strict"' }]
+  for (const answer of answers) {
+    expect(Form.validateAnswer(fields, answer)).toBeUndefined()
+    expect(PermissionEdit.apply(input, fields, answer)).toEqual({ ...input, title: "new" })
+    expect(PermissionEdit.changed(fields, answer)).toEqual({ title: "new" })
+  }
+})
+
+test("keeps every editable argument before previews at the field limit", () => {
+  const previews = Array.from({ length: 12 }, (_, index) => "object" + index)
+  const properties = {
+    ...Object.fromEntries(previews.map((key) => [key, { type: "object" }])),
+    first: { type: "string" },
+    last: { type: "string" },
+  }
+  const input = { ...Object.fromEntries(previews.map((key) => [key, {}])), first: "a", last: "b" }
+  expect(PermissionEdit.fields({ type: "object", properties }, input).map((field) => field.key)).toEqual([
+    ...previews.slice(0, 10),
+    "first",
+    "last",
+  ])
 })

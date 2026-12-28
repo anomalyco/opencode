@@ -585,11 +585,23 @@ it.live("editable approval rechecks policy and executes only approved arguments"
     const plain = yield* approval.run(tool, input)
     expect(plain.content).toEqual("## [Search results](https://example.com)\n\nsearch results")
     expect(plain.metadata?.edited).toBeUndefined()
-    for (const mode of readOnlyModes) yield* approval.run(tool, input, undefined, mode)
+    yield* approval.run(tool, input, undefined, readOnlyModes[1])
+    const nested: Tool.Info = {
+      ...tool,
+      execute: (query, context) => tool.execute(query, { ...context, codemode: true }),
+    }
+    expect((yield* approval.run(nested, input, answer)).metadata).toMatchObject({
+      edited: { input: answer },
+      note: PermissionEdit.notice(answer),
+    })
     fixture.error = new WebSearchMcp.ToolError({ message: "Provider refused the request" })
     const failure = yield* approval.run(tool, input, answer).pipe(Effect.flip)
     expect(failure.error).toBeInstanceOf(WebSearch.RequestError)
-    expect(failure.metadata).toMatchObject({ provider: "exa", edited: { input: answer } })
+    expect(failure.metadata).toEqual({
+      provider: "exa",
+      edited: { input: answer },
+      note: PermissionEdit.notice(answer),
+    })
     expect(toSessionError(failure).message).toStartWith(PermissionEdit.notice(answer) + "\n\n")
     expect(toSessionError(failure).message).toContain("Provider refused the request")
   }),

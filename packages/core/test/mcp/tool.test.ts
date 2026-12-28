@@ -1,4 +1,3 @@
-import { toSessionError } from "@opencode/core/session/to-session-error"
 import { PermissionEdit } from "@opencode/core/permission/edit"
 import { approvals, readOnlyModes } from "../lib/tool-edit"
 import { describe, expect } from "bun:test"
@@ -17,7 +16,7 @@ import { permissionLayer } from "../lib/permission"
 import { codeModeListings, executeTool, registerToolPlugin, toolIdentity } from "../lib/tool"
 import { serve } from "./fixture/http"
 import { README } from "./fixture/server"
-import { remote, until, world } from "./harness"
+import { first, remote, until, world } from "./harness"
 
 const it = testEffect(Layer.empty)
 const SESSION = Session.ID.make("ses_mcp_tool")
@@ -328,19 +327,6 @@ it.live("editable approval rechecks policy and executes only approved arguments"
     const invalid = yield* approval.run(response, input, answer).pipe(Effect.flip)
     expect(invalid.message).toStartWith("Edited arguments are invalid: ")
     expect(server.seen.calls).toEqual([])
-    const failure = yield* approval
-      .run(
-        response,
-        {
-          ...input,
-          result: { isError: true, content: [text("unavailable")] },
-        },
-        answer,
-      )
-      .pipe(Effect.flip)
-    expect(toSessionError(failure).message).toBe(PermissionEdit.notice(answer) + "\n\nunavailable")
-    expect(failure.metadata?.edited).toEqual({ input: answer })
-    expect(server.seen.calls).toEqual(["result"])
     const result = yield* approval.run(tool, input, answer)
     expect(result.output).toMatchObject({ args: answer })
     expect(result.content?.[0]).toEqual({ type: "text", text: PermissionEdit.notice(answer) })
@@ -348,6 +334,64 @@ it.live("editable approval rechecks policy and executes only approved arguments"
     const plain = yield* approval.run(tool, input)
     expect(plain.content).toEqual([text("original")])
     expect(plain.metadata?.edited).toBeUndefined()
-    for (const mode of readOnlyModes) yield* approval.run(tool, input, undefined, mode)
+    yield* approval.run(tool, input, undefined, readOnlyModes[1])
+  }),
+)
+
+it.live("an edited approval keeps read-only arguments and tells the model, directly or in a script that drops it", () =>
+  Effect.gen(function* () {
+    const approval = yield* approvals(SESSION)
+    const permission = yield* Permission.Service.pipe(Effect.provide(approval.layer))
+    const server = yield* serve({ era: "modern" })
+    const places = yield* world
+    const place = yield* places.open({
+      servers: { fixture: remote(server.url), direct: remote(server.url, { codemode: false }) },
+      permission: approval.layer,
+    })
+    yield* place.settled("fixture")
+    yield* place.settled("direct")
+    yield* place.mcpTool.flush
+    const answer = { text: "edited" }
+    const note = PermissionEdit.notice(answer)
+    const edit = Effect.fnUntraced(function* (name: string, input: Record<string, unknown>) {
+      const execution = yield* executeTool(place.tools, {
+        sessionID: SESSION,
+        ...toolIdentity,
+        call: { type: "tool-call", id: `call_${name}`, name, input },
+      }).pipe(Effect.forkScoped)
+      const request = yield* first("permission request", permission.list())
+      yield* permission.reply({ requestID: request.id, reply: "once", answer })
+      return { request, result: yield* Fiber.join(execution) }
+    })
+    const failing = { text: "original", result: { isError: true, content: [text("unavailable")] } }
+
+    const direct = yield* edit("direct_result", failing)
+    expect(direct.request.experimental?.edit?.fields).toMatchObject([
+      { key: "result", readOnly: true, default: JSON.stringify(failing.result) },
+      { key: "text", default: "original" },
+    ])
+    expect(direct.result).toMatchObject({
+      status: "error",
+      error: { message: note + "\n\nunavailable" },
+    })
+
+    const script = yield* edit("execute", {
+      code: 'const sent = await tools.fixture.echo({ text: "original" }); return sent.args.text',
+    })
+    expect(script.request.source?.id).toBe("call_execute")
+    expect(script.request.experimental?.edit?.fields).toMatchObject([{ key: "text", default: "original" }])
+    expect(script.result.output?.output).toBe(`edited\n\nNotes:\n- fixture.echo({"text":"original"}): ${note}`)
+    expect(script.result.metadata?.toolCalls).toMatchObject([
+      { tool: "fixture.echo", status: "completed", metadata: { edited: { input: answer }, note } },
+    ])
+
+    const caught = yield* edit("execute", {
+      code: `try { await tools.fixture.result(${JSON.stringify(failing)}) } catch {} return "handled"`,
+    })
+    expect(caught.result.output?.output).toStartWith("handled\n\nNotes:\n- fixture.result(")
+    expect(caught.result.output?.output).toEndWith(note)
+    expect(caught.result.metadata?.toolCalls).toMatchObject([
+      { status: "error", metadata: { edited: { input: answer }, note } },
+    ])
   }),
 )

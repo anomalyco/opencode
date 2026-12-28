@@ -103,7 +103,7 @@ export const layer = Layer.effect(
                 output: (tool.outputSchema ?? {}) as JsonSchema.JsonSchema,
                 execute: (input, context) =>
                   Effect.gen(function* () {
-                    const editable = context.codemode !== true && context.automation === undefined
+                    const editable = context.automation === undefined
                     const schema = tool.inputSchema as JsonSchema.JsonSchema
                     const original = (input ?? {}) as Record<string, unknown>
                     const fields = editable ? PermissionEdit.fields(schema, original) : []
@@ -141,7 +141,7 @@ export const layer = Layer.effect(
                         diff
                           ? {
                               message: PermissionEdit.notice(diff) + "\n\n" + message,
-                              metadata: { edited: { input: diff } },
+                              metadata: PermissionEdit.metadata(diff),
                             }
                           : { message },
                       )

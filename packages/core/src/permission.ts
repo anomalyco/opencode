@@ -381,11 +381,7 @@ const layer = Layer.effect(
       editEnabled = false,
     ): Request {
       const editable =
-        editEnabled &&
-        fields.length > 0 &&
-        (!input.source || !parents.has(input.source.id)) &&
-        Schema.is(Form.Fields)(fields) &&
-        Form.validateFields(fields) === undefined
+        editEnabled && fields.length > 0 && Schema.is(Form.Fields)(fields) && Form.validateFields(fields) === undefined
       const base = input.metadata && withoutUndefined(input.metadata)
       const metadata = result.required ? { ...base, required: true } : base
       return {

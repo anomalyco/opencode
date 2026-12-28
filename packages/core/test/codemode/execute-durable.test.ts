@@ -7,7 +7,14 @@ import { Job } from "@opencode/core/job"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
-import { CallID, durable as durableExecute, durablePhases, idempotent, type Info } from "@opencode/schema/tool"
+import {
+  CallID,
+  durable as durableExecute,
+  durablePhases,
+  Error as ToolError,
+  idempotent,
+  type Info,
+} from "@opencode/schema/tool"
 import { Duration, Effect, Exit, Fiber, Option, Schema } from "effect"
 import { permissionService } from "../lib/permission"
 import { noToolCalls } from "../lib/tool"
@@ -550,6 +557,42 @@ describe("execute as a durable tool", () => {
     expect(result.metadata.toolCalls[0]?.metadata).not.toHaveProperty("files")
     // The model reads the output's rows, which leave the metadata out.
     expect(result.output.toolCalls[0]).not.toHaveProperty("metadata")
+  })
+
+  test("durable calls keep their metadata on their rows, and the output lists each note once", async () => {
+    const store = CodeModeSnapshots.memory()
+    const durable: CodeModeTool.Durable = {
+      start: (_name, _tool, input) => {
+        const { value } = Schema.decodeUnknownSync(Value)(input)
+        return value === 3
+          ? Effect.fail(new ToolError({ message: "no start", metadata: { note: "start" } }))
+          : Effect.succeed({ value })
+      },
+      wait: (_name, _tool, data) => {
+        const { value } = Schema.decodeUnknownSync(Value)(data)
+        return value === 2
+          ? Effect.fail(new ToolError({ message: "no result", metadata: { note: "wait" } }))
+          : Effect.succeed({ output: { value }, metadata: { exit: 0, note: "edited" } })
+      },
+      cancel: () => Effect.void,
+    }
+    const { created } = executeTool(registration("sh", durableTool), { durable })
+    const result = await run(
+      created.execute(
+        { code: "for (const value of [1, 1, 2, 3]) { try { await tools.sh({ value }) } catch {} }" },
+        context,
+      ),
+      store,
+    )
+    expect(result.metadata.toolCalls).toMatchObject([
+      { status: "completed", input: { value: 1 }, metadata: { exit: 0, note: "edited" } },
+      { status: "completed", input: { value: 1 }, metadata: { exit: 0, note: "edited" } },
+      { status: "error", input: { value: 2 }, metadata: { note: "wait" } },
+      { status: "error", input: { value: 3 }, metadata: { note: "start" } },
+    ])
+    expect(result.output.output).toBe(
+      ["Notes:", '- sh({"value":1}): edited', '- sh({"value":2}): wait', '- sh({"value":3}): start'].join("\n"),
+    )
   })
 
   test("a script that ends before its wait, or doesn't compile, still settles on wait", async () => {

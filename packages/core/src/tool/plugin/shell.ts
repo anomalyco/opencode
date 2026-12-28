@@ -134,7 +134,7 @@ const StructuredOutput = Schema.Struct({
 const DurableData = Schema.Struct({
   shellID: Schema.String,
   command: Schema.String,
-  // No RUN_STATE_FORMAT bump: Code Mode and automation never enable editing.
+  // No RUN_STATE_FORMAT bump: a run saved without it resumes as an unedited call, which it was.
   edited: Schema.optionalKey(Schema.Boolean),
   timeout: Schema.Number,
   background: Schema.Boolean,
@@ -152,7 +152,7 @@ const commandFailure = (command: string, edited: boolean, error: unknown) => {
     new ToolFailure({
       message: wrapped.message,
       error: wrapped.error,
-      metadata: { ...wrapped.metadata, edited: { input: { command } } },
+      metadata: { ...wrapped.metadata, ...PermissionEdit.metadata({ command }) },
     }),
     PermissionEdit.notice({ command }),
   )
@@ -478,7 +478,7 @@ export const Plugin = {
             return Permission.Policy.fromRules(agent?.permissions ?? [], session.permissions ?? [])
           }),
         })
-      const editable = context.codemode !== true && context.automation === undefined
+      const editable = context.automation === undefined
       const fields = [
         { key: "command", type: "string" as const, title: "Command", required: true, default: invocation.command },
       ]

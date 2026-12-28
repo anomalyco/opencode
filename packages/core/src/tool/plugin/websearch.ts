@@ -60,7 +60,7 @@ export const Plugin = {
           execute: (input, context) => {
             const effective = { query: input.query }
             return Effect.gen(function* () {
-              const editable = context.codemode !== true && context.automation === undefined
+              const editable = context.automation === undefined
               const fields = editable
                 ? [{ key: "query", type: "string" as const, title: "Query", required: true, default: input.query }]
                 : []
@@ -214,7 +214,7 @@ export const Plugin = {
                         new ToolFailure({
                           message: error.message,
                           error: error.error,
-                          metadata: { ...error.metadata, edited: { input: diff } },
+                          metadata: { ...error.metadata, ...PermissionEdit.metadata(diff) },
                         }),
                         PermissionEdit.notice(diff),
                       )

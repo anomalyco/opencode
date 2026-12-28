@@ -3,6 +3,7 @@ export * as PermissionEdit from "./edit.js"
 import { Form } from "../form.js"
 import type { Tool } from "@opencode/schema/tool"
 import { isRecord } from "@opencode/util/record"
+import { TextBoundary } from "@opencode/util/text-boundary"
 import { Equal, type JsonSchema, Result, Schema } from "effect"
 import { normalizeContent } from "../tool/runtime.js"
 
@@ -17,25 +18,53 @@ const UNSUPPORTED_KEYWORDS = [
   "exclusiveMaximum",
   "multipleOf",
 ]
+const MAX_FIELDS = 12
+const PREVIEW_CHARS = 200
 
+/**
+ * The form fields that let a user edit `input`, in schema order. An argument no field can edit is shown as a read-only
+ * preview. Past the field limit, editable arguments win over previews. Empty when nothing is editable.
+ */
 export function fields(schema: JsonSchema.JsonSchema, input: unknown): ReadonlyArray<Form.Field> {
   return Result.try(() => {
     if (schema.type !== "object" || !isRecord(schema.properties) || !isRecord(input)) return []
     const prototype = Object.getPrototypeOf(input)
     if (prototype !== Object.prototype && prototype !== null) return []
     const required = new Set(Array.isArray(schema.required) ? schema.required : [])
-    const result: Form.Field[] = []
-    for (const [key, property] of Object.entries(schema.properties)) {
-      if (FORBIDDEN_KEYS.has(key)) continue
+    const properties = schema.properties
+    const mapped = Array.from(new Set([...Object.keys(properties), ...Object.keys(input)])).flatMap((key) => {
+      if (FORBIDDEN_KEYS.has(key)) return []
       const present = Object.hasOwn(input, key)
-      if (!present && !required.has(key)) continue
+      if (!present && !required.has(key)) return []
+      const property = Object.hasOwn(properties, key) ? properties[key] : undefined
       const value = present ? input[key] : undefined
-      const field = mapField(key, property, value, required.has(key))
-      if (field) result.push(field)
-      if (result.length === 12) break
-    }
-    return result
+      const field = mapField(key, property, value, required.has(key)) ?? preview(key, property, value)
+      return field ? [field] : []
+    })
+    const editable = mapped.filter((field) => !isReadOnly(field)).slice(0, MAX_FIELDS)
+    if (editable.length === 0) return []
+    const kept = new Set([...editable, ...mapped.filter(isReadOnly).slice(0, MAX_FIELDS - editable.length)])
+    return mapped.filter((field) => kept.has(field))
   }).pipe(Result.getOrElse(() => []))
+}
+
+function isReadOnly(field: Form.Field) {
+  return field.type !== "external" && field.readOnly === true
+}
+
+// JSON escapes line breaks, so the preview is always a single line.
+function preview(key: string, property: unknown, value: unknown): Form.Field | undefined {
+  if (value === undefined) return
+  const text = JSON.stringify(value)
+  const schema = isRecord(property) ? property : {}
+  return {
+    key,
+    type: "string",
+    title: typeof schema.title === "string" ? schema.title : key,
+    ...(typeof schema.description === "string" ? { description: schema.description } : {}),
+    readOnly: true,
+    default: text.length > PREVIEW_CHARS ? TextBoundary.head(text, PREVIEW_CHARS) + "…" : text,
+  }
 }
 
 function supported(value: unknown): value is Record<string, unknown> {
@@ -143,6 +172,7 @@ export function apply(
 ) {
   const result = { ...input }
   for (const field of fields) {
+    if (isReadOnly(field)) continue
     const value = answered(field, answer)
     if (value !== undefined) result[field.key] = value
     if (value === undefined && field.type !== "external" && !field.required) delete result[field.key]
@@ -156,8 +186,8 @@ export function changed(
 ): Record<string, Form.Answer[string] | null> {
   return Object.fromEntries(
     fields.flatMap((field) => {
+      if (field.type === "external" || isReadOnly(field)) return []
       const value = answered(field, answer)
-      if (field.type === "external") return []
       if (Equal.equals(field.type === "table" ? field.rows : field.default, value)) return []
       return [[field.key, value ?? null] as const]
     }),
@@ -171,10 +201,15 @@ export function notice(changed: Record<string, unknown>) {
   )
 }
 
+/** What an edited call's result or failure reports. Code Mode shows the model `note`, since a script may drop the content. */
+export function metadata(changed: Record<string, unknown>) {
+  return { edited: { input: changed }, note: notice(changed) }
+}
+
 export function annotate(result: Tool.Result, changed: Record<string, unknown>): Tool.Result {
   return {
     ...result,
     content: [{ type: "text", text: notice(changed) }, ...normalizeContent(result.content, result.output)],
-    metadata: { ...result.metadata, edited: { input: changed } },
+    metadata: { ...result.metadata, ...metadata(changed) },
   }
 }
