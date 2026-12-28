@@ -314,19 +314,22 @@ fn alibaba_keeps_native_reasoning_controls_and_future_efforts_on_selected_api() 
     ] {
         let chat = client
             .compile_request(
-                &Request::prompt(provider.chat("qwen3.8-max"), "Hello").reasoning_effort(effort),
+                &Request::prompt(provider.chat("qwen3.8-max"), "Hello")
+                    .provider_options(alibaba::AlibabaChatOptions::new().reasoning_effort(effort)),
             )
             .unwrap();
         let messages = client
             .compile_request(
-                &Request::prompt(provider.messages("qwen3.8-max"), "Hello")
-                    .reasoning_effort(effort),
+                &Request::prompt(provider.messages("qwen3.8-max"), "Hello").provider_options(
+                    opencode_ai::providers::anthropic::AnthropicOptions::new().effort(effort),
+                ),
             )
             .unwrap();
         let responses = client
             .compile_request(
-                &Request::prompt(provider.responses("qwen3.8-max"), "Hello")
-                    .reasoning_effort(effort),
+                &Request::prompt(provider.responses("qwen3.8-max"), "Hello").provider_options(
+                    alibaba::AlibabaResponsesOptions::new().reasoning_effort(effort),
+                ),
             )
             .unwrap();
 
@@ -790,7 +793,17 @@ async fn replays_all_alibaba_effort_cassettes() {
             )
             .max_tokens(4096);
             if let Some(e) = effort {
-                req = req.reasoning_effort(e);
+                req = match api {
+                    "messages" => req.provider_options(
+                        opencode_ai::providers::anthropic::AnthropicOptions::new().effort(e),
+                    ),
+                    "chat-completions" => {
+                        req.provider_options(alibaba::AlibabaChatOptions::new().reasoning_effort(e))
+                    }
+                    _ => req.provider_options(
+                        alibaba::AlibabaResponsesOptions::new().reasoning_effort(e),
+                    ),
+                };
             }
             let (res, _) = collect_events(&client, req).await;
             assert!(
@@ -840,7 +853,7 @@ async fn replays_all_alibaba_tool_loop_and_follow_up_cassettes() {
                 .tools([paris_weather_tool()])
                 .max_tokens(4096);
             match api {
-                "messages" => r = r.reasoning_effort(opencode_ai::ReasoningEffort::Medium),
+                "messages" => r = r.reasoning(opencode_ai::ReasoningEffort::Medium),
                 "chat-completions" => {
                     r = r.provider_options(
                         alibaba::AlibabaChatOptions::new()
@@ -1050,8 +1063,16 @@ async fn replays_all_alibaba_thinking_toggle_image_and_named_tool_cassettes() {
                     opencode_ai::providers::anthropic::AnthropicOptions::new()
                         .thinking(opencode_ai::providers::anthropic::AnthropicThinking::disabled()),
                 );
+            } else if api == "chat-completions" {
+                req = req.provider_options(
+                    alibaba::AlibabaChatOptions::new()
+                        .reasoning_effort(opencode_ai::ReasoningEffort::None),
+                );
             } else {
-                req = req.reasoning_effort(opencode_ai::ReasoningEffort::None);
+                req = req.provider_options(
+                    alibaba::AlibabaResponsesOptions::new()
+                        .reasoning_effort(opencode_ai::ReasoningEffort::None),
+                );
             }
             let (res, _) = collect_events(&client, req).await;
             let calls = res.message.tool_calls();
@@ -1260,7 +1281,7 @@ async fn replays_alibaba_structured_output_stored_response_and_hosted_tools() {
                 "Use the code interpreter to compute the SHA-256 hash of the UTF-8 string hello (no newline). Reply with only the hash.",
             )
             .tools([alibaba::code_interpreter()])
-            .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+            .reasoning(opencode_ai::ReasoningEffort::Low)
             .max_tokens(4096),
         )
         .await;

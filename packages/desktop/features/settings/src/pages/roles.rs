@@ -406,12 +406,16 @@ fn capitalize(s: &str) -> String {
     }
 }
 
+/// Non-empty menu item id for clearing a role override; native pop-up menus reject empty ids,
+/// and model entries always contain `/`.
+const DEFAULT_MODEL_ID: &str = "default";
+
 fn build_menu(s: &dyn SettingsHost, agent_id: &str, select_label: &str, default_label: &str) -> Menu {
     let current = roles_current_op(s, agent_id);
     let mut menu = Menu::new(select_label.to_owned())
         .align(Align::End)
         .gap(4.0)
-        .item(Item::new("", default_label.to_owned()).checked(current.is_empty()));
+        .item(Item::new(DEFAULT_MODEL_ID, default_label.to_owned()).checked(current.is_empty()));
 
     // Allow picking any connected model for title generation or subagents, even ones hidden from the primary coding picker.
     let groups = group_models_op(s.models(), "");
@@ -473,7 +477,8 @@ const _: Option<&dyn RoleRowOps> = None;
 fn on_role_pick(s: &mut dyn SettingsHost, agent_id: &str, picked: Option<&str>, tx: &mut Tx) {
     if let Some(val) = picked {
         tx.instant();
-        select_op(s, agent_id.to_owned(), val.to_owned());
+        let value = if val == DEFAULT_MODEL_ID { String::new() } else { val.to_owned() };
+        select_op(s, agent_id.to_owned(), value);
     }
 }
 

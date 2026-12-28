@@ -303,7 +303,7 @@ fn meta_messages_lowers_native_search_alongside_ordinary_functions() {
                     }),
                     lookup,
                 ])
-                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+                .reasoning(opencode_ai::ReasoningEffort::Low)
                 .max_tokens(1024),
         )
         .unwrap();
@@ -560,7 +560,7 @@ async fn replays_all_meta_responses_and_chat_reasoning_cassettes() {
             )
             .max_tokens(1024);
             if let Some(e) = effort {
-                req = req.reasoning_effort(e);
+                req = req.reasoning(e);
                 if api == "responses" && e == "high" {
                     req = req.provider_options(
                         opencode_ai::providers::openai::OpenAiResponsesOptions::default()
@@ -633,7 +633,7 @@ async fn replays_meta_responses_and_chat_tool_loop_cassettes() {
             Request::messages(model.clone(), messages)
                 .tools([weather.clone()])
                 .tool_choice(ToolChoice::auto())
-                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+                .reasoning(opencode_ai::ReasoningEffort::Low)
                 .max_tokens(1024)
         };
 
@@ -692,7 +692,7 @@ async fn replays_all_meta_messages_cassettes() {
         )
         .max_tokens(2048)
         .provider_options(AnthropicOptions::new().thinking(thinking))
-        .reasoning_effort(opencode_ai::ReasoningEffort::Low);
+        .reasoning(opencode_ai::ReasoningEffort::Low);
 
         let (res, events) = collect_events(&client, req).await;
         assert_eq!(
@@ -745,7 +745,7 @@ async fn replays_all_meta_messages_cassettes() {
             .tools([weather.clone()])
             .tool_choice(ToolChoice::auto())
             .max_tokens(1024)
-            .reasoning_effort(opencode_ai::ReasoningEffort::Low);
+            .reasoning(opencode_ai::ReasoningEffort::Low);
         let (first, first_events) = collect_events(&client, first_req).await;
         assert_eq!(first.finish.reason, FinishReason::ToolCalls);
         assert_eq!(first.message.tool_calls().len(), 1);
@@ -771,7 +771,7 @@ async fn replays_all_meta_messages_cassettes() {
             .tools([weather])
             .tool_choice(ToolChoice::None)
             .max_tokens(1024)
-            .reasoning_effort(opencode_ai::ReasoningEffort::Low);
+            .reasoning(opencode_ai::ReasoningEffort::Low);
         let (second, _) = collect_events(&client, next_req).await;
         assert!(second.message.text().to_ascii_lowercase().contains("sunny"));
         assert!(second.message.tool_calls().is_empty());
@@ -806,13 +806,13 @@ async fn replays_meta_search_grounded_responses_and_messages_cassettes() {
             }
             if api == "responses" {
                 r = r
-                    .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+                    .reasoning(opencode_ai::ReasoningEffort::Low)
                     .provider_options(
                         opencode_ai::providers::openai::OpenAiResponsesOptions::default()
                             .include(["reasoning.encrypted_content", "web_search_call.results"]),
                     );
             } else {
-                r = r.reasoning_effort(opencode_ai::ReasoningEffort::Low);
+                r = r.reasoning(opencode_ai::ReasoningEffort::Low);
             }
             r
         };

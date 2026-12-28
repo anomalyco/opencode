@@ -44,7 +44,7 @@ it.live("sends Code Mode opencode:// requests to the server's own router with th
         new Request("http://opencode.local/api/session", {
           method: "POST",
           headers: { "content-type": "application/json", authorization: `Basic ${btoa("opencode:secret")}` },
-          // opencode:// asks as the opencode api command, so the session allows it without a prompt.
+          // opencode:// asks under opencode_api, so the session allows it without a prompt.
           body: JSON.stringify({
             location: { directory },
             permissions: [{ action: "*", resource: "*", effect: "allow" }],

@@ -1,6 +1,12 @@
 //! Media control visibility from packages/gui-plugins/src/file/artifact-view-machine.ts.
 
+pub mod sound;
 pub mod speed;
+
+/// Use the foreground accent on a themed audio bar and light ink over video.
+pub fn progress(p: &crate::palette::Pal, player: &rune::Player) -> rune::Color {
+    if player.is_audio() { p.accent } else { p.text }
+}
 
 /// `VIDEO_IDLE_MS`: how long a playing clip keeps its controls after the pointer last moved.
 const IDLE: f64 = 2.5;

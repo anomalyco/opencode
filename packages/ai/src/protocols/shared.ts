@@ -530,22 +530,24 @@ const buildJsonPost = (
   input: JsonPostInput,
   compressed: { readonly encoding: RequestEncoding; readonly body: Uint8Array } | undefined,
 ) => {
-  const headers = Headers.set(Headers.fromInput(input.headers), "content-type", "application/json")
+  const base = Headers.fromInput(input.headers)
+  const contentType = base["content-type"] ?? "application/json"
+  const headers = Headers.set(base, "content-type", contentType)
   if (!compressed)
     return HttpClientRequest.post(input.url).pipe(
       HttpClientRequest.setHeaders(headers),
-      HttpClientRequest.bodyText(input.body, "application/json"),
+      HttpClientRequest.bodyText(input.body, contentType),
     )
   return HttpClientRequest.post(input.url).pipe(
     HttpClientRequest.setHeaders(Headers.set(headers, "content-encoding", compressed.encoding)),
-    HttpClientRequest.bodyUint8Array(compressed.body, "application/json"),
+    HttpClientRequest.bodyUint8Array(compressed.body, contentType),
   )
 }
 
 /**
- * Build an HTTP POST with a JSON body. Sets `content-type: application/json`
- * automatically after caller-supplied headers so routes cannot accidentally
- * send JSON with a stale content type. The body is passed pre-encoded so
+ * Build an HTTP POST with a JSON body. Defaults `content-type` to
+ * `application/json` unless caller-supplied headers already set it
+ * (case-insensitively). The body is passed pre-encoded so
  * routes can choose between
  * `Schema.encodeSync(payload)` and `ProviderShared.encodeJson(payload)`.
  * A `zstd` or `gzip` encoding compresses the body off the JS event loop via async `node:zlib`, so large

@@ -194,7 +194,11 @@ mod native {
         }
 
         fn dark_untracked(&self) -> bool {
-            Tracked::untracked(&self.plugins).dark.get()
+            // `plugins.dark` only updates while a plugin surface renders, so it stays light without one.
+            Tracked::untracked(&self.workspace_panes.browser)
+                .host
+                .is_dark()
+                .unwrap_or_else(|| Tracked::untracked(&self.plugins).dark.get())
         }
 
         fn panel_scale_untracked(&self) -> f32 {
@@ -272,8 +276,21 @@ mod native {
         view::render_inline(app, p, session, call)
     }
 
+    pub fn render_group(
+        app: &App,
+        p: &Pal,
+        session: &str,
+        calls: &[session_view::tools::Call<'_>],
+    ) -> Option<El> {
+        view::render_inline_group(app, p, session, calls)
+    }
+
     pub fn height(app: &App, session: &str, call: &session_view::tools::Call<'_>) -> f32 {
         view::estimate_height(app, session, call)
+    }
+
+    pub fn group_height(app: &App, session: &str, calls: &[session_view::tools::Call<'_>]) -> f32 {
+        view::estimate_group_height(app, session, calls)
     }
 
     pub fn is_empty(app: &App) -> bool {
@@ -320,9 +337,9 @@ mod native {
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{
     MCP_APPS, McpAppsFeature, active_visible_tab_ids, close_all, forget_session_on,
-    has_pending_work, height, is_empty, is_mcp_app_tab, on_engine_tab_closed, on_flag_disabled,
-    on_ime, on_rest, panel_closed, panel_list, panel_registration, panel_render,
-    panel_tab_on_active_server, panel_version, render, stamp,
+    group_height, has_pending_work, height, is_empty, is_mcp_app_tab, on_engine_tab_closed,
+    on_flag_disabled, on_ime, on_rest, panel_closed, panel_list, panel_registration, panel_render,
+    panel_tab_on_active_server, panel_version, render, render_group, stamp,
 };
 
 #[cfg(target_arch = "wasm32")]

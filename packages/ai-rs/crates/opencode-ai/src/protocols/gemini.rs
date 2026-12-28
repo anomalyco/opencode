@@ -9,7 +9,6 @@ use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
-use bytes::Bytes;
 use futures_util::StreamExt;
 
 use serde::{Deserialize, Serialize};
@@ -579,8 +578,8 @@ pub(crate) fn execute_gemini_stream(
                         ))
                     })?;
                     let mut next_http = drv.compiled.http_request.clone();
-                    next_http.body = Some(Bytes::from(bytes));
                     let merged_http = drv.request.model.http().merge(&drv.request.http);
+                    next_http.replace_json_body(bytes, merged_http.encoding)?;
                     apply_request_auth(&drv.request, &merged_http, &mut next_http).await?;
                     drv.request
                         .model

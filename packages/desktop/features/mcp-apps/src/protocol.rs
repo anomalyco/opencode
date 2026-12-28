@@ -301,7 +301,8 @@ pub fn build_document(content: &Value, uri: &str) -> Result<Option<McpAppDocumen
         frame_domains: filter_sources(csp_obj.and_then(|c| c.get("frameDomains"))),
         base_uri_domains: filter_sources(csp_obj.and_then(|c| c.get("baseUriDomains"))),
     };
-    let border = ui.and_then(|u| u.get("prefersBorder")).and_then(Value::as_bool) != Some(false);
+    // Left out, the choice is the host's: views usually draw their own card, so a border here doubles it.
+    let border = ui.and_then(|u| u.get("prefersBorder")).and_then(Value::as_bool) == Some(true);
     let html = with_policy(&raw_html, &policy(&csp));
     Ok(Some(McpAppDocument { html, border, csp }))
 }

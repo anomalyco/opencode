@@ -90,6 +90,7 @@ import { McpEventTools } from "../tool/plugin/mcp-events.js"
 import { McpResourceTools } from "../tool/plugin/mcp-resource.js"
 import { OpenCodeTools } from "../tool/plugin/opencode.js"
 import { QuestionTool } from "../tool/plugin/question.js"
+import { HandoffTool } from "../tool/plugin/handoff.js"
 import { ReadTool } from "../tool/plugin/read.js"
 import { ArtifactTools } from "../tool/plugin/artifact.js"
 import { AutomationTools } from "../tool/plugin/automation.js"
@@ -102,6 +103,7 @@ import { SkillTool } from "../tool/plugin/skill.js"
 import { SubagentTool } from "../tool/plugin/subagent.js"
 import { CodeModeAgentsPlugin } from "../tool/plugin/codemode-agents.js"
 import { CodeModeAgents } from "../codemode/agents.js"
+import { CodeModeApi } from "../codemode/api.js"
 import { CodeModeRepl } from "../codemode/repl.js"
 import { TodoTool } from "../tool/plugin/todo.js"
 import { Tool } from "../tool.js"
@@ -148,6 +150,7 @@ const nodes = [
   BlobStore.node,
   ClaudeWebSearch.node,
   CodeModeAgents.node,
+  CodeModeApi.node,
   CodeModeRepl.node,
   Provider.node,
   Model.node,
@@ -253,6 +256,7 @@ const pre = [
   McpEventTools.Plugin,
   McpResourceTools.Plugin,
   QuestionTool.Plugin,
+  HandoffTool.Plugin,
   ReadTool.Plugin,
   ArtifactTools.Plugin,
   AutomationTools.Plugin,

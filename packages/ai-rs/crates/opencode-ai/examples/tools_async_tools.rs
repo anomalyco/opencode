@@ -28,7 +28,7 @@ pub async fn run(client: &Client, model: Model) -> Result<String> {
         Request::messages(model.clone(), messages)
             .system(system)
             .tools([weather.clone()])
-            .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+            .reasoning(opencode_ai::ReasoningEffort::Low)
     };
 
     let mut messages = vec![Message::user(

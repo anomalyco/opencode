@@ -3,7 +3,12 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use opencode_ai::providers::{anthropic, openai, opencode};
+use opencode_ai::providers::{
+    alibaba, amazon_bedrock, anthropic, azure, baseten, byteplus, cerebras, cloudflare_ai_gateway,
+    cloudflare_workers_ai, cohere, deepinfra, deepseek, digitalocean, elevenlabs, fireworks,
+    google, google_vertex, groq, meta, minimax, mistral, moonshot, openai, opencode, openrouter,
+    togetherai, typesafe_ai, venice, vercel_ai_gateway, volcengine, xai, zai, zai_coding_plan,
+};
 use opencode_ai::{ModelDefinition, ModelLimits, Provider, ToolUpdateKind};
 use regex::Regex;
 use serde_json::Value;
@@ -103,10 +108,133 @@ fn bundled_catalog_apis_are_registered_on_rust_providers() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let rs_dir = manifest_dir.join("../opencode-ai/catalog");
 
-    let providers: [(&str, Provider); 3] = [
+    let providers: [(&str, Provider); 33] = [
+        (
+            "alibaba",
+            alibaba::Alibaba::region("ap-southeast-1")
+                .unwrap()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "amazon-bedrock",
+            amazon_bedrock::AmazonBedrock::builder()
+                .region("us-east-1")
+                .api_key("test")
+                .build()
+                .unwrap()
+                .into_provider(),
+        ),
         (
             "anthropic",
             anthropic::Anthropic::from_env()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "azure",
+            azure::Azure::resource("test")
+                .api_key("test")
+                .build()
+                .unwrap()
+                .into_provider(),
+        ),
+        (
+            "baseten",
+            baseten::Baseten::from_env().api_key("test").into_provider(),
+        ),
+        (
+            "byteplus",
+            byteplus::BytePlus::from_env()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "cerebras",
+            cerebras::Cerebras::from_env()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "cloudflare-ai-gateway",
+            cloudflare_ai_gateway::CloudflareAiGateway::account("test")
+                .build()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "cloudflare-workers-ai",
+            cloudflare_workers_ai::CloudflareWorkersAi::account("test")
+                .build()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "cohere",
+            cohere::Cohere::from_env().api_key("test").into_provider(),
+        ),
+        (
+            "deepinfra",
+            deepinfra::DeepInfra::from_env()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "deepseek",
+            deepseek::DeepSeek::from_env()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "digitalocean",
+            digitalocean::DigitalOcean::from_env()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "elevenlabs",
+            elevenlabs::ElevenLabs::from_env()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "fireworks",
+            fireworks::Fireworks::from_env()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "google",
+            google::Google::from_env().api_key("test").into_provider(),
+        ),
+        (
+            "google-vertex",
+            google_vertex::GoogleVertex::builder()
+                .project("test")
+                .location("global")
+                .access_token("test")
+                .build()
+                .into_provider(),
+        ),
+        (
+            "groq",
+            groq::Groq::from_env().api_key("test").into_provider(),
+        ),
+        (
+            "meta",
+            meta::Meta::from_env().api_key("test").into_provider(),
+        ),
+        (
+            "minimax",
+            minimax::MiniMax::from_env().api_key("test").into_provider(),
+        ),
+        (
+            "mistral",
+            mistral::Mistral::from_env().api_key("test").into_provider(),
+        ),
+        (
+            "moonshot",
+            moonshot::Moonshot::from_env()
                 .api_key("test")
                 .into_provider(),
         ),
@@ -117,6 +245,48 @@ fn bundled_catalog_apis_are_registered_on_rust_providers() {
         (
             "opencode",
             opencode::OpenCode::from_env()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "openrouter",
+            openrouter::OpenRouter::from_env()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "togetherai",
+            togetherai::TogetherAi::from_env()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "typesafe-ai",
+            typesafe_ai::TypeSafeAi::from_env()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "venice",
+            venice::Venice::from_env().api_key("test").into_provider(),
+        ),
+        (
+            "vercel-ai-gateway",
+            vercel_ai_gateway::VercelAiGateway::from_env()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "volcengine",
+            volcengine::Volcengine::from_env()
+                .api_key("test")
+                .into_provider(),
+        ),
+        ("xai", xai::Xai::from_env().api_key("test").into_provider()),
+        ("zai", zai::Zai::from_env().api_key("test").into_provider()),
+        (
+            "zai-coding-plan",
+            zai_coding_plan::ZaiCodingPlan::from_env()
                 .api_key("test")
                 .into_provider(),
         ),
@@ -134,6 +304,10 @@ fn bundled_catalog_apis_are_registered_on_rust_providers() {
 
     let mut missing = BTreeSet::new();
     for (name, provider) in &providers {
+        assert!(
+            !provider.models().is_empty(),
+            "expected bundled catalog to be attached to Rust provider {name}"
+        );
         let path = rs_dir.join(format!("{name}.json"));
         let raw = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
@@ -143,10 +317,21 @@ fn bundled_catalog_apis_are_registered_on_rust_providers() {
             .as_object()
             .unwrap_or_else(|| panic!("expected top-level object in {}", path.display()));
         for api in apis.keys() {
-            if provider
-                .try_model_with("catalog-api-probe", ModelDefinition::api(api))
-                .is_err()
-            {
+            let def = || ModelDefinition::api(api);
+            let registered = provider.try_model_with("catalog-api-probe", def()).is_ok()
+                || provider.try_image_with("catalog-api-probe", def()).is_ok()
+                || provider.try_video_with("catalog-api-probe", def()).is_ok()
+                || provider.try_speech_with("catalog-api-probe", def()).is_ok()
+                || provider
+                    .try_transcription_with("catalog-api-probe", def())
+                    .is_ok()
+                || provider
+                    .try_embedding_with("catalog-api-probe", def())
+                    .is_ok()
+                || provider
+                    .try_decision_with("catalog-api-probe", def())
+                    .is_ok();
+            if !registered {
                 missing.insert(((*name).to_owned(), api.clone()));
             }
         }
@@ -283,4 +468,153 @@ fn bundled_model_uses_catalog_definition_unless_caller_defines_explicitly() {
         seedance.base_url(),
         Some("https://opencode.ai/inference/byteplus/api/v3")
     );
+}
+
+#[test]
+fn bundled_non_chat_models_route_to_catalog_api() {
+    let oc = opencode::OpenCode::from_env().api_key("test");
+
+    assert_eq!(
+        oc.image("gpt-image-2.5-sunburst").api().name(),
+        "openai-images"
+    );
+    assert_eq!(
+        oc.image("gemini-nano-banana-3").api().name(),
+        "google-images"
+    );
+    assert_eq!(
+        oc.image("grok-imagine-image-2.0").api().name(),
+        "xai-images"
+    );
+    let seedream = oc.image("seedream-5.5");
+    assert_eq!(seedream.api().name(), "openrouter-images");
+    assert_eq!(
+        seedream.base_url(),
+        Some("https://opencode.ai/inference/openrouter/api/v1")
+    );
+    let minimax_img = oc.image("minimax-h3-image");
+    assert_eq!(minimax_img.api().name(), "minimax-openai-images");
+    assert_eq!(
+        minimax_img.base_url(),
+        Some("https://opencode.ai/inference/minimax/v1")
+    );
+    assert_eq!(
+        oc.image_with("seedream-5.5", ModelDefinition::api("openai-images"))
+            .unwrap()
+            .api()
+            .name(),
+        "openai-images"
+    );
+    assert_eq!(oc.image("unknown-image").api().name(), "openai-images");
+
+    assert_eq!(
+        oc.video("gemini-omni-1.2-flash").api().name(),
+        "google-interactions-video"
+    );
+    assert_eq!(oc.video("grok-imagine-video-1.5").api().name(), "xai-video");
+    assert_eq!(oc.video("minimax-h3-video").api().name(), "minimax-video");
+    let muse = oc.video("muse-video-2.0");
+    assert_eq!(muse.api().name(), "meta-video");
+    assert_eq!(
+        muse.base_url(),
+        Some("https://opencode.ai/inference/meta/v1")
+    );
+    let veo = oc.video("veo-3.1");
+    assert_eq!(veo.api().name(), "openrouter-video");
+    assert_eq!(
+        veo.base_url(),
+        Some("https://opencode.ai/inference/openrouter/api/v1")
+    );
+    assert_eq!(
+        oc.video_with("veo-3.1", ModelDefinition::api("seedance-video"))
+            .unwrap()
+            .api()
+            .name(),
+        "seedance-video"
+    );
+    assert_eq!(
+        oc.video("unknown-video").api().name(),
+        "google-interactions-video"
+    );
+
+    assert_eq!(oc.decision("jev-1.14").api().name(), "system-one");
+    assert_eq!(
+        oc.decision("gpt-6-luna-decision").api().name(),
+        "system-one"
+    );
+    assert_eq!(
+        oc.decision_with("jev-1.14", ModelDefinition::api("openai-decisions"))
+            .unwrap()
+            .api()
+            .name(),
+        "openai-decisions"
+    );
+    assert_eq!(oc.speech("kokoro-82m").api().name(), "openai-speech");
+    assert_eq!(
+        oc.transcription("whisper-large-v3").api().name(),
+        "openai-transcription"
+    );
+    assert_eq!(oc.embedding("bge-m3").api().name(), "openai-embeddings");
+    assert_eq!(
+        oc.embedding("text-embedding-3-small").api().name(),
+        "openai-embeddings"
+    );
+
+    // Dynamic `Provider::try_*` accessors also consult the bundled catalog, and `model()` ignores
+    // non-chat catalog entries.
+    assert_eq!(
+        oc.as_provider()
+            .try_image("seedream-5.5")
+            .unwrap()
+            .api()
+            .name(),
+        "openrouter-images"
+    );
+    assert_eq!(oc.model("seedream-5.5").api().name(), "chat-completions");
+    assert_eq!(
+        oc.model("gemini-nano-banana-2.1").api().name(),
+        "generate-content"
+    );
+    assert_eq!(
+        oc.image("gemini-nano-banana-2.1").api().name(),
+        "google-images"
+    );
+    assert_eq!(
+        oc.model("gemini-nano-banana-3").api().name(),
+        "generate-content"
+    );
+    assert_eq!(
+        oc.models()
+            .iter()
+            .filter(|id| **id == "gemini-nano-banana-2.1")
+            .count(),
+        1
+    );
+    assert!(oc.models().contains(&"seedream-5.5"));
+    assert!(oc.models().contains(&"veo-3.1"));
+
+    let oa = openai::OpenAi::from_env().api_key("test");
+    assert!(oa.models().contains(&"gpt-image-2"));
+    assert!(oa.models().contains(&"tts-1"));
+    assert!(oa.models().contains(&"whisper-1"));
+    assert!(oa.models().contains(&"text-embedding-3-small"));
+    assert_eq!(oa.image("gpt-image-2").api().name(), "openai-images");
+    assert_eq!(oa.speech("tts-1").api().name(), "openai-speech");
+    assert_eq!(
+        oa.transcription("whisper-1").api().name(),
+        "openai-transcription"
+    );
+    assert_eq!(
+        oa.embedding("text-embedding-3-small").api().name(),
+        "openai-embeddings"
+    );
+    let luna = oa.model("gpt-6-luna");
+    assert_eq!(luna.api().name(), "responses");
+    assert_eq!(luna.limits().and_then(|l| l.context), Some(1_050_000));
+    assert_eq!(oa.decision("gpt-6-luna").api().name(), "openai-decisions");
+    assert_eq!(
+        oa.models().iter().filter(|id| **id == "gpt-6-luna").count(),
+        1
+    );
+    assert_eq!(oa.model("gpt-image-2").api().name(), "responses");
 }
