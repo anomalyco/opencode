@@ -15,6 +15,14 @@ const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 /// Maximum pending SSE event size (64 MiB), matching `@opencode/ai`.
 pub(crate) const MAX_SSE_EVENT_SIZE: usize = 64 * 1024 * 1024;
 
+#[inline]
+fn decode_utf8_lossy(bytes: &[u8]) -> Cow<'_, str> {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => Cow::Borrowed(s),
+        Err(_) => String::from_utf8_lossy(bytes),
+    }
+}
+
 /// One parsed SSE event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SseEvent {
@@ -180,7 +188,7 @@ impl SseDecoder {
 
         if !self.partial_line.is_empty() {
             let line_bytes = std::mem::take(&mut self.partial_line);
-            let line = String::from_utf8_lossy(&line_bytes);
+            let line = decode_utf8_lossy(&line_bytes);
             self.handle_line(&line, &mut emit)?;
         }
 
@@ -260,12 +268,12 @@ impl SseDecoder {
 
             self.check_pending_len(slice.len())?;
             if self.partial_line.is_empty() {
-                let line = String::from_utf8_lossy(slice);
+                let line = decode_utf8_lossy(slice);
                 self.handle_line(&line, emit)?;
             } else {
                 self.partial_line.extend_from_slice(slice);
                 let mut line_bytes = std::mem::take(&mut self.partial_line);
-                let line = String::from_utf8_lossy(&line_bytes);
+                let line = decode_utf8_lossy(&line_bytes);
                 self.handle_line(&line, emit)?;
                 drop(line);
                 // Preserve buffer capacity across split lines to avoid reallocations.
