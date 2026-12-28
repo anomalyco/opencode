@@ -15,7 +15,7 @@ import {
   type NativeMetadata,
   type NativeOptions,
   type ReasoningPart,
-  type ToolCall,
+  type ToolCallEvent,
   type ToolCallPart,
   type ToolDefinition,
   type ToolResultPart,
@@ -667,7 +667,7 @@ interface ParserState {
   // Hold the last completed tool-call until another block starts or a safe
   // terminal stopReason arrives, so content_filtered / guardrail_intervened /
   // max_tokens replies never dispatch a truncated tool call.
-  readonly pendingToolCall: ToolCall | undefined
+  readonly pendingToolCall: ToolCallEvent | undefined
   readonly lifecycle: Lifecycle.State
   readonly reasoningSignatures: Readonly<Record<number, string>>
   readonly reasoningRedactedContent: Readonly<Record<number, Uint8Array[]>>
@@ -810,7 +810,7 @@ const step = (state: ParserState, event: BedrockEvent) =>
       const result = yield* ToolStream.finish(ADAPTER, state.tools, index)
       const events: StreamEvent[] = []
       const resultEvents = result.events ?? []
-      const heldCall = resultEvents.find((item): item is ToolCall => item.type === "tool-call")
+      const heldCall = resultEvents.find((item): item is ToolCallEvent => item.type === "tool-call")
       const emittedToolEvents = heldCall ? resultEvents.filter((item) => item.type !== "tool-call") : resultEvents
       const nextState = heldCall ? releasePendingToolCall(state, events) : state
       const lifecycle = (() => {

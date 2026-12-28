@@ -121,7 +121,7 @@ describe("public exports", () => {
       "ToolResultPart",
       "ToolResultValue",
     ])
-    for (const removed of ["ContentBlockID", "ResponseID", "ToolCallID", "StepStart", "MediaEvent", "RawEvent"]) {
+    for (const removed of ["ContentBlockID", "ResponseID", "ToolCallID", "StepStartEvent", "MediaEvent", "RawEvent"]) {
       expect(removed in promise).toBe(false)
     }
     for (const removed of [
