@@ -20,7 +20,7 @@ import {
   type MediaPart,
   type NativeMetadata,
   type NativeOptions,
-  type ToolCall,
+  type ToolCallEvent,
   type ToolCallPart,
   type ToolDefinition,
   type ToolChanges,
@@ -461,7 +461,7 @@ interface ParserState {
   // Hold the last completed tool-call until the next non-fallback block starts
   // or a safe terminal stop_reason arrives, so refused/truncated replies never
   // dispatch a cut-off tool call that happened to close as valid JSON.
-  readonly pendingToolCall?: ToolCall
+  readonly pendingToolCall?: ToolCallEvent
   readonly lifecycle: Lifecycle.State
 }
 
@@ -1381,7 +1381,7 @@ const onContentBlockStop = Effect.fnUntraced(function* (state: ParserState, even
   const result = yield* ToolStream.finish(ADAPTER, state.tools, event.index)
   const events: StreamEvent[] = []
   const resultEvents = result.events ?? []
-  const heldCall = resultEvents.find((item): item is ToolCall => item.type === "tool-call")
+  const heldCall = resultEvents.find((item): item is ToolCallEvent => item.type === "tool-call")
   const emittedToolEvents = heldCall ? resultEvents.filter((item) => item.type !== "tool-call") : resultEvents
   const releasedPrior = heldCall && state.pendingToolCall ? [state.pendingToolCall] : NO_EVENTS
   const pendingToolCall = heldCall ?? state.pendingToolCall

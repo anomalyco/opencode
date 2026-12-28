@@ -37,6 +37,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Changed
 
+- **Breaking: `Event` suffix on stream event types:** renamed `StepStart`, `TextStart`, `TextDelta`, `TextEnd`, `ReasoningStart`, `ReasoningDelta`, `ReasoningEnd`, `ToolInputStart`, `ToolInputDelta`, `ToolInputEnd`, `ToolInputError`, `ToolCall`, `ToolResult`, `StepFinish`, and `Finish` to `*Event` (`StepStartEvent`, `TextDeltaEvent`, `ToolCallEvent`, `FinishEvent`, etc., with no deprecated aliases) to match `MediaEvent`, `RawEvent`, and `opencode-ai`; runtime `type` literals and `AI.Event.*` schema identifiers are unchanged.
 - **Breaking: `JobStatus` and `HttpMiddleware` renames:** renamed `GenerationStatus` to `JobStatus` (matching `JobOptions` and `opencode-ai::JobStatus`), and renamed `FetchMiddleware` to `HttpMiddleware` on `@opencode/ai` (matching `@opencode/ai/effect` and `opencode-ai::HttpMiddleware`).
 - **Breaking: `GenerationOptionsFields` and `DeprecatedNative` moved to `@opencode/ai/effect`:** removed both from the `@opencode/ai` Promise root; `GenerationOptionsFields` remains on `@opencode/ai/effect`, and `DeprecatedNative` remains there for `Message` schema declaration emit (legacy `providerMetadata` message decoding is unchanged).
 - **Breaking: Text request and loop type renames:** renamed `LLMRequest` to `TextRequest`, `LLMRequestInput` to `TextRequestInput`, and `LLMLoopInput` to `LoopInput` (with no deprecated aliases) to match `TextResponse` and the other modality request types.

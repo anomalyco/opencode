@@ -15,7 +15,7 @@ import {
   AIError,
   StreamEvent,
   type TextResponse,
-  type ToolInputError,
+  type ToolInputErrorEvent,
   ResponseFold,
   Message,
   type LanguageModel,
@@ -24,7 +24,7 @@ import {
   type CachePolicy,
   type CompactionCheckpointResponse,
   type CompactionResponse,
-  type Finish,
+  type FinishEvent,
   ToolChoice,
   Usage,
   type NativeOptionsOf,
@@ -263,8 +263,8 @@ export { collect, type Collected } from "./loop.js"
 interface Step {
   readonly response: TextResponse
   /** Calls whose input was not valid JSON, which the loop answers with an error. */
-  readonly invalid: ReadonlyArray<ToolInputError>
-  readonly finish: Finish
+  readonly invalid: ReadonlyArray<ToolInputErrorEvent>
+  readonly finish: FinishEvent
 }
 
 /**
@@ -280,7 +280,7 @@ const stepStream = (
 ): Stream.Stream<StreamEvent, AIError, AI.Service> =>
   Stream.suspend(() => {
     let state = ResponseFold.empty()
-    let finish: Finish | undefined
+    let finish: FinishEvent | undefined
     let started = false
     return Stream.unwrap(AI.Service.useSync((ai) => ai.stream(request, options))).pipe(
       Stream.mapAccumArray(
