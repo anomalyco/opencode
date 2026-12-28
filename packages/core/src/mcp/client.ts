@@ -313,8 +313,8 @@ export interface Connection {
   readonly instructions: string | undefined
   readonly tools: () => Effect.Effect<Tool[], Error>
   readonly prompts: () => Effect.Effect<Prompt[], Error>
-  readonly resources: () => Effect.Effect<Resource[], Error>
-  readonly resourceTemplates: () => Effect.Effect<ResourceTemplateType[], Error>
+  readonly resources: (options?: { readonly refresh?: boolean }) => Effect.Effect<Resource[], Error>
+  readonly resourceTemplates: (options?: { readonly refresh?: boolean }) => Effect.Effect<ResourceTemplateType[], Error>
   /** Resolves to undefined when the server does not advertise resources. */
   readonly readResource: (
     input: { readonly uri: string } & PerRequest,
@@ -1113,22 +1113,32 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
               }),
             )
           : Effect.succeed([]),
+      // Prompts are cached by McpConnection and only listed on connect, list_changed, or explicit reconnect,
+      // so skip the SDK response cache just like tools.
       prompts: () =>
         advertised("prompts")
-          ? read("list MCP prompts", (signal) => client.listPrompts(undefined, { ...catalog, signal })).pipe(
-              Effect.map((r) => r.prompts),
-            )
+          ? read("list MCP prompts", (signal) =>
+              client.listPrompts(undefined, { ...catalog, cacheMode: "bypass", signal }),
+            ).pipe(Effect.map((r) => r.prompts))
           : Effect.succeed([]),
-      resources: () =>
+      resources: (options) =>
         advertised("resources")
-          ? read("list MCP resources", (signal) => client.listResources(undefined, { ...catalog, signal })).pipe(
-              Effect.map((r) => r.resources),
-            )
+          ? read("list MCP resources", (signal) =>
+              client.listResources(undefined, {
+                ...catalog,
+                ...(options?.refresh ? { cacheMode: "refresh" as const } : {}),
+                signal,
+              }),
+            ).pipe(Effect.map((r) => r.resources))
           : Effect.succeed([]),
-      resourceTemplates: () =>
+      resourceTemplates: (options) =>
         advertised("resources")
           ? read("list MCP resource templates", (signal) =>
-              client.listResourceTemplates(undefined, { ...catalog, signal }),
+              client.listResourceTemplates(undefined, {
+                ...catalog,
+                ...(options?.refresh ? { cacheMode: "refresh" as const } : {}),
+                signal,
+              }),
             ).pipe(Effect.map((r) => r.resourceTemplates))
           : Effect.succeed([]),
       readResource: (input) => {
