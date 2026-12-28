@@ -89,30 +89,13 @@ impl TableKnobs {
         reduced_motion: bool,
         render_tier: Option<rune::RenderTier>,
     ) -> Self {
-        let idx = |knob| k.get(knob).round() as usize;
+        let (look, width, hug, fade, columns) = crate::knobs::decode_tables(k);
         Self {
-            look: match idx(&crate::knobs::TABLE_SURFACE) {
-                0 => TableLook::Flat,
-                2 => TableLook::TonalTray,
-                3 => TableLook::Hairline,
-                _ => TableLook::ConsoleV2,
-            },
-            width: match idx(&crate::knobs::TABLE_WIDTH) {
-                1 => TableWidth::BleedRight,
-                2 => TableWidth::BleedSymmetric,
-                _ => TableWidth::Column,
-            },
-            hug: k.get(&crate::knobs::TABLE_HUG) > 0.5,
-            fade: match idx(&crate::knobs::TABLE_FADE) {
-                0 => TableFade::Pt16,
-                1 => TableFade::Pt36,
-                _ => TableFade::Pt56,
-            },
-            columns: if idx(&crate::knobs::TABLE_COLUMNS) == 1 {
-                TableColumns::WidestFirst
-            } else {
-                TableColumns::Proportional
-            },
+            look,
+            width,
+            hug,
+            fade,
+            columns,
             user_markdown: k.get(&crate::knobs::USER_MARKDOWN) > 0.5,
             reduced_motion,
             render_tier,

@@ -1,6 +1,8 @@
 //! Shared OpenCode UI typography, layout metrics, pointer/safe-area frame state, Markdown styling,
 //! Find marks, disclosure arrows, and the Soft Radar activity spinner.
 
+mod table;
+
 use std::ops::Range;
 
 use rune::{Anim, Color, El, Icon, LocalTime, TextHighlight, TextStyle, col, el, icon};
@@ -518,7 +520,7 @@ pub fn markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
         .text_width(width)
         .code_scroll_bar(rune_kit::ScrollBarStyle::table_overlay(p.border_muted, p.q.border_strong))
         .table_scroll_bar(p.border_muted, p.q.border_strong);
-    let md = apply_table_look(md, p, k)
+    let md = table::apply_table_look(md, p, k)
         .link_icons(14.0, 4.0)
         .code_block_font(CODE)
         .selection(p.timeline_selection)
@@ -570,70 +572,6 @@ pub fn user_markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
         .table_margin(m.block_margin.0, m.block_margin.1)
         .rule_margin(m.rule.0, m.rule.1)
         .image_margin(m.image.0, m.image.1)
-}
-
-/// Configures Markdown tables for the active [`crate::readability::TableLook`].
-///
-/// The default (`ConsoleV2`) keeps OpenCode's tactile `layer_01` Console tray
-/// (`packages/session-ui/src/components/markdown.css`) while removing the double parallel outer
-/// border (fill contrast defines the 3 pt bezel; one crisp 0.5 pt inner ring frames the concentric
-/// `bg_base` body card), keeping 18 pt wrapped leading, sharing a squeezed table's width by
-/// [`crate::readability::TableColumns`], letting narrow tables hug their content, respecting
-/// column alignment, fading scrolling edges softly (`56 pt`), and leaving row hover off for
-/// read-only text.
-fn apply_table_look(md: MarkdownStyle, p: &Pal, k: &rune_kit::Kit) -> MarkdownStyle {
-    use crate::readability::{TableColumns, TableLook};
-    let body_font = TextStyle { weight: 440.0, tracking: -0.04, ..k.ty.ui_compact }.lh(18.0);
-    let hug = crate::readability::table_hug();
-    let fade = crate::readability::table_fade().points();
-    let shrink = match crate::readability::table_columns() {
-        TableColumns::Proportional => rune_kit::TableShrink::Proportional,
-        TableColumns::WidestFirst => rune_kit::TableShrink::WidestFirst,
-    };
-    let shared = |md: MarkdownStyle, header_pad_y: f32| {
-        md.table_rules(p.border_muted).table_header_text(p.muted).table_header_pad(12.0, header_pad_y)
-            .table_cell_padding(12.0, 9.0).table_font(body_font).table_tabular_figures(true)
-            .table_shrink(shrink).table_margin(16.0, 16.0).table_fade(fade)
-    };
-    let editorial = |md: MarkdownStyle, header_pad_y: f32| {
-        shared(md, header_pad_y).table_header_weight(520.0).table_full_width(!hug).table_column_align(true).table_row_hover(None)
-    };
-    match crate::readability::table_look() {
-        TableLook::ConsoleV2 => {
-            // Under forced-colors (`p.forced`), `layer_01` and `bg_base` share the same window
-            // fill, so keep solid theme `border` rings to preserve contrast.
-            let (outer_ring, inner_ring, inner_drop) = if p.forced {
-                (p.border, p.border, Color::TRANSPARENT)
-            } else {
-                (
-                    if p.dark { Color::TRANSPARENT } else { p.text.alpha(0.04) },
-                    p.text.alpha(if p.dark { 0.13 } else { 0.11 }),
-                    Color::BLACK.alpha(if p.dark { 0.34 } else { 0.06 }),
-                )
-            };
-            let shadows = [
-                rune::Shadow { y: 1.0, blur: 3.0, color: inner_drop, ..rune::Shadow::default() },
-                Pal::ring_out(inner_ring),
-            ];
-            // Concentric inside rune-kit's 6 pt frame radius (`6.0 - 3.0 = 3.0`).
-            editorial(md.table_frame(p.layer1, outer_ring, 3.0).table_body(p.bg_base, 3.0, &shadows), 7.0)
-        }
-        TableLook::TonalTray => {
-            let (tray, card) = if p.dark {
-                (crate::palette::over(p.bg_base, p.text, 0.06), crate::palette::over(p.bg_base, Color::BLACK, 0.22))
-            } else {
-                (crate::palette::over(p.bg_base, p.text, 0.05), p.bg_base)
-            };
-            let forced_ring = [Pal::ring_out(p.border)];
-            let (outer_ring, shadows): (Color, &[rune::Shadow]) = if p.forced { (p.border, &forced_ring) } else { (Color::TRANSPARENT, &[]) };
-            editorial(md.table_frame(tray, outer_ring, 3.0).table_body(card, 3.0, shadows), 7.0)
-        }
-        TableLook::Hairline => editorial(md.table_outline(None).table_header_fill(Color::TRANSPARENT).table_header_rule(p.border).table_flush_left(true), 8.0),
-        TableLook::LegacyTray => md.table_card(k).table_header_text(p.muted).table_header_weight(530.0).table_column_align(false).table_fade(0.0),
-        // Keep `Flat` full-width until upstream `anomalyco/rune#4488` shrinks ringed outline frames.
-        TableLook::Flat => shared(md.table_frame(p.bg_base, p.border_muted, 0.5).table_header_fill(p.text.alpha(if p.dark { 0.03 } else { 0.02 })), 8.0)
-            .table_full_width(true).table_header_weight(530.0).table_column_align(false),
-    }
 }
 
 /// The least a diagram in a reply shrinks to fit the column: below it labels get too small to
