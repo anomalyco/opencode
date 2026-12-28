@@ -511,12 +511,13 @@ export function DialogGoUpsellConnect(props: {
     )
   }
 
-  const copyCode = () => {
-    const value = code()
-    if (!value) return
+  const copyAuth = () => {
+    const current = attempt()
+    if (!current) return
+    const value = code() ?? current.url
     clipboard
       .write(value)
-      .then(() => toast.show({ message: "Copied code to clipboard", variant: "info" }))
+      .then(() => toast.show({ message: "Copied to clipboard", variant: "info" }))
       .catch(toast.error)
   }
 
@@ -563,7 +564,7 @@ export function DialogGoUpsellConnect(props: {
     enabled: () => phase() === "auth" && Boolean(attempt()),
     commands: [
       { bind: "return", title: "Open authorization URL", group: "Dialog", run: openAuth },
-      ...(code() ? [{ bind: "c", title: "Copy authorization code", group: "Dialog", run: copyCode }] : []),
+      { bind: "c", title: "Copy authorization details", group: "Dialog", run: copyAuth },
     ],
   }))
 
@@ -591,7 +592,7 @@ export function DialogGoUpsellConnect(props: {
   const footerActions = (): DialogFooterActions => {
     if (phase() === "auth" && attempt()) {
       return {
-        secondary: code() ? [{ title: "copy code", key: "c", onTrigger: copyCode }] : [],
+        secondary: [{ title: code() ? "copy code" : "copy link", key: "c", onTrigger: copyAuth }],
         primary: [{ title: "open link", key: "enter", onTrigger: openAuth }],
       }
     }
