@@ -67,6 +67,8 @@ pub(crate) struct State {
     /// the way to the end; `restore::preview`), by the island's last message: history fills
     /// the gap under it before it reads above it.
     gaps: HashMap<String, String>,
+    /// Last accepted newest page's tail. A known empty baseline is not unknown provenance.
+    page_tails: HashMap<String, Option<String>>,
     /// The newest pages read again that do not reach what is loaded yet (`bridge`).
     bridges: HashMap<String, bridge::Held>,
     /// Sessions that already triggered a one-shot cursor-less fallback after `400 InvalidCursorError`.
@@ -98,6 +100,7 @@ impl State {
 
     pub(crate) fn set(&mut self, pages: Pages) {
         self.sync.clear();
+        self.page_tails.clear();
         *self.wake.borrow_mut() = pages.wake.clone();
         self.histories.clear();
         self.clear_near_top(None);
@@ -108,24 +111,6 @@ impl State {
         self.cold_pack_probe.set(ColdPackProbe::Unknown);
         for (id, h) in &self.bridges { pages.set_bridge_users(id.clone(), h.user_ids()); }
         self.pool = Some(pages);
-    }
-
-    fn evict_ready_and_bridges(&mut self, keep: impl Fn(&str) -> bool, sync_drop: bool) {
-        let mut dropped = Vec::new();
-        if let Some(pool) = &self.pool {
-            pool.tabs_ver.set(u64::MAX);
-            pool.with_queue_mut((), |q| {
-                ready::evict_unkept(&mut q.ready, &keep, &mut dropped);
-                q.protected_tabs.retain(|id| keep(id));
-                q.bridge_users.retain(|id, _| keep(id));
-            });
-        }
-        let dropped_bridges: Vec<_> = self.bridges.extract_if(|id, _| !keep(id)).map(|(_, h)| h).collect();
-        if sync_drop { drop((dropped, dropped_bridges)); }
-        else if !dropped.is_empty() || !dropped_bridges.is_empty() { opencode_ui::drop_off_ui((dropped, dropped_bridges)); }
-        self.gaps.retain(|id, _| keep(id));
-        self.cursor_recovered.retain(|id| keep(id));
-        self.revert_replace.retain(|id, _| keep(id));
     }
 
     /// Keeps only pages, histories, gaps, and bridges for sessions `keep` names.
@@ -623,7 +608,11 @@ impl crate::App {
         crate::telemetry::page(&page.key.id, page.history, &page.read, (shown, Instant::now()));
     }
 
-    fn merge_joined(&mut self, page: &Page, mut owned: Option<OwnedMessages>, from_cache: bool, tx: &mut rune::Tx) {
+    fn merge_joined(&mut self, page: &Page, owned: Option<OwnedMessages>, from_cache: bool, tx: &mut rune::Tx) {
+        self.merge_joined_with(page, owned, from_cache, false, tx);
+    }
+
+    fn merge_joined_with(&mut self, page: &Page, mut owned: Option<OwnedMessages>, from_cache: bool, shared_cursor: bool, tx: &mut rune::Tx) {
         let id = &page.key.id;
         let cur_epoch = self.pages.pool.as_ref().map_or(0, Pages::epoch);
         let stale_cache = !page.explicit_open
@@ -636,6 +625,15 @@ impl crate::App {
         crate::session_state::known(self, id, tx);
         self.composer_ext.attach.adopt(&page.images);
         let slice = owned.as_ref().map_or(page.messages.as_slice(), OwnedMessages::as_slice);
+        // ReadOf::One, older history, speculative reads and stream edits cannot move this
+        // boundary. Use the page, never t.messages.last(): a later event can already be there.
+        if !page.history && !stale_cache && page.epoch == cur_epoch {
+            if let Some(last) = slice.last().filter(|m| !m.id().is_empty()) {
+                self.pages.page_tails.insert(id.clone(), Some(last.id().to_owned()));
+            } else if page.cursor.is_none() {
+                self.pages.page_tails.insert(id.clone(), None);
+            }
+        }
         self.note_start_page(id, slice.iter().any(|m| !matches!(m, Message::User { .. })), tx);
         let raw_len = slice.len();
         let added = slice.iter().filter(|m| !self.transcripts.get(id).is_some_and(|t| t.contains_id(m.id()))).count();
@@ -715,7 +713,11 @@ impl crate::App {
                         if closed { gaps.remove(id.as_str()); }
                     }
                     None if !messages.is_empty() => {
-                        if t.has_cold() {
+                        // A shared bridge page can belong inside a sparse transcript.
+                        // Blind prepend would turn a later hit into a false earlier witness.
+                        if shared_cursor {
+                            if t.merge_from(messages) != usize::MAX { unpacked_cold = true; }
+                        } else if t.has_cold() {
                             if t.prepend_cold_messages(&messages) { cold_prepended = true; }
                             else if t.merge_from(messages) != usize::MAX { unpacked_cold = true; }
                         } else { let n = t.prepend_hot_messages(messages); if prev_len > 0 { prepended = n; } }

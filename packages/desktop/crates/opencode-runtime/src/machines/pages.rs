@@ -395,6 +395,49 @@ impl Bridge {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    Joined,
+    CheckTail,
+    Apart,
+}
+
+impl Reach {
+    pub fn needs_bridge(self, has_cursor: bool) -> bool {
+        self == Self::Apart || (self == Self::CheckTail && has_cursor)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Place {
+    Cold(usize), // chunk index; two IDs in a chunk are not necessarily in that order
+    Hot(usize),
+}
+
+/// Keep the existing disjoint/stream-gap decision authoritative. Refine only an
+/// apparent join: an event received after the last page is not a continuity proof.
+pub fn page_reach<'a>(
+    tail: Option<&str>,
+    fetched: impl Iterator<Item = &'a str>,
+    place: impl Fn(&str) -> Option<Place>,
+) -> Reach {
+    let Some(tail) = tail else { return Reach::Joined };
+    let Some(bound) = place(tail) else { return Reach::Joined };
+    let mut overlap = false;
+    for mid in fetched {
+        if mid == tail {
+            return Reach::Joined;
+        }
+        if let Some(at) = place(mid) {
+            if at < bound {
+                return Reach::Joined;
+            }
+            overlap = true;
+        }
+    }
+    if overlap { Reach::CheckTail } else { Reach::Joined }
+}
+
 /// Every session's history, by server, then session. Nested so a lookup borrows both ids (the
 /// per-frame `get`/`awaits`/`has_cursor` reads allocate nothing); both keys are ids the app
 /// itself holds, so `FxHashMap` is safe here.

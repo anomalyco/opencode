@@ -11,6 +11,7 @@
 
 use opencode_kit::model::{CompactionStatus, Message, Part, ToolStatus, Transcript};
 use opencode_kit::wire_error::{WireError, WireKind};
+use opencode_runtime::machines::pages::{Place, Reach, page_reach};
 use rune::time::Instant;
 
 use super::machines::{Bridge, BridgeEffect, BridgeEvent, HistoryEvent};
@@ -59,6 +60,25 @@ impl Held {
 }
 
 impl super::State {
+    pub(super) fn evict_ready_and_bridges(&mut self, keep: impl Fn(&str) -> bool, sync_drop: bool) {
+        let mut dropped = Vec::new();
+        if let Some(pool) = &self.pool {
+            pool.tabs_ver.set(u64::MAX);
+            pool.with_queue_mut((), |q| {
+                super::ready::evict_unkept(&mut q.ready, &keep, &mut dropped);
+                q.protected_tabs.retain(|id| keep(id));
+                q.bridge_users.retain(|id, _| keep(id));
+            });
+        }
+        let dropped_bridges: Vec<_> = self.bridges.extract_if(|id, _| !keep(id)).map(|(_, h)| h).collect();
+        if sync_drop { drop((dropped, dropped_bridges)); }
+        else if !dropped.is_empty() || !dropped_bridges.is_empty() { opencode_ui::drop_off_ui((dropped, dropped_bridges)); }
+        self.gaps.retain(|id, _| keep(id));
+        self.page_tails.retain(|id, _| keep(id));
+        self.cursor_recovered.retain(|id| keep(id));
+        self.revert_replace.retain(|id, _| keep(id));
+    }
+
     pub(super) fn insert_bridge(&mut self, id: String, held: Held) {
         let uids = held.user_ids();
         self.bridges.insert(id.clone(), held);
@@ -122,15 +142,20 @@ impl App {
                 });
             }
             ReadOf::Before(cursor) if self.pages.bridges.get(&id).is_some_and(|h| h.awaits(cursor)) => {
-                self.pages.cursor_recovered.remove(&id);
                 let Some(held) = self.pages.remove_bridge(&id) else { return };
                 let mut messages = owned.map_or_else(|| page.messages.clone(), OwnedMessages::into_vec);
+                // The queue coalesces identical cursor reads. Only the raw page belongs
+                // to history; decide continuity before history can insert any of its IDs.
+                let shared = self.pages.awaits_history(&id, cursor).then(|| messages.clone());
                 messages.extend(held.messages);
-                let meets = self.transcripts.get(&id).is_none_or(|t| !self.is_apart(&id, t, &messages));
+                let meets = self.newest_page_reach(&id, &messages) == Reach::Joined;
+                if let Some(raw) = shared {
+                    self.merge_joined_with(page, Some(OwnedMessages::Raw(raw)), from_cache, true, tx);
+                }
                 self.step_bridge(Some(&held.bridge), held.newest, messages, BridgeEvent::Landed { meets, cursor: page.cursor.clone() }, tx);
             }
             ReadOf::Before(cursor) if self.pages.awaits_history(&id, cursor) => {
-                self.pages.cursor_recovered.remove(&id);
+                if !self.pages.bridges.contains_key(&id) { self.pages.cursor_recovered.remove(&id); }
                 self.merge_joined(page, owned, from_cache, tx);
             }
             ReadOf::Before(_) => {}
@@ -155,7 +180,9 @@ impl App {
                         t.messages.retain(|m| !drop_ids.contains(m.id()) || fresh_ids.contains(m.id()));
                         ((had_cold || t.messages.len() != before).then_some(0), ())
                     });
-                } else if !cold && !stale_cache && self.transcripts.get(&id).is_some_and(|t| self.is_apart(&id, t, slice)) {
+                } else if !cold && !stale_cache
+                    && self.newest_page_reach(&id, slice).needs_bridge(page.cursor.is_some())
+                {
                     let messages = owned.map_or_else(|| page.messages.clone(), OwnedMessages::into_vec);
                     let meta = Page {
                         epoch: page.epoch,
@@ -173,6 +200,7 @@ impl App {
                     };
                     return self.step_bridge(None, meta, messages, BridgeEvent::Apart { cursor: page.cursor.clone() }, tx);
                 }
+                if !stale_cache && !from_cache { self.pages.cursor_recovered.remove(&id); }
                 let first_id = slice.first().map(|m| m.id().to_owned());
                 self.merge_joined(page, owned, from_cache, tx);
                 self.read_unsettled(&page.key, first_id.as_deref());
@@ -202,7 +230,11 @@ impl App {
             (Some(bridge), _) => {
                 self.pages.insert_bridge(id, Held { bridge, newest, messages });
             }
-            (None, Some(replace)) => self.finish_bridge(newest, messages, replace, above, None, tx),
+            (None, Some(replace)) => {
+                // Partial success must not re-arm the invalid-cursor retry at each step.
+                self.pages.cursor_recovered.remove(&id);
+                self.finish_bridge(newest, messages, replace, above, None, tx);
+            }
             (None, None) => {}
         }
     }
@@ -286,14 +318,26 @@ impl App {
         let awaited_bridge = self.pages.bridges.get(&key.id).is_some_and(|h| h.awaits(&cursor));
         let awaited_history = self.pages.history_has_cursor(&key.id, &cursor);
         let held_bridge = if awaited_bridge { self.pages.remove_bridge(&key.id) } else { None };
+        // Never publish a failed tail check as a joined page. Keep the original
+        // transcript, stream anchor and page tail for the next controlled read.
+        // Re-evaluate: the only apparent overlap may have been retracted meanwhile.
+        let check_failed = held_bridge.as_ref().is_some_and(|h|
+            self.newest_page_reach(&key.id, &h.messages) != Reach::Apart);
         if invalid_cursor {
             if !awaited_bridge && !awaited_history {
                 return false;
             }
-            return self.recover_invalid_cursor(&key.id, &cursor, held_bridge, tx);
+            return self.recover_invalid_cursor(&key.id, &cursor, held_bridge.filter(|_| !check_failed),
+                check_failed && !awaited_history, tx);
         }
         if let Some(held) = held_bridge {
-            self.finish_bridge(held.newest, held.messages, true, Some(cursor), Some(Instant::now()), tx);
+            let now = Instant::now();
+            if awaited_history {
+                self.step_history(&key.id, HistoryEvent::Failed { sent: &cursor, now }, tx);
+            }
+            if !check_failed {
+                self.finish_bridge(held.newest, held.messages, true, Some(cursor), Some(now), tx);
+            }
             if self.route == Route::here(key.id.clone()) {
                 if error.transient() {
                     eprintln!("opencode-rune: session read failed: {error}");
@@ -315,12 +359,13 @@ impl App {
         changed
     }
 
-    fn recover_invalid_cursor(&mut self, id: &str, cursor: &str, held_bridge: Option<Held>, tx: &mut rune::Tx) -> bool {
+    fn recover_invalid_cursor(&mut self, id: &str, cursor: &str, held_bridge: Option<Held>, keep_history: bool, tx: &mut rune::Tx) -> bool {
         let already_recovered = !self.pages.cursor_recovered.insert(id.to_owned());
         let mut changed = self.step_history(id, HistoryEvent::InvalidCursor { sent: cursor, exhaust: already_recovered }, tx);
-        self.pages.gaps.remove(id);
+        if !keep_history { self.pages.gaps.remove(id); }
         if let Some(pool) = &self.pages.pool {
-            pool.invalidate_session(id);
+            // Full invalidation also cancels queued reads of *other* cursors.
+            if keep_history { pool.evict_ready(id); } else { pool.invalidate_session(id); }
         }
         if already_recovered {
             if let Some(held) = held_bridge {
@@ -330,7 +375,7 @@ impl App {
             return changed;
         }
         let server = self.pages.server().to_owned();
-        if self.pages.histories.get(&server, id).is_some() {
+        if !keep_history && self.pages.histories.get(&server, id).is_some() {
             self.pages.histories.forget(&server, id);
             changed = true;
         }
@@ -352,6 +397,28 @@ impl App {
         for m in t.messages[..cut].iter().filter(|m| unsettled(m)).take(REFRESH) {
             pool.enqueue(Job::one(key.clone(), m.id().to_owned()));
         }
+    }
+
+    fn newest_page_reach(&self, id: &str, fetched: &[Message]) -> Reach {
+        let Some(t) = self.transcripts.get(id) else { return Reach::Joined };
+        if self.is_apart(id, t, fetched) { return Reach::Apart; }
+        // Boot-preview islands have their own insertion point and history machine.
+        if fetched.is_empty() || self.pages.gaps.contains_key(id) { return Reach::Joined; }
+        let place = |mid: &str| t.hot_index_of(mid).map(Place::Hot)
+            .or_else(|| t.cold.chunk_index_of(mid).map(Place::Cold));
+        let saved = self.pages.page_tails.get(id);
+        let tail = saved.and_then(|s| s.as_deref()).filter(|mid| place(mid).is_some()).or_else(|| {
+            // Events alone can build a sparse transcript before the very first read.
+            // If the page tail was removed, never use a missing ID as a permanent fence.
+            if saved.is_none() && self.pages.sync.live(id) { return None; }
+            let echoes = &self.composer_ext.attach.echoes;
+            t.cold_chunks().first().map(|chunk| chunk.first_id()).or_else(|| {
+                t.messages.iter().map(Message::id).find(|mid| !echoes.iter().any(
+                    |(s, eid, _)| s.as_str() == id && eid.as_str() == *mid,
+                ))
+            })
+        });
+        page_reach(tail, fetched.iter().map(Message::id), place)
     }
 
     /// Whether messages lie between the loaded transcript (scoped up to `gap_anchor` when a
