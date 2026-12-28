@@ -83,6 +83,45 @@ async function startServer(options: ServerOptions) {
   }
 }
 
+function trackEofFetch() {
+  const eofs: Array<Promise<void>> = []
+  const wrapped = Object.assign(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await fetch(input, init)
+      const body = response.body
+      if (!body) {
+        eofs.push(Promise.resolve())
+        return response
+      }
+      let resolveEof: (() => void) | undefined
+      eofs.push(
+        new Promise<void>((resolve) => {
+          resolveEof = resolve
+        }),
+      )
+      const reader = body.getReader()
+      const tracked = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          const next = await reader.read()
+          if (next.done) {
+            controller.close()
+            resolveEof?.()
+            return
+          }
+          controller.enqueue(next.value)
+        },
+        async cancel(reason) {
+          await reader.cancel(reason)
+          resolveEof?.()
+        },
+      })
+      return new Response(tracked, { status: response.status, headers: response.headers })
+    },
+    { preconnect: fetch.preconnect },
+  )
+  return { fetch: wrapped, waitEof: (index: number) => eofs[index] }
+}
+
 describe("HTTP SSE background drain", () => {
   test("reuses one HTTP/1.1 connection when 0\\r\\n\\r\\n arrives after [DONE]", async () => {
     const server = await startServer({
@@ -95,14 +134,14 @@ describe("HTTP SSE background drain", () => {
       },
     })
     try {
+      const tracked = trackEofFetch()
       const model = openai({ baseURL: `${server.url}/v1`, apiKey: "test" }).model("gpt-4.1-mini", {
         api: "chat-completions",
       })
       for (let i = 0; i < 5; i++) {
-        const res = await ai.generate({ model, prompt: "hi" })
+        const res = await ai.generate({ model, prompt: "hi", http: { fetch: tracked.fetch } })
         expect(res.finish.reason).toBe("stop")
-        await server.waitEnded(i)
-        await Bun.sleep(30)
+        await tracked.waitEof(i)
       }
       expect(server.connections).toBe(1)
     } finally {
@@ -121,14 +160,14 @@ describe("HTTP SSE background drain", () => {
       },
     })
     try {
+      const tracked = trackEofFetch()
       const model = google({ baseURL: `${server.url}/v1beta`, apiKey: "test" }).model("gemini-3.8-flash", {
         api: "interactions",
       })
       for (let i = 0; i < 5; i++) {
-        const res = await ai.generate({ model, prompt: "hi" })
+        const res = await ai.generate({ model, prompt: "hi", http: { fetch: tracked.fetch } })
         expect(res.finish.reason).toBe("stop")
-        await server.waitEnded(i)
-        await Bun.sleep(30)
+        await tracked.waitEof(i)
       }
       expect(server.connections).toBe(1)
     } finally {

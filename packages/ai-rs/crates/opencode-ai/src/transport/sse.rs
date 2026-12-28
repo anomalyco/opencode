@@ -776,6 +776,39 @@ mod tests {
         (url, connections, ended_rx, closed_rx)
     }
 
+    #[cfg(all(
+        feature = "reqwest-transport",
+        any(feature = "openai-compatible", feature = "google")
+    ))]
+    fn eof_tracking_client() -> (crate::Client, tokio::sync::mpsc::UnboundedReceiver<()>) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mw = crate::transport::middleware_fn(move |req, next| {
+            let tx = tx.clone();
+            async move {
+                let mut resp = next.run(req).await?;
+                let inner = resp.body;
+                resp.body = Box::pin(futures_util::stream::unfold(
+                    (inner, Some(tx)),
+                    |(mut inner, mut tx)| async move {
+                        match inner.next().await {
+                            Some(item) => Some((item, (inner, tx))),
+                            None => {
+                                drop(inner);
+                                if let Some(tx) = tx.take() {
+                                    let _ = tx.send(());
+                                }
+                                None
+                            }
+                        }
+                    },
+                ));
+                Ok(resp)
+            }
+        });
+        let client = crate::Client::builder().middleware(mw).build().unwrap();
+        (client, rx)
+    }
+
     #[cfg(all(feature = "reqwest-transport", feature = "openai-compatible"))]
     const CHAT_PAYLOAD: &str = "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hi\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
 
@@ -784,9 +817,9 @@ mod tests {
     async fn http1_reuses_connection_after_delayed_done_eof() {
         use std::sync::atomic::Ordering;
 
-        let (url, connections, mut ended_rx, _closed_rx) =
+        let (url, connections, _ended_rx, _closed_rx) =
             spawn_chunked_sse_server(CHAT_PAYLOAD, Some(""), Duration::from_millis(20)).await;
-        let client = crate::Client::default();
+        let (client, mut eof_rx) = eof_tracking_client();
         let model = crate::providers::OpenAiCompatible::new(format!("{url}/v1"))
             .api_key("test")
             .model("m");
@@ -796,8 +829,11 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(res.finish.reason, crate::FinishReason::Stop);
-            ended_rx.recv().await.unwrap();
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            tokio::time::timeout(Duration::from_secs(5), eof_rx.recv())
+                .await
+                .expect("client did not finish draining response body")
+                .unwrap();
+            tokio::task::yield_now().await;
         }
         assert_eq!(connections.load(Ordering::SeqCst), 1);
     }
@@ -808,13 +844,13 @@ mod tests {
         use std::sync::atomic::Ordering;
 
         const PAYLOAD: &str = "event: interaction.created\ndata: {\"event_type\":\"interaction.created\",\"interaction\":{\"object\":\"interaction\",\"model\":\"gemini-3.8-flash\"}}\n\nevent: step.start\ndata: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\"}}\n\nevent: step.delta\ndata: {\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":\"hi\"}}\n\nevent: step.stop\ndata: {\"event_type\":\"step.stop\",\"index\":0}\n\nevent: interaction.completed\ndata: {\"event_type\":\"interaction.completed\",\"interaction\":{\"object\":\"interaction\",\"status\":\"completed\",\"model\":\"gemini-3.8-flash\"}}\n\n";
-        let (url, connections, mut ended_rx, _closed_rx) = spawn_chunked_sse_server(
+        let (url, connections, _ended_rx, _closed_rx) = spawn_chunked_sse_server(
             PAYLOAD,
             Some("event: done\ndata: [DONE]\n\n"),
             Duration::from_millis(20),
         )
         .await;
-        let client = crate::Client::default();
+        let (client, mut eof_rx) = eof_tracking_client();
         let model = crate::providers::Google::from_env()
             .base_url(format!("{url}/v1beta"))
             .api_key("test")
@@ -825,8 +861,11 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(res.finish.reason, crate::FinishReason::Stop);
-            ended_rx.recv().await.unwrap();
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            tokio::time::timeout(Duration::from_secs(5), eof_rx.recv())
+                .await
+                .expect("client did not finish draining response body")
+                .unwrap();
+            tokio::task::yield_now().await;
         }
         assert_eq!(connections.load(Ordering::SeqCst), 1);
     }
