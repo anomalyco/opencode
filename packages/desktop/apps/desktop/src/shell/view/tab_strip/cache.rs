@@ -15,7 +15,6 @@ use opencode_kernel::Slot;
 use opencode_kit::model::{Project, SessionInfo};
 use opencode_kit::servers::ServerKey;
 use rune::{Spring, Tracked};
-use rune_kit::shell::TabItemStatus;
 use rustc_hash::FxHasher;
 
 use super::super::sidebar;
@@ -146,8 +145,8 @@ pub(super) struct CachedTabData {
     pub title: CachedTitle,
     pub dir_session: Option<usize>,
     pub project: CachedProject,
-    pub mark_closed: Option<TabItemStatus>,
-    pub mark_open: Option<TabItemStatus>,
+    pub mark_closed: Option<crate::TabStatus>,
+    pub mark_open: Option<crate::TabStatus>,
     pub muted: bool,
     pub has_draft_inactive: bool,
     pub multi: bool,
@@ -578,7 +577,7 @@ pub(super) fn build_cached_strip_data(
         };
         let muted = !draft
             && crate::session_menu::preferences::muted(&t.server, &t.id)
-            && mark_closed != Some(TabItemStatus::Busy);
+            && mark_closed != Some(crate::TabStatus::Busy);
         let has_draft_inactive = !draft && sidebar::pins::session_has_draft(s, &t.server, &t.id, false);
         let hide_av = hide_avatars || bare.get(idx).copied().unwrap_or(false);
         let lbl = vertical

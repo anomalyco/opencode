@@ -11,7 +11,7 @@ use opencode_i18n::{plural, t};
 use super::super::project_head;
 use opencode_kit::model::SharedStr;
 use rune::{PointerPress, PopupAnchor};
-use rune_kit::shell::TabItemStatus;
+use crate::TabStatus;
 
 /// `Bind::GroupTabs` (⌘G by default), as the menus show it.
 fn group_keys() -> Vec<String> {
@@ -244,7 +244,7 @@ pub(super) fn project_group(s: &mut App, id: &str, at: PopupAnchor, tx: &mut Tx)
     let unread = tabs
         .iter()
         .filter_map(|&i| s.tabs.get(i))
-        .filter(|t| !t.is_draft() && matches!(crate::view::tab_strip::status(s, t), Some(TabItemStatus::Unread | TabItemStatus::Failed)))
+        .filter(|t| !t.is_draft() && matches!(crate::view::tab_strip::status(s, t), Some(TabStatus::Unread | TabStatus::Failed)))
         .map(|t| (t.server.clone(), SharedStr::from(t.id.as_str())))
         .collect();
     let section = sec::Section { id: id.to_owned(), name: name.clone(), collapsed, members: uids.clone() };

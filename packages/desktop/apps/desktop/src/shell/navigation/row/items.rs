@@ -16,6 +16,7 @@ pub(super) fn status_mark(p: &Pal, st: Status) -> Option<El> {
     match st {
         // `ActivityRing`'s 14 (`navigation/row.tsx`).
         Status::Working => Some(session_view::style::activity_ring_sized(p, 14.0)),
+        Status::Background => Some(session_view::style::background_glyph(p, 14.0)),
         Status::Approval | Status::Question => Some(status_dot(p, Dot::Attention, DOT)),
         Status::Failed => Some(status_dot(p, Dot::Failed, DOT)),
         Status::Unread => Some(status_dot(p, Dot::Unread, DOT)),

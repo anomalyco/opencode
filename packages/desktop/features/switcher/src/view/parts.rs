@@ -8,7 +8,7 @@ use opencode_ui::focus::FocusExt as _;
 use opencode_ui::keycap::{self, Size as KeycapSize, Tone as KeycapTone};
 use opencode_ui::keymap::caps as keymap_caps;
 use opencode_ui::palette::Pal;
-use opencode_ui::style::{UI, activity_ring};
+use opencode_ui::style::{UI, activity_ring, background_glyph};
 use rune::{El, Tx, row, text};
 
 use super::{META, width_in};
@@ -78,9 +78,10 @@ pub(super) fn session_parts(s: &dyn SwitcherHost, p: &Pal, e: &Entry, id: &str, 
     // session is unread as its server last said.
     let unread = !marks.busy && (marks.attention || (marks.unread && !open));
     let avatar = s.session_avatar(p, project, &e.description, false, unread);
-    if marks.busy {
-        let ring = row().key("meta").size(14.0, 16.0).center().child(activity_ring(p));
-        return (Some(avatar), Some((ring, 14.0)));
+    if marks.busy || marks.background {
+        let glyph = if marks.busy { activity_ring(p) } else { background_glyph(p, 14.0) };
+        let meta = row().key("meta").size(14.0, 16.0).center().child(glyph);
+        return (Some(avatar), Some((meta, 14.0)));
     }
     let meta = e.updated.map(|at| {
         let ago = relative_time(s.now_minute_ms(), at);

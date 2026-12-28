@@ -8,7 +8,7 @@ use opencode_ui::palette::Pal;
 use opencode_ui::popup::{self, Item, Menu};
 use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, Tx, el, icon, row, spacer, text};
-use rune_kit::shell::TabItemStatus;
+use crate::TabStatus;
 use rune_theme_opencode::icons as ic;
 
 use super::super::view_model::{DateSection, HiddenMark, Section, SectionHeading, StatusBucket};
@@ -153,12 +153,12 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
         // in the end slot, matching Manual's headers (`sections::header`).
         // Collapsed, Group by Status's Running keeps its name with only a spinner on the right.
         let status = if running_group {
-            (sec.collapsed && sec.running > 0).then_some(TabItemStatus::Busy)
+            (sec.collapsed && sec.running > 0).then_some(TabStatus::Busy)
         } else {
             sec.hidden_mark.map(|m| match m {
-                HiddenMark::Attention => TabItemStatus::Attention,
-                HiddenMark::Unread => TabItemStatus::Unread,
-                HiddenMark::Working => TabItemStatus::Busy,
+                HiddenMark::Attention => TabStatus::Attention,
+                HiddenMark::Unread => TabStatus::Unread,
+                HiddenMark::Working => TabStatus::Busy,
             })
         };
         let end = section_head::tail(match &owner {

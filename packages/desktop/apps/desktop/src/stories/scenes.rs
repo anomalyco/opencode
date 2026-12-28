@@ -64,6 +64,53 @@ fn sidebar_rows(s: &mut App, time: bool, project: bool, server: bool) {
     (nav.show_time, nav.show_project, nav.show_server) = (time, project, server);
 }
 
+/// One session per background-work state, each named for it: a shell that outlives its turn, read,
+/// unread or failed; a shell beside a running turn; and no shell. Every list shows the same state.
+#[cfg(not(target_arch = "wasm32"))]
+fn background_work(s: &mut App) {
+    use opencode_kit::model::SessionOutcome;
+    const ROWS: [(&str, &str, bool); 6] = [
+        ("ses_fx0001aaaaaaaaaaaaaaaaaa", "Open, shell", true),
+        ("ses_fx0006aaaaaaaaaaaaaaaaaa", "Turn and shell", true),
+        ("ses_fx0003aaaaaaaaaaaaaaaaaa", "Read, shell", true),
+        ("ses_fx0004aaaaaaaaaaaaaaaaaa", "Unread, shell", true),
+        ("ses_fx0007aaaaaaaaaaaaaaaaaa", "Failed, shell", true),
+        ("ses_fx0010aaaaaaaaaaaaaaaaaa", "Read, no shell", false),
+    ];
+    open_settled(s);
+    s.requests.clear();
+    let now = *s.now_ms;
+    let mut tabs = Vec::new();
+    for (id, title, shell) in ROWS {
+        if let Some(info) = s.sessions.iter_mut().find(|x| x.id == id) {
+            info.title = Box::from(title);
+            let unread = title.starts_with("Unread") || title.starts_with("Failed");
+            info.idle = Some(now - 60_000).into();
+            info.viewed = Some(if unread { now - 120_000 } else { now }).into();
+            info.outcome = if title.starts_with("Failed") { SessionOutcome::Failed } else { SessionOutcome::Succeeded };
+            tabs.push(crate::tabs::Tab::session(id, title, info.directory.clone()));
+        }
+        if shell {
+            let job = serde_json::json!({ "info": {
+                "id": format!("job_{id}"), "sessionID": id, "status": "running", "kind": "shell",
+                "shellID": format!("sh_{id}"), "command": "bun run dev", "time": { "started": now - 90_000 },
+            } });
+            crate::subagents::jobs::event(s, "experimental.job.updated", &job);
+        }
+    }
+    *s.tabs = tabs;
+    s.running.insert(ROWS[1].0.to_owned());
+}
+
+/// [`background_work`] in the sidebar, sorted by Recent under Group by Status, or by Manual.
+#[cfg(not(target_arch = "wasm32"))]
+fn background_work_sidebar(s: &mut App, sort: crate::settings::new_navigation::SidebarSort) {
+    background_work(s);
+    side_tabs(s);
+    s.settings.new_navigation.sidebar_sort = sort;
+    s.settings.new_navigation.group_by = crate::settings::new_navigation::GroupBy::Status;
+}
+
 /// The Recent sidebar with three sessions hidden (forever, for a day, until reply), its Hidden
 /// section folded or `open`.
 #[cfg(not(target_arch = "wasm32"))]
@@ -295,6 +342,18 @@ rune_register::register!(SCENE_LIST: Scene = [
     ("sidebar-manual-pinned-time-project", |s| {
         manual_rows(s, true, true, false);
         pin_two(s);
+    }),
+    ("background-work", background_work),
+    ("background-work-recent", |s| background_work_sidebar(s, crate::settings::new_navigation::SidebarSort::Recent)),
+    ("background-work-manual", |s| background_work_sidebar(s, crate::settings::new_navigation::SidebarSort::Manual)),
+    ("background-work-pinned", |s| {
+        background_work_sidebar(s, crate::settings::new_navigation::SidebarSort::Recent);
+        pin_two(s);
+    }),
+    ("background-work-home", |s| {
+        background_work(s);
+        *s.route = crate::Route::Home;
+        *s.gestures.home_open = true;
     }),
     ("sidebar-hidden", |s| sidebar_hidden(s, false)),
     ("sidebar-hidden-open", |s| sidebar_hidden(s, true)),

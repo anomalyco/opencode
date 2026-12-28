@@ -40,7 +40,7 @@ pub(super) fn finish(
                     Status::Unread | Status::Failed => unread.push((s.server.clone(), s.id.clone())),
                     Status::Idle => read.push((s.server.clone(), s.id.clone())),
                     Status::Working => running += 1,
-                    Status::Approval | Status::Question => {}
+                    Status::Approval | Status::Question | Status::Background => {}
                 }
             }
             // A collapsed section keeps only the selected row, except the Running tray, which folds

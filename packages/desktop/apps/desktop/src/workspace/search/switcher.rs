@@ -579,17 +579,18 @@ impl SwitcherHost for App {
 
     fn session_marks(&self, id: &str) -> SessionMarks {
         let m = self.marks(id);
-        SessionMarks { attention: m.attention, busy: m.busy, unread: m.unread }
+        SessionMarks { attention: m.attention, busy: m.busy, background: m.background, unread: m.unread }
     }
 
     fn remote_session_marks(&self, server: &ServerKey, id: &str, remote: Option<&SessionInfo>) -> SessionMarks {
         let _ = self.kernel.slots.get(&crate::subagents::WORKING_JOBS);
         let busy = self.checkout.snap_busy(server, id)
-            || self.checkout.snap(server, id) == Some(crate::TabStatus::Busy)
-            || self.working_jobs_on(server).any(|job| {
+            || self.checkout.snap(server, id) == Some(crate::TabStatus::Busy);
+        let background = !busy
+            && self.working_jobs_on(server).any(|job| {
                 job.session_id == id || crate::session_state::tab_root_of(self, server, &job.session_id) == id
             });
-        SessionMarks { attention: false, busy, unread: remote.is_some_and(SessionInfo::unread) }
+        SessionMarks { attention: false, busy, background, unread: remote.is_some_and(SessionInfo::unread) }
     }
 
     fn session_marks_batch(&self, ids: &[&str]) -> Vec<SessionMarks> {
@@ -600,7 +601,7 @@ impl SwitcherHost for App {
         ids.iter()
             .map(|id| {
                 let m = snap.marks_for_root(id);
-                SessionMarks { attention: m.attention, busy: m.busy, unread: m.unread }
+                SessionMarks { attention: m.attention, busy: m.busy, background: m.background, unread: m.unread }
             })
             .collect()
     }

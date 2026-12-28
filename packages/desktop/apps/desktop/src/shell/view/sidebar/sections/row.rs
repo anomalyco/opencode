@@ -16,7 +16,7 @@ use crate::tabs::sections::{self as sec, LIVE};
 use opencode_i18n::t;
 use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Drag, PointerPress};
-use rune_kit::shell::TabItemStatus;
+use crate::TabStatus;
 
 /// The slot at a row's end, 4 pt in from it (matching `TabStrip`, `tab-nav.css:4`): a tab's
 /// mark, a folded section's, and the button that takes the mark's place under the pointer, all
@@ -180,23 +180,23 @@ fn fit_actions<'a>(
     (&actions[..best_len], best_count)
 }
 
-fn row_status(m: &TabMeta<'_>) -> Option<TabItemStatus> {
+fn row_status(m: &TabMeta<'_>) -> Option<TabStatus> {
     if m.muted {
         return None;
     }
     m.raw_mark
-        .filter(|st| !m.active || matches!(st, TabItemStatus::Busy | TabItemStatus::Attention))
+        .filter(|st| !m.active || matches!(st, TabStatus::Busy | TabStatus::Attention | TabStatus::Background))
 }
 
-/// What a status draws in a row's slot: the busy glyph, or a status dot.
-pub(crate) fn status_mark(p: &Pal, status: TabItemStatus) -> El {
+/// What a status draws in a row's slot: the busy glyph, a clock, or a status dot.
+pub(crate) fn status_mark(p: &Pal, status: TabStatus) -> El {
     use session_view::style::{DOT, Dot, status_dot};
     match status {
-        TabItemStatus::Busy => session_view::style::tab_busy_glyph(&crate::palette::kit(p), 14.0),
-        TabItemStatus::Attention => status_dot(p, Dot::Attention, DOT),
-        TabItemStatus::Unread => status_dot(p, Dot::Unread, DOT),
-        TabItemStatus::Failed => status_dot(p, Dot::Failed, DOT),
-        TabItemStatus::Saved => icon(&ic::CHECK, 14.0).color(p.success),
+        TabStatus::Busy => session_view::style::tab_busy_glyph(&crate::palette::kit(p), 14.0),
+        TabStatus::Attention => status_dot(p, Dot::Attention, DOT),
+        TabStatus::Unread => status_dot(p, Dot::Unread, DOT),
+        TabStatus::Failed => status_dot(p, Dot::Failed, DOT),
+        TabStatus::Background => session_view::style::background_glyph(p, 14.0),
     }
 }
 
@@ -226,7 +226,7 @@ struct TabMeta<'a> {
     marked: bool,
     active: bool,
     picked: bool,
-    raw_mark: Option<TabItemStatus>,
+    raw_mark: Option<TabStatus>,
     muted: bool,
     has_draft: bool,
     heard: Option<u64>,
@@ -258,7 +258,7 @@ fn tab_meta<'a>(
     let marked = look == Look::Live && menu_on == Some(&target);
     let picked = st.selection.contains(uid);
     let raw_mark = crate::view::tab_strip::status(s, t);
-    let muted = !draft && crate::session_menu::preferences::muted(&t.server, &t.id) && raw_mark != Some(TabItemStatus::Busy);
+    let muted = !draft && crate::session_menu::preferences::muted(&t.server, &t.id) && !matches!(raw_mark, Some(TabStatus::Busy | TabStatus::Background));
     let has_draft = !draft && super::super::pins::session_has_draft(s, &t.server, &t.id, active);
     let heard = if draft { None } else { s.session_browser_heard(&t.server, &t.id) };
     let shortcut = nav_order.iter().take(9).position(|u| u == uid).map(|i| i + 1);
@@ -282,7 +282,7 @@ fn tab_meta<'a>(
             uid,
             activity,
             pinned: false,
-            unread: raw_mark == Some(TabItemStatus::Unread),
+            unread: raw_mark == Some(TabStatus::Unread),
             // Manual lists open tabs: hiding one would leave its tab open, so it has no Hide.
             hideable: false,
             unhide: false,

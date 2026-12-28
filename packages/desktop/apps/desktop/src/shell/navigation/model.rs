@@ -109,7 +109,14 @@ pub enum Status {
     Working,
     Failed,
     Unread,
+    /// The turn is over and read, but a shell or script it started still runs.
+    Background,
     Idle,
+}
+
+impl Status {
+    /// Listed under Running: a turn runs, or background work it left does.
+    pub fn runs(self) -> bool { matches!(self, Status::Working | Status::Background) }
 }
 
 #[derive(Clone, Copy, Debug)]

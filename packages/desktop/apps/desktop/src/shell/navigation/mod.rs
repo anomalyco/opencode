@@ -609,7 +609,7 @@ fn can_fast_path_selection(
         let Some(new_nav) = find_session(new_id, &mut key_buf) else {
             return false;
         };
-        if !matches!(new_nav.status, model::Status::Idle | model::Status::Working) {
+        if !matches!(new_nav.status, model::Status::Idle | model::Status::Working | model::Status::Background) {
             return false;
         }
         if !closed.is_empty() {

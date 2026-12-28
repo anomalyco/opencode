@@ -139,6 +139,8 @@ pub struct FullTextRow {
 pub struct SessionMarks {
     pub attention: bool,
     pub busy: bool,
+    /// Its turn is over, but a shell or script it started still runs.
+    pub background: bool,
     pub unread: bool,
 }
 

@@ -21,7 +21,7 @@ static DRAFT_PENCIL: Icon = Icon {
 use rune_theme_opencode::icons as ic;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
-use opencode_ui::style::{activity_ring, tab_busy_glyph};
+use opencode_ui::style::{activity_ring, background_glyph, tab_busy_glyph};
 use opencode_ui::tab::TabExt;
 
 use crate::host::{NarrowHost, NarrowTab, NarrowTabStatus};
@@ -452,6 +452,7 @@ fn status_mark(p: &Pal, st: NarrowTabStatus) -> El {
         NarrowTabStatus::Attention => dot(p.warning),
         NarrowTabStatus::Unread => dot(p.bg_accent),
         NarrowTabStatus::Failed => dot(p.danger),
+        NarrowTabStatus::Background => background_glyph(p, 14.0),
     };
     row().key("status").size(20.0, 20.0).center().child(mark)
 }

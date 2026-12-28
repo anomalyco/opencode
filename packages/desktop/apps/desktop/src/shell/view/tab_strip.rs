@@ -127,7 +127,7 @@ pub(crate) fn tab_strip_filtered(
 /// lazily when strip memoization is bypassed (dragging, renaming, or grouped breaks).
 pub(super) struct TabMeta<'a> {
     pub face: TabFace<'a>,
-    pub mark: Option<TabItemStatus>,
+    pub mark: Option<TabStatus>,
     pub muted: bool,
     pub has_draft: bool,
     pub marked: bool,
@@ -159,7 +159,7 @@ fn compute_tab_meta<'a>(
     };
     let muted = !draft
         && crate::session_menu::preferences::muted(&t.server, &t.id)
-        && mark != Some(TabItemStatus::Busy);
+        && mark != Some(TabStatus::Busy);
     let has_draft = !draft && super::sidebar::pins::session_has_draft(s, &t.server, &t.id, is_active);
     let routed =
         !draft && ctx.routed_session.is_some_and(|(server, root)| *server == t.server && root == t.id);
@@ -695,12 +695,15 @@ pub(crate) fn tab_words() -> rune_kit::shell::TabWords {
     }
 }
 
-fn map_tab_status(mark: TabStatus) -> TabItemStatus {
+/// The mark the strip draws for `mark`. Rune's `TabStrip` takes one busy indicator for every tab,
+/// so background work has none here; the sidebar's rows show it.
+fn strip_mark(mark: TabStatus) -> Option<TabItemStatus> {
     match mark {
-        TabStatus::Busy => TabItemStatus::Busy,
-        TabStatus::Attention => TabItemStatus::Attention,
-        TabStatus::Unread => TabItemStatus::Unread,
-        TabStatus::Failed => TabItemStatus::Failed,
+        TabStatus::Busy => Some(TabItemStatus::Busy),
+        TabStatus::Attention => Some(TabItemStatus::Attention),
+        TabStatus::Unread => Some(TabItemStatus::Unread),
+        TabStatus::Failed => Some(TabItemStatus::Failed),
+        TabStatus::Background => None,
     }
 }
 
@@ -709,16 +712,13 @@ fn status_pair_for_session(
     here: &opencode_kit::servers::ServerKey,
     t: &crate::tabs::Tab,
     snap: &crate::session::meta::status::MarksSnapshot<'_>,
-) -> (Option<TabItemStatus>, Option<TabItemStatus>) {
+) -> (Option<TabStatus>, Option<TabStatus>) {
     if t.server != *here {
-        let m = s.checkout.snap(&t.server, &t.id).map(map_tab_status);
+        let m = s.checkout.snap(&t.server, &t.id);
         return (m, m);
     }
-    let marks = snap.turn_marks_for_root(&t.id);
-    (
-        s.status_from_marks_as(&t.id, marks, false).map(map_tab_status),
-        s.status_from_marks_as(&t.id, marks, true).map(map_tab_status),
-    )
+    let marks = snap.marks_for_root(&t.id);
+    (s.status_from_marks_as(&t.id, marks, false), s.status_from_marks_as(&t.id, marks, true))
 }
 
 /// Computes `(mark_when_closed, mark_when_open)` once so cached tab rows switch status across
@@ -728,16 +728,13 @@ pub(super) fn status_pair_with(
     here: &opencode_kit::servers::ServerKey,
     t: &crate::tabs::Tab,
     snap: &crate::session::meta::status::MarksSnapshot<'_>,
-) -> (Option<TabItemStatus>, Option<TabItemStatus>) {
+) -> (Option<TabStatus>, Option<TabStatus>) {
     if t.is_draft() {
         return match s.tab(&t.id) {
             Some(other) if !other.is_draft() => status_pair_for_session(s, here, other, snap),
             _ => {
-                let marks = snap.turn_marks_for_root(&t.id);
-                (
-                    s.status_from_marks_as(&t.id, marks, false).map(map_tab_status),
-                    s.status_from_marks_as(&t.id, marks, true).map(map_tab_status),
-                )
+                let marks = snap.marks_for_root(&t.id);
+                (s.status_from_marks_as(&t.id, marks, false), s.status_from_marks_as(&t.id, marks, true))
             }
         };
     }
@@ -748,17 +745,15 @@ fn status_with(
     s: &App,
     t: &crate::tabs::Tab,
     snap: &crate::session::meta::status::MarksSnapshot<'_>,
-) -> Option<TabItemStatus> {
+) -> Option<TabStatus> {
     let here = crate::servers::runtime::active(s);
     let (closed, open) = status_pair_with(s, here, t, snap);
     let is_open = matches!(&*s.route, Route::Session { server, id } if server == here && *id == t.id);
     if is_open { open } else { closed }
 }
 
-/// Desktop's tab mark (`tab-nav.tsx`'s `status`): busy while the family runs, then nothing on
-/// the open tab, then attention, then the unread dot, red when the run failed.
-pub(crate) fn status(s: &App, t: &crate::tabs::Tab) -> Option<TabItemStatus> {
-    let mark = if t.is_draft() { s.tab_status(&t.id) } else { s.tab_status_of(t) };
-    mark.map(map_tab_status)
+/// Tab `t`'s mark (`App::tab_status`), a draft's by its own id.
+pub(crate) fn status(s: &App, t: &crate::tabs::Tab) -> Option<TabStatus> {
+    if t.is_draft() { s.tab_status(&t.id) } else { s.tab_status_of(t) }
 }
 

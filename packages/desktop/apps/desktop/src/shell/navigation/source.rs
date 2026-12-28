@@ -273,7 +273,6 @@ fn collect_server<'a>(
     let mut busy_ids: FxHashSet<&str> =
         FxHashSet::with_capacity_and_hasher(snap.running.len().saturating_mul(2).saturating_add(4), Default::default());
     let mut starts = crate::session::meta::status::working_starts(working_jobs, |id| index.root_of(id));
-    busy_ids.extend(starts.keys().copied());
     for rid in snap.running {
         let root = index.root_of(rid);
         busy_ids.insert(rid.as_str());
@@ -358,6 +357,7 @@ fn collect_server<'a>(
             continue;
         }
         let (has_perm, has_form) = requests_by_id.get(info.id.as_str()).copied().unwrap_or((false, false));
+        let busy = busy_ids.contains(info.id.as_str()) || (snap.is_active && s.run_expected(&info.id));
         let st = if has_perm {
             Status::Approval
         } else if has_form {
@@ -376,20 +376,18 @@ fn collect_server<'a>(
                     _ => Status::Idle,
                 }
             } else {
-                let attention = family_attention_ids.contains(info.id.as_str());
-                let busy = !attention && busy_ids.contains(info.id.as_str());
                 let manual_unread = crate::session_menu::unread::manual(s, snap.server, &info.id);
-                if busy {
-                    Status::Working
-                } else if attention {
+                if family_attention_ids.contains(info.id.as_str()) {
                     Status::Approval
+                } else if busy {
+                    Status::Working
                 } else if in_sessions && !muted && (info.unread() || manual_unread) {
                     if info.outcome_str() == Some("failed") { Status::Failed } else { Status::Unread }
                 } else {
                     Status::Idle
                 }
             }
-        } else if busy_ids.contains(info.id.as_str()) || (snap.is_active && s.run_expected(&info.id)) {
+        } else if busy {
             Status::Working
         } else if in_sessions
             && !info.is_archived()
@@ -406,6 +404,8 @@ fn collect_server<'a>(
         } else {
             Status::Idle
         };
+        // `starts` also names the roots of running subagents, which are busy already.
+        let st = if st == Status::Idle && !busy && starts.contains_key(info.id.as_str()) { Status::Background } else { st };
 
         let request_since = matches!(st, Status::Approval | Status::Question).then_some(info.updated);
         // Running sorts by when the run started (`time.busy`), oldest first, so a row keeps its
@@ -414,7 +414,7 @@ fn collect_server<'a>(
         // arrives (e.g. optimistic `run_expected` or queued inbox), leaving `None` lets
         // `cmp_started` (`unwrap_or(i64::MAX)`) place it at the bottom instead of jumping from the
         // top once the server start lands.
-        let run_since = (st == Status::Working)
+        let run_since = st.runs()
             .then(|| {
                 crate::inbox_model::working_since(info)
                     .or_else(|| starts.get(info.id.as_str()).copied().flatten())

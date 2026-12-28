@@ -636,6 +636,17 @@ pub fn tab_busy_glyph(k: &rune_kit::Kit, size: f32) -> El {
     if settled_software() { static_ring(size, color) } else { rune_kit::Spinner::new().size(size).color(color).build(k).key("ring") }
 }
 
+/// Clock icon from `packages/ui/src/icons/catalog.ts` (`opencode#66393`).
+pub static CLOCK: Icon = Icon {
+    name: "clock",
+    view: 16.0,
+    body: r#"<path d="M14.5 8C14.5 11.5899 11.5899 14.5 8 14.5C4.41015 14.5 1.5 11.5899 1.5 8C1.5 4.41015 4.41015 1.5 8 1.5C11.5899 1.5 14.5 4.41015 14.5 8Z" stroke="currentColor"/><path d="M8 4.5V8L10.5 9.75" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+/// A session whose turn is over while a shell or script it started still runs: a still clock, so
+/// it doesn't read as [`busy_glyph`].
+pub fn background_glyph(p: &Pal, size: f32) -> El { icon(&CLOCK, size).key("background").color(p.icon_muted) }
+
 /// The busy glyph's ink in light and dark: `icon_muted` (`activity-ring.css`,
 /// `session-progress-indicator-v2.css`).
 pub fn busy_ink(k: &rune_kit::Kit) -> Color {

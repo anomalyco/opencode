@@ -12,7 +12,7 @@ use opencode_ui::focus::FocusExt as _;
 use opencode_ui::tab::TabExt as _;
 use opencode_ui::virtual_key::{with_prefixed_key, with_stack_key_parts};
 use rune::{Color, El, Spring, Tx, col, el, icon, row, text};
-use rune_kit::shell::TabItemStatus;
+use crate::TabStatus;
 use rune_theme_opencode::icons as ic;
 use session_view::style::{DOT, DOT_BADGE, Dot, INSTANT, UI_MED, dot_color, status_dot};
 
@@ -273,7 +273,7 @@ pub(super) fn horizontal(s: &App, p: &Pal) -> Option<El> {
 struct SessionDisplay<'a> {
     title: String,
     project: Option<&'a model::Project>,
-    status: Option<TabItemStatus>,
+    status: Option<TabStatus>,
     muted: bool,
     active: bool,
     shortcut: Option<usize>,
@@ -293,12 +293,7 @@ fn resolve_session<'a>(s: &'a App, r: &PinRef, nav_order: &[&str], tabs: &pins::
         .and_then(|i| s.project_for_session(i))
         .or_else(|| tab.and_then(|t| crate::view::tab_strip::face(s, t).project))
         .or_else(|| s.checkout.project(&r.server, &r.session_id));
-    let status = pins::status_of_tab(s, r, tab, marks).map(|st| match st {
-        crate::TabStatus::Busy => TabItemStatus::Busy,
-        crate::TabStatus::Attention => TabItemStatus::Attention,
-        crate::TabStatus::Unread => TabItemStatus::Unread,
-        crate::TabStatus::Failed => TabItemStatus::Failed,
-    });
+    let status = pins::status_of_tab(s, r, tab, marks);
     let muted = preferences::muted(&r.server, &r.session_id);
     let active = pins::is_current(s, r);
     let shortcut = nav_order.iter().take(SHORTCUT_LIMIT).position(|u| pins::uid_eq(r, u)).map(|i| i + 1);
@@ -326,11 +321,12 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
         let show_draft = has_draft && not_editing;
         let avatar = crate::icons::tab_badge(s, p, d.project, &d.title, d.shortcut, ctx.show_hints);
         let mark = match d.status {
-            Some(TabItemStatus::Busy) => Some(session_view::style::tab_busy_glyph(&crate::palette::kit(p), 14.0)),
+            Some(TabStatus::Busy) => Some(session_view::style::tab_busy_glyph(&crate::palette::kit(p), 14.0)),
+            Some(TabStatus::Background) => Some(session_view::style::background_glyph(p, 14.0)),
             _ if d.muted => Some(super::super::pins::muted_mark(p)),
-            Some(TabItemStatus::Attention) => Some(status_dot(p, Dot::Attention, DOT)),
-            Some(TabItemStatus::Unread) if !d.active => Some(status_dot(p, Dot::Unread, DOT)),
-            Some(TabItemStatus::Failed) if !d.active => Some(status_dot(p, Dot::Failed, DOT)),
+            Some(TabStatus::Attention) => Some(status_dot(p, Dot::Attention, DOT)),
+            Some(TabStatus::Unread) if !d.active => Some(status_dot(p, Dot::Unread, DOT)),
+            Some(TabStatus::Failed) if !d.active => Some(status_dot(p, Dot::Failed, DOT)),
             _ => None,
         };
         let highlighted = d.active || multi_selected;
@@ -379,7 +375,7 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
         }
         let draft = show_draft.then(|| el().key("draft-badge").size(16.0, 16.0).center().child(super::super::pins::draft_mark(p)));
         let pin_actions = drag_uid.as_deref().filter(|_| !ctx.actions.is_empty()).map(|uid| PinActions {
-            server: &r.server, id: &r.session_id, uid, unread: d.status == Some(TabItemStatus::Unread), actions: ctx.actions, always_show: marked || ctx.hover_none, hover_none: ctx.hover_none,
+            server: &r.server, id: &r.session_id, uid, unread: d.status == Some(TabStatus::Unread), actions: ctx.actions, always_show: marked || ctx.hover_none, hover_none: ctx.hover_none,
         });
         let item = details.lay_out(p, item, title, draft, mark, highlighted, pin_actions.as_ref());
         match drag_uid {
@@ -425,15 +421,15 @@ fn horizontal_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], show_hin
     let has_draft = super::super::pins::session_has_draft(s, &r.server, &r.session_id, d.active);
     let target = Target::on(&r.server, &r.session_id, Spot::Row);
     let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target);
-    let avatar = if d.status == Some(TabItemStatus::Busy) && !show_hints {
+    let avatar = if d.status == Some(TabStatus::Busy) && !show_hints {
         session_view::style::tab_busy_glyph(&crate::palette::kit(p), 14.0)
     } else {
         crate::icons::tab_badge(s, p, d.project, &d.title, d.shortcut, show_hints)
     };
     let dot = match d.status {
-        Some(TabItemStatus::Attention) => Some(Dot::Attention),
-        Some(TabItemStatus::Unread) if !d.active && !d.muted => Some(Dot::Unread),
-        Some(TabItemStatus::Failed) if !d.active && !d.muted => Some(Dot::Failed),
+        Some(TabStatus::Attention) => Some(Dot::Attention),
+        Some(TabStatus::Unread) if !d.active && !d.muted => Some(Dot::Unread),
+        Some(TabStatus::Failed) if !d.active && !d.muted => Some(Dot::Failed),
         _ => None,
     };
     let mut lead = if let Some(dot) = dot {
