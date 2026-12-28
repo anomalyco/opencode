@@ -154,8 +154,9 @@ const READ_RETRY = Schedule.max([
 
 /**
  * Compose a queued media protocol the same way, adding `start` and `attach` whose polls reuse the route's auth,
- * deployment headers, and (for `start`) the request's `http` overlay. The job ID is decoded into the protocol's token
- * once at the boundary and closed over by the job's operations.
+ * deployment headers, and (for `start`) the request's `http` overlay; what `prepare` adds to that overlay rides on
+ * the submit POST only. The job ID is decoded into the protocol's token once at the boundary and closed over by
+ * the job's operations.
  */
 export const queued = <Request extends MediaRequest, Response, Token>(
   input: QueuedInput<Request, Response, Token>,
@@ -378,8 +379,11 @@ const makeTransport = <Request extends MediaRequest>(
               ),
             )
       // Sanitize after merging so model-level overlays are covered; the model value is restored, not sanitized.
+      // `prepare`'s own `http` overlay rides only on the submit POST: follow-up job calls reuse `exchange`,
+      // resolved before `prepare` ran, so headers a host requires on submission and rejects on GETs stay off polls.
+      const submitted = mergeTransport({ http }, prepared)
       const resolved: Request = {
-        ...sanitizeSurrogates({ ...prepared, http, native }),
+        ...sanitizeSurrogates({ ...prepared, http: submitted.http, native }),
         model: request.model,
       }
       const body = yield* protocol.from(resolved)
@@ -388,10 +392,17 @@ const makeTransport = <Request extends MediaRequest>(
           yield* Endpoint.render(yield* endpoint, { request: resolved, body }),
           body.type === "multipart" ? undefined : body.query,
         ),
-        http?.query,
+        submitted.http?.query,
       )
       const sent = yield* send(
-        { method: "POST", url, headers, request: resolved, body, timeout },
+        {
+          method: "POST",
+          url,
+          headers: Headers.fromInput(submitted.http?.headers),
+          request: resolved,
+          body,
+          timeout: submitted.http?.timeout ?? timeout,
+        },
         request.http?.fetch,
         execute,
       )
