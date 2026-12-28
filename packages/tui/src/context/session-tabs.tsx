@@ -147,10 +147,12 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
       unread: {},
     })
     const current = () => (route.data.type === "session" ? root(route.data.sessionID) : undefined)
+    // Sessions mounted beside the routed one (such as an open /btw side panel) stay retained until unmounted.
+    const [held, setHeld] = createSignal<readonly string[]>([])
     createSessionRetention({
       session: data.session,
       current: () => (route.data.type === "session" ? route.data.sessionID : undefined),
-      keep: () => (enabled() ? state().tabs.map((tab) => tab.sessionID) : []),
+      keep: () => [...(enabled() ? state().tabs.map((tab) => tab.sessionID) : []), ...held()],
       limit: 3,
     })
     const newTab = createMemo((open = false) => {
@@ -436,6 +438,15 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
         const target = root(sessionID)
         if (!state().tabs.some((tab) => tab.sessionID === target)) return
         return scrollAnchors.get(sessionID)
+      },
+      retain(sessionID: string) {
+        setHeld((list) => [...list, sessionID])
+        return () =>
+          setHeld((list) => {
+            const index = list.indexOf(sessionID)
+            if (index === -1) return list
+            return [...list.slice(0, index), ...list.slice(index + 1)]
+          })
       },
       setScrollAnchor(sessionID: string, anchor: ScrollAnchor | undefined) {
         const target = root(sessionID)

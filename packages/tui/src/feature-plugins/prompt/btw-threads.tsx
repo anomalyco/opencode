@@ -13,7 +13,14 @@ import { sessionStatusGutter } from "../../component/dialog-session-list"
 const NEW = "new"
 
 /** A session's /btw side threads, newest first, under a row that asks a new question. */
-export function DialogSideThreads(props: { sessionID: string; onNew: () => void }) {
+export function DialogSideThreads(props: {
+  sessionID: string
+  current?: string
+  unread: (threadID: string) => boolean
+  onOpen: (threadID: string) => void
+  onDelete?: (threadID: string) => void
+  onNew: () => void
+}) {
   const dialog = useDialog()
   const client = useClient()
   const data = useData()
@@ -33,12 +40,17 @@ export function DialogSideThreads(props: { sessionID: string; onNew: () => void 
   })
 
   const threads = createMemo(() =>
-    data.session.list().filter((session) => data.session.sideParent(session.id) === props.sessionID),
+    data.session
+      .list()
+      .filter((session) => data.session.sideParent(session.id) === props.sessionID)
+      .sort((a, b) => b.time.updated - a.time.updated || b.time.created - a.time.created),
   )
   const options = createMemo(() => [
     { title: "New question…", value: NEW, category: "Ask" },
     ...threads().map((thread) => {
       const deleting = toDelete() === thread.id
+      const attention = (data.session.permission.list(thread.id)?.length ?? 0) > 0 ? ("permission" as const) : false
+      const unread = props.unread(thread.id)
       return {
         title: deleting ? `Press ${shortcuts.get("session.delete")} again to confirm` : (thread.title ?? "/btw"),
         value: thread.id,
@@ -46,7 +58,12 @@ export function DialogSideThreads(props: { sessionID: string; onNew: () => void 
         footer: Locale.datetime(thread.time.created),
         bg: deleting ? theme.background.action.destructive.focused : undefined,
         fg: deleting ? theme.text.action.destructive.focused : undefined,
-        gutter: sessionStatusGutter(theme, false, data.session.status(thread.id) === "running"),
+        gutter: sessionStatusGutter(
+          theme,
+          attention,
+          data.session.status(thread.id) === "running",
+          unread ? () => <text fg={theme.text.feedback.info.base}>●</text> : undefined,
+        ),
       }
     }),
   ])
@@ -56,12 +73,12 @@ export function DialogSideThreads(props: { sessionID: string; onNew: () => void 
       title="/btw"
       placeholder="Search side questions"
       options={options()}
-      current={route.data.type === "session" ? route.data.sessionID : undefined}
+      current={props.current ?? (route.data.type === "session" ? route.data.sessionID : undefined)}
       onMove={() => setToDelete(undefined)}
       onSelect={(option) => {
         dialog.clear()
         if (option.value === NEW) return props.onNew()
-        route.navigate({ type: "session", sessionID: option.value })
+        props.onOpen(option.value)
       }}
       actions={[
         {
@@ -71,7 +88,8 @@ export function DialogSideThreads(props: { sessionID: string; onNew: () => void 
             if (option.value === NEW) return
             if (toDelete() !== option.value) return setToDelete(option.value)
             setToDelete(undefined)
-            // Leave the thread before it goes, so the main session shows instead of home.
+            // Leave the thread before it goes, so the main session stays visible.
+            props.onDelete?.(option.value)
             if (route.data.type === "session" && route.data.sessionID === option.value)
               route.navigate({ type: "session", sessionID: props.sessionID })
             void client.api.session.remove({ sessionID: option.value }).catch(toast.error)
