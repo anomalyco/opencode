@@ -31,13 +31,14 @@ export const observe = Effect.fnUntraced(function* (
 })
 
 /**
- * Loads documents from config entries and reloads them when config is updated or a file changes
- * under one of `directories` in a config directory.
+ * Loads documents from config entries and reloads them when config is updated, a file changes under one of
+ * `directories` in a config directory, or an additional watched source changes.
  */
 export const observeSources = Effect.fnUntraced(function* <A>(input: {
   readonly config: Config.Interface
   readonly event: EventDomain
   readonly directories: readonly string[]
+  readonly additionalChanges?: Stream.Stream<unknown>
   readonly load: () => Effect.Effect<A[]>
   readonly reload: Effect.Effect<void>
 }) {
@@ -64,6 +65,8 @@ export const observeSources = Effect.fnUntraced(function* <A>(input: {
   yield* input.event
     .subscribe({ types: ["config.updated"] })
     .pipe(Stream.runForEach(notify), Effect.forkScoped({ startImmediately: true }))
+  if (input.additionalChanges)
+    yield* input.additionalChanges.pipe(Stream.runForEach(notify), Effect.forkScoped({ startImmediately: true }))
   const updates = yield* PubSub.subscribe(changes)
   yield* Stream.fromSubscription(updates).pipe(
     Stream.debounce("100 millis"),
