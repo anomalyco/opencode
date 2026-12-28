@@ -60,7 +60,7 @@ export const DeleteToolInput = Schema.Struct({
 const PublishToolOutput = Schema.Struct({
   ...Artifact.Info.fields,
   url: Schema.String.annotate({
-    description: "Link the artifact in your reply as [title](url). Relative URLs open in OpenCode.",
+    description: "Link the artifact in your reply as [title](url).",
   }),
 })
 
