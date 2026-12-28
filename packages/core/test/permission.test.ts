@@ -119,7 +119,7 @@ function assertion(input: Partial<Permission.AssertInput> = {}) {
   } satisfies Permission.AssertInput
 }
 
-function waitForRequest(input: Partial<Permission.AssertInput> = {}) {
+function waitForRequest(input: Partial<Permission.AssertInput> = {}, options?: Permission.AssertOptions) {
   return Effect.gen(function* () {
     const value = assertion(input)
     const service = yield* Permission.Service
@@ -131,7 +131,7 @@ function waitForRequest(input: Partial<Permission.AssertInput> = {}) {
       return request.id === value.id ? Deferred.succeed(asked, request).pipe(Effect.asVoid) : Effect.void
     })
     yield* Effect.addFinalizer(() => unsubscribe)
-    const fiber = yield* service.assert(value).pipe(Effect.forkScoped)
+    const fiber = yield* service.assert(value, options).pipe(Effect.forkScoped)
     const request = yield* Deferred.await(asked)
     return { service, fiber, request }
   })
@@ -151,23 +151,25 @@ test("Permission.site saves a web URL's site as written, and only the URL itself
     expect(Permission.site(url)).toEqual([])
 })
 
-test("grants artifact_publish only through an allow that names it", () => {
+test("grants an explicit action only through an allow that names it", () => {
   const all = { action: "*", resource: "*", effect: "allow" } as const
-  const named = { action: "artifact_publish", resource: "console:*", effect: "allow" } as const
+  const named = { action: "publish", resource: "console:*", effect: "allow" } as const
   const publish = (...rules: Permission.Rule[]) =>
-    Permission.evaluate("artifact_publish", "console:org_1:private", rules).effect
+    Permission.Policy.evaluate(Permission.Policy.fromRules(rules), "publish", "console:org_1:private", {
+      explicit: true,
+    }).effect
   expect(publish(all)).toBe("ask")
   expect(publish(all, named)).toBe("allow")
   expect(publish(named, { action: "*", resource: "*", effect: "deny" })).toBe("deny")
-  expect(publish(named, { action: "artifact_*", resource: "*", effect: "ask" })).toBe("ask")
-  expect(Permission.evaluate("read", "src/index.ts", [all]).effect).toBe("allow")
+  expect(publish(named, { action: "pub*", resource: "*", effect: "ask" })).toBe("ask")
+  expect(Permission.evaluate("publish", "console:org_1:private", [all]).effect).toBe("allow")
 })
 
-test("leaves artifact_publish out of the rules a blanket allow scopes", () => {
+test("leaves an explicit action out of the rules a blanket allow scopes", () => {
   const policy = Permission.Policy.fromRules([{ action: "*", resource: "console:*", effect: "allow" }])
-  expect(Permission.Policy.scopedRules(policy, "artifact_publish")).toEqual([])
-  expect(Permission.Policy.relevant(policy, "artifact_publish")).toEqual([])
-  expect(Permission.Policy.scopedRules(policy, "read")).toHaveLength(1)
+  expect(Permission.Policy.scopedRules(policy, "publish", { explicit: true })).toEqual([])
+  expect(Permission.Policy.relevant(policy, "publish", { explicit: true })).toEqual([])
+  expect(Permission.Policy.scopedRules(policy, "publish")).toHaveLength(1)
 })
 
 describe("Permission.isActionDenied", () => {
@@ -805,19 +807,43 @@ describe("Permission", () => {
     }),
   )
 
-  it.effect("lets an Allow always grant artifact_publish where a blanket allow doesn't", () =>
+  it.effect("lets an Allow always grant an explicit action where a blanket allow doesn't", () =>
     Effect.gen(function* () {
       yield* setup([{ action: "*", resource: "*", effect: "allow" }])
       const service = yield* Permission.Service
-      const publish = assertion({ action: "artifact_publish", resources: ["console:org_1:private"] })
-      expect(yield* service.allows(publish)).toBe(false)
+      const publish = assertion({ action: "publish", resources: ["console:org_1:private"] })
+      expect(yield* service.allows(publish, { explicit: true })).toBe(false)
       const saved = yield* PermissionSaved.Service
       yield* saved.add({
         projectID: Project.ID.global,
-        action: "artifact_publish",
+        action: "publish",
         resources: ["console:org_1:private"],
       })
-      expect(yield* service.allows(publish)).toBe(true)
+      expect(yield* service.allows(publish, { explicit: true })).toBe(true)
+    }),
+  )
+
+  it.effect("keeps a pending explicit request pending when an unrelated Allow always lands", () =>
+    Effect.gen(function* () {
+      yield* setup([
+        { action: "*", resource: "*", effect: "allow" },
+        { action: "shell", resource: "rm", effect: "ask" },
+      ])
+      const explicit = yield* waitForRequest(
+        { id: Permission.ID.create("per_explicit"), action: "publish", resources: ["console:org_1:private"] },
+        { explicit: true },
+      )
+      const other = yield* waitForRequest({
+        id: Permission.ID.create("per_other"),
+        action: "shell",
+        resources: ["rm"],
+        save: ["rm"],
+      })
+      yield* explicit.service.reply({ requestID: other.request.id, reply: "always" })
+      yield* Fiber.join(other.fiber)
+      expect((yield* explicit.service.list()).map((item) => item.id)).toEqual([explicit.request.id])
+      yield* explicit.service.reply({ requestID: explicit.request.id, reply: "once" })
+      yield* Fiber.join(explicit.fiber)
     }),
   )
 

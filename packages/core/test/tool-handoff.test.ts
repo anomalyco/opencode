@@ -19,7 +19,7 @@ import { executeTool, registerToolPlugin, toolIdentity, toolNodeReplacements } f
 
 const mainID = Session.ID.make("ses_handoff_main")
 const threadID = Session.ID.make("ses_handoff_thread")
-const assertions: Permission.AssertInput[] = []
+const assertions: Array<{ readonly input: Permission.AssertInput; readonly options?: Permission.AssertOptions }> = []
 const sent: Array<Parameters<Session.Interface["synthetic"]>[0]> = []
 
 const info = (id: Session.ID, created: number, side: boolean) =>
@@ -74,7 +74,11 @@ const handoffNode = makeLocationNode({
 
 const it = testEffect(
   AppNodeBuilder.build(LayerNode.group([Tool.node, handoffNode]), [
-    ...toolNodeReplacements(permissionLayer({ assert: (input) => Effect.sync(() => void assertions.push(input)) })),
+    ...toolNodeReplacements(
+      permissionLayer({
+        assert: (input, options) => Effect.sync(() => void assertions.push({ input, options })),
+      }),
+    ),
     Session.node.replace(sessions),
   ]),
 )
@@ -101,7 +105,9 @@ describe("HandoffTool", () => {
       sent.length = 0
       expect(yield* call(threadID)).toMatchObject({ status: "completed", output: { sent: true } })
 
-      expect(assertions.map((item) => item.action)).toEqual(["handoff"])
+      expect(assertions.map((item) => ({ action: item.input.action, options: item.options }))).toEqual([
+        { action: "handoff", options: { explicit: true } },
+      ])
       expect(sent).toHaveLength(1)
       expect(sent[0]).toMatchObject({
         sessionID: mainID,
@@ -122,6 +128,35 @@ describe("HandoffTool", () => {
       expect(yield* call(mainID)).toMatchObject({ status: "error" })
       expect(assertions).toEqual([])
       expect(sent).toEqual([])
+    }),
+  )
+
+  it.effect("stays hidden when a deny is followed by a blanket allow", () =>
+    Effect.gen(function* () {
+      const registry = yield* Tool.Service
+      const names = (rules: Permission.Ruleset) =>
+        registry
+          .snapshot(Permission.Policy.fromRules(rules))
+          .pipe(Effect.map((snapshot) => snapshot.definitions.map((item) => item.name)))
+
+      expect(
+        yield* names([
+          { action: "handoff", resource: "*", effect: "deny" },
+          { action: "*", resource: "*", effect: "allow" },
+        ]),
+      ).not.toContain("handoff")
+      expect(
+        yield* names([
+          { action: "handoff", resource: "*", effect: "deny" },
+          { action: "handoff", resource: "*", effect: "allow" },
+        ]),
+      ).toContain("handoff")
+      expect(
+        yield* names([
+          { action: "handoff", resource: "*", effect: "deny" },
+          { action: "*", resource: "*", effect: "ask" },
+        ]),
+      ).toContain("handoff")
     }),
   )
 })

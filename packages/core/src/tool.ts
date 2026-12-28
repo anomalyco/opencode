@@ -636,7 +636,7 @@ const layer = Layer.effect(
           const codemodeEntries: Array<[string, Tool.Info]> = []
           for (const [name, tool] of data.tools) {
             if (hidden?.has(name)) continue
-            if (PermissionPolicy.isActionDenied(policy, tool.options?.permission ?? name)) continue
+            if (isToolDenied(policy, name, tool)) continue
             if (codeModeEnabled && defaultCodeMode(tool) && !keepDirect?.has(name)) {
               codemodeEntries.push([name, tool])
               continue
@@ -830,7 +830,7 @@ const layer = Layer.effect(
         const data = state.get()
         const tools = new Map(
           codeModeTools(data.tools, input.tools)
-            .filter(([, tool]) => !PermissionPolicy.isActionDenied(input.policy, tool.options?.permission ?? tool.id))
+            .filter(([, tool]) => !isToolDenied(input.policy, tool.id, tool))
             .map(([, tool]) => [tool.id, tool] as const),
         )
         const callSeq = yield* Ref.make(0)
@@ -935,6 +935,13 @@ function* codeModeTools(registered: Data["tools"], paths: ReadonlyArray<string>)
     if (tool && defaultCodeMode(tool) && CodeModeTool.qualifiedName(tool) === path) yield [path, tool] as const
   }
 }
+
+const isToolDenied = (policy: PermissionPolicy.Policy, name: string, tool: Tool.Info) =>
+  PermissionPolicy.isActionDenied(
+    policy,
+    tool.options?.permission ?? name,
+    tool.options?.explicitPermission ? { explicit: true } : undefined,
+  )
 
 /** Whether the policy leaves Code Mode's `execute` reachable, as `snapshot` decides it. */
 export const codeModeAvailable = (policy: PermissionPolicy.Policy) =>

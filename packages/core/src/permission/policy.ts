@@ -16,6 +16,11 @@ export interface EvaluateOptions {
   readonly machineCaseInsensitive?: (machine: string) => boolean | undefined
   /** Additional forms of a resource matched alongside it, such as an absolute path for a relative file resource. */
   readonly aliases?: (resource: string) => readonly string[]
+  /**
+   * Require an `allow` rule to name the action itself, such as one saved by "Allow always".
+   * A blanket allow like `"permission": "allow"` does not match; `deny` and `ask` patterns still apply.
+   */
+  readonly explicit?: boolean
 }
 
 /** macOS and Windows volumes ignore case by default, so `.OPENCODE/x` opens `.opencode/x`; rules for file paths must match it too. */
@@ -77,14 +82,8 @@ export function isUniversalPattern(pattern: string): boolean {
   return /^\*+(?: \*)?$/.test(pattern)
 }
 
-/**
- * Actions only an allow rule naming them grants, such as one saved by "Allow always". A blanket allow, like
- * `"permission": "allow"`, asks for them instead; a deny or ask by any pattern still applies.
- */
-const explicitActions = ["artifact_publish", "handoff"]
-
-function matchesAction(rule: Permission.Rule, action: string) {
-  if (rule.effect === "allow" && rule.action !== action && explicitActions.includes(action)) return false
+function matchesAction(rule: Permission.Rule, action: string, explicit = false) {
+  if (explicit && rule.effect === "allow" && rule.action !== action) return false
   return Wildcard.match(action, rule.action)
 }
 
@@ -134,7 +133,7 @@ function matchLast(
   const values = candidates(action, resource, options)
   return rules.findLast(
     (rule) =>
-      matchesAction(rule, action) &&
+      matchesAction(rule, action, options?.explicit) &&
       values.some((candidate) => Wildcard.match(candidate.value, rule.resource, candidate.ignoreCase)),
   )
 }
@@ -179,10 +178,11 @@ function foldReachable(
   initial: ReadonlySet<Permission.Effect>,
   rules: Permission.Ruleset,
   action: string,
+  explicit = false,
 ): Set<Permission.Effect> {
   const reachable = new Set<Permission.Effect>(initial)
   for (const rule of rules) {
-    if (!matchesAction(rule, action)) continue
+    if (!matchesAction(rule, action, explicit)) continue
     if (isUniversalPattern(rule.resource)) {
       reachable.clear()
       reachable.add(rule.effect)
@@ -197,18 +197,22 @@ function foldReachable(
  * Sound over-approximation of effects `evaluate(policy, action, r)` can return for any resource `r`.
  * Every concrete `evaluate` outcome is guaranteed to be a member of the returned set.
  */
-export function reachableEffects(policy: Policy, action: string): ReadonlySet<Permission.Effect> {
+export function reachableEffects(
+  policy: Policy,
+  action: string,
+  options?: Pick<EvaluateOptions, "explicit">,
+): ReadonlySet<Permission.Effect> {
   switch (policy._tag) {
     case "rules":
-      return foldReachable(new Set<Permission.Effect>(["ask"]), policy.rules, action)
+      return foldReachable(new Set<Permission.Effect>(["ask"]), policy.rules, action, options?.explicit)
     case "override":
-      return foldReachable(reachableEffects(policy.base, action), policy.next, action)
+      return foldReachable(reachableEffects(policy.base, action, options), policy.next, action, options?.explicit)
     case "fallback": {
-      const base = reachableEffects(policy.base, action)
+      const base = reachableEffects(policy.base, action, options)
       if (!base.has("ask")) return base
       const result = new Set<Permission.Effect>(base)
       result.delete("ask")
-      for (const effect of reachableEffects(policy.secondary, action)) result.add(effect)
+      for (const effect of reachableEffects(policy.secondary, action, options)) result.add(effect)
       return result
     }
   }
@@ -218,14 +222,14 @@ export function reachableEffects(policy: Policy, action: string): ReadonlySet<Pe
  * Sound whole-action denial check: true only when every resource for `action` is guaranteed `deny`.
  * Narrow denies never undo a blanket deny and never wholly deny an otherwise reachable action.
  */
-export function isActionDenied(policy: Policy, action: string): boolean {
-  const effects = reachableEffects(policy, action)
+export function isActionDenied(policy: Policy, action: string, options?: Pick<EvaluateOptions, "explicit">): boolean {
+  const effects = reachableEffects(policy, action, options)
   return effects.size === 1 && effects.has("deny")
 }
 
 /** Sound check for whether any resource of `action` can evaluate to `deny`. */
-export function hasDeny(policy: Policy, action: string): boolean {
-  return reachableEffects(policy, action).has("deny")
+export function hasDeny(policy: Policy, action: string, options?: Pick<EvaluateOptions, "explicit">): boolean {
+  return reachableEffects(policy, action, options).has("deny")
 }
 
 /**
@@ -233,24 +237,36 @@ export function hasDeny(policy: Policy, action: string): boolean {
  * For `fallback`, lower-precedence `secondary` rules appear before `base` (and are omitted when `base` cannot ask);
  * note that a general `fallback` cannot be losslessly flattened into a last-match-wins ruleset.
  */
-export function relevant(policy: Policy, action: string): Permission.Ruleset {
+export function relevant(
+  policy: Policy,
+  action: string,
+  options?: Pick<EvaluateOptions, "explicit">,
+): Permission.Ruleset {
   switch (policy._tag) {
     case "rules":
-      return policy.rules.filter((rule) => matchesAction(rule, action))
+      return policy.rules.filter((rule) => matchesAction(rule, action, options?.explicit))
     case "override":
-      return [...relevant(policy.base, action), ...policy.next.filter((rule) => matchesAction(rule, action))]
+      return [
+        ...relevant(policy.base, action, options),
+        ...policy.next.filter((rule) => matchesAction(rule, action, options?.explicit)),
+      ]
     case "fallback": {
-      const base = relevant(policy.base, action)
-      if (!reachableEffects(policy.base, action).has("ask")) return base
-      return [...relevant(policy.secondary, action), ...base]
+      const base = relevant(policy.base, action, options)
+      if (!reachableEffects(policy.base, action, options).has("ask")) return base
+      return [...relevant(policy.secondary, action, options), ...base]
     }
   }
 }
 
-function liveScoped(initial: Permission.Ruleset, rules: Permission.Ruleset, action: string): Permission.Ruleset {
+function liveScoped(
+  initial: Permission.Ruleset,
+  rules: Permission.Ruleset,
+  action: string,
+  explicit = false,
+): Permission.Ruleset {
   return rules.reduce<Permission.Rule[]>(
     (acc, rule) => {
-      if (!matchesAction(rule, action)) return acc
+      if (!matchesAction(rule, action, explicit)) return acc
       if (isUniversalPattern(rule.resource)) return []
       acc.push(rule)
       return acc
@@ -263,16 +279,20 @@ function liveScoped(initial: Permission.Ruleset, rules: Permission.Ruleset, acti
  * Live non-universal rules matching `action` that have not been superseded by a later universal rule.
  * Used to preserve scoped `ask`/`deny` constraints without resurrecting overridden rules.
  */
-export function scopedRules(policy: Policy, action: string): Permission.Ruleset {
+export function scopedRules(
+  policy: Policy,
+  action: string,
+  options?: Pick<EvaluateOptions, "explicit">,
+): Permission.Ruleset {
   switch (policy._tag) {
     case "rules":
-      return liveScoped([], policy.rules, action)
+      return liveScoped([], policy.rules, action, options?.explicit)
     case "override":
-      return liveScoped(scopedRules(policy.base, action), policy.next, action)
+      return liveScoped(scopedRules(policy.base, action, options), policy.next, action, options?.explicit)
     case "fallback": {
-      const base = scopedRules(policy.base, action)
-      if (!reachableEffects(policy.base, action).has("ask")) return base
-      return [...scopedRules(policy.secondary, action), ...base]
+      const base = scopedRules(policy.base, action, options)
+      if (!reachableEffects(policy.base, action, options).has("ask")) return base
+      return [...scopedRules(policy.secondary, action, options), ...base]
     }
   }
 }

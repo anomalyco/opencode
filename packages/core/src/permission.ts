@@ -56,6 +56,11 @@ export interface AssertOptions {
   readonly aliases?: Aliases
   /** Base directory for resolving relative `read`/`edit` resources when `aliases` is omitted. */
   readonly directory?: AbsolutePath
+  /**
+   * Require an `allow` rule to name `action` itself, such as one saved by "Allow always".
+   * A blanket allow like `"permission": "allow"` asks instead; `deny` and `ask` patterns still apply.
+   */
+  readonly explicit?: boolean
 }
 
 /** The requester fields of a permission request made by a tool call. */
@@ -211,6 +216,7 @@ interface Pending {
   readonly agent?: Agent.ID
   readonly save?: readonly string[]
   readonly aliases?: PermissionPolicy.EvaluateOptions["aliases"]
+  readonly explicit?: boolean
   readonly deferred: Deferred.Deferred<void, DeclinedError | CancelledError | CorrectedError>
 }
 
@@ -302,7 +308,11 @@ const layer = Layer.effect(
       resolved?: PermissionPolicy.EvaluateOptions["aliases"],
     ) {
       const aliases = resolved ?? (yield* resolveAliases(input, assertOptions))
-      const evaluationOptions = aliases === undefined ? options : { ...options, aliases }
+      const explicit = assertOptions?.explicit === true
+      const evaluationOptions =
+        aliases === undefined && !explicit
+          ? options
+          : { ...options, ...(aliases === undefined ? {} : { aliases }), ...(explicit ? { explicit } : {}) }
       const statements = ManagedPolicy.statements(yield* config.entries())
       const configuration = yield* configured(input.sessionID, input.agent)
       const base = configuration.policy
@@ -358,9 +368,10 @@ const layer = Layer.effect(
     const blocked = (
       input: AssertInput,
       result: { readonly policy: PermissionPolicy.Policy; readonly message?: string },
+      explicit?: boolean,
     ) =>
       new BlockedError({
-        rules: PermissionPolicy.relevant(result.policy, input.action),
+        rules: PermissionPolicy.relevant(result.policy, input.action, explicit ? { explicit } : undefined),
         permission: input.action,
         resources: input.resources,
         reason: result.message,
@@ -389,11 +400,12 @@ const layer = Layer.effect(
       agent?: Agent.ID,
       save?: readonly string[],
       aliases?: PermissionPolicy.EvaluateOptions["aliases"],
+      explicit?: boolean,
     ) =>
       Effect.uninterruptible(
         Effect.gen(function* () {
           const deferred = yield* Deferred.make<void, DeclinedError | CancelledError | CorrectedError>()
-          const item = { request, agent, save, aliases, deferred }
+          const item = { request, agent, save, aliases, explicit, deferred }
           if (closed) {
             yield* Deferred.fail(deferred, new CancelledError())
             return item
@@ -411,7 +423,8 @@ const layer = Layer.effect(
       if (closed) return { id: input.id ?? ID.create(), effect: "deny" as const }
       const result = yield* evaluateInput(input, assertOptions)
       const value = request(input, result)
-      if (result.effect === "ask") yield* create(value, input.agent, input.save, result.aliases)
+      if (result.effect === "ask")
+        yield* create(value, input.agent, input.save, result.aliases, assertOptions?.explicit)
       return { id: value.id, effect: result.effect }
     })
 
@@ -421,9 +434,15 @@ const layer = Layer.effect(
         const result = yield* evaluateInput(input, assertOptions)
         return yield* Effect.uninterruptibleMask((restore) =>
           Effect.gen(function* () {
-            if (result.effect === "deny") return yield* blocked(input, result)
+            if (result.effect === "deny") return yield* blocked(input, result, assertOptions?.explicit)
             if (result.effect === "allow") return
-            const item = yield* create(request(input, result), input.agent, input.save, result.aliases).pipe(
+            const item = yield* create(
+              request(input, result),
+              input.agent,
+              input.save,
+              result.aliases,
+              assertOptions?.explicit,
+            ).pipe(
               // Internal callers never supply a request ID, so a duplicate is a defect here, not caller input.
               Effect.catchTag("Permission.AlreadyExistsError", (error) => Effect.die(error)),
             )
@@ -448,7 +467,7 @@ const layer = Layer.effect(
     ) {
       const result = yield* evaluateInput(input, assertOptions)
       if (result.effect !== "deny") return
-      return yield* blocked(input, result)
+      return yield* blocked(input, result, assertOptions?.explicit)
     })
 
     const allows = Effect.fn("Permission.allows")(function* (input: AssertInput, assertOptions?: AssertOptions) {
@@ -505,7 +524,7 @@ const layer = Layer.effect(
             if (item.request.metadata?.required === true) continue
             const result = yield* evaluateInput(
               { ...item.request, save: item.save, agent: item.agent },
-              undefined,
+              item.explicit ? { explicit: true } : undefined,
               item.aliases,
             ).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.undefined))
             if (result?.effect !== "allow") continue
