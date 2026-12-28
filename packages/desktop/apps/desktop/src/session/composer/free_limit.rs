@@ -17,7 +17,7 @@ use opencode_ui::style::{UI, UI_MED, dock_w};
 use opencode_ui::widgets::{
     BODY, DialogKind, DialogSize, Fit, OPENCODE_LOGO, button, dialog_card, dialog_window, sized_modal,
 };
-use rune::{Cx, El, Key, KeyEvent, TextStyle, Tx, col, el, hairline, icon, row, spacer, text};
+use rune::{Cx, El, Key, KeyEvent, Tx, col, el, hairline, icon, row, spacer, text};
 use rune_kit::ButtonVariant;
 use rune_theme_opencode::icons as ic;
 use serde_json::Value;
@@ -28,7 +28,6 @@ use crate::{App, Route};
 
 const GO_URL: &str = "https://opencode.ai/go?utm_source=opencode-desktop&utm_medium=app&utm_campaign=free-limit";
 const GO_DIALOG_OVERLAY_ID: &str = "free_limit.go_dialog";
-const NOTE: TextStyle = TextStyle::new(12.0, 440.0).lh(18.0);
 /// `MAX_RETRY_AFTER_MS` (`usage-exceeded-dialogs.tsx:21`): 45 days.
 const MAX_RETRY_AFTER_MS: i64 = 45 * 86_400_000;
 
@@ -373,8 +372,7 @@ fn go_dialog(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         .pb(20.0)
         .gap(14.0)
         .child(text(t!("rune.session.freeLimit.dialog.lead")).font(BODY).color(p.muted).wrap().w_full())
-        .child(points)
-        .child(text(t!("rune.session.freeLimit.dialog.otherProvider")).font(NOTE).color(p.faint).wrap().w_full());
+        .child(points);
 
     let footer = row()
         .key("go-dialog-footer")
