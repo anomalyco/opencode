@@ -60,7 +60,7 @@ impl LanguageProtocol for MantleMessagesProtocol {
         if !AnthropicMessagesProtocol.supports_effort_updates(request) {
             return false;
         }
-        if request.model.capabilities().reasoning_updates.is_some() {
+        if request.model.capabilities().reasoning_updates().is_some() {
             return true;
         }
         claude_version(request.model.id())
@@ -440,6 +440,10 @@ impl AmazonBedrockBuilder {
             pb = pb.header(k, v);
         }
 
+        #[cfg(feature = "catalog")]
+        {
+            pb = pb.catalog(crate::catalog::amazon_bedrock());
+        }
         pb.build_builtin()
     }
 }

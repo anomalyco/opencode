@@ -213,7 +213,7 @@ async fn moonshot_honors_overlays_and_http_responses_execution() {
     client
         .generate(
             Request::prompt(model, "Hello")
-                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+                .reasoning(opencode_ai::ReasoningEffort::Low)
                 .http(HttpOptions::default().body(json!({
                     "reasoning": { "effort": "max" },
                     "future_option": true
@@ -257,18 +257,16 @@ fn moonshot_lowers_api_specific_reasoning_options() {
 
     for effort in ["low", "high", "max", "future-effort"] {
         let chat = client
-            .compile_request(
-                &Request::prompt(provider.model("kimi-k3"), "Hello").reasoning_effort(effort),
-            )
+            .compile_request(&Request::prompt(provider.model("kimi-k3"), "Hello").reasoning(effort))
             .unwrap();
         let messages = client
             .compile_request(
-                &Request::prompt(provider.messages("kimi-k3"), "Hello").reasoning_effort(effort),
+                &Request::prompt(provider.messages("kimi-k3"), "Hello").reasoning(effort),
             )
             .unwrap();
         let responses = client
             .compile_request(
-                &Request::prompt(provider.responses("kimi-k3"), "Hello").reasoning_effort(effort),
+                &Request::prompt(provider.responses("kimi-k3"), "Hello").reasoning(effort),
             )
             .unwrap();
         assert_eq!(chat.body["reasoning_effort"], effort);
@@ -443,7 +441,7 @@ async fn replays_all_moonshot_k3_effort_cassettes() {
             )
             .max_tokens(4096);
             if let Some(e) = effort {
-                req = req.reasoning_effort(e);
+                req = req.reasoning(e);
             }
             let (res, events) = collect_events(&client, req).await;
             assert!(

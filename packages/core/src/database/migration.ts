@@ -71,6 +71,14 @@ export function apply(db: Database, options = { legacyCredentials: true }) {
   })
 }
 
+// SessionSearchIndex creates runtime session_search* triggers and the
+// session_search_source view outside migrations on session_v2, session_message,
+// and session_part. Any migration that rebuilds or renames those tables, or
+// drops/renames an indexed column, must drop all session_search* triggers and
+// views first (otherwise Linux/Windows fail with legacy_alter_table = OFF, and
+// macOS silently orphans the remaining triggers with legacy_alter_table = ON).
+// SessionSearchIndex.ensure detects the missing objects and recreates/rebuilds
+// the index on next startup.
 export function applyOnly(db: Database, input: Migration[]) {
   return Effect.gen(function* () {
     yield* db.run(

@@ -138,7 +138,7 @@ async fn sends_vertex_gemini_global_with_labels_and_service_tier_header() {
         .labels([("component", "opencode"), ("environment", "test")])
         .service_tier("flex")
         .build()
-        .model("gemini-3.5-flash")
+        .gemini("gemini-3.5-flash")
         .unwrap();
 
     let res = client_with(transport.clone())
@@ -211,7 +211,7 @@ async fn round_trips_vertex_gemini_metadata() {
         .access_token("vertex-token")
         .project("vertex-project")
         .build()
-        .model("gemini-3.5-flash")
+        .gemini("gemini-3.5-flash")
         .unwrap();
     let body = sse_events(&[json!({
         "candidates": [{
@@ -435,7 +435,11 @@ async fn sends_grok_requests_through_vertex_responses() {
         .model_with("xai/grok-4.20-reasoning", ModelDefinition::api("responses"))
         .unwrap();
     let res = client_with(resp_t.clone())
-        .generate(Request::prompt(grok, "Say hello."))
+        .generate(
+            Request::prompt(grok, "Say hello.")
+                .reasoning(opencode_ai::ReasoningEffort::High)
+                .affinity("session-1"),
+        )
         .await
         .unwrap();
     assert_eq!(res.message.text(), "Hello.");
@@ -447,6 +451,9 @@ async fn sends_grok_requests_through_vertex_responses() {
     let body: Value = serde_json::from_str(&req.body_text).unwrap();
     assert_eq!(body["store"], false);
     assert_eq!(body["stream"], true);
+    assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
+    assert_eq!(body["reasoning"]["effort"], "high");
+    assert_eq!(body["prompt_cache_key"], "session-1");
 }
 
 #[tokio::test]

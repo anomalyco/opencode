@@ -1,5 +1,6 @@
 export * as SessionSearchIndex from "./search-index.js"
 
+import { resultCode } from "#sqlite"
 import { eq, sql } from "drizzle-orm"
 import { Cause, Effect, Option, Predicate, Schema } from "effect"
 import { isSqlError } from "effect/sql/SqlError"
@@ -203,7 +204,7 @@ export const state = (db: DatabaseService) => readState(db).pipe(Effect.orDie)
  * failing row.
  */
 export const isBusy = (cause: Cause.Cause<unknown>) => {
-  const code = primaryCode(sqlError(Cause.squash(cause))?.reason)
+  const code = primaryCode(sqlError(Cause.squash(cause))?.reason.cause)
   return code === 5 || code === 6
 }
 
@@ -463,7 +464,7 @@ const creatable = (db: DatabaseService, layout: Layout) =>
 /** True when an error is a generic `SQLITE_ERROR` (code 1: syntax error, unknown function/option/table). */
 export const isQueryError = (error: unknown) => {
   const native = sqlError(error)?.reason
-  return native?._tag === "UnknownError" && primaryCode(native) === 1
+  return native?._tag === "UnknownError" && primaryCode(native.cause) === 1
 }
 
 /**
@@ -487,15 +488,9 @@ const sqlError = (error: unknown) => {
   return isSqlError(failure) ? failure : undefined
 }
 
-// Bun reports the result code as `errno`, Node as `errcode`.
-const primaryCode = (reason: unknown) => {
-  const cause = Predicate.hasProperty(reason, "cause") ? reason.cause : undefined
-  const code = Predicate.hasProperty(cause, "errcode")
-    ? cause.errcode
-    : Predicate.hasProperty(cause, "errno")
-      ? cause.errno
-      : undefined
-  return typeof code === "number" ? code & 0xff : undefined
+const primaryCode = (cause: unknown) => {
+  const code = resultCode(cause)
+  return code === undefined ? undefined : code & 0xff
 }
 
 const StateKey = "session.search"

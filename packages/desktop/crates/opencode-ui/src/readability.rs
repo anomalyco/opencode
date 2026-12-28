@@ -11,8 +11,8 @@ use std::cell::Cell;
 #[repr(u8)]
 pub enum TableLook {
     /// No-outer-stroke Console tray: 3 pt `layer_01` bezel with fill-defined outer edge,
-    /// concentric inner `bg_base` body card (one crisp 0.5 pt inner ring), `WidestFirst` shrink,
-    /// narrow-table hugging, right-aligned numeric columns, NBSP units/short headers, and 56 pt fade.
+    /// concentric inner `bg_base` body card (one crisp 0.5 pt inner ring), `Optimal` column sizing,
+    /// narrow-table hugging, right-aligned numeric columns, NBSP units, and `24 pt` edge fade.
     #[default]
     ConsoleV2 = 0,
     /// Official Electron Console data-table preset (`table_card`: 2 pt tray + both strokes).
@@ -58,24 +58,30 @@ impl TableLook {
 pub enum TableWidth {
     Column = 0,
     BleedRight = 1,
-    #[default]
     BleedSymmetric = 2,
+    /// Start-anchored three-regime breakout: stay flush with the prose start edge inside the
+    /// column, expand into the trailing gutter first, and center only when the table must cross
+    /// the start spine.
+    #[default]
+    Auto = 3,
 }
 
 /// Horizontal scroll edge-fade width for wide Markdown tables.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum TableFade {
-    #[default]
     Pt16 = 0,
-    Pt36 = 1,
-    Pt56 = 2,
+    #[default]
+    Pt24 = 1,
+    Pt36 = 2,
+    Pt56 = 3,
 }
 
 impl TableFade {
     pub fn points(self) -> f32 {
         match self {
             Self::Pt16 => 16.0,
+            Self::Pt24 => 24.0,
             Self::Pt36 => 36.0,
             Self::Pt56 => 56.0,
         }
@@ -89,10 +95,14 @@ pub enum TableColumns {
     /// Share the shortfall in proportion to each column's natural width, as
     /// `table-layout: auto` does: long prose keeps most of its line and a medium header wraps a
     /// little instead of leaving a tall empty column.
-    #[default]
     Proportional = 0,
     /// Water-fill from the widest column down until the table fits, keeping short headers flat.
     WidestFirst = 1,
+    /// Content-aware discrete breakpoint solver: keeps atomic numbers/IDs flat, wraps and
+    /// bottom-aligns long headers when squeezed, adds optical seam padding, compacts dense wide
+    /// tables before scrolling, and pins the first column when scrolling.
+    #[default]
+    Optimal = 2,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,10 +125,10 @@ thread_local! {
     static DILATED: Cell<bool> = const { Cell::new(false) };
     static DEFAULT_LOOK: Cell<LookSource> = const { Cell::new(LookSource::Knobs(TableLook::ConsoleV2)) };
     static LOOK: Cell<LookSource> = const { Cell::new(LookSource::Knobs(TableLook::ConsoleV2)) };
-    static TABLE_WIDTH: Cell<TableWidth> = const { Cell::new(TableWidth::BleedSymmetric) };
+    static TABLE_WIDTH: Cell<TableWidth> = const { Cell::new(TableWidth::Auto) };
     static TABLE_HUG: Cell<bool> = const { Cell::new(true) };
-    static TABLE_FADE: Cell<TableFade> = const { Cell::new(TableFade::Pt16) };
-    static TABLE_COLUMNS: Cell<TableColumns> = const { Cell::new(TableColumns::Proportional) };
+    static TABLE_FADE: Cell<TableFade> = const { Cell::new(TableFade::Pt24) };
+    static TABLE_COLUMNS: Cell<TableColumns> = const { Cell::new(TableColumns::Optimal) };
     static USER_MARKDOWN: Cell<bool> = const { Cell::new(true) };
 }
 

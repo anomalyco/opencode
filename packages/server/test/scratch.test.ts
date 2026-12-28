@@ -1,51 +1,50 @@
+import fs from "node:fs/promises"
+import path from "node:path"
 import { expect } from "bun:test"
-import { Flag } from "@opencode/core/flag"
 import { Global } from "@opencode/util/global"
 import { Effect, Schedule } from "effect"
-import { tempGlobalLayer } from "../../core/test/fixture/global"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { makeRequest } from "./fixture/interactions"
 import { serveRoutes } from "./fixture/routes"
 
-const server = (flags: string) =>
-  serveRoutes(
-    {
-      database: { path: ":memory:" },
-      config: { project: false, claude: false },
-      fs: { filewatcher: false },
-      models: { fetch: false },
-    },
-    [Global.node.replace(tempGlobalLayer)],
-  ).pipe(Effect.provideService(Flag.Overrides, flags))
-
 const url = "http://opencode.local/api"
 
-it.live("rejects scratch creation when no_project is disabled", () =>
+// The removed no_project experiment started sessions in these folders, and they must keep opening.
+it.live("sessions in scratch folders keep independent roots and can move to a listed project", () =>
   Effect.gen(function* () {
-    const api = yield* server("-no_project")
-    const response = yield* Effect.promise(() => api.fetch(`${url}/experimental/location/scratch`, { method: "POST" }))
-    expect(response.status).toBe(403)
-  }),
-)
-
-it.live("projectless sessions have independent roots and can move to a listed project", () =>
-  Effect.gen(function* () {
-    const api = yield* server("no_project")
+    const root = yield* tmpdirScoped()
+    const global = {
+      data: path.join(root.path, "data"),
+      cache: path.join(root.path, "cache"),
+      config: path.join(root.path, "config"),
+      state: path.join(root.path, "state"),
+      tmp: path.join(root.path, "tmp"),
+      bin: path.join(root.path, "cache", "bin"),
+      log: path.join(root.path, "data", "log"),
+      repos: path.join(root.path, "data", "repos"),
+    }
+    const api = yield* serveRoutes(
+      {
+        database: { path: ":memory:" },
+        config: { project: false, claude: false },
+        fs: { filewatcher: false },
+        models: { fetch: false },
+      },
+      [Global.node.replace(Global.layerWith(global))],
+    )
     const target = yield* tmpdirScoped()
     const create = () =>
       Effect.promise(async () => {
-        const response = await api.fetch(`${url}/experimental/location/scratch`, { method: "POST" })
-        expect(response.status).toBe(200)
-        const location = await response.json()
+        const directory = path.join(global.data, "scratch", crypto.randomUUID())
+        await fs.mkdir(directory, { recursive: true })
         const session = await api.fetch(`${url}/session`, {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ location }),
+          body: JSON.stringify({ location: { directory } }),
         })
         const { data } = await session.json()
-        expect(data.location).toEqual(location)
-        expect(data.projectID).toStartWith("scratch-")
+        expect(data.projectID).toBe(`scratch-${path.basename(directory)}`)
         return data
       })
     const first = yield* create()
@@ -56,9 +55,9 @@ it.live("projectless sessions have independent roots and can move to a listed pr
     const projects = yield* request("/api/project?archived=true")
     expect(projects.body).not.toContainEqual(expect.objectContaining({ id: first.projectID }))
     expect(projects.body).not.toContainEqual(expect.objectContaining({ id: second.projectID }))
-    const path = `/api/session/${first.id}`
-    expect((yield* request(`${path}/move`, { body: { directory: target.path } })).status).toBe(204)
-    const moved = yield* request(path).pipe(
+    const session = `/api/session/${first.id}`
+    expect((yield* request(`${session}/move`, { body: { directory: target.path } })).status).toBe(204)
+    const moved = yield* request(session).pipe(
       Effect.repeat({
         schedule: Schedule.spaced("20 millis"),
         until: (result) =>

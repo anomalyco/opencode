@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::time::Duration;
 
 use opencode_kernel::Slot;
+use rune::time::Instant;
 use rune::{Key, KeyEvent, Mods, PhysicalKeyCode, Tx};
 
 use crate::App;
@@ -149,8 +150,23 @@ fn reset(phase: &mut Phase) -> Effect {
 pub struct TabHints {
     phase: Cell<Phase>,
     last_mod: Cell<bool>,
+    /// Monotonic origin so the hold delay is measured from the live event time rather than the
+    /// last drawn frame's clock after the window has been idle.
+    origin: Cell<Option<Instant>>,
     /// Currently armed keyed wake `(target_due, due_clock)` (`NaN` when armed via relative fallback).
     armed_due: Cell<Option<(f64, f64)>>,
+}
+
+fn monotonic_now(hints: &TabHints) -> f64 {
+    let now = Instant::now();
+    let origin = match hints.origin.get() {
+        Some(origin) => origin,
+        None => {
+            hints.origin.set(Some(now));
+            now
+        }
+    };
+    now.saturating_duration_since(origin).as_secs_f64()
 }
 
 pub(crate) static TAB_HINTS: Slot<TabHints> = Slot::new();
@@ -264,7 +280,7 @@ pub(crate) fn shown(s: &App) -> bool {
 pub(crate) fn picked(s: &mut App, tx: &mut Tx) {
     let slot = s.kernel.slots.untracked(&TAB_HINTS);
     let mut phase = slot.phase.get();
-    let now = *s.clock;
+    let now = monotonic_now(slot);
     let effect = step(&mut phase, Event::Picked, now);
     slot.phase.set(phase);
     if effect == Effect::Redraw {
@@ -295,7 +311,7 @@ pub(crate) fn modifiers(s: &mut App, mods: Mods, tx: &mut Tx) -> bool {
         Event::Modifiers { mod_held, extra }
     };
     let mut phase = slot.phase.get();
-    let now = *s.clock;
+    let now = monotonic_now(slot);
     let effect = step(&mut phase, event, now);
     slot.phase.set(phase);
     if effect == Effect::Redraw {
@@ -313,7 +329,7 @@ pub(crate) fn key_down(s: &mut App, ev: &KeyEvent, tx: &mut Tx) {
     }
     let (mod_held, extra) = held(ev.mods);
     let event = Event::KeyDown { key: classify_key(ev, tx), mod_held, extra };
-    let now = *s.clock;
+    let now = monotonic_now(slot);
     let effect = step(&mut phase, event, now);
     slot.phase.set(phase);
     if effect == Effect::Redraw {
@@ -329,7 +345,7 @@ pub(crate) fn cancel(s: &mut App, tx: &mut Tx) {
     if phase.is_idle() {
         return;
     }
-    let now = *s.clock;
+    let now = monotonic_now(slot);
     let effect = step(&mut phase, Event::WindowLeft, now);
     slot.phase.set(phase);
     if effect == Effect::Redraw {
@@ -346,7 +362,7 @@ pub(crate) fn window_left(s: &mut App, tx: &mut Tx) {
     if phase.is_idle() {
         return;
     }
-    let now = *s.clock;
+    let now = monotonic_now(slot);
     let effect = step(&mut phase, Event::WindowLeft, now);
     slot.phase.set(phase);
     if effect == Effect::Redraw {
@@ -356,13 +372,14 @@ pub(crate) fn window_left(s: &mut App, tx: &mut Tx) {
 }
 
 /// Per-frame poll (`stage::REACT_SHELL`). Zero cost unless `Pending`.
-pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+pub(crate) fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
     let slot = s.kernel.slots.untracked(&TAB_HINTS);
     let mut phase = slot.phase.get();
     let Phase::Pending { due, .. } = phase else {
         sync_wake(slot, None, tx);
         return false;
     };
+    let now = monotonic_now(slot);
     if now < due {
         sync_wake(slot, Some((due, pending_remaining(due, now))), tx);
         return false;

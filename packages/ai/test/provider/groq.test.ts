@@ -122,6 +122,35 @@ it.effect("Groq omits reasoning_format for the GPT-OSS family by default", () =>
   }),
 )
 
+it.effect("Groq omits reasoning_format for non-reasoning models", () =>
+  Effect.gen(function* () {
+    const provider = Groq.groq({ apiKey: "fixture" })
+    for (const id of ["allam-2-7b", "meta-llama/llama-prompt-guard-2-22m", "meta-llama/llama-prompt-guard-2-86m"]) {
+      const compiled = yield* compileRequest(ai.request({ model: provider.model(id), prompt: "Hello" }))
+      expect(compiled.body.reasoning_format).toBeUndefined()
+    }
+
+    const unsupported = languageModel({
+      ...provider.model("llama-3.3-70b-versatile"),
+      capabilities: { reasoning: { supported: false } },
+    })
+    expect(
+      (yield* compileRequest(ai.request({ model: unsupported, prompt: "Hello" }))).body.reasoning_format,
+    ).toBeUndefined()
+
+    const supported = languageModel({
+      ...provider.model("allam-2-7b"),
+      capabilities: { reasoning: { supported: true } },
+    })
+    expect((yield* compileRequest(ai.request({ model: supported, prompt: "Hello" }))).body.reasoning_format).toBe(
+      "parsed",
+    )
+
+    const standalone = yield* compileRequest(ai.request({ model: provider.model("qwen/qwen3-32b"), prompt: "Hello" }))
+    expect(standalone.body.reasoning_format).toBe("parsed")
+  }),
+)
+
 it.effect("Groq validates option types", () =>
   Effect.gen(function* () {
     const error = yield* compileRequest(

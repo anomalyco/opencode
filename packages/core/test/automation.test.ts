@@ -527,10 +527,18 @@ describe("Automation", () => {
         automations
           .create({ sessionID, name: "at", trigger: { type: "at", at: value, tz }, action: prompt("at") })
           .pipe(Effect.map((automation) => iso(automation.nextDueAt)))
+      expect(yield* at("2026-11-02T14:30:00Z")).toBe("2026-11-02T14:30:00.000Z")
+      expect(yield* at("2026-11-02T14:30:00.123Z")).toBe("2026-11-02T14:30:00.123Z")
+      expect(yield* at("2026-11-02T14:30:00.123456Z")).toBe("2026-11-02T14:30:00.123Z")
       expect(yield* at("2026-11-02T09:30:00-05:00")).toBe("2026-11-02T14:30:00.000Z")
+      expect(yield* at("2026-11-02T09:30:00-0500")).toBe("2026-11-02T14:30:00.000Z")
+      expect(yield* at("2026-11-02T09:30-05:00")).toBe("2026-11-02T14:30:00.000Z")
       expect(yield* at("2026-11-02T09:30")).toBe("2026-11-02T14:30:00.000Z")
+      expect(yield* at("2026-11-02 09:30:15.5")).toBe("2026-11-02T14:30:15.500Z")
       expect(yield* at("2026-11-02 14:30:00Z")).toBe("2026-11-02T14:30:00.000Z")
       expect(yield* at("2026-11-02T09:30", "Europe/Paris")).toBe("2026-11-02T08:30:00.000Z")
+      expect(yield* at("2028-02-29T09:00")).toBe("2028-02-29T14:00:00.000Z")
+      expect(yield* at("in 10 minutes")).toBe("2026-11-01T12:10:00.000Z")
       expect(yield* Effect.flip(at("2026-11-01T11:00:00Z"))).toMatchObject({
         _tag: "Automation.InvalidError",
         reason: "Time is in the past: 2026-11-01T11:00:00Z",
@@ -539,14 +547,73 @@ describe("Automation", () => {
     }),
   )
 
+  it.effect("rejects non-ISO and invalid calendar times instead of shifting them", () =>
+    Effect.gen(function* () {
+      yield* setTime("2026-11-01T12:00:00Z")
+      const automations = yield* setup()
+      const invalid = [
+        "Mon, 02 Nov 2026 14:30:00 GMT",
+        "Mon Nov 02 2026 15:30:00 GMT+0100 (CET)",
+        "2026-11-02 14:30:00 Z",
+        "2026-11-02 14:30:00 +02:00",
+        "2026-11-02 14:30:00 EST",
+        "2026-11-02 14:30:00 UTC",
+        "Nov 2, 2026 9:30 AM",
+        "next tuesday",
+        "2026-11-02",
+        "2026-11-02T09:30:00[America/New_York]",
+        "2026-11-02T09:30:00-05:00[America/New_York]",
+        "2027-02-29T09:00",
+        "2027-02-30T09:00",
+        "2026-13-01T09:00",
+        "2026-11-02T24:00",
+        "2026-11-02T09:60",
+        "2026-11-02T09:30:60",
+        "2026-11-02T09:30:00+24:00",
+        "2026-11-02T09:30:00+05:60",
+      ]
+      for (const value of invalid) {
+        const error = yield* Effect.flip(
+          automations.create({
+            sessionID,
+            name: "bad",
+            trigger: { type: "at", at: value, tz: "America/New_York" },
+            action: prompt("bad"),
+          }),
+        )
+        expect(error).toMatchObject({
+          _tag: "Automation.InvalidError",
+          reason: `Invalid time: ${value}. Use "in 10 minutes", an ISO 8601 timestamp with offset (2026-10-27T14:00:00Z), or a wall-clock time (2026-10-27T09:00).`,
+        })
+      }
+      expect(
+        yield* Effect.flip(
+          automations.create({
+            sessionID,
+            name: "bad expires",
+            trigger: every("1 minute"),
+            expires: "Mon, 02 Nov 2026 14:30:00 GMT",
+            action: prompt("bad"),
+          }),
+        ),
+      ).toMatchObject({
+        _tag: "Automation.InvalidError",
+        reason:
+          'Invalid time: Mon, 02 Nov 2026 14:30:00 GMT. Use "in 10 minutes", an ISO 8601 timestamp with offset (2026-10-27T14:00:00Z), or a wall-clock time (2026-10-27T09:00).',
+      })
+    }),
+  )
+
   it.effect("rejects schedule times outside the DateTime range", () =>
     Effect.gen(function* () {
       const automations = yield* setup()
+      const invalidInfinity =
+        'Invalid time: in Infinity. Use "in 10 minutes", an ISO 8601 timestamp with offset (2026-10-27T14:00:00Z), or a wall-clock time (2026-10-27T09:00).'
       for (const [input, reason] of [
-        [{ trigger: { type: "at", at: "in Infinity" } }, "Invalid time: in Infinity"],
+        [{ trigger: { type: "at", at: "in Infinity" } }, invalidInfinity],
         [{ trigger: every("Infinity") }, "Invalid duration: Infinity"],
         [{ trigger: every("1000000000000000 hours") }, "Invalid duration: 1000000000000000 hours"],
-        [{ trigger: every("1 minute"), expires: "in Infinity" }, "Invalid time: in Infinity"],
+        [{ trigger: every("1 minute"), expires: "in Infinity" }, invalidInfinity],
       ] as const)
         expect(
           yield* Effect.flip(

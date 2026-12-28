@@ -5,7 +5,7 @@ use std::num::NonZeroU64;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::{EagerSlot, FoundCache, HeightTable, PreparedDoc, VirtualSlot};
+use super::{EagerSlot, FoundCache, HeightTable, PreparedDoc, SavedScroll, VirtualSlot};
 use crate::frontmatter::{self, Property};
 use crate::markdown::index::{DocPlan, HeadingEntry, PrebuiltPlan, RawDocPlan, build_plan, pane_tag};
 
@@ -17,6 +17,9 @@ const ACTIVE_MAX_DOCS: usize = 16;
 /// `SyntaxSession` memory). Unmounted entries evict first; lazy growth trims unmounted entries,
 /// while inserts protect the newly inserted doc and may evict other mounted tabs if still over cap.
 const ACTIVE_MAX_BYTES: usize = 2 * 1024 * 1024;
+/// Maximum parked reading anchors retained across `rest_trim` and budget eviction so hidden
+/// Markdown tabs keep their scroll position without holding onto full parsed plans.
+const MAX_SAVED_SCROLLS: usize = 64;
 
 static NEXT_SLOT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -117,6 +120,19 @@ impl CachedDoc {
         matches!(&self.slot, PreparedDoc::Virtual(slot) if slot.recall.is_mounted())
     }
 
+    fn parked_scroll(&self) -> Option<SavedScroll> {
+        match &self.slot {
+            PreparedDoc::Virtual(slot) => slot.recall.parked_scroll(),
+            PreparedDoc::Eager(_) => None,
+        }
+    }
+
+    fn seed_parked(&self, saved: SavedScroll) {
+        if let PreparedDoc::Virtual(slot) = &self.slot {
+            slot.recall.seed_parked(saved);
+        }
+    }
+
     fn refresh_bytes(&mut self) -> usize {
         self.bytes = self.budget_bytes();
         self.bytes
@@ -177,6 +193,9 @@ struct MdVirtualCache {
     /// Two-level `sid -> path -> CachedDoc` map so borrowed probes allocate zero `String`s.
     /// Invariant: every retained outer entry owns a non-empty inner map.
     map: HashMap<String, HashMap<String, CachedDoc>>,
+    /// Bounded two-level `sid -> path -> (SavedScroll, tick)` table preserving parked reading
+    /// places when `rest_trim`, budget eviction, or slot eviction drops an unmounted `CachedDoc`.
+    saved_scrolls: HashMap<String, HashMap<String, (SavedScroll, u64)>>,
     tick: u64,
     total_bytes: usize,
 }
@@ -237,11 +256,52 @@ impl MdVirtualCache {
         Some(removed)
     }
 
-    fn retain(&mut self, mut keep: impl FnMut(&CachedDoc) -> bool) {
-        self.map.retain(|_, docs| {
-            docs.retain(|_, entry| keep(entry));
-            !docs.is_empty()
-        });
+    fn saved_scroll_len(&self) -> usize {
+        self.saved_scrolls.values().map(HashMap::len).sum()
+    }
+
+    fn record_saved_scroll(&mut self, sid: &str, path: &str, saved: SavedScroll) {
+        let tick = self.touch_tick();
+        if let Some(docs) = self.saved_scrolls.get_mut(sid)
+            && let Some(slot) = docs.get_mut(path)
+        {
+            *slot = (saved, tick);
+            return;
+        }
+        while self.saved_scroll_len() >= MAX_SAVED_SCROLLS {
+            let victim = self
+                .saved_scrolls
+                .iter()
+                .flat_map(|(s, docs)| docs.iter().map(move |(p, &(_, t))| (s, p, t)))
+                .min_by_key(|&(_, _, t)| t)
+                .map(|(s, p, _)| (s.clone(), p.clone()));
+            let Some((vs, vp)) = victim else {
+                break;
+            };
+            self.take_saved_scroll(&vs, &vp);
+        }
+        if let Some(docs) = self.saved_scrolls.get_mut(sid) {
+            docs.insert(path.to_owned(), (saved, tick));
+        } else {
+            let mut docs = HashMap::new();
+            docs.insert(path.to_owned(), (saved, tick));
+            self.saved_scrolls.insert(sid.to_owned(), docs);
+        }
+    }
+
+    fn take_saved_scroll(&mut self, sid: &str, path: &str) -> Option<SavedScroll> {
+        let docs = self.saved_scrolls.get_mut(sid)?;
+        let (saved, _) = docs.remove(path)?;
+        if docs.is_empty() {
+            self.saved_scrolls.remove(sid);
+        }
+        Some(saved)
+    }
+
+    fn stash_scroll(&mut self, sid: &str, path: &str, entry: &CachedDoc) {
+        if let Some(saved) = entry.parked_scroll() {
+            self.record_saved_scroll(sid, path, saved);
+        }
     }
 
     fn recompute_total(&mut self) {
@@ -273,6 +333,7 @@ impl MdVirtualCache {
                 break;
             };
             if let Some(removed) = self.remove(&sid, &path) {
+                self.stash_scroll(&sid, &path, &removed);
                 self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
             }
         }
@@ -293,6 +354,7 @@ impl MdVirtualCache {
                 break;
             };
             if let Some(removed) = self.remove(&sid, &path) {
+                self.stash_scroll(&sid, &path, &removed);
                 self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
             }
         }
@@ -313,22 +375,31 @@ impl MdVirtualCache {
     }
 
     fn rest_trim(&mut self) {
-        self.retain(|entry| match &entry.slot {
-            PreparedDoc::Eager(_) => false,
-            PreparedDoc::Virtual(slot) => {
-                let mounted = slot.recall.is_mounted();
-                if mounted {
-                    slot.recall.trim_on_rest();
-                    if let Ok(mut tables) = slot.tables.try_borrow_mut() {
-                        tables.clear();
+        let mut to_stash = Vec::new();
+        self.map.retain(|sid, docs| {
+            docs.retain(|path, entry| match &entry.slot {
+                PreparedDoc::Eager(_) => false,
+                PreparedDoc::Virtual(slot) => {
+                    let mounted = slot.recall.is_mounted();
+                    if mounted {
+                        slot.recall.trim_on_rest();
+                        if let Ok(mut tables) = slot.tables.try_borrow_mut() {
+                            tables.clear();
+                        }
+                        if let Ok(mut fences) = slot.fences.try_borrow_mut() {
+                            fences.clear();
+                        }
+                    } else if let Some(saved) = slot.recall.parked_scroll() {
+                        to_stash.push((sid.clone(), path.clone(), saved));
                     }
-                    if let Ok(mut fences) = slot.fences.try_borrow_mut() {
-                        fences.clear();
-                    }
+                    mounted
                 }
-                mounted
-            }
+            });
+            !docs.is_empty()
         });
+        for (sid, path, saved) in to_stash {
+            self.record_saved_scroll(&sid, &path, saved);
+        }
         self.recompute_total();
         for docs in self.map.values_mut() {
             docs.shrink_to_fit();
@@ -420,7 +491,9 @@ pub(in crate::markdown) fn prepare_doc(
                 entry.last_used = tick;
                 return Some(entry.slot.clone());
             }
-            cache.remove(sid, path);
+            if let Some(removed) = cache.remove(sid, path) {
+                cache.stash_scroll(sid, path, &removed);
+            }
             cache.settle_after_removal();
         }
         None
@@ -445,6 +518,9 @@ pub(in crate::markdown) fn prepare_doc(
             properties,
             plan,
         );
+        if let Some(saved) = cache.take_saved_scroll(sid, path) {
+            entry.seed_parked(saved);
+        }
         entry.last_used = tick;
         let prepared = entry.slot.clone();
         cache.insert(sid, path, entry);
@@ -484,6 +560,11 @@ pub(crate) fn install_prebuilt_plan(
             properties,
             plan,
         );
+        if let Some(prev) = cache.get(sid, path).and_then(CachedDoc::parked_scroll) {
+            entry.seed_parked(prev);
+        } else if let Some(saved) = cache.take_saved_scroll(sid, path) {
+            entry.seed_parked(saved);
+        }
         entry.last_used = tick;
         cache.insert(sid, path, entry);
         cache.enforce_active_budget(Some((sid, path)));
@@ -546,9 +627,25 @@ pub(crate) fn step_pending_fence_syntax() -> (bool, bool) {
 /// Evicts a specific cached slot by `slot_id` (invoked on `MdView::clear_find` and `Drop`).
 pub(in crate::markdown) fn evict_slot_id(slot_id: NonZeroU64) {
     with_cache_mut(|cache| {
-        let before = cache.len();
-        cache.retain(|entry| entry.slot_id() != slot_id);
-        if cache.len() < before {
+        let mut removed_any = false;
+        let mut to_stash = Vec::new();
+        cache.map.retain(|sid, docs| {
+            docs.retain(|path, entry| {
+                if entry.slot_id() != slot_id {
+                    return true;
+                }
+                removed_any = true;
+                if let Some(saved) = entry.parked_scroll() {
+                    to_stash.push((sid.clone(), path.clone(), saved));
+                }
+                false
+            });
+            !docs.is_empty()
+        });
+        for (sid, path, saved) in to_stash {
+            cache.record_saved_scroll(&sid, &path, saved);
+        }
+        if removed_any {
             cache.settle_after_removal();
         }
     });
@@ -557,6 +654,7 @@ pub(in crate::markdown) fn evict_slot_id(slot_id: NonZeroU64) {
 /// Evicts any cached slot for `(sid, path)` (for example when closing a file tab or toggling Preview -> Source).
 pub fn evict_doc(sid: &str, path: &str) {
     with_cache_mut(|cache| {
+        cache.take_saved_scroll(sid, path);
         if cache.remove(sid, path).is_some() {
             cache.settle_after_removal();
         }
@@ -566,6 +664,7 @@ pub fn evict_doc(sid: &str, path: &str) {
 /// Evicts all cached Markdown plans for `sid` (for example when closing a session tab).
 pub fn evict_session(sid: &str) {
     with_cache_mut(|cache| {
+        cache.saved_scrolls.remove(sid);
         if cache.map.remove(sid).is_some() {
             cache.settle_after_removal();
         }

@@ -222,8 +222,6 @@ export const ToolInputDelta = Schema.Struct({
   name: Schema.String,
   namespace: Schema.optional(Schema.String),
   text: Schema.String,
-  /** Best-effort parse of all input fragments received through this delta. */
-  input: Schema.optional(Schema.Unknown),
 }).annotate({ identifier: "AI.Event.ToolInputDelta" })
 export type ToolInputDelta = Schema.Schema.Type<typeof ToolInputDelta>
 

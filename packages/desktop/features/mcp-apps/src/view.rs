@@ -8,7 +8,7 @@ use opencode_i18n::t;
 use opencode_kit::model::ToolStatus;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
-use opencode_ui::style::{UI, UI_MED};
+use opencode_ui::style::{UI, UI_MED, hover_reveal};
 use opencode_ui::widgets::button;
 use rune::{Align, El, Icon, Tx, col, icon, row, text};
 #[allow(deprecated)]
@@ -20,7 +20,12 @@ use super::host::{EngineProgressKeys, McpAppsHost};
 use super::machine::{Placement, ReadyView, ViewPhase};
 use super::panel;
 use super::protocol::{MCP_APP_INITIAL_HEIGHT, MCP_APP_MAX_HEIGHT, extract_views, tab_id};
-use super::state::{McpAppEntry, PendingEnsure, ViewKey, retry_view};
+use super::state::{
+    INLINE_SURFACE_PREFIX, McpAppEntry, PANEL_SURFACE_PREFIX, PendingEnsure, ViewKey, retry_view,
+};
+
+/// Space between the card's edge and a view that wants a border.
+const FRAME_PAD: f32 = 8.0;
 
 const PROGRESS_KEYS: EngineProgressKeys = EngineProgressKeys {
     card: "mcp-app-engine-installing",
@@ -38,7 +43,12 @@ fn mut_browser_host<H: McpAppsHost>(host: &mut H) -> &mut BrowserHost {
 }
 
 fn focus_mcp_tab<H: McpAppsHost>(host: &mut H, tid: u64) {
-    host.mcp_apps_mut().focused_tab = Some(tid);
+    // `pressed` runs on `on_drag(Phase::Down)`, including middle-click and touch-down where Rune
+    // does not move keyboard focus, so only `on_surface_focus(..., true)` latches `focused_tab`
+    // and blurs unconditionally.
+    if host.mcp_apps_untracked().focused_tab == Some(tid) {
+        host.blur_composer_and_plugin_fields();
+    }
     host.browser_host_mut().focus_embed_tab(tid);
 }
 
@@ -119,11 +129,11 @@ fn on_inline_unmount(s: &mut dyn McpAppsHost, key: &ViewKey, mount_gen: u64, tx:
 
 #[inline(never)]
 fn on_surface_focus(s: &mut dyn McpAppsHost, tid: u64, focused: bool) {
-    let st = s.mcp_apps_mut();
     if focused {
-        st.focused_tab = Some(tid);
-    } else if st.focused_tab == Some(tid) {
-        st.focused_tab = None;
+        s.blur_composer_and_plugin_fields();
+        s.mcp_apps_mut().focused_tab = Some(tid);
+    } else if s.mcp_apps_untracked().focused_tab == Some(tid) {
+        s.mcp_apps_mut().focused_tab = None;
     }
 }
 
@@ -273,7 +283,10 @@ fn render_card_inner(
             wrap.child(render_failed(ops, p, key, &entry.call.server, message))
         }
         ViewPhase::Ready(ready) => {
-            if !fill {
+            let frame = render_frame(host, ops, p, key, ready, fill);
+            if fill {
+                wrap.child(frame)
+            } else {
                 let btn_key = ["mcp-app-move-", key.tab_id.as_str()].concat();
                 let move_btn = ops
                     .wire_key_action(
@@ -289,16 +302,30 @@ fn render_card_inner(
                     .build(&kit(p))
                     .key(btn_key)
                     .focus_default(p);
-                wrap = wrap.child(
-                    row()
-                        .key(["mcp-app-bar-", key.tab_id.as_str()].concat())
+                let card = if ready.document.border {
+                    col()
+                        .key(["mcp-app-card-", key.tab_id.as_str()].concat())
                         .w_full()
-                        .justify_end()
-                        .mb(4.0)
-                        .child(move_btn),
-                );
+                        .min_w(0.0)
+                        .padding(FRAME_PAD)
+                        .radius(12.0)
+                        .fill(p.bg_base)
+                        .border(0.5, p.border)
+                        .child(frame)
+                } else {
+                    frame
+                };
+                wrap.hover_group_focus()
+                    .child(hover_reveal(
+                        row()
+                            .key(["mcp-app-bar-", key.tab_id.as_str()].concat())
+                            .w_full()
+                            .justify_end()
+                            .mb(4.0)
+                            .child(move_btn),
+                    ))
+                    .child(card)
             }
-            wrap.child(render_frame(host, ops, p, key, ready, fill))
         }
     }
 }
@@ -334,9 +361,12 @@ fn render_frame(
     if fill {
         box_el = box_el.grow(1.0).min_h(0.0);
     } else {
-        box_el = box_el.h(ready.height);
+        // The page's viewport is in window points (browser pages ignore the app's zoom), so the
+        // CSS px height the view reports covers `height / zoom` layout points.
+        box_el = box_el.h(ready.height / host.zoom());
     }
-    if ready.document.border {
+    // Inline, the card around the view draws the border.
+    if fill && ready.document.border {
         box_el = box_el.border(0.5, p.border);
     }
 
@@ -409,12 +439,8 @@ fn render_frame(
                 let surface_id =
                     host.surface_instance_id(kind, panel::PLUGIN, &key.session, Some(&key.tab_id));
                 let capture_wheel = fill || ready.height >= MCP_APP_MAX_HEIGHT;
-                let surf_key = [
-                    "mcp-app-surf-",
-                    if fill { "p-" } else { "i-" },
-                    key.tab_id.as_str(),
-                ]
-                .concat();
+                let prefix = if fill { PANEL_SURFACE_PREFIX } else { INLINE_SURFACE_PREFIX };
+                let surf_key = [prefix, key.tab_id.as_str()].concat();
                 let surf = ops.surface(
                     browser,
                     SurfaceSpec {
@@ -592,7 +618,10 @@ pub fn estimate_height(
         let h = match slot.and_then(|s| s.entries.get(&key)) {
             Some(entry) if entry.placement == Placement::SidePanel => 44.0,
             Some(entry) => match &entry.phase {
-                ViewPhase::Ready(r) => 8.0 + 28.0 + r.height,
+                ViewPhase::Ready(r) => {
+                    let pad = if r.document.border { 2.0 * FRAME_PAD } else { 0.0 };
+                    8.0 + 28.0 + r.height / host.zoom() + pad
+                }
                 // The failure's reason takes a line of its own below the title.
                 ViewPhase::Failed { message, .. } if !message.is_empty() => 32.0 + 16.0,
                 ViewPhase::Loading { .. } | ViewPhase::Failed { .. } => 32.0,

@@ -1204,7 +1204,7 @@ declare module "opencode:plugin" {
     model?: string
   }
 
-  /** When it runs: { type: "at", at: "in 20 minutes" | "2026-10-27T09:00" }, { type: "every", every: "1 hour" } or { type: "cron", cron: "0 9 * * 1-5" }, each with an optional tz. Or { type: "event", server, event, args? } for a connected MCP server advertising push delivery. */
+  /** When it runs: { type: "at", at: "in 20 minutes" | "2026-10-27T09:00" }, { type: "every", every: "1 hour" } or { type: "cron", cron: "0 9 * * 1-5" }, each with an optional tz. Or { type: "event", server, event, args? } for an event from a connected MCP server. */
   export type AutomationTrigger = AutomationTriggerAt | AutomationTriggerEvery | AutomationTriggerCron | AutomationTriggerEvent
 
   export type AutomationTrigger1 = AutomationTriggerAt | AutomationTriggerEvery | AutomationTriggerCron | AutomationTriggerEvent
@@ -1483,20 +1483,19 @@ declare module "opencode:plugin" {
       console_watches?: boolean
       model_promotions?: boolean
       model_speeds?: boolean
+      tool_updates?: boolean
       full_codemode?: boolean
       codemode_repl?: boolean
       codemode_agents?: boolean
       machines?: boolean
       home_memory?: boolean
       project_overlay?: boolean
-      opencode_api?: boolean
       sqlite_fts?: boolean
       portkey?: boolean
       bifrost?: boolean
       browser_stream_tunnel?: boolean
       rich_media?: boolean
       mcp_apps?: boolean
-      no_project?: boolean
       sidebar_multi_select?: boolean
       video_generate?: boolean | {
         model?: ConfigModelShort | {
@@ -2699,6 +2698,7 @@ declare module "opencode:plugin" {
     supportsThinkingBlockBinding?: boolean
     supportsEffortUpdates?: boolean
     supportsSystemUpdates?: boolean
+    supportsToolUpdates?: ModelToolUpdate[]
     mediaInput?: ModelMediaInput
   }
 
@@ -2781,6 +2781,8 @@ declare module "opencode:plugin" {
     id: string
     faster: boolean
   }
+
+  export type ModelToolUpdate = "add" | "remove" | "replace"
 
   export type ModelType = "chat" | "decision" | "image" | "video" | "realtime" | "embedding" | "transcription" | "speech" | string
 
@@ -4589,7 +4591,7 @@ declare module "opencode:plugin" {
     type: "websocket"
     url: string
     token: string
-    expiresAt: number | "Infinity" | "-Infinity" | "NaN"
+    expiresAt: number
   }
 
   export type VoiceWebSocketTransportInput = {
@@ -5212,9 +5214,6 @@ declare module "opencode:plugin" {
           status?: "running" | "completed" | "error" | "cancelled"
           descendants?: boolean
         }) => Promise<JobInfo[]>
-      }
-      location: {
-        scratch: (input?: {}) => Promise<LocationPublicRef>
       }
       machine: {
         add: (input: {

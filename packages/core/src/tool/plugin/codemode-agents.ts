@@ -756,6 +756,7 @@ export const Plugin = {
         kind: "generate",
         agent,
       })
+      const modelLabel = `${selected.ref.providerID}/${selected.ref.id}`
       const output = input.output
       const run = Effect.fnUntraced(function* (prompt: string) {
         const result = yield* Generate.text(ai, selected, {
@@ -770,14 +771,38 @@ export const Plugin = {
               request,
             ),
         })
+        const recorded = SessionUsage.record(result.usage, selected.cost)
         yield* bus.publish(SessionEvent.UsageRecorded, {
           sessionID: parent.id,
           source: "generate",
-          ...SessionUsage.record(result.usage, selected.cost),
+          ...recorded,
         })
-        return result
+        if (result.finish.reason === "content-filter") {
+          const raw = result.finish.raw ?? result.finish.detail ?? "content-filter"
+          return yield* fail(`llm() response from ${modelLabel} was withheld by a content filter (${raw}).`, false)
+        }
+        if (result.finish.reason === "length") {
+          const state =
+            result.text.trim() === "" && result.output === undefined ? "no output text" : "response truncated"
+          return yield* fail(
+            `llm() hit the output token limit on ${modelLabel} (${state}; output=${recorded.tokens.output}, reasoning=${recorded.tokens.reasoning}).`,
+            false,
+          )
+        }
+        if (result.finish.reason === "error") {
+          const detail = result.finish.detail ?? result.finish.raw ?? "error"
+          return yield* fail(`llm() response from ${modelLabel} ended with an error (${detail}).`)
+        }
+        return { ...result, tokens: recorded.tokens }
       })
-      if (output === undefined) return (yield* run(input.prompt)).text
+      if (output === undefined) {
+        const result = yield* run(input.prompt)
+        if (result.text.trim() === "")
+          return yield* fail(
+            `llm() returned an empty response from ${modelLabel} (finish=${result.finish.reason}, output=${result.tokens.output}, reasoning=${result.tokens.reasoning}).`,
+          )
+        return result.text
+      }
       // Each attempt tells the model what was wrong with the last answer.
       const attempt = (issues: string | undefined, remaining: number): Effect.Effect<unknown, unknown> =>
         Effect.gen(function* () {
@@ -835,7 +860,10 @@ const lowVariant = Effect.fn("CodeModeAgents.lowVariant")(function* (
   return Model.Ref.make({ providerID: ref.providerID, id: ref.id, variant: Model.VariantID.make(pick) })
 })
 
-const fail = (message: string) => Effect.fail(new CodeModeAgents.CallError({ message, limit: false }))
+const fail = (message: string, retryable?: boolean) =>
+  Effect.fail(
+    new CodeModeAgents.CallError({ message, limit: false, ...(retryable === undefined ? {} : { retryable }) }),
+  )
 
 const isLimit = (type: string) => /rate-limit|quota|-limit$/.test(type)
 

@@ -212,6 +212,7 @@ export const Plugin = define({
               const self = LocationServiceMap.canonical(ctx.location)
               if (destination.directory === self.directory && destination.workspaceID === self.workspaceID) return
             }
+            if (event.type === "session.execution.failed") yield* FiberMap.remove(loops, sessionID)
             if (event.type === "session.archived" || event.type === "session.deleted" || event.type === "session.moved") {
               outlived.delete(sessionID)
               yield* FiberMap.remove(loops, sessionID)

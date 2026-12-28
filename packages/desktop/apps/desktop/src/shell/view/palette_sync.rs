@@ -48,6 +48,9 @@ impl std::ops::Deref for WindowPalette {
 /// scoped `RenderTierGuard`.
 pub(crate) fn sync_window_palette(s: &App, cx: &Cx<App>) -> WindowPalette {
     let a11y_active = cx.a11y_active();
+    // Subscribe the root view so OS screen-reader toggles (e.g. `SPI_GETSCREENREADER`) trigger a
+    // redraw immediately and let `speech::poll` refresh `speech::screen_reader`.
+    let _ = cx.system_screen_reader();
     if let Some(slot) = s.kernel.slots.try_untracked(&crate::shell::perf::PERF) {
         slot.a11y_active.set(a11y_active);
     }

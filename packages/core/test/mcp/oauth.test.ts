@@ -15,6 +15,7 @@ import { TestClock } from "effect/testing"
 import { isRecord } from "@opencode/util/record"
 import { hostEnvironmentLayer } from "../fixture/environment"
 import { tmpdir } from "../fixture/tmpdir"
+import { drain } from "../lib/clock"
 
 // OAuth against one configurable server playing the MCP endpoint, its protected resource metadata and its
 // authorization server, each row one behavior the spec or a real server requires.
@@ -898,6 +899,33 @@ const refreshes: ReadonlyArray<{
     },
   },
   {
+    name: "forgets a registered client the token endpoint rejects with invalid_client, so the next login registers anew (#76190)",
+    server: { guarded: true },
+    config: (server) => remote(server.url),
+    saved: () => ({ metadata: { client: { client_id: "dcr-1", redirect_uris: ["http://127.0.0.1:1/callback"] } } }),
+    run: async (server, saved) => {
+      server.state.token = { _tag: "Reject", error: "invalid_client" }
+      expect(failure(await connect(await saved.provider(), server.url))).toBeInstanceOf(McpClient.NeedsAuthError)
+      const stored = await saved.stored()
+      expect(server.state.tokens.map((body) => body.get("client_id"))).toEqual(["dcr-1"])
+      expect(invalidated(stored)).toBe(true)
+      expect(stored && McpOAuth.clientFromCredential(stored)).toBe(undefined)
+    },
+  },
+  {
+    name: "keeps the registered client when the token endpoint rejects only the refresh token",
+    server: { guarded: true },
+    config: (server) => remote(server.url),
+    saved: () => ({ metadata: { client: { client_id: "dcr-1", redirect_uris: ["http://127.0.0.1:1/callback"] } } }),
+    run: async (server, saved) => {
+      server.state.token = { _tag: "Reject", error: "invalid_grant" }
+      expect(failure(await connect(await saved.provider(), server.url))).toBeInstanceOf(McpClient.NeedsAuthError)
+      const stored = await saved.stored()
+      expect(invalidated(stored)).toBe(true)
+      expect(stored && McpOAuth.clientFromCredential(stored)?.client_id).toBe("dcr-1")
+    },
+  },
+  {
     name: "signs out when the token endpoint names invalid_grant in `code` instead of `error` (#71723)",
     server: { guarded: true },
     run: async (server, saved) => {
@@ -988,7 +1016,16 @@ const refreshes: ReadonlyArray<{
           const pending = unauthorized(provider, server.url)
           while (server.state.tokens.length === 0) yield* Effect.promise(() => Bun.sleep(1))
           yield* TestClock.adjust("30 seconds")
-          return yield* Effect.promise(() => pending)
+          const error = yield* Effect.promise(() => pending)
+          // The caller gave up, but the request runs on in case the server already rotated the refresh token.
+          let aborted = false
+          void server.state.aborted.promise.then(() => {
+            aborted = true
+          })
+          yield* drain
+          expect(aborted).toBe(false)
+          yield* TestClock.adjust("5 minutes")
+          return error
         }).pipe(Effect.provide(TestClock.layer())),
       )
       expect(error instanceof OAuthError && error.code).toBe("temporarily_unavailable")

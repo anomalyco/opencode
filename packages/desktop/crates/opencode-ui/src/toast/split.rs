@@ -168,6 +168,7 @@ fn fallback_button(p: &Pal, key: &str, label: Cow<'_, str>, primary: bool) -> El
         .press(p.pressed)
         .focusable(true)
         .focus_inset(p)
+        .preserve_focus_on_press(true)
         .child(text_el)
 }
 

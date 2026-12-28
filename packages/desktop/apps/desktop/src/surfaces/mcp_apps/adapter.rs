@@ -194,7 +194,11 @@ mod native {
         }
 
         fn dark_untracked(&self) -> bool {
-            Tracked::untracked(&self.plugins).dark.get()
+            // `plugins.dark` only updates while a plugin surface renders, so it stays light without one.
+            Tracked::untracked(&self.workspace_panes.browser)
+                .host
+                .is_dark()
+                .unwrap_or_else(|| Tracked::untracked(&self.plugins).dark.get())
         }
 
         fn panel_scale_untracked(&self) -> f32 {
@@ -216,6 +220,10 @@ mod native {
 
         fn ime_blocked_by_focus(&self) -> bool {
             self.composer.focused || crate::plugin_host::field_focused(self)
+        }
+
+        fn blur_composer_and_plugin_fields(&mut self) {
+            crate::plugin_host::native::blur_composer_and_fields(self);
         }
 
         fn loading_shimmer(&self, p: &Pal, label: &str, font: TextStyle) -> El {
