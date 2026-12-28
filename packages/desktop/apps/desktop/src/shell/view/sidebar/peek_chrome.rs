@@ -41,8 +41,8 @@ pub(crate) fn peek(s: &App) -> Vec<El> {
             tx.live_only();
             on_edge_hover(s, inside, tx);
         });
-    // The page reaches the window's edge: the zone listens above it and lets its hover through.
-    vec![if *s.sidebar_open { edge } else { edge.paint_order(1).hover_passes_below() }]
+    // The page reaches the window's edge: the zone listens above it and takes only its hover; presses pass.
+    vec![if *s.sidebar_open { edge } else { edge.paint_order(1) }]
 }
 
 fn peek_tracking_active(state: SidebarPeekState) -> bool {
