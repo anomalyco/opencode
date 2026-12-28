@@ -35,8 +35,6 @@ const categoryPriority = new Map<IntegrationChoice["category"], number>([
   ["Services", 2],
 ])
 
-const integrationHints = new Map([["opencode", "Free models, Go, pay-as-you-go, and Console workspaces"]])
-
 const integrationKeywords = new Map<string, ReadonlyArray<string>>([
   ["opencode", ["console", "go", "zen", "plus", "account"]],
 ])
@@ -109,14 +107,12 @@ export function loginChoices(integrations: IntegrationInfo[]): IntegrationChoice
         a.id.localeCompare(b.id),
     )
     .map((integration) => {
-      const hint = integrationHints.get(integration.id)
       const keywords = integrationKeywords.get(integration.id)
       return {
         value: integration.id,
         label: integration.name,
         category: integrationCategory(integration),
         connected: integration.connections.length > 0,
-        ...(hint ? { hint } : {}),
         ...(keywords ? { keywords } : {}),
       }
     })
