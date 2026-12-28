@@ -21768,6 +21768,17 @@
             },
             "additionalProperties": false
           },
+          "goal": {
+            "type": "object",
+            "properties": {
+              "max_rounds": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "additionalProperties": false
+          },
           "skills": {
             "type": "array",
             "items": {

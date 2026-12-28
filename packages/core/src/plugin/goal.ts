@@ -7,6 +7,7 @@ import { Goal } from "@opencode/schema/goal"
 import { isExactRootFallback } from "@opencode/util/session-title-fallback"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Cause, Clock, Context, DateTime, Duration, Effect, FiberMap, Layer, Option, Schema, Stream } from "effect"
+import { Config } from "../config.js"
 import { Database } from "../database/database.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
 import { KV } from "../kv.js"
@@ -58,10 +59,15 @@ const USAGE = "Usage: /goal <objective> | pause | resume | clear"
 export const Plugin = define({
   id: "opencode.goal",
   effect: Effect.fn(function* (ctx) {
+    const config = yield* Config.Service
     const sessions = yield* Session.Service
     const database = yield* Database.Service
     const context = yield* SessionContext.Service
     const locks = yield* Locks
+
+    const configuredMaxRounds = Effect.fn("GoalPlugin.configuredMaxRounds")(function* () {
+      return Config.latest(yield* config.entries(), "goal")?.max_rounds
+    })
 
     const read = Effect.fn("GoalPlugin.read")(function* (sessionID: string) {
       return Option.getOrUndefined(decodeState(yield* ctx.storage.get(PREFIX + sessionID)))
@@ -225,8 +231,9 @@ export const Plugin = define({
       if (yield* pending(sessionID, goal.id)) return
       const current = yield* round(sessionID, goal.id)
       if (!current.found) return
-      if (goal.rounds >= goal.maxRounds)
-        return yield* settle(sessionID, goal, "paused", `Reached the limit of ${goal.maxRounds} rounds`)
+      const maxRounds = (yield* configuredMaxRounds()) ?? goal.maxRounds
+      if (maxRounds > 0 && goal.rounds >= maxRounds)
+        return yield* settle(sessionID, { ...goal, maxRounds }, "paused", `Reached the limit of ${maxRounds} rounds`)
 
       // Only the Session's own shells wake it when they finish. A subagent's leftover shell wakes the subagent, so
       // waiting on it would leave this Session idle until the wait limit pauses the goal.
@@ -263,6 +270,7 @@ export const Plugin = define({
       const next = {
         ...goal,
         rounds: goal.rounds + 1,
+        maxRounds,
         stalls,
         reason: verdict.reason,
         updatedAt: yield* updatedAt(goal),
@@ -456,7 +464,7 @@ export const Plugin = define({
                 status: "active",
                 // The resume continuation is the first round of the new budget.
                 rounds: 1,
-                maxRounds: goal.maxRounds,
+                maxRounds: (yield* configuredMaxRounds()) ?? goal.maxRounds,
                 boot: boot(),
                 updatedAt: yield* updatedAt(goal),
               }
@@ -482,7 +490,7 @@ export const Plugin = define({
               objective: text,
               status: "active",
               rounds: 0,
-              maxRounds: MAX_ROUNDS,
+              maxRounds: (yield* configuredMaxRounds()) ?? MAX_ROUNDS,
               boot: boot(),
               updatedAt: yield* Clock.currentTimeMillis,
             }
