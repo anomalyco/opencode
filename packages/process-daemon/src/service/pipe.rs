@@ -37,7 +37,7 @@ mod unix;
 mod windows;
 
 #[cfg(unix)]
-pub(in crate::service) use unix::{Process, has_exited};
+pub(in crate::service) use unix::{Process, has_exited, without_spawn};
 #[cfg(windows)]
 pub(in crate::service) use windows::Process;
 
