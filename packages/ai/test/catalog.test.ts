@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test"
+import { Effect } from "effect"
 import path from "node:path"
 import type { Api } from "../src/api.js"
+import { ai, type LanguageModel } from "../src/effect.js"
+import { compileRequest } from "../src/testing.js"
 import {
   alibaba,
   amazonBedrock,
@@ -133,4 +136,33 @@ test("every bundled catalog JSON is valid, wired to a provider, and resolves cle
     expect(new Set(provider.models).size, `${name}.models has duplicates`).toBe(provider.models.length)
     expect([...provider.models].sort(), `${name}.models mismatch`).toEqual([...expected].sort())
   }
+})
+
+test("every bundled catalog language model compiles with portable reasoning levels", async () => {
+  const levels = ["none", "medium", "high", "max"] as const
+  let compiled = 0
+  for (const [name, provider] of Object.entries(providers)) {
+    const resolve = provider.model
+    if (resolve === undefined) continue
+    const raw: unknown = await Bun.file(path.join(catalogDir, `${name}.json`)).json()
+    if (!isRecord(raw)) continue
+    const languageApis = new Set(
+      Object.values(provider.apis)
+        .flatMap((value) => Array<ApiEntry>().concat(value ?? []))
+        .filter((api) => api.kind === "language")
+        .map((api) => api.name),
+    )
+    for (const [apiName, group] of Object.entries(raw)) {
+      if (!languageApis.has(apiName) || !isRecord(group)) continue
+      for (const modelID of Object.keys(group)) {
+        const model = resolve(modelID) as LanguageModel
+        for (const reasoning of levels) {
+          const result = await Effect.runPromise(compileRequest(ai.request({ model, prompt: "Hello", reasoning })))
+          expect(result.body, `${name}/${apiName}/${modelID} (${reasoning})`).toBeDefined()
+          compiled++
+        }
+      }
+    }
+  }
+  expect(compiled).toBeGreaterThan(0)
 })
