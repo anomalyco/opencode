@@ -18,12 +18,15 @@ use crate::{ColorSpec, impl_record};
 pub struct CommandSlash {
     /// The name after the slash, such as `open` for `/open`.
     pub name: String,
+    /// Other names that run the same slash command, such as `/side` for `/btw`.
+    #[serde(default, deserialize_with = "crate::lenient::opt_seq")]
+    pub aliases: Option<Vec<String>>,
     /// The text after the name goes to `run`.
     pub arguments: Option<bool>,
     /// Lists the entry right after the slash entry with this name.
     pub after: Option<String>,
 }
-impl_record!(CommandSlash, ["name", "arguments", "after"], [], []);
+impl_record!(CommandSlash, ["name", "aliases", "arguments", "after"], [], []);
 
 /// A command in the palette, with an optional keybind and slash command. Published as `<plugin>.<id>`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

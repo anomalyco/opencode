@@ -281,6 +281,7 @@ impl SlashHost for App {
             Some(BuiltinSlashCommand {
                 id: c.id,
                 name: name.into(),
+                aliases: Vec::new(),
                 title: c.title_for(self).into(),
                 description: c.description_text().unwrap_or("").into(),
                 keys,
@@ -293,6 +294,7 @@ impl SlashHost for App {
         own.extend(crate::plugin_host::slash_commands(self).into_iter().map(|c| BuiltinSlashCommand {
             id: c.id,
             name: c.name.into(),
+            aliases: c.aliases.into_iter().map(str::to_owned).collect(),
             title: c.title.into(),
             description: c.description.into(),
             // A plugin's keys show too, as Desktop's `/terminal` shows Ctrl+` (`editor.tsx:1400-1402`).

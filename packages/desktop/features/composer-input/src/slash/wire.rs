@@ -197,15 +197,18 @@ pub(super) fn commands_bytes(list: &[Command], cap: usize) -> usize {
         }))
 }
 
-pub(super) fn projection_bytes(list: &[Item], arena: &opencode_search::SearchArena) -> usize {
+pub(super) fn projection_bytes(list: &[Item], arena: &opencode_search::SearchArena, owners: &[usize]) -> usize {
     let mut total = list
         .len()
         .saturating_mul(size_of::<Item>())
-        .saturating_add(arena.allocated_bytes());
+        .saturating_add(arena.allocated_bytes())
+        .saturating_add(owners.len().saturating_mul(size_of::<usize>()));
     for item in list {
         total = total
             .saturating_add(item.id.capacity())
             .saturating_add(item.name.capacity())
+            .saturating_add(item.aliases.capacity().saturating_mul(size_of::<String>()))
+            .saturating_add(item.aliases.iter().map(|alias| alias.capacity()).fold(0usize, usize::saturating_add))
             .saturating_add(item.title.capacity())
             .saturating_add(item.description.capacity())
             .saturating_add(item.keys.capacity().saturating_mul(size_of::<Chord>()));

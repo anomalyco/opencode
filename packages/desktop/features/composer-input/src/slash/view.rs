@@ -24,6 +24,12 @@ fn on_pick(host: &mut dyn SuggestionsHost, id: &str, tx: &mut Tx) {
     pick_suggestion(host, id, tx);
 }
 
+/// The alias a query names or starts with, so its row shows `/side` rather than `/btw`.
+fn matched_alias<'a>(item: &'a Item, query: &str) -> Option<&'a str> {
+    if query.is_empty() || item.name.starts_with(query) { return None; }
+    item.aliases.iter().find(|alias| alias.as_str() == query).or_else(|| item.aliases.iter().find(|alias| alias.starts_with(query))).map(String::as_str)
+}
+
 fn item_at<'a>(list: &'a [Item], indices: Option<&[usize]>, idx: usize) -> &'a Item {
     match indices {
         Some(ids) => &list[ids[idx]],
@@ -85,10 +91,14 @@ pub fn commands_view<H: SlashHost + SuggestionsHost + 'static>(
         |idx| active == Some(item_at(list_ref, indices_ref, idx).id.as_str()),
         |idx| {
             let item = item_at(list_ref, indices_ref, idx);
+            let label = match matched_alias(item, query) {
+                Some(alias) => Cow::Owned(format!("/{alias}")),
+                None => Cow::Borrowed(item.label.as_str()),
+            };
             ComposerPopupRowRef {
                 id: &item.id,
                 key: Cow::Borrowed(&item.row_key),
-                label: Cow::Borrowed(&item.label),
+                label,
                 lead: None,
                 description: Cow::Borrowed(&item.description),
                 trail: ComposerRowTrailRef::Keycaps(&item.keycaps),

@@ -1,6 +1,6 @@
 {
   "$comment": "The OpenCode plugin contract: the single source of truth for TypeScript plugin declarations (plugins/opencode.d.ts), plugin.toml schema, API docs and the host's Rust decoders. Edit this file, then run `cargo run -p opencode-plugin-spec -- --write`. Type strings use the canonical contract DSL; `integer` is a whole number (JS `number`), `buffer` maps to `Uint8Array`, and `*Async` methods return `Promise<T>`.",
-  "contract": "1.23",
+  "contract": "1.24",
   "versioning": {
     "format": "MAJOR.MINOR",
     "rules": [
@@ -2141,6 +2141,7 @@
 
     { "name": "CommandSlash", "kind": "record", "rust": true, "doc": "A command's slash form in the composer.", "fields": [
       { "name": "name", "type": "string", "doc": "The name after the slash, such as `open` for `/open`." },
+      { "name": "aliases", "type": "{ string }?", "since": "1.24", "doc": "Other names that run the same slash command, such as `/side` for `/btw`." },
       { "name": "arguments", "type": "boolean?", "doc": "The text after the name goes to `run`." },
       { "name": "after", "type": "string?", "doc": "Lists the entry right after the slash entry with this name." }
     ] },

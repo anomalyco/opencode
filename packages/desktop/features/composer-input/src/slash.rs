@@ -43,6 +43,7 @@ const ORDER: [&str; 18] = ["new", "undo", "redo", "compact", "fork", "export", "
 pub struct BuiltinSlashCommand {
     pub id: &'static str,
     pub name: String,
+    pub aliases: Vec<String>,
     pub title: String,
     pub description: String,
     /// The strokes of its shortcut here: one for a plain shortcut, more for a chord, none unbound.
@@ -60,6 +61,8 @@ pub struct Item {
     /// The row's id: the server command's name, or `builtin.<id>`.
     pub id: String,
     pub name: String,
+    /// Other names that run the same app command, such as `side` for `/btw`.
+    pub aliases: Vec<String>,
     /// What the query matches besides the name: an app command's title.
     pub title: String,
     pub description: String,
@@ -76,8 +79,8 @@ pub struct Item {
 
 impl PartialEq for Item {
     fn eq(&self, other: &Self) -> bool {
-        (&self.id, &self.name, &self.title, &self.description, &self.keys, self.builtin, self.args)
-            == (&other.id, &other.name, &other.title, &other.description, &other.keys, other.builtin, other.args)
+        (&self.id, &self.name, &self.aliases, &self.title, &self.description, &self.keys, self.builtin, self.args)
+            == (&other.id, &other.name, &other.aliases, &other.title, &other.description, &other.keys, other.builtin, other.args)
     }
 }
 
@@ -231,6 +234,7 @@ struct Projection {
     #[cfg(target_arch = "wasm32")] non_ascii: bool,
     list: Rc<[Item]>,
     arena: opencode_search::SearchArena,
+    owners: Vec<usize>,
     last_query: Option<(String, Rc<[usize]>)>,
 }
 
@@ -362,7 +366,7 @@ impl Slash {
         if let Ok(guard) = self.projection.try_borrow()
             && let Some(proj) = guard.as_ref()
         {
-            total = total.saturating_add(wire::projection_bytes(&proj.list, &proj.arena));
+            total = total.saturating_add(wire::projection_bytes(&proj.list, &proj.arena, &proj.owners));
             for item in &*proj.list {
                 let caps_bytes = item.keycaps.iter().fold(item.keycaps.capacity().saturating_mul(size_of::<String>()), |acc, cap| acc.saturating_add(cap.capacity()));
                 total = total.saturating_add(item.row_key.capacity()).saturating_add(item.label.capacity()).saturating_add(caps_bytes);
@@ -462,6 +466,7 @@ pub fn slash_list(host: &dyn SlashHost) -> Vec<Item> {
     let server = host.slash().active_commands(host.slash_is_live(), &server_key, &dir).iter().map(|c| Item {
         id: c.name.clone(),
         name: c.name.clone(),
+        aliases: Vec::new(),
         title: c.name.clone(),
         description: rune::text::collapse_whitespace(&c.description).into_owned(),
         keys: Vec::new(),
@@ -477,6 +482,7 @@ pub fn slash_list(host: &dyn SlashHost) -> Vec<Item> {
         .map(|c| Item {
             id: format!("builtin.{}", c.id),
             name: c.name,
+            aliases: c.aliases,
             title: c.title,
             description: rune::text::collapse_whitespace_owned(c.description),
             keys: c.keys,
@@ -513,35 +519,32 @@ fn ensure_projection(host: &dyn SlashHost) {
     }) {
         return;
     }
-    // Each key on its own row (`2 * i` the name, `2 * i + 1` the title), so a fuzzy match never
-    // runs from one into the other (`co` isn't in "mcp" then "Toggle MCPs"), and a command
-    // ranks by its better key, as fuzzysort's `keys` do.
+    // Each key on its own row (name, aliases, title), so a fuzzy match never runs from one into the
+    // other, and a command ranks by its better key; `owners` maps each arena row back to its command.
     let mut arena = opencode_search::SearchArena::default();
-    #[cfg(target_arch = "wasm32")]
-    let mut non_ascii = false;
-    for row in &mut list {
+    let mut owners = Vec::with_capacity(list.iter().map(|row| 2 + row.aliases.len()).sum());
+    #[cfg(target_arch = "wasm32")] let mut non_ascii = false;
+    for (index, row) in list.iter_mut().enumerate() {
         row.row_key = format!("command-{}", row.id);
         row.label = format!("/{}", row.name);
         row.keycaps = opencode_ui::keymap::sequence::caps(&row.keys);
-        #[cfg(target_arch = "wasm32")]
-        if !non_ascii { non_ascii = !row.name.is_ascii() || !row.title.is_ascii(); }
+        #[cfg(target_arch = "wasm32")] if !non_ascii { non_ascii = !row.name.is_ascii() || !row.title.is_ascii() || row.aliases.iter().any(|alias| !alias.is_ascii()); }
         arena.push(&row.name);
+        owners.push(index);
+        for alias in &row.aliases { arena.push(alias); owners.push(index); }
         arena.push(&row.title);
+        owners.push(index);
     }
-    *cache = Some(Projection {
-        stamp, locale, overrides,
-        #[cfg(target_arch = "wasm32")] unicode_ready,
-        #[cfg(target_arch = "wasm32")] non_ascii,
-        list: Rc::from(list), arena, last_query: None,
-    });
+    let (list, arena, owners) = (Rc::from(list), arena, owners);
+    *cache = Some(Projection { stamp, locale, overrides, #[cfg(target_arch = "wasm32")] unicode_ready, #[cfg(target_arch = "wasm32")] non_ascii, list, arena, owners, last_query: None });
 }
 
-fn matched_indices(query: &str, list: &[Item], arena: &opencode_search::SearchArena) -> Vec<usize> {
+fn matched_indices(query: &str, list: &[Item], arena: &opencode_search::SearchArena, owners: &[usize]) -> Vec<usize> {
     let mut seen = vec![false; list.len()];
     arena
-        .query(query, list.len() * 2)
+        .query(query, owners.len())
         .into_iter()
-        .map(|r| r / 2)
+        .filter_map(|row| owners.get(row).copied())
         .filter(|&i| !std::mem::replace(&mut seen[i], true))
         .collect()
 }
@@ -558,7 +561,7 @@ pub(super) fn resolve_matches(host: &dyn SlashHost, query: &str) -> Option<Proje
         return Some((Rc::clone(&proj.list), None));
     }
     if proj.last_query.as_ref().is_none_or(|(q, _)| q != query) {
-        let indices = Rc::<[usize]>::from(matched_indices(query, &proj.list, &proj.arena));
+        let indices = Rc::<[usize]>::from(matched_indices(query, &proj.list, &proj.arena, &proj.owners));
         proj.last_query = Some((query.to_owned(), indices));
     }
     #[cfg(target_arch = "wasm32")]
@@ -668,9 +671,8 @@ pub fn run_slash(host: &mut dyn SlashHost, text: &str, tx: &mut Tx) -> bool {
     if host.slash().active_commands(host.slash_is_live(), &server_key, &dir).iter().any(|c| c.name == name) {
         return false;
     }
-    let Some(item) = slash_list_shared(host).iter().find(|c| c.builtin.is_some() && c.name == name).cloned() else {
-        return false;
-    };
+    let item = slash_list_shared(host).iter().find(|c| c.builtin.is_some() && (c.name == name || c.aliases.iter().any(|alias| alias == name))).cloned();
+    let Some(item) = item else { return false };
     if item.args {
         let Some(command) = item.builtin else { return false };
         let composer = host.slash_composer_mut();

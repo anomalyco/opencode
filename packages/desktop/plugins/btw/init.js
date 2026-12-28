@@ -54,7 +54,7 @@ module.exports = plugin.defineWindow((ctx) => {
         description: I18n.T("thread.description"),
         group: I18n.T("category.session"),
         section: "session",
-        slash: { name: "btw", arguments: true },
+        slash: { name: "btw", aliases: ["side"], arguments: true },
         hidden: true,
         // Offered only while a session is open in a desktop-width window.
         requiresSession: true,

@@ -70,6 +70,7 @@ pub struct Cmd {
     pub title: &'static str,
     pub description: &'static str,
     pub slash: Option<&'static str>,
+    pub slash_aliases: Vec<&'static str>,
     pub slash_args: bool,
     pub keybind: Option<Keybind>,
     pub order: Option<i64>,
@@ -99,6 +100,7 @@ pub fn all(app: &App) -> Vec<Cmd> {
             title: intern(&s.title),
             description: intern(s.description.as_deref().unwrap_or_default()),
             slash: s.slash.as_ref().map(|sl| intern(sl.name.trim_start_matches('/'))),
+            slash_aliases: slash_aliases(s.slash.as_ref()),
             slash_args: s.slash.as_ref().is_some_and(|sl| sl.arguments == Some(true)),
             keybind: s.bind.as_deref().and_then(key::parse_cached_bind),
             order: s.order,
@@ -696,6 +698,7 @@ pub fn run_slash_then(
 pub struct SlashCommand {
     pub id: &'static str,
     pub name: &'static str,
+    pub aliases: Vec<&'static str>,
     pub title: &'static str,
     pub description: &'static str,
     /// `/name ` waits for its words rather than running when picked.
@@ -713,6 +716,10 @@ struct SlashCandidate {
     enabled_fn: Option<JsFn>,
 }
 
+fn slash_aliases(slash: Option<&opencode_plugin_spec::CommandSlash>) -> Vec<&'static str> {
+    let Some(aliases) = slash.and_then(|sl| sl.aliases.as_ref()) else { return Vec::new() };
+    aliases.iter().map(|alias| alias.trim_start_matches('/')).filter(|alias| !alias.is_empty()).map(intern).collect()
+}
 pub fn slash_commands(app: &App) -> Vec<SlashCommand> {
     let has_session = app.active_session_id().is_some();
     let mut candidates: Vec<SlashCandidate> = Vec::new();
@@ -727,7 +734,8 @@ pub fn slash_commands(app: &App) -> Vec<SlashCommand> {
             candidates.push(SlashCandidate {
                 plugin_idx, instance_id, enabled: c.spec.enabled, enabled_fn: enabled_fn.cloned(),
                 cmd: SlashCommand {
-                    id: c.key, name: intern(sl.name.trim_start_matches('/')), title: intern(&c.spec.title),
+                    id: c.key, name: intern(sl.name.trim_start_matches('/')),
+                    aliases: slash_aliases(Some(sl)), title: intern(&c.spec.title),
                     description: intern(c.spec.description.as_deref().unwrap_or_default()),
                     args: sl.arguments == Some(true), default_chord: None,
                 },
@@ -755,7 +763,7 @@ pub fn slash_commands(app: &App) -> Vec<SlashCommand> {
                 set
             }).contains(c.id) { continue; }
             let default_chord = c.keybind.as_ref().and_then(|k| k.chords().first().copied());
-            out.push(SlashCommand { id: c.id, name, title: c.title, description: c.description, args: c.slash_args, default_chord });
+            out.push(SlashCommand { id: c.id, name, aliases: c.slash_aliases.clone(), title: c.title, description: c.description, args: c.slash_args, default_chord });
         }
     }
     out

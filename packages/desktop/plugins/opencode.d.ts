@@ -1,4 +1,4 @@
-// OpenCode plugin contract 1.23: TypeScript ambient declarations for Psychoscript JS plugins.
+// OpenCode plugin contract 1.24: TypeScript ambient declarations for Psychoscript JS plugins.
 // Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 // Type-check plugins with `tsc --noEmit -p plugins/tsconfig.json`.
 
@@ -9581,6 +9581,11 @@ interface PluginMetrics {
 interface CommandSlash {
     /** The name after the slash, such as `open` for `/open`. */
     name: string;
+    /**
+     * Other names that run the same slash command, such as `/side` for `/btw`.
+     * @since 1.24
+     */
+    aliases?: string[];
     /** The text after the name goes to `run`. */
     arguments?: boolean;
     /** Lists the entry right after the slash entry with this name. */

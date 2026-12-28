@@ -369,6 +369,12 @@ pub(crate) fn extend_loading_commands(app: &App, out: &mut Vec<Cmd>) {
                 title: intern(&s.title),
                 description: intern(s.description.as_deref().unwrap_or_default()),
                 slash: s.slash.as_ref().map(|sl| intern(sl.name.trim_start_matches('/'))),
+                slash_aliases: s
+                    .slash
+                    .as_ref()
+                    .and_then(|sl| sl.aliases.as_ref())
+                    .map(|aliases| aliases.iter().map(|alias| intern(alias.trim_start_matches('/'))).collect())
+                    .unwrap_or_default(),
                 slash_args: s.slash.as_ref().is_some_and(|sl| sl.arguments == Some(true)),
                 keybind: s
                     .bind

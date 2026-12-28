@@ -639,6 +639,7 @@ pub fn composer_surfaces_version(app: &App) -> u64 {
                 (
                     cmd.key,
                     slash.name.as_str(),
+                    slash.aliases.as_deref(),
                     slash.arguments,
                     slash.after.as_deref(),
                     cmd.spec.title.as_str(),

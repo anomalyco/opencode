@@ -1,9 +1,9 @@
 #:schema ../plugin.schema.json
 id = "btw"
 name = "BTW"
-version = "0.3.0"
-contract = "1.15"
-description = "Ask side questions in a separate tab with /btw"
+version = "0.4.0"
+contract = "1.24"
+description = "Ask side questions in a separate tab with /btw or /side"
 entry = "init.js"
 
 [[stores]]
