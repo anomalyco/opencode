@@ -94,7 +94,11 @@ describe("GithubCopilotPlugin", () => {
     expect(copilotEntitlementError({})).toBeUndefined()
   })
 
-  const copilotAPI = (requests: string[], endpoint = "https://api.business.githubcopilot.com/") =>
+  const copilotAPI = (
+    requests: string[],
+    endpoint = "https://api.business.githubcopilot.com/",
+    extra: unknown[] = [],
+  ) =>
     HttpClient.make((request) =>
       Effect.sync(() => {
         requests.push(request.url)
@@ -104,6 +108,7 @@ describe("GithubCopilotPlugin", () => {
           request,
           Response.json({
             data: [
+              ...extra,
               {
                 model_picker_enabled: true,
                 id: "gpt-5",
@@ -139,6 +144,66 @@ describe("GithubCopilotPlugin", () => {
       }),
     })
   })
+
+  it.effect("lists only permitted decisions on the account endpoint, separately from chat and Auto", () =>
+    Effect.gen(function* () {
+      const models = yield* Model.Service
+      const requests: string[] = []
+      const decision = (id: string, endpoint: string) => ({
+        id,
+        name: id,
+        model_picker_enabled: false,
+        supported_endpoints: [endpoint],
+        capabilities: { type: "decisions", family: id },
+      })
+      const extra = [
+        decision("gpt-6-luna-decisions", "/v1/decisions"),
+        decision("microsoft-decision-1-1", "/v1/systemone"),
+        { ...decision("blocked", "/v1/decisions"), policy: { state: "disabled" } },
+        { ...decision("broken", "/v1/decisions"), capabilities: { type: "decisions" } },
+        decision("unknown", "/v1/unknown"),
+      ]
+      yield* connect()
+      yield* addPlugin().pipe(
+        Effect.provideService(HttpClient.HttpClient, copilotAPI(requests, "https://enterprise.test/", extra)),
+      )
+      yield* advance(() => requests.includes("https://enterprise.test/models"))
+      yield* drain
+      const decisions = models
+        .available(["decision"])
+        .pipe(Effect.map((list) => list.filter((m) => m.providerID === Provider.ID.githubCopilot)))
+      expect(
+        (yield* models.available()).filter((m) => m.providerID === Provider.ID.githubCopilot).map((m) => m.id),
+      ).toEqual([Model.ID.make("gpt-5")])
+      expect((yield* decisions).map((m) => m.id).sort()).toEqual([
+        Model.ID.make("gpt-6-luna-decisions"),
+        Model.ID.make("microsoft-decision-1-1"),
+      ])
+      for (const model of yield* decisions) {
+        expect(model.settings?.baseURL).toBe("https://enterprise.test/v1")
+        expect(model.package).toBe(
+          model.id === "gpt-6-luna-decisions"
+            ? "@opencode/ai/providers/openai/decisions"
+            : "@opencode/ai/providers/openai-compatible/decisions",
+        )
+      }
+      extra.length = 0
+      yield* TestClock.adjust("10 minutes")
+      yield* advance(() => requests.filter((url) => url.endsWith("/models")).length === 2)
+      yield* drain
+      expect(yield* decisions).toEqual([])
+      extra.push(decision("microsoft-decision-1-1", "/v1/systemone"))
+      yield* TestClock.adjust("10 minutes")
+      yield* advance(() => requests.filter((url) => url.endsWith("/models")).length === 3)
+      yield* drain
+      expect(yield* decisions).toHaveLength(1)
+      const credentials = yield* Credential.Service
+      const saved = yield* credentials.list(Integration.ID.make("github-copilot"))
+      yield* credentials.remove(required(saved[0]).id)
+      yield* drain
+      expect(yield* decisions).toEqual([])
+    }),
+  )
 
   it.effect("reloads providers only when a refreshed model list changes", () =>
     Effect.gen(function* () {

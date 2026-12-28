@@ -20,7 +20,7 @@ import { ProviderRefresh } from "./refresh.js"
 import type { PluginInternal } from "../internal.js"
 
 const clientID = "Ov23li8tweQw6odWQebz"
-const apiVersion = "2026-08-01"
+const apiVersion = CopilotModels.apiVersion
 const userApiVersion = "2025-04-01"
 const pollingSafetyMargin = 3000
 const methodID = Integration.MethodID.make("device")
@@ -332,7 +332,11 @@ export const GithubCopilotPlugin = define({
       // Without the live model list, the models.dev type and package say which Copilot API serves
       // each model: image means Images, Anthropic means Messages, OpenAI means Responses, and anything else
       // falls back to the model ID.
-      for (const id of item.models.keys()) {
+      for (const [id, info] of item.models) {
+        if (info.type === "decision") {
+          evt.models.remove(item.provider.id, id)
+          continue
+        }
         evt.models.update(item.provider.id, id, (model) => {
           const route = CopilotModels.routeFor(
             model.modelID ?? model.id,
@@ -415,7 +419,7 @@ export const GithubCopilotPlugin = define({
           Effect.option,
         )
       const now = yield* Clock.currentTimeMillis
-      const pickedModel = Option.isSome(picked) ? loaded.models.get(picked.value.selected_model.id) : undefined
+      const pickedModel = Option.isSome(picked) ? loaded.models.catalog.get(picked.value.selected_model.id) : undefined
       if (Option.isSome(picked) && pickedModel && CopilotModels.isChat(pickedModel))
         return {
           model: picked.value.selected_model.id,
@@ -435,7 +439,7 @@ export const GithubCopilotPlugin = define({
               : `Copilot Auto could not select tier '${tier}'`,
           ),
         )
-      const models = Array.from(loaded.models.values()).filter(CopilotModels.isChat)
+      const models = Array.from(loaded.models.catalog.values()).filter(CopilotModels.isChat)
       const fallback =
         models.find((model) => model.is_chat_fallback) ?? models.find((model) => model.billing?.auto_discount)
       // An Auto-only model needs the session token from the router, not a direct request.
@@ -492,7 +496,7 @@ export const GithubCopilotPlugin = define({
             .pipe(Effect.orElseSucceed(() => undefined))
           if (agent?.data.model) return
           const model = utilityTitleModels.find((id) => {
-            const candidate = loaded.models?.get(id)
+            const candidate = loaded.models?.catalog.get(id)
             return candidate !== undefined && CopilotModels.isChat(candidate)
           })
           if (!model) return
