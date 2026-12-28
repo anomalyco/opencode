@@ -467,10 +467,11 @@ function directoryArgs(
         return []
       }
       // `-` is the previous directory, and `+N` (quoted or not) selects from the directory stack in `pushd`, and in
-      // zsh's `cd`: neither is a path.
+      // zsh's `cd`: neither is a path. Bash reads the number with `strtoimax` (so `++1`, `'+1 '` and `'+ 1'` rotate too)
+      // and rejects any other `+` operand, so treat every `+`-prefixed operand as a stack selection, never a path.
       if (part.text === "-") return [{ part, stack: true }]
       if (part.text.startsWith("-")) return []
-      return [{ part, stack: stackRotation && /^\+\d+$/.test(part.text) }]
+      return [{ part, stack: stackRotation && part.text.startsWith("+") }]
     })
     if (operands.length === 0) return { directories: [], complete: false }
     const resolved = operands.map(({ part, stack }) =>
