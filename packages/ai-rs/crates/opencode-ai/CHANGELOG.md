@@ -49,10 +49,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
-- **Anthropic Messages:** drop unrecognized provider-executed tool calls (outside `web_search`, `code_execution`, and `web_fetch`) and degrade their non-empty results to inline assistant `text` blocks (reusing shared `tool_result_text`) instead of failing request lowering or emitting invalid `server_tool_use` blocks, matching `@opencode/ai`.
-- **Gemini `cachedContent`:** omit `systemInstruction`, `tools`, and `toolConfig` when a non-empty `cachedContent` is set, and treat empty `cachedContent` as unset, because Gemini and Vertex AI reject those fields alongside `cachedContent`; the cached content resource must already include them (matching `@opencode/ai`).
-- **Gemini:** omit `thinkingConfig.thinkingBudget` when `thinkingLevel` is also set (which Gemini rejects together with HTTP 400) and on Gemini 4+ models (`gemini-4-*` and newer, including provider-prefixed IDs), which reject `thinkingBudget` with HTTP 400, matching `@opencode/ai`.
-- **Google Vertex:** a transport failure or timeout while refreshing an Application Default Credentials token (including while reading the response body) is now a retryable `Network` or `Timeout` error instead of `Authentication`, and cached credentials are kept on retryable refresh failures.
 - **Anthropic Messages:** fold mid-conversation `Message::tools` updates into top-level `tools` when preceding user, tool, or assistant messages lower to empty content instead of failing with `InvalidRequest`.
 - **Google / Gemini error classification:** classify `429` responses whose `google.rpc.QuotaFailure` violations all carry a `PerMinute` or `PerSecond` `quotaId` (excluding `quotaValue` of `0` and `limit: 0`) as retryable `RateLimit` instead of `QuotaExceeded`, and fall back to `google.rpc.RetryInfo.retryDelay` for `retry_after` when no `Retry-After` or `retry-after-ms` header is present.
 - **OpenAI Chat:** treat `tool-input-error`-only tool turns as having tool calls when normalizing `finish.reason` from `stop` to `tool-calls`, matching `@opencode/ai`.

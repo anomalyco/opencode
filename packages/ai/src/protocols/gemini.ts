@@ -46,13 +46,6 @@ const omitsFunctionCallIds = (modelID: string) => {
   return match !== null && Number(match[1]) < 3
 }
 
-// Gemini 4 and later reject `thinkingBudget` with HTTP 400 INVALID_ARGUMENT; use `thinkingLevel` instead.
-const rejectsThinkingBudget = (modelID: string) => {
-  const name = modelID.slice(modelID.lastIndexOf("/") + 1)
-  const match = /^gemini(?:-live)?-(\d+)(?:[.-]|$)/i.exec(name)
-  return match !== null && Number(match[1]) >= 4
-}
-
 /** Caller-facing provider options; unknown keys are accepted and ignored. */
 export type OptionsInput = NativeOptions & typeof Options.Encoded
 export type NativeOptionsInput = OptionsInput
@@ -419,8 +412,6 @@ const fromRequest = Effect.fn("Gemini.fromRequest")(function* (
   const definitions = ProviderShared.flattenTools(request.tools)
   const hasTools = definitions.length > 0
   const options = yield* decodeOptions(request.native ?? {})
-  const cachedContent = options.cachedContent || undefined
-  const cached = cachedContent !== undefined
   const generationConfig = {
     maxOutputTokens: request.maxTokens,
     temperature: request.temperature,
@@ -430,9 +421,7 @@ const fromRequest = Effect.fn("Gemini.fromRequest")(function* (
     presencePenalty: request.presencePenalty,
     seed: request.seed,
     stopSequences: request.stop,
-    // Gemini rejects `thinkingBudget` alongside `thinkingLevel`, and rejects `thinkingBudget`
-    // outright on Gemini 4+. It also accepts a budget above `maxOutputTokens`, which leaves the
-    // answer empty, so fit the budget when kept.
+    // Gemini accepts a budget above `maxOutputTokens`, but thinking then leaves the answer empty.
     thinkingConfig:
       options.thinkingConfig === undefined
         ? undefined
@@ -440,9 +429,7 @@ const fromRequest = Effect.fn("Gemini.fromRequest")(function* (
             ...options.thinkingConfig,
             includeThoughts: options.thinkingConfig.includeThoughts ?? true,
             thinkingBudget:
-              options.thinkingConfig.thinkingBudget === undefined ||
-              options.thinkingConfig.thinkingLevel !== undefined ||
-              rejectsThinkingBudget(request.model.id)
+              options.thinkingConfig.thinkingBudget === undefined
                 ? undefined
                 : ProviderShared.fitThinkingBudget(
                     options.thinkingConfig.thinkingBudget,
@@ -452,38 +439,21 @@ const fromRequest = Effect.fn("Gemini.fromRequest")(function* (
           },
   }
 
-  // Gemini and Vertex reject systemInstruction, tools, and toolConfig alongside cachedContent;
-  // the cached content resource must already carry them.
-  if (cached) {
-    const omitted = [
-      ...(request.system.length > 0 ? ["systemInstruction"] : []),
-      ...(hasTools ? ["tools"] : []),
-      ...(hasTools && request.toolChoice ? ["toolConfig"] : []),
-    ]
-    if (omitted.length > 0)
-      yield* Effect.logWarning(
-        `Gemini: omitted ${omitted.join(", ")} because cachedContent is set; the cached content must already include them.`,
-      )
-  }
-
   return {
-    cachedContent,
+    cachedContent: options.cachedContent,
     contents: yield* lowerMessages(request),
     safetySettings: options.safetySettings,
     serviceTier: options.serviceTier,
     systemInstruction:
-      cached || request.system.length === 0
-        ? undefined
-        : { parts: request.system.map((part) => ({ text: part.text })) },
-    tools:
-      !cached && hasTools
-        ? [
-            {
-              functionDeclarations: definitions.map(lowerTool),
-            },
-          ]
-        : undefined,
-    toolConfig: !cached && hasTools && request.toolChoice ? lowerToolConfig(request.toolChoice) : undefined,
+      request.system.length === 0 ? undefined : { parts: request.system.map((part) => ({ text: part.text })) },
+    tools: hasTools
+      ? [
+          {
+            functionDeclarations: definitions.map(lowerTool),
+          },
+        ]
+      : undefined,
+    toolConfig: hasTools && request.toolChoice ? lowerToolConfig(request.toolChoice) : undefined,
     generationConfig: Object.values(generationConfig).some((value) => value !== undefined)
       ? generationConfig
       : undefined,
