@@ -1361,16 +1361,16 @@
       { "name": "end", "type": "integer", "since": "1.22", "doc": "0-based exclusive UTF-8 byte end offset (clamped to character boundaries)." },
       { "name": "kind", "type": "(\"match\" | \"current\")?", "since": "1.22", "doc": "Highlight style. Defaults to `\"match\"`." }
     ] },
-    { "name": "MarkdownTask", "kind": "record", "doc": "One Markdown task list item.", "fields": [
-      { "name": "checked", "type": "boolean", "doc": "Whether the task is complete." },
-      { "name": "content", "type": "UiNode", "doc": "The rendered item body without its checkbox." }
+    { "name": "MarkdownTaskBox", "kind": "record", "doc": "Proposed input to the Markdown task checkbox renderer.", "fields": [
+      { "name": "state", "type": "\"open\" | \"active\" | \"done\"", "doc": "Task state for `[ ]`, `[~]` or `[x]`." },
+      { "name": "interactive", "type": "boolean", "doc": "Whether the host allows toggling this task." }
     ] },
     { "name": "MarkdownComponents", "kind": "record", "doc": "Custom renderers for Markdown elements.", "fields": [
-      { "name": "task", "type": "((item: MarkdownTask) -> UiNode)?", "doc": "Build a task row from `{ checked, content }`. Tasks inside quotes or ordinary list items keep their native layout." }
+      { "name": "taskBox", "type": "((task: MarkdownTaskBox) -> UiNode)?", "doc": "Proposed: return a presentation-only checkbox. The host owns the label, layout, focus and toggle handling." }
     ] },
     { "name": "UiMarkdownProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.markdown` props. Native: parsing, shaping, code fences and Mermaid diagrams stay in the host.", "fields": [
       { "name": "source", "type": "string", "doc": "The Markdown." },
-      { "name": "components", "type": "MarkdownComponents?", "doc": "Override individual Markdown elements. Streaming documents and documents with link reference definitions use the native renderer." },
+      { "name": "components", "type": "MarkdownComponents?", "doc": "Proposed Markdown component overrides. Not implemented in Desktop yet. See the [Rune task checkbox proposal](https://github.com/davesnx/rune/pull/1)." },
       { "name": "size", "type": "(number | ControlSize)?", "doc": "Body font size in points or preset (`\"small\"` 12/18, `\"normal\"` 13/20, `\"large\"` 14/22). Defaults to 14." },
       { "name": "lineHeight", "type": "number?", "doc": "Body line height in points." },
       { "name": "highlights", "type": "{ string | MarkdownHighlight }?", "doc": "Words or explicit `{ start, end, kind? }` ranges to highlight." },

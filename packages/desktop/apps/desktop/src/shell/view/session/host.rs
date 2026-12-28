@@ -188,6 +188,14 @@ impl session_view::TimelineHost for App {
     fn mcp_apps_height(&self, session: &str, call: &session_view::tools::Call<'_>) -> f32 {
         crate::surfaces::mcp_apps::height(self, session, call)
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn render_mcp_apps_group(&self, p: &palette::Pal, session: &str, calls: &[session_view::tools::Call<'_>]) -> Option<rune::El> {
+        crate::surfaces::mcp_apps::render_group(self, p, session, calls)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn mcp_apps_group_height(&self, session: &str, calls: &[session_view::tools::Call<'_>]) -> f32 {
+        crate::surfaces::mcp_apps::group_height(self, session, calls)
+    }
     fn flatten_code_mode(&self) -> bool {
         self.settings.new_code_mode_timeline()
     }

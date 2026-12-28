@@ -3199,14 +3199,14 @@ A highlighted source range in `ui.markdown`.
 | `end` | `number` | 0-based exclusive UTF-8 byte end offset (clamped to character boundaries). Since 1.22. |
 | `kind` | `"match" \| "current" \| undefined` | Highlight style. Defaults to `"match"`. Since 1.22. |
 
-### MarkdownTask
+### MarkdownTaskBox
 
-One Markdown task list item.
+Proposed input to the Markdown task checkbox renderer.
 
 | Field | Type | Description |
 |---|---|---|
-| `checked` | `boolean` | Whether the task is complete. |
-| `content` | `UiNode` | The rendered item body without its checkbox. |
+| `state` | `"open" \| "active" \| "done"` | Task state for `[ ]`, `[~]` or `[x]`. |
+| `interactive` | `boolean` | Whether the host allows toggling this task. |
 
 ### MarkdownComponents
 
@@ -3214,7 +3214,7 @@ Custom renderers for Markdown elements.
 
 | Field | Type | Description |
 |---|---|---|
-| `task` | `((item: MarkdownTask) => UiNode) \| undefined` | Build a task row from `{ checked, content }`. Tasks inside quotes or ordinary list items keep their native layout. |
+| `taskBox` | `((task: MarkdownTaskBox) => UiNode) \| undefined` | Proposed: return a presentation-only checkbox. The host owns the label, layout, focus and toggle handling. |
 
 ### UiMarkdownProps
 
@@ -3225,7 +3225,7 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | Field | Type | Description |
 |---|---|---|
 | `source` | `string` | The Markdown. |
-| `components` | `MarkdownComponents \| undefined` | Override individual Markdown elements. Streaming documents and documents with link reference definitions use the native renderer. |
+| `components` | `MarkdownComponents \| undefined` | Proposed Markdown component overrides. Not implemented in Desktop yet. See the [Rune task checkbox proposal](https://github.com/davesnx/rune/pull/1). |
 | `size` | `number \| ControlSize \| undefined` | Body font size in points or preset (`"small"` 12/18, `"normal"` 13/20, `"large"` 14/22). Defaults to 14. |
 | `lineHeight` | `number \| undefined` | Body line height in points. |
 | `highlights` | `(string \| MarkdownHighlight)[] \| undefined` | Words or explicit `{ start, end, kind? }` ranges to highlight. |

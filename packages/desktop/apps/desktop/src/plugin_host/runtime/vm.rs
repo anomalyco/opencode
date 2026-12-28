@@ -109,65 +109,9 @@ pub fn options(half: Rc<Half>) -> ScriptOptions {
     options
 }
 
-const MARKDOWN_COMPONENTS: &str = r#"
-return (function(ui, parts) {
-    const markdown = ui.markdown;
-    ui.markdown = function(props) {
-        if (!props || !props.components) return markdown(...arguments);
-        const { components, ...native } = props;
-        if (native.streaming || !components.task) return markdown(native);
-        const { source, size, lineHeight, selectable, highlights, onLink, color, ...layout } = native;
-        const blocks = parts(source);
-        if (!blocks.length) return markdown(native);
-        const stack = [];
-        let children = [];
-        for (const block of blocks) {
-            if (typeof block === "boolean") {
-                stack.push({ checked: block, children });
-                children = [];
-            } else if (block === null) {
-                const content = children.length === 1 ? children[0] : ui.col({ gap: 6, minW: 0 }, children);
-                const parent = stack.pop();
-                children = parent.children;
-                const row = components.task({ checked: parent.checked, content });
-                children.push(stack.length ? ui.col({ pl: 16, minW: 0 }, [row]) : row);
-            } else {
-                const [text, offset, length] = block;
-                const marks = highlights && highlights.map(h => typeof h === "string" ? h : {
-                    ...h, start: Math.max(0, h.start - offset), end: Math.min(length, h.end - offset)
-                }).filter(h => typeof h === "string" || h.end > h.start);
-                const w = typeof layout.w === "number" ? Math.max(1, layout.w - 16 * Math.max(0, stack.length - 1)) : layout.w;
-                children.push(markdown({ source: text, w, size, lineHeight, selectable, onLink, color, highlights: marks }));
-            }
-        }
-        return ui.col({ gap: 6, ...layout }, children);
-    };
-});
-"#;
-
 fn setup(host: &mut Host<'_>, half: &Rc<Half>) -> JsResult<()> {
     super::sources::register_host_chunks();
     let hot = opencode_plugin_runtime::contribs::register_modules(host)?;
-    if half.kind == Kind::Window && let Some(ui) = host.get_module("@opencode/ui") {
-        let ctx = host.ctx();
-        let parts = ctx.new_local_fn("markdown_parts", |ctx, args| {
-            use session_view::style::MarkdownPart;
-            let source = ctx.as_str(args.get(0)).unwrap_or_default();
-            let mut blocks = Vec::new();
-            for part in session_view::style::markdown_parts(&source) {
-                blocks.push(match part {
-                    MarkdownPart::Task { checked } => Val::bool(checked),
-                    MarkdownPart::EndTask => Val::NULL,
-                    MarkdownPart::Text { source, offset } => {
-                        let text = ctx.new_str(source);
-                        ctx.new_array_from(&[text, Val::num(offset as f64), Val::num(source.len() as f64)])
-                    }
-                });
-            }
-            Ok(ctx.new_array_from(&blocks))
-        });
-        opencode_plugin_runtime::chunk::eval_call(ctx, "=opencode.markdown", MARKDOWN_COMPONENTS, &[ui, parts])?;
-    }
     let sig_val = host.script_signal();
     let ctx = host.ctx();
     let script_signal = JsFn::pin(ctx, sig_val)
