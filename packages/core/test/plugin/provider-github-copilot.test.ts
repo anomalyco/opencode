@@ -800,8 +800,7 @@ describe("GithubCopilotPlugin", () => {
           })
           .pipe(Effect.map((event) => event.headers["Copilot-Session-Token"]))
 
-      expect(yield* resolve("title")).toBeUndefined()
-      expect(picks).toEqual([])
+      expect(yield* resolve("title")).toBe("routed")
       expect(yield* resolve("primary")).toBe("routed")
       expect(yield* resolve("primary")).toBe("routed")
       expect(yield* resolve("generate")).toBe("routed")
@@ -850,6 +849,67 @@ describe("GithubCopilotPlugin", () => {
 
       state.available = false
       expect(yield* resolve("primary", ids.child)).toBe("fallback")
+    }),
+  )
+
+  it.effect("shares one Auto pick between a title and the reply that resolve together", () =>
+    Effect.gen(function* () {
+      const picks: string[] = []
+      const state = { listed: false }
+      const api = HttpClient.make((request) =>
+        Effect.gen(function* () {
+          if (request.url.endsWith("/models")) {
+            state.listed = true
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                data: [
+                  {
+                    model_picker_enabled: true,
+                    auto: true,
+                    id: "routed",
+                    name: "routed",
+                    version: "routed",
+                    capabilities: {
+                      family: "routed",
+                      limits: { max_prompt_tokens: 64_000, max_output_tokens: 8_000 },
+                      supports: { tool_calls: true },
+                    },
+                  },
+                ],
+              }),
+            )
+          }
+          if (!request.url.endsWith("/auto"))
+            return HttpClientResponse.fromWeb(request, new Response(null, { status: 404 }))
+          picks.push(request.url)
+          yield* Effect.yieldNow
+          return HttpClientResponse.fromWeb(
+            request,
+            Response.json({ session_token: "token", expires_at: 4_000_000_000, selected_model: { id: "routed" } }),
+          )
+        }),
+      )
+      yield* connect({ apiEndpoint: "https://copilot.test" })
+      yield* addPlugin().pipe(Effect.provideService(HttpClient.HttpClient, api))
+      yield* advance(() => state.listed)
+      yield* drain
+      const hooks = yield* PluginHooks.Service
+      const ids = yield* sessions()
+      const resolve = (kind: SessionRequestKind) =>
+        hooks
+          .trigger("session", "experimental.model.resolve", {
+            sessionID: ids.parent,
+            agent: Agent.ID.make("build"),
+            kind,
+            model: Model.Ref.make({ providerID: Provider.ID.githubCopilot, id: Model.ID.make("auto") }),
+          })
+          .pipe(Effect.map((event) => String(event.model.id)))
+      expect(yield* Effect.all([resolve("title"), resolve("primary")], { concurrency: "unbounded" })).toEqual([
+        "routed",
+        "routed",
+      ])
+      expect(picks).toHaveLength(1)
     }),
   )
 
