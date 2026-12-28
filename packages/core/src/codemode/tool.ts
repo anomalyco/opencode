@@ -320,7 +320,7 @@ type LiveRun = {
   readonly repl?: CodeModeRepl.Interface
   // Undefined once the run was suspended.
   readonly fiber: Fiber.Fiber<Settled | undefined, Error>
-  readonly state: () => RunState
+  readonly state: Effect.Effect<RunState>
   /** Set while a suspend saves the run; done once the save ended, whether or not it wrote a snapshot. */
   saving?: Deferred.Deferred<void>
 }
@@ -371,6 +371,8 @@ const RunState = Schema.Struct({
   // Each unsettled call's before-hook outcome by its key, so an idempotent call run again on resume fires the hook once.
   before: Schema.Record(Schema.String, Schema.Struct({ callID: CallID, tool: Schema.String, input: Schema.Json })),
   diffs: CodeModeDiffs.State,
+  // The permission rules an approved proposal gave this run. Optional, so a cancel still decodes older states.
+  grants: Schema.optionalKey(Permission.Ruleset),
 })
 type RunState = typeof RunState.Type
 const decodeRunState = Schema.decodeUnknownOption(RunState)
@@ -392,7 +394,7 @@ type RunData = typeof RunData.Type
  * the old saved data to the new cancel (when the old `RunState` still decodes), so cancel must accept the previous
  * shape; its errors are ignored, so the work could be left running.
  */
-const RUN_STATE_FORMAT = "run-state/1"
+const RUN_STATE_FORMAT = "run-state/2"
 
 const lost = (runID: string) =>
   new ToolError({
@@ -574,7 +576,7 @@ export const suspend: (
               fingerprint: RUN_STATE_FORMAT,
               runID: id,
               sessionID: entry.sessionID,
-              state: Schema.encodeSync(RunState)(entry.state()) as Schema.Json,
+              state: Schema.encodeSync(RunState)(yield* entry.state) as Schema.Json,
               repl: suspendedSession,
             },
             bytes,
@@ -803,6 +805,7 @@ export const create = (options: {
         })
       }
       const settled = Effect.gen(function* () {
+        yield* options.permission.scopedGrants(context, restored?.grants)
         const executed = yield* run.run().pipe(
           // Only a resume fails: the saved state can't be continued in this runtime, so its inner work is stopped.
           Effect.catch((error) =>
@@ -925,7 +928,12 @@ export const create = (options: {
           ),
           Effect.provideService(CodeModeDiffs.Service, diffs),
         )
-        if (executed.ok === "suspended") return undefined
+        if (executed.ok === "suspended") {
+          // The save reads the run's grants, which end with this scope.
+          const live = runs.get(runID)
+          if (live?.status === "live" && live.saving !== undefined) yield* Deferred.await(live.saving)
+          return undefined
+        }
         const toolCalls = calls.slice()
         const collected = (yield* Ref.get(files))
           .toSorted((left, right) => left.index - right.index)
@@ -954,7 +962,7 @@ export const create = (options: {
         }
         return { output: value, content, metadata }
       }).pipe(Scope.provide(scope), Effect.ensuring(Scope.close(scope, Exit.void)))
-      const state = () => ({
+      const state = Effect.map(options.permission.granted(context), (grants) => ({
         toolCalls: calls.slice(),
         rows: Object.fromEntries(keys),
         files: Ref.getUnsafe(files),
@@ -962,7 +970,8 @@ export const create = (options: {
         durable: Object.fromEntries(durableCalls),
         before: Object.fromEntries(beforeCalls),
         diffs: diffs.state(),
-      })
+        ...(grants.length > 0 ? { grants } : {}),
+      }))
       // The run stays registered after it ends, until its waiter, a cancel or a suspend takes it.
       const local: LiveRun = {
         status: "live",

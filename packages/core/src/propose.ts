@@ -1,5 +1,6 @@
 export * as Propose from "./propose.js"
 
+import type { Permission } from "@opencode/schema/permission"
 import { Propose } from "@opencode/schema/propose"
 import { Equal } from "effect"
 import { Form } from "./form.js"
@@ -47,6 +48,15 @@ export function validate(input: Input) {
     const invalid = invalidValue(input, key)
     if (invalid) return invalid
   }
+  for (const rule of input.allow ?? []) {
+    // A name with space around it matches no action, so the card would promise what the rule can't give.
+    if (rule.action === "" || rule.action !== rule.action.trim())
+      return `allow has the action "${rule.action}", which must be a permission name with no space around it`
+    if (rule.resources?.length === 0)
+      return `allow gives "${rule.action}" no resources: leave resources out to allow them all`
+    if (rule.resources?.some((resource) => resource.trim() === ""))
+      return `allow gives "${rule.action}" an empty resource`
+  }
   // The user must be able to approve every value as proposed, so editable ones are checked too. An empty value may be
   // there for the user to fill in.
   return Form.validateFields(
@@ -64,9 +74,16 @@ export function toFormFields(input: Input): Form.Fields {
   return [first, ...rest]
 }
 
+/** The permission rules an approval gives the script that proposed. */
+export function toPermissionRules(allow: Input["allow"] = []): Permission.Ruleset {
+  return allow.flatMap((rule) =>
+    (rule.resources ?? ["*"]).map((resource) => ({ action: rule.action, resource, effect: "allow" as const })),
+  )
+}
+
 /**
  * Plain text for clients that can't mark a value read-only or show a table: the read-only values, every table, and the
- * permission rules asked for.
+ * permission rules an approval gives the script.
  */
 export function plainMessage(input: Input) {
   const context = Object.entries(input.data).flatMap(([key, value]) => {
@@ -86,7 +103,9 @@ export function plainMessage(input: Input) {
     return [`${label}: ${preview(Array.isArray(value) ? value.join(", ") : String(value))}`]
   })
   const allow = (input.allow ?? []).map((rule) => `- ${rule.action}: ${(rule.resources ?? ["*"]).join(", ")}`)
-  return [...context, ...(allow.length > 0 ? [["Asks permission for:", ...allow].join("\n")] : [])].join("\n")
+  return [...context, ...(allow.length > 0 ? [["Approving allows for this script:", ...allow].join("\n")] : [])].join(
+    "\n",
+  )
 }
 
 /** The approved values, what the user changed, and a note that tells the model about it. */

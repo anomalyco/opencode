@@ -4,6 +4,7 @@ import { ServerHandoff } from "@opencode/core/codemode/handoff-signal"
 import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { Job } from "@opencode/core/job"
+import type { Permission } from "@opencode/core/permission"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
@@ -62,6 +63,7 @@ const executeTool = (
   runner: Runner,
   full = false,
   handoff?: ServerHandoff.Interface,
+  permission = allowAll,
 ) => {
   const tools = Array.isArray(tool) ? tool : [tool]
   const created = CodeModeTool.create({
@@ -69,7 +71,7 @@ const executeTool = (
     mode: full ? { full: true, agents: false } : CodeModeTool.plain,
     executeTool: (name, _tool, input, call) =>
       runner.executeTool?.(name, _tool, input, call) ?? Effect.die("no tool runner"),
-    permission: allowAll,
+    permission,
     durable: runner.durable,
     handoff,
   })
@@ -202,7 +204,7 @@ describe("execute as a durable tool", () => {
     const saved = await run(store.read(data.runID), store)
     expect(Option.isSome(saved)).toBe(true)
     expect(Option.getOrThrow(saved).header).toMatchObject({
-      fingerprint: "run-state/1",
+      fingerprint: "run-state/2",
       runID: data.runID,
       sessionID: context.sessionID,
       state: { toolCalls: [{ tool: "slow", status: "running", input: { value: 1 } }] },
@@ -216,6 +218,57 @@ describe("execute as a durable tool", () => {
       toolCalls: [{ tool: "slow", status: "completed", input: { value: 1 } }],
     })
     expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
+  })
+
+  test("a suspend saves the rules the run was given, and a resume starts with them and saves them again", async () => {
+    const store = CodeModeSnapshots.memory()
+    const rules: Permission.Ruleset = [{ action: "demo_deploy", resource: "*", effect: "allow" }]
+    // Each process has permissions of its own, which hold a run's rules only until its scope closes.
+    const start = (approves: boolean) => {
+      const held: Array<Permission.Ruleset> = []
+      let closed = 0
+      const permission = permissionService({
+        scopedGrants: (_call, initial = []) =>
+          Effect.acquireRelease(
+            Effect.sync(() => void held.push(initial)),
+            () => Effect.sync(() => void ((closed += 1), held.pop())),
+          ),
+        grant: (_call, added) => Effect.sync(() => void held.push([...held.pop()!, ...added])),
+        granted: () => Effect.sync(() => held.at(-1) ?? []),
+      })
+      const first = slow()
+      const { phases } = executeTool(
+        registration("slow", idempotent(unreached)),
+        {
+          executeTool: (name, tool, input) =>
+            Effect.andThen(
+              approves ? permission.grant(context, rules) : Effect.void,
+              first.runner.executeTool(name, tool, input),
+            ),
+        },
+        false,
+        undefined,
+        permission,
+      )
+      return { phases, called: first.called, held, closed: () => closed }
+    }
+    const one = start(true)
+    const data = startData(
+      await run(one.phases.start({ code: "return (await tools.slow({ value: 1 })).value" }, context), store),
+    )
+    await one.called
+    expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
+    const grants = async () => Option.getOrThrow(await run(store.read(data.runID), store)).header.state
+    expect(await grants()).toMatchObject({ grants: rules })
+    expect({ held: one.held, closed: one.closed() }).toEqual({ held: [], closed: 1 })
+
+    const two = start(false)
+    const waiting = runExit(two.phases.wait(data, context), store)
+    await two.called
+    expect(two.held).toEqual([rules])
+    expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
+    await waiting
+    expect(await grants()).toMatchObject({ grants: rules })
   })
 
   test("a suspend saves an idempotent call's before-hook outcome and a resume restores it", async () => {

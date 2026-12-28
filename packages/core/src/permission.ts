@@ -187,6 +187,9 @@ export function isActionDenied(action: string, ...rulesets: Permission.Ruleset[]
   return PermissionPolicy.isActionDenied(PermissionPolicy.fromRules(...rulesets), action)
 }
 
+/** The call a request shows on. A provider may repeat a call ID in another message, so the ID alone names no one call. */
+export type Row = Pick<Tool.Context, "messageID" | "id">
+
 export interface Interface {
   readonly close: Effect.Effect<void>
   readonly ask: (
@@ -218,6 +221,15 @@ export interface Interface {
    * so until the scope closes, requests naming it as their source show on `parent`'s row.
    */
   readonly nested: (call: Tool.CallID, parent: Tool.CallID) => Effect.Effect<void, never, Scope.Scope>
+  /**
+   * Lets `grant` give `call` rules of its own until the scope closes, starting from `initial`. Like saved approvals,
+   * they only settle requests from it and its nested calls that would otherwise ask.
+   */
+  readonly scopedGrants: (call: Row, initial?: Permission.Ruleset) => Effect.Effect<void, never, Scope.Scope>
+  /** Adds rules to the call's open grant scope. Does nothing without one. */
+  readonly grant: (call: Row, rules: Permission.Ruleset) => Effect.Effect<void>
+  /** The rules the call's open grant scope holds, for saving with a suspended run. */
+  readonly granted: (call: Row) => Effect.Effect<Permission.Ruleset>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Permission") {}
@@ -246,6 +258,7 @@ const layer = Layer.effect(
     const options = yield* evaluateOptions
     const pending = new Map<ID, Pending>()
     const parents = new Map<string, Tool.CallID>()
+    const grants = new Map<string, Permission.Rule[]>()
     let closed = false
 
     const close = Effect.gen(function* () {
@@ -294,6 +307,31 @@ const layer = Layer.effect(
       return parent ? { ...source, id: parent } : source
     }
 
+    function grantKey(source: NonNullable<AssertInput["source"]>) {
+      return JSON.stringify([source.messageID, parents.get(source.id) ?? source.id])
+    }
+
+    const scopedGrants: Interface["scopedGrants"] = (call, initial = []) =>
+      Effect.acquireRelease(
+        Effect.sync(() => {
+          const rules = [...initial]
+          const key = grantKey({ type: "tool", ...call })
+          grants.set(key, rules)
+          return { key, rules }
+        }),
+        // A run resumed in this process may have opened its own scope before the suspended one closes.
+        (scope) =>
+          Effect.sync(() => {
+            if (grants.get(scope.key) === scope.rules) grants.delete(scope.key)
+          }),
+      ).pipe(Effect.asVoid)
+
+    const grant: Interface["grant"] = (call, rules) =>
+      Effect.sync(() => void grants.get(grantKey({ type: "tool", ...call }))?.push(...rules))
+
+    const granted: Interface["granted"] = (call) =>
+      Effect.sync(() => grants.get(grantKey({ type: "tool", ...call }))?.slice() ?? [])
+
     const resolveDirectory = Effect.map(currentWorkingDirectory, (cwd) =>
       cwd.environment.id === environment.id ? cwd.absolute : location.directory,
     )
@@ -323,7 +361,13 @@ const layer = Layer.effect(
       const policy = ManagedPolicy.toolPolicy(statements, input, evaluationOptions)
       if (policy?.effect === "deny") return { effect: "deny" as const, message: policy.message, policy: base }
       const saveDenied = ManagedPolicy.saveDenied(statements, input, evaluationOptions)
-      const effective = saveDenied ? base : PermissionPolicy.fallback(base, yield* savedPolicy())
+      const runRules = (input.source && grants.get(grantKey(input.source))) ?? []
+      const effective = saveDenied
+        ? base
+        : PermissionPolicy.fallback(
+            base,
+            PermissionPolicy.fallback(yield* savedPolicy(), PermissionPolicy.fromRules(runRules)),
+          )
       const effect = PermissionPolicy.evaluateAll(effective, input.action, input.resources, evaluationOptions)
       const event = yield* hooks.trigger("permission", "evaluate", {
         sessionID: input.sessionID,
@@ -590,6 +634,9 @@ const layer = Layer.effect(
       forSession,
       list,
       nested,
+      scopedGrants,
+      grant,
+      granted,
       close,
     })
   }),

@@ -1,22 +1,45 @@
 import { describe, expect, test } from "bun:test"
-import { Cause, Effect, Exit, Fiber, Layer, Schema } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Schema } from "effect"
 import { Agent } from "@opencode/core/agent"
+import { Bus } from "@opencode/core/bus"
+import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
+import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
+import { CodeModeTool } from "@opencode/core/codemode/tool"
+import { Config } from "@opencode/core/config"
+import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Environment } from "@opencode/core/environment/index"
+import { FileAccess } from "@opencode/core/file-access"
 import { Flag } from "@opencode/core/flag"
 import { Form } from "@opencode/core/form"
+import { Job } from "@opencode/core/job"
+import { Location } from "@opencode/core/location"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Permission } from "@opencode/core/permission"
 import { PermissionPolicy } from "@opencode/core/permission/policy"
+import { PersistentPty } from "@opencode/core/persistent-pty"
 import { Plugin } from "@opencode/core/plugin"
 import { AgentPlugin } from "@opencode/core/plugin/agent"
 import { PluginHost } from "@opencode/core/plugin/host"
+import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
 import { Propose } from "@opencode/core/propose"
+import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
+import { RipgrepBinary } from "@opencode/core/ripgrep/binary"
+import { Shell } from "@opencode/core/shell"
+import { ShellSelect } from "@opencode/core/shell/select"
 import { Tool } from "@opencode/core/tool"
 import { ProposeTool } from "@opencode/core/tool/plugin/propose"
+import { ShellTool } from "@opencode/core/tool/plugin/shell"
 import { Automation } from "@opencode/schema/automation"
-import { CallID, durablePhases } from "@opencode/schema/tool"
+import { CallID, durablePhases, idempotent } from "@opencode/schema/tool"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { Global } from "@opencode/util/global"
+import { tempGlobalLayer } from "./fixture/global"
+import { offlineModels } from "./fixture/models"
+import { disabledPersistentPtyLayer } from "./fixture/persistent-pty"
+import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { eventually } from "./lib/eventually"
 import { permissionLayer } from "./lib/permission"
@@ -272,6 +295,27 @@ describe("empty table cells", () => {
   })
 })
 
+test("allow takes named actions with resources, and becomes rules for every resource left out", () => {
+  const check = (...allow: Propose.Input["allow"] & {}) => Propose.validate({ title: "t", data: { a: "x" }, allow })
+  expect(check({ action: "shell", resources: ["gh pr create *"] }, { action: "demo_deploy" })).toBeUndefined()
+  for (const action of ["", "  ", " shell"])
+    expect(check({ action })).toBe(
+      `allow has the action "${action}", which must be a permission name with no space around it`,
+    )
+  expect(check({ action: "shell", resources: [] })).toBe(
+    'allow gives "shell" no resources: leave resources out to allow them all',
+  )
+  expect(check({ action: "shell", resources: ["ls", " "] })).toBe('allow gives "shell" an empty resource')
+  expect(Propose.toPermissionRules()).toEqual([])
+  expect(
+    Propose.toPermissionRules([{ action: "shell", resources: ["ls", "gh *"] }, { action: "demo_deploy" }]),
+  ).toEqual([
+    { action: "shell", resource: "ls", effect: "allow" },
+    { action: "shell", resource: "gh *", effect: "allow" },
+    { action: "demo_deploy", resource: "*", effect: "allow" },
+  ])
+})
+
 test("plainMessage lists read-only values, tables and permission rules", () => {
   expect(
     Propose.plainMessage({
@@ -284,7 +328,7 @@ test("plainMessage lists read-only values, tables and permission rules", () => {
       "issues:",
       "- title=Fix login, priority=1",
       "- title=Fix logout, priority=2, url=https://example.com",
-      "Asks permission for:",
+      "Approving allows for this script:",
       "- shell: gh issue create *",
       "- webfetch: *",
     ].join("\n"),
@@ -411,7 +455,7 @@ describe("ProposeTool", () => {
         metadata: {
           kind: "propose",
           tool: { messageID: toolIdentity.messageID, id: "call-execute" },
-          message: "head: cards\nAsks permission for:\n- shell: gh pr create *",
+          message: "head: cards\nApproving allows for this script:\n- shell: gh pr create *",
           allow: small.allow,
         },
         fields: [
@@ -602,6 +646,251 @@ describe("ProposeTool", () => {
         message: "Permission denied: propose",
       })
       expect(yield* forms.list()).toEqual([])
+    }),
+  )
+})
+
+// The real registry, permissions and shell of a Location. `demo.deploy` asks as an MCP tool does, and `hold` stays
+// running until a server that resumes the script runs it again.
+const server = (store: CodeModeSnapshots.Interface, held?: Deferred.Deferred<void>) =>
+  AppNodeBuilder.build(
+    LayerNode.group([
+      Bus.node,
+      CodeModeSnapshotFile.node,
+      Database.node,
+      Job.node,
+      LocationServiceMap.node,
+      PersistentPty.node,
+      Session.node,
+      Shell.daemonNode,
+    ]),
+    [
+      CodeModeSnapshotFile.node.replace(Layer.succeed(CodeModeSnapshots.Service, store)),
+      Global.node.replace(tempGlobalLayer),
+      PersistentPty.node.replace(disabledPersistentPtyLayer),
+      PluginSupervisor.node.replace(
+        makeLocationNode({
+          name: "test/propose-shell-plugins",
+          layer: Layer.effectDiscard(
+            Effect.gen(function* () {
+              yield* registerToolPlugin(ProposeTool.Plugin)
+              yield* registerToolPlugin(ShellTool.Plugin)
+              const permission = yield* Permission.Service
+              const registry = yield* Tool.Service
+              yield* registry.transform((editor) => {
+                editor.add({
+                  name: "deploy",
+                  options: { namespace: "demo" },
+                  description: "Deploy",
+                  input: Schema.Struct({}),
+                  execute: (_, context) =>
+                    permission
+                      .assertEditable({
+                        action: "demo_deploy",
+                        resources: ["*"],
+                        fields: [],
+                        ...Permission.invocation(context),
+                      })
+                      .pipe(
+                        Effect.mapError((error) => new Tool.Error({ message: error.message, error })),
+                        Effect.as({ content: "deployed" }),
+                      ),
+                })
+                editor.add({
+                  name: "hold",
+                  description: "Hold",
+                  input: Schema.Struct({}),
+                  execute: idempotent<{}>(() =>
+                    held
+                      ? Deferred.succeed(held, undefined).pipe(Effect.andThen(Effect.never))
+                      : Effect.succeed({ content: "resumed" }),
+                  ),
+                })
+              })
+            }),
+          ),
+          deps: [
+            Agent.node,
+            Config.node,
+            Environment.node,
+            FileAccess.node,
+            Flag.node,
+            Form.node,
+            Permission.node,
+            Session.node,
+            Job.node,
+            Location.node,
+            Shell.node,
+            RipgrepBinary.node,
+            Shell.daemonNode,
+            ShellSelect.node,
+            Bus.node,
+            Tool.node,
+          ],
+        }),
+      ),
+      offlineModels,
+    ],
+  ).pipe(Layer.provide(Layer.succeed(Flag.Overrides, "propose,full_codemode")), Layer.fresh)
+
+// Runs `body` in a session of its own on a fresh server, whose rules ask for everything but the proposal itself.
+const onServer = <A, E, R>(
+  body: Effect.Effect<A, E, R>,
+  store = CodeModeSnapshots.memory(),
+  held?: Deferred.Deferred<void>,
+) =>
+  Effect.gen(function* () {
+    const location = Location.Ref.make({ directory: AbsolutePath.make((yield* tmpdirScoped()).path) })
+    const sessions = yield* Session.Service
+    yield* sessions.create({ id: sessionID, title: "propose", location })
+    const locations = yield* LocationServiceMap.Service
+    return yield* Effect.gen(function* () {
+      const plugins = yield* Plugin.Service
+      yield* plugins.awaitActivation
+      const agents = yield* Agent.Service
+      yield* agents.transform((editor) =>
+        editor.update(toolIdentity.agent, (agent) => {
+          agent.permissions = [
+            { action: "propose", resource: "*", effect: "allow" },
+            { action: "shell", resource: "echo secret*", effect: "deny" },
+          ]
+        }),
+      )
+      return yield* body
+    }).pipe(Effect.provide(locations.get(location)), Effect.ensuring(locations.invalidate(location)))
+  }).pipe(Effect.scoped, Effect.provide(server(store, held)))
+
+const fullMode = Effect.map(CodeModeTool.services, (services) => ({ mode: { full: true, agents: false }, services }))
+
+const script = Effect.fnUntraced(function* (code: string, id = "call-execute") {
+  return yield* executeTool(
+    yield* Tool.Service,
+    { sessionID, ...toolIdentity, call: { type: "tool-call", id, name: "execute", input: { code } } },
+    yield* fullMode,
+  ).pipe(Effect.forkScoped)
+})
+
+const asked = Effect.gen(function* () {
+  const permission = yield* Permission.Service
+  return (yield* eventually(permission.list(), (list) => list.length > 0))[0]
+})
+
+const deploy: Propose.Input = {
+  title: "Deploy",
+  data: { target: "production" },
+  allow: [{ action: "shell", resources: ["echo created *"] }, { action: "demo_deploy" }],
+}
+
+describe("an approved proposal's allow rules", () => {
+  const live = testEffect(Layer.empty).live
+
+  live("let the script's matching calls run without a second prompt, and nothing else", () =>
+    onServer(
+      Effect.gen(function* () {
+        const forms = yield* Form.Service
+        const permission = yield* Permission.Service
+        const fiber = yield* script(`
+          await tools.propose(${JSON.stringify(deploy)})
+          const shell = await tools.shell({ command: "echo created one" })
+          const deployed = await tools.demo.deploy({})
+          const denied = await tools.shell({ command: "echo secret" }).catch((error) => error.message)
+          const other = await tools.shell({ command: "echo other" }).catch((error) => error.message)
+          return [shell, deployed, denied, other].map((item) => JSON.stringify(item)).join("\\n")
+        `)
+        yield* forms.reply({ id: (yield* shown).id, answer: {} })
+        // The first prompt is already the unlisted command's.
+        const request = yield* asked
+        expect(request).toMatchObject({ action: "shell", resources: ["echo other"], source: { id: "call-execute" } })
+        yield* permission.reply({ requestID: request.id, reply: "reject", message: "Not that one" })
+        const [shell, deployed, denied, other] = (yield* Fiber.join(fiber)).output.output.split("\n")
+        expect(shell).toContain("created one")
+        expect(deployed).toBe('"deployed"')
+        expect(denied).toContain("Permission denied: shell")
+        expect(other).toContain("Not that one")
+
+        // Another script starts with no rules of its own.
+        const next = yield* script("return await tools.demo.deploy({})", "call-next")
+        yield* permission.reply({ requestID: (yield* asked).id, reply: "once" })
+        expect((yield* Fiber.join(next)).output.output).toBe("deployed")
+      }),
+    ),
+  )
+
+  for (const message of ["Not yet", undefined])
+    live(`give nothing when the proposal is ${message ? "sent back" : "rejected"}`, () =>
+      onServer(
+        Effect.gen(function* () {
+          const forms = yield* Form.Service
+          const permission = yield* Permission.Service
+          const fiber = yield* script(`
+            try { await tools.propose(${JSON.stringify(deploy)}) } catch {}
+            return await tools.demo.deploy({})
+          `)
+          yield* forms.cancel((yield* shown).id, message ? { message } : undefined)
+          const request = yield* asked
+          expect(request.action).toBe("demo_deploy")
+          yield* permission.reply({ requestID: request.id, reply: "once" })
+          expect((yield* Fiber.join(fiber)).output.output).toBe("deployed")
+        }),
+      ),
+    )
+
+  live("still hold when another server resumes the script after a handoff", () =>
+    Effect.gen(function* () {
+      const memory = CodeModeSnapshots.memory()
+      const runIDs: string[] = []
+      const store: CodeModeSnapshots.Interface = {
+        ...memory,
+        // A starting server drops the runs no session message names, and this script ran outside a session's step.
+        sweep: () => Effect.void,
+        write: (runID, header, bytes) =>
+          Effect.andThen(
+            Effect.sync(() => runIDs.push(runID)),
+            memory.write(runID, header, bytes),
+          ),
+      }
+      const held = yield* Deferred.make<void>()
+      yield* onServer(
+        Effect.gen(function* () {
+          const forms = yield* Form.Service
+          const fiber = yield* script(`
+            await tools.propose(${JSON.stringify(deploy)})
+            await tools.hold({})
+            const shell = await tools.shell({ command: "echo created two" })
+            return JSON.stringify(shell) + await tools.demo.deploy({})
+          `)
+          yield* forms.reply({ id: (yield* shown).id, answer: {} })
+          yield* Deferred.await(held)
+          expect(yield* CodeModeTool.suspendAll.pipe(Effect.provideService(CodeModeSnapshots.Service, store))).toBe(
+            true,
+          )
+          expect(Exit.isFailure(yield* Fiber.await(fiber))).toBe(true)
+        }),
+        store,
+        held,
+      )
+      expect(runIDs).toHaveLength(1)
+      expect(Option.getOrThrow(yield* store.read(runIDs[0])).header).toMatchObject({
+        fingerprint: "run-state/2",
+        state: { grants: Propose.toPermissionRules(deploy.allow) },
+      })
+      yield* onServer(
+        Effect.gen(function* () {
+          const snapshot = yield* (yield* Tool.Service).snapshot(undefined, yield* fullMode)
+          const resumed = yield* snapshot.resume!({
+            sessionID,
+            ...toolIdentity,
+            callID: CallID.make("call-execute"),
+            runID: runIDs[0],
+          })
+          const result = yield* Effect.raceFirst(
+            Option.getOrThrow(resumed),
+            Effect.flatMap(asked, (request) => Effect.die(new Error(`asked for ${request.action}`))),
+          )
+          expect(result.content).toMatchObject([{ type: "text", text: expect.stringMatching(/created two.*deployed/) }])
+        }),
+        store,
+      )
     }),
   )
 })

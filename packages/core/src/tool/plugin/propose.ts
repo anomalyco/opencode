@@ -21,7 +21,8 @@ Usage notes:
 - To ask a question with a few choices, use the question tool instead.`
 
 const codeModeDescription = `${description}
-- The script waits for the approval, so do the approved work right after it in the same script: \`const { data } = await tools.propose({ title: "Create issues", data: { repo: "acme/web", issues: [{ title: "Fix login", priority: "high" }] }, editable: ["issues", "issues.title"] })\``
+- The script waits for the approval, so do the approved work right after it in the same script: \`const { data } = await tools.propose({ title: "Create issues", data: { repo: "acme/web", issues: [{ title: "Fix login", priority: "high" }] }, editable: ["issues", "issues.title"] })\`
+- Tools the approved work calls ask permission again unless \`allow\` names their permission: \`allow: [{ action: "shell", resources: ["gh issue create *"] }]\`. Without \`resources\` it covers every use of the action. The rules last until the script ends.`
 
 /** What a call saves to wait on its form again, also in a fresh process where the form has to be shown anew. */
 const Saved = Schema.Struct({ formID: Form.ID, input: Propose.Input, fields: Form.Fields })
@@ -83,6 +84,12 @@ export const Plugin = {
           return yield* new ToolFailure({ message: state.message })
         // Deliberate defect tunnel, as for a declined permission (see Permission.assert).
         if (state.status === "cancelled") return yield* Effect.die(new Permission.DeclinedError())
+        const parent = yield* CodeModeTool.Parent
+        if (parent !== undefined)
+          yield* permission.grant(
+            { messageID: context.messageID, id: parent },
+            Propose.toPermissionRules(saved.input.allow),
+          )
         const { data: approved, edited, note } = Propose.apply(saved.input, saved.fields, state.answer)
         return {
           output: { data: approved, ...(edited ? { edited } : {}) },
