@@ -230,6 +230,12 @@ pub(crate) trait LanguageProtocol: Send + Sync + 'static {
         false
     }
 
+    /// Whether this protocol sends tool namespaces natively; otherwise requests are flattened
+    /// before [`Self::encode_request`].
+    fn supports_namespaces(&self) -> bool {
+        false
+    }
+
     /// Mid-conversation tool update kinds this protocol can emit in place.
     fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
         &[]
@@ -275,9 +281,39 @@ pub(crate) trait LanguageProtocol: Send + Sync + 'static {
             let response = executor
                 .execute(compiled.http_request, timeouts, &options.middlewares)
                 .await?;
-            Ok(self.decode_stream(request, response))
+            let http_ctx = response.http_context();
+            Ok(guard_http_stream(
+                request,
+                self.decode_stream(request, response),
+                http_ctx,
+            ))
         })
     }
+}
+
+/// Enforce the terminal-event guard on a decoded HTTP language stream and attach `http_ctx` to any
+/// stream error that does not already carry one (matching `@opencode/ai`'s `route/client.ts`).
+pub(crate) fn guard_http_stream(
+    request: &Request,
+    stream: EventStream,
+    http_ctx: crate::error::HttpContext,
+) -> EventStream {
+    use futures_util::StreamExt;
+    let route = format!(
+        "{}/{}",
+        request.model.provider(),
+        request.model.api().name()
+    );
+    let guarded = crate::client::require_terminal_event(stream, route);
+    EventStream::new(guarded.map(move |item| {
+        item.map_err(|err| {
+            if err.http().is_none() {
+                err.with_http_context(http_ctx.clone())
+            } else {
+                err
+            }
+        })
+    }))
 }
 
 /// Pure wire protocol implemented by every built-in embedding API.
@@ -665,7 +701,10 @@ impl fmt::Debug for Api {
         f.debug_struct("Api")
             .field("name", &self.name)
             .field("kind", &self.kind)
-            .field("base_url", &self.overrides.base_url)
+            .field(
+                "base_url",
+                &crate::secret::RedactedOptUrl(self.overrides.base_url.as_deref()),
+            )
             .finish()
     }
 }

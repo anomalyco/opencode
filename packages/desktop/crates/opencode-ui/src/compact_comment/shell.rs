@@ -43,6 +43,7 @@ pub fn compact_input_field(
     spellcheck: bool,
     p: &Pal,
 ) -> El {
+    let subs = rune::spell::system_substitution_prefs();
     crate::style::field(draft, style)
         .key(key)
         .label_static(label)
@@ -53,6 +54,8 @@ pub fn compact_input_field(
         .caret(p.text, p.selection)
         .selection_style(p.field_selection)
         .spellcheck(spellcheck)
+        .smart_period(subs.smart_period)
+        .text_replacement(subs.text_replacement)
         // `dir="auto"` and `unicode-bidi: plaintext` (`line-comment.tsx`): each line in its own direction.
         .dir(rune::Direction::Auto)
         .dir_by_paragraph()

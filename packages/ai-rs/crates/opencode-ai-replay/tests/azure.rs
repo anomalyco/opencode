@@ -272,7 +272,7 @@ fn applies_openai_defaults_affinity_unknown_native_passthrough_and_http_overlay(
     assert_eq!(compiled_override.body["store"], json!(true));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn enforces_azure_headers_timeout_deterministically() {
     struct HangingHeadersTransport;
     impl Transport for HangingHeadersTransport {
@@ -299,7 +299,7 @@ async fn enforces_azure_headers_timeout_deterministically() {
     let err = client
         .generate(
             Request::prompt(model, "Hi").http(HttpOptions::default().timeout(TimeoutConfig {
-                headers: Some(Timeout::Duration(Duration::ZERO)),
+                headers: Some(Timeout::Duration(Duration::from_millis(1))),
                 ..TimeoutConfig::default()
             })),
         )
@@ -523,10 +523,10 @@ fn azure_messages_uses_foundry_url_x_api_key_custom_base_url_and_provider_api_ke
 }
 // Mirrors `packages/ai/test/keyless-auth.test.ts`: core sends a company sign-in's token as `authorization`.
 #[test]
-fn azure_without_api_key_keeps_the_callers_authorization_header() {
+fn azure_no_auth_keeps_the_callers_authorization_header() {
     let client = compile_client();
     let provider = azure::Azure::resource("fixture")
-        .without_api_key()
+        .no_auth()
         .header("authorization", "Bearer identity-token")
         .build()
         .unwrap();
@@ -769,7 +769,7 @@ async fn azure_responses_websocket_uses_v1_url_without_api_version_or_openai_bet
         .unwrap()
         .responses("deployment");
     let entra = azure::Azure::resource("opencode-test")
-        .without_api_key()
+        .no_auth()
         .header("authorization", "Bearer entra-token")
         .build()
         .unwrap()

@@ -3163,7 +3163,6 @@ export type ConfigEntry =
           machines?: boolean
           home_memory?: boolean
           project_overlay?: boolean
-          opencode_api?: boolean
           sqlite_fts?: boolean
           portkey?: boolean
           bifrost?: boolean

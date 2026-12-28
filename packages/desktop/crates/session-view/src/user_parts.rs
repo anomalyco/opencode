@@ -235,14 +235,10 @@ fn bubble_badges_inner(s: &dyn ops::BubbleBadgeOps, p: &Pal, id: &str, body: &st
                 continue;
             }
             let url = &text[r.clone()];
-            let tip = s.reply_link_help(url).unwrap_or_else(|| url.to_owned());
-            spans.push(Span::new(r.start, r.end).underline(ink.alpha(0.4)));
-            links.push((
-                r.start,
-                rune::Link::new(r.clone(), url)
-                    .hover(LinkPaint::new().underline(ink))
-                    .help(tip),
-            ));
+            let start = r.start;
+            let (span, link) = plain_url_item(r, url, ink, s.reply_link_help(url));
+            spans.push(span);
+            links.push((start, link));
         }
     }
     if links.len() > 1 {
@@ -259,6 +255,26 @@ fn bubble_badges_inner(s: &dyn ops::BubbleBadgeOps, p: &Pal, id: &str, body: &st
         .map(|m| (m.range, mention_style(p, m.kind).fg(ink)))
         .collect();
     (text, pills, spans, links, paths)
+}
+
+fn plain_url_item(r: Range<usize>, url: &str, ink: Color, help: Option<String>) -> (Span, rune::Link) {
+    let span = Span::new(r.start, r.end).underline(ink.alpha(0.4));
+    (span, rune::Link::new(r, url).hover(LinkPaint::new().underline(ink)).help(help.unwrap_or_else(|| url.to_owned())))
+}
+
+/// Plain http(s) URL spans and links for `display` without `@mention` or `ses_` rewriting
+/// (preserving raw-text `Find` offsets), skipping a trailing URL cut mid-token in `body`.
+pub(crate) fn plain_url_badges(display: &str, body: &str, ink: Color, help: fn(&str) -> Option<String>) -> BubbleBadges {
+    let (mut spans, mut links) = (Vec::new(), Vec::new());
+    let cut = body.get(display.len()..).is_some_and(|rest| rest.starts_with(|c: char| !c.is_whitespace()));
+    for r in crate::tools::plain::urls(display) {
+        if cut && display[r.end..].bytes().all(|b| b",.;:!?)]".contains(&b)) { continue; }
+        let url = &display[r.clone()];
+        let (span, link) = plain_url_item(r, url, ink, help(url));
+        spans.push(span);
+        links.push(link);
+    }
+    (display.to_owned(), Vec::new(), spans, links, Vec::new())
 }
 
 // ---------------------------------------------------------------------------------------------

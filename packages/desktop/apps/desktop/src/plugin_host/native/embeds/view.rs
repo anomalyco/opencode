@@ -1,10 +1,15 @@
 //! `ui.embed` host node rendering: live isolated browser surface (main window or auxiliary
 //! window forwarding) with clean fallback status frame on unsupported / `wasm32` / error states.
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::hash::{DefaultHasher, Hash, Hasher};
+#[cfg(not(target_arch = "wasm32"))]
+use std::rc::Rc;
+
 use opencode_ui::palette::{self, Pal};
 use opencode_ui::style::{UI_MED, UI_SMALL};
 #[cfg(not(target_arch = "wasm32"))]
-use rune::el;
+use rune::{Tx, el};
 use rune::{Align, El, col, icon, text};
 use rune_psychoscript::NodeArgs;
 use rune_theme_opencode::icons as ic;
@@ -49,13 +54,13 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
                 && engine_live
                 && host.has_tab(tab_id)
             {
-                super::note_embed_drawn(tab_id);
                 let node_key = match a.get("key") {
                     Some(rune_psychoscript::Prop::String(s)) => Some(s.clone()),
                     Some(rune_psychoscript::Prop::Number(n)) => Some(if *n == 0.0 { "0".to_owned() } else { n.to_string() }),
                     _ => None,
                 };
                 let surface = if let Some((parent_handle, aux_waker)) = crate::plugin_host::aux_windows::aux_render_context() {
+                    super::note_embed_drawn(tab_id);
                     // Ensure NativeSurface frame pushes wake the auxiliary window at 120 Hz.
                     if let Some(waker) = aux_waker {
                         on_parent(&parent_handle, move |host| host.set_tab_aux_waker(tab_id, Some(waker)));
@@ -78,7 +83,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
                         s.workspace_panes.browser.host.focus_embed_tab(tid);
                     };
                     let (key, zoom) = (["plugin-embed-", embed_id.as_str()].concat(), app.effective_zoom());
-                    app.workspace_panes.browser.host
+                    let embed_el = app.workspace_panes.browser.host
                         .surface_el(key, surface_id, tab_id, scale / zoom, zoom, |s: &mut App| &mut s.workspace_panes.browser.host, focus)
                         .chain_on_focus_change(move |s: &mut App, focused: bool, _| {
                             if focused {
@@ -87,7 +92,32 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
                             } else if super::host::EmbedsHost::embeds_untracked(s).focused_embed_tab == Some(tab_id) {
                                 super::host::EmbedsHost::embeds_mut(s).focused_embed_tab = None;
                             }
-                        })
+                        });
+                    let surface_key = crate::plugin_host::ui::tooltip::current_surface();
+                    if surface_key.starts_with("window:") {
+                        super::note_embed_drawn(tab_id);
+                        embed_el
+                    } else {
+                        let mut h = DefaultHasher::new();
+                        (&*plugin, surface_key.as_str()).hash(&mut h);
+                        let mount_key = format!("embed-mount-{tab_id}-{:016x}", h.finish());
+                        let (m_plugin, u_plugin) = (Rc::clone(&plugin), Rc::clone(&plugin));
+                        let m_surface: Rc<str> = Rc::from(surface_key.as_str());
+                        let u_surface = Rc::clone(&m_surface);
+                        col()
+                            .key(mount_key)
+                            .w_full()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .min_h(0.0)
+                            .on_mount(move |s: &mut App, tx: &mut Tx| {
+                                super::poll::note_embed_mounted(s, &m_plugin, &m_surface, tab_id, tx);
+                            })
+                            .on_unmount(move |s: &mut App, tx: &mut Tx| {
+                                super::poll::note_embed_unmounted(s, &u_plugin, &u_surface, tab_id, tx);
+                            })
+                            .child(embed_el)
+                    }
                 };
                 let mut frame = col().key(["plugin-embed-wrap-", embed_id.as_str()].concat()).grow(1.0).min_h(0.0).w_full().fill(bg);
                 if let Some(k) = node_key {

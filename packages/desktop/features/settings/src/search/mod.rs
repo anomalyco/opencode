@@ -565,9 +565,7 @@ fn normalize_into(out: &mut String, value: &str) {
             out.push_str(word);
             out[start..].make_ascii_lowercase();
         } else {
-            for ch in word.chars() {
-                out.extend(ch.to_lowercase());
-            }
+            out.push_str(&opencode_search::SearchFold::default().fold(word));
         }
     }
 }

@@ -90,6 +90,12 @@ impl Terminal {
                 (&CURSOR_BLOCK_HOLLOW as *const u32).cast(),
             ))?;
         }
+        // Count a multi-codepoint emoji as one grapheme (mode 2027), as the desktop terminal
+        // does, so checkpoint cursor columns match where the app draws the text. A full reset
+        // (`ESC c`) clears it again: the pinned Ghostty has no mode-default option yet, which
+        // the desktop terminal uses; set GHOSTTY_TERMINAL_OPT_MODE_DEFAULT once it is bumped.
+        let mut terminal = terminal;
+        terminal.vt_write(b"\x1b[?2027h");
         Ok(terminal)
     }
 

@@ -301,9 +301,12 @@ pub(super) struct CustomInputSpec<S> {
 
 #[inline(never)]
 fn custom_input_face(p: &Pal, edit: &TextEdit, spellcheck: bool, font: TextStyle, label: &'static str, inks: (Color, Color)) -> El {
+    let subs = rune::spell::system_substitution_prefs();
     crate::style::field(edit, font)
         .key("q-input")
         .spellcheck(spellcheck)
+        .smart_period(subs.smart_period)
+        .text_replacement(subs.text_replacement)
         .label(label)
         .landmark_entry()
         .dir(rune::Direction::Auto)

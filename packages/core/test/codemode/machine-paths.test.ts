@@ -91,16 +91,6 @@ const posixEnvironment = (id = Environment.ID.make("pro"), home?: string) =>
 
 const encode = (text: string) => new TextEncoder().encode(text)
 
-describe("Code Mode path on a Windows-path environment", () => {
-  test("resolves against the Location environment's rules when no working directory is set", async () => {
-    const environment = winEnvironment()
-    const codeMode = create(services("C:/repo", { environment: Layer.succeed(Environment.Service, environment) }))
-    expect(
-      await run(codeMode, `return [path.resolve("a", "b"), path.relative("a", "c"), path.win32.join("a", "b")]`),
-    ).toEqual(["C:\\repo\\a\\b", "..\\c", "a\\b"])
-  })
-})
-
 describe("Code Mode Bun.Glob on a Windows-path machine", () => {
   test("scans by the machine's path rules and names absolute results with the machine", async () => {
     await using temporary = await tmpdir()

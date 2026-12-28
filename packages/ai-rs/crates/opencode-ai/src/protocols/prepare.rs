@@ -1,8 +1,13 @@
 //! Request preparation passes shared across protocols: tool history normalization,
 //! mid-conversation tool & effort updates, automatic cache-breakpoint placement,
-//! canonical JSON, and billing extraction.
+//! and canonical JSON serialization.
 
-#[cfg(any(test, proto_anthropic_messages))]
+#[cfg(any(
+    test,
+    proto_anthropic_messages,
+    proto_open_responses,
+    feature = "openai-responses"
+))]
 use std::borrow::Cow;
 #[cfg(any(test, proto_anthropic_messages))]
 use std::collections::BTreeMap;
@@ -13,8 +18,6 @@ use serde_json::Value;
 
 use crate::api::LanguageProtocol;
 use crate::protocols::shared::flatten_tools;
-#[cfg(any(test, proto_anthropic_messages))]
-use crate::schema::events::{UsageCost, UsageCostSource};
 use crate::schema::messages::{
     AssistantContentPart, AssistantMessage, EffortPart, Message, SystemMessage, SystemPart,
     ToolMessage, ToolResultPart, UserContentPart, UserMessage,
@@ -168,7 +171,7 @@ pub fn tools_update(message: &Message) -> Option<&ToolChanges> {
     }
 }
 
-#[cfg(any(test, proto_anthropic_messages))]
+#[cfg(any(test, proto_anthropic_messages, feature = "openai-responses"))]
 pub fn adds_tools(request: &Request) -> bool {
     request
         .messages
@@ -196,10 +199,13 @@ pub fn fold_tools(tools: &[ToolEntry], add: &[ToolEntry], remove: &[String]) -> 
                 .unwrap_or_else(|| t.clone())
         })
         .collect();
-    let names: HashSet<String> = kept.iter().map(|t| tool_entry_name(t).to_owned()).collect();
+    let mut names: HashSet<String> = kept.iter().map(|t| tool_entry_name(t).to_owned()).collect();
     for entry in add {
-        if !names.contains(tool_entry_name(entry)) {
-            kept.push(entry.clone());
+        let name = tool_entry_name(entry);
+        if names.insert(name.to_owned())
+            && let Some(latest) = added.get(name)
+        {
+            kept.push((*latest).clone());
         }
     }
     kept
@@ -386,7 +392,7 @@ pub fn plan_tool_updates(mut request: Request, protocol: Option<&dyn LanguagePro
                 {
                     sys.tools = Some(changes.clone());
                     new_messages.push(Message::System(sys));
-                } else if !sys.content.is_empty() {
+                } else if !sys.content.is_empty() || sys.effort.is_some() {
                     sys.tools = None;
                     new_messages.push(Message::System(sys));
                 }
@@ -425,7 +431,12 @@ pub fn apply_effort_updates(request: Request, protocol: Option<&dyn LanguageProt
 }
 
 /// Reverted or forked history can leave the last effort marker disagreeing with the requested effort.
-#[cfg(any(test, proto_anthropic_messages))]
+#[cfg(any(
+    test,
+    proto_anthropic_messages,
+    proto_open_responses,
+    feature = "openai-responses"
+))]
 pub fn resolve_effort_updates<'a>(
     request: &'a Request,
     current: Option<&str>,
@@ -619,7 +630,7 @@ fn mark_message(message: &mut Message, hint: &CacheHint, budget: &mut usize) {
 /// Inject automatic `CacheHint`s onto tools, system boundaries, and message tail when the model
 /// accepts explicit inline cache markers and the request's cache policy allows them.
 pub fn apply_cache_policy(mut request: Request) -> Request {
-    let Some(explicit) = request.model.capabilities().explicit_cache.clone() else {
+    let Some(explicit) = request.model.capabilities().explicit_cache() else {
         return request;
     };
 
@@ -727,18 +738,8 @@ pub fn apply_cache_policy(mut request: Request) -> Request {
 }
 
 // =============================================================================
-// Shared Protocol Helpers (Thinking Budget, System Wrap, Billing, Canonical JSON)
+// Shared Protocol Helpers (System Wrap, Canonical JSON)
 // =============================================================================
-
-/// Cap an explicit thinking budget at half the output limit while respecting `minimum`.
-#[cfg(any(test, proto_anthropic_messages, feature = "amazon-bedrock"))]
-pub fn fit_thinking_budget(budget: u64, max_tokens: Option<u64>, minimum: u64) -> u64 {
-    match max_tokens {
-        None => budget,
-        Some(max) if budget <= max / 2 => budget,
-        Some(max) => minimum.max(max / 2),
-    }
-}
 
 /// XML-escape and wrap a chronological system update for models without native mid-conversation
 /// system messages.
@@ -754,39 +755,6 @@ pub fn wrap_system_update(parts: &[SystemPart]) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;");
     format!("<system-update>\n{escaped}\n</system-update>")
-}
-
-/// Extract provider-reported USD billing from `usage.cost` or `copilot_usage.total_nano_aiu`.
-#[cfg(any(test, proto_anthropic_messages))]
-pub fn reported_billing(usage: &Value, frame: Option<&Value>) -> Option<UsageCost> {
-    if let Some(cost) = usage
-        .as_object()
-        .and_then(|o| o.get("cost"))
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && *v >= 0.0)
-    {
-        return Some(UsageCost {
-            usd: cost,
-            source: UsageCostSource::Provider,
-        });
-    }
-    let sources = [Some(usage), frame];
-    for source in sources.into_iter().flatten() {
-        if let Some(nano_aiu) = source
-            .as_object()
-            .and_then(|o| o.get("copilot_usage"))
-            .and_then(Value::as_object)
-            .and_then(|c| c.get("total_nano_aiu"))
-            .and_then(Value::as_f64)
-            .filter(|v| v.is_finite() && *v >= 0.0)
-        {
-            return Some(UsageCost {
-                usd: nano_aiu / 100_000_000_000.0,
-                source: UsageCostSource::Provider,
-            });
-        }
-    }
-    None
 }
 
 /// Deterministic canonical JSON serialization with sorted object keys so equal values hash identically.
@@ -819,5 +787,119 @@ pub fn canonical_json(value: &Value) -> String {
             out
         }
         other => serde_json::to_string(other).unwrap_or_default(),
+    }
+}
+
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+    use crate::api::Api;
+    use crate::provider::{ModelDefinition, Provider};
+    use crate::schema::events::EventStream;
+    use crate::schema::options::{
+        CacheCapabilities, CacheTierConfig, Capabilities, ReasoningEffort,
+    };
+    use crate::schema::tools::ToolDefinition;
+
+    fn model_with_caps(caps: Capabilities) -> crate::provider::Model {
+        let api = Api::custom_language("stub", |_| {
+            Ok(EventStream::new(futures_util::stream::empty()))
+        });
+        Provider::builder("stub")
+            .api(api)
+            .build()
+            .unwrap()
+            .try_model_with("m", ModelDefinition::default().capabilities(caps))
+            .unwrap()
+    }
+
+    fn tool(name: &str, desc: &str) -> ToolEntry {
+        ToolDefinition::new(name, desc, serde_json::json!({"type": "object"})).into()
+    }
+
+    #[test]
+    fn fold_tools_dedupes_add_last_wins_first_seen_position() {
+        let folded = fold_tools(
+            &[],
+            &[tool("a", "v1"), tool("b", "v1"), tool("a", "v2")],
+            &[],
+        );
+        let pairs: Vec<(&str, &str)> = folded
+            .iter()
+            .map(|e| match e {
+                ToolEntry::Tool(d) => (d.name.as_str(), d.description.as_str()),
+                ToolEntry::Namespace(_) => unreachable!(),
+            })
+            .collect();
+        assert_eq!(pairs, vec![("a", "v2"), ("b", "v1")]);
+    }
+
+    #[test]
+    fn plan_tool_updates_keeps_empty_content_system_message_with_effort() {
+        let req = Request::messages(
+            model_with_caps(Capabilities::default()),
+            vec![
+                Message::System(SystemMessage {
+                    content: Vec::new(),
+                    effort: Some(EffortPart::new(Some(ReasoningEffort::High), None)),
+                    tools: Some(ToolChanges::new().add([tool("a", "v1")])),
+                }),
+                Message::user("hi"),
+            ],
+        );
+        let planned = plan_tool_updates(req, None);
+        assert_eq!(planned.tools.len(), 1);
+        assert_eq!(planned.messages.len(), 2);
+        match &planned.messages[0] {
+            Message::System(sys) => {
+                assert!(sys.tools.is_none());
+                assert!(sys.effort.is_some());
+            }
+            other => panic!("expected SystemMessage, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn apply_cache_policy_honors_cache_false_and_cache_explicit() {
+        // cache: false overrides API-default explicit_cache: Some(All).
+        let disabled = model_with_caps(Capabilities {
+            explicit_cache: Some(ExplicitCacheCapability::All),
+            cache: Some(CacheCapabilities::Enabled(false)),
+            ..Capabilities::default()
+        });
+        let req = Request::prompt(disabled, "hello").system("sys");
+        let applied = apply_cache_policy(req.clone());
+        assert!(applied.system[0].cache.is_none());
+        assert!(!crate::protocols::shared::places_markers(&req));
+
+        // cache.explicit supplies targets and maxBreakpoints when explicit_cache is None.
+        let detailed = model_with_caps(Capabilities {
+            explicit_cache: None,
+            cache: Some(CacheCapabilities::Detailed {
+                implicit: None,
+                explicit: Some(CacheTierConfig::Detailed {
+                    ttl: None,
+                    max_breakpoints: Some(1),
+                    targets: Some(vec![CacheTarget::System]),
+                    min_tokens: None,
+                }),
+                affinity: None,
+            }),
+            ..Capabilities::default()
+        });
+        let req = Request::prompt(detailed, "hello")
+            .system("sys")
+            .tool(ToolDefinition::new(
+                "ping",
+                "ping",
+                serde_json::json!({"type": "object"}),
+            ));
+        assert!(crate::protocols::shared::places_markers(&req));
+        let applied = apply_cache_policy(req);
+        assert!(applied.system[0].cache.is_some());
+        match &applied.tools[0] {
+            ToolEntry::Tool(d) => assert!(d.cache.is_none()),
+            ToolEntry::Namespace(_) => unreachable!(),
+        }
     }
 }
