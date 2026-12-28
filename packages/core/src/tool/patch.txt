@@ -31,3 +31,8 @@ It is important to remember:
 
 - You must include a header with your intended action (Add/Delete/Update)
 - You must prefix new lines with `+` even when creating a new file
+- In an `@@` hunk, prefix every line with one of ` ` (context, unchanged), `-` (removed), or `+` (added). A blank line in the file is a line containing only a space. Omitting the prefix makes the patch invalid.
+- `@@` takes an optional anchor: the text of a nearby line, which the patch searches for starting from the previous hunk. It is not a line number. Chunks must appear in file order.
+- A hunk with only `+` lines and no `-` lines appends at the end of the file, whatever anchor it carries. To insert in the middle, include context lines with a space prefix around the `+` lines.
+- `*** End of File` as a chunk anchor means the end of the file.
+- A file edited this way ends with exactly one trailing newline.
