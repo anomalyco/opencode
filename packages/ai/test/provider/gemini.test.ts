@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Deferred, Effect, Fiber } from "effect"
+import { Deferred, Effect, Fiber, Logger } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import {
   ai,
@@ -16,6 +16,7 @@ import { Auth } from "../../src/route/auth.js"
 import { compileRequest } from "../../src/route/client.js"
 import * as Gemini from "../../src/protocols/gemini.js"
 import { Google } from "../../src/providers/google.js"
+import { GoogleVertex } from "../../src/providers/google-vertex.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents, sseRaw } from "../lib/sse.js"
@@ -92,6 +93,104 @@ describe("Gemini route", () => {
         thinkingLevel: "high",
       })
       expect(emptySafetySettings.body.safetySettings).toEqual([])
+    }),
+  )
+
+  it.effect("omits systemInstruction, tools, and toolConfig when cachedContent is set", () =>
+    Effect.gen(function* () {
+      const lookup = ToolDefinition.make({
+        name: "lookup",
+        description: "Lookup data",
+        inputSchema: { type: "object" },
+      })
+      const warnings: string[] = []
+      const logger = Logger.make((entry) => {
+        if (entry.logLevel !== "Warn") return
+        warnings.push(String(Array.isArray(entry.message) ? entry.message[0] : entry.message))
+      })
+      const compile = (input: Parameters<typeof compileRequest>[0]) =>
+        compileRequest(input).pipe(Effect.provide(Logger.layer([logger])))
+
+      const prepared = yield* compile(
+        ai.request({
+          model,
+          system: "You are concise.",
+          prompt: "Say hello.",
+          tools: [lookup],
+          toolChoice: { type: "auto" },
+          maxTokens: 20,
+          native: { cachedContent: "cachedContents/example" },
+        }),
+      )
+      expect(JSON.parse(JSON.stringify(prepared.body))).toEqual({
+        cachedContent: "cachedContents/example",
+        contents: [{ role: "user", parts: [{ text: "Say hello." }] }],
+        generationConfig: { maxOutputTokens: 20 },
+      })
+      expect(warnings).toEqual([
+        "Gemini: omitted systemInstruction, tools, toolConfig because cachedContent is set; the cached content must already include them.",
+      ])
+
+      const vertex = GoogleVertex.googleVertex({
+        project: "vertex-project",
+        location: "global",
+        accessToken: "vertex-token",
+      }).model("gemini-3.5-flash", { api: "generate-content" })
+      const vertexPrepared = yield* compile(
+        ai.request({
+          model: vertex,
+          system: "You are concise.",
+          prompt: "Say hello.",
+          tools: [lookup],
+          toolChoice: { type: "required" },
+          native: {
+            cachedContent: "projects/123/locations/global/cachedContents/456",
+            labels: { component: "opencode" },
+          },
+        }),
+      )
+      expect(JSON.parse(JSON.stringify(vertexPrepared.body))).toEqual({
+        cachedContent: "projects/123/locations/global/cachedContents/456",
+        contents: [{ role: "user", parts: [{ text: "Say hello." }] }],
+        labels: { component: "opencode" },
+      })
+
+      warnings.length = 0
+      const bare = yield* compile(
+        ai.request({
+          model,
+          prompt: "Say hello.",
+          native: { cachedContent: "cachedContents/example" },
+        }),
+      )
+      expect(JSON.parse(JSON.stringify(bare.body))).toEqual({
+        cachedContent: "cachedContents/example",
+        contents: [{ role: "user", parts: [{ text: "Say hello." }] }],
+      })
+      expect(warnings).toEqual([])
+
+      const empty = yield* compile(
+        ai.request({
+          model,
+          system: "You are concise.",
+          prompt: "Say hello.",
+          tools: [lookup],
+          toolChoice: { type: "auto" },
+          native: { cachedContent: "" },
+        }),
+      )
+      const emptyBody = JSON.parse(JSON.stringify(empty.body))
+      expect(emptyBody.cachedContent).toBeUndefined()
+      expect(emptyBody.systemInstruction).toEqual({ parts: [{ text: "You are concise." }] })
+      expect(emptyBody.tools).toEqual([
+        {
+          functionDeclarations: [
+            { name: "lookup", description: "Lookup data", parametersJsonSchema: { type: "object" } },
+          ],
+        },
+      ])
+      expect(emptyBody.toolConfig).toEqual({ functionCallingConfig: { mode: "AUTO" } })
+      expect(warnings).toEqual([])
     }),
   )
 
