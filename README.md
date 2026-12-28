@@ -55,9 +55,14 @@ brew install anomalyco/tap/opencode-v2 # macOS and Linux (recommended, always up
 brew install opencode              # macOS and Linux (official brew formula, updated less)
 sudo pacman -S opencode            # Arch Linux (Stable)
 paru -S opencode-beta              # Arch Linux (Latest from AUR)
+emerge --ask dev-util/opencode-bin # Gentoo Linux (see overlay setup below)
 mise use -g opencode               # Any OS
 nix run github:anomalyco/opencode  # Nix
 ```
+
+On Gentoo (`~amd64` or `~arm64`), [enable and sync the community overlay](https://github.com/vitaly-zdanevich/gentoo-overlay#add-the-overlay) first.
+For the Rust preview, use `dev-util/opencode-native` (source) or `dev-util/opencode-native-bin` (prebuilt) in the `emerge` command.
+Both packages install `opencode-native` and pull in `opencode` as the server.
 
 > [!TIP]
 > Remove versions older than 0.1.x before installing.
