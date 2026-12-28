@@ -161,6 +161,11 @@ impl CloudflareAiGateway {
         self.inner.id()
     }
 
+    /// All model IDs bundled in this provider's models.dev catalog (empty if none).
+    pub fn models(&self) -> Vec<&str> {
+        self.inner.models()
+    }
+
     /// Set API key.
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
         self.inner = self.inner.api_key(key);
@@ -466,6 +471,10 @@ fn build_gateway_provider(config: CloudflareAiGatewayConfig, gateway: &str) -> P
         builder = builder.header("cf-aig-collect-log", log.to_string());
     }
 
+    #[cfg(feature = "catalog")]
+    {
+        builder = builder.catalog(crate::catalog::cloudflare_ai_gateway());
+    }
     let built = builder.build_builtin();
 
     match config.gateway_api_key {

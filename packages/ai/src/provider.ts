@@ -270,6 +270,7 @@ export const make = <const A extends Apis, const C extends Catalog = {}>(declare
       })
     seen.add(api.name)
   }
+  let models: ReadonlyArray<string> | undefined
   return (options?: Settings<OptionsOf<DefaultApi<A>>>): Provider<PublicApis<A>, BundleOf<C>> => {
     const { input, settings } = identify(declared, options ?? {})
     const auth = credential(input, settings)
@@ -285,7 +286,9 @@ export const make = <const A extends Apis, const C extends Catalog = {}>(declare
       ),
       id: ProviderID.make(input.id),
       apis: input.apis,
-      models: [...new Set(Object.values(input.catalog ?? {}).flatMap((models) => Object.keys(models)))],
+      get models() {
+        return (models ??= [...new Set(Object.values(declared.catalog ?? {}).flatMap((group) => Object.keys(group)))])
+      },
     }
     // Each accessor's types narrow `api` to its kind's names and the model to its API's; the runtime is one `bind`.
     return provider as unknown as Provider<PublicApis<A>, BundleOf<C>>

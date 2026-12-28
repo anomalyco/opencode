@@ -10,6 +10,7 @@ import { Provider } from "../provider.js"
 import { Auth } from "../route/auth.js"
 import type { ApiKeyInput } from "../secret.js"
 import { ProviderID, mergeRequestOptions, type RequestOptions, AIError } from "../schema/index.js"
+import catalog from "./catalog/amazon-bedrock.json" with { type: "json" }
 import { statelessResponses } from "./open-responses-options.js"
 import { openAIDefaultOptions, type OpenAINativeOptionsInput } from "./openai-options.js"
 
@@ -107,6 +108,7 @@ export const amazonBedrock = (
     at("Amazon Bedrock Mantle", (region) => `https://bedrock-mantle.${region}.api.aws${path}`)
   return Provider.make({
     id: "amazon-bedrock",
+    catalog,
     apis: {
       language: [
         BedrockConverse.api.with<BedrockConverse.OptionsInput>({

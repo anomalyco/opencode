@@ -183,11 +183,13 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
             ..Capabilities::default()
         };
     });
-    Provider::builder("groq")
+    let pb = Provider::builder("groq")
         .base_url(DEFAULT_BASE_URL)
         .auth(AuthSource::bearer_env(["GROQ_API_KEY"]))
-        .api(api)
-        .build_builtin()
+        .api(api);
+    #[cfg(feature = "catalog")]
+    let pb = pb.catalog(crate::catalog::groq());
+    pb.build_builtin()
 });
 
 define_provider_handle! {

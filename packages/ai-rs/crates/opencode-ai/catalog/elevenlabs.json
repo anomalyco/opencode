@@ -1,0 +1,17 @@
+{
+"elevenlabs-speech":{
+"eleven_flash_v2":{},
+"eleven_flash_v2_5":{},
+"eleven_multilingual_v2":{},
+"eleven_turbo_v2":{},
+"eleven_turbo_v2_5":{},
+"eleven_v3":{},
+"eleven_v3_conversational":{},
+"eleven_v4":{},
+"eleven_v4_turbo":{}
+},
+"elevenlabs-transcription":{
+"scribe_v2":{},
+"scribe_v2_medical":{}
+}
+}

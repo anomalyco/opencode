@@ -446,6 +446,11 @@ impl AzureBuilder {
             pb = pb.header(k, v);
         }
 
+        #[cfg(feature = "catalog")]
+        {
+            pb = pb.catalog(crate::catalog::azure());
+        }
+
         pb.build().map(|inner| Azure {
             inner,
             routing: routing_config,

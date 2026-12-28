@@ -3,7 +3,12 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use opencode_ai::providers::{anthropic, openai, opencode};
+use opencode_ai::providers::{
+    alibaba, amazon_bedrock, anthropic, azure, baseten, byteplus, cerebras, cloudflare_ai_gateway,
+    cloudflare_workers_ai, cohere, deepinfra, deepseek, digitalocean, elevenlabs, fireworks,
+    google, google_vertex, groq, meta, minimax, mistral, moonshot, openai, opencode, openrouter,
+    togetherai, typesafe_ai, venice, vercel_ai_gateway, volcengine, xai, zai, zai_coding_plan,
+};
 use opencode_ai::{ModelDefinition, ModelLimits, Provider, ToolUpdateKind};
 use regex::Regex;
 use serde_json::Value;
@@ -103,10 +108,133 @@ fn bundled_catalog_apis_are_registered_on_rust_providers() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let rs_dir = manifest_dir.join("../opencode-ai/catalog");
 
-    let providers: [(&str, Provider); 3] = [
+    let providers: [(&str, Provider); 33] = [
+        (
+            "alibaba",
+            alibaba::Alibaba::region("ap-southeast-1")
+                .unwrap()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "amazon-bedrock",
+            amazon_bedrock::AmazonBedrock::builder()
+                .region("us-east-1")
+                .api_key("test")
+                .build()
+                .unwrap()
+                .into_provider(),
+        ),
         (
             "anthropic",
             anthropic::Anthropic::from_env()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "azure",
+            azure::Azure::resource("test")
+                .api_key("test")
+                .build()
+                .unwrap()
+                .into_provider(),
+        ),
+        (
+            "baseten",
+            baseten::Baseten::from_env().api_key("test").into_provider(),
+        ),
+        (
+            "byteplus",
+            byteplus::BytePlus::from_env()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "cerebras",
+            cerebras::Cerebras::from_env()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "cloudflare-ai-gateway",
+            cloudflare_ai_gateway::CloudflareAiGateway::account("test")
+                .build()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "cloudflare-workers-ai",
+            cloudflare_workers_ai::CloudflareWorkersAi::account("test")
+                .build()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "cohere",
+            cohere::Cohere::from_env().api_key("test").into_provider(),
+        ),
+        (
+            "deepinfra",
+            deepinfra::DeepInfra::from_env()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "deepseek",
+            deepseek::DeepSeek::from_env()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "digitalocean",
+            digitalocean::DigitalOcean::from_env()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "elevenlabs",
+            elevenlabs::ElevenLabs::from_env()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "fireworks",
+            fireworks::Fireworks::from_env()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "google",
+            google::Google::from_env().api_key("test").into_provider(),
+        ),
+        (
+            "google-vertex",
+            google_vertex::GoogleVertex::builder()
+                .project("test")
+                .location("global")
+                .access_token("test")
+                .build()
+                .into_provider(),
+        ),
+        (
+            "groq",
+            groq::Groq::from_env().api_key("test").into_provider(),
+        ),
+        (
+            "meta",
+            meta::Meta::from_env().api_key("test").into_provider(),
+        ),
+        (
+            "minimax",
+            minimax::MiniMax::from_env().api_key("test").into_provider(),
+        ),
+        (
+            "mistral",
+            mistral::Mistral::from_env().api_key("test").into_provider(),
+        ),
+        (
+            "moonshot",
+            moonshot::Moonshot::from_env()
                 .api_key("test")
                 .into_provider(),
         ),
@@ -117,6 +245,48 @@ fn bundled_catalog_apis_are_registered_on_rust_providers() {
         (
             "opencode",
             opencode::OpenCode::from_env()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "openrouter",
+            openrouter::OpenRouter::from_env()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "togetherai",
+            togetherai::TogetherAi::from_env()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "typesafe-ai",
+            typesafe_ai::TypeSafeAi::from_env()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "venice",
+            venice::Venice::from_env().api_key("test").into_provider(),
+        ),
+        (
+            "vercel-ai-gateway",
+            vercel_ai_gateway::VercelAiGateway::from_env()
+                .api_key("test")
+                .into_provider(),
+        ),
+        (
+            "volcengine",
+            volcengine::Volcengine::from_env()
+                .api_key("test")
+                .into_provider(),
+        ),
+        ("xai", xai::Xai::from_env().api_key("test").into_provider()),
+        ("zai", zai::Zai::from_env().api_key("test").into_provider()),
+        (
+            "zai-coding-plan",
+            zai_coding_plan::ZaiCodingPlan::from_env()
                 .api_key("test")
                 .into_provider(),
         ),
@@ -134,6 +304,10 @@ fn bundled_catalog_apis_are_registered_on_rust_providers() {
 
     let mut missing = BTreeSet::new();
     for (name, provider) in &providers {
+        assert!(
+            !provider.models().is_empty(),
+            "expected bundled catalog to be attached to Rust provider {name}"
+        );
         let path = rs_dir.join(format!("{name}.json"));
         let raw = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
