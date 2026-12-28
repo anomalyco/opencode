@@ -774,20 +774,14 @@ export const Plugin = {
           const waiting = jobs.block({ id: job.id, sessionID: context.sessionID })
           const blocked =
             data.timeoutBackgrounds && finalTimeout.value > 0
-              ? waiting.pipe(
-                  Effect.timeoutOption(finalTimeout.value),
-                  Effect.flatMap((result) =>
-                    Option.isSome(result)
-                      ? Effect.succeed(result.value)
-                      : jobs
-                          .background(job.id)
-                          .pipe(
-                            Effect.map((info) =>
-                              info ? { type: "backgrounded" as const, info, timedOut: true } : undefined,
-                            ),
-                          ),
-                  ),
-                )
+              ? Effect.timeoutOrElse(waiting, {
+                  duration: finalTimeout.value,
+                  orElse: Effect.fnUntraced(function* () {
+                    const info = yield* jobs.background(job.id, { ifRunning: true })
+                    if (!info) return yield* waiting
+                    return { type: "backgrounded" as const, info, timedOut: true }
+                  }),
+                })
               : waiting
           // A user's stop arrives through `cancel`. Any other interrupt reaches the call's `cancel` phase.
           const outcome = yield* restore(
