@@ -2011,4 +2011,44 @@ Output: &lt;/recent-context
       ])
     },
   )
+
+  test("shortens long tool-call IDs only for a different model", () => {
+    const producer = Model.Ref.make({ id: Model.ID.make("my-flash"), providerID: Provider.ID.make("litellm") })
+    const sameProvider = Model.Ref.make({ id: Model.ID.make("gpt-5-mini"), providerID: producer.providerID })
+    const tool = (toolID: string, executed?: boolean) =>
+      SessionMessage.AssistantTool.make({
+        type: "tool",
+        id: toolID,
+        name: "read",
+        executed,
+        state: SessionMessage.ToolStateCompleted.make({
+          status: "completed",
+          input: {},
+          content: [{ type: "text", text: "done" }],
+        }),
+        time: { created, ran: created, completed: created },
+      })
+    const long = "a".repeat(41)
+    const limit = "b".repeat(40)
+    const hosted = "c".repeat(80)
+    const ids = (target: Model.Ref, kind: "tool-call" | "tool-result") =>
+      toLLMMessages(
+        [
+          SessionMessage.Assistant.make({
+            id: id("assistant-long-ids"),
+            type: "assistant",
+            agent: build,
+            model: producer,
+            content: [tool(hosted, true), tool(long), tool(limit)],
+            time: { created, completed: created },
+          }),
+        ],
+        target,
+      ).flatMap((message) => message.content.flatMap((part) => (part.type === kind ? [part.id] : [])))
+
+    expect(ids(producer, "tool-call")).toEqual([hosted, long, limit])
+    const switched = ids(sameProvider, "tool-call")
+    expect(switched).toEqual([hosted, expect.stringMatching(/^call_[0-9a-f]{32}$/), limit])
+    expect(ids(sameProvider, "tool-result")).toEqual(switched)
+  })
 })
