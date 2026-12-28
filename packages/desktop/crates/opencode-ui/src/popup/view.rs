@@ -395,7 +395,8 @@ fn build_ops(
     let search_el = s
         .zip(spec.search_placeholder)
         .map(|(host, placeholder)| host.search_field(p, placeholder));
-    let takes_keys = s.is_some_and(|host| spec.search_placeholder.is_none() || host.holds_focus());
+    let keeps_focus = s.is_some_and(|host| host.shown().is_some_and(|m| m.menu.keep_focus));
+    let takes_keys = !keeps_focus && s.is_some_and(|host| spec.search_placeholder.is_none() || host.holds_focus());
     let watch_leave = !nested && s.is_some_and(|host| host.edits());
     let surface = (h.make_surface)(
         p,
@@ -418,6 +419,7 @@ fn build_ops(
             open: spec.open,
             level,
             has_search: spec.search_placeholder.is_some(),
+            keeps_focus,
             at_point: spec.at_point,
             max_width: s.and_then(|host| host.max_width()),
             search_el,

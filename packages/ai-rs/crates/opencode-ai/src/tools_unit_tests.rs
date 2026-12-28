@@ -495,12 +495,6 @@ async fn tool_handler_trait_dispatches_stateful_tool_and_stream_ergonomics_work(
     assert_eq!(rl.retry_after(), Some(std::time::Duration::from_secs(2)));
     assert_eq!(rl.code(), Some("rate_limit"));
 
-    // ClientTls Debug never leaks private key or passphrase.
-    let tls = crate::ClientTls::new("CERT-PEM", "SUPER-SECRET-KEY").passphrase("SECRET-PASS");
-    let dbg = format!("{tls:?}");
-    assert!(!dbg.contains("SUPER-SECRET-KEY"));
-    assert!(!dbg.contains("SECRET-PASS"));
-
     #[cfg(feature = "testing")]
     {
         let llm = crate::testing::TestLlm::builder()

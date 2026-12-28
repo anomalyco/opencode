@@ -9,7 +9,6 @@ use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
-use bytes::Bytes;
 use futures_util::StreamExt;
 
 use serde::{Deserialize, Serialize};
@@ -21,8 +20,8 @@ use crate::client::{RunOptions, apply_request_auth};
 use crate::error::{AiError, AiErrorReason, HttpContext, ProviderProblem, Result};
 use crate::protocols::shared::{
     fit_thinking_budget, flatten_tools, generate_tool_call_id, is_gemini_content_filtered,
-    json_number_f64, subtract_tokens, sum_tokens, tool_file_media, tool_result_text, total_tokens,
-    wrap_system_update,
+    is_http_url, json_number_f64, subtract_tokens, sum_tokens, tool_file_media, tool_result_text,
+    total_tokens, wrap_system_update,
 };
 use crate::schema::events::{
     EventStream, FinishEvent, MediaEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
@@ -579,8 +578,8 @@ pub(crate) fn execute_gemini_stream(
                         ))
                     })?;
                     let mut next_http = drv.compiled.http_request.clone();
-                    next_http.body = Some(Bytes::from(bytes));
                     let merged_http = drv.request.model.http().merge(&drv.request.http);
+                    next_http.replace_json_body(bytes, merged_http.encoding)?;
                     apply_request_auth(&drv.request, &merged_http, &mut next_http).await?;
                     drv.request
                         .model
@@ -799,14 +798,6 @@ fn thought_signature<'a>(metadata: Option<&'a NativeMetadata>, key: &str) -> Opt
         .get(key)?
         .get("thoughtSignature")
         .and_then(Value::as_str)
-}
-
-fn is_http_url(url: &str) -> bool {
-    url.get(..7)
-        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
-        || url
-            .get(..8)
-            .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
 }
 
 pub(crate) fn lower_gemini_media(route: &str, asset: &MediaAsset) -> Result<Map<String, Value>> {

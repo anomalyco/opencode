@@ -87,7 +87,7 @@ pub enum UsageCostSource {
 pub struct UsageCost {
     /// Usd.
     pub usd: f64,
-    /// Backing media source (bytes, base64, URL, or provider reference).
+    /// Whether this cost was reported by the provider or estimated.
     pub source: UsageCostSource,
 }
 
@@ -146,7 +146,7 @@ pub struct Usage {
     /// Experimental modality-specific usage meters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub experimental: Option<ExperimentalUsage>,
-    /// Optional pricing metadata from the bundled catalog.
+    /// Total USD cost for this usage, when reported or estimated.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost: Option<UsageCost>,
     /// Provider-native metadata returned by or replayed to the provider.

@@ -175,15 +175,18 @@ export type GeminiBody = {
   readonly continuationToken?: string
 }
 
-const GeminiUsage = Schema.Struct({
-  cachedContentTokenCount: optionalNull(Schema.Number),
-  thoughtsTokenCount: optionalNull(Schema.Number),
-  promptTokenCount: optionalNull(Schema.Number),
-  toolUsePromptTokenCount: optionalNull(Schema.Number),
-  candidatesTokenCount: optionalNull(Schema.Number),
-  totalTokenCount: optionalNull(Schema.Number),
-  ...ProviderShared.ReportedBilling.fields,
-})
+const GeminiUsage = Schema.StructWithRest(
+  Schema.Struct({
+    cachedContentTokenCount: optionalNull(Schema.Number),
+    thoughtsTokenCount: optionalNull(Schema.Number),
+    promptTokenCount: optionalNull(Schema.Number),
+    toolUsePromptTokenCount: optionalNull(Schema.Number),
+    candidatesTokenCount: optionalNull(Schema.Number),
+    totalTokenCount: optionalNull(Schema.Number),
+    ...ProviderShared.ReportedBilling.fields,
+  }),
+  [JsonObject],
+)
 type GeminiUsage = Schema.Schema.Type<typeof GeminiUsage>
 
 const GeminiCandidate = Schema.Struct({
@@ -500,7 +503,7 @@ const mapUsage = (
 // Continued requests retain the first request's input instead of summing re-billed prompts.
 // Complete billed counts, including tool-use prompts from later requests, remain in provider metadata.
 const mapContinuedUsage = (requests: ReadonlyArray<GeminiUsage>, metadataKey: string) => {
-  const sum = (field: keyof GeminiUsage) =>
+  const sum = (field: keyof typeof GeminiUsage.schema.fields) =>
     ProviderShared.sumTokens(...requests.map((usage) => usage[field] ?? undefined))
   return mapUsage(
     {

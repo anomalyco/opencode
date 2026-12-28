@@ -1,6 +1,6 @@
 //! Groq inference provider ([`Groq`]).
 //!
-//! Port of `packages/ai/src/providers/groq.ts`: defaults non-GPT-OSS models to
+//! Port of `packages/ai/src/providers/groq.ts`: defaults non-GPT-OSS reasoning models to
 //! `reasoning_format: "parsed"`, forwards `include_reasoning` on `openai/gpt-oss-*`,
 //! supports `user` and Groq `serviceTier`, and validates option types strictly.
 
@@ -139,12 +139,23 @@ impl LanguageProtocol for GroqChatProtocol {
         };
 
         let mut body = openai_chat::encode_request_with_hooks(request, &LoweringHooks::default())?;
-        let gpt_oss = request.model.id().starts_with("openai/gpt-oss-");
+        let id = request.model.id();
+        let gpt_oss = id.starts_with("openai/gpt-oss-");
+        // Fallback for callers without catalog capabilities (Groq has no bundled catalog).
+        let reasoning = request
+            .model
+            .capabilities()
+            .reasoning
+            .as_ref()
+            .and_then(|r| r.supported)
+            .unwrap_or_else(|| {
+                !id.starts_with("allam-2-") && !id.starts_with("meta-llama/llama-prompt-guard-")
+            });
         if gpt_oss {
             if let Some(inc) = include_reasoning {
                 body.insert("include_reasoning".into(), Value::Bool(inc));
             }
-        } else {
+        } else if reasoning {
             body.insert("reasoning_format".into(), Value::String("parsed".into()));
         }
         if let Some(u) = user {
@@ -172,11 +183,13 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
             ..Capabilities::default()
         };
     });
-    Provider::builder("groq")
+    let pb = Provider::builder("groq")
         .base_url(DEFAULT_BASE_URL)
         .auth(AuthSource::bearer_env(["GROQ_API_KEY"]))
-        .api(api)
-        .build_builtin()
+        .api(api);
+    #[cfg(feature = "catalog")]
+    let pb = pb.catalog(crate::catalog::groq());
+    pb.build_builtin()
 });
 
 define_provider_handle! {

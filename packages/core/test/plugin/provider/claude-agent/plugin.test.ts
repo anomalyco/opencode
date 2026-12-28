@@ -1,4 +1,4 @@
-import { Message, SystemPart } from "@opencode/ai/effect"
+import { AI, ai, Message, SystemPart } from "@opencode/ai/effect"
 import type { LanguageModelV3, LanguageModelV3Prompt } from "@ai-sdk/provider"
 import type { AccountInfo } from "@anthropic-ai/claude-agent-sdk"
 import { AISDK } from "@opencode/core/aisdk"
@@ -28,7 +28,7 @@ import { Provider } from "@opencode/core/provider"
 import { Session } from "@opencode/core/session"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { describe, expect } from "bun:test"
-import { Effect, Option } from "effect"
+import { Effect, Option, Stream } from "effect"
 import os from "node:os"
 import path from "node:path"
 import { FakeClaude } from "./lib/fake-claude"
@@ -584,19 +584,45 @@ describe("ClaudeAgentPlugin connection", () => {
       yield* Effect.promise(() => claude.reached(onConnect))
       const status = yield* eventually(connectionStatus, (status) => status !== undefined)
       expect(status).toMatchObject({ status: "needs_auth", message: expect.stringContaining("claude auth login") })
+      expect(yield* claudeModels).toEqual([])
       claude.check()
     }),
   )
 
-  it.live("connecting with an old claude still lists its models", () =>
+  it.live("connecting with an old claude asks the user to update it", () =>
     Effect.gen(function* () {
       const onConnect = FakeClaude.expectStartup()
       onConnect.reply.claude_code_version = "2.1.247"
       const claude = FakeClaude.make([onConnect])
       yield* addPlugin(FakeIO.make({ claude }))
       yield* connect
+      const status = yield* eventually(connectionStatus, (status) => status !== undefined)
+      expect(status).toMatchObject({
+        status: "needs_auth",
+        message: expect.stringMatching(/Claude Code 2\.1\.247 is too old.*claude update/),
+      })
+      expect(yield* claudeModels).toEqual([])
+      claude.check()
+    }),
+  )
+
+  it.live("reconnecting hides stale models until the new probe passes", () =>
+    Effect.gen(function* () {
+      const release = Promise.withResolvers<void>()
+      yield* Effect.addFinalizer(() => Effect.sync(() => release.resolve()))
+      const first = FakeClaude.expectStartup()
+      const second = FakeClaude.expectStartup({ hold: release.promise })
+      const claude = FakeClaude.make([first, second])
+      yield* addPlugin(FakeIO.make({ claude }))
+      yield* connect
       yield* eventually(claudeModels, (models) => models.length > 0)
-      expect(yield* connectionStatus).toBeUndefined()
+
+      yield* connect
+      yield* Effect.promise(() => claude.started(second))
+      yield* eventually(claudeModels, (models) => models.length === 0)
+
+      release.resolve()
+      yield* eventually(claudeModels, (models) => models.length > 0)
       claude.check()
     }),
   )
@@ -722,10 +748,31 @@ describe("ClaudeAgentPlugin session hooks", () => {
 
   it.live("passes opencode's instructions to Claude, except the date and environment Claude Code writes itself", () =>
     Effect.gen(function* () {
-      yield* addPlugin(FakeIO.make({ claude: FakeClaude.make([]) }))
+      const claude = FakeClaude.make([
+        FakeClaude.expectStartup(),
+        FakeClaude.expectTurn(),
+        FakeClaude.expectInterrupt(),
+      ])
+      const registry = yield* addPlugin(FakeIO.make({ claude }))
       yield* addAgents
       const hooks = yield* PluginHooks.Service
-      const event = hookEvent((yield* newSession).id)
+      // User plugins load after the built-in provider, including hooks scoped to claude-agent.
+      yield* hooks.register("session", "context", (event) =>
+        Effect.sync(() => {
+          event.system.push(SystemPart.make("PLUGIN-PART"))
+        }),
+      )
+      yield* hooks.register(
+        "session",
+        "context",
+        (event) =>
+          Effect.sync(() => {
+            event.system.push(SystemPart.make("SCOPED-PART"))
+          }),
+        { providerID: ClaudeProvider.ID },
+      )
+      const session = yield* newSession
+      const event = hookEvent(session.id)
       event.system = [
         SystemPart.make("OPENCODE-PROMPT"),
         {
@@ -742,10 +789,30 @@ describe("ClaudeAgentPlugin session hooks", () => {
             },
           },
         },
-        SystemPart.make("PLUGIN-PART"),
       ]
       const context = yield* hooks.trigger("session", "context", event)
-      expect(context.options[ClaudeSystemPrompt.INSTRUCTIONS_OPTION]).toBe("SKILLS\n\nTEMPORARY\n\nENTRY\n\nPLUGIN-PART")
+      const aisdk = yield* AISDK.Service
+      const model = yield* aisdk.model({
+        ...Model.Info.default(ClaudeProvider.ID, haiku.id),
+        package: Provider.aisdk(ClaudeProvider.PACKAGE),
+      })
+      yield* ai
+        .stream(
+          ai.request({
+            model,
+            system: context.system,
+            prompt: "Remember the marker COPPER-OTTER. Reply only with that marker.",
+            native: context.options,
+            http: { headers: { [RequestKind.SESSION_HEADER]: session.id, [RequestKind.HEADER]: "primary" } },
+          }),
+        )
+        .pipe(Stream.runDrain, Effect.provide(AI.layer))
+      yield* registry.close()
+      claude.check()
+      const init = claude.runs[0]!.received.find((message) => message.request?.subtype === "initialize").request
+      expect(init.appendSystemPrompt).toBe(
+        ClaudeSystemPrompt.make("", "SKILLS\n\nTEMPORARY\n\nENTRY\n\nPLUGIN-PART\n\nSCOPED-PART").append,
+      )
     }),
   )
 

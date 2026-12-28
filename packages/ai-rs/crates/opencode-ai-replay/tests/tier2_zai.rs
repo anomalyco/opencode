@@ -319,22 +319,29 @@ fn zai_lowers_effort_using_selected_api_without_inventing_thinking() {
     ] {
         let std_chat = client
             .compile_request(
-                &Request::prompt(std_provider.model("glm-5.3"), "Hello").reasoning_effort(effort),
+                &Request::prompt(std_provider.model("glm-5.3"), "Hello")
+                    .provider_options(zai::ZaiChatOptions::new().reasoning_effort(effort)),
             )
             .unwrap();
         let chat = client
             .compile_request(
-                &Request::prompt(coding.model("glm-5.3"), "Hello").reasoning_effort(effort),
+                &Request::prompt(coding.model("glm-5.3"), "Hello")
+                    .provider_options(zai::ZaiChatOptions::new().reasoning_effort(effort)),
             )
             .unwrap();
         let messages = client
             .compile_request(
-                &Request::prompt(coding.messages("glm-5.3"), "Hello").reasoning_effort(effort),
+                &Request::prompt(coding.messages("glm-5.3"), "Hello").provider_options(
+                    opencode_ai::providers::anthropic::AnthropicOptions::new().effort(effort),
+                ),
             )
             .unwrap();
         let responses = client
             .compile_request(
-                &Request::prompt(coding.responses("glm-5.3"), "Hello").reasoning_effort(effort),
+                &Request::prompt(coding.responses("glm-5.3"), "Hello").provider_options(
+                    opencode_ai::providers::openai::OpenAiResponsesOptions::default()
+                        .reasoning_effort(effort),
+                ),
             )
             .unwrap();
         assert_eq!(std_chat.body["reasoning_effort"], effort);

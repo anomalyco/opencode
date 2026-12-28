@@ -2460,3 +2460,158 @@ fn media_protocol_google_images_and_sizing_edge_cases() {
         AiErrorReason::Unsupported { .. }
     ));
 }
+
+#[tokio::test]
+async fn media_caller_http_headers_override_auth_and_json_content_type() {
+    use crate::HttpOptions;
+    use crate::client::RunOptions;
+    use crate::media::multipart::MultipartForm;
+    use crate::media::protocol::{
+        call_followup, make_poll_context, resolve_exchange, submit_media_body,
+    };
+    use crate::media::{MediaBody as SharedMediaBody, execute_media_http};
+
+    // HttpOptions::merge replaces matching keys case-insensitively regardless of BTreeMap order.
+    let base = HttpOptions::default().header("authorization", "Bearer model");
+    let overlay = HttpOptions::default().header("Authorization", "Bearer req");
+    let merged = base.merge(&overlay);
+    assert_eq!(merged.headers.len(), 1);
+    assert_eq!(
+        merged.headers.get("Authorization").map(String::as_str),
+        Some("Bearer req")
+    );
+
+    let transport =
+        ScriptedTransport::new(|_, _| json_resp(200, serde_json::json!({ "ok": true })));
+    let client = Client::builder()
+        .transport(Arc::new(transport.clone()))
+        .build()
+        .unwrap();
+    let model = crate::providers::openai::OpenAi::from_env()
+        .api_key("sk-provider")
+        .base_url("https://media.example.test/v1")
+        .image("gpt-image-1");
+
+    let caller_http = HttpOptions::default()
+        .header("Authorization", "Bearer caller-media")
+        .header("Content-Type", "application/vnd.test+json");
+
+    // 1. execute_media_http (JSON + multipart)
+    execute_media_http(
+        client.executor().unwrap(),
+        &model,
+        "POST",
+        "/audio/speech",
+        Some(SharedMediaBody::json(
+            serde_json::json!({ "input": "hi" })
+                .as_object()
+                .unwrap()
+                .clone(),
+        )),
+        &[],
+        &caller_http,
+        None,
+        &RunOptions::default(),
+    )
+    .await
+    .unwrap();
+
+    let mut form = MultipartForm::new();
+    form.add_text("model", "whisper-1");
+    execute_media_http(
+        client.executor().unwrap(),
+        &model,
+        "POST",
+        "/audio/transcriptions",
+        Some(SharedMediaBody::Multipart { form }),
+        &[],
+        &caller_http,
+        None,
+        &RunOptions::default(),
+    )
+    .await
+    .unwrap();
+
+    // 2. media::protocol (submit JSON, submit multipart, follow-up GET, PollContext::credentials)
+    let exchange = resolve_exchange(
+        &model,
+        Some("https://media.example.test/v1".into()),
+        Some(&caller_http),
+        None,
+        &RunOptions::default(),
+    )
+    .unwrap();
+    submit_media_body(
+        &client,
+        &model,
+        &exchange,
+        "/images/generations",
+        &MediaBody::Json(
+            serde_json::json!({ "prompt": "hi" })
+                .as_object()
+                .unwrap()
+                .clone(),
+        ),
+    )
+    .await
+    .unwrap();
+
+    let mut form2 = MultipartForm::new();
+    form2.add_text("prompt", "edit");
+    submit_media_body(
+        &client,
+        &model,
+        &exchange,
+        "/images/edits",
+        &MediaBody::Multipart(form2),
+    )
+    .await
+    .unwrap();
+
+    call_followup(&client, &model, &exchange, "GET", "/jobs/123")
+        .await
+        .unwrap();
+
+    let poll = make_poll_context("123".into(), &model, &exchange, client.clock().clone());
+    let creds = poll
+        .credentials("https://media.example.test/v1/files/1")
+        .await
+        .unwrap();
+    assert_eq!(
+        creds.headers.get("authorization").map(String::as_str),
+        Some("Bearer caller-media")
+    );
+
+    let calls = transport.calls();
+    assert_eq!(calls.len(), 5);
+    for call in &calls {
+        assert_eq!(
+            call.headers.get("authorization").map(String::as_str),
+            Some("Bearer caller-media"),
+            "url={}",
+            call.url
+        );
+    }
+    assert_eq!(
+        calls[0].headers.get("content-type").map(String::as_str),
+        Some("application/vnd.test+json")
+    );
+    assert!(
+        calls[1]
+            .headers
+            .get("content-type")
+            .unwrap()
+            .starts_with("multipart/form-data; boundary=")
+    );
+    assert_eq!(
+        calls[2].headers.get("content-type").map(String::as_str),
+        Some("application/vnd.test+json")
+    );
+    assert!(
+        calls[3]
+            .headers
+            .get("content-type")
+            .unwrap()
+            .starts_with("multipart/form-data; boundary=")
+    );
+}

@@ -45,8 +45,9 @@ pub struct Request {
     pub cache: Option<CachePolicy>,
     /// Routing/cache affinity key sent when supported by the provider.
     pub affinity: Option<String>,
-    /// Cross-provider reasoning effort hint lowered into the target model's protocol field.
-    pub reasoning_effort: Option<ReasoningEffort>,
+    /// Portable reasoning level lowered into the target model's protocol field using its
+    /// declared `capabilities.reasoning`. Omitted uses the provider default.
+    pub reasoning: Option<ReasoningEffort>,
     /// Closed, protocol-validated per-provider options.
     pub provider_options: Option<ProviderOptions>,
     /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
@@ -55,7 +56,7 @@ pub struct Request {
     pub api_key: Option<Secret>,
     /// Whether to emit raw provider JSON frames as `StreamEvent::Raw` events.
     pub include_raw: bool,
-    /// Internal resolved option map populated from model defaults, `reasoning_effort`, and
+    /// Internal resolved option map populated from model defaults, `reasoning`, and
     /// validated `provider_options` before protocol encoding.
     pub(crate) native: NativeOptions,
     pub(crate) tool_handlers: Vec<Tool>,
@@ -90,7 +91,7 @@ impl Request {
             stop: None,
             cache: None,
             affinity: None,
-            reasoning_effort: None,
+            reasoning: None,
             provider_options: None,
             http: HttpOptions::default(),
             api_key: None,
@@ -212,9 +213,10 @@ impl Request {
         self
     }
 
-    /// Set a cross-provider reasoning effort hint (lowered to each protocol's reasoning field).
-    pub fn reasoning_effort(mut self, effort: impl Into<ReasoningEffort>) -> Self {
-        self.reasoning_effort = Some(effort.into());
+    /// Set a portable reasoning level, clamped to the model's declared capabilities and lowered
+    /// to each protocol's reasoning field. [`ReasoningEffort::Other`] passes through unclamped.
+    pub fn reasoning(mut self, reasoning: impl Into<ReasoningEffort>) -> Self {
+        self.reasoning = Some(reasoning.into());
         self
     }
 

@@ -100,20 +100,23 @@ pub fn pending_label(item: &InboxItem) -> String {
 
 /// Extracts text, optional preview, remaining counts, and file attachment count for a queued prompt.
 pub(crate) fn row_label(item: &InboxItem) -> RowLabel {
-    let text = collapse_ws(&item.text);
-    let comments = model::user_comments(&item.id);
+    let files = item.files.len() + opencode_kit::mention::user_path_attachments(&item.id).len();
+    row_label_from_parts(&item.text, &model::user_comments(&item.id), files)
+}
+
+pub(crate) fn row_label_from_parts(text: &str, comments: &[PromptComment], files: usize) -> RowLabel {
+    let text = collapse_ws(text);
     let quote_count = comments
         .iter()
         .filter(|c| matches!(c, PromptComment::Quote(_) | PromptComment::Note(_)))
         .count();
     let file_comment_count = comments.iter().filter(|c| matches!(c, PromptComment::File(_))).count();
-    let preview = if text.is_empty() { queue_preview(&comments) } else { None };
+    let preview = if text.is_empty() { queue_preview(comments) } else { None };
     let extra_quotes = quote_count.saturating_sub(usize::from(matches!(
         preview,
         Some(Preview::Quote { .. } | Preview::Note { .. })
     )));
     let extra_file_comments = file_comment_count.saturating_sub(usize::from(matches!(preview, Some(Preview::File { .. }))));
-    let files = item.files.len() + opencode_kit::mention::user_path_attachments(&item.id).len();
     RowLabel { text, preview, quotes: extra_quotes, file_comments: extra_file_comments, files, comments: comments.len() }
 }
 

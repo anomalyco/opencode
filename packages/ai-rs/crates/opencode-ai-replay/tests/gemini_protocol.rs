@@ -33,7 +33,7 @@ fn gemini_model(id: &str) -> Model {
     google::Google::from_env()
         .base_url("https://generativelanguage.test/v1beta/")
         .api_key("test")
-        .model(id)
+        .gemini(id)
 }
 
 fn sse_events(events: &[Value]) -> String {

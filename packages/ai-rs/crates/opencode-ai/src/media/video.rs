@@ -79,7 +79,7 @@ impl VideoRequest {
         }
     }
 
-    /// Submit an asynchronous job and return its provider job handle immediately.
+    /// Set the starting frame asset.
     pub fn start(mut self, asset: MediaAsset) -> Self {
         self.start = Some(asset);
         self

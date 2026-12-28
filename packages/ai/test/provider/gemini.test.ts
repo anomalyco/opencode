@@ -1016,6 +1016,28 @@ describe("Gemini route", () => {
     }),
   )
 
+  it.effect("preserves unmodeled usageMetadata fields in usage.native", () =>
+    Effect.gen(function* () {
+      const usageMetadata = {
+        promptTokenCount: 8,
+        candidatesTokenCount: 1,
+        totalTokenCount: 9,
+        promptTokensDetails: [{ modality: "TEXT", tokenCount: 8 }],
+        candidatesTokensDetails: [{ modality: "TEXT", tokenCount: 1 }],
+        serviceTier: "STANDARD",
+        trafficType: "ON_DEMAND",
+        opencode: { billing_source: "balance", list_cost: 0.0000049 },
+      }
+      const body = sseEvents({
+        candidates: [{ content: { role: "model", parts: [{ text: "ok" }] }, finishReason: "STOP" }],
+        usageMetadata,
+      })
+      const response = yield* ai.generate(request).pipe(Effect.provide(fixedResponse(body)))
+
+      expect(response.usage?.native).toEqual({ google: usageMetadata })
+    }),
+  )
+
   it.effect("parses text, reasoning, and usage stream fixtures", () =>
     Effect.gen(function* () {
       const body = sseEvents(

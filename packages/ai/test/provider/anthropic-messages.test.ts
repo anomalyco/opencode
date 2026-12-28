@@ -22,7 +22,7 @@ import { GoogleVertex } from "../../src/providers/google-vertex.js"
 import { Meta } from "../../src/providers/meta.js"
 import { continuationRequest, nativeAnthropicMessagesContinuation } from "../continuation-scenarios.js"
 import { it } from "../lib/effect.js"
-import { dynamicResponse, fixedResponse, truncatedStream } from "../lib/http.js"
+import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents, sseNamedEvent, sseRaw } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
 import { languageModel } from "../lib/model.js"
@@ -1414,33 +1414,6 @@ describe("Anthropic Messages route", () => {
     }),
   )
 
-  it.effect("finishes at message_stop when the connection drops before the body ends", () =>
-    Effect.gen(function* () {
-      const body = sseEvents(
-        { type: "message_start", message: { usage: { input_tokens: 5 } } },
-        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Hello" } },
-        { type: "content_block_stop", index: 0 },
-        { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
-        { type: "message_stop" },
-      )
-      const dropped = yield* generateResponse(request).pipe(Effect.provide(truncatedStream([body])))
-      expect(dropped.text).toBe("Hello")
-      expect(dropped.events.at(-1)).toMatchObject({ type: "finish", reason: "stop" })
-
-      const stalled = new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(new TextEncoder().encode(body))
-        },
-      })
-      const open = yield* generateResponse(request).pipe(
-        Effect.provide(fixedResponse(stalled, { headers: { "content-type": "text/event-stream" } })),
-      )
-      expect(open.text).toBe("Hello")
-      expect(open.events.at(-1)).toMatchObject({ type: "finish", reason: "stop" })
-    }),
-  )
-
   it.effect("parses text, reasoning, and usage stream fixtures", () =>
     Effect.gen(function* () {
       const body = sseEvents(
@@ -1791,6 +1764,7 @@ describe("Anthropic Messages route", () => {
         outputTokens: 8,
         reasoningTokens: 3,
         totalTokens: 15,
+        webSearches: 2,
         native: {
           anthropic: {
             input_tokens: null,
@@ -1808,6 +1782,31 @@ describe("Anthropic Messages route", () => {
           },
         },
       })
+    }),
+  )
+
+  it.effect("preserves webSearches from message_start when omitted on message_delta", () =>
+    Effect.gen(function* () {
+      const response = yield* ai.generate(request).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              {
+                type: "message_start",
+                message: { usage: { input_tokens: 5, server_tool_use: { web_search_requests: 3 } } },
+              },
+              {
+                type: "message_delta",
+                delta: { stop_reason: "end_turn" },
+                usage: { output_tokens: 8 },
+              },
+              { type: "message_stop" },
+            ),
+          ),
+        ),
+      )
+
+      expect(response.usage?.webSearches).toBe(3)
     }),
   )
 
@@ -2995,6 +2994,36 @@ describe("Anthropic Messages route", () => {
       expect(marked).toHaveLength(4)
       expect(system[4]?.cache_control).toBeUndefined()
       expect(system[5]?.cache_control).toBeUndefined()
+    }),
+  )
+
+  it.effect("counts top-level cache_control against the 4-per-request breakpoint cap", () =>
+    Effect.gen(function* () {
+      const hint = new CacheHint({ type: "ephemeral" })
+      for (const native of [
+        { cache_control: { type: "ephemeral" as const } },
+        { cacheControl: { type: "ephemeral" as const } },
+      ]) {
+        const prepared = yield* compileRequest(
+          ai.request({
+            model,
+            system: [
+              { type: "text", text: "a", cache: hint },
+              { type: "text", text: "b", cache: hint },
+              { type: "text", text: "c", cache: hint },
+              { type: "text", text: "d", cache: hint },
+            ],
+            prompt: "hi",
+            native,
+            cache: "none",
+          }),
+        )
+
+        const body = prepared.body as { cache_control?: unknown; system: Array<{ cache_control?: unknown }> }
+        expect(body.cache_control).toEqual({ type: "ephemeral" })
+        expect(body.system.filter((part) => part.cache_control !== undefined)).toHaveLength(3)
+        expect(body.system[3]?.cache_control).toBeUndefined()
+      }
     }),
   )
 

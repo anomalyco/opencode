@@ -209,6 +209,13 @@ describe("pretty signature rendering", () => {
     )
   })
 
+  test("keeps properties beside an anyOf or oneOf of required-only members", () => {
+    const properties = { id: { type: "string" }, name: { type: "string" } } satisfies JsonSchema["properties"]
+    const members = [{ required: ["id"] }, { required: ["name"] }]
+    expect(jsonSchemaToTypeScript({ type: "object", properties, anyOf: members })).toBe("{ id?: string; name?: string }")
+    expect(jsonSchemaToTypeScript({ type: "object", properties, oneOf: members })).toBe("{ id?: string; name?: string }")
+  })
+
   test("does not apply additional property metadata to named properties", () => {
     expect(
       jsonSchemaToTypeScript(

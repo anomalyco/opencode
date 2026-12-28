@@ -542,7 +542,9 @@ fn header_actions_ctx(s: &App, reserve_side: bool, inset_end: f32, has_status: b
         has_status,
         has_find,
         plugins::version(s),
-        crate::plugin_host::header_surfaces_version(s),
+        // Key on registered `session.header` slots rather than `header_surfaces_version` so live
+        // slot updates re-render in place without resetting a settled `HeaderFit` back to `Full`.
+        plugins::header_slots_hash(s),
     )
         .hash(&mut h);
     h.finish().max(1)

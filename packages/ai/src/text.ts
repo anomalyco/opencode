@@ -30,6 +30,7 @@ import {
   type NativeOptionsOf,
   type GenerationOptionsFields,
   type LLMRequest,
+  type ReasoningLevel,
   type ToolEntry,
   type ToolEntryInput,
   withPartial,
@@ -124,6 +125,8 @@ interface TextRequestFields<
   readonly tools?: Tools
   /** A mode, or `{ type: "tool", name }` to force one of `tools`. A string is always a mode. */
   readonly toolChoice?: Choice & CheckedChoice<NoInfer<Choice>, NoInfer<Tools>>
+  /** Portable reasoning level, clamped to the model's declared capabilities and lowered to its protocol's `native` field. */
+  readonly reasoning?: ReasoningLevel
   readonly cache?: CachePolicy
   /** Stable cache affinity for protocols that support provider-managed prompt caching. */
   readonly affinity?: string
@@ -399,6 +402,7 @@ export const request = <
     tools,
     toolChoice: input.toolChoice === undefined ? undefined : toolChoice(input.toolChoice),
     ...mergeGeneration(input),
+    reasoning: input.reasoning,
     native: input.native,
     http: input.http,
     apiKey: input.apiKey,

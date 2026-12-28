@@ -16,12 +16,13 @@ use crate::api::{Api, LanguageProtocol};
 use crate::classify::{ProviderFailureInput, classify_provider_failure, reported_code};
 use crate::error::{AiError, AiErrorReason, HttpContext, ProviderProblem, Result};
 use crate::protocols::anthropic_messages::{
-    THINKING_BINDING_BETA, THINKING_TITLES_BETA, claude_version, supports_thinking_block_binding,
+    THINKING_BINDING_BETA, THINKING_TITLES_BETA, THINKING_UPDATES_BETA, claude_version,
+    supports_thinking_block_binding,
 };
-use crate::protocols::prepare::{fit_thinking_budget, wrap_system_update};
+use crate::protocols::prepare::wrap_system_update;
 use crate::protocols::shared::{
-    can_finalize_tools, flatten_tools, json_number_f64, sanitize_tool_name, sum_tokens,
-    tool_call_from_json_text, total_tokens,
+    can_finalize_tools, encode_uri_component, fit_thinking_budget, flatten_tools, json_number_f64,
+    sum_tokens, tool_call_from_json_text, total_tokens,
 };
 use crate::schema::events::{
     EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
@@ -45,7 +46,7 @@ use crate::transport::aws_eventstream::{
 };
 
 const ADAPTER: &str = "bedrock-converse";
-const MIN_THINKING_BUDGET: u64 = 1_024;
+const MIN_THINKING_BUDGET: i64 = 1_024;
 const BEDROCK_BREAKPOINT_CAP: usize = 4;
 
 const NATIVE_KEYS: &[&str] = &[
@@ -398,27 +399,6 @@ impl LanguageProtocol for BedrockConverseProtocol {
     }
 }
 
-/// Match JavaScript `encodeURIComponent` for path segments (e.g. `:` -> `%3A`).
-pub fn encode_uri_component(input: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut out = String::with_capacity(input.len());
-    for &b in input.as_bytes() {
-        let keep = b.is_ascii_alphanumeric()
-            || matches!(
-                b,
-                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
-            );
-        if keep {
-            out.push(b as char);
-        } else {
-            out.push('%');
-            out.push(HEX[(b >> 4) as usize] as char);
-            out.push(HEX[(b & 0x0F) as usize] as char);
-        }
-    }
-    out
-}
-
 // =============================================================================
 // Claude Version & Thinking Binding
 // =============================================================================
@@ -743,7 +723,6 @@ fn decode_bedrock_options(native: &Map<String, Value>) -> Result<BedrockConverse
 
 fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
     let definitions = flatten_tools(&request.tools);
-    let declared_tools: HashSet<String> = definitions.iter().map(|t| t.name.clone()).collect();
 
     // Parse only the typed Bedrock keys from request.native without cloning unknown passthrough keys.
     let options = decode_bedrock_options(&request.native)?;
@@ -765,12 +744,14 @@ fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
         Some(BedrockThinking::Enabled { budget_tokens }) => {
             let mut m = Map::new();
             m.insert("type".into(), Value::String("enabled".into()));
-            m.insert(
-                "budget_tokens".into(),
-                Value::Number(
-                    fit_thinking_budget(*budget_tokens, max_tokens, MIN_THINKING_BUDGET).into(),
-                ),
-            );
+            let fitted = max_tokens.map_or(*budget_tokens, |max| {
+                fit_thinking_budget(
+                    i64::try_from(*budget_tokens).unwrap_or(i64::MAX),
+                    Some(max),
+                    MIN_THINKING_BUDGET,
+                ) as u64
+            });
+            m.insert("budget_tokens".into(), Value::Number(fitted.into()));
             Some(m)
         }
         Some(BedrockThinking::Adaptive { display }) => {
@@ -829,8 +810,10 @@ fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
         if t.contains_key("block_binding") {
             betas.push(Value::String(THINKING_BINDING_BETA.to_owned()));
         }
-        if t.get("display").and_then(Value::as_str) == Some("titles") {
-            betas.push(Value::String(THINKING_TITLES_BETA.to_owned()));
+        match t.get("display").and_then(Value::as_str) {
+            Some("titles") => betas.push(Value::String(THINKING_TITLES_BETA.to_owned())),
+            Some("updates") => betas.push(Value::String(THINKING_UPDATES_BETA.to_owned())),
+            _ => {}
         }
     }
     if let Some(t) = thinking {
@@ -866,12 +849,7 @@ fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
     };
 
     let system = lower_system(&mut breakpoints, &request.system);
-    let messages = lower_messages(
-        request,
-        &request.messages,
-        &declared_tools,
-        &mut breakpoints,
-    )?;
+    let messages = lower_messages(request, &request.messages, &mut breakpoints)?;
 
     let inference_config = build_inference_config(request, max_tokens);
 
@@ -1039,17 +1017,13 @@ fn remove_empty_tool_input_keys(input: &Value) -> Value {
     }
 }
 
-fn lower_tool_call(
-    call: &ToolCallPart,
-    declared: &HashSet<String>,
-    mistral: &mut Option<MistralIdNormalizer>,
-) -> Value {
+fn lower_tool_call(call: &ToolCallPart, mistral: &mut Option<MistralIdNormalizer>) -> Value {
     let tool_use_id = match mistral {
         Some(norm) => norm.normalize(&call.id),
         None => call.id.clone(),
     };
-    let clean_name = sanitize_tool_name(&call.name, call.namespace.as_deref(), declared);
-    let truncated_name: String = clean_name.chars().take(64).collect();
+    // Converse rejects replayed names over 64 characters; flatten_request already fixed invalid characters.
+    let truncated_name: String = call.name.chars().take(64).collect();
     json!({
         "toolUse": {
             "toolUseId": tool_use_id,
@@ -1149,7 +1123,6 @@ fn push_user_blocks(messages: &mut Vec<Value>, blocks: Vec<Value>) {
 fn lower_messages(
     request: &Request,
     normalized: &[Message],
-    declared_tools: &HashSet<String>,
     breakpoints: &mut BedrockBreakpoints,
 ) -> Result<Vec<Value>> {
     let mut messages: Vec<Value> = Vec::new();
@@ -1249,7 +1222,7 @@ fn lower_messages(
                             }
                         }
                         AssistantContentPart::ToolCall(tc) => {
-                            content.push(lower_tool_call(tc, declared_tools, &mut mistral));
+                            content.push(lower_tool_call(tc, &mut mistral));
                             if let Some(cp) = breakpoints.block(tc.cache.as_ref()) {
                                 content.push(cp);
                             }

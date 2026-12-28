@@ -230,6 +230,12 @@ pub(crate) trait LanguageProtocol: Send + Sync + 'static {
         false
     }
 
+    /// Whether this protocol sends tool namespaces natively; otherwise requests are flattened
+    /// before [`Self::encode_request`].
+    fn supports_namespaces(&self) -> bool {
+        false
+    }
+
     /// Mid-conversation tool update kinds this protocol can emit in place.
     fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
         &[]
@@ -275,23 +281,13 @@ pub(crate) trait LanguageProtocol: Send + Sync + 'static {
             let response = executor
                 .execute(compiled.http_request, timeouts, &options.middlewares)
                 .await?;
-            let http_ctx = response_http_context(&response);
+            let http_ctx = response.http_context();
             Ok(guard_http_stream(
                 request,
                 self.decode_stream(request, response),
                 http_ctx,
             ))
         })
-    }
-}
-
-/// Build an [`HttpContext`](crate::error::HttpContext) from an [`ExecutedResponse`] regardless of
-/// which optional modality features are enabled.
-pub(crate) fn response_http_context(response: &ExecutedResponse) -> crate::error::HttpContext {
-    crate::error::HttpContext {
-        url: response.url.clone(),
-        status: response.status,
-        headers: response.headers.clone(),
     }
 }
 
@@ -705,7 +701,10 @@ impl fmt::Debug for Api {
         f.debug_struct("Api")
             .field("name", &self.name)
             .field("kind", &self.kind)
-            .field("base_url", &self.overrides.base_url)
+            .field(
+                "base_url",
+                &crate::secret::RedactedOptUrl(self.overrides.base_url.as_deref()),
+            )
             .finish()
     }
 }
