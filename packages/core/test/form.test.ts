@@ -18,6 +18,20 @@ const input = {
   fields: [{ key: "name", type: "string", required: true }],
 } satisfies Form.CreateInput
 
+const first = { id: "r1", cells: { path: "a.ts", lines: 3 } }
+const second = { id: "r2", cells: { path: "b.ts", lines: 5, note: "old" } }
+const table = {
+  key: "files",
+  type: "table",
+  columns: [
+    { key: "path", type: "string", readOnly: true },
+    { key: "lines", type: "integer", required: true, minimum: 1 },
+    { key: "note", type: "string" },
+    { key: "owner", type: "string", required: true, readOnly: true },
+  ],
+  rows: [first, second],
+} satisfies Form.TableField
+
 describe("Form", () => {
   it.effect("validates absolute URI formats without restricting schemes", () =>
     Effect.sync(() => {
@@ -352,6 +366,164 @@ describe("Form", () => {
       yield* unsubscribe
       yield* service.reply({ id: formID, answer: { name: "Ava" } })
       expect(yield* service.state(formID)).toEqual({ status: "answered", answer: { name: "Ava" } })
+    }),
+  )
+
+  it.effect("accepts a read-only field only when it is omitted or unchanged", () =>
+    Effect.sync(() => {
+      const fields = [
+        { key: "repo", type: "string", required: true, readOnly: true, default: "opencode" },
+        { key: "labels", type: "multiselect", readOnly: true, options: [], custom: true, default: ["a", "b"] },
+        { key: "unset", type: "number", readOnly: true },
+      ] satisfies ReadonlyArray<Form.Field>
+
+      expect(Form.validateAnswer(fields, {})).toBeUndefined()
+      expect(Form.validateAnswer(fields, { repo: "opencode", labels: ["a", "b"] })).toBeUndefined()
+      expect(Form.validateAnswer(fields, { repo: "other" })).toBe("Read-only form field cannot be modified: repo")
+      expect(Form.validateAnswer(fields, { labels: ["a"] })).toBe("Read-only form field cannot be modified: labels")
+      expect(Form.validateAnswer(fields, { unset: 1 })).toBe("Read-only form field cannot be modified: unset")
+    }),
+  )
+
+  it.effect("accepts a read-only table only when it is omitted or unchanged", () =>
+    Effect.sync(() => {
+      const fields = [{ ...table, required: true, removable: true, readOnly: true }] satisfies ReadonlyArray<Form.Field>
+      const error = "Read-only form field cannot be modified: files"
+
+      expect(Form.validateAnswer(fields, {})).toBeUndefined()
+      expect(Form.validateAnswer(fields, { files: structuredClone(table.rows) })).toBeUndefined()
+      expect(Form.validateAnswer(fields, { files: [first] })).toBe(error)
+      expect(Form.validateAnswer(fields, { files: [{ ...first, cells: { ...first.cells, lines: 4 } }, second] })).toBe(
+        error,
+      )
+    }),
+  )
+
+  it.effect("limits which table rows an answer may keep", () =>
+    Effect.sync(() => {
+      const fixed = [table] satisfies ReadonlyArray<Form.Field>
+      const removable = [{ ...table, removable: true }] satisfies ReadonlyArray<Form.Field>
+
+      expect(Form.validateAnswer(fixed, { files: [first, second] })).toBeUndefined()
+      expect(Form.validateAnswer(fixed, { files: [first] })).toBe("Form table row cannot be removed: files -> r2")
+      expect(Form.validateAnswer(removable, { files: [second] })).toBeUndefined()
+      expect(Form.validateAnswer(removable, { files: [] })).toBeUndefined()
+      expect(Form.validateAnswer([{ ...table, removable: true, required: true }], { files: [] })).toBe(
+        "Missing required form field: files",
+      )
+      expect(Form.validateAnswer(removable, { files: [first, { ...first, id: "r3" }] })).toBe(
+        "Unknown form table row: files -> r3",
+      )
+      expect(Form.validateAnswer(removable, { files: [first, first] })).toBe("Duplicate form table row: files -> r1")
+      expect(Form.validateAnswer(removable, { files: ["r1"] })).toBe("Expected table rows for form field: files")
+      expect(Form.validateAnswer(removable, { files: "r1" })).toBe("Expected table rows for form field: files")
+      expect(Form.validateAnswer([{ ...table, required: true }], {})).toBe("Missing required form field: files")
+    }),
+  )
+
+  it.effect("validates each cell of a kept table row by its column", () =>
+    Effect.sync(() => {
+      const edit = (cells: Form.TableRow["cells"]) =>
+        Form.validateAnswer([table], { files: [first, { id: "r2", cells }] })
+
+      expect(edit({ path: "b.ts", lines: 7, note: "new" })).toBeUndefined()
+      // `note` is optional and may be cleared; `lines` may not.
+      expect(edit({ path: "b.ts", lines: 7 })).toBeUndefined()
+      expect(edit({ path: "b.ts" })).toBe("Missing required form field: files.lines")
+      expect(edit({ path: "b.ts", lines: 0 })).toBe("Form field is too small: files.lines")
+      expect(edit({ path: "b.ts", lines: "7" })).toBe("Expected number for form field: files.lines")
+      expect(edit({ path: "b.ts", lines: 7, extra: true })).toBe("Unknown form table column: files.extra")
+      expect(edit({ path: "c.ts", lines: 7 })).toBe("Read-only form field cannot be modified: files.path")
+      expect(edit({ lines: 7 })).toBe("Read-only form field cannot be modified: files.path")
+      // `owner` is read-only and was proposed empty, so it stays empty even though it is required.
+      expect(edit({ path: "b.ts", lines: 7, owner: "ava" })).toBe(
+        "Read-only form field cannot be modified: files.owner",
+      )
+    }),
+  )
+
+  it.effect("rejects invalid table definitions at creation", () =>
+    Effect.gen(function* () {
+      const service = yield* Form.Service
+      const message = (...fields: Form.Fields) =>
+        service.create({ sessionID: "global", title: "Invalid table", fields }).pipe(
+          Effect.flip,
+          Effect.map((error) => error.message),
+        )
+      const path = { key: "path", type: "string" } satisfies Form.TableColumn
+
+      expect(yield* message({ ...table, columns: [path, path], rows: [] })).toBe(
+        "Duplicate form table column: files.path",
+      )
+      expect(
+        yield* message({
+          ...table,
+          columns: [path, { key: "note", type: "string", when: [{ key: "path", op: "eq", value: "a.ts" }] }],
+          rows: [],
+        }),
+      ).toBe("Form table column cannot have a condition: files.note")
+      expect(yield* message({ ...table, rows: [first, first] })).toBe("Duplicate form table row: files -> r1")
+      expect(yield* message({ ...table, rows: [{ id: "r1", cells: { extra: 1 } }] })).toBe(
+        "Unknown form table column: files.extra",
+      )
+      expect(yield* message({ ...table, rows: [{ id: "r1", cells: { lines: 0.5 } }] })).toBe(
+        "Expected integer for form field: files.lines",
+      )
+      expect(
+        yield* message(table, { key: "why", type: "string", when: [{ key: "files", op: "eq", value: "r1" }] }),
+      ).toBe("Form field condition cannot reference a table: why -> files")
+    }),
+  )
+
+  it.effect("settles a table form with the edited rows", () =>
+    Effect.gen(function* () {
+      const service = yield* Form.Service
+      const created = yield* service.create({
+        sessionID: "global",
+        title: "Review files",
+        fields: [{ ...table, removable: true }],
+      })
+      const answer = { files: [{ id: "r2", cells: { path: "b.ts", lines: 9 } }] }
+
+      yield* service.reply({ id: created.id, answer })
+      expect(yield* service.state(created.id)).toEqual({ status: "answered", answer })
+    }),
+  )
+
+  it.effect("waits for a pending form and returns a settled one at once", () =>
+    Effect.gen(function* () {
+      const service = yield* Form.Service
+      yield* service.create(input)
+      const waiting = yield* service.wait(formID).pipe(Effect.forkChild({ startImmediately: true }))
+      expect(waiting.pollUnsafe()).toBeUndefined()
+
+      yield* service.reply({ id: formID, answer: { name: "Ava" } })
+
+      const answered = { status: "answered", answer: { name: "Ava" } } as const
+      expect(yield* Fiber.join(waiting)).toEqual(answered)
+      expect(yield* service.wait(formID)).toEqual(answered)
+    }),
+  )
+
+  it.effect("keeps a form pending when its wait is interrupted", () =>
+    Effect.gen(function* () {
+      const service = yield* Form.Service
+      yield* service.create(input)
+      const waiting = yield* service.wait(formID).pipe(Effect.forkChild({ startImmediately: true }))
+
+      yield* Fiber.interrupt(waiting)
+      expect(yield* service.state(formID)).toEqual({ status: "pending" })
+
+      const attached = yield* service.wait(formID).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* service.cancel(formID)
+      expect(yield* Fiber.join(attached)).toEqual({ status: "cancelled" })
+    }),
+  )
+
+  it.effect("fails to wait for an unknown form", () =>
+    Effect.gen(function* () {
+      const service = yield* Form.Service
+      expect(yield* service.wait(formID).pipe(Effect.flip)).toEqual(new Form.NotFoundError({ id: formID }))
     }),
   )
 })

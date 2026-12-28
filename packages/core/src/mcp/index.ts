@@ -884,7 +884,10 @@ export const layer = (options?: Options) =>
                     content: Object.fromEntries(
                       Object.entries(state.answer).map(
                         ([key, value]): [string, NonNullable<McpClient.ElicitationResult["content"]>[string]] =>
-                          typeof value === "object" ? [key, Array.from(value)] : [key, value],
+                          // Elicitation schemas have no tables, so an array answer is always a selection.
+                          typeof value === "object"
+                            ? [key, value.filter((item) => typeof item === "string")]
+                            : [key, value],
                       ),
                     ),
                   }

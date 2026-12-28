@@ -29,6 +29,7 @@ import {
   formLabel,
   formRows,
   formSelected,
+  formSelections,
   formSetMultiselectCustom,
   formTextual,
   formToggleMultiselect,
@@ -45,12 +46,15 @@ function truncate(label: string, max: number) {
 
 // Ignores differences the editors make on their own: selection order, line endings, and an empty text read as no answer.
 function sameValue(before: FormValue | undefined, after: FormValue | undefined) {
-  if (Array.isArray(before) && Array.isArray(after))
+  if (Array.isArray(before) && Array.isArray(after)) {
+    const previous = formSelections(before)
+    const next = formSelections(after)
     return (
-      before.length === after.length &&
-      before.every((item) => after.includes(item)) &&
-      after.every((item) => before.includes(item))
+      previous.length === next.length &&
+      previous.every((item) => next.includes(item)) &&
+      next.every((item) => previous.includes(item))
     )
+  }
   if (before === "") return after === "" || after === undefined
   if (typeof before === "string" && typeof after === "string")
     return before.replace(/\r\n?/g, "\n") === after.replace(/\r\n?/g, "\n")
@@ -150,8 +154,10 @@ export function FormView(props: {
   })
   const fields = createMemo(() => {
     const answers: Record<string, FormValue | undefined> = {}
-    return props.fields.filter((field) => {
+    return props.fields.filter((field): field is Exclude<FormField, { type: "table" }> => {
       if (field.type === "external") return true
+      // Tables have no editor here yet, so they are left out of the answer.
+      if (field.type === "table") return false
       const active = (field.when ?? []).every((when) => {
         const value = answers[when.key]
         if (value === undefined) return false
@@ -192,7 +198,7 @@ export function FormView(props: {
     const value = store.answers[item.key]
     if (value === undefined) return false
     if (item.type === "external") return value === true
-    return formValidateValue(item, value) === undefined
+    return isFormAnswerField(item) && formValidateValue(item, value) === undefined
   }
   const answered = createMemo(() => fields().filter(completed).length)
   const field = createMemo(() => fields()[store.tab])
@@ -219,7 +225,7 @@ export function FormView(props: {
     const known = new Set(configured.map((row) => row.value))
     return [
       ...configured,
-      ...value
+      ...formSelections(value)
         .filter((item) => !known.has(item) && item !== store.custom[current.key])
         .map((item) => ({ value: item, label: item, description: undefined })),
     ]
@@ -256,7 +262,7 @@ export function FormView(props: {
     const value = input()
     if (!value) return false
     const answer = store.answers[answerField()?.key ?? ""]
-    if (Array.isArray(answer)) return answer.includes(value)
+    if (Array.isArray(answer)) return formSelections(answer).includes(value)
     return answer === value
   })
   const customChecked = createMemo(() => customPicked() || (multi() && other() && store.editing))
@@ -996,7 +1002,7 @@ export function FormView(props: {
                     const active = () => i() === store.selected
                     const picked = () => {
                       const value = store.answers[answerField()?.key ?? ""]
-                      if (Array.isArray(value)) return value.includes(String(row.value))
+                      if (Array.isArray(value)) return formSelections(value).includes(String(row.value))
                       return value === row.value
                     }
                     return (

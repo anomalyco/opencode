@@ -60,7 +60,8 @@ pub fn requested_schema(form: &Value, capabilities: &Capabilities) -> Option<Val
         return None;
     }
     if fields.iter().any(|field| {
-        kind_of(field) == "external" || field.get("when").and_then(Value::as_array).is_some_and(|when| !when.is_empty())
+        matches!(kind_of(field), "external" | "table")
+            || field.get("when").and_then(Value::as_array).is_some_and(|when| !when.is_empty())
     }) {
         return None;
     }

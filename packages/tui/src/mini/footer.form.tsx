@@ -19,6 +19,7 @@ import {
   formPlaceholder,
   formReply,
   formRows,
+  formSelections,
   formSetError,
   formSetExternalReady,
   formSetDraft,
@@ -31,6 +32,7 @@ import {
   formUnsupported,
   formValidate,
   formValidateValue,
+  isFormAnswerField,
 } from "./form.shared"
 import type { FormBodyState } from "./form.shared"
 import type { RunFooterTheme } from "./theme"
@@ -203,7 +205,7 @@ export function RunFormBody(props: {
         setState((previous) => formSetError(previous, `Acknowledge ${formLabel(field)}`))
         return
       }
-    } else if (field) {
+    } else if (field && isFormAnswerField(field)) {
       const invalid = formValidateValue(field, state().answers[field.key])
       if (invalid) {
         setState((previous) => formSetError(previous, invalid))
@@ -419,7 +421,9 @@ export function RunFormBody(props: {
                         const field = current()
                         if (!field) return false
                         const value = state().answers[field.key]
-                        return Array.isArray(value) ? value.includes(String(row.value)) : value === row.value
+                        return Array.isArray(value)
+                          ? formSelections(value).includes(String(row.value))
+                          : value === row.value
                       }
                       const ordinal = () => (props.mono ? `${active() ? ">" : " "}${index() + 1}.` : `${index() + 1}.`)
                       const inline = () =>
@@ -533,7 +537,8 @@ export function RunFormBody(props: {
                       ? state().answers[field.key] === true
                         ? "acknowledged"
                         : "required"
-                      : formDisplay(field, state().answers[field.key]) || "(not answered)"}
+                      : (isFormAnswerField(field) && formDisplay(field, state().answers[field.key])) ||
+                        "(not answered)"}
                   </text>
                 )}
               </For>

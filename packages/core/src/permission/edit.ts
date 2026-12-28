@@ -131,7 +131,8 @@ function mapField(key: string, property: unknown, value: unknown, required: bool
 function answered(field: Form.Field, answer: Form.Answer) {
   if (!Object.hasOwn(answer, field.key)) return
   const value = answer[field.key]
-  if (value === "" && field.type !== "external" && !field.required && field.default !== "") return
+  if (value === "" && field.type !== "external" && field.type !== "table" && !field.required && field.default !== "")
+    return
   return value
 }
 
@@ -156,7 +157,8 @@ export function changed(
   return Object.fromEntries(
     fields.flatMap((field) => {
       const value = answered(field, answer)
-      if (field.type === "external" || Equal.equals(field.default, value)) return []
+      if (field.type === "external") return []
+      if (Equal.equals(field.type === "table" ? field.rows : field.default, value)) return []
       return [[field.key, value ?? null] as const]
     }),
   )

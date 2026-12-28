@@ -6,15 +6,17 @@ import {
   formLabel,
   formRows,
   formSelected,
+  formSelections,
   formSetMultiselectCustom,
   formTextual,
   formToggleMultiselect,
   formValidateValue,
+  isFormAnswerField,
 } from "../util/form"
 import type { FormAnswerField } from "../util/form"
 import type { FormReply, MiniFormRequest } from "./types"
 
-export { formCustom, formLabel, formRows, formTextual, formValidateValue }
+export { formCustom, formLabel, formRows, formSelections, formTextual, formValidateValue, isFormAnswerField }
 
 export type FormBodyState = {
   formID: string
@@ -114,7 +116,7 @@ export function formSetExternalReady(state: FormBodyState, key: string): FormBod
 }
 
 export function formInput(state: FormBodyState, field: FormField | undefined) {
-  if (!field || field.type === "external") return ""
+  if (!field || !isFormAnswerField(field)) return ""
   return state.custom[field.key] ?? formDisplay(field, state.answers[field.key])
 }
 
@@ -131,6 +133,7 @@ export function formValidate(form: FormInfo, state: FormBodyState): string | und
       if (state.answers[field.key] !== true) return `Acknowledge ${formLabel(field)}`
       continue
     }
+    if (!isFormAnswerField(field)) continue
     const invalid = formValidateValue(field, state.answers[field.key])
     if (invalid) return `${formLabel(field)}: ${invalid}`
   }
@@ -188,7 +191,7 @@ export function formPick(state: FormBodyState, form: FormInfo): FormBodyState {
 
 export function formCommitInput(state: FormBodyState, form: FormInfo, text: string): FormBodyState {
   const field = formCurrent(form, state)
-  if (!field || field.type === "external" || field.type === "boolean") return state
+  if (!field || !isFormAnswerField(field) || field.type === "boolean") return state
   const input = text.trim()
   const value = !input ? undefined : field.type === "number" || field.type === "integer" ? Number(input) : input
   if (field.type === "multiselect") {

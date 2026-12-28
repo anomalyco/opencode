@@ -47,6 +47,9 @@ const FieldBase = {
   hidden: Schema.Boolean.pipe(optional).annotate({
     description: "Skip the interactive authentication prompt and use the default unless an answer is supplied",
   }),
+  readOnly: Schema.Boolean.pipe(optional).annotate({
+    description: "Show the proposed value without letting it change; an answer may omit it or repeat it unchanged",
+  }),
   when: Schema.Array(When).pipe(optional),
 }
 
@@ -109,6 +112,37 @@ export const ExternalField = Schema.Struct({
 }).annotate({ identifier: "Form.ExternalField" })
 export interface ExternalField extends Schema.Schema.Type<typeof ExternalField> {}
 
+export const TableColumn = Schema.Union([StringField, NumberField, IntegerField, BooleanField]).pipe(
+  Schema.toTaggedUnion("type"),
+  Schema.annotate({ identifier: "Form.TableColumn" }),
+)
+export type TableColumn = typeof TableColumn.Type
+
+export const TableCellValue = Schema.Union([Schema.String, Schema.Number, Schema.Boolean]).annotate({
+  identifier: "Form.TableCellValue",
+})
+export type TableCellValue = typeof TableCellValue.Type
+
+// `id` identifies the row across an answer, so kept rows can be matched to the proposed ones.
+// `cells` is keyed by column key; a missing key is an empty cell.
+export const TableRow = Schema.Struct({
+  id: Schema.String,
+  cells: Schema.Record(Schema.String, TableCellValue),
+}).annotate({ identifier: "Form.TableRow" })
+export interface TableRow extends Schema.Schema.Type<typeof TableRow> {}
+
+// `rows` are the proposed rows. An answer may edit cells of columns that are not read-only and,
+// when `removable`, leave rows out. It never adds rows. Columns cannot carry `when`, and no
+// condition can reference a table.
+export const TableField = Schema.Struct({
+  ...FieldBase,
+  type: Schema.Literal("table"),
+  columns: Schema.NonEmptyArray(TableColumn),
+  rows: Schema.Array(TableRow),
+  removable: Schema.Boolean.pipe(optional),
+}).annotate({ identifier: "Form.TableField" })
+export interface TableField extends Schema.Schema.Type<typeof TableField> {}
+
 export const Field = Schema.Union([
   StringField,
   NumberField,
@@ -116,8 +150,16 @@ export const Field = Schema.Union([
   BooleanField,
   MultiselectField,
   ExternalField,
+  TableField,
 ]).pipe(Schema.toTaggedUnion("type"), Schema.annotate({ identifier: "Form.Field" }))
-export type Field = StringField | NumberField | IntegerField | BooleanField | MultiselectField | ExternalField
+export type Field =
+  | StringField
+  | NumberField
+  | IntegerField
+  | BooleanField
+  | MultiselectField
+  | ExternalField
+  | TableField
 
 export const Fields = Schema.NonEmptyArray(Field).annotate({ identifier: "Form.Fields" })
 export type Fields = typeof Fields.Type
@@ -139,11 +181,13 @@ export const Info = Schema.Struct({
 }).annotate({ identifier: "Form.Info" })
 export interface Info extends Schema.Schema.Type<typeof Info> {}
 
-export const Value = Schema.Union([Schema.String, Schema.Number, Schema.Boolean, Schema.Array(Schema.String)]).annotate(
-  {
-    identifier: "Form.Value",
-  },
-)
+export const Value = Schema.Union([
+  Schema.String,
+  Schema.Number,
+  Schema.Boolean,
+  Schema.Array(Schema.String),
+  Schema.Array(TableRow),
+]).annotate({ identifier: "Form.Value" })
 export type Value = typeof Value.Type
 
 export const Answer = Schema.Record(Schema.String, Value).annotate({ identifier: "Form.Answer" })

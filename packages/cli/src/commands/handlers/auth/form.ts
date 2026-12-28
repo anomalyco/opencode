@@ -1,13 +1,16 @@
 import { confirm, log, multiselect, password, select, text, type Option } from "@clack/prompts"
 import { Effect, Schema } from "effect"
-import { Form } from "@opencode/schema/form"
-import { formValidateValue } from "@opencode/tui/util/form"
+import { formSelections, formValidateValue } from "@opencode/tui/util/form"
 import type { FormAnswer, FormField, FormFields } from "@opencode/client"
 import { openUrl, prompt, requireInteractive } from "../../../ui/prompt"
 
+type PromptField = Exclude<FormField, { type: "table" }>
+
 const skip = Symbol("skip")
 const custom = Symbol("custom")
-const decodeAnswer = Schema.decodeUnknownOption(Schema.fromJsonString(Form.Value))
+const decodeAnswer = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Union([Schema.String, Schema.Number, Schema.Boolean, Schema.Array(Schema.String)])),
+)
 
 export const answerForm = Effect.fn("cli.auth.form")(function* (
   fields: FormFields | undefined,
@@ -32,6 +35,13 @@ export const answerForm = Effect.fn("cli.auth.form")(function* (
       }
       continue
     }
+    // Tables have no prompt here, so one is left out of the answer unless it needs one.
+    if (field.type === "table") {
+      if (supplied.has(field.key) || (field.required && !field.readOnly)) {
+        return yield* Effect.fail(new Error(`${field.key}: Table fields are not supported here`))
+      }
+      continue
+    }
     const provided = supplied.get(field.key)
     const value =
       provided !== undefined
@@ -48,7 +58,7 @@ export const answerForm = Effect.fn("cli.auth.form")(function* (
   return answer
 })
 
-const suppliedAnswer = Effect.fn("cli.auth.form.answer")(function* (field: FormField, input: string) {
+const suppliedAnswer = Effect.fn("cli.auth.form.answer")(function* (field: PromptField, input: string) {
   if (field.type === "external") {
     return yield* Effect.fail(new Error(`External form field requires interactive confirmation: ${field.key}`))
   }
@@ -65,7 +75,7 @@ export const secret = Effect.fn("cli.auth.secret")(function* (message: string) {
   return yield* prompt<string>(() => password({ message, validate: (value) => (!value ? "Required" : undefined) }))
 })
 
-const answerField = Effect.fn("cli.auth.form.field")(function* (field: FormField) {
+const answerField = Effect.fn("cli.auth.form.field")(function* (field: PromptField) {
   yield* requireInteractive("Authentication form input requires an interactive terminal")
   const message = field.title ?? field.key
   if (field.description) log.info(field.description)
@@ -154,7 +164,9 @@ function active(field: FormField, answer: FormAnswer) {
   return field.when.every((condition) => {
     const value = answer[condition.key]
     if (value === undefined) return false
-    const matches = Array.isArray(value) ? value.includes(String(condition.value)) : value === condition.value
+    const matches = Array.isArray(value)
+      ? formSelections(value).includes(String(condition.value))
+      : value === condition.value
     return condition.op === "eq" ? matches : !matches
   })
 }
@@ -163,7 +175,10 @@ function required(value: string | undefined) {
   return value ? undefined : "Required"
 }
 
-function validateText(field: Exclude<FormField, { type: "boolean" | "external" | "multiselect" }>, value?: string) {
+function validateText(
+  field: Exclude<FormField, { type: "boolean" | "external" | "multiselect" | "table" }>,
+  value?: string,
+) {
   if (!value) return field.required ? "Required" : undefined
   if (field.type === "number" || field.type === "integer") {
     const number = Number(value)

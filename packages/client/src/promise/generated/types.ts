@@ -142,7 +142,7 @@ export type FormOption = { value: string; label: string; description?: string }
 
 export type FormExternalField = { key: string; type: "external"; url: string; title?: string; description?: string }
 
-export type FormValue = string | number | "Infinity" | "-Infinity" | "NaN" | boolean | Array<string>
+export type FormTableCellValue = string | number | "Infinity" | "-Infinity" | "NaN" | boolean
 
 export type SessionStatsToolTotals = { calls: number; succeeded: number; failed: number; unfinished: number }
 
@@ -387,6 +387,8 @@ export type RpcOutput = { output?: any }
 
 export type FormWhen1 = { key: string; op: "eq" | "neq"; value: string | number | boolean }
 
+export type FormTableCellValue1 = string | number | boolean
+
 export type PermissionReply = "once" | "always" | "reject"
 
 export type PtyID = string
@@ -405,8 +407,6 @@ export type JobProgress = {
 }
 
 export type FormMetadata1 = { [x: string]: any }
-
-export type FormValue1 = string | number | boolean | Array<string>
 
 export type SessionStatus =
   | { type: "idle" }
@@ -764,6 +764,7 @@ export type FormNumberField = {
   description?: string
   required?: boolean
   hidden?: boolean
+  readOnly?: boolean
   when?: Array<FormWhen>
   type: "number"
   minimum?: number | "Infinity" | "-Infinity" | "NaN"
@@ -777,6 +778,7 @@ export type FormIntegerField = {
   description?: string
   required?: boolean
   hidden?: boolean
+  readOnly?: boolean
   when?: Array<FormWhen>
   type: "integer"
   minimum?: number | "Infinity" | "-Infinity" | "NaN"
@@ -790,6 +792,7 @@ export type FormBooleanField = {
   description?: string
   required?: boolean
   hidden?: boolean
+  readOnly?: boolean
   when?: Array<FormWhen>
   type: "boolean"
   default?: boolean
@@ -801,6 +804,7 @@ export type FormStringField = {
   description?: string
   required?: boolean
   hidden?: boolean
+  readOnly?: boolean
   when?: Array<FormWhen>
   type: "string"
   format?: "email" | "uri" | "date" | "date-time"
@@ -819,6 +823,7 @@ export type FormMultiselectField = {
   description?: string
   required?: boolean
   hidden?: boolean
+  readOnly?: boolean
   when?: Array<FormWhen>
   type: "multiselect"
   options: Array<FormOption>
@@ -828,7 +833,7 @@ export type FormMultiselectField = {
   default?: Array<string>
 }
 
-export type FormAnswer = { [x: string]: FormValue }
+export type FormTableRow = { id: string; cells: { [x: string]: FormTableCellValue } }
 
 export type SessionStatsTools =
   | { mode: "none" }
@@ -1126,6 +1131,7 @@ export type FormStringField1 = {
   description?: string
   required?: boolean
   hidden?: boolean
+  readOnly?: boolean
   when?: Array<FormWhen1>
   type: "string"
   format?: "email" | "uri" | "date" | "date-time"
@@ -1144,6 +1150,7 @@ export type FormNumberField1 = {
   description?: string
   required?: boolean
   hidden?: boolean
+  readOnly?: boolean
   when?: Array<FormWhen1>
   type: "number"
   minimum?: number
@@ -1157,6 +1164,7 @@ export type FormIntegerField1 = {
   description?: string
   required?: boolean
   hidden?: boolean
+  readOnly?: boolean
   when?: Array<FormWhen1>
   type: "integer"
   minimum?: number
@@ -1170,6 +1178,7 @@ export type FormBooleanField1 = {
   description?: string
   required?: boolean
   hidden?: boolean
+  readOnly?: boolean
   when?: Array<FormWhen1>
   type: "boolean"
   default?: boolean
@@ -1181,6 +1190,7 @@ export type FormMultiselectField1 = {
   description?: string
   required?: boolean
   hidden?: boolean
+  readOnly?: boolean
   when?: Array<FormWhen1>
   type: "multiselect"
   options: Array<FormOption>
@@ -1189,6 +1199,8 @@ export type FormMultiselectField1 = {
   custom?: boolean
   default?: Array<string>
 }
+
+export type FormTableRow1 = { id: string; cells: { [x: string]: FormTableCellValue1 } }
 
 export type Pty = {
   id: PtyID
@@ -1283,8 +1295,6 @@ export type JobCodeMode = {
   time: JobTime
   progress?: JobProgress
 }
-
-export type FormAnswer1 = { [x: string]: FormValue1 }
 
 export type SpaceEntry = { key: SpaceKey; value: SpaceValue }
 
@@ -1528,18 +1538,17 @@ export type SessionMessageToolStateError = {
   metadata?: { [x: string]: JsonValue }
 }
 
-export type FormField =
-  | FormStringField
-  | FormNumberField
-  | FormIntegerField
-  | FormBooleanField
-  | FormMultiselectField
-  | FormExternalField
+export type FormTableColumn = FormStringField | FormNumberField | FormIntegerField | FormBooleanField
 
-export type FormState =
-  | { status: "pending" }
-  | { status: "answered"; answer: FormAnswer }
-  | { status: "cancelled"; message?: string }
+export type FormValue =
+  | string
+  | number
+  | "Infinity"
+  | "-Infinity"
+  | "NaN"
+  | boolean
+  | Array<string>
+  | Array<FormTableRow>
 
 export type SessionContextUsageBucketItem = {
   id: string
@@ -2667,13 +2676,9 @@ export type CredentialValue = CredentialOAuth | CredentialKey | CredentialExtern
 
 export type ConnectionInfo = ConnectionCredentialInfo | ConnectionEnvInfo
 
-export type FormField1 =
-  | FormStringField1
-  | FormNumberField1
-  | FormIntegerField1
-  | FormBooleanField1
-  | FormMultiselectField1
-  | FormExternalField
+export type FormTableColumn1 = FormStringField1 | FormNumberField1 | FormIntegerField1 | FormBooleanField1
+
+export type FormValue1 = string | number | boolean | Array<string> | Array<FormTableRow1>
 
 export type PtyCreated = {
   id: EventID
@@ -2719,15 +2724,6 @@ export type PersistentPtySnapshot = {
 }
 
 export type JobInfo = JobShell | JobSubagent | JobImage | JobVideo | JobCodeMode
-
-export type FormReplied = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "form.replied"
-  location?: LocationRef
-  data: { id: FormID; sessionID: string; answer: FormAnswer1 }
-}
 
 export type SpaceSnapshot = {
   type: "snapshot"
@@ -3206,7 +3202,21 @@ export type SessionMessageAssistantTool = {
   time: { created: number; ran?: number; completed?: number }
 }
 
-export type FormFields = [FormField, ...Array<FormField>]
+export type FormTableField = {
+  key: string
+  title?: string
+  description?: string
+  required?: boolean
+  hidden?: boolean
+  readOnly?: boolean
+  when?: Array<FormWhen>
+  type: "table"
+  columns: [FormTableColumn, ...Array<FormTableColumn>]
+  rows: Array<FormTableRow>
+  removable?: boolean
+}
+
+export type FormAnswer = { [x: string]: FormValue }
 
 export type SessionContextUsageBucket = {
   id: SessionContextUsageBucketID
@@ -3268,7 +3278,21 @@ export type CredentialEntry = {
   value: CredentialValue
 }
 
-export type FormFields1 = [FormField1, ...Array<FormField1>]
+export type FormTableField1 = {
+  key: string
+  title?: string
+  description?: string
+  required?: boolean
+  hidden?: boolean
+  readOnly?: boolean
+  when?: Array<FormWhen1>
+  type: "table"
+  columns: [FormTableColumn1, ...Array<FormTableColumn1>]
+  rows: Array<FormTableRow1>
+  removable?: boolean
+}
+
+export type FormAnswer1 = { [x: string]: FormValue1 }
 
 export type ExperimentalJobUpdated = {
   id: EventID
@@ -3346,24 +3370,19 @@ export type SessionMessageAssistant = {
   retry?: SessionMessageAssistantRetry
 }
 
-export type FormInfo = { id: FormID; sessionID: string; title: string; metadata?: FormMetadata; fields: FormFields }
+export type FormField =
+  | FormStringField
+  | FormNumberField
+  | FormIntegerField
+  | FormBooleanField
+  | FormMultiselectField
+  | FormExternalField
+  | FormTableField
 
-export type FormDetail = {
-  id: FormID
-  sessionID: string
-  title: string
-  metadata?: FormMetadata
-  fields: FormFields
-  state: FormState
-}
-
-export type IntegrationOAuthMethod = { id: IntegrationMethodID; type: "oauth"; label: string; form?: FormFields }
-
-export type IntegrationKeyMethod = { type: "key"; label?: string; form?: FormFields }
-
-export type IntegrationExternalMethod = { id: IntegrationMethodID; type: "external"; label: string; form?: FormFields }
-
-export type PermissionEdit = { fields: FormFields }
+export type FormState =
+  | { status: "pending" }
+  | { status: "answered"; answer: FormAnswer }
+  | { status: "cancelled"; message?: string }
 
 export type SessionContextUsageInfo = {
   sessionID: SessionID
@@ -3398,9 +3417,23 @@ export type GenerateVideoJob = GenerateVideoRunning | GenerateVideoCompleted | G
 
 export type GenerateDecisionsResponse = { data: GenerateDecisionResult }
 
-export type PermissionEdit1 = { fields: FormFields1 }
+export type FormField1 =
+  | FormStringField1
+  | FormNumberField1
+  | FormIntegerField1
+  | FormBooleanField1
+  | FormMultiselectField1
+  | FormExternalField
+  | FormTableField1
 
-export type FormInfo1 = { id: FormID; sessionID: string; title: string; metadata?: FormMetadata1; fields: FormFields1 }
+export type FormReplied = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "form.replied"
+  location?: LocationRef
+  data: { id: FormID; sessionID: string; answer: FormAnswer1 }
+}
 
 export type SessionMessageInfo =
   | SessionMessageAgentSelected
@@ -3415,14 +3448,7 @@ export type SessionMessageInfo =
   | SessionMessageCompaction
   | SessionMessageIdle
 
-export type IntegrationMethod =
-  | IntegrationOAuthMethod
-  | IntegrationCommandMethod
-  | IntegrationKeyMethod
-  | IntegrationExternalMethod
-  | IntegrationEnvMethod
-
-export type PermissionRequestExperimental = { edit?: PermissionEdit }
+export type FormFields = [FormField, ...Array<FormField>]
 
 export type SessionMessageContentUpdated = {
   id: EventID
@@ -3436,16 +3462,7 @@ export type SessionMessageContentUpdated = {
 
 export type GenerateVideoGetResponse = { data: GenerateVideoJob }
 
-export type PermissionRequestExperimental1 = { edit?: PermissionEdit1 }
-
-export type FormCreated = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "form.created"
-  location?: LocationRef
-  data: { form: FormInfo1 }
-}
+export type FormFields1 = [FormField1, ...Array<FormField1>]
 
 export type SessionTransferData = { info: SessionInfo; messages: Array<SessionMessageInfo> }
 
@@ -3454,26 +3471,24 @@ export type SessionMessagesResponse = {
   cursor: { previous?: string | null; next?: string | null }
 }
 
-export type IntegrationInfo = {
-  id: IntegrationID
-  name: string
-  metadata?: { [x: string]: any }
-  methods: Array<IntegrationMethod>
-  connections: Array<ConnectionInfo>
-  experimental?: { status?: ConnectionStatus }
+export type FormInfo = { id: FormID; sessionID: string; title: string; metadata?: FormMetadata; fields: FormFields }
+
+export type FormDetail = {
+  id: FormID
+  sessionID: string
+  title: string
+  metadata?: FormMetadata
+  fields: FormFields
+  state: FormState
 }
 
-export type PermissionRequest = {
-  id: PermissionID
-  sessionID: SessionID
-  action: string
-  resources: Array<string>
-  save?: Array<string>
-  metadata?: { [x: string]: JsonValue }
-  source?: PermissionSource
-  message?: string
-  experimental?: PermissionRequestExperimental
-}
+export type IntegrationOAuthMethod = { id: IntegrationMethodID; type: "oauth"; label: string; form?: FormFields }
+
+export type IntegrationKeyMethod = { type: "key"; label?: string; form?: FormFields }
+
+export type IntegrationExternalMethod = { id: IntegrationMethodID; type: "external"; label: string; form?: FormFields }
+
+export type PermissionEdit = { fields: FormFields }
 
 export type SessionEventDurable =
   | SessionCreated
@@ -3526,6 +3541,53 @@ export type SessionEventDurable =
   | SessionUsageRecorded
   | SessionMessageContentUpdated
 
+export type PermissionEdit1 = { fields: FormFields1 }
+
+export type FormInfo1 = { id: FormID; sessionID: string; title: string; metadata?: FormMetadata1; fields: FormFields1 }
+
+export type IntegrationMethod =
+  | IntegrationOAuthMethod
+  | IntegrationCommandMethod
+  | IntegrationKeyMethod
+  | IntegrationExternalMethod
+  | IntegrationEnvMethod
+
+export type PermissionRequestExperimental = { edit?: PermissionEdit }
+
+export type SessionLogItem = SessionEventDurable | EventLogSynced
+
+export type PermissionRequestExperimental1 = { edit?: PermissionEdit1 }
+
+export type FormCreated = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "form.created"
+  location?: LocationRef
+  data: { form: FormInfo1 }
+}
+
+export type IntegrationInfo = {
+  id: IntegrationID
+  name: string
+  metadata?: { [x: string]: any }
+  methods: Array<IntegrationMethod>
+  connections: Array<ConnectionInfo>
+  experimental?: { status?: ConnectionStatus }
+}
+
+export type PermissionRequest = {
+  id: PermissionID
+  sessionID: SessionID
+  action: string
+  resources: Array<string>
+  save?: Array<string>
+  metadata?: { [x: string]: JsonValue }
+  source?: PermissionSource
+  message?: string
+  experimental?: PermissionRequestExperimental
+}
+
 export type PermissionAsked = {
   id: EventID
   created: number
@@ -3544,8 +3606,6 @@ export type PermissionAsked = {
     experimental?: PermissionRequestExperimental1
   }
 }
-
-export type SessionLogItem = SessionEventDurable | EventLogSynced
 
 export type V2Event =
   | LocationShutdown
@@ -4323,6 +4383,7 @@ export type SessionFormCreateInput = {
           readonly description?: string
           readonly required?: boolean
           readonly hidden?: boolean
+          readonly readOnly?: boolean
           readonly when?: ReadonlyArray<{
             readonly key: string
             readonly op: "eq" | "neq"
@@ -4348,6 +4409,7 @@ export type SessionFormCreateInput = {
           readonly description?: string
           readonly required?: boolean
           readonly hidden?: boolean
+          readonly readOnly?: boolean
           readonly when?: ReadonlyArray<{
             readonly key: string
             readonly op: "eq" | "neq"
@@ -4364,6 +4426,7 @@ export type SessionFormCreateInput = {
           readonly description?: string
           readonly required?: boolean
           readonly hidden?: boolean
+          readonly readOnly?: boolean
           readonly when?: ReadonlyArray<{
             readonly key: string
             readonly op: "eq" | "neq"
@@ -4380,6 +4443,7 @@ export type SessionFormCreateInput = {
           readonly description?: string
           readonly required?: boolean
           readonly hidden?: boolean
+          readonly readOnly?: boolean
           readonly when?: ReadonlyArray<{
             readonly key: string
             readonly op: "eq" | "neq"
@@ -4394,6 +4458,7 @@ export type SessionFormCreateInput = {
           readonly description?: string
           readonly required?: boolean
           readonly hidden?: boolean
+          readonly readOnly?: boolean
           readonly when?: ReadonlyArray<{
             readonly key: string
             readonly op: "eq" | "neq"
@@ -4416,6 +4481,181 @@ export type SessionFormCreateInput = {
           readonly url: string
           readonly title?: string
           readonly description?: string
+        }
+      | {
+          readonly key: string
+          readonly title?: string
+          readonly description?: string
+          readonly required?: boolean
+          readonly hidden?: boolean
+          readonly readOnly?: boolean
+          readonly when?: ReadonlyArray<{
+            readonly key: string
+            readonly op: "eq" | "neq"
+            readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+          }>
+          readonly type: "table"
+          readonly columns: readonly [
+            (
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly readOnly?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "string"
+                  readonly format?: "email" | "uri" | "date" | "date-time"
+                  readonly minLength?: number
+                  readonly maxLength?: number
+                  readonly pattern?: string
+                  readonly placeholder?: string
+                  readonly default?: string
+                  readonly options?: ReadonlyArray<{
+                    readonly value: string
+                    readonly label: string
+                    readonly description?: string
+                  }>
+                  readonly custom?: boolean
+                }
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly readOnly?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "number"
+                  readonly minimum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly maximum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly default?: number | "Infinity" | "-Infinity" | "NaN"
+                }
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly readOnly?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "integer"
+                  readonly minimum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly maximum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly default?: number | "Infinity" | "-Infinity" | "NaN"
+                }
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly readOnly?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "boolean"
+                  readonly default?: boolean
+                }
+            ),
+            ...Array<
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly readOnly?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "string"
+                  readonly format?: "email" | "uri" | "date" | "date-time"
+                  readonly minLength?: number
+                  readonly maxLength?: number
+                  readonly pattern?: string
+                  readonly placeholder?: string
+                  readonly default?: string
+                  readonly options?: ReadonlyArray<{
+                    readonly value: string
+                    readonly label: string
+                    readonly description?: string
+                  }>
+                  readonly custom?: boolean
+                }
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly readOnly?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "number"
+                  readonly minimum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly maximum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly default?: number | "Infinity" | "-Infinity" | "NaN"
+                }
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly readOnly?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "integer"
+                  readonly minimum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly maximum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly default?: number | "Infinity" | "-Infinity" | "NaN"
+                }
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly readOnly?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "boolean"
+                  readonly default?: boolean
+                }
+            >,
+          ]
+          readonly rows: ReadonlyArray<{
+            readonly id: string
+            readonly cells: { readonly [x: string]: string | number | "Infinity" | "-Infinity" | "NaN" | boolean }
+          }>
+          readonly removable?: boolean
         }
     ),
     ...Array<
@@ -4425,6 +4665,7 @@ export type SessionFormCreateInput = {
           readonly description?: string
           readonly required?: boolean
           readonly hidden?: boolean
+          readonly readOnly?: boolean
           readonly when?: ReadonlyArray<{
             readonly key: string
             readonly op: "eq" | "neq"
@@ -4450,6 +4691,7 @@ export type SessionFormCreateInput = {
           readonly description?: string
           readonly required?: boolean
           readonly hidden?: boolean
+          readonly readOnly?: boolean
           readonly when?: ReadonlyArray<{
             readonly key: string
             readonly op: "eq" | "neq"
@@ -4466,6 +4708,7 @@ export type SessionFormCreateInput = {
           readonly description?: string
           readonly required?: boolean
           readonly hidden?: boolean
+          readonly readOnly?: boolean
           readonly when?: ReadonlyArray<{
             readonly key: string
             readonly op: "eq" | "neq"
@@ -4482,6 +4725,7 @@ export type SessionFormCreateInput = {
           readonly description?: string
           readonly required?: boolean
           readonly hidden?: boolean
+          readonly readOnly?: boolean
           readonly when?: ReadonlyArray<{
             readonly key: string
             readonly op: "eq" | "neq"
@@ -4496,6 +4740,7 @@ export type SessionFormCreateInput = {
           readonly description?: string
           readonly required?: boolean
           readonly hidden?: boolean
+          readonly readOnly?: boolean
           readonly when?: ReadonlyArray<{
             readonly key: string
             readonly op: "eq" | "neq"
@@ -4518,6 +4763,181 @@ export type SessionFormCreateInput = {
           readonly url: string
           readonly title?: string
           readonly description?: string
+        }
+      | {
+          readonly key: string
+          readonly title?: string
+          readonly description?: string
+          readonly required?: boolean
+          readonly hidden?: boolean
+          readonly readOnly?: boolean
+          readonly when?: ReadonlyArray<{
+            readonly key: string
+            readonly op: "eq" | "neq"
+            readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+          }>
+          readonly type: "table"
+          readonly columns: readonly [
+            (
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly readOnly?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "string"
+                  readonly format?: "email" | "uri" | "date" | "date-time"
+                  readonly minLength?: number
+                  readonly maxLength?: number
+                  readonly pattern?: string
+                  readonly placeholder?: string
+                  readonly default?: string
+                  readonly options?: ReadonlyArray<{
+                    readonly value: string
+                    readonly label: string
+                    readonly description?: string
+                  }>
+                  readonly custom?: boolean
+                }
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly readOnly?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "number"
+                  readonly minimum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly maximum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly default?: number | "Infinity" | "-Infinity" | "NaN"
+                }
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly readOnly?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "integer"
+                  readonly minimum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly maximum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly default?: number | "Infinity" | "-Infinity" | "NaN"
+                }
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly readOnly?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "boolean"
+                  readonly default?: boolean
+                }
+            ),
+            ...Array<
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly readOnly?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "string"
+                  readonly format?: "email" | "uri" | "date" | "date-time"
+                  readonly minLength?: number
+                  readonly maxLength?: number
+                  readonly pattern?: string
+                  readonly placeholder?: string
+                  readonly default?: string
+                  readonly options?: ReadonlyArray<{
+                    readonly value: string
+                    readonly label: string
+                    readonly description?: string
+                  }>
+                  readonly custom?: boolean
+                }
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly readOnly?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "number"
+                  readonly minimum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly maximum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly default?: number | "Infinity" | "-Infinity" | "NaN"
+                }
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly readOnly?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "integer"
+                  readonly minimum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly maximum?: number | "Infinity" | "-Infinity" | "NaN"
+                  readonly default?: number | "Infinity" | "-Infinity" | "NaN"
+                }
+              | {
+                  readonly key: string
+                  readonly title?: string
+                  readonly description?: string
+                  readonly required?: boolean
+                  readonly hidden?: boolean
+                  readonly readOnly?: boolean
+                  readonly when?: ReadonlyArray<{
+                    readonly key: string
+                    readonly op: "eq" | "neq"
+                    readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+                  }>
+                  readonly type: "boolean"
+                  readonly default?: boolean
+                }
+            >,
+          ]
+          readonly rows: ReadonlyArray<{
+            readonly id: string
+            readonly cells: { readonly [x: string]: string | number | "Infinity" | "-Infinity" | "NaN" | boolean }
+          }>
+          readonly removable?: boolean
         }
     >,
   ]
@@ -4532,7 +4952,14 @@ export type SessionFormGetOutput = { data: FormDetail }["data"]
 export type SessionFormReplyInput = {
   readonly sessionID: string
   readonly formID: string
-  readonly answer: { readonly [x: string]: string | number | boolean | ReadonlyArray<string> }
+  readonly answer: {
+    readonly [x: string]:
+      | string
+      | number
+      | boolean
+      | ReadonlyArray<string>
+      | ReadonlyArray<{ readonly id: string; readonly cells: { readonly [x: string]: string | number | boolean } }>
+  }
 }
 
 export type SessionFormReplyOutput = void
@@ -4860,7 +5287,16 @@ export type IntegrationConnectKeyInput = {
   readonly integrationID: string
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly key: string
-  readonly answer?: { readonly [x: string]: string | number | boolean | ReadonlyArray<string> } | undefined
+  readonly answer?:
+    | {
+        readonly [x: string]:
+          | string
+          | number
+          | boolean
+          | ReadonlyArray<string>
+          | ReadonlyArray<{ readonly id: string; readonly cells: { readonly [x: string]: string | number | boolean } }>
+      }
+    | undefined
   readonly label?: string | undefined
 }
 
@@ -4870,7 +5306,16 @@ export type IntegrationConnectExternalInput = {
   readonly integrationID: string
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly methodID: string
-  readonly answer?: { readonly [x: string]: string | number | boolean | ReadonlyArray<string> } | undefined
+  readonly answer?:
+    | {
+        readonly [x: string]:
+          | string
+          | number
+          | boolean
+          | ReadonlyArray<string>
+          | ReadonlyArray<{ readonly id: string; readonly cells: { readonly [x: string]: string | number | boolean } }>
+      }
+    | undefined
   readonly label?: string | undefined
 }
 
@@ -4880,7 +5325,16 @@ export type IntegrationOauthConnectInput = {
   readonly integrationID: string
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly methodID: string
-  readonly answer?: { readonly [x: string]: string | number | boolean | ReadonlyArray<string> } | undefined
+  readonly answer?:
+    | {
+        readonly [x: string]:
+          | string
+          | number
+          | boolean
+          | ReadonlyArray<string>
+          | ReadonlyArray<{ readonly id: string; readonly cells: { readonly [x: string]: string | number | boolean } }>
+      }
+    | undefined
   readonly label?: string | undefined
 }
 
@@ -5138,7 +5592,21 @@ export type PermissionReplyInput = {
   readonly decision: "once" | "always" | "reject"
   readonly message?: string | undefined
   readonly experimental?:
-    | { readonly answer?: { readonly [x: string]: string | number | boolean | ReadonlyArray<string> } | undefined }
+    | {
+        readonly answer?:
+          | {
+              readonly [x: string]:
+                | string
+                | number
+                | boolean
+                | ReadonlyArray<string>
+                | ReadonlyArray<{
+                    readonly id: string
+                    readonly cells: { readonly [x: string]: string | number | boolean }
+                  }>
+            }
+          | undefined
+      }
     | undefined
 }
 

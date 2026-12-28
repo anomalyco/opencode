@@ -46,6 +46,7 @@ import {
   formLabel,
   formRows,
   formSelected,
+  formSelections,
   formToggleMultiselect,
   formValidateValue,
   type FormAnswerField,
@@ -1265,7 +1266,7 @@ function OAuthView(props: {
 async function formAnswer(dialog: ReturnType<typeof useDialog>, title: string, fields: FormFields) {
   const answer: FormAnswer = {}
   for (const field of fields) {
-    if (!active(field, answer)) continue
+    if (field.type === "table" || !active(field, answer)) continue
     const value = field.type !== "external" && field.hidden ? field.default : await fieldAnswer(dialog, title, field)
     if (value === CANCELLED) return null
     if (value !== undefined) answer[field.key] = value
@@ -1278,7 +1279,7 @@ function active(field: FormField, answer: FormAnswer) {
   return field.when.every((when) => {
     const value = answer[when.key]
     if (value === undefined) return false
-    const hit = Array.isArray(value) ? value.includes(String(when.value)) : value === when.value
+    const hit = Array.isArray(value) ? formSelections(value).includes(String(when.value)) : value === when.value
     return when.op === "eq" ? hit : !hit
   })
 }
@@ -1286,7 +1287,7 @@ function active(field: FormField, answer: FormAnswer) {
 function fieldAnswer(
   dialog: ReturnType<typeof useDialog>,
   title: string,
-  field: FormField,
+  field: Exclude<FormField, { type: "table" }>,
 ): Promise<FormValue | undefined | typeof CANCELLED> {
   if (field.type === "external") return externalAnswer(dialog, title, field)
   if (field.type === "multiselect") return multiselectAnswer(dialog, title, field)

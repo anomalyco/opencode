@@ -13,7 +13,7 @@ import { ACPClient } from "./client"
 import type { ACPConnection } from "./connection"
 
 export type AskedForm = Omit<Form.Info, "id"> & { readonly id: string }
-type InputField = Exclude<Form.Field, Form.ExternalField>
+type InputField = Exclude<Form.Field, Form.ExternalField | Form.TableField>
 type SelectField = Form.StringField | Form.MultiselectField
 
 const QuestionKind = "question"
@@ -52,7 +52,9 @@ export function requestedSchema(form: AskedForm, capabilities: Capabilities): El
   if (Option.isNone(Schema.decodeUnknownOption(ElicitedKind)(form.metadata))) return undefined
   const elicitedFields = form.fields.map(elicited)
   if (elicitedFields.some(collectsSecret)) return undefined
-  const fields = elicitedFields.filter((field): field is InputField => field.type !== "external")
+  const fields = elicitedFields.filter(
+    (field): field is InputField => field.type !== "external" && field.type !== "table",
+  )
   if (fields.length !== form.fields.length || fields.some((field) => field.when?.length)) return undefined
   if (fields.some((field) => field.hidden && field.required && field.default === undefined)) return undefined
   const keys = new Set(fields.map((field) => field.key))
@@ -214,6 +216,7 @@ function options(field: SelectField): EnumOption[] {
 }
 
 function fieldAnswer(field: Form.Field, content: Form.Answer) {
+  if (field.type === "table") return undefined
   if (field.type !== "external" && field.hidden) return field.default
   const value = content[field.key]
   if ((field.type !== "string" && field.type !== "multiselect") || !field.custom || !hasOptions(field)) return value

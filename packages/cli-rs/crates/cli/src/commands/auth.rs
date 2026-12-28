@@ -1122,6 +1122,13 @@ pub(super) fn answer_form(fields: Option<&[FormField]>, input: &[String]) -> err
             }
             continue;
         }
+        // Tables have no prompt here, so one is left out of the answer unless it needs one.
+        if let FormField::Table(table) = field {
+            if supplied.contains_key(key) || (table.required == Some(true) && table.read_only != Some(true)) {
+                bail!("{key}: Table fields are not supported here");
+            }
+            continue;
+        }
         let external = matches!(field, FormField::External(_));
         let value = match supplied.get(key) {
             Some(provided) => Some(supplied_answer(field, provided)?),

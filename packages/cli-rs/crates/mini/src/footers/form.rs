@@ -223,6 +223,9 @@ pub fn unsupported(form: &FormInfo) -> Option<String> {
             }
             return Some(format!("Field type {kind} is not supported in Mini yet."));
         }
+        if let FormField::Table(_) = field {
+            return Some("Field type table is not supported in Mini yet.".to_owned());
+        }
         if field.when().is_some_and(|when| !when.is_empty()) {
             return Some("Conditional forms are not supported in Mini yet.".to_owned());
         }

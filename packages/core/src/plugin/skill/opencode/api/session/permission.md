@@ -14,15 +14,18 @@ Returns: `{ data: Permission.Request }`
 
 ## Types
 
-- `Form.BooleanField`: `{ key: string; title?: string; description?: string; required?: boolean; hidden?: boolean; when?: Form.When[]; type: "boolean"; default?: boolean }`
+- `Form.BooleanField`: `{ key: string; title?: string; description?: string; required?: boolean; hidden?: boolean; readOnly?: boolean; when?: Form.When[]; type: "boolean"; default?: boolean }`
 - `Form.ExternalField`: `{ key: string; type: "external"; url: string; title?: string; description?: string }`
-- `Form.Field`: `Form.StringField | Form.NumberField | Form.IntegerField | Form.BooleanField | Form.MultiselectField | Form.ExternalField`
+- `Form.Field`: `Form.StringField | Form.NumberField | Form.IntegerField | Form.BooleanField | Form.MultiselectField | Form.ExternalField | Form.TableField`
 - `Form.Fields`: `Form.Field[]`
-- `Form.IntegerField`: `{ key: string; title?: string; description?: string; required?: boolean; hidden?: boolean; when?: Form.When[]; type: "integer"; minimum?: number; maximum?: number; default?: number }`
-- `Form.MultiselectField`: `{ key: string; title?: string; description?: string; required?: boolean; hidden?: boolean; when?: Form.When[]; type: "multiselect"; options: Form.Option[]; minItems?: number; maxItems?: number; custom?: boolean; default?: string[] }`
-- `Form.NumberField`: `{ key: string; title?: string; description?: string; required?: boolean; hidden?: boolean; when?: Form.When[]; type: "number"; minimum?: number; maximum?: number; default?: number }`
-- `Form.Option`: `{ value: string; label: string; description?: string }`
-- `Form.StringField`: `{ key, title, description, required, hidden, when, type, format, minLength, maxLength, pattern, placeholder, default, options, custom }`
+- `Form.IntegerField`: `{ key: string; title?: string; description?: string; required?: boolean; hidden?: boolean; readOnly?: boolean; when?: Form.When[]; type: "integer"; minimum?: number; maximum?: number; default?: number }`
+- `Form.MultiselectField`: `{ key, title, description, required, hidden, readOnly, when, type, options, minItems, maxItems, custom, default }`
+- `Form.NumberField`: `{ key: string; title?: string; description?: string; required?: boolean; hidden?: boolean; readOnly?: boolean; when?: Form.When[]; type: "number"; minimum?: number; maximum?: number; default?: number }`
+- `Form.StringField`: `{ key, title, description, required, hidden, readOnly, when, type, format, minLength, maxLength, pattern, placeholder, default, options, custom }`
+- `Form.TableCellValue`: `string | number | boolean`
+- `Form.TableColumn`: `Form.StringField | Form.NumberField | Form.IntegerField | Form.BooleanField`
+- `Form.TableField`: `{ key: string; title?: string; description?: string; required?: boolean; hidden?: boolean; readOnly?: boolean; when?: Form.When[]; type: "table"; columns: Form.TableColumn[]; rows: Form.TableRow[]; removable?: boolean }`
+- `Form.TableRow`: `{ id: string; cells: Record<string, Form.TableCellValue> }`
 - `Form.When`: `{ key: string; op: "eq" | "neq"; value: string | number | boolean }`
 - `Permission.Edit`: `{ fields: Form.Fields }`
 - `Permission.Request`: `{ id: string; sessionID: string; action: string; resources: string[]; save?: string[]; metadata?: Record<string, unknown>; source?: Permission.Source; message?: string; experimental?: Permission.RequestExperimental }`

@@ -51,7 +51,7 @@ pub(super) fn answer(
 impl Run {
     fn next(self: &Rc<Self>) {
         while let Some(field) = self.fields.get(self.index.get()).cloned() {
-            if matches!(field, FormField::Unknown(_)) || !active(&field, &self.answer.borrow()) {
+            if matches!(field, FormField::Table(_) | FormField::Unknown(_)) || !active(&field, &self.answer.borrow()) {
                 self.index.set(self.index.get() + 1);
                 continue;
             }

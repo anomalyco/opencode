@@ -67,7 +67,7 @@ pub fn initial_values(fields: &[FormField]) -> (IndexMap<String, FormValue>, Has
                 FormField::Integer(field) => number(&field.default).map(FormValue::Number),
                 FormField::Boolean(field) => field.default.map(FormValue::Bool),
                 FormField::Multiselect(field) => field.default.clone().map(FormValue::Array),
-                FormField::External(_) | FormField::Unknown(_) => None,
+                FormField::External(_) | FormField::Table(_) | FormField::Unknown(_) => None,
             };
             Some((key(field).to_owned(), value?))
         })
@@ -241,7 +241,7 @@ pub fn validate(field: &FormField, value: Option<&FormValue>) -> Option<String> 
             }
             None
         }
-        FormField::External(_) | FormField::Unknown(_) => None,
+        FormField::External(_) | FormField::Table(_) | FormField::Unknown(_) => None,
     }
 }
 
@@ -301,6 +301,7 @@ pub fn value_text(value: &FormValue) -> String {
         FormValue::Number(number) => number_to_string(*number),
         FormValue::Bool(value) => value.to_string(),
         FormValue::Array(items) => items.join(","),
+        FormValue::Array2(rows) => serde_json::to_string(rows).unwrap_or_default(),
         FormValue::Unknown(value) => value.to_string(),
     }
 }
@@ -356,13 +357,14 @@ pub fn equal_when(value: &FormValue, want: &FormWhenValue) -> bool {
     }
 }
 
-/// The fields that show for `answers`, in order. External fields always show; unknown kinds never do.
+/// The fields that show for `answers`, in order. External fields always show; tables, which have no
+/// editor here yet, and unknown kinds never do.
 pub fn visible_fields(fields: &[FormField], answers: &IndexMap<String, FormValue>) -> Vec<FormField> {
     let mut seen = HashMap::new();
     fields
         .iter()
         .filter(|field| {
-            if matches!(field, FormField::Unknown(_)) {
+            if matches!(field, FormField::Table(_) | FormField::Unknown(_)) {
                 return false;
             }
             if matches!(field, FormField::External(_)) {

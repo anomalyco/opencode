@@ -2469,6 +2469,8 @@ pub struct FormStringField {
     pub required: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden: Option<bool>,
+    #[serde(rename = "readOnly", default, skip_serializing_if = "Option::is_none")]
+    pub read_only: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<Vec<FormWhen>>,
     pub r#type: tag::String,
@@ -2501,6 +2503,8 @@ pub struct FormNumberField {
     pub required: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden: Option<bool>,
+    #[serde(rename = "readOnly", default, skip_serializing_if = "Option::is_none")]
+    pub read_only: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<Vec<FormWhen>>,
     pub r#type: tag::Number,
@@ -2523,6 +2527,8 @@ pub struct FormIntegerField {
     pub required: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden: Option<bool>,
+    #[serde(rename = "readOnly", default, skip_serializing_if = "Option::is_none")]
+    pub read_only: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<Vec<FormWhen>>,
     pub r#type: tag::Integer,
@@ -2545,6 +2551,8 @@ pub struct FormBooleanField {
     pub required: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden: Option<bool>,
+    #[serde(rename = "readOnly", default, skip_serializing_if = "Option::is_none")]
+    pub read_only: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<Vec<FormWhen>>,
     pub r#type: tag::Boolean,
@@ -2563,6 +2571,8 @@ pub struct FormMultiselectField {
     pub required: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden: Option<bool>,
+    #[serde(rename = "readOnly", default, skip_serializing_if = "Option::is_none")]
+    pub read_only: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<Vec<FormWhen>>,
     pub r#type: tag::Multiselect,
@@ -2588,6 +2598,204 @@ pub struct FormExternalField {
     pub description: Option<String>,
 }
 
+/// `Form.TableColumn`, tagged by `type`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum FormTableColumn {
+    String(FormStringField),
+    Number(FormNumberField),
+    Integer(FormIntegerField),
+    Boolean(FormBooleanField),
+    /// A member this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for FormTableColumn {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl FormTableColumn {
+    pub fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        match raw.field("type").as_str() {
+            Some("string") => raw.variant().map(Self::String),
+            Some("number") => raw.variant().map(Self::Number),
+            Some("integer") => raw.variant().map(Self::Integer),
+            Some("boolean") => raw.variant().map(Self::Boolean),
+            _ => raw.unknown().map(Self::Unknown),
+        }
+    }
+}
+
+impl FormTableColumn {
+    /// The `type` tag, also of an unknown member.
+    pub fn tag(&self) -> &str {
+        match self {
+            Self::String(value) => value.r#type.as_str(),
+            Self::Number(value) => value.r#type.as_str(),
+            Self::Integer(value) => value.r#type.as_str(),
+            Self::Boolean(value) => value.r#type.as_str(),
+            Self::Unknown(value) => value.get("type").and_then(serde_json::Value::as_str).unwrap_or_default(),
+        }
+    }
+
+    /// The `key` field, also of an unknown member.
+    pub fn key(&self) -> &str {
+        match self {
+            Self::String(value) => value.key.as_str(),
+            Self::Number(value) => value.key.as_str(),
+            Self::Integer(value) => value.key.as_str(),
+            Self::Boolean(value) => value.key.as_str(),
+            Self::Unknown(value) => value.get("key").and_then(serde_json::Value::as_str).unwrap_or_default(),
+        }
+    }
+
+    /// The `title` field, of the members that have it.
+    pub fn title(&self) -> Option<&str> {
+        match self {
+            Self::String(value) => value.title.as_deref(),
+            Self::Number(value) => value.title.as_deref(),
+            Self::Integer(value) => value.title.as_deref(),
+            Self::Boolean(value) => value.title.as_deref(),
+            Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `description` field, of the members that have it.
+    pub fn description(&self) -> Option<&str> {
+        match self {
+            Self::String(value) => value.description.as_deref(),
+            Self::Number(value) => value.description.as_deref(),
+            Self::Integer(value) => value.description.as_deref(),
+            Self::Boolean(value) => value.description.as_deref(),
+            Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `required` field, of the members that have it.
+    pub fn required(&self) -> Option<bool> {
+        match self {
+            Self::String(value) => value.required,
+            Self::Number(value) => value.required,
+            Self::Integer(value) => value.required,
+            Self::Boolean(value) => value.required,
+            Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `hidden` field, of the members that have it.
+    pub fn hidden(&self) -> Option<bool> {
+        match self {
+            Self::String(value) => value.hidden,
+            Self::Number(value) => value.hidden,
+            Self::Integer(value) => value.hidden,
+            Self::Boolean(value) => value.hidden,
+            Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `readOnly` field, of the members that have it.
+    pub fn read_only(&self) -> Option<bool> {
+        match self {
+            Self::String(value) => value.read_only,
+            Self::Number(value) => value.read_only,
+            Self::Integer(value) => value.read_only,
+            Self::Boolean(value) => value.read_only,
+            Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `when` field, of the members that have it.
+    pub fn when(&self) -> Option<&[FormWhen]> {
+        match self {
+            Self::String(value) => value.when.as_deref(),
+            Self::Number(value) => value.when.as_deref(),
+            Self::Integer(value) => value.when.as_deref(),
+            Self::Boolean(value) => value.when.as_deref(),
+            Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `minimum` field, of the members that have it.
+    pub fn minimum(&self) -> Option<&SessionMessageShellExit> {
+        match self {
+            Self::Number(value) => value.minimum.as_ref(),
+            Self::Integer(value) => value.minimum.as_ref(),
+            Self::String(_) | Self::Boolean(_) | Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `maximum` field, of the members that have it.
+    pub fn maximum(&self) -> Option<&SessionMessageShellExit> {
+        match self {
+            Self::Number(value) => value.maximum.as_ref(),
+            Self::Integer(value) => value.maximum.as_ref(),
+            Self::String(_) | Self::Boolean(_) | Self::Unknown(_) => None,
+        }
+    }
+}
+
+/// `Form.TableCellValue`
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum FormTableCellValue {
+    String(String),
+    Number(#[serde(serialize_with = "crate::ser::number")] f64),
+    Bool(bool),
+    /// A shape this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for FormTableCellValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl FormTableCellValue {
+    fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::String(member));
+        }
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::Number(member));
+        }
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::Bool(member));
+        }
+        raw.unknown().map(Self::Unknown)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FormTableRow {
+    pub id: String,
+    pub cells: IndexMap<String, FormTableCellValue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FormTableField {
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
+    #[serde(rename = "readOnly", default, skip_serializing_if = "Option::is_none")]
+    pub read_only: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<Vec<FormWhen>>,
+    pub r#type: tag::Table,
+    pub columns: Vec<FormTableColumn>,
+    pub rows: Vec<FormTableRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removable: Option<bool>,
+}
+
 /// `Form.Field`, tagged by `type`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
@@ -2598,6 +2806,7 @@ pub enum FormField {
     Boolean(FormBooleanField),
     Multiselect(FormMultiselectField),
     External(FormExternalField),
+    Table(FormTableField),
     /// A member this client does not know, kept as it arrived.
     Unknown(serde_json::Value),
 }
@@ -2617,6 +2826,7 @@ impl FormField {
             Some("boolean") => raw.variant().map(Self::Boolean),
             Some("multiselect") => raw.variant().map(Self::Multiselect),
             Some("external") => raw.variant().map(Self::External),
+            Some("table") => raw.variant().map(Self::Table),
             _ => raw.unknown().map(Self::Unknown),
         }
     }
@@ -2632,6 +2842,7 @@ impl FormField {
             Self::Boolean(value) => value.r#type.as_str(),
             Self::Multiselect(value) => value.r#type.as_str(),
             Self::External(value) => value.r#type.as_str(),
+            Self::Table(value) => value.r#type.as_str(),
             Self::Unknown(value) => value.get("type").and_then(serde_json::Value::as_str).unwrap_or_default(),
         }
     }
@@ -2645,6 +2856,7 @@ impl FormField {
             Self::Boolean(value) => value.key.as_str(),
             Self::Multiselect(value) => value.key.as_str(),
             Self::External(value) => value.key.as_str(),
+            Self::Table(value) => value.key.as_str(),
             Self::Unknown(value) => value.get("key").and_then(serde_json::Value::as_str).unwrap_or_default(),
         }
     }
@@ -2658,6 +2870,7 @@ impl FormField {
             Self::Boolean(value) => value.title.as_deref(),
             Self::Multiselect(value) => value.title.as_deref(),
             Self::External(value) => value.title.as_deref(),
+            Self::Table(value) => value.title.as_deref(),
             Self::Unknown(_) => None,
         }
     }
@@ -2671,6 +2884,7 @@ impl FormField {
             Self::Boolean(value) => value.description.as_deref(),
             Self::Multiselect(value) => value.description.as_deref(),
             Self::External(value) => value.description.as_deref(),
+            Self::Table(value) => value.description.as_deref(),
             Self::Unknown(_) => None,
         }
     }
@@ -2683,6 +2897,7 @@ impl FormField {
             Self::Integer(value) => value.required,
             Self::Boolean(value) => value.required,
             Self::Multiselect(value) => value.required,
+            Self::Table(value) => value.required,
             Self::External(_) | Self::Unknown(_) => None,
         }
     }
@@ -2695,6 +2910,20 @@ impl FormField {
             Self::Integer(value) => value.hidden,
             Self::Boolean(value) => value.hidden,
             Self::Multiselect(value) => value.hidden,
+            Self::Table(value) => value.hidden,
+            Self::External(_) | Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `readOnly` field, of the members that have it.
+    pub fn read_only(&self) -> Option<bool> {
+        match self {
+            Self::String(value) => value.read_only,
+            Self::Number(value) => value.read_only,
+            Self::Integer(value) => value.read_only,
+            Self::Boolean(value) => value.read_only,
+            Self::Multiselect(value) => value.read_only,
+            Self::Table(value) => value.read_only,
             Self::External(_) | Self::Unknown(_) => None,
         }
     }
@@ -2707,6 +2936,7 @@ impl FormField {
             Self::Integer(value) => value.when.as_deref(),
             Self::Boolean(value) => value.when.as_deref(),
             Self::Multiselect(value) => value.when.as_deref(),
+            Self::Table(value) => value.when.as_deref(),
             Self::External(_) | Self::Unknown(_) => None,
         }
     }
@@ -2716,7 +2946,12 @@ impl FormField {
         match self {
             Self::String(value) => value.custom,
             Self::Multiselect(value) => value.custom,
-            Self::Number(_) | Self::Integer(_) | Self::Boolean(_) | Self::External(_) | Self::Unknown(_) => None,
+            Self::Number(_)
+            | Self::Integer(_)
+            | Self::Boolean(_)
+            | Self::External(_)
+            | Self::Table(_)
+            | Self::Unknown(_) => None,
         }
     }
 
@@ -2725,7 +2960,12 @@ impl FormField {
         match self {
             Self::Number(value) => value.minimum.as_ref(),
             Self::Integer(value) => value.minimum.as_ref(),
-            Self::String(_) | Self::Boolean(_) | Self::Multiselect(_) | Self::External(_) | Self::Unknown(_) => None,
+            Self::String(_)
+            | Self::Boolean(_)
+            | Self::Multiselect(_)
+            | Self::External(_)
+            | Self::Table(_)
+            | Self::Unknown(_) => None,
         }
     }
 
@@ -2734,7 +2974,12 @@ impl FormField {
         match self {
             Self::Number(value) => value.maximum.as_ref(),
             Self::Integer(value) => value.maximum.as_ref(),
-            Self::String(_) | Self::Boolean(_) | Self::Multiselect(_) | Self::External(_) | Self::Unknown(_) => None,
+            Self::String(_)
+            | Self::Boolean(_)
+            | Self::Multiselect(_)
+            | Self::External(_)
+            | Self::Table(_)
+            | Self::Unknown(_) => None,
         }
     }
 }
@@ -2789,6 +3034,7 @@ pub enum FormValue {
     Number(#[serde(serialize_with = "crate::ser::number")] f64),
     Bool(bool),
     Array(Vec<String>),
+    Array2(Vec<FormTableRow>),
     /// A shape this client does not know, kept as it arrived.
     Unknown(serde_json::Value),
 }
@@ -2812,6 +3058,9 @@ impl FormValue {
         }
         if let Ok(member) = raw.decode() {
             return Ok(Self::Array(member));
+        }
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::Array2(member));
         }
         raw.unknown().map(Self::Unknown)
     }
@@ -15959,7 +16208,7 @@ pub mod tag {
         SessionViewed = "session.viewed", Shell = "shell", ShellCreated = "shell.created",
         ShellDeleted = "shell.deleted", ShellExited = "shell.exited", Skill = "skill", SkillUpdated = "skill.updated",
         Snapshot = "snapshot", Streaming = "streaming", String = "string", Subagent = "subagent", Summary = "summary",
-        Synthetic = "synthetic", System = "system", Text = "text", Through = "through", Tool = "tool",
+        Synthetic = "synthetic", System = "system", Table = "table", Text = "text", Through = "through", Tool = "tool",
         TuiCommandExecute = "tui.command.execute", TuiPromptAppend = "tui.prompt.append",
         TuiSessionSelect = "tui.session.select", TuiToastShow = "tui.toast.show", Unpaired = "unpaired", Uri = "uri",
         Url = "url", User = "user", VcsBranchUpdated = "vcs.branch.updated", Video = "video", Webrtc = "webrtc",

@@ -1,7 +1,7 @@
 export * as Form from "./form.js"
 
 import { Form } from "@opencode/schema/form"
-import { Cache, Context, Deferred, Duration, Effect, Exit, Layer, Option, Schema, Stream } from "effect"
+import { Cache, Context, Deferred, Duration, Effect, Equal, Exit, Layer, Option, Schema, Stream } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Bus } from "./bus.js"
 import { SessionEvent } from "./session/event.js"
@@ -20,6 +20,10 @@ export type Field = Form.Field
 
 export const Fields = Form.Fields
 export type Fields = Form.Fields
+
+export type TableField = Form.TableField
+export type TableColumn = Form.TableColumn
+export type TableRow = Form.TableRow
 
 export const When = Form.When
 export type When = Form.When
@@ -88,6 +92,8 @@ export interface Interface {
   readonly close: Effect.Effect<void>
   readonly create: (input: CreateInput) => Effect.Effect<Info, AlreadyExistsError | InvalidFormError>
   readonly ask: (input: CreateInput) => Effect.Effect<TerminalState, AlreadyExistsError | InvalidFormError>
+  /** Awaits the settlement of an existing form. Unlike `ask`, interrupting the wait leaves the form pending. */
+  readonly wait: (id: ID) => Effect.Effect<TerminalState, NotFoundError>
   readonly get: (id: ID) => Effect.Effect<Info, NotFoundError>
   readonly list: (input?: ListInput) => Effect.Effect<ReadonlyArray<Info>>
   readonly state: (id: ID) => Effect.Effect<State, NotFoundError>
@@ -163,6 +169,12 @@ export const layer = Layer.effect(
       ),
     )
 
+    const wait = Effect.fn("Form.wait")(function* (id: ID) {
+      const entry = yield* requireEntry(id)
+      if (entry.state.status !== "pending") return entry.state
+      return yield* Deferred.await(entry.deferred)
+    })
+
     const get = Effect.fn("Form.get")(function* (id: ID) {
       return (yield* requireEntry(id)).form
     })
@@ -235,7 +247,7 @@ export const layer = Layer.effect(
       Effect.forkScoped({ startImmediately: true }),
     )
 
-    return Service.of({ create, ask, get, list, state, reply, cancel, close })
+    return Service.of({ create, ask, wait, get, list, state, reply, cancel, close })
   }),
 )
 
@@ -254,16 +266,22 @@ export function validateAnswer(form: ReadonlyArray<Form.Field>, answer: Answer) 
     }
     const active = isActive(field, answer)
     if (value === undefined) {
-      if (field.required && active) return `Missing required form field: ${field.key}`
+      if (field.required && active && !field.readOnly) return `Missing required form field: ${field.key}`
       continue
     }
     if (!active) return `Form field is not active: ${field.key}`
+    if (field.readOnly) {
+      if (!Equal.equals(value, field.type === "table" ? field.rows : field.default))
+        return `Read-only form field cannot be modified: ${field.key}`
+      continue
+    }
     const invalid = validateField(field, value)
     if (invalid) return invalid
   }
 }
 
 type InputField = Exclude<Form.Field, Form.ExternalField>
+type ConditionTarget = Exclude<InputField, Form.TableField>
 
 function isActive(field: InputField, answer: Answer) {
   if (!field.when) return true
@@ -280,7 +298,7 @@ function matches(when: Form.When, value: Form.Value | undefined) {
 
 // Create-time validation of `when` references: each condition must point at an earlier field,
 // carry a value matching that field's type, and use a declared option when the field's options
-// are closed. Rejecting these at creation surfaces authoring mistakes to the caller instead of
+// are closed. Tables cannot be referenced, and their proposed rows must fit their columns. Rejecting these at creation surfaces authoring mistakes to the caller instead of
 // silently never matching.
 export function validateFields(fields: ReadonlyArray<Form.Field>) {
   if (fields.length === 0) return "Form must have at least one field"
@@ -293,14 +311,83 @@ export function validateFields(fields: ReadonlyArray<Form.Field>) {
     for (const when of field.when ?? []) {
       const target = earlier.get(when.key)
       if (!target) return `Form field condition must reference an earlier field: ${field.key} -> ${when.key}`
+      if (target.type === "table") return `Form field condition cannot reference a table: ${field.key} -> ${when.key}`
       const invalid = validateWhen(when, target)
       if (invalid) return `${invalid}: ${field.key} -> ${when.key}`
+    }
+    if (field.type === "table") {
+      const invalid = validateTable(field)
+      if (invalid) return invalid
     }
     earlier.set(field.key, field)
   }
 }
 
-function validateWhen(when: Form.When, target: InputField) {
+function validateTable(field: Form.TableField) {
+  const columns = new Set<string>()
+  for (const column of field.columns) {
+    if (columns.has(column.key)) return `Duplicate form table column: ${field.key}.${column.key}`
+    if (column.when) return `Form table column cannot have a condition: ${field.key}.${column.key}`
+    columns.add(column.key)
+  }
+  const ids = new Set<string>()
+  for (const row of field.rows) {
+    if (ids.has(row.id)) return `Duplicate form table row: ${field.key} -> ${row.id}`
+    ids.add(row.id)
+    const unknown = unknownCell(field, row)
+    if (unknown) return unknown
+    for (const column of field.columns) {
+      const value = row.cells[column.key]
+      // A proposed row may leave a required cell empty for the user to fill in.
+      if (value === undefined) continue
+      const invalid = validateCell(field, column, value)
+      if (invalid) return invalid
+    }
+  }
+}
+
+function validateRows(field: Form.TableField, value: Form.Value) {
+  if (!isTableRows(value)) return `Expected table rows for form field: ${field.key}`
+  if (field.required && value.length === 0) return `Missing required form field: ${field.key}`
+  const proposed = new Map(field.rows.map((row) => [row.id, row] as const))
+  const kept = new Set<string>()
+  for (const row of value) {
+    const original = proposed.get(row.id)
+    if (!original) return `Unknown form table row: ${field.key} -> ${row.id}`
+    if (kept.has(row.id)) return `Duplicate form table row: ${field.key} -> ${row.id}`
+    kept.add(row.id)
+    const unknown = unknownCell(field, row)
+    if (unknown) return unknown
+    for (const column of field.columns) {
+      const cell = row.cells[column.key]
+      if (column.readOnly) {
+        if (cell !== original.cells[column.key])
+          return `Read-only form field cannot be modified: ${field.key}.${column.key}`
+        continue
+      }
+      if (cell === undefined) {
+        if (column.required) return `Missing required form field: ${field.key}.${column.key}`
+        continue
+      }
+      const invalid = validateCell(field, column, cell)
+      if (invalid) return invalid
+    }
+  }
+  if (field.removable) return
+  const removed = field.rows.find((row) => !kept.has(row.id))
+  if (removed) return `Form table row cannot be removed: ${field.key} -> ${removed.id}`
+}
+
+function unknownCell(field: Form.TableField, row: Form.TableRow) {
+  const key = Object.keys(row.cells).find((key) => !field.columns.some((column) => column.key === key))
+  if (key !== undefined) return `Unknown form table column: ${field.key}.${key}`
+}
+
+function validateCell(field: Form.TableField, column: Form.TableColumn, value: Form.TableCellValue) {
+  return validateField({ ...column, key: `${field.key}.${column.key}` }, value)
+}
+
+function validateWhen(when: Form.When, target: ConditionTarget) {
   if (target.type === "boolean") {
     if (typeof when.value !== "boolean") return "Form field condition value must be a boolean"
     return
@@ -361,7 +448,13 @@ function validateField(field: InputField, value: Form.Value): string | undefined
     if (!field.custom && value.some((item) => !field.options.some((option) => option.value === item))) {
       return `Invalid option for form field: ${field.key}`
     }
+    return
   }
+  return validateRows(field, value)
+}
+
+function isTableRows(value: Form.Value): value is ReadonlyArray<Form.TableRow> {
+  return Array.isArray(value) && value.every((item) => typeof item !== "string")
 }
 
 function isStringArray(value: Form.Value): value is ReadonlyArray<string> {

@@ -1805,6 +1805,7 @@ declare module "opencode:plugin" {
     description?: string
     required?: boolean
     hidden?: boolean
+    readOnly?: boolean
     when?: FormWhen[]
     type: "boolean"
     default?: boolean
@@ -1816,6 +1817,7 @@ declare module "opencode:plugin" {
     description?: string
     required?: boolean
     hidden?: boolean
+    readOnly?: boolean
     when?: FormWhen1[]
     type: "boolean"
     default?: boolean
@@ -1847,9 +1849,9 @@ declare module "opencode:plugin" {
     description?: string
   }
 
-  export type FormField = FormStringField | FormNumberField | FormIntegerField | FormBooleanField | FormMultiselectField | FormExternalField
+  export type FormField = FormStringField | FormNumberField | FormIntegerField | FormBooleanField | FormMultiselectField | FormExternalField | FormTableField
 
-  export type FormField1 = FormStringField1 | FormNumberField1 | FormIntegerField1 | FormBooleanField1 | FormMultiselectField1 | FormExternalField
+  export type FormField1 = FormStringField1 | FormNumberField1 | FormIntegerField1 | FormBooleanField1 | FormMultiselectField1 | FormExternalField | FormTableField1
 
   export type FormFields = [FormField, ...FormField[]]
 
@@ -1879,6 +1881,7 @@ declare module "opencode:plugin" {
     description?: string
     required?: boolean
     hidden?: boolean
+    readOnly?: boolean
     when?: FormWhen[]
     type: "integer"
     minimum?: number | "Infinity" | "-Infinity" | "NaN"
@@ -1892,6 +1895,7 @@ declare module "opencode:plugin" {
     description?: string
     required?: boolean
     hidden?: boolean
+    readOnly?: boolean
     when?: FormWhen1[]
     type: "integer"
     minimum?: number | "NaN" | "Infinity" | "-Infinity"
@@ -1907,6 +1911,7 @@ declare module "opencode:plugin" {
     description?: string
     required?: boolean
     hidden?: boolean
+    readOnly?: boolean
     when?: FormWhen[]
     type: "multiselect"
     options: FormOption[]
@@ -1922,6 +1927,7 @@ declare module "opencode:plugin" {
     description?: string
     required?: boolean
     hidden?: boolean
+    readOnly?: boolean
     when?: FormWhen1[]
     type: "multiselect"
     options: FormOption[]
@@ -1937,6 +1943,7 @@ declare module "opencode:plugin" {
     description?: string
     required?: boolean
     hidden?: boolean
+    readOnly?: boolean
     when?: FormWhen[]
     type: "number"
     minimum?: number | "Infinity" | "-Infinity" | "NaN"
@@ -1950,6 +1957,7 @@ declare module "opencode:plugin" {
     description?: string
     required?: boolean
     hidden?: boolean
+    readOnly?: boolean
     when?: FormWhen1[]
     type: "number"
     minimum?: number | "NaN" | "Infinity" | "-Infinity"
@@ -1985,6 +1993,7 @@ declare module "opencode:plugin" {
     description?: string
     required?: boolean
     hidden?: boolean
+    readOnly?: boolean
     when?: FormWhen[]
     type: "string"
     format?: "email" | "uri" | "date" | "date-time"
@@ -2003,6 +2012,7 @@ declare module "opencode:plugin" {
     description?: string
     required?: boolean
     hidden?: boolean
+    readOnly?: boolean
     when?: FormWhen1[]
     type: "string"
     format?: "email" | "uri" | "date" | "date-time"
@@ -2015,9 +2025,55 @@ declare module "opencode:plugin" {
     custom?: boolean
   }
 
-  export type FormValue = string | number | "Infinity" | "-Infinity" | "NaN" | boolean | string[]
+  export type FormTableCellValue = string | number | "Infinity" | "-Infinity" | "NaN" | boolean
 
-  export type FormValue1 = string | number | "NaN" | "Infinity" | "-Infinity" | boolean | string[]
+  export type FormTableCellValue1 = string | number | "NaN" | "Infinity" | "-Infinity" | boolean
+
+  export type FormTableColumn = FormStringField | FormNumberField | FormIntegerField | FormBooleanField
+
+  export type FormTableColumn1 = FormStringField1 | FormNumberField1 | FormIntegerField1 | FormBooleanField1
+
+  export type FormTableField = {
+    key: string
+    title?: string
+    description?: string
+    required?: boolean
+    hidden?: boolean
+    readOnly?: boolean
+    when?: FormWhen[]
+    type: "table"
+    columns: [FormTableColumn, ...FormTableColumn[]]
+    rows: FormTableRow[]
+    removable?: boolean
+  }
+
+  export type FormTableField1 = {
+    key: string
+    title?: string
+    description?: string
+    required?: boolean
+    hidden?: boolean
+    readOnly?: boolean
+    when?: FormWhen1[]
+    type: "table"
+    columns: [FormTableColumn1, ...FormTableColumn1[]]
+    rows: FormTableRow1[]
+    removable?: boolean
+  }
+
+  export type FormTableRow = {
+    id: string
+    cells: Record<string, FormTableCellValue>
+  }
+
+  export type FormTableRow1 = {
+    id: string
+    cells: Record<string, FormTableCellValue1>
+  }
+
+  export type FormValue = string | number | "Infinity" | "-Infinity" | "NaN" | boolean | string[] | FormTableRow[]
+
+  export type FormValue1 = string | number | "NaN" | "Infinity" | "-Infinity" | boolean | string[] | FormTableRow1[]
 
   export type FormWhen = {
     key: string

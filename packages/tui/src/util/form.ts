@@ -1,6 +1,7 @@
 import type { FormField, FormValue } from "@opencode/client"
 
-export type FormAnswerField = Exclude<FormField, { type: "external" }>
+// Tables have no editor yet, so they are never answered here.
+export type FormAnswerField = Exclude<FormField, { type: "external" | "table" }>
 
 export type FormRow = {
   value: string | boolean
@@ -9,7 +10,7 @@ export type FormRow = {
 }
 
 export function isFormAnswerField(field: FormField): field is FormAnswerField {
-  return field.type !== "external"
+  return field.type !== "external" && field.type !== "table"
 }
 
 export function formLabel(field: FormField) {
@@ -113,21 +114,25 @@ export function formDisplayValue(field: FormAnswerField, value: FormValue | unde
   if (value === undefined) return ""
   const label = (item: string | number | boolean) =>
     formRows(field).find((row) => row.value === item)?.label ?? String(item)
-  if (Array.isArray(value)) return value.length === 0 ? emptyMultiselect : value.map(label).join(", ")
+  if (Array.isArray(value)) return value.length === 0 ? emptyMultiselect : formSelections(value).map(label).join(", ")
   return label(value)
 }
 
 export function formToggleMultiselect(value: FormValue | undefined, item: string) {
-  const values = Array.isArray(value) ? value : []
+  const values = formSelections(value)
   const index = values.indexOf(item)
   return index === -1 ? [...values, item] : values.toSpliced(index, 1)
 }
 
 export function formSetMultiselectCustom(value: FormValue | undefined, previous: string | undefined, next: string) {
-  const values = Array.isArray(value) ? value : []
+  const values = formSelections(value)
   const index = previous ? values.indexOf(previous) : -1
   const current = index === -1 ? [...values] : values.toSpliced(index, 1)
   return next && !current.includes(next) ? [...current, next] : current
+}
+
+export function formSelections(value: FormValue | undefined) {
+  return Array.isArray(value) ? value.filter((item) => typeof item === "string") : []
 }
 
 function validURL(value: string) {

@@ -22851,6 +22851,9 @@
           "hidden": {
             "type": "boolean"
           },
+          "readOnly": {
+            "type": "boolean"
+          },
           "when": {
             "type": "array",
             "items": {
@@ -22884,6 +22887,9 @@
             "type": "boolean"
           },
           "hidden": {
+            "type": "boolean"
+          },
+          "readOnly": {
             "type": "boolean"
           },
           "when": {
@@ -22996,6 +23002,9 @@
           },
           {
             "$ref": "#/components/schemas/Form.ExternalField"
+          },
+          {
+            "$ref": "#/components/schemas/Form.TableField"
           }
         ]
       },
@@ -23018,6 +23027,9 @@
           },
           {
             "$ref": "#/components/schemas/Form.ExternalField"
+          },
+          {
+            "$ref": "#/components/schemas/Form.TableField_1"
           }
         ]
       },
@@ -23111,6 +23123,9 @@
           "hidden": {
             "type": "boolean"
           },
+          "readOnly": {
+            "type": "boolean"
+          },
           "when": {
             "type": "array",
             "items": {
@@ -23174,6 +23189,9 @@
             "type": "boolean"
           },
           "hidden": {
+            "type": "boolean"
+          },
+          "readOnly": {
             "type": "boolean"
           },
           "when": {
@@ -23244,6 +23262,9 @@
           "hidden": {
             "type": "boolean"
           },
+          "readOnly": {
+            "type": "boolean"
+          },
           "when": {
             "type": "array",
             "items": {
@@ -23301,6 +23322,9 @@
           "hidden": {
             "type": "boolean"
           },
+          "readOnly": {
+            "type": "boolean"
+          },
           "when": {
             "type": "array",
             "items": {
@@ -23356,6 +23380,9 @@
             "type": "boolean"
           },
           "hidden": {
+            "type": "boolean"
+          },
+          "readOnly": {
             "type": "boolean"
           },
           "when": {
@@ -23421,6 +23448,9 @@
             "type": "boolean"
           },
           "hidden": {
+            "type": "boolean"
+          },
+          "readOnly": {
             "type": "boolean"
           },
           "when": {
@@ -23557,6 +23587,9 @@
           "hidden": {
             "type": "boolean"
           },
+          "readOnly": {
+            "type": "boolean"
+          },
           "when": {
             "type": "array",
             "items": {
@@ -23621,6 +23654,9 @@
           "hidden": {
             "type": "boolean"
           },
+          "readOnly": {
+            "type": "boolean"
+          },
           "when": {
             "type": "array",
             "items": {
@@ -23667,6 +23703,216 @@
         "required": ["key", "type"],
         "additionalProperties": false
       },
+      "Form.TableCellValue": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "string",
+            "enum": ["Infinity", "-Infinity", "NaN"]
+          },
+          {
+            "type": "boolean"
+          }
+        ]
+      },
+      "Form.TableCellValue_1": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "string",
+            "enum": ["NaN", "Infinity", "-Infinity"]
+          },
+          {
+            "type": "boolean"
+          }
+        ]
+      },
+      "Form.TableColumn": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Form.StringField"
+          },
+          {
+            "$ref": "#/components/schemas/Form.NumberField"
+          },
+          {
+            "$ref": "#/components/schemas/Form.IntegerField"
+          },
+          {
+            "$ref": "#/components/schemas/Form.BooleanField"
+          }
+        ]
+      },
+      "Form.TableColumn_1": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Form.StringField_1"
+          },
+          {
+            "$ref": "#/components/schemas/Form.NumberField_1"
+          },
+          {
+            "$ref": "#/components/schemas/Form.IntegerField_1"
+          },
+          {
+            "$ref": "#/components/schemas/Form.BooleanField_1"
+          }
+        ]
+      },
+      "Form.TableField": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "hidden": {
+            "type": "boolean"
+          },
+          "readOnly": {
+            "type": "boolean"
+          },
+          "when": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Form.When"
+            }
+          },
+          "type": {
+            "type": "string",
+            "enum": ["table"]
+          },
+          "columns": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "$ref": "#/components/schemas/Form.TableColumn"
+              }
+            ],
+            "minItems": 1,
+            "items": {
+              "$ref": "#/components/schemas/Form.TableColumn"
+            }
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Form.TableRow"
+            }
+          },
+          "removable": {
+            "type": "boolean"
+          }
+        },
+        "required": ["key", "type", "columns", "rows"],
+        "additionalProperties": false
+      },
+      "Form.TableField_1": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "hidden": {
+            "type": "boolean"
+          },
+          "readOnly": {
+            "type": "boolean"
+          },
+          "when": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Form.When_1"
+            }
+          },
+          "type": {
+            "type": "string",
+            "enum": ["table"]
+          },
+          "columns": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "$ref": "#/components/schemas/Form.TableColumn_1"
+              }
+            ],
+            "minItems": 1,
+            "items": {
+              "$ref": "#/components/schemas/Form.TableColumn_1"
+            }
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Form.TableRow_1"
+            }
+          },
+          "removable": {
+            "type": "boolean"
+          }
+        },
+        "required": ["key", "type", "columns", "rows"],
+        "additionalProperties": false
+      },
+      "Form.TableRow": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "cells": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Form.TableCellValue"
+            }
+          }
+        },
+        "required": ["id", "cells"],
+        "additionalProperties": false
+      },
+      "Form.TableRow_1": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "cells": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Form.TableCellValue_1"
+            }
+          }
+        },
+        "required": ["id", "cells"],
+        "additionalProperties": false
+      },
       "Form.Value": {
         "anyOf": [
           {
@@ -23686,6 +23932,12 @@
             "type": "array",
             "items": {
               "type": "string"
+            }
+          },
+          {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Form.TableRow"
             }
           }
         ]
@@ -23709,6 +23961,12 @@
             "type": "array",
             "items": {
               "type": "string"
+            }
+          },
+          {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Form.TableRow_1"
             }
           }
         ]

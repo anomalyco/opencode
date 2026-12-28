@@ -306,7 +306,7 @@ function DialogGoUpsellConnect(props: { canContinue?: () => boolean; onSubscribe
   const startOAuth = (oauthMethod: IntegrationOAuthMethod) => {
     const answer: FormAnswer = {}
     for (const field of oauthMethod.form ?? []) {
-      if (field.type !== "external" && field.default !== undefined) {
+      if (field.type !== "external" && field.type !== "table" && field.default !== undefined) {
         answer[field.key] = field.default
       }
     }
