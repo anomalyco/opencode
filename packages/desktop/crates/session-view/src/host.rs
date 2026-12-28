@@ -574,6 +574,13 @@ pub trait TimelineHost: Sized + 'static {
     fn mcp_apps_stamp(&self, _session: &str) -> u64 { 0 }
     fn render_mcp_apps(&self, _p: &palette::Pal, _session: &str, _call: &tools::Call<'_>) -> Option<El> { None }
     fn mcp_apps_height(&self, _session: &str, _call: &tools::Call<'_>) -> f32 { 0.0 }
+    fn render_mcp_apps_group(&self, p: &palette::Pal, session: &str, calls: &[tools::Call<'_>]) -> Option<El> {
+        let items: Vec<El> = calls.iter().filter_map(|c| self.render_mcp_apps(p, session, c)).collect();
+        (!items.is_empty()).then(|| rune::col().w_full().children(items))
+    }
+    fn mcp_apps_group_height(&self, session: &str, calls: &[tools::Call<'_>]) -> f32 {
+        calls.iter().map(|c| self.mcp_apps_height(session, c)).sum()
+    }
 
     /// Settings › Experimental › New Code Mode timeline (`opencode#67515`): flatten Code Mode
     /// `execute` scripts into native timeline rows even when `full_codemode` is enabled.
