@@ -2,9 +2,9 @@
 
 use opencode_ai::providers::openai;
 use opencode_ai::{
-    Client, JsonSchema, Message, Model, Result, TextRequest, Tool, ToolChoice, ToolResultPart,
-    ToolResultValue,
+    Client, Message, Model, Result, TextRequest, Tool, ToolChoice, ToolResultPart, ToolResultValue,
 };
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
 

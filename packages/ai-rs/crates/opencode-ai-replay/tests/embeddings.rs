@@ -14,16 +14,18 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
+use opencode_ai::error::TimeoutScope;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::{
     alibaba::{self, AlibabaConfig},
     azure, cohere, deepinfra, digitalocean, fireworks, google, google_vertex, openai,
     openai_compatible, opencode, openrouter, vercel_ai_gateway,
 };
+use opencode_ai::schema::events::{ImageMeter, UsageFlow};
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
     AiErrorReason, Client, EmbeddingInputType, EmbeddingRequest, EmbeddingResponse, EmbeddingValue,
-    HttpOptions, ImageMeter, MediaAsset, Model, ModelDefinition, Timeout, TimeoutConfig,
-    TimeoutScope, Usage, UsageFlow,
+    HttpOptions, MediaAsset, Model, Timeout, TimeoutConfig, Usage,
 };
 use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 use serde_json::{Map, Value, json};

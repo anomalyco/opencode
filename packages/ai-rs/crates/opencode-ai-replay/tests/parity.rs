@@ -20,9 +20,10 @@ use opencode_ai::transport::{
 };
 use opencode_ai::{
     AiError, AiErrorReason, Client, CompactionCheckpointResponse, CompactionPart,
-    CompactionResponse, FinishDetails, FinishReason, ImageRequest, ImageResponse, JsonSchema,
-    MediaAsset, Message, Model, ProviderProblem, StreamEvent, TextRequest, Tool,
+    CompactionResponse, FinishDetails, FinishReason, ImageRequest, ImageResponse, MediaAsset,
+    Message, Model, ProviderProblem, StreamEvent, TextRequest, Tool,
 };
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -384,7 +385,7 @@ async fn client_dispose_is_idempotent_rejects_future_calls_and_closes_owned_pool
         .api_key("k")
         .model_with(
             "gpt-4o-mini",
-            opencode_ai::ModelDefinition::api("chat-completions"),
+            opencode_ai::provider::ModelDefinition::api("chat-completions"),
         )
         .unwrap();
 

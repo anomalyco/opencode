@@ -7,10 +7,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use opencode_ai::providers::{openai_compatible, opencode};
+use opencode_ai::schema::options::MaxTokensField;
 use opencode_ai::{
-    AiErrorReason, AssistantContentPart, Client, Compatibility, FinishReason, HttpOptions,
-    MaxTokensField, Message, RunOptions, StreamEvent, TextRequest, ToolCallPart, ToolChoice,
-    ToolDefinition, ToolResultContentPart, ToolResultPart, ToolResultValue, middleware_fn,
+    AiErrorReason, AssistantContentPart, Client, Compatibility, FinishReason, HttpOptions, Message,
+    RunOptions, StreamEvent, TextRequest, ToolCallPart, ToolChoice, ToolDefinition,
+    ToolResultContentPart, ToolResultPart, ToolResultValue, middleware_fn,
 };
 use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 use serde_json::{Map, json};
@@ -219,7 +220,7 @@ async fn replays_cerebras_and_deepinfra_with_small_sse_chunks() {
     .api_key("fixture")
     .model_with(
         "meta-llama/Llama-3.3-70B-Instruct-Turbo",
-        opencode_ai::ModelDefinition::default().compatibility(Compatibility {
+        opencode_ai::provider::ModelDefinition::default().compatibility(Compatibility {
             max_tokens_field: Some(MaxTokensField::MaxTokens),
             ..Compatibility::default()
         }),
@@ -281,7 +282,8 @@ async fn text_rejects_non_stop_finish_with_incomplete_and_partial_and_runs_middl
 
     use bytes::Bytes;
     use futures_util::future::BoxFuture;
-    use opencode_ai::{HttpRequest, HttpResponse, Transport, TransportError};
+    use opencode_ai::Transport;
+    use opencode_ai::transport::{HttpRequest, HttpResponse, TransportError};
 
     struct LengthTransport;
     impl Transport for LengthTransport {

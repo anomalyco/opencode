@@ -7,10 +7,11 @@ use crate::apis;
 use crate::protocols::anthropic_threads;
 use crate::providers::anthropic;
 use crate::transport::MemoryContinuation;
+use crate::transport::{HttpRequest, HttpResponse, TransportError};
 use crate::{
-    AssistantContentPart, AssistantMessage, AuthSource, Capabilities, Client, HttpRequest,
-    HttpResponse, Message, Model, Provider, RunOptions, TextRequest, ToolChoice, ToolDefinition,
-    ToolResultPart, ToolResultValue, Transport, TransportError,
+    AssistantContentPart, AssistantMessage, AuthSource, Capabilities, Client, Message, Model,
+    Provider, RunOptions, TextRequest, ToolChoice, ToolDefinition, ToolResultPart, ToolResultValue,
+    Transport,
 };
 use bytes::Bytes;
 use serde_json::{Map, Value, json};

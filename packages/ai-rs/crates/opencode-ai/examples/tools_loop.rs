@@ -2,7 +2,8 @@
 
 // #region docs
 use opencode_ai::providers::openai::OpenAi;
-use opencode_ai::{Client, JsonSchema, Result, TextRequest, Tool};
+use opencode_ai::{Client, Result, TextRequest, Tool};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 // #endregion
 use opencode_ai::{Model, StreamEvent};

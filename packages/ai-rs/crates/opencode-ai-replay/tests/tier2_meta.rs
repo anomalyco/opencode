@@ -8,13 +8,14 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::meta::{self, ImageGenerationOptions, UserLocation, WebSearchOptions};
 use opencode_ai::transport::BoxFuture;
+use opencode_ai::transport::{HttpRequest, HttpResponse, TransportError};
 use opencode_ai::{
-    AiErrorReason, AssistantContentPart, Client, FinishReason, HttpOptions, HttpRequest,
-    HttpResponse, Message, ModelDefinition, StreamEvent, TextRequest, TextResponse, ToolChoice,
-    ToolDefinition, ToolResultContentPart, ToolResultPart, ToolResultValue, Transport,
-    TransportError,
+    AiErrorReason, AssistantContentPart, Client, FinishReason, HttpOptions, Message, StreamEvent,
+    TextRequest, TextResponse, ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultPart,
+    ToolResultValue, Transport,
 };
 use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 use serde_json::{Map, Value, json};

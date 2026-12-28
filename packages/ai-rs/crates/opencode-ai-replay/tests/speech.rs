@@ -1311,7 +1311,7 @@ async fn speech_auth_headers_custom_voice_tts1_and_vertex_and_compat() {
         .build()
         .speech_with(
             "gemini-2.5-flash-preview-tts",
-            opencode_ai::ModelDefinition::default(),
+            opencode_ai::provider::ModelDefinition::default(),
         )
         .unwrap_err();
     assert!(matches!(

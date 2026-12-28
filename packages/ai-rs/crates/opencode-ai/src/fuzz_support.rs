@@ -9,7 +9,9 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use serde_json::{Map, Value};
 
+use crate::Model;
 use crate::api::ApiImpl;
+use crate::provider::ModelDefinition;
 use crate::providers::{
     Alibaba, AmazonBedrock, Anthropic, Cerebras, Cohere, Google, Meta, Mistral, OpenAi, OpenRouter,
     Venice, VercelAiGateway, Xai,
@@ -23,7 +25,6 @@ use crate::transport::websocket::{
     WebSocketChannelDriver, WebSocketChannelExecution, decode_ws_frame, to_websocket_url,
 };
 use crate::transport::{ExecutedResponse, TimedBodyStream, WebSocketFrame};
-use crate::{Model, ModelDefinition};
 
 static RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
     tokio::runtime::Builder::new_current_thread()

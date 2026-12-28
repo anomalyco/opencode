@@ -11,19 +11,21 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::openai::{
     self, AllowedTools, ImageGenerationOptions, OpenAiResponsesOptions, PersistentReasoning,
     ReasoningContext, ReasoningMode, ServiceTier, StreamOptions, TextVerbosity, Truncation,
 };
 use opencode_ai::providers::openai_compatible;
+use opencode_ai::schema::events::UsageCostSource;
+use opencode_ai::schema::options::{ReasoningCapabilities, ToolCapabilities, ToolUpdateKind};
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, CachePolicy, Capabilities, Client,
     FinishReason, Freeform, HttpOptions, MediaAsset, MediaPart, Message, MessagePhase,
-    ModelDefinition, NativeMetadata, ReasoningCapabilities, ReasoningEffort, ReasoningPart,
-    StreamEvent, TextPart, TextRequest, ToolCallPart, ToolCapabilities, ToolChanges,
-    ToolDefinition, ToolEntry, ToolNamespace, ToolResultPart, ToolResultValue, ToolUpdateKind,
-    UsageCostSource, UserContentPart,
+    NativeMetadata, ReasoningEffort, ReasoningPart, StreamEvent, TextPart, TextRequest,
+    ToolCallPart, ToolChanges, ToolDefinition, ToolEntry, ToolNamespace, ToolResultPart,
+    ToolResultValue, UserContentPart,
 };
 use serde_json::{Map, Value, json};
 
@@ -1124,9 +1126,9 @@ async fn freeform_tools_grammar_streaming_header_roundtrip_and_fallback() {
     let freeform_caps = Capabilities {
         tools: Some(ToolCapabilities {
             freeform: Some(vec![
-                opencode_ai::FreeformFormat::Text,
-                opencode_ai::FreeformFormat::Lark,
-                opencode_ai::FreeformFormat::Regex,
+                opencode_ai::schema::options::FreeformFormat::Text,
+                opencode_ai::schema::options::FreeformFormat::Lark,
+                opencode_ai::schema::options::FreeformFormat::Regex,
             ]),
             ..Default::default()
         }),

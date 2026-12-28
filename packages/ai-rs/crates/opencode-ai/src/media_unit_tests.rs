@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::error::{JobIncompleteState, TimeoutScope};
 use crate::generation::{
     Clock, GenerationRoute, GenerationStatus, JobProgress, PollConfig, ProgressEvent,
     StartedGeneration, result_events, wait,
@@ -18,13 +19,13 @@ use crate::media::protocol::{
 use crate::media::video::collect_video_response;
 use crate::protocols::image_sizing::{self, Limits, Shape, Size};
 use crate::providers::google;
+use crate::schema::media::{MediaInfo, detect_media_type};
 use crate::transport::{
     BoxFuture, ExecutedResponse, HttpRequest, HttpResponse, Transport, TransportError,
 };
 use crate::{
-    AiError, AiErrorReason, Api, AuthSource, Client, ImageRequest, ImageResponse,
-    JobIncompleteState, MediaAsset, MediaInfo, MediaKind, MediaPart, MediaSource, Message,
-    Provider, ProviderProblem, TimeoutScope, detect_media_type,
+    AiError, AiErrorReason, Api, AuthSource, Client, ImageRequest, ImageResponse, MediaAsset,
+    MediaKind, MediaPart, MediaSource, Message, Provider, ProviderProblem,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -1938,7 +1939,10 @@ async fn uncredentialed_download_with_empty_creds_follows_redirects() {
         .with_download_middlewares(Vec::new());
     let data = client.media().bytes(&asset).await.unwrap();
     assert_eq!(data, Bytes::from_static(b"ok"));
-    assert_eq!(*seen.lock().unwrap(), vec![crate::RedirectMode::Follow]);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![crate::transport::RedirectMode::Follow]
+    );
 }
 
 #[test]

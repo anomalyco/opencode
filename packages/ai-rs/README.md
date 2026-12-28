@@ -166,10 +166,11 @@ Build structured canonical messages with typed parts (add `serde_json = "1"` to 
 <!-- quickstart: messages -->
 ```rust
 use opencode_ai::providers::openai::OpenAi;
+use opencode_ai::schema::options::CacheMessagesPolicy;
 use opencode_ai::{
-    AssistantContentPart, CacheHint, CacheMessagesPolicy, CachePolicy, CachePolicyObject,
-    CompactionPart, Message, ReasoningEffort, ReasoningPart, SystemPart, TextPart, TextRequest,
-    ToolCallPart, ToolDefinition, ToolResultPart, ToolResultValue, UserContentPart,
+    AssistantContentPart, CacheHint, CachePolicy, CachePolicyObject, CompactionPart, Message,
+    ReasoningEffort, ReasoningPart, SystemPart, TextPart, TextRequest, ToolCallPart,
+    ToolDefinition, ToolResultPart, ToolResultValue, UserContentPart,
 };
 use serde_json::json;
 
@@ -614,7 +615,7 @@ while let Some(event) = stream.next().await {
 
 ## Media assets & inputs
 
-`MediaAsset` is the single asset type shared across multimodal messages, tool results, images, video, speech, transcription, decisions, and embeddings. Build assets with `MediaAsset::{from_bytes, from_base64, from_url, from_provider_ref, from_data_url, from_file, from_file_sync}` (or `ai::file`), and read, stream, or persist them lazily via `MediaAsset::{bytes, base64, data_url, chunks, materialize, write}` or `client.media()` / `ai::media()`.
+`MediaAsset` is the single asset type shared across multimodal messages, tool results, images, video, speech, transcription, decisions, and embeddings. Build assets with `MediaAsset::{from_bytes, from_base64, from_url, from_provider_ref, from_data_url, from_file, from_file_sync}` (or `ai::media().file` / `client.media().file`), and read, stream, or persist them lazily via `MediaAsset::{bytes, base64, data_url, chunks, materialize, write}` or `client.media()` / `ai::media()`.
 
 <!-- example: media_inputs#assets -->
 ```rust

@@ -10,11 +10,12 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::{anthropic, anthropic_compatible, opencode};
 use opencode_ai::{
-    CacheHint, CachePolicy, Client, FinishReason, MediaAsset, MediaPart, Message, ModelDefinition,
-    SystemPart, TextRequest, ToolCallPart, ToolChoice, ToolDefinition, ToolResultContentPart,
-    ToolResultPart, ToolResultValue,
+    CacheHint, CachePolicy, Client, FinishReason, MediaAsset, MediaPart, Message, SystemPart,
+    TextRequest, ToolCallPart, ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultPart,
+    ToolResultValue,
 };
 use opencode_ai_replay::{CassetteTransport, RedactOptions, ReplayOptions};
 use serde_json::{Map, json};

@@ -2,10 +2,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use opencode_ai::providers::openai;
-use opencode_ai::{
-    Client, Message, Result, TextRequest, WebSocketConnector, WebSocketFallback, WebSocketOptions,
-    WebSocketPool, WebSocketPoolSettings,
+use opencode_ai::transport::{
+    WebSocketConnector, WebSocketFallback, WebSocketPool, WebSocketPoolSettings,
 };
+use opencode_ai::{Client, Message, Result, TextRequest, WebSocketOptions};
 
 async fn run(
     provider: openai::OpenAi,

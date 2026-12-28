@@ -5,12 +5,14 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::{google, google_vertex, opencode};
+use opencode_ai::schema::options::ToolUpdateKind;
+use opencode_ai::transport::HttpRequest;
 use opencode_ai::{
-    Capabilities, Client, FinishReason, HttpRequest, MediaAsset, MediaPart, Message,
-    ModelDefinition, StreamEvent, TextRequest, ToolCallPart, ToolChanges, ToolChoice,
-    ToolDefinition, ToolResultContentPart, ToolResultPart, ToolResultValue, ToolUpdateKind,
-    Transport, UserContentPart,
+    Capabilities, Client, FinishReason, MediaAsset, MediaPart, Message, StreamEvent, TextRequest,
+    ToolCallPart, ToolChanges, ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultPart,
+    ToolResultValue, Transport, UserContentPart,
 };
 use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 use serde_json::{Map, Value, json};

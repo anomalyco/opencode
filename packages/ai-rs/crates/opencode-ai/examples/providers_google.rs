@@ -3,9 +3,11 @@
 //! Mirrors `packages/ai/examples/providers/built-in.ts` for Google models.
 
 #[cfg(feature = "google")]
+use opencode_ai::provider::ModelDefinition;
+#[cfg(feature = "google")]
 use opencode_ai::providers::google;
 #[cfg(feature = "google")]
-use opencode_ai::{Client, ModelDefinition, Result, TextRequest};
+use opencode_ai::{Client, Result, TextRequest};
 
 #[cfg(feature = "google")]
 pub async fn run_interactions(client: &Client) -> Result<String> {

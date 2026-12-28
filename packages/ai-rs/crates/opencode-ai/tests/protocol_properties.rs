@@ -169,7 +169,7 @@ fn open_responses_decode_and_fold_is_rechunk_invariant() {
         .api_key("fixture")
         .model_with(
             "openai/gpt-5.4-mini",
-            opencode_ai::ModelDefinition::api("responses"),
+            opencode_ai::provider::ModelDefinition::api("responses"),
         )
         .expect("openrouter responses model");
     assert_rechunk_invariant(
@@ -183,7 +183,10 @@ fn open_responses_decode_and_fold_is_rechunk_invariant() {
 fn xai_responses_decode_and_fold_is_rechunk_invariant() {
     let model = opencode_ai::providers::xai::Xai::from_env()
         .api_key("fixture")
-        .model_with("grok-4.5", opencode_ai::ModelDefinition::api("responses"))
+        .model_with(
+            "grok-4.5",
+            opencode_ai::provider::ModelDefinition::api("responses"),
+        )
         .expect("xai responses model");
     assert_rechunk_invariant("pdf/xai-user-input", TextRequest::prompt(model, "rechunk"));
 }
@@ -196,7 +199,7 @@ fn alibaba_responses_decode_and_fold_is_rechunk_invariant() {
         .api_key("fixture")
         .model_with(
             "qwen3.8-max",
-            opencode_ai::ModelDefinition::api("responses"),
+            opencode_ai::provider::ModelDefinition::api("responses"),
         )
         .expect("alibaba responses model");
     assert_rechunk_invariant(
@@ -212,7 +215,7 @@ fn meta_responses_decode_and_fold_is_rechunk_invariant() {
         .api_key("fixture")
         .model_with(
             "llama-4-maverick",
-            opencode_ai::ModelDefinition::api("responses"),
+            opencode_ai::provider::ModelDefinition::api("responses"),
         )
         .expect("meta responses model");
     assert_rechunk_invariant(
@@ -267,7 +270,7 @@ fn google_interactions_decode_and_fold_is_rechunk_invariant() {
         .api_key("fixture")
         .model_with(
             "gemini-2.5-flash",
-            opencode_ai::ModelDefinition::api("interactions"),
+            opencode_ai::provider::ModelDefinition::api("interactions"),
         )
         .expect("google interactions model");
     assert_rechunk_invariant(
@@ -319,7 +322,7 @@ fn gateway_decode_and_fold_is_rechunk_invariant() {
         .api_key("fixture")
         .model_with(
             "anthropic/claude-sonnet-4.6",
-            opencode_ai::ModelDefinition::api("chat-completions"),
+            opencode_ai::provider::ModelDefinition::api("chat-completions"),
         )
         .expect("vercel gateway chat model");
     assert_rechunk_invariant(

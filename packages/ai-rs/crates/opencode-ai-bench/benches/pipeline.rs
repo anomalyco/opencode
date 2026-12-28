@@ -3,6 +3,7 @@ use std::sync::{Arc, LazyLock};
 
 use bytes::Bytes;
 use divan::counter::BytesCount;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::anthropic::{AnthropicOptions, AnthropicThinking};
 use opencode_ai::providers::{amazon_bedrock, anthropic, google, openai_compatible, opencode};
 use opencode_ai::schema::events::{
@@ -18,7 +19,7 @@ use opencode_ai::schema::tools::{ToolChoice, ToolDefinition, ToolResultValue};
 use opencode_ai::transport::{
     BodyStream, BoxFuture, HttpRequest, HttpResponse, Transport, TransportError,
 };
-use opencode_ai::{Client, ModelDefinition, TextRequest};
+use opencode_ai::{Client, TextRequest};
 use opencode_ai_replay::{Cassette, CassetteTransport, Interaction, RedactOptions, load_cassette};
 use serde_json::{Map, json};
 

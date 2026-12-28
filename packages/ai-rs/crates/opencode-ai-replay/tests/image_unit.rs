@@ -12,6 +12,7 @@ use std::error::Error as StdError;
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::{
     alibaba, azure,
     cloudflare_workers_ai::{self, CloudflareWorkersAiConfig},
@@ -21,7 +22,6 @@ use opencode_ai::providers::{
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
     AiErrorReason, AuthSource, Client, HttpOptions, ImageRequest, MediaAsset, MediaSource,
-    ModelDefinition,
 };
 use opencode_ai_replay::ManualClock;
 use serde_json::{Map, Value, json};

@@ -96,7 +96,6 @@ pub mod apis {
 /// Top-level convenience verbs backed by a lazy default HTTP [`Client`].
 #[cfg(feature = "reqwest-transport")]
 pub mod ai {
-    use std::path::Path;
     use std::sync::LazyLock;
 
     #[cfg(feature = "decision")]
@@ -108,9 +107,7 @@ pub mod ai {
     use crate::client::{
         Client, CompactCall, CompactCheckpointCall, GenerateCall, LoopCall, StreamCall, TextCall,
     };
-    use crate::error::Result;
     use crate::schema::events::CompactionMechanism;
-    use crate::schema::media::MediaAsset;
     use crate::schema::request::TextRequest;
 
     static DEFAULT_CLIENT: LazyLock<Client> = LazyLock::new(Client::default_http);
@@ -140,12 +137,7 @@ pub mod ai {
         DEFAULT_CLIENT.agent_loop(request)
     }
 
-    /// Asynchronously read a local media file into an owned `Bytes` [`MediaAsset`].
-    pub async fn file(path: impl AsRef<Path>) -> Result<MediaAsset> {
-        MediaAsset::from_file(path).await
-    }
-
-    /// Access media asset I/O verbs (`bytes`, `base64`, `data_url`, `chunks`, `materialize`, `write`) on the default client.
+    /// Access media asset I/O verbs (`bytes`, `base64`, `data_url`, `chunks`, `materialize`, `file`, `write`) on the default client.
     pub fn media() -> crate::client::MediaClient<'static> {
         DEFAULT_CLIENT.media()
     }
@@ -216,24 +208,10 @@ pub mod ai {
     }
 }
 
-pub use api::{Api, ApiKind, ApiOverrides, CompiledRequest};
-#[cfg(feature = "decision")]
-pub use client::DecideCall;
-#[cfg(feature = "embedding")]
-pub use client::EmbedCall;
-#[cfg(feature = "experimental")]
-pub use client::ExtractCall;
-pub use client::{
-    Client, ClientBuilder, CompactCall, CompactCheckpointCall, GenerateCall, LoopCall, MediaClient,
-    RunOptions, StreamCall, TextCall,
-};
-pub use error::{
-    AiError, AiErrorReason, HttpContext, HttpRateLimitDetails, JobIncompleteState, NetworkDelivery,
-    NetworkPhase, NetworkRecovery, ProviderProblem, Result, TimeoutScope, TransportOperation,
-    TransportType,
-};
-pub use futures_core::Stream;
-pub use loop_runner::{Collected, LoopOptions, LoopState};
+pub use api::{Api, ApiKind};
+pub use client::{Client, ClientBuilder, MediaClient, RunOptions};
+pub use error::{AiError, AiErrorReason, HttpContext, ProviderProblem, Result};
+pub use loop_runner::{Collected, LoopOptions};
 #[cfg(feature = "decision")]
 pub use media::decision::{
     ChoiceOption, ChoiceProbability, ChoiceValue, DecisionAnswer, DecisionErrorReason,
@@ -249,8 +227,7 @@ pub use media::image::{
     ImageClient, ImageEvent, ImageEventStream, ImageFinishEvent, ImageRequest, ImageResponse,
 };
 pub use media::job::{
-    AwaitOptions, Clock, DEFAULT_POLL_INTERVAL, DEFAULT_POLL_TIMEOUT, Job, JobOptions, JobProgress,
-    JobStatus, PollConfig, ProgressEvent, SystemClock,
+    AwaitOptions, Job, JobOptions, JobProgress, JobStatus, PollConfig, ProgressEvent,
 };
 #[cfg(feature = "speech")]
 pub use media::speech::{
@@ -267,20 +244,17 @@ pub use media::transcription::{
 pub use media::video::{
     VideoClient, VideoEvent, VideoEventStream, VideoFinishEvent, VideoRequest, VideoResponse,
 };
-pub use provider::{AuthResolver, AuthSource, Model, ModelDefinition, Provider, ProviderBuilder};
+pub use provider::{AuthSource, Model, Provider, ProviderBuilder};
 pub use schema::events::{
-    AudioMeter, CompactionCheckpointResponse, CompactionMechanism, CompactionResponse, EventStream,
-    ExperimentalUsage, FinishEvent, ImageMeter, MediaEvent, RawEvent, ReasoningDeltaEvent,
-    ReasoningEndEvent, ReasoningStartEvent, StepFinishEvent, StepStartEvent, StreamEvent,
-    TextDeltaEvent, TextEndEvent, TextResponse, TextStartEvent, ToolCallEvent, ToolInputDeltaEvent,
-    ToolInputEndEvent, ToolInputErrorEvent, ToolInputStartEvent, ToolResultEvent, Usage, UsageCost,
-    UsageCostSource, UsageFlow, VideoMeter,
+    CompactionCheckpointResponse, CompactionMechanism, CompactionResponse, EventStream,
+    FinishEvent, MediaEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent, ReasoningStartEvent,
+    StepFinishEvent, StepStartEvent, StreamEvent, TextDeltaEvent, TextEndEvent, TextResponse,
+    TextStartEvent, ToolCallEvent, ToolInputDeltaEvent, ToolInputEndEvent, ToolInputErrorEvent,
+    ToolInputStartEvent, ToolResultEvent, Usage,
 };
 pub use schema::finish::{FinishDetails, FinishReason, PartialResponse};
 pub use schema::ids::{ModelId, ProviderId};
-pub use schema::media::{
-    InlineMedia, MediaAsset, MediaInfo, MediaKind, MediaSource, detect_media_type, kind_of,
-};
+pub use schema::media::{MediaAsset, MediaKind, MediaSource};
 pub use schema::messages::{
     AssistantContentPart, AssistantMessage, CompactionContent, CompactionPart, EffortPart,
     MediaPart, Message, MessagePhase, ReasoningPart, SystemMessage, SystemPart, TextPart,
@@ -300,34 +274,17 @@ pub use schema::native_options::TranscriptionNativeOptions;
 #[cfg(feature = "video")]
 pub use schema::native_options::VideoNativeOptions;
 pub use schema::options::{
-    AnthropicSpeed, AspectRatio, CacheCapabilities, CacheHint, CacheHintKind, CacheMessagesPolicy,
-    CachePolicy, CachePolicyObject, CachePrice, CacheTarget, CacheTierConfig, CacheWritePrice,
-    Capabilities, Compatibility, CostBound, CostCondition, CostFactor, CostMultiplier, CostValue,
-    CostWhen, DEFAULT_CHUNK_TIMEOUT, DEFAULT_HEADERS_TIMEOUT, ExplicitCacheCapability,
-    FreeformFormat, GenerationOptions, HttpOptions, MaxTokensField, MediaInput, ModelCost,
-    ModelLimits, ModelModalities, NativeMetadata, ReasoningBudget, ReasoningCapabilities,
-    ReasoningDefault, ReasoningEffort, RequestEncoding, Resolution, ServiceTier, SpeechFormat,
-    TextCost, Timeout, TimeoutConfig, TokenPrice, TokenPriceOverride, ToolCapabilities,
-    ToolChoiceCapability, ToolSchemaSanitizer, ToolUpdateKind, UnitCost, UnitCostOverride,
+    AspectRatio, CacheHint, CachePolicy, CachePolicyObject, Capabilities, Compatibility,
+    GenerationOptions, HttpOptions, NativeMetadata, ReasoningEffort, RequestEncoding, Resolution,
+    ServiceTier, SpeechFormat, Timeout, TimeoutConfig,
 };
 pub use schema::request::TextRequest;
 pub use schema::tools::{
     Freeform, ToolChanges, ToolChoice, ToolDefinition, ToolEntry, ToolNamespace,
     ToolResultContentPart, ToolResultValue,
 };
-pub use schemars::JsonSchema;
 pub use secret::Secret;
-pub use tool::{
-    IntoRequestTool, Tool, ToolExecuteContext, ToolFailure, ToolHandler, ToolModelOutputInput,
-    TypedToolBuilder, TypedToolExecutor,
-};
+pub use tool::{Tool, ToolExecuteContext, ToolFailure};
 #[cfg(feature = "reqwest-transport")]
 pub use transport::ReqwestTransport;
-#[cfg(feature = "websocket")]
-pub use transport::TungsteniteConnector;
-pub use transport::{
-    HttpMiddleware, HttpRequest, HttpResponse, Next, RedirectMode, TimedBodyStream, Transport,
-    TransportError, WebSocketChannel, WebSocketConnector, WebSocketEvent, WebSocketEventType,
-    WebSocketFallback, WebSocketFrame, WebSocketHandshake, WebSocketHookContext, WebSocketOptions,
-    WebSocketPool, WebSocketPoolSettings, WebSocketSource, middleware_fn,
-};
+pub use transport::{HttpMiddleware, Transport, WebSocketOptions, middleware_fn};

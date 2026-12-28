@@ -15,18 +15,22 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use opencode_ai::apis;
+use opencode_ai::error::TimeoutScope;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::anthropic::{
     self, AnthropicOptions, AnthropicThinking, ThinkingBlockBinding,
 };
 use opencode_ai::providers::{anthropic_compatible, opencode};
+use opencode_ai::schema::events::UsageCostSource;
+use opencode_ai::schema::options::{CacheMessagesPolicy, ToolUpdateKind};
+use opencode_ai::transport::{HttpRequest, HttpResponse, TransportError};
 use opencode_ai::{
-    AiErrorReason, AssistantContentPart, AssistantMessage, AuthSource, CacheHint,
-    CacheMessagesPolicy, CachePolicy, CachePolicyObject, Capabilities, Client, CompactionPart,
-    Compatibility, FinishReason, HttpOptions, HttpRequest, HttpResponse, MediaAsset, MediaPart,
-    Message, Model, ModelDefinition, NativeMetadata, Provider, ProviderProblem, ReasoningEffort,
-    ReasoningPart, StreamEvent, SystemPart, TextPart, TextRequest, Timeout, TimeoutConfig,
-    TimeoutScope, ToolCallPart, ToolChanges, ToolChoice, ToolDefinition, ToolResultContentPart,
-    ToolResultPart, ToolResultValue, ToolUpdateKind, Transport, TransportError, UsageCostSource,
+    AiErrorReason, AssistantContentPart, AssistantMessage, AuthSource, CacheHint, CachePolicy,
+    CachePolicyObject, Capabilities, Client, CompactionPart, Compatibility, FinishReason,
+    HttpOptions, MediaAsset, MediaPart, Message, Model, NativeMetadata, Provider, ProviderProblem,
+    ReasoningEffort, ReasoningPart, StreamEvent, SystemPart, TextPart, TextRequest, Timeout,
+    TimeoutConfig, ToolCallPart, ToolChanges, ToolChoice, ToolDefinition, ToolResultContentPart,
+    ToolResultPart, ToolResultValue, Transport,
 };
 use serde_json::{Value, json};
 
@@ -2466,9 +2470,9 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
         .try_model_with(
             "claude-opus-5-6",
             ModelDefinition::default().capabilities(Capabilities {
-                reasoning: Some(opencode_ai::ReasoningCapabilities {
+                reasoning: Some(opencode_ai::schema::options::ReasoningCapabilities {
                     updates: Some(true),
-                    default: Some(opencode_ai::ReasoningDefault {
+                    default: Some(opencode_ai::schema::options::ReasoningDefault {
                         kind: Some("effort".into()),
                         value: Some(json!("high")),
                     }),

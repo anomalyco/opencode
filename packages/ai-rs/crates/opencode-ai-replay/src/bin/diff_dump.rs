@@ -9,6 +9,7 @@ use std::sync::Arc;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::{
     Alibaba, AmazonBedrock, Anthropic, AnthropicCompatible, AssemblyAi, Azure, Baseten, Cartesia,
     Cerebras, CloudflareAiGateway, CloudflareWorkersAi, Cohere, DeepInfra, Deepgram, DigitalOcean,
@@ -18,8 +19,8 @@ use opencode_ai::providers::{
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
     AiError, AiErrorReason, ChoiceOption, Client, DecisionQuestion, DecisionRequest,
-    EmbeddingRequest, Freeform, ImageRequest, JobStatus, MediaAsset, ModelDefinition, Provider,
-    ScoreLevel, SpeechRequest, SpeechVoice, TextRequest, Tool, TranscriptionRequest, VideoRequest,
+    EmbeddingRequest, Freeform, ImageRequest, JobStatus, MediaAsset, Provider, ScoreLevel,
+    SpeechRequest, SpeechVoice, TextRequest, Tool, TranscriptionRequest, VideoRequest,
 };
 use opencode_ai_replay::{
     BodyEncoding, Cassette, Interaction, WebSocketEvent, WsDirection, load_cassette,

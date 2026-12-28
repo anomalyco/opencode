@@ -7,16 +7,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::{
     alibaba, google_vertex, meta, minimax, mistral, moonshot, openai, opencode, openrouter, zai,
     zai_coding_plan,
 };
 use opencode_ai::transport::BoxFuture;
+use opencode_ai::transport::{HttpRequest, HttpResponse, TransportError};
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, AuthSource, Client, FinishReason,
-    HttpOptions, HttpRequest, HttpResponse, MediaAsset, MediaPart, Message, ModelDefinition,
-    StreamEvent, TextPart, TextRequest, Timeout, TimeoutConfig, ToolCallPart, ToolDefinition,
-    ToolResultContentPart, ToolResultPart, ToolResultValue, Transport, TransportError,
+    HttpOptions, MediaAsset, MediaPart, Message, StreamEvent, TextPart, TextRequest, Timeout,
+    TimeoutConfig, ToolCallPart, ToolDefinition, ToolResultContentPart, ToolResultPart,
+    ToolResultValue, Transport,
 };
 use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 use serde_json::{Map, Value, json};
