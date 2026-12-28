@@ -435,6 +435,73 @@ fn is_quota_text(text: &str) -> bool {
     })
 }
 
+// Google words per-minute and per-second throttles as "Quota exceeded" with the wait in
+// `google.rpc.RetryInfo` instead of a `Retry-After` header.
+fn parse_google_error_details(body: &str) -> (bool, Option<u64>) {
+    if !body.contains("google.rpc.") {
+        return (false, None);
+    }
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        return (false, None);
+    };
+    let Some(details) = unwrap_error_array(&value)
+        .or_else(|| value.as_object()?.get("error")?.as_object())
+        .and_then(|err| err.get("details")?.as_array())
+    else {
+        return (false, None);
+    };
+    let is_type = |d: &serde_json::Map<String, Value>, suffix: &str| {
+        d.get("@type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t.ends_with(suffix))
+    };
+    let violations: Vec<_> = details
+        .iter()
+        .filter_map(Value::as_object)
+        .filter(|d| is_type(d, "google.rpc.QuotaFailure"))
+        .filter_map(|d| d.get("violations")?.as_array())
+        .flatten()
+        .filter_map(Value::as_object)
+        .collect();
+    let short_quota = !violations.is_empty()
+        && violations.iter().all(|v| {
+            let is_zero = match v.get("quotaValue") {
+                Some(Value::String(s)) => s == "0",
+                Some(Value::Number(n)) => n.as_f64() == Some(0.0),
+                _ => false,
+            };
+            !is_zero
+                && v.get("quotaId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id.contains("PerMinute") || id.contains("PerSecond"))
+        });
+    let retry_after_ms = details
+        .iter()
+        .filter_map(Value::as_object)
+        .find(|d| is_type(d, "google.rpc.RetryInfo"))
+        .and_then(|d| d.get("retryDelay")?.as_str())
+        .and_then(parse_google_duration_ms);
+    (short_quota, retry_after_ms)
+}
+
+fn parse_google_duration_ms(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    let (num, scale) = if let Some(num) = trimmed.strip_suffix("ms") {
+        (num, 1.0)
+    } else {
+        (trimmed.strip_suffix('s')?, 1000.0)
+    };
+    if num.is_empty()
+        || num.starts_with('.')
+        || num.ends_with('.')
+        || !num.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+    {
+        return None;
+    }
+    let millis = num.parse::<f64>().ok()? * scale;
+    millis.is_finite().then_some(millis.max(0.0).ceil() as u64)
+}
+
 /// Parse `retry-after-ms` or `retry-after` (numeric seconds or HTTP-date) headers into milliseconds.
 pub fn parse_retry_after_ms(headers: &BTreeMap<String, String>) -> Option<u64> {
     let now_ms = std::time::SystemTime::now()
@@ -667,7 +734,11 @@ pub fn classify_provider_failure(input: ProviderFailureInput) -> crate::error::A
         (true, true) => String::new(),
     };
     let client_scoped = input.status.is_none_or(|s| (400..500).contains(&s));
-    let retry_after = input.retry_after_ms.map(std::time::Duration::from_millis);
+    let (google_short_quota, google_retry_after_ms) = parse_google_error_details(body);
+    let retry_after = input
+        .retry_after_ms
+        .or(google_retry_after_ms)
+        .map(std::time::Duration::from_millis);
 
     let media_status = matches!(input.status, None | Some(400) | Some(413) | Some(422));
     let reason = if media_status
@@ -708,7 +779,7 @@ pub fn classify_provider_failure(input: ProviderFailureInput) -> crate::error::A
         AiErrorReason::ContentFilter
     } else if input.status == Some(402)
         || any_in(QUOTA_CODES)
-        || (input.status == Some(429) && is_quota_text(&text))
+        || (input.status == Some(429) && is_quota_text(&text) && !google_short_quota)
     {
         AiErrorReason::QuotaExceeded { retry_after }
     } else if matches!(input.status, Some(401) | Some(403))
