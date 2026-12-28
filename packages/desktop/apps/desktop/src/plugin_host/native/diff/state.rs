@@ -7,7 +7,7 @@ use rune_kit::diff::FileStatus;
 use crate::App;
 use crate::review::{ChangeMode, SessionReview};
 
-fn bundled_review_running(app: &App) -> bool {
+pub(super) fn bundled_review_running(app: &App) -> bool {
     app.plugins
         .running()
         .any(|(_, p)| p.half.is_builtin_or_override("review"))

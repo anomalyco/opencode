@@ -13,14 +13,14 @@ pub type FindVersion = (usize, usize, String, bool);
 pub type DiffVersion = (u64, u64, u64, bool, bool, Option<usize>, Option<FindVersion>);
 
 pub fn totals_version(app: &App, session: &str) -> (usize, u32, u32) {
-    crate::files::split::ready_module(app).map_or((0, 0, 0), |m| (m.diff_totals_version)(app, session))
+    crate::files::split::ready_review_module(app).map_or((0, 0, 0), |m| (m.diff_totals_version)(app, session))
 }
 pub(crate) fn totals_version_impl(app: &App, session: &str) -> (usize, u32, u32) {
     review_totals(session_review(app, session))
 }
 
 pub fn meta_version(app: &App, session: &str) -> u64 {
-    crate::files::split::ready_module(app).map_or_else(|| crate::files::split::split_version(app), |m| (m.diff_meta_version)(app, session))
+    crate::files::split::ready_review_module(app).map_or_else(|| crate::files::split::split_version(app), |m| (m.diff_meta_version)(app, session))
 }
 pub(crate) fn meta_version_impl(app: &App, session: &str) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
@@ -30,7 +30,7 @@ pub(crate) fn meta_version_impl(app: &App, session: &str) -> u64 {
 }
 
 pub fn tree_version(app: &App, session: &str) -> u64 {
-    crate::files::split::ready_module(app).map_or_else(|| crate::files::split::split_version(app), |m| (m.diff_tree_version)(app, session))
+    crate::files::split::ready_review_module(app).map_or_else(|| crate::files::split::split_version(app), |m| (m.diff_tree_version)(app, session))
 }
 pub(crate) fn tree_version_impl(app: &App, session: &str) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
@@ -39,12 +39,12 @@ pub(crate) fn tree_version_impl(app: &App, session: &str) -> u64 {
         (true, snap, localized.then(|| opencode_i18n::locale().id()), sr.highlighted_filter_path.as_deref())
             .hash(&mut h);
     }
-    crate::files::view::tree_width_bits("review-tree", session).hash(&mut h);
+    crate::files::split::review_tree_width_bits("review-tree", session).hash(&mut h);
     h.finish()
 }
 
 pub fn version(app: &App, session: &str) -> DiffVersion {
-    crate::files::split::ready_module(app).map_or_else(
+    crate::files::split::ready_review_module(app).map_or_else(
         || (crate::files::split::split_version(app), 0, 0, crate::files::split::diff_mode(app) == DiffMode::Split, false, None, None),
         |m| (m.diff_version)(app, session),
     )
@@ -58,7 +58,7 @@ pub(crate) fn version_impl(app: &App, session: &str) -> DiffVersion {
 }
 
 pub fn view_version(app: &App, session: &str) -> u64 {
-    crate::files::split::ready_module(app).map_or_else(|| crate::files::split::split_version(app), |m| (m.diff_view_version)(app, session))
+    crate::files::split::ready_review_module(app).map_or_else(|| crate::files::split::split_version(app), |m| (m.diff_view_version)(app, session))
 }
 pub(crate) fn view_version_impl(app: &App, session: &str) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
@@ -72,7 +72,7 @@ pub(crate) fn view_version_impl(app: &App, session: &str) -> u64 {
 }
 
 pub fn narrow_version(app: &App, session: &str) -> u64 {
-    crate::files::split::ready_module(app).map_or_else(|| crate::files::split::split_version(app), |m| (m.diff_narrow_version)(app, session))
+    crate::files::split::ready_review_module(app).map_or_else(|| crate::files::split::split_version(app), |m| (m.diff_narrow_version)(app, session))
 }
 pub(crate) fn narrow_version_impl(app: &App, session: &str) -> u64 {
     let mut h = std::hash::DefaultHasher::new();

@@ -5,7 +5,10 @@
 pub(in crate::plugin_host) mod field;
 mod markdown;
 
-pub(crate) use self::field::{filter_candidates_impl, filter_open_review_impl, filter_set_highlight_impl};
+pub(crate) use self::field::{
+    filter_candidates_impl, filter_open_review_impl, filter_review_candidates_impl,
+    filter_review_set_highlight_impl, filter_set_highlight_impl,
+};
 
 use opencode_plugin_runtime::ui_nodes::{self, named_icon, text_style};
 use opencode_ui::popup::MenuButton as _;

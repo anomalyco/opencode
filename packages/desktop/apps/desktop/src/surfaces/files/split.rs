@@ -7,13 +7,15 @@
 //! `data::{is_virtual, is_outside, is_machine_file, file_tab_key, file_tab_path, normalize_path,
 //! document_path, relative_path, OPEN_TAB_ID, OPEN_TAB_KEY}`, `trace`, `review::{REVIEW_KEY,
 //! dir_key, data::encode_fs_path, Anchor, Located, locate}`) stay in `main.wasm` so timeline
-//! rendering has zero Frame-0 delay. On split `wasm32` builds, `FILES`, `REVIEW`, and
-//! `CUSTOM_DIFFS` are inserted into `StateSlots` only once this chunk loads. On native desktop
+//! rendering has zero Frame-0 delay. On split `wasm32` builds, `FILES` and `CUSTOM_DIFFS` are
+//! inserted once this chunk loads, while `REVIEW` and the Review/diff vtable load lazily behind
+//! `#[rune::split("workspace_review")]` inside [`review_split`]. On native desktop
 //! and unsplit `-Dev` web builds, [`ready_module`] returns the eagerly built `Copy` vtable
 //! synchronously in zero frames.
 
 mod custom_diff;
 mod pending;
+mod review_split;
 mod vtable;
 
 pub(crate) use self::custom_diff::{
@@ -37,6 +39,12 @@ pub(crate) use self::pending::{
     submit_files_filter, toggle_workspace_dir, tree_expand_workspace, tree_reveal,
 };
 use self::pending::PendingWorkspaceAction;
+pub(crate) use self::review_split::{
+    WorkspaceReviewModule, is_review_failed, ready_review_module, render_lazy_review,
+    request_review_load_from_render, review_attach_tree_width, review_change_letter,
+    review_page_tree, review_status_label, review_tree_file_icon, review_tree_row,
+    review_tree_scroll, review_tree_width_bits,
+};
 pub(crate) use self::vtable::WorkspaceCodeModule;
 
 use std::cell::{Cell, RefCell};
@@ -117,7 +125,6 @@ pub(crate) type TreePickAttach = Rc<dyn Fn(El, String) -> El>;
 /// Decoupled `ui.fileTree` render arguments parsed in `plugin_host/native/tree.rs`.
 pub(crate) struct FileTreeArgs {
     pub(crate) sid: String,
-    pub(crate) workspace: bool,
     pub(crate) narrow: bool,
     pub(crate) width: f32,
     pub(crate) kinds: Rc<HashMap<String, String>>,
@@ -139,6 +146,8 @@ pub(crate) struct CustomDiffFileRow {
 pub(crate) struct WorkspaceCodeSplit {
     #[cfg_attr(not(all(target_arch = "wasm32", rune_wasm_split)), allow(dead_code))]
     pub(crate) slot: SplitSlot<WorkspaceCodeModule>,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    review: review_split::WorkspaceReviewSplit,
     waker: Option<Waker>,
     pending: VecDeque<PendingWorkspaceAction>,
     pending_custom_diffs: PendingCustomDiffStore,
@@ -153,6 +162,8 @@ impl Default for WorkspaceCodeSplit {
     fn default() -> Self {
         Self {
             slot: slot(load_workspace_code_module),
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            review: review_split::WorkspaceReviewSplit::default(),
             waker: None,
             pending: VecDeque::new(),
             pending_custom_diffs: PendingCustomDiffStore::default(),
@@ -168,15 +179,23 @@ impl Default for WorkspaceCodeSplit {
 impl WorkspaceCodeSplit {
     pub(crate) fn set_waker(&mut self, waker: Waker) {
         self.waker = Some(waker.clone());
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        self.review.slot.set_waker(waker.clone());
         self.slot.set_waker(waker);
     }
 
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     fn needs_poll(&self) -> bool {
-        self.slot.is_loading() || self.phase.is_requested()
+        self.slot.is_loading()
+            || self.slot.is_waiting_retry()
+            || self.phase.is_requested()
+            || (matches!(self.phase, LoadPhase::Idle | LoadPhase::Requested { .. }) && self.slot.value().is_some())
+            || self.review.needs_poll()
     }
 
     fn clear_requested_if_idle(&mut self) {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if self.review.needs_code_chunk() { return; }
         if self.phase.is_requested()
             && self.pending.is_empty()
             && self.pending_custom_diffs.is_empty()
@@ -210,7 +229,8 @@ fn eager_module() -> WorkspaceCodeModule {
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub(crate) fn init_eager(s: &mut App, waker: Waker) {
     let m = eager_module();
-    (m.init_state)(s, Some(waker), None, None, Vec::new());
+    (m.init_state)(s, Some(waker.clone()), Vec::new());
+    (review_split::eager_module().init_state)(s, Some(waker), None, None);
     s.kernel.slots.get_or_default_mut_untracked(&WORKSPACE_CODE_SPLIT).phase = LoadPhase::Initialized;
 }
 
@@ -247,7 +267,39 @@ pub(crate) fn split_version(s: &App) -> u64 { s.kernel.slots.version(&WORKSPACE_
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 fn drain_with_opt_tx(s: &mut App, tx: Option<&mut Tx>) {
-    match tx { Some(tx) => { poll(s, tx); } None => { poll(s, &mut Tx::default()); } }
+    // Never drain against a disposable `Tx::default()` or deadline/retry wakes are dropped.
+    match tx {
+        Some(tx) => { let _changed = poll(s, tx); }
+        None => wake_app(s),
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn ensure_code_requested(s: &mut App, allow_retry: bool, tx: Option<&mut Tx>) -> bool {
+    let st = s.kernel.slots.get_or_default_mut_untracked(&WORKSPACE_CODE_SPLIT);
+    let mut changed = false;
+    match st.phase {
+        LoadPhase::Idle => {
+            st.phase = LoadPhase::Requested { retry: false };
+            changed = true;
+        }
+        LoadPhase::Failed { .. } if allow_retry => {
+            st.failure_toast_shown = false;
+            st.phase = LoadPhase::Requested { retry: true };
+            changed = true;
+        }
+        _ => {}
+    }
+    if let (LoadPhase::Requested { retry }, Some(tx)) = (st.phase, tx) && !st.slot.is_waiting_retry() {
+        if st.slot.is_idle() {
+            st.phase = LoadPhase::Requested { retry: false };
+            changed |= st.slot.load(tx);
+        } else if retry && st.slot.is_failed() {
+            st.phase = LoadPhase::Requested { retry: false };
+            changed |= st.slot.retry(tx);
+        }
+    }
+    changed
 }
 
 fn enqueue(s: &mut App, action: Option<PendingWorkspaceAction>, allow_retry: bool, mut tx: Option<&mut Tx>) {
@@ -331,26 +383,30 @@ fn retain_pending(s: &mut App, mut keep: impl FnMut(&PendingWorkspaceAction) -> 
 }
 
 pub(crate) fn cancel_foreground_for_navigation(s: &mut App) {
-    let _ = retain_pending(s, |a| !a.is_foreground());
+    let _changed = retain_pending(s, |a| !a.is_foreground());
+    review_split::cancel_foreground_for_navigation(s);
 }
 
 pub(crate) fn cancel_review_opens(s: &mut App) {
-    let _ = retain_pending(s, |a| !a.is_review_open());
+    review_split::cancel_review_opens(s);
 }
 
 pub(crate) fn cancel_file_opens(s: &mut App, path: Option<&str>) {
-    let _ = retain_pending(s, |a| !a.matches_file_close(path));
+    let _changed = retain_pending(s, |a| !a.matches_file_close(path));
 }
 
 pub(crate) fn cancel_on_escape(s: &mut App) -> bool {
     if retain_pending(s, |a| !matches!(a, PendingWorkspaceAction::EnterReplyFullscreen { .. })) {
         return true;
     }
-    retain_pending(s, |a| !a.is_foreground_open())
+    let files = retain_pending(s, |a| !a.is_foreground_open());
+    let review = review_split::cancel_foreground_opens(s);
+    files || review
 }
 
 pub(crate) fn cancel_for_server(s: &mut App, key: &ServerKey) {
-    let _ = retain_pending(s, |a| !a.origin().is_some_and(|o| o.belongs_to_server(key)));
+    let _changed = retain_pending(s, |a| !a.origin().is_some_and(|o| o.belongs_to_server(key)));
+    review_split::cancel_for_server(s, key);
 }
 
 pub(crate) fn prune_stale_pending(s: &mut App) {
@@ -363,6 +419,7 @@ pub(crate) fn prune_stale_pending(s: &mut App) {
         if removed { st.clear_requested_if_idle(); }
     }
     if removed { s.kernel.slots.touch(&WORKSPACE_CODE_SPLIT); }
+    review_split::prune_stale_pending(s);
 }
 
 /// Polls the split loader, settles permanent failures, initializes slots, and drains valid queued actions.
@@ -378,8 +435,6 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 became_ready: bool,
                 module: WorkspaceCodeModule,
                 waker: Option<Waker>,
-                dmode: Option<DiffMode>,
-                emode: Option<ExpandMode>,
                 pending_custom: Vec<PendingCustomDiff>,
                 full_bump: bool,
                 actions: Vec<PendingWorkspaceAction>,
@@ -409,8 +464,6 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
                     became_ready,
                     module,
                     waker: if became_ready { st.waker.clone() } else { None },
-                    dmode: st.pending_diff_mode.take(),
-                    emode: st.pending_expand_mode.take(),
                     pending_custom,
                     full_bump: st.needs_full_bump.replace(false),
                     actions: st.pending.drain(..).collect(),
@@ -438,21 +491,21 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             }
         };
         if changed { s.kernel.slots.touch(&WORKSPACE_CODE_SPLIT); }
-        match outcome {
+        let code_changed = match outcome {
             Outcome::Pending => changed,
             Outcome::Failed { stale, show_toast, full_bump } => {
-                if show_toast { toast_load_failure(s, "Files and Review", stale); }
+                if show_toast { toast_load_failure(s, "Files", stale); }
                 if full_bump { crate::plugin_host::bump(); } else { crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels); }
                 true
             }
-            Outcome::Ready { became_ready, module: m, waker, dmode, emode, pending_custom, full_bump, actions } => {
+            Outcome::Ready { became_ready, module: m, waker, pending_custom, full_bump, actions } => {
                 if became_ready {
-                    (m.init_state)(s, waker, dmode, emode, pending_custom);
+                    (m.init_state)(s, waker, pending_custom);
                     if full_bump { crate::plugin_host::bump(); } else { crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels); }
                 } else if !pending_custom.is_empty() {
                     for item in pending_custom {
                         let (plugin, id, focused) = (item.plugin.clone(), item.id, item.focused_path);
-                        let _ = (m.custom_diff_create)(s, item.plugin, item.vm, item.id, item.file_diffs, item.input_bytes);
+                        let _res = (m.custom_diff_create)(s, item.plugin, item.vm, item.id, item.file_diffs, item.input_bytes);
                         (m.custom_diff_flush)(s);
                         if let Some(path) = focused { (m.custom_diff_focus)(s, &plugin, id, &path); }
                     }
@@ -463,7 +516,9 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 }
                 changed || became_ready || drained
             }
-        }
+        };
+        let review_changed = review_split::poll(s, tx);
+        code_changed || review_changed
     }
 }
 
@@ -513,12 +568,12 @@ pub(crate) fn code_node_trim_cache(clear_all: bool) -> bool { CODE_NODE_TRIM.get
 pub(crate) fn code_node_estimated_bytes() -> usize { CODE_NODE_BYTES.get().map_or(0, |f| f()) }
 
 pub(crate) fn diff_mode(s: &App) -> DiffMode {
-    if let Some(m) = ready_module(s) { return (m.diff_mode)(s); }
+    if let Some(m) = ready_review_module(s) { return (m.diff_mode)(s); }
     s.kernel.slots.try_untracked(&WORKSPACE_CODE_SPLIT).and_then(|st| st.pending_diff_mode).unwrap_or(DiffMode::Split)
 }
 
 pub(crate) fn set_review_diff_mode(s: &mut App, mode: DiffMode) {
-    if let Some(m) = ready_module(s) { (m.set_review_diff_mode)(s, mode); return; }
+    if let Some(m) = ready_review_module(s) { (m.set_review_diff_mode)(s, mode); return; }
     let st = s.kernel.slots.get_or_default_mut_untracked(&WORKSPACE_CODE_SPLIT);
     if st.pending_diff_mode != Some(mode) {
         st.pending_diff_mode = Some(mode);
@@ -527,7 +582,7 @@ pub(crate) fn set_review_diff_mode(s: &mut App, mode: DiffMode) {
 }
 
 pub(crate) fn set_review_expand_mode(s: &mut App, mode: ExpandMode) {
-    if let Some(m) = ready_module(s) { (m.set_review_expand_mode)(s, mode); return; }
+    if let Some(m) = ready_review_module(s) { (m.set_review_expand_mode)(s, mode); return; }
     s.kernel.slots.get_or_default_mut_untracked(&WORKSPACE_CODE_SPLIT).pending_expand_mode = Some(mode);
 }
 

@@ -120,7 +120,7 @@ fn active_session_dir_server(s: &App) -> (Option<String>, Option<String>, Option
 /// skips cross-server walks when closed windows are already clean (0 active heavy diffs + at most
 /// 1 compact `<= 512 KiB` snapshot) and never releases active diffs when offline or in fixture mode.
 pub(super) fn review_sweep_plan(s: &mut App, mode: SweepMode) -> ReviewSweepPlan {
-    crate::files::split::ready_module(s).map_or(
+    crate::files::split::ready_review_module(s).map_or(
         ReviewSweepPlan { check: false, mode: ReviewSweepMode::ClosedPinned },
         |m| (m.mr_review_sweep_plan)(s, mode),
     )
@@ -200,7 +200,7 @@ fn is_review_open(s: &App) -> bool {
 /// Updates `SWEEP.closed_review` when a side/bottom panel hides or shows Review so the cooling
 /// clock starts immediately on hide and repeated visibility checks do not re-trigger cold trim.
 pub(super) fn note_review_visibility(s: &mut App, review_visible: bool) {
-    if let Some(m) = crate::files::split::ready_module(s) { (m.mr_note_review_visibility)(s, review_visible); }
+    if let Some(m) = crate::files::split::ready_review_module(s) { (m.mr_note_review_visibility)(s, review_visible); }
 }
 
 pub(crate) fn note_review_visibility_impl(s: &mut App, review_visible: bool) {
@@ -226,7 +226,7 @@ pub(crate) fn note_review_visibility_impl(s: &mut App, review_visible: bool) {
 /// the Review tab on a live server, skipping offline/fixture sessions and any session still shown
 /// in a visible plugin `ui.diffView`.
 pub(super) fn release_closed_review_session(s: &mut App, session_id: &str) -> bool {
-    crate::files::split::ready_module(s).is_some_and(|m| (m.mr_release_closed_review)(s, session_id))
+    crate::files::split::ready_review_module(s).is_some_and(|m| (m.mr_release_closed_review)(s, session_id))
 }
 
 pub(crate) fn release_closed_review_session_impl(s: &mut App, session_id: &str) -> bool {
@@ -284,7 +284,7 @@ pub(super) fn prune_review(
     mode: SweepMode,
     plan: ReviewSweepPlan,
 ) {
-    if let Some(m) = crate::files::split::ready_module(s) { (m.mr_prune_review)(s, review_gone, kept_ids, keep_dirs, mode, plan); }
+    if let Some(m) = crate::files::split::ready_review_module(s) { (m.mr_prune_review)(s, review_gone, kept_ids, keep_dirs, mode, plan); }
 }
 
 pub(crate) fn prune_review_impl(

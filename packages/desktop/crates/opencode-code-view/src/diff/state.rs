@@ -45,13 +45,13 @@ impl Default for DiffDocState { fn default() -> Self { Self::new(Vec::new()) } }
 
 impl std::fmt::Debug for DiffDocState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DiffDocState").field("files", &self.state.files().len()).field("rows", &self.state.row_count()).field("mode", &self.state.mode()).finish()
+        f.debug_struct("DiffDocState").field("files", &state_ops::files(&self.state).len()).field("rows", &state_ops::row_count(&self.state)).field("mode", &state_ops::mode(&self.state)).finish()
     }
 }
 
 impl DiffDocState {
     pub(crate) fn from_parts(mut state: DiffState, expand_mode: ExpandMode, hide_file_headers: bool, data: DiffSyntaxData, find_query: Option<String>) -> Self {
-        if expand_mode == ExpandMode::Expand { state.set_gaps_expanded(true); }
+        if expand_mode == ExpandMode::Expand { state_ops::set_gaps_expanded(&mut state, true); }
         let syntax = DiffSyntax::from_data(state.shared_files(), data);
         state.set_highlight_provider(Rc::clone(&syntax) as Rc<dyn DiffHighlightProvider>);
         let mut doc = Self { state, expand_mode, hide_file_headers, can_reload_working_tree: false, syntax, heights: RowHeights::default(), find: Default::default(), overview: Default::default() };
@@ -98,7 +98,7 @@ impl DiffDocState {
     pub fn expand_mode(&self) -> ExpandMode { self.expand_mode }
     pub fn full_text_bytes(&self) -> usize { self.syntax.attached_bytes() }
     pub fn has_pending_highlights(&self) -> bool { self.syntax.has_pending() }
-    pub fn side_line(&self, f: usize, side: Side, n: u32) -> Option<&str> { self.state.line_text(f, LineRef::new(side, n)) }
+    pub fn side_line(&self, f: usize, side: Side, n: u32) -> Option<&str> { state_ops::line_text(&self.state, f, LineRef::new(side, n)) }
 
     #[cfg(target_arch = "wasm32")]
     #[inline]
@@ -132,7 +132,7 @@ impl DiffDocState {
 
     #[cfg(target_arch = "wasm32")]
     pub(super) fn active_full_text_budget(&self) -> usize {
-        Self::full_text_budget(self.can_reload_working_tree, self.state.only().is_some())
+        Self::full_text_budget(self.can_reload_working_tree, state_ops::only(&self.state).is_some())
     }
 
     /// Trims inactive caches while viewing a single file (`only() == Some(active)`):
@@ -227,10 +227,10 @@ impl DiffDocState {
         if !self.find_open() { self.find.clear_slab(); } else if state_ops::only(&self.state) != prev || attached { self.refind_impl(); }
     }
 
-    pub fn set_wrap(&mut self, wrap: bool) { if self.state.wrap() != wrap { self.heights.clear(); self.state.set_wrap(wrap); } }
+    pub fn set_wrap(&mut self, wrap: bool) { if state_ops::wrap(&self.state) != wrap { self.heights.clear(); self.state.set_wrap(wrap); } }
 
     pub fn set_mode(&mut self, mode: DiffMode) {
-        if self.state.mode() != mode {
+        if state_ops::mode(&self.state) != mode {
             self.heights.clear();
             self.state.set_mode(mode);
             if self.find_open() { self.refind(); }
@@ -240,7 +240,7 @@ impl DiffDocState {
     pub fn set_expand_mode(&mut self, mode: ExpandMode) {
         if self.expand_mode != mode {
             self.expand_mode = mode;
-            self.state.set_gaps_expanded(mode == ExpandMode::Expand);
+            state_ops::set_gaps_expanded(&mut self.state, mode == ExpandMode::Expand);
             if self.find_open() { self.refind(); }
         }
     }
@@ -295,7 +295,7 @@ impl DiffDocState {
             if !texts.is_empty() {
                 self.state.attach_file_texts(texts);
                 super::split_bridge::syntax_adopt_attached(&self.syntax, extracted);
-                if self.expand_mode == ExpandMode::Expand { self.state.set_gaps_expanded(true); }
+                if self.expand_mode == ExpandMode::Expand { state_ops::set_gaps_expanded(&mut self.state, true); }
                 if self.find_open() { self.refind(); }
             }
         }
@@ -304,7 +304,7 @@ impl DiffDocState {
     pub fn set_shared_files(&mut self, files: SharedFileDiffs) {
         self.detach_for_swap();
         self.state.set_shared_files(files);
-        if self.expand_mode == ExpandMode::Expand { self.state.set_gaps_expanded(true); }
+        if self.expand_mode == ExpandMode::Expand { state_ops::set_gaps_expanded(&mut self.state, true); }
         self.syntax.set_files(self.state.shared_files());
         self.state.set_highlight_provider(Rc::clone(&self.syntax) as Rc<dyn DiffHighlightProvider>);
         if self.find_open() { self.refind(); }
@@ -338,7 +338,7 @@ impl DiffDocState {
     pub fn attach_file_text(&mut self, path: &str, text: &str) -> bool {
         let Some(f) = self.file_index(path) else { return false };
         let shared: Arc<str> = Arc::from(text);
-        let active = self.state.only().or(Some(self.state.visible_file()));
+        let active = state_ops::only(&self.state).or(Some(self.state.visible_file()));
         if !self.attach_shared_text(f, shared, active) {
             self.text_failed(path);
             return false;
@@ -408,7 +408,7 @@ impl DiffDocState {
     }
 
     pub fn rows_height(&self) -> f32 {
-        (0..self.state.row_count()).map(|i| match self.state.row_meta(i).map(|m| m.kind) {
+        (0..state_ops::row_count(&self.state)).map(|i| match state_ops::row_meta(&self.state, i).map(|m| m.kind) {
             Some(DiffRowKind::FileHeader) if self.hide_file_headers => 0.0,
             Some(DiffRowKind::FileHeader) => HEADER_H,
             Some(DiffRowKind::FileNote) => NOTE_H,
@@ -423,7 +423,7 @@ impl DiffDocState {
             .saturating_add(self.syntax.attached_bytes())
             .saturating_add(self.syntax.chunks_bytes())
             .saturating_add(self.syntax.source_fingerprints_bytes())
-            .saturating_add(self.state.row_count() * 48)
+            .saturating_add(state_ops::row_count(&self.state) * 48)
             .saturating_add(self.heights.estimated_bytes())
             .saturating_add(self.find.estimated_bytes())
             .saturating_add({
