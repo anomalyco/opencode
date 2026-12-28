@@ -413,6 +413,39 @@ describe("WarmingPlugin timing", () => {
       expect(warming.warms).toEqual([19.5])
     }),
   )
+
+  it.effect("doesn't ping again when a slow ping outlasts the cache it renewed, until the next request", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, { ttl: "5m" }, [], Duration.minutes(6))
+      yield* warming.turn
+      for (const minutes of [4.5, 10.5, 20]) yield* warming.at(minutes)
+      expect(warming.warms).toEqual([4.5])
+      yield* warming.turn
+      yield* warming.at(24.5)
+      expect(warming.warms).toEqual([4.5, 24.5])
+    }),
+  )
+
+  it.effect("doesn't ping when a request outlasts the warming window", () =>
+    Effect.gen(function* () {
+      const warming = yield* run({ interval: "2 minutes", duration: "4 minutes" }, { ttl: "1h" })
+      yield* warming.send
+      yield* warming.at(2)
+      yield* warming.at(5)
+      yield* warming.end
+      yield* warming.at(10)
+      expect(warming.warms).toEqual([])
+    }),
+  )
+
+  it.effect("keeps an explicit interval longer than five minutes when the cache's lifetime is unknown", () =>
+    Effect.gen(function* () {
+      const warming = yield* run({ interval: "10 minutes" })
+      yield* warming.turn
+      for (const minutes of [10, 20]) yield* warming.at(minutes)
+      expect(warming.warms).toEqual([10, 20])
+    }),
+  )
 })
 
 describe("WarmingPlugin lifecycle", () => {
