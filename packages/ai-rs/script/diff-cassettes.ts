@@ -12,10 +12,38 @@ import { AI, AIError, Media, tool } from "../../ai/src/index.js"
 import { cloudflareWorkersAIExtractionModel, Extraction } from "../../ai/src/experimental.js"
 import { RequestExecutor } from "../../ai/src/route/executor.js"
 import {
-  alibaba, amazonBedrock, anthropic, anthropicCompatible, assemblyai, azure, baseten, cartesia,
-  cerebras, cloudflareAIGateway, cloudflareWorkersAI, cohere, deepgram, deepinfra, digitalocean,
-  elevenlabs, google, googleVertex, groq, meta, minimax, mistral, moonshot, openai,
-  openaiCompatible, opencode, openrouter, typesafeAI, venice, vercelAIGateway, xai, zai,
+  alibaba,
+  amazonBedrock,
+  anthropic,
+  anthropicCompatible,
+  assemblyai,
+  azure,
+  baseten,
+  cartesia,
+  cerebras,
+  cloudflareAIGateway,
+  cloudflareWorkersAI,
+  cohere,
+  deepgram,
+  deepinfra,
+  digitalocean,
+  elevenlabs,
+  google,
+  googleVertex,
+  groq,
+  meta,
+  minimax,
+  mistral,
+  moonshot,
+  openai,
+  openaiCompatible,
+  opencode,
+  openrouter,
+  typesafeAI,
+  venice,
+  vercelAIGateway,
+  xai,
+  zai,
 } from "../../ai/src/providers.js"
 
 const aiRsRoot = path.resolve(import.meta.dir, "..")
@@ -38,24 +66,49 @@ type WsIx = {
 type Cassette = { version: number; interactions: Array<HttpIx | WsIx> }
 type Stub = { status: number; headers: Record<string, string>; body: Uint8Array }
 type CallSpec = {
-  id: string; cassette: string; index: number; wsTurn?: number; kind: string; provider: string
-  api?: string; model: string; includeRaw?: boolean; freeformTool?: string; jobId?: string
-  voice?: string; exampleDecision?: boolean
+  id: string
+  cassette: string
+  index: number
+  wsTurn?: number
+  kind: string
+  provider: string
+  api?: string
+  model: string
+  includeRaw?: boolean
+  freeformTool?: string
+  jobId?: string
+  voice?: string
+  exampleDecision?: boolean
 }
 
 const HOST_PROVIDER: Record<string, string> = {
-  "dashscope-intl.aliyuncs.com": "alibaba", "api.anthropic.com": "anthropic",
-  "api.eu.assemblyai.com": "assemblyai", "inference.baseten.co": "baseten",
-  "api.cartesia.ai": "cartesia", "api.cerebras.ai": "cerebras",
-  "api.cohere.ai": "cohere", "api.cohere.com": "cohere",
-  "api.deepgram.com": "deepgram", "api.deepinfra.com": "deepinfra",
-  "inference.do-ai.run": "digitalocean", "api.elevenlabs.io": "elevenlabs",
-  "generativelanguage.googleapis.com": "google", "aiplatform.googleapis.com": "google-vertex",
-  "api.groq.com": "groq", "api.meta.ai": "meta", "api.minimax.io": "minimax",
-  "api.mistral.ai": "mistral", "api.moonshot.ai": "moonshot", "api.openai.com": "openai",
-  "opencode.ai": "opencode", "openrouter.ai": "openrouter", "api.typesafe.ai": "typesafe-ai",
-  "api.venice.ai": "venice", "ai-gateway.vercel.sh": "vercel-ai-gateway",
-  "api.x.ai": "xai", "api.z.ai": "zai",
+  "dashscope-intl.aliyuncs.com": "alibaba",
+  "api.anthropic.com": "anthropic",
+  "api.eu.assemblyai.com": "assemblyai",
+  "inference.baseten.co": "baseten",
+  "api.cartesia.ai": "cartesia",
+  "api.cerebras.ai": "cerebras",
+  "api.cohere.ai": "cohere",
+  "api.cohere.com": "cohere",
+  "api.deepgram.com": "deepgram",
+  "api.deepinfra.com": "deepinfra",
+  "inference.do-ai.run": "digitalocean",
+  "api.elevenlabs.io": "elevenlabs",
+  "generativelanguage.googleapis.com": "google",
+  "aiplatform.googleapis.com": "google-vertex",
+  "api.groq.com": "groq",
+  "api.meta.ai": "meta",
+  "api.minimax.io": "minimax",
+  "api.mistral.ai": "mistral",
+  "api.moonshot.ai": "moonshot",
+  "api.openai.com": "openai",
+  "opencode.ai": "opencode",
+  "openrouter.ai": "openrouter",
+  "api.typesafe.ai": "typesafe-ai",
+  "api.venice.ai": "venice",
+  "ai-gateway.vercel.sh": "vercel-ai-gateway",
+  "api.x.ai": "xai",
+  "api.z.ai": "zai",
 }
 
 const key = { apiKey: "fixture" }
@@ -64,35 +117,73 @@ const PROVIDERS = {
   "amazon-bedrock": amazonBedrock({ region: "us-east-1", ...key }),
   anthropic: anthropic(key),
   "anthropic-compatible": anthropicCompatible({ baseURL: "https://example.test/v1", ...key }),
-  assemblyai: assemblyai(key), azure: azure({ resourceName: "fixture", ...key }),
-  baseten: baseten(key), cartesia: cartesia(key), cerebras: cerebras(key),
+  assemblyai: assemblyai(key),
+  azure: azure({ resourceName: "fixture", ...key }),
+  baseten: baseten(key),
+  cartesia: cartesia(key),
+  cerebras: cerebras(key),
   "cloudflare-ai-gateway": cloudflareAIGateway({ accountId: "fixture", gatewayId: "fixture", ...key }),
   "cloudflare-workers-ai": cloudflareWorkersAI({ accountId: "fixture", ...key }),
-  cohere: cohere(key), deepgram: deepgram(key), deepinfra: deepinfra(key),
-  digitalocean: digitalocean(key), elevenlabs: elevenlabs(key), google: google(key),
+  cohere: cohere(key),
+  deepgram: deepgram(key),
+  deepinfra: deepinfra(key),
+  digitalocean: digitalocean(key),
+  elevenlabs: elevenlabs(key),
+  google: google(key),
   "google-vertex": googleVertex({ project: "fixture", location: "us-central1", ...key }),
-  groq: groq(key), meta: meta(key), minimax: minimax(key), mistral: mistral(key),
-  moonshot: moonshot(key), openai: openai(key),
+  groq: groq(key),
+  meta: meta(key),
+  minimax: minimax(key),
+  mistral: mistral(key),
+  moonshot: moonshot(key),
+  openai: openai(key),
   "openai-compatible": openaiCompatible({ baseURL: "https://example.test/v1", ...key }),
-  opencode: opencode(key), openrouter: openrouter(key), "typesafe-ai": typesafeAI(key),
-  venice: venice(key), "vercel-ai-gateway": vercelAIGateway(key), xai: xai(key), zai: zai(key),
+  opencode: opencode(key),
+  openrouter: openrouter(key),
+  "typesafe-ai": typesafeAI(key),
+  venice: venice(key),
+  "vercel-ai-gateway": vercelAIGateway(key),
+  xai: xai(key),
+  zai: zai(key),
 } as Record<string, Record<string, (...args: unknown[]) => unknown>>
 
 const EXAMPLE_QUESTIONS = [
   { name: "refund", type: "predicate", instructions: "Is the customer asking for a refund?" },
-  { name: "department", type: "choice", instructions: "Which team should handle this?", choices: [{ value: "billing", description: "Payments and refunds" }, { value: "technical" }] },
-  { name: "urgency", type: "score", instructions: "How urgent is this?", levels: [{ label: "Can wait" }, { label: "Needs prompt attention" }, { label: "Blocking revenue" }] },
+  {
+    name: "department",
+    type: "choice",
+    instructions: "Which team should handle this?",
+    choices: [{ value: "billing", description: "Payments and refunds" }, { value: "technical" }],
+  },
+  {
+    name: "urgency",
+    type: "score",
+    instructions: "How urgent is this?",
+    levels: [{ label: "Can wait" }, { label: "Needs prompt attention" }, { label: "Blocking revenue" }],
+  },
 ] as const
 
 const RECORDED_QUESTIONS = [
-  { name: "department", type: "choice", instructions: "Which team should handle this support request?", choices: [
-    { value: "billing", description: "Payments, invoices, refunds, or failed charges" },
-    { value: "technical", description: "Bugs, outages, or integrations" },
-    { value: "sales", description: "Pricing, upgrades, or new accounts" },
-  ] },
-  { name: "urgency", type: "score", instructions: "How urgent is this support request?", levels: [
-    { label: "Can wait for normal support" }, { label: "Needs prompt attention" }, { label: "Actively blocking revenue" },
-  ] },
+  {
+    name: "department",
+    type: "choice",
+    instructions: "Which team should handle this support request?",
+    choices: [
+      { value: "billing", description: "Payments, invoices, refunds, or failed charges" },
+      { value: "technical", description: "Bugs, outages, or integrations" },
+      { value: "sales", description: "Pricing, upgrades, or new accounts" },
+    ],
+  },
+  {
+    name: "urgency",
+    type: "score",
+    instructions: "How urgent is this support request?",
+    levels: [
+      { label: "Can wait for normal support" },
+      { label: "Needs prompt attention" },
+      { label: "Actively blocking revenue" },
+    ],
+  },
   { name: "refund", type: "predicate", instructions: "Is the customer asking for a refund?" },
 ] as const
 
@@ -107,7 +198,10 @@ function providerFor(file: string, host: string): string | undefined {
 }
 
 function parseModel(ix: HttpIx, pathname: string): string {
-  const m = pathname.match(/\/models\/([^/:]+)/) ?? pathname.match(/\/model\/([^/]+)\/converse-stream/) ?? pathname.match(/\/ai\/run\/(.+)$/)
+  const m =
+    pathname.match(/\/models\/([^/:]+)/) ??
+    pathname.match(/\/model\/([^/]+)\/converse-stream/) ??
+    pathname.match(/\/ai\/run\/(.+)$/)
   if (m) return decodeURIComponent(m[1])
   if (ix.request.body.startsWith("{")) {
     const parsed = JSON.parse(ix.request.body) as { model?: unknown }
@@ -148,14 +242,22 @@ function classifyHttp(file: string, cassette: string, index: number, ix: HttpIx)
   const isSse = ct === "text/event-stream"
 
   if (file.startsWith("cloudflare-workers-ai-extraction/")) return [{ ...base, kind: "extraction" }]
-  if (file.startsWith("cloudflare-workers-ai-images/") || file.startsWith("google-images/")) return [{ ...base, kind: "image" }]
+  if (file.startsWith("cloudflare-workers-ai-images/") || file.startsWith("google-images/"))
+    return [{ ...base, kind: "image" }]
   if (p.endsWith("/decisions") || p.endsWith("/systemone") || p.endsWith("/ai/run")) {
     return [{ ...base, kind: "decision", exampleDecision: file === "examples/media/decisions.json" }]
   }
-  if (p.endsWith("/embeddings") || p.endsWith(":batchEmbedContents") || p.endsWith(":predict")) return [{ ...base, kind: "embedding" }]
+  if (p.endsWith("/embeddings") || p.endsWith(":batchEmbedContents") || p.endsWith(":predict"))
+    return [{ ...base, kind: "embedding" }]
   if (p.endsWith("/responses/compact")) return [{ ...base, kind: "compact", api: "responses" }]
-  if (file === "examples/compaction/checkpoint.json" && index === 0) return [{ ...base, kind: "compact-checkpoint", api: "responses" }]
-  if (p.endsWith("/images/generations") || p.endsWith("/images/edits") || p.endsWith("/image_generation") || p.includes("/services/aigc/")) {
+  if (file === "examples/compaction/checkpoint.json" && index === 0)
+    return [{ ...base, kind: "compact-checkpoint", api: "responses" }]
+  if (
+    p.endsWith("/images/generations") ||
+    p.endsWith("/images/edits") ||
+    p.endsWith("/image_generation") ||
+    p.includes("/services/aigc/")
+  ) {
     return [{ ...base, kind: isSse ? "image-stream" : "image" }]
   }
   if (file.startsWith("google-interactions-images/") || file === "examples/media/google-interactions-image.json") {
@@ -169,29 +271,52 @@ function classifyHttp(file: string, cassette: string, index: number, ix: HttpIx)
   if (p.startsWith("/v2/transcript")) {
     return method === "POST" ? [{ ...base, kind: "transcription-start" }] : poll("transcription")
   }
-  if (p.endsWith("/audio/speech") || p.startsWith("/tts/") || p === "/v1/speak" || p.startsWith("/v1/text-to-speech/") || file.startsWith("google-speech/")) {
+  if (
+    p.endsWith("/audio/speech") ||
+    p.startsWith("/tts/") ||
+    p === "/v1/speak" ||
+    p.startsWith("/v1/text-to-speech/") ||
+    file.startsWith("google-speech/")
+  ) {
     const streaming = isSse || p.includes("/stream") || ct === "audio/l16"
-    return [{ ...base, kind: streaming ? "speech-stream" : "speech", voice: provider === "deepgram" ? undefined : "alloy" }]
+    return [
+      { ...base, kind: streaming ? "speech-stream" : "speech", voice: provider === "deepgram" ? undefined : "alloy" },
+    ]
   }
-  if (p.endsWith("/audio/transcriptions") || p === "/v1/listen" || p === "/v1/speech-to-text" || file.startsWith("google-transcription/")) {
+  if (
+    p.endsWith("/audio/transcriptions") ||
+    p === "/v1/listen" ||
+    p === "/v1/speech-to-text" ||
+    file.startsWith("google-transcription/")
+  ) {
     return [{ ...base, kind: isSse ? "transcription-stream" : "transcription" }]
   }
 
-  const api = p.endsWith("/converse-stream") ? "converse"
-    : p.endsWith("/v2/chat") ? "cohere-chat"
-    : p.endsWith("/chat/completions") ? (provider === "mistral" ? "mistral-chat" : "chat-completions")
-    : p.endsWith("/responses") ? "responses"
-    : p.endsWith("/messages") ? "messages"
-    : p.endsWith(":streamGenerateContent") ? "generate-content"
-    : p.endsWith("/interactions") ? "interactions"
-    : undefined
+  const api = p.endsWith("/converse-stream")
+    ? "converse"
+    : p.endsWith("/v2/chat")
+      ? "cohere-chat"
+      : p.endsWith("/chat/completions")
+        ? provider === "mistral"
+          ? "mistral-chat"
+          : "chat-completions"
+        : p.endsWith("/responses")
+          ? "responses"
+          : p.endsWith("/messages")
+            ? "messages"
+            : p.endsWith(":streamGenerateContent")
+              ? "generate-content"
+              : p.endsWith("/interactions")
+                ? "interactions"
+                : undefined
   if (!api) throw new Error(`Unclassified interaction ${file}#${index}: ${method} ${ix.request.url} (${ct})`)
 
   const calls: CallSpec[] = [{ ...base, kind: "language", api, includeRaw: file === "examples/basics/raw-events.json" }]
   if (file.includes("freeform") && ix.request.body.startsWith("{")) {
     const body = JSON.parse(ix.request.body) as { tools?: Array<{ type?: string; name?: string }> }
     const custom = body.tools?.find((t) => t.type === "custom" && t.name)
-    if (custom?.name) calls.push({ ...base, id: `${base.id}:freeform`, kind: "language", api, freeformTool: custom.name })
+    if (custom?.name)
+      calls.push({ ...base, id: `${base.id}:freeform`, kind: "language", api, freeformTool: custom.name })
   }
   return calls
 }
@@ -199,13 +324,24 @@ function classifyHttp(file: string, cassette: string, index: number, ix: HttpIx)
 function stubFor(cassette: Cassette, spec: CallSpec): Stub {
   const ix = cassette.interactions[spec.index]
   if (ix.transport === "websocket") {
-    const sse = wsTurns(ix)[spec.wsTurn ?? 0].map((f) => `${f.split("\n").map((l) => `data: ${l}\n`).join("")}\n`).join("")
+    const sse = wsTurns(ix)
+      [spec.wsTurn ?? 0].map(
+        (f) =>
+          `${f
+            .split("\n")
+            .map((l) => `data: ${l}\n`)
+            .join("")}\n`,
+      )
+      .join("")
     return { status: 200, headers: { "content-type": "text/event-stream" }, body: new TextEncoder().encode(sse) }
   }
-  const headers = Object.fromEntries(Object.entries(ix.response.headers).filter(([k]) => !STRIP_HEADERS.has(k.toLowerCase())))
-  const body = ix.response.bodyEncoding === "base64"
-    ? Uint8Array.from(Buffer.from(ix.response.body, "base64"))
-    : new TextEncoder().encode(ix.response.body)
+  const headers = Object.fromEntries(
+    Object.entries(ix.response.headers).filter(([k]) => !STRIP_HEADERS.has(k.toLowerCase())),
+  )
+  const body =
+    ix.response.bodyEncoding === "base64"
+      ? Uint8Array.from(Buffer.from(ix.response.body, "base64"))
+      : new TextEncoder().encode(ix.response.body)
   return { status: ix.response.status, headers, body }
 }
 
@@ -213,11 +349,21 @@ function serError(err: unknown): Record<string, unknown> {
   if (!(err instanceof AIError)) throw err
   const r = err.reason as unknown as Record<string, unknown>
   const out: Record<string, unknown> = {
-    tag: err.reason._tag, message: err.message, isRetryable: err.isRetryable,
+    tag: err.reason._tag,
+    message: err.message,
+    isRetryable: err.isRetryable,
     isContextOverflow: err.reason._tag === "ContextOverflow",
-    status: err.status, code: r.code, body: r.body, retryAfterMs: err.retryAfterMs,
-    parameter: r.parameter, problem: r.problem, route: r.route, rateLimit: r.rateLimit,
-    partial: err.partial, state: r.state, jobId: r.jobId,
+    status: err.status,
+    code: r.code,
+    body: r.body,
+    retryAfterMs: err.retryAfterMs,
+    parameter: r.parameter,
+    problem: r.problem,
+    route: r.route,
+    rateLimit: r.rateLimit,
+    partial: err.partial,
+    state: r.state,
+    jobId: r.jobId,
   }
   return Object.fromEntries(Object.entries(out).filter(([, v]) => v !== undefined))
 }
@@ -246,12 +392,22 @@ async function wrap(p: Promise<unknown>, map?: (v: unknown) => unknown): Promise
   }
 }
 
-async function runTsCall(client: ReturnType<typeof AI.make>, stubFetch: typeof globalThis.fetch, spec: CallSpec): Promise<unknown> {
+async function runTsCall(
+  client: ReturnType<typeof AI.make>,
+  stubFetch: typeof globalThis.fetch,
+  spec: CallSpec,
+): Promise<unknown> {
   if (spec.kind === "extraction") {
     const eff = Extraction.generate({
       model: cloudflareWorkersAIExtractionModel(spec.model, { accountId: "fixture", apiKey: "fixture" }),
       input: "hi",
-      fields: { invoiceNumber: { type: "text" }, dueDate: { type: "date" }, total: { type: "number" }, contacts: { type: "list", items: "text" }, poNumber: { type: "text" } },
+      fields: {
+        invoiceNumber: { type: "text" },
+        dueDate: { type: "date" },
+        total: { type: "number" },
+        contacts: { type: "list", items: "text" },
+        poNumber: { type: "text" },
+      },
     }).pipe(Effect.provide(RequestExecutor.fetchHttpWith(stubFetch)))
     return wrap(Effect.runPromise(eff))
   }
@@ -262,31 +418,67 @@ async function runTsCall(client: ReturnType<typeof AI.make>, stubFetch: typeof g
   switch (spec.kind) {
     case "language": {
       const tools = spec.freeformTool
-        ? [tool({ name: spec.freeformTool, description: "freeform", input: Schema.Struct({ input: Schema.String }), freeform: { type: "text" } })]
+        ? [
+            tool({
+              name: spec.freeformTool,
+              description: "freeform",
+              input: Schema.Struct({ input: Schema.String }),
+              freeform: { type: "text" },
+            }),
+          ]
         : undefined
       return drain(client.stream({ model: pick("model"), prompt: "hi", includeRaw: spec.includeRaw, tools }))
     }
-    case "compact": return wrap(client.compact(client.request({ model: pick("model"), prompt: "hi" })))
-    case "compact-checkpoint": return wrap(client.compact(client.request({ model: pick("model"), prompt: "hi" }), { mechanism: "trigger" }))
-    case "embedding": return wrap(client.embedding.generate({ model: pick("embedding"), values: ["hi"] }))
-    case "decision": return wrap(client.decision.generate({ model: pick("decision"), input: [{ type: "text", text: "hi" }], questions: spec.exampleDecision ? EXAMPLE_QUESTIONS : RECORDED_QUESTIONS }))
-    case "image": return wrap(client.image.generate({ model: pick("image"), prompt: "hi" }))
-    case "image-stream": return drain(client.image.stream({ model: pick("image"), prompt: "hi" }))
-    case "image-start": return wrap(client.image.start({ model: pick("image"), prompt: "hi" }))
-    case "image-status": return wrap(client.image.status(pick("image"), job), serStatus)
-    case "image-result": return wrap(client.image.result(pick("image"), job))
-    case "image-cancel": return wrap(client.image.cancel(pick("image"), job), () => null)
-    case "video-start": return wrap(client.video.start({ model: pick("video"), prompt: "hi" }))
-    case "video-status": return wrap(client.video.status(pick("video"), job), serStatus)
-    case "video-result": return wrap(client.video.result(pick("video"), job))
-    case "speech": return wrap(client.speech.generate({ model: pick("speech"), text: "hi", voice: spec.voice }))
-    case "speech-stream": return drain(client.speech.stream({ model: pick("speech"), text: "hi", voice: spec.voice }))
-    case "transcription": return wrap(client.transcription.generate({ model: pick("transcription"), audio }))
-    case "transcription-stream": return drain(client.transcription.stream({ model: pick("transcription"), audio }))
-    case "transcription-start": return wrap(client.transcription.start({ model: pick("transcription"), audio: Media.url("https://example.test/a.mp3") }))
-    case "transcription-status": return wrap(client.transcription.status(pick("transcription"), job), serStatus)
-    case "transcription-result": return wrap(client.transcription.result(pick("transcription"), job))
-    default: throw new Error(`Unknown kind: ${spec.kind}`)
+    case "compact":
+      return wrap(client.compact(client.request({ model: pick("model"), prompt: "hi" })))
+    case "compact-checkpoint":
+      return wrap(client.compact(client.request({ model: pick("model"), prompt: "hi" }), { mechanism: "trigger" }))
+    case "embedding":
+      return wrap(client.embedding.generate({ model: pick("embedding"), values: ["hi"] }))
+    case "decision":
+      return wrap(
+        client.decision.generate({
+          model: pick("decision"),
+          input: [{ type: "text", text: "hi" }],
+          questions: spec.exampleDecision ? EXAMPLE_QUESTIONS : RECORDED_QUESTIONS,
+        }),
+      )
+    case "image":
+      return wrap(client.image.generate({ model: pick("image"), prompt: "hi" }))
+    case "image-stream":
+      return drain(client.image.stream({ model: pick("image"), prompt: "hi" }))
+    case "image-start":
+      return wrap(client.image.start({ model: pick("image"), prompt: "hi" }))
+    case "image-status":
+      return wrap(client.image.status(pick("image"), job), serStatus)
+    case "image-result":
+      return wrap(client.image.result(pick("image"), job))
+    case "image-cancel":
+      return wrap(client.image.cancel(pick("image"), job), () => null)
+    case "video-start":
+      return wrap(client.video.start({ model: pick("video"), prompt: "hi" }))
+    case "video-status":
+      return wrap(client.video.status(pick("video"), job), serStatus)
+    case "video-result":
+      return wrap(client.video.result(pick("video"), job))
+    case "speech":
+      return wrap(client.speech.generate({ model: pick("speech"), text: "hi", voice: spec.voice }))
+    case "speech-stream":
+      return drain(client.speech.stream({ model: pick("speech"), text: "hi", voice: spec.voice }))
+    case "transcription":
+      return wrap(client.transcription.generate({ model: pick("transcription"), audio }))
+    case "transcription-stream":
+      return drain(client.transcription.stream({ model: pick("transcription"), audio }))
+    case "transcription-start":
+      return wrap(
+        client.transcription.start({ model: pick("transcription"), audio: Media.url("https://example.test/a.mp3") }),
+      )
+    case "transcription-status":
+      return wrap(client.transcription.status(pick("transcription"), job), serStatus)
+    case "transcription-result":
+      return wrap(client.transcription.result(pick("transcription"), job))
+    default:
+      throw new Error(`Unknown kind: ${spec.kind}`)
   }
 }
 
@@ -318,7 +510,10 @@ function normalize(value: unknown, spec: CallSpec, keyPath = ""): unknown {
     return items.reduce<unknown[]>((acc, item) => {
       const prev = acc.at(-1)
       if (isObj(item) && item.type === "audio-delta" && isObj(prev) && prev.type === "audio-delta") {
-        prev.chunk = Buffer.concat([Buffer.from(String(prev.chunk), "base64"), Buffer.from(String(item.chunk), "base64")]).toString("base64")
+        prev.chunk = Buffer.concat([
+          Buffer.from(String(prev.chunk), "base64"),
+          Buffer.from(String(item.chunk), "base64"),
+        ]).toString("base64")
         return acc
       }
       acc.push(item)
@@ -328,8 +523,10 @@ function normalize(value: unknown, spec: CallSpec, keyPath = ""): unknown {
   if (!isObj(value)) return value
 
   const copy: Record<string, unknown> = { ...value }
-  if (copy.type === "finish" && isObj(copy.message) && copy.message.role === undefined) copy.message = { ...copy.message, role: "assistant" }
-  if (spec.kind === "compact-checkpoint" && isObj(copy.checkpoint) && copy.checkpoint.type === undefined) copy.checkpoint = { ...copy.checkpoint, type: "compaction" }
+  if (copy.type === "finish" && isObj(copy.message) && copy.message.role === undefined)
+    copy.message = { ...copy.message, role: "assistant" }
+  if (spec.kind === "compact-checkpoint" && isObj(copy.checkpoint) && copy.checkpoint.type === undefined)
+    copy.checkpoint = { ...copy.checkpoint, type: "compaction" }
   if (isObj(copy.source) && (typeof copy.source.kind === "string" || typeof copy.source.type === "string")) {
     const src: Record<string, unknown> = { ...copy.source }
     if (typeof src.kind === "string") {
@@ -365,7 +562,8 @@ function firstDiff(a: unknown, b: unknown, p = "$"): string | undefined {
     if (a === b) return undefined
     if (p.endsWith(".expiresAt") && Math.abs(a - b) <= 30_000) return undefined
     // serde_json parses floats without float_roundtrip (up to 1 ULP); keep usage.cost exact.
-    if (!p.includes(".usage.cost.") && Math.abs(a - b) <= 2 * Number.EPSILON * Math.max(Math.abs(a), Math.abs(b))) return undefined
+    if (!p.includes(".usage.cost.") && Math.abs(a - b) <= 2 * Number.EPSILON * Math.max(Math.abs(a), Math.abs(b)))
+      return undefined
     return `${p}: ts=${a} rs=${b}`
   }
   if (Array.isArray(a) && Array.isArray(b)) {
@@ -408,7 +606,16 @@ async function main() {
       if (ix.transport === "websocket") {
         checkedIx++
         wsTurns(ix).forEach((_t, t) =>
-          specs.push({ id: `${file}#${i}:ws${t}`, cassette: name, index: i, wsTurn: t, kind: "language", provider: "openai", api: "responses", model: "gpt-5.4-mini" }),
+          specs.push({
+            id: `${file}#${i}:ws${t}`,
+            cassette: name,
+            index: i,
+            wsTurn: t,
+            kind: "language",
+            provider: "openai",
+            api: "responses",
+            model: "gpt-5.4-mini",
+          }),
         )
         continue
       }
@@ -419,22 +626,33 @@ async function main() {
     }
   }
 
-  const build = Bun.spawn(["cargo", "build", "--quiet", "--locked", "-p", "opencode-ai-replay", "--all-features", "--bin", "diff_dump"], {
-    cwd: aiRsRoot, stdout: "inherit", stderr: "inherit",
-  })
+  const build = Bun.spawn(
+    ["cargo", "build", "--quiet", "--locked", "-p", "opencode-ai-replay", "--all-features", "--bin", "diff_dump"],
+    {
+      cwd: aiRsRoot,
+      stdout: "inherit",
+      stderr: "inherit",
+    },
+  )
   if ((await build.exited) !== 0) process.exit(1)
 
   const started = performance.now()
   const targetDir = process.env.CARGO_TARGET_DIR ?? path.join(aiRsRoot, "target")
   const rsProc = Bun.spawn([path.join(targetDir, "debug", "diff_dump")], {
-    cwd: aiRsRoot, stdin: new Blob([JSON.stringify(specs)]), stdout: "pipe", stderr: "inherit",
+    cwd: aiRsRoot,
+    stdin: new Blob([JSON.stringify(specs)]),
+    stdout: "pipe",
+    stderr: "inherit",
   })
   const rsOutPromise = new Response(rsProc.stdout).text()
 
   let currentStub: Stub | undefined
   const stubFetch = (async () => {
     if (!currentStub) throw new Error("stubFetch called without an active cassette stub")
-    return new Response(currentStub.body.length === 0 ? null : currentStub.body, { status: currentStub.status, headers: currentStub.headers })
+    return new Response(currentStub.body.length === 0 ? null : currentStub.body, {
+      status: currentStub.status,
+      headers: currentStub.headers,
+    })
   }) as unknown as typeof globalThis.fetch
 
   const client = AI.make({ fetch: stubFetch })
@@ -448,10 +666,14 @@ async function main() {
   const rsOut = await rsOutPromise
   if ((await rsProc.exited) !== 0) process.exit(1)
   const rsResults = new Map<string, unknown>(
-    rsOut.trim().split("\n").filter(Boolean).map((line) => {
-      const row = JSON.parse(line) as { id: string; result: unknown }
-      return [row.id, row.result]
-    }),
+    rsOut
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        const row = JSON.parse(line) as { id: string; result: unknown }
+        return [row.id, row.result]
+      }),
   )
 
   const mismatches: string[] = []
@@ -464,7 +686,9 @@ async function main() {
   }
 
   const elapsed = ((performance.now() - started) / 1000).toFixed(2)
-  console.log(`Checked ${checkedCassettes}/${files.length} cassettes (${checkedIx}/${totalIx} interactions, ${specs.length} calls) in ${elapsed}s: ${mismatches.length} mismatch(es) across ${mismatchedCassettes.size} cassette(s).`)
+  console.log(
+    `Checked ${checkedCassettes}/${files.length} cassettes (${checkedIx}/${totalIx} interactions, ${specs.length} calls) in ${elapsed}s: ${mismatches.length} mismatch(es) across ${mismatchedCassettes.size} cassette(s).`,
+  )
   if (mismatches.length > 0) {
     console.error(mismatches.join("\n"))
     process.exit(1)
