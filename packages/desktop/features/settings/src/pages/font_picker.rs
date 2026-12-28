@@ -98,16 +98,45 @@ pub fn dispatch(host: &mut dyn SettingsHost, event: Event, tx: &mut Tx) {
     }
 }
 
-/// Closes the dropdown without restoring focus (used when leaving Appearance or closing Settings).
+fn resolve_typed(kind: FontKind, raw: &str) -> String {
+    let typed = raw.trim();
+    find_exact_option(kind, typed).unwrap_or(typed).to_owned()
+}
+
+fn filter_query_for(s: &dyn SettingsHost, kind: FontKind) -> Option<&str> {
+    s.settings_pages()
+        .font_picker
+        .filter_active()
+        .then(|| field_ref(s.settings_pages(), kind).text.as_str())
+}
+
+/// Commits any pending edited font text and closes the dropdown using a live `Tx`.
+pub fn commit_pending(host: &mut dyn SettingsHost, tx: &mut Tx) {
+    let Some(kind) = host.settings_pages().font_picker.open_kind() else {
+        return;
+    };
+    close_with_pending(host, kind, false, tx);
+}
+
+/// Closes the dropdown without restoring focus, persisting any pending edited font text (used when
+/// leaving Appearance or closing Settings without a live `Tx`).
 pub fn dispose(host: &mut dyn SettingsHost) {
     let Some(kind) = host.settings_pages().font_picker.open_kind() else {
         return;
     };
+    let pending = host
+        .settings_pages()
+        .font_picker
+        .filter_active()
+        .then(|| resolve_typed(kind, &field_ref(host.settings_pages(), kind).text));
     let effects = host.settings_pages_mut().font_picker.step(Event::Disposed);
     for eff in effects {
         if eff == Effect::OverlayClosed {
             host.on_overlay_closed(OVERLAY_ID);
         }
+    }
+    if let Some(target) = pending {
+        appearance::apply_font_choice_on_leave(host, kind, &target);
     }
     sync_field_for_kind(host, kind);
 }
@@ -141,8 +170,7 @@ fn open(host: &mut dyn SettingsHost, kind: FontKind, focus_input: bool, tx: &mut
 fn toggle(host: &mut dyn SettingsHost, kind: FontKind, tx: &mut Tx) {
     tx.instant();
     if host.settings_pages().font_picker.is_open_for(kind) {
-        dispatch(host, Event::Closed { restore_focus: true }, tx);
-        sync_field_for_kind(host, kind);
+        close_with_pending(host, kind, true, tx);
     } else {
         open(host, kind, true, tx);
     }
@@ -155,17 +183,9 @@ fn close_with_pending(
     tx: &mut Tx,
 ) {
     tx.instant();
-    let filter_active = host.settings_pages().font_picker.filter_active();
-    let typed = field_ref(host.settings_pages(), kind).text.trim().to_owned();
-    if filter_active {
-        if typed.is_empty() {
-            dispatch(host, Event::Committed { kind, id: String::new(), restore_focus }, tx);
-        } else if let Some(exact) = find_exact_option(kind, &typed) {
-            dispatch(host, Event::Committed { kind, id: exact.to_owned(), restore_focus }, tx);
-        } else {
-            dispatch(host, Event::Closed { restore_focus }, tx);
-            sync_field_for_kind(host, kind);
-        }
+    if host.settings_pages().font_picker.filter_active() {
+        let id = resolve_typed(kind, &field_ref(host.settings_pages(), kind).text);
+        dispatch(host, Event::Committed { kind, id, restore_focus }, tx);
     } else {
         dispatch(host, Event::Closed { restore_focus }, tx);
     }
@@ -175,21 +195,19 @@ fn submit_field(host: &mut dyn SettingsHost, kind: FontKind, tx: &mut Tx) {
     tx.instant();
     if host.settings_pages().font_picker.is_open_for(kind) {
         let options = filtered_options_for_state(host, kind);
-        let filter_active = host.settings_pages().font_picker.filter_active();
         let active = resolve_active_id(
             &options,
             host.settings_pages().font_picker.active_id(),
             saved_id(host.settings(), kind),
-            filter_active,
+            filter_query_for(host, kind),
         );
         if let Some(id) = active {
             dispatch(host, Event::Committed { kind, id: id.to_owned(), restore_focus: true }, tx);
             return;
         }
     }
-    let typed = field_ref(host.settings_pages(), kind).text.trim().to_owned();
-    let target = find_exact_option(kind, &typed).map_or(typed, str::to_owned);
-    dispatch(host, Event::Committed { kind, id: target, restore_focus: true }, tx);
+    let id = resolve_typed(kind, &field_ref(host.settings_pages(), kind).text);
+    dispatch(host, Event::Committed { kind, id, restore_focus: true }, tx);
 }
 
 /// Handles keyboard navigation while a font picker dropdown is open (both from the focused
@@ -219,9 +237,15 @@ pub fn key(host: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     };
     if let Some(direction) = nav {
         let options = filtered_options_for_state(host, kind);
+        let current_id = resolve_active_id(
+            &options,
+            host.settings_pages().font_picker.active_id(),
+            saved_id(host.settings(), kind),
+            filter_query_for(host, kind),
+        );
         let filtered_ids: Vec<&'static str> = options.iter().map(|o| o.id).collect();
         tx.instant();
-        dispatch(host, Event::KeyboardNav { direction, filtered_ids }, tx);
+        dispatch(host, Event::KeyboardNav { direction, current_id, filtered_ids }, tx);
         return true;
     }
     match &ev.key {
@@ -288,15 +312,9 @@ fn on_field_blur(host: &mut dyn SettingsHost, kind: FontKind, tx: &mut Tx) {
     if typed == want {
         return;
     }
-    if typed.is_empty() {
-        appearance::apply_font_choice(host, kind, "", tx);
-        sync_field_for_kind(host, kind);
-    } else if let Some(exact) = find_exact_option(kind, &typed) {
-        appearance::apply_font_choice(host, kind, exact, tx);
-        sync_field_for_kind(host, kind);
-    } else {
-        sync_field_for_kind(host, kind);
-    }
+    let target = resolve_typed(kind, &typed);
+    appearance::apply_font_choice(host, kind, &target, tx);
+    sync_field_for_kind(host, kind);
 }
 
 /// Renders one inline font combo input (`TextInput` + trailing dropdown chevron) and mounts its
@@ -318,7 +336,12 @@ pub fn field<H: SettingsHost + 'static>(
             let query = if filter_active { edit.text.as_str() } else { "" };
             let options = collect_options(kind, query);
             let saved = saved_id(s.settings(), kind);
-            let resolved_active = resolve_active_id(&options, active_id.as_deref(), saved, filter_active);
+            let resolved_active = resolve_active_id(
+                &options,
+                active_id.as_deref(),
+                saved,
+                filter_active.then_some(query),
+            );
             Some(OpenView { query, filter_active, options, saved, resolved_active })
         }
         _ => None,

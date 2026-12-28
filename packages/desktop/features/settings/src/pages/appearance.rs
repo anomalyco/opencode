@@ -110,6 +110,41 @@ pub(crate) fn apply_font_choice(s: &mut dyn SettingsHost, kind: FontKind, name: 
     }
 }
 
+/// Persists a pending font edit when leaving Appearance or closing Settings without a live `Tx`.
+/// Callers with a `Tx` go through `font_picker::commit_pending` first so UI/Code font changes also
+/// call `Tx::set_font_families` immediately.
+pub(crate) fn apply_font_choice_on_leave(s: &mut dyn SettingsHost, kind: FontKind, name: &str) {
+    let typed = name.trim();
+    let st = s.settings();
+    match kind {
+        FontKind::Ui => {
+            let (index, custom) = resolve_bundled_font(&UI_FONTS, typed);
+            if st.ui_font != index || st.ui_font_name != custom {
+                crate::change_settings(s, |st| {
+                    st.ui_font = index;
+                    st.ui_font_name = custom;
+                });
+            }
+        }
+        FontKind::Code => {
+            let (index, custom) = resolve_bundled_font(&CODE_FONTS, typed);
+            if st.code_font != index || st.code_font_name != custom {
+                crate::change_settings(s, |st| {
+                    st.code_font = index;
+                    st.code_font_name = custom;
+                });
+            }
+        }
+        FontKind::Terminal => {
+            let clean = sanitize_font_name(typed);
+            let (index, custom) = terminal_target(&clean);
+            if st.terminal_font != index || st.terminal_font_name != custom {
+                s.apply_terminal_font(index, custom);
+            }
+        }
+    }
+}
+
 fn pick_zoom(s: &mut dyn SettingsHost, id: &str, tx: &mut Tx) {
     tx.instant();
     s.set_zoom_level(id.parse::<f32>().unwrap_or(100.0) / 100.0);

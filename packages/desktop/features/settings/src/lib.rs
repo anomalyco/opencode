@@ -748,6 +748,7 @@ pub fn settings_key(host: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> 
 /// Escape or Back to app leaves Settings (no-op on root pages in a dedicated Settings window).
 pub fn back_to_app(host: &mut dyn SettingsHost, tx: &mut Tx) {
     if host.is_settings_window() { return; }
+    pages::font_picker::commit_pending(host, tx);
     close_settings(host);
     host.restore_focus_after_settings_close(tx);
 }

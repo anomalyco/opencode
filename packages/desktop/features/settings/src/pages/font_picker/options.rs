@@ -215,7 +215,7 @@ pub(super) fn resolve_active_id(
     options: &[FontOption],
     explicit: Option<&str>,
     saved: &str,
-    filter_active: bool,
+    filter_query: Option<&str>,
 ) -> Option<&'static str> {
     if options.is_empty() {
         return None;
@@ -225,12 +225,23 @@ pub(super) fn resolve_active_id(
     {
         return Some(opt.id);
     }
-    if !filter_active
-        && let Some(opt) = options.iter().find(|o| matches_font_name(o.id, saved))
-    {
-        return Some(opt.id);
+    if let Some(query) = filter_query {
+        // While filtering, do not auto-highlight a partial substring match so Enter keeps
+        // arbitrary typed names (including substrings of installed families). Only highlight an
+        // exact match until the user moves the highlight with the keyboard or pointer.
+        let clean = sanitize_font_name(query);
+        if clean.is_empty() {
+            return None;
+        }
+        return options
+            .iter()
+            .find(|o| matches_font_name(o.id, &clean))
+            .map(|o| o.id);
     }
-    Some(options[0].id)
+    options
+        .iter()
+        .find(|o| matches_font_name(o.id, saved))
+        .map(|o| o.id)
 }
 
 pub(super) fn match_range(label: &str, query: &str) -> Option<Range<usize>> {

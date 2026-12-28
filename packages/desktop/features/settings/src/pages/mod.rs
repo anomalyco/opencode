@@ -234,6 +234,7 @@ pub fn open_page(host: &mut dyn SettingsHost, page: Page, tx: &mut Tx) {
     tx.instant();
     tx.scroll_to_instant("settings", 0.0, 0.0);
     crate::search::leave(host);
+    font_picker::commit_pending(host, tx);
     let about = page == Page::About;
     show_page(host, page);
     if about {

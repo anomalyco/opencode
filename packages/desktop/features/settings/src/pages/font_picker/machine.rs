@@ -61,7 +61,8 @@ pub enum State {
     Open {
         kind: FontKind,
         mode: Mode,
-        /// Highlighted option ID, or `None` for the first matching option.
+        /// Explicitly highlighted option ID (from open, keyboard, or pointer), or `None` when the
+        /// user has not moved the highlight since editing.
         active_id: Option<String>,
     },
 }
@@ -77,6 +78,7 @@ pub enum Event {
     },
     KeyboardNav {
         direction: NavDir,
+        current_id: Option<&'static str>,
         filtered_ids: Vec<&'static str>,
     },
     PointerMoved {
@@ -157,14 +159,14 @@ impl State {
                     vec![Effect::OverlayOpened]
                 }
             }
-            Event::KeyboardNav { direction, filtered_ids } => {
+            Event::KeyboardNav { direction, current_id, filtered_ids } => {
                 let Self::Open { kind, active_id, .. } = self else {
                     return Vec::new();
                 };
                 if filtered_ids.is_empty() {
                     return Vec::new();
                 }
-                let next = resolve_nav(direction, active_id.as_deref(), &filtered_ids);
+                let next = resolve_nav(direction, current_id, &filtered_ids);
                 *active_id = Some(next.to_owned());
                 vec![Effect::ScrollIntoView { kind: *kind, id: next.to_owned() }]
             }
@@ -208,17 +210,18 @@ impl State {
     }
 }
 
-fn resolve_nav(dir: NavDir, active_id: Option<&str>, ids: &[&'static str]) -> &'static str {
+fn resolve_nav(dir: NavDir, current_id: Option<&str>, ids: &[&'static str]) -> &'static str {
     let len = ids.len();
-    // `None` (or an uninstalled saved name) visually highlights row 0, so step from 0.
-    let idx = active_id.and_then(|cur| ids.iter().position(|id| *id == cur)).unwrap_or(0);
-    let next = match dir {
-        NavDir::First => 0,
-        NavDir::Last => len - 1,
-        NavDir::Next => (idx + 1) % len,
-        NavDir::Prev => (idx + len - 1) % len,
-        NavDir::PageDown(step) => (idx + step).min(len - 1),
-        NavDir::PageUp(step) => idx.saturating_sub(step),
+    let idx = current_id.and_then(|cur| ids.iter().position(|id| *id == cur));
+    let next = match (dir, idx) {
+        (NavDir::First, _) => 0,
+        (NavDir::Last, _) => len - 1,
+        (NavDir::Next, None) | (NavDir::PageDown(_), None) => 0,
+        (NavDir::Prev, None) | (NavDir::PageUp(_), None) => len - 1,
+        (NavDir::Next, Some(i)) => (i + 1) % len,
+        (NavDir::Prev, Some(i)) => (i + len - 1) % len,
+        (NavDir::PageDown(step), Some(i)) => (i + step).min(len - 1),
+        (NavDir::PageUp(step), Some(i)) => i.saturating_sub(step),
     };
     ids[next]
 }

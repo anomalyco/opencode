@@ -655,6 +655,7 @@ fn reveal_entry(s: &mut dyn SettingsHost, e: &Entry, tx: &mut Tx) {
         s.settings_pages_mut().server.key = server.clone();
     }
     if s.settings_pages().page != e.page || moved {
+        pages::font_picker::commit_pending(s, tx);
         pages::show_page(s, e.page.clone());
     } else if s.settings_open() {
         s.wake_settings_plugins();
