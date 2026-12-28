@@ -8,7 +8,6 @@ import {
   type NativeOptionsOf,
   NativeMetadata,
   ReasoningEffort,
-  type ReasoningLevel,
   type GenerationOptionsFields,
 } from "./options.js"
 import { ProviderID } from "./ids.js"
@@ -493,8 +492,8 @@ export interface TextRequest<Model extends LanguageModel = LanguageModel>
   readonly messages: ReadonlyArray<Message>
   readonly tools: ReadonlyArray<ToolEntry>
   readonly toolChoice?: ToolChoice
-  /** Portable reasoning level, clamped to the model's declared capabilities and lowered to its protocol's `native` field. */
-  readonly reasoning?: ReasoningLevel
+  /** Portable reasoning effort, clamped to the model's declared capabilities (unknown strings pass through) and lowered to its protocol's `native` field. */
+  readonly reasoning?: ReasoningEffort
   readonly cache?: CachePolicy
   /** Stable cache affinity for protocols that support provider-managed prompt caching. */
   readonly affinity?: string

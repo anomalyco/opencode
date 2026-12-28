@@ -30,7 +30,7 @@ import {
   type NativeOptionsOf,
   type GenerationOptionsFields,
   type TextRequest,
-  type ReasoningLevel,
+  type ReasoningEffort,
   type ToolEntry,
   type ToolEntryInput,
   withPartial,
@@ -125,8 +125,8 @@ interface TextRequestFields<
   readonly tools?: Tools
   /** A mode, or `{ type: "tool", name }` to force one of `tools`. A string is always a mode. */
   readonly toolChoice?: Choice & CheckedChoice<NoInfer<Choice>, NoInfer<Tools>>
-  /** Portable reasoning level, clamped to the model's declared capabilities and lowered to its protocol's `native` field. */
-  readonly reasoning?: ReasoningLevel
+  /** Portable reasoning effort, clamped to the model's declared capabilities (unknown strings pass through) and lowered to its protocol's `native` field. */
+  readonly reasoning?: ReasoningEffort
   readonly cache?: CachePolicy
   /** Stable cache affinity for protocols that support provider-managed prompt caching. */
   readonly affinity?: string
