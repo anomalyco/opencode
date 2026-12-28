@@ -2,7 +2,8 @@
 import { InputRenderable, TextareaRenderable } from "@opentui/core"
 import type { FormFields, LocationRef, ModelInfo } from "@opencode/client"
 import { testRender } from "@opentui/solid"
-import { expect, test } from "bun:test"
+import * as Open from "@opencode/util/open"
+import { expect, spyOn, test } from "bun:test"
 import { onMount } from "solid-js"
 import { DialogIntegration } from "../../../src/component/dialog-integration"
 import { ConfigProvider } from "../../../src/config"
@@ -379,13 +380,64 @@ test("asks for a sign-in an integration reports it needs before it has any conne
   expect(frame).not.toContain("✓")
 })
 
-async function renderMenu(integrationID?: string) {
+test.each(["console", "go", "zen", "plus", "account"])("search matches OpenCode for %s", async (query) => {
+  await using fixture = await renderMenu()
+  await fixture.app.waitForFrame(
+    (frame) => frame.includes("OpenCode") && fixture.app.renderer.currentFocusedRenderable instanceof InputRenderable,
+  )
+
+  await fixture.app.mockInput.typeText(query)
+  const frame = await fixture.app.waitForFrame((frame) => !frame.includes("OpenAI"))
+  expect(frame).toContain("OpenCode")
+})
+
+test("describes OpenCode, marks it recommended when unconnected, and explains its auth methods", async () => {
+  await using fixture = await renderMenu()
+  const menu = await fixture.app.waitForFrame(
+    (frame) => frame.includes("OpenCode") && fixture.app.renderer.currentFocusedRenderable instanceof InputRenderable,
+  )
+  const row = menu.split("\n").find((line) => line.includes("OpenCode"))
+  expect(row).toContain("Free models, Go & Console")
+  expect(row).toContain("Recommended")
+
+  fixture.app.mockInput.pressEnter()
+  const methods = await fixture.app.waitForFrame((frame) => frame.includes("Connect OpenCode"))
+  expect(methods).toContain("Browser sign-in (recommended)")
+  expect(methods).toContain("For headless or CI use")
+
+  fixture.app.mockInput.pressArrow("down")
+  fixture.app.mockInput.pressEnter()
+  const keyPrompt = await fixture.app.waitForFrame((frame) => frame.includes("Create a key at"))
+  expect(keyPrompt).toContain("https://opencode.ai/console")
+})
+
+test("hides the Recommended badge once OpenCode is connected", async () => {
+  await using fixture = await renderMenu(undefined, { opencodeConnected: true })
+  const menu = await fixture.app.waitForFrame((frame) => frame.includes("OpenCode"))
+  const row = menu.split("\n").find((line) => line.includes("OpenCode"))
+  expect(row).toContain("alice@example.com")
+  expect(row).not.toContain("Recommended")
+  expect(row).not.toContain("Free models, Go & Console")
+})
+
+async function renderMenu(integrationID?: string, options?: { opencodeConnected?: boolean }) {
   const calls = createFetch(async (url, request) => {
     if (url.pathname !== "/api/integration") return undefined
     const directory = decodeURIComponent(request.headers.get("x-opencode-directory") ?? process.cwd())
     return json({
       location: { directory, project: { id: "proj_test", directory, canonical: directory } },
       data: [
+        {
+          id: "opencode",
+          name: "OpenCode",
+          methods: [
+            { type: "oauth", id: "console", label: "OpenCode account" },
+            { type: "key", label: "API key (service account)" },
+          ],
+          connections: options?.opencodeConnected
+            ? [{ type: "credential", id: "cred_oc", label: "alice@example.com", method: "oauth" }]
+            : [],
+        },
         { id: "openai", name: "OpenAI", methods: [{ type: "key", label: "API key" }], connections: [] },
         { id: "anthropic", name: "Anthropic", methods: [{ type: "key", label: "API key" }], connections: [] },
         {
@@ -671,21 +723,116 @@ test("keeps the toast to the integration's name when the connection is only labe
  * `signIn` completes the sign-in with a connection under that label. `started` holds the attempt's start, and
  * `status` answers its status checks in place of the default.
  */
+test("auto-opens the OAuth URL once and reopens it on enter", async () => {
+  await withBrowserEnv({ DISPLAY: ":0" }, async () => {
+    const url = "https://opencode.ai/console/device?user_code=ABCD-1234"
+    await using fixture = await renderOAuth({ newDesigns: true, url, instructions: "Enter code: ABCD-1234" })
+    await fixture.app.waitForFrame((frame) => frame.includes("Waiting for authorization"))
+    expect(fixture.openSpy).toHaveBeenCalledTimes(1)
+    expect(fixture.openSpy).toHaveBeenCalledWith(url)
+
+    fixture.app.mockInput.pressEnter()
+    await until(() => fixture.openSpy.mock.calls.length === 2)
+  })
+})
+
+test("shows a fallback toast when opening the browser fails", async () => {
+  await withBrowserEnv({ DISPLAY: ":0" }, async () => {
+    await using fixture = await renderOAuth({ newDesigns: true, openError: new Error("no browser") })
+    await fixture.app.waitForFrame((frame) => frame.includes("Could not open the browser."))
+  })
+})
+
+test.each([
+  ["OPENCODE_NO_BROWSER", { DISPLAY: ":0", OPENCODE_NO_BROWSER: "1" }],
+  ["SSH_TTY", { DISPLAY: ":0", SSH_TTY: "/dev/pts/0" }],
+])("skips auto-opening the browser when %s is set", async (_, env) => {
+  await withBrowserEnv(env, async () => {
+    await using fixture = await renderOAuth({ newDesigns: true })
+    await fixture.app.waitForFrame((frame) => frame.includes("Waiting for authorization"))
+    expect(fixture.openSpy).not.toHaveBeenCalled()
+
+    fixture.app.mockInput.pressEnter()
+    await until(() => fixture.openSpy.mock.calls.length === 1)
+  })
+})
+
+test("separates copy code (c) and copy link (u) when a device code is present", async () => {
+  const url = "https://opencode.ai/console/device?user_code=ABCD-1234&client_id=opencode-cli"
+  await using fixture = await renderOAuth({ newDesigns: true, url, instructions: "Enter code: ABCD-1234" })
+  const frame = await fixture.app.waitForFrame(
+    (frame) => frame.includes("copy code c") && frame.includes("copy link u"),
+  )
+  expect(frame).toContain("open link enter")
+
+  fixture.app.mockInput.pressKey("c")
+  await until(() => fixture.copied.length === 1)
+  expect(fixture.copied[0]).toBe("ABCD-1234")
+
+  fixture.app.mockInput.pressKey("u")
+  await until(() => fixture.copied.length === 2)
+  expect(fixture.copied[1]).toBe(url)
+})
+
+test("keeps c for copy link when no device code is present", async () => {
+  const url = "https://opensend.example.com/api/auth/oauth2/authorize?response_type=code"
+  await using fixture = await renderOAuth({ newDesigns: true, url })
+  const frame = await fixture.app.waitForFrame((frame) => frame.includes("copy link c"))
+  expect(frame).not.toContain("copy code")
+
+  fixture.app.mockInput.pressKey("c")
+  await until(() => fixture.copied.length === 1)
+  expect(fixture.copied[0]).toBe(url)
+})
+
+test("invalidates and refreshes usage limits after signing in", async () => {
+  await using fixture = await renderOAuth({ newDesigns: true, signIn: "alice@acme.test", preloadUsage: true })
+  await fixture.app.waitForFrame((frame) => frame.includes("Connected opensend as alice@acme.test"))
+  expect(fixture.usageFetches()).toBe(2)
+})
+
+async function withBrowserEnv(overrides: Record<string, string | undefined>, fn: () => Promise<void>) {
+  const keys = ["OPENCODE_NO_BROWSER", "SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT", "DISPLAY", "WAYLAND_DISPLAY"]
+  const previous = new Map(keys.map((key) => [key, process.env[key]]))
+  for (const key of keys) {
+    const value = overrides[key]
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
+  try {
+    await fn()
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+}
+
 async function renderOAuth(input: {
   paste?: true
   newDesigns: boolean
   signIn?: string
   notice?: string
   url?: string
+  instructions?: string
+  openError?: Error
+  preloadUsage?: boolean
   width?: number
   height?: number
   started?: Promise<void>
   status?: (time: { created: number; expires: number }) => Response | Promise<Response>
 }) {
+  const openSpy = input.openError
+    ? spyOn(Open, "openUrl").mockRejectedValue(input.openError)
+    : spyOn(Open, "openUrl").mockResolvedValue(undefined as never)
+  const copied: string[] = []
+  let usageCount = 0
   const time = { created: Date.now(), expires: Date.now() + 60_000 }
   const state = { complete: false }
   const requests: Array<{ method: string; path: string }> = []
   const calls = createFetch(async (url, request) => {
+    if (url.pathname === "/api/experimental/usage/limits") usageCount++
     if (url.pathname.startsWith("/api/integration/opensend/connect/oauth"))
       requests.push({ method: request.method, path: url.pathname })
     const directory = decodeURIComponent(request.headers.get("x-opencode-directory") ?? process.cwd())
@@ -714,7 +861,8 @@ async function renderOAuth(input: {
         data: {
           attemptID: "att_test",
           url: input.url ?? "https://opensend.example.com/api/auth/oauth2/authorize?response_type=code",
-          instructions: "Authorize opensend in your browser. This window will close automatically.",
+          instructions:
+            input.instructions ?? "Authorize opensend in your browser. This window will close automatically.",
           mode: "auto",
           ...(input.paste ? { paste: true } : {}),
           ...(input.notice ? { notice: input.notice } : {}),
@@ -737,16 +885,24 @@ async function renderOAuth(input: {
     const data = useData()
     const dialog = useDialog()
     onMount(() => {
-      void data.location.integration
-        .sync()
-        .then(() => dialog.replace(() => <DialogIntegration integrationID="opensend" autoConnect />))
+      void Promise.all([
+        data.location.integration.sync(),
+        ...(input.preloadUsage ? [data.location.usage.sync()] : []),
+      ]).then(() => dialog.replace(() => <DialogIntegration integrationID="opensend" autoConnect />))
     })
     return null
   }
 
   const app = await testRender(
     () => (
-      <TestTuiContexts>
+      <TestTuiContexts
+        clipboard={{
+          read: async () => undefined,
+          write: async (text) => {
+            copied.push(text)
+          },
+        }}
+      >
         <ConfigProvider config={createTuiResolvedConfig({ experimental: { "new-designs": input.newDesigns } })}>
           <Keymap.Provider>
             <ToastProvider>
@@ -774,7 +930,13 @@ async function renderOAuth(input: {
   return {
     app,
     requests,
-    [Symbol.asyncDispose]: async () => app.renderer.destroy(),
+    openSpy,
+    copied,
+    usageFetches: () => usageCount,
+    [Symbol.asyncDispose]: async () => {
+      app.renderer.destroy()
+      openSpy.mockRestore()
+    },
   }
 }
 

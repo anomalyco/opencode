@@ -71,7 +71,11 @@ const CLAUDE_CHECK_TIMEOUT_MS = 65_000
 // that is where people look for a Claude subscription.
 const LISTED_UNDER: Record<string, string> = { [CLAUDE_AGENT]: "anthropic" }
 // Extra search terms for integrations people look up by a related product name, without changing the displayed label.
-const SEARCH_TERMS: Record<string, string[]> = { "google-ai-plan": ["antigravity", "agy", "gemini"] }
+const SEARCH_TERMS: Record<string, string[]> = {
+  opencode: ["console", "go", "zen", "plus", "account"],
+  "google-ai-plan": ["antigravity", "agy", "gemini"],
+}
+const OPENCODE_CONSOLE_URL = "https://opencode.ai/console"
 
 type ConnectMethod = Exclude<IntegrationInfo["methods"][number], { type: "env" }>
 type ConnectChoice = { integration: IntegrationInfo; method: ConnectMethod }
@@ -82,7 +86,7 @@ const CANCELLED = Symbol("cancelled")
 const CUSTOM = Symbol("custom")
 const OPEN = Symbol("open")
 const SUBMIT = Symbol("submit")
-// Device-flow codes such as "R283-GOUEO"; when present they are copied instead of the URL.
+// Device-flow codes such as "R283-GOUEO"; when present `c` copies the code and `u` copies the URL.
 const OAUTH_CODE = /[A-Z0-9]{4}-[A-Z0-9]{4,5}/
 
 // OpenCode Go connects through OpenCode, so it's only listed for people who already saved a Go key.
@@ -183,8 +187,15 @@ export function DialogIntegration(
           ...members.slice(1).flatMap((member) => [member.id, member.name]),
           ...members.flatMap((member) => SEARCH_TERMS[member.id] ?? []),
         ].join(" "),
-        description: choices.length === 0 ? "Environment only" : undefined,
-        footer: status ? "Sign in required →" : connectionSummary({ connections }) || undefined,
+        description:
+          choices.length === 0
+            ? "Environment only"
+            : integration.id === "opencode" && connections.length === 0
+              ? "Free models, Go & Console"
+              : undefined,
+        footer: status
+          ? "Sign in required →"
+          : connectionSummary({ connections }) || (integration.id === "opencode" ? "Recommended" : undefined),
         footerColor: status ? theme.text.feedback.warning.base : undefined,
         category,
         disabled: choices.length === 0 && credentials.length === 0,
@@ -386,6 +397,14 @@ function selectMethod(
         options={choices.map((choice) => ({
           title: choice.method.type === "key" ? (choice.method.label ?? "API key") : choice.method.label,
           value: choice.method.type === "key" ? "key" : choice.method.id,
+          description:
+            choice.integration.id !== "opencode"
+              ? undefined
+              : choice.method.type === "oauth"
+                ? "Browser sign-in (recommended)"
+                : choice.method.type === "key"
+                  ? "For headless or CI use"
+                  : undefined,
           onSelect: () => openMethod(choice.integration, choice.method, location, dialog, onConnected),
         }))}
       />
@@ -876,7 +895,19 @@ function KeyMethod(props: {
           .catch((cause) => setError(errorMessage(cause)))
       }}
       description={() => (
-        <Show when={error()}>{(value) => <text fg={theme.text.feedback.error.base}>{value()}</text>}</Show>
+        <Show when={props.integration.id === "opencode" || error()}>
+          <box gap={1}>
+            <Show when={props.integration.id === "opencode"}>
+              <box flexDirection="row" flexWrap="wrap">
+                <text fg={theme.text.muted}>Create a key at </text>
+                <Link href={OPENCODE_CONSOLE_URL} fg={theme.markdown.link}>
+                  {OPENCODE_CONSOLE_URL}
+                </Link>
+              </box>
+            </Show>
+            <Show when={error()}>{(value) => <text fg={theme.text.feedback.error.base}>{value()}</text>}</Show>
+          </box>
+        </Show>
       )}
     />
   )
@@ -1012,22 +1043,29 @@ function OAuthAuto(props: {
   let settled = false
   let disposed = false
 
+  const code = () => props.attempt.instructions.match(OAUTH_CODE)?.[0]
+
   const open = () => {
-    openUrl(props.attempt.url).catch(() =>
+    openUrl(props.attempt.url).catch(() => {
+      if (disposed) return
       toast.show({
         message: "Could not open the browser. Copy the URL and continue manually.",
         variant: "error",
-      }),
-    )
+      })
+    })
   }
 
-  const copy = () => {
-    const value = props.attempt.instructions.match(OAUTH_CODE)?.[0] ?? props.attempt.url
+  const copy = (value: string, message: string) => {
     clipboard
       .write(value)
-      .then(() => toast.show({ message: "Copied to clipboard", variant: "info" }))
+      .then(() => toast.show({ message, variant: "info" }))
       .catch(toast.error)
   }
+  const copyCode = () => {
+    const value = code()
+    if (value) copy(value, "Copied code to clipboard")
+  }
+  const copyLink = () => copy(props.attempt.url, "Copied link to clipboard")
 
   const [error, setError] = createSignal<string>()
   const paste = (value: string) => {
@@ -1049,7 +1087,12 @@ function OAuthAuto(props: {
     enabled: !props.attempt.paste,
     commands: [
       { bind: newDesigns() ? "return" : "o", title: "Open authorization URL", group: "Dialog", run: open },
-      { bind: "c", title: "Copy authorization details", group: "Dialog", run: copy },
+      ...(code()
+        ? [
+            { bind: "c", title: "Copy authorization code", group: "Dialog", run: copyCode },
+            { bind: "u", title: "Copy authorization link", group: "Dialog", run: copyLink },
+          ]
+        : [{ bind: "c", title: "Copy authorization link", group: "Dialog", run: copyLink }]),
     ],
   }))
 
@@ -1090,6 +1133,7 @@ function OAuthAuto(props: {
 
   onMount(() => {
     dialog.setFit(true)
+    if (canAutoOpenBrowser()) open()
     poll()
   })
   onCleanup(() => {
@@ -1113,7 +1157,8 @@ function OAuthAuto(props: {
           instructions={props.attempt.instructions}
           notice={props.attempt.notice}
           message="Waiting for authorization…"
-          onCopy={copy}
+          onCopyCode={code() ? copyCode : undefined}
+          onCopyLink={copyLink}
           onOpen={open}
         />
       }
@@ -1127,7 +1172,7 @@ function OAuthAuto(props: {
             title: "copy link",
             command: "dialog.integration.copy",
             commandTitle: "Copy authorization link",
-            onTrigger: copy,
+            onTrigger: copyLink,
           },
         ]}
         description={() => (
@@ -1204,31 +1249,39 @@ function OAuthCode(props: {
   )
 }
 
+function canAutoOpenBrowser() {
+  if (process.env.OPENCODE_NO_BROWSER) return false
+  if (process.env.SSH_CONNECTION || process.env.SSH_TTY || process.env.SSH_CLIENT) return false
+  if (
+    process.platform === "linux" &&
+    !process.env.DISPLAY &&
+    !process.env.WAYLAND_DISPLAY &&
+    !process.env.WSL_DISTRO_NAME
+  )
+    return false
+  return true
+}
+
 function OAuthView(props: {
   title: string
   url?: string
   instructions?: string
   notice?: string
   message: string
-  onCopy?: () => void
+  onCopyCode?: () => void
+  onCopyLink?: () => void
   onOpen?: () => void
 }) {
   const theme = useTheme().surface("dialog")
+  const linkKey = () => (props.onCopyCode ? "u" : "c")
   return (
     <DialogLayout
       header={<DialogHeader title={props.title} />}
       footer={{
         actions: {
           primary: [
-            ...(props.onCopy
-              ? [
-                  {
-                    title: props.instructions?.match(OAUTH_CODE) ? "copy code" : "copy link",
-                    key: "c",
-                    onTrigger: props.onCopy,
-                  },
-                ]
-              : []),
+            ...(props.onCopyCode ? [{ title: "copy code", key: "c", onTrigger: props.onCopyCode }] : []),
+            ...(props.onCopyLink ? [{ title: "copy link", key: linkKey(), onTrigger: props.onCopyLink }] : []),
             ...(props.onOpen ? [{ title: "open link", key: "enter", onTrigger: props.onOpen }] : []),
           ],
         },
@@ -1238,7 +1291,8 @@ function OAuthView(props: {
           actions={{
             secondary: [
               ...(props.onOpen ? [{ title: "open", key: "o" }] : []),
-              ...(props.onCopy ? [{ title: "copy", key: "c" }] : []),
+              ...(props.onCopyCode ? [{ title: "copy code", key: "c" }] : []),
+              ...(props.onCopyLink ? [{ title: props.onCopyCode ? "copy link" : "copy", key: linkKey() }] : []),
             ],
           }}
         />
@@ -1656,10 +1710,12 @@ function syncCatalog(location: LocationRef, data: ReturnType<typeof useData>) {
   data.location.integration.invalidate(location)
   data.location.model.invalidate(location)
   data.location.provider.invalidate(location)
+  data.location.usage.invalidate(location)
   return Promise.all([
     data.location.integration.sync(location),
     data.location.model.sync(location),
     data.location.provider.sync(location),
+    data.location.usage.sync(location).catch(() => undefined),
   ])
 }
 
