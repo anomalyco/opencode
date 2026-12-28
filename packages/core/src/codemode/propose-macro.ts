@@ -29,6 +29,7 @@ type Pattern = Declarator["id"]
 type ObjectMember =
   | Extract<Expression, { type: "ObjectExpression" }>["properties"][number]
   | Extract<Pattern, { type: "ObjectPattern" }>["properties"][number]
+type Super = Extract<Extract<Expression, { type: "MemberExpression" }>["object"], { type: "Super" }>
 type ClassBody = Extract<Expression, { type: "ClassExpression" }>["body"]
 type Handler = NonNullable<Extract<Statement, { type: "TryStatement" }>["handler"]>
 type Case = Extract<Statement, { type: "SwitchStatement" }>["cases"][number]
@@ -38,6 +39,7 @@ type Node =
   | Expression
   | Declarator
   | Pattern
+  | Super
   | ObjectMember
   | ClassBody
   | ClassBody["body"][number]
@@ -51,6 +53,8 @@ type FunctionNode =
   | Extract<Expression, { type: "FunctionExpression" }>
   | Extract<Statement, { type: "FunctionDeclaration" }>
 
+// What a function other than an arrow, a class field or a static block binds without declaring it. None is an identifier.
+const RECEIVER = ["this", "super", "new.target"]
 const RESERVED = /^__(propose|scoped)/
 const EXAMPLE = "propose({ title, data }, async (data) => { ... })"
 
@@ -126,15 +130,23 @@ export function expand(
         return node.computed ? visit(node.property as Node) : undefined
       case "Property":
       case "MethodDefinition":
-      case "PropertyDefinition":
         if (node.computed) visit(node.key as Node)
         return visit(node.value)
+      case "PropertyDefinition":
+        // A computed key still sees the `this` around the class; the initial value sees the instance.
+        if (node.computed) visit(node.key as Node)
+        return inScope([], () => visit(node.value), RECEIVER)
+      case "ThisExpression":
+        return receiver(node, "this")
+      case "Super":
+        return receiver(node, "super")
+      case "MetaProperty":
+        return receiver(node, node.meta.name === "import" ? "import.meta" : "new.target")
       case "LabeledStatement":
         return visit(node.body)
       case "BreakStatement":
       case "ContinueStatement":
       case "ImportDeclaration":
-      case "MetaProperty":
         return
       case "ImportExpression":
         if (current.length > 0) return fail(node, "A propose block cannot import modules. Import outside it.")
@@ -150,8 +162,9 @@ export function expand(
       case "ClassExpression":
         return inScope(node.id ? [node.id] : [], () => visitAll([node.superClass, node.body]))
       case "Program":
-      case "StaticBlock":
         return inScope(declarations(node.body, true), () => visitAll(node.body))
+      case "StaticBlock":
+        return inScope(declarations(node.body, true), () => visitAll(node.body), RECEIVER)
       case "BlockStatement":
         return inScope(declarations(node.body, false), () => visitAll(node.body))
       case "SwitchStatement":
@@ -189,9 +202,11 @@ export function expand(
           node.params.forEach(visitPattern)
           const body = node.body
           if (body.type !== "BlockStatement") return visit(body)
+          ancestors.push(body)
           inScope(declarations(body.body, true), () => visitAll(body.body))
+          ancestors.pop()
         },
-        node.type === "ArrowFunctionExpression" ? [] : ["arguments"],
+        node.type === "ArrowFunctionExpression" ? [] : ["arguments", ...RECEIVER],
       )
     if (node.type !== "FunctionExpression" || !node.id) return parameters()
     inScope([node.id], parameters)
@@ -270,6 +285,17 @@ export function expand(
     )
   }
 
+  // An arrow takes these from the code around it, so in a block they would reach an outer object. Nothing binds
+  // `import.meta`, so it is always refused.
+  function receiver(node: Node, name: string) {
+    const block = current.at(-1)
+    if (!block || scopes.findLastIndex((names) => names.has(name)) >= block.base) return
+    fail(
+      node,
+      `A propose block cannot use '${name}' from outside it. Pass the value in the spec's data and read it from the parameter.`,
+    )
+  }
+
   function propose(node: Call, callee: Identifier) {
     if (current.length > 0) return fail(node, "A propose block cannot call propose. Make the second proposal after it.")
     const [spec, block] = node.arguments
@@ -337,10 +363,21 @@ export function expand(
  */
 function isBuiltin(name: string) {
   if (["tools", "search", "require", "Function"].includes(name)) return false
-  return Result.isFailure(
-    Result.try(() => CodeMode.make({ extensions: [Extension.make({ name: "builtin", globals: { [name]: true } })] })),
-  )
+  const known = builtins.get(name)
+  if (known !== undefined) return known
+  const made = Result.try({
+    try: () => CodeMode.make({ extensions: [Extension.make({ name: "builtin", globals: { [name]: true } })] }),
+    catch: (error) => error,
+  })
+  const builtin =
+    Result.isFailure(made) &&
+    made.failure instanceof TypeError &&
+    made.failure.message === `Extension "builtin" global "${name}" is already defined.`
+  builtins.set(name, builtin)
+  return builtin
 }
+
+const builtins = new Map<string, boolean>()
 
 /** The static path of the call that `root` heads (`tools.a["b-c"](...)` is `a.b-c`), if it is one. */
 function toolPath(root: Node, ancestors: ReadonlyArray<Node>, path: ReadonlyArray<string> = []): string | undefined {

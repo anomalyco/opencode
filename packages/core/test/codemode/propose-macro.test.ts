@@ -279,6 +279,47 @@ describe("block rules", () => {
     expect(expand("{ const URL = 'x' } await propose({}, (d) => new URL(d))").blocks).toHaveLength(1)
   })
 
+  test.each([
+    ["const o = { leak() {}, go() { return propose({}, async (d) => this.leak()) } }", "this"],
+    ["const o = { go() { return propose({}, (d) => () => { return [this] }) } }", "this"],
+    ["const o = { go() { return propose({}, ({ [this.key]: x }) => x) } }", "this"],
+    ["function f() { return propose({}, (d) => this) }", "this"],
+    ["class A { x = propose({}, (d) => this) }", "this"],
+    ["class A { static { propose({}, (d) => this) } }", "this"],
+    ["return propose({}, (d) => this)", "this"],
+    ["class A extends Object { go() { return propose({}, async (d) => super.leak()) } }", "super"],
+    ["class A extends Object { constructor() { propose({}, (d) => super()) } }", "super"],
+    ["const o = { go() { return propose({}, (d) => super.leak()) } }", "super"],
+    ["class A { constructor() { propose({}, async (d) => new.target) } }", "new.target"],
+    ["function f() { return propose({}, (d) => () => new.target.leak) }", "new.target"],
+    ["function f() { return propose({}, (d) => class { [this.key] = 1 }) }", "this"],
+    ["function f() { return propose({}, (d) => class { [this.key]() {} }) }", "this"],
+    ["function f() { return propose({}, (d) => class extends this.Base {}) }", "this"],
+    ["return propose({}, async (d) => import.meta)", "import.meta"],
+    ["return propose({}, (d) => function () { return import.meta.url })", "import.meta"],
+  ])("B3 rejects the receiver captured in %s", (code, name) => {
+    expect(failure(code)).toMatchObject({
+      kind: "UnsupportedSyntax",
+      message: expect.stringContaining(`cannot use '${name}' from outside`),
+      location: { line: 1 },
+    })
+  })
+
+  test.each([
+    "return { a: 1, go() { return this.a } }.go()",
+    "return { a: 1, go() { return (() => this.a)() } }.go()",
+    "return function (x = this) { return [x, this, new.target] }",
+    "class A { a = this; static { this.b = 1 } get c() { return this.a } }",
+    "class A { constructor() { this.t = new.target } } class B extends A { constructor() { super(); super.go() } }",
+    "class A extends Object { x = super.toString() }",
+  ])("B3 accepts the block's own receiver in %s", (body) => {
+    expect(expand(block(body)).blocks).toHaveLength(1)
+  })
+
+  test("a method may use this around a block", () => {
+    expect(expand("const o = { go() { return propose({ data: this.data }, (d) => d) } }").blocks).toHaveLength(1)
+  })
+
   test("B3 rejects a nested propose and module loads", () => {
     expect(failure(block("await propose({}, (d) => 1)")).message).toContain("cannot call propose")
     expect(failure(block("return await import('fs')")).message).toContain("cannot import")
@@ -560,6 +601,12 @@ describe("runtime", () => {
     "const g = String\n;{ let a = g\npropose({}, (d) => 1) }\nreturn 'ok'",
     "const g = String\nif (g)\npropose({}, (d) => 1)\nelse propose({}, (d) => 2)\nreturn 'ok'",
     "const g = String\nswitch (1) { case 1: g\npropose({}, (d) => 1).then((x) => x) }\nreturn 'ok'",
+    "function f() {\n'use strict'\npropose({}, (d) => 1)\nreturn 'ok' }\nreturn f()",
+    "const f = function () { const g = 1\npropose({}, (d) => 1)\nreturn 'ok' }\nreturn f()",
+    "const f = async () => { const x = 1, g = x\npropose({}, (d) => 1)\nreturn 'ok' }\nreturn await f()",
+    "const o = { go() { const g = 1\npropose({}, (d) => 1)\nreturn 'ok' } }\nreturn o.go()",
+    "class A { go() { const g = 1\npropose({}, (d) => 1)\nreturn 'ok' } }\nreturn new A().go()",
+    "class A { constructor() { this.v = 'ok'\npropose({}, (d) => 1) } }\nreturn new A().v",
   ])("does not join a statement without a semicolon: %s", async (code) => {
     const host = make()
     expect(await host.run(code)).toMatchObject({ ok: true, value: "ok" })
@@ -587,6 +634,34 @@ describe("runtime", () => {
     }
   })
 
+  test("an arrow does capture the receivers a block may not use", async () => {
+    const host = make()
+    const leaks = [
+      "const o = { leak: () => 'leaked', go() { return <call>(async (d) => this.leak()) } }; return await o.go()",
+      "class B { leak() { return 'leaked' } } class A extends B { go() { return <call>(async (d) => super.leak()) } } return await new A().go()",
+    ]
+    for (const code of leaks) {
+      expect(await host.raw(code.replace("<call>", "((f) => f({}))"))).toMatchObject({ ok: true, value: "leaked" })
+      expect(failure(code.replace("<call>(", "propose({}, ")).message).toContain("from outside")
+    }
+    // The language refuses these two itself, wherever they stand.
+    for (const code of [
+      "class A { constructor() { this.v = ((d) => new.target)() } } return new A().v",
+      "return ((d) => import.meta)()",
+    ])
+      expect(await host.raw(code)).toMatchObject({ ok: false, error: { kind: "UnsupportedSyntax" } })
+  })
+
+  test("runs a block that uses this in a function of its own", async () => {
+    const host = make()
+    expect(
+      await host.run(
+        "return await propose({ data: { a: 1 } }, async (data) => { class A { constructor(d) { this.d = d } go() { return tools.shell(this.d) } } return await new A(data).go() })",
+      ),
+    ).toMatchObject({ value: "shell ok" })
+    expect(host.events).toEqual(["approve", ["t1", "shell", { a: 1 }, true], "end t1"])
+  })
+
   test("the language has no other way to a host global in a program", async () => {
     const host = make()
     const dead = [
@@ -594,12 +669,12 @@ describe("runtime", () => {
       ["return Function('return 1')()", "Function constructor"],
       ["return new Function('return 1')()", "Function constructor"],
       ["return (() => 1).constructor('return 1')()", "Function constructor"],
-      ["return (async () => 1).constructor('return 1')()", ""],
-      ["return (function* () {}).constructor('return 1')()", ""],
+      ["return (async () => 1).constructor('return 1')()", "Function constructor"],
+      ["return (function* () {}).constructor('return 1')()", "Function constructor"],
       ["return Object.getPrototypeOf(() => 1).constructor.call(null, 'return 1')()", "Function constructor"],
       ["return globalThis.x", "globalThis"],
       ["function f() { return f.caller } return f()", "caller"],
-      ["with ({}) { return 1 }", ""],
+      ["with ({}) { return 1 }", "'WithStatement' is not supported"],
     ]
     for (const [code, message] of dead) {
       const result = await host.raw(code)
