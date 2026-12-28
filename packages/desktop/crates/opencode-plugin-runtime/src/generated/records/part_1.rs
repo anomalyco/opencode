@@ -50,6 +50,27 @@ pub mod audio_play_options {
     }
 }
 
+/// Static property keys for `AudioPosition` (zero dynamic key interning).
+pub mod audio_position {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_TIME: Key = Key::new("time");
+    pub const KEY_DURATION: Key = Key::new("duration");
+    pub const KEY_RATE: Key = Key::new("rate");
+}
+
+impl EncodeVal for spec::AudioPosition {
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        let v_time = self.time.encode_val(ctx);
+        let v_duration = self.duration.encode_val(ctx);
+        let v_rate = self.rate.encode_val(ctx);
+        record(ctx, 3, |out| {
+            out.key_val(audio_position::KEY_TIME, v_time);
+            out.key_val(audio_position::KEY_DURATION, v_duration);
+            out.key_val(audio_position::KEY_RATE, v_rate);
+        })
+    }
+}
+
 /// Static property keys for `AudioSpeakOptions` (zero dynamic key interning).
 pub mod audio_speak_options {
     use opencode_plugin_spec as spec;
@@ -408,24 +429,6 @@ impl EncodeVal for spec::DraftComment {
             out.key_val(draft_comment::KEY_STOP_LINE, v_stop_line);
             out.key_val(draft_comment::KEY_COMMENT, v_comment);
             if let Some(v) = v_side { out.key_val(draft_comment::KEY_SIDE, v); }
-        })
-    }
-}
-
-/// Static property keys for `EditorSelection` (zero dynamic key interning).
-pub mod editor_selection {
-    use rune_psychoscript::bridge::Key;
-    pub const KEY_START: Key = Key::new("start");
-    pub const KEY_STOP: Key = Key::new("stop");
-}
-
-impl EncodeVal for spec::EditorSelection {
-    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_start = self.start.encode_val(ctx);
-        let v_stop = self.stop.encode_val(ctx);
-        record(ctx, 2, |out| {
-            out.key_val(editor_selection::KEY_START, v_start);
-            out.key_val(editor_selection::KEY_STOP, v_stop);
         })
     }
 }

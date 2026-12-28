@@ -435,7 +435,11 @@ async fn sends_grok_requests_through_vertex_responses() {
         .model_with("xai/grok-4.20-reasoning", ModelDefinition::api("responses"))
         .unwrap();
     let res = client_with(resp_t.clone())
-        .generate(Request::prompt(grok, "Say hello."))
+        .generate(
+            Request::prompt(grok, "Say hello.")
+                .reasoning_effort(opencode_ai::ReasoningEffort::High)
+                .affinity("session-1"),
+        )
         .await
         .unwrap();
     assert_eq!(res.message.text(), "Hello.");
@@ -447,6 +451,9 @@ async fn sends_grok_requests_through_vertex_responses() {
     let body: Value = serde_json::from_str(&req.body_text).unwrap();
     assert_eq!(body["store"], false);
     assert_eq!(body["stream"], true);
+    assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
+    assert_eq!(body["reasoning"]["effort"], "high");
+    assert_eq!(body["prompt_cache_key"], "session-1");
 }
 
 #[tokio::test]
@@ -478,6 +485,41 @@ async fn sends_mistral_requests_through_vertex_stream_raw_predict_without_cache_
     let body: Value = serde_json::from_str(&req.body_text).unwrap();
     assert_eq!(body["model"], "mistral-large-2411");
     assert!(body.get("prompt_cache_key").is_none());
+
+    // Delegated MistralChatProtocol suppresses truncated tool calls instead of coercing them to {}.
+    let truncated_t = CaptureTransport::fixed_sse(format!(
+        "{}data: [DONE]\n\n",
+        sse_events(&[
+            json!({
+                "choices": [{
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "abc123456",
+                            "function": { "name": "lookup", "arguments": "{\"q\":\"par" }
+                        }]
+                    }
+                }]
+            }),
+            json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": "length" }] }),
+        ])
+    ));
+    let truncated_res = client_with(truncated_t)
+        .generate(Request::prompt(
+            google_vertex::GoogleVertex::builder()
+                .access_token("vertex-token")
+                .location("us-central1")
+                .project("vertex-project")
+                .build()
+                .model_with("mistral-large-2411", ModelDefinition::api("mistral-chat"))
+                .unwrap(),
+            "Call lookup.",
+        ))
+        .await
+        .unwrap();
+    assert!(truncated_res.message.tool_calls().is_empty());
+    assert_eq!(truncated_res.finish.reason, FinishReason::Length);
 }
 
 #[test]

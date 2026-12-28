@@ -512,7 +512,7 @@ fn seek_by(host: &mut dyn FilesHost, sid: &str, path: &str, delta: f64, tx: &mut
 /// Handles keyboard controls while a video is presented full screen: Esc or `f` exits
 /// full screen, Space toggles play/pause, `m` toggles mute, and Left/Right seek by 5 seconds.
 /// Blocks other shortcuts so switchers, command palettes, and modals never open invisibly behind
-/// the full-screen video overlay while allowing window full-screen and close accelerators through.
+/// the full-screen video overlay while allowing window full-screen, close, and quit accelerators through.
 pub fn fullscreen_key(host: &mut dyn FilesHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some((sid, path)) = active_fullscreen_target(host) else {
         return false;
@@ -520,6 +520,7 @@ pub fn fullscreen_key(host: &mut dyn FilesHost, ev: &KeyEvent, tx: &mut Tx) -> b
     if matches!(ev.key, Key::Modifier { .. })
         || opencode_ui::keymap::Bind::WindowFullScreen.matches_tx(ev, tx)
         || opencode_ui::keymap::Bind::WindowClose.matches_tx(ev, tx)
+        || opencode_ui::keymap::Bind::AppQuit.matches_tx(ev, tx)
     {
         return false;
     }

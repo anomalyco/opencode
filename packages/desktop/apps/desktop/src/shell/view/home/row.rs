@@ -2,10 +2,11 @@
 //! `avatar`) extracted from [`super`].
 
 use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
-use super::list::HomeStatusSnap;
+use super::list::{Group, HomeStatusSnap};
 use super::*;
 use crate::session_menu::{Spot, Target};
 
@@ -14,12 +15,120 @@ use crate::session_menu::{Spot, Target};
 pub(super) const WEB: bool = cfg!(target_arch = "wasm32");
 pub(super) const ROW_GAP: f32 = if WEB { 8.0 } else { 6.0 };
 
-/// Stable content hash of `nav_ids` so memoized rows refresh their keyboard-prefetch closures
-/// whenever the list's order or membership changes.
+/// Stable 64-bit content hash of `nav_ids` so memoized rows refresh their keyboard-prefetch
+/// closures whenever the list's order or membership changes, while staying identical across
+/// thread-rest cache clears and alternating windows.
 pub(super) fn nav_ids_version(nav_ids: &[String]) -> u64 {
     let mut h = DefaultHasher::new();
     nav_ids.hash(&mut h);
     h.finish()
+}
+
+struct CachedNavIds {
+    ids: Rc<[String]>,
+    ver: u64,
+}
+
+thread_local! {
+    static NAV_IDS: RefCell<Option<CachedNavIds>> = const { RefCell::new(None) };
+    static NAV_IDS_REST_HOOK: Cell<bool> = const { Cell::new(false) };
+}
+
+fn clear_nav_ids_on_rest() {
+    NAV_IDS
+        .try_with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut() {
+                *slot = None;
+            }
+        })
+        .ok();
+}
+
+#[inline]
+fn ensure_nav_ids_rest_hook() {
+    NAV_IDS_REST_HOOK
+        .try_with(|registered| {
+            if !registered.replace(true) {
+                rune::register_thread_rest_hook(clear_nav_ids_on_rest);
+            }
+        })
+        .ok();
+}
+
+fn shown_ids_count(groups: &[Group<'_>], open: bool) -> usize {
+    groups
+        .iter()
+        .map(|g| {
+            let folded: usize = if open {
+                g.folds.iter().map(|f| f.sessions.len()).sum()
+            } else {
+                0
+            };
+            g.rows.len() + folded
+        })
+        .sum()
+}
+
+/// Returns the ordered visible session IDs and their 64-bit content hash, reusing the cached
+/// slice with zero heap allocations and zero hashing whenever the exact ordered ID sequence
+/// matches (e.g. busy, unread, or title rebuilds of `home-grid`).
+pub(super) fn cached_nav_ids(groups: &[Group<'_>], open: bool) -> (Rc<[String]>, u64) {
+    let len = shown_ids_count(groups, open);
+    let hit = NAV_IDS
+        .try_with(|cell| {
+            let slot = cell.try_borrow().ok()?;
+            let cached = slot.as_ref()?;
+            if cached.ids.len() != len {
+                return None;
+            }
+            let shown = groups.iter().flat_map(|g| g.shown_ids(open));
+            cached
+                .ids
+                .iter()
+                .map(String::as_str)
+                .eq(shown)
+                .then(|| (Rc::clone(&cached.ids), cached.ver))
+        })
+        .ok()
+        .flatten();
+    if let Some(hit) = hit {
+        return hit;
+    }
+    let mut owned = Vec::with_capacity(len);
+    for g in groups {
+        owned.extend(g.shown_ids(open).map(str::to_owned));
+    }
+    let ids: Rc<[String]> = Rc::from(owned);
+    let ver = nav_ids_version(&ids);
+    ensure_nav_ids_rest_hook();
+    NAV_IDS
+        .try_with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut() {
+                *slot = Some(CachedNavIds {
+                    ids: Rc::clone(&ids),
+                    ver,
+                });
+            }
+        })
+        .ok();
+    (ids, ver)
+}
+
+/// Borrowed focus-stop key inside Home's session list, formatted to `String` only for the first
+/// and last retained stops after walking the groups.
+#[derive(Clone, Copy)]
+pub(super) enum StopRef<'a> {
+    Row(&'a str),
+    Fold(&'a str, &'a str),
+}
+
+impl StopRef<'_> {
+    pub(super) fn into_key(self) -> String {
+        match self {
+            Self::Row(id) => format!("r-{id}"),
+            Self::Fold(title, name) => ["fold-", title, "-", name].concat(),
+        }
+    }
 }
 
 /// Borrowed equivalent of [`project_or_dir`], matching its exact logic without allocating a
@@ -120,7 +229,7 @@ pub(super) fn list_row(
     p: &Pal,
     ses: &SessionInfo,
     snap: &HomeStatusSnap<'_>,
-    nav_ids: &Rc<Vec<String>>,
+    nav_ids: &Rc<[String]>,
     nav_ids_ver: u64,
     index: usize,
     show_project: bool,

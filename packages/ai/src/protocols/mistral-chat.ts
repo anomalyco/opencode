@@ -673,15 +673,15 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: MistralEven
       }),
     })
   }
-  const incomplete = finish.reason === "length" || finish.reason === "content-filter"
-  if (!incomplete && Object.keys(withTools.pendingTools).length > 0)
+  const finalizeTools = ProviderShared.canFinalizeTools(finish.reason)
+  if (finalizeTools && Object.keys(withTools.pendingTools).length > 0)
     return yield* ProviderShared.eventError(
       ADAPTER,
       "Mistral Chat tool call delta is missing a name",
       ProviderShared.encodeJson(event),
     )
   const finished =
-    !incomplete && Object.keys(withTools.tools).length > 0
+    finalizeTools && Object.keys(withTools.tools).length > 0
       ? yield* ToolStream.finishAll(ADAPTER, withTools.tools)
       : undefined
   return [

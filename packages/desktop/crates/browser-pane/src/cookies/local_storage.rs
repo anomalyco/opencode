@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use rusty_leveldb::{DB, LdbIterator, Options};
+use leveldb_ro::{Options, open_with_options};
 
 use super::ImportFailure;
 use super::database::{SnapshotScratch, snapshot_directory};
@@ -26,19 +26,16 @@ pub fn sites_with_local_storage(profile: &Path, scratch: &SnapshotScratch) -> Re
         return Ok(Vec::new());
     }
     snapshot_directory(&folder, scratch, MAX_LOCAL_STORAGE_BYTES, |copy| {
-        let options = Options { create_if_missing: false, paranoid_checks: false, ..Options::default() };
-        let mut db = DB::open(copy, options).map_err(|_| ImportFailure::Read)?;
-        let mut it = db.new_iter().map_err(|_| ImportFailure::Read)?;
+        let options = Options { prefix: Some(b"_"), include_values: false, ..Options::default() };
+        let snapshot = open_with_options(copy, &options).map_err(|_| ImportFailure::Read)?;
         let mut sites = BTreeSet::new();
-        while let Some((key, _)) = it.next() {
-            if let Some(site) = item_site(&key)
+        for key in snapshot.keys() {
+            if let Some(site) = item_site(key)
                 && !site.starts_with("chrome-extension://")
             {
                 sites.insert(site);
             }
         }
-        drop(it);
-        let _ = db.close();
         Ok(sites.into_iter().collect())
     })
 }

@@ -8,15 +8,18 @@ license.workspace = true
 [dependencies]
 base64.workspace = true
 getrandom = "0.4"
+memchr = "2"
 net-trust = { path = "../net-trust" }
 rune-core.workspace = true
 rune-text.workspace = true
 rustc-hash.workspace = true
 serde_json.workspace = true
+twox-hash = { version = "2", default-features = false, features = ["std", "xxhash3_64"] }
 serde = { version = "1", features = ["derive", "rc"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 polling.workspace = true
+rune-deflate = { workspace = true, features = ["std"] }
 socket2 = "0.6"
 tungstenite = { version = "0.28", default-features = false, features = ["handshake", "__rustls-tls"] }
 ureq.workspace = true

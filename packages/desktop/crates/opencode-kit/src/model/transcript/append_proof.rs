@@ -15,7 +15,6 @@
 //!   callers must return `true` when mutating text) assigns a fresh `NonZeroU64` `part_gen` (or
 //!   shifts slot indices), so the `part_gen` + `len` check on lookup fails and returns `None`.
 
-use std::collections::VecDeque;
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -58,8 +57,8 @@ struct AppendSlot {
 
 #[derive(Debug)]
 pub(in crate::model) struct AppendSlots {
-    /// Oldest first: a ring buffer, so evicting the oldest slot at [`MAX_TRACKED_SLOTS`] is O(1).
-    entries: VecDeque<AppendSlot>,
+    /// Oldest first, bounded to [`MAX_TRACKED_SLOTS`] slots (evicting index 0 shifts at most 7).
+    entries: Vec<AppendSlot>,
 }
 
 /// Explicit state machine for per-transcript verified append tracking (`0 B` heap when `Empty`).
@@ -128,10 +127,10 @@ pub(in crate::model) enum AppendEvent<'a> {
 }
 
 impl TextAppendTracker {
-    fn entries_mut(&mut self) -> &mut VecDeque<AppendSlot> {
+    fn entries_mut(&mut self) -> &mut Vec<AppendSlot> {
         if matches!(self, Self::Empty) {
             *self = Self::Active(Box::new(AppendSlots {
-                entries: VecDeque::with_capacity(2),
+                entries: Vec::with_capacity(2),
             }));
         }
         match self {
@@ -146,18 +145,18 @@ impl TextAppendTracker {
         }
     }
 
-    fn push_bounded(slots: &mut VecDeque<AppendSlot>, entry: AppendSlot) {
+    fn push_bounded(slots: &mut Vec<AppendSlot>, entry: AppendSlot) {
         if slots.len() >= MAX_TRACKED_SLOTS {
-            slots.pop_front();
+            slots.remove(0);
         }
         if slots.len() == slots.capacity() {
             let next = slots.len().saturating_mul(2).clamp(2, MAX_TRACKED_SLOTS);
             slots.reserve_exact(next - slots.len());
         }
-        slots.push_back(entry);
+        slots.push(entry);
     }
 
-    fn find_slot(slots: &VecDeque<AppendSlot>, msg_id: &str, idx: u32) -> Option<usize> {
+    fn find_slot(slots: &[AppendSlot], msg_id: &str, idx: u32) -> Option<usize> {
         slots
             .iter()
             .rposition(|s| s.part_idx == idx && s.msg_id.as_ref() == msg_id)
@@ -244,10 +243,9 @@ impl TextAppendTracker {
                         s.prev_len = before_len;
                         s.len = after_len;
                         let last = slots.len() - 1;
-                        if pos != last
-                            && let Some(entry) = slots.remove(pos)
-                        {
-                            slots.push_back(entry);
+                        if pos < last {
+                            let entry = slots.remove(pos);
+                            slots.push(entry);
                         }
                         return;
                     }
@@ -310,11 +308,16 @@ impl TextAppendTracker {
             }
             AppendEvent::InvalidateMessages(slice) => {
                 if let Self::Active(b) = self {
-                    b.entries.retain(|s| {
-                        !slice.iter().any(
-                            |m| matches!(m, Message::Assistant(a) if a.id == s.msg_id.as_ref()),
-                        )
-                    });
+                    // `b.entries` is capped at `MAX_TRACKED_SLOTS` (8); scan `slice` once instead
+                    // of rescanning up to 8x or allocating an `O(slice.len())` `HashSet`.
+                    for m in slice {
+                        if let Message::Assistant(a) = m {
+                            b.entries.retain(|s| s.msg_id.as_ref() != a.id.as_str());
+                            if b.entries.is_empty() {
+                                break;
+                            }
+                        }
+                    }
                     self.collapse_if_empty();
                 }
             }

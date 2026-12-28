@@ -45,7 +45,11 @@ fn worktree_description(st: &Settings, _: &dyn SettingsHost) -> Cow<'static, str
 }
 
 fn follow_up_description(_: &Settings, _: &dyn SettingsHost) -> Cow<'static, str> {
-    let alternate = Bind::SubmitAlternate.chord().map_or_else(String::new, opencode_ui::keymap::base::sentence);
+    let strokes = Bind::SubmitAlternate.strokes();
+    if strokes.is_empty() {
+        return Cow::Borrowed(t!("rune.settings.followUp.unbound"));
+    }
+    let alternate = opencode_ui::keymap::sequence::sentence(&strokes);
     Cow::Owned(t!("settings.general.row.followUpBehavior.description", keybind = alternate))
 }
 
@@ -57,6 +61,13 @@ fn toggle_terminal_mark(s: &mut dyn SettingsHost, id: &'static str) {
             x.terminal_marks.push(id.to_owned());
         }
     });
+}
+
+fn pick_worktree(host: &mut dyn SettingsHost, id: &str, _: &mut Tx) {
+    let picked = Worktree::parse(Some(id));
+    if host.settings().worktree == picked { return; }
+    change_settings(host, |x| x.worktree = picked);
+    host.sync_draft_worktree();
 }
 
 const fn gen_switch(
@@ -119,7 +130,15 @@ pub(crate) const MAIN_PREFERENCES: &[PreferenceRow] = &[
     gen_choice::<StartIn>("settings-new-session-start", "settings-new-session-start-select", key!("rune.settings.newSession.startIn.title"), RowDescription::Dynamic(start_in_description), |s| s.start_in.name(), |x, id| x.start_in = StartIn::parse(Some(id)))
         .search_description(key!("rune.settings.newSession.startIn.description"))
         .keywords("new session start project default directory folder"),
-    gen_choice::<Worktree>("settings-new-session-worktree", "settings-new-session-worktree-select", key!("rune.settings.newSession.worktree.title"), RowDescription::Dynamic(worktree_description), |s| s.worktree.name(), |x, id| x.worktree = Worktree::parse(Some(id)))
+    gen_select(
+        "settings-new-session-worktree",
+        "settings-new-session-worktree-select",
+        key!("rune.settings.newSession.worktree.title"),
+        RowDescription::Dynamic(worktree_description),
+        |_| preferences::map_options(Worktree::ALL, Worktree::name, Worktree::label),
+        ChoiceCurrent::Static(|s| s.worktree.name()),
+        ChoiceWrite::Host(pick_worktree),
+    )
         .search_description(key!("rune.settings.newSession.worktree.defaultDescription"))
         .keywords("worktree workspace checkout new last used")
         .visible(|st, _| st.start_in == StartIn::Project),

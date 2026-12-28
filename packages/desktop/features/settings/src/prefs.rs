@@ -234,6 +234,18 @@ impl crate::Settings {
     pub fn find_previews(&self) -> bool {
         self.find_previews.unwrap_or(false)
     }
+
+    /// Experimental › Unified search (`unifiedSearch`): one Search dialog with type tabs. On by
+    /// default in dev builds, off in stable and beta until it graduates.
+    pub fn unified_search(&self) -> bool {
+        self.unified_search.unwrap_or(!matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable" | "beta")))
+    }
+
+    /// Experimental › Home folder (`homeFolder`): Home pinned in the project picker and the default
+    /// for new sessions. On by default in dev builds, off in stable and beta until it graduates.
+    pub fn home_folder(&self) -> bool {
+        self.home_folder.unwrap_or(!matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable" | "beta")))
+    }
 }
 
 /// Desktop's sound effects (`shell/notifications/sound.ts`), by id and label key.

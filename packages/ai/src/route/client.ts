@@ -431,18 +431,24 @@ const streamRequestWith = (runtime: TransportRuntime) => (request: LLMRequest, o
         ? compiled.api.run(compiled.request, runtime, resolved).pipe(requireTerminalEvent(route))
         : streamPrepared(compiled.api, compiled.prepared, compiled.request, runtime, resolved)
       const cost = compiled.request.model.cost
+      if (cost === undefined) return stream
       const cacheTTL = requestTTL(compiled.request)
-      return cost === undefined
-        ? stream
-        : stream.pipe(Stream.map((event) => priced(event, cost, compiled.body, cacheTTL)))
+      const overlay = compiled.request.http?.body
+      return stream.pipe(Stream.map((event) => priced(event, cost, compiled.body, cacheTTL, overlay)))
     }),
   )
 
 // A host's reported charge wins; without one, a model with prices gets its estimate when its usage arrives.
-const priced = (event: StreamEvent, cost: Cost, body: unknown, cacheTTL?: string): StreamEvent => {
+const priced = (
+  event: StreamEvent,
+  cost: Cost,
+  body: unknown,
+  cacheTTL?: string,
+  overlay?: Readonly<Record<string, unknown>>,
+): StreamEvent => {
   if ((event.type !== "step-finish" && event.type !== "finish") || event.usage === undefined) return event
   if (event.usage.cost !== undefined) return event
-  const usd = estimateCost(cost, event.usage, costFacts(event.usage, body, undefined, cacheTTL))
+  const usd = estimateCost(cost, event.usage, costFacts(event.usage, body, undefined, cacheTTL, overlay))
   return { ...event, usage: new Usage({ ...event.usage, cost: { usd, source: "estimate" } }) }
 }
 

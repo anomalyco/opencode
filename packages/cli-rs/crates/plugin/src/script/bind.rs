@@ -9,8 +9,8 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
-use std::rc::Rc;
-use std::sync::{OnceLock, mpsc};
+use std::rc::{self, Rc};
+use std::sync::{Arc, OnceLock, Weak, mpsc};
 use std::time::Duration;
 
 use opencode_plugin_abi::interact::{self, Handled};
@@ -23,6 +23,9 @@ use super::value;
 use super::vm::{self, Activation, CallOutcome, Compiled, HostBindings};
 use crate::client;
 use crate::current::{ChangedSlot, Current, Enter, EnterChanged, Slot};
+
+/// Maximum per-location entries kept for cached `models` / `providers` snapshots.
+const MAX_LOC_CACHE: usize = 8;
 
 /// The host-provided `opencode:plugin` module source.
 pub(crate) const PRELUDE: &str = include_str!("prelude.js");
@@ -101,12 +104,102 @@ struct PendingWait {
     running: String,
 }
 
+struct CatalogEntry<T> {
+    location: Option<abi::LocationRef>,
+    value: Weak<[T]>,
+    stamp: u64,
+}
+
+#[derive(Default)]
+struct ListEntry<R> {
+    revision: Option<R>,
+    stamp: u64,
+}
+
+#[derive(Default)]
+struct ReadCache {
+    next_stamp: u64,
+    models: Vec<CatalogEntry<abi::types::ModelInfo>>,
+    providers: Vec<CatalogEntry<abi::types::ProviderInfo>>,
+    sessions: ListEntry<u64>,
+    tabs: ListEntry<(u64, u64, u64, bool)>,
+}
+
+enum SnapshotReply {
+    Missing,
+    Unchanged,
+    Fresh(u64, HostValue),
+}
+
+fn bump_stamp(next: &mut u64) -> u64 {
+    *next = next.wrapping_add(1).max(1);
+    *next
+}
+
+fn check_catalog<T: Serialize>(
+    next: &mut u64,
+    entries: &mut Vec<CatalogEntry<T>>,
+    location: Option<abi::LocationRef>,
+    current: Option<Arc<[T]>>,
+    seen: u64,
+) -> Result<SnapshotReply, HostValue> {
+    let pos = entries.iter().position(|entry| entry.location == location);
+    let Some(arc) = current else {
+        if let Some(index) = pos {
+            entries.remove(index);
+        }
+        return Ok(SnapshotReply::Missing);
+    };
+    if let Some(index) = pos
+        && entries[index].value.upgrade().is_some_and(|prev| Arc::ptr_eq(&prev, &arc))
+    {
+        let stamp = entries[index].stamp;
+        if seen != 0 && stamp == seen {
+            return Ok(SnapshotReply::Unchanged);
+        }
+        return Ok(SnapshotReply::Fresh(stamp, out(arc.as_ref())?));
+    }
+    let stamp = bump_stamp(next);
+    let entry = CatalogEntry { location, value: Arc::downgrade(&arc), stamp };
+    match pos {
+        Some(index) => entries[index] = entry,
+        None => {
+            if entries.len() >= MAX_LOC_CACHE {
+                entries.remove(0);
+            }
+            entries.push(entry);
+        }
+    }
+    Ok(SnapshotReply::Fresh(stamp, out(arc.as_ref())?))
+}
+
+fn check_list<T: Serialize, R: Copy + PartialEq>(
+    next: &mut u64,
+    entry: &mut ListEntry<R>,
+    revision: Option<R>,
+    seen: u64,
+    fetch: impl FnOnce() -> T,
+) -> Result<SnapshotReply, HostValue> {
+    let Some(revision) = revision else {
+        *entry = ListEntry { revision: None, stamp: 0 };
+        return Ok(SnapshotReply::Fresh(0, out(&fetch())?));
+    };
+    if entry.revision == Some(revision) && seen != 0 && entry.stamp == seen {
+        return Ok(SnapshotReply::Unchanged);
+    }
+    let stamp = bump_stamp(next);
+    *entry = ListEntry { revision: Some(revision), stamp };
+    Ok(SnapshotReply::Fresh(stamp, out(&fetch())?))
+}
+
 /// A live script plugin activation held by its registered host callbacks.
 pub(crate) struct Plugin {
     pub(crate) vm: RefCell<Option<Activation>>,
     tasks: RefCell<TaskState>,
     /// `[setup id, options]`, which the prelude's `tasked` reads.
     setup: HostValue,
+    host: Option<rc::Weak<dyn crate::Host>>,
+    snapshots: RefCell<ReadCache>,
 }
 
 impl Plugin {
@@ -131,6 +224,9 @@ impl Plugin {
 
     fn fail(&self, error: String) -> ! {
         self.vm.borrow_mut().take();
+        if let Ok(mut snapshots) = self.snapshots.try_borrow_mut() {
+            *snapshots = ReadCache::default();
+        }
         std::panic::resume_unwind(Box::new(error))
     }
 }
@@ -143,6 +239,18 @@ pub(crate) fn setup(
     limit: Duration,
     memory: usize,
     options: Option<&str>,
+) -> Result<Rc<Plugin>, String> {
+    setup_with_host(compiled, setup, limit, memory, options, None)
+}
+
+/// As [`setup`], keeping a weak reference to `host` so heavy list reads can reuse snapshots by O(1) revision.
+pub(crate) fn setup_with_host(
+    compiled: &Compiled,
+    setup: &mut abi::Setup<'_>,
+    limit: Duration,
+    memory: usize,
+    options: Option<&str>,
+    host: Option<rc::Weak<dyn crate::Host>>,
 ) -> Result<Rc<Plugin>, String> {
     let options = match options {
         Some(text) => {
@@ -157,6 +265,8 @@ pub(crate) fn setup(
         vm: RefCell::new(None),
         tasks: RefCell::default(),
         setup: HostValue::Array(vec![Some(setup_id), Some(options)]),
+        host,
+        snapshots: RefCell::default(),
     });
     let activation = CURRENT.with(|slot| {
         let _enter = Enter::new(slot, Current::setting_up(setup));
@@ -316,6 +426,55 @@ pub(super) fn bindings(plugin_id: &str) -> HostBindings {
                     }
                 })
             }),
+        ),
+        (
+            "rawSnapshot",
+            vm::direct_mapped(
+                |args| {
+                    let read = CURRENT.with(Slot::get).read().map_err(located)?;
+                    let plugin = active()?;
+                    let kind = arg(args, 0).as_f64().unwrap_or(-1.0) as i32;
+                    let seen = arg(args, 1).as_f64().map_or(0, |n| n.max(0.0) as u64);
+                    let location =
+                        if kind == 0 || kind == 1 { decode_optional::<abi::LocationRef>(arg(args, 2))? } else { None };
+                    let revisions =
+                        || plugin.host.as_ref().and_then(rc::Weak::upgrade).and_then(|host| host.read_revisions());
+                    let cache = &mut *plugin.snapshots.borrow_mut();
+                    match kind {
+                        0 => {
+                            let current = read.models(location.as_ref());
+                            check_catalog(&mut cache.next_stamp, &mut cache.models, location, current, seen)
+                        }
+                        1 => {
+                            let current = read.providers(location.as_ref());
+                            check_catalog(&mut cache.next_stamp, &mut cache.providers, location, current, seen)
+                        }
+                        2 => check_list(
+                            &mut cache.next_stamp,
+                            &mut cache.sessions,
+                            revisions().map(|r| r.sessions),
+                            seen,
+                            || read.sessions(),
+                        ),
+                        3 => check_list(
+                            &mut cache.next_stamp,
+                            &mut cache.tabs,
+                            revisions().map(|r| r.tabs),
+                            seen,
+                            || read.tabs(),
+                        ),
+                        _ => Err(located("unknown snapshot read")),
+                    }
+                },
+                |ctx, reply| match reply {
+                    SnapshotReply::Missing => Ok(Val::undefined()),
+                    SnapshotReply::Unchanged => Ok(Val::bool(true)),
+                    SnapshotReply::Fresh(stamp, val) => {
+                        let frozen = value::to_val_frozen(ctx, val)?;
+                        Ok(ctx.array(&[Val::num(*stamp as f64), frozen]))
+                    }
+                },
+            ),
         ),
     ];
     let registrations = REGISTRATIONS.iter().map(|&(export, name, f)| {

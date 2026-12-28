@@ -76,8 +76,6 @@ describe("QuestionTool", () => {
       const registry = yield* Tool.Service
       const definition = (yield* toolDefinitions(registry)).find((tool) => tool.name === QuestionTool.name)
 
-      expect(definition?.description).toContain("at the end of a turn")
-      expect(definition?.description).not.toContain("during execution")
       expect(definition?.inputSchema).toHaveProperty("properties.questions.type", "array")
       expect(definition?.inputSchema).toHaveProperty("properties.questions.minItems", 1)
       expect(definition?.inputSchema).toHaveProperty("properties.questions.items")

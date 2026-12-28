@@ -1,6 +1,9 @@
 //! Statements shared by the boot read, the writer and the importer.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -30,24 +33,180 @@ pub fn decode_text(conn: &Connection, stored: String) -> String {
     if !stored.contains("\"kind\":\"text\"") {
         return stored;
     }
+    let stored_len = stored.len();
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&stored) else { return stored };
-    let mut chunk = |id: &str| read_blob(conn, id).ok().flatten().and_then(|b| String::from_utf8(b).ok());
-    crate::chunk::decode(&value, &mut chunk).to_string()
+    drop(stored);
+    decode_to_string(conn, &value, stored_len)
+}
+
+/// Cap initial output pre-reservation so oversized stored JSON rows cannot trigger huge
+/// speculative allocations upfront; chunks reserve geometrically after UTF-8 validation.
+const MAX_DECODE_PREALLOC: usize = 16 * 1024 * 1024;
+
+fn decode_to_string(conn: &Connection, value: &serde_json::Value, stored_len: usize) -> String {
+    let mut out = String::new();
+    out.try_reserve_exact(stored_len.min(MAX_DECODE_PREALLOC)).ok();
+    write_decoded_json(conn, value, &mut out);
+    out
+}
+
+fn write_decoded_json(conn: &Connection, value: &serde_json::Value, out: &mut String) {
+    if let Some(ids) = crate::chunk::text_chunk_array(value) {
+        out.push('"');
+        if let Ok(mut stmt) = conn.prepare_cached("SELECT data FROM blob WHERE id = ?1") {
+            for id in ids.iter().filter_map(serde_json::Value::as_str) {
+                drop(stmt.query_row([id], |r| {
+                    let bytes = r.get_ref(0)?.as_blob()?;
+                    if let Ok(s) = std::str::from_utf8(bytes) {
+                        out.try_reserve(s.len()).ok();
+                        write_json_str_body(out, s);
+                    }
+                    Ok(())
+                }));
+            }
+        }
+        out.push('"');
+        return;
+    }
+    match value {
+        serde_json::Value::Null => out.push_str("null"),
+        serde_json::Value::Bool(true) => out.push_str("true"),
+        serde_json::Value::Bool(false) => out.push_str("false"),
+        serde_json::Value::Number(n) => {
+            write!(out, "{n}").ok();
+        }
+        serde_json::Value::String(s) => {
+            out.push('"');
+            write_json_str_body(out, s);
+            out.push('"');
+        }
+        serde_json::Value::Array(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_decoded_json(conn, item, out);
+            }
+            out.push(']');
+        }
+        serde_json::Value::Object(map) => {
+            out.push('{');
+            for (i, (k, v)) in map.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push('"');
+                write_json_str_body(out, k);
+                out.push('"');
+                out.push(':');
+                write_decoded_json(conn, v, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+fn write_json_str_body(out: &mut String, s: &str) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut start = 0;
+    for (i, &b) in s.as_bytes().iter().enumerate() {
+        let esc = match b {
+            b'"' => "\\\"",
+            b'\\' => "\\\\",
+            0x08 => "\\b",
+            0x0c => "\\f",
+            b'\n' => "\\n",
+            b'\r' => "\\r",
+            b'\t' => "\\t",
+            0x00..=0x1f => {
+                out.push_str(&s[start..i]);
+                out.push_str("\\u00");
+                out.push(char::from(HEX[usize::from(b >> 4)]));
+                out.push(char::from(HEX[usize::from(b & 15)]));
+                start = i + 1;
+                continue;
+            }
+            _ => continue,
+        };
+        out.push_str(&s[start..i]);
+        out.push_str(esc);
+        start = i + 1;
+    }
+    out.push_str(&s[start..]);
+}
+
+fn parse_chunkable(text: &str) -> Option<serde_json::Value> {
+    if text.len() < crate::chunk::TEXT_THRESHOLD
+        || !(text.starts_with('{') || text.starts_with('['))
+        || !may_have_long_json_string(text, crate::chunk::TEXT_THRESHOLD)
+    {
+        return None;
+    }
+    serde_json::from_str(text).ok()
 }
 
 /// `text` as stored: JSON whose long strings became chunks (returned for `blob`), or the text
 /// as it is.
 pub fn encode_text(text: &str) -> (String, Vec<(String, Vec<u8>)>) {
     let mut chunks = Vec::new();
-    if text.len() < crate::chunk::TEXT_THRESHOLD || !(text.starts_with('{') || text.starts_with('[')) {
+    let Some(mut value) = parse_chunkable(text) else { return (text.to_owned(), chunks) };
+    let encoded: Result<bool, Infallible> = crate::chunk::try_encode_in_place(&mut value, &mut |id, data| {
+        chunks.push((id.to_owned(), data.to_vec()));
+        Ok(())
+    });
+    if !encoded.unwrap_or_else(|never| match never {}) {
+        drop(value);
         return (text.to_owned(), chunks);
     }
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else { return (text.to_owned(), chunks) };
-    let encoded = crate::chunk::encode(&value, &mut chunks);
-    if chunks.is_empty() {
-        return (text.to_owned(), chunks);
+    (value.to_string(), chunks)
+}
+
+/// Like [`encode_text`], returning `Cow::Borrowed(text)` when nothing is chunked and streaming
+/// each distinct chunk slice directly to `on_chunk` without allocating intermediate `Vec<u8>`
+/// buffers or cloning the parsed JSON tree.
+pub fn encode_text_with<'a>(
+    text: &'a str,
+    on_chunk: &mut impl FnMut(&str, &[u8]) -> rusqlite::Result<()>,
+) -> rusqlite::Result<Cow<'a, str>> {
+    let Some(mut value) = parse_chunkable(text) else { return Ok(Cow::Borrowed(text)) };
+    if !crate::chunk::try_encode_in_place(&mut value, on_chunk)? {
+        return Ok(Cow::Borrowed(text));
     }
-    (encoded.to_string(), chunks)
+    Ok(Cow::Owned(value.to_string()))
+}
+
+/// Conservative zero-allocation pre-scan for [`encode_text`]: returns `true` only when `text`
+/// contains a closed JSON string literal whose raw span between quotes is at least `min_bytes`.
+/// Every decoded UTF-16 code unit occupies at least one raw byte in valid UTF-8 JSON (1-3 bytes
+/// unescaped for BMP, 4 bytes for a 2-unit surrogate pair, 2-6 bytes escaped, 12 bytes for an
+/// escaped surrogate pair), and `"` / `\` never appear inside multi-byte UTF-8 sequences, so
+/// `false` guarantees `crate::chunk::encode` emits no chunks.
+fn may_have_long_json_string(text: &str, min_bytes: usize) -> bool {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'"' {
+            i += 1;
+            continue;
+        }
+        let start = i + 1;
+        i = start;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\\' => i += 2,
+                b'"' => {
+                    if i - start >= min_bytes {
+                        return true;
+                    }
+                    i += 1;
+                    break;
+                }
+                _ => i += 1,
+            }
+        }
+    }
+    false
 }
 
 pub fn read_blob(conn: &Connection, id: &str) -> rusqlite::Result<Option<Vec<u8>>> {

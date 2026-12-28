@@ -8,7 +8,18 @@ use serde_json::Value;
 
 use super::Transcript;
 use super::super::tool::PreparedToolProgress;
-use super::super::{Part, PreparedToolPayload, ToolPayload, ToolStatus, parse_attachments};
+use super::super::turn::{is_agent_tool_name, subagent_call_child};
+use super::super::{Part, PreparedToolPayload, ToolPart, ToolPayload, ToolStatus, parse_attachments};
+
+fn mutate_progress_tool(tool: &mut ToolPart, f: impl FnOnce(&mut ToolPart)) -> bool {
+    if !is_agent_tool_name(tool.name.as_str()) {
+        f(tool);
+        return false;
+    }
+    let before = subagent_call_child(tool).map(str::to_owned);
+    f(tool);
+    before.as_deref() != subagent_call_child(tool)
+}
 
 impl Transcript {
     /// Zero-DOM fast path for `session.tool.progress` carrying a raw JSON object `meta_raw`
@@ -25,19 +36,21 @@ impl Transcript {
             return None;
         }
         let unpacked = self.has_cold() && !mid.is_empty() && self.unpack_to_id(mid) > 0;
+        let mut invalidate = false;
         let hit = self.assistant_at(mid).and_then(|(msg_at, a)| {
             let updated = a.parts.update_each(|_, p| {
                 if let Part::Tool(tool) = p
                     && &*tool.id == id
                     && tool.status == ToolStatus::Running
                 {
-                    tool.payload.replace_metadata_raw(&tool.name, meta_raw);
+                    invalidate |= mutate_progress_tool(tool, |t| t.payload.replace_metadata_raw(&t.name, meta_raw));
                     return true;
                 }
                 false
             });
             updated.then_some(msg_at)
         });
+        if invalidate { self.index.get_mut().clear_agent_calls(); }
         if unpacked { Some(0) } else { hit }
     }
 
@@ -53,29 +66,44 @@ impl Transcript {
         sid: &str,
         mid: &str,
         id: &str,
-        meta_raw: &str,
+        meta_raw: Option<&str>,
         prepared: &mut Option<Arc<PreparedToolProgress>>,
     ) -> Option<usize> {
-        if sid != self.session.as_str() || !meta_raw.trim_start().starts_with('{') {
+        if sid != self.session.as_str() {
+            return None;
+        }
+        let has_obj = match meta_raw {
+            Some(raw) => raw.trim_start().starts_with('{'),
+            None => prepared.is_some(),
+        };
+        if !has_obj {
             return None;
         }
         let unpacked = self.has_cold() && !mid.is_empty() && self.unpack_to_id(mid) > 0;
+        let mut invalidate = false;
         let hit = self.assistant_at(mid).and_then(|(msg_at, a)| {
             let updated = a.parts.update_each(|_, p| {
                 if let Part::Tool(tool) = p
                     && &*tool.id == id
                     && tool.status == ToolStatus::Running
                 {
-                    match prepared.take() {
-                        Some(p) => tool.payload.apply_prepared_progress(&tool.name, p, meta_raw),
-                        None => tool.payload.replace_metadata_raw(&tool.name, meta_raw),
+                    match (prepared.take(), meta_raw) {
+                        (Some(p), raw) => {
+                            invalidate |= mutate_progress_tool(tool, |t| t.payload.apply_prepared_progress(&t.name, p, raw));
+                            return true;
+                        }
+                        (None, Some(raw)) => {
+                            invalidate |= mutate_progress_tool(tool, |t| t.payload.replace_metadata_raw(&t.name, raw));
+                            return true;
+                        }
+                        (None, None) => {}
                     }
-                    return true;
                 }
                 false
             });
             updated.then_some(msg_at)
         });
+        if invalidate { self.index.get_mut().clear_agent_calls(); }
         if unpacked { Some(0) } else { hit }
     }
 
@@ -94,6 +122,7 @@ impl Transcript {
             return None;
         }
         let unpacked = self.has_cold() && !mid.is_empty() && self.unpack_to_id(mid) > 0;
+        let mut invalidate = false;
         let hit = match payload {
             PreparedToolPayload::InputStarted(called) => self.with_assistant_mut(mid, |a| {
                 if !a
@@ -102,6 +131,7 @@ impl Transcript {
                     .any(|p| matches!(p, Part::Tool(t) if &*t.id == id))
                 {
                     let name = called.wire_name.as_deref().unwrap_or("");
+                    invalidate |= is_agent_tool_name(name);
                     let tp = ToolPayload::from_prepared_input_started(name, called);
                     a.push_part(Part::tool(id, name, ToolStatus::Pending, Vec::new(), tp));
                 }
@@ -115,6 +145,7 @@ impl Transcript {
                     Some(pi) => {
                         a.parts.update(pi, |part| {
                             if let Part::Tool(tool) = part {
+                                invalidate |= is_agent_tool_name(tool.name.as_str());
                                 tool.status = ToolStatus::Running;
                                 // `packages/client/src/solid/data.ts:1254-1261`: record when the tool began running.
                                 tool.payload.set_prepared_called(&tool.name, called, now);
@@ -123,6 +154,7 @@ impl Transcript {
                     }
                     None => {
                         let name = called.wire_name.as_deref().unwrap_or("");
+                        invalidate |= is_agent_tool_name(name);
                         let tp = ToolPayload::from_prepared_called(name, called, now);
                         a.push_part(Part::tool(id, name, ToolStatus::Running, Vec::new(), tp));
                     }
@@ -133,6 +165,7 @@ impl Transcript {
                     if let Part::Tool(tool) = p
                         && &*tool.id == id
                     {
+                        invalidate |= is_agent_tool_name(tool.name.as_str());
                         tool.status = if finish.ok {
                             ToolStatus::Completed
                         } else {
@@ -148,6 +181,7 @@ impl Transcript {
                 });
             }),
         };
+        if invalidate { self.index.get_mut().clear_agent_calls(); }
         if unpacked { Some(0) } else { hit }
     }
 
@@ -158,7 +192,8 @@ impl Transcript {
         d: &Value,
         now: i64,
     ) -> Option<usize> {
-        self.with_assistant_mut(mid, |a| {
+        let mut invalidate = false;
+        let hit = self.with_assistant_mut(mid, |a| {
             let id = d["id"].as_str().unwrap_or("");
             let called = ty == "session.tool.called";
             match a
@@ -169,6 +204,7 @@ impl Transcript {
                 Some(pi) if called => {
                     a.parts.update(pi, |part| {
                         if let Part::Tool(tool) = part {
+                            invalidate |= is_agent_tool_name(tool.name.as_str());
                             tool.status = ToolStatus::Running;
                             // `packages/client/src/solid/data.ts:1254-1261`: record when the tool began running.
                             tool.payload.set_called(&tool.name, &d["input"], now);
@@ -178,6 +214,7 @@ impl Transcript {
                 Some(_) => {}
                 None => {
                     let name = d["name"].as_str().unwrap_or("");
+                    invalidate |= is_agent_tool_name(name);
                     let payload = ToolPayload::from_values(
                         name,
                         &d["input"],
@@ -199,10 +236,13 @@ impl Transcript {
                     ));
                 }
             }
-        })
+        });
+        if invalidate { self.index.get_mut().clear_agent_calls(); }
+        hit
     }
 
     pub(super) fn apply_tool_progress_value(&mut self, mid: &str, d: &Value) -> Option<usize> {
+        let mut invalidate = false;
         let (msg_at, a) = self.assistant_at(mid)?;
         let id = d["id"].as_str().unwrap_or("");
         let hit = a.parts.update_each(|_, p| {
@@ -214,11 +254,12 @@ impl Transcript {
                 && tool.status == ToolStatus::Running
                 && d["metadata"].is_object()
             {
-                tool.payload.replace_metadata(&tool.name, &d["metadata"]);
+                invalidate |= mutate_progress_tool(tool, |t| t.payload.replace_metadata(&t.name, &d["metadata"]));
                 return true;
             }
             false
         });
+        if invalidate { self.index.get_mut().clear_agent_calls(); }
         hit.then_some(msg_at)
     }
 
@@ -228,13 +269,15 @@ impl Transcript {
         ty: &str,
         d: &Value,
     ) -> Option<usize> {
-        self.with_assistant_mut(mid, |a| {
+        let mut invalidate = false;
+        let hit = self.with_assistant_mut(mid, |a| {
             let id = d["id"].as_str().unwrap_or("");
             let ok = ty == "session.tool.success";
             a.parts.update_each(|_, p| {
                 if let Part::Tool(tool) = p
                     && &*tool.id == id
                 {
+                    invalidate |= is_agent_tool_name(tool.name.as_str());
                     tool.status = if ok {
                         ToolStatus::Completed
                     } else {
@@ -254,6 +297,8 @@ impl Transcript {
                 }
                 false
             });
-        })
+        });
+        if invalidate { self.index.get_mut().clear_agent_calls(); }
+        hit
     }
 }

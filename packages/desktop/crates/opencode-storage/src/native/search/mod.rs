@@ -6,8 +6,19 @@ pub(crate) mod query;
 pub use query::{Coverage, Hit, Scope, SearchSurface};
 
 #[derive(Default)]
-pub(crate) enum State { #[default] BeforeFrame, Ready(Work), Unavailable(String) }
+pub(crate) enum State {
+    #[default]
+    BeforeFrame,
+    /// `first_frame` saw a detached connection or a recoverable I/O error; retried on recovery.
+    NeedsInit,
+    /// Search is enabled, but the connection-local FTS5 tokenizer failed to register on the
+    /// current connection and must be re-registered on recovery or before the next query.
+    NeedsTokenizer(Work, String),
+    Ready(Work),
+    Unavailable(String),
+}
 
+#[derive(Clone, Copy)]
 pub(crate) enum Work { Pending, Cooling, Drained }
 
 impl State {
@@ -19,15 +30,23 @@ impl State {
                 *work = Work::Cooling;
                 true
             }
+            Self::NeedsTokenizer(work, _) => {
+                *work = Work::Pending;
+                false
+            }
             _ => false,
         }
     }
 
     /// Promotes cooled dirty work to `Pending` (timer fired or active search query arrived).
     pub(crate) fn promote(&mut self) {
-        if let Self::Ready(work @ Work::Cooling) = self {
+        if let Self::Ready(work @ Work::Cooling) | Self::NeedsTokenizer(work @ Work::Cooling, _) = self {
             *work = Work::Pending;
         }
+    }
+
+    pub(crate) fn is_cooling(&self) -> bool {
+        matches!(self, Self::Ready(Work::Cooling) | Self::NeedsTokenizer(Work::Cooling, _))
     }
 
     pub(crate) fn has_work(&self) -> bool {
@@ -121,6 +140,11 @@ impl SnippetDecompressor {
 pub(crate) enum Origin {
     Made,
     Found,
+}
+
+/// Re-registers the connection-local FTS5 tokenizer on a reopened SQLite connection.
+pub(crate) fn register_tokenizer(c: &Connection) -> rusqlite::Result<()> {
+    tokenizer::register(c)
 }
 
 /// Registers the tokenizer and brings the file to schema 2; false when it stays at 1 (a profile

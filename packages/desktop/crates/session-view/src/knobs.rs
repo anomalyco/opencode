@@ -192,7 +192,7 @@ pub const TABLE_COLUMNS: Knob = Knob::choice("Columns", &["Proportional", "Wides
 pub const TABLE_WIDTH: Knob = Knob::choice(
     "Width",
     &["In column", "Bleed right", "Bleed symmetric"],
-    0,
+    2,
 )
 .about("How wide reply tables expand horizontally")
 .hints(&[
@@ -210,7 +210,7 @@ pub const TABLE_HUG: Knob = Knob::choice("Hug short tables", &["Off", "On"], 1)
     ]);
 
 /// Horizontal scroll edge-fade width on overflowing Markdown tables.
-pub const TABLE_FADE: Knob = Knob::choice("Edge fade", &["16 pt", "36 pt", "56 pt"], 2)
+pub const TABLE_FADE: Knob = Knob::choice("Edge fade", &["16 pt", "36 pt", "56 pt"], 0)
     .about("Soft fade width on scrolling edges")
     .hints(&[
         "Tight 16 pt horizontal scroll fade",
@@ -255,25 +255,6 @@ pub fn sync_tables(k: &Knobs) {
     sync_table_knobs(look, width, hug, fade, columns);
     opencode_ui::readability::set_user_markdown(k.get(&USER_MARKDOWN) > 0.5);
 }
-
-/// Composer chrome (`rune-chrome-live`): the model button's provider glyph and how it names the
-/// model. Both defaults are `dev`'s look.
-/// The provider's glyph before the model's name: none, bare, or in a 20 pt whisper box.
-pub const PROVIDER_ICON: Knob = Knob::choice("Provider icon", &["None", "Bare", "Whisper"], 0)
-    .about("Provider glyph before the model name")
-    .hints(&[
-        "No glyph, as today",
-        "The glyph alone, muted",
-        "Quiet squircle box",
-    ]);
-/// How the model button names the model.
-pub const MODEL_PATH: Knob = Knob::choice("Model path", &["Provider / model", "Model only"], 0)
-    .about("How the model button names it")
-    .hints(&[
-        "Provider, slash, model, as today",
-        "The model's name alone",
-    ]);
-pub const CHROME: Group = Group::new("Composer chrome", "composer-dock", &[PROVIDER_ICON, MODEL_PATH]).under("Experimental");
 
 /// The Working row's sweep (`working.rs`): a wide soft band at a steady speed.
 /// Seconds per pass in "Fixed period".

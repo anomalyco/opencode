@@ -61,7 +61,7 @@ pub(super) fn view(p: &Pal, day: &str, f: &Fold<'_>, open: bool, rows: Vec<El>, 
         .child(words);
     let mut fold = col().key(key).w_full().gap(1.0).child(head);
     if open {
-        fold = fold.child(col().key("fold-rows").w_full().gap(1.0).clip_soft(0.0).children(rows));
+        fold = fold.child(col().key("fold-rows").role("list").w_full().gap(1.0).clip_soft(0.0).children(rows));
     }
     fold
 }

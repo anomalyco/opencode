@@ -74,6 +74,7 @@ mod unpack;
 
 pub use address::{bare_url, resolve_address};
 pub use client::{BrowserHost, BrowserTab, CdpEvent, RestoredTab};
+pub use keys::{PageReload, set_page_reload_resolver, set_page_zoom_resolver};
 pub use surface::{EmbedKeyOutcome, SurfaceImeStamp};
 pub use extensions::{
     ExtensionLifecycleEvent, ExtensionOpenRequest, FILTER_READY_DEADLINE, FilterGateState,
@@ -100,7 +101,7 @@ pub use protocol::{
     ExtensionMenuItem, ExtensionMenuItemKind, PageContextMenu, PageDialog,
     PermissionKind, PermissionPrompt, PreviewKindTag, PreviewSpec, RemoteProxyConfig, WireCookie,
 };
-pub use preview::{PreviewFetchRequest, PreviewResponder};
+pub use preview::{PreviewAlive, PreviewFetchRequest, PreviewResponder};
 pub use protocol::PickedElement;
 pub use prompts::{
     BlockedGuardReason, CopiedText, PermissionDecision, PermissionStore, SiteDecision,

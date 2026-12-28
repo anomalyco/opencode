@@ -5,6 +5,8 @@
 use opencode_kit::servers::key::ServerKey;
 use rune_core::machine::{Attempt, Effects};
 
+pub use opencode_kit::path::{comparable_path, same_directory_cow, same_directory_key};
+
 /// `layout.home.selection` (`HomeProjectSelection`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Selection {
@@ -469,40 +471,4 @@ fn find_project(server: &ServerSnapshot, directory: &str) -> Option<Project> {
             inventory: p.inventory,
         })
     })
-}
-
-/// `comparablePath` (`packages/util/src/path.ts:51-57`): forward slashes for Windows paths, no
-/// trailing slash except on roots.
-pub fn comparable_path(path: &str) -> String {
-    let windows = path.as_bytes().get(1) == Some(&b':') || path.starts_with("\\\\");
-    let value = if windows { path.replace('\\', "/") } else { path.to_owned() };
-    let trimmed = value.trim_end_matches('/');
-    if trimmed.is_empty() && value.starts_with('/') {
-        return "/".to_owned();
-    }
-    let b = trimmed.as_bytes();
-    if b.len() == 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
-        return format!("{trimmed}/");
-    }
-    trimmed.to_owned()
-}
-
-/// Normalization key for `containsDirectory` / `sameDirectory` (`packages/util/src/path.ts:60-72`):
-/// applies `comparable_path` and lowercases Windows drive (`^[a-z]:/`) and UNC (`//`) paths so
-/// `C:\Repos\x` and `c:\repos\x` compare equal while POSIX paths stay case-sensitive.
-pub fn same_directory_key(path: &str) -> String {
-    let mut key = comparable_path(path);
-    let b = key.as_bytes();
-    let windows_drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/';
-    if !(windows_drive || key.starts_with("//")) {
-        return key;
-    }
-    // ASCII paths fold in place (identical to `to_lowercase` for ASCII) without a second
-    // allocation; non-ASCII paths keep the full Unicode fold.
-    if key.is_ascii() {
-        key.make_ascii_lowercase();
-        key
-    } else {
-        key.to_lowercase()
-    }
 }

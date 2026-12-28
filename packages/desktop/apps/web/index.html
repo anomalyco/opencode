@@ -4,10 +4,10 @@
 <meta name="referrer" content="no-referrer">
 <link rel="modulepreload" href="boot.js">
 <!-- wasm-preload -->
+<link rel="modulepreload" href="app.js">
 <link rel="preload" href="fonts/InterVariable.woff2" as="fetch" crossorigin>
 <link rel="preload" href="fonts/OpenMono-Regular.woff2" as="fetch" crossorigin>
 <link rel="preload" href="fonts/OpenMono-Bold.woff2" as="fetch" crossorigin>
-<link rel="modulepreload" href="app.js">
 <!-- modulepreload -->
 <!-- Every URL here is relative to the page, so it runs wherever it's mounted (`/rune/` behind a
      proxy that strips it). Under strict CSP (no inline scripts), subpath servers perform an HTTP
@@ -74,6 +74,12 @@
     --shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
   }
   html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; touch-action: none; }
+  @supports (-webkit-touch-callout: none) {
+    @media (display-mode: standalone), (display-mode: fullscreen) {
+      html, body { height: 100vh; height: 100lvh; }
+    }
+  }
+  :root[data-standalone="true"], :root[data-standalone="true"] body { height: 100vh; height: 100lvh; }
   html { background: var(--bg-deep); }
   body { font: 13px/18px system-ui, sans-serif; color: var(--fg); background: var(--bg-deep); }
 

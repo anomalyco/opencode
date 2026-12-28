@@ -23,9 +23,11 @@ use rune::{Tracked, Tx, Waker};
 pub use opencode_runtime::ContextFile;
 pub use reply_image::add_reply_image;
 pub use session_view::composer::attachments::{
-    MAX_BYTES, from_path, head, inputs, mime_for, name_of, native_mime, native_mime_for,
-    path_lines, push_unique, reconcile, remove_button,
+    MAX_BYTES, inputs, mime_for, name_of, native_mime, native_mime_for, path_lines, push_unique,
+    reconcile, remove_button,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use session_view::composer::attachments::{from_path, head};
 pub use session_view::images::{
     MediaStore, PreparedImage, identity, inline_images, prepare_images, view_image, viewer,
 };
@@ -259,6 +261,11 @@ impl<C> Attach<C> {
         self.store.transcript_ready(t)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn poll_transcript_layout(&self, t: &Transcript) -> bool {
+        self.store.poll_transcript_layout(t)
+    }
+
     /// Forwards [`MediaStore::adopt`] to [`Self::store`].
     pub fn adopt(&self, prepared: &[PreparedImage]) {
         self.store.adopt(prepared);
@@ -374,8 +381,8 @@ pub trait AttachmentsHost: opencode_kernel::AppFeedback {
     }
 
     /// What the selected model reads natively besides text (images, PDFs, audio; `attachments.ts:75`).
-    fn attachment_input(&self) -> session_view::pickers::AttachmentInput {
-        session_view::pickers::AttachmentInput { image: true, pdf: true, audio: false }
+    fn attachment_input(&self) -> opencode_kit::model::AttachmentInput {
+        opencode_kit::model::AttachmentInput { image: true, pdf: true, audio: false }
     }
     /// Notifies the host that the draft changed (for example, ending prompt-history recall).
     fn on_draft_edited(&mut self) {}

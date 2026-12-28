@@ -469,10 +469,11 @@ pub(crate) fn on_frame_drawn(rt: &rune::Runtime<App>) {
     super::timeline_veto::on_frame_drawn(&rt.state, slot, pose);
 }
 
+#[inline(never)]
 fn write_summary_pairs(
     out: &mut String,
     prefix: &str,
-    entries: impl IntoIterator<Item = (&'static str, u64)>,
+    entries: &mut dyn Iterator<Item = (&'static str, u64)>,
 ) -> fmt::Result {
     let mut sep = prefix;
     for (name, count) in entries {
@@ -503,21 +504,21 @@ fn write_summary(out: &mut String, tel: &PoseTelemetry) -> fmt::Result {
     write_summary_pairs(
         out,
         " |",
-        PoseRejectReason::ALL
+        &mut PoseRejectReason::ALL
             .into_iter()
             .map(|r| (r.as_str(), tel.rejection_count(r))),
     )?;
     write_summary_pairs(
         out,
         " | noArmed:",
-        PoseNoArmedReason::ALL
+        &mut PoseNoArmedReason::ALL
             .into_iter()
             .map(|r| (r.as_str(), tel.no_armed_subreason_count(r))),
     )?;
     write_summary_pairs(
         out,
         " | dirty:",
-        PoseDirtySubreason::ALL
+        &mut PoseDirtySubreason::ALL
             .into_iter()
             .map(|r| (r.as_str(), tel.dirty_subreason_count(r))),
     )
@@ -541,9 +542,10 @@ pub(super) fn append_summary(out: &mut String, tel: Option<&PoseTelemetry>) {
     }
 }
 
+#[inline(never)]
 fn write_nonzero_map(
-    out: &mut impl Write,
-    entries: impl IntoIterator<Item = (&'static str, u64)>,
+    out: &mut dyn Write,
+    entries: &mut dyn Iterator<Item = (&'static str, u64)>,
 ) -> io::Result<()> {
     out.write_all(b"{")?;
     let mut first = true;
@@ -559,9 +561,10 @@ fn write_nonzero_map(
 }
 
 /// Writes strictly valid RFC 8259 JSON for `"diagnostics.poseScroll"` using compile-time static keys.
+#[inline(never)]
 pub(in crate::shell::perf) fn write_json(
     tel: &PoseTelemetry,
-    out: &mut impl Write,
+    out: &mut dyn Write,
 ) -> io::Result<()> {
     write!(
         out,
@@ -585,21 +588,21 @@ pub(in crate::shell::perf) fn write_json(
     )?;
     write_nonzero_map(
         out,
-        PoseRejectReason::ALL
+        &mut PoseRejectReason::ALL
             .into_iter()
             .map(|r| (r.as_str(), tel.rejection_count(r))),
     )?;
     out.write_all(b", \"noArmedSubreasons\": ")?;
     write_nonzero_map(
         out,
-        PoseNoArmedReason::ALL
+        &mut PoseNoArmedReason::ALL
             .into_iter()
             .map(|r| (r.as_str(), tel.no_armed_subreason_count(r))),
     )?;
     out.write_all(b", \"dirtySubreasons\": ")?;
     write_nonzero_map(
         out,
-        PoseDirtySubreason::ALL
+        &mut PoseDirtySubreason::ALL
             .into_iter()
             .map(|r| (r.as_str(), tel.dirty_subreason_count(r))),
     )?;

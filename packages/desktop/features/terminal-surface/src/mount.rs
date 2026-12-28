@@ -169,7 +169,7 @@ impl TextDrag {
     }
 }
 
-/// A held drag at or past the text's top or bottom edge scrolling the terminal: `dir` -1 up, 1
+/// A held drag past the text's top or bottom edge scrolling the terminal: `dir` -1 up, 1
 /// down; the next step is due at `due` on the window's clock; `block` keeps an Alt drag a block.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EdgeScroll {

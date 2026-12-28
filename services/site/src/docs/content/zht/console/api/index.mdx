@@ -10,29 +10,30 @@ curl --fail-with-body "https://opencode.ai/inference/v1/models" \
   --header "Authorization: Bearer oc_sk_..."
 ```
 
-| API                                                     | 端點                                              |
-| ------------------------------------------------------- | ------------------------------------------------- |
-| [模型](/console/api/models)                             | `https://opencode.ai/console/api/v1/models`       |
-| [推論](/console/api/inference)                          | `https://opencode.ai/inference/...`               |
+| API                                                     | 端點                                                                                                                           |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| [模型](/console/api/models)                             | `https://opencode.ai/console/api/v1/models`                                                                                    |
+| [推論](/console/api/inference)                          | `https://opencode.ai/inference/...`                                                                                            |
 | [Responses WebSocket](/console/api/responses-websocket) | OpenCode Models `wss://opencode.ai/inference/openai/v1/responses`<br />Go `wss://opencode.ai/inference/go/openai/v1/responses` |
-| [圖片](/console/api/images)                             | 各供應商的原生 API                                |
-| [影片](/console/api/videos)                             | 各供應商的原生 API                                |
-| [Batch API](/console/api/batches)                       | `https://opencode.ai/inference/v1/batches`        |
-| [AI SDK](/console/api/ai-sdk)                           | `@opencode/ai-sdk-provider`                       |
-| [供應商](/console/api/providers)                        | `https://opencode.ai/inference/custom/...`        |
-| [用量匯出](/console/api/usage-export)                   | `https://opencode.ai/console/api/v2/usage/export` |
-| [預算策略](/console/api/budget-policies) | `https://opencode.ai/console/api/v2/budget-policies` |
-| [管理](/console/api/management)                         | `https://opencode.ai/console/api/v2/...`          |
+| [圖片](/console/api/images)                             | 各供應商的原生 API                                                                                                             |
+| [影片](/console/api/videos)                             | 各供應商的原生 API                                                                                                             |
+| [Batch API](/console/api/batches)                       | `https://opencode.ai/inference/v1/batches`                                                                                     |
+| [AI SDK](/console/api/ai-sdk)                           | `@opencode/ai-sdk-provider`                                                                                                    |
+| [供應商](/console/api/providers)                        | `https://opencode.ai/inference/custom/...`                                                                                     |
+| [網路搜尋](/console/websearch#http-api)                 | `https://opencode.ai/console/api/websearch`                                                                                    |
+| [用量匯出](/console/api/usage-export)                   | `https://opencode.ai/console/api/v2/usage/export`                                                                              |
+| [預算策略](/console/api/budget-policies)                | `https://opencode.ai/console/api/v2/budget-policies`                                                                           |
+| [管理](/console/api/management)                         | `https://opencode.ai/console/api/v2/...`                                                                                       |
 
 ## 探索
 
 有三個公開 URL 描述這套 API，且都不需要金鑰：
 
-| URL                                               | 回傳內容                                                                                                                     |
-| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `https://opencode.ai/console/api/v2`              | 一份 JSON 索引，列出金鑰可觸及的每個端點及其 `access` 與 `conditional_access`，以及該部署的 `links`。                          |
-| `https://opencode.ai/console/api/v2/llms.txt`     | 供 agent 使用的 Markdown 參考文件，也可從 `https://opencode.ai/console/llms.txt` 取得。                                       |
-| `https://opencode.ai/console/api/v2/openapi.json` | OpenAPI 3.1 文件。                                                                                                           |
+| URL                                               | 回傳內容                                                                                              |
+| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `https://opencode.ai/console/api/v2`              | 一份 JSON 索引，列出金鑰可觸及的每個端點及其 `access` 與 `conditional_access`，以及該部署的 `links`。 |
+| `https://opencode.ai/console/api/v2/llms.txt`     | 供 agent 使用的 Markdown 參考文件，也可從 `https://opencode.ai/console/llms.txt` 取得。               |
+| `https://opencode.ai/console/api/v2/openapi.json` | OpenAPI 3.1 文件。                                                                                    |
 
 索引與 OpenAPI 文件都會說明每項操作要求金鑰具備什麼：索引中為 `access`，文件中為 `x-required-access`。某項操作只在部分請求中需要的範圍，會在索引中帶有 `conditional_access`，在文件中帶有 `x-conditional-access`，兩者都是 `{ when, requires }` 規則組成的清單。若某個回應值的集合可能擴大，例如錯誤的 `code`，它就是開放字串，`x-known-values` 會列出本次發行包含的值。
 
@@ -46,25 +47,25 @@ curl --fail-with-body "https://opencode.ai/inference/v1/models" \
 Authorization: Bearer oc_sk_...
 ```
 
-|                  | 個人 API 金鑰                                          | 服務帳號金鑰                                                              |
-| ---------------- | ------------------------------------------------------ | ------------------------------------------------------------------------- |
-| 建立者           | 任何成員，為自己建立                                   | 擁有者與管理員                                                            |
-| 建立位置         | **Account › Personal API keys**                        | **Settings › Service accounts**                                           |
-| 代表身分         | 建立它的成員                                           | 該服務帳號                                                                |
-| 用量計入         | 成員的[預算](/console/budgets#member-budgets)          | 服務帳號的[預算](/console/budgets#service-account-budgets)                |
-| 最適合           | 你自己的指令碼與 [harness](/console/harnesses)         | CI、共用機器與整合                                                        |
+|          | 個人 API 金鑰                                  | 服務帳號金鑰                                               |
+| -------- | ---------------------------------------------- | ---------------------------------------------------------- |
+| 建立者   | 任何成員，為自己建立                           | 擁有者與管理員                                             |
+| 建立位置 | 帳號選單中的 **API keys**                      | **API › Service accounts**                                 |
+| 代表身分 | 建立它的成員                                   | 該服務帳號                                                 |
+| 用量計入 | 成員的[預算](/console/budgets#member-budgets)  | 服務帳號的[預算](/console/budgets#service-account-budgets) |
+| 最適合   | 你自己的指令碼與 [harness](/console/harnesses) | CI、共用機器與整合                                         |
 
 - 每個金鑰只在一個工作區中有效，工作區於建立時選擇。不需要工作區標頭。
 - 完整金鑰只會在建立後顯示一次，之後控制台只會顯示其前綴。
-- **Expiration** 為選用：**Never**、**1 day**、**7 days**、**30 days** 或 **Custom**（1 到 365 天）。過期的金鑰無法續期，請建立新的金鑰。
+- 在 **Expiration** 下，可選擇 **Never**、1、7、30 或 90 天，或 **Custom**（1 到 365 天）。擁有者與管理員可以在 **Settings › Security › Maximum key lifetime** 中限制新金鑰可用的選項。
 
 ## 個人 API 金鑰
 
 個人金鑰代表你本人。你的角色、[預算](/console/budgets#member-budgets)與模型規則都會套用到它。
 
-1. 從帳號選單開啟 **Account**，找到 **Personal API keys**。
-2. 點選 **Add API key**。
-3. 選擇 **Workspace**、**Key name** 與選用的 **Expiration**。擁有者與管理員還會選擇 **Permissions**。
+1. 在[控制台](https://opencode.ai/console)中選取你的工作區，然後從帳號選單選擇 **API keys**。擁有者與管理員也可以在側邊欄開啟 **API › API keys**。
+2. 點選 **Create API key** 並輸入名稱。如果看到 **For**，請保持選取 **Me**。
+3. 如有需要，點選 **Change** 調整到期時間或權限。
 4. 點選 **Create** 並複製金鑰。
 
 ```text
@@ -77,27 +78,27 @@ oc_sk_1a2b3c4d5e6f_...
 
 服務帳號是工作區中的非人類成員，擁有自己的 API 金鑰、用量與[預算](/console/budgets#service-account-budgets)。自動化場景請使用服務帳號，讓用量不綁定在個人身上。擁有者與管理員負責管理它們。
 
-1. 開啟 **Settings › Service accounts**，點選 **Add Service Account**，然後為它命名，例如 `CI Pipeline`。
-2. 開啟該服務帳號，點選 **Add API Key**。
-3. 選擇 **Key name**、選用的 **Expiration** 與 **Permissions**，然後點選 **Create**。
+1. 開啟 **API › Service accounts**，點選 **New service account**。
+2. 為它命名，例如 `CI Pipeline`，並選擇 **API key** 作為登入方式。
+3. 檢查到期時間與[權限](#permissions)，然後點選 **Create**。
 4. 複製金鑰。
 
 ```bash
 export SERVICE_API_KEY="oc_sk_..."
 ```
 
-擁有者與管理員之後可以在金鑰的操作選單中以 **Edit…** 重新命名服務帳號金鑰或變更其權限。
+若要新增其他金鑰，請開啟該服務帳號，在 **Sign-in** 下點選 **Add key**。若要重新命名金鑰或變更其權限，請開啟金鑰的操作選單並選擇 **Edit…**。
 
 ## 權限
 
 每個金鑰都有一個權限預設，於建立時在 **Permissions** 下選擇。
 
-| 權限             | 允許的操作                                                                                                         |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------ |
-| **Models only**  | 列出並呼叫模型，其他操作一律不允許。每個新金鑰（個人或服務帳號）都從這裡開始。                                           |
-| **Read only**    | 對所有資源的唯讀存取。金鑰可以列出模型，但不能呼叫模型。                                                           |
-| **Full access**  | 該成員或服務帳號能做的所有事情，但[限制](#limitations)中列出的寫入除外。                                           |
-| **Custom**       | 只限你選擇的資源。                                                                                                 |
+| 權限            | 允許的操作                                                                     |
+| --------------- | ------------------------------------------------------------------------------ |
+| **Models only** | 列出並呼叫模型，其他操作一律不允許。每個新金鑰（個人或服務帳號）都從這裡開始。 |
+| **Read only**   | 對所有資源的唯讀存取。金鑰可以列出模型，但不能呼叫模型。                       |
+| **Full access** | 該成員或服務帳號能做的所有事情，但[限制](#limitations)中列出的寫入除外。       |
+| **Custom**      | 只限你選擇的資源。                                                             |
 
 對[管理 API](/console/api/management) 請選擇 **Custom**，因為管理寫入只能透過它取得。**Read only** 與 **Full access** 涵蓋讀取操作。
 
@@ -118,10 +119,10 @@ export SERVICE_API_KEY="oc_sk_..."
 | 資源                        | 層級                |
 | --------------------------- | ------------------- |
 | **Usage**                   | **Read**            |
-| **Budgets**                 | **Read**、**Write** |
+| **Spend limits**            | **Read**、**Write** |
 | **Email threads**           | **Write**           |
 | **Members and invitations** | **Read**、**Write** |
-| **Member tags**             | **Write**           |
+| **Member groups**           | **Write**           |
 | **Member roles**            | **Write**           |
 | **Providers**               | **Read**、**Write** |
 | **Billing**                 | **Read**、**Write** |
@@ -132,9 +133,9 @@ export SERVICE_API_KEY="oc_sk_..."
 
 執行環境相關的列（**MCP servers**、**Skills and Instructions**、**Artifacts** 與 **Agents**）以及 **Email threads**（僅服務帳號金鑰）只會在工作區啟用對應功能時出現。
 
-**Members and invitations**、**Member tags** 與 **Member roles** 屬於管理寫入。只有 **Custom** 金鑰能擁有它們的寫入層級：**Full access** 不含此項，其他任何範圍也不會隱含它。**Member tags** 與 **Member roles** 和 **Members and invitations** 分開，因此能為別人加上標籤的金鑰若沒有對應的列，就無法邀請或移除成員。**Member roles** 可以授予 **Member** 或 **Admin**，絕不會是 **Owner**。在 People 介面中，成員標籤會顯示為 **groups**。
+**Members and invitations**、**Member groups** 與 **Member roles** 屬於管理寫入。只有 **Custom** 金鑰能擁有它們的寫入層級：**Full access** 不含此項，其他任何範圍也不會隱含它。**Member groups** 與 **Member roles** 和 **Members and invitations** 分開，因此能為別人加上標籤的金鑰若沒有對應的列，就無法邀請或移除成員。**Member roles** 可以授予 **Member** 或 **Admin**，絕不會是 **Owner**。在控制台中，成員標籤會顯示在 **Team › Groups** 下。
 
-**Models › Read** 用於列出模型，**Models › Request** 還能透過[推論](/console/api/inference)與[供應商](/console/api/providers) API 呼叫模型。例如，只呼叫模型的金鑰需要：
+**Models › Read** 用於列出模型，**Models › Request** 還能透過[推論](/console/api/inference)與[供應商](/console/api/providers) API 呼叫模型，並執行[網路搜尋](/console/websearch#http-api)。例如，只呼叫模型的金鑰需要：
 
 ```text
 Permissions: Models only
@@ -162,11 +163,11 @@ Permissions: Models only
 
 ## 撤銷
 
-| 金鑰             | 誰可以撤銷         | 位置                                                                              |
-| ---------------- | ------------------ | --------------------------------------------------------------------------------- |
-| 個人 API 金鑰    | 擁有它的成員       | **Account › Personal API keys**，然後點選 **Revoke**                               |
-| 個人 API 金鑰    | 擁有者與管理員     | **Settings › Members** 中該成員的頁面，**API Keys** 下                             |
-| 服務帳號金鑰     | 擁有者與管理員     | **Settings › Service accounts** 中該服務帳號的頁面，**API Keys** 下                |
+| 金鑰          | 誰可以撤銷     | 位置                                                     |
+| ------------- | -------------- | -------------------------------------------------------- |
+| 個人 API 金鑰 | 擁有它的成員   | **Account › Personal API keys**，然後點選 **Revoke**     |
+| 個人 API 金鑰 | 擁有者與管理員 | **API › API keys**，或 **Team › Members** 中該成員的頁面 |
+| 服務帳號金鑰  | 擁有者與管理員 | **API › API keys**，或該服務帳號頁面上的 **Sign-in**     |
 
 金鑰也會被自動撤銷：
 

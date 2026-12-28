@@ -11,10 +11,24 @@ use serde_json::{Value, json};
 use crate::App;
 use crate::tabs::Tab;
 
-/// The Rune app's icon, written two folders down in the repos below as an embedded app repo has it: an ICNS
-/// holding only the representation the icon finder takes from the app's (`icns_png`: the 256 px
-/// PNG), 57 KB where the whole `icon.icns` was 1.4 MB of the exe.
-const STRAY_ICON: &[u8] = include_bytes!("../../../assets/stray-icon.icns");
+/// Minimal valid ICNS (`icp4`) wrapping a 16×16 opaque `#131010` RGBA8 PNG (98 B), written two
+/// folders down in the repos below so the icon finder (`icns_png`) finds and decodes a stray
+/// embedded app icon without embedding the 57,479 B `stray-icon.icns` asset.
+const STRAY_ICON: &[u8] = &[
+    // ICNS header (magic + 98 B total) and `icp4` entry header (type + 90 B).
+    0x69, 0x63, 0x6e, 0x73, 0x00, 0x00, 0x00, 0x62, 0x69, 0x63, 0x70, 0x34, 0x00, 0x00, 0x00, 0x5a,
+    // PNG signature.
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    // IHDR (16×16, 8-bit RGBA, CRC-32).
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x10,
+    0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0xf3, 0xff, 0x61,
+    // IDAT (zlib-compressed filter-0 solid `#131010ff` scanlines, 25 B, CRC-32).
+    0x00, 0x00, 0x00, 0x19, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0x10, 0x16, 0x10, 0xf8, 0x4f,
+    0x09, 0x66, 0x18, 0x35, 0x60, 0xd4, 0x80, 0x51, 0x03, 0x86, 0x8b, 0x01, 0x00, 0x56, 0x64, 0x32,
+    0x10, 0x72, 0x41, 0x7a, 0x24,
+    // IEND (CRC-32).
+    0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
 
 const SIGNAL_SVG: &str = "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PHJlY3Qgd2lkdGg9IjE2IiBoZWlnaHQ9IjE2IiBmaWxsPSIjMTExIi8+PGNpcmNsZSBjeD0iOCIgY3k9IjgiIHI9IjQiIGZpbGw9IiNmZjdhMWEiLz48L3N2Zz4=";
 const PICKS_SVG: &str = "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PHJlY3Qgd2lkdGg9IjE2IiBoZWlnaHQ9IjE2IiBmaWxsPSIjMTMxMDEwIi8+PHJlY3QgeD0iNCIgeT0iMyIgd2lkdGg9IjgiIGhlaWdodD0iMTAiIGZpbGw9IiNmZmYiLz48cmVjdCB4PSI2IiB5PSI3IiB3aWR0aD0iNCIgaGVpZ2h0PSI0IiBmaWxsPSIjNWE1ODU4Ii8+PC9zdmc+";

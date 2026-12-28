@@ -221,7 +221,8 @@ fn gateway_workspace(headers: &Value) -> Option<String> {
     }
     let unpadded = claims.trim_end_matches('=');
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(unpadded).ok()?;
-    let json: Value = serde_json::from_slice(&bytes).ok()?;
+    let text = std::str::from_utf8(&bytes).ok()?;
+    let json: Value = serde_json::from_str(text).ok()?;
     let w = json["w"].as_str()?;
     (!w.is_empty()).then(|| w.to_owned())
 }

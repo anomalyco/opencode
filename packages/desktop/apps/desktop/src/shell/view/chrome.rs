@@ -70,11 +70,21 @@ thread_local! {
     };
 }
 
+/// Tighter Windows titlebar row when no horizontal tabs sit in it (side tabs / inbox): 36pt
+/// (+ 1pt inset = 37pt, keeping 4pt above and 5pt below untouched 28pt controls). Top tabs stay
+/// at 44pt to match macOS's 44pt (8 + 28 + 8) rather than going tighter than macOS.
+const WINDOWS_SIDE_TITLEBAR_H: f32 = 36.0;
+
 /// The titlebar's height in window points at the app's `zoom`, for `Cx::titlebar_height`.
-/// Desktop's 44 grows with a zoom in and holds zoomed out, as its caption buttons do
-/// (`titleBarOverlay`).
+/// Grows with a zoom in and holds zoomed out, as Windows caption buttons do (`titleBarOverlay`).
 pub(crate) fn titlebar_height(zoom: f32) -> f32 {
     TITLEBAR_H * zoom.max(1.0)
+}
+
+/// The main window's Windows/Linux titlebar height for `layout` at `zoom`.
+pub(crate) fn layout_titlebar_height(layout: TabLayout, zoom: f32) -> f32 {
+    let base = if WINDOWS && layout == TabLayout::Vertical { WINDOWS_SIDE_TITLEBAR_H } else { TITLEBAR_H };
+    base * zoom.max(1.0)
 }
 
 /// The titlebar macOS declares for `layout` at `zoom` (`titlebar.tsx`): top tabs' 36pt band
@@ -123,7 +133,7 @@ pub(crate) fn set_chrome(insets: ChromeInsets, zoom: f32, scale: f32, layout: Ta
     let caption_row = WINDOWS || (cfg!(target_os = "linux") && insets.height > 0.0);
     let (row_h, row_pad) = match () {
         // Full screen hides the caption buttons, not the row.
-        _ if caption_row => (titlebar_height(zoom) / zoom, 0.0),
+        _ if caption_row => (layout_titlebar_height(layout, zoom) / zoom, 0.0),
         // A narrow page's top row keeps 16 under a top safe area, 8 without one (`titlebar.tsx`'s
         // `mobileTopClearance`: `max(8px, min(16px, env(safe-area-inset-top) * 1000))`).
         _ if layout == TabLayout::Horizontal && narrow && !bottom && notch => (TOP_ROW_H + 8.0, TOP_ROW_PAD + 8.0),
@@ -137,6 +147,16 @@ pub(crate) fn set_chrome(insets: ChromeInsets, zoom: f32, scale: f32, layout: Ta
     let bottom = narrow && bottom && (WINDOWS || !caption_row);
     let chrome = WindowChrome { lights_end: insets.leading, row_h, row_pad, caption_w: insets.trailing, hairline, layout, narrow, bottom, caption_row, top_slot_h: 0.0 };
     CHROME.with(|c| c.set(chrome));
+    // Keep modal dialogs clear of Windows' visible custom-frame caption buttons (which hit-test
+    // `HTCLOSE` ahead of raised client overlays, including mirrored RTL caption buttons on the
+    // physical left edge); macOS, Linux, Web, mobile, and hidden-caption Windows fullscreen stay 0.
+    let dialog_top =
+        if cfg!(target_os = "windows") && (chrome.lights_end > 0.0 || chrome.caption_w > 0.0) {
+            chrome.row_h.max(insets.height)
+        } else {
+            0.0
+        };
+    opencode_ui::style::set_dialog_top_inset(dialog_top);
 }
 
 impl std::hash::Hash for WindowChrome {
@@ -158,6 +178,12 @@ impl std::hash::Hash for WindowChrome {
 /// The window's chrome for the view being built.
 pub(crate) fn chrome() -> WindowChrome {
     CHROME.with(Cell::get)
+}
+
+/// Replaces the thread-local window chrome and returns the previous value so isolated
+/// `RetainedRegion` splices keep multi-window chrome state isolated.
+pub(crate) fn replace_chrome(next: WindowChrome) -> WindowChrome {
+    CHROME.with(|c| c.replace(next))
 }
 
 pub(crate) fn set_top_slot_h(h: f32) {

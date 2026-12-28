@@ -5,7 +5,7 @@ use opencode_servers::ServerConn;
 use opencode_servers::health::Health;
 use opencode_servers::settings::Availability;
 use opencode_ui::keymap::Section as KeymapSection;
-use rune::Chord;
+use rune::{Chord, Keybind};
 
 use super::build_version;
 use crate::pages;
@@ -25,9 +25,12 @@ pub struct CommandItem {
     pub title: String,
     pub section: Option<KeymapSection>,
     pub chord: Option<Chord>,
+    pub keybind: Option<Keybind>,
     pub has_keys: bool,
     /// The command whose keybind it shares (a plugin's `follows`).
     pub follows: Option<&'static str>,
+    /// Statically hidden, requires `/slash` arguments, and has no default binding.
+    pub slash_only: bool,
 }
 
 /// One plugin-contributed search row indexed by Settings search.

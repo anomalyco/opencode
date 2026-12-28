@@ -12,7 +12,24 @@ mod view;
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) use self::camera::decode_qr_rgba_impl;
-pub use self::view::view;
+/// Renders the full-window `ConnectServerScreen` (or a visible themed `LazyView` placeholder while
+/// the `connect` Wasm split chunk loads).
+pub fn view(s: &App, p: &crate::palette::Pal, cx: &rune::Cx<App>) -> rune::El {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { crate::connect::split::servers::render_connect_screen_view(s, p, cx) }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { self::view::view(s, p, cx) }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn view_impl(s: &App, p: &crate::palette::Pal, cx: &rune::Cx<App>) -> rune::El {
+    self::view::view(s, p, cx)
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn stop_camera_scanner_impl() {
+    camera::stop_scanner();
+}
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -71,6 +88,15 @@ struct Open {
     redeemed: Option<(String, pairing::Pairing)>,
 }
 
+impl Open {
+    /// True while `attempt` owns an active (non-terminal) scanner view, excluding terminal camera
+    /// and decoder error states so a late failure cannot overwrite an already-surfaced error.
+    fn is_scanning_attempt(&self, attempt: u64) -> bool {
+        self.scan_attempt == attempt
+            && matches!(self.mode, Mode::Scanning(ScanState::Starting | ScanState::Active { error: None | Some(ScanError::Invalid) }))
+    }
+}
+
 enum ScreenEvent {
     Open { state: State, support: CameraSupport },
     Form(Event),
@@ -84,7 +110,6 @@ enum ScreenEvent {
     ScanDetected { attempt: u64, raw: String },
     ScanCameraFailed { attempt: u64 },
     ScanDecodeFailed { attempt: u64, stale: bool },
-    Close,
 }
 
 impl ScreenSession {
@@ -206,13 +231,14 @@ impl ScreenSession {
                 Vec::new()
             }
             (Self::Open(open), ScreenEvent::ScanCameraFailed { attempt }) => {
-                if open.scan_attempt == attempt && matches!(open.mode, Mode::Scanning(_)) {
+                if open.is_scanning_attempt(attempt) {
                     open.mode = Mode::Scanning(ScanState::Active { error: Some(ScanError::Camera) });
+                    return vec![ScreenEffect::StopScanner { attempt }];
                 }
                 Vec::new()
             }
             (Self::Open(open), ScreenEvent::ScanDecodeFailed { attempt, stale }) => {
-                if open.scan_attempt == attempt && matches!(open.mode, Mode::Scanning(_)) {
+                if open.is_scanning_attempt(attempt) {
                     open.mode = Mode::Scanning(ScanState::Active { error: Some(ScanError::Decode { stale }) });
                 }
                 Vec::new()
@@ -233,14 +259,6 @@ impl ScreenSession {
                 fx.extend(open.state.submit("").into_iter().map(ScreenEffect::Form));
                 fx
             }
-            (session, ScreenEvent::Close) => {
-                let stopped = match session {
-                    Self::Open(o) if matches!(o.mode, Mode::Scanning(_)) => Some(o.scan_attempt),
-                    _ => None,
-                };
-                *session = Self::Closed;
-                stopped.map_or_else(Vec::new, |attempt| vec![ScreenEffect::StopScanner { attempt }])
-            }
             (Self::Closed, _) => Vec::new(),
         }
     }
@@ -255,7 +273,7 @@ impl ScreenSession {
     }
 }
 
-type SyncStamp = (bool, u64, u64, u64, u64, u64);
+type SyncStamp = (bool, u64, u64, u64, u64, u64, u64);
 
 /// Slot-stored state for the full-window connect screen (zero fields added to `struct App`).
 pub struct ConnectScreen {
@@ -280,12 +298,14 @@ impl Default for ConnectScreen {
 
 impl ConnectScreen {
     fn close_session(&mut self) -> Option<u64> {
-        let fx = self.session.step(ScreenEvent::Close);
-        let stopped = fx.iter().find_map(|e| match *e {
-            ScreenEffect::StopScanner { attempt } => Some(attempt),
+        let stopped = match std::mem::take(&mut self.session) {
+            ScreenSession::Open(o) if matches!(o.mode, Mode::Scanning(_)) => Some(o.scan_attempt),
             _ => None,
-        });
+        };
         if stopped.is_some() {
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            crate::connect::split::servers::stop_camera_scanner_if_loaded();
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
             camera::stop_scanner();
         }
         self.password.clear_and_hide();
@@ -302,10 +322,35 @@ impl Drop for ConnectScreen {
 
 pub(crate) static CONNECT_SCREEN: opencode_kernel::Slot<ConnectScreen> = opencode_kernel::Slot::new();
 
+#[inline]
+pub(crate) fn is_open_direct(s: &App) -> bool {
+    s.kernel.slots.get(&CONNECT_SCREEN).session.is_open()
+}
+
+#[inline]
+pub(crate) fn is_open_direct_untracked(s: &App) -> bool {
+    s.kernel.slots.try_untracked(&CONNECT_SCREEN).is_some_and(|c| c.session.is_open())
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn needs_screen_now(s: &App) -> Option<Option<String>> {
+    needs_screen(s)
+}
+
+fn should_show_untracked(s: &App) -> bool {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { is_open_direct_untracked(s) || crate::connect::split::servers::is_connect_screen_pending_untracked(s) }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { is_open_direct_untracked(s) }
+}
+
 /// Whether the window should currently render `ConnectServerScreen` instead of the workspace
 /// shell (`packages/app/src/shell/routes/routes.tsx:120-139`).
 pub fn should_show(s: &App) -> bool {
-    s.kernel.slots.get(&CONNECT_SCREEN).session.is_open()
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { is_open_direct(s) || crate::connect::split::servers::is_connect_screen_pending(s) }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { is_open_direct(s) }
 }
 
 fn sync_stamp(s: &App) -> SyncStamp {
@@ -316,18 +361,24 @@ fn sync_stamp(s: &App) -> SyncStamp {
         super::runtime::version(),
         super::runtime::sidecar_stamp(),
         super::local_server_version(),
+        opencode_kit::servers::probe::intercepted_version(),
     )
 }
 
-/// Evaluates the official route fallback condition (`routes.tsx:125-138`): when no controllable
-/// local server is active (web builds, explicit remote-only launches, or local server disabled),
-/// inspect the FULL configured server registry (`registry::list`, not `visible`): show when zero
-/// servers are configured or when the lone configured HTTP server is signed out (`401`).
+/// Evaluates the official route fallback condition (`routes.tsx:125-138`): when this run has no
+/// local server slot (web builds or explicit `--server` / `OPENCODE_SERVER_URL` launches), inspect
+/// the FULL configured server registry (`registry::list`, not `visible`): show when zero servers
+/// are configured or when the lone configured HTTP server is signed out (`401`).
+///
+/// Native Desktop runs that own a local server slot stay inside `shell()` even when the local
+/// server is disabled (including `--no-local-server` / `OPENCODE_NO_LOCAL_SERVER`), so
+/// `no_servers_connected_home` (`Enable local server` / `Add server`), the Windows titlebar menu
+/// (`Help → Export Logs…`), and `Ctrl+,` Settings (rendered inside `shell()`) remain reachable.
 fn needs_screen(s: &App) -> Option<Option<String>> {
     if !s.live() {
         return None;
     }
-    if super::has_local_server_slot() && !super::local_server_disabled() {
+    if super::has_local_server_slot() {
         return None;
     }
     let all = super::registry::list(s);
@@ -345,7 +396,10 @@ fn needs_screen(s: &App) -> Option<Option<String>> {
         | opencode_servers::ServerConn::Sidecar { http, .. } => http.url.clone(),
         opencode_servers::ServerConn::Plugin { .. } => return None,
     };
-    super::runtime::signed_out(&only.key()).then_some(Some(url))
+    // Leave SSO/reverse-proxy interceptions on the session/server "Sign in / Reload" recovery UI
+    // instead of dropping the user onto the password/pairing Connect screen.
+    (super::runtime::signed_out(&only.key()) && !opencode_kit::servers::probe::is_intercepted(&url))
+        .then_some(Some(url))
 }
 
 fn initial_pair_error(url: Option<&str>) -> Option<Error> {
@@ -370,46 +424,36 @@ fn initial_pair_error(url: Option<&str>) -> Option<Error> {
 /// gated on O(1) registry/runtime change stamps so steady frames never rebuild or clone the list.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let stamp = sync_stamp(s);
-    let c = s.kernel.slots.get_or_default_untracked(&CONNECT_SCREEN);
-    if c.synced_stamp.get() == Some(stamp) {
+    let unchanged = {
+        let c = s.kernel.slots.get_or_default_untracked(&CONNECT_SCREEN);
+        if c.synced_stamp.get() == Some(stamp) {
+            true
+        } else {
+            c.synced_stamp.set(Some(stamp));
+            false
+        }
+    };
+    if unchanged {
         return false;
     }
-    c.synced_stamp.set(Some(stamp));
-    let is_open = c.session.is_open();
+    let is_open = should_show_untracked(s);
     let want = needs_screen(s);
     match (want, is_open) {
         (Some(url), false) => {
-            let target = match &url {
-                Some(u) => Target::Edit(Original {
-                    url: u.clone(),
-                    name: None,
-                    username: None,
-                    password: None,
-                    unauthorized: true,
-                }),
-                None => Target::Add,
-            };
-            let mut state = State::new(target);
-            if let Some(err) = initial_pair_error(url.as_deref()) {
-                state.status = Status::Editing { error: Some(err) };
-            }
-            let support = camera::support();
-            let effects = {
-                let c = s.kernel.slots.get_mut(&CONNECT_SCREEN);
-                c.link = TextEdit::new(&state.draft.link);
-                c.url = TextEdit::new(&state.draft.url);
-                c.password.clear_and_hide();
-                focus_primary(c, state.method);
-                c.session.step(ScreenEvent::Open { state, support })
-            };
-            tx.instant();
-            for effect in effects {
-                run_effect(s, effect, tx);
-            }
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            crate::connect::split::servers::request_connect_screen(s, url, tx);
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+            open_impl(s, url, tx);
             true
         }
         (None, true) => {
-            let stopped = s.kernel.slots.get_mut(&CONNECT_SCREEN).close_session();
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            crate::connect::split::servers::cancel_connect_screen(s);
+            let stopped = if is_open_direct_untracked(s) {
+                s.kernel.slots.get_mut(&CONNECT_SCREEN).close_session()
+            } else {
+                None
+            };
             #[cfg(target_arch = "wasm32")]
             if let Some(attempt) = stopped { crate::connect::cancel_qr_scan(s, attempt); }
             #[cfg(not(target_arch = "wasm32"))]
@@ -418,6 +462,36 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
             true
         }
         _ => false,
+    }
+}
+
+pub(crate) fn open_impl(s: &mut App, url: Option<String>, tx: &mut Tx) {
+    let target = match &url {
+        Some(u) => Target::Edit(Original {
+            url: u.clone(),
+            name: None,
+            username: None,
+            password: None,
+            unauthorized: true,
+        }),
+        None => Target::Add,
+    };
+    let mut state = State::new(target);
+    if let Some(err) = initial_pair_error(url.as_deref()) {
+        state.status = Status::Editing { error: Some(err) };
+    }
+    let support = camera::support();
+    let effects = {
+        let c = s.kernel.slots.get_mut(&CONNECT_SCREEN);
+        c.link = TextEdit::new(&state.draft.link);
+        c.url = TextEdit::new(&state.draft.url);
+        c.password.clear_and_hide();
+        focus_primary(c, state.method);
+        c.session.step(ScreenEvent::Open { state, support })
+    };
+    tx.instant();
+    for effect in effects {
+        run_effect(s, effect, tx);
     }
 }
 
@@ -442,8 +516,8 @@ fn submit_form(s: &mut App, tx: &mut Tx) {
     step_screen(s, tx, |c| c.password.expose_secret(|pw| c.session.submit(pw)));
 }
 
-/// Stops the active QR scanner and surfaces a decode failure when the lazy `connect` chunk fails
-/// to load; stale or already-closed scan generations are ignored.
+/// Stops the active QR scanner and surfaces a decode failure when the lazy `connect_qr` chunk
+/// fails to load; stale, already-failed, or closed scan generations are ignored.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn on_qr_decoder_failed(s: &mut App, attempt: u64, stale: bool, tx: &mut Tx) {
     let active = s
@@ -451,7 +525,7 @@ pub(crate) fn on_qr_decoder_failed(s: &mut App, attempt: u64, stale: bool, tx: &
         .slots
         .try_untracked(&CONNECT_SCREEN)
         .and_then(|c| c.session.open_ref())
-        .is_some_and(|o| o.scan_attempt == attempt && matches!(o.mode, Mode::Scanning(_)));
+        .is_some_and(|o| o.is_scanning_attempt(attempt));
     if !active {
         return;
     }
@@ -553,7 +627,7 @@ fn run_effect(s: &mut App, effect: ScreenEffect, tx: &mut Tx) {
                             .slots
                             .try_untracked(&CONNECT_SCREEN)
                             .and_then(|c| c.session.open_ref())
-                            .is_some_and(|o| o.scan_attempt == attempt && matches!(o.mode, Mode::Scanning(_)));
+                            .is_some_and(|o| o.is_scanning_attempt(attempt));
                         if active {
                             crate::connect::request_qr_decoder(s, attempt, tx);
                         }

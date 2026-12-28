@@ -498,10 +498,25 @@ fn show(s: &mut App, info: &opencode_kit::model::SessionInfo, tx: &mut Tx) {
     }
 
     menu = menu.separator();
-    if let crate::Source::Live { server, .. } = &*s.source
-        && !server.is_local()
-    {
-        menu = menu.item(Item::new("server", server.base.clone()).icon(&ic::SERVER).detail());
+    let servers = crate::servers::registry::list(s);
+    let current = servers
+        .iter()
+        .find(|e| e.key() == *server)
+        .or_else(|| servers.iter().find(|e| crate::servers::runtime::same_peer_key(&e.key(), server)));
+    let local = current.map_or_else(
+        || crate::servers::runtime::is_local_sidecar(server),
+        |e| e.conn.is_local_builtin(),
+    );
+    if servers.len() > 1 || !local {
+        let (label, hint) = match current {
+            Some(e) => (crate::servers::registry::label(&e.conn), crate::servers::registry::hint(&e.conn)),
+            None => (opencode_kit::servers::redact_url_userinfo(&crate::servers::runtime::label(server)).into_owned(), None),
+        };
+        let mut row = Item::new("server", label).icon(&ic::SERVER).detail();
+        if let Some(hint) = hint {
+            row = row.hint(hint);
+        }
+        menu = menu.item(row);
     }
     let mut folder = Menu::new(dir.clone()).item(Item::new("copy-path", t!("session.location.copyPath")).icon(&ic::OUTLINE_COPY));
     if matches!(&*s.source, crate::Source::Live { server, .. } if server.is_local()) {
@@ -700,4 +715,16 @@ pub(crate) fn reveal(dir: &str) -> Result<(), String> {
         return Err("Path is not a local folder".into());
     }
     harness_log::reveal(&verified.path).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Reveal for project `proj` (Home's project menu, a project group's header): its folder in the
+/// file manager, or a toast saying why not.
+pub(crate) fn reveal_project(s: &mut App, proj: &opencode_kit::model::Project) {
+    let Err(e) = reveal_target(s, &proj.directory).and_then(|t| reveal(&t)) else { return };
+    if e == MISSING_DIR_ERR {
+        let name = super::project_or_dir(Some(proj), &proj.directory);
+        crate::status_toast::fail(s, t!("home.project.missing.title"), t!("home.project.missing.description", name = name));
+    } else {
+        crate::status_toast::fail(s, t!("common.requestFailed"), e);
+    }
 }

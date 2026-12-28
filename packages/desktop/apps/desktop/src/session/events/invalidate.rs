@@ -7,7 +7,8 @@ use crate::{App, Source};
 
 impl App {
     /// Invalidates and schedules refreshes for server-scoped catalogs, slash commands, mentions,
-    /// extensions, and terminal shell detection on `*.updated` / `credential.*` SSE events.
+    /// extensions, MCP server lists, and terminal shell detection on `*.updated` / `credential.*` /
+    /// `mcp.status.changed` SSE events.
     pub(super) fn invalidate_catalogs_on_event(&mut self, ty: &str, data: &Value, mut tx: Option<&mut Tx>) -> bool {
         if !matches!(
             ty,
@@ -22,9 +23,12 @@ impl App {
                 | "reference.updated"
                 | "agent.updated"
                 | "shell-select.updated"
-                | "env_secret.updated"
+                | "mcp.status.changed"
         ) {
             return false;
+        }
+        if let Source::Live { server, .. } = rune::Tracked::untracked(&self.source) {
+            server.invalidate_inflight_gets();
         }
         let mut changed = false;
         let loc = data["eventLocation"]["directory"].as_str();
@@ -99,9 +103,24 @@ impl App {
             crate::settings::on_invalidate(self, crate::settings::SettingsInvalidation::ConfigUpdated(loc));
             crate::automations::source::invalidate_commands(self, &server, None, true);
         }
-        if ty == "env_secret.updated" {
-            crate::settings::on_invalidate(self, crate::settings::SettingsInvalidation::SecretsUpdated);
-            changed = true;
+        if ty == "mcp.status.changed" {
+            // Re-read the MCP lists already loaded for the event's location, plus the server's
+            // default list that Settings › Extensions merges in
+            // (`packages/client/src/solid/data.ts:1647-1655`).
+            let dirs: Vec<String> = self
+                .kernel
+                .slots
+                .try_untracked(&crate::mcp::MCP)
+                .map(|mcp| {
+                    mcp.iter_servers()
+                        .filter(|&(s, dir, _)| *s == server && (dir.is_empty() || loc.is_none_or(|l| l == dir)))
+                        .map(|(_, dir, _)| dir.to_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            for dir in &dirs {
+                self.sync_mcp(dir);
+            }
         }
         if matches!(ty, "config.updated" | "shell-select.updated") {
             // Re-read `GET /api/config` + `GET /api/config/shell` on next terminal launch

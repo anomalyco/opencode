@@ -11,13 +11,17 @@ use opencode_kit::client::Write;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::widgets::{DialogSize, Fit, button, dialog_window, sized_modal};
 use rune::machine::{Attempt, Effects, Seq};
-use rune::{Cx, El, TextEdit, Tx, col, row, spacer, text};
+use rune::{Cx, El, TextEdit, Tx, WakeKey, col, row, spacer, text};
 use rune_kit::{ButtonVariant, TextInput};
 use opencode_ui::palette::{Elevate as _, Pal, kit};
 
+use crate::generate_title::{disarm_wake, sync_wake};
 use crate::host::{Offered, SessionMenuHost, on_server};
 use crate::rename::Why;
 use crate::{RENAME_OVERLAY_ID, Target};
+
+/// Unique even ASCII `WakeKey` (`b"smnu_rdl"`, LSB `0`) for rename-dialog save timeouts.
+const SMENU_RENAME_DLG_WAKE_KEY: WakeKey = WakeKey::new(0x736d_6e75_5f72_646c);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum State {
@@ -142,6 +146,7 @@ pub fn submit(host: &mut dyn SessionMenuHost) {
 pub fn cancel(host: &mut dyn SessionMenuHost, tx: &mut Tx) {
     tx.instant();
     dispatch(host, Event::Cancelled, Why::Unsaid);
+    disarm_wake(&host.menus().generating.rename_dialog_armed_wake, SMENU_RENAME_DLG_WAKE_KEY, tx);
 }
 
 /// Runs `event` through the dialog's machine and carries out what it asks. `why` is what a
@@ -200,14 +205,29 @@ pub(crate) fn dispatch(host: &mut dyn SessionMenuHost, event: Event<'_>, why: Wh
 
 /// The save's deadline (`save.timed-out`).
 pub fn poll(host: &mut dyn SessionMenuHost, now: f64, tx: &mut Tx) -> bool {
-    let State::Saving { due, .. } = host.menus().dialog else {
+    let menus = host.menus();
+    let State::Saving { due, .. } = &menus.dialog else {
+        if menus.generating.rename_dialog_armed_wake.get().is_some() {
+            disarm_wake(&menus.generating.rename_dialog_armed_wake, SMENU_RENAME_DLG_WAKE_KEY, tx);
+        }
         return false;
     };
+    let due = *due;
+    if !now.is_finite() {
+        disarm_wake(&menus.generating.rename_dialog_armed_wake, SMENU_RENAME_DLG_WAKE_KEY, tx);
+        return false;
+    }
     if now + 1e-9 < due {
-        tx.wake_at(due);
+        sync_wake(&menus.generating.rename_dialog_armed_wake, SMENU_RENAME_DLG_WAKE_KEY, Some(due), tx);
         return false;
     }
     dispatch(host, Event::Tick { now }, Why::Unsaid);
+    let menus = host.menus();
+    let next = match &menus.dialog {
+        State::Saving { due, .. } => Some(*due),
+        State::Closed | State::Editing { .. } => None,
+    };
+    sync_wake(&menus.generating.rename_dialog_armed_wake, SMENU_RENAME_DLG_WAKE_KEY, next, tx);
     true
 }
 

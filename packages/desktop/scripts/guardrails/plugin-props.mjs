@@ -7,10 +7,10 @@
 // Known misses are listed, one `path node prop` per line, in scripts/plugin-props-exceptions.txt:
 // a ratchet; a listed miss that is gone must be removed from the list.
 // Runs on Bun or Node >= 18. Usage: node scripts/guardrails/plugin-props.mjs [--list]
-import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gitLsFiles } from "./rust-scan.mjs";
 
 const root = join(fileURLToPath(new URL("../..", import.meta.url)));
 const contract = JSON.parse(readFileSync(join(root, "crates/opencode-plugin-spec/contract.json"), "utf8"));
@@ -26,71 +26,102 @@ const allowed = new Map(contract.nodes.map((n) => [n.name, new Set(fieldsOf(n.pr
 // JavaScript source with comments and string literal contents blanked (same length), so braces
 // and object keys are found only in code. Template literal `${...}` expressions stay visible.
 function blank(src) {
-  let out = "";
+  const parts = [];
+  let copyFrom = 0;
   let i = 0;
   const tplBraceStack = [];
+  const flush = (end) => {
+    if (copyFrom < end) parts.push(src.slice(copyFrom, end));
+  };
   while (i < src.length) {
     const c = src[i];
     const next = src[i + 1];
     if (c === "/" && next === "/") {
+      flush(i);
       const end = src.indexOf("\n", i);
       const stop = end < 0 ? src.length : end;
-      out += " ".repeat(stop - i);
-      i = stop;
+      parts.push(" ".repeat(stop - i));
+      i = copyFrom = stop;
       continue;
     }
     if (c === "/" && next === "*") {
+      flush(i);
       const end = src.indexOf("*/", i + 2);
       const stop = end < 0 ? src.length : end + 2;
-      out += src.slice(i, stop).replace(/[^\n]/g, " ");
-      i = stop;
+      parts.push(src.slice(i, stop).replace(/[^\n]/g, " "));
+      i = copyFrom = stop;
       continue;
     }
     if (c === '"' || c === "'") {
+      flush(i);
       let j = i + 1;
       while (j < src.length && src[j] !== c && src[j] !== "\n") j += src[j] === "\\" ? 2 : 1;
-      out += c + " ".repeat(Math.max(0, j - i - 1)) + (src[j] === c ? c : "");
-      i = src[j] === c ? j + 1 : j;
+      parts.push(c, " ".repeat(Math.max(0, j - i - 1)), src[j] === c ? c : "");
+      i = copyFrom = src[j] === c ? j + 1 : j;
       continue;
     }
     if (c === "`" || (c === "}" && tplBraceStack.length > 0 && tplBraceStack[tplBraceStack.length - 1] === 0)) {
+      flush(i);
       if (c === "}") {
         tplBraceStack.pop();
-        out += "}";
+        parts.push("}");
       } else {
-        out += "`";
+        parts.push("`");
       }
       i++;
+      let spaces = 0;
       while (i < src.length) {
         if (src[i] === "\\") {
-          out += "  ".slice(0, Math.min(2, src.length - i));
+          spaces += Math.min(2, src.length - i);
           i += 2;
           continue;
         }
         if (src[i] === "`") {
-          out += "`";
+          if (spaces > 0) {
+            parts.push(" ".repeat(spaces));
+            spaces = 0;
+          }
+          parts.push("`");
           i++;
           break;
         }
         if (src[i] === "$" && src[i + 1] === "{") {
-          out += "${";
+          if (spaces > 0) {
+            parts.push(" ".repeat(spaces));
+            spaces = 0;
+          }
+          parts.push("${");
           tplBraceStack.push(0);
           i += 2;
           break;
         }
-        out += src[i] === "\n" ? "\n" : " ";
+        if (src[i] === "\n") {
+          parts.push(spaces > 0 ? `${" ".repeat(spaces)}\n` : "\n");
+          spaces = 0;
+        } else {
+          spaces++;
+        }
         i++;
       }
+      if (spaces > 0) parts.push(" ".repeat(spaces));
+      copyFrom = i;
       continue;
     }
     if (tplBraceStack.length > 0) {
       if (c === "{") tplBraceStack[tplBraceStack.length - 1]++;
       else if (c === "}") tplBraceStack[tplBraceStack.length - 1]--;
     }
-    out += c;
     i++;
   }
-  return out;
+  if (copyFrom === 0) return src;
+  flush(src.length);
+  return parts.join("");
+}
+
+function lineAt(text, at) {
+  let n = 1;
+  for (let i = text.indexOf("\n"); i !== -1 && i < at; i = text.indexOf("\n", i + 1)) n++;
+  return n;
 }
 
 // The index just past the bracket that closes the one at `open`.
@@ -175,17 +206,12 @@ function keys(code, open, end) {
 const misses = [];
 let calls = 0;
 let tables = 0;
-const pluginJsFiles = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "plugins/**/*.js"], {
-  cwd: root,
-  maxBuffer: 32 * 1024 * 1024,
-})
-  .toString("utf8")
-  .split("\0")
-  .filter((f) => f && existsSync(join(root, f)));
+const pluginJsFiles = gitLsFiles(root, "--cached", "--others", "--exclude-standard", "--", "plugins/**/*.js");
 for (const file of pluginJsFiles) {
-  const src = readFileSync(join(root, file), "utf8");
+  let src;
+  try { src = readFileSync(join(root, file), "utf8"); } catch (err) { if (err?.code === "ENOENT") continue; throw err; }
+  if (!src.includes("ui.")) continue;
   const code = blank(src);
-  const line = (at) => code.slice(0, at).split("\n").length;
   for (const m of code.matchAll(/\bui\.([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)) {
     const node = m[1];
     const known = allowed.get(node);
@@ -198,7 +224,7 @@ for (const file of pluginJsFiles) {
       if (code[i] !== "{") continue;
       const found = keys(code, i, close(code, i));
       if (found.length) tables++;
-      for (const k of found) if (!known.has(k.key)) misses.push({ file, line: line(k.at), node, prop: k.key });
+      for (const k of found) if (!known.has(k.key)) misses.push({ file, line: lineAt(code, k.at), node, prop: k.key });
       if (b < i) break;
     }
     calls++;

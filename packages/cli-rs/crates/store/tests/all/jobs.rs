@@ -4,7 +4,7 @@ use crate::common;
 
 use common::*;
 use opencode_api::generated::*;
-use opencode_store::{Data, Options};
+use opencode_store::{Data, Options, SessionStatus};
 use serde_json::{Value, json};
 
 fn job(id: &str, status: &str, session: &str) -> Value {
@@ -144,4 +144,35 @@ async fn relists_on_reconnect_and_forgets_a_deleted_tree() {
     emit(&data, json!({ "id": "evt_connected_2", "created": 5, "type": "server.connected", "data": {} }));
     settle().await;
     assert_eq!(lists.len(), 2);
+}
+
+/// A child subagent's execution ending leaves its running `JobInfo::Subagent` active until
+/// `experimental.job.updated` settles it (for example while `subagent_join` holds the job open).
+#[tokio::test(flavor = "local")]
+async fn child_execution_end_keeps_running_subagent_job_until_job_update() {
+    let (data, _) = setup();
+    let child = SessionID("ses_child".into());
+    let subagent = |status: &str| {
+        json!({
+            "kind": "subagent", "id": "job_subagent", "sessionID": "ses_root", "childSessionID": "ses_child",
+            "agent": "explore", "description": "Scan", "status": status, "time": { "started": 1 },
+        })
+    };
+    data.set_status(&child, SessionStatus::Running);
+    update(&data, subagent("running"));
+    assert_eq!(ids(&data), ["job_subagent"]);
+
+    emit(
+        &data,
+        json!({
+            "id": "evt_done", "created": 3, "type": "session.execution.succeeded",
+            "durable": { "aggregateID": "ses_child", "seq": 1, "version": 1 },
+            "data": { "sessionID": "ses_child" },
+        }),
+    );
+    assert_eq!(data.read(|state| state.status(&child)), SessionStatus::Idle);
+    assert_eq!(ids(&data), ["job_subagent"]);
+
+    update(&data, subagent("completed"));
+    assert!(ids(&data).is_empty());
 }

@@ -18,6 +18,7 @@ use std::cell::RefCell;
 use rune::{Anim, AnimExt as _, Color, El, Live, TextStyle, Transition, el, row, text};
 
 use crate::roll::{EDGE_X, ROLL, RollStore, SLIDE, WORD_PAD, prefix_related};
+use crate::virtual_key::{format_u64, with_prefixed_key, with_stack_key_parts};
 
 const MAX_RETAINED_CAP: usize = 512;
 
@@ -75,10 +76,16 @@ pub struct Drum<'a> {
 }
 
 impl<'a> Drum<'a> {
+    #[inline]
     pub fn new(key: impl Into<String>, text: impl Into<String>, font: TextStyle, color: Color) -> Self {
+        Self::new_inner(key.into(), text.into(), font, color)
+    }
+
+    #[inline(never)]
+    fn new_inner(key: String, text: String, font: TextStyle, color: Color) -> Self {
         Self {
-            key: key.into(),
-            text: text.into(),
+            key,
+            text,
             label: None,
             font,
             color,
@@ -175,6 +182,10 @@ impl<'a> Drum<'a> {
             };
             let lead = if self.text.is_empty() { 0.0 } else { self.lead };
             let a11y_label = self.label.unwrap_or(self.text);
+            // On native, `slot` exposes the single `Role::Label` name/value; hide the inner face
+            // so screen readers do not double-read it. On `wasm32`, the DOM mirror skips unbacked
+            // `role("text")` wrappers and reads the inner text leaf directly.
+            let face_el = if cfg!(not(target_arch = "wasm32")) { face_el.a11y_hidden() } else { face_el };
             let mut slot = apply_a11y(row().key(self.key), a11y_label)
                 .h(line)
                 .pl(lead)
@@ -207,8 +218,56 @@ impl<'a> Drum<'a> {
         // linear fade ramp sits 100% outside settled text.
         let slot_w = content_w + 1.0 + edge_x;
 
-        let (faces, target, base, reel) = DRUMS.with(|cell| {
-            cell.borrow_mut().update(&self.key, |next| {
+        let reel_anim = if self.delay > 0.0 {
+            Anim::from(ROLL).delay(self.delay)
+        } else {
+            Anim::from(ROLL)
+        };
+        let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
+
+        let append_faces = |mut strip: El, faces: &[(i64, String)], target: i64, base: i64| -> El {
+            for (p, words) in faces {
+                let is_live = *p == target;
+                let face_el = match self.face {
+                    Some(render) => render(words, is_live),
+                    None => {
+                        let t = text(words.as_str()).key("a").font(self.font).color(self.color);
+                        row().key("label").w_full().min_w(0.0).h(line).center_y().child(t)
+                    }
+                };
+                let face_y = (*p - base) as f32 * pitch + pad_y;
+                let mut face_buf = [0u8; 20];
+                let sep = if *p < 0 { ".f-" } else { ".f" };
+                let face_row = with_stack_key_parts(
+                    &[self.key.as_str(), sep, format_u64((*p).unsigned_abs(), &mut face_buf)],
+                    |k| row().key(k),
+                );
+                // Keep each face at its own natural width (`fw`) even when `slot` shrinks: `slot` owns
+                // the trailing `clip_fade_linear` mask, so an outgoing wider face wipes smoothly as
+                // `slot` glides narrower instead of snapping to the new target width on frame 0.
+                let fw = measure_words(words);
+                let mut face_box = face_row
+                    .absolute(self.lead, face_y)
+                    .w(fw)
+                    .h(line)
+                    .center_y()
+                    .transition(Transition::none())
+                    // Faces stay pinned to their reel slot while the reel rolls them and the slot glides width.
+                    .instant_changes()
+                    .child(face_el);
+                if !is_live {
+                    face_box = face_box.a11y_hidden();
+                }
+                strip = strip.child(face_box);
+            }
+            strip
+        };
+
+        // Build faces in place only when no caller-supplied `face`/`measure` callback is set,
+        // keeping `DRUMS` unborrowed while custom callbacks run so they may re-enter safely.
+        let inline_faces = self.face.is_none() && self.measure.is_none();
+        let (strip, deferred) = DRUMS.with_borrow_mut(|store| {
+            store.update(&self.key, |next| {
                 if !next.seen {
                     next.seen = true;
                     next.target = 0;
@@ -237,55 +296,30 @@ impl<'a> Drum<'a> {
                     }
                     trim_slot_str(&mut next.text);
                 }
-                (next.faces.clone(), next.target, next.base, next.reel.clone())
+
+                let mut strip = with_prefixed_key(&self.key, ".reel", |k| el().key(k))
+                    .pin(Some(1.0), Some(0.0), Some(edge_x), None)
+                    .h(window)
+                    .frame_motion(Anim::INSTANT)
+                    .live_offset(next.reel.smooth_with(reel_anim))
+                    .pixel_snap_offset(false)
+                    .transition(Transition::identity());
+                if rtl {
+                    strip = strip.ride_trailing();
+                }
+
+                if inline_faces {
+                    (append_faces(strip, &next.faces, next.target, next.base), None)
+                } else {
+                    (strip, Some((next.faces.clone(), next.target, next.base)))
+                }
             })
         });
-
-        let reel_anim = if self.delay > 0.0 {
-            Anim::from(ROLL).delay(self.delay)
-        } else {
-            Anim::from(ROLL)
+        let strip = match deferred {
+            Some((faces, target, base)) => append_faces(strip, &faces, target, base),
+            None => strip,
         };
-
-        let mut strip = el()
-            .key(format!("{}.reel", self.key))
-            .pin(Some(1.0), Some(0.0), Some(edge_x), None)
-            .h(window)
-            .frame_motion(Anim::INSTANT)
-            .live_offset(reel.smooth_with(reel_anim))
-            .pixel_snap_offset(false)
-            .transition(Transition::identity());
-        if opencode_i18n::direction() == opencode_i18n::Direction::Rtl {
-            strip = strip.ride_trailing();
-        }
-
-        for (p, words) in &faces {
-            let is_live = *p == target;
-            let face_el = match self.face {
-                Some(render) => render(words, is_live),
-                None => {
-                    let t = text(words.clone()).key("a").font(self.font).color(self.color);
-                    row().key("label").w_full().min_w(0.0).h(line).center_y().child(t)
-                }
-            };
-            let face_y = (*p - base) as f32 * pitch + pad_y;
-            let face_key = format!("{}.f{p}", self.key);
-            // Keep each face at its own natural width (`fw`) even when `slot` shrinks: `slot` owns
-            // the trailing `clip_fade_linear` mask, so an outgoing wider face wipes smoothly as
-            // `slot` glides narrower instead of snapping to the new target width on frame 0.
-            let fw = measure_words(words);
-            let face_box = row()
-                .key(face_key)
-                .absolute(self.lead, face_y)
-                .w(fw)
-                .h(line)
-                .center_y()
-                .transition(Transition::none())
-                // Faces stay pinned to their reel slot while the reel rolls them and the slot glides width.
-                .instant_changes()
-                .child(face_el);
-            strip = strip.child(face_box);
-        }
+        let strip = if cfg!(not(target_arch = "wasm32")) { strip.a11y_hidden() } else { strip };
 
         let a11y_label = self.label.unwrap_or(self.text);
         let mut slot = apply_a11y(row().key(self.key), a11y_label)
@@ -315,10 +349,13 @@ impl<'a> Drum<'a> {
     }
 }
 
-fn apply_a11y(slot: El, label: String) -> El {
+pub(crate) fn apply_a11y(slot: El, label: String) -> El {
     if label.trim().is_empty() {
         slot.a11y_hidden()
     } else {
-        slot.role("text").label(label)
+        // `"text"` maps to AccessKit `Role::Label`, whose `label_comes_from_value()` makes
+        // Windows UIA read `value` rather than `label`; set both so UIA exposes the text cleanly
+        // while macOS/iOS/dump/web still receive `label` (iOS and dump deduplicate matching values).
+        slot.role("text").label(label.clone()).a11y_value(label)
     }
 }

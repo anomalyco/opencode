@@ -680,7 +680,9 @@ cloudflareWorkersAI({ accountId }).decision("@cf/cloudflare/clef")
 cloudflareAIGateway({ accountId }).decision("typesafe/jev")
 ```
 
-OpenAI and Vercel AI Gateway use OpenAI's `/v1/decisions` API. Google uses `google-decisions` (`google().decision(...)`).
+OpenAI, Azure OpenAI and Vercel AI Gateway use OpenAI's `/v1/decisions` API. On Azure, pass the deployment name to
+`azure({ resourceName }).decision(deploymentName)`. Google and Vertex AI use `google-decisions`, for example
+`googleVertex({ project, location: "global" }).decision("gemini-decision-2")`.
 TypeSafe, OpenCode, OpenRouter, Baseten, DigitalOcean and `openaiCompatible({ baseURL })` use System One (`/systemone`),
 and Cloudflare sends the System One body through `/ai/run`.
 
@@ -1602,7 +1604,7 @@ const job = await ai.video.start({
 
 const status = await ai.video.status(model, job.id) // "running" | "completed" | "failed" | "cancelled" | "expired"
 if (status.status !== "completed") {
-  // xAI has no cancel endpoint, so `cancel` fails with an Unsupported reason before sending anything.
+  // xAI cancels via DELETE /videos/{id}; providers without a cancel endpoint fail with an Unsupported reason.
   await ai.video.cancel(model, job.id).catch((error) => {
     if (!(error instanceof AIError && error.reason._tag === "Unsupported")) throw error
   })
@@ -2403,7 +2405,7 @@ Request options in order of stability:
 1. **Portable knobs** — `maxTokens`, `temperature`, `topP`, `topK`, `frequencyPenalty`, `presencePenalty`, `seed` and `stop`, at the top level of a text request. The `GenerationOptions` schema, exported from `@opencode/ai` and `@opencode/ai/effect`, defines them.
 2. **`affinity`** — stable cache affinity, lowered by each protocol to its provider's field (OpenAI `prompt_cache_key`, xAI `x-grok-conv-id`, …).
 3. **`native: { ... }`** — flat options inferred from the selected model (OpenAI `store`, Anthropic `thinking`, Gemini `thinkingConfig`, OpenRouter routing). Every API maps the keys it types to its own fields and sends any other key as written, so a parameter the API doesn't type yet still reaches the provider. A text request puts unknown keys at the top level of the body, except Gemini, which puts them in `generationConfig` with its other generation settings, and Bedrock Converse, which puts them in `additionalModelRequestFields`. A field the API maps from a typed key wins over the same field written directly, and a typed key the API has no field for, such as `reasoningSummary` on Chat Completions, isn't sent. Media routes put unknown keys where their provider takes parameters: the top level, `generationConfig`, `parameters`, the query or a multipart field. A language model's `model.api.nativeKeys` lists the keys its API types.
-4. **`http: { headers, timeout, fetch, query, body, encoding, tls }`** — per-request HTTP settings. `headers` merge over the provider's, `timeout` is a limit for the whole request, `false` or `{ total, headers, chunk }`, each limit a `Duration.Input` such as `"30 seconds"` in a request from `@opencode/ai/effect` and milliseconds otherwise, and `fetch` (requests only) sends the call through your own `fetch`. `headers` defaults to 5 minutes (`300_000` ms), `chunk` defaults to 15 minutes (`900_000` ms), and `total` is unbounded by default. Pass `false` (or `Duration.infinity` in Effect) to disable a phase or the whole-request timeout; `0` (or `Duration.zero`) for `total` also means no whole-request limit. On media request schemas (`HttpTimeout`), numeric timeout values must be positive (`> 0`) or `false`, failing with `InvalidRequest` otherwise. `query` and `body` are last-resort serializable overlays merged into the final HTTP request. Use `body` for raw edits to the body, such as a value `native` wouldn't put where the provider expects it, or a field the API builds that you need to replace. Models and routes take the same `http` under their options, without `fetch` and with time limits in milliseconds, since both entry points share them.
+4. **`http: { headers, timeout, fetch, query, body, encoding, tls }`** — per-request HTTP settings. `headers` merge over the provider's, `timeout` is a limit for the whole request, `false` or `{ total, headers, chunk }`, each limit a `Duration.Input` such as `"30 seconds"` in a request from `@opencode/ai/effect` and milliseconds otherwise, and `fetch` (requests only) sends the call through your own `fetch`. `headers` defaults to 5 minutes (`300_000` ms), `chunk` defaults to 15 minutes (`900_000` ms), and `total` is unbounded by default. Pass `false` (or `Duration.infinity` in Effect) to disable a phase or the whole-request timeout; zero, negative, and non-finite values are rejected with `InvalidRequest` (matching `HttpTimeout`). `query` and `body` are last-resort serializable overlays merged into the final HTTP request. Use `body` for raw edits to the body, such as a value `native` wouldn't put where the provider expects it, or a field the API builds that you need to replace. Models and routes take the same `http` under their options, without `fetch` and with time limits in milliseconds, since both entry points share them.
 
 API and provider defaults are overridden by request-level values for each axis.
 

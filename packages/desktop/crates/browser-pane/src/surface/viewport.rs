@@ -10,7 +10,7 @@
 //! `(rect, scale, view_zoom)` to hold steady for [`SETTLE_DELAY`].
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -90,7 +90,8 @@ struct HostViewportState {
 }
 
 thread_local! {
-    static SURFACE_VIEWPORTS: RefCell<Vec<(usize, HostViewportState)>> = const { RefCell::new(Vec::new()) };
+    static SURFACE_VIEWPORTS: RefCell<VecDeque<(usize, HostViewportState)>> =
+        const { RefCell::new(VecDeque::new()) };
 }
 
 fn with_host_viewport<R>(host_key: usize, f: impl FnOnce(Option<&HostViewportState>) -> R) -> R {
@@ -105,9 +106,9 @@ fn with_host_viewport_mut<R>(host_key: usize, f: impl FnOnce(&mut HostViewportSt
             return f(&mut entries[pos].1);
         }
         if entries.len() >= MAX_VIEWPORT_HOSTS {
-            entries.remove(0);
+            entries.pop_front();
         }
-        entries.push((host_key, HostViewportState::default()));
+        entries.push_back((host_key, HostViewportState::default()));
         let last = entries.len() - 1;
         f(&mut entries[last].1)
     })
@@ -242,45 +243,105 @@ fn probe_cached_layout(
 /// immediately so continuous drags and pointer/IME `surface_origin` mapping stay live, matching
 /// `dev` while skipping redundant mutable borrows when already synced. Syncing calls
 /// `record_synced_viewport`, clearing any pending `DrawnSettle::Settling` fallback entry for the tab.
-#[allow(clippy::too_many_arguments)]
+#[inline]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn on_surface_layout<S>(
     s: &mut S,
     host_key: usize,
     probe: Option<&EngineProbe>,
     read: Option<fn(&S) -> &BrowserHost>,
     access: fn(&mut S) -> &mut BrowserHost,
+    sync_layout: Option<fn(&mut S, &mut dyn FnMut(&mut BrowserHost))>,
     target: (u64, f32, f32, bool),
     rect: [f32; 4],
     tx: &mut Tx,
 ) {
     let (tab_id, scale, z, check_last) = target;
+    if let Some(l) = validate_surface_layout(scale, z, rect) {
+        let host = read.map(|r| r(s));
+        if !surface_layout_synced(host_key, probe, host, tab_id, check_last, l) {
+            if let Some(with_host) = sync_layout {
+                with_host(s, &mut |host: &mut BrowserHost| {
+                    host.sync_tab_viewport(tab_id, l.origin_zoom, l.width_pt, l.height_pt, l.sc);
+                });
+            } else {
+                access(s).sync_tab_viewport(tab_id, l.origin_zoom, l.width_pt, l.height_pt, l.sc);
+            }
+        }
+    }
+    tx.live_only();
+}
+
+#[derive(Clone, Copy)]
+struct ValidLayout {
+    origin_zoom: ((f32, f32), f32),
+    width_pt: f32,
+    height_pt: f32,
+    sc: f32,
+}
+
+#[inline(never)]
+fn validate_surface_layout(scale: f32, z: f32, rect: [f32; 4]) -> Option<ValidLayout> {
     let [x, y, w, h] = rect;
     if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite() && w > 0.5 && h > 0.5) {
-        tx.live_only();
-        return;
+        return None;
     }
     let (width_pt, height_pt, sc) = ((w * z).max(1.0), (h * z).max(1.0), scale.max(1.0));
     if !(width_pt.is_finite() && height_pt.is_finite() && sc.is_finite()) {
-        tx.live_only();
-        return;
+        return None;
     }
-    let same = match read {
-        Some(r) => {
-            let host = r(s);
-            let same_last = !check_last || same_last_viewport(host.last_viewport, width_pt, height_pt, sc);
+    Some(ValidLayout {
+        origin_zoom: ((x, y), z),
+        width_pt,
+        height_pt,
+        sc,
+    })
+}
+
+#[inline(never)]
+fn surface_layout_synced(
+    host_key: usize,
+    probe: Option<&EngineProbe>,
+    host: Option<&BrowserHost>,
+    tab_id: u64,
+    check_last: bool,
+    layout: ValidLayout,
+) -> bool {
+    let ValidLayout {
+        origin_zoom,
+        width_pt,
+        height_pt,
+        sc,
+    } = layout;
+    match host {
+        Some(host) => {
+            let same_last =
+                !check_last || same_last_viewport(host.last_viewport, width_pt, height_pt, sc);
             let same_tab = host.tab(tab_id).is_none_or(|t| {
-                viewport_fields_match(host.is_connected(), ViewportFields::from_tab(t), ((x, y), z), width_pt, height_pt, sc)
+                viewport_fields_match(
+                    host.is_connected(),
+                    ViewportFields::from_tab(t),
+                    origin_zoom,
+                    width_pt,
+                    height_pt,
+                    sc,
+                )
             });
             same_last && same_tab
         }
         None => probe.is_some_and(|p| {
-            probe_cached_layout(host_key, p, tab_id, check_last, ((x, y), z), width_pt, height_pt, sc)
+            probe_cached_layout(
+                host_key,
+                p,
+                tab_id,
+                check_last,
+                origin_zoom,
+                width_pt,
+                height_pt,
+                sc,
+            )
         }),
-    };
-    if !same {
-        access(s).sync_tab_viewport(tab_id, ((x, y), z), width_pt, height_pt, sc);
     }
-    tx.live_only();
 }
 
 impl BrowserHost {
@@ -404,6 +465,10 @@ impl BrowserHost {
         Some(UnsyncedDrawn { tab_id, x, y, width_pt, height_pt, sc, z, debounce })
     }
 
+    /// Updates only non-semantic viewport bookkeeping (`last_viewport`, `surface_origin`,
+    /// `view_zoom`, `viewport_pt`, `scale`, `sent_resize`), sends `HostMsg::{Resize, Emulate}`,
+    /// and updates TLS `SURFACE_VIEWPORTS`. Must never mutate tab lifecycle, popup, or prompt
+    /// state because desktop callers absorb its `Tracked` bump.
     pub(super) fn sync_tab_viewport(
         &mut self,
         tab_id: u64,

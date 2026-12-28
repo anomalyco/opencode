@@ -175,7 +175,7 @@ module.exports = plugin.defineWindow((ctx) => {
         keybind: "terminal.new",
         order: 20,
         when(sid) {
-            return Sessions.Get(sid) != null && Terminal.Available();
+            return Boolean(sid) && Terminal.Available() && Sessions.Get(sid) != null;
         },
         run(sid) {
             Terminal.New(sid ?? null);

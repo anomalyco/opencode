@@ -13,11 +13,17 @@ pub mod draft;
 pub mod idle;
 pub mod machines;
 pub mod pairing;
+pub mod pins;
+pub mod recent_page;
+pub mod saved_list;
+pub mod sections;
 pub mod server_machine;
+pub mod session_cost;
+pub mod transcript_edits;
 pub mod types;
 pub mod window;
 
-pub use catalog::{Catalog, CatalogEpochs, CostDelta};
+pub use catalog::{Catalog, CatalogEpochs, CostDelta, RowPush};
 pub use draft::{DehydratedFile, Entry, SavedDraft};
 pub use types::{
     ContextFile, DockPlacement, NotifyKind, NotifyKinds, SendResult, TabStatus, TabSummary,

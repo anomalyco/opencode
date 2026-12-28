@@ -88,7 +88,7 @@ pub(crate) fn clip_popup_blit(
 ///
 /// Prefers `content_rect` (which strips GPU alignment/capture padding), falling back to
 /// `visible_rect`, and finally the full texture dimensions.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn popup_source_rect(
     info: &cef::AcceleratedPaintInfo,
     tex_w: u32,
@@ -303,9 +303,7 @@ impl CpuPopupState {
         if show {
             self.shown = true;
             self.popup = None;
-            self.last_blit = None;
-            self.composited = false;
-            return None;
+            return self.clear_composited_popup();
         }
         self.shown = false;
         self.rect = None;
@@ -383,8 +381,9 @@ impl CpuPopupState {
         if !self.shown {
             return CpuPopupPaint::Ignore;
         }
+        let size_changed = self.popup.as_ref().is_none_or(|p| p.width != width || p.height != height);
         self.popup = Some(BgraFrame { width, height, bgra: bgra.to_vec() });
-        if let Some((frame, dirty)) = self.composite(scale, popup_dirty, true) {
+        if let Some((frame, dirty)) = self.composite(scale, if size_changed { None } else { popup_dirty }, true) {
             CpuPopupPaint::Frame(frame, dirty)
         } else if self.view.is_none() {
             CpuPopupPaint::NeedsView
@@ -456,6 +455,21 @@ enum CpuPopupPaint {
     Frame(BgraFrame, DirtySet),
 }
 
+/// Blends one premultiplied BGRA pixel row over `dst` (fast-pathing opaque and transparent pixels).
+pub(crate) fn blend_bgra_premul_row(dst: &mut [u8], src: &[u8]) {
+    for (sp, dp) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+        let sa = sp[3];
+        if sa == 255 {
+            dp.copy_from_slice(sp);
+        } else if sa != 0 {
+            let inv = u16::from(255 - sa);
+            for i in 0..4 {
+                dp[i] = sp[i].saturating_add(((u16::from(dp[i]) * inv + 127) / 255) as u8);
+            }
+        }
+    }
+}
+
 /// Premultiplied BGRA src-over composite over `blit` (fast-pathing opaque and transparent pixels).
 fn blend_bgra_premul(
     dst: &mut [u8],
@@ -484,19 +498,7 @@ fn blend_bgra_premul(
     for row in 0..(blit.height as usize) {
         let s_off = (blit.src_y as usize + row) * src_stride + (blit.src_x as usize) * 4;
         let d_off = (blit.dst_y as usize + row) * dst_stride + (blit.dst_x as usize) * 4;
-        let s_row = &src[s_off..s_off + row_bytes];
-        let d_row = &mut dst[d_off..d_off + row_bytes];
-        for (sp, dp) in s_row.chunks_exact(4).zip(d_row.chunks_exact_mut(4)) {
-            let sa = sp[3];
-            if sa == 255 {
-                dp.copy_from_slice(sp);
-            } else if sa != 0 {
-                let inv = u16::from(255 - sa);
-                for i in 0..4 {
-                    dp[i] = sp[i].saturating_add(((u16::from(dp[i]) * inv + 127) / 255) as u8);
-                }
-            }
-        }
+        blend_bgra_premul_row(&mut dst[d_off..d_off + row_bytes], &src[s_off..s_off + row_bytes]);
     }
 }
 
@@ -651,21 +653,26 @@ pub(crate) fn on_d3d_popup_paint(
 }
 
 #[cfg(target_os = "linux")]
-#[allow(clippy::too_many_arguments)]
-fn try_push_linux_dmabuf(
-    tab_id: u64,
-    browser: Option<&mut Browser>,
+struct DmabufSlice<'a> {
     frame_id: u64,
     width: u32,
     height: u32,
-    bgra: &[u8],
+    bgra: &'a [u8],
+}
+
+#[cfg(target_os = "linux")]
+fn try_push_linux_dmabuf(
+    tab_id: u64,
+    browser: Option<&mut Browser>,
+    frame: DmabufSlice<'_>,
+    dirty: &DirtySet,
     sink: DmabufSink,
     out_tx: &Output,
 ) -> bool {
     let Some((ring, failures)) = sink else {
         return false;
     };
-    let Some(effects) = ring.lock().unwrap().paint_cpu(width, height, bgra, frame_id) else {
+    let Some(effects) = ring.lock().unwrap().paint_cpu(frame.width, frame.height, frame.bgra, dirty, frame.frame_id) else {
         return false;
     };
     let host = browser.and_then(|b| b.host());
@@ -687,7 +694,9 @@ fn emit_cpu_owned(
     out_tx: &Output,
 ) {
     #[cfg(target_os = "linux")]
-    if try_push_linux_dmabuf(tab_id, browser, frame_id, frame.width, frame.height, &frame.bgra, sink, out_tx) {
+    if try_push_linux_dmabuf(
+        tab_id, browser, DmabufSlice { frame_id, width: frame.width, height: frame.height, bgra: &frame.bgra }, &dirty, sink, out_tx,
+    ) {
         return;
     }
     #[cfg(not(target_os = "linux"))]
@@ -740,7 +749,7 @@ pub(crate) fn on_cpu_paint(
             return;
         }
         #[cfg(target_os = "linux")]
-        if try_push_linux_dmabuf(tab_id, browser, frame_id, width, height, slice, sink, out_tx) {
+        if try_push_linux_dmabuf(tab_id, browser, DmabufSlice { frame_id, width, height, bgra: slice }, &view_dirty, sink, out_tx) {
             return;
         }
         #[cfg(not(target_os = "linux"))]

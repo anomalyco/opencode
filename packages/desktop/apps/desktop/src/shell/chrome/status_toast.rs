@@ -8,7 +8,6 @@ pub use opencode_ui::toast::{
     dismiss_id, fail, fail_details, from_server, hotkey, key, plain, poll, retitle, say, show,
     succeed, update_id, uploads_shown, view, visibility, waiting, write_title,
 };
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use opencode_ui::toast::noted;
 
 use std::path::Path;
@@ -22,9 +21,11 @@ use crate::palette::Pal;
 use crate::rewind::UndoRewind;
 
 /// Built-in recovery toast buttons (`crate::crash_notice`): first is primary neutral, rest ghost.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeButton {
     OpenSkippedSession,
+    OpenAppearanceSettings,
     ExportLogs,
 }
 
@@ -60,6 +61,7 @@ pub enum DesktopToastAction {
     /// A tip's Install (`crate::tips`): the tip is done and its page opens.
     Tip(crate::tips::queue::Tip),
     /// Built-in recovery button (`crate::crash_notice`).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Native(NativeButton),
     /// A button of the toast a check for updates ends in (`crate::updater`).
     Updater(crate::updater::UpdateButton),
@@ -69,6 +71,8 @@ pub enum DesktopToastAction {
     /// Copies a saved local file to the OS clipboard when the user clicks the toast button.
     #[cfg(all(not(target_arch = "wasm32"), feature = "perf-monitor"))]
     CopyFile(PathBuf),
+    /// Opens Settings › Extensions › Plugins revealed to the plugin that failed to start.
+    OpenPluginSettings(String),
     /// Plugin toast button.
     Plugin(PluginButton),
 }
@@ -120,7 +124,8 @@ impl ToastHost for App {
     }
 
     fn announce(&mut self, words: String, region: LiveRegion) {
-        self.kernel.slots.get_mut(&crate::speech::SPEECH).say(words, region);
+        let now = *self.clock;
+        self.kernel.slots.get_mut(&crate::speech::SPEECH).say(words, region, now);
     }
 
     fn announce_urgent(&mut self) {
@@ -166,6 +171,11 @@ impl ToastHost for App {
                 label: "Copy file".to_owned(),
                 dedup: "copy-file".to_owned(),
             },
+            DesktopToastAction::OpenPluginSettings(plugin_id) => ActionMeta {
+                key: "toast-open-plugin-settings",
+                label: opencode_i18n::t!("rune.plugins.startFailed.action").to_owned(),
+                dedup: format!("open-plugin-settings:{plugin_id}"),
+            },
         }
     }
 
@@ -191,6 +201,10 @@ impl ToastHost for App {
             }
             DesktopToastAction::Native(button) => match button {
                 NativeButton::OpenSkippedSession => crate::crash_notice::open_anyway(self, id, tx),
+                NativeButton::OpenAppearanceSettings => {
+                    dismiss_id(self, id);
+                    self.open_settings_page(crate::settings::pages::Page::Appearance, tx);
+                }
                 NativeButton::ExportLogs => self.export_logs(),
             },
             DesktopToastAction::Updater(button) => crate::updater::toast_pressed(self, id, button, tx),
@@ -200,6 +214,10 @@ impl ToastHost for App {
             DesktopToastAction::CopyFile(path) => {
                 dismiss_id(self, id);
                 tx.copy_formats(rune::ClipboardOffer::new().files([path]));
+            }
+            DesktopToastAction::OpenPluginSettings(plugin_id) => {
+                dismiss_id(self, id);
+                crate::plugin_host::ui::view::open_plugin_settings(self, &plugin_id, tx);
             }
             DesktopToastAction::Plugin(b) => {
                 dismiss_id(self, id);
@@ -258,6 +276,7 @@ pub fn plugin_buttons(buttons: Vec<PluginButton>) -> Vec<ToastButton<DesktopToas
 }
 
 /// Non-modal next-launch notice after an unexpected close (`crate::crash_notice`).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn crash_notice(
     s: &mut App,
     title: String,
@@ -276,6 +295,7 @@ pub fn crash_notice(
         .map(|(i, b)| {
             let (key, label) = match b {
                 NativeButton::OpenSkippedSession => ("toast-open-anyway", opencode_i18n::t!("rune.crash.openAnyway")),
+                NativeButton::OpenAppearanceSettings => ("toast-open-appearance-settings", opencode_i18n::t!("command.settings.open")),
                 NativeButton::ExportLogs => ("toast-export-logs", opencode_i18n::t!("command.logs.export")),
             };
             let btn = if i > 0 {
@@ -292,6 +312,24 @@ pub fn crash_notice(
             next: restored_line,
             buttons,
             ..Entry::new(title, Some(description), true)
+        },
+        None,
+    );
+    s.kernel.slots.get_mut(&crate::speech::SPEECH).urgent();
+    id
+}
+
+/// Shows a persistent failure toast when an enabled plugin fails to start, linking to Settings.
+pub fn plugin_start_failed(s: &mut App, plugin_id: String, name: &str) -> u64 {
+    let title = opencode_i18n::t!("rune.plugins.startFailed.title", name = name);
+    let description = opencode_i18n::t!("rune.plugins.startFailed.description").to_owned();
+    let (title, description) = noted(s, title, description);
+    let id = show(
+        s,
+        Entry {
+            icon: Some(&rune_theme_opencode::icons::CIRCLE_EXCLAMATION),
+            action: Some(ToastAction::Custom(DesktopToastAction::OpenPluginSettings(plugin_id))),
+            ..Entry::new(title, description, true)
         },
         None,
     );

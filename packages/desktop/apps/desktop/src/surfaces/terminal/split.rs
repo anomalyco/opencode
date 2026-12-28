@@ -151,7 +151,9 @@ impl Default for TerminalSurfaceSplit {
 }
 
 impl TerminalSurfaceSplit {
-    pub(crate) fn set_waker(&mut self, waker: Waker) { self.slot.set_waker(waker); }
+    pub(crate) fn set_waker(&mut self, waker: Waker) {
+        self.slot.set_waker(waker);
+    }
 
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     fn needs_poll(&self) -> bool {
@@ -188,6 +190,8 @@ pub(crate) fn init_eager(s: &mut App) {
 pub(super) fn register_global_hooks() {
     let _ = PERSIST_FLUSH.set(feat::persist::flush);
     let _ = SET_CUSTOM_FONT.set(feat::set_custom_font);
+    #[cfg(target_arch = "wasm32")]
+    feat::split_bridge::install_for::<App>();
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -207,7 +211,9 @@ pub(crate) fn split_needs_poll(s: &App) -> bool {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { let _ = s; return false; }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    s.kernel.slots.try_untracked(&TERMINAL_SURFACE_SPLIT).is_some_and(TerminalSurfaceSplit::needs_poll)
+    {
+        s.kernel.slots.try_untracked(&TERMINAL_SURFACE_SPLIT).is_some_and(TerminalSurfaceSplit::needs_poll)
+    }
 }
 
 #[inline]
@@ -254,7 +260,7 @@ fn request_load_inner(s: &mut App, action: Option<PendingTerminalAction>, allow_
     {
         let settled = s.kernel.slots.try_untracked(&TERMINAL_SURFACE_SPLIT)
             .is_some_and(|st| st.slot.value().is_some() || st.slot.is_failed());
-        if settled { drain_with_opt_tx(s, tx); } else { wake_app(s); }
+        if settled { drain_with_opt_tx(s, tx); } else if changed { wake_app(s); }
     }
 }
 
@@ -457,7 +463,9 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
 /// Combined tick handler for `"terminal.poll"`.
 pub(crate) fn poll_system(s: &mut App, tx: &mut Tx) -> bool {
     let mut changed = poll(s, tx);
-    if let Some(m) = ready_module(s) { changed |= (m.poll_panel)(s, tx); }
+    if let Some(m) = ready_module(s) {
+        changed |= (m.poll_panel)(s, tx);
+    }
     changed
 }
 
@@ -513,6 +521,7 @@ pub(crate) fn load_persisted(s: &mut App, server_base: &str) {
 pub(crate) fn flush_persisted() { if let Some(f) = PERSIST_FLUSH.get() { f(); } }
 pub(crate) fn set_custom_font_hook(name: &str) { if let Some(f) = SET_CUSTOM_FONT.get() { f(name); } }
 pub(crate) fn invalidate_server_shell(s: &App, base: Option<&str>) { if let Some(m) = ready_module(s) { (m.invalidate_server_shell)(s, base); } }
+pub(crate) fn clear_held_keys(s: &App) { if let Some(m) = ready_module(s) { (m.clear_held_keys)(s); } }
 pub(crate) fn render_overlay(s: &App, cx: &mut Cx<App>, which: TerminalOverlay) -> Vec<El> {
     ready_module(s).map_or_else(Vec::new, |m| (m.render_overlay)(s, &crate::palette::pal(s.dark(cx)), cx, which))
 }
@@ -637,6 +646,8 @@ pub(crate) fn speech_snapshot(s: &App, wk: &str, id: &str) -> Option<SpeechSnap>
 pub(crate) fn speech_cursor_row(s: &App, wk: &str, id: &str) -> Option<u128> { ready_module(s).and_then(|m| (m.speech_cursor_row)(s, wk, id)) }
 #[cfg(feature = "perf-monitor")]
 pub(crate) fn estimated_bytes(s: &App) -> usize { ready_module(s).map_or(0, |m| (m.estimated_bytes)(s)) }
+#[cfg(all(target_arch = "wasm32", feature = "perf-monitor"))]
+pub(crate) fn guest_scratch_bytes(s: &App) -> usize { ready_module(s).map_or(0, |m| (m.guest_scratch_bytes)()) }
 
 #[inline]
 pub(crate) fn sync_or_ready(s: &mut App) -> Option<TerminalSurfaceModule> {

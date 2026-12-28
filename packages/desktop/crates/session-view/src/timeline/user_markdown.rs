@@ -22,8 +22,8 @@ pub use height::{visual_height, visual_height_capped};
 use protected::protected_spans;
 pub(in crate::timeline) use scan::{cache_bytes, rest_trim};
 pub(crate) use scan::{
-    UserMarkdownScan, content_hash, register_rest_hook, scan_prose, scan_prose_cached, scan_str,
-    scan_str_with_hash,
+    MAX_USER_MARKDOWN_BYTES, UserMarkdownScan, content_hash, register_rest_hook, scan_prose,
+    scan_prose_cached, scan_str, scan_str_with_hash,
 };
 
 use crate::TimelineHost;
@@ -59,6 +59,15 @@ pub fn active_on(src: &str) -> bool {
     enabled() && has_markdown(src)
 }
 
+/// Whether a user prompt of `len` bytes (`has_markdown`: whether Markdown rendering is active on
+/// this frame) renders raw text without `bubble_badges` mention/session rewriting, regardless of
+/// whether the prompt is folded or expanded.
+#[inline]
+pub fn skips_bubble_badges(len: usize, has_markdown: bool) -> bool {
+    len > MAX_USER_MARKDOWN_BYTES
+        || (!has_markdown && len > super::user_large::LARGE_EXPANDED_PLAIN_BYTES)
+}
+
 /// Like [`active_on`], avoiding `ColdStr` decompression on cached settled [`opencode_kit::model::ProseText`].
 #[inline]
 pub(crate) fn active_on_prose(text: &opencode_kit::model::ProseText) -> bool {
@@ -92,7 +101,14 @@ struct PreparedMentions {
     tips: Vec<(String, String)>,
 }
 
-fn prepare_mentions<S: TimelineHost>(s: &S, id: &str, body: &str, rewrite_sessions: bool) -> PreparedMentions {
+#[inline(never)]
+fn prepare_mentions(
+    id: &str,
+    body: &str,
+    rewrite_sessions: bool,
+    session_ref: &dyn Fn(&str) -> Option<crate::session_chips::SessionRef>,
+    session_title: &dyn Fn(&str) -> Option<String>,
+) -> PreparedMentions {
     let mentions = mention::user_mentions(id);
     let has_session_tok = rewrite_sessions && body.contains("@session:ses_");
     if mentions.is_empty() && !has_session_tok {
@@ -127,13 +143,13 @@ fn prepare_mentions<S: TimelineHost>(s: &S, id: &str, body: &str, rewrite_sessio
         }
         out.push_str(&body[at..r.start]);
         let before = out.len();
-        let info = s.session_ref(sid);
+        let info = session_ref(sid);
         let title = info
             .as_ref()
             .map(|i| i.title.as_str())
             .filter(|t| !t.trim().is_empty())
             .map(str::to_owned)
-            .or_else(|| s.session_title(sid));
+            .or_else(|| session_title(sid));
         let shown = title
             .as_deref()
             .map(crate::session_chips::short_session_label)
@@ -156,60 +172,102 @@ fn prepare_mentions<S: TimelineHost>(s: &S, id: &str, body: &str, rewrite_sessio
 /// Bucketed timeline viewport width for `MarkdownStyle::text_width` inside user bubbles with
 /// code blocks or table pipes, keeping narrow-pane table and code-overflow sizing accurate
 /// without subscribing ordinary bubbles to pane resize drags.
+#[inline]
 pub(crate) fn block_viewport<S: TimelineHost>(s: &S, session: &str) -> f32 {
     let sid = (!session.is_empty()).then_some(session);
     crate::genui::block_width_for(s, sid) + crate::style::sides()
 }
 
-fn memo_aux_with<S: TimelineHost>(
-    s: &S,
-    session: &str,
+struct MemoAuxHost<'a> {
+    wrap_code_blocks: &'a dyn Fn() -> bool,
+    code_wrap_row_stamp: &'a dyn Fn() -> u64,
+    copied_stamp: &'a dyn Fn() -> u64,
+    code_blocks_version: &'a dyn Fn() -> u64,
+    session_dir: &'a dyn Fn() -> Option<&'a str>,
+    code_links_version: &'a dyn Fn() -> u64,
+    diagram_open_id: &'a dyn Fn() -> Option<u64>,
+    media_store: &'a dyn Fn() -> &'a crate::images::MediaStore,
+    block_viewport: &'a dyn Fn() -> f32,
+}
+
+#[inline(never)]
+fn memo_aux_in(
     row_key: &str,
     scan: UserMarkdownScan,
-    hidden_diagram: impl FnOnce() -> Option<u64>,
+    host: &MemoAuxHost<'_>,
+    hidden_diagram: &dyn Fn() -> Option<u64>,
 ) -> u64 {
-    if !scan.is_active() {
-        return 0;
-    }
     let mut h = DefaultHasher::new();
     if scan.has_code_block() {
-        s.wrap_code_blocks().hash(&mut h);
-        crate::timeline::group_hash::code_wrap_stamp(s.code_wrap_overrides(), row_key).hash(&mut h);
-        crate::copied::stamp(s).hash(&mut h);
+        (host.wrap_code_blocks)().hash(&mut h);
+        (host.code_wrap_row_stamp)().hash(&mut h);
+        (host.copied_stamp)().hash(&mut h);
+        (host.code_blocks_version)().hash(&mut h);
     }
     let has_tick = scan.has_tick();
     let has_media = scan.has_media();
     if has_tick || has_media {
-        s.session_directory(session).hash(&mut h);
+        (host.session_dir)().hash(&mut h);
     }
     if has_tick {
-        s.code_links_version(session).hash(&mut h);
+        (host.code_links_version)().hash(&mut h);
     }
     if scan.has_mermaid() {
-        let open_id = s.diagrams().open_id();
+        let open_id = (host.diagram_open_id)();
         let hidden = open_id.and_then(|_| hidden_diagram());
         (crate::diagram::shown_id(), open_id, hidden, rune_kit::mermaid::web_ready_generation())
             .hash(&mut h);
     }
     if has_media {
-        let m = s.media_store();
+        let m = (host.media_store)();
         (m.markdown.version(), m.viewing.as_ref().map(|v| v.id.as_str())).hash(&mut h);
     }
     if scan.has_math() {
         super::row_height::math_row_version_tracked(row_key).hash(&mut h);
     }
     if scan.needs_block_width() {
-        block_viewport(s, session).to_bits().hash(&mut h);
+        (host.block_viewport)().to_bits().hash(&mut h);
     }
     h.finish().max(1)
 }
 
-/// Auxiliary memo stamp for Markdown-specific host state on a user row (`0` for plain rows).
-/// Note: callers (`memo_user_row`, `memo_pending_row`) already bail on `"ses_"`.
-pub fn memo_aux<S: TimelineHost>(s: &S, session: &str, row_key: &str, body: &str) -> u64 {
-    memo_aux_with(s, session, row_key, scan_str(body), || s.diagrams().hidden_in(body))
+#[inline]
+fn memo_aux_with<S: TimelineHost>(
+    s: &S,
+    session: &str,
+    row_key: &str,
+    scan: UserMarkdownScan,
+    hidden_diagram: &dyn Fn() -> Option<u64>,
+) -> u64 {
+    if !scan.is_active() {
+        return 0;
+    }
+    memo_aux_in(
+        row_key,
+        scan,
+        &MemoAuxHost {
+            wrap_code_blocks: &|| s.wrap_code_blocks(),
+            code_wrap_row_stamp: &|| s.code_wrap_row_info(row_key).0,
+            copied_stamp: &|| crate::copied::stamp(s),
+            code_blocks_version: &|| s.code_blocks_version(),
+            session_dir: &|| s.session_directory(session),
+            code_links_version: &|| s.code_links_version(session),
+            diagram_open_id: &|| s.diagrams().open_id(),
+            media_store: &|| s.media_store(),
+            block_viewport: &|| block_viewport(s, session),
+        },
+        hidden_diagram,
+    )
 }
 
+/// Auxiliary memo stamp for Markdown-specific host state on a user row (`0` for plain rows).
+/// Note: callers (`memo_user_row`, `memo_pending_row`) already bail on `"ses_"`.
+#[inline]
+pub fn memo_aux<S: TimelineHost>(s: &S, session: &str, row_key: &str, body: &str) -> u64 {
+    memo_aux_with(s, session, row_key, scan_str(body), &|| s.diagrams().hidden_in(body))
+}
+
+#[inline]
 pub(crate) fn memo_aux_scan<S: TimelineHost>(
     s: &S,
     session: &str,
@@ -217,9 +275,10 @@ pub(crate) fn memo_aux_scan<S: TimelineHost>(
     body: &str,
     scan: UserMarkdownScan,
 ) -> u64 {
-    memo_aux_with(s, session, row_key, scan, || s.diagrams().hidden_in(body))
+    memo_aux_with(s, session, row_key, scan, &|| s.diagrams().hidden_in(body))
 }
 
+#[inline]
 pub(crate) fn memo_aux_prose<S: TimelineHost>(
     s: &S,
     session: &str,
@@ -227,9 +286,7 @@ pub(crate) fn memo_aux_prose<S: TimelineHost>(
     text: &opencode_kit::model::ProseText,
     scan: UserMarkdownScan,
 ) -> u64 {
-    memo_aux_with(s, session, row_key, scan, || {
-        text.with_str(|b| s.diagrams().hidden_in(b))
-    })
+    memo_aux_with(s, session, row_key, scan, &|| text.with_str(|b| s.diagrams().hidden_in(b)))
 }
 
 /// Renders `body` as compact user-bubble Markdown (`rune_kit::Markdown`) with `bubble_font`,
@@ -247,9 +304,77 @@ pub fn view<S: TimelineHost>(
     ink: Color,
     width: f32,
 ) -> El {
-    view_scanned(s, p, session, id, body, pending, ink, width, scan_str(body))
+    view_scanned(s, p, session, id, body, pending, ink, width, scan_str(body), None)
 }
 
+type CodeLinks = Rc<std::collections::HashMap<String, Option<String>>>;
+type TrackedRewrite = (crate::session_chips::ChipRewrite, Vec<crate::session_chips::RewriteEdit>);
+
+struct ViewScannedArgs<'a> {
+    session: &'a str,
+    id: &'a str,
+    body: &'a str,
+    pending: bool,
+    ink: Color,
+    width: f32,
+    scan: UserMarkdownScan,
+    find_limit: Option<usize>,
+}
+
+mod ops {
+    use std::ops::Range;
+    use std::rc::Rc;
+
+    use rune_kit::{Highlight, Markdown};
+
+    use super::{CodeLinks, CodeWrap, MarkdownExtras, TrackedRewrite, configure_markdown};
+    use crate::TimelineHost;
+    use crate::images::markdown::MdMedia;
+    use crate::palette::Pal;
+    use crate::session_chips::SessionRef;
+
+    pub(super) trait UserMdOps: 'static {
+        fn has_find_row_hits(&self, row_key: &str) -> bool;
+        fn session_ref(&self, sid: &str) -> Option<SessionRef>;
+        fn session_title(&self, sid: &str) -> Option<String>;
+        fn rewrite_tracked_with_tips(&self, src: &str) -> Option<TrackedRewrite>;
+        fn find_markdown_highlights(&self, p: &Pal, row_key: &str) -> Vec<(&[Range<usize>], Highlight)>;
+        fn code_wrap(&self, row_key: &str) -> CodeWrap;
+        fn copied_shared(&self) -> Rc<[String]>;
+        fn code_links(&self, session: &str, src: &str) -> Option<CodeLinks>;
+        fn configure_markdown(&self, p: &Pal, md: Markdown, extras: MarkdownExtras<'_>) -> Markdown;
+        fn md_media(&self, session: &str) -> MdMedia;
+        fn markdown_pictures(&self, p: &Pal, md: Markdown, media: MdMedia) -> Markdown;
+    }
+
+    const _: Option<&dyn UserMdOps> = None;
+
+    impl<S: TimelineHost> UserMdOps for S {
+        fn has_find_row_hits(&self, row_key: &str) -> bool { <S as TimelineHost>::find_row_hits(self, row_key).is_some() }
+        fn session_ref(&self, sid: &str) -> Option<SessionRef> { <S as TimelineHost>::session_ref(self, sid) }
+        fn session_title(&self, sid: &str) -> Option<String> { <S as TimelineHost>::session_title(self, sid) }
+        fn rewrite_tracked_with_tips(&self, src: &str) -> Option<TrackedRewrite> {
+            crate::session_chips::rewrite_tracked_with_tips(self, src)
+        }
+        fn find_markdown_highlights(&self, p: &Pal, row_key: &str) -> Vec<(&[Range<usize>], Highlight)> {
+            <S as TimelineHost>::find_markdown_highlights(self, p, row_key)
+        }
+        fn code_wrap(&self, row_key: &str) -> CodeWrap { CodeWrap::of(self, row_key) }
+        fn copied_shared(&self) -> Rc<[String]> { crate::copied::shared(self) }
+        fn code_links(&self, session: &str, src: &str) -> Option<CodeLinks> {
+            <S as TimelineHost>::code_links(self, session, src, false)
+        }
+        fn configure_markdown(&self, p: &Pal, md: Markdown, extras: MarkdownExtras<'_>) -> Markdown {
+            configure_markdown::<S>(p, md, extras)
+        }
+        fn md_media(&self, session: &str) -> MdMedia { crate::images::md_media(self, session) }
+        fn markdown_pictures(&self, p: &Pal, md: Markdown, media: MdMedia) -> Markdown {
+            crate::images::markdown_pictures::<S>(p, md, media)
+        }
+    }
+}
+
+#[inline]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn view_scanned<S: TimelineHost>(
     s: &S,
@@ -261,15 +386,32 @@ pub(crate) fn view_scanned<S: TimelineHost>(
     ink: Color,
     width: f32,
     scan: UserMarkdownScan,
+    find_limit: Option<usize>,
 ) -> El {
+    view_scanned_inner(s, p, ViewScannedArgs { session, id, body, pending, ink, width, scan, find_limit })
+}
+
+#[inline(never)]
+fn view_scanned_inner(s: &dyn ops::UserMdOps, p: &Pal, a: ViewScannedArgs<'_>) -> El {
+    let ViewScannedArgs { session, id, body, pending, ink, width, scan, find_limit } = a;
     let mut row_key = String::with_capacity(2 + id.len());
     row_key.push_str("u-");
     row_key.push_str(id);
-    let has_find_hits = !pending && s.find_row_hits(&row_key).is_some();
-    let PreparedMentions { ranges: mut mention_ranges, rewritten: session_src, mut tips } = prepare_mentions(s, id, body, !has_find_hits);
+    let find_highlights = if !pending && s.has_find_row_hits(&row_key) {
+        let mut hits = s.find_markdown_highlights(p, &row_key);
+        if let Some(limit) = find_limit {
+            hits.retain(|(ranges, _)| !ranges.is_empty() && ranges.iter().all(|r| r.end <= limit));
+        }
+        hits
+    } else {
+        Vec::new()
+    };
+    let has_find_hits = !find_highlights.is_empty();
+    let PreparedMentions { ranges: mut mention_ranges, rewritten: session_src, mut tips } =
+        prepare_mentions(id, body, !has_find_hits, &|sid| s.session_ref(sid), &|sid| s.session_title(sid));
     let after_sessions = session_src.as_deref().unwrap_or(body);
     let chip_src = if !has_find_hits {
-        crate::session_chips::rewrite_tracked_with_tips(s, after_sessions).map(|(chips, edits)| {
+        s.rewrite_tracked_with_tips(after_sessions).map(|(chips, edits)| {
             tips.extend(chips.tips);
             if !mention_ranges.is_empty() {
                 remap_ranges(&mut mention_ranges, &edits);
@@ -294,19 +436,19 @@ pub(crate) fn view_scanned<S: TimelineHost>(
         }
         highlights.extend(mention_ranges.iter().map(|r| (std::slice::from_ref(r), chip.clone())));
     }
-    if has_find_hits {
-        highlights.extend(s.find_markdown_highlights(p, &row_key));
+    if !find_highlights.is_empty() {
+        highlights.extend(find_highlights);
     }
 
     let style = user_markdown_style(p, ink, width.max(1.0));
     let has_fence = scan.has_fence();
     let has_code = scan.has_code_block();
-    let code_wrap = if has_code { CodeWrap::of(s, &row_key) } else { CodeWrap::default() };
-    let copied = if has_code { crate::copied::shared(s) } else { crate::copied::empty() };
+    let code_wrap = if has_code { s.code_wrap(&row_key) } else { CodeWrap::default() };
+    let copied = if has_code { s.copied_shared() } else { crate::copied::empty() };
     let has_tick = scan.has_tick()
         || chip_added.is_some_and(|a| a.has_tick)
         || (session_src.is_some() && md_src.contains('`'));
-    let code_links = has_tick.then(|| s.code_links(session, md_src, false)).flatten();
+    let code_links = has_tick.then(|| s.code_links(session, md_src)).flatten();
     let has_session_refs = !tips.is_empty()
         || chip_added.is_some_and(|a| a.has_raw)
         || md_src.contains("session-raw:");
@@ -317,23 +459,23 @@ pub(crate) fn view_scanned<S: TimelineHost>(
         message: Some(Rc::from(id)),
     };
     let tips = if tips.is_empty() { crate::style::empty_tips() } else { Rc::from(tips) };
-    let md = configure_markdown::<S>(
+    let md = s.configure_markdown(
         p,
-        Markdown::new(md_src).dialect(DIALECT).copy_source(!rewritten),
-        MarkdownExtras { style, highlights: &highlights, copied, tips, has_session_refs, has_fence, code_links, code_wrap, link_opts, selectable: true },
+        Markdown::borrowed().dialect(DIALECT).copy_source(!rewritten),
+        MarkdownExtras { style, highlights: &highlights, copied, tips, has_session_refs, may_have_links: true, has_fence, code_links, code_wrap, link_opts, selectable: true, streaming: false, diff_index_offset: 0, diff_src: md_src },
     );
     let media = crate::images::markdown::MdMedia {
         message: Some(Rc::from(id)),
         scope: Some(Rc::from(row_key.as_str())),
-        ..crate::images::md_media(s, session)
+        ..s.md_media(session)
     };
 
     let build_el = || {
         let mut text_key = String::with_capacity(5 + id.len());
         text_key.push_str("text-");
         text_key.push_str(id);
-        let mut root = crate::images::markdown_pictures::<S>(p, md, media)
-            .build(&crate::palette::kit(p))
+        let mut root = s.markdown_pictures(p, md, media)
+            .build_str(&crate::palette::kit(p), md_src)
             .selection_group(false)
             .key(text_key);
         if rewritten {

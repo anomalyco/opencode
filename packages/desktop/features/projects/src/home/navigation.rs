@@ -11,7 +11,7 @@ use rune::machine::Effects;
 
 use super::{Adding, STORE, ServerView, StoreTarget, ensure_hydrated_host, visible_servers, write_store};
 use crate::host::{ProjectsHost, on_server};
-use crate::{try_open_project_dir, unique_projects, used_projects};
+use crate::{cmp_projects, try_open_project_dir, unique_projects, used_projects};
 
 /// Borrows `(server, directory)` from steady-state selection variants without cloning, falling
 /// back to [`machine::State::selection`] only while [`machine::State::Hydrating`].
@@ -55,8 +55,8 @@ pub fn selected(host: &dyn ProjectsHost) -> Option<&Project> {
 }
 
 /// Resolves `raw_dir` with the exact precedence of checking [`used_projects`] then
-/// [`unique_projects`] (exact directory before worktree, highest `active` first, ties broken by
-/// earliest slice index) without allocating temporary project `Vec`s, sets, or `String`s.
+/// [`unique_projects`] (exact directory before worktree, ordered by [`cmp_projects`], breaking
+/// exact ties by earliest slice index) without allocating temporary project `Vec`s or sets.
 fn selected_in_dir<'a>(host: &'a dyn ProjectsHost, raw_dir: &str) -> Option<&'a Project> {
     let projects = host.projects();
     if projects.is_empty() {
@@ -64,10 +64,10 @@ fn selected_in_dir<'a>(host: &'a dyn ProjectsHost, raw_dir: &str) -> Option<&'a 
     }
     // `used_projects` is a subsequence of `unique_projects`, so at most one deduplicated winner
     // exists for `raw_dir`: checking `used` then `unique` for an exact directory always returns
-    // the highest-activity (earliest-index on tie) project rooted at `raw_dir`.
+    // the earliest project rooted at `raw_dir` under [`cmp_projects`] (earliest-index on tie).
     let mut exact: Option<&'a Project> = None;
     for p in projects {
-        if exact.is_some_and(|b| p.active <= b.active) {
+        if exact.is_some_and(|b| cmp_projects(p, b).is_ge()) {
             continue;
         }
         if same_directory(&p.directory, raw_dir) {
@@ -82,7 +82,7 @@ fn selected_in_dir<'a>(host: &'a dyn ProjectsHost, raw_dir: &str) -> Option<&'a 
     let mut best_used: Option<&'a Project> = None;
     let mut best_any: Option<&'a Project> = None;
     for (i, p) in projects.iter().enumerate() {
-        if best_used.is_some_and(|b| p.active <= b.active) {
+        if best_used.is_some_and(|b| cmp_projects(p, b).is_ge()) {
             continue;
         }
         if !host.has_worktree_at(p, trimmed) || !is_directory_winner(projects, i, p) {
@@ -90,7 +90,7 @@ fn selected_in_dir<'a>(host: &'a dyn ProjectsHost, raw_dir: &str) -> Option<&'a 
         }
         if is_used_directory(projects, used_ids, &p.directory) {
             best_used = Some(p);
-        } else if best_used.is_none() && best_any.is_none_or(|b| p.active > b.active) {
+        } else if best_used.is_none() && best_any.is_none_or(|b| cmp_projects(p, b).is_lt()) {
             best_any = Some(p);
         }
     }
@@ -98,10 +98,10 @@ fn selected_in_dir<'a>(host: &'a dyn ProjectsHost, raw_dir: &str) -> Option<&'a 
 }
 
 /// Whether `candidate` at `index` is the entry [`unique_projects`] keeps for its directory
-/// (highest `active`, breaking ties by earliest index).
+/// (ordered by [`cmp_projects`], breaking exact ties by earliest index).
 fn is_directory_winner(projects: &[Project], index: usize, candidate: &Project) -> bool {
     !projects.iter().enumerate().any(|(j, other)| {
-        (other.active > candidate.active || (other.active == candidate.active && j < index))
+        cmp_projects(other, candidate).then_with(|| j.cmp(&index)).is_lt()
             && same_directory(&other.directory, &candidate.directory)
     })
 }

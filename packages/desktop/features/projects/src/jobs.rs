@@ -33,6 +33,7 @@ pub enum ProjectsJob {
     },
     /// Local filesystem directory listing fallback (used on Linux when `xdg-desktop-portal` is
     /// unavailable and no live local server handle is connected).
+    #[cfg(not(target_arch = "wasm32"))]
     Local {
         home: String,
         start: String,
@@ -46,7 +47,7 @@ pub enum RemoteRequest {
     /// `GET /api/location` to infer the server's home and initial directory.
     Locate { attempt: Attempt },
     /// `GET /api/fs/list` for subdirectories under `dir`, scoped to the picker's fixed server `location`.
-    ListDirs { location: Option<String>, dir: String, attempt: Attempt },
+    ListDirs { location: Option<String>, dir: String, attempt: Attempt, fresh: bool },
 }
 
 /// Result of a [`ProjectsJob`], applied on the UI thread by [`apply_reply`].
@@ -96,14 +97,15 @@ pub async fn execute_remote(srv: &Server, request: RemoteRequest) -> ProjectsRep
                 .find(|h| !h.is_empty());
             ProjectsReply::RemoteLocated { attempt, home, location }
         }
-        RemoteRequest::ListDirs { location, dir, attempt } => {
-            let dirs = remote_picker::read_dirs(srv, location.as_deref(), &dir).await;
+        RemoteRequest::ListDirs { location, dir, attempt, fresh } => {
+            let dirs = remote_picker::read_dirs(srv, location.as_deref(), &dir, fresh).await;
             ProjectsReply::RemoteDirsListed { dir, attempt, dirs }
         }
     }
 }
 
 /// Executes a local-filesystem directory picker request off the UI thread.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn execute_local(home: String, start: String, request: RemoteRequest) -> ProjectsReply {
     match request {
         RemoteRequest::Locate { attempt } => {
@@ -124,18 +126,51 @@ pub async fn execute_job(active_server: Option<&Server>, job: ProjectsJob) -> Op
     match job {
         ProjectsJob::ImportSession { attempt, payload, token } => Some(execute_import(active_server?, attempt, payload, token).await),
         ProjectsJob::Remote { server, request } => Some(execute_remote(&server, request).await),
+        #[cfg(not(target_arch = "wasm32"))]
         ProjectsJob::Local { home, start, request } => Some(execute_local(home, start, request)),
+    }
+}
+
+/// Applies a [`ProjectsReply::SessionImported`] result back onto `host` on the UI thread.
+///
+/// Split callers that only spawn [`ProjectsJob::ImportSession`] use this instead of
+/// [`apply_reply`] so they do not reference `remote_picker` reply handlers.
+pub fn apply_import_reply(host: &mut dyn ProjectsHost, reply: ProjectsReply, tx: &mut Tx) {
+    if let ProjectsReply::SessionImported { attempt, result, token } = reply {
+        import::apply_uploaded(host, attempt, *result, tx);
+        drop(token);
+    } else {
+        debug_assert!(
+            matches!(reply, ProjectsReply::SessionImported { .. }),
+            "unexpected ProjectsReply in apply_import_reply",
+        );
+    }
+}
+
+/// Applies a [`ProjectsReply::RemoteLocated`] or [`ProjectsReply::RemoteDirsListed`] result back
+/// onto `host` on the UI thread.
+///
+/// Split callers that only spawn [`ProjectsJob::Remote`] or (natively) `ProjectsJob::Local` use this instead
+/// of [`apply_reply`] so they do not reference `import` reply handlers.
+pub fn apply_remote_reply(host: &mut dyn ProjectsHost, reply: ProjectsReply, tx: &mut Tx) {
+    match reply {
+        ProjectsReply::RemoteLocated { attempt, home, location } => remote_picker::apply_located(host, attempt, home, location, tx),
+        ProjectsReply::RemoteDirsListed { dir, attempt, dirs } => remote_picker::apply_listed(host, dir, attempt, dirs, tx),
+        other => {
+            debug_assert!(
+                matches!(other, ProjectsReply::RemoteLocated { .. } | ProjectsReply::RemoteDirsListed { .. }),
+                "unexpected ProjectsReply in apply_remote_reply",
+            );
+        }
     }
 }
 
 /// Applies a completed [`ProjectsReply`] back onto `host` on the UI thread.
 pub fn apply_reply(host: &mut dyn ProjectsHost, reply: ProjectsReply, tx: &mut Tx) {
     match reply {
-        ProjectsReply::SessionImported { attempt, result, token } => {
-            import::apply_uploaded(host, attempt, *result, tx);
-            drop(token);
+        reply @ ProjectsReply::SessionImported { .. } => apply_import_reply(host, reply, tx),
+        reply @ (ProjectsReply::RemoteLocated { .. } | ProjectsReply::RemoteDirsListed { .. }) => {
+            apply_remote_reply(host, reply, tx);
         }
-        ProjectsReply::RemoteLocated { attempt, home, location } => remote_picker::apply_located(host, attempt, home, location, tx),
-        ProjectsReply::RemoteDirsListed { dir, attempt, dirs } => remote_picker::apply_listed(host, dir, attempt, dirs, tx),
     }
 }

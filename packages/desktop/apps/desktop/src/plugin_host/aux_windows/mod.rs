@@ -665,6 +665,9 @@ mod native {
 
     /// Closes every auxiliary window spawned by this parent window (on parent close/quit).
     pub fn close_all(app: &mut App) {
+        if app.kernel.slots.try_untracked(&AUX_MANAGER).is_none_or(|m| m.entries.is_empty()) {
+            return;
+        }
         let entries = std::mem::take(&mut app.kernel.slots.get_mut(&AUX_MANAGER).entries);
         for ((plugin, id), entry) in entries {
             teardown_entry(app, &plugin, &id, entry);

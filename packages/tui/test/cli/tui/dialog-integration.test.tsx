@@ -1,6 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 import { InputRenderable, TextareaRenderable } from "@opentui/core"
-import type { FormFields, LocationRef } from "@opencode/client"
+import type { FormFields, LocationRef, ModelInfo } from "@opencode/client"
 import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
 import { onMount } from "solid-js"
@@ -14,6 +14,7 @@ import { ThemeProvider } from "../../../src/context/theme"
 import { DialogProvider, useDialog } from "../../../src/ui/dialog"
 import { Toast, ToastProvider } from "../../../src/ui/toast"
 import { emptyThemeSource } from "../../fixture/fixture"
+import { model } from "../../fixture/local"
 import { createApi, createEventStream, createFetch, json } from "../../fixture/tui-client"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
@@ -317,6 +318,29 @@ test("search matches integrations by ID as well as name", async () => {
   const frame = fixture.app.captureCharFrame()
   expect(frame).toContain("Gemini API key")
   expect(frame).toContain("Google AI Ultra plan")
+})
+
+test.each(["agy", "anti", "antigravity"])("search matches Google AI Ultra plan for %s", async (query) => {
+  await using fixture = await renderMenu()
+  await fixture.app.waitForFrame(
+    (frame) => frame.includes("OpenAI") && fixture.app.renderer.currentFocusedRenderable instanceof InputRenderable,
+  )
+
+  await fixture.app.mockInput.typeText(query)
+  const frame = await fixture.app.waitForFrame((frame) => !frame.includes("OpenAI"))
+  expect(frame).toContain("Google AI Ultra plan")
+  expect(frame).not.toContain("Gemini API key")
+})
+
+test("search for gemini lists Gemini API key before Google AI Ultra plan", async () => {
+  await using fixture = await renderMenu()
+  await fixture.app.waitForFrame(
+    (frame) => frame.includes("OpenAI") && fixture.app.renderer.currentFocusedRenderable instanceof InputRenderable,
+  )
+
+  await fixture.app.mockInput.typeText("gemini")
+  const frame = await fixture.app.waitForFrame((frame) => !frame.includes("OpenAI"))
+  expect(frame).toMatch(/Gemini API key[\s\S]*Google AI Ultra plan/)
 })
 
 test("lists Claude Agent's account and sign-in under Anthropic", async () => {
@@ -957,5 +981,174 @@ test("caps the long Google authorize link at two rows while the prompt stays who
       expect(frame).toContain("Redirect URL")
       expect(frame).toMatch(/submit/i)
     }
+  }
+})
+
+test("claude-agent connect shows a link-free setup step, surfaces errors, and replaces the credential when ready", async () => {
+  const directory = process.cwd()
+  const location = { directory, project: { id: "proj_test", directory, canonical: directory } }
+  const requests: Array<{ method: string; path: string; body?: unknown }> = []
+  const connected: Array<string | undefined> = []
+  let accounts: Array<{
+    type: "credential"
+    method: "external"
+    id: string
+    label: string
+    status?: { status: "needs_auth"; message: string; url?: string }
+  }> = []
+  let models: ModelInfo[] = []
+  let ready = false
+  let nextID = 1
+
+  const calls = createFetch(async (url, request) => {
+    if (url.pathname === "/api/integration") {
+      return json({
+        location,
+        data: [
+          { id: "anthropic", name: "Anthropic", methods: [{ type: "key", label: "API key" }], connections: [] },
+          {
+            id: "claude-agent",
+            name: "Claude Agent",
+            methods: [{ type: "external", id: "claude-login", label: "Claude Agent" }],
+            connections: accounts,
+          },
+        ],
+      })
+    }
+    if (url.pathname === "/api/model") return json({ location, data: models })
+    if (url.pathname === "/api/provider") return json({ location, data: [] })
+    if (request.method === "POST" && url.pathname === "/api/integration/claude-agent/connect/external") {
+      const body = (await request.json()) as { methodID: string; label?: string }
+      requests.push({ method: request.method, path: url.pathname, body })
+      accounts = [
+        {
+          type: "credential",
+          method: "external",
+          id: `cred_claude_${nextID++}`,
+          label: body.label ?? "Work",
+          ...(ready
+            ? {}
+            : {
+                status: {
+                  status: "needs_auth" as const,
+                  message: "Claude Code is not installed. Install it, then run `claude auth login`.",
+                  url: "https://code.claude.com/docs/en/setup",
+                },
+              }),
+        },
+        ...accounts,
+      ]
+      if (ready) models = [{ ...model("haiku"), providerID: "claude-agent", name: "Claude Haiku 5.5" }]
+      return new Response(null, { status: 204 })
+    }
+    if (request.method === "DELETE" && url.pathname.startsWith("/api/credential/")) {
+      const id = url.pathname.slice("/api/credential/".length)
+      requests.push({ method: request.method, path: url.pathname })
+      accounts = accounts.filter((account) => account.id !== id)
+      return new Response(null, { status: 204 })
+    }
+    return undefined
+  })
+
+  let reopen: (() => void) | undefined
+  function Probe() {
+    const data = useData()
+    const dialog = useDialog()
+    reopen = () =>
+      dialog.replace(() => (
+        <DialogIntegration integrationID="anthropic" autoConnect onConnected={(id) => connected.push(id)} />
+      ))
+    onMount(() => {
+      void data.location.integration.sync().then(() => reopen?.())
+    })
+    return null
+  }
+
+  const app = await testRender(
+    () => (
+      <TestTuiContexts>
+        <ConfigProvider config={createTuiResolvedConfig({ animations: false, experimental: { "new-designs": true } })}>
+          <Keymap.Provider>
+            <ToastProvider>
+              <ClientProvider api={createApi(calls.fetch)}>
+                <DataProvider directory={directory}>
+                  <LocationProvider>
+                    <ThemeProvider mode="dark" source={emptyThemeSource}>
+                      <DialogProvider>
+                        <Probe />
+                      </DialogProvider>
+                      <Toast />
+                    </ThemeProvider>
+                  </LocationProvider>
+                </DataProvider>
+              </ClientProvider>
+            </ToastProvider>
+          </Keymap.Provider>
+        </ConfigProvider>
+      </TestTuiContexts>
+    ),
+    { width: 100, height: 30, kittyKeyboard: true, targetFps: 60 },
+  )
+  app.renderer.start()
+
+  const waitForText = async (matches: (frame: string) => boolean) => {
+    await until(() => matches(app.captureCharFrame())).catch(() => {
+      throw new Error(`Timed out waiting for frame:\n${app.captureCharFrame()}`)
+    })
+    return app.captureCharFrame()
+  }
+
+  try {
+    // Setup step renders without a link and sends no request before Enter.
+    await waitForText((frame) => frame.includes("Connect Anthropic") && frame.includes("Claude Agent"))
+    app.mockInput.pressEnter()
+    const setup = await waitForText(
+      (frame) => frame.includes("Connect Claude Agent") && frame.includes("claude auth login"),
+    )
+    expect(setup).toContain("connect enter")
+    expect(setup).not.toContain("code.claude.com")
+    expect(setup).not.toContain("https://")
+    expect(requests).toEqual([])
+    expect(connected).toEqual([])
+
+    // Failed check shows the error with "check again" and never renders the status URL or a connected toast.
+    app.mockInput.pressEnter()
+    const failed = await waitForText(
+      (frame) => frame.includes("Claude Code is not installed.") && frame.includes("check again enter"),
+    )
+    expect(failed).not.toContain("Connected Claude Agent")
+    expect(failed).not.toContain("code.claude.com")
+    expect(failed).not.toContain("https://")
+    expect(connected).toEqual([])
+
+    // Reopening the "Sign in required →" row opens setup with the error instead of opening the URL.
+    reopen?.()
+    await waitForText(
+      (frame) =>
+        frame.includes("Connected accounts") &&
+        frame.includes("Sign in required →") &&
+        app.renderer.currentFocusedRenderable instanceof InputRenderable,
+    )
+    app.mockInput.pressArrow("down")
+    app.mockInput.pressEnter()
+    await waitForText(
+      (frame) => frame.includes("Connect Claude Agent") && frame.includes("Claude Code is not installed."),
+    )
+
+    // Successful retry preserves the label, removes the old credential, and calls onConnected.
+    ready = true
+    app.mockInput.pressEnter()
+    await waitForText((frame) => frame.includes("Connected Claude Agent as Work"))
+    expect(connected).toEqual(["claude-agent"])
+    expect(requests.slice(1)).toEqual([
+      {
+        method: "POST",
+        path: "/api/integration/claude-agent/connect/external",
+        body: { methodID: "claude-login", label: "Work" },
+      },
+      { method: "DELETE", path: "/api/credential/cred_claude_1" },
+    ])
+  } finally {
+    app.renderer.destroy()
   }
 })

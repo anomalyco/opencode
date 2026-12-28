@@ -16,7 +16,7 @@
 use opencode_kernel::Slot;
 use rune::Tx;
 
-use crate::App;
+use super::host::AppearanceHost;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use native::ObservedDir;
@@ -38,41 +38,41 @@ pub(crate) fn warm_initial() {
 
 /// Ensures custom themes are hydrated synchronously on startup before `apply_appearance` paints
 /// Frame 1 (reusing `warm_initial` when it already scanned the same project directory).
-pub(crate) fn ensure_initial_loaded(app: &mut App) {
+pub(crate) fn ensure_initial_loaded(host: &mut dyn AppearanceHost) {
     #[cfg(not(target_arch = "wasm32"))]
-    native::ensure_initial_loaded(app);
+    native::ensure_initial_loaded(host);
     #[cfg(target_arch = "wasm32")]
-    let _ = app;
+    let _ = host;
 }
 
 /// Synchronously rescans user and active-project custom themes before opening an immediate popup
 /// theme menu (`App::open_theme_menu`).
-pub(crate) fn rescan_sync(app: &mut App, tx: &mut Tx) {
+pub(crate) fn rescan_sync(host: &mut dyn AppearanceHost, tx: &mut Tx) {
     #[cfg(not(target_arch = "wasm32"))]
-    native::rescan_sync(app, tx);
+    native::rescan_sync(host, tx);
     #[cfg(target_arch = "wasm32")]
-    let _ = (app, tx);
+    let _ = (host, tx);
 }
 
 /// Schedules an asynchronous rescan of user and active-project custom theme directories (e.g. when
 /// navigating to Settings › Appearance or opening the Theme Picker popover).
-pub(crate) fn request_rescan(app: &mut App) {
+pub(crate) fn request_rescan(host: &mut dyn AppearanceHost) {
     #[cfg(not(target_arch = "wasm32"))]
-    native::request_rescan(app);
+    native::request_rescan(host);
     #[cfg(target_arch = "wasm32")]
-    let _ = app;
+    let _ = host;
 }
 
 /// Polls in-flight custom theme scans and triggers a background rescan whenever the active local
 /// project directory changes. Returns `true` when the registered custom theme catalog changed.
-pub(crate) fn poll(app: &mut App, tx: &mut Tx) -> bool {
+pub(crate) fn poll(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        native::poll(app, tx)
+        native::poll(host, tx)
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (app, tx);
+        let _ = (host, tx);
         false
     }
 }
@@ -88,8 +88,7 @@ mod native {
     use rune::Tx;
     use serde_json::{Map, Value};
 
-    use super::CUSTOM_THEMES;
-    use crate::App;
+    use super::super::host::AppearanceHost;
 
     /// Upper bound on a single custom theme JSON file to guard against accidental huge files.
     const MAX_THEME_FILE_BYTES: u64 = 512 * 1024;
@@ -427,35 +426,12 @@ mod native {
             .collect()
     }
 
-    fn active_project_dir_str(app: &App) -> Option<&str> {
-        if app.live() {
-            let active = crate::servers::runtime::active(app);
-            if !crate::servers::runtime::is_local_sidecar(active) {
-                return None;
-            }
-        }
-        let route = rune::Tracked::untracked(&app.route);
-        let default_dir = rune::Tracked::untracked(&app.default_dir);
-        let fallback = (!default_dir.is_empty()).then_some(default_dir.as_str());
-        let dir = match route {
-            crate::Route::Session { server, id } => app.route_session_dir(server, id).or(fallback),
-            crate::Route::Draft(id) => rune::Tracked::untracked(&app.tabs)
-                .iter()
-                .find(|t| t.is_draft() && t.id == *id)
-                .map(|t| t.directory.as_str())
-                .filter(|d| !d.is_empty())
-                .or(fallback),
-            crate::Route::Home | crate::Route::Automations => fallback,
-        };
-        dir.filter(|d| !d.is_empty())
+    fn active_project_dir(host: &dyn AppearanceHost) -> Option<PathBuf> {
+        host.active_local_project_dir().map(PathBuf::from)
     }
 
-    fn active_project_dir(app: &App) -> Option<PathBuf> {
-        active_project_dir_str(app).map(PathBuf::from)
-    }
-
-    fn spawn_job(app: &App, job: SpawnJob) {
-        let waker = rune::Tracked::untracked(&app.waker).clone();
+    fn spawn_job(host: &dyn AppearanceHost, job: SpawnJob) {
+        let waker = host.waker_untracked();
         rune::task::spawn("custom-themes-scan", move || {
             let entries = scan_entries(job.project_dir.as_deref());
             job.tx
@@ -472,9 +448,9 @@ mod native {
         .ok();
     }
 
-    enum EffectTarget<'a> {
+    enum EffectTarget<'a, 'h: 'a> {
         LaunchWarm,
-        App(&'a mut App, Option<&'a mut Tx>),
+        Host(&'a mut (dyn AppearanceHost + 'h), Option<&'a mut Tx>),
     }
 
     enum UnlockedEffect {
@@ -506,7 +482,7 @@ mod native {
         }
     }
 
-    fn dispatch(event: Event, target: EffectTarget<'_>) -> bool {
+    fn dispatch(event: Event, target: EffectTarget<'_, '_>) -> bool {
         let (mut changed, mut effect) = step_locked(event);
         loop {
             match effect {
@@ -522,17 +498,17 @@ mod native {
                     effect = next;
                 }
                 UnlockedEffect::Spawn(job) => {
-                    if let EffectTarget::App(app, _) = &target {
-                        spawn_job(app, job);
+                    if let EffectTarget::Host(host, _) = &target {
+                        spawn_job(*host, job);
                     }
                     break;
                 }
             }
         }
-        if let EffectTarget::App(app, tx) = target
+        if let EffectTarget::Host(host, tx) = target
             && changed
         {
-            crate::themes::set_active(app.effective_theme_id());
+            opencode_ui::themes::set_active(host.effective_theme_id());
             if let Some(tx) = tx {
                 tx.instant();
             }
@@ -540,33 +516,33 @@ mod native {
         changed
     }
 
-    fn record_observed_dir(app: &mut App) -> Option<PathBuf> {
-        let project_dir = active_project_dir(app);
-        *app.kernel.slots.get_or_default_mut_untracked(&CUSTOM_THEMES) = ObservedDir::Dir(project_dir.clone());
+    fn record_observed_dir(host: &mut dyn AppearanceHost) -> Option<PathBuf> {
+        let project_dir = active_project_dir(host);
+        host.set_observed_theme_dir_untracked(ObservedDir::Dir(project_dir.clone()));
         project_dir
     }
 
     pub(super) fn warm_initial() {
-        let project_dir = crate::arg("--directory").filter(|d| !d.is_empty()).map(PathBuf::from);
+        let project_dir = super::super::cli_arg("--directory").filter(|d| !d.is_empty()).map(PathBuf::from);
         let _ = dispatch(Event::WarmRequested { project_dir }, EffectTarget::LaunchWarm);
     }
 
-    pub(super) fn ensure_initial_loaded(app: &mut App) {
-        let project_dir = record_observed_dir(app);
-        let _ = dispatch(Event::EnsureLoaded { project_dir }, EffectTarget::App(app, None));
+    pub(super) fn ensure_initial_loaded(host: &mut dyn AppearanceHost) {
+        let project_dir = record_observed_dir(host);
+        let _ = dispatch(Event::EnsureLoaded { project_dir }, EffectTarget::Host(host, None));
     }
 
-    pub(super) fn rescan_sync(app: &mut App, tx: &mut Tx) {
-        let project_dir = record_observed_dir(app);
-        let _ = dispatch(Event::SyncRescanRequested { project_dir }, EffectTarget::App(app, Some(tx)));
+    pub(super) fn rescan_sync(host: &mut dyn AppearanceHost, tx: &mut Tx) {
+        let project_dir = record_observed_dir(host);
+        let _ = dispatch(Event::SyncRescanRequested { project_dir }, EffectTarget::Host(host, Some(tx)));
     }
 
-    pub(super) fn request_rescan(app: &mut App) {
-        let project_dir = record_observed_dir(app);
-        let _ = dispatch(Event::RescanRequested { project_dir }, EffectTarget::App(app, None));
+    pub(super) fn request_rescan(host: &mut dyn AppearanceHost) {
+        let project_dir = record_observed_dir(host);
+        let _ = dispatch(Event::RescanRequested { project_dir }, EffectTarget::Host(host, None));
     }
 
-    pub(super) fn poll(app: &mut App, tx: &mut Tx) -> bool {
+    pub(super) fn poll(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
         let mut changed = false;
         let incoming = if SCANNING.load(Ordering::Acquire) {
             let state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -590,18 +566,18 @@ mod native {
             None
         };
         if let Some(event) = incoming {
-            changed |= dispatch(event, EffectTarget::App(app, Some(tx)));
+            changed |= dispatch(event, EffectTarget::Host(host, Some(tx)));
         }
-        let dir = active_project_dir_str(app);
+        let dir = host.active_local_project_dir();
         if matches!(
-            app.kernel.slots.try_untracked(&CUSTOM_THEMES),
+            host.observed_theme_dir_untracked(),
             Some(ObservedDir::Dir(cur)) if cur.as_deref() == dir.map(Path::new)
         ) {
             return changed;
         }
         let project_dir = dir.map(PathBuf::from);
-        *app.kernel.slots.get_or_default_mut_untracked(&CUSTOM_THEMES) = ObservedDir::Dir(project_dir.clone());
-        changed |= dispatch(Event::ProjectObserved { project_dir }, EffectTarget::App(app, Some(tx)));
+        host.set_observed_theme_dir_untracked(ObservedDir::Dir(project_dir.clone()));
+        changed |= dispatch(Event::ProjectObserved { project_dir }, EffectTarget::Host(host, Some(tx)));
         changed
     }
 }

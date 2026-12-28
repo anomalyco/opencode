@@ -5,6 +5,7 @@
 
 use std::fmt::Write as _;
 
+use opencode_ui::virtual_key::{format_u64, with_stack_key_parts};
 use rune::{El, Tx, el, icon};
 
 use crate::App;
@@ -69,7 +70,21 @@ fn chip(p: &Pal, f: &ContextFile) -> El {
     let card = session_view::composer::attachments::context_card(p, name, icon(rune_theme_opencode::file_icons::file(&f.path), 12.0), label).help(f.path.clone());
     let gone = f.clone();
     let remove = remove_button(p, name, 160.0, move |s: &mut App| s.composer_ext.attach.context.retain(|c| *c != gone));
-    el().key(format!("context-{}:{}-{}", f.path, f.start, f.end)).hover_group().child(card).child(remove)
+    let (mut start_buf, mut end_buf) = ([0u8; 20], [0u8; 20]);
+    with_stack_key_parts(
+        &[
+            "context-",
+            &f.path,
+            ":",
+            format_u64(u64::from(f.start), &mut start_buf),
+            "-",
+            format_u64(u64::from(f.end), &mut end_buf),
+        ],
+        |k| el().key(k),
+    )
+    .hover_group()
+    .child(card)
+    .child(remove)
 }
 
 /// The cards as the next prompt's files, leaving the composer without them.

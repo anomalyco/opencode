@@ -4,7 +4,8 @@
 use opencode_i18n::t;
 use opencode_kit::client::{PluginEndpoint, Server};
 use opencode_kit::integration::location_query;
-use opencode_kit::model::{ConsoleMcp, EnvSecretScope, EnvSecretSummary, PluginInfo, Project, SkillInfo, console_mcps, parse_project, plugin_labels};
+use opencode_kit::model::{ConsoleMcp, PluginInfo, Project, SkillInfo, console_mcps, parse_project, plugin_labels};
+use opencode_kit::path::{same as same_path, trim as trim_path};
 use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::{WireError, WireKind};
 use opencode_search::query::percent_encode;
@@ -17,7 +18,6 @@ use crate::pages::plugin_update;
 use crate::pages::project::Field as ProjectField;
 use crate::pages::project_extensions::{Lsp, SkillPairs, configured_lsps_entries};
 use crate::pages::roles::{Snapshot as AgentModelsSnapshot, parse_global_agent_models_bytes};
-use crate::pages::secrets;
 use crate::pages::servers::{parse_global_shell_bytes, parse_shells_bytes};
 use crate::pages::worktrees::{self, Inspection, Skip, Target};
 
@@ -36,16 +36,14 @@ pub enum SettingsRequest {
     LoadExtensions {
         server: ServerKey,
         active_dir: Option<String>,
+        default_dir: Option<String>,
     },
-    ReloadPlugins {
-        server: ServerKey,
-    },
-    ReloadSkills {
-        server: ServerKey,
-    },
+    ReloadPlugins { server: ServerKey },
+    ReloadSkills { server: ServerKey },
     ReloadConsoleSources {
         server: ServerKey,
         active_dir: Option<String>,
+        default_dir: Option<String>,
     },
     CheckPluginUpdates {
         server: ServerKey,
@@ -59,6 +57,7 @@ pub enum SettingsRequest {
     LoadProjectExtensions {
         server: ServerKey,
         dir: String,
+        default_dir: Option<String>,
     },
     CheckProjectLocation {
         server: ServerKey,
@@ -70,6 +69,7 @@ pub enum SettingsRequest {
         field: ProjectField,
         body: Value,
     },
+    PatchProjectIcon { server: ServerKey, id: String, color: String, mime: &'static str, handle: rune::FileHandle },
     RenameProject {
         server: ServerKey,
         id: String,
@@ -98,9 +98,7 @@ pub enum SettingsRequest {
         credential: String,
         label: String,
     },
-    LoadServerShells {
-        key: ServerKey,
-    },
+    LoadServerShells { key: ServerKey },
     SetServerShell {
         key: ServerKey,
         value: String,
@@ -115,32 +113,12 @@ pub enum SettingsRequest {
         active_dir: Option<String>,
         generation: u64,
     },
-    LoadAgentModels {
-        key: ServerKey,
-    },
+    LoadAgentModels { key: ServerKey },
     SetAgentModel {
         key: ServerKey,
         agent_id: String,
         value: String,
         previous: String,
-    },
-    LoadSecrets {
-        server: ServerKey,
-    },
-    SaveSecret {
-        server: ServerKey,
-        rotate: bool,
-        name: String,
-        value: String,
-        scope: EnvSecretScope,
-        project_id: Option<String>,
-    },
-    RemoveSecret {
-        server: ServerKey,
-        key: String,
-        name: String,
-        scope: EnvSecretScope,
-        project_id: Option<String>,
     },
     InspectWorktree {
         attempt: u64,
@@ -276,22 +254,6 @@ pub enum SettingsReply {
         previous: String,
         failed: Option<WireError>,
     },
-    SecretsLoaded {
-        server: ServerKey,
-        result: Result<Vec<EnvSecretSummary>, String>,
-    },
-    SecretSaved {
-        server: ServerKey,
-        rotate: bool,
-        name: String,
-        result: Result<(), String>,
-    },
-    SecretRemoved {
-        server: ServerKey,
-        key: String,
-        name: String,
-        result: Result<(), String>,
-    },
     WorktreeInspected {
         attempt: u64,
         inspection: Option<Inspection>,
@@ -335,9 +297,14 @@ async fn patch_project(srv: &Server, id: &str, body: Value) -> Result<Option<Pro
     })
 }
 
-async fn load_console_sources(srv: &Server, active_dir: Option<&str>) -> Result<Vec<ConsoleMcp>, ()> {
+fn is_default_dir(dir: &str, default_dir: Option<&str>) -> bool {
+    let dir = trim_path(dir);
+    dir.is_empty() || default_dir.is_some_and(|d| !d.is_empty() && same_path(dir, trim_path(d)))
+}
+
+async fn load_console_sources(srv: &Server, active_dir: Option<&str>, default_dir: Option<&str>) -> Result<Vec<ConsoleMcp>, ()> {
     let Some(entries) = ep_ok(srv.config_entries(None).await)? else { return Ok(Vec::new()) };
-    let active = match active_dir.filter(|d| !d.is_empty()) {
+    let active = match active_dir.filter(|d| !is_default_dir(d, default_dir)) {
         Some(dir) => ep_ok(srv.config_entries(Some(dir)).await)?,
         None => None,
     };
@@ -347,11 +314,11 @@ async fn load_console_sources(srv: &Server, active_dir: Option<&str>) -> Result<
 /// Executes a [`SettingsRequest`] off the UI thread against `srv`.
 pub async fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply {
     match request {
-        SettingsRequest::LoadExtensions { server, active_dir } => {
+        SettingsRequest::LoadExtensions { server, active_dir, default_dir } => {
             let plugins = load_plugins(srv, None).await;
             // 503 until the server's plugins load; a list that still fails keeps the last one.
             let skills = load_skills(srv, None).await;
-            let sources = load_console_sources(srv, active_dir.as_deref()).await;
+            let sources = load_console_sources(srv, active_dir.as_deref(), default_dir.as_deref()).await;
             SettingsReply::ExtensionsLoaded { server, plugins, skills, sources }
         }
         SettingsRequest::ReloadPlugins { server } => {
@@ -360,8 +327,8 @@ pub async fn execute_request(srv: &Server, request: SettingsRequest) -> Settings
         SettingsRequest::ReloadSkills { server } => {
             SettingsReply::SkillsReloaded { server, skills: load_skills(srv, None).await }
         }
-        SettingsRequest::ReloadConsoleSources { server, active_dir } => {
-            let sources = load_console_sources(srv, active_dir.as_deref()).await;
+        SettingsRequest::ReloadConsoleSources { server, active_dir, default_dir } => {
+            let sources = load_console_sources(srv, active_dir.as_deref(), default_dir.as_deref()).await;
             SettingsReply::ConsoleSourcesReloaded { server, sources }
         }
         SettingsRequest::CheckPluginUpdates { server, attempt } => {
@@ -380,13 +347,14 @@ pub async fn execute_request(srv: &Server, request: SettingsRequest) -> Settings
             };
             SettingsReply::PluginUpdateSettled { server, id, result }
         }
-        SettingsRequest::LoadProjectExtensions { server, dir } => {
+        SettingsRequest::LoadProjectExtensions { server, dir, default_dir } => {
             let plugins = match (load_plugins(srv, None).await, load_plugins(srv, Some(&dir)).await) {
                 (Ok(global), Ok(project)) => Ok((plugin_labels(&global), plugin_labels(&project))),
                 _ => Err(()),
             };
             let skills = load_skills(srv, None).await.zip(load_skills(srv, Some(&dir)).await);
-            let (global_cfg, project_cfg) = (ep_ok(srv.config_entries(None).await), ep_ok(srv.config_entries(Some(&dir)).await));
+            let global_cfg = ep_ok(srv.config_entries(None).await);
+            let project_cfg = if is_default_dir(&dir, default_dir.as_deref()) { global_cfg.clone() } else { ep_ok(srv.config_entries(Some(&dir)).await) };
             let lsps = project_cfg.as_ref().map(|e| e.as_deref().map_or_else(|| (false, Vec::new()), configured_lsps_entries)).map_err(|_| ());
             let sources = match (global_cfg, project_cfg) {
                 (Ok(None), _) => Ok(Vec::new()),
@@ -412,6 +380,13 @@ pub async fn execute_request(srv: &Server, request: SettingsRequest) -> Settings
         SettingsRequest::PatchProject { server, id, field, body } => {
             let updated = patch_project(srv, &id, body).await.ok().flatten();
             SettingsReply::ProjectPatched { server, id, field, updated }
+        }
+        SettingsRequest::PatchProjectIcon { server, id, color, mime, handle } => {
+            let updated = match crate::pages::project::read_icon_patch(&color, mime, &handle).await {
+                Some(body) => patch_project(srv, &id, body).await.ok().flatten(),
+                None => None,
+            };
+            SettingsReply::ProjectPatched { server, id, field: ProjectField::Icon, updated }
         }
         SettingsRequest::RenameProject { server: _, id, name } => {
             SettingsReply::ProjectRenamed { result: patch_project(srv, &id, json!({ "name": name })).await }
@@ -511,21 +486,6 @@ pub async fn execute_request(srv: &Server, request: SettingsRequest) -> Settings
             let body = json!({ "agents": Value::Object(agents) });
             let failed = srv.write("PATCH", "/api/experimental/config", Some(body)).await.err();
             SettingsReply::AgentModelSaved { key, agent_id, previous, failed }
-        }
-        SettingsRequest::LoadSecrets { server } => {
-            let result = srv
-                .get_json_with("/api/experimental/secret", EnvSecretSummary::parse_summaries_bytes)
-                .await
-                .map_err(|e| format_wire_error(&e));
-            SettingsReply::SecretsLoaded { server, result }
-        }
-        SettingsRequest::SaveSecret { server, rotate, name, value, scope, project_id } => {
-            let result = srv.set_secret(&name, &value, scope, project_id.as_deref()).await.map(|_| ()).map_err(|e| format_wire_error(&e));
-            SettingsReply::SecretSaved { server, rotate, name, result }
-        }
-        SettingsRequest::RemoveSecret { server, key, name, scope, project_id } => {
-            let result = srv.remove_secret(&name, scope, project_id.as_deref()).await.map_err(|e| format_wire_error(&e));
-            SettingsReply::SecretRemoved { server, key, name, result }
         }
         SettingsRequest::InspectWorktree { attempt, directory, project_worktree, active, linked } => {
             let inspection = worktrees::inspect_on_server(srv, &directory, &project_worktree, active.as_deref(), linked).await;
@@ -744,9 +704,6 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
                 host.toast_failed_wire(t!("common.requestFailed").into(), &e);
             }
         }
-        SettingsReply::SecretsLoaded { server, result } => secrets::apply_loaded(host, server, result, tx),
-        SettingsReply::SecretSaved { server, rotate, name, result } => secrets::apply_saved(host, server, rotate, name, result, tx),
-        SettingsReply::SecretRemoved { server, key, name, result } => secrets::apply_removed(host, server, key, name, result, tx),
         SettingsReply::WorktreeInspected { attempt, inspection } => {
             tx.instant();
             worktrees::dispatch(

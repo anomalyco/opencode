@@ -2,6 +2,7 @@ export * as ClaudeSession from "./session.js"
 
 import type { LanguageModelV3FunctionTool } from "@ai-sdk/provider"
 import type { Options, SDKMessage, SDKResultMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
+import { ConvertClaudeStream } from "../language-model/convert-claude-stream.js"
 import { ToolNames } from "../tools/names.js"
 import { ClaudeProbe } from "./probe.js"
 import { ClaudeSDK } from "./sdk.js"
@@ -24,6 +25,7 @@ export async function start(options: Options) {
     },
   })
   const session = query({ prompt, options })
+  const aliases = options.toolAliases ?? {}
   let turn: Turn | undefined
   let initialized = false
   let ended = false
@@ -107,6 +109,7 @@ export async function start(options: Options) {
   ): Promise<SDKResultMessage | "tools"> {
     const active = turn
     if (!active) throw new Error("No Claude turn to read")
+    const isSyntheticEvent = ConvertClaudeStream.syntheticStream()
     let calledTools = false
     while (true) {
       const message = active.messages.shift()
@@ -117,15 +120,27 @@ export async function start(options: Options) {
         })
         continue
       }
-      emit(message)
-      if (message.type === "assistant" && message.parent_tool_use_id === null) {
+      if (
+        message.type === "assistant" &&
+        message.parent_tool_use_id === null &&
+        !ConvertClaudeStream.isSyntheticAssistant(message)
+      ) {
         for (const part of message.message.content) {
+          if (part.type !== "tool_use") continue
+          // Claude Code resolves aliases for hooks and MCP, but the assistant message keeps the model's spelling.
+          if (Object.hasOwn(aliases, part.name)) part.name = aliases[part.name]
           // Calls to tools we did not offer get Claude Code's own error, and the turn continues without OpenCode.
-          if (part.type === "tool_use" && ToolNames.original(part.name, tools)) calledTools = true
+          if (ToolNames.original(part.name, tools)) calledTools = true
         }
       }
+      emit(message)
+      const syntheticEvent =
+        message.type === "stream_event" && message.parent_tool_use_id === null && isSyntheticEvent(message)
       const replyEnded =
-        message.type === "stream_event" && message.parent_tool_use_id === null && message.event.type === "message_stop"
+        message.type === "stream_event" &&
+        message.parent_tool_use_id === null &&
+        !syntheticEvent &&
+        message.event.type === "message_stop"
       if (calledTools && replyEnded) return "tools"
       if (message.type === "result") return message
     }

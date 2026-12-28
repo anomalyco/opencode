@@ -208,9 +208,7 @@ impl VideoRouteProtocol for OpenRouterVideoProtocol {
             }
         }
         deep_merge_json(&mut body, native_out);
-        if let Some(overlay) = request.http.body_object()? {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
         Ok(MediaBody::json(body))
     }
 
@@ -225,7 +223,7 @@ impl VideoRouteProtocol for OpenRouterVideoProtocol {
             let status = if STATUS_TABLE.iter().any(|(k, _)| *k == raw_status) {
                 output.map_status(STATUS_TABLE, raw_status, || map_failed(&output, None))?
             } else {
-                GenerationStatus::Running { progress: None }
+                GenerationStatus::running()
             };
             Ok(StartedToken {
                 token: decoded.id,

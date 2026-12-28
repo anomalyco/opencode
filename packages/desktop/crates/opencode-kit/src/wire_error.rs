@@ -53,6 +53,8 @@ pub enum WireKind {
 pub const NOT_OPENCODE: &str = "not OpenCode's answer";
 
 impl WireError {
+    #[cold]
+    #[inline(never)]
     pub fn new(method: &'static str, path: &str, kind: WireKind) -> WireError {
         WireError { method, path: path.to_owned(), kind, session_not_found: false }
     }
@@ -312,6 +314,8 @@ impl From<WireError> for String {
 
 /// A transport failure in our words.
 #[cfg(not(target_arch = "wasm32"))]
+#[cold]
+#[inline(never)]
 pub(crate) fn transport(e: ureq::Error) -> WireKind {
     use std::io::ErrorKind;
     match e {
@@ -361,6 +365,8 @@ pub(crate) fn read_failure(e: std::io::Error) -> WireKind {
 
 /// A browser says only that it couldn't make the request (no server, or CORS refused).
 #[cfg(target_arch = "wasm32")]
+#[cold]
+#[inline(never)]
 pub(crate) fn transport(e: ureq::Error) -> WireKind {
     match e {
         ureq::Error::Timeout(_) => WireKind::TimedOut,
@@ -382,6 +388,8 @@ fn is_session_not_found_json(v: &serde_json::Value) -> bool {
 /// servers and proxies in front of them use (`{error: {message}}`, `{data: {message}}`,
 /// `{message}`); a short plain-text body as it is. Also reports whether a JSON object body matches
 /// OpenCode's `SessionNotFoundError` schema (`_tag`, `sessionID`, `message`).
+#[cold]
+#[inline(never)]
 pub(crate) fn explanation(content_type: &str, body: &[u8]) -> (Option<String>, Option<String>, bool) {
     let text = String::from_utf8_lossy(&body[..body.len().min(64 << 10)]);
     if is_json(content_type) {

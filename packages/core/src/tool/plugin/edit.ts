@@ -11,6 +11,7 @@ import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
 import { Flag } from "../../flag.js"
 import { toolFailure } from "../runtime.js"
+import { FileAccess } from "../../file-access.js"
 import { FileMutation } from "../../file-mutation.js"
 import { FileWrite } from "../../file-write.js"
 import { Permission } from "../../permission.js"
@@ -61,19 +62,20 @@ const findLineOccurrences = (content: string, search: string) => {
   const trailingNewline = search.endsWith("\n")
   const expected = search.split("\n")
   if (trailingNewline) expected.pop()
-  const lines = [...content.matchAll(/[^\n]*(?:\n|$)/g)]
-    .filter((match) => match[0] !== "")
-    .map((match) => {
-      const newline = match[0].endsWith("\n")
-      const text = newline ? match[0].slice(0, -1) : match[0]
-      return {
+  const lines = [...content.matchAll(/[^\n]*(?:\n|$)/g)].flatMap((match) => {
+    if (match[0] === "") return []
+    const newline = match[0].endsWith("\n")
+    const text = newline ? match[0].slice(0, -1) : match[0]
+    return [
+      {
         start: match.index,
         end: match.index + match[0].length,
         text,
         contentEnd: match.index + text.length - (text.endsWith("\r") ? 1 : 0),
         newline,
-      }
-    })
+      },
+    ]
+  })
   const candidates = lines.flatMap((line, index) => {
     const actual = lines.slice(index, index + expected.length)
     if (actual.length !== expected.length) return []
@@ -128,7 +130,11 @@ const withRegionEndings = (region: string, replacement: string, fallback: string
   const key = (line: string) => normalizeForMatch(line.trimEnd())
   const source = alignLines(before.map(key), after.map(key))
   return after
-    .map((line, index) => (index === after.length - 1 ? line : line + (endings[source[index]!] ?? fallback)))
+    .map((line, index) => {
+      if (index === after.length - 1) return line
+      const sourceIndex = source[index]
+      return line + (sourceIndex === undefined ? fallback : (endings[sourceIndex] ?? fallback))
+    })
     .join("")
 }
 
@@ -347,15 +353,18 @@ export const Plugin = {
                 replacements > 0 && (replacements === 1 || input.replaceAll === true)
                   ? fileDiff(target.resource, source, replaced)
                   : undefined
-              yield* fileWrite.authorize(target, context, preview ? { ...preview } : undefined)
+              yield* fileWrite.authorize(target, context, preview)
               if (replacements === 0) {
                 // The hint shows file contents, so only when reading this file is already allowed.
-                const readable = yield* permission.allows({
-                  action: "read",
-                  resources: [target.resource],
-                  save: ["*"],
-                  ...Permission.invocation(context),
-                })
+                const readable = yield* permission.allows(
+                  {
+                    action: "read",
+                    resources: [target.resource],
+                    save: ["*"],
+                    ...Permission.invocation(context),
+                  },
+                  { aliases: FileAccess.aliases([target]) },
+                )
                 const hint = readable ? missHint(source, input.oldString, input.newString) : undefined
                 return yield* new ToolFailure({
                   message: `Could not find oldString in ${input.path}. It must match exactly, including whitespace and indentation.${hint ? `\n\n${hint}` : ""}`,

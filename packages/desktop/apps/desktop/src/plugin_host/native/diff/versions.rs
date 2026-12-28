@@ -35,19 +35,9 @@ pub fn tree_version(app: &App, session: &str) -> u64 {
 pub(crate) fn tree_version_impl(app: &App, session: &str) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     if let Some(sr) = session_review(app, session) {
-        let len = sr.tree.visible_len();
-        len.hash(&mut h);
-        for i in 0..len {
-            if let Some((node, tr)) = sr.tree.row(i) {
-                (tr.id, node.dir, tr.depth, node.dir && sr.tree.is_expanded(tr.id), sr.folder_label(tr.id)).hash(&mut h);
-            }
-        }
-        sr.listed.len().hash(&mut h);
-        for path in &sr.listed {
-            let st = sr.tree.get(path).and_then(|n| n.data.as_ref()).map(|m| m.status);
-            (path, st).hash(&mut h);
-        }
-        sr.highlighted_filter_path.hash(&mut h);
+        let (snap, localized) = sr.tree_snapshot_version();
+        (true, snap, localized.then(|| opencode_i18n::locale().id()), sr.highlighted_filter_path.as_deref())
+            .hash(&mut h);
     }
     crate::files::view::tree_width_bits("review-tree", session).hash(&mut h);
     h.finish()

@@ -19,11 +19,13 @@ const docsRoots = docsSets.flatMap((set) =>
 )
 const isDocs = (pathname: string) => docsRoots.some((base) => `${pathname}/`.startsWith(base))
 
-/** Whether the site renders a page at `pathname` (src/routes/x.tsx or src/routes/x/index.tsx). */
+/** Whether the site serves `pathname` (src/routes/x.tsx, src/routes/x.ts or its index). */
 async function sitePage(pathname: string) {
   const route = path.join(routes, pathname.replace(/\/$/, ""))
   const candidates =
-    pathname === "/" ? [path.join(routes, "index.tsx")] : [`${route}.tsx`, path.join(route, "index.tsx")]
+    pathname === "/"
+      ? [path.join(routes, "index.tsx")]
+      : [`${route}.tsx`, `${route}.ts`, path.join(route, "index.tsx"), path.join(route, "index.ts")]
   return (await Promise.all(candidates.map((file) => Bun.file(file).exists()))).some(Boolean)
 }
 // Every page's ids, read once however many links name one.

@@ -1,6 +1,6 @@
 ---
 title: "Images API"
-description: "Generate and edit images through Console inference with OpenAI, Google, xAI, and OpenRouter models."
+description: "Generate and edit images through Console inference with OpenAI, Google, xAI, MiniMax, and OpenRouter models."
 ---
 
 Console serves image models on each provider's native image API. Image generation is not a job. By default an image
@@ -42,14 +42,15 @@ API family.
 | OpenAI Images | `gpt-image-2.5-sunburst`                         | `POST /inference/openai/v1/images/generations` and `/edits`    |
 | Google Gemini | `gemini-nano-banana-2.1`, `gemini-nano-banana-3` | `POST /inference/google/v1beta/models/<model>:generateContent` |
 | xAI Images    | `grok-imagine-image-2.0`                         | `POST /inference/xai/v1/images/generations` and `/edits`       |
+| MiniMax Images | `minimax-h3-image`                              | `POST /inference/minimax/v1/images/generations` and `/edits`   |
 | OpenRouter    | `seedream-5.5`                                   | `POST /inference/openrouter/api/v1/images`                     |
 
 Every path starts with `https://opencode.ai`. Fetch the [live model list](/console/api/models#inference-model-lists).
 
 ## Stream a response
 
-OpenAI and Google can stream an image response as Server-Sent Events. The final image is still billed once, and
-OpenAI's partial previews are not billed.
+OpenAI, Google, and MiniMax can stream an image response as Server-Sent Events. The final image is still billed once,
+and OpenAI's partial previews are not billed.
 
 For OpenAI, set `stream: true` and optionally `partial_images` from 0 to 3. Each event carries base64 bytes, and the
 completed event carries usage.
@@ -97,6 +98,31 @@ data: {"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":1667,"totalT
 
 The completed event or final Google chunk also carries the billing fields described under [Billing](#billing). The image
 chunk's `inlineData.mimeType` is the output format.
+
+For MiniMax, set `stream: true` with `response_format: "url"`. Each finished image arrives as an
+`image_generation.partial_succeeded` event (or `image_edit.partial_succeeded` for edits) with an `image_index` and a
+`url`. A failed image arrives as `*.partial_failed`, and the final `*.completed` event carries `usage`. A request with
+`stream: true` and `response_format: "b64_json"` is refused.
+
+```bash
+curl -X POST "https://opencode.ai/inference/minimax/v1/images/generations" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "minimax-h3-image",
+    "prompt": "A paper-plane icon on a blue background",
+    "stream": true,
+    "response_format": "url"
+  }'
+```
+
+```text
+event: image_generation.partial_succeeded
+data: {"type":"image_generation.partial_succeeded","image_index":0,"url":"https://example.com/h3-image/output-0.jpg","size":"2720x1536","output_format":"jpeg"}
+
+event: image_generation.completed
+data: {"type":"image_generation.completed","request_id":"021792308678142a2c883cf675b9804d","usage":{"generated_images":1,"total_tokens":3000,"input_tokens":1000,"output_tokens":2000,"input_tokens_details":{"text_tokens":1000,"image_tokens":0},"output_tokens_details":{"image_tokens":2000},"cost":0.0099,"opencode":{"billing_source":"balance","list_cost":0.0099,"tokens":{"input":1000,"output":2000,"reasoning":0,"cache_read":0,"cache_write_5m":0,"cache_write_1h":0}}}}
+```
 
 ## OpenAI Images
 
@@ -353,6 +379,98 @@ curl -X POST "https://opencode.ai/inference/xai/v1/images/edits" \
 An edit takes 1 to 5 reference images. A `file_id` reference is refused; send a URL or data URL instead. The response
 matches a generation.
 
+## MiniMax Images
+
+MiniMax H3 Image uses MiniMax's image API and answers in the OpenAI Images shape. Non-streaming requests return JSON
+rows with `url` or `b64_json`.
+
+### Generate a MiniMax image
+
+```bash
+curl -X POST "https://opencode.ai/inference/minimax/v1/images/generations" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "minimax-h3-image",
+    "prompt": "An orange cat lying on a windowsill, warm afternoon light",
+    "size": "2720x1536",
+    "n": 1,
+    "response_format": "url"
+  }'
+```
+
+| Field                     | Required | Value                                                                                                                                                              |
+| ------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `model`                   | Yes      | `minimax-h3-image`.                                                                                                                                                |
+| `prompt`                  | Yes      | A non-empty description, up to 32,000 characters.                                                                                                                  |
+| `size`                    | No       | `auto` (default) or an exact `WIDTHxHEIGHT`. The area must be 655,360 to 20,000,000 pixels and the ratio 1:3 to 3:1. Do not combine with `aspect_ratio` or `area`. |
+| `aspect_ratio`            | No       | `auto` or `X:Y` with each side 1–300 and the ratio 1:3 to 3:1. Use when `size` is `auto` or omitted.                                                               |
+| `area`                    | No       | `1K`, `2K`, or `4K` (default). Use when `size` is `auto` or omitted.                                                                                               |
+| `n`                       | No       | 1 to 10 images; defaults to 1.                                                                                                                                     |
+| `output_format`           | No       | `jpeg` (default), `png`, or `webp`.                                                                                                                                |
+| `response_format`         | No       | `url` (default) or `b64_json`. `b64_json` can't stream and has a total output area limit.                                                                          |
+| `stream`                  | No       | `true` to stream results as Server-Sent Events; requires `response_format: "url"`.                                                                                 |
+| `disable_prompt_enhanced` | No       | `true` to send the prompt unchanged; then set a `size` or a concrete `aspect_ratio`.                                                                               |
+| `output_compression`      | No       | 0 to 100 for `jpeg` and `webp`; defaults to 95.                                                                                                                    |
+
+A request returns `200` when at least one image succeeds, with one `data` row per requested image. A failed or withheld
+image has only an `error` object, so check every row. Successful rows carry `url` or `b64_json`, `size`, and
+`revised_prompt`. Only successful images bill, and if every image fails the response is an HTTP error with the
+per-image errors in `data`.
+
+```json
+{
+  "created": 1792308678,
+  "output_format": "jpeg",
+  "data": [
+    {
+      "url": "https://example.com/h3-image/output-0.jpg",
+      "size": "2720x1536",
+      "revised_prompt": "Warm afternoon light streams through a wooden window frame onto the sill, where an orange cat lies basking in the sun"
+    }
+  ],
+  "usage": {
+    "generated_images": 1,
+    "total_tokens": 3000,
+    "input_tokens": 1000,
+    "output_tokens": 2000,
+    "input_tokens_details": { "text_tokens": 1000, "image_tokens": 0 },
+    "output_tokens_details": { "image_tokens": 2000 },
+    "cost": 0.0099,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.0099,
+      "tokens": { "input": 1000, "output": 2000, "reasoning": 0, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0 }
+    }
+  }
+}
+```
+
+### Edit a MiniMax image
+
+Send 1 to 16 ordered reference images as `images[].image_url`, or upload them as multipart form data with `model`,
+`prompt`, and `image[]` files. References can be public HTTPS URLs or `data:image/...;base64,...` data URIs.
+`mm_file://` references and `file_id` fields are refused, and masks are not supported.
+
+```bash
+curl -X POST "https://opencode.ai/inference/minimax/v1/images/edits" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "minimax-h3-image",
+    "prompt": "Replace the cat with the Shiba Inu and keep the background",
+    "images": [
+      { "image_url": "https://example.com/cat.jpg" },
+      { "image_url": "https://example.com/dog.png" }
+    ],
+    "size": "auto",
+    "response_format": "url"
+  }'
+```
+
+A multipart edit takes `image` or `image[]` files plus the form fields; the whole request must be at most 32 MiB. The
+response matches a generation, and prompt enhancement is always on for edits.
+
 ## OpenRouter Images
 
 The OpenRouter image API generates Seedream images and returns base64 rows inline. The native path is `/images` on the
@@ -463,14 +581,15 @@ Every returned layer bills as an image.
 
 ## Billing
 
-Image models bill per completed image or image token. Billing fields live in `usage` for OpenAI, xAI, and OpenRouter,
-and in `usageMetadata` for Gemini. `opencode.tokens` mirrors the token counts in the same response. OpenAI adds its
-per-image charge to the input and output token charges; the xAI example reports no token counts, so its counters are zero.
-Token counts and amounts are illustrative. See [Cost](/console/api/inference#cost).
+Image models bill per completed image or image token. Billing fields live in `usage` for OpenAI, xAI, MiniMax, and
+OpenRouter, and in `usageMetadata` for Gemini. `opencode.tokens` mirrors the token counts in the same response. OpenAI
+adds its per-image charge to the input and output token charges; the xAI example reports no token counts, so its counters
+are zero. MiniMax reports input text and reference-image tokens and output image tokens, billed at their own rates beside
+`generated_images`. Token counts and amounts are illustrative. See [Cost](/console/api/inference#cost).
 
 ## Errors
 
-A missing credential returns `401`. OpenAI, xAI, and OpenRouter use an OpenAI-style error envelope.
+A missing credential returns `401`. OpenAI, xAI, MiniMax, and OpenRouter use an OpenAI-style error envelope.
 
 ```json
 { "error": { "type": "authentication_error", "message": "A credential is required" } }

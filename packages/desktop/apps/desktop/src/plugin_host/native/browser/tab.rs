@@ -1,11 +1,14 @@
-//! `BrowserTab` JS handle builder and per-VM cached async wrappers.
+//! `BrowserTab` JS handle builder, per-VM handle cache, and cached async wrappers.
+
+use std::rc::Rc;
 
 use browser_pane::BrowserTab;
 use opencode_plugin_runtime::js::{
-    Data, HostCtx, JsError, JsResult, JsVal, Val, arg_opt_bool, arg_opt_decode, arg_opt_f64,
-    arg_str, call_fn_val, data_to_val, json_to_data, method,
+    HostCtx, JsError, JsObj, JsResult, JsVal, Val, arg_opt_bool, arg_opt_decode, arg_opt_f64,
+    arg_str, call_fn_val, method, record,
 };
 use rune::Tx;
+use rustc_hash::FxHashMap;
 
 use super::super::{opt_str_val, set_str_field};
 use super::{App, Dep, chrome, cx, devtools, scope, viewport, with_app};
@@ -30,6 +33,14 @@ return (function(rawDevtools, rawSiteCookies, rawClearSite, rawClearCache) {
   };
 });
 "#;
+
+const MAX_CACHED_TABS: usize = 64;
+
+/// Per-VM cache of frozen `BrowserTab` handles keyed by internal sequential tab ID (`u64`), so Fx
+/// hashing is safe here. Every method reads `tab_of` and `TabScope::capture(ctx)` on invocation,
+/// and pinned roots drop with the VM's user-data map.
+#[derive(Default)]
+struct BrowserTabHandles(FxHashMap<u64, JsObj>);
 
 /// Per-VM cached async wrapper functions for `BrowserTab` handles so repeated `Browser.Get` /
 /// `Browser.Tabs` calls reuse the compiled Promise error wrappers without re-evaluating JS.
@@ -105,7 +116,7 @@ pub(super) fn later(
     })
 }
 
-pub(super) fn read_tab<R>(
+fn read_tab<R>(
     ctx: &HostCtx<'_>,
     id: u64,
     what: &str,
@@ -119,41 +130,50 @@ pub(super) fn read_tab<R>(
     })
 }
 
+pub(super) fn read_tab_val(
+    ctx: &mut HostCtx<'_>,
+    id: u64,
+    what: &'static str,
+    f: impl FnOnce(&mut HostCtx<'_>, &App, Option<&BrowserTab>) -> Val,
+) -> JsResult<Val> {
+    cx::read(Dep::Browser);
+    let scope = scope::TabScope::capture(ctx);
+    with_app(what, |app| {
+        scope.check_tab(app, id, false).map_err(JsError::runtime)?;
+        Ok(f(ctx, app, tab_of(app, id)))
+    })
+}
+
 pub(super) fn tab_getter<R>(
     ctx: &mut HostCtx<'_>,
     obj: Val,
     id: u64,
     name: &'static str,
+    what: &'static str,
     read: impl Fn(&App, u64) -> R + 'static,
     encode: impl Fn(&mut HostCtx<'_>, R) -> Val + 'static,
 ) {
-    let what = format!("BrowserTab.{name}");
     method(ctx, obj, name, move |ctx, _| {
-        let val = read_tab(ctx, id, &what, |app, id| Ok(read(app, id)))?;
+        let val = read_tab(ctx, id, what, |app, id| Ok(read(app, id)))?;
         Ok(encode(ctx, val))
     });
 }
 
-pub(super) fn reload_tab(s: &mut App, id: u64, ignore_cache: bool) {
-    s.workspace_panes.browser.host.clear_refusal(id);
-    s.workspace_panes.browser.proxy_wake_tried.remove(&id);
-    if tab_of(s, id).is_some_and(|t| t.residency().is_hibernated()) {
-        s.wake_browser_tab(id, s.active_browser_tab_id() == Some(id));
-        return;
-    }
-    s.ensure_preview_binding(id);
-    if ignore_cache {
-        s.workspace_panes.browser.host.reload_ignore_cache(id);
-    } else {
-        s.workspace_panes.browser.host.reload(id);
-    }
+pub(super) fn reload_tab(s: &mut App, id: u64, ignore_cache: bool, agent_driven: bool) {
+    s.reload_browser_tab(id, ignore_cache, agent_driven);
 }
 
-/// Builds a `BrowserTab` JS handle for page `id`.
+/// Returns a frozen `BrowserTab` JS handle for page `id`, reusing the per-VM cache when present.
 pub(super) fn tab(ctx: &mut HostCtx<'_>, id: u64) -> JsResult<Val> {
+    let cached = ctx
+        .with_user_data::<BrowserTabHandles, _>(|c| c.0.get(&id).cloned())
+        .flatten();
+    if let Some(found) = cached {
+        return Ok(found.val(ctx));
+    }
     let asyncs = tab_asyncs(ctx)?;
     let obj = ctx.new_object(42);
-    let id_str = id.to_string();
+    let id_str: Rc<str> = Rc::from(id.to_string());
     set_str_field(ctx, obj, "Id", &id_str);
 
     method(ctx, obj, "IsOpen", move |ctx, _| {
@@ -164,15 +184,13 @@ pub(super) fn tab(ctx: &mut HostCtx<'_>, id: u64) -> JsResult<Val> {
         })?;
         Ok(Val::bool(open))
     });
-    let str_fields: [(&str, fn(&BrowserTab) -> &str); 2] = [
-        ("Url", |t| &t.url),
-        ("Title", |t| &t.title),
+    let str_fields: [(&'static str, &'static str, fn(&BrowserTab) -> &str); 2] = [
+        ("Url", "BrowserTab.Url", |t| &t.url),
+        ("Title", "BrowserTab.Title", |t| &t.title),
     ];
-    for (name, get) in str_fields {
-        let what = format!("BrowserTab.{name}");
+    for (name, what, get) in str_fields {
         method(ctx, obj, name, move |ctx, _| {
-            let s = read_tab(ctx, id, &what, |app, id| Ok(tab_of(app, id).map(get).unwrap_or_default().to_owned()))?;
-            Ok(ctx.new_str(&s))
+            read_tab_val(ctx, id, what, |ctx, _, tab| ctx.new_str(tab.map_or("", get)))
         });
     }
     let bool_fields: [(&str, fn(&BrowserTab) -> bool); 4] = [
@@ -186,59 +204,72 @@ pub(super) fn tab(ctx: &mut HostCtx<'_>, id: u64) -> JsResult<Val> {
             Ok(Val::bool(read_tab(ctx, id, "BrowserTab", |app, id| Ok(tab_of(app, id).is_some_and(get)))?))
         });
     }
-    tab_getter(ctx, obj, id, "LoadError", |a, id| tab_of(a, id).and_then(|t| t.load_error.clone()), |c, v| opt_str_val(c, v.as_deref()));
-    tab_getter(
-        ctx,
-        obj,
-        id,
-        "PreviewKind",
-        |a, id| {
-            tab_of(a, id).and_then(|t| t.preview).map(|k| match k {
-                browser_pane::PreviewKindTag::Local => "local",
-                browser_pane::PreviewKindTag::Remote => "remote",
-                browser_pane::PreviewKindTag::Artifact => "artifact",
-            })
-        },
-        opt_str_val,
-    );
-    tab_getter(
-        ctx,
-        obj,
-        id,
-        "Refusal",
-        |app, id| {
+    method(ctx, obj, "LoadError", move |ctx, _| {
+        read_tab_val(ctx, id, "BrowserTab.LoadError", |ctx, _, tab| {
+            opt_str_val(ctx, tab.and_then(|t| t.load_error.as_deref()))
+        })
+    });
+    method(ctx, obj, "PreviewKind", move |ctx, _| {
+        read_tab_val(ctx, id, "BrowserTab.PreviewKind", |ctx, _, tab| {
+            opt_str_val(
+                ctx,
+                tab.and_then(|t| t.preview).map(|k| match k {
+                    browser_pane::PreviewKindTag::Local => "local",
+                    browser_pane::PreviewKindTag::Remote => "remote",
+                    browser_pane::PreviewKindTag::Artifact => "artifact",
+                }),
+            )
+        })
+    });
+    method(ctx, obj, "Refusal", move |ctx, _| {
+        read_tab_val(ctx, id, "BrowserTab.Refusal", |ctx, app, tab| {
             // The engine and the address check know no workspace roots (files open as previews),
             // so translate refusal codes to match what this session's folder actually allows.
-            tab_of(app, id).and_then(|t| t.refusal.clone()).map(|code| {
+            let code = tab.and_then(|t| t.refusal.as_deref()).map(|code| {
                 let (owner_srv, sid) = app.browser_tab_owner(id).unzip();
                 let offers = app.browser_offers_workspace_for(owner_srv, sid, None);
                 if code == "browser.address.web" && offers {
-                    "browser.address.workspace".to_owned()
+                    "browser.address.workspace"
                 } else if code == "browser.address.workspace" && !offers {
                     app.broad_workspace_refusal_for(owner_srv, sid, None)
                         .map_or("browser.address.web", browser_pane::policy::Refusal::code)
-                        .to_owned()
                 } else {
                     code
                 }
-            })
-        },
-        |c, v| opt_str_val(c, v.as_deref()),
-    );
-    tab_getter(ctx, obj, id, "Rejected", |a, id| tab_of(a, id).map_or(0i64, |t| t.rejected as i64), |_, n| Val::from(n));
-    tab_getter(
-        ctx,
-        obj,
-        id,
-        "Files",
-        |a, id| {
-            tab_of(a, id)
-                .map(|t| t.files.iter().map(|f| json_to_data(&chrome::file_json(f))).collect())
-                .unwrap_or_default()
-        },
-        |c, files| data_to_val(c, &Data::List(files)),
-    );
-    tab_getter(ctx, obj, id, "Zoom", |a, id| tab_of(a, id).map_or(1.0, |t| t.zoom), |_, z| Val::num(z));
+            });
+            opt_str_val(ctx, code)
+        })
+    });
+    tab_getter(ctx, obj, id, "Rejected", "BrowserTab.Rejected", |a, id| tab_of(a, id).map_or(0i64, |t| t.rejected as i64), |_, n| Val::from(n));
+    method(ctx, obj, "Files", move |ctx, _| {
+        read_tab_val(ctx, id, "BrowserTab.Files", |ctx, _, tab| {
+            let Some(tab) = tab else {
+                return ctx.new_array(0);
+            };
+            let arr = ctx.new_array(tab.files.len());
+            for f in &tab.files {
+                // Desktop's `files.list` fields (no path); keep `error: null` when `None` to match
+                // the prior `serde_json::json!` -> `Data::from_json` -> `Data::to_val` shape.
+                let state = match f.state {
+                    browser_pane::DownloadState::Pending => "pending",
+                    browser_pane::DownloadState::Completed => "completed",
+                    browser_pane::DownloadState::Failed => "failed",
+                };
+                let item = record(ctx, 6, |r| {
+                    r.str("id", &f.id);
+                    r.str("name", &f.name);
+                    r.str("mime", &f.mime);
+                    r.num("bytes", f.bytes as f64);
+                    r.str("state", state);
+                    let err = opt_str_val(r.ctx(), f.error.as_deref());
+                    r.val("error", err);
+                });
+                ctx.array_push(arr, item);
+            }
+            arr
+        })
+    });
+    tab_getter(ctx, obj, id, "Zoom", "BrowserTab.Zoom", |a, id| tab_of(a, id).map_or(1.0, |t| t.zoom), |_, z| Val::num(z));
     viewport::methods(ctx, obj, id)?;
     chrome::tab_methods(ctx, obj, id)?;
 
@@ -280,7 +311,8 @@ pub(super) fn tab(ctx: &mut HostCtx<'_>, id: u64) -> JsResult<Val> {
                     0
                 };
                 if name == "Reload" {
-                    reload_tab(s, id, false);
+                    let agent_driven = !cap.is_builtin_browser || cap.is_builtin_mcp();
+                    reload_tab(s, id, false, agent_driven);
                     if is_agent {
                         crate::surfaces::browser::rpc::note_agent_nav(s, id, before_takeovers);
                     }
@@ -368,7 +400,7 @@ pub(super) fn tab(ctx: &mut HostCtx<'_>, id: u64) -> JsResult<Val> {
         ("ClearSiteAsync", asyncs.clear_site, 0),
         ("ReadFileAsync", asyncs.read_file, 1),
     ] {
-        let id_s = id_str.clone();
+        let id_s = Rc::clone(&id_str);
         method(ctx, obj, name, move |ctx, args| {
             let target = func.val(ctx);
             let mut argv = [Val::UNDEFINED; 4];
@@ -377,6 +409,21 @@ pub(super) fn tab(ctx: &mut HostCtx<'_>, id: u64) -> JsResult<Val> {
                 *slot = args.get(i);
             }
             call_fn_val(ctx, target, Val::UNDEFINED, &argv[..=argc])
+        });
+    }
+    if ctx.obj_freeze(obj)
+        && let Some(pin) = JsObj::pin(ctx, obj)
+    {
+        ctx.with_user_data_or_default::<BrowserTabHandles, _>(|c| {
+            if !c.0.contains_key(&id) && c.0.len() >= MAX_CACHED_TABS {
+                cx::with_app(|app| c.0.retain(|&tab_id, _| tab_of(app, tab_id).is_some()));
+                if c.0.len() >= MAX_CACHED_TABS
+                    && let Some(evict) = c.0.keys().copied().next()
+                {
+                    c.0.remove(&evict);
+                }
+            }
+            c.0.insert(id, pin);
         });
     }
     Ok(obj)

@@ -44,6 +44,10 @@ impl TipRoute {
 /// Host state and callbacks required by paced one-time tips.
 pub trait TipsHost: opencode_kernel::AppEnv {
     fn tips(&self) -> &Tips;
+    /// Reads tip state without recording a `Tracked` dependency (used by polls and cache updates).
+    fn tips_untracked(&self) -> &Tips {
+        self.tips()
+    }
     fn tips_mut(&mut self) -> &mut Tips;
     /// Whether the server connection is up (replaces `!crate::reconnect::down(s)`).
     fn is_connected(&self) -> bool;
@@ -75,9 +79,22 @@ pub struct Tips {
     history: RefCell<Option<(u64, History)>>,
     last_input: Cell<Option<rune::time::Instant>>,
     last_route: Cell<Option<TipRoute>>,
+    route_cache: Cell<Option<(u64, TipRoute)>>,
 }
 
 impl Tips {
+    /// Returns the cached [`TipRoute`] for `version`, computing and storing it on a miss.
+    pub fn cached_route(&self, version: u64, compute: impl FnOnce() -> TipRoute) -> TipRoute {
+        if let Some((cached, route)) = self.route_cache.get()
+            && cached == version
+        {
+            return route;
+        }
+        let route = compute();
+        self.route_cache.set(Some((version, route)));
+        route
+    }
+
     /// Approximate heap bytes retained by the cached onboarding-tip history.
     pub fn estimated_bytes(&self) -> usize {
         let Ok(hist) = self.history.try_borrow() else {
@@ -104,16 +121,16 @@ thread_local! {
     static HISTORY_VERSION: Cell<u64> = const { Cell::new(0) };
 }
 
-fn load(host: &dyn TipsHost) -> History {
+fn ensure_history(host: &dyn TipsHost) {
     let version = HISTORY_VERSION.get();
-    if let Some((cached, history)) = &*host.tips().history.borrow()
+    let tips = host.tips_untracked();
+    if let Some((cached, _)) = &*tips.history.borrow()
         && *cached == version
     {
-        return history.clone();
+        return;
     }
     let history = host.read_json(GLOBAL, KEY).and_then(|v| History::deserialize(&v).ok()).unwrap_or_default();
-    *host.tips().history.borrow_mut() = Some((version, history.clone()));
-    history
+    *tips.history.borrow_mut() = Some((version, history));
 }
 
 fn save(host: &dyn TipsHost, history: &History) {
@@ -121,7 +138,7 @@ fn save(host: &dyn TipsHost, history: &History) {
         host.write_json(GLOBAL, KEY, &v);
         let version = HISTORY_VERSION.get().wrapping_add(1);
         HISTORY_VERSION.set(version);
-        *host.tips().history.borrow_mut() = Some((version, history.clone()));
+        *host.tips_untracked().history.borrow_mut() = Some((version, history.clone()));
     }
 }
 
@@ -130,9 +147,13 @@ fn now_ms() -> i64 {
 }
 
 /// Steps the tips and carries out what they ask; true when a toast came or went.
-fn run(host: &mut dyn TipsHost, event: Event) -> bool {
-    let mut changed = false;
+fn run(host: &mut dyn TipsHost, event: Event<'_>) -> bool {
     let effects = queue::step(&mut host.tips_mut().state, event);
+    apply(host, effects)
+}
+
+fn apply(host: &mut dyn TipsHost, effects: Vec<Effect>) -> bool {
+    let mut changed = false;
     for effect in effects {
         match effect {
             Effect::SyncMcp => host.sync_mcp(),
@@ -179,7 +200,7 @@ pub fn poll(host: &mut dyn TipsHost, _tx: &mut Tx) -> bool {
 
 /// The window's focus changed; gaining focus counts as user activity for a due tip.
 pub fn on_focus(host: &mut dyn TipsHost, focused: bool) -> bool {
-    if focused { host.tips().history.borrow_mut().take(); }
+    if focused { host.tips_untracked().history.borrow_mut().take(); }
     poll_with(host, focused)
 }
 
@@ -187,42 +208,95 @@ fn poll_with(host: &mut dyn TipsHost, focused: bool) -> bool {
     if !host.persists() {
         return false;
     }
+    let host_ref: &dyn TipsHost = host;
+    let tips = host_ref.tips_untracked();
     let input = rune::last_input();
-    let had_input = host.tips().last_input.replace(input) != input;
-    let route = host.route_key();
-    let route_changed = match host.tips().last_route.replace(Some(route)) {
-        Some(prev) => prev != route,
-        None => false,
-    };
-    let acted = focused || had_input || route_changed;
-    let now = now_ms();
-    let mut history = load(&*host);
-    // `model.ts`: the first launch is remembered as soon as the state loads.
-    if history.first_seen == 0 {
-        history.first_seen = now;
-        save(&*host, &history);
+    let had_input = tips.last_input.get() != input;
+    if had_input {
+        tips.last_input.set(input);
     }
-    let poll = Poll {
-        clock: host.clock(),
-        now,
-        history,
-        browse_installed: host.browse_installed(),
-        #[cfg(target_arch = "wasm32")]
-        hex_installed: Some(false),
-        #[cfg(not(target_arch = "wasm32"))]
-        hex_installed: HEX_INSTALLED.get().copied(),
-        touch: host.is_touch_device(),
-        online: host.is_connected(),
-        open: host.is_window_open(),
-        acted,
+    let route = host_ref.route_key();
+    let prev_route = tips.last_route.get();
+    let route_changed = prev_route.is_some_and(|prev| prev != route);
+    if prev_route != Some(route) {
+        tips.last_route.set(Some(route));
+    }
+    let acted = focused || had_input || route_changed;
+    if tips
+        .state
+        .is_idle(acted, || host_ref.clock(), || host_ref.is_connected())
+    {
+        return false;
+    }
+    let now = now_ms();
+    ensure_history(host_ref);
+    // `model.ts`: the first launch is remembered as soon as the state loads.
+    let first_seen_history = if let Some((_, history)) = &*tips.history.borrow()
+        && history.first_seen == 0
+    {
+        let mut history = history.clone();
+        history.first_seen = now;
+        Some(history)
+    } else {
+        None
     };
-    run(host, Event::Polled(poll))
+    if let Some(history) = first_seen_history {
+        save(host_ref, &history);
+    }
+    let clock = host_ref.clock();
+    let browse_installed = host_ref.browse_installed();
+    #[cfg(target_arch = "wasm32")]
+    let hex_installed = Some(false);
+    #[cfg(not(target_arch = "wasm32"))]
+    let hex_installed = HEX_INSTALLED.get().copied();
+    let touch = host_ref.is_touch_device();
+    let online = host_ref.is_connected();
+    let open = host_ref.is_window_open();
+    let tips = host.tips_mut();
+    let Some((_, history)) = tips.history.get_mut() else {
+        return false;
+    };
+    let effects = queue::step(
+        &mut tips.state,
+        Event::Polled(Poll {
+            clock,
+            now,
+            history,
+            browse_installed,
+            hex_installed,
+            touch,
+            online,
+            open,
+            acted,
+        }),
+    );
+    apply(host, effects)
 }
 
 /// The person closed toast `toast` (`onDismiss`): its tip is done.
 pub fn dismissed(host: &mut dyn TipsHost, toast: u64, _tx: &mut Tx) {
-    let history = load(&*host);
-    run(host, Event::Handled { toast, history, now: now_ms() });
+    if !matches!(
+        host.tips_untracked().state,
+        queue::State::Awake { phase: queue::Phase::Showing { toast: shown, .. }, .. }
+            if shown == toast
+    ) {
+        return;
+    }
+    ensure_history(&*host);
+    let now = now_ms();
+    let tips = host.tips_mut();
+    let Some((_, history)) = tips.history.get_mut() else {
+        return;
+    };
+    let effects = queue::step(
+        &mut tips.state,
+        Event::Handled {
+            toast,
+            history,
+            now,
+        },
+    );
+    apply(host, effects);
 }
 
 /// The tip's Install: it's done, and its page opens.

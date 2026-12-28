@@ -159,7 +159,7 @@ pub struct GoRefusal {
 /// unknown or malformed individual fields while keeping the rest (`GoRefusal.decode`,
 /// `packages/schema/src/go-refusal.ts:48-61`).
 pub fn decode_go_refusal(body: Option<&str>) -> Option<GoRefusal> {
-    let parsed: Value = serde_json::from_str(body?).ok()?;
+    let parsed = parse_metadata_envelope(body?, false)?;
     let meta = parsed.get("metadata")?.as_object()?;
     let str_field = |key: &str| meta.get(key).and_then(Value::as_str);
     let workspace = str_field("workspace").filter(|w| is_valid_workspace(w)).map(str::to_owned);
@@ -177,10 +177,7 @@ pub fn decode_go_refusal(body: Option<&str>) -> Option<GoRefusal> {
 /// whose kind is unknown to this client), so owners are not shown an "owner or admin" notice when
 /// Console actually offered a step.
 pub fn has_raw_go_action(body: Option<&str>) -> bool {
-    let Ok(parsed) = serde_json::from_str::<Value>(match body {
-        Some(b) => b,
-        None => return false,
-    }) else {
+    let Some(parsed) = body.and_then(|raw| parse_metadata_envelope(raw, true)) else {
         return false;
     };
     let Some(meta) = parsed.get("metadata").and_then(Value::as_object) else {
@@ -194,7 +191,7 @@ pub fn has_raw_go_action(body: Option<&str>) -> bool {
 /// `packages/app/src/session/composer/go-limit-tray.tsx:16-23`), used as a fallback when no
 /// structured refusal notice applies.
 pub fn decode_go_limit_legacy(body: Option<&str>) -> Option<(Option<String>, Option<String>)> {
-    let parsed: Value = serde_json::from_str(body?).ok()?;
+    let parsed = parse_metadata_envelope(body?, false)?;
     let meta = parsed.get("metadata")?.as_object()?;
     let workspace = match meta.get("workspace") {
         None => None,
@@ -214,6 +211,25 @@ pub fn legacy_go_link(workspace: Option<&str>) -> String {
         Some(w) => format!("https://opencode.ai/console/{}/go", encode_uri_component(w)),
         None => "https://opencode.ai/console".to_owned(),
     }
+}
+
+/// Parses `raw` as JSON only when it can be a top-level object carrying `"metadata"` (and, when
+/// `require_action` is true, `"action"` or `"secondary"`).
+///
+/// Any body containing `\` falls through to `serde_json`, covering both RFC 8259 `\uXXXX`-escaped
+/// keys and escaped quotes inside `serde_json`'s `raw_value` sentinel object.
+fn parse_metadata_envelope(raw: &str, require_action: bool) -> Option<Value> {
+    let trimmed = raw.trim_ascii();
+    if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
+        return None;
+    }
+    let has_keys = trimmed.contains("\"metadata\"")
+        && (!require_action || trimmed.contains("\"action\"") || trimmed.contains("\"secondary\""));
+    if !has_keys && !trimmed.contains('\\') {
+        return None;
+    }
+    // Parse the original slice so ASCII form feed (`\x0c`) stays rejected per RFC 8259.
+    serde_json::from_str(raw).ok()
 }
 
 /// Matches `/^(?:org|wrk)_[\w-]+$/` (`packages/schema/src/go-refusal.ts:56`).

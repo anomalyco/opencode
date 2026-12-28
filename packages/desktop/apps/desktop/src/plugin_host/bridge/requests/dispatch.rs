@@ -187,7 +187,16 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
             crate::panels::session_side_mut(app, &sid).session_width = Some(chat_w);
             tx.instant();
         }
-        Request::LayoutScroll { key, offset } => services::ui::set_scroll_offset(app, plugin, key, offset),
+        Request::LayoutScroll { key, offset } => {
+            let reset_media = plugin.as_ref() == crate::plugin_host::ui::panel_scroll::PLUGIN_ID
+                && key == crate::plugin_host::ui::panel_scroll::LIST_KEY
+                && offset == 0.0
+                && rune::Tracked::untracked(&app.plugins).is_builtin_plugin(plugin);
+            services::ui::set_scroll_offset(app, plugin, key, offset);
+            if reset_media {
+                crate::plugin_host::ui::panel_scroll::reset_media_scroll(app, tx);
+            }
+        }
         Request::OpenPopover { id, anchor, point, offset, trigger, side, align, gap, data, toggle } => {
             if toggle && app.plugins.overlay.popover_open(plugin, &id) {
                 close_popover(app, tx);
@@ -325,10 +334,12 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
             }
         }
         Request::OpenProject { server, title } => project_request::request(app, server, title, tx),
+        Request::ConnectServer(key) => crate::plugin_host::connect_server(app, &key, tx),
         Request::RunCommand { id, input } => match (id.strip_prefix("server:"), input) {
-            (Some(key), _) => crate::plugin_host::connect_server(app, key, tx),
+            (Some(key), _) if app.plugins.is_builtin_or_override_plugin(plugin) => crate::plugin_host::connect_server(app, key, tx),
+            (Some(_), _) => {}
             // Session details' Automations list opens the page on one automation.
-            (None, Some(input)) if id == "automations.open" => crate::automations::open_by_id(app, &input, tx),
+            (None, Some(input)) if id == "automations.open" && app.plugins.is_builtin_or_override_plugin(plugin) => crate::automations::open_by_id(app, &input, tx),
             // Context panel's export button exports that session off the UI thread (including subagents).
             (None, Some(input))
                 if id == "session.export"
@@ -519,7 +530,8 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
         }
         Request::Announce { message, assertive } => {
             let region = if assertive { rune::LiveRegion::Assertive } else { rune::LiveRegion::Polite };
-            app.kernel.slots.get_mut(&crate::speech::SPEECH).say(message, region);
+            let now = *app.clock;
+            app.kernel.slots.get_mut(&crate::speech::SPEECH).say(message, region, now);
         }
         Request::ComposerGhostText { vm, text, kind, route_key } => {
             if !services::composer_state::route_key_matches(app, &route_key) {

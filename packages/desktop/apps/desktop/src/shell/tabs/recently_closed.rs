@@ -5,9 +5,8 @@
 //! tabs on, the snoozed tabs lead it. Each row leads with its
 //! project's avatar, and the field narrows both lists by title.
 
-use std::borrow::Cow;
-
 use opencode_kit::model::SessionInfo;
+use opencode_search::case_fold::{contains_fold, lower_query};
 use rune::{PopupAnchor, Tx};
 use rustc_hash::FxHashSet;
 
@@ -80,30 +79,10 @@ fn open_inner(s: &mut App, at: PopupAnchor, tx: &mut Tx) {
     );
 }
 
-fn contains_fold(hay: &str, needle_lower: &str) -> bool {
-    if needle_lower.is_empty() {
-        return true;
-    }
-    if hay.is_ascii() && needle_lower.is_ascii() {
-        let needle = needle_lower.as_bytes();
-        return hay.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle));
-    }
-    hay.to_lowercase().contains(needle_lower)
-}
-
 /// The rows whose titles hold `query`, ignoring case.
 fn menu(s: &App, query: &str) -> Menu {
-    let trimmed = query.trim();
-    let query: Cow<'_, str> = if trimmed.is_ascii() {
-        if trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
-            Cow::Owned(trimmed.to_ascii_lowercase())
-        } else {
-            Cow::Borrowed(trimmed)
-        }
-    } else {
-        Cow::Owned(trimmed.to_lowercase())
-    };
-    let matches = |title: &str| query.is_empty() || contains_fold(&tab_title(title), &query);
+    let query = lower_query(query.trim());
+    let matches = |title: &str| query.is_empty() || contains_fold(&super::tab_title_cow(title), &query);
     let active = crate::servers::runtime::active(s);
     let sidecar_off = crate::servers::local_server_disabled();
     let server_hidden = |key: &opencode_kit::servers::ServerKey| {

@@ -35,7 +35,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join, posix, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { gitPrefix } from "./rust-scan.mjs";
+import { gitLsFiles, gitPrefix } from "./rust-scan.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const RECORD = "scripts/guardrails/engine-inputs.txt";
@@ -101,7 +101,7 @@ function inputs() {
 }
 
 function tracked(paths) {
-  return execFileSync("git", ["ls-files", "-z", "--", ...paths], { cwd: root, encoding: "utf8", maxBuffer: 1 << 26 }).split("\0").filter(Boolean);
+  return gitLsFiles(root, "--", ...paths);
 }
 
 const STR = String.raw`(?:"([^"]+)"|'([^']+)')`;

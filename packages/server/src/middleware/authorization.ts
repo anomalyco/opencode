@@ -39,9 +39,10 @@ function decodeCredential(input: string) {
 
 function queryParam(url: string, name: string) {
   const start = url.indexOf("?")
-  if (start === -1) return undefined
-  const end = url.indexOf("#", start + 1)
-  const value = new URLSearchParams(end === -1 ? url.slice(start + 1) : url.slice(start + 1, end)).get(name)
+  const end = url.indexOf("#")
+  if (start === -1 || (end !== -1 && start > end)) return undefined
+  // Keep the leading `?` so URLSearchParams strips only that one, matching URL.searchParams.
+  const value = new URLSearchParams(url.slice(start, end === -1 ? undefined : end)).get(name)
   return value || undefined
 }
 

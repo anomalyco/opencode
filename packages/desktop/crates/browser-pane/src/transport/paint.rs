@@ -1,8 +1,9 @@
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::Engine as _;
+use rune::native_surface::PlaneRecycler;
 
-use super::Surfaces;
+use super::{SharedCpuSlots, Surfaces};
 use crate::frame;
 
 #[derive(serde::Deserialize)]
@@ -39,11 +40,16 @@ impl<'a> WirePaint<'a> {
 }
 
 impl WirePaintBytes<'_> {
-    pub(super) fn push(self, surfaces: &Surfaces) -> bool {
+    pub(super) fn push(self, surfaces: &Surfaces, cpu_slots: &SharedCpuSlots) -> bool {
         let surface = surfaces.lock().unwrap_or_else(PoisonError::into_inner).get(&self.tab_id).cloned();
         if let Some(surface) = surface
-            && let Some(bytes) = decode_frame(self.width, self.height, self.bgra_b64)
-            && frame::push_bgra(&surface, self.width, self.height, bytes, self.frame_id, self.downscaled)
+            && let Some((bytes, recycler)) = decode_frame(
+                self.width,
+                self.height,
+                self.bgra_b64,
+                (!surface.is_cpu_pixels_mode()).then_some(cpu_slots),
+            )
+            && frame::push_bgra(&surface, self.width, self.height, bytes, self.frame_id, self.downscaled, recycler)
         {
             paint_event(PaintEvent::Frame);
             return true;
@@ -119,12 +125,34 @@ pub(crate) fn paint_event(event: PaintEvent) {
 }
 
 /// `on_paint` sends one tightly packed, top-down BGRA plane with standard padded base64.
-fn decode_frame(width: u32, height: u32, encoded: &[u8]) -> Option<Vec<u8>> {
+fn decode_frame(
+    width: u32,
+    height: u32,
+    encoded: &[u8],
+    cpu_slots: Option<&SharedCpuSlots>,
+) -> Option<(Vec<u8>, Option<Arc<dyn PlaneRecycler>>)> {
     let len = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
     if len == 0 || base64::encoded_len(len, true)? != encoded.len() {
         return None;
     }
-    base64::engine::general_purpose::STANDARD.decode(encoded).ok().filter(|b| b.len() == len)
+    let (mut out, recycler) = match cpu_slots {
+        Some(slots) => {
+            let (buf, recycler) = slots.acquire_fallback_bgra(len);
+            (buf, Some(recycler))
+        }
+        None => (vec![0u8; len], None),
+    };
+    if base64::engine::general_purpose::STANDARD
+        .decode_slice(encoded, &mut out)
+        .is_ok_and(|n| n == len)
+    {
+        Some((out, recycler))
+    } else {
+        if let Some(recycler) = recycler {
+            recycler.recycle([out, Vec::new()]);
+        }
+        None
+    }
 }
 
 #[cfg(windows)]

@@ -2,18 +2,20 @@
 //! reason to run the view again. Only an answer that turns plain code into a link is one.
 //! The same store holds a reply's media checks (`media.rs`), asked with their own resolver.
 
+mod read;
+
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
-use opencode_kit::async_task::spawn_async;
 use opencode_kit::client::Server;
 use rune::Waker;
 use rune::time::Instant;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use super::resolve::{MAX_MISSING_PARENTS, MissingParents, ResolveOutcome};
 use super::syntax::{file_link, is_absolute_link, strip_parent_prefix};
@@ -67,16 +69,20 @@ enum Check {
 const MAX_SESSIONS: usize = 32;
 const MAX_CODES: usize = 1024;
 const MAX_KEY_BYTES: usize = 256 * 1024;
+const MAX_RECENT_CREATED: usize = 64;
 
 struct Paths {
     base: String,
     directory: String,
     home: String,
-    entries: FxHashMap<String, Check>,
-    missing_parents: FxHashMap<String, Instant>,
+    entries: HashMap<String, Check>,
+    missing_parents: HashMap<String, Instant>,
+    recent_created: Vec<(u64, String)>,
     missing_location_at: Option<Instant>,
     generation: u64,
     neg_gen: u64,
+    full_neg_gen: u64,
+    file_neg_gen: u64,
     bytes: usize,
     used: u64,
     rev: u64,
@@ -89,16 +95,44 @@ impl Paths {
             base: base.into(),
             directory: directory.into(),
             home: home.into(),
-            entries: FxHashMap::default(),
-            missing_parents: FxHashMap::default(),
+            entries: HashMap::new(),
+            missing_parents: HashMap::new(),
+            recent_created: Vec::new(),
             missing_location_at: None,
             generation: serial,
             neg_gen: 0,
+            full_neg_gen: 0,
+            file_neg_gen: 0,
             bytes: 0,
             used: serial,
             rev: serial,
             dirty: false,
         }
+    }
+
+    fn has_checking(&self) -> bool {
+        self.entries.values().any(|c| matches!(c, Check::Checking { .. }))
+    }
+
+    fn clear_recent_created(&mut self) {
+        if !self.recent_created.is_empty() || self.recent_created.capacity() > 0 {
+            self.recent_created.clear();
+            self.recent_created.shrink_to(0);
+        }
+    }
+
+    fn record_created_file(&mut self, rel_cmp: &str) {
+        self.file_neg_gen = self.file_neg_gen.wrapping_add(1);
+        if self.recent_created.len() >= MAX_RECENT_CREATED {
+            self.clear_recent_created();
+            self.full_neg_gen = self.full_neg_gen.wrapping_add(1);
+            return;
+        }
+        self.recent_created.push((self.file_neg_gen, rel_cmp.to_owned()));
+    }
+
+    fn created_since(&self, since: u64, parent: &str) -> bool {
+        self.recent_created.iter().any(|(g, rel_cmp)| *g > since && parent_matches_created(parent, rel_cmp))
     }
 
     fn prune_missing_parents(&mut self, now: Instant) {
@@ -131,10 +165,11 @@ impl Paths {
         });
     }
 
+    #[inline(never)]
     fn reset_negative(
         &mut self,
-        clear_entry: impl Fn(&str, &str, &str) -> bool,
-        clear_parent: impl Fn(&str) -> bool,
+        clear_entry: &dyn Fn(&str, &str, &str) -> bool,
+        clear_parent: &dyn Fn(&str) -> bool,
     ) -> bool {
         let (dir, home) = (self.directory.as_str(), self.home.as_str());
         let mut changed = self.missing_location_at.take().is_some();
@@ -178,6 +213,8 @@ struct Answer {
     attempt: u64,
     generation: u64,
     neg_gen: u64,
+    full_neg_gen: u64,
+    file_neg_gen: u64,
     entries: Vec<AnswerEntry>,
     missing_parents: Vec<String>,
     missing_location: bool,
@@ -207,6 +244,10 @@ struct CreatedPath<'a> {
     rel: &'a str,
     file: &'a str,
     fold: bool,
+}
+
+fn parent_matches_created(parent: &str, rel_cmp: &str) -> bool {
+    rel_cmp == parent || rel_cmp.strip_prefix(parent).is_some_and(|r| r.starts_with('/'))
 }
 
 fn normalize_slashes(s: &str) -> Cow<'_, str> {
@@ -296,7 +337,13 @@ impl Default for Replies {
 }
 
 impl Replies {
+    #[inline]
     pub(crate) fn retain(&self, keep: impl Fn(&str) -> bool) {
+        self.retain_dyn(&keep);
+    }
+
+    #[inline(never)]
+    fn retain_dyn(&self, keep: &dyn Fn(&str) -> bool) {
         self.sessions.borrow_mut().retain(|sid, _| keep(sid));
     }
 
@@ -327,7 +374,9 @@ impl Replies {
             {
                 continue;
             }
-            if paths.reset_negative(|_, _, _| true, |_| true) && shown == Some(sid.as_str()) {
+            paths.full_neg_gen = paths.full_neg_gen.wrapping_add(1);
+            paths.clear_recent_created();
+            if paths.reset_negative(&|_: &str, _: &str, _: &str| true, &|_: &str| true) && shown == Some(sid.as_str()) {
                 shown_changed = true;
             }
         }
@@ -365,11 +414,14 @@ impl Replies {
                 if fold { Cow::Owned(rel.to_ascii_lowercase()) } else { Cow::Borrowed(&rel) };
             let created = CreatedPath { rel_cmp: &rel_cmp, rel: &rel, file, fold };
             if paths.reset_negative(
-                |code, dir, home| code_may_match_created(code, &created, dir, home),
-                |parent| *rel_cmp == *parent || rel_cmp.strip_prefix(parent).is_some_and(|r| r.starts_with('/')),
+                &|code: &str, dir: &str, home: &str| code_may_match_created(code, &created, dir, home),
+                &|parent: &str| parent_matches_created(parent, &rel_cmp),
             ) && shown == Some(sid.as_str())
             {
                 shown_changed = true;
+            }
+            if paths.has_checking() {
+                paths.record_created_file(&rel_cmp);
             }
         }
         shown_changed
@@ -379,6 +431,7 @@ impl Replies {
     /// `directory` and `home` are what the answers hold for: another of any starts the session
     /// over. `resolver` builds what answers one code, and runs only when there is one to ask.
     #[allow(clippy::too_many_arguments)]
+    #[inline]
     pub(super) fn read(
         &self,
         sid: &str,
@@ -389,151 +442,14 @@ impl Replies {
         wake: Option<&Waker>,
         resolver: impl FnOnce(&str) -> Resolver,
     ) -> Option<Vec<(String, ReplyMatch)>> {
-        let now = Instant::now();
-        let attempt = self.attempt.get().wrapping_add(1);
-        self.attempt.set(attempt);
-        let mut ask = Vec::new();
-        let mut found = Vec::new();
-        let mut sessions = self.sessions.borrow_mut();
-        let directory = directory();
-        let paths = if let Some(existing) = sessions.get_mut(sid) {
-            if existing.base != base || existing.directory != directory || existing.home != home {
-                *existing = Paths::new(base, &directory, home, attempt);
-            }
-            existing
-        } else {
-            if sessions.len() >= MAX_SESSIONS
-                && let Some(old) = sessions.iter().min_by_key(|(_, p)| p.used).map(|(k, _)| k.clone())
-            {
-                sessions.remove(&old);
-            }
-            sessions
-                .entry(sid.to_owned())
-                .or_insert_with(|| Paths::new(base, &directory, home, attempt))
-        };
-        paths.used = attempt;
-        paths.dirty = false;
-        if paths.entries.len() >= MAX_CODES || paths.bytes >= MAX_KEY_BYTES {
-            paths.expire(now);
-        }
-        let location_missing = paths.missing_location_at.is_some_and(|at| {
-            now.duration_since(at) < MISSING_LOCATION_FOR
-        });
-        if !location_missing {
-            paths.missing_location_at = None;
-        }
-        for code in codes {
-            match paths.entries.get_mut(&code) {
-                Some(Check::Checking { prev, .. }) => {
-                    if let Some(hit) = prev {
-                        found.push((code, hit.clone()));
-                    }
-                }
-                Some(Check::Answer { result, miss, at: Some(at) })
-                    if now.duration_since(*at) < answer_ttl(result, *miss) =>
-                {
-                    if let Some(hit) = result {
-                        found.push((code, hit.clone()));
-                    }
-                }
-                Some(Check::Answer { result, .. }) if location_missing => {
-                    if let Some(hit) = result {
-                        found.push((code, hit.clone()));
-                    }
-                }
-                Some(slot) => {
-                    let prev = match slot {
-                        Check::Answer { result, .. } => result.take(),
-                        Check::Checking { .. } => None,
-                    };
-                    if let Some(hit) = &prev {
-                        found.push((code.clone(), hit.clone()));
-                    }
-                    *slot = Check::Checking { attempt, prev };
-                    ask.push(code);
-                }
-                None if location_missing => {}
-                None => {
-                    if paths.entries.len() >= MAX_CODES || code.len() > MAX_KEY_BYTES.saturating_sub(paths.bytes) {
-                        continue;
-                    }
-                    paths.bytes += code.len();
-                    paths.entries.insert(code.clone(), Check::Checking { attempt, prev: None });
-                    ask.push(code);
-                }
-            }
-        }
-        if !ask.is_empty() {
-            if !paths.missing_parents.is_empty() {
-                paths.prune_missing_parents(now);
-            }
-            let seeded: FxHashSet<String> = paths.missing_parents.keys().cloned().collect();
-            let (generation, neg_gen) = (paths.generation, paths.neg_gen);
-            let (out, queued_bytes, wake, resolve, session) = (
-                self.out.clone(),
-                Arc::clone(&self.queued_bytes),
-                wake.cloned(),
-                resolver(&paths.directory),
-                sid.to_owned(),
-            );
-            let started = spawn_async("reply-code-links", async move {
-                let mut guard = ReplyGuard {
-                    out,
-                    queued_bytes,
-                    wake,
-                    sid: session,
-                    attempt,
-                    generation,
-                    neg_gen,
-                    entries: ask.into_iter().map(|code| (code, None, MissKind::Failed)).collect(),
-                    missing_parents: Vec::new(),
-                    missing_location: false,
-                    done: false,
-                };
-                let mut missing = MissingParents::seeded(seeded);
-                for idx in 0..guard.entries.len() {
-                    match resolve.resolve(guard.entries[idx].0.as_str(), &mut missing).await {
-                        ResolveOutcome::Found(hit) => {
-                            guard.entries[idx].1 = Some(hit);
-                            guard.entries[idx].2 = MissKind::Missing;
-                        }
-                        ResolveOutcome::Missing => {
-                            guard.entries[idx].1 = None;
-                            guard.entries[idx].2 = MissKind::Missing;
-                        }
-                        ResolveOutcome::Failed => {
-                            guard.entries[idx].1 = None;
-                            guard.entries[idx].2 = MissKind::Failed;
-                        }
-                        ResolveOutcome::MissingLocation => {
-                            guard.missing_location = true;
-                            for rest in &mut guard.entries[idx..] {
-                                rest.1 = None;
-                                rest.2 = MissKind::Missing;
-                            }
-                            break;
-                        }
-                    }
-                }
-                guard.missing_parents = missing.into_added();
-                guard.finish();
-            });
-            if started.is_err() {
-                paths.entries.retain(|key, c| {
-                    let failed = matches!(c, Check::Checking { attempt: a, .. } if *a == attempt);
-                    if !failed {
-                        return true;
-                    }
-                    if let Check::Checking { prev: Some(hit), .. } = c {
-                        *c = Check::Answer { result: Some(hit.clone()), miss: MissKind::Failed, at: Some(now) };
-                        return true;
-                    }
-                    paths.bytes = paths.bytes.saturating_sub(key.len());
-                    false
-                });
-            }
-        }
-        (!found.is_empty()).then_some(found)
+        let mut dir = Some(directory);
+        let mut resolve = Some(resolver);
+        self.read_dyn(
+            read::ReadTarget { sid, base, home, wake },
+            codes,
+            &mut || dir.take().map_or_else(String::new, |f| f()),
+            &mut |d: &str| resolve.take().map(|f| f(d)),
+        )
     }
 
     /// Approximate heap bytes retained by cached reply/media path checks and any queued worker
@@ -567,6 +483,12 @@ impl Replies {
                 for key in paths.missing_parents.keys() {
                     total = total.saturating_add(key.capacity());
                 }
+                total = total.saturating_add(
+                    paths.recent_created.capacity().saturating_mul(std::mem::size_of::<(u64, String)>()),
+                );
+                for (_, key) in &paths.recent_created {
+                    total = total.saturating_add(key.capacity());
+                }
                 for (code, check) in &paths.entries {
                     let match_bytes = match check {
                         Check::Checking { prev, .. } => reply_match_bytes(prev),
@@ -590,11 +512,16 @@ impl Replies {
             }
             let now = Instant::now();
             let neg_fresh = paths.neg_gen == answer.neg_gen;
-            if neg_fresh {
-                if answer.missing_location {
+            if paths.full_neg_gen == answer.full_neg_gen {
+                if neg_fresh && paths.file_neg_gen == answer.file_neg_gen && answer.missing_location {
                     paths.missing_location_at = Some(now);
                 }
                 for parent in answer.missing_parents {
+                    if paths.file_neg_gen != answer.file_neg_gen
+                        && paths.created_since(answer.file_neg_gen, &parent)
+                    {
+                        continue;
+                    }
                     if let Some(at) = paths.missing_parents.get_mut(&parent) {
                         *at = now;
                     } else if paths.missing_parents.len() < MAX_MISSING_PARENTS
@@ -646,6 +573,9 @@ impl Replies {
                 let miss = if neg_fresh { miss } else { MissKind::Failed };
                 *state = Check::Answer { result, miss, at: Some(now) };
             }
+            if !paths.recent_created.is_empty() && !paths.has_checking() {
+                paths.clear_recent_created();
+            }
             if links {
                 paths.rev = paths.rev.wrapping_add(1);
                 if shown == Some(answer.sid.as_str()) {
@@ -675,6 +605,8 @@ struct ReplyGuard {
     attempt: u64,
     generation: u64,
     neg_gen: u64,
+    full_neg_gen: u64,
+    file_neg_gen: u64,
     entries: Vec<AnswerEntry>,
     missing_parents: Vec<String>,
     missing_location: bool,
@@ -696,6 +628,8 @@ impl ReplyGuard {
                 attempt: self.attempt,
                 generation: self.generation,
                 neg_gen: self.neg_gen,
+                full_neg_gen: self.full_neg_gen,
+                file_neg_gen: self.file_neg_gen,
                 entries,
                 missing_parents,
                 missing_location: self.missing_location,

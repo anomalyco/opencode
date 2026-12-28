@@ -96,6 +96,25 @@ pub fn config_options(catalog: &Catalog, selection: &Selection) -> Vec<Value> {
     options
 }
 
+pub fn current_mode<'a>(catalog: &'a Catalog, selection: &'a Selection) -> &'a str {
+    selection.mode_id.as_deref().unwrap_or(&catalog.default_mode_id)
+}
+
+/// The legacy ACP modes view of the `mode` config option, kept in sync with it.
+pub fn mode_state(catalog: &Catalog, selection: &Selection) -> Value {
+    json!({
+        "currentModeId": current_mode(catalog, selection),
+        "availableModes": catalog
+            .modes
+            .iter()
+            .map(|mode| {
+                let description = mode.description.as_ref().filter(|text| !text.is_empty());
+                json_object! { "id": mode.id, "name": mode.name, "description"?: description }
+            })
+            .collect::<Vec<_>>(),
+    })
+}
+
 pub fn available_commands(catalog: &Catalog) -> Vec<Value> {
     catalog
         .commands

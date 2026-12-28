@@ -199,10 +199,7 @@ fn notice_heap_bytes(n: &Notice) -> usize {
             .saturating_add(
                 sources.iter().fold(0usize, |acc, s| acc.saturating_add(s.capacity())),
             ),
-        NoticeKind::Finished(f) => opt_cap(f.agent.as_ref())
-            .saturating_add(opt_cap(f.data.as_ref()))
-            .saturating_add(opt_cap(f.shell.as_ref()))
-            .saturating_add(opt_cap(f.child.as_ref())),
+        NoticeKind::Finished(f) => f.heap_bytes(),
         NoticeKind::Job { id, description, body, .. } => id
             .capacity()
             .saturating_add(description.capacity())

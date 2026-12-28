@@ -135,6 +135,12 @@ const initialUrlAuth = needsSlash ? { pairCode: null, directToken: null } : extr
 const SIGNIN_KEY = 'opencode-rune.signin';
 const SESSION_TOKEN_KEY = 'opencode-rune.session-token';
 const WASM_MISMATCH_KEY = 'opencode-rune.wasm-mismatch-reload';
+const PROXY_REAUTH_KEY = 'opencode-rune.proxy-reauth-at';
+const PROXY_REAUTH_COOLDOWN_MS = 15000;
+const PROXY_REAUTH_WINDOW_MS = 60000;
+const PROXY_REAUTH_MAX_ATTEMPTS = 2;
+const PROXY_REAUTH_STARTUP_MS = 30000;
+const PROXY_REAUTH_SW_ACK_MS = 100;
 const WARM_CRASH_KEY = 'opencode-rune.warm-pending';
 const LEGACY_SW_CACHE_RE = /^rune-v2-[0-9a-f]{12}$/;
 const REDEEM_TIMEOUT_MS = 10000;
@@ -343,6 +349,23 @@ function applyInitialAppearance() {
   root.dataset.sidebar = sidebarOpen ? 'open' : 'closed';
   if (sidebarOpen && sidebarWidth !== null) root.style.setProperty('--sk-side-w', `${sidebarWidth}px`);
   root.dataset.mobileTitlebar = mobileTitlebar;
+  // iOS Home Screen apps can report navigator.standalone === true while display-mode is false.
+  if (typeof navigator !== 'undefined' && navigator.standalone === true) root.dataset.standalone = 'true';
+  // Use `resizes-content` on Android to avoid Chromium/Brave's `visualViewport.height`
+  // bottom-toolbar gap while keeping iOS Safari 27.3+ and desktop on `resizes-visual`.
+  if (typeof document !== 'undefined' && typeof navigator !== 'undefined'
+    && (navigator.userAgentData?.platform === 'Android' || /\bAndroid\b/i.test(navigator.userAgent ?? ''))) {
+    const viewport = document.querySelector('meta[name="viewport"]');
+    if (viewport) {
+      const raw = viewport.getAttribute('content');
+      const content = raw ?? '';
+      const trimmed = content.trim().replace(/[,\s]+$/, '');
+      const next = /\binteractive-widget\s*=/i.test(content)
+        ? content.replace(/\binteractive-widget\s*=\s*resizes-visual\b/i, 'interactive-widget=resizes-content')
+        : (trimmed ? `${trimmed},interactive-widget=resizes-content` : 'interactive-widget=resizes-content');
+      if (next !== raw) viewport.setAttribute('content', next);
+    }
+  }
 }
 if (!needsSlash) applyInitialAppearance();
 
@@ -406,7 +429,8 @@ function dispatchLocale(event) {
     } else if (fx === 'refresh') {
       if (statusState.kind === 'loading' || (statusState.kind === 'error' && statusState.key)) setStatus(statusState);
     } else if (fx === 'fetch') {
-      fetch(`i18n/${state.id}.json`, { credentials: 'same-origin', redirect: 'manual' })
+      const localeUrl = PAGE.build ? `i18n/${state.id}.json?b=${encodeURIComponent(PAGE.build)}` : `i18n/${state.id}.json`;
+      fetch(localeUrl, { credentials: 'same-origin', redirect: 'manual' })
         .then(async r => {
           if (r.type === 'opaqueredirect' || !r.ok) { dispatchLocale({ type: 'fail' }); return; }
           const raw = await r.text();
@@ -415,7 +439,8 @@ function dispatchLocale(event) {
         .catch(() => dispatchLocale({ type: 'fail' }));
     } else if (fx.type === 'install') {
       window.opencodeInitialLocale = [state.id, fx.raw];
-      messages = fx.parsed;
+      const bootMessages = Array.isArray(fx.parsed) ? fx.parsed[1] : fx.parsed;
+      messages = bootMessages && typeof bootMessages === 'object' && !Array.isArray(bootMessages) ? bootMessages : {};
     } else if (fx.type === 'resolve') {
       fx.fn?.();
     }
@@ -596,6 +621,130 @@ async function redeemPairingCode(base, code) {
   }
 }
 
+// ── Same-origin reverse-proxy re-auth reload (bounded time-only cooldown + sliding window) ───
+let reauthTriggered = false;
+let startupReauthDisarmed = false;
+let pageServerKey = '';
+const OPENCODE_WWW_AUTHENTICATE = 'basic realm="secure area"';
+const MAX_AUTH_BODY_BYTES = 16384;
+function isSameOriginPageServer(base) {
+  const key = serverKey(base);
+  if (!key || !pageServerKey || key !== pageServerKey) return false;
+  const parsed = parseUrl(key);
+  return !!parsed && parsed.origin === location.origin;
+}
+function isJsonContentType(ct) {
+  const media = ct.split(';')[0].trim();
+  return media === 'application/json' || media.endsWith('+json');
+}
+async function readSmallAuthText(r) {
+  const cl = Number(r.headers.get('content-length'));
+  if (Number.isFinite(cl) && cl > MAX_AUTH_BODY_BYTES) {
+    r.body?.cancel?.().catch(() => {});
+    return null;
+  }
+  if (!r.body || typeof r.body.getReader !== 'function') {
+    try {
+      const text = await r.text();
+      return text.length <= MAX_AUTH_BODY_BYTES ? text : null;
+    } catch {
+      return null;
+    }
+  }
+  const reader = r.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const len = value ? value.byteLength : 0;
+      if (total + len > MAX_AUTH_BODY_BYTES) {
+        reader.cancel().catch(() => {});
+        return null;
+      }
+      if (len > 0) {
+        chunks.push(value);
+        total += len;
+      }
+    }
+  } catch {
+    reader.cancel().catch(() => {});
+    return null;
+  } finally {
+    try { reader.releaseLock(); } catch {}
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(out);
+}
+async function isProxyAuthChallenge(r, isJson) {
+  const wwwAuth = (r.headers.get('www-authenticate') ?? '').trim().toLowerCase();
+  if (!isJson || (wwwAuth && wwwAuth !== OPENCODE_WWW_AUTHENTICATE)) {
+    r.body?.cancel?.().catch(() => {});
+    return true;
+  }
+  const text = await readSmallAuthText(r);
+  if (text === null) return true;
+  try {
+    const parsed = JSON.parse(text);
+    const expected = r.status === 401 ? 'UnauthorizedError' : 'ForbiddenError';
+    return parsed?._tag !== expected;
+  } catch {
+    return true;
+  }
+}
+function reloadBypassingSwNav() {
+  const controller = navigator.serviceWorker?.controller;
+  if (!controller) {
+    location.reload();
+    return;
+  }
+  let reloaded = false;
+  const go = () => {
+    if (reloaded) return;
+    reloaded = true;
+    location.reload();
+  };
+  try {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = go;
+    controller.postMessage({ type: 'BYPASS_NEXT_NAV' }, [channel.port2]);
+    setTimeout(go, PROXY_REAUTH_SW_ACK_MS);
+  } catch {
+    try { controller.postMessage({ type: 'BYPASS_NEXT_NAV' }); } catch {}
+    go();
+  }
+}
+function triggerSameOriginReauth(base) {
+  if (isPlayground || reauthTriggered || startupReauthDisarmed || !navigator.onLine || !isSameOriginPageServer(base)) return false;
+  const elapsed = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : 0;
+  if (elapsed > PROXY_REAUTH_STARTUP_MS) return false;
+  const now = Date.now();
+  const raw = readJson('sessionStorage', PROXY_REAUTH_KEY, null);
+  const stored = Array.isArray(raw) ? raw : (typeof raw === 'number' ? [raw] : []);
+  // Pure wall-clock expiration (never cleared by partial-route 200 OK or auth confirmation):
+  // retain timestamps within the sliding window (and briefly keep small backward clock jumps).
+  const recent = stored.filter(
+    t => typeof t === 'number' && Number.isFinite(t) && t > 0 && now - t < PROXY_REAUTH_WINDOW_MS && t - now <= PROXY_REAUTH_WINDOW_MS,
+  );
+  const last = recent.length > 0 ? Math.max(...recent) : 0;
+  if (last > 0 && now - last < PROXY_REAUTH_COOLDOWN_MS) return false;
+  if (recent.length >= PROXY_REAUTH_MAX_ATTEMPTS) return false;
+  recent.push(now);
+  // Fail closed when sessionStorage cannot persist the cooldown window so we never reload-loop.
+  if (!safeSetItem('sessionStorage', PROXY_REAUTH_KEY, JSON.stringify(recent))) return false;
+  reauthTriggered = true;
+  clearFirstReads();
+  stopWarming();
+  reloadBypassingSwNav();
+  return true;
+}
+
 // ── Tier-0 prefetches (`window.opencodeStarted`) ─────────────────────────────────────────────
 let firstReadControllers = [];
 function clearFirstReads() {
@@ -621,10 +770,24 @@ function startFirstReads(base, token) {
     firstReadControllers.push(controller);
     const entry = { auth, controller, promise: null, done: undefined };
     entry.promise = fetch(url, { headers, credentials: 'same-origin', cache: 'no-store', redirect: 'manual', signal: controller.signal }).then(async r => {
-      const isRedirect = r.type === 'opaqueredirect' || (r.status >= 300 && r.status < 400);
-      if ((isRedirect || r.status === 401 || r.status === 403) && window.opencodeStarted === map) {
+      const isRedirect = r.type === 'opaqueredirect' || r.redirected || (r.status >= 300 && r.status < 400);
+      const ct = (r.headers.get('content-type') ?? '').toLowerCase();
+      const media = ct.split(';')[0].trim();
+      const isHtml = media === 'text/html' || media === 'application/xhtml+xml';
+      const isHtmlWall = isHtml && (r.ok || r.status === 401 || r.status === 403);
+      const isJson = isJsonContentType(ct);
+      if ((isRedirect || isHtmlWall || r.status === 401 || r.status === 403) && window.opencodeStarted === map) {
         map.delete(url);
-        throw new Error(isRedirect ? `redirected: ${r.status || 302}` : `http status: ${r.status}`);
+        let shouldReauth = isRedirect || isHtmlWall;
+        if (shouldReauth) {
+          r.body?.cancel?.().catch(() => {});
+        } else {
+          shouldReauth = await isProxyAuthChallenge(r, isJson);
+        }
+        if (shouldReauth) {
+          triggerSameOriginReauth(key);
+        }
+        throw new Error(isRedirect ? `redirected: ${r.status || 302}` : isHtmlWall ? `html login wall: ${r.status}` : `http status: ${r.status}`);
       }
       entry.done = await readBoundedBody(r, url);
       return entry.done;
@@ -671,7 +834,7 @@ function startWarming(compiledPromise) {
   const headless = !!navigator.webdriver
     || /HeadlessChrome/i.test(navigator.userAgent ?? '')
     || (Array.isArray(uad?.brands) && uad.brands.some(b => /HeadlessChrome/i.test(b?.brand ?? '')));
-  const enabled = !needsSlash && hasWasm && !!uad && !headless && params.get('warm') !== '0'
+  const enabled = !needsSlash && hasWasm && !!uad && !uad.mobile && !headless && params.get('warm') !== '0'
     && !(navigator.deviceMemory < 4) && cores >= 4
     && (!warmPrefix || !hasWarmSentinel(warmPrefix));
   if (!enabled) return;
@@ -1339,7 +1502,8 @@ window.addEventListener('runepanic', event => {
 if (!needsSlash) {
   const target = resolvePageServer();
   const pageServer = target.kind === 'ok' ? target.url : null;
-  let authState = { kind: 'none', server: pageServer ? serverKey(pageServer) : '' };
+  pageServerKey = pageServer ? serverKey(pageServer) : '';
+  let authState = { kind: 'none', server: pageServerKey };
   const dispatchAuth = event => {
     const { state, effects } = stepAuth(authState, event);
     authState = state;
@@ -1354,8 +1518,22 @@ if (!needsSlash) {
 
   if (!isPlayground && target.kind === 'ok') {
     window.opencodeSetPageToken = (base, token) => dispatchAuth({ type: 'setVerified', server: base, token });
-    window.opencodeAuthConfirmed = (base, confirmedAuth) => dispatchAuth({ type: 'confirmed', server: base, authHeader: confirmedAuth });
+    const disarmStartupReauth = () => { startupReauthDisarmed = true; };
+    window.addEventListener('pointerdown', disarmStartupReauth, { once: true, capture: true, passive: true });
+    window.addEventListener('keydown', disarmStartupReauth, { once: true, capture: true, passive: true });
+    window.opencodeAuthConfirmed = (base, confirmedAuth) => {
+      if (isSameOriginPageServer(base)) startupReauthDisarmed = true;
+      dispatchAuth({ type: 'confirmed', server: base, authHeader: confirmedAuth });
+    };
     window.opencodeAuthRejected = (rejectedBase, rejectedAuth) => dispatchAuth({ type: 'rejected', server: rejectedBase, authHeader: rejectedAuth });
+    window.opencodeAuthIntercepted = interceptedBase => triggerSameOriginReauth(interceptedBase);
+    window.opencodeReauthPage = () => {
+      safeRemoveItem('sessionStorage', PROXY_REAUTH_KEY);
+      reauthTriggered = true;
+      clearFirstReads();
+      stopWarming();
+      reloadBypassingSwNav();
+    };
     window.opencodeSignOut = () => {
       dispatchAuth({ type: 'signOut' });
       const nextUrl = new URL(folder, location.origin);
@@ -1384,18 +1562,64 @@ if (!needsSlash) {
 
     const appPromise = import(appUrl);
     appPromise.catch(() => {});
-    const splitLoaderPromise = PAGE.split === true
-      ? import(new URL(`chunk-loader.js${buildSuffix}`, import.meta.url).href).then(({ createSplitLoader }) => {
-          const loader = createSplitLoader({
-            baseUrl: new URL('.', import.meta.url).href,
-            manifestUrl: new URL(`split-manifest.json${buildSuffix}`, import.meta.url).href,
-            mainWasmUrl: new URL(`app_bg.wasm${buildSuffix}`, import.meta.url).href,
+    // Defer `chunk-loader.js` and `split-manifest.json` past Frame 0; a thin proxy matching
+    // `web-chunk-loader.mjs`'s window globals queues any early split load until it resolves.
+    const isSplit = PAGE.split === true;
+    let splitLoader = null;
+    let splitLoaderPromise = null;
+    let resolveSplitMain;
+    let rejectSplitMain;
+    const splitMainPromise = new Promise((resolve, reject) => {
+      resolveSplitMain = resolve;
+      rejectSplitMain = reject;
+    });
+    splitMainPromise.catch(() => {});
+    const installSplitProxy = () => {
+      if (!isSplit || splitLoader) return;
+      window.__runeSplitLoad = (chunkName, loadOptions) =>
+        ensureSplitLoader().then(loader => loader.load(chunkName, loadOptions));
+      window.__runeSplitPrefetch = (chunkName, loadOptions) => {
+        if (typeof chunkName !== 'string' || !chunkName) return Promise.resolve(null);
+        return ensureSplitLoader().then(
+          loader => loader.prefetch(chunkName, loadOptions),
+          () => null,
+        );
+      };
+      window.__runeSplitChunks = () => (splitLoader ? splitLoader.chunks() : []);
+    };
+    const ensureSplitLoader = () => {
+      if (splitLoader) return Promise.resolve(splitLoader);
+      if (!splitLoaderPromise) {
+        const pending = Promise.all([
+          import(new URL(`chunk-loader.js${buildSuffix}`, import.meta.url).href),
+          splitMainPromise,
+        ])
+          .then(([{ createSplitLoader }, main]) => {
+            let loader = null;
+            try {
+              loader = createSplitLoader({
+                baseUrl: new URL('.', import.meta.url).href,
+                manifestUrl: new URL(`split-manifest.json${buildSuffix}`, import.meta.url).href,
+                mainWasmUrl: new URL(`app_bg.wasm${buildSuffix}`, import.meta.url).href,
+              });
+              loader.bindMain(main.wasm, { mainModule: main.mainModule });
+              loader.getManifest().catch(() => {});
+              splitLoader = loader;
+              return loader;
+            } catch (error) {
+              loader?.destroy?.();
+              installSplitProxy();
+              throw error;
+            }
+          })
+          .catch(error => {
+            if (splitLoaderPromise === pending) splitLoaderPromise = null;
+            throw error;
           });
-          loader.getManifest().catch(() => {});
-          return loader;
-        })
-      : Promise.resolve(null);
-    splitLoaderPromise.catch(() => {});
+        splitLoaderPromise = pending;
+      }
+      return splitLoaderPromise;
+    };
     const checkWasmResponse = response => {
       if (response.headers.get('x-opencode-build-mismatch') === '1') {
         const err = new Error(`Build version mismatch while fetching ${wasmUrl} (${response.status})`);
@@ -1447,12 +1671,11 @@ if (!needsSlash) {
     };
     let bootPhase = 'module';
     try {
-      const [app, mod, splitLoader] = await Promise.all([appPromise, compiledWasm, splitLoaderPromise, localeState.promise]);
+      const [app, mod] = await Promise.all([appPromise, compiledWasm, localeState.promise]);
+      installSplitProxy();
       bootPhase = 'wasm';
       const wasm = await app.default({ module_or_path: mod });
-      if (splitLoader) {
-        splitLoader.bindMain(wasm, { mainModule: mod });
-      }
+      if (isSplit) resolveSplitMain({ wasm, mainModule: mod });
       globalThis.__runeWasm = wasm;
       stopWarming();
       document.addEventListener('runepresent', () => {
@@ -1460,10 +1683,12 @@ if (!needsSlash) {
         safeRemoveItem('sessionStorage', WASM_MISMATCH_KEY);
         setStatus({ kind: 'done' });
         registerWebSw();
+        if (isSplit) ensureSplitLoader().catch(() => {});
       }, { once: true });
       bootPhase = 'start';
       await app.start(pageServer ?? undefined, token ?? undefined);
     } catch (error) {
+      if (isSplit) rejectSplitMain(error);
       stopWarming();
       clearFirstReads();
       if (await recoverWasmMismatch(error, bootPhase, showBootError)) return;

@@ -24,19 +24,20 @@ pub struct VideoIntent {
     pub muted: bool,
     pub looping: bool,
     pub volume: f32,
+    pub rate: f32,
     pub pending_seek: Option<f64>,
 }
 
 impl Default for VideoIntent {
     fn default() -> Self {
-        Self { playing: false, muted: false, looping: false, volume: 1.0, pending_seek: None }
+        Self { playing: false, muted: false, looping: false, volume: 1.0, rate: 1.0, pending_seek: None }
     }
 }
 
 impl VideoIntent {
     /// Legacy inline `ui.video({ src = ... })` defaults: playing, muted, looping.
     pub fn inline_defaults() -> Self {
-        Self { playing: true, muted: true, looping: true, volume: 1.0, pending_seek: None }
+        Self { playing: true, muted: true, looping: true, ..Self::default() }
     }
 }
 
@@ -245,6 +246,7 @@ pub struct VideoSnapshot {
     pub muted: bool,
     pub looping: bool,
     pub volume_bits: u32,
+    pub rate_bits: u32,
     pub duration_bits: u64,
     pub size: (u32, u32),
 }
@@ -256,6 +258,7 @@ pub struct VideoInfo {
     pub muted: bool,
     pub looping: bool,
     pub volume: f32,
+    pub rate: f32,
     pub time: f64,
     pub duration: f64,
     pub width: u32,

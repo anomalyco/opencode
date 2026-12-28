@@ -10,7 +10,7 @@ use opencode_plugin_spec as spec;
 use rune::Tx;
 
 use super::session::server_id;
-use super::session_peer::{peer_root_of, resolve_server_key};
+use super::session_peer::peer_root_of;
 use super::{HostCtx, JsResult, Val, lazy_signals, spec_half, with_app};
 use crate::pickers::PickerHost as _;
 use crate::plugin_host::cx::{self, Dep, Request};
@@ -21,6 +21,7 @@ use crate::{App, Route};
 
 struct TabsHost {
     plugin: Rc<str>,
+    server: Option<std::sync::Arc<str>>,
 }
 
 impl binding::Service for TabsHost {
@@ -46,7 +47,7 @@ impl binding::Service for TabsHost {
                         session_id: (!tab.is_draft()).then(|| tab.id.clone()),
                     }
                 };
-                Ok(app.tabs.iter().map(info).collect::<Vec<_>>())
+                Ok(app.tabs.iter().filter(|t| self.server.as_deref().is_none_or(|o| super::session_peer::origin_matches_key(o, &t.server))).map(info).collect::<Vec<_>>())
             })
             .map(Encoded::Ready)
         })
@@ -54,11 +55,13 @@ impl binding::Service for TabsHost {
 
     fn open(&self, _ctx: &mut HostCtx<'_>, spec: Option<spec::TabOpenSpec>) -> JsResult<Option<String>> {
         let s = spec.unwrap_or_default();
+        let Some(scoped) = super::session_peer::scoped_server_key(self.server.as_deref(), s.server.as_deref().filter(|key| !key.is_empty())) else {
+            return Err(super::JsError::runtime("Remote plugin cannot target another server"));
+        };
         let result = with_app("Tabs.Open", |app| {
             let active = crate::servers::runtime::active(app);
-            let server_key = match s.server.as_deref().filter(|key| !key.is_empty()) {
-                Some(key) => {
-                    let resolved = resolve_server_key(key);
+            let server_key = match scoped {
+                Some(resolved) => {
                     let is_active = same_peer_key(&resolved, active);
                     if crate::servers::runtime::signed_out(&resolved)
                         || !(is_active || crate::servers::runtime::listed().iter().any(|l| same_peer_key(&l.key, &resolved) && !l.signed_out))
@@ -91,23 +94,30 @@ impl binding::Service for TabsHost {
     }
 
     fn focus(&self, _ctx: &mut HostCtx<'_>, tab_id: String) -> JsResult<()> {
-        cx::ask(&self.plugin, Request::FocusTab(tab_id));
+        if self.allows_tab(&tab_id)? { cx::ask(&self.plugin, Request::FocusTab(tab_id)); }
         Ok(())
     }
 
     fn close(&self, _ctx: &mut HostCtx<'_>, tab_id: String) -> JsResult<()> {
-        cx::ask(&self.plugin, Request::CloseTab(tab_id));
+        if self.allows_tab(&tab_id)? { cx::ask(&self.plugin, Request::CloseTab(tab_id)); }
         Ok(())
     }
 
     fn r#move(&self, _ctx: &mut HostCtx<'_>, tab_id: String, index: i64) -> JsResult<()> {
-        cx::ask(&self.plugin, Request::MoveTab { tab_id, index });
+        if self.allows_tab(&tab_id)? { cx::ask(&self.plugin, Request::MoveTab { tab_id, index }); }
         Ok(())
     }
 }
 
+impl TabsHost {
+    fn allows_tab(&self, tab_id: &str) -> JsResult<bool> {
+        let Some(origin) = self.server.as_deref() else { return Ok(true); };
+        with_app("Tabs", |app| Ok(app.tab(tab_id).is_some_and(|t| super::session_peer::origin_matches_key(origin, &t.server))))
+    }
+}
+
 pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(TabsHost { plugin: vmx.half.id.clone() }))?;
+    binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(TabsHost { plugin: vmx.half.id.clone(), server: vmx.half.server.clone() }))?;
     lazy_signals(ctx, vmx, obj, binding::SERVICE, binding::SIGNALS)
 }
 
@@ -131,11 +141,11 @@ fn tab_meta<'a>(app: &'a App, active_server: &ServerKey, tab: &'a Tab) -> (&'a s
 pub fn tabs_version(app: &App) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     let active_server = crate::servers::runtime::active(app);
-    app.current_tab().hash(&mut h);
+    app.current_tab_str().hash(&mut h);
     app.tabs.len().hash(&mut h);
     for tab in app.tabs.iter() {
         let (title, dir) = tab_meta(app, active_server, tab);
-        (tab.uid(), tab.kind, title, &tab.server, dir).hash(&mut h);
+        (tab.uid_str(), tab.kind, title, &tab.server, dir).hash(&mut h);
     }
     h.finish()
 }
@@ -206,8 +216,12 @@ pub(crate) fn apply_open(app: &mut App, server: ServerKey, session_id: Option<St
             app.composer.focused = false;
         } else if app.fixture_run.stage.is_none() {
             app.search.focused = false;
-            app.kernel.slots.get_mut(&crate::find::FIND).input.focused = false;
-            app.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur();
+            if app.kernel.slots.try_untracked(&crate::find::FIND).is_some_and(|f| f.input.focused) {
+                app.kernel.slots.get_mut(&crate::find::FIND).input.focused = false;
+            }
+            if app.kernel.slots.try_untracked(&crate::panels::SIDE).is_some_and(|side| side.focus.is_focused()) {
+                app.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur();
+            }
             crate::plugin_host::blur_fields(app);
             app.composer.focused = true;
             tx.focus("prompt", tx.focus_visible());

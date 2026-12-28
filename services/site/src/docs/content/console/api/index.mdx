@@ -21,6 +21,7 @@ curl --fail-with-body "https://opencode.ai/inference/v1/models" \
 | [Batches](/console/api/batches)                         | `https://opencode.ai/inference/v1/batches`                                                                                     |
 | [AI SDK](/console/api/ai-sdk)                           | `@opencode/ai-sdk-provider`                                                                                                    |
 | [Providers](/console/api/providers)                     | `https://opencode.ai/inference/custom/...`                                                                                     |
+| [Web search](/console/websearch#http-api)               | `https://opencode.ai/console/api/websearch`                                                                                    |
 | [Usage export](/console/api/usage-export)               | `https://opencode.ai/console/api/v2/usage/export`                                                                              |
 | [Budget policies](/console/api/budget-policies)         | `https://opencode.ai/console/api/v2/budget-policies`                                                                           |
 | [Management](/console/api/management)                   | `https://opencode.ai/console/api/v2/...`                                                                                       |
@@ -157,7 +158,8 @@ that row too. **Member roles** can grant **Member** or **Admin**, never **Owner*
 under **Team › Groups**.
 
 **Models › Read** lists models, and **Models › Request** also calls them through the [Inference](/console/api/inference)
-and [Providers](/console/api/providers) APIs. For example, a key that only calls models needs:
+and [Providers](/console/api/providers) APIs and runs [web searches](/console/websearch#http-api). For example, a key
+that only calls models needs:
 
 ```text
 Permissions: Models only

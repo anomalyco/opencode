@@ -253,9 +253,6 @@ fn sanitize_model_presets(raw: &str) -> Option<String> {
             .collect();
         out.insert("items".into(), Value::Array(items));
     }
-    if obj.get("speedsNoted").and_then(Value::as_bool) == Some(true) {
-        out.insert("speedsNoted".into(), Value::Bool(true));
-    }
     (!out.is_empty()).then(|| Value::Object(out).to_string())
 }
 

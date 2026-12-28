@@ -71,7 +71,9 @@ fn resolve_diff_session<R>(
 pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(DiffServiceHost { vmx: vmx.clone() }))?;
     // Handwritten opt-out (`rust: false`): maps any non-`"unified"` string to `DiffMode::Split`.
-    method(ctx, obj, binding::KEY_SET_MODE.as_str(), |ctx, args| {
+    let set_mode_server = vmx.half.server.clone();
+    method(ctx, obj, binding::KEY_SET_MODE.as_str(), move |ctx, args| {
+        super::super::services::require_active_server(set_mode_server.as_deref(), "Diff.SetMode")?;
         let mode = if arg_str(ctx, args, 0)? == "unified" { DiffMode::Unified } else { DiffMode::Split };
         defer_review_action("Diff.SetMode", move |s, tx| {
             if crate::files::split::diff_mode(s) != mode {
@@ -90,6 +92,7 @@ struct DiffServiceHost {
 
 impl binding::Service for DiffServiceHost {
     fn open(&self, ctx: &mut HostCtx<'_>, s: spec::DiffOpenSpec) -> JsResult<HostHandle<spec::DiffDocument>> {
+        super::super::services::require_active_server(self.vmx.half.server.as_deref(), "Diff.Open")?;
         let mode = ChangeMode::parse(s.source.as_str()).unwrap_or_default();
         let sid = s.session_id;
         with_app("Diff.Open", |app| {
@@ -126,6 +129,7 @@ impl binding::Service for DiffServiceHost {
 
     fn summary(&self, _ctx: &mut HostCtx<'_>, session_id: Option<String>) -> JsResult<Encoded<spec::DiffSummary>> {
         resolve_diff_session("Diff.Summary", session_id, |app, sid| {
+            let sid = if super::super::services::origin_matches_app(self.vmx.half.server.as_deref(), app) { sid } else { "" };
             if !sid.is_empty() {
                 cx::read(Dep::DiffTotals(sid.to_owned()));
                 cx::read(Dep::DiffMeta(sid.to_owned()));
@@ -167,7 +171,7 @@ impl binding::Service for DiffServiceHost {
 
     fn files(&self, _ctx: &mut HostCtx<'_>, session_id: Option<String>) -> JsResult<Encoded<Vec<spec::DiffFile>>> {
         resolve_diff_session("Diff.Files", session_id, |app, sid| {
-            if sid.is_empty() {
+            if sid.is_empty() || !super::super::services::origin_matches_app(self.vmx.half.server.as_deref(), app) {
                 return Ok(Encoded::Value(Vec::new()));
             }
             cx::read(Dep::DiffTree(sid.to_owned()));
@@ -234,6 +238,11 @@ pub(crate) fn retry_impl(s: &mut App, id: &str) {
     s.ensure_session_review(id);
 }
 
+fn check_ctx(ctx: &HostCtx<'_>, what: &str) -> JsResult<()> {
+    let vmx = super::super::runtime::vm::vmx_of(ctx);
+    super::super::services::require_active_server(vmx.as_ref().and_then(|v| v.half.server.as_deref()), what)
+}
+
 fn read_dep<R>(dep: Dep, what: &str, f: impl FnOnce(&App) -> R) -> JsResult<R> {
     cx::read(dep);
     with_app(what, |app| Ok(f(app)))
@@ -251,6 +260,7 @@ fn doc_get<R>(
     let id = sid.to_owned();
     let what = format!("DiffDocument.{name}");
     method(ctx, obj, name, move |ctx, _| {
+        check_ctx(ctx, &what)?;
         let val = read_dep(dep(id.clone()), &what, |app| read(app, &id))?;
         Ok(encode(ctx, val))
     });
@@ -281,6 +291,7 @@ fn document(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, sid: &str) -> JsResult<Val> {
 
     let id = sid.to_owned();
     method(ctx, obj, "Focus", move |ctx, args| {
+        check_ctx(ctx, "DiffDocument.Focus")?;
         let path = arg_str(ctx, args, 0)?;
         let id = id.clone();
         defer_review_action("DiffDocument.Focus", move |s, tx| {
@@ -291,6 +302,7 @@ fn document(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, sid: &str) -> JsResult<Val> {
 
     let id = sid.to_owned();
     method(ctx, obj, "SetSource", move |ctx, args| {
+        check_ctx(ctx, "DiffDocument.SetSource")?;
         let source = arg_str(ctx, args, 0)?;
         let _message = arg_opt_str(ctx, args, 1)?;
         let mode = ChangeMode::parse(&source).ok_or_else(|| {
@@ -305,7 +317,8 @@ fn document(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, sid: &str) -> JsResult<Val> {
     });
 
     let id = sid.to_owned();
-    method(ctx, obj, "Retry", move |_, _| {
+    method(ctx, obj, "Retry", move |ctx, _| {
+        check_ctx(ctx, "DiffDocument.Retry")?;
         let id = id.clone();
         defer_review_action("DiffDocument.Retry", move |s, _| {
             crate::files::split::diff_retry(s, &id);
@@ -315,6 +328,7 @@ fn document(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, sid: &str) -> JsResult<Val> {
 
     let id = sid.to_owned();
     method(ctx, obj, "Tree", move |ctx, _| {
+        check_ctx(ctx, "DiffDocument.Tree")?;
         Ok(super::tree::make_model(ctx, super::tree::TreeKind::Diff { sid: id.clone() }, None))
     });
 

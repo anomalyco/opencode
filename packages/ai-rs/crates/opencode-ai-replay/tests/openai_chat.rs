@@ -272,18 +272,41 @@ async fn passes_unknown_native_options_and_applies_http_body_overlay() {
 
 #[tokio::test]
 async fn text_rejects_non_stop_finish_with_incomplete_and_partial_and_runs_middleware() {
-    let transport = CassetteTransport::load(
-        "openai-compatible-chat/togetherai-streams-tool-call",
-        ReplayOptions::default(),
-    )
-    .unwrap();
+    use std::collections::BTreeMap;
+
+    use bytes::Bytes;
+    use futures_util::future::BoxFuture;
+    use opencode_ai::{HttpRequest, HttpResponse, Transport, TransportError};
+
+    struct LengthTransport;
+    impl Transport for LengthTransport {
+        fn send(&self, _req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
+            Box::pin(async {
+                let sse = concat!(
+                    "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"partial\"},\"finish_reason\":null}]}\n\n",
+                    "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\n",
+                    "data: [DONE]\n\n",
+                );
+                let mut headers = BTreeMap::new();
+                headers.insert("content-type".into(), "text/event-stream".into());
+                Ok(HttpResponse {
+                    status: 200,
+                    headers,
+                    body: Box::pin(futures_util::stream::iter([Ok(Bytes::from_static(
+                        sse.as_bytes(),
+                    ))])),
+                })
+            })
+        }
+    }
+
     let client_hits = Arc::new(AtomicUsize::new(0));
     let call_hits = Arc::new(AtomicUsize::new(0));
     let c1 = client_hits.clone();
     let c2 = call_hits.clone();
 
     let client = Client::builder()
-        .transport(Arc::new(transport.clone()))
+        .transport(Arc::new(LengthTransport))
         .middleware(middleware_fn(move |req, next| {
             let c1 = c1.clone();
             async move {
@@ -299,11 +322,8 @@ async fn text_rejects_non_stop_finish_with_incomplete_and_partial_and_runs_middl
             .api_key("fixture")
             .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
 
-    let req = Request::prompt(model, "Call get_weather with city exactly Paris.")
-        .system("Call tools exactly as requested.")
-        .tools([weather_tool()])
-        .tool_choice(ToolChoice::tool("get_weather"))
-        .max_tokens(80)
+    let req = Request::prompt(model, "Write a long story.")
+        .max_tokens(10)
         .temperature(0.0);
 
     let opts = RunOptions::new().middleware(middleware_fn(move |req, next| {
@@ -318,10 +338,9 @@ async fn text_rejects_non_stop_finish_with_incomplete_and_partial_and_runs_middl
     assert_eq!(client_hits.load(Ordering::SeqCst), 1);
     assert_eq!(call_hits.load(Ordering::SeqCst), 1);
     assert!(
-        matches!(err.reason(), AiErrorReason::Incomplete { finish, .. } if finish.reason == FinishReason::ToolCalls)
+        matches!(err.reason(), AiErrorReason::Incomplete { finish, .. } if finish.reason == FinishReason::Length)
     );
     assert!(err.partial().is_some());
-    transport.assert_exhausted();
 }
 
 #[tokio::test]
@@ -433,6 +452,65 @@ fn system_updates_capability_emits_standalone_system_message() {
             { "role": "system", "content": "New instructions." },
             { "role": "assistant", "content": "After.", "reasoning_content": "" }
         ])
+    );
+}
+
+fn devstral() -> opencode_ai::Model {
+    openai_compatible::OpenAiCompatible::with_id("llama", "http://127.0.0.1:8080/v1")
+        .api_key("test")
+        .model("devstral-small-2")
+}
+
+#[test]
+fn bridges_a_system_update_sent_as_a_user_message_after_a_tool_result() {
+    let prepared =
+        Client::default()
+            .compile_request(&Request::messages(
+                devstral(),
+                vec![
+                    Message::user("Edit AGENTS.md."),
+                    Message::assistant_parts(vec![AssistantContentPart::ToolCall(
+                        ToolCallPart::new("call_edit", "edit", json!({})),
+                    )]),
+                    Message::tool_results(vec![ToolResultPart::new(
+                        "call_edit",
+                        "edit",
+                        ToolResultValue::text("ok"),
+                    )]),
+                    Message::system("Instructions updated."),
+                ],
+            ))
+            .unwrap();
+    let roles: Vec<_> = prepared.body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| message["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(roles, ["user", "assistant", "tool", "assistant", "user"]);
+    assert_eq!(
+        prepared.body["messages"][3],
+        json!({ "role": "assistant", "content": "Done." })
+    );
+}
+
+#[test]
+fn merges_consecutive_user_messages_when_the_template_needs_alternating_roles() {
+    let prepared = Client::default()
+        .compile_request(&Request::messages(
+            devstral(),
+            vec![
+                Message::user("Before."),
+                Message::assistant_parts(vec![AssistantContentPart::Reasoning(
+                    opencode_ai::ReasoningPart::new("hidden"),
+                )]),
+                Message::user("Retry."),
+            ],
+        ))
+        .unwrap();
+    assert_eq!(
+        prepared.body["messages"],
+        json!([{ "role": "user", "content": "Before.\nRetry." }])
     );
 }
 

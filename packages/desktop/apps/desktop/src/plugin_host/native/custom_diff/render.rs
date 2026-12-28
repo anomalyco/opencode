@@ -52,7 +52,14 @@ pub(crate) fn render_impl(app: &App, pal: &crate::palette::Pal, args: crate::fil
         app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             flush_pending_impl(s);
-            if let Some(e) = s.kernel.slots.get_mut(&CUSTOM_DIFFS).entries.get_mut(&id) && e.plugin == owner {
+            let should_sync = s
+                .kernel
+                .slots
+                .untracked(&CUSTOM_DIFFS)
+                .entries
+                .get(&id)
+                .is_some_and(|e| e.plugin == owner && e.applied_props.as_ref() != Some(&wanted));
+            if should_sync && let Some(e) = s.kernel.slots.get_mut(&CUSTOM_DIFFS).entries.get_mut(&id) {
                 let mut mutated = false;
                 if let Some(mode) = mode_prop && e.diffs.mode() != mode { e.diffs.set_mode(mode); mutated = true; }
                 if let Some(expand) = expand_prop && e.diffs.expand_mode() != expand { e.diffs.set_expand_mode(expand); mutated = true; }

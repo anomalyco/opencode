@@ -3,6 +3,7 @@
 //! then the app's own (those with a `/name`), filtered by the draft's first word.
 //! Picking an app command runs it at once; a server command fills in `/name `.
 
+mod view;
 mod wire;
 
 use std::cell::{Cell, RefCell};
@@ -14,15 +15,13 @@ use opencode_kit::client::Server;
 use opencode_kit::integration::location_query;
 use opencode_kit::servers::ServerKey;
 use rune::machine::{Attempt, Seq};
-use rune::{Chord, Cx, El, Mark, MarkRange, TextEdit, Tx, Waker};
-use session_view::palette::Pal;
+use rune::{Chord, Mark, MarkRange, TextEdit, Tx, Waker};
 
-use crate::suggestions::machine::Popover;
-use crate::suggestions::popover::{PopoverRow, PopoverSpec, boundary, popup, suggest_search};
-use crate::suggestions::{Suggest, SuggestionsHost};
+use crate::suggestions::Suggest;
 
-use wire::{SlotKey, SlotKeyRef};
+pub use view::commands_view;
 pub use wire::commands;
+use wire::{SlotKey, SlotKeyRef};
 
 /// Hard LRU cap on cached `(ServerKey, directory)` `/api/command` slots (preserving active location).
 const MAX_SLASH_LOCATIONS: usize = 32;
@@ -37,7 +36,7 @@ pub struct Command {
 /// (`use-session-commands.tsx:445-500`), Open file (`:515-522`), the terminal plugin after it
 /// (`gui-plugins/src/terminal/renderer.tsx:90`), MCPs (`:655-664`), then the composer's
 /// (`composer/commands.tsx:109-162`) and BTW (`gui-plugins/src/btw/renderer.tsx:47`).
-const ORDER: [&str; 19] = ["new", "undo", "redo", "compact", "fork", "export", "cd", "open", "terminal", "mcp", "model", "fast", "speed", "connect", "secret", "reload", "agent", "btw", "feedback"];
+const ORDER: [&str; 18] = ["new", "undo", "redo", "compact", "fork", "export", "cd", "open", "terminal", "mcp", "model", "fast", "speed", "connect", "reload", "agent", "btw", "feedback"];
 
 /// One app or plugin `/` command offered alongside the server's commands.
 #[derive(Clone, Debug, PartialEq)]
@@ -56,7 +55,7 @@ pub struct BuiltinSlashCommand {
 }
 
 /// One row of the popover: a server command, or an app command (`builtin`, its id).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Item {
     /// The row's id: the server command's name, or `builtin.<id>`.
     pub id: String,
@@ -69,6 +68,17 @@ pub struct Item {
     pub builtin: Option<&'static str>,
     /// An app command whose `/name` takes words (`slash.arguments`): picking it types `/name `.
     pub args: bool,
+    /// Precomputed `command-<id>`, `/<name>`, and localized keycaps (populated by `ensure_projection`).
+    row_key: String,
+    label: String,
+    keycaps: Vec<String>,
+}
+
+impl PartialEq for Item {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.id, &self.name, &self.title, &self.description, &self.keys, self.builtin, self.args)
+            == (&other.id, &other.name, &other.title, &other.description, &other.keys, other.builtin, other.args)
+    }
 }
 
 /// Per-`(ServerKey, directory)` fetch state for `GET /api/command?location[directory]=…`
@@ -206,6 +216,24 @@ struct SlotEntry { state: SlotState, last_used: Cell<u64> }
 fn next_tick(clock: &Cell<u64>) -> u64 { let n = clock.get().wrapping_add(1); clock.set(n); n }
 fn touch_slot(clock: &Cell<u64>, entry: &SlotEntry) { entry.last_used.set(next_tick(clock)); }
 
+#[cfg(target_arch = "wasm32")]
+thread_local! { static UNICODE_REQUESTER: Cell<Option<fn()>> = const { Cell::new(None) }; }
+
+/// Registers the host callback invoked when a non-empty `/` query needs deferred Unicode folding.
+#[cfg(target_arch = "wasm32")]
+pub fn register_unicode_requester(request: fn()) { UNICODE_REQUESTER.with(|c| c.set(Some(request))); }
+
+struct Projection {
+    stamp: u64,
+    locale: &'static str,
+    overrides: u64,
+    #[cfg(target_arch = "wasm32")] unicode_ready: bool,
+    #[cfg(target_arch = "wasm32")] non_ascii: bool,
+    list: Rc<[Item]>,
+    arena: opencode_search::SearchArena,
+    last_query: Option<(String, Rc<[usize]>)>,
+}
+
 #[derive(Default)]
 pub struct Slash {
     /// Offline/fixture commands used when no live server is connected.
@@ -217,7 +245,7 @@ pub struct Slash {
     popover: PopoverState,
     fetch: AsyncLatest<(ServerKey, String, Attempt, Option<Vec<Command>>)>,
     fetch_gate: Cell<FetchGate>,
-    projection: RefCell<Option<(u64, Rc<[Item]>, opencode_search::SearchArena)>>,
+    projection: RefCell<Option<Projection>>,
 }
 
 /// The server command list for a consumer sharing the composer's prefetch.
@@ -331,10 +359,17 @@ impl Slash {
         for (k, e) in &self.slots {
             total = total.saturating_add(k.1.capacity()).saturating_add(wire::commands_bytes(e.state.commands(), e.state.commands_cap()));
         }
-        if let Ok(proj) = self.projection.try_borrow()
-            && let Some((_, list, arena)) = proj.as_ref()
+        if let Ok(guard) = self.projection.try_borrow()
+            && let Some(proj) = guard.as_ref()
         {
-            total = total.saturating_add(wire::projection_bytes(list, arena));
+            total = total.saturating_add(wire::projection_bytes(&proj.list, &proj.arena));
+            for item in &*proj.list {
+                let caps_bytes = item.keycaps.iter().fold(item.keycaps.capacity().saturating_mul(size_of::<String>()), |acc, cap| acc.saturating_add(cap.capacity()));
+                total = total.saturating_add(item.row_key.capacity()).saturating_add(item.label.capacity()).saturating_add(caps_bytes);
+            }
+            if let Some((query, ids)) = &proj.last_query {
+                total = total.saturating_add(query.capacity()).saturating_add(ids.len().saturating_mul(size_of::<usize>()));
+            }
         }
         total
     }
@@ -432,6 +467,9 @@ pub fn slash_list(host: &dyn SlashHost) -> Vec<Item> {
         keys: Vec::new(),
         builtin: None,
         args: false,
+        row_key: String::new(),
+        label: String::new(),
+        keycaps: Vec::new(),
     });
     let mut own: Vec<Item> = host
         .builtin_slash_commands()
@@ -444,6 +482,9 @@ pub fn slash_list(host: &dyn SlashHost) -> Vec<Item> {
             keys: c.keys,
             builtin: Some(c.id),
             args: c.args,
+            row_key: String::new(),
+            label: String::new(),
+            keycaps: Vec::new(),
         })
         .collect();
     own.sort_by_key(|c| ORDER.iter().position(|n| *n == c.name).unwrap_or(ORDER.len()));
@@ -452,23 +493,47 @@ pub fn slash_list(host: &dyn SlashHost) -> Vec<Item> {
 
 fn ensure_projection(host: &dyn SlashHost) {
     let stamp = host.builtin_slash_stamp();
-    if stamp != 0 && host.slash().projection.borrow().as_ref().is_some_and(|(last, _, _)| *last == stamp) {
+    let locale = opencode_i18n::locale().id();
+    let overrides = opencode_ui::keymap::overrides::version();
+    #[cfg(target_arch = "wasm32")]
+    let unicode_ready = opencode_search::has_unicode_ops();
+    if stamp != 0 && host.slash().projection.borrow().as_ref().is_some_and(|p| {
+        #[cfg(target_arch = "wasm32")]
+        if p.unicode_ready != unicode_ready { return false; }
+        p.stamp == stamp && p.locale == locale && p.overrides == overrides
+    }) {
         return;
     }
-    let list = slash_list(host);
+    let mut list = slash_list(host);
     let mut cache = host.slash().projection.borrow_mut();
-    if stamp == 0 && cache.as_ref().is_some_and(|(_, last, _)| last.as_ref() == list.as_slice()) {
+    if stamp == 0 && cache.as_ref().is_some_and(|p| {
+        #[cfg(target_arch = "wasm32")]
+        if p.unicode_ready != unicode_ready { return false; }
+        p.locale == locale && p.list.as_ref() == list.as_slice()
+    }) {
         return;
     }
     // Each key on its own row (`2 * i` the name, `2 * i + 1` the title), so a fuzzy match never
     // runs from one into the other (`co` isn't in "mcp" then "Toggle MCPs"), and a command
     // ranks by its better key, as fuzzysort's `keys` do.
     let mut arena = opencode_search::SearchArena::default();
-    for row in &list {
+    #[cfg(target_arch = "wasm32")]
+    let mut non_ascii = false;
+    for row in &mut list {
+        row.row_key = format!("command-{}", row.id);
+        row.label = format!("/{}", row.name);
+        row.keycaps = opencode_ui::keymap::sequence::caps(&row.keys);
+        #[cfg(target_arch = "wasm32")]
+        if !non_ascii { non_ascii = !row.name.is_ascii() || !row.title.is_ascii(); }
         arena.push(&row.name);
         arena.push(&row.title);
     }
-    *cache = Some((stamp, Rc::from(list), arena));
+    *cache = Some(Projection {
+        stamp, locale, overrides,
+        #[cfg(target_arch = "wasm32")] unicode_ready,
+        #[cfg(target_arch = "wasm32")] non_ascii,
+        list: Rc::from(list), arena, last_query: None,
+    });
 }
 
 fn matched_indices(query: &str, list: &[Item], arena: &opencode_search::SearchArena) -> Vec<usize> {
@@ -481,6 +546,33 @@ fn matched_indices(query: &str, list: &[Item], arena: &opencode_search::SearchAr
         .collect()
 }
 
+pub(super) type ProjectionMatches = (Rc<[Item]>, Option<Rc<[usize]>>);
+
+/// Returns the shared command projection and, when `query` is non-empty, its cached ranked match
+/// indices (`None` means every entry in `list` matches in order).
+pub(super) fn resolve_matches(host: &dyn SlashHost, query: &str) -> Option<ProjectionMatches> {
+    ensure_projection(host);
+    let mut cache = host.slash().projection.borrow_mut();
+    let proj = cache.as_mut()?;
+    if query.is_empty() {
+        return Some((Rc::clone(&proj.list), None));
+    }
+    if proj.last_query.as_ref().is_none_or(|(q, _)| q != query) {
+        let indices = Rc::<[usize]>::from(matched_indices(query, &proj.list, &proj.arena));
+        proj.last_query = Some((query.to_owned(), indices));
+    }
+    #[cfg(target_arch = "wasm32")]
+    let trimmed = query.trim();
+    #[cfg(target_arch = "wasm32")]
+    let need_unicode = !proj.unicode_ready && !trimmed.is_empty() && (proj.non_ascii || !trimmed.is_ascii());
+    let indices = proj.last_query.as_ref().map(|(_, ids)| Rc::clone(ids));
+    let out = (Rc::clone(&proj.list), indices);
+    drop(cache);
+    #[cfg(target_arch = "wasm32")]
+    if need_unicode && let Some(request) = UNICODE_REQUESTER.with(Cell::get) { request(); }
+    Some(out)
+}
+
 /// Cached full `/` command list shared via `Rc<[Item]>`, reusing `Slash::projection` while
 /// `SlashHost::builtin_slash_stamp` and server commands stay unchanged.
 pub fn slash_list_shared(host: &dyn SlashHost) -> Rc<[Item]> {
@@ -489,7 +581,7 @@ pub fn slash_list_shared(host: &dyn SlashHost) -> Rc<[Item]> {
         .projection
         .borrow()
         .as_ref()
-        .map_or_else(|| Rc::<[Item]>::from([]), |(_, list, _)| Rc::clone(list))
+        .map_or_else(|| Rc::<[Item]>::from([]), |p| Rc::clone(&p.list))
 }
 
 /// The commands the query finds by name or title, best first, as Desktop's `commandList`
@@ -499,13 +591,11 @@ pub fn slash_items(host: &dyn SlashHost) -> Vec<Item> {
     let Some(query) = host.slash_suggest().state.commands().map(|l| l.query.as_str()) else {
         return Vec::new();
     };
-    ensure_projection(host);
-    let cache = host.slash().projection.borrow();
-    let Some((_, list, arena)) = cache.as_ref() else { return Vec::new() };
-    if query.is_empty() {
-        return list.to_vec();
+    let Some((list, indices)) = resolve_matches(host, query) else { return Vec::new() };
+    match indices {
+        None => list.to_vec(),
+        Some(ids) => ids.iter().map(|&i| list[i].clone()).collect(),
     }
-    matched_indices(query, list, arena).into_iter().map(|i| list[i].clone()).collect()
 }
 
 /// Matching `/` command row IDs for the active query without cloning full `Item` metadata.
@@ -513,13 +603,11 @@ pub fn slash_item_ids(host: &dyn SlashHost) -> Vec<String> {
     let Some(query) = host.slash_suggest().state.commands().map(|l| l.query.as_str()) else {
         return Vec::new();
     };
-    ensure_projection(host);
-    let cache = host.slash().projection.borrow();
-    let Some((_, list, arena)) = cache.as_ref() else { return Vec::new() };
-    if query.is_empty() {
-        return list.iter().map(|c| c.id.clone()).collect();
+    let Some((list, indices)) = resolve_matches(host, query) else { return Vec::new() };
+    match indices {
+        None => list.iter().map(|c| c.id.clone()).collect(),
+        Some(ids) => ids.iter().map(|&i| list[i].id.clone()).collect(),
     }
-    matched_indices(query, list, arena).into_iter().map(|i| list[i].id.clone()).collect()
 }
 
 pub fn slash_active(host: &dyn SlashHost) -> Option<String> {
@@ -705,54 +793,4 @@ pub fn slash_command(host: &dyn SlashHost, text: &str) -> Option<(String, String
         .iter()
         .any(|c| c.name == name)
         .then(|| (name.to_owned(), args.to_owned()))
-}
-
-fn prepare_commands_view(host: &dyn SlashHost, width: f32, boundary: Option<f32>) -> Option<(PopoverSpec, Vec<PopoverRow>, Option<String>, bool)> {
-    let query = host.slash_suggest().state.commands()?.query.as_str();
-    ensure_projection(host);
-    let active = slash_active(host);
-    let to_row = |c: &Item| PopoverRow {
-        id: c.id.clone(),
-        key: format!("command-{}", c.id),
-        label: format!("/{}", c.name),
-        lead: None,
-        description: c.description.clone(),
-        keycaps: opencode_ui::keymap::sequence::caps(&c.keys),
-    };
-    let rows = {
-        let cache = host.slash().projection.borrow();
-        let Some((_, list, arena)) = cache.as_ref() else { return None };
-        if query.is_empty() {
-            list.iter().map(to_row).collect()
-        } else {
-            matched_indices(query, list, arena).into_iter().map(|i| to_row(&list[i])).collect()
-        }
-    };
-    let label = opencode_i18n::t!("ui.promptInput.commands");
-    let has_search = matches!(host.slash_suggest().state, Popover::CommandMenu(_));
-    let spec = PopoverSpec {
-        key: "commands",
-        label,
-        empty: opencode_i18n::t!("ui.promptInput.noMatchingItems"),
-        width,
-        boundary,
-        search: None,
-    };
-    Some((spec, rows, active, has_search))
-}
-
-/// The `/` popover over the composer: each command's `/name`, its description, and its keys
-/// in words at the end (`editor.tsx:1400-1402`: `keybind.join("+")`, muted).
-pub fn commands_view<H: SlashHost + SuggestionsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Option<El> {
-    s.slash_suggest().state.commands()?;
-    let width = cx
-        .layout_with("composer", |r| if r[2].is_finite() && r[2] > 0.0 { r[2].round().to_bits() } else { 0 })
-        .map_or(0.0, f32::from_bits);
-    let (mut spec, rows, active, has_search) = prepare_commands_view(s, width, boundary(cx))?;
-    // The commands menu searches in a field of its own, its placeholder the slash (`editor.tsx:201-211`).
-    if has_search {
-        let active_key = active.as_deref().and_then(|id| rows.iter().find(|r| r.id == id).map(|r| r.key.clone()));
-        spec.search = Some(suggest_search::<H>(p, &s.slash_suggest().search, spec.label, "/", active_key.as_deref()));
-    }
-    Some(popup::<H>(p, spec, rows, active.as_deref()))
 }

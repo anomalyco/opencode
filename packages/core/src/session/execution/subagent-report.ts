@@ -3,10 +3,9 @@ export * as SubagentReport from "./subagent-report.js"
 import { Automation } from "@opencode/schema/automation"
 import { CodeModeAgents } from "../../codemode/agents.js"
 import { Cause, Effect, Result } from "effect"
-import { Flag } from "../../flag.js"
-import type { Instance } from "../../instance/service.js"
 import type { Job } from "../../job.js"
 import { SessionBackground } from "../background.js"
+import { NotFoundError } from "../error.js"
 import { SessionInbox } from "../inbox.js"
 import { SessionMessage } from "../message.js"
 import type { SessionSchema } from "../schema.js"
@@ -21,17 +20,16 @@ export type Outcome =
 export type Period = {
   readonly startedSeq: number
   readonly boundGeneration?: number
-  readonly subagentJoin?: boolean
 }
 
 export type Deps = {
-  readonly store: Pick<
-    SessionStore.Interface,
-    "get" | "lastAssistantAfter" | "turnFinalAssistantsAfter" | "release"
-  >
+  readonly store: Pick<SessionStore.Interface, "get" | "turnFinalAssistantsAfter" | "release">
   readonly jobs: Job.Interface
   readonly inbox: Inbox
-  readonly wake: (sessionID: SessionSchema.ID) => Effect.Effect<void>
+  /** Starts the parent's drain if its doorbell rings; the report's admission already rang it. */
+  readonly poke: (sessionID: SessionSchema.ID) => Effect.Effect<void>
+  /** Rings the Session's durable doorbell for its own pending inbox work. */
+  readonly ring?: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   /** Sessions genuinely draining: owned and not stopping, excluding settlement windows. */
   readonly draining: Effect.Effect<ReadonlySet<SessionSchema.ID>>
   /** Non-stopping active executions, including their settlement window; defaults to draining. */
@@ -40,36 +38,9 @@ export type Deps = {
   readonly isActive: (sessionID: SessionSchema.ID) => Effect.Effect<boolean>
   /** Resolves once this process owns no active execution for the Session. */
   readonly awaitIdle?: (sessionID: SessionSchema.ID) => Effect.Effect<void>
-  /** Location-provided flag predicate; omitted in tests defaults to false. */
-  readonly subagentJoinEnabled?: (
-    session: SessionSchema.ID | SessionSchema.Info,
-    options?: { readonly requireLive?: boolean },
-  ) => Effect.Effect<boolean>
   /** Pending promotable inbox prompts in a Session's subtree; omitted in tests defaults to empty. */
   readonly pending?: (sessionID: SessionSchema.ID) => Effect.Effect<ReadonlyArray<SessionBackground.PendingInbox>>
 }
-
-/** Resolves the subagent_join flag through the Session's Location. */
-export const subagentJoinEnabledFor = (
-  store: Pick<SessionStore.Interface, "get">,
-  instances: Pick<Instance.Interface, "provide" | "live">,
-) =>
-  Effect.fnUntraced(function* (
-    sessionOrID: SessionSchema.ID | SessionSchema.Info,
-    options?: { readonly requireLive?: boolean },
-  ) {
-    const session = typeof sessionOrID === "string" ? yield* store.get(sessionOrID) : sessionOrID
-    if (!session) return false
-    if (options?.requireLive && instances.live) {
-      const live = yield* instances.live(session).pipe(Effect.catchDefect(() => Effect.succeed(false)))
-      if (!live) return false
-    }
-    return yield* Flag.Service.use((flags) => Effect.succeed(flags.current().subagent_join.enabled)).pipe(
-      instances.provide(session),
-      Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(false)),
-      Effect.catchDefect(() => Effect.succeed(false)),
-    )
-  })
 
 /**
  * The single isolated branch point for failed-turn holding: today only a succeeded turn holds
@@ -84,7 +55,8 @@ export type Inbox = {
     readonly id: SessionMessage.ID
     readonly sessionID: SessionSchema.ID
     readonly item: SessionInbox.Item
-  }) => Effect.Effect<unknown, SessionInbox.LifecycleConflict>
+    readonly wake?: boolean
+  }) => Effect.Effect<unknown, SessionInbox.LifecycleConflict | NotFoundError>
 }
 
 type SettleOutcome = Exclude<Outcome, { readonly type: "interrupted"; readonly reason: "shutdown" }>
@@ -100,16 +72,24 @@ type PostCommit =
   | { readonly type: "cleanup"; readonly notificationID: SessionMessage.ID }
   | { readonly type: "deliver"; readonly report: Job.SubagentOutboxReport }
 
+const buildReport = (
+  jobState: Job.SubagentReportState,
+  recovery: Extract<Job.Recovery, { kind: "subagent" }>,
+  resolved: { readonly status: Exclude<Job.Status, "running">; readonly body: string },
+): Job.SubagentOutboxReport => ({
+  notificationID: jobState.mode === "background" ? jobState.notificationID : SessionMessage.ID.create(),
+  recovery: { ...recovery, outstanding: [] },
+  status: resolved.status,
+  ...(resolved.status === "completed" ? { output: resolved.body } : { error: resolved.body }),
+  ...(jobState.mode === "background" ? { startedAt: jobState.startedAt } : {}),
+})
+
 export const make = (deps: Deps) => {
   const periods = new Map<SessionSchema.ID, Period>()
   const held = new Map<SessionSchema.ID, Held>()
   const finishing = new Set<SessionSchema.ID>()
   const pendingRechecks = new Set<SessionSchema.ID>()
   let settledVersion = 0
-  const joinEnabled = (
-    session: SessionSchema.ID | SessionSchema.Info,
-    options?: { readonly requireLive?: boolean },
-  ) => (deps.subagentJoinEnabled ? deps.subagentJoinEnabled(session, options) : Effect.succeed(false))
   const pendingFor = (sessionID: SessionSchema.ID) =>
     deps.pending ? deps.pending(sessionID) : Effect.succeed([] as ReadonlyArray<SessionBackground.PendingInbox>)
   const blockingFor = (sessionID: SessionSchema.ID) =>
@@ -124,11 +104,6 @@ export const make = (deps: Deps) => {
     periods.set(sessionID, period)
   }
 
-  const setJoin = (sessionID: SessionSchema.ID, subagentJoin: boolean) => {
-    const period = periods.get(sessionID)
-    if (period) periods.set(sessionID, { ...period, subagentJoin })
-  }
-
   const clear = (sessionID: SessionSchema.ID) => {
     periods.delete(sessionID)
     held.delete(sessionID)
@@ -139,25 +114,18 @@ export const make = (deps: Deps) => {
     outcome: SettleOutcome,
     startedSeq: number | undefined,
     mode: "background" | "none",
-    join: boolean,
   ): Effect.fn.Return<{ readonly status: Exclude<Job.Status, "running">; readonly body: string } | undefined> {
     if (outcome.type === "failed") return { status: "error", body: outcome.error.message }
     if (outcome.type === "interrupted") return { status: "cancelled", body: "Subagent cancelled" }
-    if (join) {
-      // A corrupt message row must not abort the release or skip the outbox row.
-      const assistants = yield* deps.store.turnFinalAssistantsAfter({ sessionID, afterSeq: startedSeq }).pipe(Effect.result)
-      if (Result.isFailure(assistants)) return { status: "error", body: assistants.failure.message }
-      if (assistants.success.length > 0) {
-        return { status: "completed", body: SubagentCompletion.texts(assistants.success) }
-      }
-      if (mode === "background") return { status: "completed", body: SubagentCompletion.NO_TEXT }
-      return undefined
-    }
     // A corrupt message row must not abort the release or skip the outbox row.
-    const assistant = yield* deps.store.lastAssistantAfter({ sessionID, afterSeq: startedSeq }).pipe(Effect.result)
-    if (Result.isFailure(assistant)) return { status: "error", body: assistant.failure.message }
-    if (assistant.success !== undefined) {
-      return { status: "completed", body: SubagentCompletion.text(assistant.success) }
+    const assistants = yield* deps.store
+      .turnFinalAssistantsAfter({ sessionID, afterSeq: startedSeq })
+      .pipe(Effect.result)
+    if (Result.isFailure(assistants)) return { status: "error", body: assistants.failure.message }
+    if (assistants.success.length > 0) {
+      // Without a start boundary (e.g. a cursorless row restored on restart), avoid replaying the whole session.
+      const selected = startedSeq === undefined ? assistants.success.slice(-1) : assistants.success
+      return { status: "completed", body: SubagentCompletion.texts(selected) }
     }
     // An empty wake or control-only period has no result to report unless a Job promised one.
     if (mode === "background") return { status: "completed", body: SubagentCompletion.NO_TEXT }
@@ -180,8 +148,7 @@ export const make = (deps: Deps) => {
 
   const deliverReport = Effect.fnUntraced(function* (
     report: Job.SubagentOutboxReport,
-    join: boolean,
-    wake: (sessionID: SessionSchema.ID) => Effect.Effect<void> = deps.wake,
+    options?: { readonly poke?: boolean },
   ) {
     const parentID = report.recovery.parentSessionID
     if (
@@ -212,11 +179,11 @@ export const make = (deps: Deps) => {
                 }),
                 delivery: "steer",
               },
+              wake: true,
             }),
         },
         deps.jobs,
         report,
-        { join },
       ).pipe(
         Effect.as(true),
         // Retain the outbox row: the conflict proves the notification ID is already
@@ -229,21 +196,29 @@ export const make = (deps: Deps) => {
             conflict,
           }).pipe(Effect.as(false)),
         ),
-        // The parent may be deleted in the microsecond after the read above, which surfaces as a
-        // foreign-key defect from admission. Treat a missing parent as acknowledged work.
+        // The parent may be deleted in the microsecond after the read above. Treat a missing parent
+        // as acknowledged work (catch both typed NotFoundError from admission and any residual defect).
+        Effect.catchTag("Session.NotFoundError", () =>
+          deps.jobs.completeBackground(report.notificationID).pipe(Effect.as(false)),
+        ),
         Effect.catchDefect((defect) =>
-          deps.store.get(parentID).pipe(
-            Effect.flatMap((parent) =>
-              parent === undefined
-                ? deps.jobs.completeBackground(report.notificationID).pipe(Effect.as(false))
-                : Effect.die(defect),
+          deps.store
+            .get(parentID)
+            .pipe(
+              Effect.flatMap((parent) =>
+                parent === undefined
+                  ? deps.jobs.completeBackground(report.notificationID).pipe(Effect.as(false))
+                  : Effect.die(defect),
+              ),
             ),
-          ),
         ),
       )
       if (!delivered) return
+      // Stateless: a stop that raced the admission silenced the doorbell, so this cannot revive the
+      // parent, busy or idle. A reverted parent's doorbell stays muted until the revert clears.
       const parent = yield* deps.store.get(parentID)
-      if (parent && !parent.revert && !(yield* hasInactiveWorkerAncestor(parentID))) yield* wake(parentID)
+      if (parent && !parent.revert && options?.poke !== false && !(yield* hasInactiveWorkerAncestor(parentID)))
+        yield* deps.poke(parentID)
     }).pipe(Effect.ensuring(unhold))
   })
 
@@ -253,7 +228,7 @@ export const make = (deps: Deps) => {
     options: {
       readonly outcome: "held" | "cancelled"
       readonly stopTree?: Effect.Effect<void>
-      readonly wake?: (sessionID: SessionSchema.ID) => Effect.Effect<void>
+      readonly poke?: boolean
     },
   ) {
     if (finishing.has(sessionID)) {
@@ -283,7 +258,7 @@ export const make = (deps: Deps) => {
       const resolved =
         options.outcome === "cancelled"
           ? ({ status: "cancelled" as const, body: "Subagent cancelled" } as const)
-          : yield* resolveBody(sessionID, record.outcome, record.startedSeq, jobState.mode, true)
+          : yield* resolveBody(sessionID, record.outcome, record.startedSeq, jobState.mode)
       if (!resolved) {
         held.delete(sessionID)
         if (jobState.mode === "background") yield* deps.jobs.completeBackground(jobState.notificationID)
@@ -299,33 +274,30 @@ export const make = (deps: Deps) => {
               agent: child.agent ?? "subagent",
               description: child.title ?? "Subagent",
             }
-      const report: Job.SubagentOutboxReport = {
-        notificationID: jobState.mode === "background" ? jobState.notificationID : SessionMessage.ID.create(),
-        recovery: { ...recovery, outstanding: [] },
-        status: resolved.status,
-        ...(resolved.status === "completed" ? { output: resolved.body } : { error: resolved.body }),
-        ...(jobState.mode === "background" ? { startedAt: jobState.startedAt } : {}),
-      }
+      const report = buildReport(jobState, recovery, resolved)
       yield* deps.jobs.recordSubagentReport(report)
       held.delete(sessionID)
-      yield* deliverReport(report, true, options.wake)
+      yield* deliverReport(report, options.poke === undefined ? undefined : { poke: options.poke })
     }).pipe(Effect.ensuring(Effect.sync(() => void finishing.delete(sessionID))))
   })
 
   const finishHeld = Effect.fnUntraced(function* (
     sessionID: SessionSchema.ID,
     record: Held,
-    wake?: (sessionID: SessionSchema.ID) => Effect.Effect<void>,
+    options?: { readonly poke?: boolean },
   ) {
-    yield* settleHeldReport(sessionID, record, { outcome: "held", ...(wake ? { wake } : {}) })
+    yield* settleHeldReport(sessionID, record, {
+      outcome: "held",
+      ...(options?.poke === undefined ? {} : { poke: options.poke }),
+    })
   })
 
   const recheck: (
     sessionID: SessionSchema.ID,
-    wakeOverride?: (sessionID: SessionSchema.ID) => Effect.Effect<void>,
+    options?: { readonly restart?: boolean; readonly poke?: () => boolean },
   ) => Effect.Effect<void> = Effect.fnUntraced(function* (
     sessionID: SessionSchema.ID,
-    wakeOverride?: (sessionID: SessionSchema.ID) => Effect.Effect<void>,
+    options?: { readonly restart?: boolean; readonly poke?: () => boolean },
   ) {
     const record = held.get(sessionID)
     if (!record || CodeModeAgents.isStopping(sessionID)) return
@@ -336,7 +308,7 @@ export const make = (deps: Deps) => {
         Effect.andThen(
           Effect.suspend(() => {
             pendingRechecks.delete(sessionID)
-            return recheck(sessionID, wakeOverride)
+            return recheck(sessionID, options)
           }),
         ),
         Effect.catchCause((cause) =>
@@ -351,16 +323,18 @@ export const make = (deps: Deps) => {
       )
       return
     }
-    if (wakeOverride) {
-      const pending = yield* pendingFor(sessionID)
-      if (pending.some((item) => item.sessionID === sessionID)) {
-        yield* wakeOverride(sessionID)
-        return
-      }
+    const poke = options?.poke ? options.poke() : true
+    const pending = yield* pendingFor(sessionID)
+    if (options?.restart === true && pending.length > 0) {
+      const own = pending.filter((item) => item.sessionID === sessionID)
+      if (own.length === 0) return
+      if (deps.ring) yield* deps.ring(sessionID)
+      if (poke) yield* deps.poke(sessionID)
+      return
     }
     const blocking = yield* blockingFor(sessionID)
     if (blocking.length > 0) return
-    yield* finishHeld(sessionID, record, wakeOverride)
+    yield* finishHeld(sessionID, record, { poke })
   })
 
   const recheckAll = Effect.fn("SubagentReport.recheckAll")(function* () {
@@ -408,39 +382,14 @@ export const make = (deps: Deps) => {
     const period = periods.get(sessionID)
     periods.delete(sessionID)
     const priorHeld = held.get(sessionID)
-    const observedJoin = priorHeld === undefined ? period?.subagentJoin : undefined
-    // With subagent_join observed off during the drain, mark the Job settling before reading the
-    // Session or touching its Location, matching the flag-off path exactly.
-    const flagOffAtDrain = observedJoin === false
-    const earlyJobState = flagOffAtDrain
-      ? yield* deps.jobs.prepareSubagentReport(sessionID, period?.boundGeneration)
-      : undefined
     const initial = yield* deps.store.get(sessionID)
     const marker = initial ? CodeModeAgents.sessionMarker(sessionID, initial.metadata) : undefined
-    const liveJob = flagOffAtDrain ? false : (yield* deps.jobs.get(sessionID))?.status === "running"
+    const liveJob = (yield* deps.jobs.get(sessionID))?.status === "running"
     const reportEligible =
-      initial?.parentID !== undefined &&
-      !Automation.isRunSession(sessionID) &&
-      (marker === undefined || liveJob)
-    // joinEnabled acquires the Session's Location instance; root sessions, non-reporting
-    // children, and failed turns whose Location is not already live skip it so a stuck
-    // Location cannot deadlock settlement.
-    const join =
-      priorHeld !== undefined
-        ? yield* joinEnabled(initial ?? sessionID)
-        : observedJoin !== undefined
-          ? observedJoin
-          : reportEligible && initial
-            ? shouldHoldOutcome(outcome)
-              ? yield* joinEnabled(initial)
-              : outcome.type === "failed"
-                ? yield* joinEnabled(initial, { requireLive: true })
-                : false
-            : false
+      initial?.parentID !== undefined && !Automation.isRunSession(sessionID) && (marker === undefined || liveJob)
     const savedAfterSeq =
-      join && priorHeld === undefined ? yield* deps.jobs.subagentAfterSeq(sessionID) : undefined
-    const holdEligible = join && shouldHoldOutcome(outcome) && reportEligible
-    if (holdEligible) {
+      priorHeld === undefined && reportEligible ? yield* deps.jobs.subagentAfterSeq(sessionID) : undefined
+    if (shouldHoldOutcome(outcome) && reportEligible) {
       const startedSeq = priorHeld ? priorHeld.startedSeq : (savedAfterSeq ?? period?.startedSeq)
       const boundGeneration = period?.boundGeneration ?? priorHeld?.boundGeneration
       let provisioned = false
@@ -487,7 +436,7 @@ export const make = (deps: Deps) => {
       if (heldNow) {
         return {
           mode: liveJob ? ("background" as const) : ("none" as const),
-          commit: () => deps.store.release(sessionID, period?.startedSeq),
+          commit: () => deps.store.release(sessionID),
           deliver: Effect.void,
         }
       }
@@ -495,26 +444,18 @@ export const make = (deps: Deps) => {
     const cursor = priorHeld ? priorHeld.startedSeq : (savedAfterSeq ?? period?.startedSeq)
     const boundGeneration = period?.boundGeneration ?? priorHeld?.boundGeneration
     if (priorHeld) held.delete(sessionID)
-    const jobState = earlyJobState ?? (yield* deps.jobs.prepareSubagentReport(sessionID, boundGeneration))
+    const jobState = yield* deps.jobs.prepareSubagentReport(sessionID, boundGeneration)
     // An automation run's child or a Code Mode agent() child finishes quietly; only a follow-up the parent sent through a Job reports back.
     if (
-      (!initial?.parentID ||
-        Automation.isRunSession(sessionID) ||
-        marker !== undefined) &&
+      (!initial?.parentID || Automation.isRunSession(sessionID) || marker !== undefined) &&
       jobState.mode === "none"
     ) {
       return {
         mode: jobState.mode,
-        commit: () => deps.store.release(sessionID, period?.startedSeq),
+        commit: () => deps.store.release(sessionID),
         deliver: Effect.void,
       }
     }
-    // Under subagent_join the report lists nothing: never build or store an outstanding list.
-    const running =
-      !join && initial?.parentID
-        ? yield* SessionBackground.outstanding(deps.jobs, deps.store, sessionID, yield* deps.draining)
-        : []
-
     const box: { postCommit: PostCommit } = { postCommit: { type: "none" } }
 
     // Runs inside Bus.publish's BEGIN IMMEDIATE transaction: pure flat db.* + Clock only.
@@ -522,7 +463,7 @@ export const make = (deps: Deps) => {
     const commit = () =>
       Effect.gen(function* () {
         box.postCommit = { type: "none" }
-        yield* deps.store.release(sessionID, period?.startedSeq)
+        yield* deps.store.release(sessionID)
         const child = yield* deps.store.get(sessionID)
         const parent = child?.parentID ? yield* deps.store.get(child.parentID) : undefined
         if (
@@ -537,7 +478,7 @@ export const make = (deps: Deps) => {
           }
           return
         }
-        const resolved = yield* resolveBody(sessionID, outcome, cursor, jobState.mode, join)
+        const resolved = yield* resolveBody(sessionID, outcome, cursor, jobState.mode)
         if (!resolved) return
         const recovery =
           jobState.mode === "background"
@@ -549,13 +490,7 @@ export const make = (deps: Deps) => {
                 agent: child.agent ?? "subagent",
                 description: child.title ?? "Subagent",
               }
-        const report: Job.SubagentOutboxReport = {
-          notificationID: jobState.mode === "background" ? jobState.notificationID : SessionMessage.ID.create(),
-          recovery: { ...recovery, outstanding: running },
-          status: resolved.status,
-          ...(resolved.status === "completed" ? { output: resolved.body } : { error: resolved.body }),
-          ...(jobState.mode === "background" ? { startedAt: jobState.startedAt } : {}),
-        }
+        const report = buildReport(jobState, recovery, resolved)
         yield* deps.jobs.recordSubagentReport(report)
         box.postCommit = { type: "deliver", report }
       })
@@ -565,12 +500,12 @@ export const make = (deps: Deps) => {
         const current = box.postCommit
         if (current.type === "none") return Effect.void
         if (current.type === "cleanup") return deps.jobs.completeBackground(current.notificationID)
-        return deliverReport(current.report, join)
+        return deliverReport(current.report)
       }),
     )
 
     return { mode: jobState.mode, commit, deliver }
   })
 
-  return { started, setJoin, clear, prepare, recheck, recheckAll, restoreHeld, cancelIdle }
+  return { started, clear, prepare, recheck, recheckAll, restoreHeld, cancelIdle }
 }

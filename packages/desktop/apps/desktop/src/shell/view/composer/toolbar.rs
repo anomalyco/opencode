@@ -51,36 +51,6 @@ thread_local! {
     static PENDING_META: RefCell<Option<PendingToolbarMeta>> = const { RefCell::new(None) };
 }
 
-/// Caches whether `catalog.models` contains any duplicate `provider:id` keys (including colon
-/// collisions like `("a:b", "c")` vs `("a", "b:c")`) per `(Tracked::id, Tracked::version)` so
-/// `has_effort` uses O(log N) exact-pair lookup when keys are unique and preserves exact
-/// first-match linear scan semantics whenever duplicate keys exist.
-fn catalog_has_duplicate_keys(s: &App, models: &[opencode_kit::model::Model]) -> bool {
-    const CAP: usize = 4;
-    thread_local! {
-        static CACHE: RefCell<std::collections::VecDeque<(u64, u64, bool)>> =
-            const { RefCell::new(std::collections::VecDeque::new()) };
-    }
-    let cid = rune::Tracked::id(&s.composer_ext.pickers.catalog);
-    let ver = rune::Tracked::version(&s.composer_ext.pickers.catalog);
-    CACHE.with_borrow_mut(|entries| {
-        if let Some((_, _, has_dups)) = entries.iter().find(|(id, v, _)| *id == cid && *v == ver) {
-            return *has_dups;
-        }
-        let mut seen = rustc_hash::FxHashSet::with_capacity_and_hasher(models.len(), Default::default());
-        let has_dups = models.iter().any(|m| !seen.insert(m.key.as_ref()));
-        if let Some(pos) = entries.iter().position(|(id, _, _)| *id == cid) {
-            entries[pos] = (cid, ver, has_dups);
-        } else {
-            if entries.len() >= CAP {
-                entries.pop_front();
-            }
-            entries.push_back((cid, ver, has_dups));
-        }
-        has_dups
-    })
-}
-
 impl ToolbarModelMeta {
     fn resolve(s: &App) -> Self {
         let selected = s.selection();
@@ -92,13 +62,12 @@ impl ToolbarModelMeta {
             let catalog = &*s.composer_ext.pickers.catalog;
             let provider = selected.model.provider.as_str();
             let model_id = selected.model.id.as_str();
-            let has_dups = catalog_has_duplicate_keys(s, &catalog.models);
             super::super::header::plugins::with_colon_key(provider, model_id, |key| {
-                let by_key = catalog.models.find_key(key);
-                let exact_model = if has_dups {
-                    catalog.models.iter().find(|m| m.id() == model_id && m.provider() == provider)
-                } else {
-                    by_key.filter(|m| m.id() == model_id && m.provider() == provider)
+                let by_key = catalog.models.find_first_key(key);
+                let exact_model = match by_key {
+                    Some(m) if !provider.is_empty() && m.id() == model_id && m.provider() == provider => Some(m),
+                    None if !provider.is_empty() => None,
+                    _ => catalog.models.find_first_ref(provider, model_id),
                 };
                 let has_effort = exact_model.is_some_and(|m| !m.variants.is_empty());
                 let badge_stamp = (!model_id.is_empty())
@@ -141,11 +110,15 @@ impl ToolbarModelMeta {
             });
             let agent = self.show_agent.then(|| model::capitalize(&self.selected.agent));
             let model_name = s.composer_ext.pickers.model_name(model);
-            let provider = s.composer_ext.pickers.provider_label(model);
-            let model_w = if self.presets {
-                session_view::pickers::presets::view::trigger_label_w(s, |w| narrow::text_w(w, UI))
+            let provider = if self.presets {
+                None
             } else {
-                session_view::pickers::view::model_label_w(
+                opencode_pickers::presets::view::composer_provider(&s.composer_ext.pickers, model).map(str::to_owned)
+            };
+            let model_w = if self.presets {
+                opencode_pickers::presets::view::trigger_label_w(s, |w| narrow::text_w(w, UI))
+            } else {
+                opencode_pickers::view::model_label_w(
                     &s.diag.knobs,
                     model,
                     provider.as_deref(),
@@ -156,7 +129,7 @@ impl ToolbarModelMeta {
             let badge = resolve_badge(s, model, self.badge_stamp);
             let agent_w = agent.as_deref().map(|name| narrow::text_w(name, UI));
             let badge_w = badge.as_ref().map_or(0.0, |(b, _)| {
-                4.0 + 8.0 + narrow::text_w(b, session_view::pickers::view::TRIGGER_BADGE)
+                4.0 + 8.0 + narrow::text_w(b, opencode_pickers::view::TRIGGER_BADGE)
             });
             ToolbarMeasured {
                 default_effort,
@@ -189,8 +162,12 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
         && !editing_ready
         && matches!(
             rune::Tracked::untracked(&s.route),
-            Route::Session { id, .. } if !crate::queue::rows(s, id).is_empty()
+            Route::Session { id, .. } if crate::queue::has_rows(s, id)
         );
+    let toolbar_slots_ver = crate::plugin_host::ui::slots::slot_surfaces_version(
+        s,
+        opencode_plugin_spec::SlotName::ComposerToolbar,
+    );
     let key = super::super::header::scoped(scope, "composer-toolbar-items");
     let inputs = (
         (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
@@ -201,7 +178,14 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
         (s.narrow(), s.layout.narrow.sm()),
         crate::keymap::overrides::version(),
         crate::speech::listening(s),
-        (queues, editing_ready, has_queue, meta.has_effort),
+        (
+            queues,
+            editing_ready,
+            has_queue,
+            meta.has_effort,
+            toolbar_slots_ver,
+            (toolbar_slots_ver != 0).then(|| crate::plugin_host::composer_surfaces_version(s)),
+        ),
         (
             &meta.selected.model,
             &meta.selected.agent,
@@ -273,7 +257,7 @@ fn resolve_badge(
     match badge_stamp {
         Some((true, _)) => Some((t!("model.tag.free").into(), false)),
         Some((false, Some(_))) => super::super::header::plugins::with_colon_key(&model.provider, &model.id, |key| {
-            session_view::pickers::view::model_trigger_badge(s, key)
+            opencode_pickers::view::model_trigger_badge(s, key)
         }),
         _ => None,
     }
@@ -293,7 +277,7 @@ fn items_inner(
     let m = meta.measured(s);
     let model = &meta.selected.model;
     let has_mic = crate::dictation::toolbar(s, p).is_some();
-    let dictating = crate::dictation::is_active(s);
+    let dictating = crate::dictation::is_active(s) || crate::dictation::has_error(s);
     let shell_w = shell_exit_w(s);
     let fold_with = |effort_w: Option<f32>| {
         folds(scope, shell_w, m.agent_w, m.model_w, m.badge_w, effort_w, has_mic, dictating)
@@ -310,10 +294,10 @@ fn items_inner(
     let mut out = vec![crate::add_menu::trigger(s, p)];
     out.extend(agent.map(hidden));
     if meta.presets {
-        out.push(hidden(session_view::pickers::presets::view::trigger(s, p, fold.chevrons).shrink().min_w(0.0)));
+        out.push(hidden(opencode_pickers::presets::view::trigger(s, p, fold.chevrons).shrink().min_w(0.0)));
     } else {
         out.push(hidden(
-            session_view::pickers::view::model_trigger(
+            opencode_pickers::view::model_trigger(
                 s,
                 p,
                 model,
@@ -326,9 +310,9 @@ fn items_inner(
             .min_w(0.0),
         ));
         if effort_shows {
-            out.push(hidden(session_view::pickers::view::effort_trigger(s, p, &model.variant, fold.chevrons)));
+            out.push(hidden(opencode_pickers::view::effort_trigger(s, p, &model.variant, fold.chevrons)));
         }
-        if let Some(sp) = session_view::pickers::view::speed_trigger(s, p, fold.chevrons) {
+        if let Some(sp) = opencode_pickers::view::speed_trigger(s, p, fold.chevrons) {
             out.push(hidden(sp));
         }
     }
@@ -356,7 +340,7 @@ const MIC_GAP: f32 = 6.0;
 fn trailing_inner(s: &App, p: &Pal, scope: &str, meta: &ToolbarModelMeta) -> Vec<El> {
     let shell = s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell();
     let mic = crate::dictation::toolbar(s, p);
-    let dictating = crate::dictation::is_active(s);
+    let dictating = crate::dictation::is_active(s) || crate::dictation::has_error(s);
     let mut out = Vec::new();
     // Shell mode keeps Exit 12 pt before Send (`me-3`: 10 pt + 2 pt toolbar gap), unless a
     // dictation also runs beside it (`editor.tsx:491-528`).
@@ -442,5 +426,5 @@ fn folds(
 }
 
 fn agent_icon(s: &App, p: &Pal, name: &str) -> El {
-    session_view::pickers::view::agent_icon(s, p, name)
+    opencode_pickers::view::agent_icon(s, p, name)
 }

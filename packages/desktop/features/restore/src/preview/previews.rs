@@ -364,3 +364,29 @@ pub(super) fn prune_after_commit(
         });
     }
 }
+
+/// Synchronously persists the settled offline copy and (when still open in a tab) boot preview for
+/// a departed session on the checked-out `server`, keeping `Copies` and `Previews` caches in sync.
+pub fn save_departed_session(host: &mut dyn RestoreHost, server: &ServerKey, id: &str) {
+    if !host.same_peer_key(server, &host.active_server()) { return; }
+    let preview_target = {
+        let h: &dyn RestoreHost = host;
+        let Some(t) = h.transcript(id) else { return };
+        if t.messages.is_empty()
+            || h.has_pages_gap(id)
+            || h.is_cold_transcript(id)
+            || super::is_busy(h, id, &t.messages)
+        {
+            return;
+        }
+        let open_tab = h
+            .tabs()
+            .into_iter()
+            .any(|tab| !tab.is_draft && tab.id.as_str() == id && h.same_peer_key(&tab.server, server));
+        open_tab.then(|| (super::stamp(&t.messages, h.transcript_version(id)), super::place_turn(h, id, &t.messages)))
+    };
+    if let Some((msg_stamp, turn)) = preview_target {
+        super::write_preview_sync(host, server.as_str(), id, msg_stamp, turn);
+    }
+    super::flush_live_session_copy(host, server, id, true);
+}

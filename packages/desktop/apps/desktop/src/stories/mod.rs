@@ -757,9 +757,13 @@ mod enabled {
 }
 
 #[cfg(any(all(not(target_arch = "wasm32"), feature = "stories"), all(target_arch = "wasm32", feature = "web-preview")))]
-pub use enabled::{Stage, page, playground, scenes, stories};
+pub use enabled::{Stage, page, playground, scenes};
+#[cfg(all(feature = "knobs", any(all(not(target_arch = "wasm32"), feature = "stories"), all(target_arch = "wasm32", feature = "web-preview"))))]
+pub use enabled::stories;
 #[cfg(any(all(not(target_arch = "wasm32"), feature = "stories"), all(target_arch = "wasm32", feature = "web-preview")))]
-pub(crate) use enabled::{playground_enabled, scenes_needed};
+pub(crate) use enabled::playground_enabled;
+#[cfg(all(feature = "knobs", any(all(not(target_arch = "wasm32"), feature = "stories"), all(target_arch = "wasm32", feature = "web-preview"))))]
+pub(crate) use enabled::scenes_needed;
 #[cfg(any(all(not(target_arch = "wasm32"), feature = "stories"), all(target_arch = "wasm32", feature = "web-preview")))]
 #[allow(unused_imports)]
 pub(crate) use enabled::{COMPOSER_STORY_PATH, composer_view, frame, long_paste, stage};

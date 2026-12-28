@@ -63,6 +63,22 @@ impl ServerSent {
         }
     }
 
+    /// Whether [`Self::remove`] would mutate `by_server` for `(server, id)` (including pruning a
+    /// stale empty [`Sent`] bucket left behind by `for_server_mut`).
+    pub(crate) fn has_request(&self, server: &ServerKey, id: &str) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.by_server.iter().any(|(k, sent)| {
+                (k == server || crate::servers::runtime::same_peer_key(k, server))
+                    && (sent.contains(id) || sent.is_empty())
+            })
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.by_server.get(server).is_some_and(|sent| sent.contains(id) || sent.is_empty())
+        }
+    }
+
     pub(crate) fn remove(&mut self, server: &ServerKey, id: &str) {
         #[cfg(target_arch = "wasm32")]
         self.by_server.retain(|k, sent| {
@@ -102,13 +118,31 @@ pub(crate) const MENU_TAG: &str = "permission\0";
 pub(crate) fn menu_button(s: &App, id: &str, trigger: rune::El) -> rune::El {
     use crate::popup::MenuButton;
     let id = id.to_owned();
+    let server = s.checkout.active_untracked().clone();
+    let session = match rune::Tracked::untracked(&s.route) {
+        Route::Session { id, .. } => Some(id.clone()),
+        _ => None,
+    };
     trigger
         .key(MENU_KEY)
         .expanded(s.popup.open_at(MENU_KEY))
-        .menu_button(MENU_KEY, move |s: &mut App, tx| open_menu(s, &id, tx))
+        .menu_button(MENU_KEY, move |s: &mut App, tx| open_menu(s, &id, &server, session.as_deref(), tx))
 }
 
-fn open_menu(s: &mut App, id: &str, tx: &mut rune::Tx) {
+fn matches_dock(s: &App, id: &str, server: &ServerKey, session: Option<&str>) -> bool {
+    let active = match rune::Tracked::untracked(&s.route) {
+        Route::Session { id, .. } => Some(id.as_str()),
+        _ => None,
+    };
+    s.checkout.active_untracked() == server
+        && active.is_some_and(|a| Some(a) == session)
+        && s.dock_face_str() == Some(id)
+}
+
+fn open_menu(s: &mut App, id: &str, server: &ServerKey, session: Option<&str>, tx: &mut rune::Tx) {
+    if !matches_dock(s, id, server, session) {
+        return;
+    }
     use crate::popup::{Align, Item, Menu};
     use opencode_i18n::t;
     let menu = Menu::new(t!("rune.permission.options"))
@@ -117,9 +151,9 @@ fn open_menu(s: &mut App, id: &str, tx: &mut rune::Tx) {
         .align(Align::End)
         .gap(6.0)
         .tag(format!("{MENU_TAG}{id}"));
-    let id = id.to_owned();
+    let (id, server, session) = (id.to_owned(), server.clone(), session.map(str::to_owned));
     crate::popup::open_drawn(s, menu, MENU_KEY, tx, move |s, picked, tx| {
-        if let Some(decision) = picked && s.dock_face_str() == Some(&id) {
+        if let Some(decision) = picked && matches_dock(s, &id, &server, session.as_deref()) {
             session_view::dock::permission::decide(s, &id, decision, tx);
         }
     });
@@ -226,8 +260,15 @@ impl App {
     }
 
     pub(crate) fn remove_permission_sent(&mut self, id: &str) {
-        let key = self.checkout.active_untracked().clone();
-        self.kernel.slots.get_mut(&PERMISSION_SENT).remove(&key, id);
+        if self
+            .kernel
+            .slots
+            .try_untracked(&PERMISSION_SENT)
+            .is_some_and(|sent| sent.has_request(self.checkout.active_untracked(), id))
+        {
+            let key = self.checkout.active_untracked().clone();
+            self.kernel.slots.get_mut(&PERMISSION_SENT).remove(&key, id);
+        }
     }
 
     pub(crate) fn forget_server_permission_sent(&mut self, server: &ServerKey) {

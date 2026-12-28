@@ -38,6 +38,9 @@ pub struct Strip {
     spins: RefCell<HashMap<String, u64>>,
     /// The strip's ticks while a spinner shows and while a pulse moves.
     spin: RefCell<Option<AnimationTick>>,
+    drawn: Rc<Cell<u64>>,
+    kitty_tick: Rc<RefCell<Option<opencode_tui_ui::motion::ActivityTick>>>,
+    sprites_claimed: Cell<bool>,
     pulse: RefCell<Option<AnimationTick>>,
     /// The hovered tab's scrolling title.
     marquee: Marquee,
@@ -69,6 +72,9 @@ pub fn new(app: &App, tui: Weak<Tui>) -> Custom<Strip> {
             fades: RefCell::default(),
             spins: RefCell::default(),
             spin: RefCell::default(),
+            drawn: Rc::new(Cell::new(0)),
+            kitty_tick: Rc::default(),
+            sprites_claimed: Cell::new(false),
             pulse: RefCell::default(),
             marquee: Marquee::default(),
             titles: RefCell::default(),
@@ -105,7 +111,22 @@ pub fn forget(strip: &Custom<Strip>) {
         strip.pulses.borrow_mut().clear();
         strip.fades.borrow_mut().clear();
         strip.spins.borrow_mut().clear();
+        let old = strip.kitty_tick.borrow_mut().take();
+        drop(old);
+        if let Some(tui) = strip.tui.upgrade() {
+            release_tab_spinner(&tui, &strip.sprites_claimed);
+        }
     });
+}
+
+impl Drop for Strip {
+    fn drop(&mut self) {
+        let old = self.kitty_tick.borrow_mut().take();
+        drop(old);
+        if let Some(tui) = self.tui.upgrade() {
+            release_tab_spinner(&tui, &self.sprites_claimed);
+        }
+    }
 }
 
 pub fn fading(strip: &Custom<Strip>, now: Instant) -> bool {
@@ -152,6 +173,71 @@ pub(super) fn step(spins: &RefCell<HashMap<String, u64>>, ticks: u64) {
 
 pub(super) fn spinner_fps() -> f64 {
     1.0 / opencode_tui_ui::motion::SPINNER_INTERVAL.as_secs_f64()
+}
+
+pub(super) fn tab_spinner_cell(
+    tui: &Tui,
+    animations: bool,
+    requested: Color,
+    surface: Color,
+    claimed: &Cell<bool>,
+) -> Option<(&'static str, Color)> {
+    let (target, dimmed) = crate::frame::ring::activity_placeholders(tui);
+    target?;
+    let sprites = &tui.frame.activity;
+    if !claimed.replace(true) {
+        sprites.acquire();
+    }
+    let page = tui.page();
+    let bg = crate::routes::session::quiet::resolve_background(tui, surface);
+    let (neutral, _, _) = opencode_tui_ui::motion::ActivityColors::new(&page, bg).palette();
+    let ink = opencode_tui_ui::motion::resolve_spinner_ink(requested, neutral);
+    if !sprites.pump_colored(opencode_tui_ui::motion::ActivityState::Thinking, ink, bg, target, animations && !dimmed) {
+        return None;
+    }
+    let phase =
+        if animations { sprites.phase(opencode_tui_ui::motion::ActivityState::Thinking, tui.app.now()) } else { 0.0 };
+    let scale = if dimmed { opencode_tui_ui::motion::DIM_MARK_SCALE } else { 1.0 };
+    sprites.steady_placeholder(opencode_tui_ui::motion::ActivityState::Thinking, phase, ink, bg, scale)
+}
+
+pub(super) fn hold_kitty_tick(
+    tui: &Tui,
+    active: bool,
+    drawn: &Rc<Cell<u64>>,
+    slot: &Rc<RefCell<Option<opencode_tui_ui::motion::ActivityTick>>>,
+) {
+    if !active {
+        let old = slot.borrow_mut().take();
+        drop(old);
+        return;
+    }
+    if slot.borrow().is_some() {
+        return;
+    }
+    let drawn = Rc::downgrade(drawn);
+    let slot_weak = Rc::downgrade(slot);
+    *slot.borrow_mut() = Some(tui.frame.activity.subscribe(move |cx| {
+        let keep =
+            opencode_tui_ui::motion::running() && drawn.upgrade().is_some_and(|d| d.get() >= cx.app().frame_number());
+        if !keep && let Some(slot) = slot_weak.upgrade() {
+            let old = slot.borrow_mut().take();
+            drop(old);
+        }
+        keep
+    }));
+}
+
+pub(super) fn release_tab_spinner(tui: &Tui, claimed: &Cell<bool>) {
+    if !claimed.replace(false) {
+        return;
+    }
+    let sprites = &tui.frame.activity;
+    if sprites.release() {
+        crate::frame::ring::forget_placeholders(tui);
+    } else if sprites.has_pending_deletes() {
+        crate::routes::session::quiet::retry_flush(tui.app.clone(), sprites.clone(), tui.weak(), 40);
+    }
 }
 
 pub(super) struct Palette {
@@ -431,7 +517,9 @@ impl Component for Strip {
         let mut pulses = self.pulses.borrow_mut();
         let mut markers = self.fades.borrow_mut();
         let mut spins = self.spins.borrow_mut();
+        self.drawn.set(tui.app.frame_number());
         let mut spinning = Vec::new();
+        let mut used_kitty = false;
         let now = tui.app.now();
         for (offset, tab) in items[layout.visible()].iter().enumerate() {
             let index = layout.start + offset;
@@ -524,12 +612,24 @@ impl Component for Strip {
             } else {
                 number
             };
-            let glyph_width = glyph.width();
-            let mut style = Style::new().fg(indicator_color);
-            if bold {
-                style = style.bold();
+            let kitty_cell = if !numbers && status.attention.is_none() && status.runs() {
+                // Keep the sprite ink untinted by the 20 Hz pulse sweep or unread fade so tabs share steady LRU loops.
+                let spinner_ink = if !selected && unread { unread_color } else { palette.active_number };
+                tab_spinner_cell(&tui, animations, spinner_ink, background, &self.sprites_claimed)
+            } else {
+                None
+            };
+            if let Some((cell, fg)) = kitty_cell {
+                used_kitty = true;
+                painter.text(left + number_width as i32 - 1, 0, cell, Style::new().fg(fg));
+            } else {
+                let glyph_width = glyph.width();
+                let mut style = Style::new().fg(indicator_color);
+                if bold {
+                    style = style.bold();
+                }
+                painter.text(left + number_width as i32 - glyph_width as i32, 0, glyph, style);
             }
-            painter.text(left + number_width as i32 - glyph_width as i32, 0, glyph, style);
 
             let resting = tab_width.saturating_sub(1 + number_width).max(1);
             let available = if hovered { resting.saturating_sub(2).max(1) } else { resting };
@@ -586,7 +686,12 @@ impl Component for Strip {
         let (live, spin) = (pulses.values().any(Pulse::live), !spins.is_empty());
         drop((pulses, spins));
         // Both tick only while the strip is drawn. The clock shares their frames: 20 a second while a tab runs.
-        hold(&self.spin, spin, || {
+        if !used_kitty {
+            release_tab_spinner(&tui, &self.sprites_claimed);
+        }
+        let kitty_active = used_kitty && spin;
+        hold_kitty_tick(&tui, kitty_active, &self.drawn, &self.kitty_tick);
+        hold(&self.spin, spin && !kitty_active, || {
             tui.frame.strip.on_animation_tick(
                 spinner_fps(),
                 bind!(tui.weak(), |tui, _, tick: Tick| {

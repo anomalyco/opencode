@@ -253,6 +253,15 @@ impl App {
             });
             t.bump_structural_rev();
         }
+        if replace {
+            // Clear detached/returning scroll state before `merge_joined` so it cannot settle or
+            // land against an evicted row.
+            let was_far = rune::Tracked::untracked(&self.timeline_fx.ends).is_far_untracked(&id);
+            self.timeline_fx.ends.forget(&id);
+            if was_far {
+                let _ = session_view::TimelineHost::invalidate_jump_controls(self, &id);
+            }
+        }
         let first_id = messages.first().map(|m| m.id().to_owned());
         self.merge_joined(&newest, Some(OwnedMessages::Raw(messages)), false, tx);
         if replace {
@@ -328,7 +337,7 @@ impl App {
         if self.running.contains(id) {
             crate::reconnect::request_active(self, false);
         }
-        if self.inbox_busy(id) {
+        if self.inboxes.get(id).is_some_and(|i| !i.items.is_empty() || i.compaction.is_some() || i.waiting_notices().next().is_some()) {
             self.send_inbox_request(id);
         }
         self.reload_session(id);

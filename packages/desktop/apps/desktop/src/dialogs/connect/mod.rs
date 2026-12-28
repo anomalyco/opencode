@@ -45,11 +45,11 @@ fn pick_model(s: &mut App, scope: String, key: &str, provider: String, id: Strin
     } else {
         let agent = s.composer_ext.pickers.effective_agent(session.map_or("", |i| i.agent.as_str()), s.settings.show_agent).to_owned();
         let effort = if session.and_then(|i| i.model.as_deref()).is_some_and(|m| !m.id.is_empty()) {
-            session_view::pickers::Effort::Chosen
+            opencode_pickers::Effort::Chosen
         } else {
-            session_view::pickers::Effort::Inherited
+            opencode_pickers::Effort::Inherited
         };
-        session_view::pickers::Selection { model: opencode_kit::model::ModelRef::default(), agent, effort }
+        opencode_pickers::Selection { model: opencode_kit::model::ModelRef::default(), agent, effort }
     };
     selection.model = opencode_kit::model::ModelRef { id, provider, variant };
     s.composer_ext.pickers.prefs.picked(key);
@@ -59,7 +59,7 @@ fn pick_model(s: &mut App, scope: String, key: &str, provider: String, id: Strin
 
 /// Resolves the start directory for a new session on the currently checked-out server before
 /// `close_settings()` returns to the window's underlying route (preserving remote-server context).
-fn connected_start_dir(s: &App) -> Option<String> {
+fn connected_start_dir(s: &mut App) -> Option<String> {
     let here = crate::projects::home::selected_directory(s)
         .map(crate::start_location::Here::Selected)
         .or_else(|| {
@@ -300,7 +300,7 @@ impl ConnectHost for App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.window.is_settings() {
-            let dir = crate::servers::runtime::with_server_no_snap(self, &target, |s| connected_start_dir(s)).flatten();
+            let dir = crate::servers::runtime::with_server_no_snap(self, &target, connected_start_dir).flatten();
             let key = key.to_owned();
             if let Some((_, handle, app)) = crate::windows::focused_main() {
                 handle.focus();
@@ -333,7 +333,7 @@ impl ConnectHost for App {
             tx.return_focus(focus, tx.focus_visible());
             return;
         }
-        if crate::auto_focus_composer(tx) { self.composer.focused = self.has_composer() && !self.settings_open(); }
+        crate::settings::focus_session_heading_or_composer(self, false, tx);
     }
 
     fn open_external(&mut self, url: &str, tx: &mut Tx) -> bool { crate::open_in::open_external(tx, url) }
@@ -381,20 +381,19 @@ impl App {
 
     /// Drops server-scoped caches (catalogs, slash commands, mentions, MCP, terminal shell, flags,
     /// limit panels, missing-location checks, and start directory) when `key`'s connection is
-    /// replaced in `servers::runtime::refit`. Preserves viewed state, unsent composer secrets,
-    /// turn diffs, and context windows while resetting interrupted secret saves and in-flight
-    /// turn-diff loads so the server's tabs and open reading stay intact without stalling.
+    /// replaced in `servers::runtime::refit`. Preserves viewed state, turn diffs, and context
+    /// windows while resetting in-flight turn-diff loads so the server's tabs and open reading
+    /// stay intact without stalling.
     pub(crate) fn forget_server_caches(&mut self, key: &ServerKey, old_base: &str) {
         self.forget_server_state(key, old_base, false, &mut Tx::default());
     }
 
     /// Unified server cache teardown shared by connection replacement (`refit`) and permanent
     /// removal (`remove_server_tabs`). Open MCP sheets resync only when `!permanent`; viewed state
-    /// (`VIEWING` and `REPORTS`), composer secrets, turn diffs, and context windows are cleared
-    /// only when `permanent` so `refit` (`peer::keep_reading`) keeps unsent secret chips, retry
-    /// state, and still-open session views intact. When `!permanent`, interrupted composer secret
-    /// saves (`busy`) and `TurnDiffs` `Loading` entries are still reset because `refit` drops the
-    /// old server's job queue.
+    /// (`VIEWING` and `REPORTS`), turn diffs, and context windows are cleared only when
+    /// `permanent` so `refit` (`peer::keep_reading`) keeps retry state and still-open session
+    /// views intact. When `!permanent`, `TurnDiffs` `Loading` entries are still reset because
+    /// `refit` drops the old server's job queue.
     pub(crate) fn forget_server_state(&mut self, key: &ServerKey, old_base: &str, permanent: bool, tx: &mut Tx) {
         split::cancel_pending_for_server(self, key, permanent, tx);
         if let Some(catalogs) = self.kernel.slots.try_get_mut(&CATALOGS) {
@@ -457,20 +456,17 @@ impl App {
         crate::location_missing::forget_server(self, key);
         crate::start_location::forget_server(self, key);
         crate::line_comments::forget_server(self, key, permanent, tx);
+        crate::plugin_host::clear_server_resources(self, key, false);
         if permanent {
             crate::session_viewed::forget_server(self, key);
-            crate::session::composer::secrets::forget_server(self, key);
             if rune::Tracked::untracked(&self.turn_diffs).has_server(key) {
                 self.turn_diffs.forget_server(key);
             }
             if rune::Tracked::untracked(&self.context_windows).has_server(key) {
                 self.context_windows.forget_server(key);
             }
-        } else {
-            crate::session::composer::secrets::cancel_pending_saves(self, key);
-            if rune::Tracked::untracked(&self.turn_diffs).has_loading(key) {
-                self.turn_diffs.cancel_loading(key);
-            }
+        } else if rune::Tracked::untracked(&self.turn_diffs).has_loading(key) {
+            self.turn_diffs.cancel_loading(key);
         }
         if !old_base.is_empty() {
             crate::terminal::invalidate_terminal_shell(self, Some(old_base));
@@ -515,6 +511,7 @@ impl Feature<App> for ConnectFeature {
         macro_rules! dialog_overlay {
             ($id:expr, $above:expr, $which:expr) => {
                 OverlayRegistration::<App>::new($id)
+                    .with_is_open(|s| split::is_overlay_open(s, $which))
                     .with_render(crate::overlays::layer::DIALOG, |s, cx| {
                         let p = &crate::palette::pal(s.dark(cx));
                         split::render_overlay(s, p, cx, $which)
@@ -526,6 +523,10 @@ impl Feature<App> for ConnectFeature {
         builder.register_slot(&CONNECT).register_slot(&CATALOGS).register_slot(&CONNECT_SPLIT);
         builder.add_setup("connect.split_waker", |s, w| {
             s.kernel.slots.get_or_default_mut_untracked(&CONNECT_SPLIT).set_waker(w);
+        });
+        #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
+        builder.add_setup("connect_accounts.eager", |_, _| {
+            accounts_split::install_eager::<App>();
         });
         builder.schedule(crate::tick::stage::INGEST_LOCAL, "connect.split", |s, _, tx| split::poll(s, tx));
         builder.add_command(

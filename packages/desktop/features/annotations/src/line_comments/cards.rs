@@ -35,9 +35,8 @@ fn is_active_composer(host: &dyn LineCommentsHost, server: &ServerKey, sid: &str
 
 fn step_focus(lc: &mut LineComments, bucket: &ServerKey, sid: &str, event: focus::Event, tx: &mut Tx) {
     let session = lc.by_server.entry(bucket.clone()).or_default().entry(sid.to_owned()).or_default();
-    for focus::Effect::WakeAt(due) in focus::step(&mut lc.focus_seq, &mut session.focus, event) {
-        tx.wake_at(due);
-    }
+    drop(focus::step(&mut lc.focus_seq, &mut session.focus, event));
+    lc.sync_focus_wake(tx);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -48,8 +47,15 @@ fn store_and_attach_comment(
 ) -> Option<u64> {
     let (time, now) = (host.now_ms(), tx.clock());
     let bucket = resolve_bucket(host, server);
+    let had_tombstones = host.line_comments_untracked().saved.has_deleted_ids();
     {
         let lc = host.line_comments_mut();
+        if had_tombstones {
+            lc.saved.unrecord_deleted_comment(&bucket, sid, &id, |a, b| a == b);
+            if &bucket != server {
+                lc.saved.unrecord_deleted_comment(server, sid, &id, |a, b| a == b);
+            }
+        }
         lc.by_server.entry(bucket.clone()).or_default().entry(sid.to_owned()).or_default().push(LineComment {
             id: id.clone(), file: file.clone(), selection, comment: comment.clone(), time,
         });
@@ -58,6 +64,9 @@ fn store_and_attach_comment(
     }
     if !is_active_composer(host, server, sid) {
         return None;
+    }
+    if let Some(key) = update_card_comment(host, &id, selection, &comment, preview.as_deref()) {
+        return Some(key);
     }
     let (lines, side, end_side) = ordered_selection(selection);
     Some(host.quotes_mut().push(FileComment {
@@ -72,12 +81,13 @@ fn trim_comment_buf(buf: &mut String) {
 }
 
 fn update_card_comment(host: &mut dyn LineCommentsHost, id: &str, selection: Range, comment: &str, preview: Option<&str>) -> Option<u64> {
-    let (_, side, end_side) = ordered_selection(selection);
+    let (lines, side, end_side) = ordered_selection(selection);
     let mut key = None;
     for item in &mut host.quotes_mut().items {
         if let PromptComment::File(f) = &mut item.comment
             && f.id.as_deref() == Some(id)
         {
+            f.lines = Some(lines);
             f.side = side;
             f.end_side = end_side;
             comment.clone_into(&mut f.comment);
@@ -114,6 +124,9 @@ pub(super) fn add_line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, sel
     let from = spot.field_key();
     if send && let Some(key) = key && host.send_comment(key, Some(&from), tx).is_some() {
         remove_line_comment(host, &spot.server, &spot.session, &id);
+        if host.line_comments_untracked().focus_wake.get().is_some() {
+            host.line_comments_untracked().sync_focus_wake(tx);
+        }
     }
 }
 
@@ -135,6 +148,9 @@ pub(super) fn update_line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, 
     let from = spot.field_key();
     if send && let Some(key) = key && host.send_comment(key, Some(&from), tx).is_some() {
         remove_line_comment(host, &spot.server, &spot.session, id);
+        if host.line_comments_untracked().focus_wake.get().is_some() {
+            host.line_comments_untracked().sync_focus_wake(tx);
+        }
     }
 }
 
@@ -203,7 +219,11 @@ pub fn set_focused_comment(host: &mut dyn LineCommentsHost, server: &ServerKey, 
             if let Some(bucket) = bucket
                 && let Some(session) = lc.by_server.get_mut(&bucket).and_then(|m| m.get_mut(sid))
             {
+                let was_pending = session.focus.target().is_some();
                 drop(focus::step(&mut lc.focus_seq, &mut session.focus, focus::Event::Reset));
+                if was_pending {
+                    lc.sync_focus_wake(tx);
+                }
             }
         }
         return;
@@ -258,8 +278,10 @@ pub fn remove_line_comment(host: &mut dyn LineCommentsHost, server: &ServerKey, 
     let clear_card = removed_card.is_some_and(|key| {
         host.line_comments_untracked().active_card_for(server, |a, b| host.same_peer_key(a, b)) == Some(key)
     });
+    let need_fence = host.persists()
+        && host.line_comments_untracked().saved.needs_delete_fence(server, sid, id, |a, b| host.same_peer_key(a, b));
     let bucket = session_bucket(host, server, sid);
-    if clear_card || bucket.is_some() {
+    if clear_card || bucket.is_some() || need_fence {
         let lc = host.line_comments_mut();
         if clear_card {
             lc.active_card = None;
@@ -271,6 +293,9 @@ pub fn remove_line_comment(host: &mut dyn LineCommentsHost, server: &ServerKey, 
             drop(focus::step(&mut lc.focus_seq, &mut session.focus, focus::Event::Removed(focus::Target { file: gone.file, id: gone.id })));
             lc.saved.touch(&bucket, sid);
         }
+        if need_fence {
+            lc.saved.push_deleted_comment(server, sid, id);
+        }
     }
     if active {
         host.quotes_mut().items.retain(|q| q.comment.file().is_none_or(|f| f.id.as_deref() != Some(id)));
@@ -279,14 +304,22 @@ pub fn remove_line_comment(host: &mut dyn LineCommentsHost, server: &ServerKey, 
 
 /// A sent prompt took the session's comments with it (`input.comments.clear()`).
 pub fn clear_line_comments(host: &mut dyn LineCommentsHost, server: &ServerKey, sid: &str) {
-    let Some(bucket) = session_bucket(host, server, sid) else {
+    let need_fence = host.persists()
+        && host.line_comments_untracked().saved.needs_clear_fence(server, sid, |a, b| host.same_peer_key(a, b));
+    let bucket = session_bucket(host, server, sid);
+    if bucket.is_none() && !need_fence {
         return;
-    };
+    }
     let lc = host.line_comments_mut();
-    if let Some(session) = lc.by_server.get_mut(&bucket).and_then(|m| m.get_mut(sid)) {
+    if let Some(bucket) = bucket
+        && let Some(session) = lc.by_server.get_mut(&bucket).and_then(|m| m.get_mut(sid))
+    {
         session.clear_list();
         drop(focus::step(&mut lc.focus_seq, &mut session.focus, focus::Event::Reset));
         lc.saved.touch(&bucket, sid);
+    }
+    if need_fence {
+        lc.saved.push_cleared_session(server, sid);
     }
 }
 
@@ -349,4 +382,59 @@ pub fn remove_line_comment_card(host: &mut dyn LineCommentsHost, key: u64) {
     }
     remove_line_comment(host, &server, &sid, &id);
     clear_active_card_if(host, &server, key);
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn ensure_session(
+    by_server: &mut std::collections::HashMap<ServerKey, std::collections::HashMap<String, super::SessionComments>>,
+    bucket: ServerKey,
+    session: String,
+) -> &mut super::SessionComments {
+    by_server.entry(bucket).or_default().entry(session).or_default()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn hooks() -> super::CardsHooks {
+    super::CardsHooks {
+        add: add_line_comment,
+        update: update_line_comment,
+        remove: remove_line_comment,
+        ensure_session,
+    }
+}
+
+/// Expires any elapsed `Focus::Pending` targets while the lazy UI chunk is unloaded on `wasm32`,
+/// syncing or cancelling `LINE_CMT_FOCUS_WAKE_KEY` without loading `reveal` or `resync`.
+#[cfg(target_arch = "wasm32")]
+pub fn expire_pending_focus(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
+    let lc = host.line_comments_untracked();
+    if lc.by_server.is_empty() || lc.focus_wake.get().is_none() {
+        return false;
+    }
+    let now = tx.clock();
+    let expired: Vec<(ServerKey, String, rune::machine::Attempt)> = lc
+        .by_server
+        .iter()
+        .flat_map(|(srv, sessions)| {
+            sessions.iter().filter_map(move |(sid, c)| {
+                let (attempt, due) = c.focus.deadline()?;
+                (now + 1e-3 >= due).then(|| (srv.clone(), sid.clone(), attempt))
+            })
+        })
+        .collect();
+    let mut changed = false;
+    if !expired.is_empty() {
+        let lc = host.line_comments_mut();
+        for (server, sid, attempt) in expired {
+            if let Some(c) = lc.by_server.get_mut(&server).and_then(|m| m.get_mut(&sid)) {
+                drop(focus::step(&mut lc.focus_seq, &mut c.focus, focus::Event::TimedOut { attempt, now }));
+                lc.poll.clear_focus_clean();
+                changed = true;
+            }
+        }
+    }
+    if changed || host.line_comments_untracked().focus_wake.get().is_some_and(|due| now + 1e-3 >= due) {
+        host.line_comments_untracked().sync_focus_wake(tx);
+    }
+    changed
 }

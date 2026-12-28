@@ -413,7 +413,7 @@ describe("instructions", () => {
     const full = await Effect.runPromise(CodeModeAgents.instructions(true, true)[0]!.read)
     const llmOnly = await Effect.runPromise(CodeModeAgents.instructions(true, false)[0]!.read)
     expect(typeof full === "string" && full).toContain("agent.start(")
-    expect(typeof full === "string" && full).toContain("Handles close automatically when `execute` returns")
+    expect(typeof full === "string" && full).toContain("A worker belongs to the script that started it")
     expect(typeof llmOnly === "string" && llmOnly).toContain("llm(")
     expect(typeof llmOnly === "string" && llmOnly).not.toContain("agent.start(")
     expect(typeof llmOnly === "string" && llmOnly).not.toContain("await agent(")

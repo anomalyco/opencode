@@ -16,6 +16,7 @@ use crate::manifest::Manifest;
 use crate::keys;
 use crate::protocol::{Button, Direction, Mouse, MouseAction, Request};
 use crate::server::{self, Msg};
+use crate::video::{FinishResult, Outcome, VideoRecorder};
 
 /// Points a scroll step moves, as one wheel notch.
 const SCROLL_STEP: f32 = 40.0;
@@ -74,7 +75,17 @@ impl Drive {
     /// `App::on_ready`), then a frame for every wake, timer, animation step and request. Each turn
     /// (the frames and requests between two sleeps) runs inside `scope`.
     pub fn run<S: 'static>(self, mut rt: Runtime<S>, scope: TurnScope<S>, ready: impl FnOnce(&mut Runtime<S>)) {
-        let mut host = Host { size: self.manifest.size, scale: self.manifest.scale, pixels: None, last: Instant::now() };
+        let recorder = match self.manifest.recording.as_ref() {
+            Some(recording) => VideoRecorder::new(recording),
+            None => VideoRecorder::idle(),
+        };
+        let mut host = Host {
+            size: self.manifest.size,
+            scale: self.manifest.scale,
+            pixels: None,
+            last: Instant::now(),
+            recorder,
+        };
         (scope.enter)(&mut rt.state);
         host.frame(&mut rt);
         ready(&mut rt);
@@ -98,6 +109,7 @@ struct Host {
     scale: f32,
     pixels: Option<Pixels>,
     last: Instant,
+    recorder: VideoRecorder,
 }
 
 impl Host {
@@ -115,8 +127,11 @@ impl Host {
                     due = true;
                 }
                 Msg::Call(call) => {
-                    // The frame a request sees is current: what woke the app before it has run.
-                    if due {
+                    // `ui.recording.finish` renders its final frame itself; other requests see a
+                    // current frame: what woke the app before them has run.
+                    if matches!(call.request, Request::FinishRecording) {
+                        due = false;
+                    } else if due {
                         self.frame(rt);
                         due = false;
                     }
@@ -142,6 +157,11 @@ impl Host {
     /// One frame at the wall clock's time since the last. What a window would open (links,
     /// paths) is not opened: the run is unattended.
     fn frame<S: 'static>(&mut self, rt: &mut Runtime<S>) {
+        self.step(rt);
+        self.record_frame(rt);
+    }
+
+    fn step<S: 'static>(&mut self, rt: &mut Runtime<S>) {
         let now = Instant::now();
         let dt = now.duration_since(self.last).as_secs_f64();
         self.last = now;
@@ -153,6 +173,90 @@ impl Host {
         drop(rt.take_path_requests());
     }
 
+    /// Renders the frame offscreen when a recording is active and due at its fps, sharing
+    /// `pixels` with `ui.captureImage`. Once finished or failed this is a fast no-op with no GPU
+    /// readback.
+    fn record_frame<S: 'static>(&mut self, rt: &mut Runtime<S>) {
+        if self.report_recording_failure() {
+            return;
+        }
+        let Some(elapsed_ms) = self.recorder.elapsed_ms() else { return };
+        if !self.recorder.frame_due(elapsed_ms) {
+            return;
+        }
+        match self.render_frame(rt) {
+            Ok((width, height, rgba)) => self.send_frame(width, height, rgba),
+            Err(error) => self.fail_recording(format!("video recording: {error}")),
+        }
+    }
+
+    fn send_frame(&mut self, width: u32, height: u32, rgba: Vec<u8>) {
+        if self.report_recording_failure() {
+            return;
+        }
+        let Some(elapsed_ms) = self.recorder.elapsed_ms() else { return };
+        if let Err(error) = self.recorder.frame(elapsed_ms, width, height, rgba) {
+            self.fail_recording(error);
+        }
+    }
+
+    fn report_recording_failure(&mut self) -> bool {
+        match self.recorder.take_failure() {
+            Some(error) => {
+                log_recording(&error);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn fail_recording(&mut self, message: String) {
+        self.recorder.fail(message.clone());
+        log_recording(&message);
+    }
+
+    fn render_frame<S: 'static>(&mut self, rt: &mut Runtime<S>) -> Result<(u32, u32, Vec<u8>), String> {
+        if self.pixels.is_none() {
+            self.pixels = Some(Pixels::new()?);
+        }
+        let Some(pixels) = self.pixels.as_mut() else { return Err("no GPU".into()) };
+        pixels.render_rgba(rt, self.size, self.scale)
+    }
+
+    /// `ui.recording.finish`: renders one final frame at the current time and closes the MP4,
+    /// returning its canonical path and exact encoded wall-clock duration. Repeated calls return
+    /// the cached result without rendering again.
+    fn finish_recording<S: 'static>(&mut self, rt: &mut Runtime<S>) -> Result<Value, String> {
+        match self.recorder.outcome() {
+            Outcome::Idle => return Err("UI recording is not available".into()),
+            Outcome::Finished(result) => return Ok(finish_value(&result)),
+            Outcome::Failed(error) => return Err(error),
+            Outcome::Recording => {}
+        }
+        if let Some(error) = self.recorder.take_failure() {
+            log_recording(&error);
+            return Err(error);
+        }
+        self.step(rt);
+        let elapsed_before = self.recorder.elapsed_ms().unwrap_or(0);
+        let (width, height, rgba) = match self.render_frame(rt) {
+            Ok(frame) => frame,
+            Err(error) => {
+                let message = format!("video recording: {error}");
+                self.fail_recording(message.clone());
+                return Err(message);
+            }
+        };
+        let elapsed_ms = self.recorder.elapsed_ms().unwrap_or(elapsed_before);
+        match self.recorder.finish(elapsed_ms, width, height, rgba) {
+            Ok(result) => Ok(finish_value(&result)),
+            Err(error) => {
+                log_recording(&error);
+                Err(error)
+            }
+        }
+    }
+
     fn answer<S: 'static>(&mut self, rt: &mut Runtime<S>, request: &Request) -> Result<Value, String> {
         match request {
             Request::State => return Ok(inspect(&rt.elements()).state()),
@@ -160,12 +264,12 @@ impl Host {
             Request::Matches(text) => return Ok(json!(inspect(&rt.elements()).matches(text))),
             Request::CaptureImage => {
                 self.settle(rt);
-                if self.pixels.is_none() {
-                    self.pixels = Some(Pixels::new()?);
-                }
-                let Some(pixels) = self.pixels.as_mut() else { return Err("no GPU".into()) };
-                return pixels.capture(rt, self.size, self.scale);
+                let (width, height, rgba) = self.render_frame(rt)?;
+                let value = crate::capture::capture_value(width, height, self.scale, &rgba)?;
+                self.send_frame(width, height, rgba);
+                return Ok(value);
             }
+            Request::FinishRecording => return self.finish_recording(rt),
             Request::Handshake(_) => return Err("simulation.handshake is answered by the endpoint".into()),
             Request::Type(text) => text.chars().for_each(|c| rt.key(keys::text(c))),
             Request::Press(key, modifiers) => rt.key(keys::press(key, *modifiers)?),
@@ -221,10 +325,11 @@ impl Host {
     }
 
     /// Lands what is moving, so a capture shows the state at rest rather than a transition's
-    /// middle. Looping motion (spinners) keeps its phase.
+    /// middle. Looping motion (spinners) keeps its phase. The settled frame is rendered once by
+    /// the caller (and recorded by `ui.captureImage`), not before the settling steps.
     fn settle<S: 'static>(&mut self, rt: &mut Runtime<S>) {
         rt.settle_all();
-        self.frame(rt);
+        self.step(rt);
         for _ in 0..8 {
             if !rt.animating {
                 break;
@@ -232,6 +337,14 @@ impl Host {
             rt.frame(0.05);
         }
     }
+}
+
+fn finish_value(result: &FinishResult) -> Value {
+    json!({ "path": result.path, "durationMs": result.duration_ms })
+}
+
+fn log_recording(message: &str) {
+    std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("rune-drive: {message}\n")).ok();
 }
 
 /// `ui.mouse`: the event at (x, y) with its modifiers held, as a window reports them before the

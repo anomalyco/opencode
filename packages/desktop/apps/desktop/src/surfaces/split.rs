@@ -1,21 +1,36 @@
 //! Shared helpers for lazy WebAssembly code-splitting surface boundaries (`#[rune::split]`).
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) mod hook_driver;
+
 use std::collections::VecDeque;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Weak;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use std::sync::{Arc, Mutex};
 
 use opencode_i18n::t;
+#[cfg(target_arch = "wasm32")]
+use opencode_kit::async_task::spawn_async;
 use opencode_kit::servers::ServerKey;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use opencode_ui::virtual_key::with_prefixed_key;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use rune::lazy::{LazyError, LazyState};
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use rune::split::{SplitError, SplitSlot};
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-use rune::{El, col, el, row, text};
+use rune::tracked::Paused;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use rune::{El, Waker, col, el, row, text};
 use rune::{PointerButton, Tx};
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use rune_kit::ButtonVariant;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use session_view::palette::Pal;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use crate::jobs::Apply;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use crate::palette::kit;
 use crate::surfaces::browser::links::{LinkOpen, LinkSource};
@@ -274,6 +289,120 @@ pub(crate) fn wake_app(s: &App) {
     }
 }
 
+/// Generation-guarded `setTimeout` deadline gate shared by lazy split loaders so duplicate
+/// backoff/timeout polls coalesce and failed timer arms retry once past due.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[derive(Default)]
+pub(crate) struct WakeGate {
+    next_gen: AtomicU64,
+    armed_gen: AtomicU64,
+    bits: AtomicU64,
+    failed: AtomicBool,
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+impl WakeGate {
+    pub(crate) fn arm(&self, bits: u64, now_past_due: bool) -> Option<u64> {
+        let same = self.bits.load(Ordering::Acquire) == bits;
+        if same
+            && (self.armed_gen.load(Ordering::Acquire) != 0
+                || (self.failed.load(Ordering::Acquire) && !now_past_due))
+        {
+            return None;
+        }
+        let mut id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        if id == 0 {
+            id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        }
+        self.bits.store(bits, Ordering::Release);
+        self.failed.store(false, Ordering::Release);
+        self.armed_gen.store(id, Ordering::Release);
+        Some(id)
+    }
+
+    pub(crate) fn mark_failed(&self, id: u64) {
+        if self.take_fired(id) {
+            self.failed.store(true, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn disarm(&self) {
+        self.armed_gen.store(0, Ordering::Release);
+        self.failed.store(false, Ordering::Release);
+    }
+
+    pub(crate) fn take_fired(&self, id: u64) -> bool {
+        self.armed_gen.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+}
+
+/// Builds a coalesced `App::deliverer()` waker that schedules `on_poll` without subscribing the
+/// calling reactive scope to `s.waker`.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn build_poll_waker(s: &App, on_poll: fn(&mut App, &mut Tx) -> bool) -> Waker {
+    let queued = Arc::new(AtomicBool::new(false));
+    let deliver = {
+        let _paused = Paused::new();
+        Mutex::new(s.deliverer())
+    };
+    Arc::new(move || {
+        if queued.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let clear = Arc::clone(&queued);
+        let job: Apply = Box::new(move |app: &mut App, tx: &mut Tx| {
+            clear.store(false, Ordering::Release);
+            let _polled = on_poll(app, tx);
+        });
+        match deliver.lock() {
+            Ok(send) => send(job),
+            Err(poisoned) => (poisoned.into_inner())(job),
+        }
+    })
+}
+
+/// Arms (or disarms when `due` is `None`/non-finite) a gated `window.setTimeout` fallback that
+/// invokes `schedule` once `due` arrives.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn arm_deadline(gate: &Arc<WakeGate>, schedule: &Waker, due: Option<f64>, now: f64) {
+    let Some(due) = due.filter(|d| d.is_finite()) else {
+        gate.disarm();
+        return;
+    };
+    if !now.is_finite() {
+        return;
+    }
+    let Some(window) = web_sys::window() else { return };
+    let Some(id) = gate.arm(due.to_bits(), now >= due) else { return };
+    let (gate_clone, schedule) = (Arc::clone(gate), Arc::clone(schedule));
+    let delay_ms = ((due - now).max(0.0) * 1000.0).ceil().clamp(1.0, 300_000.0);
+    let mut scheduled = false;
+    let promise = js_sys::Promise::new(&mut |resolve, _| {
+        if let Ok(val) = js_sys::Reflect::get(&window, &wasm_bindgen::JsValue::from_str("setTimeout"))
+            && let Ok(func) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(val)
+            && func.call2(&window, &resolve, &wasm_bindgen::JsValue::from_f64(delay_ms)).is_ok()
+        {
+            scheduled = true;
+            return;
+        }
+        let _resolved = resolve.call0(&wasm_bindgen::JsValue::UNDEFINED);
+    });
+    if !scheduled {
+        gate.mark_failed(id);
+        return;
+    }
+    if spawn_async("split-deadline", async move {
+        let _waited = wasm_bindgen_futures::JsFuture::from(promise).await;
+        if gate_clone.take_fired(id) {
+            schedule();
+        }
+    })
+    .is_err()
+    {
+        gate.mark_failed(id);
+    }
+}
+
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 #[inline]
 pub(crate) fn skeleton_bar(p: &Pal, w: f32, h: f32, alpha: f32) -> El {
@@ -284,7 +413,7 @@ pub(crate) fn skeleton_bar(p: &Pal, w: f32, h: f32, alpha: f32) -> El {
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(crate) fn loading_pane(p: &Pal, key: &str, compact: bool) -> El {
     let mut body = col()
-        .key(key.to_owned())
+        .key(key)
         .w_full()
         .h_full()
         .grow(1.0)
@@ -326,26 +455,25 @@ pub(crate) fn failed_pane(
     };
     let k = &kit(p);
     let primary = if stale {
-        widgets::button(t!("rune.plugins.reload"), ButtonVariant::Contrast)
+        let btn = widgets::button(t!("rune.plugins.reload"), ButtonVariant::Contrast)
             .on_press(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 if !reload_browser_page() {
                     on_retry(s, tx);
                 }
             })
-            .build(k)
-            .key(format!("{key_prefix}-reload"))
+            .build(k);
+        with_prefixed_key(key_prefix, "-reload", |key| btn.key(key))
     } else {
-        widgets::button(t!("common.retry"), ButtonVariant::Contrast)
+        let btn = widgets::button(t!("common.retry"), ButtonVariant::Contrast)
             .on_press(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 on_retry(s, tx);
             })
-            .build(k)
-            .key(format!("{key_prefix}-retry"))
+            .build(k);
+        with_prefixed_key(key_prefix, "-retry", |key| btn.key(key))
     };
-    col()
-        .key(format!("{key_prefix}-failed"))
+    with_prefixed_key(key_prefix, "-failed", |key| col().key(key))
         .w_full()
         .h_full()
         .grow(1.0)
@@ -409,7 +537,7 @@ pub(crate) fn reload_browser_page() -> bool {
         });
     if let Some(reg_prom) = reg_prom {
         let win = window.clone();
-        wasm_bindgen_futures::spawn_local(async move {
+        if spawn_async("split-reload", async move {
             let update_task = wasm_bindgen_futures::future_to_promise(async move {
                 if let Ok(reg) = wasm_bindgen_futures::JsFuture::from(reg_prom).await
                     && let Ok(up) = js_sys::Reflect::get(&reg, &JsValue::from_str("update"))
@@ -436,13 +564,16 @@ pub(crate) fn reload_browser_page() -> bool {
             if !try_apply_web_update(&win) {
                 let _ = call_location_reload(&win);
             }
-        });
-        return true;
+        })
+        .is_ok()
+        {
+            return true;
+        }
     }
     call_location_reload(&window)
 }
 
-#[cfg(all(not(target_arch = "wasm32"), rune_wasm_split))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn reload_browser_page() -> bool {
     false
 }

@@ -1,4 +1,5 @@
-//! Desktop re-export of `opencode-feature-find`'s incremental transcript search index.
-
-#[allow(unused_imports)]
-pub use opencode_feature_find::transcript_index::*;
+//! Placeholder for the retired desktop re-export of `opencode-feature-find::transcript_index`.
+//!
+//! Zero callers in `apps/desktop` or the rest of the workspace import this module; the re-export
+//! was removed so `opencode-feature-find`'s indexing symbols stay behind `#[rune::split("find")]`
+//! without altering `workspace/search/mod.rs` or `exports.rs`.

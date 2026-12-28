@@ -8,15 +8,18 @@
 
 #![forbid(unsafe_code)]
 
+pub mod compact_comment;
 pub mod dialog;
 pub mod drum;
 mod field_selection;
+pub use field_selection::{SystemAccentGuard, enter_system_accent};
 pub mod find_bar;
 pub mod focus;
 pub mod go_meter;
 pub mod inline;
 pub mod keycap;
 pub mod keymap;
+pub mod metrics_cache;
 pub mod model_paint;
 pub mod odometer;
 pub mod one_line;
@@ -30,7 +33,6 @@ pub mod readability;
 pub mod provider_mark;
 pub mod roll;
 pub mod scroller;
-pub mod secret_bar;
 pub mod sheet;
 pub mod style;
 pub mod tab;

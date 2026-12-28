@@ -1230,7 +1230,7 @@ fn a_manifest_reads_its_flat_keys() {
     for (toml, expected) in [
         ("id = \"x\"\ncontract = \"1.0\"", "contract 1.0"),
         ("id = [\"x\"]", "only `key = \"string\"`"),
-        ("entry = \"../x.js\"\nid = \"x\"", "not a .js file"),
+        ("entry = \"../x.js\"\nid = \"x\"", "not a .js or .ts file"),
         ("entry = \"types.d.ts\"\nid = \"x\"", "declaration file"),
     ] {
         let got = err(toml);
@@ -1238,17 +1238,81 @@ fn a_manifest_reads_its_flat_keys() {
     }
 }
 
-#[test]
-fn typescript_is_refused_as_javascript_only() {
-    let ts = Sources::from_files([("plugin.toml", "id = \"test.ts\"\n"), ("init.ts", "export default () => {}")]);
-    let err = define(&ts, None).err().expect("init.ts refused");
-    assert_eq!(err, "script plugins are JavaScript: rename init.ts to init.js and remove its types");
+fn ts_sources(init: &str) -> Sources {
+    Sources::from_files([("plugin.toml", "id = \"test.script\"\n"), ("init.ts", init)])
+}
 
-    // A `.js` plugin that imports a `.ts` module hears the same refusal, naming the module.
-    let mut imported = script_sources("import { x } from \"./lib/x.ts\"\nexport default () => x\n");
-    imported.files.insert("lib/x.ts".into(), b"export const x = 1".to_vec());
-    let err = define(&imported, None).err().expect("./lib/x.ts refused");
-    assert_eq!(err, "script plugins are JavaScript: rename ./lib/x.ts to ./lib/x.js and remove its types");
+#[test]
+fn a_typescript_plugin_runs_with_its_types_erased() {
+    let mut srcs = ts_sources(
+        r#"import { define } from "opencode:plugin"
+import type { State } from "./lib/state.ts"
+import { bump, state, type Named } from "./lib/state.ts"
+import { suffix } from "./lib/suffix.js"
+interface Shown { text: string }
+type Label<T extends Named> = (item: T) => string
+const label: Label<Named> = (item) => item.name + suffix
+let count = 0
+bump<number>(2)
+state()!.ready = true
+state()!.count! += 1
+bump?.(1)!
+state()!.count!++
+count = (state() satisfies State | undefined)!.count
+export default define((setup) => {
+  const shown = { text: label({ name: "n" }) + count + state()!.ready } as const satisfies Shown
+  setup.command({ name: "show" }, (host) => host.toast({ variant: "info", message: shown.text }))
+  setup.command({ name: "boom" }, () => label(null as unknown as Named))
+})
+"#,
+    );
+    let state = "export interface State { count: number; ready: boolean }\nexport type Named = { name: string }\n\
+                 const s: State = { count: 0, ready: false }\nexport const state = (): State | undefined => s\n\
+                 export function bump<T extends number>(by: T): void { s.count += by }\n";
+    srcs.files.insert("lib/state.ts".into(), state.as_bytes().to_vec());
+    srcs.files.insert("lib/suffix.js".into(), b"export const suffix = '!'".to_vec());
+    // A file no module imports, such as a TUI module beside the plugin, is not screened.
+    srcs.files.insert("tui.ts".into(), b"export const re = /(a+)+$/".to_vec());
+    let h = host();
+    let reg = running(&h, define(&srcs, None).unwrap().0);
+    run_cmd(&h, "show", None);
+    assert_eq!((failure(&reg, "test.script"), said(&h)), (None, vec!["n!5true".into()]));
+
+    run_cmd(&h, "boom", None);
+    let error = failure(&reg, "test.script").unwrap();
+    assert!(error.starts_with("test.script: init.ts:7:") && error.contains("TypeError:"), "{error}");
+}
+
+#[test]
+fn typescript_that_does_not_erase_and_a_runaway_pattern_are_refused_where_they_are() {
+    let built = |code: &str| define(&ts_sources(&format!("let n: number = 1\n{code}\nexport default () => n\n")), None);
+    for (code, expected) in [
+        ("enum Mode { A }", "test.script: init.ts:2:1: SyntaxError: TypeScript enums are not supported."),
+        (
+            "const re = /(a+)+$/ as const satisfies RegExp",
+            "test.script: init.ts:2:12: the regular expression /(a+)+$/ is refused: a repeat inside a repeat",
+        ),
+        // Types the parser recurses through without a bracket overflowed its stack and aborted the client.
+        (&*format!("type A = {}x{}", "B<".repeat(300), ">".repeat(300)), "test.script: init.ts: nested more than 256"),
+        (&*format!("type K = {}x", "keyof ".repeat(300)), "test.script: init.ts: nested more than 256"),
+        (
+            &*format!("type A = {}x{}", "B<0, ".repeat(300), ">".repeat(300)),
+            "test.script: init.ts: nested more than 256",
+        ),
+        (
+            &*format!("type A = {}x{}", "B<\n".repeat(300), ">".repeat(300)),
+            "test.script: init.ts: nested more than 256",
+        ),
+        // After a line break `!` is a prefix; after `f<T>` a `/` divides.
+        (&*format!("const a = 1\n{}true", "!".repeat(300)), "test.script: init.ts: nested more than 256"),
+        (
+            &*format!("const x = f<T> / {}1{} / 1", "(".repeat(300), ")".repeat(300)),
+            "test.script: init.ts: nested more than 256",
+        ),
+    ] {
+        let err = built(code).err().unwrap_or_else(|| panic!("{code} loaded"));
+        assert!(err.starts_with(expected), "{code}: {err}");
+    }
 }
 
 #[test]
@@ -1835,4 +1899,139 @@ fn the_vendored_globals_declare_what_psychoscript_has() {
     for omitted in ["setTimeout", "Intl", "Proxy", "Reflect", "WeakRef", "fetch", "process"] {
         assert!(!declared.contains(omitted), "{omitted}");
     }
+}
+#[test]
+fn heavy_reads_cache_frozen_snapshots_by_stamp() {
+    use abi::types::{ModelInfo, ProviderInfo, SessionInfo};
+    use std::cell::{Cell, RefCell};
+    use std::sync::Arc;
+    struct CacheHost {
+        inner: Rc<TestHost>,
+        models: RefCell<Option<Arc<[ModelInfo]>>>,
+        other: RefCell<Option<Arc<[ModelInfo]>>>,
+        providers: RefCell<Option<Arc<[ProviderInfo]>>>,
+        sessions: RefCell<Vec<abi::Session>>,
+        tabs: RefCell<Vec<abi::Tab>>,
+        rev: Cell<Option<crate::ReadRevisions>>,
+        session_calls: Cell<usize>,
+    }
+    impl abi::Read for CacheHost {
+        fn theme_mode(&self) -> abi::ThemeMode {
+            abi::ThemeMode::Dark
+        }
+        fn color(&self, _: &str) -> Option<abi::Rgba> {
+            None
+        }
+        fn models(&self, loc: Option<&abi::LocationRef>) -> Option<Arc<[ModelInfo]>> {
+            (if loc.is_some_and(|l| l.directory == "/b") { &self.other } else { &self.models }).borrow().clone()
+        }
+        fn providers(&self, _: Option<&abi::LocationRef>) -> Option<Arc<[ProviderInfo]>> {
+            self.providers.borrow().clone()
+        }
+        fn sessions(&self) -> Vec<abi::Session> {
+            self.session_calls.set(self.session_calls.get() + 1);
+            self.sessions.borrow().clone()
+        }
+        fn tabs(&self) -> Vec<abi::Tab> {
+            self.tabs.borrow().clone()
+        }
+    }
+    impl Host for CacheHost {
+        fn app(&self) -> &opentui::App {
+            self.inner.app()
+        }
+        fn theme(&self) -> opencode_tui_ui::theme::Theme {
+            self.inner.theme()
+        }
+        fn keymap(&self) -> &opencode_tui_ui::dialog::DialogKeymap {
+            self.inner.keymap()
+        }
+        fn toast(&self, toast: &abi::Toast) {
+            self.inner.toast(toast);
+        }
+        fn read(&self, f: &mut dyn FnMut(&dyn abi::Read)) {
+            f(self);
+        }
+        fn read_revisions(&self) -> Option<crate::ReadRevisions> {
+            self.rev.get()
+        }
+    }
+    let model = |id: &str| -> ModelInfo {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "modelID": id, "providerID": "p", "name": id, "variants": [], "cost": [], "enabled": true,
+            "capabilities": { "tools": true, "input": ["text"], "output": ["text"] },
+            "time": { "released": 0 }, "status": "active", "limit": { "context": 1000, "output": 100 },
+        }))
+        .unwrap()
+    };
+    let provider = |id: &str| -> ProviderInfo {
+        serde_json::from_value(serde_json::json!({ "id": id, "name": id, "activation": "auto", "package": "p" }))
+            .unwrap()
+    };
+    let session = |title: &str| abi::Session {
+        info: SessionInfo { title: Some(title.into()), ..Default::default() },
+        status: abi::SessionStatus::Idle,
+    };
+    let ch = Rc::new(CacheHost {
+        inner: host(),
+        models: RefCell::new(Some(Arc::from([model("m2"), model("m1")]))),
+        other: RefCell::new(None),
+        providers: RefCell::new(Some(Arc::from([provider("p1")]))),
+        sessions: RefCell::new(vec![session("s1")]),
+        tabs: RefCell::new(vec![abi::Tab { session_id: "t1".into(), active: true, ..Default::default() }]),
+        rev: Cell::new(Some(crate::ReadRevisions { sessions: 1, tabs: (1, 1, 1, false) })),
+        session_calls: Cell::new(0),
+    });
+    let init = r#"
+import { define } from "opencode:plugin"
+let prev = null
+const throws = (fn) => { try { fn(); return false } catch { return true } }
+export default define((setup) => {
+  setup.command({ name: "check" }, (host) => {
+    const m = host.models(), p = host.providers(), s = host.sessions(), t = host.tabs()
+    const mb = host.models({ directory: "/b" }), mba = host.models(["/b"])
+    const same = prev ? [m !== prev.ma, m[0] === prev.m, p[0] === prev.p, s[0] === prev.s, t[0] === prev.t].join(",") : "first"
+    const frozen = [m, p, s, t].every((a) => !Object.isFrozen(a) && Object.isFrozen(a[0])) && throws(() => { m[0].name = "x" })
+    const mbaId = mba === undefined ? "none" : Array.isArray(mba) && mba.length === 1 ? mba[0].id : "bad"
+    const msg = `${same}|${frozen}|${m[0].id}/${m.length}:${p[0].id}/${p.length}:${s[0].info.title}/${s.length}:${t[0].session_id}/${t.length}:${mb ? mb[0].id : "none"}:${mbaId}`
+    prev = { ma: m, m: m[0], p: p[0], s: s[0], t: t[0] }
+    m.sort((a, b) => (a.id < b.id ? -1 : 1)); m.push(m[0]); p.sort().push(p[0]); s.sort().push(s[0]); t.sort().push(t[0])
+    host.toast({ variant: "info", message: msg })
+  })
+})
+"#;
+    let reg = Registry::define(Vec::new(), []);
+    reg.add(define(&script_sources(init), None).unwrap().0);
+    reg.activate(&(ch.clone() as Rc<dyn Host>));
+    let check = || {
+        run_cmd(&ch.inner, "check", None);
+        assert_eq!(failure(&reg, "test.script"), None);
+    };
+    check();
+    check();
+    assert_eq!(ch.session_calls.get(), 1);
+    *ch.models.borrow_mut() = Some(Arc::from([model("m3")]));
+    *ch.other.borrow_mut() = Some(Arc::from([model("mb")]));
+    *ch.providers.borrow_mut() = Some(Arc::from([provider("p2")]));
+    *ch.sessions.borrow_mut() = vec![session("s2")];
+    ch.tabs.borrow_mut()[0].session_id = "t2".into();
+    ch.rev.set(Some(crate::ReadRevisions { sessions: 2, tabs: (1, 2, 1, false) }));
+    check();
+    ch.rev.set(None);
+    *ch.other.borrow_mut() = None;
+    check();
+    *ch.sessions.borrow_mut() = vec![session("s3")];
+    ch.rev.set(Some(crate::ReadRevisions { sessions: 2, tabs: (1, 2, 1, false) }));
+    check();
+    assert_eq!(ch.session_calls.get(), 4);
+    assert_eq!(
+        said(&ch.inner),
+        [
+            "first|true|m2/2:p1/1:s1/1:t1/1:none:none",
+            "true,true,true,true,true|true|m2/2:p1/1:s1/1:t1/1:none:none",
+            "true,false,false,false,false|true|m3/1:p2/1:s2/1:t2/1:mb:mb",
+            "true,true,true,false,false|true|m3/1:p2/1:s2/1:t2/1:none:none",
+            "true,true,true,false,false|true|m3/1:p2/1:s3/1:t2/1:none:none",
+        ]
+    );
 }

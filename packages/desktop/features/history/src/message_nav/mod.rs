@@ -41,6 +41,12 @@ pub trait MessageNavHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays
 
     /// Loaded transcript for `session`, if any.
     fn transcript(&self, session: &str) -> Option<&Transcript>;
+    /// Monotonic summary version of `session`'s transcript (invariant across pure assistant
+    /// text/reasoning streaming deltas, advancing on every message/user/tool/step/cold/unaccounted
+    /// write). `None` skips transcript-backed row caching on standalone hosts.
+    fn transcript_summary_version(&self, _session: &str) -> Option<u64> {
+        None
+    }
     /// Projected timeline rows for `session` (`session_view::timeline::rows`).
     fn timeline_rows(&self, session: &str) -> Option<Rc<Projection>>;
     /// Staged revert boundary message ID for `session`, if any (`SessionInfo::revert`).
@@ -52,6 +58,8 @@ pub trait MessageNavHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays
     fn timeline_at_end(&self, _session: &str) -> bool {
         false
     }
+    /// Returns `session`'s timeline to following its end and hides Jump to latest.
+    fn return_timeline_to_end(&mut self, _session: &str) {}
     /// Current vertical scroll offset of `session`'s timeline, read from quiet drawn rects.
     fn timeline_scroll_offset(&self, _session: &str) -> f32 {
         0.0
@@ -277,6 +285,12 @@ pub fn jump_to(host: &mut dyn MessageNavHost, sid: &str, prompt: &str, tx: &mut 
     true
 }
 
+/// Whether a message jump moves focus into the timeline: true only for an OS screen reader
+/// (false on `wasm32` and under non-screen-reader AX tools, preserving composer focus).
+pub(crate) fn focuses_timeline(tx: &Tx) -> bool {
+    tx.system_screen_reader()
+}
+
 /// The ids of session `sid`'s prompts the timeline shows, top to bottom (`visibleUserMessages`).
 pub fn prompt_ids(host: &dyn MessageNavHost, sid: &str) -> Vec<String> {
     prompt_list(host, sid).iter().map(|(id, _)| id.clone()).collect()
@@ -296,9 +310,10 @@ fn jump_by(host: &mut dyn MessageNavHost, sid: &str, current: Option<String>, of
     }
     tx.instant();
     let scroll = format!("scroll-{sid}");
-    let focus_timeline = cfg!(not(target_arch = "wasm32")) && tx.assistive_technology();
+    let focus_timeline = focuses_timeline(tx);
     if target == end {
         drop(step(&mut host.message_nav_mut().cursor, Event::Cleared));
+        host.return_timeline_to_end(sid);
         tx.scroll_to_y(scroll, f32::MAX);
         if focus_timeline {
             tx.clear_text_selection();
@@ -322,11 +337,24 @@ fn jump_by(host: &mut dyn MessageNavHost, sid: &str, current: Option<String>, of
     }
     drop(step(&mut host.message_nav_mut().cursor, Event::Jumped { session: sid, prompt: &prompt, row: &row }));
     if focus_timeline {
-        // Clear any stale caret/selection from a prior turn and focus the timeline; placing the
-        // caret directly inside a virtualized target turn (including markdown/image-only prompts)
-        // without `SelectRequest::Range` materializing offscreen rows awaits a Rune-side helper.
+        // Clear any stale caret/selection from a prior turn and focus the target turn's
+        // `turn-heading` inside its `u-{id}` row once mounted by `scroll_into_view_in`, falling
+        // back to the outer `timeline` when the prompt has no `u-{id}` bubble row (e.g. an
+        // image-only prompt).
         tx.clear_text_selection();
-        tx.focus("timeline", true);
+        let heading_row = if row.starts_with("u-") {
+            Some(row)
+        } else {
+            let user_row = format!("u-{prompt}");
+            host.timeline_rows(sid)
+                .is_some_and(|rows| rows.iter().any(|r| r.key == user_row))
+                .then_some(user_row)
+        };
+        if let Some(heading_row) = heading_row {
+            tx.focus_when_shown_in(heading_row, "turn-heading", true);
+        } else {
+            tx.focus("timeline", true);
+        }
     }
     tx.wake_after(Duration::ZERO);
 }

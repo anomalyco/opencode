@@ -8,6 +8,8 @@ mod auth;
 mod form;
 pub mod models;
 
+use std::borrow::Cow;
+
 use opencode_ui::focus::FocusExt;
 use rune::{El, TextStyle, Tx, col, icon, row, spacer, text};
 #[allow(deprecated)]
@@ -57,25 +59,38 @@ pub fn field_default(d: &Dialog) -> String {
     }
 }
 
-/// The providers a connection to `id` brings and their models, in the server's order.
-pub fn connection_groups(host: &dyn ConnectHost, id: &str) -> Vec<(ProviderInfo, Vec<Model>)> {
-    let models = crate::connection_models(host, id);
-    let mut infos: Vec<ProviderInfo> = catalog::dialog_provider_infos(host)
+/// Borrowed providers a connection to `id` brings and their models, in the server's order.
+///
+/// Synthesizes an owned [`ProviderInfo`] only when the provider catalog lacks `id` while the
+/// model list still contains models for `id`.
+pub(crate) fn connection_groups_ref<'a>(host: &'a dyn ConnectHost, id: &str) -> Vec<(Cow<'a, ProviderInfo>, Vec<&'a Model>)> {
+    let models = match host.connect().dialog() {
+        Some(open) => host.models_for(&open.server),
+        None => host.models(),
+    };
+    let mut infos: Vec<Cow<'a, ProviderInfo>> = catalog::dialog_provider_infos(host)
         .unwrap_or_default()
         .iter()
         .filter(|p| p.id == id || p.integration.as_deref() == Some(id))
-        .cloned()
+        .map(Cow::Borrowed)
         .collect();
     if infos.is_empty() && models.iter().any(|m| m.provider() == id) {
-        infos.push(ProviderInfo { id: id.to_owned(), name: crate::provider_name(host, id), integration: None });
+        infos.push(Cow::Owned(ProviderInfo { id: id.to_owned(), name: crate::provider_name(host, id), integration: None }));
     }
     infos
         .into_iter()
-        .map(|p| {
-            let list = models.iter().filter(|m| m.provider() == p.id).cloned().collect();
-            (p, list)
+        .filter_map(|p| {
+            let list: Vec<&'a Model> = models.iter().filter(|m| m.provider() == p.id.as_str()).collect();
+            (!list.is_empty()).then_some((p, list))
         })
-        .filter(|(_, m): &(_, Vec<_>)| !m.is_empty())
+        .collect()
+}
+
+/// The providers a connection to `id` brings and their models, in the server's order.
+pub fn connection_groups(host: &dyn ConnectHost, id: &str) -> Vec<(ProviderInfo, Vec<Model>)> {
+    connection_groups_ref(host, id)
+        .into_iter()
+        .map(|(p, list)| (p.into_owned(), list.into_iter().cloned().collect()))
         .collect()
 }
 
@@ -100,6 +115,20 @@ pub(super) fn current(host: &dyn ConnectHost) -> &Conn {
         .unwrap_or(&Conn::Disposed)
 }
 
+pub(super) fn account_options_key(id: &str) -> String {
+    format!("account-options-{id}")
+}
+
+/// Closes the open account options menu, returning focus to its `⋯` trigger button.
+pub(crate) fn close_menu(host: &mut dyn ConnectHost, by_keys: bool, tx: &mut Tx) -> bool {
+    let Some(menu) = host.connect_mut().dialog_mut().and_then(|o| o.menu.take()) else {
+        return false;
+    };
+    tx.instant();
+    tx.focus(account_options_key(&menu.id), by_keys && menu.by_keys);
+    true
+}
+
 pub(super) fn provider_id(host: &dyn ConnectHost) -> String {
     host.connect()
         .dialog()
@@ -117,7 +146,12 @@ pub fn body<H: ConnectHost + 'static>(s: &H, p: &Pal, frame: Frame) -> El {
     let is_methods = matches!(kind, Body::Screen(Screen::Methods));
     let content = match kind {
         Body::Models => return col(),
-        Body::Accounts { can_add, identity } => accounts::view(s, p, can_add, identity.as_deref()),
+        Body::Accounts { can_add, identity } => {
+            #[cfg(not(target_arch = "wasm32"))]
+            { accounts::view(s, p, can_add, identity.as_deref()) }
+            #[cfg(target_arch = "wasm32")]
+            { crate::accounts_split::view(s, p, can_add, identity.as_deref()) }
+        }
         Body::Claude { checking, can_check, timed_out } => claude(s, p, checking, can_check, timed_out),
         Body::NoModels { pending, refreshing } => no_models::<H>(p, pending, refreshing),
         Body::ConsoleSignIn { copied } => col().px(8.0).child(console_sign_in(s, p, copied)),

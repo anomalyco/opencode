@@ -1,6 +1,6 @@
 //! Worker-side prepared tool SSE payloads (`session.tool.called`, `session.tool.progress`,
 //! `session.tool.success`, `session.tool.failed`): streaming `content` / `error` parsing,
-//! `wire_scan` summary extraction, dead-member splicing, and `ColdStr` compression (`zstd -1`
+//! `wire_scan` summary extraction, dead-member splicing, and `ColdStr` compression (`zstd --fast=1`
 //! native / `flate2` `wasm32`) run off the UI poll loop so the UI thread installs [`ToolPayload`]
 //! in O(1) without `json_or_null` re-serialization, UI-thread `wire_scan`, or UI-thread
 //! compression.
@@ -16,7 +16,7 @@ use super::summary::{InputScanResult, MetaSummaryBuilder};
 use super::{ColdStr, PayloadTail, ToolPayload, ToolPayloadInner, calls_scan, wire_scan};
 use crate::model::Attachment;
 use crate::model::attachment::{WireOptFileFields, parse_attachment_fields};
-use crate::model::parse::lenient::{Atom, KeyStr, drain_seq, hash64};
+use crate::model::parse::lenient::{Atom, KeyStr, drain_seq, hash64_tool_parts};
 
 /// Worker-prepared `session.tool.called` payload: `input` already scanned and `ColdStr`-compressed
 /// off the UI poll loop so `Transcript::apply_tool_event_prepared` installs it without re-encoding.
@@ -67,6 +67,16 @@ impl PreparedToolProgress {
     /// Scans and splices `clean_meta` (`keep_meta_out: true`, `compress: false`) so
     /// [`ToolPayload::apply_prepared_progress`] can rebind `input` and `ran` directly.
     pub fn build(known_name: Option<&str>, clean_meta: &str) -> Self {
+        Self::build_shared(known_name, clean_meta, None)
+    }
+
+    /// Like [`Self::build`], reusing `shared_raw` via [`ColdStr::from_arc`] when `clean_meta` is
+    /// stored verbatim without splicing (avoiding a second `Arc<str>` copy).
+    pub fn build_shared(
+        known_name: Option<&str>,
+        clean_meta: &str,
+        shared_raw: Option<&Arc<str>>,
+    ) -> Self {
         let scan_name = known_name.unwrap_or("");
         // Set `has_code = true` so `scan_output_facts` computes `clean_output_lines` while
         // uncompressed output text is hot in cache; `rebind_from_running` clears it if unneeded.
@@ -76,11 +86,12 @@ impl PreparedToolProgress {
             res.has_code = true;
             res
         };
-        let inner = wire_scan::scan_metadata_with_input(
+        let (inner, _) = wire_scan::scan_metadata_with_filediff(
             scan_name,
             ColdStr::Empty,
             placeholder_input,
             clean_meta,
+            shared_raw,
             None,
             None,
             None,
@@ -234,7 +245,8 @@ impl PreparedToolFinish {
                 ColdStr::Empty,
                 placeholder_input,
                 &clean_meta,
-                content_out,
+                None,
+                content_out.as_deref(),
                 None,
                 error_msg,
                 None,
@@ -249,7 +261,7 @@ impl PreparedToolFinish {
                 ColdStr::Empty,
                 placeholder_input,
                 "null",
-                content_out,
+                content_out.as_deref(),
                 None,
                 error_msg,
                 None,
@@ -300,7 +312,7 @@ impl ToolPayload {
         &mut self,
         name: &str,
         progress: Arc<PreparedToolProgress>,
-        meta_raw: &str,
+        meta_raw: Option<&str>,
     ) {
         let error_ok = self.0.summary.error().is_none();
         let content_ok = self.0.tail.content_output().is_none();
@@ -345,7 +357,26 @@ impl ToolPayload {
             }));
             return;
         }
-        self.replace_metadata_raw(name, meta_raw);
+        if let Some(raw) = meta_raw {
+            self.replace_metadata_raw(name, raw);
+            return;
+        }
+        let content_out = self
+            .0
+            .tail
+            .content_output()
+            .or_else(|| progress.prepared.0.tail.content_output())
+            .map(|c| c.as_cow().into_owned().into_boxed_str());
+        let worker_meta_out = progress
+            .prepared
+            .0
+            .tail
+            .meta_output()
+            .map(|c| c.as_cow().into_owned().into_boxed_str());
+        let err = self.0.summary.error().map(Box::from);
+        let ran = self.0.summary.ran();
+        let meta_cow = progress.prepared.0.metadata.as_cow();
+        self.rebuild_metadata(name, &meta_cow, content_out, worker_meta_out, err, ran, true, false);
     }
 
     /// Installs a worker-prepared `session.tool.input.started` payload for a pending `Part::Tool`
@@ -372,7 +403,7 @@ impl ToolPayload {
             let raw = called.input_cold.as_cow();
             calls_scan::scan_input_json(name, &raw)
         };
-        let base_hash = hash64(("null", None::<&str>, None::<&str>, None::<&str>));
+        let base_hash = hash64_tool_parts("null", None, None, None);
         let metadata_hash = wire_scan::mix_ran_hash(base_hash, ran);
         let summary = MetaSummaryBuilder::with_wire(None, ran).finish(
             input_scan,
@@ -421,7 +452,7 @@ impl ToolPayload {
             called.input_cold.clone(),
             input_scan,
             &meta_cow,
-            content_out,
+            content_out.as_deref(),
             meta_out,
             wire_error,
             Some(now),
@@ -447,7 +478,8 @@ impl ToolPayload {
                     && !wire_scan::splices_tool_calls_meta(name));
             name_ok && error_ok && content_ok
         } else {
-            self.0.metadata.as_plain_str() == Some("null")
+            finish.scanned_name.as_deref().is_none_or(|s| s == name)
+                && self.0.metadata.as_plain_str() == Some("null")
                 && self.0.tail.meta_output().is_none()
                 && error_ok
                 && content_ok
@@ -550,7 +582,7 @@ fn parse_tool_content_raw(raw: &str) -> (Option<Box<str>>, Vec<Attachment>) {
             f.write_str("a tool content array")
         }
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            let mut texts: Vec<String> = Vec::new();
+            let mut texts: Vec<std::borrow::Cow<'de, str>> = Vec::new();
             let mut files: Vec<Attachment> = Vec::new();
             while let Some(WireOptFileFields(item)) = seq.next_element()? {
                 let Some(f) = item else { continue };
@@ -571,7 +603,7 @@ fn parse_tool_content_raw(raw: &str) -> (Option<Box<str>>, Vec<Attachment>) {
             files.shrink_to_fit();
             let output = match texts.len() {
                 0 => None,
-                1 => texts.pop().map(String::into_boxed_str),
+                1 => texts.pop().map(|t| t.into_owned().into_boxed_str()),
                 _ => Some(texts.join("\n").into_boxed_str()),
             };
             Ok((output, files))

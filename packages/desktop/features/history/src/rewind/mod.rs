@@ -120,6 +120,8 @@ pub trait RewindHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn truncate_transcript(&mut self, session: &str, keep: usize);
     fn inbox(&self, session: &str) -> Option<&Inbox>;
     fn inbox_mut(&mut self, session: &str) -> Option<&mut Inbox>;
+    /// Whether `message_id` is an optimistic transcript echo still awaiting server promotion.
+    fn is_unpromoted_prompt(&self, _session: &str, _message_id: &str) -> bool { false }
     fn rewind_server(&self) -> &str;
     /// Runs `f` checked out on `server`, restoring the previous checkout afterwards.
     /// Returns `false` when this window has no half for `server`. Active-server calls run
@@ -138,6 +140,7 @@ pub trait RewindHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn stop_running_family(&mut self, _session: &str) -> Vec<String> { Vec::new() }
     fn restore_running(&mut self, _sessions: Vec<String>) {}
     fn is_simulated(&self) -> bool { false }
+    fn assistive(&self) -> bool { false }
     fn clear_playback(&mut self, _session: &str) {}
     fn send_write(&mut self, _write: Write) -> bool { false }
     fn status_text(&self) -> &str { "" }
@@ -259,6 +262,11 @@ pub fn rewind_to(host: &mut dyn RewindHost, session: &str, message_id: &str, _tx
     }) else {
         return;
     };
+    if host.is_unpromoted_prompt(session, message_id) {
+        let (draft, now) = (draft_from_message(host, message_id, &body), host.clock());
+        step_revert(host, session, Event::Requested { operation: Operation::Withdraw { message: message_id.to_owned(), draft }, now });
+        return;
+    }
 
     let prior = session_revert_owned(host, session);
     let owns = host.owns_draft(session);
@@ -537,9 +545,13 @@ pub fn user_actions<H: RewindHost + 'static>(host: &H, p: &Pal, session: &str, i
     if session.is_empty() || !can_rewind_session(host, session) { return None; }
     let busy = host.rewind().busy_on(host.rewind_server(), session);
     let latest = is_latest_user(host, session, id);
+    let turn = host.assistive()
+        .then(|| host.transcript(session).and_then(|t| t.hot_index_of(id).map(|i| session_view::timeline::turn_of(t, i).0)))
+        .flatten();
     let button = |key: &str, label: &'static str, glyph: &'static rune::Icon, item: &'static str| {
         let (sid, mid) = (session.to_owned(), id.to_owned());
-        let b = session_view::timeline::user_action_button(p, format!("{key}-{id}"), label)
+        let b = session_view::timeline::user_action_button(p, format!("{key}-{id}"), label);
+        let b = match turn { Some(n) => b.label(format!("{label} ({n})")), None => b }
             .child(icon(glyph, 14.0).color(p.icon_muted));
         if busy {
             b.inert().opacity(0.5)
@@ -560,7 +572,7 @@ pub fn user_actions<H: RewindHost + 'static>(host: &H, p: &Pal, session: &str, i
 pub fn user_actions_version(host: &dyn RewindHost, session: &str, id: &str) -> u64 {
     if session.is_empty() || !can_rewind_session(host, session) { return 0; }
     let latest = is_latest_user(host, session, id);
-    1 | (u64::from(latest) << 1) | (u64::from(host.rewind().busy_on(host.rewind_server(), session)) << 2)
+    1 | (u64::from(latest) << 1) | (u64::from(host.rewind().busy_on(host.rewind_server(), session)) << 2) | (u64::from(host.assistive()) << 3)
 }
 
 const MAX_LATEST_USER: usize = 16;

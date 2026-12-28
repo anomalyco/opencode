@@ -8,9 +8,9 @@ use super::workspace::workspace_namespace_candidates;
 
 use base64::Engine as _;
 use opencode_kit::model::PromptComment;
+use rune_sha::Sha256;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 
 pub(super) const MAX_SEED_DOC_BYTES: usize = 4 * 1024 * 1024;
 pub(super) const MAX_SEED_BLOB_BYTES: usize = 16 * 1024 * 1024;

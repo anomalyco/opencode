@@ -3,12 +3,12 @@
 
 mod branches;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 #[cfg(feature = "perf-monitor")]
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use opencode_kit::model::{Inbox, InternedDir, OptInternedStr, Pending, Project, SessionInfo, SharedStr};
+use opencode_kit::model::{InternedDir, OptInternedStr, Pending, Project, SessionInfo, SharedStr};
 use opencode_kit::path;
 use opencode_kit::servers::ServerKey;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -16,7 +16,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 pub(crate) use branches::branch_dirs;
 
 use super::nav_key;
-use super::view_model::{NavDraft, NavProject, NavServer, NavSession, SharedSlice, Status, SubagentView, UserSection, ViewInput};
+use super::view_model::{NavProject, NavServer, NavSession, SharedSlice, Status, SubagentView, UserSection, ViewInput};
 use crate::tabs::pins::{self, PinItem};
 use crate::{App, Route, TabStatus};
 
@@ -146,7 +146,6 @@ struct ServerSnapshot<'a> {
     running: &'a std::collections::HashSet<String>,
     requests: &'a std::collections::HashSet<(String, String)>,
     pending: &'a [Pending],
-    inboxes: &'a HashMap<String, Inbox>,
     closed: &'a [String],
     branches: &'a crate::inbox_model::Branches,
     new_worktree: &'a crate::new_worktree::NewWorktree,
@@ -179,8 +178,15 @@ fn resolve_project_in<'a>(
     // Borrowed `(project, directory)` key: cache hits allocate nothing, misses insert once.
     *dir_cache.entry((info.project.as_str(), info.directory.as_str())).or_insert_with(|| {
         if !dir.is_empty() {
-            let at = |p: &&Project| path::same(path::trim(&p.directory), dir) || has_worktree_at(new_worktree, p, dir);
-            if let Some(p) = proj_by_id.get(info.project.as_str()).copied().filter(&at).or_else(|| projects.iter().find(&at)) {
+            let exact = |p: &&Project| path::same(path::trim(&p.directory), dir);
+            let worktree = |p: &&Project| has_worktree_at(new_worktree, p, dir);
+            if let Some(p) = proj_by_id
+                .get(info.project.as_str())
+                .copied()
+                .filter(|p| exact(p) || worktree(p))
+                .or_else(|| projects.iter().find(exact))
+                .or_else(|| projects.iter().find(worktree))
+            {
                 return Some(p);
             }
         }
@@ -236,14 +242,16 @@ fn collect_server<'a>(
     }
     let sc_projects = sc.projects.clone();
 
-    let open_on_server = match rune::Tracked::untracked(&s.route) {
-        Route::Session { server, id } if server == snap.server => Some(id.as_str()),
-        _ => None,
-    };
+    let open_on_server = (!snap.closed.is_empty()).then(|| match rune::Tracked::untracked(&s.route) {
+        crate::Route::Session { server, id } if server == snap.server => Some(id.as_str()),
+        _ => match &s.kernel.slots.untracked(&super::NEW_NAV).placed {
+            super::Placed::Session { server, id } if server == snap.server => Some(id.as_str()),
+            super::Placed::Session { .. } | super::Placed::Nothing => None,
+        },
+    }).flatten();
     let mut working_jobs = s.working_jobs_on(snap.server).peekable();
     let need_index = working_jobs.peek().is_some()
         || !snap.running.is_empty()
-        || !snap.inboxes.is_empty()
         || !snap.pending.is_empty()
         || !snap.requests.is_empty()
         || !snap.archived_extra.is_empty()
@@ -264,19 +272,20 @@ fn collect_server<'a>(
         FxHashMap::with_capacity_and_hasher(snap.running.len(), Default::default());
     let mut busy_ids: FxHashSet<&str> =
         FxHashSet::with_capacity_and_hasher(snap.running.len().saturating_mul(2).saturating_add(4), Default::default());
-    let starts = crate::session::meta::status::working_starts(working_jobs, |id| index.root_of(id));
+    let mut starts = crate::session::meta::status::working_starts(working_jobs, |id| index.root_of(id));
     busy_ids.extend(starts.keys().copied());
     for rid in snap.running {
+        let root = index.root_of(rid);
         busy_ids.insert(rid.as_str());
-        busy_ids.insert(index.root_of(rid));
-        if let Some(p) = index.get(rid).and_then(|i| i.parent.as_deref()) {
-            *running_by_parent.entry(p).or_default() += 1;
-        }
-    }
-    for (iid, inbox) in snap.inboxes {
-        if !inbox.items.is_empty() || inbox.compaction.is_some() {
-            busy_ids.insert(iid.as_str());
-            busy_ids.insert(index.root_of(iid));
+        busy_ids.insert(root);
+        if let Some(child) = index.get(rid) {
+            if let Some(p) = child.parent.as_deref() {
+                *running_by_parent.entry(p).or_default() += 1;
+            }
+            if root != rid.as_str() && let Some(started) = crate::inbox_model::working_since(child) {
+                let slot = starts.entry(root).or_insert(None);
+                *slot = Some(slot.map_or(started, |prev| prev.min(started)));
+            }
         }
     }
     for p in snap.pending {
@@ -355,8 +364,11 @@ fn collect_server<'a>(
             Status::Question
         } else if let Some(&tab) = tabs_by_id.get(info.id.as_str()) {
             let muted = crate::session_menu::preferences::muted(snap.server, &info.id);
+            // The open session counts as read only once it's marked read (`session_viewed::poll`, a
+            // frame after the click): treating it as read on open moved its row out of Unread
+            // inside the page switch, which lands at once.
             if snap.is_active {
-                match s.tab_status_of(tab) {
+                match s.status_from_marks_as(&tab.id, s.marks(&tab.id), false) {
                     Some(TabStatus::Attention) => Status::Approval,
                     Some(TabStatus::Busy) => Status::Working,
                     Some(TabStatus::Failed) if !muted => Status::Failed,
@@ -369,8 +381,6 @@ fn collect_server<'a>(
                 let manual_unread = crate::session_menu::unread::manual(s, snap.server, &info.id);
                 if busy {
                     Status::Working
-                } else if open_on_server == Some(info.id.as_str()) && !manual_unread {
-                    Status::Idle
                 } else if attention {
                     Status::Approval
                 } else if in_sessions && !muted && (info.unread() || manual_unread) {
@@ -379,10 +389,8 @@ fn collect_server<'a>(
                     Status::Idle
                 }
             }
-        } else if busy_ids.contains(info.id.as_str()) {
+        } else if busy_ids.contains(info.id.as_str()) || (snap.is_active && s.run_expected(&info.id)) {
             Status::Working
-        } else if open_on_server == Some(info.id.as_str()) && !crate::session_menu::unread::manual(s, snap.server, &info.id) {
-            Status::Idle
         } else if in_sessions
             && !info.is_archived()
             && info.parent.is_none()
@@ -400,18 +408,24 @@ fn collect_server<'a>(
         };
 
         let request_since = matches!(st, Status::Approval | Status::Question).then_some(info.updated);
-        // Running sorts by when the run started (`time.busy`), so a row keeps its place until it
-        // stops and starts again. Never `updated`: that moves with every change and would reorder.
-        let run_since = (st == Status::Working).then(|| {
-            crate::inbox_model::working_since(info)
-                .or_else(|| starts.get(info.id.as_str()).copied().flatten())
-                .or_else(|| info.busy.get())
-                .unwrap_or(info.created)
-        });
+        // Running sorts by when the run started (`time.busy`), oldest first, so a row keeps its
+        // place until it stops and starts again. Never `updated` (reorders on every change) and
+        // never a stale `busy` from an ended run or `created`: before `session.execution.started`
+        // arrives (e.g. optimistic `run_expected` or queued inbox), leaving `None` lets
+        // `cmp_started` (`unwrap_or(i64::MAX)`) place it at the bottom instead of jumping from the
+        // top once the server start lands.
+        let run_since = (st == Status::Working)
+            .then(|| {
+                crate::inbox_model::working_since(info)
+                    .or_else(|| starts.get(info.id.as_str()).copied().flatten())
+            })
+            .flatten();
         let activity = snap.recent_page.time(info);
         let archived = info.is_archived();
+        // A timed hide holds until `hide::show_expired` clears it, so the row comes back on the
+        // list's springs rather than the moment the minute turns.
         let hidden = crate::session_menu::preferences::hidden(snap.server, &info.id)
-            || crate::session_menu::preferences::hidden_until(snap.server, &info.id).is_some_and(|until| until > s.now_minute_ms());
+            || crate::session_menu::preferences::hidden_until(snap.server, &info.id).is_some();
         let hidden_at = crate::session_menu::preferences::hidden_at(snap.server, &info.id);
         let running_children = running_by_parent.get(info.id.as_str()).copied().unwrap_or(0);
         let branch_str = snap.branches.get(snap.server, &info.directory);
@@ -483,9 +497,16 @@ fn collect_server<'a>(
         let worktree: Option<Rc<str>> = project
             .filter(|p| !path::same(path::trim(&p.directory), path::trim(&info.directory)))
             .map(|_| Rc::from(info.directory.as_str()));
+        let (key, uid) = match sc.by_id.get(info.id.as_str()) {
+            Some(prev) => (Rc::clone(&prev.nav.key), Rc::clone(&prev.nav.uid)),
+            None => (
+                Rc::from(nav_key(snap.server, &info.id)),
+                Rc::from(crate::tabs::session_uid(snap.server, &info.id)),
+            ),
+        };
         let nav = Rc::new(NavSession {
-            key: Rc::from(nav_key(snap.server, &info.id)),
-            uid: Rc::from(crate::tabs::session_uid(snap.server, &info.id)),
+            key,
+            uid,
             server: snap.server.clone(),
             id: info.id.clone(),
             parent_id: info.parent.clone(),
@@ -514,17 +535,44 @@ fn collect_server<'a>(
     }
 }
 
+/// Shared navigation server-inclusion filter: excludes a disabled local sidecar, servers hidden
+/// from Home unless still listed as visible (all-hidden fallback), and signed-out servers.
+pub(super) struct ServerFilter {
+    local_disabled: bool,
+    hidden_servers: BTreeSet<ServerKey>,
+    visible_keys: FxHashSet<ServerKey>,
+}
+
+impl ServerFilter {
+    pub(super) fn new(s: &App) -> Self {
+        Self::with_visible(|| crate::servers::registry::visible(s).into_iter().map(|e| e.key()).collect())
+    }
+
+    fn with_visible(visible: impl FnOnce() -> FxHashSet<ServerKey>) -> Self {
+        let local_disabled = crate::servers::local_server_disabled();
+        let hidden_servers = crate::projects::home::hidden();
+        let visible_keys = if hidden_servers.is_empty() { FxHashSet::default() } else { visible() };
+        Self { local_disabled, hidden_servers, visible_keys }
+    }
+
+    pub(super) fn includes(&self, key: &ServerKey) -> bool {
+        !(key.is_sidecar() && self.local_disabled)
+            && !(self.hidden_servers.contains(key) && !self.visible_keys.contains(key))
+            && !crate::servers::runtime::signed_out(key)
+    }
+}
+
 fn resolve_selected_with(
     s: &App,
     here: &ServerKey,
     show_subagents: bool,
-    server_included: &dyn Fn(&ServerKey) -> bool,
+    server_filter: &ServerFilter,
 ) -> Option<String> {
     if s.settings_open() {
         return None;
     }
     match rune::Tracked::untracked(&s.route) {
-        Route::Session { server, id } if server_included(server) => {
+        Route::Session { server, id } if server_filter.includes(server) => {
             let target = if server == here {
                 if show_subagents && !s.session_untracked(id).is_some_and(|i| crate::view::is_automation(&i.title)) {
                     id.as_str()
@@ -540,7 +588,7 @@ fn resolve_selected_with(
             if rune::Tracked::untracked(&s.tabs)
                 .iter()
                 .find(|t| t.is_draft() && t.id == *id)
-                .is_none_or(|t| server_included(&t.server)) =>
+                .is_none_or(|t| server_filter.includes(&t.server)) =>
         {
             Some(format!("draft:{id}"))
         }
@@ -551,17 +599,9 @@ fn resolve_selected_with(
 /// Resolves only `ViewInput.selected` for the pure-selection fast path in `cached_view`.
 pub(super) fn resolve_selected(s: &App) -> Option<String> {
     let here = crate::servers::runtime::active(s);
-    let local_disabled = crate::servers::local_server_disabled();
-    let hidden_servers = crate::projects::home::hidden();
-    let visible_keys: FxHashSet<ServerKey> =
-        crate::servers::registry::visible(s).into_iter().map(|e| e.key()).collect();
-    let server_included = |key: &ServerKey| -> bool {
-        !(key.is_sidecar() && local_disabled)
-            && !(hidden_servers.contains(key) && !visible_keys.contains(key))
-            && !crate::servers::runtime::signed_out(key)
-    };
+    let server_filter = ServerFilter::new(s);
     let show_subagents = rune::Tracked::untracked(&s.settings).new_navigation.subagents;
-    resolve_selected_with(s, here, show_subagents, &server_included)
+    resolve_selected_with(s, here, show_subagents, &server_filter)
 }
 
 /// Builds a [`ViewInput`] from live [`App`] state across the active server and every visible,
@@ -570,15 +610,8 @@ pub(super) fn resolve_selected(s: &App) -> Option<String> {
 /// re-running O(|sessions| * |tabs|) status scans.
 pub fn collect_input(s: &App) -> ViewInput {
     let here = crate::servers::runtime::active(s).clone();
-    let local_disabled = crate::servers::local_server_disabled();
-    let hidden_servers = crate::projects::home::hidden();
     let visible_entries = crate::servers::registry::visible(s);
-    let visible_keys: FxHashSet<ServerKey> = visible_entries.iter().map(|e| e.key()).collect();
-    let server_included = |key: &ServerKey| -> bool {
-        !(key.is_sidecar() && local_disabled)
-            && !(hidden_servers.contains(key) && !visible_keys.contains(key))
-            && !crate::servers::runtime::signed_out(key)
-    };
+    let server_filter = ServerFilter::with_visible(|| visible_entries.iter().map(|e| e.key()).collect());
 
     // Deduplicate saved/registry server keys and exclude signed-out, hidden, or disabled servers
     // consistently across `ViewInput.servers`, collected sessions/projects, drafts, and pins.
@@ -588,7 +621,7 @@ pub fn collect_input(s: &App) -> ViewInput {
     let mut ordered_keys: Vec<ServerKey> = Vec::with_capacity(visible_entries.len());
     for entry in visible_entries {
         let key = entry.key();
-        if !server_included(&key) || !seen.insert(key.clone()) {
+        if !server_filter.includes(&key) || !seen.insert(key.clone()) {
             continue;
         }
         servers.push(NavServer { key: key.clone(), name: crate::servers::registry::label(&entry.conn) });
@@ -603,11 +636,13 @@ pub fn collect_input(s: &App) -> ViewInput {
     // key) so `ViewInput::same_as` stays stable across `with_server` rotations and server switches.
     let mut extras: Vec<ServerKey> = std::iter::once(&here)
         .chain(s.checkout.keys_untracked_ref())
-        .filter(|&k| server_included(k) && seen.insert(k.clone()))
+        .filter(|&k| server_filter.includes(k) && seen.insert(k.clone()))
         .cloned()
         .collect();
     extras.sort_unstable();
     ordered_keys.extend(extras);
+    crate::servers::registry::dedup_endpoint_keys(&mut ordered_keys, &here);
+    servers.retain(|srv| ordered_keys.contains(&srv.key));
 
     let nav_state = super::state(s);
     let new_nav_ver = (s.kernel.slots.cell_id(&super::NEW_NAV), s.kernel.slots.version(&super::NEW_NAV));
@@ -622,7 +657,7 @@ pub fn collect_input(s: &App) -> ViewInput {
         let archived_extra: &[SessionInfo] = archives.get(key).map_or(&[], |a| a.list.as_slice());
         if *key == here {
             let projects_stamp: ProjectStamp = (
-                (rune::Tracked::id(&s.projects), rune::Tracked::version(&s.projects)),
+                crate::session_cost::projects_structural_version(s),
                 (
                     s.kernel.slots.cell_id(&crate::new_worktree::NEW_WORKTREE),
                     s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE),
@@ -634,7 +669,7 @@ pub fn collect_input(s: &App) -> ViewInput {
                 sessions: rune::Tracked::untracked(&s.sessions), archived_extra,
                 recent_page: rune::Tracked::untracked(&s.recent_page),
                 running: rune::Tracked::untracked(&s.running), requests: rune::Tracked::untracked(&s.requests),
-                pending: rune::Tracked::untracked(&s.pending), inboxes: rune::Tracked::untracked(&s.inboxes),
+                pending: rune::Tracked::untracked(&s.pending),
                 closed: rune::Tracked::untracked(&s.project_state.closed),
                 branches: rune::Tracked::untracked(&s.sidebar_inbox.branches),
                 new_worktree: s.kernel.slots.untracked(&crate::new_worktree::NEW_WORKTREE),
@@ -647,11 +682,15 @@ pub fn collect_input(s: &App) -> ViewInput {
             continue;
         }
         let collected = s.checkout.with_parked_nav(key, |link, closed, branches, new_worktree, nw_ver| {
-            link.with_nav_data(|projects, raw_sessions, recent_page, running, requests, pending, inboxes, projects_ver| {
-                let projects_stamp: ProjectStamp = (projects_ver, nw_ver, sandboxes_ver);
+            link.with_nav_data(|projects, raw_sessions, recent_page, running, requests, pending, _, projects_ver| {
+                let projects_stamp: ProjectStamp = (
+                    crate::session_cost::projects_structural_version_cell(projects_ver.0, projects_ver.1),
+                    nw_ver,
+                    sandboxes_ver,
+                );
                 let snap = ServerSnapshot {
                     server: key, projects, sessions: raw_sessions, archived_extra, recent_page,
-                    running, requests, pending, inboxes, closed, branches, new_worktree,
+                    running, requests, pending, closed, branches, new_worktree,
                     projects_stamp, is_active: false,
                 };
                 let sc = cache.servers.entry(key.clone()).or_default();
@@ -705,50 +744,15 @@ pub fn collect_input(s: &App) -> ViewInput {
     drop(cache);
 
     let now = s.now_minute_ms();
-    let draft_ids = super::drafts::draft_ids(s);
-    let drafts: Vec<NavDraft> = if draft_ids.is_empty() {
-        Vec::new()
-    } else {
-        let mut draft_tabs: FxHashMap<&str, &crate::tabs::Tab> =
-            FxHashMap::with_capacity_and_hasher(draft_ids.len(), Default::default());
-        for tab in s.tabs.iter() {
-            if tab.is_draft() {
-                draft_tabs.entry(tab.id.as_str()).or_insert(tab);
-            }
-        }
-        let mut drafts = Vec::with_capacity(draft_ids.len());
-        for id in draft_ids {
-            let Some(&t) = draft_tabs.get(id.as_str()) else {
-                continue;
-            };
-            if !server_included(&t.server) {
-                continue;
-            }
-            // Single-line draft preview (`packages/app/src/shell/navigation/source.ts:146`).
-            let preview = crate::tabs::draft_title(super::drafts::draft_text_untracked(s, &t.id));
-            let mut key = String::with_capacity("draft:".len() + t.id.len());
-            key.push_str("draft:");
-            key.push_str(&t.id);
-            drafts.push(NavDraft {
-                key: key.into_boxed_str(),
-                uid: Box::from(t.uid_str()),
-                id: id.into_boxed_str(),
-                server: t.server.clone(),
-                project_id: None,
-                preview: preview.into_boxed_str(),
-                updated: now,
-            });
-        }
-        drafts
-    };
+    let drafts = super::drafts::collect_drafts_with(s, now, |key| server_filter.includes(key));
 
     let mut pin_keys = Vec::new();
     for item in &pins::state(s).doc.items {
         match item {
-            PinItem::Session(r) if server_included(&r.server) => pin_keys.push(nav_key(&r.server, &r.session_id)),
+            PinItem::Session(r) if server_filter.includes(&r.server) => pin_keys.push(nav_key(&r.server, &r.session_id)),
             PinItem::Group(g) => {
                 for r in &g.sessions {
-                    if server_included(&r.server) {
+                    if server_filter.includes(&r.server) {
                         pin_keys.push(nav_key(&r.server, &r.session_id));
                     }
                 }
@@ -757,7 +761,7 @@ pub fn collect_input(s: &App) -> ViewInput {
         }
     }
 
-    let selected = resolve_selected_with(s, &here, show_subagents, &server_included);
+    let selected = resolve_selected_with(s, &here, show_subagents, &server_filter);
 
     sessions.retain(|row| !crate::plugin_host::services::session::owners::is_hidden(s, &row.id));
     for row in &mut sessions {
@@ -782,5 +786,6 @@ pub fn collect_input(s: &App) -> ViewInput {
             .iter()
             .map(|x| UserSection { id: x.id.clone(), name: x.name.clone(), members: x.members.clone() })
             .collect(),
+        group_order: crate::tabs::sections::state(s).group_order.iter().cloned().collect(),
     }
 }

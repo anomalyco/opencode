@@ -118,6 +118,7 @@ impl Lines {
 pub(in crate::timeline) struct Facts {
     pub(in crate::timeline) code: bool,
     pub(in crate::timeline) release_floor: bool,
+    pub(in crate::timeline) tail: rhythm::TailKind,
     pub(in crate::timeline) trim: f32,
     pub(in crate::timeline) urls: u64,
 }
@@ -144,14 +145,16 @@ impl Reply {
         let end = &self.current;
         let last = body[end.last.clone()].trim();
         let open_fence = end.trim_fence.is_some();
+        let tail = rhythm::tail_kind(last, open_fence);
         let trim = if thought {
-            rhythm::thought_bottom_trim(last, open_fence)
+            rhythm::thought_tail_trim(tail)
         } else {
-            rhythm::bottom_trim(last, open_fence)
+            rhythm::tail_trim(tail)
         };
         Facts {
             code: matches!(end.code, Code::Closed { .. }),
             release_floor: matches!(end.code, Code::Closed { diagram: true } | Code::AfterDiagram),
+            tail,
             trim,
             urls: self.urls.hash,
         }
@@ -162,12 +165,19 @@ fn facts_impl(body: &str, epoch: Option<u64>, thought: bool) -> Facts {
     // Ordinary settled prose needs only its last line, not a line-by-line fold.
     if epoch.is_none() && !body.contains("```") && !body.contains("~~~") && !body.contains("://") {
         let last = body.trim_end().lines().next_back().unwrap_or("").trim();
+        let tail = rhythm::tail_kind(last, false);
         let trim = if thought {
-            rhythm::thought_bottom_trim(last, false)
+            rhythm::thought_tail_trim(tail)
         } else {
-            rhythm::bottom_trim(last, false)
+            rhythm::tail_trim(tail)
         };
-        return Facts { code: false, release_floor: false, trim, urls: 0 };
+        return Facts {
+            code: false,
+            release_floor: false,
+            tail,
+            trim,
+            urls: 0,
+        };
     }
     super::with_reply(epoch, body.len(), |reply| reply.facts_for(body, thought))
 }

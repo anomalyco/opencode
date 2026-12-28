@@ -5,9 +5,25 @@
 use opencode_kit::servers::ServerKey;
 
 impl crate::App {
+    /// Keeps Home open when a returning window explicitly saved an empty tab list (`tabs: []`),
+    /// distinguishing it from a brand-new window (`tabs` absent) or an explicit `--directory`.
+    pub(crate) fn keep_restored_empty_home(&mut self) {
+        if *self.route == Route::Home
+            && !self.window.fresh
+            && crate::arg("--directory").is_none()
+            && !crate::storage::seed_deferred()
+            && !(crate::launch::onboarding::eligible_for_onboarding(self) && crate::launch::onboarding::is_pending())
+        {
+            *self.gestures.home_open = true;
+        }
+    }
+
     /// Home is still the persisted fallback for an empty window. Resolve it after
     /// restore and first-launch onboarding have had a chance to choose a tab.
     pub(crate) fn resolve_landing(&mut self, tx: &mut rune::Tx) -> bool {
+        if crate::start_location::poll_pending_new_session(self, tx) {
+            return true;
+        }
         if *self.route != Route::Home {
             if *self.gestures.home_open {
                 *self.gestures.home_open = false;
@@ -31,8 +47,8 @@ impl crate::App {
         if crate::view::home::connection_required(self) {
             return false;
         }
-        if self.default_dir.is_empty() && let Some(dir) = crate::start_location::server_directory(self) {
-            *self.default_dir = dir.to_owned();
+        if let Some(dir) = crate::start_location::resolve_landing(self) {
+            *self.default_dir = dir;
         }
         self.new_draft_tab(tx);
         if crate::auto_focus_composer(tx) {

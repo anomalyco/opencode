@@ -6,7 +6,9 @@
 //! with `replace`), so going back into Settings reopens the page it was left on.
 
 use crate::pickers::PickerHost as _;
-use rune::{KeyEvent, MenuItem, Tx};
+#[cfg(not(target_arch = "wasm32"))]
+use rune::MenuItem;
+use rune::{KeyEvent, Tx};
 
 use crate::keymap::Bind;
 use crate::settings::pages::Page;
@@ -218,6 +220,7 @@ impl App {
         };
         let Some(to) = self.nav.step(if forward { Event::Forward } else { Event::Back(dest) }) else { return false };
         tx.instant();
+        crate::start_location::cancel_pending_new_session(self);
         self.cancel_open(tx);
         self.close_picker(false);
         match to.route {
@@ -258,6 +261,7 @@ impl App {
 
 /// The Go menu's Back and Forward (`keys_first`, so focused fields, modals and `on_key` see
 /// ⌘[ and ⌘] before the menu item).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn menu_items() -> Vec<MenuItem<App>> {
     use crate::menubar::keyed;
     vec![

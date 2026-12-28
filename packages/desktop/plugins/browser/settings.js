@@ -186,6 +186,66 @@ settings.create = function (env, refresh) {
             }
         }
 
+        // Open links in (`settings-browser-links`): where a clicked link opens, kept as the
+        // `linksInOpenCode` boolean (the default browser unless set). An inline select of the
+        // default browser and OpenCode that sizes to its label.
+        const linksOpenCode = i18n.T("settings.links.opencode");
+        const linksSystem = i18n.T("settings.links.system");
+        const linksLabel = i18n.T("settings.links.title");
+        sections.push(ui.settingsList({ key: "settings-browser-links-section" }, [
+            ui.settingsRow(
+                {
+                    id: "settings-browser-links",
+                    title: linksLabel,
+                    description: i18n.T("settings.links.description"),
+                },
+                ui.row({
+                    key: "settings-browser-links-select",
+                    role: "button",
+                    label: linksLabel,
+                    h: 24,
+                    py: 4,
+                    pl: 8,
+                    pr: 4,
+                    gap: 4,
+                    radius: 4,
+                    align: "center",
+                    hover: "surface-hover",
+                    press: "surface-press",
+                    hoverTransition: "instant",
+                    shrink: true,
+                    minW: 0,
+                    menuTrigger: true,
+                    onPress: async () => {
+                        const picked = await env.Menu.OpenAsync({
+                            anchorKey: "settings-browser-links-select",
+                            label: linksLabel,
+                            align: "end",
+                            minWidth: 160,
+                            items: [
+                                { id: "system", title: linksSystem, checked: !prefs.linksInOpenCode },
+                                { id: "opencode", title: linksOpenCode, checked: prefs.linksInOpenCode },
+                            ],
+                        });
+                        if ((picked === "opencode" || picked === "system") && (picked === "opencode") !== prefs.linksInOpenCode) {
+                            env.updatePreferences({ linksInOpenCode: picked === "opencode" });
+                        }
+                    },
+                }, [
+                    ui.text(prefs.linksInOpenCode ? linksOpenCode : linksSystem, {
+                        size: 13,
+                        weight: "medium",
+                        lineHeight: 16,
+                        color: "text-chrome",
+                        truncate: true,
+                        shrink: true,
+                        minW: 0,
+                    }),
+                    ui.icon("select-chevron", { size: 16, color: "icon-weak" }),
+                ])
+            ),
+        ]));
+
         // Sound: whether pages the agent opens start muted, and whether pages whose tab isn't
         // shown play without sound. A tab's own speaker mutes or unmutes it.
         const soundRow = (id, pref, name) => ui.settingsRow(

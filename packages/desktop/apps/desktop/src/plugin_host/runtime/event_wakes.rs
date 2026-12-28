@@ -5,7 +5,6 @@
 
 #[cfg(feature = "perf-monitor")]
 use std::collections::BTreeMap;
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -111,7 +110,7 @@ enum GoalDormancyState {
     #[default]
     Empty,
     Tracking {
-        entries: VecDeque<EmptyGoalEntry>,
+        entries: Vec<EmptyGoalEntry>,
         bytes: usize,
     },
 }
@@ -161,7 +160,7 @@ impl GoalDormancyState {
             }
             GoalEvent::NoteEmpty { server_id, session_id, now } => {
                 let mut entries = match std::mem::replace(self, Self::Empty) {
-                    Self::Empty => VecDeque::new(),
+                    Self::Empty => Vec::new(),
                     Self::Tracking { entries, .. } => entries,
                 };
                 entries.retain(|e| {
@@ -177,13 +176,12 @@ impl GoalDormancyState {
                 while entries.len() >= MAX_GOAL_EMPTY_ENTRIES
                     || (!entries.is_empty() && bytes.saturating_add(entry_bytes) > MAX_GOAL_EMPTY_BYTES)
                 {
-                    if let Some(evicted) = entries.pop_front() {
-                        bytes = bytes.saturating_sub(evicted.heap_bytes());
-                    }
+                    let evicted = entries.remove(0);
+                    bytes = bytes.saturating_sub(evicted.heap_bytes());
                 }
                 if entry_bytes <= MAX_GOAL_EMPTY_BYTES {
                     bytes = bytes.saturating_add(entry_bytes);
-                    entries.push_back(entry);
+                    entries.push(entry);
                 }
                 *self = if entries.is_empty() {
                     Self::Empty
@@ -309,16 +307,11 @@ pub(crate) fn drain_goal_settlements(app: &App) {
     }
 }
 
-/// Whether dormant bundled `goal` needs to wake to probe `session` on the active server: not
-/// offline, disconnected, while route side effects settle, or with a fresh no-goal entry (until an
-/// SSE event, reconnect, settle timer, or TTL expiry invalidates it).
 /// Whether dormant bundled plugin `id`'s composer pill can render anything for `session` right
-/// now, matching `plugins/media/init.js` and `goal`'s dormancy contract so sessions without a
-/// goal or indexed media never wake idle plugin VMs.
+/// now, matching `goal`'s dormancy contract so sessions without a goal never wake idle plugin VMs.
 pub(crate) fn composer_pill_needs_wake(app: &App, id: &str, session: &str, include_goal: bool) -> bool {
     match id {
         "goal" => include_goal && goal_needs_wake(app, session),
-        "media" => app.settings.transcript_media() && crate::session::media::index(app, session).is_some(),
         _ => true,
     }
 }
@@ -624,9 +617,6 @@ pub(super) fn has_visible_composer_pill(
 ) -> bool {
     if !record.window.get("composer_pills").is_some_and(|es| !es.is_empty()) {
         return false;
-    }
-    if id == "media" {
-        return app.settings.transcript_media() && crate::session::media::index(app, session).is_some();
     }
     if id != "goal" {
         return true;

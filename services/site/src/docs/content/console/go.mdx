@@ -133,7 +133,8 @@ Your client should:
 [Decision](#decision-models) and [embedding](#embedding-models) requests don't need `x-opencode-session`, so any
 client, such as a RAG library, a memory provider or a script, can call them with your Go key.
 
-See [Harnesses](/console/harnesses) to set up Go in Claude Code, Codex, Hermes, OpenClaw, Pi, and Raycast.
+See [Harnesses](/console/harnesses) to set up Go in Claude Code, Codex, Hermes, OpenClaw, Pi, and Raycast, or
+[Gateways](/console/gateways) to route Go through LiteLLM, Bifrost, Portkey, or Kong AI Gateway.
 
 ### Validated clients
 
@@ -185,8 +186,6 @@ monthly limit matches what you pay, $10 on Go and $40 on Go Plus. On Go Teams it
 model.
 
 **Beam Contributor:** Free. Not available in Angola, Belarus, Cambodia, China (including Hong Kong and Macau), Cuba, the Democratic Republic of the Congo, Equatorial Guinea, Iran, Iraq, Laos, Libya, Nigeria, North Korea, Russia, Syria, Turkmenistan, Uzbekistan, Venezuela, or the Crimea, Donetsk, and Luhansk regions of Ukraine.
-
-**SubQ Savant 1.4 Free:** Free for a limited time.
 
 **Muse Ember 1.1:** Availability is limited to regions permitted by Meta's [Geographic Use Policy](https://ai.developer.meta.com/legal/geographic-use-policy).
 
@@ -273,10 +272,13 @@ curl https://opencode.ai/inference/go/systemone/v1/systemone \
 
 | Model                               | Model ID            | Input  | Output | Cached Read | Cached Write |
 | ----------------------------------- | ------------------- | ------ | ------ | ----------- | ------------ |
+| Jev 1.16 (50% off)                  | jev-1.16            | ~~$0.042~~ $0.021 | Free   | -           | -            |
 | Jev 1.14                            | jev-1.14            | $0.042 | Free   | -           | -            |
 | Gemini Decision 1                   | gemini-decision-1   | $0.10  | Free   | -           | -            |
 | GPT 6 Luna Decision (≤ 272K tokens) | gpt-6-luna-decision | $0.10  | Free   | $0.01       | $0.125       |
 | GPT 6 Luna Decision (> 272K tokens) | gpt-6-luna-decision | $0.20  | Free   | $0.02       | $0.25        |
+
+**Jev 1.16:** The 50% discount applies through December 31, 2026.
 
 - Prices are per 1M tokens.
 - Requests in OpenAI's Decisions format work at `https://opencode.ai/inference/go/openai/v1/decisions`.
@@ -360,6 +362,7 @@ See whether each model [trains on your data](https://opencode.ai/console/go#priv
 | GLM-5.3-Flash              | 0 days         |
 | GLM-5.4                    | 0 days         |
 | GLM-5.3                    | 0 days         |
+| Kimi K3.2 Flash            | 0 days         |
 | Kimi K3.1 Pro              | 0 days         |
 | Kimi K3                    | 0 days         |
 | LongCat 2.5                | 0 days         |
@@ -377,18 +380,19 @@ See whether each model [trains on your data](https://opencode.ai/console/go#priv
 | DeepSeek V4 Pro            | 0 days\*       |
 | Hy4                        | 0 days         |
 | Step 5                     | 0 days         |
+| SubQ Savant 1.5            | 30 days        |
+| SubQ Savant 1.4            | 30 days        |
 | Beam Contributor           | 30 days        |
 | Iceman Contributor Free    | Not ZDR        |
-| SubQ Savant 1.4 Free       | Not ZDR        |
-| Hy4 flash                  | 0 days         |
+| Hy4.1 flash                | 0 days         |
 
 - **Grok 4.7:** ZDR disables important API features that depend on stored data, including the stateful Responses API, Files and Collections, and the Batch API. [Learn more](https://docs.x.ai/developers/faq/security#what-is-zero-data-retention-zdr).
 - **GPT 6 Luna / GPT 5.6 Luna:** Abuse monitoring logs are generated for all API feature usage and retained for up to 30 days. [Learn more](https://developers.openai.com/api/docs/guides/your-data#data-retention-controls-for-abuse-monitoring).
 - **Claude Haiku 5.5:** Requests are retained for 30 days in accordance with [Anthropic's Data Policies](https://docs.anthropic.com/en/docs/claude-code/data-usage).
 - **Gemini 4 Argon:** Requests are retained for up to 55 days for abuse monitoring in accordance with [Google's Gemini API Terms](https://ai.google.dev/gemini-api/terms).
 - **Muse Ember 1.1:** No data training: your prompts and completions are not used to train models. Data is retained for 30 days. Availability is limited to regions permitted by Meta's [Geographic Use Policy](https://ai.developer.meta.com/legal/geographic-use-policy).
+- **SubQ Savant 1.5 / SubQ Savant 1.4:** No data training: your prompts and completions are not used to train models. Data is retained for 30 days; content flagged for safety review may be kept longer.
 - **Iceman Contributor Free:** Free for a limited time in exchange for permission to use your prompts and completions to improve the model.
-- **SubQ Savant 1.4 Free:** Free for a limited time. No data training: your prompts and completions are not used to train models, but requests are retained and may be reviewed by the provider to detect misuse.
 - **Beam Contributor:** Free in exchange for permission to use your prompts and completions to train models. Data is retained for 30 days in accordance with [Reflection's Terms of Service](https://reflection.ai/legal/commercial-terms-of-service).
 - **LongCat 2.5:** Hosted in China. Requires **Global** regions in your workspace privacy settings.
 - **DeepSeek:** ZDR agreement is renewed monthly. The current agreement is valid through December 31, 2026.

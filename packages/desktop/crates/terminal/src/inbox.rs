@@ -175,7 +175,9 @@ impl SocketWait {
     }
 
     pub(crate) fn notify(&self) {
-        self.woken.store(true, std::sync::atomic::Ordering::Release);
+        if self.woken.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
         let task = self.task.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(task) = task {
             task.wake();
@@ -186,18 +188,37 @@ impl SocketWait {
     pub(crate) async fn wait(&self, timeout: Option<std::time::Duration>) {
         use std::sync::atomic::Ordering;
         use std::task::Poll;
+        if self.woken.swap(false, Ordering::AcqRel) {
+            return;
+        }
         let mut timer: Option<TimerGuard> = None;
-        let expired = std::rc::Rc::new(std::cell::Cell::new(false));
         std::future::poll_fn(|cx| {
-            if self.woken.swap(false, Ordering::AcqRel) || expired.get() {
+            if self.woken.swap(false, Ordering::AcqRel) {
                 return Poll::Ready(());
             }
-            let prev = self.task.lock().unwrap_or_else(|e| e.into_inner()).replace(cx.waker().clone());
+            if timer.as_ref().is_some_and(|t| t.expired.get()) {
+                let prev = self.task.lock().unwrap_or_else(|e| e.into_inner()).take();
+                drop(prev);
+                return Poll::Ready(());
+            }
+            let (ready, prev) = {
+                let mut slot = self.task.lock().unwrap_or_else(|e| e.into_inner());
+                if self.woken.swap(false, Ordering::AcqRel) {
+                    (true, None)
+                } else if slot.as_ref().is_some_and(|w| w.will_wake(cx.waker())) {
+                    (false, None)
+                } else {
+                    (false, slot.replace(cx.waker().clone()))
+                }
+            };
             drop(prev);
+            if ready {
+                return Poll::Ready(());
+            }
             if timer.is_none()
                 && let Some(delay) = timeout
             {
-                timer = set_timer(delay, expired.clone(), cx.waker().clone());
+                timer = set_timer(delay, cx.waker().clone());
             }
             Poll::Pending
         })
@@ -226,18 +247,15 @@ impl Drop for TimerGuard {
 
 /// Schedules `task` to wake once `delay` has passed; returns a guard that cancels on drop.
 #[cfg(target_arch = "wasm32")]
-fn set_timer(
-    delay: std::time::Duration,
-    expired: std::rc::Rc<std::cell::Cell<bool>>,
-    task: std::task::Waker,
-) -> Option<TimerGuard> {
+fn set_timer(delay: std::time::Duration, task: std::task::Waker) -> Option<TimerGuard> {
     use wasm_bindgen::JsCast;
-    let fired = expired.clone();
+    let window = web_sys::window()?;
+    let expired = std::rc::Rc::new(std::cell::Cell::new(false));
+    let fired = std::rc::Rc::clone(&expired);
     let callback = wasm_bindgen::closure::Closure::once(move || {
         fired.set(true);
         task.wake();
     });
-    let window = web_sys::window()?;
     let id = window
         .set_timeout_with_callback_and_timeout_and_arguments_0(
             callback.as_ref().unchecked_ref(),

@@ -1,6 +1,5 @@
 //! Object-safe host boundary for system notifications and actionable permission/question toasts.
 
-use opencode_kit::client::Server;
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
 use serde_json::Value;
@@ -30,10 +29,6 @@ pub trait NotificationsHost: opencode_kernel::AppEnv {
     fn notification_prefs(&self) -> Kinds {
         Kinds::default()
     }
-    /// Live server connection, when on a live source.
-    fn live_server(&self) -> Option<&Server> {
-        None
-    }
 
     /// Whether the app window is currently focused (defaults to `rune_notify::app_focused()`).
     fn is_window_focused(&self) -> bool {
@@ -45,6 +40,28 @@ pub trait NotificationsHost: opencode_kernel::AppEnv {
     }
     /// Whether another window with `window_id` is still alive.
     fn window_exists(&self, window_id: &str) -> bool {
+        let _ = window_id;
+        false
+    }
+    /// Best live main window id to handle or open a notification for `session_id` on `server`,
+    /// using `fallback_root` when `session_id` is a child session whose parent is not yet loaded.
+    fn preferred_window_for_session(
+        &self,
+        server: &ServerKey,
+        session_id: &str,
+        fallback_root: Option<&str>,
+        posting_window: Option<&str>,
+    ) -> Option<String> {
+        let _ = (server, session_id, fallback_root, posting_window);
+        None
+    }
+    /// Whether this window currently routes or holds an open tab for `(server, session_id)`.
+    fn shows_session_on(&self, server: &ServerKey, session_id: &str) -> bool {
+        let _ = (server, session_id);
+        false
+    }
+    /// Schedules an immediate notification poll on `window_id`; returns `true` if it is alive.
+    fn wake_window_for_notifications(&self, window_id: &str) -> bool {
         let _ = window_id;
         false
     }
@@ -162,10 +179,6 @@ pub trait NotificationsHost: opencode_kernel::AppEnv {
         if *server == self.active_server_key() {
             self.reply_permission_or_question(request_id, reply);
         }
-    }
-    /// Marks `session_id` as read locally (optional host hook for callers coordinating read state).
-    fn mark_read(&mut self, session_id: &str) {
-        let _ = session_id;
     }
     /// Dispatches a click on an OS notification created by a browser extension (`chrome.notifications`).
     fn on_extension_notification_clicked(&mut self, ext_id: &str, notif_id: &str) {

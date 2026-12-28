@@ -1,6 +1,6 @@
 # E13: composer rows truncate with a gap before status
 
-**TypeScript.** `SubagentsTab` (`packages/tui/src/routes/session/composer/subagents-tab.tsx:219-257`) lays out each row
+**TypeScript.** `SubagentsTab` (`packages/tui/src/routes/session/composer/subagents-tab.tsx:223-263`) lays out each row
 with no `gap`, no `truncate` on the title `<text>`, and no `flexShrink={0}` on the `"Running"` `<text>`, so long
 subagent titles run straight into the status column and shrink `"Running"` (e.g. `...fiRunnin`). `ShellTab`
 (`packages/tui/src/routes/session/composer/shell-tab.tsx:121-141`) also omits `truncate`, hard-clipping long commands

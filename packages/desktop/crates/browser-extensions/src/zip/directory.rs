@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Read as _;
 
-use icu_normalizer::DecomposingNormalizer;
+use icu_normalizer::DecomposingNormalizerBorrowed;
 use rune_deflate::{Decoder, Format};
 
 use super::{
@@ -14,6 +14,9 @@ use super::{
 /// Flag bits that must agree between central directory and local file header:
 /// bit 0 (encrypted), bit 3 (data descriptor), bit 6 (strong encryption), bit 11 (UTF-8).
 const CRITICAL_FLAG_MASK: u16 = (1 << 0) | (1 << 3) | (1 << 6) | (1 << 11);
+
+// Shared compiled-data NFD normalizer reused across all non-ASCII ZIP path segments.
+static NFD: DecomposingNormalizerBorrowed<'static> = DecomposingNormalizerBorrowed::new_nfd();
 
 /// Parses and validates all entries of `zip` before touching disk (`extensions.ts:394-445`).
 pub fn read_zip(zip: &[u8]) -> Option<Vec<ZipEntry>> {
@@ -90,7 +93,8 @@ pub fn read_zip(zip: &[u8]) -> Option<Vec<ZipEntry>> {
                     key[start..].make_ascii_lowercase();
                 } else {
                     let lower = seg.to_lowercase();
-                    key.push_str(&DecomposingNormalizer::new_nfd().normalize(&lower));
+                    key.reserve(lower.len());
+                    key.extend(NFD.normalize_iter(lower.chars()));
                 }
             }
             if let Some(&prev_is_dir) = seen_kind.get(key.as_str()) {

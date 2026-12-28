@@ -328,7 +328,7 @@ pub extern "C" fn term_clear_scrollback() {
     let Some(core) = st.core.as_mut() else {
         return;
     };
-    core.clear_scrollback();
+    core.clear_screen();
     st.row_cache.clear();
 }
 

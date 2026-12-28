@@ -4,12 +4,13 @@
 //! comment also attaches its lines as a file.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use serde_json::Value;
 
 /// One comment a prompt carries (Desktop's `PromptComment`: quote, file line comment, or note).
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(untagged)]
 pub enum PromptComment {
     Quote(Quote),
@@ -17,92 +18,152 @@ pub enum PromptComment {
     Note(NoteComment),
 }
 
-impl From<Quote> for PromptComment {
-    fn from(q: Quote) -> Self {
-        PromptComment::Quote(q)
+// Single-pass map decoder preserving `#[serde(untagged)]` variant order (`Quote`, `File`, `Note`)
+// without monomorphizing Serde's `ContentDeserializer`.
+impl<'de> serde::Deserialize<'de> for PromptComment {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{self, IgnoredAny, MapAccess, Visitor};
+
+        const NO_MATCH: &str = "data did not match any variant of untagged enum PromptComment";
+
+        #[derive(serde::Deserialize)]
+        #[serde(field_identifier, rename_all = "snake_case")]
+        enum Field {
+            Text, Comment, Source, Path, Lines, Side, EndSide, Preview,
+            Origin, Id, Label, Title, Subtitle, Icon, Subject, Href,
+            #[serde(other)]
+            Ignore,
+        }
+
+        #[derive(Default)]
+        struct Fields {
+            text: Option<String>,
+            comment: Option<Option<String>>,
+            source: Option<Option<Value>>,
+            path: Option<String>,
+            lines: Option<Option<(u32, u32)>>,
+            side: Option<Option<DiffSide>>,
+            end_side: Option<Option<DiffSide>>,
+            preview: Option<Option<String>>,
+            origin: Option<Option<String>>,
+            id: Option<Option<String>>,
+            label: Option<String>,
+            title: Option<Option<String>>,
+            subtitle: Option<Option<String>>,
+            icon: Option<Option<String>>,
+            subject: Option<String>,
+            href: Option<Option<String>>,
+        }
+
+        fn take<'a, A: MapAccess<'a>, T: serde::Deserialize<'a>>(
+            slot: &mut Option<T>,
+            map: &mut A,
+            name: &'static str,
+        ) -> Result<(), A::Error> {
+            if slot.is_some() { return Err(de::Error::duplicate_field(name)); }
+            *slot = Some(map.next_value()?);
+            Ok(())
+        }
+
+        struct PromptCommentVisitor;
+
+        impl<'de> Visitor<'de> for PromptCommentVisitor {
+            type Value = PromptComment;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a prompt comment object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut f = Fields::default();
+                while let Some(field) = map.next_key::<Field>()? {
+                    match field {
+                        Field::Text => take(&mut f.text, &mut map, "text")?,
+                        Field::Comment => take(&mut f.comment, &mut map, "comment")?,
+                        Field::Source => take(&mut f.source, &mut map, "source")?,
+                        Field::Path => take(&mut f.path, &mut map, "path")?,
+                        Field::Lines => take(&mut f.lines, &mut map, "lines")?,
+                        Field::Side => take(&mut f.side, &mut map, "side")?,
+                        Field::EndSide => take(&mut f.end_side, &mut map, "end_side")?,
+                        Field::Preview => take(&mut f.preview, &mut map, "preview")?,
+                        Field::Origin => take(&mut f.origin, &mut map, "origin")?,
+                        Field::Id => take(&mut f.id, &mut map, "id")?,
+                        Field::Label => take(&mut f.label, &mut map, "label")?,
+                        Field::Title => take(&mut f.title, &mut map, "title")?,
+                        Field::Subtitle => take(&mut f.subtitle, &mut map, "subtitle")?,
+                        Field::Icon => take(&mut f.icon, &mut map, "icon")?,
+                        Field::Subject => take(&mut f.subject, &mut map, "subject")?,
+                        Field::Href => take(&mut f.href, &mut map, "href")?,
+                        Field::Ignore => { map.next_value::<IgnoredAny>()?; }
+                    }
+                }
+                if let Some(text) = f.text {
+                    return Ok(PromptComment::Quote(Quote {
+                        text, comment: f.comment.flatten(), source: f.source.flatten(),
+                    }));
+                }
+                let file_origin = match f.origin.as_ref().and_then(Option::as_deref) {
+                    None => Some(None),
+                    Some("review") => Some(Some(CommentOrigin::Review)),
+                    Some("file") => Some(Some(CommentOrigin::File)),
+                    Some(_) => None,
+                };
+                let comment = match (f.path, file_origin, f.comment) {
+                    (Some(path), Some(origin), Some(Some(comment))) => {
+                        return Ok(PromptComment::File(FileComment {
+                            path, lines: f.lines.flatten(), side: f.side.flatten(), end_side: f.end_side.flatten(),
+                            comment, preview: f.preview.flatten(), origin, id: f.id.flatten(),
+                        }));
+                    }
+                    (_, _, comment) => comment,
+                };
+                if let (Some(Some(origin)), Some(label), Some(subject)) = (f.origin, f.label, f.subject) {
+                    let comment = match comment {
+                        None => String::new(),
+                        Some(Some(c)) => c,
+                        Some(None) => return Err(de::Error::custom(NO_MATCH)),
+                    };
+                    return Ok(PromptComment::Note(NoteComment {
+                        origin, label, title: f.title.flatten(), subtitle: f.subtitle.flatten(),
+                        icon: f.icon.flatten(), subject, comment, href: f.href.flatten(),
+                        live_subject: None, live_href: None,
+                    }));
+                }
+                Err(de::Error::custom(NO_MATCH))
+            }
+        }
+
+        deserializer.deserialize_map(PromptCommentVisitor)
     }
 }
 
-impl From<FileComment> for PromptComment {
-    fn from(f: FileComment) -> Self {
-        PromptComment::File(f)
-    }
-}
-
-impl From<NoteComment> for PromptComment {
-    fn from(n: NoteComment) -> Self {
-        PromptComment::Note(n)
-    }
-}
+impl From<Quote> for PromptComment { fn from(q: Quote) -> Self { Self::Quote(q) } }
+impl From<FileComment> for PromptComment { fn from(f: FileComment) -> Self { Self::File(f) } }
+impl From<NoteComment> for PromptComment { fn from(n: NoteComment) -> Self { Self::Note(n) } }
 
 impl PromptComment {
     /// What the model reads (`formatQuoteComment`, `formatCommentNote`, `formatNoteComment`).
-    pub fn prompt_text(&self) -> String {
-        let mut out = String::new();
-        self.write_prompt_text(&mut out);
-        out
-    }
-
+    pub fn prompt_text(&self) -> String { let mut out = String::new(); self.write_prompt_text(&mut out); out }
     fn write_prompt_text(&self, out: &mut String) {
-        match self {
-            PromptComment::Quote(q) => q.write_prompt_text(out),
-            PromptComment::File(f) => f.write_prompt_text(out),
-            PromptComment::Note(n) => n.write_prompt_text(out),
-        }
+        match self { Self::Quote(q) => q.write_prompt_text(out), Self::File(f) => f.write_prompt_text(out), Self::Note(n) => n.write_prompt_text(out) }
     }
-
     /// The trimmed comment, when there's one.
     pub fn comment(&self) -> Option<&str> {
         match self {
-            PromptComment::Quote(q) => q.comment(),
-            PromptComment::File(f) => Some(f.comment.trim()).filter(|c| !c.is_empty()),
-            PromptComment::Note(n) => Some(n.comment.trim()).filter(|c| !c.is_empty()),
+            Self::Quote(q) => q.comment(),
+            Self::File(f) => Some(f.comment.trim()).filter(|c| !c.is_empty()),
+            Self::Note(n) => Some(n.comment.trim()).filter(|c| !c.is_empty()),
         }
     }
-
     pub fn json(&self) -> Value {
-        match self {
-            PromptComment::Quote(q) => q.json(),
-            PromptComment::File(f) => f.json(),
-            PromptComment::Note(n) => n.json(),
-        }
+        match self { Self::Quote(q) => q.json(), Self::File(f) => f.json(), Self::Note(n) => n.json() }
     }
-
     /// A `metadata.comments` entry (`decodePromptComment`): a note, quote, or file comment.
     pub fn parse(v: &Value) -> Option<PromptComment> {
-        NoteComment::parse(v)
-            .map(PromptComment::Note)
-            .or_else(|| Quote::parse(v).map(PromptComment::Quote))
-            .or_else(|| FileComment::parse(v).map(PromptComment::File))
+        NoteComment::parse(v).map(Self::Note).or_else(|| Quote::parse(v).map(Self::Quote)).or_else(|| FileComment::parse(v).map(Self::File))
     }
-
-    pub fn quote(&self) -> Option<&Quote> {
-        match self {
-            PromptComment::Quote(q) => Some(q),
-            PromptComment::File(_) | PromptComment::Note(_) => None,
-        }
-    }
-
-    pub fn quote_mut(&mut self) -> Option<&mut Quote> {
-        match self {
-            PromptComment::Quote(q) => Some(q),
-            PromptComment::File(_) | PromptComment::Note(_) => None,
-        }
-    }
-
-    pub fn file(&self) -> Option<&FileComment> {
-        match self {
-            PromptComment::File(f) => Some(f),
-            PromptComment::Quote(_) | PromptComment::Note(_) => None,
-        }
-    }
-
-    pub fn note(&self) -> Option<&NoteComment> {
-        match self {
-            PromptComment::Note(n) => Some(n),
-            PromptComment::Quote(_) | PromptComment::File(_) => None,
-        }
-    }
+    pub fn quote(&self) -> Option<&Quote> { match self { Self::Quote(q) => Some(q), _ => None } }
+    pub fn quote_mut(&mut self) -> Option<&mut Quote> { match self { Self::Quote(q) => Some(q), _ => None } }
+    pub fn file(&self) -> Option<&FileComment> { match self { Self::File(f) => Some(f), _ => None } }
+    pub fn note(&self) -> Option<&NoteComment> { match self { Self::Note(n) => Some(n), _ => None } }
 }
 
 /// A note attached by a plugin (Desktop's `NoteComment`, `composer/schema.ts`, `browser/comment.ts`):
@@ -132,30 +193,17 @@ pub struct NoteComment {
 
 impl NoteComment {
     /// `formatNoteComment` (`packages/app/src/composer/comment-note.ts:55-58`).
-    pub fn prompt_text(&self) -> String {
-        let mut out = String::new();
-        self.write_prompt_text(&mut out);
-        out
-    }
-
+    pub fn prompt_text(&self) -> String { let mut out = String::new(); self.write_prompt_text(&mut out); out }
     fn write_prompt_text(&self, out: &mut String) {
         let subject = self.live_subject.as_deref().unwrap_or(&self.subject);
         let trimmed = self.comment.trim();
         if trimmed.is_empty() {
             out.reserve("The user referenced .".len() + subject.len());
-            out.push_str("The user referenced ");
-            out.push_str(subject);
-            out.push('.');
+            out.push_str("The user referenced "); out.push_str(subject); out.push('.');
         } else {
-            out.reserve(
-                "The user made the following comment regarding : ".len()
-                    + subject.len()
-                    + trimmed.len(),
-            );
+            out.reserve("The user made the following comment regarding : ".len() + subject.len() + trimmed.len());
             out.push_str("The user made the following comment regarding ");
-            out.push_str(subject);
-            out.push_str(": ");
-            out.push_str(trimmed);
+            out.push_str(subject); out.push_str(": "); out.push_str(trimmed);
         }
     }
 
@@ -182,20 +230,14 @@ impl NoteComment {
     }
 
     pub fn parse(v: &Value) -> Option<NoteComment> {
-        if v["type"] != "note" {
-            return None;
-        }
+        if v["type"] != "note" { return None; }
+        let opt = |k: &str| v[k].as_str().map(str::to_owned);
         Some(NoteComment {
-            origin: v["origin"].as_str()?.to_owned(),
-            label: v["label"].as_str()?.to_owned(),
-            title: v["title"].as_str().map(str::to_owned),
-            subtitle: v["subtitle"].as_str().map(str::to_owned),
-            icon: v["icon"].as_str().map(str::to_owned),
+            origin: v["origin"].as_str()?.to_owned(), label: v["label"].as_str()?.to_owned(),
+            title: opt("title"), subtitle: opt("subtitle"), icon: opt("icon"),
             subject: v["subject"].as_str()?.to_owned(),
             comment: v["comment"].as_str().unwrap_or_default().to_owned(),
-            href: v["href"].as_str().map(str::to_owned),
-            live_subject: None,
-            live_href: None,
+            href: opt("href"), live_subject: None, live_href: None,
         })
     }
 }
@@ -250,16 +292,9 @@ pub struct FileComment {
 
 impl FileComment {
     /// Whether either end of the comment refers to the diff's removed (`deletions`) side.
-    pub fn touches_deletions(&self) -> bool {
-        self.side == Some(DiffSide::Deletions) || self.end_side == Some(DiffSide::Deletions)
-    }
-
+    pub fn touches_deletions(&self) -> bool { self.side == Some(DiffSide::Deletions) || self.end_side == Some(DiffSide::Deletions) }
     /// `formatCommentNote`: the lines in order, or "this file".
-    pub fn prompt_text(&self) -> String {
-        let mut out = String::new();
-        self.write_prompt_text(&mut out);
-        out
-    }
+    pub fn prompt_text(&self) -> String { let mut out = String::new(); self.write_prompt_text(&mut out); out }
 
     fn write_prompt_text(&self, out: &mut String) {
         use std::fmt::Write as _;
@@ -362,11 +397,7 @@ impl Quote {
     /// reply-style blockquote, named only when it came from another source, with the comment
     /// under it. Every quoted line is prefixed, so quoted text can't end the quote early and
     /// read as the user's own words.
-    pub fn prompt_text(&self) -> String {
-        let mut out = String::new();
-        self.write_prompt_text(&mut out);
-        out
-    }
+    pub fn prompt_text(&self) -> String { let mut out = String::new(); self.write_prompt_text(&mut out); out }
 
     fn write_prompt_text(&self, out: &mut String) {
         let from = self.subject();
@@ -401,11 +432,7 @@ impl Quote {
 
     /// What prompts sent before opencode#66247 carry for it: read, to find the user's own
     /// words in such a message, never sent.
-    pub fn legacy_prompt_text(&self) -> String {
-        let mut out = String::new();
-        self.write_legacy_prompt_text(&mut out);
-        out
-    }
+    pub fn legacy_prompt_text(&self) -> String { let mut out = String::new(); self.write_legacy_prompt_text(&mut out); out }
 
     fn write_legacy_prompt_text(&self, out: &mut String) {
         let subject = self.subject().unwrap_or("earlier in the conversation");
@@ -436,24 +463,13 @@ impl Quote {
     }
 
     /// The source's name as the model reads it (`source.subject`).
-    fn subject(&self) -> Option<&str> {
-        self.source.as_ref()?["subject"].as_str()
-    }
-
+    fn subject(&self) -> Option<&str> { self.source.as_ref()?["subject"].as_str() }
     /// The source's name on the card while the quote has no comment (`source.label`).
-    pub fn source_label(&self) -> Option<&str> {
-        self.source.as_ref()?["label"].as_str()
-    }
-
+    pub fn source_label(&self) -> Option<&str> { self.source.as_ref()?["label"].as_str() }
     /// The source's icon on the card, by Desktop's icon name (`source.icon`).
-    pub fn source_icon(&self) -> Option<&str> {
-        self.source.as_ref()?["icon"].as_str()
-    }
-
+    pub fn source_icon(&self) -> Option<&str> { self.source.as_ref()?["icon"].as_str() }
     /// The trimmed comment, when there's one to send.
-    pub fn comment(&self) -> Option<&str> {
-        self.comment.as_deref().map(str::trim).filter(|c| !c.is_empty())
-    }
+    pub fn comment(&self) -> Option<&str> { self.comment.as_deref().map(str::trim).filter(|c| !c.is_empty()) }
 
     /// Its `metadata.comments` entry: the comment travels only when the user wrote one.
     pub fn json(&self) -> Value {
@@ -640,20 +656,18 @@ pub fn parse_metadata(metadata: &Value) -> Option<(String, Vec<PromptComment>)> 
     Some((display.to_owned(), comments.iter().filter_map(PromptComment::parse).collect()))
 }
 
-static QUOTE_STORE: OnceLock<Mutex<HashMap<String, Arc<[PromptComment]>>>> = OnceLock::new();
+static QUOTE_STORE: OnceLock<RwLock<HashMap<String, Arc<[PromptComment]>>>> = OnceLock::new();
+static QUOTE_COUNT: AtomicUsize = AtomicUsize::new(0);
+static EMPTY_COMMENTS: OnceLock<Arc<[PromptComment]>> = OnceLock::new();
 
 /// User messages' comments, by message id, kept beside `Message::User` like its files.
-fn store() -> &'static Mutex<HashMap<String, Arc<[PromptComment]>>> {
-    QUOTE_STORE.get_or_init(Default::default)
-}
+fn store() -> &'static RwLock<HashMap<String, Arc<[PromptComment]>>> { QUOTE_STORE.get_or_init(Default::default) }
 
-pub(crate) fn has_entries() -> bool {
-    QUOTE_STORE.get().is_some_and(|l| !l.lock().unwrap_or_else(PoisonError::into_inner).is_empty())
-}
+pub(crate) fn has_entries() -> bool { QUOTE_COUNT.load(Ordering::Acquire) > 0 }
 
 pub(crate) fn estimated_bytes() -> usize {
     let Some(lock) = QUOTE_STORE.get() else { return 0 };
-    let map = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let map = lock.read().unwrap_or_else(PoisonError::into_inner);
     let mut total = map
         .capacity()
         .saturating_mul(size_of::<String>() + size_of::<Arc<[PromptComment]>>() + 1);
@@ -664,29 +678,15 @@ pub(crate) fn estimated_bytes() -> usize {
             .saturating_add(items.len().saturating_mul(size_of::<PromptComment>()));
         for item in items.iter() {
             let extra = match item {
-                PromptComment::Quote(q) => q
-                    .text
-                    .capacity()
-                    .saturating_add(opt_str(&q.comment))
+                PromptComment::Quote(q) => q.text.capacity().saturating_add(opt_str(&q.comment))
                     .saturating_add(q.source.as_ref().map_or(0, crate::json::value_heap_bytes)),
-                PromptComment::File(f) => f
-                    .path
-                    .capacity()
-                    .saturating_add(f.comment.capacity())
-                    .saturating_add(opt_str(&f.preview))
-                    .saturating_add(opt_str(&f.id)),
-                PromptComment::Note(n) => n
-                    .origin
-                    .capacity()
-                    .saturating_add(n.label.capacity())
-                    .saturating_add(opt_str(&n.title))
-                    .saturating_add(opt_str(&n.subtitle))
-                    .saturating_add(opt_str(&n.icon))
-                    .saturating_add(n.subject.capacity())
-                    .saturating_add(n.comment.capacity())
-                    .saturating_add(opt_str(&n.href))
-                    .saturating_add(opt_str(&n.live_subject))
-                    .saturating_add(opt_str(&n.live_href)),
+                PromptComment::File(f) => f.path.capacity().saturating_add(f.comment.capacity())
+                    .saturating_add(opt_str(&f.preview)).saturating_add(opt_str(&f.id)),
+                PromptComment::Note(n) => n.origin.capacity().saturating_add(n.label.capacity())
+                    .saturating_add(opt_str(&n.title)).saturating_add(opt_str(&n.subtitle))
+                    .saturating_add(opt_str(&n.icon)).saturating_add(n.subject.capacity())
+                    .saturating_add(n.comment.capacity()).saturating_add(opt_str(&n.href))
+                    .saturating_add(opt_str(&n.live_subject)).saturating_add(opt_str(&n.live_href)),
             };
             total = total.saturating_add(extra);
         }
@@ -696,32 +696,38 @@ pub(crate) fn estimated_bytes() -> usize {
 
 /// Keeps only the user messages `keep` says are still held (`model::retain_user_messages`).
 pub(crate) fn retain_user_comments(keep: &dyn Fn(&str) -> bool) {
-    store().lock().unwrap_or_else(PoisonError::into_inner).retain(|id, _| keep(id));
+    if QUOTE_COUNT.load(Ordering::Acquire) == 0 { return; }
+    let mut store = store().write().unwrap_or_else(PoisonError::into_inner);
+    store.retain(|id, _| keep(id));
+    QUOTE_COUNT.store(store.len(), Ordering::Release);
 }
 
 /// The comments on user message `id` (empty when it has none).
 pub fn user_comments(id: &str) -> Arc<[PromptComment]> {
-    store().lock().unwrap_or_else(PoisonError::into_inner).get(id).cloned().unwrap_or_else(|| Arc::from([]))
+    let empty = || Arc::clone(EMPTY_COMMENTS.get_or_init(|| Arc::from([])));
+    if QUOTE_COUNT.load(Ordering::Acquire) == 0 { return empty(); }
+    store().read().unwrap_or_else(PoisonError::into_inner).get(id).cloned().unwrap_or_else(empty)
 }
 
 /// Records the comments on user message `id`, as a local echo of a sent prompt has them.
 pub fn set_user_comments(id: &str, comments: Vec<PromptComment>) {
-    let mut store = store().lock().unwrap_or_else(PoisonError::into_inner);
+    if comments.is_empty() && QUOTE_COUNT.load(Ordering::Acquire) == 0 { return; }
+    let mut store = store().write().unwrap_or_else(PoisonError::into_inner);
     if store.get(id).map_or(comments.is_empty(), |old| old.as_ref() == comments.as_slice()) { return; }
+    if comments.is_empty() { store.remove(id); } else { store.insert(id.to_owned(), comments.into()); }
+    QUOTE_COUNT.store(store.len(), Ordering::Release);
+    drop(store);
     crate::model::extras_changed();
-    if comments.is_empty() {
-        store.remove(id);
-    } else {
-        store.insert(id.to_owned(), comments.into());
-    }
 }
 
 /// Seeds comments for `id` from a preview without overwriting an existing entry.
 pub(crate) fn restore_user_comments(id: &str, comments: Vec<PromptComment>) {
     if comments.is_empty() { return; }
-    let mut store = store().lock().unwrap_or_else(PoisonError::into_inner);
+    let mut store = store().write().unwrap_or_else(PoisonError::into_inner);
     if store.get(id).is_some_and(|old| !old.is_empty()) { return; }
     store.insert(id.to_owned(), comments.into());
+    QUOTE_COUNT.store(store.len(), Ordering::Release);
+    drop(store);
     crate::model::extras_changed();
 }
 

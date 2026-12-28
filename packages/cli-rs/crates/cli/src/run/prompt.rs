@@ -27,6 +27,9 @@ use super::ui;
 
 const QUESTION_CANCELLED_FEEDBACK: &str = "This non-interactive run cannot ask the user questions, so the question was cancelled. Continue without an answer; make reasonable assumptions and state them.";
 
+/// How long an undelivered inbox item may wait for its wake to start before the run stops waiting on it.
+const INBOX_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
 const PERMISSION_REJECTED_FEEDBACK: &str = "This non-interactive run cannot ask the user for permission, so the request was rejected. Continue without this action.";
 
 pub struct Input {
@@ -94,6 +97,9 @@ struct Run {
     // Counts the executions that ended in a job session; an error once the event stream failed, since no
     // further end could be seen.
     ended: watch::Sender<Result<u64, String>>,
+    // Counts the executions that started in a job session.
+    started: watch::Sender<u64>,
+    inbox_grace: std::time::Duration,
     // Subagents' asks belong to this run too; other sessions on a shared server must be left alone.
     owned: RefCell<HashMap<String, bool>>,
     consumer: RefCell<Option<AbortHandle>>,
@@ -129,6 +135,8 @@ pub async fn run(input: Input) -> Result<(), String> {
         outcomes: RefCell::default(),
         job_sessions: RefCell::new(vec![session_id.clone()]),
         ended: watch::channel(Ok(0)).0,
+        started: watch::channel(0).0,
+        inbox_grace: INBOX_GRACE,
         owned: RefCell::new(HashMap::from([(session_id, true)])),
         consumer: RefCell::default(),
         render,
@@ -401,10 +409,13 @@ impl Run {
             let session = text(session);
             let terminal = terminal_outcome(&event);
             if self.job_sessions.borrow().iter().any(|known| known == session) {
-                if kind == "session.execution.started" && self.phase.get() == Phase::Cancelling {
-                    let client = self.input.client.clone();
-                    let session = session.to_owned();
-                    tokio::task::spawn_local(async move { interrupt(&client, &session).await });
+                if kind == "session.execution.started" {
+                    if self.phase.get() == Phase::Cancelling {
+                        let client = self.input.client.clone();
+                        let session = session.to_owned();
+                        tokio::task::spawn_local(async move { interrupt(&client, &session).await });
+                    }
+                    self.started.send_modify(|count| *count += 1);
                 }
                 if terminal.is_some() {
                     self.ended.send_modify(|ended| {
@@ -449,6 +460,11 @@ impl Run {
         }
     }
 
+    /// Waits for an execution in a job session to start after `mark`.
+    async fn started_since(&self, mark: u64) {
+        let _ = self.started.subscribe().wait_for(|count| *count != mark).await;
+    }
+
     async fn session_wait(&self) -> Result<(), String> {
         self.input
             .client
@@ -462,6 +478,8 @@ impl Run {
     /// The jobs this prompt started (older ones belong to someone else), or `[]` while one of their wakes is
     /// queued or running. Work moves job → inbox → active, so reading in that order can't miss it.
     async fn background(&self) -> Result<Option<Vec<Value>>, String> {
+        // Any execution in the tree starting or ending from here on means queued work is moving.
+        let (started, ended) = (*self.started.borrow(), self.ended_mark());
         let Admission::Admitted(since) = *self.admission.borrow() else { return Ok(None) };
         let input = ExperimentalJobListInput {
             session_id: Some(SessionID(self.input.session_id.clone())),
@@ -497,14 +515,27 @@ impl Run {
             self.data(Client::session_inbox_list_call(&SessionInboxListInput { session_id: session.as_str().into() }))
         }))
         .await;
+        let mut queued = false;
         for inbox in inboxes {
-            if !array(&inbox.map_err(|error| error.error_message())?).is_empty() {
-                return Ok(Some(running));
-            }
+            queued |= !array(&inbox.map_err(|error| error.error_message())?).is_empty();
         }
         // Only tracked sessions wake this wait. An older child may itself be waiting for this run to exit.
         let active = self.data(Client::session_active_call()).await.map_err(|error| error.error_message())?;
-        Ok(sessions.iter().any(|session| active.get(session).is_some()).then_some(running))
+        if sessions.iter().any(|session| active.get(session).is_some()) {
+            return Ok(Some(running));
+        }
+        if !queued {
+            return Ok(None);
+        }
+        // A woken inbox item starts its execution within moments. One admitted with `resume: false` after the
+        // Session went idle waits for a wake this run never sends, so waiting on it would never end.
+        let moved = async {
+            tokio::select! {
+                () = self.started_since(started) => {}
+                _ = self.ended_since(ended) => {}
+            }
+        };
+        Ok(tokio::time::timeout(self.inbox_grace, moved).await.is_ok().then_some(running))
     }
 
     // Persistent shells outlive the turn by design; stop this run's remaining ones before the process exits.
@@ -1259,6 +1290,8 @@ mod tests {
             outcomes: RefCell::default(),
             job_sessions: RefCell::new(vec![session_id.clone()]),
             ended: watch::channel(Ok(0)).0,
+            started: watch::channel(0).0,
+            inbox_grace: INBOX_GRACE,
             owned: RefCell::new(HashMap::from([(session_id.clone(), true)])),
             consumer: RefCell::default(),
             render: Renderer {
@@ -1335,6 +1368,8 @@ mod tests {
             outcomes: RefCell::default(),
             job_sessions: RefCell::new(vec![session_id.to_owned()]),
             ended: watch::channel(Ok(0)).0,
+            started: watch::channel(0).0,
+            inbox_grace: INBOX_GRACE,
             owned: RefCell::new(HashMap::from([(session_id.to_owned(), true)])),
             consumer: RefCell::default(),
             render: Renderer {
@@ -1401,6 +1436,43 @@ mod tests {
         let pending = runtime.block_on(run.background()).unwrap().unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0]["id"], "sh_train");
+    }
+
+    fn queued_inbox_client() -> Client {
+        use std::sync::Arc;
+
+        use opencode_api::memory::{Memory, Route};
+
+        let memory = Memory::new(vec![
+            Route::json("GET", "/api/experimental/job", 200, &json!({ "data": [] })),
+            Route::json("GET", "/api/session/:session/inbox", 200, &json!({ "data": [{ "id": "msg_notice" }] })),
+            Route::json("GET", "/api/session/active", 200, &json!({ "data": {} })),
+        ]);
+        Client::with_transport("http://opencode.local", Arc::new(memory)).unwrap()
+    }
+
+    #[test]
+    fn an_inbox_item_left_without_a_wake_does_not_hold_a_run_open() {
+        // A notice admitted with `resume: false` after the turn waits for a wake that this run never sends.
+        let mut run = Rc::into_inner(run_for_background(queued_inbox_client(), "ses_1", 1.0)).unwrap();
+        run.inbox_grace = std::time::Duration::from_millis(5);
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        assert_eq!(runtime.block_on(run.background()).unwrap(), None);
+    }
+
+    #[test]
+    fn an_inbox_item_whose_execution_starts_during_the_grace_keeps_the_run_waiting() {
+        let mut run = Rc::into_inner(run_for_background(queued_inbox_client(), "ses_1", 1.0)).unwrap();
+        // Longer than any test run: only the started execution can end this wait.
+        run.inbox_grace = std::time::Duration::from_secs(600);
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (pending, ()) = runtime.block_on(async {
+            tokio::join!(run.background(), async {
+                tokio::task::yield_now().await;
+                run.started.send_modify(|count| *count += 1);
+            })
+        });
+        assert_eq!(pending.unwrap(), Some(Vec::new()));
     }
 
     fn shell_job(id: &str, session: &str, started: f64, persistent: bool) -> Value {

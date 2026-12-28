@@ -20,8 +20,8 @@ use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::{Duration, UNIX_EPOCH};
 
 use opencode_servers::sidecar::ConnectMode;
+use rune_sha::Sha256;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 /// Canonical internal error returned when no OpenCode CLI executable can be resolved.
 pub(super) const ERR_CLI_NOT_FOUND: &str =
@@ -448,28 +448,15 @@ fn run_version(binary: &Path) -> Result<String, String> {
             tx.send(buf).ok();
         })
         .ok();
-    let deadline = rune::time::Instant::now() + RUN_TIMEOUT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if rune::time::Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("Timed out reading CLI version".into());
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("Failed waiting for CLI version: {e}"));
-            }
+    use super::shell_env::{WaitOutput, wait_child_with_stdout};
+    match wait_child_with_stdout(&mut child, &rx, RUN_TIMEOUT) {
+        WaitOutput::Exited(status, _) if !status.success() => {
+            Err(format!("CLI --version exited with status {status}"))
         }
-    };
-    if !status.success() {
-        return Err(format!("CLI --version exited with status {status}"));
+        WaitOutput::Exited(_, bytes) => Ok(String::from_utf8_lossy(&bytes).trim().to_owned()),
+        WaitOutput::TimedOut => Err("Timed out reading CLI version".into()),
+        WaitOutput::Error(e) => Err(format!("Failed waiting for CLI version: {e}")),
     }
-    let bytes = rx.recv_timeout(Duration::from_millis(250)).unwrap_or_default();
-    Ok(String::from_utf8_lossy(&bytes).trim().to_owned())
 }
 
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
@@ -585,7 +572,7 @@ fn same_file_meta(a: &fs::Metadata, b: &fs::Metadata) -> bool {
 /// single-pass copy+hash over one open handle (so concurrent replacements cannot mismatch the
 /// fingerprint), with a metadata + 192 KiB sample cache in `stage-cache.json` for large binaries.
 fn stage_cli(source: &Path, version: &str) -> Result<PathBuf, String> {
-    let data = crate::dirs::data().ok_or_else(|| "App data directory unavailable".to_owned())?;
+    let data = super::host::data_dir().ok_or_else(|| "App data directory unavailable".to_owned())?;
     let cli_root = data.join("cli");
     let mut file = File::open(source).map_err(|e| format!("Failed opening bundled CLI: {e}"))?;
     let meta = file.metadata().map_err(|e| format!("Failed reading bundled CLI metadata: {e}"))?;
@@ -743,7 +730,7 @@ fn command_for_path(path: &Path) -> Vec<String> {
 fn find_official_staged_cli() -> Option<PathBuf> {
     let exe_name = executable_name();
     let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
-    for dir in crate::dirs::official() {
+    for dir in super::host::official_dirs() {
         let cli_root = dir.join("cli");
         let Ok(entries) = std::fs::read_dir(&cli_root) else { continue };
         for entry in entries.flatten() {

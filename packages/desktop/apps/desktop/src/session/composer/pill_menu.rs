@@ -57,6 +57,11 @@ fn apply(s: &mut App, event: Event) {
     if effects.close_activity {
         crate::subagents::shells::set_open(s, false);
     }
+    if matches!(event, Event::Opened(menu) if menu != PillMenu::Closed)
+        && matches!(rune::Tracked::untracked(&s.plugins).overlay, crate::plugin_host::Overlay::PillMenu { .. })
+    {
+        s.plugins.overlay = crate::plugin_host::Overlay::Closed;
+    }
 }
 
 /// The open list, tracked.

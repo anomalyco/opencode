@@ -4,11 +4,13 @@
 //! loads the run's diff (`TimelineHost::turn_diff`); until then the header shows alone, and a
 //! failure says Diff unavailable beside Retry. Past five files, Show all and Show less.
 
+use std::collections::HashSet;
+
 use opencode_kit::json::lenient::{
     KeyStr, StrictIgnored, StrictLenientStr, StrictLenientString, lenient_arms, strict_drain_map,
     strict_drain_seq,
 };
-use rune::{El, TextStyle, Tx, col, row, text};
+use rune::{El, TextStyle, col, row, text};
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use crate::TimelineHost;
@@ -347,7 +349,7 @@ impl<'a> ChangedSummary<'a> {
 fn summarize_changed(files: &[TurnDiffFile]) -> ChangedSummary<'_> {
     let mut seen = [""; INLINE_SEEN];
     let mut seen_len = 0usize;
-    let mut extra: Option<rustc_hash::FxHashSet<&str>> = None;
+    let mut extra: Option<HashSet<&str>> = None;
     let mut first = [""; LIMIT];
     let mut first_len = 0usize;
     let mut first_end = 0usize;
@@ -390,11 +392,11 @@ fn summarize_changed(files: &[TurnDiffFile]) -> ChangedSummary<'_> {
             seen[seen_len] = path;
             seen_len += 1;
         } else {
-            extra.get_or_insert_with(rustc_hash::FxHashSet::default).insert(path);
+            extra.get_or_insert_with(HashSet::new).insert(path);
         }
     }
 
-    let unique = seen_len + extra.as_ref().map_or(0, rustc_hash::FxHashSet::len);
+    let unique = seen_len + extra.as_ref().map_or(0, HashSet::len);
     ChangedSummary { unique, adds, dels, first, first_len, first_end, first_split }
 }
 
@@ -442,9 +444,63 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, from: &str
     view_state(s, p, session, id, from, files, pt, state)
 }
 
-/// Like [`view`], reusing an already-fetched [`State`] so a memo miss avoids a second lookup.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn view_state<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, from: &str, files: &[String], pt: f32, state: State<'_>) -> El {
+struct ViewStateArgs<'a> {
+    session: &'a str,
+    id: &'a str,
+    from: &'a str,
+    files: &'a [String],
+    pt: f32,
+    state: State<'a>,
+}
+
+struct ShutFilesArgs<'a> {
+    session: &'a str,
+    call_id: &'a str,
+    sticky: f32,
+    shutting_closed: bool,
+}
+
+mod ops {
+    use rune::{El, Tx};
+
+    use super::{LIMIT, ShutFilesArgs, TurnDiffFile};
+    use crate::TimelineHost;
+    use crate::palette::Pal;
+
+    pub(super) trait TurnDiffOps: 'static {
+        fn is_shutting(&self, key: &str) -> bool;
+        fn expanded_contains(&self, key: &str) -> bool;
+        fn wire_retry(&self, el: El, session: String, from: String) -> El;
+        fn wire_toggle(&self, el: El, show_all: String, fold_key: String) -> El;
+        fn shut_files(&self, p: &Pal, a: ShutFilesArgs<'_>, slice: &[TurnDiffFile]) -> El;
+    }
+
+    const _: Option<&dyn TurnDiffOps> = None;
+
+    impl<S: TimelineHost> TurnDiffOps for S {
+        fn is_shutting(&self, key: &str) -> bool { crate::disclosure::is_shutting(self, key) }
+        fn expanded_contains(&self, key: &str) -> bool { <S as TimelineHost>::expanded(self).contains(key) }
+        fn wire_retry(&self, el: El, session: String, from: String) -> El {
+            el.on_press(move |s: &mut S, tx: &mut Tx| {
+                tx.instant();
+                s.retry_turn_diff(&session, &from);
+            })
+        }
+        fn wire_toggle(&self, el: El, show_all: String, fold_key: String) -> El {
+            el.on_press(move |s: &mut S, tx: &mut Tx| {
+                crate::disclosure::press_fold(s, tx, &show_all, &fold_key, &fold_key, 0.0);
+            })
+        }
+        fn shut_files(&self, p: &Pal, a: ShutFilesArgs<'_>, slice: &[TurnDiffFile]) -> El {
+            let cx = crate::tools::Ctx { session: a.session, live: false, sticky: a.sticky };
+            crate::tools::shut_files(self, p, cx, a.call_id, slice, LIMIT, a.shutting_closed)
+        }
+    }
+}
+
+#[inline(never)]
+fn view_state_inner(s: &dyn ops::TurnDiffOps, p: &Pal, a: ViewStateArgs<'_>) -> El {
+    let ViewStateArgs { session, id, from, files, pt, state } = a;
     let ready = match state {
         State::Ready(d) => Some((d, summarize_changed(d))),
         State::Loading | State::Failed => None,
@@ -458,8 +514,8 @@ pub(crate) fn view_state<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &st
     let fold_key = format!("td-{id}");
     // Shutting, the button says "Show all" at once while the files past the first five stay
     // listed under the row's clip, their height dropped so the row springs to five from the press.
-    let shutting = crate::disclosure::is_shutting(s, &show_all);
-    let all = s.expanded().contains(&show_all);
+    let shutting = s.is_shutting(&show_all);
+    let all = s.expanded_contains(&show_all);
     let failed = matches!(state, State::Failed);
     let (adds, dels) = ready.as_ref().map_or((0, 0), |(_, summary)| (summary.adds, summary.dels));
     let mut head = row().key("turn-diff-head").w_full().h(24.0).gap(8.0).center_y()
@@ -474,16 +530,14 @@ pub(crate) fn view_state<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &st
     }
     let overflow = ready.as_ref().is_some_and(|(_, summary)| summary.unique > LIMIT);
     if failed || overflow {
-        let (session, from) = (session.to_owned(), from.to_owned());
-        let retry = failed.then(|| text(opencode_i18n::t!("ui.sessionTurn.diffs.retry")).key("turn-diff-retry").role("button").label_static(opencode_i18n::t!("ui.sessionTurn.diffs.retry")).font(ACTION).color(p.accent).radius(4.0).focus_default(p)
-            .on_press(move |s: &mut S, tx: &mut Tx| {
-                tx.instant();
-                s.retry_turn_diff(&session, &from);
-            }));
-        let more = overflow.then(|| text(if all { opencode_i18n::t!("ui.sessionTurn.diffs.showLess") } else { opencode_i18n::t!("ui.sessionTurn.diffs.showAll") }).key("turn-diff-all").role("button").font(ACTION).color(p.accent).radius(4.0).focus_default(p)
-            .on_press(move |s: &mut S, tx: &mut Tx| {
-                crate::disclosure::press_fold(s, tx, &show_all, &fold_key, &fold_key, 0.0);
-            }));
+        let retry = failed.then(|| {
+            let b = text(opencode_i18n::t!("ui.sessionTurn.diffs.retry")).key("turn-diff-retry").role("button").label_static(opencode_i18n::t!("ui.sessionTurn.diffs.retry")).font(ACTION).color(p.accent).radius(4.0).focus_default(p);
+            s.wire_retry(b, session.to_owned(), from.to_owned())
+        });
+        let more = overflow.then(|| {
+            let b = text(if all { opencode_i18n::t!("ui.sessionTurn.diffs.showLess") } else { opencode_i18n::t!("ui.sessionTurn.diffs.showAll") }).key("turn-diff-all").role("button").font(ACTION).color(p.accent).radius(4.0).focus_default(p);
+            s.wire_toggle(b, show_all, fold_key)
+        });
         head = head.child(rune::spacer()).child(row().gap(12.0).center_y().children(retry).children(more));
     }
     let mut c = col().key("session-turn-diffs").w_full().gap(8.0).pt(pt).child(head);
@@ -502,8 +556,227 @@ pub(crate) fn view_state<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &st
             &filtered
         };
         let call_id = format!("turn-diff-{id}");
-        let cx = crate::tools::Ctx { session, live: false, sticky: crate::style::sticky_top() };
-        c = c.child(crate::tools::shut_files(s, p, cx, &call_id, slice, LIMIT, shutting && !all));
+        c = c.child(s.shut_files(
+            p,
+            ShutFilesArgs { session, call_id: &call_id, sticky: crate::style::sticky_top(), shutting_closed: shutting && !all },
+            slice,
+        ));
     }
     c
+}
+
+/// Like [`view`], reusing an already-fetched [`State`] so a memo miss avoids a second lookup.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn view_state<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, from: &str, files: &[String], pt: f32, state: State<'_>) -> El {
+    let args = ViewStateArgs { session, id, from, files, pt, state };
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { view_state_inner(s, p, args) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::view_state(s, p, args) }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[doc(hidden)]
+pub use split_bridge::DiffRenderLoadState;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) use split_bridge::{
+    load_state, mark_deferred, recovery_button, request_load, subscribe_ready,
+};
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod split_bridge {
+    use std::any::Any;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use opencode_ui::virtual_key::with_prefixed_key;
+    use rune::{El, Tracked, Tx, col, row, text};
+
+    use super::{COUNT, LIMIT, NOTE, State, TITLE, ViewStateArgs, summarize_changed, view_state_inner};
+    use crate::TimelineHost;
+    use crate::diagram::DetailsSplitBridge;
+    use crate::focus::FocusExt;
+    use crate::palette::Pal;
+    use crate::style::UI;
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    pub enum DiffRenderLoadState {
+        #[default]
+        Idle,
+        Loading,
+        Ready,
+        Failed { stale: bool },
+    }
+
+    #[derive(Clone, Copy)]
+    struct TurnDiffHooks {
+        view_state: fn(&dyn Any, &Pal, ViewStateArgs<'_>) -> El,
+    }
+
+    thread_local! {
+        static HOOKS: Cell<Option<TurnDiffHooks>> = const { Cell::new(None) };
+        static READY_GEN: Tracked<()> = Tracked::new(());
+        static MEMO_GEN: Rc<Cell<u64>> = Rc::new(Cell::new(0));
+        static LOAD_STATE: Cell<DiffRenderLoadState> = const { Cell::new(DiffRenderLoadState::Idle) };
+        static HOST_WAKE: Cell<Option<fn()>> = const { Cell::new(None) };
+        static HOST_RELOAD: Cell<Option<fn(&mut dyn Any)>> = const { Cell::new(None) };
+        static HOST_WIRE_RECOVERY: Cell<Option<fn(El, bool) -> El>> = const { Cell::new(None) };
+        static LOAD_REQ: Cell<bool> = const { Cell::new(false) };
+        static RETRY_REQ: Cell<bool> = const { Cell::new(false) };
+        static DEFERRED_RENDERED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    fn set_load_state(next: DiffRenderLoadState) {
+        if LOAD_STATE.replace(next) != next {
+            MEMO_GEN.with(|cell| cell.set(cell.get().wrapping_add(1)));
+            READY_GEN.with(Tracked::touch);
+        }
+    }
+
+    fn wire_recovery_for<S: TimelineHost>(btn: El, stale: bool) -> El {
+        btn.on_press(move |s: &mut S, tx: &mut Tx| {
+            tx.instant();
+            if stale {
+                if let Some(reload) = HOST_RELOAD.get() {
+                    reload(s);
+                }
+            } else {
+                request_retry();
+            }
+        })
+    }
+
+    fn view_state_hook<S: TimelineHost>(h: &dyn Any, p: &Pal, a: ViewStateArgs<'_>) -> El {
+        h.downcast_ref::<S>().map_or_else(col, |s| view_state_inner(s, p, a))
+    }
+
+    impl DetailsSplitBridge {
+        #[doc(hidden)]
+        pub fn register_diff_render_host<S: TimelineHost>(wake: fn(), reload: fn(&mut dyn Any)) {
+            HOST_WAKE.set(Some(wake));
+            HOST_RELOAD.set(Some(reload));
+            HOST_WIRE_RECOVERY.set(Some(wire_recovery_for::<S>));
+        }
+
+        #[doc(hidden)]
+        pub fn set_diff_render_state(next: DiffRenderLoadState) {
+            set_load_state(next);
+        }
+
+        #[doc(hidden)]
+        pub fn has_diff_render_request() -> bool {
+            LOAD_REQ.get() || RETRY_REQ.get()
+        }
+
+        #[doc(hidden)]
+        pub fn take_diff_render_requests() -> (bool, bool) {
+            (LOAD_REQ.replace(false), RETRY_REQ.replace(false))
+        }
+
+        #[doc(hidden)]
+        pub fn install_turn_diff_hooks<S: TimelineHost>() -> bool {
+            HOOKS.set(Some(TurnDiffHooks { view_state: view_state_hook::<S> }));
+            DEFERRED_RENDERED.replace(false)
+        }
+    }
+
+    #[inline]
+    pub(crate) fn load_state() -> DiffRenderLoadState { LOAD_STATE.get() }
+
+    #[inline]
+    pub(crate) fn mark_deferred() { DEFERRED_RENDERED.set(true); }
+
+    #[inline]
+    pub(crate) fn subscribe_ready() {
+        READY_GEN.with(|cell| Tracked::token(cell).record());
+        MEMO_GEN.with(rune::memo::track_generation);
+    }
+
+    pub(crate) fn request_load() {
+        if LOAD_STATE.get() == DiffRenderLoadState::Idle
+            && !LOAD_REQ.replace(true)
+            && let Some(wake) = HOST_WAKE.get()
+        {
+            wake();
+        }
+    }
+
+    fn request_retry() {
+        if !matches!(LOAD_STATE.get(), DiffRenderLoadState::Failed { stale: false }) {
+            return;
+        }
+        RETRY_REQ.set(true);
+        LOAD_REQ.set(true);
+        set_load_state(DiffRenderLoadState::Loading);
+        if let Some(wake) = HOST_WAKE.get() {
+            wake();
+        }
+    }
+
+    pub(crate) fn recovery_button(p: &Pal, stale: bool) -> El {
+        let label = if stale { opencode_i18n::t!("rune.plugins.reload") } else { opencode_i18n::t!("common.retry") };
+        let btn = row()
+            .role("button").label_static(label).h(20.0).px(6.0).center().radius(4.0)
+            .hover(p.hover).press(p.pressed).focus_default(p)
+            .child(text(label).font(UI).color(p.text));
+        match HOST_WIRE_RECOVERY.get() {
+            Some(wire) => wire(btn, stale),
+            None => btn,
+        }
+    }
+
+    pub(super) fn view_state<S: TimelineHost>(s: &S, p: &Pal, a: ViewStateArgs<'_>) -> El {
+        if let Some(h) = HOOKS.get() {
+            return (h.view_state)(s, p, a);
+        }
+        let ready = match a.state {
+            State::Ready(d) => Some(summarize_changed(d)),
+            State::Loading | State::Failed => None,
+        };
+        let count = ready.as_ref().map_or(a.files.len(), |sum| sum.unique);
+        if count == 0 {
+            return col();
+        }
+        let (adds, dels) = ready.as_ref().map_or((0, 0), |sum| (sum.adds, sum.dels));
+        let has_ready = ready.is_some();
+        mark_deferred();
+        request_load();
+        let load = load_state();
+        let inputs = (
+            p.theme, p.generation, p.dark, opencode_i18n::locale().id(),
+            opencode_i18n::direction() as u8, count, (adds, dels), has_ready, load,
+        );
+        let inner = with_prefixed_key("dr-td-", a.id, |key| {
+            rune::region_with(key, inputs, || {
+                subscribe_ready();
+                unloaded_turn_face(p, count, (adds, dels), has_ready, load)
+            })
+        });
+        col().key("session-turn-diffs").w_full().pt(a.pt).child(inner)
+    }
+
+    fn unloaded_turn_face(p: &Pal, count: usize, (adds, dels): (u64, u64), has_ready: bool, load: DiffRenderLoadState) -> El {
+        let mut head = row().key("turn-diff-head").w_full().h(24.0).gap(8.0).center_y()
+            .child(text(opencode_i18n::plural!("ui.sessionTurn.diffs.changed", count)).font(TITLE.features("'tnum' 1")).color(p.text));
+        if adds > 0 || dels > 0 {
+            head = head.child(row().key("changes").gap(8.0).center_y()
+                .child(rune::el::text_fmt(format_args!("+{adds}")).dir(rune::Direction::Ltr).font(COUNT).color(p.success))
+                .child(rune::el::text_fmt(format_args!("-{dels}")).dir(rune::Direction::Ltr).font(COUNT).color(p.danger)));
+        }
+        let failed = matches!(load, DiffRenderLoadState::Failed { .. });
+        head = match load {
+            DiffRenderLoadState::Failed { stale } => head
+                .child(text(opencode_i18n::t!("ui.sessionTurn.diffs.failed")).key("turn-diff-error").font(NOTE).color(p.faint).truncate().shrink().min_w(0.0))
+                .child(rune::spacer()).child(recovery_button(p, stale).key("action")),
+            DiffRenderLoadState::Idle | DiffRenderLoadState::Loading | DiffRenderLoadState::Ready => head
+                .child(text(opencode_i18n::t!("common.loading")).key("turn-diff-loading").font(NOTE).color(p.faint)),
+        };
+        let mut out = col().w_full().gap(8.0).child(head);
+        if has_ready && !failed {
+            let shown = count.min(LIMIT) as f32;
+            out = out.child(rune::el().key("turn-diff-skeleton").w_full().h(shown * 32.0 + 2.0).radius(8.0).fill(p.text.alpha(if p.dark { 0.03 } else { 0.04 })));
+        }
+        out
+    }
 }

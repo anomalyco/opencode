@@ -28,7 +28,7 @@ use opencode_kit::model::Model;
 use crate::Settings;
 use crate::jobs::SettingsJob;
 use crate::pages;
-use crate::types::{ReduceMotion, Renderer, RendererOverride, TextRenderer};
+use crate::types::{HardwareGpu, ReduceMotion, Renderer, RendererOverride, TextRenderer};
 
 /// Object-safe host boundary for the Settings screen, preferences, search, and all built-in pages.
 pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + opencode_kernel::AppOverlays {
@@ -42,11 +42,6 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     /// Whether this window may issue mutating requests to the server.
     fn can_write(&self) -> bool {
         false
-    }
-    /// State of the `env_secrets` server flag for `server`: `None` while loading, `Some(true)`
-    /// when enabled, `Some(false)` when disabled/unsupported (`opencode#68325`).
-    fn env_secrets_flag(&self, _server: &ServerKey) -> Option<bool> {
-        None
     }
     /// State of the `mcp_apps` server flag for `server`: `None` while loading or unavailable,
     /// `Some(true)` when enabled, `Some(false)` when disabled.
@@ -66,6 +61,8 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn set_zoom_level(&mut self, _level: f32) {}
     /// Reconciles the shell layout after Layout or Tab position changes.
     fn sync_tab_layout(&mut self, _tx: &mut Tx) {}
+    /// Applies a changed Worktree setting to the open new-session tab.
+    fn sync_draft_worktree(&mut self) {}
     fn narrow(&self) -> bool {
         false
     }
@@ -195,6 +192,8 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
         opencode_ui::style::permanent_cpu_canvas()
             || self.render_tier().is_some_and(rune::RenderTier::is_software)
     }
+    /// Whether this window has settled on a hardware GPU for GPU-only text renderers (`Slug`).
+    fn hardware_gpu(&self) -> HardwareGpu;
     /// Renderer preference captured when this session launched, for restart detection.
     fn launch_renderer(&self) -> Renderer {
         Renderer::default()
@@ -208,6 +207,9 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
         tx.relaunch();
     }
     fn play_sound(&mut self, _id: &str) {}
+    /// Requests browser notification permission from an explicit user gesture when a notification
+    /// switch is enabled while permission is undecided (no-op on native platforms).
+    fn request_notification_permission(&mut self) {}
     fn developer_section(&self, _p: &Pal) -> Option<El> {
         None
     }

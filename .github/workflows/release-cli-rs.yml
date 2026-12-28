@@ -1,6 +1,6 @@
 name: cli-rs release
 
-# Builds opencode-native (packages/cli-rs) natively on each runner below, signs the macOS and Windows ones, and publishes
+# Builds opencode-native (packages/cli-rs) on each runner below, signs the macOS and Windows ones, and publishes
 # each beside the published opencode for its target, which keeps OpenCode's own signature, as the GitHub prerelease
 # cli-rs-v<version>. It never becomes Latest: that release drives OpenCode's own update paths.
 #
@@ -83,14 +83,18 @@ jobs:
     outputs:
       x86_64-unknown-linux-gnu: ${{ steps.digest.outputs.x86_64-unknown-linux-gnu }}
       aarch64-unknown-linux-gnu: ${{ steps.digest.outputs.aarch64-unknown-linux-gnu }}
+      x86_64-unknown-linux-musl: ${{ steps.digest.outputs.x86_64-unknown-linux-musl }}
+      aarch64-unknown-linux-musl: ${{ steps.digest.outputs.aarch64-unknown-linux-musl }}
       x86_64-apple-darwin: ${{ steps.digest.outputs.x86_64-apple-darwin }}
       aarch64-apple-darwin: ${{ steps.digest.outputs.aarch64-apple-darwin }}
       x86_64-pc-windows-msvc: ${{ steps.digest.outputs.x86_64-pc-windows-msvc }}
+      aarch64-pc-windows-msvc: ${{ steps.digest.outputs.aarch64-pc-windows-msvc }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          # Zig links Linux against glibc 2.17, OpenTUI's floor. zig_sha is the archive's, from ziglang.org.
+          # Zig links Linux against glibc 2.17, OpenTUI's floor, and statically against musl. zig_sha is the archive's,
+          # from ziglang.org.
           - runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             npm: linux-x64-baseline
@@ -101,9 +105,20 @@ jobs:
             npm: linux-arm64
             zig: aarch64-linux-gnu.2.17
             zig_sha: a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            npm: linux-x64-baseline-musl
+            zig: x86_64-linux-musl
+            zig_sha: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            npm: linux-arm64-musl
+            zig: aarch64-linux-musl
+            zig_sha: a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795
           - { runner: macos-15-intel, target: x86_64-apple-darwin, npm: darwin-x64-baseline }
           - { runner: macos-15, target: aarch64-apple-darwin, npm: darwin-arm64 }
           - { runner: windows-2025, target: x86_64-pc-windows-msvc, npm: windows-x64-baseline, exe: .exe }
+          - { runner: windows-2025, target: aarch64-pc-windows-msvc, npm: windows-arm64, exe: .exe }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     defaults:
@@ -116,8 +131,12 @@ jobs:
       OPENCODE_NATIVE_COMMIT: ${{ github.sha }}
       CARGO_PROFILE_DIST_STRIP: symbols
       MACOSX_DEPLOYMENT_TARGET: "13.0"
+      # zig cc ignores -nostartfiles and links its own musl CRT and libc; drop Rust's bundled copies so _start matches once.
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C link-self-contained=no
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C link-self-contained=no
       # No Visual C++ runtime to install beside the .exe.
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -143,8 +162,10 @@ jobs:
           triple=$(tr a-z- A-Z_ <<< "${{ matrix.target }}")
           { echo "CARGO_TARGET_${triple}_LINKER=$PWD/zig-cc"; echo "CC_${triple,,}=$PWD/zig-cc"
             echo "CXX_${triple,,}=$PWD/zig-c++"; echo "CXXSTDLIB_${triple,,}=c++"; } >> "$GITHUB_ENV"
-      # rustup reads rust-toolchain.toml; `bun run cargo` first fetches OpenTUI's native library from its release.
-      - run: rustup toolchain install
+      # rustup reads rust-toolchain.toml; target add covers cross-targets such as aarch64-pc-windows-msvc and musl.
+      - run: |
+          rustup toolchain install
+          rustup target add ${{ matrix.target }}
       # The published server, with the version file the client reads. npm checks the package against the registry's hash.
       - run: |
           mkdir server
@@ -153,18 +174,28 @@ jobs:
           echo "$OPENCODE_SERVER_VERSION" > server/opencode.version
       # Before the long build: it fails when a linked crate has no licence text.
       - run: bun run script/notices.ts ${{ matrix.target }} target/notices
-      - run: bun run cargo build --locked --profile dist --bin opencode-native
+      - run: |
+          OPENTUI_LIB_DIR=$(bun run script/opentui-native.ts --target ${{ matrix.target }})
+          echo "OPENTUI_LIB_DIR=$OPENTUI_LIB_DIR" >> "$GITHUB_ENV"
+          export OPENTUI_LIB_DIR
+          bun run cargo build --locked --profile dist --target ${{ matrix.target }} --bin opencode-native
       - name: Check glibc 2.17 and no libstdc++
-        if: matrix.zig
-        run: "! readelf -dV target/dist/opencode-native | grep -E 'GLIBC_2\\.(1[89]|[2-9][0-9])|libstdc\\+\\+'"
+        if: endsWith(matrix.target, '-linux-gnu')
+        run: "! readelf -dV target/${{ matrix.target }}/dist/opencode-native | grep -E 'GLIBC_2\\.(1[89]|[2-9][0-9])|libstdc\\+\\+'"
+      - name: Check static linking
+        if: endsWith(matrix.target, '-linux-musl')
+        run: |
+          bin="target/${{ matrix.target }}/dist/opencode-native"
+          test -x "$bin"
+          ! readelf -lW "$bin" | grep -q INTERP && ! readelf -dW "$bin" 2>/dev/null | grep -q NEEDED
       - name: Package
         run: |
           name=opencode-native-$OPENCODE_VERSION-${{ matrix.target }}
           mkdir -p "dist/$name" out
-          cp "target/dist/opencode-native${{ matrix.exe }}" server/* "dist/$name/"
+          cp "target/${{ matrix.target }}/dist/opencode-native${{ matrix.exe }}" server/* "dist/$name/"
           # Our licence, the linked crates' and Rust's, and OpenTUI's (FFmpeg's among them) from its native release zip.
           cp ../../LICENSE target/notices/* "dist/$name/"
-          cp -r .opentui/*/host/licenses "dist/$name/"
+          cp -r "$OPENTUI_LIB_DIR/licenses" "dist/$name/"
           tar -C dist -czf "out/$name.tar.gz" "$name"
           ls -l "dist/$name" out
       - id: upload
@@ -246,16 +277,22 @@ jobs:
       - *checkout-release
       - uses: ./.github/release/download
         with:
-          pattern: build-x86_64-pc-windows-msvc
-          digests: build-x86_64-pc-windows-msvc=${{ needs.build.outputs.x86_64-pc-windows-msvc }}
+          pattern: build-*-pc-windows-msvc
+          digests: >-
+            build-x86_64-pc-windows-msvc=${{ needs.build.outputs.x86_64-pc-windows-msvc }}
+            build-aarch64-pc-windows-msvc=${{ needs.build.outputs.aarch64-pc-windows-msvc }}
           require-digests: "true"
       # Only opencode-native.exe goes into work, the folder that is signed; the published opencode.exe must be already.
       - name: Unpack
         run: |
           temp=$(cygpath -u "$RUNNER_TEMP")
           mkdir "$temp/tree" "$temp/work"
-          tar -xzf "$temp"/in/build-*/*.tar.gz -C "$temp/tree"
-          mv "$temp"/tree/*/opencode-native.exe "$temp/work/"
+          for target in x86_64-pc-windows-msvc aarch64-pc-windows-msvc; do
+            name=opencode-native-$OPENCODE_VERSION-$target
+            tar -xzf "$temp/in/build-$target/$name.tar.gz" -C "$temp/tree"
+            mkdir "$temp/work/$target"
+            mv "$temp/tree/$name/opencode-native.exe" "$temp/work/$target/"
+          done
           OPENCODE_DRY_RUN=false bash .github/release/verify-signatures-windows.sh "$temp/tree"
       - name: Log in to Azure
         if: needs.plan.outputs.dry_run != 'true'
@@ -290,10 +327,12 @@ jobs:
       - name: Repack
         run: |
           temp=$(cygpath -u "$RUNNER_TEMP")
-          name=opencode-native-$OPENCODE_VERSION-x86_64-pc-windows-msvc
           mkdir "$temp/out"
-          mv "$temp/work/opencode-native.exe" "$temp/tree/$name/"
-          tar -czf "$temp/out/$name.tar.gz" -C "$temp/tree" "$name"
+          for target in x86_64-pc-windows-msvc aarch64-pc-windows-msvc; do
+            name=opencode-native-$OPENCODE_VERSION-$target
+            mv "$temp/work/$target/opencode-native.exe" "$temp/tree/$name/"
+            tar -czf "$temp/out/$name.tar.gz" -C "$temp/tree" "$name"
+          done
       - id: upload
         uses: ./.github/release/upload
         with:
@@ -311,6 +350,7 @@ jobs:
           - { runner: macos-15-intel, target: x86_64-apple-darwin, from: sign-macos }
           - { runner: macos-15, target: aarch64-apple-darwin, from: sign-macos }
           - { runner: windows-2025, target: x86_64-pc-windows-msvc, from: sign-windows }
+          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, from: sign-windows }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     env: *env
@@ -335,7 +375,7 @@ jobs:
           fi
           diff <("$name/opencode-native" --version; "$name/opencode" --version) <(printf 'opencode-native v%s\nopencode v%s\n' "$OPENCODE_VERSION" "$OPENCODE_SERVER_VERSION")
 
-  # Without publish it checks that the five archives are there and prints their checksums.
+  # Without publish it checks that the eight archives are there and prints their checksums.
   publish:
     needs: [plan, build, sign-macos, sign-windows, verify]
     runs-on: ubuntu-24.04
@@ -350,10 +390,12 @@ jobs:
       - *checkout-release
       - uses: ./.github/release/download
         with:
-          pattern: "{build-*-linux-gnu,sign-macos,sign-windows}"
+          pattern: "{build-*-linux-*,sign-macos,sign-windows}"
           digests: >-
             build-x86_64-unknown-linux-gnu=${{ needs.build.outputs.x86_64-unknown-linux-gnu }}
             build-aarch64-unknown-linux-gnu=${{ needs.build.outputs.aarch64-unknown-linux-gnu }}
+            build-x86_64-unknown-linux-musl=${{ needs.build.outputs.x86_64-unknown-linux-musl }}
+            build-aarch64-unknown-linux-musl=${{ needs.build.outputs.aarch64-unknown-linux-musl }}
             sign-macos=${{ needs.sign-macos.outputs.digest }} sign-windows=${{ needs.sign-windows.outputs.digest }}
           require-digests: "true"
       - run: bash .github/release/publish-native.sh "$RUNNER_TEMP"/in/*

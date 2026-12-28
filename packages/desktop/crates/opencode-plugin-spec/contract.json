@@ -1,6 +1,6 @@
 {
   "$comment": "The OpenCode plugin contract: the single source of truth for TypeScript plugin declarations (plugins/opencode.d.ts), plugin.toml schema, API docs and the host's Rust decoders. Edit this file, then run `cargo run -p opencode-plugin-spec -- --write`. Type strings use the canonical contract DSL; `integer` is a whole number (JS `number`), `buffer` maps to `Uint8Array`, and `*Async` methods return `Promise<T>`.",
-  "contract": "1.22",
+  "contract": "1.23",
   "versioning": {
     "format": "MAJOR.MINOR",
     "rules": [
@@ -2060,11 +2060,17 @@
       { "name": "muted", "type": "boolean", "doc": "Whether audio is muted." },
       { "name": "loop", "type": "boolean", "doc": "Whether playback loops." },
       { "name": "volume", "type": "number", "doc": "Current audio gain in `[0, 1]`." },
+      { "name": "rate", "type": "number", "since": "1.23", "doc": "Playback speed multiplier, including while paused." },
       { "name": "time", "type": "number", "doc": "Current playback position in seconds." },
       { "name": "duration", "type": "number", "doc": "Total duration in seconds, or 0 until known." },
       { "name": "width", "type": "integer", "doc": "Natural video width in pixels, or 0 until known." },
       { "name": "height", "type": "integer", "doc": "Natural video height in pixels, or 0 until known." },
       { "name": "error", "type": "string?", "doc": "Failure message when `status` is `failed`." }
+    ] },
+    { "name": "AudioPosition", "kind": "record", "rust": true, "doc": "A snapshot of the current clip from `Audio.Position`.", "fields": [
+      { "name": "time", "type": "number", "doc": "Playback position in seconds." },
+      { "name": "duration", "type": "number", "doc": "Clip length in seconds, or 0 until known." },
+      { "name": "rate", "type": "number", "doc": "Playback speed multiplier, including while paused." }
     ] },
     { "name": "AudioSpeakOptions", "kind": "record", "rust": true, "fieldDecode": true, "doc": "Options for `Audio.SpeakAsync`.", "fields": [
       { "name": "voice", "type": "string?", "since": "1.14", "doc": "Optional platform voice name." },
@@ -3282,7 +3288,7 @@
       { "name": "UpdateAttachment", "kind": "method", "sig": "(id: string, patch: ComposerAttachmentPatch) -> boolean", "since": "1.15", "doc": "Updates an existing composer attachment's comment or preview by id." },
       { "name": "DetachAttachment", "kind": "method", "sig": "(id: string) -> boolean", "since": "1.15", "doc": "Removes a composer attachment by id." },
       { "name": "SendAttachment", "kind": "method", "sig": "(id: string) -> boolean", "capability": "server-write", "since": "1.15", "doc": "Sends a single composer attachment immediately using the active delivery mode without clearing the draft." },
-      { "name": "IsEmpty", "kind": "method", "since": "1.22", "sig": "() -> boolean", "doc": "True when the composer has neither text nor any file/quote/note attachment." },
+      { "name": "IsEmpty", "kind": "method", "since": "1.22", "sig": "() -> boolean", "doc": "True when the active draft has no text, files, quotes, or notes. Files still loading or uploading count as attachments." },
       { "name": "Agent", "kind": "method", "since": "1.22", "sig": "() -> string?", "doc": "The currently selected composer agent name, if any." },
       { "name": "SetAgent", "kind": "method", "since": "1.22", "sig": "(agent: string) -> boolean", "doc": "Selects a composer agent by name. Returns true when the agent exists in the catalog." },
       { "name": "Selection", "kind": "method", "since": "1.22", "sig": "() -> EditorSelection", "doc": "The composer's active selection range in 0-based UTF-16 code-unit offsets." },
@@ -3343,6 +3349,7 @@
       { "name": "Play", "kind": "method", "since": "1.14", "sig": "(video: VideoId) -> ()", "doc": "Starts or resumes playback." },
       { "name": "Pause", "kind": "method", "since": "1.14", "sig": "(video: VideoId) -> ()", "doc": "Pauses playback." },
       { "name": "Seek", "kind": "method", "since": "1.14", "sig": "(video: VideoId, seconds: number) -> ()", "doc": "Seeks playback to `seconds`." },
+      { "name": "SetRate", "kind": "method", "since": "1.23", "sig": "(video: VideoId, rate: number) -> ()", "doc": "Sets playback speed for this video (1 is normal), including while loading." },
       { "name": "SetMuted", "kind": "method", "since": "1.14", "sig": "(video: VideoId, muted: boolean) -> ()", "doc": "Mutes or unmutes audio." },
       { "name": "SetVolume", "kind": "method", "since": "1.14", "sig": "(video: VideoId, volume: number) -> ()", "doc": "Sets audio gain in `[0, 1]`." },
       { "name": "SetLoop", "kind": "method", "since": "1.14", "sig": "(video: VideoId, looping: boolean) -> ()", "doc": "Enables or disables end-of-stream looping." },
@@ -3360,6 +3367,9 @@
       { "name": "Resume", "kind": "method", "since": "1.15", "sig": "() -> ()", "doc": "Resumes paused audio clip playback started by this plugin." },
       { "name": "Stop", "kind": "method", "since": "1.14", "sig": "() -> ()", "doc": "Immediately stops any active audio clip playback started by this plugin." },
       { "name": "SetVolume", "kind": "method", "since": "1.22", "sig": "(volume: number) -> ()", "doc": "Sets playback gain (`0.0`..`1.0`, clamped) on the active audio clip owned by this plugin (no-op on platforms whose clip backend lacks live gain control)." },
+      { "name": "Position", "kind": "method", "since": "1.23", "sig": "() -> AudioPosition?", "doc": "Reads this plugin's active or paused clip on macOS and Windows. Returns nothing while preparing the player or when unavailable. Does not subscribe to updates." },
+      { "name": "Seek", "kind": "method", "since": "1.23", "sig": "(seconds: number) -> ()", "doc": "Moves to a position in seconds without changing play or pause. No effect when `Audio.Position` is unavailable." },
+      { "name": "SetRate", "kind": "method", "since": "1.23", "sig": "(rate: number) -> ()", "doc": "Sets playback speed for the current clip (1 is normal). No effect when `Audio.Position` is unavailable." },
       { "name": "ListInputDevicesAsync", "kind": "method", "since": "1.15", "yields": true, "sig": "() -> { AudioInputDevice }", "doc": "Lists available microphone input devices (empty on web builds)." },
       { "name": "StartCaptureAsync", "kind": "method", "rust": false, "capability": "microphone", "rustReason": "wraps Promise in JS START_CAPTURE_JS to construct an AudioCaptureHandle with lazy Level signal", "since": "1.15", "yields": true, "sig": "(opts: AudioCaptureOptions?) -> AudioCaptureHandle?", "doc": "Starts supervised microphone capture and returns a capture handle, or `null | undefined` when unavailable." }
     ] },

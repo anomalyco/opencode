@@ -1,9 +1,9 @@
-//! Export-time heap byte estimator for [`Dock`].
+//! Export-time heap byte estimator and read-only membership helpers for [`Dock`].
 
 use rune::TextEdit;
 
 use super::{ArrivalGuard, Dock, State};
-use crate::dock::{permission, secret};
+use crate::dock::permission;
 
 #[inline]
 fn hash_table_bytes<K, V>(cap: usize) -> usize {
@@ -22,15 +22,32 @@ fn hash_table_bytes<K, V>(cap: usize) -> usize {
 }
 
 impl Dock {
-    /// Approximate heap bytes owned by the active question/permission/secret dock answers and
+    /// Whether [`Self::forget`] has any state for `form` to clear, letting callers skip a reactive
+    /// slot bump when `form` is absent (zero allocations).
+    pub fn has_request(&self, form: &str) -> bool {
+        let has_key = |k: &String| k.strip_prefix(form).is_some_and(|r| r.starts_with('/'));
+        self.state.for_form(form).is_some()
+            || matches!(
+                &self.permission,
+                permission::QueueState::Showing { request_id, .. } if request_id == form
+            )
+            || self.picks.keys().any(has_key)
+            || self.typed.keys().any(has_key)
+            || self.custom.iter().any(has_key)
+            || matches!(
+                &*self.arrival_guard.borrow(),
+                ArrivalGuard::Guarding { form: cur, .. } | ArrivalGuard::Ready { form: cur } if cur == form
+            )
+            || self.confirm.is_for(form)
+            || self.rendered.borrow().as_ref().is_some_and(|r| r.bound.id == form)
+    }
+
+    /// Approximate heap bytes owned by the active question/permission dock answers and
     /// synchronization guards.
     pub fn estimated_bytes(&self) -> usize {
         let mut total = hash_table_bytes::<String, Vec<String>>(self.picks.capacity())
             .saturating_add(hash_table_bytes::<String, TextEdit>(self.typed.capacity()))
-            .saturating_add(hash_table_bytes::<String, ()>(self.custom.capacity()))
-            .saturating_add(hash_table_bytes::<String, secret::Draft>(
-                self.secret.drafts.capacity(),
-            ));
+            .saturating_add(hash_table_bytes::<String, ()>(self.custom.capacity()));
         if let State::Active(active) = &self.state {
             total = total.saturating_add(active.form.capacity());
         }
@@ -53,6 +70,7 @@ impl Dock {
         if let permission::QueueState::Showing {
             session,
             request_id,
+            ..
         } = &self.permission
         {
             total = total
@@ -74,11 +92,13 @@ impl Dock {
                 }
             }
         }
-        for (k, draft) in &self.secret.drafts {
+        if let super::confirm::ConfirmState::Pending { bound, value, .. } = &self.confirm {
             total = total
-                .saturating_add(k.capacity())
-                .saturating_add(draft.edit.text.capacity())
-                .saturating_add(draft.error.as_ref().map_or(0, String::capacity));
+                .saturating_add(bound.id.capacity())
+                .saturating_add(bound.session.capacity())
+                .saturating_add(bound.server.as_ref().map_or(0, String::capacity))
+                .saturating_add(bound.active_session.as_ref().map_or(0, String::capacity))
+                .saturating_add(value.capacity());
         }
         total
     }

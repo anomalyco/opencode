@@ -166,6 +166,11 @@ pub(super) fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &
         ws.clear_derived_previews(&path);
         ws.evicted_previews.remove(&path);
         ws.evicted_docs.remove(&path);
+        if matches!(&body, content::Body::Failed(w) if matches!(w.kind, opencode_kit::wire_error::WireKind::TooLarge { .. })) {
+            ws.too_large.insert(path.clone());
+        } else {
+            ws.too_large.remove(&path);
+        }
         ws.docs_rev = ws.docs_rev.wrapping_add(1);
         ws.doc_last_used.insert(path.clone(), dseq);
         let doc = ws.docs.entry(path.clone()).or_insert_with(|| wrap.doc(&path, ""));
@@ -177,6 +182,15 @@ pub(super) fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &
             let cleared = ws.pdfs.remove(&path).is_some().then_some(None);
             match body {
                 content::Body::Text(text) | content::Body::Svg { text, .. } => doc.refresh(text),
+                #[cfg(target_arch = "wasm32")]
+                content::Body::DeferredHtml(text) => {
+                    doc.refresh(text);
+                    if doc.content().is_text()
+                        && let Some(page) = crate::html::parse_if_loaded(&path, doc.text())
+                    {
+                        ws.html.insert(path.clone(), page);
+                    }
+                }
                 content::Body::Markdown(text, plan) => {
                     doc.refresh(text);
                     let forced_source = ws.md.get(&path).is_some_and(|m| m.mode.is_forced_source());

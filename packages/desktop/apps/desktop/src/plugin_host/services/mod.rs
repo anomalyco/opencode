@@ -14,6 +14,8 @@ pub mod browser_contract;
 pub mod comments;
 pub mod composer_state;
 pub mod diag;
+mod fs_net_adapter;
+mod fs_net_host;
 mod i18n;
 pub mod images;
 mod net;
@@ -79,6 +81,7 @@ struct ServiceCache(FxHashMap<String, JsObj>);
 /// Lets go of what a half's VMs other than `keep_vm` started or hold: processes, display locks
 /// and prompt endpoints (the half turned off, failed or reloaded).
 pub fn reap(half: &Half, keep_vm: Option<u64>) {
+    half.retain_store_defaults(keep_vm);
     #[cfg(not(target_arch = "wasm32"))]
     process::reap(half, keep_vm);
     #[cfg(all(feature = "office", not(target_arch = "wasm32")))]
@@ -203,38 +206,49 @@ pub fn make_signal(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult
     }
     let sig_fn = vmx.script_signal.val(ctx);
     let mut s = call_fn_val(ctx, sig_fn, Val::UNDEFINED, &[])?;
-    let track_listeners = name == "Composer.TextChanged";
-    if track_listeners {
+    let is_composer_text = name == "Composer.TextChanged";
+    let is_contract_changed = name.starts_with("Contracts.") && name.ends_with(".Changed");
+    if is_composer_text || is_contract_changed {
         let half = Rc::downgrade(&vmx.half);
-        let on_change = ctx.new_local_fn("composer_text_signal_active", move |ctx, args| {
+        let sig_name = name.to_owned();
+        let on_change = ctx.new_local_fn("tracked_signal_active", move |ctx, args| {
             let active = arg_bool(args, 0).map_err(|e| e.to_val(ctx))?;
-            if let Some(half) = half.upgrade()
-                && half.set_composer_text_listening(vm, active)
-            {
-                crate::plugin_host::bump_signal_epoch();
-                cx::with_app(|app| {
-                    half.seen.borrow_mut().remove("Composer.TextChanged");
-                    if active {
-                        watch::baseline(app, &half, "Composer.TextChanged");
+            if let Some(half) = half.upgrade() {
+                if is_composer_text {
+                    if half.set_composer_text_listening(vm, active) {
+                        crate::plugin_host::bump_signal_epoch();
+                        cx::with_app(|app| {
+                            half.seen.borrow_mut().remove("Composer.TextChanged");
+                            if active {
+                                watch::baseline(app, &half, "Composer.TextChanged");
+                            }
+                            composer_state::refresh_composer_text_observers(app);
+                        });
                     }
-                    composer_state::refresh_composer_text_observers(app);
-                });
+                } else {
+                    half.set_contract_signal_listening(vm, &sig_name, active);
+                }
             }
             Ok(Val::UNDEFINED)
         });
-        s = opencode_plugin_runtime::chunk::eval_call(ctx, "=track_signal", TRACK_SIGNAL_JS, &[s, on_change])?;
+        s = opencode_plugin_runtime::chunk::eval_call(
+            ctx,
+            "=track_signal",
+            TRACK_SIGNAL_JS,
+            &[s, on_change],
+        )?;
     }
     let pin = JsVal::pin(ctx, s)
         .ok_or_else(|| JsError::runtime(format!("failed to pin host signal {name}")))?;
     vmx.half.signals.borrow_mut().entry(vm).or_default().insert(name.to_owned(), pin);
-    if !track_listeners {
+    if !is_composer_text {
         vmx.half.note_signal(name);
     }
     crate::plugin_host::bump_signal_epoch();
     Ok(s)
 }
 
-/// Wraps a `Composer.TextChanged` signal so `onChange(true/false)` fires strictly on `0 -> 1` and
+/// Wraps a watched signal (`Composer.TextChanged` or `Contracts.*.Changed`) so `onChange(true/false)` fires strictly on `0 -> 1` and
 /// `1 -> 0` listener transitions across `Connect`, `Once`, `Wait`, and `Disconnect` / `Fire`.
 const TRACK_SIGNAL_JS: &str = r#"
 return (function(sig, onChange) {
@@ -498,15 +512,10 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         Dep::Shaders => shaders::version(app).hash(&mut h),
         Dep::Registry(id) => store::registry_generation(id).hash(&mut h),
         Dep::ComposerAgent => {
-            use crate::pickers::PickerHost as _;
-            app.selection().agent.hash(&mut h);
+            app.with_selection(|agent, _, _, _| agent.hash(&mut h));
         }
         Dep::ComposerSelection => app.composer.range().hash(&mut h),
-        Dep::ComposerEmpty => (
-            app.composer.text.is_empty(),
-            app.composer_ext.attach.any(),
-            app.kernel.slots.get(&crate::quote::QUOTE).any(),
-        ).hash(&mut h),
+        Dep::ComposerEmpty => app.composer_draft_is_empty().hash(&mut h),
         Dep::Sessions => return watch::sessions_dep_hash(app),
         Dep::Model(provider, model) => session::model_version(app, provider, model).hash(&mut h),
         Dep::Models => session::models_version(app).hash(&mut h),
@@ -551,7 +560,7 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         Dep::Tooltip(key) => super::ui::tooltip::dep_version(app, key).hash(&mut h),
         Dep::Server => (app.server_key(), app.can_write()).hash(&mut h),
         Dep::Servers => servers_version(app).hash(&mut h),
-        Dep::Contract(id) => store::contract_generation(id).hash(&mut h),
+        Dep::Contract(id) => store::contract_generation(app, id).hash(&mut h),
         Dep::Dev(name) => super::ui::surfaces::hash_data(&diag::get(app, name), &mut h),
         Dep::Console => super::console::version().hash(&mut h),
         Dep::Perf => crate::shell::perf::dep_version(app).hash(&mut h),
@@ -566,7 +575,7 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         Dep::FilesMissing(session, path) => {
             super::native::files::missing_version(app, session, path).hash(&mut h)
         }
-        Dep::FilesTree(session) => (super::native::files::tree_version(app, session), app.kernel.slots.version(&super::native::tree::PLUGIN_TREE_HANDLES)).hash(&mut h),
+        Dep::FilesTree(session) | Dep::FilesTreeView(session) => (super::native::files::tree_version(app, session), app.kernel.slots.version(&super::native::tree::PLUGIN_TREE_HANDLES)).hash(&mut h),
         Dep::FilesDoc(session, path) => {
             super::native::files::doc_version(app, session, path).hash(&mut h)
         }
@@ -610,27 +619,27 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         Dep::AuxWindow(plugin, id) => super::aux_windows::version(app, plugin, id).hash(&mut h),
         Dep::AuxWindows(plugin) => super::aux_windows::list_version(app, plugin).hash(&mut h),
         Dep::Composer => {
-            use crate::pickers::PickerHost as _;
-            let sel = app.selection();
             let sid = app.active_session_id();
             let revert = sid.and_then(|id| app.session(id).and_then(opencode_kit::model::SessionInfo::revert));
             let steering =
                 sid.is_some_and(|id| app.inbox_for(id).is_some_and(|i| i.steering().next().is_some()));
-            (
-                app.has_composer(),
-                app.settings_open(),
-                app.kernel.slots.get(&crate::add_menu::ADD_MENU).shell(),
-                app.settings.follow_up as u8,
-                (revert, steering),
-                app.composer_directory(),
-                sel.model.provider,
-                sel.model.id,
-                sel.model.variant,
-                app.composer_ext.pickers.catalog.models.len(),
-                app.composer_ext.pickers.open().map(crate::pickers::Kind::key),
-                crate::quote::QuoteHost::quote_session(app).is_some(),
-            )
-                .hash(&mut h);
+            app.with_selection(|_, provider, id, variant| {
+                (
+                    app.has_composer(),
+                    app.settings_open(),
+                    app.kernel.slots.get(&crate::add_menu::ADD_MENU).shell(),
+                    app.settings.follow_up as u8,
+                    (revert, steering),
+                    crate::mentions::composer_dir(app).unwrap_or_default(),
+                    provider,
+                    id,
+                    variant,
+                    app.composer_ext.pickers.catalog.models.len(),
+                    app.composer_ext.pickers.open().map(crate::pickers::Kind::key),
+                    crate::quote::QuoteHost::quote_session(app).is_some(),
+                )
+                    .hash(&mut h);
+            });
         }
         Dep::ComposerText => {
             app.composer.text.hash(&mut h);
@@ -687,4 +696,40 @@ pub fn servers_version(app: &App) -> u64 {
 pub fn with_app<R>(what: &str, f: impl FnOnce(&App) -> JsResult<R>) -> JsResult<R> {
     cx::with_app(f)
         .unwrap_or_else(|| Err(JsError::runtime(format!("{what} can only be read while the plugin runs"))))
+}
+
+/// Whether a plugin whose origin server is `origin` may observe events for `server` (`"local"` or URL).
+pub(crate) fn origin_allows_server(origin: Option<&str>, server: &str) -> bool {
+    origin.is_none_or(|o| session_peer::origin_matches_key(o, &session_peer::resolve_server_key(server)))
+}
+
+/// Whether a plugin whose origin server is `origin` matches the active server of `app`.
+pub(crate) fn origin_matches_app(origin: Option<&str>, app: &App) -> bool {
+    origin.is_none_or(|o| session_peer::origin_matches_key(o, crate::servers::runtime::active(app)))
+}
+
+/// Rejects calls from a server-scoped plugin when the bound window's active server differs from
+/// its origin, or when no window is bound.
+pub(crate) fn require_active_server(origin: Option<&str>, api: &str) -> JsResult<()> {
+    let Some(origin) = origin else { return Ok(()); };
+    let ok = cx::with_app(|app| session_peer::origin_matches_key(origin, crate::servers::runtime::active(app)))
+        .unwrap_or(false);
+    if !ok {
+        return Err(JsError::runtime(format!("{api}: remote plugin cannot access another server")));
+    }
+    Ok(())
+}
+
+/// Whether a plugin with `origin` may inspect or reveal paths on the local OS.
+pub(crate) fn can_reveal_for_origin(origin: Option<&str>) -> bool {
+    let Some(origin) = origin else { return true; };
+    cx::with_app(|app| {
+        session_peer::origin_matches_key(origin, crate::servers::runtime::active(app)) && app.can_reveal_outside()
+    })
+    .unwrap_or(false)
+}
+
+/// Looks up a window-mounted plugin's origin server by bare id for UI nodes (`ui.image`, `ui.video`).
+pub(crate) fn window_plugin_origin<'a>(app: &'a App, plugin: &str) -> Option<&'a str> {
+    app.plugins.list.iter().find(|p| *p.half.id == *plugin).and_then(|p| p.half.server.as_deref())
 }

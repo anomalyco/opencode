@@ -196,24 +196,12 @@ impl Job {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         background::idle_priority(&mut command);
-        let mut child = match command.spawn() {
+        let child = match command.spawn() {
             Ok(child) => child,
             Err(err) => return log(&format!("browser engine: not warmed ({err})")),
         };
-        let ran = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status.to_string(),
-                Ok(None) if started.elapsed() < WARM_LIMIT => std::thread::sleep(Duration::from_millis(50)),
-                Ok(None) => {
-                    child.kill().ok();
-                    child.wait().ok();
-                    break "ended: it didn't exit".to_owned();
-                }
-                Err(err) => break err.to_string(),
-            }
-        };
-        let peak = background::peak_memory(&child)
-            .map_or_else(String::new, |bytes| format!(", peak {} MB", bytes.div_ceil(1_000_000)));
+        let (ran, peak) = wait_warm_child(child, WARM_LIMIT.saturating_sub(started.elapsed()));
+        let peak = peak.map_or_else(String::new, |bytes| format!(", peak {} MB", bytes.div_ceil(1_000_000)));
         log(&format!("browser engine: warmed in {} µs ({ran}{peak})", started.elapsed().as_micros()));
     }
 
@@ -286,6 +274,164 @@ fn network_fault(fault: &Fault) -> bool {
             | Fault::Blocked { .. }
             | Fault::Unexpected { .. }
     )
+}
+
+const WARM_TIMEOUT_MSG: &str = "ended: it didn't exit";
+const WARM_REAP_WAIT: Duration = Duration::from_millis(500);
+
+/// Terminates `child` and polls `try_wait` in 10 ms slices up to `WARM_REAP_WAIT` so the install
+/// thread cannot stall indefinitely (matching `transport::proc::reap_killed`).
+fn kill_and_reap_bounded(child: &mut std::process::Child) {
+    child.kill().ok();
+    let deadline = Instant::now() + WARM_REAP_WAIT;
+    loop {
+        let interrupted = match child.try_wait() {
+            Ok(None) => false,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => true,
+            Ok(Some(_)) | Err(_) => break,
+        };
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            break;
+        }
+        if !interrupted {
+            std::thread::sleep(rem.min(Duration::from_millis(10)));
+        }
+    }
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn wait_warm_child(mut child: std::process::Child, timeout: Duration) -> (String, Option<u64>) {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+
+    let ran = match child.try_wait() {
+        Ok(Some(status)) => status.to_string(),
+        Err(err) => {
+            kill_and_reap_bounded(&mut child);
+            err.to_string()
+        }
+        Ok(None) => {
+            let signaled = if timeout.is_zero() {
+                false
+            } else {
+                let millis = u32::try_from(timeout.as_millis()).unwrap_or(INFINITE - 1).min(INFINITE - 1);
+                // SAFETY: `child` owns a live process handle for the duration of this call.
+                unsafe { WaitForSingleObject(HANDLE(child.as_raw_handle()), millis) == WAIT_OBJECT_0 }
+            };
+            let after = if signaled { child.try_wait() } else { Ok(None) };
+            match after {
+                Ok(Some(status)) => status.to_string(),
+                Err(err) => {
+                    kill_and_reap_bounded(&mut child);
+                    err.to_string()
+                }
+                Ok(None) => {
+                    kill_and_reap_bounded(&mut child);
+                    WARM_TIMEOUT_MSG.to_owned()
+                }
+            }
+        }
+    };
+    (ran, background::peak_memory(&child))
+}
+
+/// Blocks until child `pid` exits without reaping it (`WNOWAIT`), keeping its PID reserved by the
+/// kernel until the watcher reaps it under `slot` (matching `transport::os_proc::wait_unreaped`).
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn wait_unreaped(pid: u32) {
+    loop {
+        // SAFETY: `siginfo_t` is a C POD struct filled by `waitid`; `P_PID` with
+        // `WEXITED | WNOWAIT` only observes our own child process without reaping it.
+        let rc = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            libc::waitid(libc::P_PID, libc::id_t::from(pid), &raw mut info, libc::WEXITED | libc::WNOWAIT)
+        };
+        if rc == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            return;
+        }
+    }
+}
+
+/// Waits up to `timeout` via `wait_unreaped` on a watcher thread (0 Hz), keeping `Child` in `slot`
+/// until reaped so a timeout `kill()` cannot race with PID recycling.
+#[cfg(unix)]
+fn wait_warm_child(mut child: std::process::Child, timeout: Duration) -> (String, Option<u64>) {
+    use std::sync::{Mutex, PoisonError, mpsc};
+
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return (status.to_string(), background::peak_memory(&child)),
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => {
+                if err.raw_os_error() != Some(libc::ECHILD) {
+                    kill_and_reap_bounded(&mut child);
+                }
+                return (err.to_string(), background::peak_memory(&child));
+            }
+            Ok(None) if timeout.is_zero() => {
+                kill_and_reap_bounded(&mut child);
+                return (WARM_TIMEOUT_MSG.to_owned(), background::peak_memory(&child));
+            }
+            Ok(None) => break,
+        }
+    }
+    let pid = child.id();
+    let slot = Arc::new(Mutex::new(Some(child)));
+    let watcher = slot.clone();
+    let (tx, rx) = mpsc::channel();
+    let spawned = std::thread::Builder::new().name("opencode-browser-warm".into()).spawn(move || {
+        wait_unreaped(pid);
+        let result = loop {
+            let next = {
+                let mut guard = watcher.lock().unwrap_or_else(PoisonError::into_inner);
+                let Some(child) = guard.as_mut() else { break None };
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        let peak = background::peak_memory(child);
+                        Some((Some((status.to_string(), peak)), guard.take(), false))
+                    }
+                    Ok(None) => None,
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(err) => {
+                        let reap = err.raw_os_error() != Some(libc::ECHILD);
+                        let peak = background::peak_memory(child);
+                        if reap {
+                            child.kill().ok();
+                        }
+                        Some((Some((err.to_string(), peak)), guard.take(), reap))
+                    }
+                }
+            };
+            if let Some((result, child, reap)) = next {
+                if reap && let Some(mut child) = child {
+                    child.wait().ok();
+                }
+                break result;
+            }
+            std::thread::sleep(Duration::from_millis(50)); // Only if `waitid` returned early without exit.
+        };
+        tx.send(result).ok();
+    });
+    if spawned.is_err() {
+        let taken = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(mut child) = taken {
+            kill_and_reap_bounded(&mut child);
+        }
+        return (WARM_TIMEOUT_MSG.to_owned(), None);
+    }
+    if let Ok(Some(result)) = rx.recv_timeout(timeout) {
+        return result;
+    }
+    let killed = slot.lock().unwrap_or_else(PoisonError::into_inner).as_mut().is_some_and(|c| {
+        c.kill().ok();
+        true
+    });
+    let result = rx.recv_timeout(WARM_REAP_WAIT).ok().flatten();
+    result.filter(|_| !killed).unwrap_or_else(|| (WARM_TIMEOUT_MSG.to_owned(), None))
 }
 
 fn unlocked(partial: &Path) -> bool {

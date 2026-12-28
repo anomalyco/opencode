@@ -190,6 +190,7 @@ fn is_web_href(href: &str) -> bool {
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) fn replay(s: &mut App, m: WorkspaceCodeModule, action: PendingWorkspaceAction, tx: &mut Tx) {
+    crate::surfaces::code_view::install_workspace_code_unicode_when_loaded();
     use PendingWorkspaceAction as A;
     match action {
         A::EnsureWorkspaceFiles { origin, sid } if origin.matches_target_session(s, &sid) => (m.ensure_workspace_files)(s, &sid),
@@ -257,28 +258,48 @@ pub(super) fn replay(s: &mut App, m: WorkspaceCodeModule, action: PendingWorkspa
 macro_rules! defer_action {
     ($retry:expr, $fn_name:ident ($($arg:ident : $ty:ty),*) => |$m:ident, $s:ident| $call:expr; $variant:expr) => {
         pub(crate) fn $fn_name($s: &mut App, $($arg: $ty),*) {
-            if let Some($m) = ready_module($s) { $call; return; }
+            if let Some($m) = ready_module($s) {
+                #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+                crate::surfaces::code_view::install_workspace_code_unicode_when_loaded();
+                $call;
+                return;
+            }
             let origin = ActionOrigin::capture($s);
             enqueue($s, Some($variant(origin)), $retry, None);
         }
     };
     (sid $retry:expr, $fn_name:ident ($sid:ident : &str $(, $arg:ident : $ty:ty)*) => |$m:ident, $s:ident| $call:expr; $variant:expr) => {
         pub(crate) fn $fn_name($s: &mut App, $sid: &str $(, $arg: $ty)*) {
-            if let Some($m) = ready_module($s) { $call; return; }
+            if let Some($m) = ready_module($s) {
+                #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+                crate::surfaces::code_view::install_workspace_code_unicode_when_loaded();
+                $call;
+                return;
+            }
             let origin = ActionOrigin::capture_for_session($s, Some($sid));
             enqueue($s, Some($variant(origin)), $retry, None);
         }
     };
     (tx $retry:expr, $fn_name:ident ($($arg:ident : $ty:ty),*) => |$m:ident, $s:ident, $tx:ident| $call:expr; $variant:expr) => {
         pub(crate) fn $fn_name($s: &mut App, $($arg: $ty,)* $tx: &mut Tx) {
-            if let Some($m) = ready_module($s) { $call; return; }
+            if let Some($m) = ready_module($s) {
+                #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+                crate::surfaces::code_view::install_workspace_code_unicode_when_loaded();
+                $call;
+                return;
+            }
             let origin = ActionOrigin::capture($s);
             enqueue($s, Some($variant(origin)), $retry, Some($tx));
         }
     };
     (tx sid $retry:expr, $fn_name:ident ($sid:ident : &str $(, $arg:ident : $ty:ty)*) => |$m:ident, $s:ident, $tx:ident| $call:expr; $variant:expr) => {
         pub(crate) fn $fn_name($s: &mut App, $sid: &str $(, $arg: $ty)*, $tx: &mut Tx) {
-            if let Some($m) = ready_module($s) { $call; return; }
+            if let Some($m) = ready_module($s) {
+                #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+                crate::surfaces::code_view::install_workspace_code_unicode_when_loaded();
+                $call;
+                return;
+            }
             let origin = ActionOrigin::capture_for_session($s, Some($sid));
             enqueue($s, Some($variant(origin)), $retry, Some($tx));
         }

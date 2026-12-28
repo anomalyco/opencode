@@ -72,18 +72,6 @@ fn normalize_root_lex(root: &str) -> Option<String> {
     Some(if cfg!(windows) { clean.to_ascii_lowercase() } else { clean.to_owned() })
 }
 
-#[cfg(target_arch = "wasm32")]
-fn lex_within(target: &str, root_lex: &str) -> bool {
-    let cmp_target = if cfg!(windows) { target.to_ascii_lowercase() } else { target.to_owned() };
-    if root_lex == "/" {
-        return cmp_target.starts_with('/');
-    }
-    cmp_target == root_lex
-        || (cmp_target.len() > root_lex.len()
-            && cmp_target.starts_with(root_lex)
-            && cmp_target.as_bytes()[root_lex.len()] == b'/')
-}
-
 /// Classification of whether a workspace root is narrow enough for browser previews.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkspaceRootSafety {
@@ -119,14 +107,18 @@ pub fn classify_workspace_root(root: &str, home: Option<&str>) -> WorkspaceRootS
     let Some(lex) = normalize_root_lex(root) else {
         return WorkspaceRootSafety::Invalid;
     };
-    if is_broad_root_lex(&lex) {
+    let home_lex = home.and_then(normalize_root_lex);
+    let usr_home = home_lex.as_deref().filter(|h| is_usr_home_lex(h));
+    if is_broad_root_lex(&lex)
+        && !usr_home.is_some_and(|h| eq_path_lex(&lex, h) || is_strictly_within_lex(&lex, h))
+    {
         return WorkspaceRootSafety::Broad;
     }
-    if let Some(home_lex) = home.and_then(normalize_root_lex) {
-        if eq_path_lex(&lex, &home_lex) {
+    if let Some(h) = home_lex.as_deref() {
+        if eq_path_lex(&lex, h) {
             return WorkspaceRootSafety::Home;
         }
-        if is_home_broad_lex(&lex, &home_lex) {
+        if is_home_broad_lex(&lex, h) {
             return WorkspaceRootSafety::Broad;
         }
     }
@@ -157,9 +149,7 @@ pub fn path_within_root_lex(target: &str, root: &str) -> bool {
     if root_lex == "/" {
         return target_lex.starts_with('/') && target_lex.len() > 1;
     }
-    target_lex.len() > root_lex.len()
-        && target_lex.as_bytes()[root_lex.len()] == b'/'
-        && eq_path_lex(&target_lex[..root_lex.len()], &root_lex)
+    is_strictly_within_lex(&target_lex, &root_lex)
 }
 
 /// Resolves and caches the local machine's `$HOME` directory once per process (per distinct raw
@@ -227,12 +217,15 @@ pub fn resolve_local_workspace_root_status(root: &str, home: Option<&str>) -> Lo
                 if let Some(refused) = refusal_from_safety(classify_workspace_root(&verified.path, home)) {
                     return refused;
                 }
-                if let Some(h_raw) = home
-                    && let Some(canon_home) = resolve_local_home(h_raw)
-                    && let Some(refused) =
-                        refusal_from_safety(classify_workspace_root(&verified.path, Some(&canon_home)))
-                {
-                    return refused;
+                if let Some(h_raw) = home {
+                    // Fail closed if `$HOME` cannot be canonicalized (never grant a `/usr/` home
+                    // exemption against an unverified raw path).
+                    let canon_home = resolve_local_home(h_raw);
+                    if let Some(refused) =
+                        refusal_from_safety(classify_workspace_root(&verified.path, canon_home.as_deref()))
+                    {
+                        return refused;
+                    }
                 }
                 LocalWorkspaceRoot::Safe(verified.path)
             }
@@ -262,11 +255,11 @@ pub fn resolve_local_media_workspace_root(root: &str, home: Option<&str>) -> Opt
         if !is_safe_workspace_root(&verified.path, home) {
             return None;
         }
-        if let Some(h_raw) = home
-            && let Ok(canon_home) = local_fs::resolve_local_media_root(h_raw)
-            && !is_safe_workspace_root(&verified.path, Some(&canon_home.path))
-        {
-            return None;
+        if let Some(h_raw) = home {
+            let canon_home = local_fs::resolve_local_media_root(h_raw).ok().map(|v| v.path);
+            if !is_safe_workspace_root(&verified.path, canon_home.as_deref()) {
+                return None;
+            }
         }
         Some(verified.path)
     }
@@ -288,16 +281,22 @@ pub fn is_safe_local_workspace_root(root: &str, home: Option<&str>) -> bool {
                 if !is_safe_workspace_root(&verified.path, home) {
                     return false;
                 }
-                if let Some(h_raw) = home
-                    && let Some(canon_home) = resolve_local_home(h_raw)
-                    && !is_safe_workspace_root(&verified.path, Some(&canon_home))
-                {
-                    return false;
+                if let Some(h_raw) = home {
+                    let canon_home = resolve_local_home(h_raw);
+                    if !is_safe_workspace_root(&verified.path, canon_home.as_deref()) {
+                        return false;
+                    }
                 }
             }
             Err(local_fs::LocalPathError::NotFound) => {
                 if !local_fs::is_local_fixed_drive(root) {
                     return false;
+                }
+                if let Some(h_raw) = home {
+                    let canon_home = resolve_local_home(h_raw);
+                    if !is_safe_workspace_root(root, canon_home.as_deref()) {
+                        return false;
+                    }
                 }
             }
             Err(_) => return false,
@@ -357,6 +356,68 @@ fn is_broad_root_lex(lex: &str) -> bool {
     UNIX_SYSTEM_TREES.iter().any(|sys| lower == *sys || lower.starts_with(&format!("{sys}/")))
 }
 
+/// Whether normalized `home_lex` is a user home directory beneath `/usr/` (for example
+/// `/usr/home/<user>` or `/usr/local/home/<user>`), excluding `/usr`, `/usr/local`, container
+/// roots ending in `home`/`users`, and standard OS system subtrees such as `/usr/bin`, `/usr/lib`,
+/// and `/usr/local/bin`.
+fn is_usr_home_lex(home_lex: &str) -> bool {
+    const USR_SYSTEM_DIRS: &[&str] = &[
+        "bin",
+        "sbin",
+        "lib",
+        "lib32",
+        "lib64",
+        "libx32",
+        "libexec",
+        "include",
+        "share",
+        "src",
+        "etc",
+        "games",
+        "man",
+        "doc",
+        "var",
+        "opt",
+        "standalone",
+        "x11",
+        "x11r6",
+        "cellar",
+        "homebrew",
+    ];
+    let lower = home_lex.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("/usr/") else {
+        return false;
+    };
+    let mut parts = rest.split('/');
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    if USR_SYSTEM_DIRS.contains(&first) {
+        return false;
+    }
+    let Some(second) = parts.next() else {
+        return false;
+    };
+    let last = if first == "local" {
+        if USR_SYSTEM_DIRS.contains(&second) {
+            return false;
+        }
+        let Some(third) = parts.next() else {
+            return false;
+        };
+        parts.last().unwrap_or(third)
+    } else {
+        parts.last().unwrap_or(second)
+    };
+    !matches!(last, "home" | "users")
+}
+
+fn is_strictly_within_lex(target_lex: &str, root_lex: &str) -> bool {
+    target_lex.len() > root_lex.len()
+        && target_lex.as_bytes()[root_lex.len()] == b'/'
+        && eq_path_lex(&target_lex[..root_lex.len()], root_lex)
+}
+
 fn eq_path_lex(a: &str, b: &str) -> bool {
     if cfg!(any(windows, target_os = "macos")) {
         a.eq_ignore_ascii_case(b)
@@ -402,17 +463,7 @@ fn is_home_broad_lex(lex: &str, home_lex: &str) -> bool {
     })
 }
 
-pub(crate) fn path_within_root(target_lex: &str, root: &str) -> bool {
-    #[cfg(target_arch = "wasm32")]
-    {
-        if !is_safe_workspace_root(root, None) {
-            return false;
-        }
-        let Some(root_lex) = normalize_root_lex(root) else { return false };
-        lex_within(target_lex, &root_lex)
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        is_safe_local_workspace_root(root, None) && local_fs::verify_within_root(target_lex, root, false).is_some()
-    }
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn path_within_root(target_lex: &str, root: &str, home: Option<&str>) -> bool {
+    is_safe_local_workspace_root(root, home) && local_fs::verify_within_root(target_lex, root, false).is_some()
 }
