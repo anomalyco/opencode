@@ -188,6 +188,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         builder.register_slot(&crate::popup::context::MESSAGE_MENU_SNAPSHOT);
         builder.register_slot(&ui::prompt_dialog::PROMPT_DIALOG);
         builder.register_slot(&ui::inspector::PLUGIN_INSPECTOR);
+        builder.register_slot(&ui::view::PLUGIN_ERROR_FOLDS);
         builder.add_setup("plugin_host.inspector", ui::inspector::on_setup);
         builder
             .schedule(crate::tick::stage::REACT_PANELS, "plugin_host.inspector.poll", ui::inspector::poll)
