@@ -131,7 +131,7 @@ const file = (handle: Handle, type: string, size: number, lastModified: number) 
 export const readTooLarge = (name: string, size?: number) => {
   const what = size === undefined ? `more than 50 MiB from "${name}"` : `${size} bytes from "${name}"`
   return new RangeError(
-    `Cannot read ${what} into memory (limit is 50 MiB). Use file(path).slice(startByte, endByte) to read a smaller range, or stream it with file(dest).write(file(src)) or fetch().`,
+    `Cannot read ${what} into memory (limit is 50 MiB). Use file(path).slice(startByte, endByte) to read a smaller range, or stream it with file(dest).write(file(src)).`,
   )
 }
 

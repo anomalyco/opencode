@@ -795,7 +795,7 @@ describe("Code Mode file(path)", () => {
     expect(result.bunHead).toBe("0123456789abcdef")
     expect(result.empty).toBe("")
     expect([result.copied, result.appended, streamed]).toEqual([2, 2, ["huge.bin", "huge.bin"]])
-    const expected = `Cannot read ${over} bytes from "huge.bin" into memory (limit is 50 MiB). Use file(path).slice(startByte, endByte) to read a smaller range, or stream it with file(dest).write(file(src)) or fetch().`
+    const expected = `Cannot read ${over} bytes from "huge.bin" into memory (limit is 50 MiB). Use file(path).slice(startByte, endByte) to read a smaller range, or stream it with file(dest).write(file(src)).`
     for (const err of result.errors) {
       expect(err.name).toBe("RangeError")
       expect(err.message).toBe(expected)
