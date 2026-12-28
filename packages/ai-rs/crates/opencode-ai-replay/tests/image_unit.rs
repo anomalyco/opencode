@@ -313,6 +313,7 @@ async fn openai_images_options_precedence_defaults_url_results_and_sse_events() 
         .image()
         .generate(ImageRequest::new(
             openai_compatible::OpenAiCompatible::new("https://compatible.test/v1")
+                .no_auth()
                 .image("flux-schnell"),
             "A lighthouse",
         ))
@@ -323,6 +324,7 @@ async fn openai_images_options_precedence_defaults_url_results_and_sse_events() 
         .generate(
             ImageRequest::new(
                 openai_compatible::OpenAiCompatible::new("https://compatible.test/v1")
+                    .no_auth()
                     .image("flux-schnell"),
                 "A lighthouse",
             )
@@ -337,6 +339,7 @@ async fn openai_images_options_precedence_defaults_url_results_and_sse_events() 
         .image()
         .generate(ImageRequest::new(
             openai_compatible::OpenAiCompatible::new("https://compatible.test/v1")
+                .no_auth()
                 .image("openai/gpt-image-2"),
             "A lighthouse",
         ))
@@ -347,6 +350,7 @@ async fn openai_images_options_precedence_defaults_url_results_and_sse_events() 
         .generate(
             ImageRequest::new(
                 openai_compatible::OpenAiCompatible::new("https://compatible.test/v1")
+                    .no_auth()
                     .image("image-alias"),
                 "A lighthouse",
             )

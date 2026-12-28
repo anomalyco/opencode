@@ -11,6 +11,7 @@ import { Provider } from "../provider.js"
 import { Auth } from "../route/auth.js"
 import { Endpoint } from "../route/endpoint.js"
 import { mergeRequestOptions } from "../schema/index.js"
+import catalog from "./catalog/azure.json" with { type: "json" }
 import { statelessResponses } from "./open-responses-options.js"
 import type { OpenAIDecisionOptions } from "./openai.js"
 import { openAIDefaultOptions, type OpenAINativeOptionsInput } from "./openai-options.js"
@@ -96,6 +97,7 @@ export const azure = ({
   }
   return Provider.make({
     id: "azure",
+    catalog,
     apis: {
       language: [
         responses.with<OpenAINativeOptionsInput>({

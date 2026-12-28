@@ -215,7 +215,7 @@ impl OpenAiBuilder {
         }
         #[cfg(feature = "catalog")]
         {
-            pb = pb.catalog(crate::catalog::openai().clone());
+            pb = pb.catalog(crate::catalog::openai());
         }
 
         if let Some(org) = self.organization {
@@ -385,7 +385,7 @@ fn catalog_reasoning_supported(model_id: &str) -> Option<bool> {
     #[cfg(feature = "catalog")]
     {
         crate::catalog::openai()
-            .lookup(model_id)
+            .lookup_for_apis(["responses", "chat-completions"], model_id)
             .and_then(|(_, entry)| entry.capabilities.reasoning.as_ref())
             .and_then(|r| r.supported)
     }

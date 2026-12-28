@@ -8,7 +8,6 @@
   patchelf,
   sysctl,
   makeBinaryWrapper,
-  models-dev,
   ripgrep,
   wayland,
   installShellFiles,
@@ -26,7 +25,6 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     nodejs # for patchShebangs node_modules
     installShellFiles
     makeBinaryWrapper
-    models-dev
     writableTmpDirAsHomeHook
   ] ++ lib.optional stdenvNoCC.hostPlatform.isLinux patchelf;
 
@@ -89,7 +87,6 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     done < <(find node_modules -type f -path '*/@opencode/pty-linux-*-gnu/bin/opencode-pty' -print0)
   '';
 
-  env.MODELS_DEV_API_JSON = "${models-dev}/dist/_api.json";
   env.OPENCODE_DISABLE_MODELS_FETCH = true;
   env.OPENCODE_VERSION = finalAttrs.version;
   env.OPENCODE_CHANNEL = "prod";

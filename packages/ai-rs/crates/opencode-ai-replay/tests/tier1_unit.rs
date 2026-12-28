@@ -289,7 +289,7 @@ fn groq_replays_reasoning_only_when_present_and_omits_format_for_gpt_oss() {
                     Message::user("Continue"),
                 ],
             )
-            .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+            .reasoning(opencode_ai::ReasoningEffort::Low)
             .provider_options(groq::GroqOptions::default().include_reasoning(false)),
         )
         .unwrap();
@@ -476,7 +476,7 @@ fn cohere_compatibility_omits_unsupported_openai_fields() {
                 .unwrap(),
                 "Hello",
             )
-            .reasoning_effort(opencode_ai::ReasoningEffort::High)
+            .reasoning(opencode_ai::ReasoningEffort::High)
             .max_tokens(64),
         )
         .unwrap();
@@ -2814,9 +2814,11 @@ fn mistral_tool_ids_prefix_media_and_mutually_exclusive_options() {
 
     let conflict = client
         .compile_request(
-            &Request::prompt(model.clone(), "Hi")
-                .reasoning_effort(opencode_ai::ReasoningEffort::High)
-                .provider_options(mistral::MistralOptions::new().prompt_mode("reasoning")),
+            &Request::prompt(model.clone(), "Hi").provider_options(
+                mistral::MistralOptions::new()
+                    .reasoning_effort(opencode_ai::ReasoningEffort::High)
+                    .prompt_mode("reasoning"),
+            ),
         )
         .unwrap_err();
     assert!(matches!(

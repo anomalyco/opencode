@@ -281,6 +281,37 @@ pub fn api() -> Api {
     Api::image("openai-images", Arc::new(OpenAiImagesProtocol::default()))
 }
 
+/// OpenRouter image sizing: sends `aspect_ratio` and a supported `resolution` tier instead of a
+/// pixel `size` (matching `openRouterSizing` in `packages/ai/src/protocols/openai-images.ts`).
+#[cfg(any(feature = "openrouter", feature = "opencode"))]
+pub(crate) fn openrouter_sizing(
+    request: &crate::media::image::ImageRequest,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    const OPENROUTER_IMAGE_RESOLUTIONS: &[&str] = &["512", "768", "1K", "1.5K", "2K", "4K"];
+    let mut map = serde_json::Map::new();
+    if let Some(aspect) = &request.aspect {
+        map.insert(
+            "aspect_ratio".into(),
+            serde_json::Value::String(aspect.as_str().to_owned()),
+        );
+    }
+    if let Some(res) = &request.resolution {
+        let upper = res.as_str().to_ascii_uppercase();
+        let mapped = match upper.as_str() {
+            "0.5K" => "512",
+            "0.75K" => "768",
+            other => other,
+        };
+        if OPENROUTER_IMAGE_RESOLUTIONS.contains(&mapped) {
+            map.insert(
+                "resolution".into(),
+                serde_json::Value::String(mapped.to_owned()),
+            );
+        }
+    }
+    (!map.is_empty()).then_some(map)
+}
+
 /// OpenAI Images API variant for hosts with custom sizing, edit transport, or upload field names.
 pub fn variant(
     sizing: Option<OpenAiImageSizing>,

@@ -422,6 +422,7 @@ impl App {
         }
         // A transcript shows only in its own family's page, and a child's steady text/reasoning
         // deltas leave its parent card unchanged unless the child itself is open.
+        if done.transcript { crate::plugin_host::native::thread::refresh(self, sid); }
         changed |= done.transcript
             && (self.showing_transcript_directly(sid)
                 || (done.child_summary && self.shows_transcript(sid)));

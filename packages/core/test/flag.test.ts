@@ -31,14 +31,10 @@ const document = (experimental?: ConstructorParameters<typeof ConfigExperimental
   })
 
 // Build defaults and both wildcards leave opt-in flags off.
-const every = (
-  state: Flag.State,
-  local: Flag.State = { enabled: false, source: "default" },
-): Record<Flag.Key, Flag.State> => ({
+const every = (state: Flag.State): Record<Flag.Key, Flag.State> => ({
   ...Record.map(ConfigFlag.registry, () => state),
   todo: { enabled: false, source: "default" },
   model_speeds: { enabled: false, source: "default" },
-  opencode_api: local,
 })
 
 describe("Flag.resolve", () => {
@@ -48,9 +44,7 @@ describe("Flag.resolve", () => {
     ["latest", false],
     ["unknown", false],
   ] as const)("applies %s build defaults", (channel, enabled) => {
-    expect(Flag.resolve({ entries: [], channel })).toEqual(
-      every({ enabled, source: "default" }, { enabled, source: "default" }),
-    )
+    expect(Flag.resolve({ entries: [], channel })).toEqual(every({ enabled, source: "default" }))
   })
 
   test.each(["todo", "model_speeds"] as const)(
@@ -70,26 +64,6 @@ describe("Flag.resolve", () => {
       })
     },
   )
-
-  test("opencode_api defaults to on in local and dev builds and stays unavailable in releases", () => {
-    const resolve = (channel: string, overrides?: string, experimental?: { opencode_api?: boolean }) =>
-      Flag.resolve({ entries: experimental ? [document(experimental)] : [], channel, overrides }).opencode_api
-    expect(resolve("local")).toEqual({ enabled: true, source: "default" })
-    expect(resolve("dev")).toEqual({ enabled: true, source: "default" })
-    expect(resolve("dev", "all")).toEqual({ enabled: true, source: "env" })
-    expect(resolve("dev", "-opencode_api")).toEqual({ enabled: false, source: "env" })
-    expect(resolve("dev", undefined, { opencode_api: false })).toEqual({ enabled: false, source: "config" })
-    for (const channel of ["beta", "latest", "my-branch", "unknown"])
-      expect([
-        resolve(channel),
-        resolve(channel, "opencode_api"),
-        resolve(channel, undefined, { opencode_api: true }),
-      ]).toEqual([
-        { enabled: false, source: "default" },
-        { enabled: false, source: "default" },
-        { enabled: false, source: "default" },
-      ])
-  })
 
   test.each(["full_codemode", "codemode_repl", "sqlite_fts", "mcp_apps", "codemode_agents"] as const)(
     "%s defaults to on in local and dev builds, off in releases, and follows overrides and wildcards",
@@ -197,7 +171,7 @@ describe("Flag.resolve", () => {
 
   test("experimental.all_flags: false is not a kill switch, and all_flags in OPENCODE_FLAGS does nothing", () => {
     expect(Flag.resolve({ entries: [document({ all_flags: false })], channel: "dev" })).toEqual(
-      every({ enabled: true, source: "default" }, { enabled: true, source: "default" }),
+      every({ enabled: true, source: "default" }),
     )
     expect(Flag.resolve({ entries: [], channel: "latest", overrides: "all_flags" })).toEqual(
       Flag.resolve({ entries: [], channel: "latest" }),

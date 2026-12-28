@@ -132,18 +132,6 @@ pub fn effort_scale<'a>(variants: impl IntoIterator<Item = &'a str>) -> Vec<Stri
     out
 }
 
-/// Step between advertised levels, stopping at either end. A model with no known
-/// starting level enters the scale from the end indicated by the first arrow.
-pub fn step_effort(scale: &[String], current: Option<&str>, delta: i32) -> Option<String> {
-    let last = scale.len().checked_sub(1)?;
-    let next = match scale.iter().position(|v| Some(v.as_str()) == current) {
-        Some(i) => i.saturating_add_signed(delta as isize).min(last),
-        None if delta < 0 => last,
-        None => 0,
-    };
-    Some(scale[next].clone())
-}
-
 /// A model's speeds in order: the slower ones, its standard speed (`None`), then the faster ones.
 pub fn ordered_speeds(speeds: &[Speed]) -> Vec<Option<String>> {
     let mut out = Vec::with_capacity(speeds.len() + 1);

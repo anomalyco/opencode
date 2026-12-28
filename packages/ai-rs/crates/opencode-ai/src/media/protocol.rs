@@ -320,6 +320,7 @@ pub struct PollContext {
     pub clock: Arc<dyn Clock>,
     base_url: String,
     exchange_headers: BTreeMap<String, String>,
+    http_headers: BTreeMap<String, String>,
     api_key: Option<Secret>,
     call_middlewares: Vec<Arc<dyn HttpMiddleware>>,
 }
@@ -345,7 +346,13 @@ impl PollContext {
             .resolve_async(self.model.provider(), self.api_key.as_ref())
             .await?
         {
-            req.set_header(k, v);
+            if !self
+                .http_headers
+                .keys()
+                .any(|hk| hk.eq_ignore_ascii_case(&k))
+            {
+                req.set_header(k, v);
+            }
         }
         self.model
             .auth()
@@ -574,8 +581,11 @@ pub(crate) async fn submit_media_body(
             let bytes = serde_json::to_vec(value).map_err(|err| {
                 AiError::invalid_request(format!("Failed to serialize request body: {err}"))
             })?;
-            req.set_header("content-type", "application/json");
+            if !req.headers.contains_key("content-type") {
+                req.set_header("content-type", "application/json");
+            }
             req.body = Some(Bytes::from(bytes));
+            req.apply_encoding(exchange.http.encoding)?;
         }
         MediaBody::Multipart(form) => {
             // Remove any caller-supplied content-type so the multipart boundary is authoritative.
@@ -614,7 +624,14 @@ async fn send_exchange(
         .resolve_async(model.provider(), exchange.api_key.as_ref())
         .await?
     {
-        req.set_header(k, v);
+        if !exchange
+            .http
+            .headers
+            .keys()
+            .any(|hk| hk.eq_ignore_ascii_case(&k))
+        {
+            req.set_header(k, v);
+        }
     }
     model
         .auth()
@@ -654,6 +671,7 @@ pub(crate) fn make_poll_context(
         clock,
         base_url: exchange.base_url.clone(),
         exchange_headers: exchange.headers.clone(),
+        http_headers: exchange.http.headers.clone(),
         api_key: exchange.api_key.clone(),
         call_middlewares: exchange.call_middlewares.clone(),
     }

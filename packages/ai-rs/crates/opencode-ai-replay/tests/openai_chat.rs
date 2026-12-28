@@ -251,7 +251,7 @@ async fn passes_unknown_native_options_and_applies_http_body_overlay() {
 
     let req = Request::prompt(model, "hi")
         .max_tokens(100)
-        .reasoning_effort(opencode_ai::ReasoningEffort::High)
+        .reasoning(opencode_ai::ReasoningEffort::High)
         .http(HttpOptions::default().body(json!({
             "max_completion_tokens": 9999,
             "custom_overlay": { "flag": true },
@@ -353,7 +353,7 @@ async fn merges_typed_chat_options_and_rejects_mismatched_provider_options() {
     let compiled = client
         .compile_request(
             &Request::prompt(model.clone(), "hi")
-                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+                .reasoning(opencode_ai::ReasoningEffort::Low)
                 .provider_options(
                     opencode_ai::providers::openai::OpenAiChatOptions::new()
                         .service_tier("priority"),
