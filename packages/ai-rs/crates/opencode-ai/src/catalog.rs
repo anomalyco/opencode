@@ -41,19 +41,29 @@ impl Catalog {
         serde_json::from_str(raw)
     }
 
-    /// Look up `model_id` across API groups, returning `(api_name, entry)` when bundled.
-    pub fn lookup(&self, model_id: &str) -> Option<(&str, &CatalogEntry)> {
-        for (api_name, models) in &self.apis {
-            if let Some(entry) = models.get(model_id) {
-                return Some((api_name.as_str(), entry));
-            }
-        }
-        None
+    /// Look up `model_id` in the given `api_names` (in order), returning `(api_name, entry)` for
+    /// the first matching group.
+    pub fn lookup_for_apis<'a>(
+        &self,
+        api_names: impl IntoIterator<Item = &'a str>,
+        model_id: &str,
+    ) -> Option<(&'a str, &CatalogEntry)> {
+        api_names.into_iter().find_map(|api_name| {
+            self.apis
+                .get(api_name)
+                .and_then(|models| models.get(model_id))
+                .map(|entry| (api_name, entry))
+        })
     }
 
-    /// Convert a bundled catalog entry into a [`ModelDefinition`] (including its default API name).
-    pub fn model_definition(&self, model_id: &str) -> Option<ModelDefinition> {
-        let (api_name, entry) = self.lookup(model_id)?;
+    /// Convert the first bundled catalog entry matching `api_names` into a [`ModelDefinition`]
+    /// (including its default API name).
+    pub fn model_definition_for_apis<'a>(
+        &self,
+        api_names: impl IntoIterator<Item = &'a str>,
+        model_id: &str,
+    ) -> Option<ModelDefinition> {
+        let (api_name, entry) = self.lookup_for_apis(api_names, model_id)?;
         Some(ModelDefinition {
             api: Some(api_name.to_owned()),
             capabilities: entry.capabilities.clone(),
@@ -65,11 +75,13 @@ impl Catalog {
         })
     }
 
-    /// All bundled model IDs in this catalog.
+    /// All distinct bundled model IDs in this catalog.
     pub fn model_ids(&self) -> Vec<&str> {
+        let mut seen = std::collections::BTreeSet::new();
         self.apis
             .values()
             .flat_map(|models| models.keys().map(String::as_str))
+            .filter(|id| seen.insert(*id))
             .collect()
     }
 }
@@ -133,5 +145,31 @@ mod tests {
         let cat = bundled::anthropic();
         assert!(cat.apis.contains_key("messages"));
         assert!(!cat.model_ids().is_empty());
+    }
+
+    #[test]
+    fn lookup_for_apis_restricts_to_kind_and_deduplicates_ids() {
+        let cat = super::Catalog::from_json_str(
+            r#"{
+                "openai-decisions": { "shared": {} },
+                "responses": { "shared": { "limits": { "context": 128000 } } },
+                "openai-images": { "pic": {} }
+            }"#,
+        )
+        .unwrap();
+
+        let (api, entry) = cat
+            .lookup_for_apis(["responses", "chat-completions"], "shared")
+            .unwrap();
+        assert_eq!(api, "responses");
+        assert_eq!(entry.limits.as_ref().and_then(|l| l.context), Some(128_000));
+
+        assert_eq!(
+            cat.lookup_for_apis(["system-one", "openai-decisions"], "shared")
+                .map(|(api, _)| api),
+            Some("openai-decisions")
+        );
+        assert!(cat.lookup_for_apis(["responses"], "pic").is_none());
+        assert_eq!(cat.model_ids().len(), 2);
     }
 }

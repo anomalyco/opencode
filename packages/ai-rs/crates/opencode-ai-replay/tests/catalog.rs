@@ -143,10 +143,21 @@ fn bundled_catalog_apis_are_registered_on_rust_providers() {
             .as_object()
             .unwrap_or_else(|| panic!("expected top-level object in {}", path.display()));
         for api in apis.keys() {
-            if provider
-                .try_model_with("catalog-api-probe", ModelDefinition::api(api))
-                .is_err()
-            {
+            let def = || ModelDefinition::api(api);
+            let registered = provider.try_model_with("catalog-api-probe", def()).is_ok()
+                || provider.try_image_with("catalog-api-probe", def()).is_ok()
+                || provider.try_video_with("catalog-api-probe", def()).is_ok()
+                || provider.try_speech_with("catalog-api-probe", def()).is_ok()
+                || provider
+                    .try_transcription_with("catalog-api-probe", def())
+                    .is_ok()
+                || provider
+                    .try_embedding_with("catalog-api-probe", def())
+                    .is_ok()
+                || provider
+                    .try_decision_with("catalog-api-probe", def())
+                    .is_ok();
+            if !registered {
                 missing.insert(((*name).to_owned(), api.clone()));
             }
         }
@@ -283,4 +294,153 @@ fn bundled_model_uses_catalog_definition_unless_caller_defines_explicitly() {
         seedance.base_url(),
         Some("https://opencode.ai/inference/byteplus/api/v3")
     );
+}
+
+#[test]
+fn bundled_non_chat_models_route_to_catalog_api() {
+    let oc = opencode::OpenCode::from_env().api_key("test");
+
+    assert_eq!(
+        oc.image("gpt-image-2.5-sunburst").api().name(),
+        "openai-images"
+    );
+    assert_eq!(
+        oc.image("gemini-nano-banana-3").api().name(),
+        "google-images"
+    );
+    assert_eq!(
+        oc.image("grok-imagine-image-2.0").api().name(),
+        "xai-images"
+    );
+    let seedream = oc.image("seedream-5.5");
+    assert_eq!(seedream.api().name(), "openrouter-images");
+    assert_eq!(
+        seedream.base_url(),
+        Some("https://opencode.ai/inference/openrouter/api/v1")
+    );
+    let minimax_img = oc.image("minimax-h3-image");
+    assert_eq!(minimax_img.api().name(), "minimax-openai-images");
+    assert_eq!(
+        minimax_img.base_url(),
+        Some("https://opencode.ai/inference/minimax/v1")
+    );
+    assert_eq!(
+        oc.image_with("seedream-5.5", ModelDefinition::api("openai-images"))
+            .unwrap()
+            .api()
+            .name(),
+        "openai-images"
+    );
+    assert_eq!(oc.image("unknown-image").api().name(), "openai-images");
+
+    assert_eq!(
+        oc.video("gemini-omni-1.2-flash").api().name(),
+        "google-interactions-video"
+    );
+    assert_eq!(oc.video("grok-imagine-video-1.5").api().name(), "xai-video");
+    assert_eq!(oc.video("minimax-h3-video").api().name(), "minimax-video");
+    let muse = oc.video("muse-video-2.0");
+    assert_eq!(muse.api().name(), "meta-video");
+    assert_eq!(
+        muse.base_url(),
+        Some("https://opencode.ai/inference/meta/v1")
+    );
+    let veo = oc.video("veo-3.1");
+    assert_eq!(veo.api().name(), "openrouter-video");
+    assert_eq!(
+        veo.base_url(),
+        Some("https://opencode.ai/inference/openrouter/api/v1")
+    );
+    assert_eq!(
+        oc.video_with("veo-3.1", ModelDefinition::api("seedance-video"))
+            .unwrap()
+            .api()
+            .name(),
+        "seedance-video"
+    );
+    assert_eq!(
+        oc.video("unknown-video").api().name(),
+        "google-interactions-video"
+    );
+
+    assert_eq!(oc.decision("jev-1.14").api().name(), "system-one");
+    assert_eq!(
+        oc.decision("gpt-6-luna-decision").api().name(),
+        "system-one"
+    );
+    assert_eq!(
+        oc.decision_with("jev-1.14", ModelDefinition::api("openai-decisions"))
+            .unwrap()
+            .api()
+            .name(),
+        "openai-decisions"
+    );
+    assert_eq!(oc.speech("kokoro-82m").api().name(), "openai-speech");
+    assert_eq!(
+        oc.transcription("whisper-large-v3").api().name(),
+        "openai-transcription"
+    );
+    assert_eq!(oc.embedding("bge-m3").api().name(), "openai-embeddings");
+    assert_eq!(
+        oc.embedding("text-embedding-3-small").api().name(),
+        "openai-embeddings"
+    );
+
+    // Dynamic `Provider::try_*` accessors also consult the bundled catalog, and `model()` ignores
+    // non-chat catalog entries.
+    assert_eq!(
+        oc.as_provider()
+            .try_image("seedream-5.5")
+            .unwrap()
+            .api()
+            .name(),
+        "openrouter-images"
+    );
+    assert_eq!(oc.model("seedream-5.5").api().name(), "chat-completions");
+    assert_eq!(
+        oc.model("gemini-nano-banana-2.1").api().name(),
+        "generate-content"
+    );
+    assert_eq!(
+        oc.image("gemini-nano-banana-2.1").api().name(),
+        "google-images"
+    );
+    assert_eq!(
+        oc.model("gemini-nano-banana-3").api().name(),
+        "generate-content"
+    );
+    assert_eq!(
+        oc.models()
+            .iter()
+            .filter(|id| **id == "gemini-nano-banana-2.1")
+            .count(),
+        1
+    );
+    assert!(oc.models().contains(&"seedream-5.5"));
+    assert!(oc.models().contains(&"veo-3.1"));
+
+    let oa = openai::OpenAi::from_env().api_key("test");
+    assert!(oa.models().contains(&"gpt-image-2"));
+    assert!(oa.models().contains(&"tts-1"));
+    assert!(oa.models().contains(&"whisper-1"));
+    assert!(oa.models().contains(&"text-embedding-3-small"));
+    assert_eq!(oa.image("gpt-image-2").api().name(), "openai-images");
+    assert_eq!(oa.speech("tts-1").api().name(), "openai-speech");
+    assert_eq!(
+        oa.transcription("whisper-1").api().name(),
+        "openai-transcription"
+    );
+    assert_eq!(
+        oa.embedding("text-embedding-3-small").api().name(),
+        "openai-embeddings"
+    );
+    let luna = oa.model("gpt-6-luna");
+    assert_eq!(luna.api().name(), "responses");
+    assert_eq!(luna.limits().and_then(|l| l.context), Some(1_050_000));
+    assert_eq!(oa.decision("gpt-6-luna").api().name(), "openai-decisions");
+    assert_eq!(
+        oa.models().iter().filter(|id| **id == "gpt-6-luna").count(),
+        1
+    );
+    assert_eq!(oa.model("gpt-image-2").api().name(), "responses");
 }
