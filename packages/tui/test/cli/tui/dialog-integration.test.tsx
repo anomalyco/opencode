@@ -739,11 +739,8 @@ test("shows a fallback toast when opening the browser fails", async () => {
   })
 })
 
-test.each([
-  ["OPENCODE_NO_BROWSER", { DISPLAY: ":0", OPENCODE_NO_BROWSER: "1" }],
-  ["SSH_TTY", { DISPLAY: ":0", SSH_TTY: "/dev/pts/0" }],
-])("skips auto-opening the browser when %s is set", async (_, env) => {
-  await withBrowserEnv(env, async () => {
+test("skips auto-opening the browser when SSH_TTY is set", async () => {
+  await withBrowserEnv({ DISPLAY: ":0", SSH_TTY: "/dev/pts/0" }, async () => {
     await using fixture = await renderOAuth({ newDesigns: true })
     await fixture.app.waitForFrame((frame) => frame.includes("Waiting for authorization"))
     expect(fixture.openSpy).not.toHaveBeenCalled()
@@ -788,7 +785,7 @@ test("invalidates and refreshes usage limits after signing in", async () => {
 })
 
 async function withBrowserEnv(overrides: Record<string, string | undefined>, fn: () => Promise<void>) {
-  const keys = ["OPENCODE_NO_BROWSER", "SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT", "DISPLAY", "WAYLAND_DISPLAY"]
+  const keys = ["SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT", "DISPLAY", "WAYLAND_DISPLAY"]
   const previous = new Map(keys.map((key) => [key, process.env[key]]))
   for (const key of keys) {
     const value = overrides[key]

@@ -1250,7 +1250,6 @@ function OAuthCode(props: {
 }
 
 function canAutoOpenBrowser() {
-  if (process.env.OPENCODE_NO_BROWSER) return false
   if (process.env.SSH_CONNECTION || process.env.SSH_TTY || process.env.SSH_CLIENT) return false
   if (
     process.platform === "linux" &&
