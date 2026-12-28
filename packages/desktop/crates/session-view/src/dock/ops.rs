@@ -392,6 +392,17 @@ pub(super) fn perm_matches_bound(s: &dyn DockOps, bound: &BoundRequest) -> bool 
 }
 
 #[inline(never)]
+pub(super) fn perm_matches_session_bound(s: &dyn DockOps, bound: &BoundRequest) -> bool {
+    if !bound_matches_context(bound, s) { return false; }
+    let mut matched = false;
+    s.visit_dock_pending(&bound.session, &mut |p| {
+        matched = matches!(p, Pending::Permission { .. }) && p.id() == bound.id && p.session() == bound.session;
+        if matched { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
+    });
+    matched
+}
+
+#[inline(never)]
 pub(super) fn perm_rendered_id(s: &dyn DockOps) -> Option<String> {
     let bound = s.dock().rendered_for(DockKind::Permission)?;
     perm_matches_bound(s, &bound).then(|| bound.id.clone())

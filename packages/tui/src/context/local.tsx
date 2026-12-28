@@ -574,7 +574,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         sessionStore.pinned
           .filter((id) => {
             const session = data.session.get(id)
-            return session && !session.parentID && session.time.archived === undefined
+            return session && !session.parentID && !data.session.sideParent(id) && session.time.archived === undefined
           })
           .slice(0, 9),
       )
