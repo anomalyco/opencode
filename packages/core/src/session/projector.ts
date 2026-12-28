@@ -1092,6 +1092,11 @@ function projectSession(
       return Effect.gen(function* () {
         yield* run(db, event)
         yield* setSession(db, event.data.sessionID, { model: event.data.model, time_updated: event.created })
+        yield* ToolState.clearIfModelChanged(
+          db,
+          event.data.sessionID,
+          `${event.data.model.providerID}/${event.data.model.id}`,
+        )
       })
     case SessionEvent.Renamed.type:
       return setSession(db, event.data.sessionID, { title: event.data.title, time_updated: event.created })

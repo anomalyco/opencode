@@ -514,7 +514,7 @@ function routeCompatibility(api: SourceApi): Route["compatibility"] {
   const maxTokensField = Option.getOrUndefined(decodeMaxTokensField(api.compatibility?.max_tokens_field))
   const mediaInput = Option.getOrUndefined(decodeMediaInput(api.compatibility?.media_input))
   const rawToolUpdates = api.capabilities?.tools?.updates
-  const supportsToolUpdates = Array.isArray(rawToolUpdates) ? rawToolUpdates.filter(knownToolUpdate) : []
+  const supportsToolUpdates = Array.isArray(rawToolUpdates) ? [...new Set(rawToolUpdates.filter(knownToolUpdate))] : []
   const compatibility = {
     ...(api.compatibility?.reasoning_field ? { reasoningField: api.compatibility.reasoning_field } : {}),
     ...(maxTokensField ? { maxTokensField } : {}),

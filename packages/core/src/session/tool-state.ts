@@ -2,7 +2,7 @@ export * as ToolState from "./tool-state.js"
 
 import { createHash } from "crypto"
 import { Message, type ToolDefinition, type ToolDefinitionInput } from "@opencode/ai/effect"
-import { eq, inArray } from "drizzle-orm"
+import { and, eq, inArray, ne } from "drizzle-orm"
 import { Effect, type Schema } from "effect"
 import { DatabaseBatch } from "../database/batch.js"
 import type { Database } from "../database/database.js"
@@ -40,11 +40,11 @@ export const apply = Effect.fn("ToolState.apply")(function* (input: Input): Effe
 
   const currentBlobs = new Map<string, ToolDefinitionInput>()
   const current: Array<ToolStateEntry> = input.tools.map((tool) => {
-    // Round-trip through JSON so `undefined` fields are stripped before hashing and match what SQLite stores.
-    const value = JSON.parse(JSON.stringify(tool)) as ToolDefinitionInput
-    const hash = createHash("sha256")
-      .update(canonicalJson(value as unknown as Schema.Json))
-      .digest("hex")
+    // Strip `undefined` fields and store canonical key order so wire JSON never shifts across steps or sessions.
+    const raw = JSON.parse(JSON.stringify(tool)) as Schema.Json
+    const encoded = canonicalJson(raw)
+    const value = JSON.parse(encoded) as ToolDefinitionInput
+    const hash = createHash("sha256").update(encoded).digest("hex")
     currentBlobs.set(hash, value)
     return [tool.name, hash] as const
   })
@@ -57,15 +57,20 @@ export const apply = Effect.fn("ToolState.apply")(function* (input: Input): Effe
       baseline: current,
       changes: [],
     })
-    return { tools: input.tools, messages: input.messages, replayed: false }
+    return { tools: current.map(([, hash]) => currentBlobs.get(hash)!), messages: input.messages, replayed: false }
   })
 
   const stored = yield* find(input.db, input.sessionID)
-  if (!stored || stored.model !== input.model || stored.epoch_start !== anchors.first) return yield* reset()
+  if (!stored) return yield* reset()
 
   // Ignore changes past the active window (e.g. a truncated/staged view) without overwriting the stored tail.
   const active = stored.changes.filter((change) => change.after <= anchors.last)
   const hasTail = active.length < stored.changes.length
+  if (stored.model !== input.model || stored.epoch_start !== anchors.first) {
+    if (hasTail && anchors.first >= stored.epoch_start)
+      return { tools: input.tools, messages: input.messages, replayed: false }
+    return yield* reset()
+  }
   if (active.some((change) => !anchors.positions.has(change.after))) {
     if (hasTail) return { tools: input.tools, messages: input.messages, replayed: false }
     return yield* reset()
@@ -104,19 +109,21 @@ export const apply = Effect.fn("ToolState.apply")(function* (input: Input): Effe
   const baseline = stored.baseline.map(([, hash]) => blobs.get(hash)!)
   if (nextChanges.length === 0) return { tools: baseline, messages: input.messages, replayed: true }
 
-  const markers = new Map<number, ReturnType<typeof Message.tools>>()
+  const markers = new Map<number, Array<ReturnType<typeof Message.tools>>>()
   for (const change of nextChanges) {
-    markers.set(
-      anchors.positions.get(change.after)!,
+    const index = anchors.positions.get(change.after)!
+    const list = markers.get(index) ?? []
+    list.push(
       Message.tools({
         add: change.add.map(([, hash]) => blobs.get(hash)!),
         remove: change.remove,
       }),
     )
+    markers.set(index, list)
   }
   const messages = input.messages.flatMap((message, index): ReadonlyArray<RequestMessage> => {
-    const marker = markers.get(index)
-    return marker === undefined ? [message] : [message, marker]
+    const list = markers.get(index)
+    return list === undefined ? [message] : [message, ...list]
   })
   return { tools: baseline, messages, replayed: true }
 })
@@ -124,6 +131,19 @@ export const apply = Effect.fn("ToolState.apply")(function* (input: Input): Effe
 /** Clears a session's recorded tool state (for example after compaction) so the next step starts a fresh baseline. */
 export const clear = Effect.fn("ToolState.clear")(function* (db: DatabaseService, sessionID: SessionSchema.ID) {
   yield* db.delete(ToolStateTable).where(eq(ToolStateTable.session_id, sessionID)).run().pipe(Effect.orDie)
+})
+
+/** Clears recorded tool state when switching to a different provider/model; variant changes keep the baseline. */
+export const clearIfModelChanged = Effect.fn("ToolState.clearIfModelChanged")(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  model: string,
+) {
+  yield* db
+    .delete(ToolStateTable)
+    .where(and(eq(ToolStateTable.session_id, sessionID), ne(ToolStateTable.model, model)))
+    .run()
+    .pipe(Effect.orDie)
 })
 
 /**

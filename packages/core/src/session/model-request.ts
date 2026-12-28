@@ -570,8 +570,8 @@ export const layer = Layer.effect(
             })
           : undefined
       const fullCodeMode = flags !== undefined && (yield* flags.enabled("full_codemode"))
-      // Follow the baseline when replaying so adding or removing execute mid-session doesn't flip the cached prompt.
-      const hasExecute = tracked?.replayed
+      // Follow the tracked baseline (including step 1) so adding, removing, or renaming execute doesn't flip the cached prompt.
+      const hasExecute = tracked
         ? tracked.tools.some((t) => t.name === "execute")
         : Array.from(hooked.values()).some((t) => t.name === "execute")
       const system = fullCodeMode && hasExecute ? replaceCodeModeParallel(shaped.system) : shaped.system
