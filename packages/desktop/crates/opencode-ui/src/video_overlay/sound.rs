@@ -4,7 +4,7 @@ use std::cell::Cell;
 use rune::{El, Icon, Player, Tx};
 use rune_kit::{ControlSize, Slider};
 
-use crate::palette::{kit, pal};
+use crate::palette::{Pal, kit};
 
 #[derive(Clone, Copy, Default)]
 pub enum State {
@@ -32,15 +32,21 @@ pub fn set_volume(player: &Player, state: &Cell<State>, value: f32, committed: b
     if value > 0.0 { player.set_muted(false); }
 }
 
-pub fn slider<H: 'static>(player: &Player, change: impl Fn(&mut H, f32, bool, &mut Tx) + 'static) -> El {
+pub fn slider<H: 'static>(p: &Pal, player: &Player, change: impl Fn(&mut H, f32, bool, &mut Tx) + 'static) -> El {
     let value = if player.muted() { 0.0 } else { player.volume() };
+    // The default slider rail is almost invisible on the audio bar's layer.
+    // Match the seek track without changing other controls in the theme.
+    let mut style = kit(p).as_ref().clone();
+    style.c.layer_03 = p.q.border_strong;
+    style.c.bg_accent = super::progress(p, player);
+    style.c.knob = style.c.bg_accent;
     Slider::new("media-volume", value)
         .range(0.0..=1.0).step(0.01).keyboard_step(0.05)
         .value_text(format!("{:.0}%", value * 100.0))
         .control_size(ControlSize::Small).width(68.0).hide_label()
         .disabled(player.has_sound() == Some(false))
         .on_change_tx(change)
-        .build(&kit(&pal(true)))
+        .build(&style)
         .label_static(opencode_i18n::t!("rune.video.volume"))
 }
 

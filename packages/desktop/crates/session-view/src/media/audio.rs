@@ -180,7 +180,7 @@ mod ops {
         }
         fn bar(&self, p: &Pal, index: usize, name: String, clip: Rc<Clip>) -> El {
             col().key(format!("audio-bar-{index}")).w_full().max_w(MAX_BAR_W).gap(4.0)
-                .child(clip.audio_bar::<S>(&name))
+                .child(clip.audio_bar::<S>(p, &name))
                 .child(text(name).font(UI_SMALL).color(p.muted).truncate_fade())
         }
         fn wire_load(&self, btn: El, key: ClipKey, path: String, folder: Option<String>, lookup: bool) -> El {

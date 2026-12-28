@@ -1,6 +1,6 @@
 //! Stage layout and Chromium-style playback controls for a video open in the Files panel.
 
-use opencode_ui::palette::{Pal, kit};
+use opencode_ui::palette::{Pal, kit, pal};
 use opencode_ui::video_overlay::{sound, speed};
 use opencode_ui::widgets::button as ui_button;
 use rune::{
@@ -238,9 +238,10 @@ fn controls<H: FilesHost + 'static>(sid: &str, path: &str, v: &FileVideo, w: f32
             |v| v.player.set_muted(!v.player.muted()),
         ),
     };
+    let overlay = pal(true);
     let volume = (w >= 420.0).then(|| {
         let (owner, key) = (sid.to_owned(), path.to_owned());
-        sound::slider(player, move |s: &mut H, value, committed, tx| {
+        sound::slider(&overlay, player, move |s: &mut H, value, committed, tx| {
             on_button_press(s, &owner, &key, |v| sound::set_volume(&v.player, &v.volume, value, committed), tx);
         }).ml(4.0).mr(6.0)
     });
@@ -249,7 +250,7 @@ fn controls<H: FilesHost + 'static>(sid: &str, path: &str, v: &FileVideo, w: f32
     let fullscreen_slot = if fullscreen { exit_fullscreen_button::<H>() } else { el().w(BUTTON).h(BUTTON) };
     let mode = v.speed.get();
     let (owner, key) = (sid.to_owned(), path.to_owned());
-    let speed = speed::control(mode, player.rate(), w < 342.0, move |s: &mut H, event, tx| {
+    let speed = speed::control(&overlay, mode, player.rate(), w < 342.0, move |s: &mut H, event, tx| {
         super::speed_event(s, &owner, &key, event, tx);
     }).mr(2.0);
     let timeline_el = timeline::<H>(sid, path, v, w, time, duration);

@@ -4,8 +4,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::{cell::Cell, rc::Rc};
 use rune::{Align, Color, Direction, Drag, El, Key, Live, LiveText, Phase, Player, SurfaceFit, Tx, WakeKey, el, text};
 
-use super::{Clip, transport::material};
+use opencode_ui::video_overlay;
+use super::Clip;
 use crate::media::{format_clock, toggle_player};
+use crate::palette::Pal;
 use crate::{TimelineHost, style::UI_SMALL};
 
 const INSET: f32 = 14.0;
@@ -213,7 +215,7 @@ impl Track {
     }
 }
 
-fn peek(c: &Clip) -> El {
+fn peek(p: &Pal, c: &Clip) -> El {
     let frame = !c.player.is_audio() && c.track.dragging();
     let [fw, fh] = frame_box(&c.player);
     // Fit the audio timestamp between the scrubber and the preceding gallery tile.
@@ -223,7 +225,8 @@ fn peek(c: &Clip) -> El {
         let (w, h) = if frame { (fw, fh + 21.0) } else { (STAMP_W, 23.0) };
         (w, h, mid(&c.player) - h - 11.0)
     };
-    let mut tip = material(el().key("peek").absolute(0.0, y).size(w, h), 7.0)
+    let mut tip = el().key("peek").absolute(0.0, y).size(w, h).radius(7.0).continuous_corners()
+        .fill(p.bg_base).box_shadow(Pal::ring_in(p.border))
         .clip_rounded(7.0).live_offset(&c.track.peek_offset).live_opacity(&c.track.peek_alpha)
         .a11y_hidden().inert();
     if frame {
@@ -234,7 +237,7 @@ fn peek(c: &Clip) -> El {
     }
     tip.child(el().pin(Some(0.0), None, Some(0.0), Some(0.0)).h(if frame { 21.0 } else { h }).center()
         .child(text("0:00:00").key("preview-time").w(w).align(Align::Center)
-            .font(UI_SMALL.features("'tnum' 1")).color(Color::WHITE).live_text(&c.track.stamp)))
+            .font(UI_SMALL.features("'tnum' 1")).color(p.text).live_text(&c.track.stamp)))
 }
 
 #[inline(never)]
@@ -330,26 +333,27 @@ mod ops {
 }
 
 #[inline(never)]
-fn view_inner(c: &Rc<Clip>, name: &str, wire: &dyn ops::SeekOps) -> El {
+fn view_inner(p: &Pal, c: &Rc<Clip>, name: &str, wire: &dyn ops::SeekOps) -> El {
     let t = &c.track;
     let line = |key, color, rect: &Live<[f32; 4]>, radius| {
         el().key(key).absolute(0.0, 0.0).size(1.0, 1.0).radius(radius).fill(color).live_rect(rect).inert()
     };
     // A message row may spring its children into place; the rail belongs to the
     // pointer, so never add that row motion to its live rects.
+    let progress = video_overlay::progress(p, &c.player);
     let mut slider = el().key("seek").w_full().h(if c.player.is_audio() { 24.0 } else { 44.0 }).instant_changes().role("slider").dir(Direction::Ltr).focusable(true)
         .label(format!("{}: {name}", opencode_i18n::t!("rune.video.seek")))
         .range_value(t.position(&c.player), 0.0, c.player.duration().unwrap_or_default()).range_step(1.0)
-        .focus_ring(1.0, -3.0, Color::WHITE.alpha(0.8))
-        .child(line("rail", Color::WHITE.alpha(0.28), &t.rail, 2.0))
-        .child(line("elapsed", Color::WHITE, &t.fill, 2.0))
-        .child(line("thumb", Color::WHITE, &t.grip, GRIP / 2.0));
+        .focus_ring(1.0, -3.0, p.v2.border_focus)
+        .child(line("rail", p.q.border_strong, &t.rail, 2.0))
+        .child(line("elapsed", progress, &t.fill, 2.0))
+        .child(line("thumb", progress, &t.grip, GRIP / 2.0));
     if !t.dragging() {
         slider.push_child(el().key("hover-mark").absolute(-1.0, mid(&c.player) - 4.0).size(2.0, 8.0)
-            .radius(1.0).fill(Color::WHITE.alpha(0.8)).live_offset(&t.marker).live_opacity(&t.peek_alpha).inert());
+            .radius(1.0).fill(p.icon).live_offset(&t.marker).live_opacity(&t.peek_alpha).inert());
     }
     let (hover, leave) = (c.clone(), c.clone());
-    let slider = wire.wire_layout(slider.child(peek(c)), c.clone())
+    let slider = wire.wire_layout(slider.child(peek(p, c)), c.clone())
         .on_pointer_move_any(move |p, tx| {
             if !crate::style::hover_none() && !hover.track.dragging() && let Some(at) = hover.track.time_at(p.x, &hover.player) {
                 hover.track.event(&hover.player, Event::Point(at));
@@ -364,6 +368,6 @@ fn view_inner(c: &Rc<Clip>, name: &str, wire: &dyn ops::SeekOps) -> El {
 }
 
 #[inline]
-pub(super) fn view<S: TimelineHost>(c: &Rc<Clip>, name: &str) -> El {
-    view_inner(c, name, &ops::wire::<S>())
+pub(super) fn view<S: TimelineHost>(p: &Pal, c: &Rc<Clip>, name: &str) -> El {
+    view_inner(p, c, name, &ops::wire::<S>())
 }
