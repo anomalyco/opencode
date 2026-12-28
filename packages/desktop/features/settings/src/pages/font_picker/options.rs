@@ -243,14 +243,17 @@ pub(super) fn match_range(label: &str, query: &str) -> Option<Range<usize>> {
             .as_bytes()
             .windows(needle.len())
             .position(|w| w.eq_ignore_ascii_case(needle.as_bytes()))?;
-        let end = pos + needle.len();
-        return (label.is_char_boundary(pos) && label.is_char_boundary(end)).then_some(pos..end);
+        return Some(pos..pos + needle.len());
     }
     let lower_label = label.to_lowercase();
+    if lower_label.len() != label.len() {
+        return None;
+    }
     let lower_needle = needle.to_lowercase();
     let pos = lower_label.find(&lower_needle)?;
     let end = pos + lower_needle.len();
-    (label.is_char_boundary(pos) && label.is_char_boundary(end)).then_some(pos..end)
+    (end <= label.len() && label.is_char_boundary(pos) && label.is_char_boundary(end))
+        .then_some(pos..end)
 }
 
 pub(super) fn group_title(kind: FontKind, group: OptionGroup) -> &'static str {

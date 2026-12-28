@@ -9,8 +9,8 @@ use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal, kit};
 use opencode_ui::popover;
 use rune::{
-    Align, El, EscapeBand, HasPopup, Key, KeyEvent, Side, TextEdit, TextStyle, Transition, Tx,
-    col, icon, row, text,
+    Align, El, EscapeBand, HasPopup, Key, KeyEvent, Mods, Side, TextEdit, TextStyle, Transition,
+    Tx, col, icon, row, text,
 };
 use rune_kit::TextInput;
 use rune_theme_opencode::icons as ic;
@@ -23,7 +23,7 @@ use super::appearance;
 mod machine;
 mod options;
 
-pub use self::machine::{Effect, Event, FontKind, NavDir, State};
+pub use self::machine::{Effect, Event, FontKind, Mode, NavDir, State};
 use self::options::{
     FontOption, OptionGroup, collect_options, estimate_list_height, find_exact_option, group_key,
     group_title, label_for, match_range, option_key, placeholder_for, resolve_active_id, saved_id,
@@ -36,7 +36,6 @@ pub const OVERLAY_ID: &str = "dialog.settings.font_picker";
 const POPOVER_KEY: &str = "settings-font-picker-popover";
 const SCROLL_KEY: &str = "settings-font-picker-scroll";
 const LIST_KEY: &str = "settings-font-picker-list";
-const SCRIM_KEY: &str = "settings-font-picker-scrim";
 const POPOVER_WIDTH: f32 = 260.0;
 const POPOVER_MAX_H: f32 = 264.0;
 const PAGE_STEP: usize = 8;
@@ -84,6 +83,7 @@ pub fn dispatch(host: &mut dyn SettingsHost, event: Event, tx: &mut Tx) {
         match eff {
             Effect::FocusInput(kind) => tx.focus(kind.key(), false),
             Effect::ScrollIntoView { kind, id } => tx.scroll_into_view(option_key(kind, &id)),
+            Effect::ScrollToTop => tx.scroll_to_y(SCROLL_KEY, 0.0),
             Effect::SelectFont { kind, id } => {
                 appearance::apply_font_choice(host, kind, &id, tx);
                 sync_field_for_kind(host, kind);
@@ -121,14 +121,20 @@ pub fn dismiss(host: &mut dyn SettingsHost, tx: &mut Tx) {
     sync_field_for_kind(host, kind);
 }
 
-fn open(host: &mut dyn SettingsHost, kind: FontKind, focus_input: bool, tx: &mut Tx) {
-    tx.instant();
+fn close_other(host: &mut dyn SettingsHost, kind: FontKind, tx: &mut Tx) {
     if let Some(prev) = host.settings_pages().font_picker.open_kind()
         && prev != kind
     {
-        sync_field_for_kind(host, prev);
+        close_with_pending(host, prev, false, tx);
     }
-    let current_id = saved_id(host.settings(), kind).to_owned();
+}
+
+fn open(host: &mut dyn SettingsHost, kind: FontKind, focus_input: bool, tx: &mut Tx) {
+    tx.instant();
+    close_other(host, kind, tx);
+    let raw = saved_id(host.settings(), kind);
+    // Canonicalize casing/spacing so `active_id` and `ScrollIntoView` match the rendered row key.
+    let current_id = find_exact_option(kind, raw).unwrap_or(raw).to_owned();
     dispatch(host, Event::Opened { kind, current_id, focus_input }, tx);
 }
 
@@ -146,7 +152,6 @@ fn close_with_pending(
     host: &mut dyn SettingsHost,
     kind: FontKind,
     restore_focus: bool,
-    blur_field: bool,
     tx: &mut Tx,
 ) {
     tx.instant();
@@ -154,21 +159,15 @@ fn close_with_pending(
     let typed = field_ref(host.settings_pages(), kind).text.trim().to_owned();
     if filter_active {
         if typed.is_empty() {
-            dispatch(host, Event::Committed { kind, id: String::new() }, tx);
+            dispatch(host, Event::Committed { kind, id: String::new(), restore_focus }, tx);
         } else if let Some(exact) = find_exact_option(kind, &typed) {
-            dispatch(host, Event::Committed { kind, id: exact.to_owned() }, tx);
+            dispatch(host, Event::Committed { kind, id: exact.to_owned(), restore_focus }, tx);
         } else {
             dispatch(host, Event::Closed { restore_focus }, tx);
             sync_field_for_kind(host, kind);
         }
     } else {
         dispatch(host, Event::Closed { restore_focus }, tx);
-    }
-    if blur_field {
-        field_of(host.settings_pages_mut(), kind).focused = false;
-        if !restore_focus {
-            tx.blur();
-        }
     }
 }
 
@@ -184,16 +183,17 @@ fn submit_field(host: &mut dyn SettingsHost, kind: FontKind, tx: &mut Tx) {
             filter_active,
         );
         if let Some(id) = active {
-            dispatch(host, Event::Committed { kind, id: id.to_owned() }, tx);
+            dispatch(host, Event::Committed { kind, id: id.to_owned(), restore_focus: true }, tx);
             return;
         }
     }
     let typed = field_ref(host.settings_pages(), kind).text.trim().to_owned();
     let target = find_exact_option(kind, &typed).map_or(typed, str::to_owned);
-    dispatch(host, Event::Committed { kind, id: target }, tx);
+    dispatch(host, Event::Committed { kind, id: target, restore_focus: true }, tx);
 }
 
-/// Handles keyboard navigation while a font picker dropdown is open (`key_band::POPUP`).
+/// Handles keyboard navigation while a font picker dropdown is open (both from the focused
+/// `TextInput`'s `on_key` and from `key_band::POPUP` when nothing inside the field has focus).
 pub fn key(host: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let State::Open { kind, .. } = &host.settings_pages().font_picker else {
         return false;
@@ -203,7 +203,7 @@ pub fn key(host: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if edit.is_composing() {
         return false;
     }
-    let no_mod = !(ev.mods.shift || ev.mods.ctrl || ev.mods.alt || ev.mods.cmd);
+    let no_mod = ev.mods == Mods::default();
     let nav = if let Some(step) = popover::nav_step_tx(ev, false, tx) {
         Some(if step > 0 { NavDir::Next } else { NavDir::Prev })
     } else if no_mod {
@@ -232,7 +232,7 @@ pub fn key(host: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
             submit_field(host, kind, tx);
             true
         }
-        Key::Escape => {
+        Key::Escape if no_mod => {
             if !tx.key_repeat() {
                 tx.instant();
                 dispatch(host, Event::Closed { restore_focus: true }, tx);
@@ -240,8 +240,8 @@ pub fn key(host: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             true
         }
-        Key::Tab => {
-            close_with_pending(host, kind, false, false, tx);
+        Key::Tab if !(ev.mods.ctrl || ev.mods.alt || ev.mods.cmd || ev.mods.logo) => {
+            close_with_pending(host, kind, false, tx);
             false
         }
         _ => false,
@@ -249,13 +249,18 @@ pub fn key(host: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn on_field_key(host: &mut dyn SettingsHost, kind: FontKind, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // Route through `key` while open so the focused `TextInput` does not swallow Up/Down/Home/End,
+    // Ctrl+N/P, or repeated Enter before `App::on_key` (`key_band::POPUP`) runs.
     if host.settings_pages().font_picker.is_open_for(kind) {
+        return key(host, ev, tx);
+    }
+    if field_ref(host.settings_pages(), kind).is_composing() {
         return false;
     }
-    let no_mod = !(ev.mods.shift || ev.mods.ctrl || ev.mods.alt || ev.mods.cmd);
-    let alt_down = ev.mods.alt && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.shift;
+    let no_mod = ev.mods == Mods::default();
+    let alt_only = ev.mods == Mods { alt: true, ..Mods::default() };
     match &ev.key {
-        Key::Down if no_mod || alt_down => {
+        Key::Down if no_mod || alt_only => {
             open(host, kind, true, tx);
             true
         }
@@ -275,7 +280,7 @@ fn on_field_key(host: &mut dyn SettingsHost, kind: FontKind, ev: &KeyEvent, tx: 
 
 fn on_field_blur(host: &mut dyn SettingsHost, kind: FontKind, tx: &mut Tx) {
     if host.settings_pages().font_picker.is_open_for(kind) {
-        close_with_pending(host, kind, false, false, tx);
+        close_with_pending(host, kind, false, tx);
         return;
     }
     let typed = field_ref(host.settings_pages(), kind).text.trim().to_owned();
@@ -307,18 +312,21 @@ pub fn field<H: SettingsHost + 'static>(
     let label = label_for(kind);
     let placeholder = placeholder_for(kind);
 
-    let active_desc = if open_here {
-        let options = filtered_options_for_state(s, kind);
-        resolve_active_id(
-            &options,
-            s.settings_pages().font_picker.active_id(),
-            saved_id(s.settings(), kind),
-            s.settings_pages().font_picker.filter_active(),
-        )
-        .map(|id| option_key(kind, id))
-    } else {
-        None
+    let open_view = match &s.settings_pages().font_picker {
+        State::Open { kind: open_kind, mode, active_id } if *open_kind == kind => {
+            let filter_active = *mode == Mode::Filtering;
+            let query = if filter_active { edit.text.as_str() } else { "" };
+            let options = collect_options(kind, query);
+            let saved = saved_id(s.settings(), kind);
+            let resolved_active = resolve_active_id(&options, active_id.as_deref(), saved, filter_active);
+            Some(OpenView { query, filter_active, options, saved, resolved_active })
+        }
+        _ => None,
     };
+    let active_desc = open_view
+        .as_ref()
+        .and_then(|v| v.resolved_active)
+        .map(|id| option_key(kind, id));
 
     let chevron = row()
         .key(kind.toggle_key())
@@ -361,6 +369,7 @@ pub fn field<H: SettingsHost + 'static>(
         })
         .on_change(move |s: &mut H, tx: &mut Tx| {
             tx.instant();
+            close_other(s, kind, tx);
             dispatch(s, Event::Edited { kind }, tx);
         })
         .on_key(move |s: &mut H, ev, tx| on_field_key(s, kind, ev, tx))
@@ -369,39 +378,26 @@ pub fn field<H: SettingsHost + 'static>(
         .build(&kit(p))
         .key(kind.key());
 
-    if open_here && let Some((scrim, placed)) = popover_portals::<H>(s, p, kind) {
-        input = input
-            .portal(opencode_ui::portal::POPOVERS, scrim)
-            .portal(opencode_ui::portal::POPOVERS, placed);
+    // No full-viewport dismiss scrim: the inline `TextInput` sits beneath `POPOVERS`, so a scrim
+    // would block clicking inside the field to move the caret, toggling the chevron, or switching
+    // straight to a sibling font field. Outside clicks blur the field and close via `on_field_blur`
+    // (the popover surface, rows, and chevron all set `preserve_focus_on_press(true)`).
+    if let Some(view) = open_view {
+        input = input.portal(opencode_ui::portal::POPOVERS, popover_portal::<H>(p, kind, &view));
     }
     input
 }
 
-fn popover_portals<H: SettingsHost + 'static>(
-    s: &H,
-    p: &Pal,
-    kind: FontKind,
-) -> Option<(El, El)> {
-    let State::Open {
-        kind: open_kind,
-        filter_active,
-        active_id,
-    } = &s.settings_pages().font_picker
-    else {
-        return None;
-    };
-    if *open_kind != kind {
-        return None;
-    }
-    let query = if *filter_active {
-        field_ref(s.settings_pages(), kind).text.as_str()
-    } else {
-        ""
-    };
-    let options = collect_options(kind, query);
-    let saved = saved_id(s.settings(), kind);
-    let resolved_active = resolve_active_id(&options, active_id.as_deref(), saved, *filter_active);
+struct OpenView<'a> {
+    query: &'a str,
+    filter_active: bool,
+    options: Vec<FontOption>,
+    saved: &'a str,
+    resolved_active: Option<&'static str>,
+}
 
+fn popover_portal<H: SettingsHost + 'static>(p: &Pal, kind: FontKind, view: &OpenView<'_>) -> El {
+    let options = &view.options;
     let body = if options.is_empty() {
         row()
             .key("settings-font-picker-empty")
@@ -413,7 +409,7 @@ fn popover_portals<H: SettingsHost + 'static>(
             .child(text(t!("palette.empty")).font(OPTION_TEXT).color(p.faint))
     } else {
         let has_system = options.iter().any(|o| o.group != OptionGroup::BuiltIn);
-        let est_h = estimate_list_height(&options, has_system);
+        let est_h = estimate_list_height(options, has_system);
         let mut list = popover::List::new(LIST_KEY, popover::MENU);
         if let Some(window) =
             popover::ViewportWindow::read_if_overflow(SCROLL_KEY, LIST_KEY, est_h, POPOVER_MAX_H)
@@ -427,13 +423,13 @@ fn popover_portals<H: SettingsHost + 'static>(
                 list.header(p, group_key(opt.group), group_title(kind, opt.group));
                 prev_group = Some(opt.group);
             }
-            let selected = matches_font_name(opt.id, saved);
-            let active = resolved_active == Some(opt.id);
-            let mark = if *filter_active { match_range(opt.id, query) } else { None };
+            let selected = matches_font_name(opt.id, view.saved);
+            let active = view.resolved_active == Some(opt.id);
             let id = opt.id;
             let is_default = opt.is_default;
             let show_mono_tag = kind == FontKind::Ui && opt.is_mono && !is_default;
             list.option_lazy(active, selected, || {
+                let mark = if view.filter_active { match_range(id, view.query) } else { None };
                 let mut o = popover::Opt::new(option_key(kind, id), id)
                     .role("option")
                     .active(active)
@@ -458,7 +454,7 @@ fn popover_portals<H: SettingsHost + 'static>(
                     },
                     move |s: &mut H, tx: &mut Tx| {
                         tx.instant();
-                        dispatch(s, Event::Committed { kind, id: id.to_owned() }, tx);
+                        dispatch(s, Event::Committed { kind, id: id.to_owned(), restore_focus: true }, tx);
                     },
                 )
                 .focus_selected(active)
@@ -476,7 +472,7 @@ fn popover_portals<H: SettingsHost + 'static>(
         .clip_rounded(8.0)
         .child(body);
 
-    let surface = col()
+    col()
         .key(POPOVER_KEY)
         .role("listbox")
         .label_static(label_for(kind))
@@ -491,17 +487,13 @@ fn popover_portals<H: SettingsHost + 'static>(
         .preserve_focus_on_press(true)
         .on_press(|_: &mut H| {})
         .on_escape(move |s: &mut H, tx: &mut Tx| {
-            tx.instant();
-            dispatch(s, Event::Closed { restore_focus: true }, tx);
-            sync_field_for_kind(s, kind);
+            if !tx.key_repeat() && !field_ref(s.settings_pages(), kind).is_composing() {
+                tx.instant();
+                dispatch(s, Event::Closed { restore_focus: true }, tx);
+                sync_field_for_kind(s, kind);
+            }
         })
-        .child(inner);
-
-    let scrim = crate::dismiss_scrim::<H>(SCRIM_KEY, move |s: &mut H, tx: &mut Tx| {
-        close_with_pending(s, kind, false, true, tx);
-    });
-    let placed = surface
+        .child(inner)
         .anchored_fit(kind.key().to_owned(), Side::Bottom, Align::End, 4.0)
-        .anchored_round();
-    Some((scrim, placed))
+        .anchored_round()
 }

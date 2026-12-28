@@ -47,15 +47,20 @@ pub enum NavDir {
     Last,
 }
 
+/// Whether an open dropdown shows the full catalog or filters by the typed text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Browsing,
+    Filtering,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum State {
     #[default]
     Closed,
     Open {
         kind: FontKind,
-        /// False when opened by click/chevron so all installed fonts stay visible; becomes true
-        /// as soon as the user edits the input to filter.
-        filter_active: bool,
+        mode: Mode,
         /// Highlighted option ID, or `None` for the first matching option.
         active_id: Option<String>,
     },
@@ -80,6 +85,7 @@ pub enum Event {
     Committed {
         kind: FontKind,
         id: String,
+        restore_focus: bool,
     },
     Closed {
         restore_focus: bool,
@@ -91,6 +97,7 @@ pub enum Event {
 pub enum Effect {
     FocusInput(FontKind),
     ScrollIntoView { kind: FontKind, id: String },
+    ScrollToTop,
     SelectFont { kind: FontKind, id: String },
     OverlayOpened,
     OverlayClosed,
@@ -113,7 +120,7 @@ impl State {
     }
 
     pub fn filter_active(&self) -> bool {
-        matches!(self, Self::Open { filter_active: true, .. })
+        matches!(self, Self::Open { mode: Mode::Filtering, .. })
     }
 
     pub fn active_id(&self) -> Option<&str> {
@@ -128,7 +135,7 @@ impl State {
             Event::Opened { kind, current_id, focus_input } => {
                 let was_open = self.is_open();
                 let active_id = (!current_id.is_empty()).then(|| current_id.clone());
-                *self = Self::Open { kind, filter_active: false, active_id };
+                *self = Self::Open { kind, mode: Mode::Browsing, active_id };
                 let mut eff = Vec::new();
                 if !was_open {
                     eff.push(Effect::OverlayOpened);
@@ -143,9 +150,9 @@ impl State {
             }
             Event::Edited { kind } => {
                 let was_open = self.is_open();
-                *self = Self::Open { kind, filter_active: true, active_id: None };
+                *self = Self::Open { kind, mode: Mode::Filtering, active_id: None };
                 if was_open {
-                    Vec::new()
+                    vec![Effect::ScrollToTop]
                 } else {
                     vec![Effect::OverlayOpened]
                 }
@@ -167,13 +174,15 @@ impl State {
                 }
                 Vec::new()
             }
-            Event::Committed { kind, id } => {
+            Event::Committed { kind, id, restore_focus } => {
                 let was_open = self.is_open();
                 *self = Self::Closed;
                 let mut eff = vec![Effect::SelectFont { kind, id }];
                 if was_open {
                     eff.push(Effect::OverlayClosed);
-                    eff.push(Effect::FocusInput(kind));
+                    if restore_focus {
+                        eff.push(Effect::FocusInput(kind));
+                    }
                 }
                 eff
             }
@@ -201,35 +210,15 @@ impl State {
 
 fn resolve_nav(dir: NavDir, active_id: Option<&str>, ids: &[&'static str]) -> &'static str {
     let len = ids.len();
-    let idx = active_id.and_then(|cur| ids.iter().position(|id| *id == cur));
-    match dir {
-        NavDir::First => ids[0],
-        NavDir::Last => ids[len - 1],
-        NavDir::Next => match idx {
-            None => ids[0],
-            Some(i) => ids[(i + 1) % len],
-        },
-        NavDir::Prev => match idx {
-            None => ids[len - 1],
-            Some(i) => ids[(i + len - 1) % len],
-        },
-        NavDir::PageDown(step) => match idx {
-            None => 0,
-            Some(i) => (i + step).min(len - 1),
-        }
-        .pipe(|n| ids[n]),
-        NavDir::PageUp(step) => match idx {
-            None => len - 1,
-            Some(i) => i.saturating_sub(step),
-        }
-        .pipe(|n| ids[n]),
-    }
+    // `None` (or an uninstalled saved name) visually highlights row 0, so step from 0.
+    let idx = active_id.and_then(|cur| ids.iter().position(|id| *id == cur)).unwrap_or(0);
+    let next = match dir {
+        NavDir::First => 0,
+        NavDir::Last => len - 1,
+        NavDir::Next => (idx + 1) % len,
+        NavDir::Prev => (idx + len - 1) % len,
+        NavDir::PageDown(step) => (idx + step).min(len - 1),
+        NavDir::PageUp(step) => idx.saturating_sub(step),
+    };
+    ids[next]
 }
-
-trait Pipe: Sized {
-    fn pipe<R>(self, f: impl FnOnce(Self) -> R) -> R {
-        f(self)
-    }
-}
-
-impl Pipe for usize {}

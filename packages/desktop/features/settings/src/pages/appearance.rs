@@ -15,7 +15,7 @@ use super::{BODY, header, page_with, select, select_some};
 use crate::host::SettingsHost;
 use crate::preferences::{self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription, map_options};
 use crate::types::{
-    CODE_FONTS, Font, ReduceMotion, Renderer, RendererOverride, Scheme, ScreenReaderMode, TERMINAL_FONTS, TextRenderer, UI_FONTS, ZOOM_LEVELS, custom_name, font_index, matches_font_name,
+    CODE_FONTS, Font, ReduceMotion, Renderer, RendererOverride, Scheme, ScreenReaderMode, TERMINAL_FONTS, TextRenderer, UI_FONTS, ZOOM_LEVELS, custom_name, font_index, matches_font_name, sanitize_font_name,
 };
 use crate::{Settings, TitlebarPosition, list, setting, setting_with};
 
@@ -86,18 +86,26 @@ fn terminal_target(typed: &str) -> (usize, &str) {
 
 pub(crate) fn apply_font_choice(s: &mut dyn SettingsHost, kind: FontKind, name: &str, tx: &mut Tx) {
     let typed = name.trim();
+    let st = s.settings();
     match kind {
         FontKind::Ui => {
             let (index, custom) = resolve_bundled_font(&UI_FONTS, typed);
-            s.set_ui_font(index, &custom, tx);
+            if st.ui_font != index || st.ui_font_name != custom {
+                s.set_ui_font(index, &custom, tx);
+            }
         }
         FontKind::Code => {
             let (index, custom) = resolve_bundled_font(&CODE_FONTS, typed);
-            s.set_code_font(index, &custom, tx);
+            if st.code_font != index || st.code_font_name != custom {
+                s.set_code_font(index, &custom, tx);
+            }
         }
         FontKind::Terminal => {
-            let (index, custom) = terminal_target(typed);
-            s.set_terminal_font(index, custom, tx);
+            let clean = sanitize_font_name(typed);
+            let (index, custom) = terminal_target(&clean);
+            if st.terminal_font != index || st.terminal_font_name != custom {
+                s.set_terminal_font(index, custom, tx);
+            }
         }
     }
 }
