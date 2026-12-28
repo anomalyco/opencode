@@ -170,9 +170,6 @@ const OUTPUT_TOOL = "respond"
 const OUTPUT_TOOL_DESCRIPTION = "Return your answer by calling this tool."
 const OUTPUT_TOOL_INSTRUCTION = `Return your answer by calling the \`${OUTPUT_TOOL}\` tool.`
 
-// Models that rejected named tool_choice, keyed by AI client so separate runtimes and tests stay isolated.
-const autoToolChoice = new WeakMap<AI.Interface, Set<string>>()
-
 const defaultMaxTokens = (
   model: ModelResolver.Resolved,
   input: { readonly prompt: string; readonly system?: string; readonly output?: JsonSchema.JsonSchema },
@@ -202,12 +199,8 @@ export const text = Effect.fn("Generate.text")(function* (
     readonly prepare?: (base: LLMRequest) => Effect.Effect<{ request: LLMRequest; options: StreamOptions }>
   },
 ) {
-  const key = toolChoiceKey(model)
   const choice = model.model.capabilities?.tools?.choice
-  const forceTool =
-    input.output !== undefined &&
-    (choice === undefined || choice.includes("tool")) &&
-    !autoToolChoice.get(llm)?.has(key)
+  const forceTool = input.output !== undefined && (choice === undefined || choice.includes("tool"))
   const base = ai.request({
     model: model.model,
     prompt: input.prompt,
@@ -235,10 +228,7 @@ export const text = Effect.fn("Generate.text")(function* (
     // Some providers reject named tool_choice (#45953). Offer just the output tool and ask for it explicitly.
     Effect.catchIf(
       (error) => forceTool && isToolChoiceRejected(error),
-      () =>
-        send(withAutoToolChoice(prepared.request)).pipe(
-          Effect.tap(() => Effect.sync(() => rememberAutoToolChoice(llm, key))),
-        ),
+      () => send(withAutoToolChoice(prepared.request)),
     ),
   )
   const call = Message.toolCalls(response.message).find((item) => item.name === OUTPUT_TOOL)
@@ -250,16 +240,6 @@ const withAutoToolChoice = (request: LLMRequest): LLMRequest => ({
   toolChoice: { type: "auto" },
   system: [...request.system, SystemPart.make(OUTPUT_TOOL_INSTRUCTION)],
 })
-
-const toolChoiceKey = (model: ModelResolver.Resolved) =>
-  `${model.ref.providerID}\0${model.ref.id}\0${model.ref.variant ?? ""}\0${model.model.api.baseURL ?? ""}`
-
-const rememberAutoToolChoice = (llm: AI.Interface, key: string) => {
-  const existing = autoToolChoice.get(llm)
-  const seen = existing ?? new Set<string>()
-  if (!existing) autoToolChoice.set(llm, seen)
-  seen.add(key)
-}
 
 const isToolChoiceRejected = (error: AIError) => {
   if (error.reason._tag === "Unsupported") return true
