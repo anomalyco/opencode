@@ -45,7 +45,7 @@ const toolPaths = [
 const buildLayer = (
   artifactsEnabled: boolean,
   dir: string,
-  asserted: Permission.AssertInput[] = [],
+  asserted: Array<Permission.AssertInput & { readonly options?: Permission.AssertOptions }> = [],
   deny: (input: Permission.AssertInput) => boolean = () => false,
 ) => {
   const entries = artifactsEnabled
@@ -82,8 +82,8 @@ const buildLayer = (
       Location.node.replace(Location.boundNode(ref)),
       Permission.node.replace(
         permissionLayer({
-          assert: (input) =>
-            Effect.sync(() => void asserted.push(input)).pipe(
+          assert: (input, options) =>
+            Effect.sync(() => void asserted.push({ ...input, options })).pipe(
               Effect.andThen(
                 deny(input)
                   ? Effect.fail(
@@ -714,7 +714,7 @@ describe("experimental.artifacts service and tools", () => {
       const dir = (yield* tmpdirScoped("opencode-artifact-folder-")).path
       const outside = (yield* tmpdirScoped("opencode-artifact-elsewhere-")).path
       const elsewhere = yield* Effect.promise(() => fs.realpath(outside))
-      const asserted: Permission.AssertInput[] = []
+      const asserted: Array<Permission.AssertInput & { readonly options?: Permission.AssertOptions }> = []
       const site = path.join(dir, "site")
       yield* Effect.promise(async () => {
         await fs.mkdir(path.join(site, "node_modules/lib"), { recursive: true })
@@ -756,6 +756,7 @@ describe("experimental.artifacts service and tools", () => {
         expect(Object.keys(inputs[0]?.assets ?? {}).toSorted()).toEqual(["index.html", "logo.png", "sub/app.js"])
         expect(asserted.find((input) => input.action === "read")?.resources).toEqual(["site"])
         expect(publishes().map((input) => input.resources)).toEqual([["cloud:acct_1:public"]])
+        expect(publishes().map((input) => input.options)).toEqual([{ explicit: true }])
 
         // Local artifacts stay on this server, so they publish without asking.
         yield* callCodeMode(registry, session.id, "artifact_create", { title: "Local", directory: "site" })
@@ -766,6 +767,7 @@ describe("experimental.artifacts service and tools", () => {
         yield* callCodeMode(registry, session.id, "artifact_update", { id: shared.id, directory: "site" })
         expect(Object.keys(inputs[1]?.assets ?? {}).toSorted()).toEqual(["index.html", "sub/app.js"])
         expect(publishes()).toHaveLength(2)
+        expect(publishes().every((input) => input.options?.explicit === true)).toBe(true)
 
         expect(
           yield* failCodeMode(registry, session.id, "artifact_create", {

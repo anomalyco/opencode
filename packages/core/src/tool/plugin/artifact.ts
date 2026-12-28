@@ -191,13 +191,16 @@ export const Plugin = {
     // Publishing past this server needs an explicit allow: a blanket `"permission": "allow"` doesn't grant it.
     const publish = (context: FileAccess.Invocation, title: string) => ({
       authorize: (target: Artifact.Target) =>
-        permission.assert({
-          action: "artifact_publish",
-          resources: [`${target.destination}:${target.visibility}`],
-          save: [`${target.destination}:${target.visibility}`],
-          metadata: { title, ...target },
-          ...Permission.invocation(context),
-        }),
+        permission.assert(
+          {
+            action: "artifact_publish",
+            resources: [`${target.destination}:${target.visibility}`],
+            save: [`${target.destination}:${target.visibility}`],
+            metadata: { title, ...target },
+            ...Permission.invocation(context),
+          },
+          { explicit: true },
+        ),
     })
 
     yield* ctx.tool
