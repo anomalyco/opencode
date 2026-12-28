@@ -36,6 +36,7 @@ use crate::pages::{BODY, NAME, NAME_REGULAR, catalog, header_with, page, section
 
 /// `dialog-title`: 15 on 20 at 530, -0.13 tracking.
 const DIALOG_TITLE: TextStyle = TextStyle::new(15.0, 530.0).lh(20.0).tracking(-0.13);
+const CONSOLE_URL: &str = "https://opencode.ai/console?utm_source=opencode-desktop&utm_medium=app&utm_campaign=settings-providers";
 
 #[cfg(not(target_arch = "wasm32"))]
 fn console_group(s: &dyn SettingsHost) -> Option<ConsoleGroup> { crate::pages::models::console_group(s) }
@@ -59,6 +60,7 @@ fn step_machine(accounts: &mut Accounts, event: Event) -> Effects<Effect> { spli
 
 fn note(id: &str) -> Option<&'static str> {
     Some(match id {
+        "opencode" => t!("dialog.provider.opencode.note"),
         "opencode-go" => t!("dialog.provider.opencodeGo.tagline"),
         "anthropic" => t!("dialog.provider.anthropic.note"),
         "claude-agent" => t!("dialog.provider.claudeAgent.note"),
@@ -282,6 +284,7 @@ trait ProvidersOps {
     fn wire_console_item(&self, el: El, pid: String) -> El;
     fn wire_disconnect(&self, btn: Button, id: String, name: String) -> Button;
     fn wire_connect(&self, btn: Button, id: String) -> Button;
+    fn wire_open_console(&self, btn: Button) -> Button;
     fn go_usage(&self, p: &Pal) -> Option<El>;
     fn wire_rename(&self, input: rune_kit::TextInput) -> rune_kit::TextInput;
     fn menu_open(&self, anchor: &str) -> bool;
@@ -311,6 +314,7 @@ impl<H: SettingsHost + PopupHost + 'static> ProvidersOps for H {
     fn wire_connect(&self, btn: Button, id: String) -> Button {
         btn.on_press(move |s: &mut H, tx: &mut Tx| open_connect_from_settings(s, Some(&id), tx))
     }
+    fn wire_open_console(&self, btn: Button) -> Button { btn.on_press(|s: &mut H, tx: &mut Tx| s.open_external(CONSOLE_URL, tx)) }
     fn go_usage(&self, p: &Pal) -> Option<El> {
         crate::pages::go_usage::trigger(self, p)
     }
@@ -363,6 +367,7 @@ impl<H: 'static> ProvidersOps for WasmProvidersOps<'_, H> {
     fn wire_console_item(&self, el: El, pid: String) -> El { el.on_press(move |s: &mut H, tx: &mut Tx| split_bridge::with_settings_host_mut(s, |h| open_for_provider(h, &pid, tx))) }
     fn wire_disconnect(&self, btn: Button, id: String, name: String) -> Button { btn.on_press(move |s: &mut H, tx: &mut Tx| split_bridge::with_settings_host_mut(s, |h| ask_disconnect_provider(h, &id, &name, tx))) }
     fn wire_connect(&self, btn: Button, id: String) -> Button { btn.on_press(move |s: &mut H, tx: &mut Tx| split_bridge::with_settings_host_mut(s, |h| open_connect_from_settings(h, Some(&id), tx))) }
+    fn wire_open_console(&self, btn: Button) -> Button { btn.on_press(|s: &mut H, tx: &mut Tx| split_bridge::with_settings_host_mut(s, |h| h.open_external(CONSOLE_URL, tx))) }
     fn go_usage(&self, p: &Pal) -> Option<El> { split_bridge::go_usage_trigger(self.host, p) }
     fn wire_rename(&self, input: rune_kit::TextInput) -> rune_kit::TextInput {
         input
@@ -480,11 +485,12 @@ fn console_row(
     let toggle = (cg.providers.len() > 1).then(|| ops.wire_console_toggle(console_toggle_face(p, cg.providers.len(), expanded)));
     let accounts = integration.map(Integration::accounts).unwrap_or_default();
     let id = pi.integration.clone().unwrap_or_else(|| pi.id.clone());
-    let trailing = if !accounts.is_empty() {
+    let actions = if !accounts.is_empty() {
         account_trailing(s, ops, p, &pi.id, &id, display, integration)
     } else {
         ops.wire_disconnect(button(t!("common.disconnect"), ButtonVariant::GhostMuted), id, display.to_owned()).build(&kit(p))
     };
+    let trailing = row().gap(4.0).center_y().child(open_console_button(ops, p, &pi.id)).child(actions);
     let items = expanded.then(|| {
         cg.providers.iter().map(|prov| ops.wire_console_item(console_item_face(p, prov), prov.id.clone())).collect()
     });
@@ -492,15 +498,16 @@ fn console_row(
 }
 
 #[inline(never)]
-fn account_trailing(
-    s: &dyn SettingsHost,
-    ops: &dyn ProvidersOps,
-    p: &Pal,
-    provider: &str,
-    id: &str,
-    name: &str,
-    integration: Option<&Integration>,
-) -> El {
+fn open_console_button(ops: &dyn ProvidersOps, p: &Pal, id: &str) -> El {
+    let label = t!("provider.connect.console.key.console");
+    let btn = ops.wire_open_console(button(label, ButtonVariant::GhostMuted).label_with(move |font, ink| {
+        row().gap(4.0).center_y().child(text(label).font(font).color(ink)).child(icon(&ic::ARROW_UP_RIGHT, 14.0).color(ink))
+    })).build(&kit(p));
+    with_prefixed_key("settings-provider-open-console-", id, |k| btn.key(k))
+}
+
+#[inline(never)]
+fn account_trailing(s: &dyn SettingsHost, ops: &dyn ProvidersOps, p: &Pal, provider: &str, id: &str, name: &str, integration: Option<&Integration>) -> El {
     let accounts = integration.map(Integration::accounts).unwrap_or_default();
     let mut e = row().gap(0.0).center_y();
     // An account made with the provider's own method doesn't stand in for its identity's sign-in.
@@ -561,6 +568,11 @@ fn connected_row(s: &dyn SettingsHost, ops: &dyn ProvidersOps, p: &Pal, pi: &Pro
         Some(ops.wire_disconnect(button(t!("common.disconnect"), ButtonVariant::GhostMuted), id, pi.name.clone()).build(&kit(p)))
     } else {
         None
+    };
+    let trailing = if matches!(pi.id.as_str(), "opencode" | "opencode-go") {
+        Some(row().gap(4.0).center_y().child(open_console_button(ops, p, &pi.id)).children(trailing))
+    } else {
+        trailing
     };
     let go_usage = (pi.id == "opencode-go").then(|| ops.go_usage(p)).flatten();
     connected_row_frame(p, pi, integration, go_usage, trailing, env_connected)

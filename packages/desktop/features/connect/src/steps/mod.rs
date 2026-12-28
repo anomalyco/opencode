@@ -20,7 +20,7 @@ use opencode_kit::model::Model;
 use opencode_ui::palette::{Pal, kit};
 
 use crate::catalog::{self, ProviderInfo};
-use crate::dialog::{self, Body, CONSOLE, Dialog, Event, Frame, Step};
+use crate::dialog::{self, Body, CONSOLE, CopyFeedback, Dialog, Event, Frame, Step};
 use crate::form::{Choice, Kind as FormKind};
 use crate::machine::{self as conn, Event as Input, Screen, State as Conn};
 use crate::ui::{self, BODY, BODY_MED};
@@ -30,7 +30,8 @@ use crate::ConnectHost;
 const CODE_DIGIT: TextStyle = TextStyle::new(28.0, 530.0).mono().lh(32.0);
 /// `ConsoleStart` heading (`providers/connect/dialog.tsx:1000`, `opencode#66850`): `text-[15px] font-[530] leading-5 tracking-[-0.13px]`.
 const START_TITLE: TextStyle = TextStyle::new(15.0, 530.0).lh(20.0).tracking(-0.13);
-pub(super) const CONSOLE_URL: &str = "https://opencode.ai/console";
+pub(super) const CONSOLE_KEY_URL: &str = "https://opencode.ai/console?utm_source=opencode-desktop&utm_medium=app&utm_campaign=connect-api-key";
+const CONSOLE_NO_MODELS_URL: &str = "https://opencode.ai/console?utm_source=opencode-desktop&utm_medium=app&utm_campaign=connect-no-models";
 
 /// Which step the inputs belong to: a new one starts them empty.
 pub fn inputs_id(d: &Dialog) -> String {
@@ -294,31 +295,57 @@ fn console_start<H: ConnectHost + 'static>(p: &Pal, sign_in: usize, api_key: Opt
 }
 
 /// The Console's device sign-in (`console.tsx`, `opencode#66850`).
-fn console_sign_in<H: ConnectHost + 'static>(s: &H, p: &Pal, copied: Option<bool>) -> El {
+fn console_sign_in<H: ConnectHost + 'static>(s: &H, p: &Pal, copied: Option<CopyFeedback>) -> El {
     let c = current(s);
     let failed = matches!(c, Conn::Waiting(_, conn::Signin::Browser { failed: true, .. }));
     let code = auth::confirmation_code(c);
-    let label = if copied == Some(true) {
+    let has_url = conn::authorization(c).is_some_and(|a| !a.url.trim().is_empty());
+    let copy_code_btn = code.is_some().then(|| {
+        let code_label = if copied == Some(CopyFeedback::CodeCopied) {
+            opencode_i18n::t!("rune.connect.console.codeCopied")
+        } else {
+            opencode_i18n::t!("rune.connect.console.copyCode")
+        };
+        ui::button(code_label, ButtonVariant::Ghost)
+            .on_press(|s: &mut H, tx: &mut Tx| copy_code(s, tx))
+            .build(&kit(p))
+            .key("console-copy-code")
+    });
+    let label = if copied == Some(CopyFeedback::LinkCopied) {
         opencode_i18n::t!("provider.connect.console.linkCopied")
     } else {
         opencode_i18n::t!("provider.connect.console.copyLink")
     };
     let copy_btn = ui::button(label, ButtonVariant::Ghost)
-        .disabled(code.is_none())
+        .disabled(!has_url)
         .on_press(|s: &mut H, tx: &mut Tx| copy_link(s, tx))
         .build(&kit(p))
         .key("console-copy-link");
     let open_btn = ui::button(opencode_i18n::t!("provider.connect.console.openBrowserAgain"), ButtonVariant::Ghost)
-        .disabled(code.is_none())
+        .disabled(!has_url)
         .on_press(|s: &mut H, tx: &mut Tx| input(s, Input::BrowserOpen, tx))
         .build(&kit(p))
         .key("console-open-browser");
-    build_console_sign_in_layout(p, failed, code, copied, copy_btn, open_btn)
+    build_console_sign_in_layout(p, failed, code, copied, copy_code_btn, copy_btn, open_btn)
 }
 
 #[inline(never)]
-fn build_console_sign_in_layout(p: &Pal, failed: bool, code: Option<String>, copied: Option<bool>, copy_btn: El, open_btn: El) -> El {
-    let mut device = col().gap(8.0).child(text(opencode_i18n::t!("provider.connect.console.deviceCode")).font(BODY_MED).color(p.text));
+fn build_console_sign_in_layout(
+    p: &Pal,
+    failed: bool,
+    code: Option<String>,
+    copied: Option<CopyFeedback>,
+    copy_code_btn: Option<El>,
+    copy_btn: El,
+    open_btn: El,
+) -> El {
+    let device_head = row()
+        .w_full()
+        .center_y()
+        .child(text(opencode_i18n::t!("provider.connect.console.deviceCode")).font(BODY_MED).color(p.text))
+        .child(spacer())
+        .children(copy_code_btn);
+    let mut device = col().gap(8.0).child(device_head);
     if let Some(code) = &code {
         let mut digits = row().dir(rune::Direction::Ltr).role("group").w_full().gap(6.0);
         for ch in code.chars() {
@@ -359,27 +386,40 @@ fn build_console_sign_in_layout(p: &Pal, failed: bool, code: Option<String>, cop
         opencode_i18n::t!("provider.connect.console.instructions")
     };
     let mut e = col().key("console-authorization").gap(20.0).child(step_text(p, lead.into())).children(code.is_some().then_some(device));
-    if copied == Some(false) {
+    if copied == Some(CopyFeedback::LinkFailed) {
         e = e.child(text(opencode_i18n::t!("provider.connect.console.copyFailed")).role("alert").font(BODY).color(p.muted));
     }
     e.child(actions)
 }
 
+fn copy_code(host: &mut dyn ConnectHost, tx: &mut Tx) {
+    let Some((session, attempt_id, code)) = host.connect().dialog().and_then(|o| {
+        let c = o.dialog.provider.as_ref().and_then(|p| p.step.connect())?;
+        let auth = conn::authorization(c)?;
+        let code = auth::confirmation_code(c)?;
+        Some((o.dialog.session, auth.attempt.clone(), code))
+    }) else {
+        return;
+    };
+    tx.copy(code);
+    crate::connect_event(host, Event::Copied { session, attempt_id, feedback: CopyFeedback::CodeCopied }, tx);
+}
+
 fn copy_link(host: &mut dyn ConnectHost, tx: &mut Tx) {
     let Some((session, auth)) = host.connect().dialog().and_then(|o| {
         let auth = o.dialog.provider.as_ref().and_then(|p| p.step.connect()).and_then(conn::authorization).cloned()?;
-        Some((o.dialog.session, auth))
+        (!auth.url.trim().is_empty()).then_some((o.dialog.session, auth))
     }) else {
         return;
     };
     tx.copy(auth.url);
-    crate::connect_event(host, Event::LinkCopied { session, attempt_id: auth.attempt, copied: true }, tx);
+    crate::connect_event(host, Event::Copied { session, attempt_id: auth.attempt, feedback: CopyFeedback::LinkCopied }, tx);
 }
 
 fn no_models<H: ConnectHost + 'static>(p: &Pal, pending: bool, refreshing: bool) -> El {
     let open_again = (!pending).then(|| {
         ui::button(opencode_i18n::t!("provider.connect.console.openAgain"), ButtonVariant::Ghost)
-            .on_press(|s: &mut H, tx: &mut Tx| open_url(s, CONSOLE_URL, tx))
+            .on_press(|s: &mut H, tx: &mut Tx| open_url(s, CONSOLE_NO_MODELS_URL, tx))
             .build(&kit(p))
     });
     let refresh = ui::button(opencode_i18n::t!("provider.connect.console.refresh"), ButtonVariant::Submit)

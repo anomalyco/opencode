@@ -40,7 +40,10 @@ pub(crate) fn listed_under(id: &str) -> Option<&'static str> {
 
 /// Extra search terms for providers people look up by a related product name, without changing
 /// the displayed label.
-const SEARCH_TERMS: [(&str, &[&str]); 1] = [("google-ai-plan", &["antigravity", "agy", "gemini"])];
+const SEARCH_TERMS: [(&str, &[&str]); 2] = [
+    ("opencode", &["console", "go", "zen", "plus", "account"]),
+    ("google-ai-plan", &["antigravity", "agy", "gemini"]),
+];
 
 fn search_terms(id: &str) -> &'static [&'static str] {
     SEARCH_TERMS.iter().find(|(provider, _)| *provider == id).map_or(&[], |(_, terms)| *terms)
@@ -54,6 +57,7 @@ fn popular_rank(id: &str) -> usize {
 /// group, what Claude Agent signs in with (`providerNote`, `opencode#70138`).
 fn provider_note(id: &str) -> Option<&'static str> {
     match id {
+        "opencode" => Some(opencode_i18n::t!("dialog.provider.opencode.note")),
         "opencode-go" => Some(opencode_i18n::t!("dialog.provider.opencodeGo.tagline")),
         "claude-agent" => Some(opencode_i18n::t!("dialog.provider.claudeAgent.note")),
         _ => None,
@@ -510,8 +514,13 @@ fn build_provider_row_shell(p: &Pal, r: &Row, active: bool) -> El {
     }
     if let Some(account) = &r.account {
         e = e.child(ui::badge(p, account.clone()).shrink().min_w(0.0));
-    } else if let Some(note) = provider_note(&r.id) {
-        e = e.child(text(note).key("provider-note").font(BODY).color(p.muted).shrink().min_w(0.0).truncate());
+    } else {
+        if r.id == "opencode" {
+            e = e.child(ui::badge(p, opencode_i18n::t!("dialog.provider.tag.recommended")));
+        }
+        if let Some(note) = provider_note(&r.id) {
+            e = e.child(text(note).key("provider-note").font(BODY).color(p.muted).shrink().min_w(0.0).truncate());
+        }
     }
     if r.needs_sign_in {
         e = e

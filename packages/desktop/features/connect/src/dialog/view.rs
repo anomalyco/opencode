@@ -2,7 +2,7 @@
 
 use opencode_kit::integration::MethodKind;
 
-use super::{AccountAction, CONSOLE, ClaudePhase, Dialog, Step, claude_checking};
+use super::{AccountAction, CONSOLE, ClaudePhase, CopyFeedback, Dialog, Step, claude_checking};
 use crate::machine::{self as conn, Screen, State as Conn};
 
 /// Which frame the step uses: the searchable list, the models, the accounts, or a provider step.
@@ -31,7 +31,7 @@ pub enum Body {
     Accounts { can_add: bool, identity: Option<String> },
     Claude { checking: bool, can_check: bool, timed_out: bool },
     NoModels { pending: bool, refreshing: bool },
-    ConsoleSignIn { copied: Option<bool> },
+    ConsoleSignIn { copied: Option<CopyFeedback> },
     /// OpenCode's first screen: the account sign-in, with its API key as the way out (`dialog-machine.ts`, `opencode#66850`).
     ConsoleStart { sign_in: usize, api_key: Option<usize> },
     /// OpenCode's API key screen, with a link back to account sign-in (`dialog-machine.ts`, `opencode#66850`).
