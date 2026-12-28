@@ -1,12 +1,14 @@
 import { ai } from "../src/effect.js"
 import { Anthropic } from "../src/providers/anthropic.js"
 import { CloudflareAIGateway } from "../src/providers/cloudflare-ai-gateway.js"
+import { ElevenLabs } from "../src/providers/elevenlabs.js"
 import { Google } from "../src/providers/google.js"
 import { Groq } from "../src/providers/groq.js"
 import { OpenAI } from "../src/providers/openai.js"
 import { OpenAICompatible } from "../src/providers/openai-compatible.js"
 import { OpenCode } from "../src/providers/opencode.js"
 import { OpenRouter } from "../src/providers/openrouter.js"
+import { TypeSafeAI } from "../src/providers/typesafe-ai.js"
 import { VercelAIGateway } from "../src/providers/vercel-ai-gateway.js"
 import { XAI } from "../src/providers/xai.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
@@ -109,6 +111,16 @@ true satisfies Suggests<OC["video"], "muse-video-2.0">
 false satisfies Suggests<OC["video"], "seedream-5.5">
 true satisfies Suggests<OC["decision"], "jev-1.14">
 false satisfies Suggests<OC["decision"], "claude-opus-5-5">
+
+type GG = ReturnType<typeof Google.google>
+true satisfies Suggests<GG["model"], "gemini-2.5-flash">
+false satisfies Suggests<GG["model"], "gemini-embedding-001">
+true satisfies Suggests<GG["embedding"], "gemini-embedding-001">
+type EL = ReturnType<typeof ElevenLabs.elevenlabs>
+true satisfies Suggests<EL["speech"], "eleven_multilingual_v2">
+false satisfies Suggests<EL["speech"], "scribe_v2">
+true satisfies Suggests<EL["transcription"], "scribe_v2">
+true satisfies Suggests<ReturnType<typeof TypeSafeAI.typesafeAI>["decision"], "jev-1.14.0">
 
 // A model ID bundled under two different kinds is suggested in both and resolves each kind's API.
 const multi = Provider.make({
