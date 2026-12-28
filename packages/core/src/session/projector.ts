@@ -145,6 +145,8 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
   repl: CodeModeRepl.Interface,
   event: typeof SessionEvent.Forked.Type,
 ) {
+  // Kept in publish metadata while side_threads is experimental so session.forked's schema stays unchanged;
+  // EventTable omits metadata, so move this into event data before graduating or replaying persisted logs.
   const side = event.metadata?.sideThread === true
   const parent = yield* db
     .select()

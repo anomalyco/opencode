@@ -46,7 +46,7 @@ export const registry = {
   sidebar_multi_select:
     "In the desktop and web app sidebar, select several sessions or tabs with shift-click and cmd/ctrl-click and act on them together: archive, delete, pin, mute, mark read, regenerate titles and close tabs.",
   side_threads:
-    "Turn /btw into side threads: each question forks the session's current context into a thread you can follow up in, that can read, search and browse but not change files, can hand work to the main session, and stays listed under its session.",
+    "Turn /btw into side threads: each question forks the session's current context into a thread you can follow up in, that can read, search and browse, blocks edit tools (shell follows the session's rules), can hand work to the main session, and stays listed under its session.",
 } as const satisfies Record<string, string>
 export type Key = keyof typeof registry
 

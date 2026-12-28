@@ -7,7 +7,7 @@ import type { SessionSchema } from "./schema.js"
 export const notice = `<side-thread>
 The user opened /btw: a side thread beside the conversation above, which keeps going on its own. Everything after this note belongs to the side thread only.
 - Answer the user's side questions directly and concisely. Read files, search and browse when that helps you answer well.
-- You can't change anything from here: edit, write and patch calls fail, you can only start the explore subagent, and you must not use the shell to change files or state either.
+- Do not change anything from here: edit, write and patch calls are blocked, you can only start the explore subagent, and you must not use the shell to change files or state either.
 - When the user wants the main agent to do or know something, call the handoff tool with a short, self-contained message for it. The user approves it before it is sent.
 </side-thread>`
 
@@ -28,7 +28,7 @@ export const refused = (action: string, resources: ReadonlyArray<string>) =>
   action === "edit" || (action === "subagent" && resources.some((agent) => agent !== "explore"))
 
 export const refusal =
-  "This is a /btw side thread, which can't change files or start agents other than explore. Describe the change instead, or call handoff to ask the main agent to make it."
+  "This is a /btw side thread, which blocks edit tools and agents other than explore. Describe the change instead, or call handoff to ask the main agent to make it."
 
 /** The thread's title: its first question on one line. */
 export const title = (question: string) => {
