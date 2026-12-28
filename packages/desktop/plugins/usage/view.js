@@ -437,22 +437,20 @@ function contentNode(I18n, dir, v, nowMs, onSwitch) {
 
 function fallbackNode(I18n, dir, load, onRetry, onSignIn) {
     if (load.status === "signed-out") {
-        return ui.col({ key: "usage-state", w: "full", px: 12, pb: 12 }, [
-            panel(12, [
-                ui.col({ w: "full", px: 16, gap: 4 }, [
-                    line(dir, I18n.T("usage.signedOut.title"), LINE_MED, "text-chrome"),
-                    ui.text(I18n.T("usage.signedOut.body"), { ...BODY, color: "text-muted", dir, wrap: true, w: "full" }),
-                ]),
-                ui.row({ w: "full", px: 16 }, [
-                    ui.spacer({ grow: 1 }),
-                    ui.button({
-                        key: "usage-sign-in",
-                        text: I18n.T("provider.connect.console.start.signIn"),
-                        variant: "neutral",
-                        size: "normal",
-                        onPress: onSignIn,
-                    }),
-                ]),
+        return ui.col({ key: "usage-state", w: "full", px: 16, pb: 16, gap: 16 }, [
+            ui.col({ w: "full", gap: 4 }, [
+                line(dir, I18n.T("usage.signedOut.title"), LINE_MED, "text-chrome"),
+                ui.text(I18n.T("usage.signedOut.body"), { ...BODY, color: "text-muted", dir, wrap: true, w: "full" }),
+            ]),
+            ui.row({ w: "full" }, [
+                ui.spacer({ grow: 1 }),
+                ui.button({
+                    key: "usage-sign-in",
+                    text: I18n.T("provider.connect.console.start.signIn"),
+                    variant: "neutral",
+                    size: "normal",
+                    onPress: onSignIn,
+                }),
             ]),
         ]);
     }
