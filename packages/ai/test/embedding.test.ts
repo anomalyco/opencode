@@ -15,8 +15,8 @@ const openai = OpenAI.openai({ apiKey: "openai-key" })
 
 describe("Embedding", () => {
   it.effect("sends text values to OpenAI and returns vectors in value order", () =>
-    ai.embedding
-      .generate({
+    ai
+      .embed({
         model: openai.embedding("text-embedding-3-small", { api: "openai-embeddings" }),
         values: ["first", "second"],
         dimensions: 2,
@@ -64,8 +64,8 @@ describe("Embedding", () => {
   )
 
   it.effect("sends host fields through a custom OpenAI-compatible endpoint and decodes base64 vectors", () =>
-    ai.embedding
-      .generate({
+    ai
+      .embed({
         model: OpenAICompatible.openaiCompatible({
           provider: "nvidia",
           apiKey: "nvidia-key",
@@ -103,8 +103,8 @@ describe("Embedding", () => {
 
   it.effect("fails with InvalidOutput when a base64 embedding byte length is not a multiple of 4", () =>
     Effect.gen(function* () {
-      const error = yield* ai.embedding
-        .generate({
+      const error = yield* ai
+        .embed({
           model: OpenAI.openai({ apiKey: "k" }).embedding("text-embedding-3-small", { api: "openai-embeddings" }),
           values: ["hi"],
           native: { encoding_format: "base64" },
@@ -120,8 +120,8 @@ describe("Embedding", () => {
 
   it.effect("rejects media values before sending them to OpenAI", () =>
     Effect.gen(function* () {
-      const error = yield* ai.embedding
-        .generate({
+      const error = yield* ai
+        .embed({
           model: openai.embedding("text-embedding-3-small", { api: "openai-embeddings" }),
           values: ["caption", Media.bytes(new Uint8Array([1, 2, 3]), "image/png")],
         })
@@ -133,8 +133,8 @@ describe("Embedding", () => {
 
   it.effect("rejects an empty value list", () =>
     Effect.gen(function* () {
-      const error = yield* ai.embedding
-        .generate({ model: openai.embedding("text-embedding-3-small", { api: "openai-embeddings" }), values: [] })
+      const error = yield* ai
+        .embed({ model: openai.embedding("text-embedding-3-small", { api: "openai-embeddings" }), values: [] })
         .pipe(Effect.flip)
       expect(error.reason._tag).toBe("InvalidRequest")
       expect(error.message).toContain("Embedding values must not be empty")
@@ -143,8 +143,8 @@ describe("Embedding", () => {
 
   it.effect("fails when the host returns a different number of vectors", () =>
     Effect.gen(function* () {
-      const error = yield* ai.embedding
-        .generate({
+      const error = yield* ai
+        .embed({
           model: openai.embedding("text-embedding-3-small", { api: "openai-embeddings" }),
           values: ["one", "two"],
         })
@@ -155,8 +155,8 @@ describe("Embedding", () => {
   )
 
   it.effect("batches Google values as one content each and maps inputType to taskType", () =>
-    ai.embedding
-      .generate({
+    ai
+      .embed({
         model: Google.google({ apiKey: "google-key" }).embedding("gemini-embedding-2", { api: "google-embed-content" }),
         values: ["a caption", Media.base64("iVBORw0KGgo=", "image/png")],
         dimensions: 256,
@@ -203,8 +203,8 @@ describe("Embedding", () => {
   )
 
   it.effect("lets a Google taskType option replace the inputType mapping and sends settings", () =>
-    ai.embedding
-      .generate({
+    ai
+      .embed({
         model: Google.google({
           apiKey: "google-key",
           headers: { "x-test": "yes" },
@@ -243,8 +243,8 @@ describe("Embedding", () => {
   it.effect("splits more than 100 Google values across batches and joins them in order", () =>
     Effect.gen(function* () {
       const sizes: Array<number> = []
-      const response = yield* ai.embedding
-        .generate({
+      const response = yield* ai
+        .embed({
           model: Google.google({ apiKey: "google-key" }).embedding("gemini-embedding-2", {
             api: "google-embed-content",
           }),
@@ -278,8 +278,8 @@ describe("Embedding", () => {
   it.effect("sends one Vertex embedContent request per value with embedContentConfig", () =>
     Effect.gen(function* () {
       const bodies: Array<unknown> = []
-      const response = yield* ai.embedding
-        .generate({
+      const response = yield* ai
+        .embed({
           model: model("gemini-embedding-2", {
             accessToken: "vertex-token",
             project: "proj",
@@ -338,8 +338,8 @@ describe("Embedding", () => {
   )
 
   it.effect("sends Vertex text embedding models through :predict with instances and parameters", () =>
-    ai.embedding
-      .generate({
+    ai
+      .embed({
         model: model("text-embedding-005", { apiKey: "vertex-key" }),
         values: ["first", "second"],
         dimensions: 256,
@@ -392,8 +392,8 @@ describe("Embedding", () => {
   it.effect("sends gemini-embedding-001 on Vertex one text per :predict request", () =>
     Effect.gen(function* () {
       const sent: Array<string> = []
-      const response = yield* ai.embedding
-        .generate({
+      const response = yield* ai
+        .embed({
           model: model("gemini-embedding-001", { apiKey: "vertex-key" }),
           values: ["0", "1", "2"],
           native: { taskType: "CLUSTERING" },
@@ -423,8 +423,8 @@ describe("Embedding", () => {
   it.effect("splits more than 250 Vertex :predict values", () =>
     Effect.gen(function* () {
       const sizes: Array<number> = []
-      const response = yield* ai.embedding
-        .generate({
+      const response = yield* ai
+        .embed({
           model: model("text-multilingual-embedding-002", { apiKey: "vertex-key" }),
           values: Array.from({ length: 251 }, (_, index) => `${index}`),
         })
@@ -448,8 +448,8 @@ describe("Embedding", () => {
 
   it.effect("rejects media values before sending them to Vertex :predict", () =>
     Effect.gen(function* () {
-      const error = yield* ai.embedding
-        .generate({
+      const error = yield* ai
+        .embed({
           model: model("text-embedding-005", { apiKey: "vertex-key" }),
           values: [Media.bytes(new Uint8Array([1, 2, 3]), "image/png")],
         })
@@ -460,8 +460,8 @@ describe("Embedding", () => {
   )
 
   it.effect("sends tuned Vertex embedding endpoints through :predict", () =>
-    ai.embedding
-      .generate({
+    ai
+      .embed({
         model: model("endpoints/123", {
           accessToken: "vertex-token",
           project: "proj",

@@ -10,12 +10,13 @@ use opencode_ai::schema::events::{
     StepStartEvent, TextDeltaEvent, TextEndEvent, TextStartEvent, ToolCallEvent,
     ToolInputErrorEvent,
 };
+use opencode_ai::schema::events::{UsageCost, UsageCostSource};
+use opencode_ai::schema::options::{MaxTokensField, ToolCapabilities};
 use opencode_ai::{
     AiError, AiErrorReason, Api, AssistantContentPart, AssistantMessage, Capabilities, Client,
-    Compatibility, EventStream, FinishDetails, FinishEvent, FinishReason, LoopOptions,
-    MaxTokensField, Message, Provider, ProviderProblem, Request, StreamEvent, Tool, ToolCallPart,
-    ToolCapabilities, ToolChoice, ToolDefinition, ToolFailure, ToolResultContentPart,
-    ToolResultValue, Usage, UsageCost, UsageCostSource,
+    Compatibility, EventStream, FinishDetails, FinishEvent, FinishReason, LoopOptions, Message,
+    Provider, ProviderProblem, StreamEvent, TextRequest, Tool, ToolCallPart, ToolChoice,
+    ToolDefinition, ToolFailure, ToolResultContentPart, ToolResultValue, Usage,
 };
 use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 use schemars::JsonSchema as DeriveJsonSchema;
@@ -32,7 +33,7 @@ type StepScript = Vec<std::result::Result<StreamEvent, AiError>>;
 struct ScriptedModel {
     steps: Arc<Mutex<VecDeque<StepScript>>>,
     always: Arc<Mutex<Option<Vec<StreamEvent>>>>,
-    requests: Arc<Mutex<Vec<Request>>>,
+    requests: Arc<Mutex<Vec<TextRequest>>>,
 }
 
 impl ScriptedModel {
@@ -55,7 +56,7 @@ impl ScriptedModel {
         *self.always.lock().unwrap() = Some(events.into_iter().collect());
     }
 
-    fn requests(&self) -> Vec<Request> {
+    fn requests(&self) -> Vec<TextRequest> {
         self.requests.lock().unwrap().clone()
     }
 
@@ -178,7 +179,7 @@ async fn replays_deepinfra_tool_loop_end_to_end() {
         .api_key("fixture")
         .model_with(
             "meta-llama/Llama-3.3-70B-Instruct-Turbo",
-            opencode_ai::ModelDefinition::default().compatibility(Compatibility {
+            opencode_ai::provider::ModelDefinition::default().compatibility(Compatibility {
                 max_tokens_field: Some(MaxTokensField::MaxTokens),
                 require_reasoning: Some(true),
                 ..Compatibility::default()
@@ -195,7 +196,7 @@ async fn replays_deepinfra_tool_loop_end_to_end() {
             })
         });
 
-    let req = Request::prompt(model, "What is the weather in Paris?")
+    let req = TextRequest::prompt(model, "What is the weather in Paris?")
         .system("Use the get_weather tool exactly once. After the tool result, reply exactly: Paris is sunny.")
         .tools([weather])
         .max_tokens(80)
@@ -233,7 +234,7 @@ async fn replays_cerebras_tool_loop_end_to_end() {
             })
         });
 
-    let req = Request::prompt(model, "What is the weather in Paris?")
+    let req = TextRequest::prompt(model, "What is the weather in Paris?")
         .system("Use the get_weather tool exactly once. After the tool result, reply exactly: Paris is sunny.")
         .tools([weather])
         .max_tokens(512);
@@ -288,7 +289,7 @@ async fn replays_gemini_parallel_tool_signatures_through_ai_loop() {
             }
         });
 
-    let req = Request::prompt(model, "What is the weather in Paris and in Tokyo?")
+    let req = TextRequest::prompt(model, "What is the weather in Paris and in Tokyo?")
         .system("Call get_weather for every requested city in parallel, then answer in one short sentence.")
         .tools([weather]);
 
@@ -315,7 +316,7 @@ async fn replays_groq_parallel_tool_calls_with_native_passthrough() {
             .api_key("fixture")
             .model_with(
                 "qwen/qwen3.6-27b",
-                opencode_ai::ModelDefinition::default().capabilities(Capabilities {
+                opencode_ai::provider::ModelDefinition::default().capabilities(Capabilities {
                     tools: Some(ToolCapabilities {
                         strict: Some(false),
                         ..Default::default()
@@ -338,15 +339,15 @@ async fn replays_groq_parallel_tool_calls_with_native_passthrough() {
         schema,
     );
 
-    let first_req = Request::prompt(
+    let first_req = TextRequest::prompt(
         model.clone(),
         "Look up the current weather in Paris and London. Call lookup_weather once for each city in the same response before answering. After receiving all results, report each city's weather in one short sentence.",
     )
     .tools([lookup.clone()])
     .tool_choice(ToolChoice::required())
     .max_tokens(1536)
-    .reasoning_effort(opencode_ai::ReasoningEffort::None)
-    .provider_options(opencode_ai::providers::openai::OpenAiChatOptions::new().parallel_tool_calls(true))
+    .reasoning(opencode_ai::ReasoningEffort::None)
+    .native(opencode_ai::providers::openai::OpenAiChatOptions::new().parallel_tool_calls(true))
     .http(opencode_ai::HttpOptions::default().body(json!({ "reasoning_format": "parsed" })));
 
     let first = client.generate(first_req).await.unwrap();
@@ -369,12 +370,12 @@ async fn replays_groq_parallel_tool_calls_with_native_passthrough() {
 
     let second = client
         .generate(
-            Request::messages(model, history)
+            TextRequest::messages(model, history)
                 .tools([lookup])
                 .tool_choice(ToolChoice::none())
                 .max_tokens(1536)
-                .reasoning_effort(opencode_ai::ReasoningEffort::None)
-                .provider_options(
+                .reasoning(opencode_ai::ReasoningEffort::None)
+                .native(
                     opencode_ai::providers::openai::OpenAiChatOptions::new()
                         .parallel_tool_calls(true),
                 )
@@ -399,7 +400,7 @@ async fn replays_togetherai_streams_tool_call_with_typed_tool() {
 
     let weather =
         Tool::typed::<WeatherInput>("get_weather", "Get current weather for a city.").build();
-    let req = Request::prompt(model, "Call get_weather with city exactly Paris.")
+    let req = TextRequest::prompt(model, "Call get_weather with city exactly Paris.")
         .system("Call tools exactly as requested.")
         .tools([weather])
         .tool_choice(ToolChoice::tool("get_weather"))
@@ -448,7 +449,7 @@ async fn loop_runs_tool_calls_and_sends_full_assistant_turn_back() {
 
     let client = Client::default_http();
     let stream = client
-        .agent_loop(Request::prompt(script.model(), "Read the file.").tools([read_file_tool()]))
+        .agent_loop(TextRequest::prompt(script.model(), "Read the file.").tools([read_file_tool()]))
         .options(LoopOptions::new())
         .await
         .unwrap();
@@ -539,7 +540,7 @@ async fn loop_ends_with_one_finish_summing_usage_across_steps() {
 
     let client = Client::default_http();
     let events: Vec<StreamEvent> = client
-        .agent_loop(Request::prompt(script.model(), "Read the file.").tools([read_file_tool()]))
+        .agent_loop(TextRequest::prompt(script.model(), "Read the file.").tools([read_file_tool()]))
         .options(LoopOptions::new())
         .await
         .unwrap()
@@ -585,7 +586,9 @@ async fn loop_sends_failing_tool_back_as_error_result() {
 
     let client = Client::default_http();
     let collected = client
-        .agent_loop(Request::prompt(script.model(), "Read missing.txt").tools([read_file_tool()]))
+        .agent_loop(
+            TextRequest::prompt(script.model(), "Read missing.txt").tools([read_file_tool()]),
+        )
         .options(LoopOptions::new())
         .await
         .unwrap()
@@ -639,7 +642,7 @@ async fn loop_projects_to_model_output_and_fails_on_invalid_output_schema() {
 
     let client = Client::default_http();
     let collected = client
-        .agent_loop(Request::prompt(script.model(), "Add.").tools([add.clone()]))
+        .agent_loop(TextRequest::prompt(script.model(), "Add.").tools([add.clone()]))
         .options(LoopOptions::new())
         .await
         .unwrap()
@@ -660,7 +663,7 @@ async fn loop_projects_to_model_output_and_fails_on_invalid_output_schema() {
     ));
     script.push(text_events("text-2", "Unreachable", None));
     let err = client
-        .agent_loop(Request::prompt(script.model(), "Add.").tools([add]))
+        .agent_loop(TextRequest::prompt(script.model(), "Add.").tools([add]))
         .options(LoopOptions::new())
         .await
         .unwrap()
@@ -689,7 +692,7 @@ async fn loop_stops_when_until_returns_true_without_running_tools() {
 
     let client = Client::default_http();
     let events: Vec<StreamEvent> = client
-        .agent_loop(Request::prompt(script.model(), "Read.").tools([read_file_tool()]))
+        .agent_loop(TextRequest::prompt(script.model(), "Read.").tools([read_file_tool()]))
         .options(LoopOptions::new().until(move |state| {
             seen_clone.lock().unwrap().push(state.steps.len());
             state.steps.len() >= 2
@@ -733,7 +736,7 @@ async fn loop_sends_unparseable_tool_input_back_as_error_and_continues() {
 
     let client = Client::default_http();
     let collected = client
-        .agent_loop(Request::prompt(script.model(), "Read.").tools([read_file_tool()]))
+        .agent_loop(TextRequest::prompt(script.model(), "Read.").tools([read_file_tool()]))
         .options(LoopOptions::new())
         .await
         .unwrap()
@@ -783,7 +786,7 @@ async fn loop_stops_at_length_without_running_tool_calls() {
 
     let client = Client::default_http();
     let events: Vec<StreamEvent> = client
-        .agent_loop(Request::prompt(script.model(), "Read.").tools([read_file_tool()]))
+        .agent_loop(TextRequest::prompt(script.model(), "Read.").tools([read_file_tool()]))
         .options(LoopOptions::new())
         .await
         .unwrap()
@@ -823,7 +826,7 @@ async fn loop_stops_at_content_filter_and_unknown_without_running_tool_calls() {
 
         let client = Client::default_http();
         let events: Vec<StreamEvent> = client
-            .agent_loop(Request::prompt(script.model(), "Read.").tools([read_file_tool()]))
+            .agent_loop(TextRequest::prompt(script.model(), "Read.").tools([read_file_tool()]))
             .options(LoopOptions::new())
             .await
             .unwrap()
@@ -859,7 +862,7 @@ async fn loop_forces_caller_tool_choice_on_first_step_only() {
     let client = Client::default_http();
     let _ = client
         .agent_loop(
-            Request::prompt(script.model(), "Read.")
+            TextRequest::prompt(script.model(), "Read.")
                 .tools([read_file_tool()])
                 .tool_choice(ToolChoice::required().disable_parallel_tool_use(true)),
         )
@@ -909,7 +912,7 @@ async fn loop_fails_without_running_tools_when_step_stream_fails() {
 
     let client = Client::default_http();
     let err = client
-        .agent_loop(Request::prompt(script.model(), "Read.").tools([read_file_tool()]))
+        .agent_loop(TextRequest::prompt(script.model(), "Read.").tools([read_file_tool()]))
         .options(LoopOptions::new())
         .await
         .unwrap()
@@ -933,7 +936,7 @@ async fn loop_preserves_tool_order_and_rejects_duplicates() {
     let client = Client::default_http();
     let _ = client
         .generate(
-            Request::prompt(script.model(), "Hi.")
+            TextRequest::prompt(script.model(), "Hi.")
                 .tool(hosted)
                 .tool(read_file_tool())
                 .tool(search),
@@ -947,7 +950,7 @@ async fn loop_preserves_tool_order_and_rejects_duplicates() {
 
     let dup_err = client
         .agent_loop(
-            Request::prompt(script.model(), "Hi.").tools([read_file_tool(), read_file_tool()]),
+            TextRequest::prompt(script.model(), "Hi.").tools([read_file_tool(), read_file_tool()]),
         )
         .options(LoopOptions::new())
         .await
@@ -972,7 +975,7 @@ async fn collect_folds_single_stream_and_rejects_missing_finish() {
 
     let client = Client::default_http();
     let events: Vec<StreamEvent> = client
-        .stream(Request::prompt(script.model(), "Say hello."))
+        .stream(TextRequest::prompt(script.model(), "Say hello."))
         .await
         .unwrap()
         .map(|r| r.unwrap())
@@ -986,7 +989,7 @@ async fn collect_folds_single_stream_and_rejects_missing_finish() {
 
     script.push(text_events("text-1", "Hello.", usage));
     let collected = client
-        .stream(Request::prompt(script.model(), "Say hello."))
+        .stream(TextRequest::prompt(script.model(), "Say hello."))
         .await
         .unwrap()
         .collect_loop()
@@ -1015,8 +1018,9 @@ async fn collect_folds_single_stream_and_rejects_missing_finish() {
 #[tokio::test]
 async fn openai_chat_encodes_and_streams_freeform_custom_tools() {
     use bytes::Bytes;
+    use opencode_ai::Freeform;
+    use opencode_ai::schema::options::FreeformFormat;
     use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
-    use opencode_ai::{Freeform, FreeformFormat};
     use std::collections::BTreeMap;
 
     let ff_model =
@@ -1024,7 +1028,7 @@ async fn openai_chat_encodes_and_streams_freeform_custom_tools() {
             .api_key("test")
             .model_with(
                 "gpt-5.4",
-                opencode_ai::ModelDefinition::default().capabilities(Capabilities {
+                opencode_ai::provider::ModelDefinition::default().capabilities(Capabilities {
                     tools: Some(ToolCapabilities {
                         freeform: Some(vec![
                             FreeformFormat::Text,
@@ -1049,7 +1053,7 @@ async fn openai_chat_encodes_and_streams_freeform_custom_tools() {
         .build();
     let compiled = Client::default_http()
         .compile_request(
-            &Request::prompt(ff_model.clone(), "Run it.")
+            &TextRequest::prompt(ff_model.clone(), "Run it.")
                 .tools([calc.clone()])
                 .tool_choice(ToolChoice::tool("run")),
         )
@@ -1097,7 +1101,7 @@ async fn openai_chat_encodes_and_streams_freeform_custom_tools() {
         .build()
         .unwrap();
     let res = mock_client
-        .generate(Request::prompt(ff_model, "Compute").tools([calc]))
+        .generate(TextRequest::prompt(ff_model, "Compute").tools([calc]))
         .await
         .unwrap();
     assert_eq!(res.message.tool_calls()[0].input, json!({ "code": "12*7" }));
@@ -1114,7 +1118,7 @@ fn inline_tool_updates_fold_into_top_level_tools_on_openai_chat() {
     let write_def = ToolDefinition::new("write", "write", Map::new());
     let compiled = Client::default_http()
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 chat,
                 vec![
                     Message::user("One."),
@@ -1135,7 +1139,7 @@ fn inline_tool_updates_fold_into_top_level_tools_on_openai_chat() {
 
 #[test]
 fn tool_schema_projection_selects_sanitizer_by_model_and_compatibility() {
-    use opencode_ai::ToolSchemaSanitizer;
+    use opencode_ai::schema::options::ToolSchemaSanitizer;
 
     let client = Client::default_http();
     let orig: Map<String, Value> = serde_json::from_value(json!({
@@ -1151,7 +1155,7 @@ fn tool_schema_projection_selects_sanitizer_by_model_and_compatibility() {
             .model("google/Gemini-3.8-Flash");
     let g_body = client
         .compile_request(
-            &Request::prompt(gemini_model, "Go").tools([ToolDefinition::new(
+            &TextRequest::prompt(gemini_model, "Go").tools([ToolDefinition::new(
                 "lookup",
                 "Lookup",
                 orig.clone(),
@@ -1168,7 +1172,7 @@ fn tool_schema_projection_selects_sanitizer_by_model_and_compatibility() {
             .api_key("test")
             .model_with(
                 "my-endpoint",
-                opencode_ai::ModelDefinition::default().compatibility(Compatibility {
+                opencode_ai::provider::ModelDefinition::default().compatibility(Compatibility {
                     sanitizer: Some(ToolSchemaSanitizer::Moonshot),
                     ..Default::default()
                 }),
@@ -1176,7 +1180,7 @@ fn tool_schema_projection_selects_sanitizer_by_model_and_compatibility() {
             .unwrap();
     let k_body = client
         .compile_request(
-            &Request::prompt(kimi_model, "Go")
+            &TextRequest::prompt(kimi_model, "Go")
                 .tools([ToolDefinition::new("lookup", "Lookup", orig)]),
         )
         .unwrap();
@@ -1196,13 +1200,15 @@ fn empty_tool_choice_and_file_uri_validation() {
         .model("gpt-4.1-mini");
 
     let omit = client
-        .compile_request(&Request::prompt(chat.clone(), "Hi").tool_choice(ToolChoice::required()))
+        .compile_request(
+            &TextRequest::prompt(chat.clone(), "Hi").tool_choice(ToolChoice::required()),
+        )
         .unwrap();
     assert!(omit.body.get("tool_choice").is_none());
 
     let missing_choice = client
         .compile_request(
-            &Request::prompt(chat.clone(), "Hi").tool_choice(ToolChoice::tool("missing")),
+            &TextRequest::prompt(chat.clone(), "Hi").tool_choice(ToolChoice::tool("missing")),
         )
         .unwrap_err();
     assert!(matches!(
@@ -1211,7 +1217,7 @@ fn empty_tool_choice_and_file_uri_validation() {
     ));
 
     let bad_file = client
-        .compile_request(&Request::prompt_parts(
+        .compile_request(&TextRequest::prompt_parts(
             chat,
             [UserContentPart::Media(MediaPart::new(
                 MediaAsset::from_url("file:///etc/passwd").media_type("image/png"),
@@ -1232,7 +1238,7 @@ fn historical_tool_inputs_replay_verbatim() {
         .api_key("test")
         .model("gpt-4.1-mini");
     let hist = Client::default_http()
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             chat,
             vec![
                 Message::assistant(AssistantMessage::new(vec![AssistantContentPart::ToolCall(
@@ -1261,12 +1267,12 @@ fn duplicate_tools_fail_eagerly_and_allow_tool_and_namespace_sharing_name() {
             .api_key("test")
             .model("gpt-4.1-mini");
 
-    let dup = Request::prompt(model.clone(), "Hi.").tools([read_file_tool(), read_file_tool()]);
+    let dup = TextRequest::prompt(model.clone(), "Hi.").tools([read_file_tool(), read_file_tool()]);
     let err = dup.validate().unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
     assert_eq!(err.message(), "Duplicate tool name: read_file");
 
-    let ns_dup = Request::prompt(model.clone(), "Hi.").tools([ToolNamespace::new(
+    let ns_dup = TextRequest::prompt(model.clone(), "Hi.").tools([ToolNamespace::new(
         "crm",
         [
             ToolDefinition::new("lookup", "first", Map::new()),
@@ -1281,7 +1287,7 @@ fn duplicate_tools_fail_eagerly_and_allow_tool_and_namespace_sharing_name() {
     assert_eq!(nested_err.message(), "Duplicate tool name: crm.lookup");
 
     // A top-level tool and a namespace may share a name.
-    let shared = Request::prompt(model, "Hi.")
+    let shared = TextRequest::prompt(model, "Hi.")
         .tool(ToolDefinition::new("crm", "Top-level CRM tool", Map::new()))
         .tool(ToolNamespace::new(
             "crm",
@@ -1350,7 +1356,7 @@ async fn loop_emits_step_finish_before_executing_step_tools() {
     script.push(text_events("text-1", "Done.", None));
 
     let mut stream = Client::default_http()
-        .agent_loop(Request::prompt(script.model(), "Go.").tools([gated]))
+        .agent_loop(TextRequest::prompt(script.model(), "Go.").tools([gated]))
         .options(LoopOptions::new())
         .await
         .unwrap();

@@ -1,14 +1,14 @@
 // #region docs
 use opencode_ai::providers::openai::OpenAi;
-use opencode_ai::{Client, Request, Result, StreamEvent};
+use opencode_ai::{Client, Result, StreamEvent, TextRequest};
 // #endregion
 use opencode_ai::FinishReason;
 
 async fn run(client: &Client, provider: OpenAi) -> Result<(String, FinishReason)> {
     // #region stream
-    // A Request is plain, provider-neutral data you can keep, clone, edit and send again.
+    // A TextRequest is plain, provider-neutral data you can keep, clone, edit and send again.
     let request =
-        Request::prompt(provider.model("gpt-4.1-mini"), "Count from 1 to 5.").temperature(0.0);
+        TextRequest::prompt(provider.model("gpt-4.1-mini"), "Count from 1 to 5.").temperature(0.0);
 
     let mut text = String::new();
     let mut stream = client.stream(request.clone()).await?;
@@ -40,7 +40,7 @@ async fn docs_example() -> Result<()> {
     let client = Client::default_http();
     let model = OpenAi::from_env().model("gpt-4.1-mini");
     let mut stream = client
-        .stream(Request::prompt(model, "Count from 1 to 5."))
+        .stream(TextRequest::prompt(model, "Count from 1 to 5."))
         .await?;
 
     while let Some(event) = stream.next().await {

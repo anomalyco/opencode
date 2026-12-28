@@ -40,7 +40,7 @@ use crate::schema::messages::{
     ToolResultPart, UserContentPart,
 };
 use crate::schema::options::{ExplicitCacheCapability, MaxTokensField, NativeMetadata};
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::{ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue};
 use crate::transport::ExecutedResponse;
 use crate::transport::sse::{SseOptions, SseStream};
@@ -71,9 +71,9 @@ pub fn api() -> Api {
     Api::language("chat-completions", Arc::new(OpenAiChatProtocol))
 }
 
-/// Encode a canonical [`Request`] into an OpenAI Chat Completions JSON body.
+/// Encode a canonical [`TextRequest`] into an OpenAI Chat Completions JSON body.
 #[cfg(any(feature = "minimax", feature = "moonshot", feature = "zai"))]
-pub(crate) fn encode_request(request: &Request) -> Result<Map<String, Value>> {
+pub(crate) fn encode_request(request: &TextRequest) -> Result<Map<String, Value>> {
     encode_request_with_hooks(request, &LoweringHooks::default())
 }
 
@@ -84,13 +84,13 @@ pub(crate) fn encode_request(request: &Request) -> Result<Map<String, Value>> {
     feature = "moonshot",
     feature = "zai"
 ))]
-pub(crate) fn decode_stream(request: &Request, response: ExecutedResponse) -> EventStream {
+pub(crate) fn decode_stream(request: &TextRequest, response: ExecutedResponse) -> EventStream {
     decode_chat_stream(request, response)
 }
 
-/// Encode a canonical [`Request`] into an OpenAI Chat JSON body with optional dialect hooks.
+/// Encode a canonical [`TextRequest`] into an OpenAI Chat JSON body with optional dialect hooks.
 pub fn encode_request_with_hooks(
-    request: &Request,
+    request: &TextRequest,
     hooks: &LoweringHooks<'_>,
 ) -> Result<Map<String, Value>> {
     if let Some(field) = request.model.compatibility().reasoning_field.as_deref()
@@ -244,7 +244,7 @@ enum DecodePhase {
 }
 
 /// Decode an OpenAI Chat SSE stream using the shared [`ParserState`].
-pub fn decode_chat_stream(request: &Request, response: ExecutedResponse) -> EventStream {
+pub fn decode_chat_stream(request: &TextRequest, response: ExecutedResponse) -> EventStream {
     let include_raw = request.include_raw;
     let state = ParserState::from_request(request);
     let sse = SseStream::new(
@@ -274,6 +274,7 @@ pub fn decode_chat_stream(request: &Request, response: ExecutedResponse) -> Even
                 match sse.next().await {
                     Some(Ok(frame)) => {
                         if frame.data == "[DONE]" {
+                            sse.drain_in_background();
                             phase = DecodePhase::Done;
                             match state.finalize() {
                                 Ok(events) => pending.extend(events),
@@ -351,11 +352,11 @@ impl LanguageProtocol for OpenAiChatProtocol {
         "/chat/completions"
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         encode_request_with_hooks(request, &LoweringHooks::default())
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         decode_chat_stream(request, response)
     }
 }
@@ -381,7 +382,7 @@ impl LanguageProtocol for OpenAiCompatibleChatProtocol {
     }
 
     // Some hosts, such as vLLM gateways, only parse tool calls when `tool_choice` is set.
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         let mut body = OpenAiChatProtocol.encode_request(request)?;
         if body
             .get("tools")
@@ -394,7 +395,7 @@ impl LanguageProtocol for OpenAiCompatibleChatProtocol {
         Ok(body)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         OpenAiChatProtocol.decode_stream(request, response)
     }
 }
@@ -538,12 +539,12 @@ fn lower_tool_choice(choice: &ToolChoice, custom: &BTreeMap<String, CustomToolSp
 }
 
 fn lower_native_options(
-    request: &Request,
+    request: &TextRequest,
     supports_store: bool,
     has_active_tools: bool,
     body: &mut Map<String, Value>,
 ) {
-    let native = &request.native;
+    let native = &request.native_raw;
     if supports_store {
         let store = native
             .get("store")
@@ -619,7 +620,7 @@ fn push_user(out: &mut Vec<Value>, content: Value, strict: bool) {
 }
 
 fn lower_messages(
-    request: &Request,
+    request: &TextRequest,
     metadata_key: &str,
     custom_tools: &BTreeMap<String, CustomToolSpec>,
     mut cache_budget: Option<&mut CacheControlBudget>,
@@ -2231,7 +2232,7 @@ pub struct ParserState {
 }
 
 impl ParserState {
-    pub fn from_request(request: &Request) -> Self {
+    pub fn from_request(request: &TextRequest) -> Self {
         Self {
             metadata_key: request.model.metadata_key().to_owned(),
             configured_reasoning_field: request.model.compatibility().reasoning_field.clone(),
@@ -2867,9 +2868,7 @@ impl ParserState {
             self.finished_tool_events.extend(flushed);
         }
         let tool_events = std::mem::take(&mut self.finished_tool_events);
-        let has_tool_calls = tool_events
-            .iter()
-            .any(|e| matches!(e, StreamEvent::ToolCall(_)));
+        let has_tool_calls = !tool_events.is_empty();
         events.extend(tool_events);
 
         let mut finish = self.finish.take().unwrap_or_else(|| {
@@ -3046,7 +3045,7 @@ mod tests {
             .build_builtin()
             .try_model("gpt-4.1-mini")
             .unwrap();
-        ParserState::from_request(&Request::prompt(model, "hi"))
+        ParserState::from_request(&TextRequest::prompt(model, "hi"))
     }
 
     #[test]
@@ -3145,14 +3144,14 @@ there"));
                 ToolResultValue::text("OK"),
             )),
         ];
-        let tool_choice = |request: Request| {
+        let tool_choice = |request: TextRequest| {
             OpenAiCompatibleChatProtocol
                 .encode_request(&request)
                 .unwrap()
                 .remove("tool_choice")
         };
 
-        let prompt = || Request::prompt(model.clone(), "Look up the value.");
+        let prompt = || TextRequest::prompt(model.clone(), "Look up the value.");
         assert_eq!(
             tool_choice(prompt().tools([tool.clone()])),
             Some(json!("auto"))
@@ -3162,7 +3161,7 @@ there"));
             Some(json!("none"))
         );
         assert_eq!(tool_choice(prompt()), None);
-        assert_eq!(tool_choice(Request::messages(model, history)), None);
+        assert_eq!(tool_choice(TextRequest::messages(model, history)), None);
     }
 
     #[test]
@@ -3363,7 +3362,7 @@ there"));
             .build_builtin()
             .try_model("gpt-4.1-mini")
             .unwrap();
-        let request = Request::prompt(model, "hi");
+        let request = TextRequest::prompt(model, "hi");
         let payload = concat!(
             "data: {\"choices\":[{\"delta\":{\"content\":\"partial\",\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
             "data: [DONE]\n\n",
@@ -3432,7 +3431,7 @@ there"));
             )
             .unwrap();
         let req = apply_cache_policy(
-            Request::prompt(enabled, "hi")
+            TextRequest::prompt(enabled, "hi")
                 .system("sys")
                 .affinity("sess-1"),
         );
@@ -3457,7 +3456,7 @@ there"));
             .unwrap();
         let mut part = SystemPart::new("sys");
         part.cache = Some(CacheHint::ephemeral());
-        let req = Request::prompt(disabled, "hi").system_parts([part]);
+        let req = TextRequest::prompt(disabled, "hi").system_parts([part]);
         let body = encode_request_with_hooks(&req, &LoweringHooks::default()).unwrap();
         let serialized = serde_json::to_string(&body).unwrap();
         assert!(
@@ -3489,7 +3488,7 @@ there"));
                     }),
                 )
                 .unwrap();
-            let mut state = ParserState::from_request(&Request::prompt(model, "hi"));
+            let mut state = ParserState::from_request(&TextRequest::prompt(model, "hi"));
             let mut out = VecDeque::new();
             for raw in chunks {
                 if use_value_step {
@@ -3598,5 +3597,31 @@ there"));
                 |event| matches!(event, StreamEvent::TextDelta(delta) if delta.text == "Hello")
             )
         );
+    }
+
+    #[test]
+    fn malformed_tool_call_only_finishes_as_tool_calls() {
+        let mut state = test_state();
+        let mut out = VecDeque::new();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{bad"}}]},"finish_reason":"stop"}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        out.extend(state.finalize().unwrap());
+        assert!(
+            out.iter()
+                .any(|event| matches!(event, StreamEvent::ToolInputError(_)))
+        );
+        assert!(
+            !out.iter()
+                .any(|event| matches!(event, StreamEvent::ToolCall(_)))
+        );
+        let finish = out
+            .iter()
+            .find_map(StreamEvent::as_finish)
+            .expect("finish event");
+        assert_eq!(finish.finish.reason, FinishReason::ToolCalls);
     }
 }

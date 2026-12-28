@@ -22,7 +22,7 @@ use crate::protocols::anthropic_messages::{
 use crate::protocols::prepare::wrap_system_update;
 use crate::protocols::shared::{
     can_finalize_tools, encode_uri_component, fit_thinking_budget, flatten_tools, json_number_f64,
-    sanitize_tool_name, sum_tokens, tool_call_from_json_text, total_tokens,
+    sum_tokens, tool_call_from_json_text, total_tokens,
 };
 use crate::schema::events::{
     EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
@@ -36,9 +36,9 @@ use crate::schema::messages::{
     ToolResultPart, UserContentPart,
 };
 use crate::schema::options::{
-    CacheHint, CacheTarget, ExplicitCacheCapability, NativeMetadata, NativeOptions, ReasoningEffort,
+    CacheHint, CacheTarget, ExplicitCacheCapability, NativeMap, NativeMetadata, ReasoningEffort,
 };
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::{ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue};
 use crate::transport::ExecutedResponse;
 use crate::transport::aws_eventstream::{
@@ -273,7 +273,7 @@ impl BedrockConverseOptions {
     }
 }
 
-impl From<BedrockConverseOptions> for NativeOptions {
+impl From<BedrockConverseOptions> for NativeMap {
     fn from(options: BedrockConverseOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -305,7 +305,7 @@ impl LanguageProtocol for BedrockConverseProtocol {
         "/converse-stream"
     }
 
-    fn request_path(&self, request: &Request, body: &Map<String, Value>) -> String {
+    fn request_path(&self, request: &TextRequest, body: &Map<String, Value>) -> String {
         let model_id = body
             .get("modelId")
             .and_then(Value::as_str)
@@ -313,11 +313,11 @@ impl LanguageProtocol for BedrockConverseProtocol {
         format!("/model/{}/converse-stream", encode_uri_component(model_id))
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         encode_converse_request(request)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         let include_raw = request.include_raw;
         let http = HttpContext {
             url: response.url.clone(),
@@ -474,7 +474,7 @@ struct BedrockBreakpoints {
 }
 
 impl BedrockBreakpoints {
-    fn for_request(request: &Request) -> Self {
+    fn for_request(request: &TextRequest) -> Self {
         let model_id = request.model.id();
         let short = CLAUDE_5M.iter().any(|id| model_id.contains(id));
         let declared_tools = matches!(
@@ -721,12 +721,11 @@ fn decode_bedrock_options(native: &Map<String, Value>) -> Result<BedrockConverse
     })
 }
 
-fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
+fn encode_converse_request(request: &TextRequest) -> Result<Map<String, Value>> {
     let definitions = flatten_tools(&request.tools);
-    let declared_tools: HashSet<String> = definitions.iter().map(|t| t.name.clone()).collect();
 
-    // Parse only the typed Bedrock keys from request.native without cloning unknown passthrough keys.
-    let options = decode_bedrock_options(&request.native)?;
+    // Parse only the typed Bedrock keys from request.native_raw without cloning unknown passthrough keys.
+    let options = decode_bedrock_options(&request.native_raw)?;
 
     let merged_http = request.model.http().merge(&request.http);
     let http_body = merged_http.body_object()?;
@@ -850,12 +849,7 @@ fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
     };
 
     let system = lower_system(&mut breakpoints, &request.system);
-    let messages = lower_messages(
-        request,
-        &request.messages,
-        &declared_tools,
-        &mut breakpoints,
-    )?;
+    let messages = lower_messages(request, &request.messages, &mut breakpoints)?;
 
     let inference_config = build_inference_config(request, max_tokens);
 
@@ -933,7 +927,7 @@ fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
 }
 
 fn build_inference_config(
-    request: &Request,
+    request: &TextRequest,
     max_tokens: Option<u64>,
 ) -> Option<Map<String, Value>> {
     let mut cfg = Map::new();
@@ -1023,17 +1017,13 @@ fn remove_empty_tool_input_keys(input: &Value) -> Value {
     }
 }
 
-fn lower_tool_call(
-    call: &ToolCallPart,
-    declared: &HashSet<String>,
-    mistral: &mut Option<MistralIdNormalizer>,
-) -> Value {
+fn lower_tool_call(call: &ToolCallPart, mistral: &mut Option<MistralIdNormalizer>) -> Value {
     let tool_use_id = match mistral {
         Some(norm) => norm.normalize(&call.id),
         None => call.id.clone(),
     };
-    let clean_name = sanitize_tool_name(&call.name, call.namespace.as_deref(), declared);
-    let truncated_name: String = clean_name.chars().take(64).collect();
+    // Converse rejects replayed names over 64 characters; flatten_request already fixed invalid characters.
+    let truncated_name: String = call.name.chars().take(64).collect();
     json!({
         "toolUse": {
             "toolUseId": tool_use_id,
@@ -1131,9 +1121,8 @@ fn push_user_blocks(messages: &mut Vec<Value>, blocks: Vec<Value>) {
 }
 
 fn lower_messages(
-    request: &Request,
+    request: &TextRequest,
     normalized: &[Message],
-    declared_tools: &HashSet<String>,
     breakpoints: &mut BedrockBreakpoints,
 ) -> Result<Vec<Value>> {
     let mut messages: Vec<Value> = Vec::new();
@@ -1233,7 +1222,7 @@ fn lower_messages(
                             }
                         }
                         AssistantContentPart::ToolCall(tc) => {
-                            content.push(lower_tool_call(tc, declared_tools, &mut mistral));
+                            content.push(lower_tool_call(tc, &mut mistral));
                             if let Some(cp) = breakpoints.block(tc.cache.as_ref()) {
                                 content.push(cp);
                             }
@@ -1922,7 +1911,7 @@ mod tests {
             AssistantContentPart, MediaPart, TextPart, ToolCallPart, ToolMessage, ToolResultPart,
             UserContentPart,
         };
-        use crate::schema::request::Request;
+        use crate::schema::request::TextRequest;
         use crate::schema::tools::{ToolDefinition, ToolResultValue};
 
         let model = AmazonBedrock::builder()
@@ -1932,7 +1921,7 @@ mod tests {
             .expect("bedrock")
             .model("anthropic.claude-sonnet-4-5-20250929-v1:0");
 
-        let req = Request::messages(
+        let req = TextRequest::messages(
             model,
             vec![
                 Message::user_parts([
@@ -2019,7 +2008,9 @@ mod tests {
                 }),
             )
             .unwrap();
-        assert!(BedrockBreakpoints::for_request(&Request::prompt(arn_opted_in, "hi")).supported);
+        assert!(
+            BedrockBreakpoints::for_request(&TextRequest::prompt(arn_opted_in, "hi")).supported
+        );
 
         let arn_disabled = provider
             .try_model_with(
@@ -2030,7 +2021,9 @@ mod tests {
                 }),
             )
             .unwrap();
-        assert!(!BedrockBreakpoints::for_request(&Request::prompt(arn_disabled, "hi")).supported);
+        assert!(
+            !BedrockBreakpoints::for_request(&TextRequest::prompt(arn_disabled, "hi")).supported
+        );
 
         // Recognized Claude IDs retain manual hint support even when cache: false (matching TS).
         let claude_disabled = provider
@@ -2042,7 +2035,9 @@ mod tests {
                 }),
             )
             .unwrap();
-        assert!(BedrockBreakpoints::for_request(&Request::prompt(claude_disabled, "hi")).supported);
+        assert!(
+            BedrockBreakpoints::for_request(&TextRequest::prompt(claude_disabled, "hi")).supported
+        );
     }
 
     #[test]
@@ -2056,7 +2051,7 @@ mod tests {
             .build_builtin()
             .try_model("us.anthropic.claude-sonnet-4-6")
             .unwrap();
-        let req = Request::messages(
+        let req = TextRequest::messages(
             model,
             [Message::Assistant(AssistantMessage::new(vec![
                 AssistantContentPart::Media(MediaPart::new(MediaAsset::from_base64(

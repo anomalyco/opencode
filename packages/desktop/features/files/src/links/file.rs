@@ -14,6 +14,7 @@ pub(super) fn open_file_link(
     path: &str,
     lines: Option<(u32, u32)>,
     heading: Option<String>,
+    origin: ops::OpenOrigin,
     tx: &mut Tx,
 ) {
     // No `tx.instant()` here: the side region this opens flies on `SIDE_SPRING`, and a tab
@@ -31,7 +32,7 @@ pub(super) fn open_file_link(
     ops::ensure_file_loaded(host, sid, path);
     let pending = {
         let Some(ws) = host.files_mut().sessions.get_mut(sid) else { return };
-        let link = LinkOpen { lines, heading };
+        let link = LinkOpen { lines, heading, origin };
         match ws.docs.get(path) {
             Some(d) if d.content().is_loading() => {
                 ws.link_opens.insert(path.to_owned(), link);
@@ -86,7 +87,7 @@ pub(crate) fn finish_file_link(host: &mut dyn FilesHost, sid: &str, path: &str, 
     }
     if missing {
         if let Some(target) = outside_symlink_target(host, sid, path) {
-            return open_file_link(host, sid, &target, link.lines, link.heading, tx);
+            return open_file_link(host, sid, &target, link.lines, link.heading, link.origin, tx);
         }
         tx.instant();
         let title = if is_bare_word(path) {
@@ -102,7 +103,7 @@ pub(crate) fn finish_file_link(host: &mut dyn FilesHost, sid: &str, path: &str, 
     if let Some(h) = link.heading {
         markdown::scroll_to_heading(host, sid, path, &h, tx);
     }
-    ops::open_workspace_file_for_session(host, sid, path, false, link.lines, false, tx);
+    ops::open_workspace_file_from(host, sid, path, false, link.lines, false, link.origin, tx);
 }
 
 /// Expands `rel_dir` (and its ancestor folders; `""` opens the workspace root) in the side-panel

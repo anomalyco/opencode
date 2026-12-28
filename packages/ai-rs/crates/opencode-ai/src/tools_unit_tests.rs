@@ -30,7 +30,7 @@ use crate::schema::messages::{
 use crate::schema::options::{
     Capabilities, FreeformFormat, NativeMetadata, ReasoningEffort, ToolCapabilities, ToolUpdateKind,
 };
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::{
     Freeform, ToolChanges, ToolChoice, ToolDefinition, ToolEntry, ToolNamespace,
     ToolResultContentPart, ToolResultValue,
@@ -103,7 +103,7 @@ fn model_with_updates(updates: Option<&[ToolUpdateKind]>) -> crate::Model {
         Some(u) => provider
             .model_with(
                 "gpt-4.1-mini",
-                crate::ModelDefinition::default().capabilities(Capabilities {
+                crate::provider::ModelDefinition::default().capabilities(Capabilities {
                     tools: Some(ToolCapabilities {
                         updates: Some(u.to_vec()),
                         ..Default::default()
@@ -502,7 +502,7 @@ async fn tool_handler_trait_dispatches_stateful_tool_and_stream_ergonomics_work(
             .build();
         let out = llm
             .client()
-            .text(crate::Request::prompt(
+            .text(crate::TextRequest::prompt(
                 crate::providers::openai::OpenAi::from_env().model("gpt-4.1-mini"),
                 "hi",
             ))
@@ -561,7 +561,7 @@ fn pending_calls_and_next_request_and_add_usage() {
     assert!(pending_calls(&res_len, std::slice::from_ref(&invalid)).is_empty());
 
     let model = model_with_updates(None);
-    let req = Request::prompt(model, "Read.").tool_choice(ToolChoice::required());
+    let req = TextRequest::prompt(model, "Read.").tool_choice(ToolChoice::required());
     let results = vec![DispatchResult {
         result: ToolResultValue::error("bad"),
         events: vec![],
@@ -757,12 +757,12 @@ fn plan_tool_updates_all_combinations() {
         fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
             ALL_UPDATES
         }
-        fn encode_request(&self, _: &Request) -> crate::Result<Map<String, Value>> {
+        fn encode_request(&self, _: &TextRequest) -> crate::Result<Map<String, Value>> {
             Ok(Map::new())
         }
         fn decode_stream(
             &self,
-            _: &Request,
+            _: &TextRequest,
             _: crate::transport::ExecutedResponse,
         ) -> crate::EventStream {
             unreachable!()
@@ -771,7 +771,7 @@ fn plan_tool_updates_all_combinations() {
     let proto = AllUpdatesProto;
     let run = |kinds: Option<&[ToolUpdateKind]>| {
         let model = model_with_updates(kinds);
-        let req = Request::messages(model, history.clone()).tools([read.clone(), edit.clone()]);
+        let req = TextRequest::messages(model, history.clone()).tools([read.clone(), edit.clone()]);
         let planned = plan_tool_updates(req, Some(&proto));
         let top: Vec<String> = planned.tools.iter().map(|t| t.name().to_owned()).collect();
         let kept: Vec<ToolChanges> = planned
@@ -820,12 +820,12 @@ fn plan_tool_updates_counts_namespace_redefinition_as_remove() {
         fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
             ALL_UPDATES
         }
-        fn encode_request(&self, _: &Request) -> crate::Result<Map<String, Value>> {
+        fn encode_request(&self, _: &TextRequest) -> crate::Result<Map<String, Value>> {
             Ok(Map::new())
         }
         fn decode_stream(
             &self,
-            _: &Request,
+            _: &TextRequest,
             _: crate::transport::ExecutedResponse,
         ) -> crate::EventStream {
             unreachable!()
@@ -836,7 +836,7 @@ fn plan_tool_updates_counts_namespace_redefinition_as_remove() {
     let edit = def_tool("edit", "edit tool");
     let ns_full = ToolNamespace::new("jira", [read.clone(), edit]);
     let ns_less = ToolNamespace::new("jira", [read]);
-    let req_ns_no_rm = Request::messages(
+    let req_ns_no_rm = TextRequest::messages(
         model_with_updates(Some(&[ToolUpdateKind::Add, ToolUpdateKind::Replace])),
         vec![
             Message::user("One."),
@@ -850,7 +850,7 @@ fn plan_tool_updates_counts_namespace_redefinition_as_remove() {
             .iter()
             .all(|m| !matches!(m, Message::System(_)))
     );
-    let req_ns_all = Request::messages(
+    let req_ns_all = TextRequest::messages(
         model_with_updates(Some(ALL_UPDATES)),
         vec![
             Message::user("One."),
@@ -897,7 +897,7 @@ fn async_tools_keep_running_on_supporting_route_and_fold_elsewhere() {
             .api_key("test")
             .model_with(
                 "gpt-6-luna",
-                crate::ModelDefinition::default().capabilities(Capabilities {
+                crate::provider::ModelDefinition::default().capabilities(Capabilities {
                     tools: Some(ToolCapabilities {
                         async_tools: Some(true),
                         ..Default::default()
@@ -908,7 +908,7 @@ fn async_tools_keep_running_on_supporting_route_and_fold_elsewhere() {
             .unwrap();
 
     let req =
-        Request::messages(async_model.clone(), messages.clone()).tools([weather_tool.clone()]);
+        TextRequest::messages(async_model.clone(), messages.clone()).tools([weather_tool.clone()]);
     assert!(async_tools_enabled(&req, true));
     let kept = apply_async_tools(&req, true);
     assert_eq!(kept.messages.len(), 6);
@@ -950,7 +950,7 @@ fn async_tools_keep_running_on_supporting_route_and_fold_elsewhere() {
         Message::assistant_text("Done!"),
     ];
     let folded_join = apply_async_tools(
-        &Request::messages(async_model, join_msgs).tools([weather_tool]),
+        &TextRequest::messages(async_model, join_msgs).tools([weather_tool]),
         false,
     );
     assert_eq!(folded_join.messages.len(), 4);

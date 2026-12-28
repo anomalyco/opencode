@@ -82,16 +82,17 @@ describe("public exports", () => {
     expect(ai.transcription.generate).toBeFunction()
     expect(promise.ai.speech.stream).toBeFunction()
     expect(promise.ai.transcription.start).toBeFunction()
-    expect(promise.ai.dataUrl).toBeFunction()
+    expect(promise.ai.media.dataUrl).toBeFunction()
     const experimental = await import("@opencode/ai/experimental")
     expect(Object.keys(experimental).filter((name) => /^(Speech|Transcription)/.test(name))).toEqual([])
     expect(experimental.Realtime).toBeDefined()
     expect(experimental.Extraction).toBeDefined()
     expect(TestLLM.layer).toBeFunction()
     expect(TestLLM.Test.of).toBeFunction()
-    expect(ai.decision.generate).toBeFunction()
-    expect(ai.embedding.generate).toBeFunction()
-    expect(promise.ai.embedding.generate).toBeFunction()
+    expect(ai.decide).toBeFunction()
+    expect(ai.embed).toBeFunction()
+    expect(promise.ai.decide).toBeFunction()
+    expect(promise.ai.embed).toBeFunction()
   })
 
   test("the Promise root exports only the constructor values a Promise caller uses", async () => {
@@ -120,7 +121,7 @@ describe("public exports", () => {
       "ToolResultPart",
       "ToolResultValue",
     ])
-    for (const removed of ["ContentBlockID", "ResponseID", "ToolCallID", "StepStart", "MediaEvent", "RawEvent"]) {
+    for (const removed of ["ContentBlockID", "ResponseID", "ToolCallID", "StepStartEvent", "MediaEvent", "RawEvent"]) {
       expect(removed in promise).toBe(false)
     }
     for (const removed of [

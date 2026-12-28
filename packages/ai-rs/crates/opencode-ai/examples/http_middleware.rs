@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use opencode_ai::providers::openai;
-use opencode_ai::{Client, Request, Result, Transport, middleware_fn};
+use opencode_ai::{Client, Result, TextRequest, Transport, middleware_fn};
 
 async fn run(
     transport: Option<Arc<dyn Transport>>,
@@ -28,7 +28,7 @@ async fn run(
     let statuses = Arc::new(Mutex::new(Vec::new()));
     let statuses_hook = Arc::clone(&statuses);
     let answer = client
-        .text(Request::prompt(model, "Say ok."))
+        .text(TextRequest::prompt(model, "Say ok."))
         .middleware(middleware_fn(move |req, next| {
             let statuses = Arc::clone(&statuses_hook);
             async move {

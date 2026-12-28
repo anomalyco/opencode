@@ -20,9 +20,10 @@ use opencode_ai::transport::{
 };
 use opencode_ai::{
     AiError, AiErrorReason, Client, CompactionCheckpointResponse, CompactionPart,
-    CompactionResponse, FinishDetails, FinishReason, ImageRequest, ImageResponse, JsonSchema,
-    MediaAsset, Message, Model, ProviderProblem, Request, StreamEvent, Tool,
+    CompactionResponse, FinishDetails, FinishReason, ImageRequest, ImageResponse, MediaAsset,
+    Message, Model, ProviderProblem, StreamEvent, TextRequest, Tool,
 };
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -32,8 +33,8 @@ fn fixture_model() -> Model {
         .model("gpt-4.1-mini")
 }
 
-fn fixture_request() -> Request {
-    Request::prompt(fixture_model(), "Say hello")
+fn fixture_request() -> TextRequest {
+    TextRequest::prompt(fixture_model(), "Say hello")
 }
 
 // =============================================================================
@@ -241,7 +242,7 @@ async fn test_llm_fail_after_hang_after_and_tool_loop() {
         ),
     ]);
     let collected = client
-        .agent_loop(Request::prompt(fixture_model(), "Weather in Paris?").tools([weather]))
+        .agent_loop(TextRequest::prompt(fixture_model(), "Weather in Paris?").tools([weather]))
         .collect()
         .await
         .unwrap();
@@ -384,7 +385,7 @@ async fn client_dispose_is_idempotent_rejects_future_calls_and_closes_owned_pool
         .api_key("k")
         .model_with(
             "gpt-4o-mini",
-            opencode_ai::ModelDefinition::api("chat-completions"),
+            opencode_ai::provider::ModelDefinition::api("chat-completions"),
         )
         .unwrap();
 
@@ -399,7 +400,7 @@ async fn client_dispose_is_idempotent_rejects_future_calls_and_closes_owned_pool
         }
     });
     let collected = client
-        .agent_loop(Request::prompt(model.clone(), "Hi"))
+        .agent_loop(TextRequest::prompt(model.clone(), "Hi"))
         .middleware(mw)
         .collect()
         .await
@@ -415,14 +416,14 @@ async fn client_dispose_is_idempotent_rejects_future_calls_and_closes_owned_pool
     client_clone.close().await;
 
     let err = client_check
-        .text(Request::prompt(model.clone(), "Hi"))
+        .text(TextRequest::prompt(model.clone(), "Hi"))
         .await
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
     assert_eq!(err.message(), "client is closed");
 
     let stream_err = client_check
-        .stream(Request::prompt(model.clone(), "Hi"))
+        .stream(TextRequest::prompt(model.clone(), "Hi"))
         .await
         .err()
         .unwrap();
@@ -511,7 +512,7 @@ async fn client_dispose_and_drop_close_owned_websocket_pool_only() {
     let model = openai::OpenAi::from_env().api_key("k").model("gpt-5.4");
     assert_eq!(
         owned
-            .text(Request::prompt(model.clone(), "Hi"))
+            .text(TextRequest::prompt(model.clone(), "Hi"))
             .websocket(WebSocketOptions::session("s1"))
             .await
             .unwrap(),
@@ -534,7 +535,7 @@ async fn client_dispose_and_drop_close_owned_websocket_pool_only() {
             .unwrap();
         assert_eq!(
             drop_client
-                .text(Request::prompt(model.clone(), "Hi"))
+                .text(TextRequest::prompt(model.clone(), "Hi"))
                 .websocket(WebSocketOptions::session("s2"))
                 .await
                 .unwrap(),
@@ -559,7 +560,7 @@ async fn client_dispose_and_drop_close_owned_websocket_pool_only() {
         .unwrap();
     assert_eq!(
         shared_client
-            .text(Request::prompt(model, "Hi"))
+            .text(TextRequest::prompt(model, "Hi"))
             .websocket(WebSocketOptions::session("s3"))
             .await
             .unwrap(),
@@ -612,7 +613,7 @@ fn google_vertex_messages_selects_messages_api() {
         .unwrap();
     assert_eq!(model.provider(), "google-vertex");
     assert_eq!(model.api().name(), "messages");
-    let compiled = compile_request(&Request::prompt(model, "Hi")).unwrap();
+    let compiled = compile_request(&TextRequest::prompt(model, "Hi")).unwrap();
     assert_eq!(
         compiled.http_request.url,
         "https://us-east5-aiplatform.googleapis.com/v1/projects/demo-project/locations/us-east5/publishers/anthropic/models/claude-sonnet-4-6:streamRawPredict"

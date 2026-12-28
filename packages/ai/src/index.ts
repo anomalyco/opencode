@@ -8,7 +8,7 @@ import {
   type DecisionRequestInput,
 } from "./decision.js"
 import { Embedding, type EmbeddingModel, type EmbeddingRequest, type EmbeddingRequestInput } from "./embedding.js"
-import { type FetchMiddleware, fromFetch } from "./fetch-middleware.js"
+import { type HttpMiddleware, fromFetch } from "./fetch-middleware.js"
 import type { AwaitOptions, JobOptions, Status } from "./generation.js"
 import { Image, type ImageModel, type ImageRequest, type ImageRequestInput } from "./image.js"
 import { MediaIO } from "./media-io.js"
@@ -34,13 +34,13 @@ import {
   type CompactionCheckpointResponse,
   type CompactionResponse,
   type HttpOptionTypes,
-  type LLMRequest,
+  type TextRequest,
   type NativeOptions,
   type PromiseRequest,
   type StreamEvent,
   type ToolChoice,
 } from "./schema/index.js"
-import type { LLMLoopInput, LLMRequestInput, PromiseLoopTools, PromiseRequestTools, TextInput } from "./text.js"
+import type { LoopInput, TextRequestInput, PromiseLoopTools, PromiseRequestTools, TextInput } from "./text.js"
 import { Text } from "./text.js"
 import { Speech, type SpeechModel, type SpeechRequest, type SpeechRequestInput } from "./speech.js"
 import {
@@ -67,14 +67,14 @@ import { Video, type VideoModel, type VideoRequest, type VideoRequestInput } fro
 /**
  * Promise-first entrypoint for scripts and non-Effect callers. One `ManagedRuntime` hosts the text, image, video, speech,
  * transcription, decision and embedding clients over a request executor; every method runs the corresponding Effect API
- * from `@opencode/ai/effect` and rethrows `AIError` unchanged. `file` and `write` load `node:fs/promises` on first use,
+ * from `@opencode/ai/effect` and rethrows `AIError` unchanged. `media.file` and `media.write` load `node:fs/promises` on first use,
  * so importing this module does not.
  */
 export interface ClientOptions {
   /** Sends every provider request and download; defaults to `globalThis.fetch`. */
   readonly fetch?: typeof globalThis.fetch
   /** Runs on every request the client makes, outside any per-call `middleware`. */
-  readonly middleware?: FetchMiddleware
+  readonly middleware?: HttpMiddleware
   /**
    * Where calls with `webSocket: { session }` connect. `true` gives the client its own pool, whose sockets stay open
    * until `dispose()` (or `await using`); a `WebSocket.pool(...)` is shared and lets you close a session; a connector
@@ -89,11 +89,8 @@ export interface RunOptions {
    * Runs on every provider request the call makes, like `AI.withMiddleware`: submits, polls, results and
    * cancels included.
    */
-  readonly middleware?: FetchMiddleware
+  readonly middleware?: HttpMiddleware
 }
-
-/** Options for reading or writing an asset. Downloads use the asset's own `middleware`, never a caller's. */
-export type AssetRunOptions = Omit<RunOptions, "middleware">
 
 /** Options of an Effect API call, without its Effect-typed `http` and with `webSocket` times in milliseconds, plus `RunOptions`. */
 type PromiseOptions<Options> = Options extends unknown
@@ -112,24 +109,22 @@ export type HttpOptions = MillisecondHttp["options"]
 /** HTTP settings for one request, with time limits in milliseconds. */
 export type RequestHttpOptions = MillisecondHttp["request"]
 
-export type { PromiseRequest }
-
 // The Effect API's request types, as `@opencode/ai` exports them: with `http` time limits in milliseconds.
 type PromiseBaseRequest<Model, Options = NativeOptions> = PromiseRequest<BaseRequest<Model, Options>>
-type PromiseLLMRequest<Model extends LanguageModel = LanguageModel> = PromiseRequest<LLMRequest<Model>>
+type PromiseTextRequest<Model extends LanguageModel = LanguageModel> = PromiseRequest<TextRequest<Model>>
 type PromiseTextInput<Model extends LanguageModel = LanguageModel> = PromiseRequest<
   TextInput<Model, PromiseMessageInput>
 >
-type PromiseLLMRequestInput<
+type PromiseTextRequestInput<
   Model extends LanguageModel = LanguageModel,
   Tools extends PromiseRequestTools = PromiseRequestTools,
   Choice extends ToolChoice.Input = ToolChoice.Input,
-> = PromiseRequest<LLMRequestInput<Model, Tools, Choice, PromiseMessageInput>>
-type PromiseLLMLoopInput<
+> = PromiseRequest<TextRequestInput<Model, Tools, Choice, PromiseMessageInput>>
+type PromiseLoopInput<
   Model extends LanguageModel = LanguageModel,
   Tools extends PromiseLoopTools = PromiseLoopTools,
   Choice extends ToolChoice.Input = ToolChoice.Input,
-> = PromiseRequest<LLMLoopInput<Model, Tools, Choice, PromiseMessageInput>>
+> = PromiseRequest<LoopInput<Model, Tools, Choice, PromiseMessageInput>>
 type PromiseImageRequest<Model extends ImageModel = ImageModel> = PromiseRequest<ImageRequest<Model>>
 type PromiseImageRequestInput<Model extends ImageModel = ImageModel> = PromiseRequest<ImageRequestInput<Model>>
 type PromiseVideoRequest<Model extends VideoModel = VideoModel> = PromiseRequest<VideoRequest<Model>>
@@ -157,9 +152,9 @@ type PromiseEmbeddingRequestInput<Model extends EmbeddingModel = EmbeddingModel>
 export type {
   PromiseBaseRequest as BaseRequest,
   PromiseTextInput as TextInput,
-  PromiseLLMRequest as LLMRequest,
-  PromiseLLMRequestInput as LLMRequestInput,
-  PromiseLLMLoopInput as LLMLoopInput,
+  PromiseTextRequest as TextRequest,
+  PromiseTextRequestInput as TextRequestInput,
+  PromiseLoopInput as LoopInput,
   PromiseImageRequest as ImageRequest,
   PromiseImageRequestInput as ImageRequestInput,
   PromiseVideoRequest as VideoRequest,
@@ -178,10 +173,7 @@ export type {
 export type GenerationAwaitOptions = AwaitOptions<number>
 export type Poll = NonNullable<GenerationAwaitOptions["poll"]>
 /** One status read of a submitted generation, with Promise-typed `AIError`. */
-export type GenerationStatus = Status<PromiseAIError>
-export type ImageStatus = GenerationStatus
-export type VideoStatus = GenerationStatus
-export type TranscriptionStatus = GenerationStatus
+export type JobStatus = Status<PromiseAIError>
 
 // Fails with `signal.reason` so aborted calls reject and aborted streams throw like `fetch`: an `AbortError` by default.
 const abortEffect = (signal: AbortSignal) =>
@@ -251,7 +243,7 @@ const make = (options: ClientOptions = {}) => {
     Tools extends PromiseRequestTools = PromiseRequestTools,
     const Choice extends ToolChoice.Input = ToolChoice.Input,
   >(
-    input: PromiseLLMRequestInput<Model, Tools, Choice>,
+    input: PromiseTextRequestInput<Model, Tools, Choice>,
     options?: PromiseOptions<StreamOptions>,
   ): Promise<TextResponse> => run(Text.generate(input, { ...options, http: undefined }), options)
 
@@ -260,7 +252,7 @@ const make = (options: ClientOptions = {}) => {
     Tools extends PromiseRequestTools = PromiseRequestTools,
     const Choice extends ToolChoice.Input = ToolChoice.Input,
   >(
-    input: PromiseLLMRequestInput<Model, Tools, Choice>,
+    input: PromiseTextRequestInput<Model, Tools, Choice>,
     options?: PromiseOptions<StreamOptions>,
   ): AsyncIterable<StreamEvent> => iterate(Text.stream(input, { ...options, http: undefined }), options)
 
@@ -269,7 +261,7 @@ const make = (options: ClientOptions = {}) => {
     Tools extends PromiseLoopTools = PromiseLoopTools,
     const Choice extends ToolChoice.Input = ToolChoice.Input,
   >(
-    input: PromiseLLMLoopInput<Model, Tools, Choice>,
+    input: PromiseLoopInput<Model, Tools, Choice>,
     options?: PromiseOptions<StreamOptions>,
   ): AsyncIterable<StreamEvent> => iterate(Text.loop(input, { ...options, http: undefined }), options)
 
@@ -299,54 +291,58 @@ const make = (options: ClientOptions = {}) => {
   }
 
   return {
-    /** Decoded asset bytes, downloading `url` sources through the executor. */
-    bytes: (asset: Media.Asset, options?: AssetRunOptions) => run(MediaIO.bytes(asset), options),
-    base64: (asset: Media.Asset, options?: AssetRunOptions) => run(MediaIO.base64(asset), options),
-    /** The asset as a `data:<mediaType>;base64,` URL, downloading `url` sources like `bytes`. */
-    dataUrl: (asset: Media.Asset, options?: AssetRunOptions) => run(MediaIO.dataUrl(asset), options),
-    /** Yields the asset's bytes as they download; inline sources yield their bytes at once. */
-    chunks: (asset: Media.Asset, options?: AssetRunOptions) => iterate(MediaIO.chunks(asset), options),
-    /** Pull a `url` asset into owned bytes before the provider URL expires. */
-    materialize: (asset: Media.Asset, options?: AssetRunOptions) => run(MediaIO.materialize(asset), options),
-    /** Read a file into an asset: sniffed media type, then the extension's. */
-    file: async (path: string, options?: Media.AssetOptions & AssetRunOptions) => {
-      if (disposed) throw disposedError()
-      const { readFile } = await import("node:fs/promises")
-      return run(
-        Effect.tryPromise({
-          try: (signal) => readFile(path, { signal }),
-          catch: (cause) => fileError(`Failed to read media file ${path}`, cause),
-        }).pipe(
-          Effect.map((buffer) => {
-            const data = new Uint8Array(buffer)
-            return Media.bytes(data, fileMediaType(data, path), options)
-          }),
-        ),
-        { signal: options?.signal },
-      )
-    },
-    /** Write an asset's bytes, streamed through a temporary file that replaces `path` on success. */
-    write: async (asset: Media.Asset, path: string, options?: AssetRunOptions) => {
-      if (disposed) throw disposedError()
-      const { open, rename, rm } = await import("node:fs/promises")
-      options?.signal?.throwIfAborted()
-      const temporary = `${path}.${crypto.randomUUID()}.tmp`
-      try {
-        const file = await open(temporary, "w")
-        try {
-          for await (const chunk of iterate(MediaIO.chunks(asset), options)) await file.write(chunk)
-        } finally {
-          await file.close()
-        }
-        // An abort after the last chunk still leaves `path` as it was.
+    // Downloads use the asset's own `middleware`, never a caller's.
+    media: {
+      /** Decoded asset bytes, downloading `url` sources through the executor. */
+      bytes: (asset: Media.Asset, options?: Omit<RunOptions, "middleware">) => run(MediaIO.bytes(asset), options),
+      base64: (asset: Media.Asset, options?: Omit<RunOptions, "middleware">) => run(MediaIO.base64(asset), options),
+      /** The asset as a `data:<mediaType>;base64,` URL, downloading `url` sources like `bytes`. */
+      dataUrl: (asset: Media.Asset, options?: Omit<RunOptions, "middleware">) => run(MediaIO.dataUrl(asset), options),
+      /** Yields the asset's bytes as they download; inline sources yield their bytes at once. */
+      chunks: (asset: Media.Asset, options?: Omit<RunOptions, "middleware">) => iterate(MediaIO.chunks(asset), options),
+      /** Pull a `url` asset into owned bytes before the provider URL expires. */
+      materialize: (asset: Media.Asset, options?: Omit<RunOptions, "middleware">) =>
+        run(MediaIO.materialize(asset), options),
+      /** Read a file into an asset: sniffed media type, then the extension's. */
+      file: async (path: string, options?: Media.AssetOptions & Omit<RunOptions, "middleware">) => {
+        if (disposed) throw disposedError()
+        const { readFile } = await import("node:fs/promises")
+        return run(
+          Effect.tryPromise({
+            try: (signal) => readFile(path, { signal }),
+            catch: (cause) => fileError(`Failed to read media file ${path}`, cause),
+          }).pipe(
+            Effect.map((buffer) => {
+              const data = new Uint8Array(buffer)
+              return Media.bytes(data, fileMediaType(data, path), options)
+            }),
+          ),
+          { signal: options?.signal },
+        )
+      },
+      /** Write an asset's bytes, streamed through a temporary file that replaces `path` on success. */
+      write: async (asset: Media.Asset, path: string, options?: Omit<RunOptions, "middleware">) => {
+        if (disposed) throw disposedError()
+        const { open, rename, rm } = await import("node:fs/promises")
         options?.signal?.throwIfAborted()
-        await rename(temporary, path)
-      } catch (cause) {
-        // A failed cleanup must not replace the failure that caused it.
-        await rm(temporary, { force: true }).catch(() => undefined)
-        if (cause instanceof AIError || cause === options?.signal?.reason) throw cause
-        throw fileError(`Failed to write media file ${path}`, cause)
-      }
+        const temporary = `${path}.${crypto.randomUUID()}.tmp`
+        try {
+          const file = await open(temporary, "w")
+          try {
+            for await (const chunk of iterate(MediaIO.chunks(asset), options)) await file.write(chunk)
+          } finally {
+            await file.close()
+          }
+          // An abort after the last chunk still leaves `path` as it was.
+          options?.signal?.throwIfAborted()
+          await rename(temporary, path)
+        } catch (cause) {
+          // A failed cleanup must not replace the failure that caused it.
+          await rm(temporary, { force: true }).catch(() => undefined)
+          if (cause instanceof AIError || cause === options?.signal?.reason) throw cause
+          throw fileError(`Failed to write media file ${path}`, cause)
+        }
+      },
     },
     /** `request` from `@opencode/ai/effect`, typed with the input's millisecond `http`. */
     request: <
@@ -354,11 +350,11 @@ const make = (options: ClientOptions = {}) => {
       Tools extends PromiseRequestTools = PromiseRequestTools,
       const Choice extends ToolChoice.Input = ToolChoice.Input,
     >(
-      input: PromiseLLMRequestInput<Model, Tools, Choice>,
-    ): PromiseRequest<LLMRequest<Model>> => ({ ...Text.request(input), http: input.http }),
+      input: PromiseTextRequestInput<Model, Tools, Choice>,
+    ): PromiseRequest<TextRequest<Model>> => ({ ...Text.request(input), http: input.http }),
     generate,
     /**
-     * Run one model call from plain input (no `tools`, never a built `LLMRequest`) and return the text of its answer,
+     * Run one model call from plain input (no `tools`, never a built `TextRequest`) and return the text of its answer,
      * which may be empty. Any stop but `"stop"` rejects with an `AIError` whose `partial` holds what arrived.
      */
     text: <const Model extends LanguageModel>(
@@ -389,32 +385,22 @@ const make = (options: ClientOptions = {}) => {
       start: <const Model extends ImageModel>(input: PromiseRequest<ImageRequestInput<Model>>, options?: RunOptions) =>
         run(Image.start(input), options),
       /** One status read for a job ID. */
-      status: (model: ImageModel, id: string, options?: RunOptions & JobOptions): Promise<ImageStatus> =>
-        run(Image.status(model, id, options), options) as Promise<ImageStatus>,
+      status: (model: ImageModel, id: string, options?: RunOptions & JobOptions): Promise<JobStatus> =>
+        run(Image.status(model, id, options), options) as Promise<JobStatus>,
       /** The finished images; fails while the job is still running. */
       result: (model: ImageModel, id: string, options?: RunOptions & JobOptions) =>
         run(Image.result(model, id, options), options),
       cancel: (model: ImageModel, id: string, options?: RunOptions & JobOptions) =>
         run(Image.cancel(model, id, options), options),
     },
-    decision: {
-      request: <const Model extends DecisionModel, const Questions extends DecisionQuestions>(
-        input: PromiseRequest<DecisionRequestInput<Model, Questions>>,
-      ): PromiseRequest<DecisionRequest<Model, Questions>> => ({ ...Decision.request(input), http: input.http }),
-      generate: <const Model extends DecisionModel, const Questions extends DecisionQuestions>(
-        input: PromiseRequest<DecisionRequestInput<Model, Questions>>,
-        options?: RunOptions,
-      ) => run(Decision.generate(input), options),
-    },
-    embedding: {
-      request: <const Model extends EmbeddingModel>(
-        input: PromiseRequest<EmbeddingRequestInput<Model>>,
-      ): PromiseRequest<EmbeddingRequest<Model>> => ({ ...Embedding.request(input), http: input.http }),
-      generate: <const Model extends EmbeddingModel>(
-        input: PromiseRequest<EmbeddingRequestInput<Model>>,
-        options?: RunOptions,
-      ) => run(Embedding.generate(input), options),
-    },
+    decide: <const Model extends DecisionModel, const Questions extends DecisionQuestions>(
+      input: PromiseRequest<DecisionRequestInput<Model, Questions>>,
+      options?: RunOptions,
+    ) => run(Decision.generate(input), options),
+    embed: <const Model extends EmbeddingModel>(
+      input: PromiseRequest<EmbeddingRequestInput<Model>>,
+      options?: RunOptions,
+    ) => run(Embedding.generate(input), options),
     video: {
       request: <const Model extends VideoModel>(
         input: PromiseRequest<VideoRequestInput<Model>>,
@@ -433,8 +419,8 @@ const make = (options: ClientOptions = {}) => {
       start: <const Model extends VideoModel>(input: PromiseRequest<VideoRequestInput<Model>>, options?: RunOptions) =>
         run(Video.start(input), options),
       /** One status read for a job ID. */
-      status: (model: VideoModel, id: string, options?: RunOptions & JobOptions): Promise<VideoStatus> =>
-        run(Video.status(model, id, options), options) as Promise<VideoStatus>,
+      status: (model: VideoModel, id: string, options?: RunOptions & JobOptions): Promise<JobStatus> =>
+        run(Video.status(model, id, options), options) as Promise<JobStatus>,
       /** The finished videos; fails while the job is still running. */
       result: (model: VideoModel, id: string, options?: RunOptions & JobOptions) =>
         run(Video.result(model, id, options), options),
@@ -472,12 +458,8 @@ const make = (options: ClientOptions = {}) => {
         options?: RunOptions,
       ) => run(Transcription.start(input), options),
       /** One status read for a job ID. */
-      status: (
-        model: TranscriptionModel,
-        id: string,
-        options?: RunOptions & JobOptions,
-      ): Promise<TranscriptionStatus> =>
-        run(Transcription.status(model, id, options), options) as Promise<TranscriptionStatus>,
+      status: (model: TranscriptionModel, id: string, options?: RunOptions & JobOptions): Promise<JobStatus> =>
+        run(Transcription.status(model, id, options), options) as Promise<JobStatus>,
       /** The finished transcript; fails while the job is still running. */
       result: (model: TranscriptionModel, id: string, options?: RunOptions & JobOptions) =>
         run(Transcription.result(model, id, options), options),
@@ -511,7 +493,7 @@ const clientLayer = (options: ClientOptions) => {
 
 const scoped = <Self extends Effect.Effect<unknown, unknown, unknown> | Stream.Stream<unknown, unknown, unknown>>(
   self: Self,
-  middleware: FetchMiddleware | undefined,
+  middleware: HttpMiddleware | undefined,
 ) => (middleware === undefined ? self : withMiddleware(fromFetch(middleware))(self))
 
 const fileError = (message: string, cause: unknown) =>
@@ -539,7 +521,7 @@ export const tool = <
 export const ai: Omit<Client, "dispose" | typeof Symbol.asyncDispose> = /* @__PURE__ */ (() =>
   Struct.omit(make(), ["dispose", Symbol.asyncDispose]))()
 
-export type { FetchMiddleware } from "./fetch-middleware.js"
+export type { HttpMiddleware } from "./fetch-middleware.js"
 export type {
   PromiseExecutableTool as ExecutableTool,
   PromiseTool as Tool,

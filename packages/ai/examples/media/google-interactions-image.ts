@@ -36,7 +36,7 @@ export async function main(fetch?: typeof globalThis.fetch) {
     },
     { poll: { interval: 5_000, timeout: 10 * 60_000 } },
   )
-  const bytes = await ai.bytes(edited.images[0])
+  const bytes = await ai.media.bytes(edited.images[0])
   // #endregion
   return { mediaType: edited.images[0].mediaType, size: bytes.byteLength }
 }

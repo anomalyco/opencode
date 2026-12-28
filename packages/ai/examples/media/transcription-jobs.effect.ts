@@ -8,7 +8,7 @@ import { assemblyai } from "@opencode/ai/providers"
 const model = assemblyai({ baseURL: "https://api.eu.assemblyai.com" }).transcription("universal-3-5-pro")
 
 export const program = Effect.gen(function* () {
-  const audio = yield* ai.file(fileURLToPath(new URL("../assets/hello.mp3", import.meta.url)))
+  const audio = yield* ai.media.file(fileURLToPath(new URL("../assets/hello.mp3", import.meta.url)))
   const job = yield* ai.transcription.start({ model, audio, diarize: true })
   const status = yield* ai.transcription.status(model, job.id)
   if (status.status !== "completed")

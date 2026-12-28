@@ -11,8 +11,8 @@ pub const DEFAULT_HEADERS_TIMEOUT: Duration = Duration::from_secs(300);
 /// Applied to `timeout.chunk` when a request leaves it unset (15 minutes).
 pub const DEFAULT_CHUNK_TIMEOUT: Duration = Duration::from_secs(900);
 
-/// Internal map of lowered provider-native option fields (public requests use typed `ProviderOptions` and `HttpOptions::body`).
-pub type NativeOptions = Map<String, Value>;
+/// Internal map of lowered provider-native option fields (public requests use typed `NativeOptions` and `HttpOptions::body`).
+pub(crate) type NativeMap = Map<String, Value>;
 
 /// Provider-keyed native metadata attached to parts, events, and usage (e.g. `{"openai": {...}}`).
 pub type NativeMetadata = BTreeMap<String, Map<String, Value>>;

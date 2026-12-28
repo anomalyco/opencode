@@ -1437,6 +1437,30 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
+  it.effect("closes open text before flushing tool calls at stream end", () =>
+    Effect.gen(function* () {
+      const body = sseEvents(
+        deltaChunk({ role: "assistant", content: "Checking" }),
+        deltaChunk({
+          tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "lookup", arguments: "{}" } }],
+        }),
+        deltaChunk({}, "tool_calls"),
+      )
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
+
+      expect(response.events.map((event) => event.type)).toEqual([
+        "text-start",
+        "text-delta",
+        "tool-input-start",
+        "tool-input-delta",
+        "text-end",
+        "tool-input-end",
+        "tool-call",
+        "finish",
+      ])
+    }),
+  )
+
   it.effect("finishes at the done sentinel without waiting for response EOF", () =>
     Effect.gen(function* () {
       const stream = new ReadableStream<Uint8Array>({

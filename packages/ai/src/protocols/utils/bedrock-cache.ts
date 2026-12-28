@@ -1,4 +1,4 @@
-import type { CacheTTL, CacheHint, LLMRequest } from "../../schema/index.js"
+import type { CacheTTL, CacheHint, TextRequest } from "../../schema/index.js"
 import { MAX_BREAKPOINTS, newBreakpoints, take } from "./cache.js"
 
 // Bedrock cache markers are positional: emit a `cachePoint` block immediately
@@ -21,7 +21,7 @@ const CLAUDE_5M = [
 // Callers share the four-breakpoint budget across system, messages, and tools.
 export const BEDROCK_BREAKPOINT_CAP = MAX_BREAKPOINTS
 
-export const breakpoints = (model: LLMRequest["model"]) => {
+export const breakpoints = (model: TextRequest["model"]) => {
   // Substring matching also handles regional prefixes and model-bearing ARNs.
   const short = CLAUDE_5M.some((id) => model.id.includes(id))
   const cache = model.capabilities?.cache

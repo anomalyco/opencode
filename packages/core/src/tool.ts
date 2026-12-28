@@ -25,7 +25,7 @@ export type {
   Result,
 } from "@opencode/schema/tool"
 
-import { ToolDefinition, type ToolCall } from "@opencode/ai/effect"
+import { ToolDefinition, type ToolCallEvent } from "@opencode/ai/effect"
 import { CodeMode } from "@opencode/codemode"
 import { RegistrationError, Tool } from "@opencode/schema/tool"
 import { Identifier } from "@opencode/schema/identifier"
@@ -103,7 +103,7 @@ export interface SnapshotOptions {
   readonly mode?: CodeModeTool.Mode
   /** The session's Location and file services, which full Code Mode's `Bun` global acts through. */
   readonly services?: Context.Context<CodeModeTool.Services>
-  /** What `opencode://` fetch sends requests through; see the `opencode_api` flag. */
+  /** What `opencode://` fetch sends requests through; gated by the `opencode_api` permission. */
   readonly api?: Context.Context<CodeModeTool.Api>
   /** What runs Code Mode's agent() and llm() with `mode.agents`. */
   readonly agents?: CodeModeAgents.Interface
@@ -165,7 +165,7 @@ export interface Snapshot {
     readonly sessionID: SessionSchema.ID
     readonly agent: Agent.ID
     readonly messageID: SessionMessage.ID
-    readonly call: ToolCall
+    readonly call: ToolCallEvent
     readonly progress?: (update: Tool.Metadata) => Effect.Effect<void>
     /** Completes when the user asks the call to stop; see `Tool.Context.cancel`. */
     readonly cancel?: Effect.Effect<void>

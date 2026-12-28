@@ -55,14 +55,17 @@ fn encode_frame(headers: &[(&str, &str)], payload: &[u8]) -> Vec<u8> {
     frame.extend_from_slice(&message_crc.to_be_bytes());
     frame
 }
+use opencode_ai::error::TimeoutScope;
+use opencode_ai::provider::ModelDefinition;
+use opencode_ai::schema::options::{CacheTarget, ExplicitCacheCapability};
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, CacheHint, CachePolicy,
-    CachePolicyObject, CacheTarget, Capabilities, Client, ExplicitCacheCapability, FinishDetails,
-    FinishReason, HttpOptions, MediaAsset, MediaPart, Message, ModelDefinition, NativeMetadata,
-    ProviderProblem, ReasoningEffort, ReasoningPart, Request, StreamEvent, SystemPart, TextPart,
-    Timeout, TimeoutConfig, TimeoutScope, ToolCallPart, ToolChoice, ToolDefinition,
-    ToolResultContentPart, ToolResultPart, ToolResultValue, UserContentPart,
+    CachePolicyObject, Capabilities, Client, FinishDetails, FinishReason, HttpOptions, MediaAsset,
+    MediaPart, Message, NativeMetadata, ProviderProblem, ReasoningEffort, ReasoningPart,
+    StreamEvent, SystemPart, TextPart, TextRequest, Timeout, TimeoutConfig, ToolCallPart,
+    ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultPart, ToolResultValue,
+    UserContentPart,
 };
 use opencode_ai_replay::{CassetteTransport, RedactOptions, ReplayOptions};
 use serde_json::{Map, Value, json};
@@ -252,7 +255,7 @@ async fn replays_bedrock_converse_streams_text() {
     );
     let res = client
         .generate(
-            Request::prompt(recorded_sigv4_model(), "Say hello.")
+            TextRequest::prompt(recorded_sigv4_model(), "Say hello.")
                 .system("Reply with the single word 'Hello'.")
                 .cache(CachePolicy::None)
                 .max_tokens(16)
@@ -278,7 +281,7 @@ async fn replays_bedrock_converse_streams_a_tool_call() {
     );
     let res = client
         .generate(
-            Request::prompt(
+            TextRequest::prompt(
                 recorded_sigv4_model(),
                 "Call get_weather with city exactly Paris.",
             )
@@ -315,7 +318,7 @@ async fn replays_bedrock_converse_drives_a_tool_loop() {
 
     let step1 = client
         .generate(
-            Request::prompt(model.clone(), "What is the weather in Paris?")
+            TextRequest::prompt(model.clone(), "What is the weather in Paris?")
                 .system(system)
                 .tools([weather_tool()])
                 .cache(CachePolicy::None)
@@ -332,7 +335,7 @@ async fn replays_bedrock_converse_drives_a_tool_loop() {
 
     let step2 = client
         .generate(
-            Request::messages(
+            TextRequest::messages(
                 model,
                 vec![
                     Message::user("What is the weather in Paris?"),
@@ -365,7 +368,7 @@ async fn replays_bedrock_converse_continues_after_parallel_tool_results() {
     );
     let res = client
         .generate(
-            Request::messages(
+            TextRequest::messages(
                 recorded_sigv4_model(),
                 vec![
                     Message::user("Compare the weather in Paris and London."),
@@ -421,7 +424,7 @@ async fn replays_bedrock_converse_cache_writes_then_reads_cachepoint() {
     let model = bearer_model("us.anthropic.claude-haiku-4-5-20251001-v1:0");
     let mut sys = SystemPart::new(LARGE_CACHEABLE_SYSTEM_SENTENCE.repeat(250));
     sys.cache = Some(CacheHint::ephemeral());
-    let req = Request::prompt(model, "Say hi.")
+    let req = TextRequest::prompt(model, "Say hi.")
         .system_parts([sys])
         .cache(CachePolicy::None)
         .max_tokens(16)
@@ -477,7 +480,7 @@ async fn replays_bedrock_converse_options_claude_effort_adaptive_thinking_tier_m
 
     let res = client
         .generate(
-            Request::prompt(
+            TextRequest::prompt(
                 model,
                 "How many primes are below 60? Reply with the number only.",
             )
@@ -515,7 +518,7 @@ async fn replays_bedrock_converse_options_gpt_oss_reasoning_effort_priority_tier
 
     let res = client
         .generate(
-            Request::prompt(model, "What is 17*23? Reply with the number only.")
+            TextRequest::prompt(model, "What is 17*23? Reply with the number only.")
                 .cache(CachePolicy::None)
                 .max_tokens(1_000),
         )
@@ -543,7 +546,7 @@ async fn replays_bedrock_converse_options_nova_2_reasoning_effort() {
 
     let res = client
         .generate(
-            Request::prompt(model, "What is 17*23? Reply with the number only.")
+            TextRequest::prompt(model, "What is 17*23? Reply with the number only.")
                 .cache(CachePolicy::None)
                 .max_tokens(1_000),
         )
@@ -581,7 +584,7 @@ async fn replays_bedrock_converse_options_claude_json_schema() {
 
     let res = client
         .generate(
-            Request::prompt(model, "What is 17*23?")
+            TextRequest::prompt(model, "What is 17*23?")
                 .cache(CachePolicy::None)
                 .max_tokens(200),
         )
@@ -601,7 +604,7 @@ async fn replays_bedrock_converse_thinking_binding_default_no_thinking_configure
     );
     let res = client
         .generate(
-            Request::prompt(
+            TextRequest::prompt(
                 bearer_model("global.anthropic.claude-opus-5-5"),
                 "Say hello.",
             )
@@ -652,7 +655,7 @@ async fn replays_bedrock_converse_thinking_binding_after_system_prompt_change() 
     let question = "How many positive integers below 5000 have exactly 12 positive divisors? Reply with the number only.";
     let turn1 = client
         .generate(
-            Request::prompt(make_model(None), question)
+            TextRequest::prompt(make_model(None), question)
                 .system("You are a concise assistant.")
                 .cache(CachePolicy::None)
                 .max_tokens(12_000),
@@ -676,7 +679,7 @@ async fn replays_bedrock_converse_thinking_binding_after_system_prompt_change() 
     // Turn 2: changed system prompt succeeds thanks to default `drop_block`.
     let turn2 = client
         .generate(
-            Request::messages(make_model(None), history.clone())
+            TextRequest::messages(make_model(None), history.clone())
                 .system("You are a concise assistant. Today is Monday.")
                 .cache(CachePolicy::None)
                 .max_tokens(12_000),
@@ -689,7 +692,7 @@ async fn replays_bedrock_converse_thinking_binding_after_system_prompt_change() 
     // Turn 3: overriding block_binding to `error` is rejected by Bedrock with 400.
     let rejected = client
         .generate(
-            Request::messages(make_model(Some("error")), history)
+            TextRequest::messages(make_model(Some("error")), history)
                 .system("You are a concise assistant. Today is Monday.")
                 .cache(CachePolicy::None)
                 .max_tokens(12_000),
@@ -712,7 +715,7 @@ async fn replays_pdf_bedrock_user_input_and_tool_result() {
     let model = bearer_model("us.anthropic.claude-haiku-4-5-20251001-v1:0");
     let res = client
         .generate(
-            Request::prompt_parts(
+            TextRequest::prompt_parts(
                 model.clone(),
                 vec![
                     UserContentPart::Media(
@@ -748,7 +751,7 @@ async fn replays_pdf_bedrock_user_input_and_tool_result() {
     let read_pdf = ToolDefinition::new("read_pdf", "Read the attached PDF.", read_pdf_schema);
     let res = client
         .generate(
-            Request::messages(
+            TextRequest::messages(
                 model,
                 vec![
                     Message::user("Return only the verification code from the PDF."),
@@ -811,7 +814,7 @@ fn lowers_system_inference_config_top_k_and_wrapped_system_updates() {
 
     let mut sys_cached = SystemPart::new("Keep this");
     sys_cached.cache = Some(CacheHint::ephemeral());
-    let req = Request::messages(
+    let req = TextRequest::messages(
         model,
         vec![
             Message::user("First"),
@@ -879,7 +882,7 @@ fn lowers_tools_choice_blank_descriptions_sanitized_names_and_empty_input_keys()
         " ": "preserve whitespace key"
     });
     let call = ToolCallPart::new("call_1", long_name.clone(), original_input.clone());
-    let req = Request::messages(
+    let req = TextRequest::messages(
         model,
         vec![
             Message::user("Go"),
@@ -934,8 +937,8 @@ fn lowers_tools_choice_blank_descriptions_sanitized_names_and_empty_input_keys()
 fn maps_effort_per_model_family_fits_thinking_budget_and_omits_nova2_high_max_tokens() {
     let client = compile_client();
     let fields = |id: &str, opts: BedrockConverseOptions, max_tokens: u64| {
-        let req = Request::prompt(test_model(id), "Hi")
-            .provider_options(opts)
+        let req = TextRequest::prompt(test_model(id), "Hi")
+            .native(opts)
             .max_tokens(max_tokens)
             .cache(CachePolicy::None);
         client.compile_request(&req).unwrap().body
@@ -1017,8 +1020,8 @@ fn maps_effort_per_model_family_fits_thinking_budget_and_omits_nova2_high_max_to
     // Guardrail + serviceTier + http.body field-by-field overlay
     let mut meta = BTreeMap::new();
     meta.insert("env".into(), "test".into());
-    let req = Request::prompt(test_model("us.anthropic.claude-sonnet-4-6"), "Hi")
-        .provider_options(
+    let req = TextRequest::prompt(test_model("us.anthropic.claude-sonnet-4-6"), "Hi")
+        .native(
             BedrockConverseOptions::new()
                 .effort(ReasoningEffort::Low)
                 .service_tier("priority")
@@ -1067,7 +1070,7 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
         "global.anthropic.claude-sonnet-5-6",
         "anthropic.claude-opus-6",
     ] {
-        let req = Request::prompt(test_model(id), "Hi").cache(CachePolicy::None);
+        let req = TextRequest::prompt(test_model(id), "Hi").cache(CachePolicy::None);
         let body = client.compile_request(&req).unwrap().body;
         assert_eq!(
             body["additionalModelRequestFields"],
@@ -1086,7 +1089,7 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
         "us.anthropic.claude-haiku-4-5-20251001-v1:0",
         "us.amazon.nova-2-lite-v1:0",
     ] {
-        let req = Request::prompt(test_model(id), "Hi").cache(CachePolicy::None);
+        let req = TextRequest::prompt(test_model(id), "Hi").cache(CachePolicy::None);
         let body = client.compile_request(&req).unwrap().body;
         assert!(
             body.get("additionalModelRequestFields").is_none(),
@@ -1095,8 +1098,8 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
     }
 
     // Disabled thinking via options or http.body is not bound
-    let req_disabled = Request::prompt(test_model("global.anthropic.claude-fable-5-1"), "Hi")
-        .provider_options(BedrockConverseOptions::new().thinking(BedrockThinking::disabled()))
+    let req_disabled = TextRequest::prompt(test_model("global.anthropic.claude-fable-5-1"), "Hi")
+        .native(BedrockConverseOptions::new().thinking(BedrockThinking::disabled()))
         .cache(CachePolicy::None);
     assert_eq!(
         client.compile_request(&req_disabled).unwrap().body["additionalModelRequestFields"],
@@ -1107,7 +1110,7 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
         "additionalModelRequestFields": { "thinking": { "type": "disabled" } }
     }))
     .unwrap();
-    let req_body_disabled = Request::prompt(
+    let req_body_disabled = TextRequest::prompt(
         test_model_with(
             "global.anthropic.claude-fable-5-1",
             ModelDefinition::default().http(HttpOptions::default().body(disabled_overlay)),
@@ -1131,7 +1134,7 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
     );
     assert_eq!(
         client
-            .compile_request(&Request::prompt(arn_enabled, "Hi").cache(CachePolicy::None))
+            .compile_request(&TextRequest::prompt(arn_enabled, "Hi").cache(CachePolicy::None))
             .unwrap()
             .body["additionalModelRequestFields"],
         json!({
@@ -1148,7 +1151,7 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
     );
     assert!(
         client
-            .compile_request(&Request::prompt(claude_disabled, "Hi").cache(CachePolicy::None))
+            .compile_request(&TextRequest::prompt(claude_disabled, "Hi").cache(CachePolicy::None))
             .unwrap()
             .body
             .get("additionalModelRequestFields")
@@ -1158,8 +1161,8 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
     // thinking-display-titles-2026-12-01 is emitted only when display is "titles"
     let titles_56 = client
         .compile_request(
-            &Request::prompt(test_model("global.anthropic.claude-opus-5-6"), "Hi")
-                .provider_options(
+            &TextRequest::prompt(test_model("global.anthropic.claude-opus-5-6"), "Hi")
+                .native(
                     BedrockConverseOptions::new()
                         .thinking(BedrockThinking::adaptive_display("titles")),
                 )
@@ -1176,8 +1179,8 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
     );
     let titles_48 = client
         .compile_request(
-            &Request::prompt(test_model("global.anthropic.claude-opus-4-8"), "Hi")
-                .provider_options(
+            &TextRequest::prompt(test_model("global.anthropic.claude-opus-4-8"), "Hi")
+                .native(
                     BedrockConverseOptions::new()
                         .thinking(BedrockThinking::adaptive_display("titles")),
                 )
@@ -1196,8 +1199,8 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
     // thinking-display-updates-2026-08-18 is emitted only when display is "updates"
     let updates_56 = client
         .compile_request(
-            &Request::prompt(test_model("global.anthropic.claude-opus-5-6"), "Hi")
-                .provider_options(
+            &TextRequest::prompt(test_model("global.anthropic.claude-opus-5-6"), "Hi")
+                .native(
                     BedrockConverseOptions::new()
                         .thinking(BedrockThinking::adaptive_display("updates")),
                 )
@@ -1214,8 +1217,8 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
     );
     let updates_48 = client
         .compile_request(
-            &Request::prompt(test_model("global.anthropic.claude-opus-4-8"), "Hi")
-                .provider_options(
+            &TextRequest::prompt(test_model("global.anthropic.claude-opus-4-8"), "Hi")
+                .native(
                     BedrockConverseOptions::new()
                         .thinking(BedrockThinking::adaptive_display("updates")),
                 )
@@ -1247,7 +1250,7 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
     ] {
         let body = client
             .compile_request(
-                &Request::prompt(test_model(id), "Question")
+                &TextRequest::prompt(test_model(id), "Question")
                     .system("System")
                     .tools([weather_tool()])
                     .cache(CachePolicy::Custom(CachePolicyObject {
@@ -1266,7 +1269,7 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
     // Legacy 5m Claude models drop "1h" ttl while keeping cachePoint
     let legacy_5m = client
         .compile_request(
-            &Request::prompt(
+            &TextRequest::prompt(
                 test_model("us.anthropic.claude-3-7-sonnet-20250219-v1:0"),
                 "Question",
             )
@@ -1285,7 +1288,7 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
     // Modern Claude 4.5+ preserves "1h" ttl
     let modern = client
         .compile_request(
-            &Request::prompt(
+            &TextRequest::prompt(
                 test_model("anthropic.claude-sonnet-4-5-20250929-v1:0"),
                 "Question",
             )
@@ -1324,7 +1327,7 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
     assert!(
         serde_json::to_string(
             &client
-                .compile_request(&Request::prompt(arn_anthropic, "Q").system("S"))
+                .compile_request(&TextRequest::prompt(arn_anthropic, "Q").system("S"))
                 .unwrap()
                 .body
         )
@@ -1344,7 +1347,7 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
     assert!(
         !serde_json::to_string(
             &client
-                .compile_request(&Request::prompt(arn_qwen, "Q").system("S"))
+                .compile_request(&TextRequest::prompt(arn_qwen, "Q").system("S"))
                 .unwrap()
                 .body
         )
@@ -1367,7 +1370,7 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
     tool.cache = Some(CacheHint::ephemeral());
     let capped = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 test_model("anthropic.claude-sonnet-4-5-20250929-v1:0"),
                 vec![Message::user_parts([
                     UserContentPart::Text(t1),
@@ -1396,7 +1399,7 @@ fn sends_voxtral_audio_in_user_messages_and_after_parallel_tool_results() {
         mime: mime.into(),
         filename: None,
     };
-    let request = Request::messages(
+    let request = TextRequest::messages(
         test_model("mistral.voxtral-small-24b-2507"),
         [
             Message::user_parts([
@@ -1451,7 +1454,7 @@ fn sends_voxtral_audio_in_user_messages_and_after_parallel_tool_results() {
 #[test]
 fn sends_inline_and_s3_video_and_places_tool_videos_after_parallel_results() {
     let uri = "s3://example-bucket/clip.mov";
-    let request = Request::messages(
+    let request = TextRequest::messages(
         test_model("us.amazon.nova-pro-v1:0"),
         [
             Message::user_parts([
@@ -1520,7 +1523,7 @@ fn lowers_media_documents_hoists_tool_images_and_rejects_invalid_media() {
     let client = compile_client();
 
     // Document sanitization, collision suffixes, and filename annotation
-    let req = Request::prompt_parts(
+    let req = TextRequest::prompt_parts(
         test_model("us.anthropic.claude-sonnet-4-6"),
         vec![
             UserContentPart::Media(
@@ -1577,7 +1580,7 @@ fn lowers_media_documents_hoists_tool_images_and_rejects_invalid_media() {
 
     let hoisted = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 test_model("openai.gpt-oss-120b-1:0"),
                 tool_img_messages.clone(),
             )
@@ -1597,7 +1600,7 @@ fn lowers_media_documents_hoists_tool_images_and_rejects_invalid_media() {
     // Claude keeps tool-result images inline
     let inline = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 test_model("us.anthropic.claude-sonnet-4-6"),
                 tool_img_messages,
             )
@@ -1625,7 +1628,7 @@ fn lowers_media_documents_hoists_tool_images_and_rejects_invalid_media() {
     ] {
         let err = client
             .compile_request(
-                &Request::prompt_parts(
+                &TextRequest::prompt_parts(
                     test_model("us.anthropic.claude-sonnet-4-6"),
                     vec![UserContentPart::Media(MediaPart::new(asset))],
                 )
@@ -1669,7 +1672,8 @@ fn normalizes_mistral_tool_call_ids_and_preserves_non_mistral_ids() {
         let model = test_model(model_id);
         let first_body = client
             .compile_request(
-                &Request::messages(model.clone(), make_history(&["a"])).cache(CachePolicy::None),
+                &TextRequest::messages(model.clone(), make_history(&["a"]))
+                    .cache(CachePolicy::None),
             )
             .unwrap()
             .body;
@@ -1689,7 +1693,9 @@ fn normalizes_mistral_tool_call_ids_and_preserves_non_mistral_ids() {
             reserved.as_str(),
         ];
         let body = client
-            .compile_request(&Request::messages(model, make_history(&ids)).cache(CachePolicy::None))
+            .compile_request(
+                &TextRequest::messages(model, make_history(&ids)).cache(CachePolicy::None),
+            )
             .unwrap()
             .body;
         let call_ids: Vec<&str> = body["messages"][1]["content"]
@@ -1722,7 +1728,7 @@ fn normalizes_mistral_tool_call_ids_and_preserves_non_mistral_ids() {
     let ids = ["a", "tooluse_abcdefghi111111111", "Ab12Cd34E"];
     let body = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 test_model("global.anthropic.claude-haiku-4-5-20251001-v1:0"),
                 make_history(&ids),
             )
@@ -1745,7 +1751,7 @@ fn drops_unsigned_and_foreign_reasoning_and_inserts_missing_tool_result() {
     let model = test_model("us.anthropic.claude-sonnet-4-6");
 
     // Unsigned reasoning dropped -> assistant omitted -> adjacent users merge
-    let req = Request::messages(
+    let req = TextRequest::messages(
         model.clone(),
         vec![
             Message::user("Think"),
@@ -1794,7 +1800,7 @@ fn drops_unsigned_and_foreign_reasoning_and_inserts_missing_tool_result() {
         m
     });
 
-    let req2 = Request::messages(
+    let req2 = TextRequest::messages(
         model,
         vec![Message::assistant(AssistantMessage::new(vec![
             AssistantContentPart::Reasoning(ReasoningPart {
@@ -1879,7 +1885,7 @@ async fn decodes_stream_events_raw_padding_split_chunks_reasoning_and_tool_error
     ]);
     let client = static_bytes_client(bytes, Some(1));
     let mut stream = client
-        .stream(Request::prompt(model.clone(), "Hi").include_raw(true))
+        .stream(TextRequest::prompt(model.clone(), "Hi").include_raw(true))
         .await
         .unwrap();
     let mut raw_events = Vec::new();
@@ -1942,7 +1948,7 @@ async fn decodes_stream_events_raw_padding_split_chunks_reasoning_and_tool_error
         ("messageStop", json!({ "stopReason": "end_turn" })),
     ]);
     let res = static_bytes_client(reasoning_bytes, None)
-        .generate(Request::prompt(model.clone(), "Think"))
+        .generate(TextRequest::prompt(model.clone(), "Think"))
         .await
         .unwrap();
     assert_eq!(res.message.content.len(), 3);
@@ -1988,7 +1994,7 @@ async fn decodes_stream_events_raw_padding_split_chunks_reasoning_and_tool_error
         ("messageStop", json!({ "stopReason": "end_turn" })),
     ]);
     let mut s = static_bytes_client(bad_tool_bytes, None)
-        .stream(Request::prompt(model, "Go"))
+        .stream(TextRequest::prompt(model, "Go"))
         .await
         .unwrap();
     let mut evs = Vec::new();
@@ -2047,7 +2053,7 @@ async fn holds_completed_tool_calls_until_next_block_or_safe_stop_reason() {
             ),
         ]);
         let mut s = static_bytes_client(bytes, None)
-            .stream(Request::prompt(model.clone(), "List files"))
+            .stream(TextRequest::prompt(model.clone(), "List files"))
             .await
             .unwrap();
         let mut evs = Vec::new();
@@ -2092,7 +2098,7 @@ async fn holds_completed_tool_calls_until_next_block_or_safe_stop_reason() {
     };
 
     let mut s_ok = static_bytes_client(parallel_bytes("tool_use"), None)
-        .stream(Request::prompt(model.clone(), "Weather"))
+        .stream(TextRequest::prompt(model.clone(), "Weather"))
         .await
         .unwrap();
     let mut ok_tags = Vec::new();
@@ -2116,7 +2122,7 @@ async fn holds_completed_tool_calls_until_next_block_or_safe_stop_reason() {
 
     for stop_reason in ["content_filtered", "max_tokens"] {
         let mut s_cut = static_bytes_client(parallel_bytes(stop_reason), None)
-            .stream(Request::prompt(model.clone(), "Weather"))
+            .stream(TextRequest::prompt(model.clone(), "Weather"))
             .await
             .unwrap();
         let mut cut_tags = Vec::new();
@@ -2158,7 +2164,7 @@ async fn holds_completed_tool_calls_until_next_block_or_safe_stop_reason() {
         ("messageStop", json!({ "stopReason": "end_turn" })),
     ]);
     let mut s_txt = static_bytes_client(text_after_tool, None)
-        .stream(Request::prompt(model, "Lookup"))
+        .stream(TextRequest::prompt(model, "Lookup"))
         .await
         .unwrap();
     let mut txt_evs = Vec::new();
@@ -2194,7 +2200,7 @@ async fn classifies_bedrock_stream_exceptions_errors_and_incomplete_streams() {
         json!({ "usage": { "inputTokens": 5, "outputTokens": 2, "totalTokens": 7 } }),
     )]);
     let err = static_bytes_client(meta_only, None)
-        .generate(Request::prompt(model.clone(), "Hi"))
+        .generate(TextRequest::prompt(model.clone(), "Hi"))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -2217,7 +2223,7 @@ async fn classifies_bedrock_stream_exceptions_errors_and_incomplete_streams() {
         json!({ "stopReason": "malformed_model_output" }),
     )]);
     let err = static_bytes_client(malformed_stop, None)
-        .generate(Request::prompt(model.clone(), "Hi"))
+        .generate(TextRequest::prompt(model.clone(), "Hi"))
         .await
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
@@ -2228,7 +2234,7 @@ async fn classifies_bedrock_stream_exceptions_errors_and_incomplete_streams() {
         json!({ "contentBlockIndex": 0, "delta": { "reasoningContent": { "redactedContent": "!!!bad!!!" } } }),
     )]);
     let err = static_bytes_client(bad_b64, None)
-        .generate(Request::prompt(model.clone(), "Hi"))
+        .generate(TextRequest::prompt(model.clone(), "Hi"))
         .await
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
@@ -2236,7 +2242,7 @@ async fn classifies_bedrock_stream_exceptions_errors_and_incomplete_streams() {
     // 4. throttlingException -> RateLimit
     let throttle = exception_frame("throttlingException", json!({ "message": "Rate exceeded" }));
     let err = static_bytes_client(throttle, None)
-        .generate(Request::prompt(model.clone(), "Hi"))
+        .generate(TextRequest::prompt(model.clone(), "Hi"))
         .await
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::RateLimit { .. }));
@@ -2248,7 +2254,7 @@ async fn classifies_bedrock_stream_exceptions_errors_and_incomplete_streams() {
         json!({ "message": "Input is too long for requested model." }),
     );
     let err = static_bytes_client(overflow, None)
-        .generate(Request::prompt(model.clone(), "Hi"))
+        .generate(TextRequest::prompt(model.clone(), "Hi"))
         .await
         .unwrap_err();
     assert!(err.is_context_overflow());
@@ -2259,7 +2265,7 @@ async fn classifies_bedrock_stream_exceptions_errors_and_incomplete_streams() {
         json!({ "originalMessage": "Upstream overloaded", "originalStatusCode": 503 }),
     );
     let err = static_bytes_client(model_stream_err, None)
-        .generate(Request::prompt(model.clone(), "Hi"))
+        .generate(TextRequest::prompt(model.clone(), "Hi"))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -2278,7 +2284,7 @@ async fn classifies_bedrock_stream_exceptions_errors_and_incomplete_streams() {
         json!({ "message": "Boom after stop" }),
     ));
     let err = static_bytes_client(after_stop, None)
-        .generate(Request::prompt(model.clone(), "Hi"))
+        .generate(TextRequest::prompt(model.clone(), "Hi"))
         .await
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::Provider { .. }));
@@ -2286,7 +2292,7 @@ async fn classifies_bedrock_stream_exceptions_errors_and_incomplete_streams() {
     // 8. Unmodeled AWS event-stream error frame
     let unmodeled = error_frame("BadStream", "Stream failed");
     let err = static_bytes_client(unmodeled, None)
-        .generate(Request::prompt(model, "Hi"))
+        .generate(TextRequest::prompt(model, "Hi"))
         .await
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
@@ -2328,11 +2334,11 @@ async fn signs_bedrock_and_mantle_rotates_credentials_and_validates_auth_modes()
     let model = provider.model("us.amazon.nova-micro-v1:0");
 
     client
-        .generate(Request::prompt(model.clone(), "One"))
+        .generate(TextRequest::prompt(model.clone(), "One"))
         .await
         .unwrap();
     client
-        .generate(Request::prompt(model, "Two"))
+        .generate(TextRequest::prompt(model, "Two"))
         .await
         .unwrap();
 
@@ -2357,7 +2363,7 @@ async fn signs_bedrock_and_mantle_rotates_credentials_and_validates_auth_modes()
         .unwrap()
         .model("us.amazon.nova-micro-v1:0");
     let err = compile_client()
-        .compile_request(&Request::prompt(missing_profile, "Hi"))
+        .compile_request(&TextRequest::prompt(missing_profile, "Hi"))
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::Authentication));
 
@@ -2376,7 +2382,7 @@ async fn signs_bedrock_and_mantle_rotates_credentials_and_validates_auth_modes()
         .unwrap();
     assert_eq!(mantle_chat.metadata_key(), "mantle");
     let compiled = compile_client()
-        .compile_request(&Request::prompt(mantle_chat, "Hi"))
+        .compile_request(&TextRequest::prompt(mantle_chat, "Hi"))
         .unwrap();
     assert_eq!(
         compiled.http_request.url,
@@ -2398,7 +2404,7 @@ async fn signs_bedrock_and_mantle_rotates_credentials_and_validates_auth_modes()
         .unwrap()
         .chat("openai.gpt-oss-safeguard-20b");
     let compiled_bearer = compile_client()
-        .compile_request(&Request::prompt(mantle_bearer, "Hi"))
+        .compile_request(&TextRequest::prompt(mantle_bearer, "Hi"))
         .unwrap();
     assert_eq!(
         compiled_bearer.http_request.url,
@@ -2430,7 +2436,7 @@ async fn enforces_bedrock_chunk_timeout_deterministically() {
         .transport(Arc::new(HangingChunkTransport))
         .build()
         .unwrap();
-    let req = Request::prompt(test_model("us.amazon.nova-micro-v1:0"), "Hi").http(
+    let req = TextRequest::prompt(test_model("us.amazon.nova-micro-v1:0"), "Hi").http(
         HttpOptions::default().timeout(TimeoutConfig {
             chunk: Some(Timeout::Duration(Duration::from_millis(1))),
             ..TimeoutConfig::default()
@@ -2492,10 +2498,10 @@ async fn replays_bedrock_mantle_messages_signed_thinking_tool_loop_and_native_sy
     let model = mantle_messages_model("anthropic.claude-opus-4-8");
     let prompt = "First calculate 37 * 43. Then call get_weather for Paris. After receiving the tool result, state both the product and the weather.";
 
-    let initial = Request::prompt(model.clone(), prompt)
+    let initial = TextRequest::prompt(model.clone(), prompt)
         .system("You are a concise assistant.")
         .tools([paris_weather_tool()])
-        .provider_options(
+        .native(
             opencode_ai::providers::anthropic::AnthropicOptions::new()
                 .thinking(
                     opencode_ai::providers::anthropic::AnthropicThinking::adaptive()
@@ -2526,10 +2532,10 @@ async fn replays_bedrock_mantle_messages_signed_thinking_tool_loop_and_native_sy
     }
     follow_up_msgs.push(Message::system("Reply in French in one short sentence."));
 
-    let follow_up = Request::messages(model, follow_up_msgs)
+    let follow_up = TextRequest::messages(model, follow_up_msgs)
         .system("You are a concise assistant.")
         .tools([paris_weather_tool()])
-        .provider_options(
+        .native(
             opencode_ai::providers::anthropic::AnthropicOptions::new()
                 .thinking(
                     opencode_ai::providers::anthropic::AnthropicThinking::adaptive()
@@ -2551,14 +2557,14 @@ async fn replays_bedrock_mantle_messages_haiku_4_5_wrapped_system_update_with_bu
     let (client, transport) = mantle_messages_replay(
         "bedrock-mantle-messages/lowers-system-updates-to-wrapped-user-text-on-haiku-4-5-with-budget-thinking",
     );
-    let req = Request::messages(
+    let req = TextRequest::messages(
         mantle_messages_model("anthropic.claude-haiku-4-5"),
         vec![
             Message::user("What is 19 multiplied by 23?"),
             Message::system("Reply with only the integer."),
         ],
     )
-    .provider_options(
+    .native(
         opencode_ai::providers::anthropic::AnthropicOptions::new()
             .thinking(opencode_ai::providers::anthropic::AnthropicThinking::enabled(1024)),
     )
@@ -2591,8 +2597,8 @@ async fn replays_bedrock_mantle_messages_opus_5_5_effort_updates_and_thinking_bi
     );
     let model = mantle_messages_model("anthropic.claude-opus-5-5");
     let first_prompt = "Compute 37 * 43 step by step, then reply with only the integer.";
-    let first_req = Request::prompt(model.clone(), first_prompt)
-        .provider_options(
+    let first_req = TextRequest::prompt(model.clone(), first_prompt)
+        .native(
             opencode_ai::providers::anthropic::AnthropicOptions::new()
                 .thinking(
                     opencode_ai::providers::anthropic::AnthropicThinking::adaptive()
@@ -2617,7 +2623,7 @@ async fn replays_bedrock_mantle_messages_opus_5_5_effort_updates_and_thinking_bi
     assert!(!first.message.reasoning().is_empty());
     assert!(first.message.text().replace(',', "").contains("1591"));
 
-    let second_req = Request::messages(
+    let second_req = TextRequest::messages(
         model,
         vec![
             Message::user(first_prompt),
@@ -2626,7 +2632,7 @@ async fn replays_bedrock_mantle_messages_opus_5_5_effort_updates_and_thinking_bi
             Message::user("Add 9 to that result. Reply with only the integer."),
         ],
     )
-    .provider_options(
+    .native(
         opencode_ai::providers::anthropic::AnthropicOptions::new()
             .thinking(
                 opencode_ai::providers::anthropic::AnthropicThinking::adaptive()
@@ -2663,7 +2669,7 @@ async fn replays_bedrock_mantle_messages_strips_unsupported_effort_updates_on_op
     let (client, transport) = mantle_messages_replay(
         "bedrock-mantle-messages/strips-unsupported-mid-conversation-effort-updates-on-opus-5-0",
     );
-    let req = Request::messages(
+    let req = TextRequest::messages(
         mantle_messages_model("anthropic.claude-opus-5"),
         vec![
             Message::user("What is 12 + 30?"),
@@ -2672,7 +2678,7 @@ async fn replays_bedrock_mantle_messages_strips_unsupported_effort_updates_on_op
             Message::user("Add 8 to that result. Reply with only the integer."),
         ],
     )
-    .provider_options(
+    .native(
         opencode_ai::providers::anthropic::AnthropicOptions::new()
             .thinking(
                 opencode_ai::providers::anthropic::AnthropicThinking::adaptive()
@@ -2717,7 +2723,7 @@ fn mantle_messages_signs_with_mantle_service_applies_top_p_cache_and_provider_ap
 
     let compiled = client
         .compile_request(
-            &Request::prompt(model, "Hello")
+            &TextRequest::prompt(model, "Hello")
                 .system("You are concise.")
                 .cache(CachePolicy::Auto),
         )
@@ -2743,7 +2749,7 @@ fn mantle_messages_signs_with_mantle_service_applies_top_p_cache_and_provider_ap
         .unwrap()
         .api_key("provider-level-bearer");
     let compiled_key = client
-        .compile_request(&Request::prompt(
+        .compile_request(&TextRequest::prompt(
             keyed.model("us.amazon.nova-micro-v1:0"),
             "Hi",
         ))
@@ -2776,7 +2782,7 @@ async fn replays_bedrock_mantle_responses_streams_text() {
 
     let res = client
         .generate(
-            Request::prompt(model, "Reply with exactly: hello")
+            TextRequest::prompt(model, "Reply with exactly: hello")
                 .max_tokens(256)
                 .temperature(0.0),
         )

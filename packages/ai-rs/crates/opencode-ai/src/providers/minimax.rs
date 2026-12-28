@@ -13,7 +13,7 @@ use crate::protocols::{anthropic_messages, open_responses, openai_chat};
 use crate::provider::{AuthSource, Provider};
 use crate::schema::events::EventStream;
 use crate::schema::options::{Capabilities, Compatibility, ExplicitCacheCapability};
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::transport::ExecutedResponse;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://api.minimax.io/v1";
@@ -23,7 +23,7 @@ pub(crate) const DEFAULT_MESSAGES_BASE_URL: &str = "https://api.minimax.io/anthr
 pub use crate::protocols::minimax_images::MiniMaxImageOptions;
 #[cfg(feature = "video")]
 pub use crate::protocols::minimax_video::MiniMaxVideoOptions;
-pub use crate::schema::provider_options::MiniMaxChatOptions;
+pub use crate::schema::native_options::MiniMaxChatOptions;
 
 struct ParsedMiniMaxChatOptions<'a> {
     thinking_type: Option<&'a str>,
@@ -59,8 +59,8 @@ impl LanguageProtocol for MiniMaxChatProtocol {
         "/chat/completions"
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
-        let opts = ParsedMiniMaxChatOptions::parse(&request.native)?;
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
+        let opts = ParsedMiniMaxChatOptions::parse(&request.native_raw)?;
         let mut body = openai_chat::encode_request(request)?;
         if let Some(ty) = opts.thinking_type {
             body.insert(
@@ -74,7 +74,7 @@ impl LanguageProtocol for MiniMaxChatProtocol {
         Ok(body)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         openai_chat::decode_stream(request, response)
     }
 }
@@ -153,6 +153,10 @@ impl MiniMax {
                     o.base_url = Some(crate::protocols::minimax_video::DEFAULT_BASE_URL.to_owned());
                 }),
             );
+        }
+        #[cfg(feature = "catalog")]
+        {
+            pb = pb.catalog(crate::catalog::minimax());
         }
         Self::from_provider(pb.build_builtin())
     }

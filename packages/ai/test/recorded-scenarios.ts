@@ -5,9 +5,9 @@ import {
   type AssistantMessage,
   type FinishReason,
   type LanguageModel,
-  type LLMRequestInput,
+  type TextRequestInput,
   StreamEvent,
-  type LLMRequest,
+  type TextRequest,
   Media,
   Message,
   ToolDefinition,
@@ -93,7 +93,7 @@ const restroomImage = () =>
     Effect.map((bytes) => Buffer.from(bytes).toString("base64")),
   )
 
-export const runWeatherToolLoop = (request: LLMRequest) =>
+export const runWeatherToolLoop = (request: TextRequest) =>
   ai.loop({ ...request, tools: [weatherRuntimeTool] }).pipe(Stream.runCollect)
 
 export const expectFinish = (events: ReadonlyArray<StreamEvent>, reason: FinishReason) =>
@@ -136,7 +136,7 @@ export interface GoldenScenarioContext {
   readonly temperature?: number | false
 }
 
-const generate = (request: LLMRequest) => generateResponse(request)
+const generate = (request: TextRequest) => generateResponse(request)
 
 const generation = (context: GoldenScenarioContext, maxTokens: number) =>
   context.temperature === false ? { maxTokens } : { maxTokens, temperature: context.temperature ?? 0 }
@@ -166,9 +166,9 @@ type AssistantStep = {
   readonly system?: string
   readonly maxTokens?: number
   readonly finish?: FinishReason
-  readonly tools?: LLMRequestInput["tools"]
-  readonly toolChoice?: LLMRequestInput["toolChoice"]
-  readonly native?: LLMRequest["native"]
+  readonly tools?: TextRequestInput["tools"]
+  readonly toolChoice?: TextRequestInput["toolChoice"]
+  readonly native?: TextRequest["native"]
   readonly assert?: (response: TestResponse) => void
 }
 type ConversationStep = UserStep | AssistantStep

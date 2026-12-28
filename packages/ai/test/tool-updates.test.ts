@@ -10,7 +10,7 @@ import {
   ToolCallPart,
   ToolDefinition,
   ToolNamespace,
-  type LLMRequest,
+  type TextRequest,
 } from "../src/effect.js"
 import { toDefinitions } from "../src/tool.js"
 import { PromiseAPI } from "./lib/promise-api.js"
@@ -101,8 +101,8 @@ const swap = Message.tools({ add: [write], remove: ["edit"] })
 const conversation = [Message.user("Fix it."), Message.assistant("Done."), swap, Message.user("Next.")]
 const folded = [Message.user("Fix it."), Message.assistant("Done."), Message.user("Next.")]
 
-const names = (request: LLMRequest) => request.tools.map((entry) => entry.name)
-const markers = (request: LLMRequest) =>
+const names = (request: TextRequest) => request.tools.map((entry) => entry.name)
+const markers = (request: TextRequest) =>
   request.messages.flatMap((message) =>
     message.role === "system" && message.tools ? [{ add: message.tools.add, remove: message.tools.remove }] : [],
   )
@@ -491,6 +491,22 @@ describe("Anthropic Messages tool updates", () => {
       expect(prepared.body.tools?.map((entry) => entry.name)).toEqual(["read", "write"])
       expect(prepared.body.messages.at(-1)).toEqual({ role: "system", content: [definition(jira)] })
       expect(prepared.body.messages.filter((message) => message.role === "system")).toHaveLength(1)
+
+      const afterEmpty = yield* compileRequest(
+        ai.request({
+          model: opus5,
+          tools: [read],
+          messages: [
+            Message.user("hi"),
+            Message.assistant("hello"),
+            Message.user("   "),
+            Message.tools({ add: [write] }),
+          ],
+          cache: "none",
+        }),
+      )
+      expect(afterEmpty.body.tools?.map((entry) => entry.name)).toEqual(["read", "write"])
+      expect(afterEmpty.body.messages.some((message) => message.role === "system")).toBe(false)
     }),
   )
 

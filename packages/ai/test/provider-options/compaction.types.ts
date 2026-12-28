@@ -5,7 +5,7 @@ import {
   CompactionPart,
   type LanguageModel,
   StreamEvent,
-  type LLMRequest,
+  type TextRequest,
   Message,
   ProviderID,
 } from "../../src/effect.js"
@@ -82,7 +82,7 @@ ai.compact(
 )
 
 declare const dynamicModel: LanguageModel
-declare const dynamicPatch: Partial<LLMRequest>
+declare const dynamicPatch: Partial<TextRequest>
 const dynamicRequest = ai.request({ model: dynamicModel, prompt: "hello" })
 // @ts-expect-error A dynamically selected model must be narrowed first.
 ai.compact(dynamicRequest)

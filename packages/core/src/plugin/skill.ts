@@ -10,7 +10,6 @@ import { Skill } from "../skill.js"
 import { CodeModeApi } from "../codemode/api.js"
 import { Config } from "../config.js"
 import { Environment } from "../environment/index.js"
-import { Flag } from "../flag.js"
 import { PermissionPolicy } from "../permission/policy.js"
 import { Global } from "@opencode/util/global"
 import os from "os"
@@ -43,7 +42,6 @@ export const Plugin = define({
     const api =
       environment.id === Environment.localID &&
       CodeModeApi.isAvailable(codeModeApi) &&
-      (yield* Flag.enabled("opencode_api")) &&
       !PermissionPolicy.isActionDenied(policy, "execute") &&
       !PermissionPolicy.isActionDenied(policy, "opencode_api")
     const skills = yield* Skill.Service

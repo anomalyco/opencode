@@ -1,9 +1,9 @@
 import type { Effect, Schema, Stream } from "effect"
 import type * as PromiseModule from "../src/index.js"
-import type { Client, GenerationStatus, Poll, PromiseRequest, RunOptions } from "../src/index.js"
+import type { Client, JobStatus, Poll, RunOptions } from "../src/index.js"
 import type * as EffectModule from "../src/effect.js"
 import type { ai, Media } from "../src/effect.js"
-import type { Json, JsonObject } from "../src/schema/options.js"
+import type { Json, JsonObject, PromiseRequest } from "../src/schema/options.js"
 import type { deepgram, elevenlabs, openai, xai } from "../src/providers.js"
 
 // The Promise `ai` mirrors the Effect `ai`: same namespaces, methods, arguments and results. The only allowed differences
@@ -20,7 +20,7 @@ type EffectAI = typeof ai
 type EffectOnly = "ToolFailure" | "ToolRuntime" | "AIErrorReason"
 type MediaEffectOnly = "AspectRatio" | "AssetEncoded" | "AssetSchema" | "ImageAssetSchema" | "Info" | "Kind" | "Source"
 type ApiEffectOnly = "with"
-type Namespaces = "image" | "decision" | "embedding" | "video" | "speech" | "transcription"
+type Namespaces = "media" | "image" | "video" | "speech" | "transcription"
 
 type Signatures<F> = F extends {
   (...args: infer A1): infer R1
@@ -54,7 +54,7 @@ type WithoutRunOptions<T> = T extends object ? Omit<T, keyof RunOptions | "http"
 // The Promise side polls in milliseconds.
 type Polled<T> = "poll" extends keyof T ? Omit<T, "poll"> & { readonly poll?: Poll } : T
 
-type PromisedResult<A> = A extends EffectModule.GenerationStatus ? GenerationStatus : A
+type PromisedResult<A> = A extends EffectModule.JobStatus ? JobStatus : A
 
 type Promised<R> =
   R extends Effect.Effect<infer A, infer _E, infer _R>
@@ -125,9 +125,8 @@ export type Checks = [
   }>,
   Assert<{ keys: Same<keyof PromiseAI, keyof EffectAI> }>,
   Assert<Drift<Omit<PromiseAI, Namespaces>, Omit<EffectAI, Namespaces>>>,
+  Assert<Drift<PromiseAI["media"], EffectAI["media"]>>,
   Assert<Drift<PromiseAI["image"], EffectAI["image"]>>,
-  Assert<Drift<PromiseAI["decision"], EffectAI["decision"]>>,
-  Assert<Drift<PromiseAI["embedding"], EffectAI["embedding"]>>,
   Assert<Drift<PromiseAI["video"], EffectAI["video"]>>,
   Assert<Drift<PromiseAI["speech"], EffectAI["speech"]>>,
   Assert<Drift<PromiseAI["transcription"], EffectAI["transcription"]>>,

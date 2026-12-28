@@ -4,15 +4,17 @@ import { GoogleImages } from "../protocols/google-images.js"
 import { GoogleInteractions } from "../protocols/google-interactions.js"
 import { GoogleInteractionsImages } from "../protocols/google-interactions-images.js"
 import { GoogleInteractionsVideo } from "../protocols/google-interactions-video.js"
+import { MetaVideo } from "../protocols/meta-video.js"
 import { MiniMaxVideo } from "../protocols/minimax-video.js"
 import { MistralChat } from "../protocols/mistral-chat.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
 import { OpenAIDecisions, type OptionsInput as OpenAIDecisionOptions } from "../protocols/openai-decisions.js"
 import { OpenAIEmbeddings, type OptionsInput as OpenAIEmbeddingOptions } from "../protocols/openai-embeddings.js"
-import { OpenAIImages } from "../protocols/openai-images.js"
+import { OpenAIImages, openRouterSizing } from "../protocols/openai-images.js"
 import { OpenAIResponses } from "../protocols/openai-responses.js"
 import { OpenAISpeech } from "../protocols/openai-speech.js"
 import { OpenAITranscription } from "../protocols/openai-transcription.js"
+import { OpenRouterVideo } from "../protocols/openrouter-video.js"
 import { SeedanceVideo } from "../protocols/seedance-video.js"
 import { SystemOne } from "../protocols/system-one.js"
 import { XAIImages } from "../protocols/xai-images.js"
@@ -34,6 +36,7 @@ const google = {
   auth: Provider.apiKey(env, { header: "x-goog-api-key" }),
 }
 const xai = { baseURL: "https://opencode.ai/inference/xai/v1" }
+const openrouter = { baseURL: "https://opencode.ai/inference/openrouter/api/v1" }
 
 /**
  * OpenCode's pay-as-you-go API. Each format is served under its own path with the auth header and `native`
@@ -63,12 +66,20 @@ export const opencode = Provider.make({
       GoogleImages.api.with(google),
       GoogleInteractionsImages.api.with({ ...google, metadataKey: "google" }),
       XAIImages.api.with(xai),
+      OpenAIImages.variant({ name: "openrouter-images", sizing: openRouterSizing, imageInput: "references" }).with(
+        openrouter,
+      ),
+      OpenAIImages.variant({ name: "minimax-openai-images" }).with({
+        baseURL: "https://opencode.ai/inference/minimax/v1",
+      }),
     ],
     video: [
       GoogleInteractionsVideo.api.with(google),
       XAIVideo.api.with(xai),
       MiniMaxVideo.api.with({ baseURL: "https://opencode.ai/inference/minimax" }),
       SeedanceVideo.api.with({ baseURL: "https://opencode.ai/inference/byteplus/api/v3" }),
+      MetaVideo.api.with({ baseURL: "https://opencode.ai/inference/meta/v1" }),
+      OpenRouterVideo.api.with(openrouter),
     ],
     transcription: OpenAITranscription.api,
     // Every speech model, whoever makes it, speaks OpenAI's speech API at OpenCode's inference, which also takes a
@@ -93,8 +104,14 @@ export type Settings = Provider.SettingsOf<typeof opencode>
  * endpoint, and auth header from the bundled catalog; any other ID defaults to Chat Completions.
  */
 type Built = ReturnType<typeof opencode>
+type LanguageID = Built["model"] extends {
+  (modelID: infer ID extends string): unknown
+  (modelID: string, definition: Provider.Definition): unknown
+}
+  ? ID
+  : string
 
-export const model = <const ID extends Built["models"][number] | (string & {})>(
+export const model = <const ID extends LanguageID>(
   modelID: ID,
   settings?: Settings & ProviderPackage.Settings,
 ): Built extends { readonly model: (id: ID) => infer M } ? M : never =>

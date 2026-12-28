@@ -208,7 +208,8 @@ pub(super) fn time_scale_host(host: &dyn AppearanceHost) -> f32 {
 
 #[cfg(feature = "knobs")]
 const TABLES_GROUP: Group =
-    Group::new("Tables", "timeline", &[TABLE_SURFACE, TABLE_WIDTH]).under(EXPERIMENTAL_GROUP);
+    Group::new("Tables", "timeline", &[TABLE_SURFACE, TABLE_COLUMNS, TABLE_WIDTH])
+        .under(EXPERIMENTAL_GROUP);
 #[cfg(feature = "knobs")]
 const TILES_GROUP: Group =
     Group::new("Tiles", "timeline", &[TILE_STYLE, TILE_RUNNING]).under(EXPERIMENTAL_GROUP);

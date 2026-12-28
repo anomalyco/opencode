@@ -72,7 +72,7 @@ describe("Embedding recorded", () => {
         ),
         "image/jpeg",
       )
-      const response = yield* ai.embedding.generate({
+      const response = yield* ai.embed({
         model: googleProvider.embedding("gemini-embedding-2", { api: "google-embed-content" }),
         values: [image, "A small square image."],
         dimensions: 128,
@@ -87,8 +87,8 @@ describe("Embedding recorded", () => {
   google.effect("maps inputType to a task type for gemini-embedding-001", () =>
     Effect.gen(function* () {
       const model = googleProvider.embedding("gemini-embedding-001", { api: "google-embed-content" })
-      const query = yield* ai.embedding.generate({ model, values: [values[0]], dimensions: 64, inputType: "query" })
-      const document = yield* ai.embedding.generate({
+      const query = yield* ai.embed({ model, values: [values[0]], dimensions: 64, inputType: "query" })
+      const document = yield* ai.embed({
         model,
         values: [values[0]],
         dimensions: 64,
@@ -112,7 +112,7 @@ describe("Google Vertex embedding recorded", () => {
 
 const assertEmbedding = <Options extends EmbeddingOptions>(model: EmbeddingModel<Options>) =>
   Effect.gen(function* () {
-    const response = yield* ai.embedding.generate({ model, values, dimensions: 256, inputType: "document" })
+    const response = yield* ai.embed({ model, values, dimensions: 256, inputType: "document" })
     expect(response.embeddings).toHaveLength(2)
     for (const vector of response.embeddings) expect(vector).toHaveLength(256)
     expect(response.embeddings[0]).not.toEqual(response.embeddings[1])

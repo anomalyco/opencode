@@ -83,8 +83,6 @@ export type VideoRequestInput<Model extends VideoModel = VideoModel> = Omit<
 /** A submitted generation. Store `id` with the model to read the job later, from any process. */
 export type VideoJob = Job
 
-export type VideoStatus = Status
-
 export class VideoResponse extends Schema.Class<VideoResponse>("Video.Response")({
   videos: Schema.Array(Media.AssetSchema),
   usage: Schema.optional(Usage),
@@ -161,7 +159,7 @@ export const status = (
   model: VideoModel,
   id: string,
   options?: JobOptions,
-): Effect.Effect<VideoStatus, AIError, AIService> => AIService.use((ai) => ai.video.status(model, id, options))
+): Effect.Effect<Status, AIError, AIService> => AIService.use((ai) => ai.video.status(model, id, options))
 
 /** The finished result; fails while the job is still running, or with the provider's reason when it failed. */
 export const result = (

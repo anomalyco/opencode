@@ -646,7 +646,7 @@ where
 }
 
 /// Conversion into a wire [`ToolEntry`] plus an optional executable [`Tool`] handler, enabling
-/// `Request::tools([...])` to accept `Tool`, `&Tool`, `ToolDefinition`, `ToolNamespace`, or `ToolEntry`.
+/// `TextRequest::tools([...])` to accept `Tool`, `&Tool`, `ToolDefinition`, `ToolNamespace`, or `ToolEntry`.
 pub trait IntoRequestTool {
     /// Into request tool.
     fn into_request_tool(self) -> (ToolEntry, Option<Tool>);

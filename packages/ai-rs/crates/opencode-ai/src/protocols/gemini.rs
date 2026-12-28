@@ -9,7 +9,6 @@ use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
-use bytes::Bytes;
 use futures_util::StreamExt;
 
 use serde::{Deserialize, Serialize};
@@ -32,8 +31,8 @@ use crate::schema::events::{
 use crate::schema::finish::{FinishDetails, FinishReason};
 use crate::schema::media::{MediaAsset, MediaSource};
 use crate::schema::messages::{AssistantContentPart, Message, ToolCallPart, UserContentPart};
-use crate::schema::options::{NativeMetadata, NativeOptions, TimeoutConfig, ToolSchemaSanitizer};
-use crate::schema::request::Request;
+use crate::schema::options::{NativeMap, NativeMetadata, TimeoutConfig, ToolSchemaSanitizer};
+use crate::schema::request::TextRequest;
 use crate::schema::tools::{ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue};
 use crate::transport::sse::{SseOptions, SseStream};
 use crate::transport::{BoxFuture, ExecutedResponse, HttpMiddleware, RequestExecutor};
@@ -197,7 +196,7 @@ impl GeminiOptions {
     }
 }
 
-impl From<GeminiOptions> for NativeOptions {
+impl From<GeminiOptions> for NativeMap {
     fn from(options: GeminiOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -223,7 +222,7 @@ impl LanguageProtocol for GeminiProtocol {
         "/models/{model}:streamGenerateContent?alt=sse"
     }
 
-    fn path_for(&self, request: &Request) -> Cow<'static, str> {
+    fn path_for(&self, request: &TextRequest) -> Cow<'static, str> {
         Cow::Owned(format!(
             "/models/{}:streamGenerateContent?alt=sse",
             request.model.id()
@@ -234,11 +233,11 @@ impl LanguageProtocol for GeminiProtocol {
         Some(ToolSchemaSanitizer::Gemini)
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         encode_gemini_body(request)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         let http = HttpContext {
             url: request.model.base_url().unwrap_or_default().to_owned(),
             status: response.status,
@@ -322,7 +321,7 @@ impl LanguageProtocol for GeminiProtocol {
 
     fn execute_stream<'a>(
         &'a self,
-        request: &'a Request,
+        request: &'a TextRequest,
         compiled: CompiledRequest,
         executor: &'a RequestExecutor,
         timeouts: TimeoutConfig,
@@ -342,7 +341,7 @@ impl LanguageProtocol for GeminiProtocol {
 ///
 /// Reused by Vertex AI Gemini so both hosts share one continuation engine.
 pub(crate) fn execute_gemini_stream(
-    request: Request,
+    request: TextRequest,
     compiled: CompiledRequest,
     executor: RequestExecutor,
     timeouts: TimeoutConfig,
@@ -377,7 +376,7 @@ pub(crate) fn execute_gemini_stream(
         }
 
         struct ContinuationDriver {
-            request: Request,
+            request: TextRequest,
             compiled: CompiledRequest,
             executor: RequestExecutor,
             timeouts: TimeoutConfig,
@@ -579,17 +578,8 @@ pub(crate) fn execute_gemini_stream(
                         ))
                     })?;
                     let mut next_http = drv.compiled.http_request.clone();
-                    next_http.body = Some(Bytes::from(bytes));
                     let merged_http = drv.request.model.http().merge(&drv.request.http);
-                    if !merged_http
-                        .headers
-                        .keys()
-                        .chain(drv.request.model.headers().keys())
-                        .any(|k| k.eq_ignore_ascii_case("content-encoding"))
-                    {
-                        next_http.headers.remove("content-encoding");
-                    }
-                    next_http.apply_encoding(merged_http.encoding)?;
+                    next_http.replace_json_body(bytes, merged_http.encoding)?;
                     apply_request_auth(&drv.request, &merged_http, &mut next_http).await?;
                     drv.request
                         .model
@@ -684,11 +674,11 @@ fn decode_thinking_config(value: &Value, max_tokens: Option<u64>) -> Option<Map<
     Some(out)
 }
 
-/// Encode a canonical [`Request`] into a Gemini `GenerateContent` JSON body.
-pub(crate) fn encode_gemini_body(request: &Request) -> Result<Map<String, Value>> {
+/// Encode a canonical [`TextRequest`] into a Gemini `GenerateContent` JSON body.
+pub(crate) fn encode_gemini_body(request: &TextRequest) -> Result<Map<String, Value>> {
     let definitions = flatten_tools(&request.tools);
     let has_tools = !definitions.is_empty();
-    let native = &request.native;
+    let native = &request.native_raw;
 
     let cached_content = native
         .get("cachedContent")
@@ -873,7 +863,7 @@ fn has_function_response(turn: &Value) -> bool {
         })
 }
 
-fn lower_messages(request: &Request) -> Result<Vec<Value>> {
+fn lower_messages(request: &TextRequest) -> Result<Vec<Value>> {
     let mut contents: Vec<Value> = Vec::new();
     let metadata_key = request.model.metadata_key();
     let id_mode = tool_call_id_mode(request.model.id());
@@ -1834,7 +1824,10 @@ mod tests {
             .build()
             .unwrap();
         let model = provider.try_model("gemini-2.5-flash").unwrap();
-        let mut stream = client.stream(Request::prompt(model, "hi")).await.unwrap();
+        let mut stream = client
+            .stream(TextRequest::prompt(model, "hi"))
+            .await
+            .unwrap();
         while let Some(item) = stream.next().await {
             item.unwrap();
         }

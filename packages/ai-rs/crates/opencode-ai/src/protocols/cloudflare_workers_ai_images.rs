@@ -17,7 +17,7 @@ use crate::media::protocol::{
 };
 use crate::protocols::image_sizing::{self, Limits, Shape};
 use crate::schema::media::MediaAsset;
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, NativeMetadata, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 const ROUTE: MediaIdentity = MediaIdentity::new(
@@ -53,7 +53,7 @@ pub struct CloudflareWorkersAiImageOptions {
     pub negative_prompt: Option<String>,
 }
 
-impl From<CloudflareWorkersAiImageOptions> for NativeOptions {
+impl From<CloudflareWorkersAiImageOptions> for NativeMap {
     fn from(options: CloudflareWorkersAiImageOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -120,7 +120,7 @@ impl ImageRouteProtocol for CloudflareWorkersAiImagesProtocol {
         }
 
         let mut native_overlay = Map::new();
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             if !v.is_null() {
                 native_overlay.insert(k.clone(), v.clone());
             }

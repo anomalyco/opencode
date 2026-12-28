@@ -10,15 +10,11 @@ export interface Interface {
 /** Sends a Code Mode `opencode://` request to this process's OpenCode API. The server provides the real one. */
 export class Service extends Context.Service<Service, Interface>()("@opencode/CodeModeApi") {}
 
-const failing = (message: string): Interface => ({ fetch: () => Effect.fail(new Error(message)) })
+export const unavailable: Interface = {
+  fetch: () => Effect.fail(new Error("opencode:// URLs are unavailable in this environment.")),
+}
 
-export const unavailable = failing("opencode:// URLs are unavailable in this environment.")
-
-export const disabled = failing(
-  'opencode:// URLs are off. In a local or dev build, enable them with OPENCODE_FLAGS=opencode_api or "experimental": { "opencode_api": true }.',
-)
-
-export const isAvailable = (api: Interface | undefined) => api !== undefined && api !== unavailable && api !== disabled
+export const isAvailable = (api: Interface | undefined) => api !== undefined && api !== unavailable
 
 export const node = makeGlobalNode({
   service: Service,

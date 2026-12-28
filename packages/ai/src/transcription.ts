@@ -77,8 +77,6 @@ export type TranscriptionRequestInput<Model extends TranscriptionModel = Transcr
 /** A submitted transcription on a queued route. Store `id` with the model to read the job later, from any process. */
 export type TranscriptionJob = Job
 
-export type TranscriptionStatus = Status
-
 /** Speaker labels are provider-native (`A`, `0`, `spk:0`, `speaker_0`, or a known speaker name). */
 export const TranscriptionSegment = Schema.Struct({
   text: Schema.String,
@@ -114,7 +112,7 @@ export class TranscriptionResponse extends Schema.Class<TranscriptionResponse>("
 
 export const TranscriptionTextDeltaEvent = Schema.Struct({
   type: Schema.tag("text-delta"),
-  /** Transcript text since the previous delta, like text streaming's `TextDelta`. */
+  /** Transcript text since the previous delta, like text streaming's `TextDeltaEvent`. */
   text: Schema.String,
 }).annotate({ identifier: "Transcription.Event.TextDelta" })
 
@@ -198,8 +196,7 @@ export const status = (
   model: TranscriptionModel,
   id: string,
   options?: JobOptions,
-): Effect.Effect<TranscriptionStatus, AIError, AIService> =>
-  AIService.use((ai) => ai.transcription.status(model, id, options))
+): Effect.Effect<Status, AIError, AIService> => AIService.use((ai) => ai.transcription.status(model, id, options))
 
 /** The finished result; fails while the job is still running, or with the provider's reason when it failed. */
 export const result = (

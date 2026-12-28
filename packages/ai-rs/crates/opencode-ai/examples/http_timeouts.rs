@@ -2,8 +2,9 @@
 
 use std::time::Duration;
 
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::openai;
-use opencode_ai::{Client, HttpOptions, ModelDefinition, Request, Result, Timeout, TimeoutConfig};
+use opencode_ai::{Client, HttpOptions, Result, TextRequest, Timeout, TimeoutConfig};
 
 async fn run(client: &Client, provider: openai::OpenAi) -> Result<[String; 2]> {
     // #region timeouts
@@ -19,13 +20,13 @@ async fn run(client: &Client, provider: openai::OpenAi) -> Result<[String; 2]> {
     // A request's own limit: the whole call, or per phase. `Timeout::Disabled` turns a limit off.
     let quick =
         client
-            .text(Request::prompt(model.clone(), "Say one.").http(
+            .text(TextRequest::prompt(model.clone(), "Say one.").http(
                 HttpOptions::default().timeout(TimeoutConfig::total(Duration::from_secs(30))),
             ))
             .await?;
     let phased = client
         .text(
-            Request::prompt(model, "Say two.").http(HttpOptions::default().timeout(
+            TextRequest::prompt(model, "Say two.").http(HttpOptions::default().timeout(
                 TimeoutConfig {
                     total: Some(Timeout::Duration(Duration::from_secs(60))),
                     headers: Some(Timeout::Duration(Duration::from_secs(15))),

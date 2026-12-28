@@ -316,6 +316,7 @@ export const mergeRequestOptions = (
 export type OpenString<Known extends string> = Known | (string & {})
 
 export const ReasoningEfforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const
+/** Portable reasoning effort accepted by `TextRequest.reasoning`; unknown strings pass through unclamped. */
 export type ReasoningEffort = OpenString<(typeof ReasoningEfforts)[number]>
 export const ReasoningEffort = Schema.declare<ReasoningEffort>(
   (value): value is ReasoningEffort => typeof value === "string",

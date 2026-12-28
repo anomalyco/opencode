@@ -22,7 +22,21 @@ import {
   Error as ToolError,
   isIdempotent,
 } from "@opencode/schema/tool"
-import { Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Option, Ref, Schema, Scope, Semaphore } from "effect"
+import {
+  Cause,
+  Clock,
+  Context,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Option,
+  Ref,
+  Schema,
+  Scope,
+  Semaphore,
+} from "effect"
 import type { SessionSchema } from "../session/schema.js"
 import { toSessionError } from "../session/to-session-error.js"
 import { definition, normalizedName } from "../tool/runtime.js"
@@ -40,6 +54,7 @@ import { CodeModeCatalog } from "./catalog.js"
 import { CodeModeDiffs } from "./diffs.js"
 import { CodeModeExecution } from "./execution.js"
 import { CodeModeFetch } from "./fetch.js"
+import { CodeModeFile } from "./file.js"
 import { CodeModeJobRun } from "./job-run.js"
 import { ServerHandoff } from "./handoff-signal.js"
 import { CodeModeInputBlocks } from "./input-blocks.js"
@@ -149,7 +164,7 @@ export const DirectOffers = Context.Reference<((id: string) => boolean) | undefi
 )
 
 /**
- * How a request runs Code Mode, decided once by its caller: `full` (`full_codemode`) adds the `Bun` global
+ * How a request runs Code Mode, decided once by its caller: `full` (`full_codemode`) adds the `file` global
  * and the `timeout` and `background` inputs, `agents` (`codemode_agents`) adds agent() and llm().
  */
 export type Mode = {
@@ -185,8 +200,8 @@ function bindings(
   return { ...extra, sessionID, ...(inputs && { inputs }) }
 }
 
-/** The session's Location and file services, which a run with the experimental `Bun` global acts through. */
-export type Services = Location.Service | CodeModeBun.Services
+/** The session's Location and file services, which a run with the `file` global acts through. */
+export type Services = Location.Service | CodeModeFile.Services
 
 /** Those services alone, so a run they are given to keeps its own scope and the rest of its context. */
 export const services: Effect.Effect<Context.Context<Services>, never, Services> = Effect.gen(function* () {
@@ -209,7 +224,7 @@ export type Inventory = {
 
 const runExtensions = (mode: Mode) => [
   CodeModeFetch.extension,
-  ...(mode.full ? [CodeModeBun.extension] : []),
+  ...(mode.full ? [CodeModeFile.extension, CodeModeBun.extension] : []),
   ...(mode.agents ? [CodeModeAgents.extension] : []),
 ]
 const extensions = runExtensions({ full: true, agents: true })
@@ -234,6 +249,7 @@ const executionServices = (
   api?: Context.Context<Api>,
   agents?: CodeModeAgents.Interface,
   runID?: string,
+  track?: CodeModeExecution.Track,
 ) =>
   Effect.map(Effect.abortSignal, (signal) =>
     Context.add(
@@ -244,7 +260,12 @@ const executionServices = (
       CodeModeAgents.Service,
       (mode.agents && agents) || CodeModeAgents.unavailable,
     ).pipe(
-      Context.add(CodeModeExecution.Service, { ...context, signal, ...(runID === undefined ? {} : { runID }) }),
+      Context.add(CodeModeExecution.Service, {
+        ...context,
+        signal,
+        ...(runID === undefined ? {} : { runID }),
+        ...(track === undefined ? {} : { track }),
+      }),
       Context.add(Permission.Service, permission),
     ),
   )
@@ -256,7 +277,8 @@ export const formatTimeout = (ms: number) =>
   ms % 60_000 === 0 ? `${ms / 60_000} minute${ms === 60_000 ? "" : "s"}` : `${ms / 1000} seconds`
 
 // Invariant model-facing guidance; the changing tool catalog is delivered through Instructions. With `full_codemode`,
-// the runtime also has Bun's file APIs. Without `fetch`, the policy denies every `webfetch`, so HTTP isn't offered.
+// the runtime also has the `file(path)` global (and deprecated `Bun` kept silently for compatibility). Without
+// `fetch`, the policy denies every `webfetch`, so HTTP isn't offered.
 const description = (full: boolean, repl: boolean, fetch: boolean) =>
   [
     full
@@ -269,8 +291,8 @@ const description = (full: boolean, repl: boolean, fetch: boolean) =>
       : "Each call is a fresh program; nothing carries over from earlier calls.",
     full
       ? fetch
-        ? "Use `fetch` for HTTP requests, and `Bun.file`, `Bun.write`, and `Bun.Glob` instead of Node's `fs`. Imports and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`."
-        : "HTTP `fetch` is denied by permission policy. Use `Bun.file`, `Bun.write`, and `Bun.Glob` instead of Node's `fs`. Imports and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`."
+        ? "Use `fetch` for HTTP requests, and `file(path)` instead of Node's `fs`. Imports and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`."
+        : "HTTP `fetch` is denied by permission policy. Use `file(path)` instead of Node's `fs`. Imports and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`."
       : fetch
         ? "Use `fetch` for HTTP requests. Imports, direct filesystem access, and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`."
         : "HTTP `fetch` is denied by permission policy. Imports, direct filesystem access, and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`.",
@@ -684,7 +706,7 @@ export const create = (options: {
     context: ToolContext & { readonly before?: Before },
   ) => Effect.Effect<Result, Error>
   readonly permission: Permission.Interface
-  /** The session's services, which full Code Mode's `Bun` global acts through. */
+  /** The session's services, which full Code Mode's `file` global acts through. */
   readonly services?: Context.Context<Services>
   /** What `opencode://` fetch sends requests through. Without it, `opencode://` fails as unavailable. */
   readonly api?: Context.Context<Api>
@@ -755,15 +777,19 @@ export const create = (options: {
           ...(changed.length > 0 ? { files: changed } : {}),
         })
       })
-      const record = (update: (items: Array<ExecuteCall>) => void) =>
+      const record = <A>(update: (items: Array<ExecuteCall>) => A) =>
         lock.withPermit(
           Effect.gen(function* () {
-            update(calls)
-            if (yield* Ref.get(trailing)) return
+            const result = update(calls)
+            if (yield* Ref.get(trailing)) return result
             const wait = (yield* Ref.get(publishedAt)) + 100 - (yield* Clock.currentTimeMillis)
-            if (wait <= 0) return yield* publish
+            if (wait <= 0) {
+              yield* publish
+              return result
+            }
             yield* Ref.set(trailing, true)
             yield* Effect.sleep(wait).pipe(Effect.andThen(lock.withPermit(publish)), Effect.forkIn(scope))
+            return result
           }),
         )
       // The files the program changes, shown under the call as it runs and when it ends in the foreground. A failed
@@ -772,6 +798,23 @@ export const create = (options: {
         record(() => {}),
         restored?.diffs,
       )
+      // Handle methods returned by extensions (such as file(path).text()) are not wrapped by Host.observe, so they
+      // report their own start and finish rows through this hook.
+      const track: CodeModeExecution.Track = (row, effect) =>
+        Effect.acquireUseRelease(
+          record((items) => items.push({ tool: row.tool, status: "running", input: capInput(row.input, shown) }) - 1),
+          () => effect,
+          (index, exit) =>
+            record((items) => {
+              if (index >= items.length) return
+              const status = Exit.isSuccess(exit)
+                ? "completed"
+                : Cause.hasInterruptsOnly(exit.cause)
+                  ? "interrupted"
+                  : "error"
+              items[index] = { ...items[index], status }
+            }),
+        )
       // Durable phases run as nested calls of the execute call. The registry's runner sets their ID, progress and
       // cancel itself, so only the execute call's context is passed on.
       const phases =
@@ -908,6 +951,7 @@ export const create = (options: {
               options.api,
               options.agents,
               runID,
+              track,
             ),
           ),
           Effect.provideService(CodeModeDiffs.Service, diffs),

@@ -202,7 +202,7 @@ const DecisionRequestSchema = Schema.Struct({
   native: Schema.optional(NativeOptions),
 })
 
-/** A normalized decision request, the plain object `ai.decision.request(...)` returns. */
+/** A normalized decision request passed to `AI.Service.decide`. */
 export interface DecisionRequest<
   Model extends DecisionModel = DecisionModel,
   Questions extends DecisionQuestions = DecisionQuestions,
@@ -211,7 +211,7 @@ export interface DecisionRequest<
   readonly questions: Questions
 }
 
-/** Input accepted by `ai.decision.request` and `generate`. A `DecisionRequest` is also a valid input. */
+/** Input accepted by `ai.decide`. A `DecisionRequest` is also a valid input. */
 export interface DecisionRequestInput<
   Model extends DecisionModel = DecisionModel,
   Questions extends DecisionQuestions = DecisionQuestions,
@@ -257,9 +257,7 @@ export function generate<const Model extends DecisionModel, const Questions exte
   input: DecisionRequestInput<Model, Questions>,
 ): Effect.Effect<DecisionResponseFor<Questions>, AIError, AIService>
 export function generate(input: DecisionRequestInput) {
-  return parseRequest(() => request(input)).pipe(
-    Effect.flatMap((request) => AIService.use((ai) => ai.decision.generate(request))),
-  )
+  return parseRequest(() => request(input)).pipe(Effect.flatMap((request) => AIService.use((ai) => ai.decide(request))))
 }
 
 export const Decision = {
