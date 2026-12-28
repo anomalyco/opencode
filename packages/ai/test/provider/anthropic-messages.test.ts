@@ -2840,13 +2840,28 @@ describe("Anthropic Messages route", () => {
     }),
   )
 
-  it.effect("rejects round-trip for unknown server tool names", () =>
+  it.effect("degrades unknown provider-executed tool calls and results to inline text", () =>
     Effect.gen(function* () {
-      const error = yield* compileRequest(
+      const prepared = yield* compileRequest(
         ai.request({
           model,
           messages: [
+            Message.user("Read note.txt."),
             Message.assistant([
+              {
+                type: "tool-call",
+                id: "toolu_foreign",
+                name: "read",
+                input: { path: "note.txt" },
+                providerExecuted: true,
+              },
+              {
+                type: "tool-result",
+                id: "toolu_foreign",
+                name: "read",
+                result: { type: "text", value: "hello" },
+                providerExecuted: true,
+              },
               {
                 type: "tool-result",
                 id: "srvtoolu_abc",
@@ -2854,12 +2869,98 @@ describe("Anthropic Messages route", () => {
                 result: { type: "json", value: {} },
                 providerExecuted: true,
               },
+              {
+                type: "tool-result",
+                id: "toolu_err",
+                name: "bash",
+                result: { type: "error", value: "exit 1" },
+                providerExecuted: true,
+              },
+              {
+                type: "tool-result",
+                id: "toolu_content",
+                name: "file_search",
+                result: { type: "content", value: [{ type: "text", text: "match" }] },
+                providerExecuted: true,
+              },
+              {
+                type: "tool-result",
+                id: "toolu_empty",
+                name: "bash",
+                result: { type: "text", value: "   " },
+                providerExecuted: true,
+              },
+              { type: "text", text: "Done." },
             ]),
+            // An assistant turn containing only an unknown call and blank result is dropped.
+            Message.assistant([
+              {
+                type: "tool-call",
+                id: "toolu_only",
+                name: "bash",
+                input: { command: "true" },
+                providerExecuted: true,
+              },
+              {
+                type: "tool-result",
+                id: "toolu_only",
+                name: "bash",
+                result: { type: "text", value: "" },
+                providerExecuted: true,
+              },
+            ]),
+            // A local tool call stays paired with its immediately following tool_result.
+            Message.assistant([
+              { type: "tool-call", id: "toolu_local", name: "ping", input: {} },
+              {
+                type: "tool-call",
+                id: "cc_1",
+                name: "clock",
+                input: {},
+                providerExecuted: true,
+              },
+              {
+                type: "tool-result",
+                id: "cc_1",
+                name: "clock",
+                result: { type: "text", value: "12:00" },
+                providerExecuted: true,
+              },
+            ]),
+            Message.tool({ id: "toolu_local", name: "ping", result: { type: "text", value: "pong" } }),
+            Message.user("Thanks."),
           ],
         }),
-      ).pipe(Effect.flip)
+      )
 
-      expect(error.message).toContain("future_server_tool")
+      expect(prepared.body.messages).toEqual([
+        { role: "user", content: [{ type: "text", text: "Read note.txt." }] },
+        {
+          role: "assistant",
+          content: [
+            { type: "text", text: "hello" },
+            { type: "text", text: "{}" },
+            { type: "text", text: "exit 1" },
+            { type: "text", text: '[{"type":"text","text":"match"}]' },
+            { type: "text", text: "Done." },
+          ],
+        },
+        {
+          role: "assistant",
+          content: [
+            { type: "tool_use", id: "toolu_local", name: "ping", input: {} },
+            { type: "text", text: "12:00" },
+          ],
+        },
+        {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "toolu_local", content: "pong" }],
+        },
+        {
+          role: "user",
+          content: [{ type: "text", text: "Thanks.", cache_control: { type: "ephemeral" } }],
+        },
+      ])
     }),
   )
 

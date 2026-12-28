@@ -24,7 +24,7 @@ use crate::protocols::prepare::{
 };
 use crate::protocols::shared::{
     can_finalize_tools, fit_thinking_budget, flatten_tools, is_http_url, json_number_f64,
-    reported_billing, sum_tokens,
+    reported_billing, sum_tokens, tool_result_text,
 };
 use crate::schema::events::{
     EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
@@ -1580,13 +1580,14 @@ fn server_tool_result_name(block_type: &str) -> Option<&'static str> {
     }
 }
 
-fn lower_server_tool_result(part: &ToolResultPart, metadata_key: &str) -> Result<Value> {
-    let wire_type = server_tool_result_type(&part.name).ok_or_else(|| {
-        AiError::invalid_request(format!(
-            "Anthropic Messages does not know how to round-trip server tool result for {}",
-            part.name
-        ))
-    })?;
+fn lower_server_tool_result(part: &ToolResultPart, metadata_key: &str) -> Option<Value> {
+    let Some(wire_type) = server_tool_result_type(&part.name) else {
+        // Unrecognized provider-executed results have no native server-tool block or
+        // client tool_use to pair with; degrade to inline text so the assistant turn
+        // stays intact (preserving thinking blocks and local tool_use adjacency).
+        let text = tool_result_text(part);
+        return (!text.trim().is_empty()).then(|| json!({ "type": "text", "text": text }));
+    };
     let payload = part
         .native
         .as_ref()
@@ -1603,21 +1604,11 @@ fn lower_server_tool_result(part: &ToolResultPart, metadata_key: &str) -> Result
                 serde_json::to_value(value).unwrap_or(Value::Null)
             }
         });
-    Ok(json!({
+    Some(json!({
         "type": wire_type,
         "tool_use_id": scrub_tool_call_id(&part.id),
         "content": payload,
     }))
-}
-
-fn tool_result_text(part: &ToolResultPart) -> String {
-    match &part.result {
-        ToolResultValue::Text { value } | ToolResultValue::Error { value } => value.clone(),
-        ToolResultValue::Json { value } => {
-            serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned())
-        }
-        ToolResultValue::Content { .. } => String::new(),
-    }
 }
 
 fn lower_tool_result_content(part: &ToolResultPart, request: &Request) -> Result<Value> {
@@ -2224,21 +2215,23 @@ fn lower_messages(
                             }
                         }
                         AssistantContentPart::ToolCall(call) => {
-                            let server = call.provider_executed == Some(true);
-                            if !server {
-                                pending_local_tools.insert(call.id.as_str());
+                            if call.provider_executed == Some(true) {
+                                // Anthropic rejects server_tool_use for unknown tool names and non-srvtoolu_ IDs.
+                                if server_tool_result_type(&call.name).is_some() {
+                                    content.push(lower_tool_call(call, true, None));
+                                }
+                                continue;
                             }
-                            let cc = if server {
-                                None
-                            } else {
-                                breakpoints.take(call.cache.as_ref())
-                            };
-                            content.push(lower_tool_call(call, server, cc));
+                            pending_local_tools.insert(call.id.as_str());
+                            let cc = breakpoints.take(call.cache.as_ref());
+                            content.push(lower_tool_call(call, false, cc));
                         }
                         AssistantContentPart::ToolResult(res)
                             if res.provider_executed == Some(true) =>
                         {
-                            content.push(lower_server_tool_result(res, metadata_key)?);
+                            if let Some(block) = lower_server_tool_result(res, metadata_key) {
+                                content.push(block);
+                            }
                         }
                         _ => {
                             return Err(AiError::invalid_request(
