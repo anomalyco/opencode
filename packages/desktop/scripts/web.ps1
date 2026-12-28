@@ -284,8 +284,29 @@ if (-not $NoBuild) {
     foreach ($arg in $Arguments) { [void]$psi.ArgumentList.Add($arg) }
     [void]$psi.Environment.Remove('RUSTFLAGS')
     [void]$psi.Environment.Remove('CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS')
+    $callerEncodedRustflags = $psi.Environment['CARGO_ENCODED_RUSTFLAGS']
     [void]$psi.Environment.Remove('CARGO_ENCODED_RUSTFLAGS')
     if (-not [string]::IsNullOrEmpty($EncodedRustflags)) {
+      # Preserve a caller-provided --sysroot, which the companion's own encoded
+      # rustflags would otherwise drop (e.g. Homebrew's split-sysroot layout, where
+      # the wasm32 stdlib lives outside the default rustc sysroot).
+      if (-not [string]::IsNullOrWhiteSpace($callerEncodedRustflags)) {
+        $encodedSep = [string][char]0x1f
+        $flags = $EncodedRustflags -split $encodedSep
+        if (-not ($flags | Where-Object { $_ -eq '--sysroot' -or $_.StartsWith('--sysroot=') })) {
+          $callerFlags = $callerEncodedRustflags -split $encodedSep
+          for ($i = 0; $i -lt $callerFlags.Length; $i++) {
+            if ($callerFlags[$i] -eq '--sysroot' -and $i + 1 -lt $callerFlags.Length) {
+              $EncodedRustflags = (@($flags) + @('--sysroot', $callerFlags[$i + 1])) -join $encodedSep
+              break
+            }
+            if ($callerFlags[$i].StartsWith('--sysroot=')) {
+              $EncodedRustflags = (@($flags) + @($callerFlags[$i])) -join $encodedSep
+              break
+            }
+          }
+        }
+      }
       $psi.Environment['CARGO_ENCODED_RUSTFLAGS'] = $EncodedRustflags
     }
     if ($Jobs -gt 0 -and (-not $psi.Environment.ContainsKey('CARGO_BUILD_JOBS') -or [string]::IsNullOrWhiteSpace($psi.Environment['CARGO_BUILD_JOBS']))) {
