@@ -9,9 +9,23 @@ import { FileMutation } from "../file-mutation.js"
 import { FileWrite } from "../file-write.js"
 import { Instructions } from "../instructions/index.js"
 import { fileDiff } from "../tool/plugin/file-diff.js"
-import { decode, followed, method, mime, nodeError, owned, text, toPath } from "./bun.js"
+import {
+  decode,
+  followed,
+  MAX_READ_BYTES,
+  method,
+  mime,
+  nodeError,
+  owned,
+  readTooLarge,
+  readWhole,
+  text,
+  toPath,
+} from "./bun.js"
 import { CodeModeDiffs } from "./diffs.js"
 import { CodeModeExecution, later } from "./execution.js"
+
+export { MAX_READ_BYTES }
 
 /** The session's file services, which the `file` global reads and writes through. */
 export type Services = FileAccess.Service | FileWrite.Service | FileMutation.Service
@@ -143,10 +157,11 @@ const read = (handle: Handle) =>
     Effect.gen(function* () {
       const target = yield* host.access.authorizeRead(handle.name, host.context)
       const files = target.environment.files
-      if (handle._tag === "whole") return plainBytes((yield* files.read(target.absolute)).bytes)
       const info = yield* followedFile(files, target.absolute)
+      if (handle._tag === "whole") return yield* readWhole(files, target.absolute, handle.name, info.size)
       const range = resolveRange(handle.slices, info.size)
       if (range.length === 0) return new Uint8Array(0)
+      if (range.length > MAX_READ_BYTES) return yield* Effect.fail(readTooLarge(handle.name, range.length))
       return plainBytes((yield* files.read(target.absolute, range)).bytes)
     }),
   )
