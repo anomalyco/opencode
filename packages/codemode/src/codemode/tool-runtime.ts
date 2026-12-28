@@ -581,9 +581,7 @@ const missError = <R>(root: ToolNode<R>, segments: ReadonlyArray<string>, prepar
     const attempted = suggestion === name ? toolExpression(name) : name
     return toolRuntimeError(
       "UnknownTool",
-      suggestion !== undefined
-        ? `Unknown tool '${attempted}'. Did you mean ${suggestion}?`
-        : `Unknown tool '${name}'.`,
+      suggestion !== undefined ? `Unknown tool '${attempted}'. Did you mean ${suggestion}?` : `Unknown tool '${name}'.`,
       ["Use search to find available tools."],
     )
   } else {
@@ -757,9 +755,12 @@ export const retainRuns = (metadata: Json, activeRunIds: ReadonlySet<string>): v
 }
 
 /**
- * The `tools` and `search` globals of one run, over tools prepared once for the runtime. The run's budget and its
- * admitted calls live in `run.metadata`, so a resumed run goes on counting where it was saved. Arguments arrive as
- * host values and are converted to JSON here; results leave as JSON.
+ * The `tools`, `search`, and `__scoped` globals of one run, over tools prepared once for the runtime. The run's budget
+ * and its admitted calls live in `run.metadata`, so a resumed run goes on counting where it was saved. Arguments arrive
+ * as host values and are converted to JSON here; results leave as JSON.
+ *
+ * `__scoped[scope].<path>(...)` is `tools.<path>(...)` with `scope` in the tool's context. It is for code a host
+ * generates: any string is a scope, so the host decides what one means and keeps program source from naming the global.
  */
 export const globals = <R>(
   prepared: Prepared<R>,
@@ -767,7 +768,7 @@ export const globals = <R>(
   run: Run,
   maxToolCalls: number | undefined,
   unlisted?: (path: string) => Unlisted<R> | undefined,
-): { readonly tools: Host.Namespace<R>; readonly search: Host.Fn<R> } => {
+): { readonly tools: Host.Namespace<R>; readonly search: Host.Fn<R>; readonly __scoped: Host.Namespace<R> } => {
   const state = (run.metadata ??= { maxToolCalls: maxToolCalls ?? null, calls: [] }) as unknown as State
   const runState = run
   // The input of each durable call started in this runtime, for `tool.after` once it ends.
@@ -848,6 +849,7 @@ export const globals = <R>(
     args: ReadonlyArray<unknown>,
     call: Host.Call,
     idempotent: boolean,
+    scope?: string,
     offered?: Effect.Effect<boolean, never, R>,
     unknown?: () => HostFailure,
   ) =>
@@ -868,7 +870,7 @@ export const globals = <R>(
           beforeOnce(runState, key, hooks["tool.before"]),
           hooks["tool.after"],
           Effect.flatMap(
-            failure(Effect.suspend(() => run(input, { key, again, suspending: call.suspending, idempotent }))),
+            failure(Effect.suspend(() => run(input, { key, scope, again, suspending: call.suspending, idempotent }))),
             (raw) => output(name, tool, raw),
           ),
           call.suspending,
@@ -880,10 +882,12 @@ export const globals = <R>(
     name: string,
     tool: Tool<R>,
     durable: Durable<unknown, unknown, R>,
+    scope: string | undefined,
     offered?: Effect.Effect<boolean, never, R>,
     unknown?: () => HostFailure,
-  ) =>
-    Host.durableFn<Json, R>({
+  ) => {
+    const cancel = durable.cancel as (data: Json, context: ToolContext) => Effect.Effect<void, unknown, R>
+    return Host.durableFn<Json, R>({
       start: (args, call) => {
         // The data start returned, as soon as it exists: an interrupt before psychoscript saves it leaves the call
         // running with nothing that will wait on or cancel it, since psychoscript only cancels calls that started.
@@ -897,7 +901,7 @@ export const globals = <R>(
             invocations.set(key, invocation)
             const before = hooks["tool.before"]
             const after = hooks["tool.after"]
-            const started = failure(Effect.suspend(() => durable.start(input, { key }))).pipe(
+            const started = failure(Effect.suspend(() => durable.start(input, { key, scope }))).pipe(
               Effect.flatMap((raw) =>
                 Effect.try({
                   try: (): Json => {
@@ -925,9 +929,7 @@ export const globals = <R>(
             // A suspend detaches the call and its work is waited on at resume; only a real abort stops it here.
             if (data === undefined || call.suspending() || Exit.isSuccess(exit)) return Effect.void
             if (!Cause.hasInterruptsOnly(exit.cause)) return Effect.void
-            return Effect.ignoreCause(
-              failure((durable.cancel as (data: Json) => Effect.Effect<void, unknown, R>)(data)),
-            )
+            return Effect.ignoreCause(failure(cancel(data, { key: call.key, scope })))
           }),
         )
       },
@@ -936,7 +938,7 @@ export const globals = <R>(
         const wait = durable.wait as (data: Json, context: ToolContext) => Effect.Effect<unknown, unknown, R>
         const after = hooks["tool.after"]
         const waited = Effect.gen(function* () {
-          const raw = yield* failure(Effect.suspend(() => wait(data, { key })))
+          const raw = yield* failure(Effect.suspend(() => wait(data, { key, scope })))
           return yield* output(name, tool, raw)
         })
         if (after === undefined) return diagnosed(waited)
@@ -959,23 +961,27 @@ export const globals = <R>(
           ),
         )
       },
-      cancel: (data) => diagnosed(failure((durable.cancel as (data: Json) => Effect.Effect<void, unknown, R>)(data))),
+      cancel: (data, call) => diagnosed(failure(cancel(data, { key: call.key, scope }))),
     })
+  }
 
-  // Each canonical path's host function, made once per run when it is first called.
-  const functions = new Map<string, Host.Fn<R> | Host.DurableFn<R>>()
+  // Each canonical path's host function, by scope, made once per run when it is first called.
+  const functions = new Map<string | undefined, Map<string, Host.Fn<R> | Host.DurableFn<R>>>()
   const toolFunction = (
     name: string,
     tool: Tool<R>,
+    scope: string | undefined,
     offered?: Effect.Effect<boolean, never, R>,
     unknown?: () => HostFailure,
   ): Host.Fn<R> | Host.DurableFn<R> => {
-    const known = functions.get(name)
+    const scoped = functions.get(scope) ?? new Map<string, Host.Fn<R> | Host.DurableFn<R>>()
+    functions.set(scope, scoped)
+    const known = scoped.get(name)
     if (known !== undefined) return known
     const execute = tool.execute
     const made =
       "_tag" in execute && execute._tag === "CodeModeDurable"
-        ? durableFn(name, tool, execute, offered, unknown)
+        ? durableFn(name, tool, execute, scope, offered, unknown)
         : Host.fn(
             (args, call) =>
               executeTool(
@@ -985,12 +991,13 @@ export const globals = <R>(
                 args,
                 call,
                 "_tag" in execute && execute._tag === "CodeModeIdempotent",
+                scope,
                 offered,
                 unknown,
               ),
             { type: "async", idempotent: "_tag" in execute && execute._tag === "CodeModeIdempotent" },
           )
-    functions.set(name, made as Host.Fn<R> | Host.DurableFn<R>)
+    scoped.set(name, made as Host.Fn<R> | Host.DurableFn<R>)
     return made as Host.Fn<R> | Host.DurableFn<R>
   }
 
@@ -1011,24 +1018,35 @@ export const globals = <R>(
   // Models often write `tools.search(...)` for the bare `search(...)`; it is honored unless a tool owns that path.
   const searchAlias = Host.fn(searchCall, { type: "async" })
 
+  const resolve = (path: ReadonlyArray<string>, scope?: string): Host.Fn<R> | Host.DurableFn<R> => {
+    const segments = canonicalSegments(path)
+    const canonical = segments.join(".")
+    const node = lookup(root, segments)
+    if (node?.tool !== undefined) return toolFunction(canonical, node.tool, scope)
+    if (segments.length === 1 && segments[0] === "search" && node === undefined) return searchAlias as Host.Fn<R>
+    const extra = unlisted?.(canonical)
+    if (extra !== undefined) {
+      return toolFunction(canonical, extra.tool, scope, extra.offered, () => missError(root, segments, prepared))
+    }
+    // Tools are async, so a call to a missing one rejects its promise rather than throwing at the call.
+    return Host.fn(() => Effect.fail(missError(root, segments, prepared)), { type: "async" })
+  }
+
   return {
     tools: Host.namespace<R>({
       keys: (path) => namespaceKeys(root, path),
-      resolve: (path) => {
-        const segments = canonicalSegments(path)
-        const canonical = segments.join(".")
-        const node = lookup(root, segments)
-        if (node?.tool !== undefined) return toolFunction(canonical, node.tool)
-        if (segments.length === 1 && segments[0] === "search" && node === undefined) return searchAlias as Host.Fn<R>
-        const extra = unlisted?.(canonical)
-        if (extra !== undefined) {
-          return toolFunction(canonical, extra.tool, extra.offered, () => missError(root, segments, prepared))
-        }
-        // Tools are async, so a call to a missing one rejects its promise rather than throwing at the call.
-        return Host.fn(() => Effect.fail(missError(root, segments, prepared)), { type: "async" })
-      },
+      resolve: (path) => resolve(path),
     }),
     search: search as Host.Fn<R>,
+    // The scope is only ever read from the path, so a resumed run finds its pending durable calls again.
+    __scoped: Host.namespace<R>({
+      // Scopes are not listed: any string is one.
+      keys: (path) => (path.length === 0 ? [] : namespaceKeys(root, path.slice(1))),
+      resolve: (path) =>
+        path.length === 1
+          ? toolRuntimeError("UnknownTool", "tools is not a function.")
+          : resolve(path.slice(1), path[0]),
+    }),
   }
 }
 

@@ -322,7 +322,7 @@ export function make<
   const hooks = options.hooks ?? {}
   const unlisted = options.unlisted as ((path: string) => ToolRuntime.Unlisted<R> | undefined) | undefined
   const extensions: ReadonlyArray<Extension> = options.extensions ?? []
-  const bound = new Set([...globalNames, "tools", "search"])
+  const bound = new Set([...globalNames, "tools", "search", "__scoped"])
   for (const extension of extensions) {
     for (const name of Object.keys(extension.globals)) {
       if (bound.has(name)) throw new TypeError(`Extension "${extension.name}" global "${name}" is already defined.`)
