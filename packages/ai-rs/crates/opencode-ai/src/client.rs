@@ -22,7 +22,8 @@ use crate::protocols::prepare::{
     apply_cache_policy, apply_effort_updates, dedupe_request_tools, normalize_tool_history,
     plan_tool_updates, tools_update,
 };
-use crate::protocols::shared::{join_url, project_tool_schemas};
+use crate::protocols::shared::{flatten_request, join_url, project_tool_schemas};
+use crate::provider::AuthSource;
 use crate::schema::events::{
     CompactionCheckpointResponse, CompactionMechanism, CompactionResponse, EventStream,
     StreamEvent, TextResponse, UsageCost, UsageCostSource,
@@ -30,7 +31,8 @@ use crate::schema::events::{
 use crate::schema::media::{MediaAsset, MediaSource};
 use crate::schema::messages::{AssistantContentPart, Message, UserContentPart};
 use crate::schema::options::{
-    CachePolicy, HttpOptions, ToolSchemaSanitizer, deep_merge_json, format_cache_ttl,
+    CachePolicy, HttpOptions, RequestEncoding, ToolSchemaSanitizer, deep_merge_json,
+    format_cache_ttl,
 };
 use crate::schema::request::Request;
 use crate::schema::tools::{ToolChoice, ToolEntry, ToolResultContentPart, ToolResultValue};
@@ -285,15 +287,29 @@ impl Client {
                     resolved.model.provider(),
                     resolved.model.api().name()
                 );
-                let stream = require_terminal_event(custom(resolved)?, route);
+                let flat = match flatten_request(&resolved) {
+                    std::borrow::Cow::Borrowed(_) => resolved,
+                    std::borrow::Cow::Owned(flat) => flat,
+                };
+                let stream = require_terminal_event(custom(flat)?, route);
                 Ok(price_stream(stream, pricing))
             }
             ApiImpl::Language(protocol) => {
-                let (resolved, mut compiled) =
-                    compile_language_request(request, protocol.as_ref(), AuthResolution::Deferred)?;
+                let encoding_mode = if options.websocket.is_some() {
+                    BodyEncoding::Deferred
+                } else {
+                    BodyEncoding::Eager
+                };
+                let (resolved, mut compiled, pending_encoding) = compile_language_request(
+                    request,
+                    protocol.as_ref(),
+                    AuthResolution::Deferred,
+                    encoding_mode,
+                )?;
                 let merged_http = resolved.model.http().merge(&resolved.http);
                 apply_request_auth(&resolved, &merged_http, &mut compiled.http_request).await?;
                 let timeouts = merged_http.timeout.unwrap_or_default();
+                timeouts.validate()?;
                 let pricing = PricingContext::from_request(&resolved, Some(&compiled.body));
                 let route = format!(
                     "{}/{}",
@@ -317,10 +333,11 @@ impl Client {
                     {
                         let driver = (ws_support.make_driver)(compiled.body)?;
                         let executor = executor.clone();
-                        let http_request = compiled.http_request;
+                        let mut http_request = compiled.http_request;
                         let middlewares = options.middlewares.clone();
                         let fallback = Box::new(move || {
                             Box::pin(async move {
+                                http_request.apply_encoding(pending_encoding)?;
                                 let resp = executor
                                     .execute(http_request, timeouts, &middlewares)
                                     .await?;
@@ -354,6 +371,7 @@ impl Client {
                     }
                 }
 
+                compiled.http_request.apply_encoding(pending_encoding)?;
                 let stream = protocol
                     .execute_stream(&resolved, compiled, executor, timeouts, &options)
                     .await?;
@@ -1013,7 +1031,8 @@ pub(crate) fn compile_request_standalone(request: &Request) -> Result<CompiledRe
             ));
         }
     };
-    let (_, compiled) = compile_language_request(request, protocol, AuthResolution::Sync)?;
+    let (_, compiled, _) =
+        compile_language_request(request, protocol, AuthResolution::Sync, BodyEncoding::Eager)?;
     Ok(compiled)
 }
 
@@ -1299,34 +1318,6 @@ fn is_forceable_name(request: &Request, target: &str) -> bool {
     present
 }
 
-fn inject_reasoning_effort(
-    native: &mut serde_json::Map<String, serde_json::Value>,
-    effort: &crate::schema::options::ReasoningEffort,
-    protocol_id: &str,
-) {
-    let value = serde_json::Value::String(effort.as_str().to_owned());
-    match protocol_id {
-        "anthropic-messages" | "alibaba-messages" | "meta-messages" | "zai-messages"
-        | "bedrock-converse" => {
-            native.insert("effort".to_owned(), value);
-        }
-        "google-interactions" => {
-            native.insert("thinkingLevel".to_owned(), value);
-        }
-        "gemini" => {
-            let entry = native
-                .entry("thinkingConfig".to_owned())
-                .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
-            if let Some(obj) = entry.as_object_mut() {
-                obj.insert("thinkingLevel".to_owned(), value);
-            }
-        }
-        _ => {
-            native.insert("reasoningEffort".to_owned(), value);
-        }
-    }
-}
-
 fn prepare_request(request: &Request, protocol: Option<&dyn LanguageProtocol>) -> Request {
     let mut resolved = apply_async_tools(
         request,
@@ -1344,12 +1335,14 @@ fn prepare_request(request: &Request, protocol: Option<&dyn LanguageProtocol>) -
         resolved.stop = defaults.stop.clone();
     }
     let mut effective_native = request.model.native_defaults().clone();
-    if let Some(effort) = &request.reasoning_effort {
-        inject_reasoning_effort(
-            &mut effective_native,
-            effort,
-            protocol.map_or("", LanguageProtocol::id),
-        );
+    if let (Some(reasoning), Some(protocol)) = (&request.reasoning, protocol)
+        && let Some(lowered) = crate::reasoning::lower_reasoning(
+            reasoning,
+            request.model.capabilities().reasoning.as_ref(),
+            protocol.id(),
+        )
+    {
+        deep_merge_json(&mut effective_native, lowered);
     }
     if let Some(opts) = &request.provider_options {
         deep_merge_json(&mut effective_native, opts.to_wire_map());
@@ -1387,11 +1380,18 @@ enum AuthResolution {
     Deferred,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BodyEncoding {
+    Eager,
+    Deferred,
+}
+
 fn compile_language_request(
     request: &Request,
     protocol: &dyn LanguageProtocol,
     auth_mode: AuthResolution,
-) -> Result<(Request, CompiledRequest)> {
+    encoding_mode: BodyEncoding,
+) -> Result<(Request, CompiledRequest, Option<RequestEncoding>)> {
     let base_url = request.model.require_base_url()?;
 
     validate_request(request)?;
@@ -1411,7 +1411,11 @@ fn compile_language_request(
             .map(|(k, v)| (k.clone(), v.clone())),
     );
 
-    let mut body = protocol.encode_request(&resolved)?;
+    let mut body = if protocol.supports_namespaces() {
+        protocol.encode_request(&resolved)?
+    } else {
+        protocol.encode_request(&flatten_request(&resolved))?
+    };
 
     merged_http.merge_body_into(&mut body)?;
 
@@ -1456,6 +1460,17 @@ fn compile_language_request(
         http_request.set_header(k, v);
     }
     http_request.body = Some(Bytes::from(bytes));
+    // Defer compression on WebSocket calls until HTTP fallback unless custom auth (e.g. SigV4)
+    // must inspect/sign the finalized compressed body and `content-encoding` header.
+    let pending_encoding = if encoding_mode == BodyEncoding::Deferred
+        && !matches!(resolved.model.auth(), AuthSource::Custom(_))
+    {
+        http_request.validate_encoding(merged_http.encoding)?;
+        merged_http.encoding
+    } else {
+        http_request.apply_encoding(merged_http.encoding)?;
+        None
+    };
     resolved
         .model
         .auth()
@@ -1467,7 +1482,7 @@ fn compile_language_request(
         http_request,
         body,
     };
-    Ok((resolved, compiled))
+    Ok((resolved, compiled, pending_encoding))
 }
 
 enum TerminalGuardPhase {
@@ -2126,6 +2141,177 @@ mod tests {
             custom_hs.headers.get("openai-beta").map(String::as_str),
             Some("custom=2")
         );
+    }
+
+    #[cfg(feature = "openai")]
+    #[tokio::test]
+    async fn websocket_defers_body_encoding_until_http_fallback() {
+        use std::collections::BTreeMap;
+        use std::io::Read;
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::protocols::openai_responses::OpenAiResponsesProtocol;
+        use crate::transport::ws_trait::{
+            WebSocketChannel, WebSocketConnector, WebSocketHandshake, WebSocketOptions, WsBoxFuture,
+        };
+        use crate::transport::{BoxFuture, HttpResponse, TransportError};
+
+        fn gunzip(bytes: &[u8]) -> Vec<u8> {
+            let mut out = Vec::new();
+            flate2::read::GzDecoder::new(bytes)
+                .read_to_end(&mut out)
+                .unwrap();
+            out
+        }
+
+        #[derive(Default)]
+        struct FailingWs(AtomicUsize);
+        impl WebSocketConnector for FailingWs {
+            fn connect(
+                &self,
+                _session: &str,
+                _handshake: WebSocketHandshake,
+            ) -> WsBoxFuture<'_, Result<Box<dyn WebSocketChannel>>> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Err(AiError::invalid_request("ws unavailable")) })
+            }
+        }
+
+        #[derive(Default)]
+        struct CaptureHttp(Mutex<Vec<HttpRequest>>);
+        impl Transport for CaptureHttp {
+            fn send(
+                &self,
+                req: HttpRequest,
+            ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+                self.0.lock().unwrap().push(req);
+                Box::pin(async {
+                    Ok(HttpResponse {
+                        status: 200,
+                        headers: BTreeMap::new(),
+                        body: Box::pin(futures_util::stream::empty()),
+                    })
+                })
+            }
+        }
+
+        let provider = crate::providers::openai::OpenAi::from_env()
+            .api_key("test")
+            .base_url("https://example.test/v1");
+        let mut req = Request::prompt(provider.model("gpt-5.4"), "hello websocket");
+        req.http = HttpOptions::default().encoding(RequestEncoding::Gzip);
+
+        // Deferred compilation leaves the HTTP body uncompressed for non-custom auth.
+        let (_, compiled, pending) = compile_language_request(
+            &req,
+            &OpenAiResponsesProtocol,
+            AuthResolution::Deferred,
+            BodyEncoding::Deferred,
+        )
+        .unwrap();
+        assert_eq!(pending, Some(RequestEncoding::Gzip));
+        assert!(
+            !compiled
+                .http_request
+                .headers
+                .contains_key("content-encoding")
+        );
+        assert_eq!(
+            compiled.http_request.body.as_deref(),
+            Some(serde_json::to_vec(&compiled.body).unwrap().as_slice())
+        );
+
+        // Standalone compile_request still compresses eagerly.
+        let eager = compile_request_standalone(&req).unwrap();
+        assert_eq!(
+            eager
+                .http_request
+                .headers
+                .get("content-encoding")
+                .map(String::as_str),
+            Some("gzip")
+        );
+
+        // HTTP fallback and non-WS-capable protocols both compress the body before sending.
+        let ws = Arc::new(FailingWs::default());
+        let http = Arc::new(CaptureHttp::default());
+        let client = Client::builder()
+            .transport(http.clone())
+            .websocket_pool_with(WebSocketPoolSettings::new().connector(ws.clone()))
+            .build()
+            .unwrap();
+
+        let _ = client
+            .stream(req.clone())
+            .websocket(WebSocketOptions::session("fallback"))
+            .await
+            .unwrap();
+
+        let mut chat_req = Request::prompt(provider.chat("gpt-4.1-mini"), "hello chat");
+        chat_req.http = HttpOptions::default().encoding(RequestEncoding::Gzip);
+        let _ = client
+            .stream(chat_req)
+            .websocket(WebSocketOptions::session("no-ws-protocol"))
+            .await
+            .unwrap();
+
+        let sent = http.0.lock().unwrap().clone();
+        assert_eq!(sent.len(), 2);
+        for sent_req in &sent {
+            assert_eq!(
+                sent_req.headers.get("content-encoding").map(String::as_str),
+                Some("gzip")
+            );
+            let decoded: serde_json::Value =
+                serde_json::from_slice(&gunzip(sent_req.body.as_deref().unwrap())).unwrap();
+            assert!(decoded.get("model").is_some());
+        }
+
+        // Custom auth (e.g. SigV4) still sees the compressed body and content-encoding header.
+        let seen = Arc::new(Mutex::new(None));
+        let seen_clone = Arc::clone(&seen);
+        let signed_provider = crate::providers::openai::OpenAi::from_env()
+            .base_url("https://example.test/v1")
+            .auth(AuthSource::custom(move |r, _| {
+                *seen_clone.lock().unwrap() =
+                    Some((r.headers.get("content-encoding").cloned(), r.body.clone()));
+                Ok(())
+            }));
+        let mut signed_req = Request::prompt(signed_provider.model("gpt-5.4"), "hello signed");
+        signed_req.http = HttpOptions::default().encoding(RequestEncoding::Gzip);
+        let _ = client
+            .stream(signed_req)
+            .websocket(WebSocketOptions::session("signed"))
+            .await
+            .unwrap();
+        let (seen_enc, seen_body) = seen.lock().unwrap().clone().expect("custom auth ran");
+        assert_eq!(seen_enc.as_deref(), Some("gzip"));
+        let last_sent = http.0.lock().unwrap().last().unwrap().clone();
+        assert_eq!(seen_body, last_sent.body);
+        assert_eq!(
+            last_sent
+                .headers
+                .get("content-encoding")
+                .map(String::as_str),
+            Some("gzip")
+        );
+
+        // Without the `zstd` feature, Zstd is still rejected up front before opening a socket.
+        #[cfg(not(feature = "zstd"))]
+        {
+            let connects_before = ws.0.load(Ordering::SeqCst);
+            let mut zstd_req = Request::prompt(provider.model("gpt-5.4"), "hello zstd");
+            zstd_req.http = HttpOptions::default().encoding(RequestEncoding::Zstd);
+            let err = client
+                .stream(zstd_req)
+                .websocket(WebSocketOptions::session("zstd"))
+                .await
+                .err()
+                .expect("expected InvalidRequest for disabled zstd");
+            assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+            assert_eq!(ws.0.load(Ordering::SeqCst), connects_before);
+        }
     }
 
     fn sample_model_cost() -> crate::schema::options::ModelCost {
@@ -2944,5 +3130,278 @@ mod tests {
             .expect("remove-only Message::tools should succeed");
         assert_eq!(out, "");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn flattens_namespaced_tools_history_and_choice_on_flat_protocols() {
+        use crate::schema::messages::{AssistantMessage, ToolCallPart, ToolResultPart};
+        use crate::schema::tools::{ToolDefinition, ToolNamespace};
+
+        let mut apis: Vec<(&str, Api)> = Vec::new();
+        #[cfg(proto_anthropic_messages)]
+        apis.push(("anthropic", crate::protocols::anthropic_messages::api()));
+        #[cfg(feature = "amazon-bedrock")]
+        apis.push(("bedrock", crate::protocols::bedrock_converse::api()));
+        #[cfg(feature = "cohere")]
+        apis.push(("cohere", crate::protocols::cohere_chat::api()));
+        #[cfg(feature = "google")]
+        {
+            apis.push(("gemini", crate::protocols::gemini::api()));
+            apis.push((
+                "google-interactions",
+                crate::protocols::google_interactions::api(),
+            ));
+        }
+        #[cfg(any(feature = "mistral", feature = "google-vertex"))]
+        apis.push(("mistral", crate::protocols::mistral_chat::api()));
+        #[cfg(proto_openai_chat)]
+        apis.push(("openai-chat", crate::protocols::openai_chat::api()));
+        #[cfg(proto_open_responses)]
+        apis.push(("open-responses", crate::protocols::open_responses::api()));
+
+        let make_req = |model: crate::provider::Model| {
+            Request::messages(
+                model,
+                vec![
+                    Message::user("Look up a customer"),
+                    Message::assistant(AssistantMessage::new(vec![
+                        AssistantContentPart::ToolCall(
+                            ToolCallPart::new("call_1", "lookup", serde_json::json!({}))
+                                .namespace("crm"),
+                        ),
+                    ])),
+                    Message::tool(
+                        ToolResultPart::new("call_1", "lookup", ToolResultValue::text("Ada"))
+                            .namespace("crm"),
+                    ),
+                    Message::user("Again"),
+                ],
+            )
+            .tools([ToolNamespace::new(
+                "crm",
+                [ToolDefinition::new(
+                    "lookup",
+                    "Look up",
+                    serde_json::json!({}),
+                )],
+            )
+            .description("CRM tools")])
+            .tool_choice(ToolChoice::tool("crm.lookup"))
+        };
+
+        for (label, api) in apis {
+            let model = Provider::builder("custom")
+                .base_url("https://example.invalid/v1")
+                .auth(crate::provider::AuthSource::None)
+                .api(api)
+                .build()
+                .unwrap()
+                .try_model("test-model")
+                .unwrap();
+            let compiled = compile_request_standalone(&make_req(model))
+                .unwrap_or_else(|err| panic!("{label} failed to compile: {err}"));
+            let json = serde_json::to_string(&compiled.body).unwrap();
+            assert!(json.contains("crm_lookup"), "{label}: {json}");
+            assert!(!json.contains("crm.lookup"), "{label}: {json}");
+            assert!(!json.contains("\"name\":\"lookup\""), "{label}: {json}");
+            assert!(!json.contains("\"namespace\":\"crm\""), "{label}: {json}");
+        }
+
+        // OpenAI Responses (and Azure wrapping it) keep native namespaces.
+        #[cfg(feature = "openai-responses")]
+        {
+            let model = Provider::builder("openai")
+                .base_url("https://example.invalid/v1")
+                .auth(crate::provider::AuthSource::None)
+                .api(crate::protocols::openai_responses::api())
+                .build()
+                .unwrap()
+                .try_model("gpt-5")
+                .unwrap();
+            let compiled = compile_request_standalone(&make_req(model)).unwrap();
+            assert_eq!(compiled.body["tools"][0]["type"], "namespace");
+            let json = serde_json::to_string(&compiled.body).unwrap();
+            assert!(json.contains("\"namespace\":\"crm\""), "{json}");
+        }
+        #[cfg(feature = "azure")]
+        {
+            let model = crate::providers::Azure::resource("demo")
+                .api_key("unused")
+                .build()
+                .unwrap()
+                .responses("gpt-5");
+            let compiled = compile_request_standalone(&make_req(model)).unwrap();
+            assert_eq!(compiled.body["tools"][0]["type"], "namespace");
+            let json = serde_json::to_string(&compiled.body).unwrap();
+            assert!(json.contains("\"namespace\":\"crm\""), "{json}");
+        }
+    }
+
+    #[cfg(proto_openai_chat)]
+    #[test]
+    fn flattens_forced_choice_only_when_it_names_a_namespaced_tool() {
+        use crate::schema::tools::{ToolDefinition, ToolNamespace};
+
+        let model = Provider::builder("openai")
+            .base_url("https://example.invalid/v1")
+            .auth(crate::provider::AuthSource::None)
+            .api(crate::protocols::openai_chat::api())
+            .build()
+            .unwrap()
+            .try_model("gpt-4o-mini")
+            .unwrap();
+        let choose = |name: &str| {
+            compile_request_standalone(
+                &Request::prompt(model.clone(), "Hi")
+                    .tools([
+                        ToolEntry::from(ToolDefinition::new(
+                            "foo_bar",
+                            "Top level",
+                            serde_json::json!({}),
+                        )),
+                        ToolEntry::from(
+                            ToolNamespace::new(
+                                "crm",
+                                [ToolDefinition::new(
+                                    "customer.lookup",
+                                    "Look up",
+                                    serde_json::json!({}),
+                                )],
+                            )
+                            .description("CRM tools"),
+                        ),
+                    ])
+                    .tool_choice(ToolChoice::tool(name)),
+            )
+        };
+
+        let compiled = choose("crm.customer.lookup").unwrap();
+        assert_eq!(
+            compiled.body["tool_choice"],
+            serde_json::json!({
+                "type": "function",
+                "function": { "name": "crm_customer.lookup" },
+            })
+        );
+
+        let err = choose("foo.bar").expect_err("unknown dotted name must fail");
+        assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+        assert_eq!(
+            err.message(),
+            "Tool choice names \"foo.bar\", which is not one of the request's tools"
+        );
+    }
+
+    #[cfg(proto_anthropic_messages)]
+    #[test]
+    fn flattens_forced_choice_and_removals_for_tool_update_namespace() {
+        use crate::provider::ModelDefinition;
+        use crate::schema::options::{Capabilities, ToolUpdateKind};
+        use crate::schema::tools::{ToolChanges, ToolDefinition, ToolNamespace};
+
+        let model = Provider::builder("anthropic")
+            .base_url("https://api.anthropic.test/v1")
+            .auth(crate::provider::AuthSource::None)
+            .api(crate::protocols::anthropic_messages::api())
+            .build()
+            .unwrap()
+            .try_model_with(
+                "claude-opus-5",
+                ModelDefinition::default().capabilities(Capabilities {
+                    tool_updates: Some(vec![
+                        ToolUpdateKind::Add,
+                        ToolUpdateKind::Remove,
+                        ToolUpdateKind::Replace,
+                    ]),
+                    ..Capabilities::default()
+                }),
+            )
+            .unwrap();
+        let def = |name: &str| ToolDefinition::new(name, name, serde_json::json!({}));
+        let compiled = compile_request_standalone(
+            &Request::messages(
+                model,
+                vec![
+                    Message::user("Hi"),
+                    Message::tools(
+                        ToolChanges::new()
+                            .add([ToolNamespace::new("crm", [def("lookup"), def("delete")])]),
+                    ),
+                    Message::user("Drop delete"),
+                    Message::tools(
+                        ToolChanges::new().add([ToolNamespace::new("crm", [def("lookup")])]),
+                    ),
+                    Message::user("Look up a customer"),
+                ],
+            )
+            .tool_choice(ToolChoice::tool("crm.lookup")),
+        )
+        .unwrap();
+        assert_eq!(
+            compiled.body["tool_choice"],
+            serde_json::json!({ "type": "tool", "name": "crm_lookup" })
+        );
+        let json = serde_json::to_string(&compiled.body).unwrap();
+        assert!(json.contains("\"type\":\"tool_removal\""), "{json}");
+        assert!(json.contains("\"name\":\"crm_delete\""), "{json}");
+    }
+
+    #[tokio::test]
+    async fn custom_language_flattens_namespaced_tools() {
+        use std::sync::Mutex;
+
+        use crate::schema::messages::{AssistantMessage, ToolCallPart, ToolResultPart};
+        use crate::schema::tools::{ToolDefinition, ToolNamespace};
+
+        let seen: Arc<Mutex<Option<Request>>> = Arc::new(Mutex::new(None));
+        let seen_clone = seen.clone();
+        let model = Provider::builder("custom")
+            .api(Api::custom_language("capture", move |req| {
+                *seen_clone.lock().unwrap() = Some(req);
+                Ok(EventStream::new(futures_util::stream::iter([Ok(
+                    finish_event(),
+                )])))
+            }))
+            .build()
+            .unwrap()
+            .try_model("m")
+            .unwrap();
+
+        let req = Request::messages(
+            model,
+            vec![
+                Message::user("hi"),
+                Message::assistant(AssistantMessage::new(vec![AssistantContentPart::ToolCall(
+                    ToolCallPart::new("c1", "lookup", serde_json::json!({})).namespace("crm"),
+                )])),
+                Message::tool(
+                    ToolResultPart::new("c1", "lookup", ToolResultValue::text("ok"))
+                        .namespace("crm"),
+                ),
+            ],
+        )
+        .tools([ToolNamespace::new(
+            "crm",
+            [ToolDefinition::new(
+                "lookup",
+                "Look up",
+                serde_json::json!({}),
+            )],
+        )])
+        .tool_choice(ToolChoice::tool("crm.lookup"));
+
+        Client::default().generate(req).await.unwrap();
+        let got = seen.lock().unwrap().take().expect("custom API called");
+        assert_eq!(got.tools.len(), 1);
+        assert_eq!(got.tools[0].name(), "crm_lookup");
+        assert_eq!(got.tool_choice, Some(ToolChoice::tool("crm_lookup")));
+        let Message::Assistant(a) = &got.messages[1] else {
+            panic!("expected assistant message");
+        };
+        let AssistantContentPart::ToolCall(call) = &a.content[0] else {
+            panic!("expected tool call");
+        };
+        assert_eq!(call.name, "crm_lookup");
+        assert_eq!(call.namespace, None);
     }
 }

@@ -158,10 +158,15 @@ fn trigger_label<'a>(pk: &'a Pickers, sel: &'a ModelRef) -> TriggerLabel<'a> {
 /// Composer trigger for the model preset menu (`ModelPresetControl`).
 #[inline]
 pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
-    trigger_for(s, p, chevron, &s.selection().model, s.pickers().open() == Some(Kind::Model))
+    trigger_for(s, p, &s.selection().model, chevron)
 }
 
-pub fn trigger_for<S: PickerHost>(s: &S, p: &Pal, chevron: bool, sel: &ModelRef, open: bool) -> El {
+pub(crate) fn trigger_for<S: PickerHost>(s: &S, p: &Pal, sel: &ModelRef, chevron: bool) -> El {
+    let open = s.pickers().target.is_none() && s.pickers().open() == Some(Kind::Model);
+    trigger_face(s, p, sel, chevron, open)
+}
+
+pub fn trigger_face<S: PickerHost>(s: &S, p: &Pal, sel: &ModelRef, chevron: bool, open: bool) -> El {
     let label = trigger_label(s.pickers(), sel);
     let button = trigger_inner(p, label, chevron, open);
     button.on_press(|s: &mut S, tx: &mut Tx| {
@@ -280,6 +285,7 @@ mod layer_ops {
         fn knobs(&self) -> &Knobs;
         fn number_hints(&self) -> bool;
         fn presets_side(&self) -> Side;
+        fn anchor(&self) -> std::borrow::Cow<'static, str>;
         fn scrim(&self) -> El;
         fn search_header(&self, p: &Pal, active_desc: String) -> El;
         fn list_section(&self, p: &Pal, args: ListSectionArgs<'_, '_>) -> El;
@@ -294,6 +300,7 @@ mod layer_ops {
         fn knobs(&self) -> &Knobs { <S as PickerHost>::knobs(self) }
         fn number_hints(&self) -> bool { self.picker_number_hints() }
         fn presets_side(&self) -> Side { self.picker_presets_side() }
+        fn anchor(&self) -> std::borrow::Cow<'static, str> { self.picker_anchor(crate::Kind::Model) }
         fn scrim(&self) -> El {
             pop::scrim_with::<S>(
                 "picker-presets-dismiss",
@@ -437,7 +444,7 @@ fn layer_inner(
     // its default flip (`preset-menu.tsx:297`), which is plainly a bug here: on a new session
     // the short Favorites list fits above the composer and a search's longer one doesn't, so
     // the menu jumped over its trigger between two keystrokes.
-    let anchored = pop::place_pinned(ops.knobs(), surface, Kind::Model.key(), ops.presets_side(), Align::Start, 6.0)
+    let anchored = pop::place_pinned(ops.knobs(), surface, &ops.anchor(), ops.presets_side(), Align::Start, 6.0)
         .anchored_in("picker-presets-dismiss");
     let mut out = vec![scrim, anchored];
 

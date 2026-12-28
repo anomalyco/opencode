@@ -28,6 +28,7 @@ opencode-ai = { path = "crates/opencode-ai" }
 
 base64 = "0.23"
 bytes = "1"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 futures-core = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 indexmap = { version = "2", features = ["serde"] }
@@ -44,6 +45,7 @@ thiserror = "2"
 tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 url = "2"
+zstd = { version = "0.13", default-features = false }
 
 [profile.dev]
 debug = "line-tables-only"

@@ -27,6 +27,8 @@ use crate::protocols::openai_responses::{
     persistent_reasoning_deadline,
 };
 use crate::protocols::prepare::{plan_tool_updates, strip_effort_updates};
+#[cfg(feature = "xai")]
+use crate::protocols::shared::flatten_request;
 #[cfg(feature = "openai-responses")]
 use crate::protocols::shared::mint_item_id;
 use crate::protocols::shared::{apply_openai_request_ttl, join_url, prompt_cache_key};
@@ -237,11 +239,14 @@ async fn execute_open_responses_endpoint_compaction(
     executor: &RequestExecutor,
     middlewares: &[Arc<dyn HttpMiddleware>],
 ) -> Result<CompactionResponse> {
-    let base_url = require_base_url(request)?;
-    let candidate = build_endpoint_compaction_body(adapter, request, |folded| {
+    // `/compact` lowers history itself, so flatten the whole request just as non-namespace
+    // protocols do before encoding each step's body.
+    let flat = flatten_request(request);
+    let base_url = require_base_url(&flat)?;
+    let candidate = build_endpoint_compaction_body(adapter, &flat, |folded| {
         open_responses::lower_tools_with_adapter(folded, adapter)
     })?;
-    send_endpoint_compaction(request, base_url, candidate, executor, middlewares).await
+    send_endpoint_compaction(&flat, base_url, candidate, executor, middlewares).await
 }
 
 fn require_base_url(request: &Request) -> Result<&str> {
@@ -361,6 +366,7 @@ async fn send_endpoint_compaction(
         http_req.set_header(k.clone(), v.clone());
     }
     http_req.body = Some(Bytes::from(bytes));
+    http_req.apply_encoding(merged_http.encoding)?;
     request
         .model
         .auth()
@@ -769,6 +775,7 @@ async fn execute_trigger_compaction(
         ))
     })?;
     http_req.body = Some(Bytes::from(bytes));
+    http_req.apply_encoding(merged_http.encoding)?;
     request
         .model
         .auth()

@@ -621,7 +621,7 @@ pub(crate) fn unpin_script_file_impl(app: &App, session: &str, key: &str) {
 pub(super) fn open_script_file(app: &mut App, session: &str, path: &str, tx: &mut Tx) {
     let dir = app.session_untracked(session).map(|i| i.directory.as_str());
     let Some(key) = script_doc_path(path, dir) else { return };
-    app.open_workspace_file_viewer(session, &key, false, None, true, tx);
+    app.open_workspace_file_from(session, &key, false, None, true, crate::files::ops::OpenOrigin::Timeline, tx);
 }
 
 /// Returns the first user prompt of the run containing `msg` (matching `TurnDiffs`'s storage key

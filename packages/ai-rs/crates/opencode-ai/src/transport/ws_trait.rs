@@ -48,13 +48,20 @@ impl WebSocketHandshake {
         model_headers: &BTreeMap<String, String>,
         request_headers: &BTreeMap<String, String>,
     ) -> Self {
-        let explicit_content_type = request_headers
-            .keys()
-            .chain(model_headers.keys())
-            .any(|k| k.eq_ignore_ascii_case("content-type"));
+        let is_explicit = |name: &str| {
+            request_headers
+                .keys()
+                .chain(model_headers.keys())
+                .any(|k| k.eq_ignore_ascii_case(name))
+        };
+        let explicit_content_type = is_explicit("content-type");
+        let explicit_content_encoding = is_explicit("content-encoding");
         let mut handshake = Self::new(url);
         for (k, v) in http_headers {
-            if k == "content-length" || (k == "content-type" && !explicit_content_type) {
+            if k == "content-length"
+                || (k == "content-type" && !explicit_content_type)
+                || (k == "content-encoding" && !explicit_content_encoding)
+            {
                 continue;
             }
             handshake.set_header(k.clone(), v.clone());

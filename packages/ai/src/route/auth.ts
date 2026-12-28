@@ -93,7 +93,15 @@ export const needsBody = (definition: Definition): boolean => !bodyless.has(defi
 
 export const fromCredential = (source: Credential, render: (secret: string) => Headers.Input) =>
   auth(
-    (input) => source.load.pipe(Effect.map((secret) => Headers.setAll(input.headers, render(Secret.value(secret))))),
+    (input) =>
+      source.load.pipe(
+        Effect.map((secret) => {
+          const caller = Headers.fromInput(input.request.http?.headers)
+          const rendered = Headers.fromInput(render(Secret.value(secret)))
+          const next = Object.fromEntries(Object.entries(rendered).filter(([key]) => !Headers.has(caller, key)))
+          return Headers.setAll(input.headers, next)
+        }),
+      ),
     undefined,
     true,
   )

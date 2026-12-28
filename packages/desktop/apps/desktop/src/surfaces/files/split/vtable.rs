@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use opencode_code_view::ExpandMode;
-use opencode_feature_files::{self as files_feat, FilesHost, FilesPane, ReplyFileClick};
+use opencode_feature_files::{self as files_feat, FilesHost, FilesPane, ReplyFileClick, ops::OpenOrigin};
 use opencode_feature_review::{self as review_feat, Anchor, ChangeMode, ReviewPane};
 use opencode_kit::servers::ServerKey;
 use rune::{Cx, El, KeyEvent, Tx, Waker};
@@ -43,8 +43,8 @@ pub(crate) struct WorkspaceCodeModule {
     pub(crate) reload_file: fn(&mut App, &str, &str),
     pub(crate) read_file: fn(&mut App, &str, &str, bool),
     pub(crate) prepare_preview_reload: fn(&mut App, &str, &str) -> bool,
-    pub(crate) open_file_at: fn(&mut App, &str, bool, Option<(u32, u32)>, &mut Tx),
-    pub(crate) open_file_for_session: fn(&mut App, &str, &str, bool, Option<(u32, u32)>, bool, &mut Tx),
+    pub(crate) open_file_at: fn(&mut App, &str, bool, Option<(u32, u32)>, OpenOrigin, &mut Tx),
+    pub(crate) open_file_for_session: fn(&mut App, &str, &str, bool, Option<(u32, u32)>, bool, OpenOrigin, &mut Tx),
     pub(crate) open_file_viewer: fn(&mut App, &str, &str, bool, Option<(u32, u32)>, bool, &mut Tx),
     pub(crate) open_file_source: fn(&mut App, &str, &str, bool, Option<(u32, u32)>, bool, &mut Tx),
     pub(crate) open_file_or_page: fn(&mut App, &str, bool, &mut Tx),
@@ -54,7 +54,7 @@ pub(crate) struct WorkspaceCodeModule {
     pub(crate) submit_files_filter: fn(&mut App, &mut Tx),
     pub(crate) request_sidebar_file_search: fn(&mut App),
     pub(crate) request_file_search: fn(&mut App, &str, &str),
-    pub(crate) open_reply_link: fn(&mut App, &str, &mut Tx),
+    pub(crate) open_reply_link: fn(&mut App, &str, OpenOrigin, &mut Tx),
     pub(crate) click_reply_link: fn(&mut App, &str, ReplyFileClick, &mut Tx),
     pub(crate) open_link: fn(&mut App, &str, Option<&str>, &str, &mut Tx),
     pub(crate) reply_code_links: fn(&App, &str, &str, bool) -> Option<Rc<HashMap<String, Option<String>>>>,
@@ -211,8 +211,14 @@ pub(super) fn build() -> WorkspaceCodeModule {
         reload_file: pfiles::reload_file_impl,
         read_file: |s, sid, p, f| files_feat::read_file(s, sid, p, f),
         prepare_preview_reload: |s, sid, p| files_feat::prepare_preview_reload(s, sid, p),
-        open_file_at: |s, p, prev, lines, tx| files_feat::open_workspace_file_at(s, p, prev, lines, tx),
-        open_file_for_session: |s, sid, p, prev, lines, sf, tx| files_feat::open_workspace_file_for_session(s, sid, p, prev, lines, sf, tx),
+        open_file_at: |s, p, prev, lines, from, tx| {
+            if let Some(sid) = opencode_kernel::AppEnv::active_session_id(s).map(str::to_owned) {
+                files_feat::ops::open_workspace_file_from(s, &sid, p, prev, lines, true, from, tx);
+            }
+        },
+        open_file_for_session: |s, sid, p, prev, lines, sf, from, tx| {
+            files_feat::ops::open_workspace_file_from(s, sid, p, prev, lines, sf, from, tx);
+        },
         open_file_viewer: |s, sid, p, prev, lines, sf, tx| files_feat::open_workspace_file_viewer(s, sid, p, prev, lines, sf, tx),
         open_file_source: |s, sid, p, prev, lines, sf, tx| files_feat::open_workspace_file_source(s, sid, p, prev, lines, sf, tx),
         open_file_or_page: |s, p, prev, tx| files_feat::ops::open_workspace_file_or_page(s, p, prev, tx),
@@ -222,7 +228,7 @@ pub(super) fn build() -> WorkspaceCodeModule {
         submit_files_filter: |s, tx| files_feat::submit_files_filter(s, tx),
         request_sidebar_file_search: |s| files_feat::request_sidebar_file_search(s),
         request_file_search: |s, sid, q| files_feat::request_file_search(s, sid, q),
-        open_reply_link: |s, h, tx| files_feat::open_reply_link(s, h, tx),
+        open_reply_link: |s, h, from, tx| files_feat::links::open_reply_link_from(s, h, from, tx),
         click_reply_link: |s, u, c, tx| files_feat::click_reply_link(s, u, c, tx),
         open_link: |s, sid, from, h, tx| files_feat::open_link(s, sid, from, h, tx),
         reply_code_links: |s, sid, b, live| files_feat::reply_code_links(s, sid, b, live),

@@ -10,11 +10,13 @@ pub(crate) const DEFAULT_BASE_URL: &str = mistral_chat::DEFAULT_BASE_URL;
 
 /// Build the Mistral provider reading `MISTRAL_API_KEY` lazily on each request.
 static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
-    Provider::builder("mistral")
+    let pb = Provider::builder("mistral")
         .base_url(DEFAULT_BASE_URL)
         .auth(AuthSource::bearer_env(["MISTRAL_API_KEY"]))
-        .api(mistral_chat::api())
-        .build_builtin()
+        .api(mistral_chat::api());
+    #[cfg(feature = "catalog")]
+    let pb = pb.catalog(crate::catalog::mistral());
+    pb.build_builtin()
 });
 
 define_provider_handle! {

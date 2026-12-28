@@ -260,7 +260,7 @@ fn dedupe_tools(tools: &mut Vec<ToolEntry>) {
     }
 }
 
-fn has_duplicate_sibling(tools: &[ToolEntry]) -> bool {
+pub(super) fn has_duplicate_sibling(tools: &[ToolEntry]) -> bool {
     if tools.len() <= 1 {
         return false;
     }

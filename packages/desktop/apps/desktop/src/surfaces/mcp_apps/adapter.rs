@@ -194,7 +194,11 @@ mod native {
         }
 
         fn dark_untracked(&self) -> bool {
-            Tracked::untracked(&self.plugins).dark.get()
+            // `plugins.dark` only updates while a plugin surface renders, so it stays light without one.
+            Tracked::untracked(&self.workspace_panes.browser)
+                .host
+                .is_dark()
+                .unwrap_or_else(|| Tracked::untracked(&self.plugins).dark.get())
         }
 
         fn panel_scale_untracked(&self) -> f32 {

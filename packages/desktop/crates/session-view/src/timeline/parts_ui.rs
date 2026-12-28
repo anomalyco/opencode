@@ -557,20 +557,15 @@ pub(super) fn build_reply_meta(
 /// Matches `opencode_ui::style::markdown_style`'s High-readability prose measure cap.
 const READABLE_PROSE_W: f32 = 560.0;
 
-/// Whether top-level reply tables may break out of `col_w` under `tw` without shifting prose.
-///
-/// On the pinned Rune revision, `MarkdownStyle::prose_center(true)` centers `prose_width` itself
-/// (and caps top-level code blocks, diffs, and diagrams to it). When High-readability caps prose
-/// below `col_w`, symmetric bleed shifts the reply right by `(col_w - measure) / 2`, so keep it in
-/// `col_w` until Rune is bumped past `anomalyco/rune#11932` (`MarkdownStyle::prose_text_width`).
+/// Maximum trailing-gutter breakout allowed before `TableBleed::EndFirst` centers a table.
+const AUTO_END_BLEED_CAP: f32 = 424.0;
+/// Maximum rescue width for dense wide tables under `TableWidth::Auto`.
+const AUTO_RESCUE_MAX_W: f32 = 1440.0;
+
+/// Whether top-level reply tables may break out of `col_w` under `tw`.
 #[inline]
-pub(super) fn can_bleed(p: &Pal, tw: opencode_ui::readability::TableWidth, col_w: f32) -> bool {
-    use opencode_ui::readability::TableWidth;
-    match tw {
-        TableWidth::Column => false,
-        TableWidth::BleedRight => true,
-        TableWidth::BleedSymmetric => !p.readable || col_w <= READABLE_PROSE_W,
-    }
+pub(super) fn can_bleed(_p: &Pal, tw: opencode_ui::readability::TableWidth, _col_w: f32) -> bool {
+    tw != opencode_ui::readability::TableWidth::Column
 }
 
 #[inline(never)]
@@ -585,6 +580,17 @@ pub(super) fn bleed_style_for(
         return None;
     }
     let measure = if p.readable { col_w.min(READABLE_PROSE_W) } else { col_w };
+    let centered = |bleed_w: f32, bleed: rune_kit::TableBleed| {
+        let mut style = markdown_style(p, p.text, bleed_w)
+            .prose_width(col_w)
+            .prose_center(true)
+            .table_bleed(bleed)
+            .diagram_max_width(col_w);
+        if measure < col_w {
+            style = style.prose_text_width(measure);
+        }
+        (style, false, bleed_w, 0.0)
+    };
     match tw {
         TableWidth::BleedRight => {
             let gutter = (avail_w - col_w) * 0.5;
@@ -596,12 +602,20 @@ pub(super) fn bleed_style_for(
         TableWidth::BleedSymmetric => {
             // Cap breakout width so wide tables stay scannable on ultrawide monitors while never
             // shrinking below the user's configured reading column.
-            let bleed_w = avail_w.min(col_w.max(1120.0));
-            let style = markdown_style(p, p.text, bleed_w)
-                .prose_width(measure)
-                .prose_center(true)
-                .diagram_max_width(col_w);
-            Some((style, false, bleed_w, 0.0))
+            Some(centered(avail_w.min(col_w.max(1120.0)), rune_kit::TableBleed::Symmetric))
+        }
+        TableWidth::Auto => {
+            // Give the centered row enough symmetric gutter for a full 424 pt start-anchored
+            // trailing breakout (and up to 1440 pt centered rescue under Optimal) without shifting
+            // prose; non-Optimal shrink modes stay capped at 1120 pt.
+            let is_opt = opencode_ui::readability::table_columns()
+                == opencode_ui::readability::TableColumns::Optimal;
+            let cap = if is_opt {
+                (col_w + 2.0 * AUTO_END_BLEED_CAP).max(AUTO_RESCUE_MAX_W)
+            } else {
+                col_w.max(1120.0)
+            };
+            Some(centered(avail_w.min(cap), rune_kit::TableBleed::EndFirst))
         }
         TableWidth::Column => None,
     }

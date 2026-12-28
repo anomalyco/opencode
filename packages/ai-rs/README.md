@@ -426,7 +426,7 @@ let response = client
         Request::prompt(model, "What is 12 times 7? Use the calculator.")
             .tools([calculate])
             .tool_choice(ToolChoice::required())
-            .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+            .reasoning(opencode_ai::ReasoningEffort::Low),
     )
     .await?;
 let inputs: Vec<Value> = response
@@ -456,7 +456,7 @@ let build_req = |messages: Vec<Message>| {
     Request::messages(model.clone(), messages)
         .system(system)
         .tools([weather.clone()])
-        .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+        .reasoning(opencode_ai::ReasoningEffort::Low)
 };
 
 let mut messages = vec![Message::user(
@@ -1064,7 +1064,7 @@ let request = Request::messages(
         Message::user("I like seafood and old trams."),
     ],
 )
-.reasoning_effort(opencode_ai::ReasoningEffort::Low);
+.reasoning(opencode_ai::ReasoningEffort::Low);
 
 // One call to /responses/compact. `replacement` replaces the whole input window; don't append it.
 assert!(client.can_compact(&request, CompactionMechanism::Endpoint));
@@ -1086,7 +1086,7 @@ let messages = vec![
     Message::user("I like seafood and old trams."),
 ];
 let request = Request::messages(provider.model("gpt-5.4-mini"), messages.clone())
-    .reasoning_effort(opencode_ai::ReasoningEffort::Low);
+    .reasoning(opencode_ai::ReasoningEffort::Low);
 
 assert!(client.can_compact(&request, CompactionMechanism::Trigger));
 // A streamed checkpoint: one encrypted CompactionPart, not a replacement window. You choose what history to keep.
@@ -1219,7 +1219,7 @@ let answers = vec![
 
 ## Provider options & HTTP overlays
 
-Closed, protocol-validated typed provider options attach via `.provider_options(...)` (with `Request::reasoning_effort(...)` for cross-provider effort), and `HttpOptions::body(serde_json::Value)` is the single raw JSON escape hatch deep-merged last:
+Closed, protocol-validated typed provider options attach via `.provider_options(...)` (with `Request::reasoning(...)` for portable reasoning), and `HttpOptions::body(serde_json::Value)` is the single raw JSON escape hatch deep-merged last:
 
 <!-- example: http_overlays#native -->
 ```rust
