@@ -149,6 +149,7 @@ import {
   TextPart,
   toolDisplay,
 } from "./message-parts"
+import { createPathLinks, PathLinksBar } from "./path-links"
 import { defaultVerbosity, type GroupKind, type SessionEntry } from "./grouping/session"
 import { SessionGroupView, type ToolRef } from "./group-view"
 import { createSessionGallery, galleryMessages, inPart } from "./gallery"
@@ -221,6 +222,11 @@ export function Session(props: {
   const media = useMedia()
 
   createEffect(() => currentLocation.set(location()))
+
+  const pathLinks = createPathLinks({
+    messages,
+    base: () => location()?.directory,
+  })
 
   createEffect(() => {
     const title = Locale.truncate(session()?.title ?? "", 50)
@@ -1533,6 +1539,16 @@ export function Session(props: {
       },
     },
     {
+      title: "Open a path from the last response",
+      id: "session.file_links",
+      group: "Session",
+      slash: { name: "paths" },
+      run: () => {
+        pathLinks.activate()
+        dialog.clear()
+      },
+    },
+    {
       title: "Jump to last user message",
       id: "session.messages_last_user",
       group: "Session",
@@ -1793,6 +1809,7 @@ export function Session(props: {
       () => route.sessionID,
       () => {
         setComposer("open", false)
+        pathLinks.close()
         clearMessageNavigation()
       },
     ),
@@ -1827,6 +1844,7 @@ export function Session(props: {
         diffWrapMode,
         models,
         messageIndex: (messageID) => messageIndexes().get(messageID),
+        pathLinks: pathLinks.mark,
         legacyTurns: legacy,
         config,
         mutatePending,
@@ -1914,6 +1932,7 @@ export function Session(props: {
                 </Show>
               </scrollbox>
             </box>
+            <PathLinksBar state={pathLinks.state()} />
             <box height={1} flexShrink={0} flexDirection="row" justifyContent="flex-end">
               <Show when={firstJump()}>
                 <text fg={theme.text.feedback.info.base}>Loading session history…</text>
