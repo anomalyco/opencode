@@ -64,14 +64,16 @@ export function favoriteModels(model: ModelPreferenceModel, favorite: ModelPrefe
   return enabled ? [model, ...current] : current
 }
 
-export function cycleModelVariant(current: string | undefined, variants: string[]) {
+export function cycleModelVariant(current: string | undefined, variants: string[], direction: 1 | -1 = 1) {
   const named = variants.filter((variant) => variant !== "default")
   if (named.length === 0) return undefined
+  const edge = direction === 1 ? named[0] : named[named.length - 1]
   const value = normalizeModelVariant(current)
-  if (value === undefined) return named[0]
+  if (value === undefined) return edge
   const index = named.indexOf(value)
-  if (index === -1 || index === named.length - 1) return undefined
-  return named[index + 1]
+  if (index === -1) return edge
+  if (direction === 1) return index === named.length - 1 ? undefined : named[index + 1]
+  return index === 0 ? undefined : named[index - 1]
 }
 
 export function decodeModelPreference(value: unknown): ModelPreferenceDocument {

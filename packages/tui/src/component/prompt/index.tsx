@@ -1761,7 +1761,7 @@ export function Prompt(props: PromptProps) {
         agentColor: agent ? local.agent.color(agent.id) : undefined,
         modelLabel: model.model,
         providerLabel: model.provider,
-        variant: local.model.variant.current(),
+        variant: local.model.variant.current() ?? (local.model.variant.list().length > 0 ? "default" : undefined),
       }
     },
     {
@@ -1786,6 +1786,11 @@ export function Prompt(props: PromptProps) {
       .find((item) => item.providerID === selected?.providerID && item.id === selected?.modelID)
     return model ? limitLabel(limits.usage(model), model) : undefined
   })
+  // A click on the metadata row's labels opens the matching picker, unless the release ended a text selection.
+  const openPicker = (command: "model.list" | "variant.list") => {
+    if (renderer.getSelection()?.getSelectedText()) return
+    keymap.dispatch(command)
+  }
   const highlight = createMemo(() => {
     if (muted()) return theme.border.base
     if (store.mode === "shell")
@@ -2091,6 +2096,10 @@ export function Prompt(props: PromptProps) {
                 agentAlpha={agentMetaAlpha()}
                 modelAlpha={modelMetaAlpha()}
                 variantAlpha={variantMetaAlpha()}
+                onModelSelect={() => openPicker("model.list")}
+                onModelCycle={(direction) => local.model.cycle(direction)}
+                onVariantSelect={() => openPicker("variant.list")}
+                onVariantCycle={(direction) => local.model.variant.cycle(direction)}
               />
             </box>
           </box>
