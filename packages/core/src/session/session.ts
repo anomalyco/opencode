@@ -164,8 +164,9 @@ export const make = Effect.fn("Session.make")(function* () {
     inboxID: SessionMessage.ID,
   ) {
     const session = yield* get(sessionID)
-    if (session.revert) yield* SessionRevert.commit(bus, session)
-    yield* mutatePending(sessionID, inboxID, admission.steer)
+    yield* mutatePending(sessionID, inboxID, (input) =>
+      admission.steer({ ...input, revert: session.revert?.messageID }),
+    )
     yield* execution.poke(sessionID)
   }, Effect.uninterruptible)
   const queueInbox = Effect.fn("Session.queueInbox")(

@@ -424,7 +424,86 @@ describe("Session.prompt", () => {
       expect((yield* session.get(sessionID)).revert).toBeUndefined()
       expect(yield* admitted(queued.id)).toMatchObject({ id: queued.id, delivery: "steer" })
       expect(yield* admittedCount).toBe(1)
+      expect(yield* SessionDoorbell.peek(db, sessionID)).toBe(true)
       expect(wakeCalls).toEqual([sessionID])
+    }),
+  )
+
+  it.effect("rolls back a revert commit when steering queued input it would discard", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const bus = yield* Bus.Service
+      const { db } = yield* Database.Service
+
+      const first = yield* session.prompt({ sessionID, text: "first", resume: false })
+      const boundary = yield* session.prompt({ sessionID, text: "boundary", resume: false })
+      yield* SessionInbox.promote(db, bus, sessionID, "steer")
+      const queued = yield* session.prompt({ sessionID, text: "queued", delivery: "queue", resume: false })
+      const last = yield* session.prompt({ sessionID, text: "last", resume: false })
+      yield* SessionInbox.promote(db, bus, sessionID, "steer")
+      yield* bus.publish(SessionEvent.RevertEvent.Staged, {
+        sessionID,
+        revert: { messageID: boundary.id, files: [] },
+      })
+      wakeCalls.length = 0
+
+      expect(yield* session.steerInbox({ sessionID, inboxID: queued.id }).pipe(Effect.flip)).toMatchObject({
+        _tag: "Session.InboxConflictError",
+        sessionID,
+        inboxID: queued.id,
+      })
+
+      expect((yield* session.get(sessionID)).revert?.messageID).toBe(boundary.id)
+      expect(yield* admitted(queued.id)).toMatchObject({ id: queued.id, delivery: "queue" })
+      expect(wakeCalls).toEqual([])
+
+      yield* session.revert.clear(sessionID)
+      const messages = yield* db
+        .select({ id: SessionMessageTable.id })
+        .from(SessionMessageTable)
+        .all()
+        .pipe(Effect.orDie)
+      expect(messages.map((row) => row.id)).toEqual(expect.arrayContaining([first.id, boundary.id, last.id]))
+    }),
+  )
+
+  it.effect("keeps a staged revert when steering a cancelled queued input", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const bus = yield* Bus.Service
+      const { db } = yield* Database.Service
+
+      const first = yield* session.prompt({ sessionID, text: "first", resume: false })
+      const boundary = yield* session.prompt({ sessionID, text: "boundary", resume: false })
+      yield* SessionInbox.promote(db, bus, sessionID, "steer")
+      const queued = yield* session.prompt({ sessionID, text: "queued", delivery: "queue", resume: false })
+      const last = yield* session.prompt({ sessionID, text: "last", resume: false })
+      yield* SessionInbox.promote(db, bus, sessionID, "steer")
+      yield* bus.publish(SessionEvent.RevertEvent.Staged, {
+        sessionID,
+        revert: { messageID: boundary.id, files: [] },
+      })
+      yield* session.cancelInbox({ sessionID, inboxID: queued.id })
+      wakeCalls.length = 0
+
+      expect(yield* session.steerInbox({ sessionID, inboxID: queued.id }).pipe(Effect.flip)).toMatchObject({
+        _tag: "Session.InboxConflictError",
+        sessionID,
+        inboxID: queued.id,
+      })
+
+      expect((yield* session.get(sessionID)).revert?.messageID).toBe(boundary.id)
+      expect(wakeCalls).toEqual([])
+
+      yield* session.revert.clear(sessionID)
+      const messages = yield* db
+        .select({ id: SessionMessageTable.id })
+        .from(SessionMessageTable)
+        .all()
+        .pipe(Effect.orDie)
+      expect(messages.map((row) => row.id)).toEqual(expect.arrayContaining([first.id, boundary.id, last.id]))
     }),
   )
 

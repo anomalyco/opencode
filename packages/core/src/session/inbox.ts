@@ -278,20 +278,29 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
     ),
   )
 
-  const steer = Effect.fn("SessionInbox.steer")((input: PendingRef) =>
-    publishMutation(
+  const steer = Effect.fn("SessionInbox.steer")(function* (
+    input: PendingRef & { readonly revert?: SessionMessage.ID },
+  ) {
+    const delivery = [
+      SessionEvent.InboxDeliveryChanged,
+      {
+        sessionID: input.sessionID,
+        inboxID: input.id,
+        delivery: "steer",
+      },
+      { commit: () => SessionDoorbell.ring(db, input.sessionID) },
+    ] as const
+    // Commit a staged revert in the same transaction as the delivery change, so a queued row
+    // the revert deletes rolls back both events instead of losing the reverted messages.
+    if (input.revert === undefined) return yield* publishMutation(input, bus.publishAll([delivery] as const))
+    yield* publishMutation(
       input,
-      bus.publish(
-        SessionEvent.InboxDeliveryChanged,
-        {
-          sessionID: input.sessionID,
-          inboxID: input.id,
-          delivery: "steer",
-        },
-        { commit: () => SessionDoorbell.ring(db, input.sessionID) },
-      ),
-    ),
-  )
+      bus.publishAll([
+        [SessionEvent.RevertEvent.Committed, { sessionID: input.sessionID, to: input.revert }],
+        delivery,
+      ] as const),
+    )
+  })
 
   const queue = Effect.fn("SessionInbox.queue")((input: PendingRef) =>
     publishMutation(
