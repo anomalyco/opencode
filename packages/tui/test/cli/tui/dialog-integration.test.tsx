@@ -391,19 +391,19 @@ test.each(["console", "go", "zen", "plus", "account"])("search matches OpenCode 
   expect(frame).toContain("OpenCode")
 })
 
-test("describes OpenCode, marks it recommended when unconnected, and explains its auth methods", async () => {
+test("marks OpenCode account as recommended in the method picker and links the API key prompt", async () => {
   await using fixture = await renderMenu()
   const menu = await fixture.app.waitForFrame(
     (frame) => frame.includes("OpenCode") && fixture.app.renderer.currentFocusedRenderable instanceof InputRenderable,
   )
   const row = menu.split("\n").find((line) => line.includes("OpenCode"))
-  expect(row).toContain("Free models, Go & Console")
-  expect(row).toContain("Recommended")
+  expect(row).not.toContain("Recommended")
 
   fixture.app.mockInput.pressEnter()
   const methods = await fixture.app.waitForFrame((frame) => frame.includes("Connect OpenCode"))
-  expect(methods).toContain("Browser sign-in (recommended)")
-  expect(methods).toContain("For headless or CI use")
+  const methodLines = methods.split("\n")
+  expect(methodLines.find((line) => line.includes("OpenCode account"))).toContain("Recommended")
+  expect(methodLines.find((line) => line.includes("API key (service account)"))).not.toContain("Recommended")
 
   fixture.app.mockInput.pressArrow("down")
   fixture.app.mockInput.pressEnter()
@@ -411,16 +411,7 @@ test("describes OpenCode, marks it recommended when unconnected, and explains it
   expect(keyPrompt).toContain("https://opencode.ai/console")
 })
 
-test("hides the Recommended badge once OpenCode is connected", async () => {
-  await using fixture = await renderMenu(undefined, { opencodeConnected: true })
-  const menu = await fixture.app.waitForFrame((frame) => frame.includes("OpenCode"))
-  const row = menu.split("\n").find((line) => line.includes("OpenCode"))
-  expect(row).toContain("alice@example.com")
-  expect(row).not.toContain("Recommended")
-  expect(row).not.toContain("Free models, Go & Console")
-})
-
-async function renderMenu(integrationID?: string, options?: { opencodeConnected?: boolean }) {
+async function renderMenu(integrationID?: string) {
   const calls = createFetch(async (url, request) => {
     if (url.pathname !== "/api/integration") return undefined
     const directory = decodeURIComponent(request.headers.get("x-opencode-directory") ?? process.cwd())
@@ -434,9 +425,7 @@ async function renderMenu(integrationID?: string, options?: { opencodeConnected?
             { type: "oauth", id: "console", label: "OpenCode account" },
             { type: "key", label: "API key (service account)" },
           ],
-          connections: options?.opencodeConnected
-            ? [{ type: "credential", id: "cred_oc", label: "alice@example.com", method: "oauth" }]
-            : [],
+          connections: [],
         },
         { id: "openai", name: "OpenAI", methods: [{ type: "key", label: "API key" }], connections: [] },
         { id: "anthropic", name: "Anthropic", methods: [{ type: "key", label: "API key" }], connections: [] },
@@ -750,21 +739,16 @@ test("skips auto-opening the browser when SSH_TTY is set", async () => {
   })
 })
 
-test("separates copy code (c) and copy link (u) when a device code is present", async () => {
+test("copies the device code with c when a device code is present", async () => {
   const url = "https://opencode.ai/console/device?user_code=ABCD-1234&client_id=opencode-cli"
   await using fixture = await renderOAuth({ newDesigns: true, url, instructions: "Enter code: ABCD-1234" })
-  const frame = await fixture.app.waitForFrame(
-    (frame) => frame.includes("copy code c") && frame.includes("copy link u"),
-  )
+  const frame = await fixture.app.waitForFrame((frame) => frame.includes("copy code c"))
   expect(frame).toContain("open link enter")
+  expect(frame).not.toContain("copy link")
 
   fixture.app.mockInput.pressKey("c")
   await until(() => fixture.copied.length === 1)
   expect(fixture.copied[0]).toBe("ABCD-1234")
-
-  fixture.app.mockInput.pressKey("u")
-  await until(() => fixture.copied.length === 2)
-  expect(fixture.copied[1]).toBe(url)
 })
 
 test("keeps c for copy link when no device code is present", async () => {

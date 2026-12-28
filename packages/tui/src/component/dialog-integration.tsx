@@ -86,7 +86,7 @@ const CANCELLED = Symbol("cancelled")
 const CUSTOM = Symbol("custom")
 const OPEN = Symbol("open")
 const SUBMIT = Symbol("submit")
-// Device-flow codes such as "R283-GOUEO"; when present `c` copies the code and `u` copies the URL.
+// Device-flow codes such as "R283-GOUEO"; when present they are copied instead of the URL.
 const OAUTH_CODE = /[A-Z0-9]{4}-[A-Z0-9]{4,5}/
 
 // OpenCode Go connects through OpenCode, so it's only listed for people who already saved a Go key.
@@ -187,15 +187,8 @@ export function DialogIntegration(
           ...members.slice(1).flatMap((member) => [member.id, member.name]),
           ...members.flatMap((member) => SEARCH_TERMS[member.id] ?? []),
         ].join(" "),
-        description:
-          choices.length === 0
-            ? "Environment only"
-            : integration.id === "opencode" && connections.length === 0
-              ? "Free models, Go & Console"
-              : undefined,
-        footer: status
-          ? "Sign in required →"
-          : connectionSummary({ connections }) || (integration.id === "opencode" ? "Recommended" : undefined),
+        description: choices.length === 0 ? "Environment only" : undefined,
+        footer: status ? "Sign in required →" : connectionSummary({ connections }) || undefined,
         footerColor: status ? theme.text.feedback.warning.base : undefined,
         category,
         disabled: choices.length === 0 && credentials.length === 0,
@@ -397,14 +390,7 @@ function selectMethod(
         options={choices.map((choice) => ({
           title: choice.method.type === "key" ? (choice.method.label ?? "API key") : choice.method.label,
           value: choice.method.type === "key" ? "key" : choice.method.id,
-          description:
-            choice.integration.id !== "opencode"
-              ? undefined
-              : choice.method.type === "oauth"
-                ? "Browser sign-in (recommended)"
-                : choice.method.type === "key"
-                  ? "For headless or CI use"
-                  : undefined,
+          footer: choice.integration.id === "opencode" && choice.method.type === "oauth" ? "Recommended" : undefined,
           onSelect: () => openMethod(choice.integration, choice.method, location, dialog, onConnected),
         }))}
       />
@@ -1043,8 +1029,6 @@ function OAuthAuto(props: {
   let settled = false
   let disposed = false
 
-  const code = () => props.attempt.instructions.match(OAUTH_CODE)?.[0]
-
   const open = () => {
     openUrl(props.attempt.url).catch(() => {
       if (disposed) return
@@ -1055,17 +1039,13 @@ function OAuthAuto(props: {
     })
   }
 
-  const copy = (value: string, message: string) => {
+  const copy = () => {
+    const value = props.attempt.instructions.match(OAUTH_CODE)?.[0] ?? props.attempt.url
     clipboard
       .write(value)
-      .then(() => toast.show({ message, variant: "info" }))
+      .then(() => toast.show({ message: "Copied to clipboard", variant: "info" }))
       .catch(toast.error)
   }
-  const copyCode = () => {
-    const value = code()
-    if (value) copy(value, "Copied code to clipboard")
-  }
-  const copyLink = () => copy(props.attempt.url, "Copied link to clipboard")
 
   const [error, setError] = createSignal<string>()
   const paste = (value: string) => {
@@ -1087,12 +1067,7 @@ function OAuthAuto(props: {
     enabled: !props.attempt.paste,
     commands: [
       { bind: newDesigns() ? "return" : "o", title: "Open authorization URL", group: "Dialog", run: open },
-      ...(code()
-        ? [
-            { bind: "c", title: "Copy authorization code", group: "Dialog", run: copyCode },
-            { bind: "u", title: "Copy authorization link", group: "Dialog", run: copyLink },
-          ]
-        : [{ bind: "c", title: "Copy authorization link", group: "Dialog", run: copyLink }]),
+      { bind: "c", title: "Copy authorization details", group: "Dialog", run: copy },
     ],
   }))
 
@@ -1157,8 +1132,7 @@ function OAuthAuto(props: {
           instructions={props.attempt.instructions}
           notice={props.attempt.notice}
           message="Waiting for authorization…"
-          onCopyCode={code() ? copyCode : undefined}
-          onCopyLink={copyLink}
+          onCopy={copy}
           onOpen={open}
         />
       }
@@ -1172,7 +1146,7 @@ function OAuthAuto(props: {
             title: "copy link",
             command: "dialog.integration.copy",
             commandTitle: "Copy authorization link",
-            onTrigger: copyLink,
+            onTrigger: copy,
           },
         ]}
         description={() => (
@@ -1267,20 +1241,25 @@ function OAuthView(props: {
   instructions?: string
   notice?: string
   message: string
-  onCopyCode?: () => void
-  onCopyLink?: () => void
+  onCopy?: () => void
   onOpen?: () => void
 }) {
   const theme = useTheme().surface("dialog")
-  const linkKey = () => (props.onCopyCode ? "u" : "c")
   return (
     <DialogLayout
       header={<DialogHeader title={props.title} />}
       footer={{
         actions: {
           primary: [
-            ...(props.onCopyCode ? [{ title: "copy code", key: "c", onTrigger: props.onCopyCode }] : []),
-            ...(props.onCopyLink ? [{ title: "copy link", key: linkKey(), onTrigger: props.onCopyLink }] : []),
+            ...(props.onCopy
+              ? [
+                  {
+                    title: props.instructions?.match(OAUTH_CODE) ? "copy code" : "copy link",
+                    key: "c",
+                    onTrigger: props.onCopy,
+                  },
+                ]
+              : []),
             ...(props.onOpen ? [{ title: "open link", key: "enter", onTrigger: props.onOpen }] : []),
           ],
         },
@@ -1290,8 +1269,7 @@ function OAuthView(props: {
           actions={{
             secondary: [
               ...(props.onOpen ? [{ title: "open", key: "o" }] : []),
-              ...(props.onCopyCode ? [{ title: "copy code", key: "c" }] : []),
-              ...(props.onCopyLink ? [{ title: props.onCopyCode ? "copy link" : "copy", key: linkKey() }] : []),
+              ...(props.onCopy ? [{ title: "copy", key: "c" }] : []),
             ],
           }}
         />
