@@ -34,6 +34,8 @@ type Input = {
   signal: AbortSignal
   renderTool: (part: SessionMessageAssistantTool) => Promise<void>
   renderToolError: (part: SessionMessageAssistantTool) => Promise<void>
+  /** How long an undelivered inbox item may wait for its wake to start before the run stops waiting on it. */
+  inboxGrace?: number
 }
 
 type Event = EventSubscribeOutput
@@ -50,6 +52,8 @@ type Tool = {
   call?: { executed: boolean; state: SessionMessageAssistantTool["native"] }
   metadata: Record<string, JsonValue>
 }
+
+const INBOX_GRACE_MS = 2_000
 
 const QUESTION_CANCELLED_FEEDBACK =
   "This non-interactive run cannot ask the user questions, so the question was cancelled. Continue without an answer; make reasonable assumptions and state them."
@@ -79,6 +83,7 @@ export async function runNonInteractivePrompt(input: Input) {
     // Sessions in this run's tree that own jobs; an execution ending in one can change background state.
     jobSessions: new Set([input.sessionID]),
     ended: deferred(),
+    started: deferred(),
   }
 
   // Subagents' asks belong to this run too; other sessions on a shared server must be left alone.
@@ -163,8 +168,11 @@ export async function runNonInteractivePrompt(input: Input) {
       const sessionID = event.data.sessionID
       const terminal = terminalOutcome(event)
       if (state.jobSessions.has(sessionID)) {
-        if (event.type === "session.execution.started" && state.phase === "cancelling")
-          void input.client.session.interrupt({ sessionID }).catch(() => {})
+        if (event.type === "session.execution.started") {
+          if (state.phase === "cancelling") void input.client.session.interrupt({ sessionID }).catch(() => {})
+          state.started.resolve()
+          state.started = deferred()
+        }
         if (terminal) {
           state.ended.resolve()
           state.ended = deferred()
@@ -182,6 +190,8 @@ export async function runNonInteractivePrompt(input: Input) {
   // The jobs this prompt started (older ones belong to someone else), or `[]` while one of their wakes
   // is queued or running. Work moves job → inbox → active, so reading in that order can't miss it.
   const background = async () => {
+    // Any execution in the tree starting or ending from here on means queued work is moving.
+    const moved = Promise.race([state.started.promise, state.ended.promise])
     const since = (await state.admission)?.time.created
     if (since === undefined) return undefined
     const jobs = await input.client.experimental.job
@@ -203,10 +213,13 @@ export async function runNonInteractivePrompt(input: Input) {
     const inboxes = await Promise.all(
       [...state.jobSessions].map((sessionID) => input.client.session.inbox.list({ sessionID })),
     )
-    if (inboxes.some((inbox) => inbox.length > 0)) return running
     // Only tracked sessions wake this wait. An older child may itself be waiting for this run to exit.
     const active = await input.client.session.active()
-    return Object.keys(active).some((sessionID) => state.jobSessions.has(sessionID)) ? running : undefined
+    if (Object.keys(active).some((sessionID) => state.jobSessions.has(sessionID))) return running
+    if (!inboxes.some((inbox) => inbox.length > 0)) return undefined
+    // A woken inbox item starts its execution within moments. One admitted with `resume: false` after the
+    // Session went idle waits for a wake this run never sends, so waiting on it would never end.
+    return (await within(moved, input.inboxGrace ?? INBOX_GRACE_MS)) ? running : undefined
   }
 
   // Persistent shells outlive the turn by design; stop this run's remaining ones before the process exits.
@@ -219,7 +232,7 @@ export async function runNonInteractivePrompt(input: Input) {
     await Promise.all(
       jobs
         .filter((job) => job.time.started >= since && job.kind === "shell" && job.persistent === true)
-        .map((job) => input.client.experimental.job.cancel({ id: job.id }).catch(() => {})),
+        .map((job) => input.client.experimental.job.cancel({ id: job.id, quiet: true }).catch(() => {})),
     )
   }
 
@@ -657,6 +670,18 @@ function renderer(input: Input) {
       }
     },
   }
+}
+
+/** Whether `signal` settles within `ms`. A rejection counts: the waiter that follows surfaces it. */
+function within(signal: Promise<void>, ms: number) {
+  return new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms)
+    const settle = () => {
+      clearTimeout(timer)
+      resolve(true)
+    }
+    signal.then(settle, settle)
+  })
 }
 
 function deferred() {

@@ -706,7 +706,7 @@ fn tokens(value: i64) -> String {
 }
 
 /// Models to select right after a sign-in instead of opening the picker; the same table as the TypeScript clients.
-const SIGN_IN_DEFAULTS: &[(&str, &str, &str)] = &[("google-ai-plan", "gemini-4-hydrogen", "high")];
+const SIGN_IN_DEFAULTS: &[(&str, &str, &str)] = &[("google-ai-plan", "gemini-helium", "high")];
 
 /// `openAfterSignIn`: selects the provider's recommended model, or lists the models the integration just connected.
 pub fn show_after_sign_in(local: &Rc<Local>, integration: Option<String>) {

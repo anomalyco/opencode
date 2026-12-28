@@ -56,13 +56,7 @@ impl PlainSink {
         self.emit_after_stars(c);
     }
 
-    fn push_str(&mut self, s: &str) {
-        for c in s.chars() {
-            self.push_char(c);
-        }
-    }
-
-    fn finish(mut self) -> String {
+    fn flush_pending(&mut self) {
         if self.pending_star {
             self.pending_star = false;
             self.emit_after_stars('*');
@@ -71,8 +65,56 @@ impl PlainSink {
             self.pending_under = false;
             self.emit_final('_');
         }
+    }
+
+    fn push_str(&mut self, s: &str) {
+        let bytes = s.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if is_plain_ascii(bytes[i]) {
+                let start = i;
+                i += 1;
+                while i < bytes.len() {
+                    if is_plain_ascii(bytes[i]) {
+                        i += 1;
+                    } else if bytes[i] == b' ' && i + 1 < bytes.len() && is_plain_ascii(bytes[i + 1]) {
+                        i += 2;
+                    } else {
+                        break;
+                    }
+                }
+                self.flush_pending();
+                if self.need_space {
+                    self.out.push(' ');
+                    self.need_space = false;
+                }
+                self.out.push_str(&s[start..i]);
+                continue;
+            }
+            if bytes[i].is_ascii() {
+                self.push_char(char::from(bytes[i]));
+                i += 1;
+                continue;
+            }
+            let Some(c) = s[i..].chars().next() else {
+                break;
+            };
+            self.push_char(c);
+            i += c.len_utf8();
+        }
+    }
+
+    fn finish(mut self) -> String {
+        self.flush_pending();
         self.out
     }
+}
+
+/// Printable non-space ASCII bytes that carry no state or suppression inside [`PlainSink`]
+/// (control bytes including U+000B fall through to `push_char`).
+#[inline]
+fn is_plain_ascii(b: u8) -> bool {
+    b.is_ascii_graphic() && !matches!(b, b'*' | b'_' | b'`' | b'|')
 }
 
 /// A reply's Markdown as a line of words: no fences, code ticks, emphasis marks, heading or

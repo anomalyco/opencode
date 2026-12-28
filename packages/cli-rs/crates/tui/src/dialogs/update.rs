@@ -164,7 +164,7 @@ fn draw(tui: &Tui, cx: &Rc<DialogCx>, root: &View, check: &Check) -> Option<Dial
         Shown::Current => muted("OpenCode is already up to date."),
         Shown::Unavailable(message) => muted(message),
         Shown::Update(UpdateState::Failed(message)) | Shown::CheckFailed(message) => {
-            Text::new(app, message.clone()).fg(theme.text.feedback.error.base).as_any()
+            Text::new(app, message.clone()).fg(theme.text.feedback.error.base).wrap(WrapMode::Word).as_any()
         }
     };
     let buttons: Vec<DialogButton> = buttons(tui, &shown)

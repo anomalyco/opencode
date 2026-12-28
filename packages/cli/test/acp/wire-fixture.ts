@@ -431,6 +431,7 @@ export function permissionAsked(
     readonly save?: EventData<"permission.asked">["save"]
     readonly metadata?: EventData<"permission.asked">["metadata"]
     readonly source?: { readonly type: "tool"; readonly messageID: string; readonly id: string }
+    readonly message?: string
   } = {},
 ) {
   return ephemeralEvent("permission.asked", {
@@ -439,6 +440,7 @@ export function permissionAsked(
     action: input.action ?? "shell",
     resources: input.resources ?? ["*"],
     ...(input.save ? { save: input.save } : {}),
+    ...(input.message ? { message: input.message } : {}),
     metadata: input.metadata ?? { command: "printf hello" },
     ...(input.source ? { source: input.source } : {}),
   })
@@ -636,6 +638,7 @@ function startServer(options: WireOptions, changed: () => void) {
   const cancelledForms: Array<{ readonly sessionID: string; readonly formID: string; readonly message?: string }> = []
   const repliedForms: FormReply[] = []
   const mcp: Array<{ readonly name: string; readonly directory?: string; readonly config: unknown }> = []
+  const mcpRemoved: Array<{ readonly name: string; readonly directory?: string }> = []
   const fake = {
     requests,
     catalog,
@@ -652,6 +655,7 @@ function startServer(options: WireOptions, changed: () => void) {
     cancelledForms,
     repliedForms,
     mcp,
+    mcpRemoved,
     send(...events: ReadonlyArray<OpenCodeEvent>) {
       events.forEach((event) => {
         const seq = ++counter.events
@@ -906,6 +910,10 @@ function startServer(options: WireOptions, changed: () => void) {
       "/api/experimental/mcp/:name": {
         PUT: body(McpBody, (req, input, query) => {
           fake.mcp.push({ name: req.params.name, directory: query["location[directory]"], config: input.config })
+          return noContent()
+        }),
+        DELETE: route((req, query) => {
+          fake.mcpRemoved.push({ name: req.params.name, directory: query["location[directory]"] })
           return noContent()
         }),
       },

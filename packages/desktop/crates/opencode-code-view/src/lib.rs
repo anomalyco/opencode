@@ -7,6 +7,9 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod core_ops;
 pub mod data;
 pub mod diff;
 pub mod file;
@@ -23,7 +26,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::LazyLock;
 
-use rune::{KeyEvent, Keybind, Tx};
+use rune::{KeyEvent, KeyPlatform, Keybind, Tx};
 
 pub use diff::{DiffDocState, DiffFind, DiffViewer, ExpandMode, PreparedDiffDoc, SharedFileDiffs, default_file_header};
 pub use file::{
@@ -125,7 +128,11 @@ impl KeyMatch for DefaultKeys {
     }
 
     fn is_copy_selection(&self, ev: &KeyEvent, tx: &Tx) -> bool {
-        static COPY: LazyLock<Keybind> = LazyLock::new(|| Keybind::new("mod+c"));
+        static COPY: LazyLock<Keybind> = LazyLock::new(|| {
+            Keybind::new("mod+c")
+                .on(KeyPlatform::Windows, "mod+c, ctrl+insert")
+                .on(KeyPlatform::Linux, "mod+c, ctrl+insert")
+        });
         COPY.matches_tx(ev, tx)
     }
 }

@@ -1,7 +1,7 @@
 //! `upgrade` replaces this opencode-native's folder with a `cli-rs-v` release from GitHub (deviation D01-upgrade).
 
 mod install;
-mod version;
+pub(super) mod version;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -10,10 +10,13 @@ use std::time::Duration;
 use opencode_api::transport::{fetch, http_client};
 use opencode_local::lock;
 use opencode_local::paths::Paths;
+use opencode_service::delegate;
+use opencode_service::ts_command::TsCommand;
+use opencode_tui::features::update_notification::{Check, ClientNotice, Kind};
 use opencode_util::error::{self, Context as _};
 use opencode_util::hash::Sha256;
 use opencode_util::temp::TempDir;
-use opencode_util::{bail, err};
+use opencode_util::{bail, err, retained};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
@@ -28,12 +31,15 @@ use version::Version;
 /// The target this binary was built for, and so the archive it updates from.
 const TARGET: &str = env!("OPENCODE_NATIVE_TARGET");
 /// The targets each release has an archive for (`release-cli-rs.yml`).
-const TARGETS: [&str; 5] = [
+const TARGETS: [&str; 8] = [
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
     "x86_64-apple-darwin",
     "aarch64-apple-darwin",
     "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
 ];
 const RELEASES: &str = "https://github.com/anomalyco/opencode/releases/download";
 const TAGS: &str = "https://api.github.com/repos/anomalyco/opencode/git/matching-refs/tags/cli-rs-v";
@@ -42,6 +48,30 @@ const STALL: Duration = Duration::from_secs(30);
 const INTERRUPTED: &str = "Interrupted; nothing was changed";
 
 pub fn run(_context: &Context, args: &UpgradeArgs) -> error::Result<()> {
+    if let Some(sibling) = opencode_util::bundle::unified_server() {
+        if args.check {
+            let paths = Paths::from_env()?;
+            let status = block_on(super::updater::check_once(&paths))?.map_err(|error| err!(error))?;
+            let name = crate::help::name();
+            let line = match status {
+                None => format!("{name} {VERSION} is up to date\n"),
+                Some(Check::Notice(ClientNotice { kind: Kind::Available, version })) => {
+                    format!(
+                        "{name} {version} is available (this is {VERSION}); `{name} upgrade {version}` installs it\n"
+                    )
+                }
+                Some(Check::Notice(ClientNotice { kind: Kind::Installed, version })) => {
+                    format!("{name} {version} is already installed; restart {name} to use it\n")
+                }
+                Some(Check::Unavailable(message)) => format!("{message}\n"),
+            };
+            return print(&line);
+        }
+        let _guard =
+            Paths::from_env().ok().map(|paths| retained::retain(&paths.cache, &paths.home, retained::Role::Upgrade));
+        crate::telemetry::flush();
+        return exec_forwarded(&TsCommand::new(sibling));
+    }
     if args.method.is_some() {
         bail!(
             "opencode-native updates from its own releases and takes no --method; `opencode upgrade --method` updates \
@@ -67,6 +97,25 @@ pub fn run(_context: &Context, args: &UpgradeArgs) -> error::Result<()> {
     drop(finished);
     crate::signals::park_during_shutdown();
     result
+}
+
+/// Runs `command` with this process's arguments. On Windows spawns and waits instead of calling `delegate::exec`
+/// (which exits via `std::process::exit`) so callers' retained-image guards run `Drop`.
+pub(super) fn exec_forwarded(command: &TsCommand) -> error::Result<()> {
+    let args = std::env::args_os().skip(1);
+    #[cfg(unix)]
+    {
+        Err(delegate::exec(command, args).into())
+    }
+    #[cfg(windows)]
+    {
+        let _ = opencode_util::win::ignore_interrupts();
+        let status = delegate::spawn(command, args)?.wait()?;
+        match delegate::exit_code(status) {
+            0 => Ok(()),
+            code => Err(crate::output::Exit(u8::try_from(code).unwrap_or(1)).into()),
+        }
+    }
 }
 
 fn upgrade(

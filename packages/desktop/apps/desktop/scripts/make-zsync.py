@@ -6,15 +6,19 @@ Implements two Linux AppImage packaging steps with zero non-stdlib dependencies:
      `.upd_info` PROGBITS section of an AppImage type2-runtime ELF binary.
   2. `generate` / `verify`: emits and validates standard `zsync 0.6.2` metadata
      (`.zsync`) files compatible with `zsync`, `zsync2`, `AppImageUpdate`, and
-     Gear Lever, using a pure-Python RFC 1320 MD4 implementation (because
-     OpenSSL 3 disables MD4 in `hashlib` by default).
+     Gear Lever, preferring `hashlib` MD4, then OpenSSL's `libcrypto` `MD4` via
+     `ctypes` (self-tested against RFC 1320), falling back to pure-Python MD4.
 """
 
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
+import ctypes
+import ctypes.util
 from datetime import datetime, timezone
+import functools
 import hashlib
 import itertools
 import math
@@ -23,6 +27,7 @@ import re
 import struct
 import sys
 import tempfile
+import zlib
 
 ELF_MAGIC = b"\x7fELF"
 SHT_PROGBITS = 1
@@ -125,16 +130,82 @@ def _has_hashlib_md4() -> bool:
         return False
 
 
-def rsum_block(block: bytes) -> tuple[int, int]:
+@functools.lru_cache(maxsize=1)
+def _load_libcrypto_md4() -> Callable[[bytes, int, ctypes.Array[ctypes.c_char]], int | None] | None:
+    """Load and RFC-1320 self-test OpenSSL's direct `MD4` C symbol on Linux, or return None."""
+    if not sys.platform.startswith("linux"):
+        return None
+    candidates = ["libcrypto.so.3", "libcrypto.so.1.1"]
+    try:
+        found = ctypes.util.find_library("crypto")
+    except (OSError, AttributeError, TypeError):
+        found = None
+    if found and found not in candidates:
+        candidates.append(found)
+    nul_block = bytes(0 if i % 11 == 0 else (i * 73 + 19) & 0xFF for i in range(64))
+    vectors = (
+        (b"", bytes.fromhex("31d6cfe0d16ae931b73c59d7e0c089c0")),
+        (b"abc", bytes.fromhex("a448017aaf21d8525fc10ae87aa6729d")),
+        (nul_block, _md4_aligned_block(nul_block, b"\x80" + b"\x00" * 55 + struct.pack("<Q", 64 * 8))),
+    )
+    out = ctypes.create_string_buffer(16)
+    for name in candidates:
+        try:
+            fn = ctypes.CDLL(name).MD4
+            fn.argtypes = (ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p)
+            fn.restype = ctypes.c_void_p
+            if all(fn(msg, len(msg), out) and out.raw == expected for msg, expected in vectors):
+                return fn
+        except (OSError, AttributeError, TypeError):
+            continue
+    return None
+
+
+@functools.lru_cache(maxsize=8)
+def _rsum_slices(
+    n: int,
+) -> tuple[int, tuple[tuple[int, slice], ...], tuple[tuple[int, slice], ...]] | None:
+    """Precompute 2D row/column slices and weights for non-wrapping `zlib.adler32` sums."""
+    if n < 512 or n > 32768:
+        return None
+    shift = 5 if n <= 1024 else 6 if n <= 16384 else 7
+    stride = 1 << shift
+    if n % stride:
+        return None
+    rows_count = n // stride
+    rows = tuple((rows_count - q, slice(q * stride, (q + 1) * stride)) for q in range(rows_count))
+    cols = tuple((r, slice(r, None, stride)) for r in range(1, stride))
+    return shift, rows, cols
+
+
+def rsum_block(block: bytes | bytearray | memoryview) -> tuple[int, int]:
     """Compute zsync's 16-bit (a, b) rolling checksum over an unsigned byte block.
 
     Matches zsync 0.6.2 `rcksum_calc_rhash_block`:
       a = sum(c_i) mod 2^16
       b = sum((N - i) * c_i) mod 2^16 = sum(prefix_sums(c)) mod 2^16
+
+    For N = K * S (512 <= N <= 32768, S and K <= 256), every row/column sum is at
+    most 256 * 255 = 65,280 < 65,521, so `zlib.adler32(sub, 0) & 0xFFFF` yields
+    exact byte sums in C without per-byte Python integer allocation.
     """
-    a = sum(block) & 0xFFFF
-    b = sum(itertools.accumulate(block)) & 0xFFFF
-    return a, b
+    spec = _rsum_slices(len(block))
+    if spec is None:
+        return sum(block) & 0xFFFF, sum(itertools.accumulate(block)) & 0xFFFF
+    if not isinstance(block, (bytes, bytearray)):
+        block = bytes(block)
+    shift, rows, cols = spec
+    adler32 = zlib.adler32
+    a = 0
+    row_weighted = 0
+    for weight, sl in rows:
+        row_sum = adler32(block[sl], 0) & 0xFFFF
+        a += row_sum
+        row_weighted += weight * row_sum
+    col_weighted = 0
+    for weight, sl in cols:
+        col_weighted += weight * (adler32(block[sl], 0) & 0xFFFF)
+    return a & 0xFFFF, ((row_weighted << shift) - col_weighted) & 0xFFFF
 
 
 def pack_block_hashes(
@@ -143,28 +214,31 @@ def pack_block_hashes(
     checksum_len: int,
     pad_tail: bytes,
     use_hashlib_md4: bool = False,
+    libcrypto_md4: Callable[[bytes, int, ctypes.Array[ctypes.c_char]], int | None] | None = None,
+    md4_buf: ctypes.Array[ctypes.c_char] | None = None,
 ) -> bytes:
     """Pack a single block's truncated big-endian rsum + truncated MD4 digest."""
     a, b = rsum_block(block)
     rsum_bytes = struct.pack(">HH", a, b)[4 - rsum_len :]
     if use_hashlib_md4:
         digest = hashlib.new("md4", block).digest()
+    elif libcrypto_md4 is not None:
+        buf = md4_buf if md4_buf is not None else ctypes.create_string_buffer(16)
+        digest = buf.raw if libcrypto_md4(block, len(block), buf) else _md4_aligned_block(block, pad_tail)
     else:
         digest = _md4_aligned_block(block, pad_tail)
     return rsum_bytes + digest[:checksum_len]
 
 
-def _hash_chunk_worker(args: tuple[bytes, int, int, int, bytes, bool]) -> bytes:
-    """Hash a contiguous chunk of `blocksize`-aligned blocks in a worker process."""
-    chunk, blocksize, rsum_len, checksum_len, pad_tail, use_hashlib = args
+def _hash_chunk_worker(args: tuple[bytes, int, int, int, bytes, bool, bool]) -> bytes:
+    """Hash a contiguous chunk of `blocksize`-aligned blocks."""
+    chunk, blocksize, rsum_len, checksum_len, pad_tail, use_hashlib, allow_libcrypto = args
+    libcrypto_md4 = None if (use_hashlib or not allow_libcrypto) else _load_libcrypto_md4()
+    md4_buf = ctypes.create_string_buffer(16) if libcrypto_md4 is not None else None
     out = bytearray()
     for off in range(0, len(chunk), blocksize):
         out += pack_block_hashes(
-            chunk[off : off + blocksize],
-            rsum_len,
-            checksum_len,
-            pad_tail,
-            use_hashlib,
+            chunk[off : off + blocksize], rsum_len, checksum_len, pad_tail, use_hashlib, libcrypto_md4, md4_buf
         )
     return bytes(out)
 
@@ -318,6 +392,61 @@ def embed_update_info(elf_path: str, update_info: str) -> tuple[int, int]:
     return sh_offset, sh_size
 
 
+def _map_chunks(
+    input_path: str,
+    length: int,
+    blocksize: int,
+    rsum_len: int,
+    checksum_len: int,
+    on_chunk: Callable[[int, bytes], None],
+    on_reset: Callable[[], None] | None = None,
+) -> str:
+    """Hash `input_path` in `blocksize`-aligned chunks and return its hex SHA-1."""
+    pad_tail = b"\x80" + (b"\x00" * 55) + struct.pack("<Q", blocksize * 8)
+    use_hashlib = _has_hashlib_md4()
+    allow_libcrypto = (not use_hashlib) and (_load_libcrypto_md4() is not None)
+    chunk_bytes = max(1, (4 * 1024 * 1024) // blocksize) * blocksize
+    workers = min(os.cpu_count() or 1, 8)
+    pool_min = max(chunk_bytes, 16 * 1024 * 1024) if (use_hashlib or allow_libcrypto) else chunk_bytes
+    use_pool = workers > 1 and length >= pool_min
+
+    def iter_aligned_chunks(fh, sha1):
+        block_base = 0
+        while buf := fh.read(chunk_bytes):
+            sha1.update(buf)
+            rem = len(buf) % blocksize
+            if rem:
+                buf += b"\x00" * (blocksize - rem)
+            yield block_base, buf
+            block_base += len(buf) // blocksize
+
+    with open(input_path, "rb") as fh:
+        if use_pool:
+            try:
+                sha1 = hashlib.sha1()
+                with ProcessPoolExecutor(max_workers=workers) as pool:
+                    pending = []
+                    for block_base, chunk in iter_aligned_chunks(fh, sha1):
+                        args = (chunk, blocksize, rsum_len, checksum_len, pad_tail, use_hashlib, allow_libcrypto)
+                        pending.append((block_base, pool.submit(_hash_chunk_worker, args)))
+                        if len(pending) >= workers * 2:
+                            base, fut = pending.pop(0)
+                            on_chunk(base, fut.result())
+                    for base, fut in pending:
+                        on_chunk(base, fut.result())
+                return sha1.hexdigest()
+            except (OSError, PermissionError):
+                # Fall back to single-process hashing if process spawning is blocked.
+                if on_reset is not None:
+                    on_reset()
+                fh.seek(0)
+        sha1 = hashlib.sha1()
+        for block_base, chunk in iter_aligned_chunks(fh, sha1):
+            args = (chunk, blocksize, rsum_len, checksum_len, pad_tail, use_hashlib, allow_libcrypto)
+            on_chunk(block_base, _hash_chunk_worker(args))
+        return sha1.hexdigest()
+
+
 def generate_zsync(
     input_path: str,
     output_path: str,
@@ -337,61 +466,16 @@ def generate_zsync(
     file_mtime = int(stat.st_mtime) if mtime is None else mtime
 
     blocksize, seq_matches, rsum_len, checksum_len = decide_zsync_params(length, blocksize)
-    pad_tail = b"\x80" + (b"\x00" * 55) + struct.pack("<Q", blocksize * 8)
-    use_hashlib = _has_hashlib_md4()
-
-    sha1 = hashlib.sha1()
-    chunks_per_task = max(1, (4 * 1024 * 1024) // blocksize)
-    chunk_bytes = chunks_per_task * blocksize
-    workers = min(os.cpu_count() or 1, 8)
-    use_pool = (not use_hashlib) and workers > 1 and length >= chunk_bytes
-
-    def iter_aligned_chunks(fh):
-        while True:
-            buf = fh.read(chunk_bytes)
-            if not buf:
-                break
-            sha1.update(buf)
-            rem = len(buf) % blocksize
-            if rem:
-                buf += b"\x00" * (blocksize - rem)
-            yield buf
-
     hash_parts: list[bytes] = []
-    with open(input_path, "rb") as fh:
-        if use_pool:
-            try:
-                with ProcessPoolExecutor(max_workers=workers) as pool:
-                    pending = []
-                    for chunk in iter_aligned_chunks(fh):
-                        pending.append(
-                            pool.submit(
-                                _hash_chunk_worker,
-                                (chunk, blocksize, rsum_len, checksum_len, pad_tail, False),
-                            )
-                        )
-                        if len(pending) >= workers * 2:
-                            hash_parts.append(pending.pop(0).result())
-                    for fut in pending:
-                        hash_parts.append(fut.result())
-            except (OSError, PermissionError):
-                # Fall back to single-process hashing if process spawning is blocked.
-                sha1 = hashlib.sha1()
-                hash_parts = []
-                fh.seek(0)
-                for chunk in iter_aligned_chunks(fh):
-                    hash_parts.append(
-                        _hash_chunk_worker(
-                            (chunk, blocksize, rsum_len, checksum_len, pad_tail, False)
-                        )
-                    )
-        else:
-            for chunk in iter_aligned_chunks(fh):
-                hash_parts.append(
-                    _hash_chunk_worker(
-                        (chunk, blocksize, rsum_len, checksum_len, pad_tail, use_hashlib)
-                    )
-                )
+    sha1_hex = _map_chunks(
+        input_path,
+        length,
+        blocksize,
+        rsum_len,
+        checksum_len,
+        lambda _, part: hash_parts.append(part),
+        hash_parts.clear,
+    )
 
     headers = (
         f"zsync: 0.6.2\n"
@@ -401,7 +485,7 @@ def generate_zsync(
         f"Length: {length}\n"
         f"Hash-Lengths: {seq_matches},{rsum_len},{checksum_len}\n"
         f"URL: {url}\n"
-        f"SHA-1: {sha1.hexdigest()}\n"
+        f"SHA-1: {sha1_hex}\n"
         f"\n"
     ).encode("utf-8")
 
@@ -498,11 +582,6 @@ def verify_zsync(input_path: str, zsync_path: str) -> None:
             f"{zsync_path}: checksum payload is {len(payload)} bytes, expected {expected_payload_len}"
         )
 
-    pad_tail = b"\x80" + (b"\x00" * 55) + struct.pack("<Q", blocksize * 8)
-    chunks_per_task = max(1, (4 * 1024 * 1024) // blocksize)
-    chunk_bytes = chunks_per_task * blocksize
-    workers = min(os.cpu_count() or 1, 8)
-    use_pool = workers > 1 and length >= chunk_bytes
     payload_view = memoryview(payload)
 
     def check_chunk_result(block_base: int, expected_chunk: bytes) -> None:
@@ -520,60 +599,9 @@ def verify_zsync(input_path: str, zsync_path: str) -> None:
                         f"({actual_entry.hex()} != {expected_entry.hex()})"
                     )
 
-    sha1 = hashlib.sha1()
-
-    def iter_aligned_chunks(fh):
-        block_base = 0
-        while True:
-            buf = fh.read(chunk_bytes)
-            if not buf:
-                break
-            sha1.update(buf)
-            rem = len(buf) % blocksize
-            if rem:
-                buf += b"\x00" * (blocksize - rem)
-            yield block_base, buf
-            block_base += len(buf) // blocksize
-
-    with open(input_path, "rb") as fh:
-        if use_pool:
-            try:
-                with ProcessPoolExecutor(max_workers=workers) as pool:
-                    pending = []
-                    for block_base, chunk in iter_aligned_chunks(fh):
-                        pending.append(
-                            (
-                                block_base,
-                                pool.submit(
-                                    _hash_chunk_worker,
-                                    (chunk, blocksize, rsum_len, checksum_len, pad_tail, False),
-                                ),
-                            )
-                        )
-                        if len(pending) >= workers * 2:
-                            base, fut = pending.pop(0)
-                            check_chunk_result(base, fut.result())
-                    for base, fut in pending:
-                        check_chunk_result(base, fut.result())
-            except (OSError, PermissionError):
-                sha1 = hashlib.sha1()
-                fh.seek(0)
-                for block_base, chunk in iter_aligned_chunks(fh):
-                    expected_chunk = _hash_chunk_worker(
-                        (chunk, blocksize, rsum_len, checksum_len, pad_tail, False)
-                    )
-                    check_chunk_result(block_base, expected_chunk)
-        else:
-            for block_base, chunk in iter_aligned_chunks(fh):
-                expected_chunk = _hash_chunk_worker(
-                    (chunk, blocksize, rsum_len, checksum_len, pad_tail, False)
-                )
-                check_chunk_result(block_base, expected_chunk)
-
-    if sha1.hexdigest() != headers["SHA-1"]:
-        raise ValueError(
-            f"{zsync_path}: SHA-1 {headers['SHA-1']} != actual {sha1.hexdigest()}"
-        )
+    actual_sha1 = _map_chunks(input_path, length, blocksize, rsum_len, checksum_len, check_chunk_result)
+    if actual_sha1 != headers["SHA-1"]:
+        raise ValueError(f"{zsync_path}: SHA-1 {headers['SHA-1']} != actual {actual_sha1}")
 
 
 def _build_synthetic_elf64(upd_info_size: int) -> bytes:
@@ -623,6 +651,15 @@ def self_test() -> None:
     sample_block = bytes((i * 73 + 19) & 0xFF for i in range(4096))
     pad_tail = b"\x80" + (b"\x00" * 55) + struct.pack("<Q", 4096 * 8)
     assert _md4_aligned_block(sample_block, pad_tail) == md4_digest(sample_block)
+    if (lc_md4 := _load_libcrypto_md4()) is not None:
+        buf = ctypes.create_string_buffer(16)
+        assert all(lc_md4(m, len(m), buf) and buf.raw.hex() == h for m, h in vectors)
+        assert pack_block_hashes(sample_block, 2, 5, pad_tail, False, lc_md4, buf) == pack_block_hashes(
+            sample_block, 2, 5, pad_tail
+        )
+        assert _hash_chunk_worker((sample_block, 4096, 2, 5, pad_tail, False, True)) == _hash_chunk_worker(
+            (sample_block, 4096, 2, 5, pad_tail, False, False)
+        )
 
     # 2. Verify zsync rolling checksum UPDATE_RSUM invariant across sliding windows
     bshift = 11
@@ -636,6 +673,10 @@ def self_test() -> None:
         b = (b + a - (oldc << bshift)) & 0xFFFF
         expected_a, expected_b = rsum_block(stream[step + 1 : step + 1 + bsize])
         assert (a, b) == (expected_a, expected_b), f"rolling rsum mismatch at step {step}"
+    for sz in (1024, 2048, 4096, 8192, 16384, 32768):
+        for pat in (b"\xff" * sz, b"\x00" * sz, b"\xaa\x55" * (sz // 2), bytes(i & 0xFF for i in range(sz))):
+            expected = (sum(pat) & 0xFFFF, sum(itertools.accumulate(pat)) & 0xFFFF)
+            assert rsum_block(pat) == expected and rsum_block(memoryview(pat)) == expected, f"rsum mismatch at {sz}"
 
     # 3. Verify zsync 0.6.2 parameter sizing (including 8 MiB power-of-two boundary = 2,2,4)
     assert decide_zsync_params(197_800_000) == (4096, 2, 2, 5)

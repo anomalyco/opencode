@@ -6,7 +6,9 @@
 //! with `replace`), so going back into Settings reopens the page it was left on.
 
 use crate::pickers::PickerHost as _;
-use rune::{KeyEvent, MenuItem, Tx};
+#[cfg(not(target_arch = "wasm32"))]
+use rune::MenuItem;
+use rune::{KeyEvent, Tx};
 
 use crate::keymap::Bind;
 use crate::settings::pages::Page;
@@ -211,20 +213,14 @@ impl App {
     pub fn navigate(&mut self, forward: bool, tx: &mut Tx) -> bool {
         self.sync_history();
         let dest = if !forward && self.settings_open() {
-            let tab = if self.project_navigation() {
-                self.restore_project_tab().map(|tab| Place { route: tab.route(), settings: None })
-            } else {
-                None
-            };
-            tab.or_else(|| {
-                (self.nav.index() == 0 && *self.route == Route::Home)
-                    .then_some(Place { route: Route::Home, settings: None })
-            })
+            (self.nav.index() == 0 && *self.route == Route::Home)
+                .then_some(Place { route: Route::Home, settings: None })
         } else {
             None
         };
         let Some(to) = self.nav.step(if forward { Event::Forward } else { Event::Back(dest) }) else { return false };
         tx.instant();
+        crate::start_location::cancel_pending_new_session(self);
         self.cancel_open(tx);
         self.close_picker(false);
         match to.route {
@@ -232,7 +228,7 @@ impl App {
                 crate::servers::runtime::switch(self, &server);
                 self.open(&id, tx);
             }
-            route => *self.route = route,
+            route => { *self.route = route; crate::surfaces::split::on_navigation(self); }
         }
         match (to.settings, self.settings_open()) {
             (Some(page), _) => {
@@ -265,6 +261,7 @@ impl App {
 
 /// The Go menu's Back and Forward (`keys_first`, so focused fields, modals and `on_key` see
 /// ⌘[ and ⌘] before the menu item).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn menu_items() -> Vec<MenuItem<App>> {
     use crate::menubar::keyed;
     vec![

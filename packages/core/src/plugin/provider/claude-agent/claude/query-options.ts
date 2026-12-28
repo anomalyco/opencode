@@ -5,9 +5,10 @@ import type { Options } from "@anthropic-ai/claude-agent-sdk"
 import os from "node:os"
 import path from "node:path"
 import { ToolHooks } from "../tools/hooks.js"
+import { ToolNames } from "../tools/names.js"
 import type { PendingTools } from "../tools/pending.js"
 import { ToolServer } from "../tools/server.js"
-import type { ClaudeIO } from "./io.js"
+import { ClaudeIO } from "./io.js"
 
 const ISOLATION_ENV = {
   CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1",
@@ -27,6 +28,9 @@ const ISOLATION_ENV = {
   CLAUDE_CODE_POLISHED_DEWDROP: "drop",
   // The SDK's default `sdk-ts` label uses the 5-hour plan limit about 1.8x faster (anthropics/claude-code#97074)
   CLAUDE_CODE_ENTRYPOINT: "opencode",
+  // Claude Code turns its scratchpad off only for sdk-* entrypoints, so the label above turns it back on;
+  // disable it explicitly so Claude uses OpenCode's temporary directory instruction instead.
+  CLAUDE_CODE_DISABLE_ARTIFACT: "1",
   // Skips OAuth, so the subscription would not be used
   CLAUDE_CODE_SIMPLE: undefined,
   // A shell-level effort override would take precedence over OpenCode's live effort settings.
@@ -90,7 +94,7 @@ export function base(input: {
 }): Options {
   return {
     pathToClaudeCodeExecutable: input.executable,
-    spawnClaudeCodeProcess: input.io.spawn,
+    spawnClaudeCodeProcess: input.io.spawn ?? ClaudeIO.spawnFor(input.executable),
     env: { ...input.io.env(), ...input.connection, ...ISOLATION_ENV },
     settingSources: [],
     settings: { disableAllHooks: true },
@@ -119,6 +123,7 @@ export async function session(input: {
   // Side calls run without saving a transcript
   readonly persist: boolean
   readonly resume?: string
+  readonly resumeAt?: string
 }): Promise<Options> {
   const options: Options = {
     ...base(input),
@@ -134,9 +139,17 @@ export async function session(input: {
   if (input.maxOutputTokens !== undefined) {
     options.env = { ...options.env, CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(input.maxOutputTokens) }
   }
-  if (input.tools.length > 0) options.mcpServers = { opencode: await ToolServer.make(input.tools, input.pending) }
+  if (input.tools.length > 0) {
+    options.mcpServers = { opencode: await ToolServer.make(input.tools, input.pending) }
+    options.toolAliases = {}
+    for (const tool of input.tools) {
+      const name = ToolNames.short(tool.name)
+      if (!name.startsWith(ToolNames.PREFIX)) options.toolAliases[name] = ToolNames.PREFIX + name
+    }
+  }
   if (input.resume !== undefined) {
     options.resume = input.resume
+    if (input.resumeAt !== undefined) options.resumeSessionAt = input.resumeAt
     return options
   }
   options.sessionId = crypto.randomUUID()

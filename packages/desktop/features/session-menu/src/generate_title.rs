@@ -7,11 +7,13 @@
 //! at a time (90 s timeout): repeated triggers join it, rename controls stay disabled while it
 //! runs, and its title shimmers in the header meanwhile.
 
+use std::cell::Cell;
+
 use opencode_i18n::t;
 use opencode_kit::client::Write;
 use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::WireError;
-use rune::Tx;
+use rune::{Tx, WakeKey};
 
 use crate::SessionMenuHost;
 use crate::host::on_server;
@@ -22,6 +24,29 @@ const TIMEOUT_SECS: f64 = 90.0;
 /// Grace window for the post-reply `refresh_session` round-trip to land before checking unchanged
 /// or timed-out title state.
 const REFRESH_SETTLE_SECS: f64 = 1.5;
+
+/// Unique even ASCII `WakeKey` (`b"smnu_gtl"`, LSB `0`) for AI title regeneration timers.
+const SMENU_GEN_TITLE_WAKE_KEY: WakeKey = WakeKey::new(0x736d_6e75_5f67_746c);
+
+#[inline]
+pub(crate) fn disarm_wake(armed: &Cell<Option<f64>>, key: WakeKey, tx: &mut Tx) {
+    if armed.take().is_some() {
+        tx.cancel_wake(key);
+    }
+}
+
+pub(crate) fn sync_wake(armed: &Cell<Option<f64>>, key: WakeKey, due: Option<f64>, tx: &mut Tx) {
+    let clock = tx.clock();
+    if let Some(at) = due.filter(|d| clock.is_finite() && d.is_finite()) {
+        if armed.get().is_some_and(|prev| prev > clock && prev.to_bits() == at.to_bits()) {
+            return;
+        }
+        armed.set(Some(at));
+        tx.wake_at_key(key, at);
+        return;
+    }
+    disarm_wake(armed, key, tx);
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -52,6 +77,11 @@ struct PendingRefresh {
 pub struct Generating {
     active: Vec<InFlight>,
     pending_refresh: Vec<PendingRefresh>,
+    armed_wake: Cell<Option<f64>>,
+    /// Per-window armed deadline slots for sibling `rename` and `rename_dialog` enum states,
+    /// kept here so `lib.rs` and `rename::Save`'s 8-byte niche stay unchanged.
+    pub(crate) rename_armed_wake: Cell<Option<f64>>,
+    pub(crate) rename_dialog_armed_wake: Cell<Option<f64>>,
 }
 
 pub enum Event<'a> {
@@ -79,6 +109,24 @@ impl Generating {
     /// Whether `session` on `server` waits for its generated title.
     pub fn has(&self, server: &ServerKey, session: &str) -> bool {
         self.active.iter().any(|e| &e.server == server && e.session == session)
+    }
+
+    /// Earliest timeout or post-refresh settle deadline across in-flight items, if any
+    /// (`NaN` if any entry has a non-finite deadline so callers expire it immediately).
+    pub fn next_due(&self) -> Option<f64> {
+        let mut earliest: Option<f64> = None;
+        for due in self
+            .active
+            .iter()
+            .map(|e| e.deadline)
+            .chain(self.pending_refresh.iter().map(|p| p.settle_at))
+        {
+            if !due.is_finite() {
+                return Some(f64::NAN);
+            }
+            earliest = Some(earliest.map_or(due, |cur| cur.min(due)));
+        }
+        earliest
     }
 
     pub(crate) fn estimated_bytes(&self, seen_bytes: &mut std::collections::HashSet<usize>) -> usize {
@@ -143,7 +191,7 @@ impl Generating {
                 let mut effects = Vec::new();
                 let mut idx = 0;
                 while idx < self.active.len() {
-                    if now >= self.active[idx].deadline {
+                    if !now.is_finite() || !self.active[idx].deadline.is_finite() || now >= self.active[idx].deadline {
                         let entry = self.active.remove(idx);
                         let settle_at = now + REFRESH_SETTLE_SECS;
                         effects.push(Effect::Refresh {
@@ -163,7 +211,7 @@ impl Generating {
                 }
                 let mut p = 0;
                 while p < self.pending_refresh.len() {
-                    if now >= self.pending_refresh[p].settle_at {
+                    if !now.is_finite() || !self.pending_refresh[p].settle_at.is_finite() || now >= self.pending_refresh[p].settle_at {
                         let item = self.pending_refresh.remove(p);
                         effects.push(Effect::CheckRefreshed {
                             server: item.server,
@@ -175,13 +223,7 @@ impl Generating {
                         p += 1;
                     }
                 }
-                let next_due = self
-                    .active
-                    .iter()
-                    .map(|e| e.deadline)
-                    .chain(self.pending_refresh.iter().map(|p| p.settle_at))
-                    .reduce(f64::min);
-                if let Some(due) = next_due {
+                if let Some(due) = self.next_due().filter(|d| d.is_finite()) {
                     effects.push(Effect::WakeAt((due * 1000.0) as u64));
                 }
                 effects
@@ -272,14 +314,22 @@ pub fn replied(host: &mut dyn SessionMenuHost, session: &str, error: Option<Wire
 
 /// Polls 90 s regeneration timeouts and post-refresh unchanged-title checks.
 pub fn poll(host: &mut dyn SessionMenuHost, now: f64, tx: &mut Tx) -> bool {
-    if host.menus().generating.active.is_empty() && host.menus().generating.pending_refresh.is_empty() {
+    let generating = &host.menus().generating;
+    let Some(due) = generating.next_due() else {
+        if generating.armed_wake.get().is_some() {
+            disarm_wake(&generating.armed_wake, SMENU_GEN_TITLE_WAKE_KEY, tx);
+        }
+        return false;
+    };
+    if now.is_finite() && due.is_finite() && now + 1e-9 < due {
+        sync_wake(&generating.armed_wake, SMENU_GEN_TITLE_WAKE_KEY, Some(due), tx);
         return false;
     }
     let effects = host.menus_mut().generating.step(Event::Tick { now });
     let mut changed = false;
     for effect in effects {
         match effect {
-            Effect::Send => {}
+            Effect::Send | Effect::WakeAt(_) => {}
             Effect::Refresh { server, session } => {
                 changed = true;
                 let _ = on_server(host, &server, |h| h.refresh_session(&session));
@@ -309,11 +359,10 @@ pub fn poll(host: &mut dyn SessionMenuHost, now: f64, tx: &mut Tx) -> bool {
                     _ => {}
                 }
             }
-            Effect::WakeAt(due_ms) => {
-                let wait = ((due_ms as f64) / 1000.0 - now).max(0.05);
-                tx.wake_after(std::time::Duration::from_secs_f64(wait));
-            }
         }
     }
+    let generating = &host.menus().generating;
+    let next = now.is_finite().then(|| generating.next_due()).flatten();
+    sync_wake(&generating.armed_wake, SMENU_GEN_TITLE_WAKE_KEY, next, tx);
     changed
 }

@@ -213,6 +213,71 @@ impl TabDiagnostics {
         (self.message_bytes, self.request_bytes, self.stashed_bytes) = (0, 0, 0);
     }
 
+    /// Trims retained diagnostics down to at most `max_bytes` approximate heap bytes by evicting
+    /// oldest entries in `stashed` -> `requests` -> `messages` order while preserving `scope` and
+    /// monotonic `seq` and folding evicted counts into `dropped_*`. Returns approximate bytes
+    /// freed.
+    pub fn trim_to_bytes(&mut self, max_bytes: usize) -> usize {
+        let before = self.estimated_bytes();
+        if max_bytes == 0 {
+            self.release();
+            return before;
+        }
+        if before <= max_bytes {
+            return 0;
+        }
+        while self.estimated_bytes() > max_bytes {
+            let Some(oldest) = self.stash_order.pop_front() else {
+                self.stashed.clear();
+                self.stashed_bytes = 0;
+                break;
+            };
+            if let Some(removed) = self.stashed.remove(&oldest) {
+                self.stashed_bytes = self.stashed_bytes.saturating_sub(removed.bytes);
+            }
+        }
+        while self.estimated_bytes() > max_bytes {
+            let Some(old) = self.requests.pop_front() else {
+                self.by_native.clear();
+                self.request_bytes = 0;
+                break;
+            };
+            let key = format!("{}:{}", old.session_id().unwrap_or(""), old.native_id);
+            if self.by_native.get(&key).map(String::as_str) == Some(old.id.as_ref()) {
+                self.by_native.remove(&key);
+            }
+            self.request_bytes = self.request_bytes.saturating_sub(old.estimated_bytes());
+            self.dropped_requests = self.dropped_requests.saturating_add(1);
+        }
+        while self.estimated_bytes() > max_bytes {
+            let Some(old) = self.messages.pop_front() else {
+                self.message_bytes = 0;
+                break;
+            };
+            self.message_bytes = self.message_bytes.saturating_sub(old.approx_bytes());
+            self.dropped_messages = self.dropped_messages.saturating_add(1);
+        }
+        if self.stashed.is_empty() {
+            (self.stashed, self.stash_order, self.stashed_bytes) = Default::default();
+        } else {
+            trim_map(&mut self.stashed);
+            trim_deque(&mut self.stash_order);
+        }
+        if self.requests.is_empty() {
+            (self.requests, self.by_native, self.request_bytes) = Default::default();
+        } else {
+            trim_deque(&mut self.requests);
+            trim_map(&mut self.by_native);
+        }
+        if self.messages.is_empty() {
+            self.messages = Default::default();
+            self.message_bytes = 0;
+        } else {
+            trim_deque(&mut self.messages);
+        }
+        before.saturating_sub(self.estimated_bytes())
+    }
+
     pub fn clear(&mut self) {
         self.release();
         (self.dropped_messages, self.dropped_requests) = (0, 0);
@@ -398,4 +463,18 @@ fn headers_approx_bytes(headers: &HeaderSlice) -> usize {
 fn merge_redacted_headers(dst: &mut HeaderSlice, flags: &mut u8, raw: Option<&Value>) {
     let (extra, trunc) = redact_headers(raw);
     if merge_headers(dst, extra) || trunc { *flags |= FLAG_HEADERS_TRUNCATED; }
+}
+
+fn trim_deque<T>(d: &mut VecDeque<T>) {
+    if d.is_empty() {
+        d.shrink_to_fit();
+    } else if d.capacity() > 64 && d.len().saturating_mul(4) < d.capacity() {
+        d.shrink_to(d.len().saturating_mul(2));
+    }
+}
+
+fn trim_map<V>(m: &mut HashMap<String, V>) {
+    if m.capacity() > 64 && m.len().saturating_mul(4) < m.capacity() {
+        m.shrink_to(m.len().saturating_mul(2));
+    }
 }

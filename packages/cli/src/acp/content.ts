@@ -14,18 +14,19 @@ export function promptContentToParts(content: readonly ContentBlock[]): PromptPa
 }
 
 function contentBlockToParts(block: ContentBlock): PromptPart[] {
+  const audience = block.annotations?.audience
+  const userOnly = audience?.length === 1 && audience[0] === "user"
   switch (block.type) {
     case "text": {
-      const audience = block.annotations?.audience
       if (audience?.length === 1 && audience[0] === "assistant") {
         return [{ type: "text", text: block.text, synthetic: true }]
       }
-      if (audience?.length === 1 && audience[0] === "user") {
-        return [{ type: "text", text: block.text, ignored: true }]
-      }
+      if (userOnly) return [{ type: "text", text: block.text, ignored: true }]
       return [{ type: "text", text: block.text }]
     }
     case "image": {
+      // Blocks meant only for the user never reach the model, as with user-only text.
+      if (userOnly) return []
       const url = block.data ? `data:${block.mimeType};base64,${block.data}` : block.uri
       if (!url) return []
       const filename = filenameFromUri(block.uri ?? undefined) ?? "image"
@@ -33,8 +34,10 @@ function contentBlockToParts(block: ContentBlock): PromptPart[] {
       return [resourceLinkToPart({ uri: url, name: filename, mimeType: block.mimeType })]
     }
     case "resource_link":
+      if (userOnly) return []
       return [resourceLinkToPart(block)]
     case "resource": {
+      if (userOnly) return []
       if ("text" in block.resource) {
         const parsed = URL.canParse(block.resource.uri) ? new URL(block.resource.uri) : undefined
         const decoded =

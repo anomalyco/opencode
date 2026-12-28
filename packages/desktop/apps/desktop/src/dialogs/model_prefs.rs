@@ -1,4 +1,4 @@
-//! The model list's Favorites and Recent, each model's effort (`session_view::pickers::prefs`),
+//! The model list's Favorites and Recent, each model's effort (`opencode_pickers::prefs`),
 //! and the explicit state machine coordinating deferred post-Frame-0 launch hydration.
 //!
 //! Model preferences live in Desktop's global `model` and `model.presets` keys
@@ -13,12 +13,9 @@
 //! either `on_ready` runs immediately after Frame 0 or a caller demands them earlier.
 
 use opencode_kernel::Slot;
-use rune::Tx;
-pub use session_view::pickers::{ModelPrefs, ModelPresetsStore};
+pub use opencode_pickers::{ModelPrefs, ModelPresetsStore};
 
-use crate::layout_state::TabLayout;
 use crate::pickers::Effort;
-use crate::settings::{Navigation, Organize, TabGrouping};
 use crate::{App, Route};
 
 /// Desktop's global store, which holds both keys.
@@ -93,48 +90,29 @@ enum Store {
     ModelPrefs = 1,
     ModelPresets = 2,
     Pins = 3,
-    NavGroups = 4,
+    Sections = 4,
     NavSubagents = 5,
-    NavSwitch = 6,
-    RecentView = 7,
-    TabGroups = 8,
-    AutoGroups = 9,
-    Sections = 10,
-    OpenIn = 11,
-    WrapPrefs = 12,
-    PanelSidebar = 13,
-    PromptHistory = 14,
+    OpenIn = 6,
+    WrapPrefs = 7,
+    PanelSidebar = 8,
+    PromptHistory = 9,
 }
 
 impl Store {
-    const ALL: [Store; 15] = [
+    const ALL: [Store; 10] = [
         Self::BootPreviews,
         Self::ModelPrefs,
         Self::ModelPresets,
         Self::Pins,
-        Self::NavGroups,
-        Self::NavSubagents,
-        Self::NavSwitch,
-        Self::RecentView,
-        Self::TabGroups,
-        Self::AutoGroups,
         Self::Sections,
+        Self::NavSubagents,
         Self::OpenIn,
         Self::WrapPrefs,
         Self::PanelSidebar,
         Self::PromptHistory,
     ];
 
-    const LAYOUT: [Store; 8] = [
-        Self::Pins,
-        Self::NavGroups,
-        Self::NavSubagents,
-        Self::NavSwitch,
-        Self::RecentView,
-        Self::TabGroups,
-        Self::AutoGroups,
-        Self::Sections,
-    ];
+    const LAYOUT: [Store; 3] = [Self::Pins, Self::Sections, Self::NavSubagents];
 }
 
 struct LaunchHydration {
@@ -194,7 +172,7 @@ fn needs_model_prefs_for_frame0(s: &App, is_settings: bool) -> bool {
     }
 }
 
-fn hydrate_store(s: &mut App, store: Store, tx: Option<&mut Tx>) {
+fn hydrate_store(s: &mut App, store: Store) {
     match store {
         Store::BootPreviews => crate::restore::stash_background_boot_previews(s),
         Store::ModelPrefs => {
@@ -206,24 +184,11 @@ fn hydrate_store(s: &mut App, store: Store, tx: Option<&mut Tx>) {
             s.composer_ext.pickers.clear_items_cache();
         }
         Store::Pins => crate::tabs::pins::restore(s),
-        Store::NavGroups => crate::shell::navigation::groups::restore(s),
-        Store::NavSubagents => crate::shell::navigation::subagents::restore(s),
-        Store::NavSwitch => {
-            crate::tabs::navigation_switch::restore(s);
-            if let Some(tx) = tx {
-                crate::tabs::navigation_switch::sync(s, tx);
-            } else {
-                crate::tabs::navigation_switch::sync(s, &mut Tx::default());
-            }
-        }
-        Store::RecentView => crate::view::sidebar::recent_view::restore(s),
-        Store::TabGroups => crate::tabs::groups::restore(s),
-        Store::AutoGroups => crate::tabs::auto_groups::restore(s),
         Store::Sections => crate::tabs::sections::restore(s),
+        Store::NavSubagents => crate::shell::navigation::subagents::restore(s),
         Store::OpenIn => s.load_open_in(),
         Store::WrapPrefs => {
-            let wrap = crate::files::markdown::WrapPrefs::load(s);
-            s.kernel.slots.get_mut(&crate::files::FILES).wrap = wrap;
+            if let Some(m) = crate::files::split::ready_module(s) { (m.reload_wrap_prefs)(s); }
         }
         Store::PanelSidebar => {
             *s.workspace_panes.panel_sidebar =
@@ -241,7 +206,7 @@ fn hydrate_store(s: &mut App, store: Store, tx: Option<&mut Tx>) {
 
 fn load_or_defer(s: &mut App, store: Store, load_now: bool) {
     if load_now {
-        hydrate_store(s, store, None);
+        hydrate_store(s, store);
     } else {
         defer(s, store);
     }
@@ -288,58 +253,13 @@ pub(crate) fn hydrate_or_defer_launch(
     }
     load_or_defer(s, Store::PromptHistory, !deferred);
 
-    // Tab and sidebar layout stores: only restore stores consumed by the active layout on Frame 0.
-    let layout = s.settings.effective_tab_layout();
-    let new_nav = s.settings.new_navigation_enabled();
-    let proto = s.settings.navigation_prototype();
-    let organize = s.settings.sidebar_organize.effective();
-
-    let need_pins = !is_settings
-        && (eager_layout
-            || new_nav
-            || proto
-            || layout == TabLayout::Inbox
-            || (layout == TabLayout::Vertical && organize == Organize::Recent));
-    let need_nav_groups = !is_settings && (eager_layout || new_nav);
+    // Navigation stores: pins and side-tab sections show on Frame 0.
     let need_nav_subagents =
         !is_settings && (eager_layout || crate::shell::navigation::subagents::enabled(s));
-    let need_recent_view = !is_settings
-        && (eager_layout
-            || (!new_nav
-                && layout == TabLayout::Vertical
-                && (organize == Organize::Recent
-                    || (organize == Organize::Consolidated
-                        && s.settings.navigation() == Navigation::List))));
-
-    load_or_defer(s, Store::Pins, need_pins);
-    load_or_defer(s, Store::NavGroups, need_nav_groups);
+    load_or_defer(s, Store::Pins, !is_settings);
+    load_or_defer(s, Store::Sections, !is_settings);
     load_or_defer(s, Store::NavSubagents, need_nav_subagents);
-    load_or_defer(s, Store::RecentView, need_recent_view);
 
-    if !is_settings {
-        let need_tab_groups = eager_layout
-            || (!new_nav
-                && layout == TabLayout::Vertical
-                && organize == Organize::List
-                && s.settings.tab_groups());
-        let need_auto_groups = eager_layout
-            || (!new_nav
-                && layout != TabLayout::Inbox
-                && s.settings.tab_grouping() != TabGrouping::None);
-        let need_sections = eager_layout
-            || (!new_nav
-                && layout == TabLayout::Vertical
-                && s.settings.sidebar_sections()
-                && matches!(
-                    organize,
-                    Organize::List | Organize::Projects | Organize::Consolidated
-                ));
-
-        load_or_defer(s, Store::NavSwitch, !deferred);
-        load_or_defer(s, Store::TabGroups, need_tab_groups);
-        load_or_defer(s, Store::AutoGroups, need_auto_groups);
-        load_or_defer(s, Store::Sections, need_sections);
-    }
 }
 
 /// Hydrates deferred `model` and `model.presets` stores on demand (e.g. when opening the Model
@@ -347,17 +267,17 @@ pub(crate) fn hydrate_or_defer_launch(
 pub(crate) fn ensure_loaded(s: &mut App) {
     for store in [Store::ModelPrefs, Store::ModelPresets] {
         if take_due(s, store) {
-            hydrate_store(s, store, None);
+            hydrate_store(s, store);
         }
     }
 }
 
 /// Hydrates deferred tab/sidebar layout stores on demand (e.g. when switching tab layout before
 /// `on_ready`).
-pub(crate) fn ensure_layout_stores(s: &mut App, tx: &mut Tx) {
+pub(crate) fn ensure_layout_stores(s: &mut App) {
     for store in Store::LAYOUT {
         if take_due(s, store) {
-            hydrate_store(s, store, Some(tx));
+            hydrate_store(s, store);
         }
     }
 }
@@ -365,16 +285,16 @@ pub(crate) fn ensure_layout_stores(s: &mut App, tx: &mut Tx) {
 /// Hydrates deferred prompt history on demand (e.g. if a prompt is recorded before `on_ready`).
 pub(crate) fn ensure_prompt_history(s: &mut App) {
     if take_due(s, Store::PromptHistory) {
-        hydrate_store(s, Store::PromptHistory, None);
+        hydrate_store(s, Store::PromptHistory);
     }
 }
 
 /// Hydrates every remaining deferred launch store in order (`BootPreviews` first while the boot
 /// packet is still alive). Idempotent once all stores reach [`HydrationState::Loaded`].
-pub(crate) fn hydrate_all(s: &mut App, tx: &mut Tx) {
+pub(crate) fn hydrate_all(s: &mut App) {
     for store in Store::ALL {
         if take_due(s, store) {
-            hydrate_store(s, store, Some(tx));
+            hydrate_store(s, store);
         }
     }
 }

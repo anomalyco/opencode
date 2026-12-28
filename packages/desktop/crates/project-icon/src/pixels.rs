@@ -89,6 +89,9 @@ struct AxisTaps {
 }
 
 fn lanczos_taps(src: u32, dst: u32) -> Vec<AxisTaps> {
+    if src == 0 || dst == 0 {
+        return Vec::new();
+    }
     let ratio = src as f32 / dst as f32;
     let scale = ratio.max(1.0);
     let support = 3.0 * scale;
@@ -251,13 +254,9 @@ impl Buf {
                         acc[c] += p[c] * weight;
                     }
                 }
-                let a = acc[3].clamp(0.0, 1.0);
-                out.px[dst_row + x] = [
-                    acc[0].clamp(0.0, a),
-                    acc[1].clamp(0.0, a),
-                    acc[2].clamp(0.0, a),
-                    a,
-                ];
+                let a = if acc[3].is_finite() { acc[3].clamp(0.0, 1.0) } else { 0.0 };
+                let ch = |c: f32| if c.is_finite() { c.clamp(0.0, a) } else { 0.0 };
+                out.px[dst_row + x] = [ch(acc[0]), ch(acc[1]), ch(acc[2]), a];
             }
         }
         out

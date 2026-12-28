@@ -161,6 +161,20 @@ pub(super) fn execute_sheet_variant(s: &mut App, variant: usize) {
                         json!({ "output": log, "toolCalls": calls }),
                     )
                 }
+                12 => {
+                    // PowerShell on Windows ends its lines with CRLF; a script returning that
+                    // output inside an object leaves the `\r` in the JSON string.
+                    let res = "OC pid=12528 hwnd=0xDB0786 FG_start=hwnd=0x104AC pid=10696(Slack) cls='Chrome_WidgetWin_1' title='releases (Channel) - Kiln - Slack'\r\nNotepad hwnd=0x1EE0824\r\n\r\nFG_after_switch np=hwnd=0x104AC pid=10696(Slack) cls='Chrome_WidgetWin_1' title='media (Channel) - Kiln - Slack' OC_iconic=False\r\n\r\nNotifier.Setting = Enabled\r\nShown!\r\nNOT FOUND\r\nclick_toast exit=1 at 5615ms";
+                    let calls = json!([
+                        { "tool": "shell", "status": "completed", "input": { "command": "$ErrorActionPreference = \"Stop\"; .\\toast-repro.ps1", "workdir": "C:\\work\\kiln" } },
+                        { "tool": "shell", "status": "completed", "input": { "command": "git show origin/dev:scripts/toast.ps1", "workdir": "C:\\work\\kiln" } }
+                    ]);
+                    (
+                        ToolStatus::Completed,
+                        json!({ "code": "const r = await tools.shell({ command: \"$ErrorActionPreference = 'Stop'; .\\\\toast-repro.ps1\", workdir: \"C:\\\\work\\\\kiln\" });\nreturn { res: r.output };" }),
+                        json!({ "output": serde_json::to_string(&json!({ "res": res })).unwrap_or_default(), "toolCalls": calls }),
+                    )
+                }
                 _ => (                    ToolStatus::Running,
                     json!({ "code": "const check = await tools.shell({ command: \"./scripts/release.sh --verify-signatures\" });\nreturn { exitCode: check.exitCode, seconds: check.wallTimeSeconds };" }),
                     json!({}),

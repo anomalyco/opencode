@@ -17,8 +17,7 @@ pub(crate) fn blur_side_focus(s: &mut App) -> bool {
         s.kernel.slots.get_mut(&SIDE).focus.blur();
         changed = true;
     }
-    if s.kernel.slots.untracked(&crate::files::FILES).filter.focused {
-        s.kernel.slots.get_mut(&crate::files::FILES).filter.focused = false;
+    if crate::files::split::ready_module(s).is_some_and(|m| (m.blur_files_filter)(s)) {
         changed = true;
     }
     changed
@@ -61,7 +60,7 @@ pub(crate) fn on_window_press(s: &mut App, at: [f32; 2]) -> bool {
         return changed | sync_main_focus(s);
     }
     let side_focused = s.kernel.slots.untracked(&SIDE).focus.is_focused();
-    let filter_focused = s.kernel.slots.untracked(&crate::files::FILES).filter.focused;
+    let filter_focused = crate::files::split::ready_module(s).is_some_and(|m| (m.files_filter_focused)(s));
     if (side_focused || filter_focused) && !point_in_panel_regions(s, at) {
         changed |= blur_side_focus(s);
     }

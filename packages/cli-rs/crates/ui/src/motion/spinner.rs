@@ -1,10 +1,60 @@
+use super::activity::ActivityState;
+use super::kitty_sprite::{ActivitySprites, ActivityTick, KittyTarget, resolve_spinner_ink};
 use super::text::{paint_shaded, shimmer_strength_at};
 use super::{Motion, OneCellMotion, channels, millis, one_cell_frame, rgba, running};
 use opentui::App;
 use opentui::prelude::*;
 use opentui::widget::{Component, Constraint, Custom, Element, Painter, Widget};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
+
+type AppKey = (u64, u32, u32);
+type SpinnerResolve = Rc<dyn Fn() -> (Option<KittyTarget>, Color, Color)>;
+type SpinnerRelease = Rc<dyn Fn(bool)>;
+
+/// Per-`App` Kitty 3×3 replacement provider for default Braille [`Spinner`] instances.
+#[derive(Clone)]
+pub struct SpinnerHook {
+    pub sprites: Rc<ActivitySprites>,
+    /// Returns `(target, default_neutral_ink, background)` on demand (no dim suppression: dialog spinners are foreground).
+    pub resolve: SpinnerResolve,
+    /// Optional host callback run after `sprites.release()` with whether queued deletions flushed cleanly.
+    pub on_release: Option<SpinnerRelease>,
+}
+
+thread_local! {
+    static HOOKS: RefCell<HashMap<AppKey, SpinnerHook>> = RefCell::default();
+}
+
+fn app_key(app: &App) -> AppKey {
+    let h = app.session().handle();
+    (h.context_id, h.slot, h.generation)
+}
+
+/// Installs or removes the per-`App` Kitty 3×3 spinner hook (thread-local and keyed by session handle so parallel
+/// tests never bleed into each other).
+pub fn set_spinner_hook(app: &App, hook: Option<SpinnerHook>) {
+    let key = app_key(app);
+    let old = HOOKS.with_borrow_mut(|hooks| match hook {
+        Some(hook) => hooks.insert(key, hook),
+        None => hooks.remove(&key),
+    });
+    drop(old);
+    app.request_redraw();
+}
+
+fn spinner_hook(app: &App) -> Option<SpinnerHook> {
+    let key = app_key(app);
+    HOOKS.with_borrow(|hooks| hooks.get(&key).cloned())
+}
+
+fn is_default_braille<S: AsRef<str>>(frames: &[S]) -> bool {
+    frames.len() == SPINNER_FRAMES.len()
+        && (frames.iter().zip(SPINNER_FRAMES).all(|(a, b)| a.as_ref() == b)
+            || frames.iter().zip(SPINNER_FRAMES_LOW).all(|(a, b)| a.as_ref() == b))
+}
 
 pub const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 /// [`SPINNER_FRAMES`] one dot row lower (rows 2 to 4 of the braille cell rather than 1 to 3), so the spinner sits on
@@ -58,27 +108,67 @@ pub struct Spinner {
 }
 
 struct SpinnerView {
+    app: App,
     glyphs: Vec<Vec<String>>,
+    default_braille: bool,
+    drawn: Rc<Cell<u64>>,
+    kitty_tick: Rc<RefCell<Option<ActivityTick>>>,
+    claimed: Cell<bool>,
+    claimed_sprites: RefCell<Option<Rc<ActivitySprites>>>,
+    claimed_release: RefCell<Option<SpinnerRelease>>,
     interval: Duration,
     color: SpinnerColor,
     label: Option<String>,
     shimmer: Option<Color>,
-    animations: bool,
+    animations: Rc<Cell<bool>>,
     still: String,
     motion: Rc<Motion>,
     /// A sequenced one-cell motion and the age it starts at: its frame and level follow the time, not the glyphs.
     sequence: Option<(OneCellMotion, Duration)>,
 }
 
+impl SpinnerView {
+    fn stop_kitty_tick(&self) {
+        let old = self.kitty_tick.borrow_mut().take();
+        drop(old);
+    }
+
+    fn release_claim(&self) {
+        self.stop_kitty_tick();
+        let on_release = self.claimed_release.borrow_mut().take();
+        if self.claimed.replace(false)
+            && let Some(sprites) = self.claimed_sprites.borrow_mut().take()
+        {
+            let flushed = sprites.release();
+            if let Some(on_release) = on_release {
+                on_release(flushed);
+            }
+        }
+    }
+}
+
+impl Drop for SpinnerView {
+    fn drop(&mut self) {
+        self.release_claim();
+    }
+}
+
 impl Spinner {
     pub fn new(app: &App) -> Self {
         let view = SpinnerView {
+            app: app.clone(),
             glyphs: split(&SPINNER_FRAMES),
+            default_braille: true,
+            drawn: Rc::new(Cell::new(0)),
+            kitty_tick: Rc::default(),
+            claimed: Cell::new(false),
+            claimed_sprites: RefCell::new(None),
+            claimed_release: RefCell::new(None),
             interval: SPINNER_INTERVAL,
             color: SpinnerColor::Solid(Color::DEFAULT_FOREGROUND),
             label: None,
             shimmer: None,
-            animations: true,
+            animations: Rc::new(Cell::new(true)),
             still: "⋯".to_owned(),
             motion: Motion::new(app, false, None, None, Duration::ZERO),
             sequence: None,
@@ -120,8 +210,13 @@ impl Spinner {
 
     /// Replaces the frames and starts over at the first.
     pub fn frames<S: AsRef<str>>(self, frames: &[S]) -> Self {
+        let default_braille = is_default_braille(frames);
         self.widget.update(|view| {
             view.glyphs = split(frames);
+            view.default_braille = default_braille;
+            if !default_braille {
+                view.release_claim();
+            }
             view.motion.clock.set(Duration::ZERO);
         });
         self.restart();
@@ -181,10 +276,15 @@ impl Spinner {
     }
 
     pub fn set_animations(&self, enabled: bool) {
-        if self.widget.with(|view| view.animations) == enabled {
+        if self.widget.with(|view| view.animations.get()) == enabled {
             return;
         }
-        self.widget.update(|view| view.animations = enabled);
+        self.widget.update(|view| {
+            view.animations.set(enabled);
+            if !enabled {
+                view.stop_kitty_tick();
+            }
+        });
         self.restart();
     }
 
@@ -197,8 +297,8 @@ impl Spinner {
     /// a stepped spinner one interval per tick.
     fn restart(&self) {
         let motion = self.widget.update(|view| {
-            let moving =
-                view.animations && (view.shimmer.is_some() || (view.glyphs.len() > 1 && !view.interval.is_zero()));
+            let moving = view.animations.get()
+                && (view.shimmer.is_some() || (view.glyphs.len() > 1 && !view.interval.is_zero()));
             let step = view.shimmer.is_none().then_some(view.interval);
             view.motion = Motion::new(&self.app, moving, step, None, view.motion.clock.get());
             view.motion.clone()
@@ -210,7 +310,7 @@ impl Spinner {
 impl SpinnerView {
     /// Whether it moves: its own switch and the thread's.
     fn moving(&self) -> bool {
-        self.animations && running()
+        self.animations.get() && running()
     }
 
     fn frame(&self) -> usize {
@@ -229,8 +329,75 @@ impl SpinnerView {
 
 impl Component for SpinnerView {
     fn paint(&self, painter: &mut Painter<'_>) {
-        self.motion.paint(painter);
+        let (_, _, vis_w, vis_h) = painter.visible_rect();
+        if vis_w == 0 || vis_h == 0 {
+            return;
+        }
         let base = self.color.base();
+        if self.default_braille
+            && self.sequence.is_none()
+            && self.shimmer.is_none()
+            && self.interval == SPINNER_INTERVAL
+            && self.still == "⋯"
+            && matches!(self.color, SpinnerColor::Solid(_))
+            && let Some(hook) = spinner_hook(&self.app)
+        {
+            let (target, neutral, background) = (hook.resolve)();
+            if target.is_some() {
+                if self.claimed_sprites.borrow().as_ref().is_some_and(|prev| !Rc::ptr_eq(prev, &hook.sprites)) {
+                    self.release_claim();
+                }
+                self.drawn.set(self.app.frame_number());
+                if !self.claimed.replace(true) {
+                    hook.sprites.acquire();
+                    *self.claimed_sprites.borrow_mut() = Some(hook.sprites.clone());
+                    *self.claimed_release.borrow_mut() = hook.on_release.clone();
+                }
+                let moving = self.moving();
+                let ink = resolve_spinner_ink(base, neutral);
+                let ready = hook.sprites.pump_colored(ActivityState::Thinking, ink, background, target, moving);
+                let phase = if moving { hook.sprites.phase(ActivityState::Thinking, self.app.now()) } else { 0.0 };
+                if ready
+                    && let Some((cell, fg)) =
+                        hook.sprites.steady_placeholder(ActivityState::Thinking, phase, ink, background, 1.0)
+                {
+                    // Hand timing over to the single shared ActivitySprites ticker so all spinners repaint in lockstep.
+                    self.motion.stop();
+                    if moving {
+                        if self.kitty_tick.borrow().is_none() {
+                            let drawn = Rc::downgrade(&self.drawn);
+                            let anim = Rc::downgrade(&self.animations);
+                            let slot = Rc::downgrade(&self.kitty_tick);
+                            *self.kitty_tick.borrow_mut() = Some(hook.sprites.subscribe(move |cx| {
+                                let keep = running()
+                                    && anim.upgrade().is_some_and(|a| a.get())
+                                    && drawn.upgrade().is_some_and(|d| d.get() >= cx.app().frame_number());
+                                if !keep && let Some(slot) = slot.upgrade() {
+                                    let old = slot.borrow_mut().take();
+                                    drop(old);
+                                }
+                                keep
+                            }));
+                        }
+                    } else {
+                        self.stop_kitty_tick();
+                    }
+                    painter.text(0, 0, cell, Style::new().fg(fg).bg(Color::TRANSPARENT));
+                    if let Some(label) = &self.label
+                        && !label.is_empty()
+                    {
+                        painter.text(2, 0, label, Style::new().fg(base).bg(Color::TRANSPARENT));
+                    }
+                    return;
+                }
+                self.stop_kitty_tick();
+            } else {
+                self.release_claim();
+            }
+        } else {
+            self.release_claim();
+        }
+        self.motion.paint(painter);
         if !self.moving() {
             painter.text(0, 0, &self.line(), Style::new().fg(base).bg(Color::TRANSPARENT));
             return;

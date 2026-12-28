@@ -10,11 +10,16 @@ import { ClaudeProvider } from "./provider.js"
 
 // Never made the default: users pick it in their config
 export const register = Effect.fn("ClaudeWebSearchProvider.register")(function* (ctx: Context, io: ClaudeIO.Interface) {
+  const claude = yield* ClaudeWebSearch.Service
   const state = { connected: (yield* ctx.integration.connection.active(ClaudeProvider.ID)) !== undefined }
 
   yield* ctx.websearch.transform((editor) => {
     if (!state.connected) return
-    editor.add({ id: ClaudeProvider.ID, name: "Claude Agent", execute: (input) => search(ctx, io, input.query) })
+    editor.add({
+      id: ClaudeProvider.ID,
+      name: "Claude Agent",
+      execute: (input) => search(ctx, io, claude, input.query),
+    })
   })
 
   yield* ctx.event.subscribe({ types: ["credential.switched"] }).pipe(
@@ -32,6 +37,7 @@ export const register = Effect.fn("ClaudeWebSearchProvider.register")(function* 
 const search = Effect.fn("ClaudeWebSearchProvider.search")(function* (
   ctx: Context,
   io: ClaudeIO.Interface,
+  claude: ClaudeWebSearch.Interface,
   query: string,
 ) {
   const executable = io.which()
@@ -45,13 +51,15 @@ const search = Effect.fn("ClaudeWebSearchProvider.search")(function* (
   // Chats move to the next account folder when a plan limit refuses them, and the search follows them there
   const last = yield* ctx.storage.get(ClaudeAccounts.LAST)
   const dir = ClaudeQueryOptions.configDirs(provider?.data.settings?.configDir).find((dir) => dir === last)
-  return yield* ClaudeWebSearch.search({
-    executable,
-    io,
-    connection: ClaudeQueryOptions.withoutDefaultFolder(
-      dir ? { ...connection, CLAUDE_CONFIG_DIR: dir } : connection,
+  return yield* claude.search(
+    {
+      executable,
       io,
-    ),
+      connection: ClaudeQueryOptions.withoutDefaultFolder(
+        dir ? { ...connection, CLAUDE_CONFIG_DIR: dir } : connection,
+        io,
+      ),
+    },
     query,
-  })
+  )
 })

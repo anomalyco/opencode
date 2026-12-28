@@ -1,11 +1,12 @@
 import { SubagentTool } from "@opencode/core/tool/plugin/subagent"
 import { describe, expect } from "bun:test"
 import path from "path"
-import { AI, AIError, StreamEvent } from "@opencode/ai/effect"
+import { AI, AIError, StreamEvent, SystemPart } from "@opencode/ai/effect"
 import type { LLMRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
+import { App } from "@opencode/core/app"
 import { Bus } from "@opencode/core/bus"
 import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { CodeModeRepl } from "@opencode/core/codemode/repl"
@@ -29,6 +30,7 @@ import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { NotFoundError as SessionNotFoundError } from "@opencode/core/session/error"
+import { SessionContext } from "@opencode/core/session/context"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
@@ -83,6 +85,8 @@ const pluginSupervisor = (captured: Ref.Ref<CodeModeAgents.Implementation | unde
       Permission.node,
       PluginHooks.node,
       Session.node,
+      SessionContext.node,
+      LayerNodePlatform.aiClient,
       Skill.node,
       Bus.node,
       SessionStore.node,
@@ -135,7 +139,7 @@ const script = (responses: Record<string, ReadonlyArray<Response>>) => {
 }
 
 const harness = Effect.fnUntraced(function* (
-  options?: number | { readonly depth?: number; readonly join?: boolean; readonly fullCodemode?: boolean },
+  options?: number | { readonly depth?: number; readonly fullCodemode?: boolean },
 ) {
   const opts = typeof options === "number" ? { depth: options } : (options ?? {})
   const dir = yield* tmpdirScoped()
@@ -146,7 +150,6 @@ const harness = Effect.fnUntraced(function* (
         experimental: {
           codemode_agents: true,
           subagent_depth: opts.depth,
-          ...(opts.join === true ? { subagent_join: true } : {}),
           ...(opts.fullCodemode === undefined ? {} : { full_codemode: opts.fullCodemode }),
         },
       }),
@@ -381,7 +384,10 @@ const addSubagent = (h: Harness, id: string) =>
   ).pipe(Effect.provide(h.locations.get(h.location)))
 
 const withTimeout = <A, E>(effect: Effect.Effect<A, E>) =>
-  Effect.raceFirst(effect.pipe(Effect.map((value) => ({ done: true as const, value }))), Effect.sleep("2 seconds").pipe(Effect.as({ done: false as const })))
+  Effect.raceFirst(
+    effect.pipe(Effect.map((value) => ({ done: true as const, value }))),
+    Effect.sleep("2 seconds").pipe(Effect.as({ done: false as const })),
+  )
 
 const narrationThenTool = (narration: string, textID: string, callID: string, name: string, input: unknown) =>
   TestLLM.toolCalls(
@@ -723,11 +729,51 @@ describe("agent()", () => {
 })
 
 describe("llm()", () => {
+  e2e.live("keeps provider routing and usage without running session prompt hooks", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const hooks = yield* PluginHooks.Service.pipe(Effect.provide(h.locations.get(h.location)))
+      yield* hooks.register("session", "generate", (event) =>
+        Effect.sync(() => {
+          event.system.push(SystemPart.make("Session instructions"))
+        }),
+      )
+      yield* hooks.register("session", "model.request", (event) =>
+        Effect.sync(() => {
+          if (event.kind === "generate") event.headers["x-test-provider"] = "routed"
+        }),
+      )
+      const result = yield* h.run(
+        `return [await llm("Save crashes.", { system: "Classify the issue." }), await llm("Say ok")]`,
+        { build: [TestLLM.textWithUsage("bug", "classification", 42), TestLLM.text("ok", "plain")] },
+      )
+      expect(JSON.parse(result)).toEqual(["bug", "ok"])
+      const calls = (yield* h.llm.requests()).filter((req) => req.http?.headers?.["x-test-provider"] === "routed")
+      expect(calls).toHaveLength(2)
+      expect(calls[0]?.system.map((part) => part.text)).toEqual(["Classify the issue."])
+      expect(calls[1]?.system).toEqual([])
+      const ids = calls.map((call) => call.http?.headers?.["x-opencode-session"])
+      expect(ids).not.toContain(h.parent.id)
+      expect(ids[0]).not.toBe(ids[1])
+      for (const call of calls) {
+        expect(call.messages).toHaveLength(1)
+        expect(call.tools).toEqual([])
+        expect(call.affinity).toBeUndefined()
+        expect(call.http?.headers?.["User-Agent"]).toBe(App.useragent(App.make()))
+        expect(call.http?.headers?.["x-opencode-project"]).toBe(h.parent.projectID)
+        expect(call.http?.headers?.["x-opencode-client"]).toBe("opencode")
+        expect(call.http?.headers?.["x-opencode-session-id"]).toBeUndefined()
+        expect(call.http?.headers?.["x-opencode-session"]).toStartWith("ses_")
+      }
+      expect((yield* h.sessions.get(h.parent.id)).tokens.input).toBe(42)
+    }),
+  )
+
   e2e.live("asks again with the schema problems until the answer fits, with no session history", () =>
     Effect.gen(function* () {
       const h = yield* harness()
       const result = yield* h.run(
-        `return await llm("Classify: the app crashes on save", { schema: { type: "object", properties: { kind: { enum: ["bug", "feature"] } }, required: ["kind"], additionalProperties: false } })`,
+        `return await llm("Classify: the app crashes on save", { system: "Classify the issue.", schema: { type: "object", properties: { kind: { enum: ["bug", "feature"] } }, required: ["kind"], additionalProperties: false } })`,
         {
           build: [
             TestLLM.toolCall("call-1", "respond", { kind: "crash" }),
@@ -738,6 +784,7 @@ describe("llm()", () => {
       expect(JSON.parse(result)).toEqual({ kind: "bug" })
       const calls = (yield* h.llm.requests()).filter((request) => toolNames(request).includes("respond"))
       expect(calls).toHaveLength(2)
+      for (const call of calls) expect(call.system.map((part) => part.text)).toEqual(["Classify the issue."])
       expect(calls[0]?.messages).toHaveLength(1)
       expect(text(calls[0]!)).not.toContain("Run the script")
       expect(text(calls[1]!)).toContain("did not match the required schema")
@@ -1091,11 +1138,11 @@ describe("agent.start() worker handles", () => {
   )
 })
 
-describe("subagent_join", () => {
+describe("joined subagent work", () => {
   for (const kind of ["shell", "codemode", "image", "video", "subagent"] as const) {
     e2e.live(`agent() joins owned ${kind} work and returns every turn's final message`, () =>
       Effect.gen(function* () {
-        const h = yield* harness({ join: true, fullCodemode: false })
+        const h = yield* harness({ fullCodemode: false })
         const bg = yield* registerBackgroundTools(h)
         const runFiber = yield* Effect.forkChild(
           h.run(`return await agent("Do work", { agent: "reviewer" })`, {
@@ -1117,7 +1164,7 @@ describe("subagent_join", () => {
 
   e2e.live("agent() does not join a persistent shell and stops it on close", () =>
     Effect.gen(function* () {
-      const h = yield* harness({ join: true, fullCodemode: false })
+      const h = yield* harness({ fullCodemode: false })
       const bg = yield* registerBackgroundTools(h)
       const result = yield* h.run(`return await agent("Start server", { agent: "reviewer" })`, {
         reviewer: [
@@ -1135,7 +1182,7 @@ describe("subagent_join", () => {
 
   e2e.live("agent() joins before checking structured_output or sending the reminder", () =>
     Effect.gen(function* () {
-      const h = yield* harness({ join: true, fullCodemode: false })
+      const h = yield* harness({ fullCodemode: false })
       const bg = yield* registerBackgroundTools(h)
       const runFiber = yield* Effect.forkChild(
         h.run(
@@ -1166,7 +1213,7 @@ describe("subagent_join", () => {
   for (const kind of ["shell", "codemode"] as const) {
     e2e.live(`worker.ask() drains a resume:false ${kind} notice and pins each ask's text cursor`, () =>
       Effect.gen(function* () {
-        const h = yield* harness({ join: true, fullCodemode: false })
+        const h = yield* harness({ fullCodemode: false })
         const bg = yield* registerBackgroundTools(h)
         const runFiber = yield* Effect.forkChild(
           h.run(
@@ -1204,7 +1251,7 @@ describe("subagent_join", () => {
 
   e2e.live("worker.ask() joins before structured reminder and does not scold a running shell", () =>
     Effect.gen(function* () {
-      const h = yield* harness({ join: true, fullCodemode: false })
+      const h = yield* harness({ fullCodemode: false })
       const bg = yield* registerBackgroundTools(h)
       const runFiber = yield* Effect.forkChild(
         h.run(
@@ -1239,7 +1286,7 @@ describe("subagent_join", () => {
 
   e2e.live("worker.stop() stops leftover background work so the next ask is clean", () =>
     Effect.gen(function* () {
-      const h = yield* harness({ join: true, fullCodemode: false })
+      const h = yield* harness({ fullCodemode: false })
       const bg = yield* registerBackgroundTools(h)
       const runFiber = yield* Effect.forkChild(
         h.run(
@@ -1276,7 +1323,7 @@ describe("subagent_join", () => {
 
   e2e.live("worker.stop() stops a persistent shell left by an earlier ask", () =>
     Effect.gen(function* () {
-      const h = yield* harness({ join: true, fullCodemode: false })
+      const h = yield* harness({ fullCodemode: false })
       yield* registerBackgroundTools(h)
       const parsed = JSON.parse(
         yield* h.run(
@@ -1304,31 +1351,23 @@ describe("subagent_join", () => {
     }),
   )
 
-  for (const join of [false, true]) {
-    e2e.live(`frame() wording keeps flag-off guidance and drops wait guidance with subagent_join=${join}`, () =>
-      Effect.gen(function* () {
-        const h = yield* harness({ join })
-        yield* h.run(`return await agent("Frame check", { agent: "reviewer" })`, {
-          reviewer: [TestLLM.text("ok", "frame-ok")],
-        })
-        const child = (yield* h.llm.requests()).find((request) => request.model.id === "reviewer")!
-        const prompt = text(child)
-        expect(prompt).toContain("Frame check")
-        if (join) {
-          expect(prompt).not.toContain("wait for it before finishing")
-          expect(prompt).not.toContain("Anything still running when the worker closes is stopped")
-        } else {
-          expect(prompt).toContain(
-            "wait for it before finishing instead of ending your turn early. Anything still running when the worker closes is stopped.",
-          )
-        }
-      }),
-    )
-  }
+  e2e.live("frame() wording leaves waiting to the joined call", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      yield* h.run(`return await agent("Frame check", { agent: "reviewer" })`, {
+        reviewer: [TestLLM.text("ok", "frame-ok")],
+      })
+      const child = (yield* h.llm.requests()).find((request) => request.model.id === "reviewer")!
+      const prompt = text(child)
+      expect(prompt).toContain("Frame check")
+      expect(prompt).not.toContain("wait for it before finishing")
+      expect(prompt).not.toContain("Anything still running when the worker closes is stopped")
+    }),
+  )
 
   e2e.live("agent() omits intermediate narration that shares a step with a tool call", () =>
     Effect.gen(function* () {
-      const h = yield* harness({ join: true, fullCodemode: false })
+      const h = yield* harness({ fullCodemode: false })
       const bg = yield* registerBackgroundTools(h)
       const runFiber = yield* Effect.forkChild(
         h.run(`return await agent("Do work", { agent: "reviewer" })`, {
@@ -1351,7 +1390,7 @@ describe("subagent_join", () => {
 
   e2e.live("agent() fails immediately when Turn 1 errors while its background job is still running", () =>
     Effect.gen(function* () {
-      const h = yield* harness({ join: true, fullCodemode: false })
+      const h = yield* harness({ fullCodemode: false })
       const bg = yield* registerBackgroundTools(h)
       const runFiber = yield* Effect.forkChild(
         h.run(`return await agent("Do work", { agent: "reviewer" }).then(() => "no error", (error) => error.message)`, {
@@ -1373,7 +1412,7 @@ describe("subagent_join", () => {
 
   e2e.live("worker.ask() propagates a failed background-woken Turn 2 instead of returning Turn 1 text", () =>
     Effect.gen(function* () {
-      const h = yield* harness({ join: true, fullCodemode: false })
+      const h = yield* harness({ fullCodemode: false })
       const bg = yield* registerBackgroundTools(h)
       const runFiber = yield* Effect.forkChild(
         h.run(
@@ -1408,7 +1447,7 @@ describe("subagent_join", () => {
 
   e2e.live("agent() propagates a failed background-woken turn after the schema reminder", () =>
     Effect.gen(function* () {
-      const h = yield* harness({ join: true, fullCodemode: false })
+      const h = yield* harness({ fullCodemode: false })
       const bg = yield* registerBackgroundTools(h)
       const schema =
         '{ type: "object", properties: { bugs: { type: "array", items: { type: "string" } } }, required: ["bugs"], additionalProperties: false }'
@@ -1440,7 +1479,7 @@ describe("subagent_join", () => {
 
   e2e.live("interrupting one agent() during Turn 2 rejects and closes only it while its sibling finishes", () =>
     Effect.gen(function* () {
-      const h = yield* harness({ join: true, fullCodemode: false })
+      const h = yield* harness({ fullCodemode: false })
       const bg = yield* registerBackgroundTools(h)
       yield* addSubagent(h, "reviewerA")
       yield* addSubagent(h, "reviewerB")
@@ -1457,10 +1496,7 @@ describe("subagent_join", () => {
               TestLLM.text("A interim", "a-interim"),
               Stream.fromEffect(Deferred.succeed(turn2Started, undefined).pipe(Effect.andThen(Effect.never))),
             ],
-            reviewerB: [
-              TestLLM.toolCall("call-wait", "wait_checkpoint", {}),
-              TestLLM.text("B done", "b-done"),
-            ],
+            reviewerB: [TestLLM.toolCall("call-wait", "wait_checkpoint", {}), TestLLM.text("B done", "b-done")],
           },
         ),
       )
@@ -1484,7 +1520,7 @@ describe("subagent_join", () => {
 
   e2e.live("retried agent() after a failed Turn 2 omits the earlier attempt's text", () =>
     Effect.gen(function* () {
-      const h = yield* harness({ join: true, fullCodemode: false })
+      const h = yield* harness({ fullCodemode: false })
       const bg = yield* registerBackgroundTools(h)
       const runFiber = yield* Effect.forkChild(
         h.run(`return await agent("Do work", { agent: "reviewer", retries: 1 })`, {
@@ -1507,7 +1543,7 @@ describe("subagent_join", () => {
 
   e2e.live("retried agent() after a failed Turn 2 does not reuse the earlier attempt's structured_output", () =>
     Effect.gen(function* () {
-      const h = yield* harness({ join: true, fullCodemode: false })
+      const h = yield* harness({ fullCodemode: false })
       const bg = yield* registerBackgroundTools(h)
       const schema =
         '{ type: "object", properties: { bugs: { type: "array", items: { type: "string" } } }, required: ["bugs"], additionalProperties: false }'
@@ -1528,15 +1564,17 @@ describe("subagent_join", () => {
       yield* finishBackground(h, job)
       expect(JSON.parse(yield* Fiber.join(runFiber))).toEqual({ bugs: ["attempt-2"] })
       const requests = (yield* h.llm.requests()).filter((request) => request.model.id === "reviewer")
-      expect(requests.some((request) => text(request).includes("You ended without calling structured_output"))).toBe(true)
+      expect(requests.some((request) => text(request).includes("You ended without calling structured_output"))).toBe(
+        true,
+      )
     }),
   )
 
   e2e.live(
-    "agent() completes more than 100 background notice rounds under subagent_join",
+    "agent() completes more than 100 background notice rounds",
     () =>
       Effect.gen(function* () {
-        const h = yield* harness({ join: true, fullCodemode: false })
+        const h = yield* harness({ fullCodemode: false })
         const bg = yield* registerBackgroundTools(h)
         const rounds = 105
         const responses: Response[] = []
@@ -1564,7 +1602,7 @@ describe("subagent_join", () => {
 
   e2e.live("agent() resumes an idle descendant with a pending resume:false notice before returning", () =>
     Effect.gen(function* () {
-      const h = yield* harness({ join: true, fullCodemode: false })
+      const h = yield* harness({ fullCodemode: false })
       yield* addSubagent(h, "descendant")
       const descendantID = yield* Ref.make<Session.ID | undefined>(undefined)
       const descendantStarted = yield* Deferred.make<void>()
@@ -1648,7 +1686,7 @@ describe("subagent_join", () => {
 
   e2e.live("agent() settles without spinning when an idle descendant's resume fails before promoting its inbox", () =>
     Effect.gen(function* () {
-      const h = yield* harness({ join: true, fullCodemode: false })
+      const h = yield* harness({ fullCodemode: false })
       yield* addSubagent(h, "descendant")
       const descendantID = yield* Ref.make<Session.ID | undefined>(undefined)
       const resumeCalls = yield* Ref.make(0)
@@ -1716,7 +1754,7 @@ describe("subagent_join", () => {
 
   e2e.live("agent() skips a stopping descendant's pending inbox and waits for an active descendant", () =>
     Effect.gen(function* () {
-      const h = yield* harness({ join: true, fullCodemode: false })
+      const h = yield* harness({ fullCodemode: false })
       yield* addSubagent(h, "stopping")
       yield* addSubagent(h, "active")
       const stoppingID = yield* Ref.make<Session.ID | undefined>(undefined)
@@ -1724,7 +1762,9 @@ describe("subagent_join", () => {
       const activeStarted = yield* Deferred.make<void>()
       const activeRelease = yield* Deferred.make<void>()
       yield* Effect.addFinalizer(() =>
-        Ref.get(stoppingID).pipe(Effect.map((id) => (id === undefined ? undefined : CodeModeAgents.unmarkStopping(id)))),
+        Ref.get(stoppingID).pipe(
+          Effect.map((id) => (id === undefined ? undefined : CodeModeAgents.unmarkStopping(id))),
+        ),
       )
       yield* Tool.Service.use((registry) =>
         registry.transform((editor) => {

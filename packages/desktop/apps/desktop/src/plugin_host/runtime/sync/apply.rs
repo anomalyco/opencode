@@ -7,7 +7,7 @@ use super::super::super::super::trust::step_trust_local;
 use super::super::super::super::{boot, dormant, poll_state, precompile, sources};
 use super::{DirFiles, PluginAuth, TrustSync};
 use crate::App;
-use crate::plugin_host::{Life, LifeEvent, Origin, Tier, Trust, TrustEvent, bump};
+use crate::plugin_host::{Life, LifeEvent, Origin, Trust, TrustEvent, bump};
 
 fn transition_stopped(app: &mut App, idx: usize, awaiting_trust: bool) -> bool {
     let already = if awaiting_trust {
@@ -19,6 +19,12 @@ fn transition_stopped(app: &mut App, idx: usize, awaiting_trust: bool) -> bool {
         return false;
     }
     if matches!(app.plugins.list[idx].life, Life::Loading) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let id = app.plugins.list[idx].manifest.id.clone();
+            let reason = if awaiting_trust { "plugin requires trust" } else { "plugin disabled" };
+            crate::plugin_host::runtime::psbc_web::cancel_loading(app, &id, reason);
+        }
         app.plugins.list[idx].life =
             if awaiting_trust { Life::AwaitingTrust } else { Life::Disabled };
         crate::plugin_host::contrib::bump();
@@ -53,13 +59,14 @@ fn sync_dir_origin(app: &mut App, idx: usize, files: Option<&DirFiles>) -> bool 
 pub(super) fn stop_plugin_in_window(app: &mut App, id: &str, auth: &PluginAuth) -> bool {
     let mut changed = false;
     let invalidated = matches!(auth.trust, TrustSync::Invalidated { .. });
+    let rec_key = opencode_plugin_runtime::sources::record_key(id, auth.server.as_deref()).into_owned();
     if auth.disabled {
-        changed |= app.plugins.disabled.insert(id.to_owned());
+        changed |= app.plugins.disabled.insert(rec_key.clone());
     }
     if matches!(auth.trust, TrustSync::Revoked | TrustSync::Invalidated { .. }) {
-        changed |= app.plugins.trusted.remove(id).is_some();
+        changed |= app.plugins.trusted.remove(&rec_key).is_some();
     }
-    if let Some(idx) = app.plugins.find(id) {
+    if let Some(idx) = app.plugins.find(id).filter(|&i| app.plugins.list[i].half.server.as_deref() == auth.server.as_deref()) {
         if let TrustSync::Invalidated { hash, files } = &auth.trust {
             changed |= sync_dir_origin(app, idx, files.as_ref());
             if app.plugins.list[idx].tier.needs_trust() {
@@ -83,17 +90,19 @@ pub(super) fn apply_settled_state(app: &mut App, id: &str, auth: &PluginAuth) ->
     if auth.disabled {
         return stop_plugin_in_window(app, id, auth);
     }
-    let mut changed = app.plugins.disabled.remove(id);
+    let rec_key = opencode_plugin_runtime::sources::record_key(id, auth.server.as_deref()).into_owned();
+    let mut changed = app.plugins.disabled.remove(&rec_key);
+    let matches_server = |app: &App, i: usize| app.plugins.list[i].half.server.as_deref() == auth.server.as_deref();
     match &auth.trust {
         TrustSync::Granted { hash, durable, files } => {
-            if app.plugins.trusted.get(id).map(String::as_str) != Some(hash.as_str()) {
-                app.plugins.trusted.insert(id.to_owned(), hash.clone());
+            if app.plugins.trusted.get(&rec_key).map(String::as_str) != Some(hash.as_str()) {
+                app.plugins.trusted.insert(rec_key.clone(), hash.clone());
                 changed = true;
             }
-            if app.plugins.find(id).is_none() {
+            if auth.server.is_none() && app.plugins.find(id).is_none() {
                 changed |= boot::adopt_later_id(app, id);
             }
-            if let Some(idx) = app.plugins.find(id) {
+            if let Some(idx) = app.plugins.find(id).filter(|&i| matches_server(app, i)) {
                 if sync_dir_origin(app, idx, files.as_ref()) {
                     step_trust_local(app, idx, TrustEvent::FilesChanged(hash.clone()));
                     changed = true;
@@ -131,8 +140,8 @@ pub(super) fn apply_settled_state(app: &mut App, id: &str, auth: &PluginAuth) ->
             }
         }
         TrustSync::Invalidated { hash, files } => {
-            changed |= app.plugins.trusted.remove(id).is_some();
-            if let Some(idx) = app.plugins.find(id)
+            changed |= app.plugins.trusted.remove(&rec_key).is_some();
+            if let Some(idx) = app.plugins.find(id).filter(|&i| matches_server(app, i))
                 && app.plugins.list[idx].tier.needs_trust()
             {
                 changed |= sync_dir_origin(app, idx, files.as_ref());
@@ -144,10 +153,10 @@ pub(super) fn apply_settled_state(app: &mut App, id: &str, auth: &PluginAuth) ->
             }
         }
         TrustSync::Unchanged | TrustSync::Revoked => {
-            if app.plugins.find(id).is_none() {
+            if auth.server.is_none() && app.plugins.find(id).is_none() {
                 changed |= boot::adopt_later_id(app, id);
             }
-            if let Some(idx) = app.plugins.find(id)
+            if let Some(idx) = app.plugins.find(id).filter(|&i| matches_server(app, i))
                 && app.plugins.list[idx].trust.allows()
                 && matches!(
                     app.plugins.list[idx].life,
@@ -181,9 +190,7 @@ fn start_or_doze_enabled(other: &mut App, idx: usize) {
     if other.window.is_settings() {
         let (id, hash) = {
             let p = &other.plugins.list[idx];
-            let hash = (p.tier == Tier::Bundled)
-                .then(|| sources::files_hash(&p.manifest.id, &p.origin, p.tier))
-                .flatten();
+            let hash = sources::files_hash(&p.manifest.id, &p.origin, p.tier);
             (p.manifest.id.clone(), hash)
         };
         if let Some(record) = hash.and_then(|h| other.plugins.dormant.record(&id, &h)) {

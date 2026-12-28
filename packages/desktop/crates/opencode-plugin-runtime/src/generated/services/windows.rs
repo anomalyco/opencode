@@ -2,7 +2,7 @@
 //! Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 
 #![forbid(unsafe_code)]
-#![allow(dead_code, unused_imports)]
+#![allow(dead_code, unused_imports, clippy::too_many_arguments)]
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -35,6 +35,8 @@ pub const KEY_SET_TITLE: Key = Key::new("SetTitle");
 pub const KEY_SET_ALWAYS_ON_TOP: Key = Key::new("SetAlwaysOnTop");
 pub const KEY_FOCUS: Key = Key::new("Focus");
 pub const KEY_LIST: Key = Key::new("List");
+pub const KEY_DISPLAYS: Key = Key::new("Displays");
+pub const KEY_PARENT_BOUNDS: Key = Key::new("ParentBounds");
 
 /// Typed host implementation trait for `Windows`.
 pub trait Service: 'static {
@@ -50,6 +52,10 @@ pub trait Service: 'static {
     fn focus(&self, ctx: &mut HostCtx<'_>, id: String) -> JsResult<()>;
     /// Every window contributed by this plugin, with its current title, open state and focus state.
     fn list(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Vec<spec::WindowInfo>>>;
+    /// Returns geometry, work area, and scale factor for every connected OS display.
+    fn displays(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Vec<spec::DisplayInfo>>>;
+    /// Returns the owning parent window's current outer position and content size, or `null | undefined` when unavailable.
+    fn parent_bounds(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Option<spec::WindowBounds>>>;
 }
 
 /// Registers the contract-bound `Windows` methods on `obj` using static keys after checking `half`.
@@ -83,8 +89,16 @@ pub fn register<S: Service>(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, s
         let p0 = arg_str(ctx, args, 0)?;
         Ok(svc_4.focus(ctx, p0)?.encode_val(ctx))
     });
+    let svc_5 = Rc::clone(&svc);
     method(ctx, obj, KEY_LIST.as_str(), move |ctx, _args| {
-        Ok(svc.list(ctx)?.into_val(ctx))
+        Ok(svc_5.list(ctx)?.into_val(ctx))
+    });
+    let svc_6 = Rc::clone(&svc);
+    method(ctx, obj, KEY_DISPLAYS.as_str(), move |ctx, _args| {
+        Ok(svc_6.displays(ctx)?.into_val(ctx))
+    });
+    method(ctx, obj, KEY_PARENT_BOUNDS.as_str(), move |ctx, _args| {
+        Ok(svc.parent_bounds(ctx)?.into_val(ctx))
     });
     Ok(())
 }

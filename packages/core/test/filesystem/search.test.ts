@@ -241,6 +241,30 @@ describe("FileSystemSearch", () => {
     }),
   )
 
+  it.live("lists ripgrep entries for an empty query", () =>
+    Effect.gen(function* () {
+      const layer = AppNodeBuilder.build(FileSystemSearch.node, [
+        Location.node.replace(
+          Layer.succeed(
+            Location.Service,
+            Location.Service.of(
+              location({ directory: AbsolutePath.make(path.join(os.tmpdir(), "opencode-search-empty")) }),
+            ),
+          ),
+        ),
+        Ripgrep.node.replace(ripgrepStub("sub/b.txt", () => {})),
+      ])
+      yield* Effect.gen(function* () {
+        const search = yield* FileSystemSearch.Service
+        const entries = yield* search.find({ query: "" })
+        expect(entries.map((entry) => entry.path)).toEqual([
+          RelativePath.make("sub/b.txt"),
+          RelativePath.make(`sub${path.sep}`),
+        ])
+      }).pipe(Effect.provide(layer))
+    }),
+  )
+
   it.effect("reports search unavailable when the environment has no ripgrep", () =>
     Effect.gen(function* () {
       const layer = AppNodeBuilder.build(FileSystemSearch.node, [

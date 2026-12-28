@@ -70,13 +70,13 @@ pub(super) fn row_button<H: SwitcherHost + 'static>(s: &H, p: &Pal, e: &Entry) -
 /// A session's project avatar, with the open-tab bar 6 before it and the unread dot on its corner,
 /// and its age, or the activity ring while it works (`PaletteSessionRow`).
 pub(super) fn session_parts(s: &dyn SwitcherHost, p: &Pal, e: &Entry, id: &str, project: Option<&Project>, remote: Option<&SessionInfo>) -> (Option<El>, Option<(El, f32)>) {
-    let marks = crate::cached_session_marks(s, id);
+    let (marks, open) = match &e.action {
+        Action::RemoteSession { server, .. } => (s.remote_session_marks(server, id, remote), false),
+        _ => (crate::cached_session_marks(s, id), remote.is_none() && s.is_session_open(id)),
+    };
     // The open session reads itself, so only a request waiting in it marks it. Another server's
     // session is unread as its server last said.
-    let unread = match remote {
-        Some(info) => info.unread(),
-        None => !marks.busy && (marks.attention || (marks.unread && !s.is_session_open(id))),
-    };
+    let unread = !marks.busy && (marks.attention || (marks.unread && !open));
     let avatar = s.session_avatar(p, project, &e.description, e.open, unread);
     if marks.busy {
         let ring = row().key("meta").size(14.0, 16.0).center().child(activity_ring(p));

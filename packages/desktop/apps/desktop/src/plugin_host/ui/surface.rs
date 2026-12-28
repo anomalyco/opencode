@@ -6,15 +6,22 @@ use rune::{
     Drag, El, Key, KeyEvent, MediaKey, Modifier, Mods, Phase, PointerButton, PointerEvent, SurfaceFit, Transition, Tx,
     WheelEvent, el,
 };
-use rune_psychoscript::{Data, NodeArgs};
+use rune_psychoscript::{Data, NodeArgs, Press, Prop};
 
 use crate::App;
 use crate::plugin_host::cx::{self, Dep};
 use crate::plugin_host::images::load::Load;
 use crate::plugin_host::services::images::load_src;
 
+/// Resolves a press handler without calling `NodeArgs::press_later` (which eagerly allocates `key`
+/// as `Option<Rc<str>>`) when the prop is absent or not a JS function.
+#[inline]
+pub(super) fn press_if_present(a: &NodeArgs, name: &str) -> Option<Press> {
+    if matches!(a.get(name), Some(Prop::Function(_))) { a.press_later(name) } else { None }
+}
+
 #[derive(Clone, Copy)]
-enum FitMode {
+pub(super) enum FitMode {
     Contain,
     Cover,
     Fill,
@@ -50,7 +57,7 @@ fn map_content_coords(x: f32, y: f32, w: f32, h: f32, image_size: Option<[u32; 2
     (f64::from(raw_nx.clamp(0.0, 1.0)), f64::from(raw_ny.clamp(0.0, 1.0)), inside)
 }
 
-fn button_info(button: PointerButton) -> (&'static str, i64) {
+pub(super) fn button_info(button: PointerButton) -> (&'static str, i64) {
     match button {
         PointerButton::Primary => ("left", 1),
         PointerButton::Secondary => ("right", 2),
@@ -62,7 +69,7 @@ fn button_info(button: PointerButton) -> (&'static str, i64) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn pointer_fields(
+pub(super) fn pointer_fields(
     kind: &'static str,
     x: f32,
     y: f32,
@@ -94,7 +101,7 @@ fn pointer_fields(
     ]
 }
 
-fn scroll_fields(ev: WheelEvent, size: [f32; 2], image_size: Option<[u32; 2]>, fit: FitMode) -> Vec<(&'static str, Data)> {
+pub(super) fn scroll_fields(ev: WheelEvent, size: [f32; 2], image_size: Option<[u32; 2]>, fit: FitMode) -> Vec<(&'static str, Data)> {
     let [w, h] = size;
     let (nx, ny, inside) = map_content_coords(ev.x, ev.y, w, h, image_size, fit);
     vec![
@@ -173,7 +180,17 @@ fn key_name_and_text(ev: &KeyEvent) -> (String, Option<String>) {
 
 /// Keys that must keep propagating to the host shell (focus traversal, dialog dismiss, and
 /// platform shortcuts like Cmd/Ctrl+W/Q/K) so a focused surface never traps keyboard navigation.
-fn should_pass_through(ev: &KeyEvent) -> bool {
+fn is_os_quit(ev: &KeyEvent) -> bool {
+    let cmd_q = matches!(ev.key, Key::Command('q' | 'Q'))
+        || (ev.mods.cmd && matches!(&ev.key, Key::Text(t) if t.eq_ignore_ascii_case("q")));
+    let alt_f4 = ev.mods.alt && matches!(ev.key, Key::Function(4));
+    cmd_q || alt_f4
+}
+
+fn should_pass_through(ev: &KeyEvent, capture_keys: bool) -> bool {
+    if capture_keys {
+        return is_os_quit(ev);
+    }
     matches!(ev.key, Key::Tab | Key::Escape | Key::Command(_)) || ev.mods.cmd
 }
 
@@ -230,18 +247,18 @@ pub fn node(a: &mut NodeArgs) -> Result<El, String> {
         };
         let radius = a.number("radius").unwrap_or(0.0) as f32;
         let placeholder = a.color("placeholder");
-        let on_down = a.press_later("onPointerDown");
-        let on_move = a.press_later("onPointerMove");
-        let on_up = a.press_later("onPointerUp");
-        let on_scroll = a.press_later("onScroll");
-        let on_key_down = a.press_later("onKeyDown");
-        let on_key_up = a.press_later("onKeyUp");
+        let on_down = press_if_present(a, "onPointerDown");
+        let on_move = press_if_present(a, "onPointerMove");
+        let on_up = press_if_present(a, "onPointerUp");
+        let on_scroll = press_if_present(a, "onScroll");
+        let on_key_down = press_if_present(a, "onKeyDown");
+        let on_key_up = press_if_present(a, "onKeyUp");
         let explicit_focusable = a.flag("focusable");
         let focusable = explicit_focusable || on_key_down.is_some() || on_key_up.is_some();
 
         let mut out = el().role("img");
         if let Some(label) = a.string("label") {
-            out = out.label(label.to_owned());
+            out = out.label(label);
         }
         if radius > 0.0 {
             out = out.radius(radius).clip_rounded(radius);
@@ -335,9 +352,10 @@ pub fn node(a: &mut NodeArgs) -> Result<El, String> {
                 });
         }
 
+        let capture_keys = a.flag("captureKeys");
         if let Some(key_down) = on_key_down {
             out = out.on_key(move |app: &mut App, ev: &KeyEvent, tx: &mut Tx| {
-                if should_pass_through(ev) {
+                if should_pass_through(ev, capture_keys) {
                     return false;
                 }
                 key_down.run(app, tx, key_fields("key-down", ev));
@@ -347,7 +365,7 @@ pub fn node(a: &mut NodeArgs) -> Result<El, String> {
 
         if let Some(key_up) = on_key_up {
             out = out.on_key_up(move |app: &mut App, ev: &KeyEvent, tx: &mut Tx| {
-                if should_pass_through(ev) {
+                if should_pass_through(ev, capture_keys) {
                     return false;
                 }
                 key_up.run(app, tx, key_fields("key-up", ev));

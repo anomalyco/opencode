@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use opencode_code_view::prepared::{Prepared, Prior};
+use opencode_kit::async_task::spawn_async;
 use opencode_kit::client::Server;
 use opencode_kit::wire_error::{WireError, WireKind};
 use rune::Waker;
@@ -99,6 +100,10 @@ pub(crate) enum Body {
     /// opened in forced source mode so huge SVGs never rasterize eagerly).
     Svg { text: Prepared, len: usize, image: Option<rune::Image> },
     Html(Prepared, Arc<html::Page>),
+    /// HTML read deferred on `wasm32` while `workspace_html` hooks were unloaded, so `land_read`
+    /// promotes it only if hooks arrive before landing without re-parsing empty/rejected HTML.
+    #[cfg(target_arch = "wasm32")]
+    DeferredHtml(Prepared),
     Table(Prepared, Arc<delimited::Table>),
     Binary(usize),
     /// A raster picture whose `Vec<u8> -> Arc<[u8]>` conversion, BLAKE3 hash, and decoder queue
@@ -133,6 +138,10 @@ impl Body {
             {
                 let plan = super::markdown::precompute_plan(sid, path, &text);
                 Body::Markdown(Prepared::new(text, find, prior), Box::new(plan))
+            }
+            #[cfg(target_arch = "wasm32")]
+            FilePayload::Text(text) if html::is_deferrable(path, &text) && !html::is_loaded() => {
+                Body::DeferredHtml(Prepared::new(text, find, prior))
             }
             FilePayload::Text(text) => Body::Text(Prepared::new(text, find, prior)),
             FilePayload::Html { source, document } => Body::Html(Prepared::new(source, find, prior), document),
@@ -314,7 +323,7 @@ impl Reads {
         let key = (sid.to_owned(), path.to_owned());
         let (server, directory, sid, path) = (server.clone(), directory.to_owned(), sid.to_owned(), path.to_owned());
         let (sender, waker) = (self.sender.clone(), self.waker.clone());
-        let spawned = rune::task::spawn("file-read", move || {
+        let spawned = spawn_async("file-read", async move {
             let started = Instant::now();
             let guard = ReadGuard { sender, waker, sid, path, attempt, started, done: false };
             let payload = {
@@ -322,12 +331,12 @@ impl Reads {
                 if let Some(local_path) = local_pdf {
                     super::pdf::read_verified_local(&local_path)
                 } else {
-                    fetch_live_file_payload(&server, &directory, &guard.path)
+                    fetch_live_file_payload(&server, &directory, &guard.path).await
                 }
                 #[cfg(target_arch = "wasm32")]
                 {
                     let _ = local_pdf;
-                    fetch_live_file_payload(&server, &directory, &guard.path)
+                    fetch_live_file_payload(&server, &directory, &guard.path).await
                 }
             };
             let fetched = Instant::now();

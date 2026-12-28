@@ -16,6 +16,7 @@ import { SessionMessage } from "./message.js"
 import { SessionMessageUpdater } from "./message-updater.js"
 import { SessionInbox } from "./inbox.js"
 import { InstructionState } from "./instruction-state.js"
+import { ToolState } from "./tool-state.js"
 import { SessionBlob } from "./blob.js"
 import { SessionInboxTable, SessionMessageTable, SessionPartTable, SessionTable, type SessionPartData } from "./sql.js"
 import { SessionStored } from "./stored.js"
@@ -339,6 +340,7 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
   }
   if (copiedSeq !== undefined) yield* Bus.reserveSequence(db, event.data.sessionID, copiedSeq)
   yield* repl.fork(db, event.data.parentID, event.data.sessionID, copiedSeq)
+  if (copiedSeq !== undefined) yield* ToolState.fork(db, event.data.parentID, event.data.sessionID, copiedSeq)
   if (event.data.instructions) {
     // The parent's state through the copied history keeps the fork's prompt identical to the parent's, so it reuses the
     // parent's prompt cache. Before the parent's last compaction that state is gone; the newest values then supersede
@@ -1050,6 +1052,30 @@ function projectSession(
           workspace_id: event.data.location.workspaceID ?? null,
           time_updated: event.created,
         })
+        if (!event.data.projectID) return
+        // Automations that run through the session follow it to the new project, or every run pauses. A prompt sent to
+        // another session depends only on that session's project, so it stays.
+        const automations = yield* db
+          .select({ id: AutomationTable.id, action: AutomationTable.action })
+          .from(AutomationTable)
+          .where(eq(AutomationTable.session_id, event.data.sessionID))
+          .all()
+          .pipe(Effect.orDie)
+        const moved = automations
+          .filter(
+            (row) =>
+              row.action.type !== "prompt" ||
+              row.action.to.session === undefined ||
+              row.action.to.session === event.data.sessionID,
+          )
+          .map((row) => row.id)
+        if (moved.length === 0) return
+        yield* db
+          .update(AutomationTable)
+          .set({ project_id: event.data.projectID, time_updated: sql`${AutomationTable.time_updated}` })
+          .where(inArray(AutomationTable.id, moved))
+          .run()
+          .pipe(Effect.orDie)
       })
     case SessionEvent.Deleted.type:
       return Effect.gen(function* () {
@@ -1066,6 +1092,11 @@ function projectSession(
       return Effect.gen(function* () {
         yield* run(db, event)
         yield* setSession(db, event.data.sessionID, { model: event.data.model, time_updated: event.created })
+        yield* ToolState.clearIfModelChanged(
+          db,
+          event.data.sessionID,
+          `${event.data.model.providerID}/${event.data.model.id}`,
+        )
       })
     case SessionEvent.Renamed.type:
       return setSession(db, event.data.sessionID, { title: event.data.title, time_updated: event.created })
@@ -1186,6 +1217,7 @@ function projectSession(
       return Effect.gen(function* () {
         yield* run(db, event)
         yield* InstructionState.advanceEpoch(db, event.data.sessionID, event.durable.seq)
+        yield* ToolState.clear(db, event.data.sessionID)
       })
     case SessionEvent.RevertEvent.Staged.type:
       repl.forget(event.data.sessionID)
@@ -1223,12 +1255,15 @@ function projectSession(
           .pipe(Effect.orDie)
         // The boundary took the terminal messages with it, so the summary follows the newest one left.
         const terminal = yield* latestTerminal(db, event.data.sessionID)
+        // The discarded history takes its owed drains with it; new work rings again.
         yield* setSession(db, event.data.sessionID, {
           ...terminalSummary(terminal, false),
           revert: null,
+          doorbell: false,
           time_updated: event.created,
         })
         yield* InstructionState.rewind(db, event.data.sessionID, boundary.seq)
+        yield* ToolState.rewind(db, event.data.sessionID, boundary.seq)
         yield* SessionBlob.releaseFrom(db, event.data.sessionID, boundary.seq)
         yield* repl.releaseFrom(db, event.data.sessionID, boundary.seq)
       })

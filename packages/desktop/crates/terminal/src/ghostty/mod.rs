@@ -25,7 +25,7 @@ use crate::ffi::{self, *};
 use crate::types::ScrollOp;
 
 pub(crate) use self::callbacks::CallbackState;
-pub(crate) use self::refs::{PointCoordSpace, SelectionFormat, SelectionRef, TerminalFormat};
+pub(crate) use self::refs::{HyperlinkRead, PointCoordSpace, SelectionFormat, SelectionRef, TerminalFormat};
 
 /// Owning non-null opaque `libghostty-vt` handle paired at construction with its matching C free
 /// function. Because `ptr` is `NonNull<c_void>`, every wrapper containing `OwnedRaw` is `!Send`

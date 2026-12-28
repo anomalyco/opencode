@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use opencode_ui::palette::Pal;
 use opencode_ui::style::{UI, UI_SMALL};
-use rune::{El, TextStyle, col, el, spacer, text};
+use rune::{El, ImePurpose, TextStyle, col, el, spacer, text};
 use terminal::{ScrollbarSnapshot, TerminalSnapshot};
 
 use super::metrics::{cell_metrics_at, cell_tracking, terminal_font_style};
@@ -21,6 +21,8 @@ pub(super) struct PaneLayout {
     pub scale: f32,
     pub fit_cols: u16,
     pub fit_rows: u16,
+    pub vis_rows: u16,
+    pub pad_y: f32,
     pub cw_px: u32,
     pub ch_px: u32,
     pub body_h: f32,
@@ -50,6 +52,7 @@ pub(super) struct ScreenIslandCfg {
     pub cell_h: f32,
     pub scale: f32,
     pub fit_cols: u16,
+    pub vis_rows: u16,
     pub clip_w: f32,
     pub avail_h: f32,
     pub focused: bool,
@@ -86,11 +89,14 @@ pub(super) fn compute_pane_layout(
     let style = style
         .tracking(cell_tracking(font_choice, style, scale))
         .lh(cell_h);
-    let (pane_w, pane_h) = (pane_size.0.max(200.0), pane_size.1.max(100.0));
+    let pane_w = if pane_size.0.is_finite() && pane_size.0 > 0.0 { pane_size.0 } else { 200.0 };
+    let pane_h = if pane_size.1.is_finite() && pane_size.1 > 0.0 { pane_size.1 } else { 100.0 };
+    let pad_y = PAD_Y.min(((pane_h - cell_h) * 0.5).max(0.0).floor());
     let body_w = (pane_w - PAD_X * 2.0).max(cell_w * 10.0);
-    let body_h = (pane_h - PAD_Y * 2.0).max(cell_h * 2.0);
+    let body_h = (pane_h - pad_y * 2.0).max(cell_h);
     let fit_cols = ((body_w / cell_w).floor() as u16).clamp(10, 500);
-    let fit_rows = ((body_h / cell_h).floor() as u16).clamp(2, 240);
+    let vis_rows = ((body_h / cell_h).floor() as u16).clamp(1, 240);
+    let fit_rows = vis_rows.max(2);
     let cw_px = ((cell_w * scale).round() as u32).max(1);
     let ch_px = ((cell_h * scale).round() as u32).max(1);
     PaneLayout {
@@ -101,6 +107,8 @@ pub(super) fn compute_pane_layout(
         scale,
         fit_cols,
         fit_rows,
+        vis_rows,
+        pad_y,
         cw_px,
         ch_px,
         body_h,
@@ -263,6 +271,7 @@ pub(super) fn screen_a11y_shell(target: El, tab: &TerminalTab) -> El {
     target
         .key(SCREEN_KEY)
         .focusable(true)
+        .landmark_entry()
         // The caret shows focus, never a ring (`packages/gui-plugins/src/terminal/terminal.tsx`: `outline-none`).
         .no_focus_ring()
         // A name that holds while a command runs: a shell retitles its window per command, and
@@ -318,12 +327,13 @@ pub(super) fn finish_canvas_layer(
                     .size(cfg.cell_w, cfg.cell_h)
                     .a11y_hidden()
                     .ime_cursor()
+                    .ime_purpose(ImePurpose::Terminal)
                     .ime_option_as_alt(host.terminal_option_meta()),
             )
             .children(
                 tab.preedit
                     .as_ref()
-                    .map(|pre| render_preedit(pre, snap, x, y, cfg.cell_h, cfg.style)),
+                    .map(|pre| render_preedit(pre, snap, (x, y), cfg.cell_h, cfg.clip_w, cfg.cell_w, cfg.style)),
             );
     }
     canvas_layer
@@ -337,13 +347,20 @@ pub(super) fn scrollbar_empty_el(body_h: f32) -> El {
 }
 
 #[inline(never)]
-pub(super) fn marks_a11y_el(p: &Pal, snap: &TerminalSnapshot, cell_h: f32, avail_h: f32) -> El {
+pub(super) fn marks_a11y_el(
+    p: &Pal,
+    snap: &TerminalSnapshot,
+    cell_h: f32,
+    avail_h: f32,
+    pad_y: f32,
+    row_offset: u16,
+) -> El {
     el().key("terminal-marks-a11y")
-        .absolute(0.0, PAD_Y)
+        .absolute(0.0, pad_y)
         .w(PAD_X)
         .h(avail_h)
         .clip_soft(0.0)
-        .children(render_marks(p, snap, cell_h))
+        .children(render_marks(p, snap, cell_h, row_offset))
 }
 
 #[inline(never)]
@@ -383,10 +400,11 @@ pub(super) fn build_marks_island_dyn(
         .and_then(|ws| ws.tabs.iter().find(|t| t.id == cfg.tab_id))
     {
         let snap = tab.session.peek();
-        let marks_hash = crate::retained::hash_marks(&snap);
+        let row_offset = crate::retained::tab_row_offset(tab, &snap);
+        let marks_hash = crate::retained::hash_marks(&snap, row_offset);
         tab.retained.last_marks_hash.set(marks_hash);
         if !snap.marks.is_empty() {
-            return base.children(render_marks(p, &snap, cfg.cell_h));
+            return base.children(render_marks(p, &snap, cfg.cell_h, row_offset));
         }
     }
     base

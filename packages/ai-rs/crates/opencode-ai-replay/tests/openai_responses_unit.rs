@@ -570,7 +570,7 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
             Message::user("second"),
         ],
     )
-    .reasoning_effort(opencode_ai::ReasoningEffort::High);
+    .reasoning(opencode_ai::ReasoningEffort::High);
     let compiled_eff = client.compile_request(&effort_req).unwrap();
     assert_eq!(compiled_eff.body["reasoning"]["effort"], "low");
     assert!(
@@ -1147,7 +1147,7 @@ async fn freeform_tools_grammar_streaming_header_roundtrip_and_fallback() {
             "required": ["code"]
         })),
     )
-    .freeform(Freeform::Text);
+    .freeform(Freeform::text().field("code"));
 
     let client = Client::builder().build().unwrap();
     let compiled = client
@@ -1257,7 +1257,7 @@ async fn freeform_tools_grammar_streaming_header_roundtrip_and_fallback() {
                     "required": ["code"]
                 })),
             )
-            .freeform(Freeform::Text)]),
+            .freeform(Freeform::text().field("code"))]),
         )
         .await
         .unwrap();

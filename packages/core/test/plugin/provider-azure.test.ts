@@ -782,6 +782,30 @@ describe("AzurePlugin resource name", () => {
       expect(yield* models.get(Provider.ID.azure, Model.ID.make("gpt-5-mini"))).toBe(mini)
     }),
   )
+
+  it.effect("does not restore a removed model when expanding resource URLs", () =>
+    Effect.gen(function* () {
+      yield* setEnv({ AZURE_RESOURCE_NAME: "from-env" })
+      const providers = yield* Provider.Service
+      const models = yield* Model.Service
+      const removed = Model.ID.make("anthropic")
+      yield* providers.transform((editor) => {
+        editor.update(Provider.ID.azure, (provider) => {
+          provider.activation = "enabled"
+        })
+        editor.models.update(Provider.ID.azure, removed, (model) => {
+          model.package = "@opencode/ai/providers/anthropic"
+          model.settings = { baseURL: "https://${AZURE_RESOURCE_NAME}.services.ai.azure.com/anthropic/v1" }
+        })
+      })
+      yield* models.transform((editor) => {
+        editor.remove(Provider.ID.azure, removed)
+      })
+      yield* addPlugin()
+
+      expect(yield* models.get(Provider.ID.azure, removed)).toBeUndefined()
+    }),
+  )
 })
 
 describe("AzurePlugin transport", () => {

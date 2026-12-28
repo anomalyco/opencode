@@ -17,11 +17,14 @@ use std::time::Duration;
 
 use opencode_storage::{BootPacket, Lookup, plugin_namespace};
 use rune::Tx;
+use serde::Deserialize;
 
 use crate::App;
 
 /// The sessions a per-session store keeps.
 pub const MAX_SESSIONS: usize = 50;
+/// Warn when a synchronous [`load_now`] blocks the UI thread longer than one normal job slice.
+const SLOW_LOAD_NOW_WARN: Duration = Duration::from_millis(2);
 
 thread_local! {
     static STORES: RefCell<Stores> = RefCell::default();
@@ -137,7 +140,7 @@ fn stored_order(ns: &str, name: &str, index: &str) -> Vec<String> {
         .into_iter()
         .filter(|k| k.strip_prefix(name).is_some_and(|rest| rest.starts_with('@')))
         .collect();
-    let mut list: Vec<String> = crate::storage::json(ns, index).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    let mut list = crate::storage::json(ns, index).and_then(|v| Vec::<String>::deserialize(&v).ok()).unwrap_or_default();
     list.retain(|k| keys.contains(k));
     // Keep the unlisted rows in place and move them over, so no second `Vec` is built.
     keys.retain(|k| !list.contains(k));
@@ -148,6 +151,7 @@ fn stored_order(ns: &str, name: &str, index: &str) -> Vec<String> {
 /// Loads plugins `ids`' namespaces on the storage thread (after stage B, never before), then runs
 /// `then` on this window's thread. `boot_done`: the plugins started from the boot packet are among
 /// them, so it's no longer needed.
+#[track_caller]
 pub fn load(app: &App, ids: Vec<String>, boot_done: bool, then: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
     let deliver = app.deliverer();
     let names: Vec<String> = ids.iter().map(|id| plugin_namespace(id)).collect();
@@ -189,6 +193,7 @@ fn load_now(ns: &str) {
     if !STORES.with_borrow_mut(|s| s.load_in_flight.insert(ns.to_owned())) {
         return;
     }
+    let started = rune::time::Instant::now();
     let (tx, rx) = std::sync::mpsc::channel();
     crate::storage::load_state(
         vec![ns.to_owned()],
@@ -198,9 +203,29 @@ fn load_now(ns: &str) {
             }
         }),
     );
-    if rx.recv_timeout(Duration::from_secs(2)).is_ok() {
+    let result = rx.recv_timeout(Duration::from_secs(2));
+    if result.is_ok() {
         STORES.with_borrow_mut(|s| s.load_in_flight.remove(ns));
     }
+    let elapsed = started.elapsed();
+    let suffix = match result {
+        Ok(()) if elapsed <= SLOW_LOAD_NOW_WARN => None,
+        Ok(()) => Some(""),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Some(" (timed out)"),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Some(" (disconnected)"),
+    };
+    if let Some(suffix) = suffix {
+        log_slow_load_now(ns, elapsed, suffix);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn log_slow_load_now(ns: &str, elapsed: Duration, suffix: &str) {
+    crate::plugin_host::tasks::log(format!(
+        "plugins: stores::load_now({ns}) blocked UI for {:.2} ms{suffix}",
+        elapsed.as_secs_f64() * 1000.0
+    ));
 }
 
 /// Whether plugin `id`'s first reads have its saved values: they're in memory, or the boot record

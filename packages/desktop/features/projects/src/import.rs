@@ -4,19 +4,24 @@
 //! One import at a time; while the transcript uploads, a toast says so; the imported session
 //! opens only while the window still shows where the import was asked from.
 
-use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
 use opencode_i18n::t;
 use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::{Route, ServerKey};
 use opencode_kit::wire_error::WireError;
+#[cfg(not(target_arch = "wasm32"))]
 use opencode_servers::health::is_unauthorized;
 use rune::machine::{Attempt, Effects, Seq};
 use rune::{FileDialogOptions, Tx};
+#[cfg(not(target_arch = "wasm32"))]
 use serde_json::{Value, json};
 
 use crate::host::{ProjectsHost, on_server};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::jobs::ProjectsJob;
 
 /// `ProjectImportTarget`: where the import was asked from.
@@ -69,6 +74,8 @@ impl PartialEq for State {
 pub struct Import {
     seq: Seq,
     pub state: State,
+    /// Armed with [`poll`] while [`State::Importing`] so `home::poll` avoids a static edge.
+    pub(crate) poll_fn: Option<fn(&mut dyn ProjectsHost, &mut Tx) -> bool>,
 }
 
 #[derive(Debug)]
@@ -119,6 +126,7 @@ impl Import {
             (State::Picking { attempt, target }, Event::Picked { attempt: a, file }) if *attempt == a => {
                 let (attempt, target) = (*attempt, target.clone());
                 self.state = State::Idle;
+                self.poll_fn = None;
                 match file {
                     Some(file) => Effects::one(Effect::Upload { attempt, target, file }),
                     None => Effects::none(),
@@ -126,17 +134,20 @@ impl Import {
             }
             (State::Picking { attempt, .. }, Event::PickerFailed { attempt: a, why }) if *attempt == a => {
                 self.state = State::Idle;
+                self.poll_fn = None;
                 Effects::one(Effect::Fail(why))
             }
             (State::Importing { attempt, toast, .. }, Event::Failed { attempt: a, why }) if *attempt == a => {
                 let toast = *toast;
                 self.state = State::Idle;
+                self.poll_fn = None;
                 Effects::two(Effect::Dismiss(toast), Effect::Fail(why))
             }
             // The reader moved on while the transcript uploaded: the import doesn't pull them away.
             (State::Importing { attempt, target, toast, .. }, Event::Imported { attempt: a, session, here }) if *attempt == a => {
                 let (target, toast) = (target.clone(), *toast);
                 self.state = State::Idle;
+                self.poll_fn = None;
                 let land = if here == target.origin { Effect::Open { target, session: *session } } else { Effect::Remember { target, session: *session } };
                 Effects::two(Effect::Dismiss(toast), land)
             }
@@ -147,6 +158,7 @@ impl Import {
     /// The upload started with its pending toast and liveness tokens.
     pub fn uploading(&mut self, attempt: Attempt, target: Target, toast: u64, job: Weak<()>, queue: Option<Weak<()>>) {
         self.state = State::Importing { attempt, target, toast, job, queue };
+        self.poll_fn = Some(poll);
     }
 }
 
@@ -180,12 +192,22 @@ pub fn step_host(host: &mut dyn ProjectsHost, event: Event, tx: &mut Tx) {
                     }),
                 );
             }
+            #[cfg(not(target_arch = "wasm32"))]
             Effect::Upload { attempt, target, file } => {
                 let toast = host.toast_waiting(t!("toast.session.import.pending"));
                 let token = Arc::new(());
                 host.project_state_mut().import.uploading(attempt, target.clone(), toast, Arc::downgrade(&token), None);
                 tx.instant();
                 upload_session(host, attempt, target, &file, token, tx);
+            }
+            #[cfg(target_arch = "wasm32")]
+            Effect::Upload { attempt, target, .. } => {
+                let toast = host.toast_waiting(t!("toast.session.import.pending"));
+                let token = Arc::new(());
+                host.project_state_mut().import.uploading(attempt, target, toast, Arc::downgrade(&token), None);
+                tx.instant();
+                let why = "operation not supported on this platform".to_owned();
+                step_host(host, Event::Failed { attempt, why }, tx);
             }
             Effect::Dismiss(toast) => host.toast_dismiss(toast),
             Effect::Fail(why) => host.toast_fail(t!("common.requestFailed"), &why),
@@ -231,6 +253,7 @@ pub(crate) fn apply_uploaded(
     step_host(host, event, tx);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn target_server_listed(host: &dyn ProjectsHost, server: &ServerKey) -> bool {
     host.server_is_listed_in_runtime(server) || (server.is_sidecar() && host.own_server_base().is_some())
 }
@@ -251,6 +274,7 @@ fn remember_session(host: &mut dyn ProjectsHost, server: &ServerKey, session: Se
 
 /// Reads the export and imports it into `target`'s folder on a worker; what it reads that
 /// isn't an export fails the import, as a server rejecting it does.
+#[cfg(not(target_arch = "wasm32"))]
 fn upload_session(
     host: &mut dyn ProjectsHost,
     attempt: Attempt,

@@ -20,12 +20,12 @@ use self::machines::{
     ArmedInterest, ReadBudget, SseExit, SseIdle, SseIdleEvent, SseIdleStep, SseSocketEffect, SseSocketEvent, SseSocketState,
     TlsWriteState, step_sse_idle,
 };
-use self::reads::{drive_reads, flush_tls};
+use self::reads::{SseGzipDecoder, drive_reads, flush_tls};
 use self::schedule::{handle_failure, prune_waiters};
 pub(super) use self::schedule::{start_epoch, start_events, wake_reconnects};
 use self::teardown::{remove_closed, teardown_reactor_on_error};
 use super::polled::{PolledSocket, PolledSseStream};
-use super::sse::{ChunkState, ConnectedSse, FrameAccumulator, SseLineBuffer, down};
+use super::sse::{ChunkState, ConnectedSse, ContentEncoding, FrameAccumulator, SseLineBuffer, down};
 use super::streams;
 use super::worker::StreamState;
 use crate::wire_error::{WireKind, read_failure};
@@ -34,6 +34,9 @@ use crate::wire_error::{WireKind, read_failure};
 const REACTOR_STACK_BYTES: usize = 1024 * 1024;
 /// Scratch read buffer size (`16 KiB`, matching one full TLS 1.2/1.3 plaintext record).
 const READ_BUF_BYTES: usize = 16 * 1024;
+/// Reusable scratch buffer for incremental gzip inflation (`8 KiB`), bounding expansion per step so
+/// `FRAME_LIMIT` and stop checks abort promptly on compressed bursts.
+const INFLATE_BUF_BYTES: usize = 8 * 1024;
 /// Maximum `read()` calls per socket per reactor turn before yielding to sibling sockets.
 const MAX_READS_PER_TURN: usize = 32;
 /// Floor below which a remaining wait clamps up to `1 ms` so millisecond OS waits never busy-spin.
@@ -56,6 +59,7 @@ struct ActiveSse {
     dial_wake_epoch: u64,
     leftover: Vec<u8>,
     chunk_state: ChunkState,
+    gzip: Option<Box<SseGzipDecoder>>,
     line_buf: SseLineBuffer,
     accumulator: FrameAccumulator,
     tls_write: TlsWriteState,
@@ -99,18 +103,22 @@ fn pending_queue_bytes(queue: &VecDeque<PendingAttach>) -> usize {
 fn publish_reactor_bytes(
     guard: &ReactorGuard,
     read_buf_cap: usize,
+    inflate_buf_cap: usize,
     to_remove_cap: usize,
     ready_events_cap: usize,
 ) {
     let conns_bytes = guard.conns.values().fold(
         hashbrown_table_bytes::<usize, ActiveSse>(guard.conns.capacity()),
         |acc, conn| {
+            let gzip_bytes = conn.gzip.as_deref().map_or(0, SseGzipDecoder::estimated_bytes);
             acc.saturating_add(conn.leftover.capacity())
+                .saturating_add(gzip_bytes)
                 .saturating_add(conn.line_buf.estimated_bytes())
                 .saturating_add(conn.accumulator.estimated_bytes())
         },
     );
     let total = read_buf_cap
+        .saturating_add(inflate_buf_cap)
         .saturating_add(conns_bytes)
         .saturating_add(pending_queue_bytes(&guard.pending_attach))
         .saturating_add(to_remove_cap.saturating_mul(size_of::<(usize, SseExit)>()))
@@ -221,6 +229,7 @@ fn run_reactor(poller: Arc<polling::Poller>) {
     let mut to_remove: Vec<(usize, SseExit)> = Vec::new();
     let mut ready_events: Vec<(usize, bool, bool)> = Vec::new();
     let mut read_buf = vec![0u8; READ_BUF_BYTES];
+    let mut inflate_buf: Vec<u8> = Vec::new();
     let mut dirty_bytes = true;
 
     loop {
@@ -258,9 +267,18 @@ fn run_reactor(poller: Arc<polling::Poller>) {
             }
             let key = next_key;
             next_key = next_key.wrapping_add(1);
-            let ConnectedSse { transport, leftover, chunk_state, handshake_deadline } = pending.connected;
+            let ConnectedSse { transport, leftover, chunk_state, encoding, handshake_deadline } = pending.connected;
             match PolledSocket::add(Arc::clone(&poller), transport, polling::Event::readable(key)) {
                 Ok(sock) => {
+                    let gzip = match encoding {
+                        ContentEncoding::Identity => None,
+                        ContentEncoding::Gzip => {
+                            if inflate_buf.is_empty() {
+                                inflate_buf.resize(INFLATE_BUF_BYTES, 0);
+                            }
+                            Some(Box::new(SseGzipDecoder::new()))
+                        }
+                    };
                     guard.conns.insert(key, ActiveSse {
                         sock,
                         stream: pending.stream,
@@ -270,6 +288,7 @@ fn run_reactor(poller: Arc<polling::Poller>) {
                         dial_wake_epoch: pending.dial_wake_epoch,
                         leftover,
                         chunk_state,
+                        gzip,
                         line_buf: SseLineBuffer::new(),
                         accumulator: FrameAccumulator::new(),
                         tls_write: TlsWriteState::Idle,
@@ -321,7 +340,7 @@ fn run_reactor(poller: Arc<polling::Poller>) {
             }
             let mut worked = false;
             if conn.read_budget == ReadBudget::Continue {
-                let (did_work, exit) = drive_reads(conn, &mut read_buf);
+                let (did_work, exit) = drive_reads(conn, &mut read_buf, &mut inflate_buf);
                 worked = did_work;
                 if worked { let _ = step_sse_idle(&mut idle, SseIdleEvent::Worked); }
                 if let Some(exit) = exit {
@@ -340,7 +359,7 @@ fn run_reactor(poller: Arc<polling::Poller>) {
         }
         if guard.conns.is_empty() {
             if dirty_bytes {
-                publish_reactor_bytes(&guard, read_buf.capacity(), to_remove.capacity(), ready_events.capacity());
+                publish_reactor_bytes(&guard, read_buf.capacity(), inflate_buf.capacity(), to_remove.capacity(), ready_events.capacity());
                 dirty_bytes = false;
             }
             continue;
@@ -368,7 +387,7 @@ fn run_reactor(poller: Arc<polling::Poller>) {
             dirty_bytes = true;
             remove_closed(&mut guard.conns, &mut to_remove, &mut idle);
             if guard.conns.is_empty() {
-                publish_reactor_bytes(&guard, read_buf.capacity(), to_remove.capacity(), ready_events.capacity());
+                publish_reactor_bytes(&guard, read_buf.capacity(), inflate_buf.capacity(), to_remove.capacity(), ready_events.capacity());
                 dirty_bytes = false;
                 continue;
             }
@@ -391,8 +410,11 @@ fn run_reactor(poller: Arc<polling::Poller>) {
                     for conn in guard.conns.values_mut() {
                         conn.line_buf.shrink_idle();
                         conn.accumulator.shrink_idle();
+                        if let Some(gzip) = conn.gzip.as_deref_mut() {
+                            gzip.shrink_idle();
+                        }
                     }
-                    publish_reactor_bytes(&guard, read_buf.capacity(), to_remove.capacity(), ready_events.capacity());
+                    publish_reactor_bytes(&guard, read_buf.capacity(), inflate_buf.capacity(), to_remove.capacity(), ready_events.capacity());
                     dirty_bytes = false;
                     rune_core::task::idle();
                     continue;
@@ -406,7 +428,7 @@ fn run_reactor(poller: Arc<polling::Poller>) {
         };
 
         if dirty_bytes {
-            publish_reactor_bytes(&guard, read_buf.capacity(), to_remove.capacity(), ready_events.capacity());
+            publish_reactor_bytes(&guard, read_buf.capacity(), inflate_buf.capacity(), to_remove.capacity(), ready_events.capacity());
             dirty_bytes = false;
         }
         events.clear();

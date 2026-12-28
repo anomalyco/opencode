@@ -391,7 +391,6 @@ impl PreferenceRow {
 
 /// Every static preference descriptor slice across Settings, in canonical page order.
 pub const GROUPS: &[&[PreferenceRow]] = &[
-    pages::general::PROTO_PREFERENCES,
     pages::sidebar_nav::PREFERENCES,
     pages::general::MAIN_PREFERENCES,
     pages::general::TAIL_PREFERENCES,

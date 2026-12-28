@@ -4,21 +4,19 @@
 //! `resume`, as Desktop's composer asks (`session/composer/adapter.ts:56-60`; `composer/machine.ts`
 //! `stop` → `interrupt`), so steers already waiting run next. Its execution end, already-idle
 //! reply or idle snapshot confirms the stop. An interrupt that fails, or that the server hasn't
-//! confirmed within [`CONFIRM_SECS`], puts the run back and says so. Each stop has its attempt,
+//! confirmed within `opencode_runtime::machines::stop::CONFIRM_SECS`, puts the run back and says so. Each stop has its attempt,
 //! which its interrupt's answer carries back (`Ticket`), so the answer to an earlier stop never
 //! touches a later one.
 
-use std::collections::HashMap;
-
 use opencode_kit::client::{Ticket, TicketKind, Write};
 use opencode_kit::model::Message;
-use rune::machine::{Attempt, Effects, Seq};
+use opencode_runtime::machines::stop::{Effect, Event, HeldReconcile, Readiness, StopMachine, epoch_reaches};
+use rune::machine::Attempt;
 use serde_json::json;
 
+use crate::send_failed::{Log as SendLog, Phase as SendPhase, State as SendState};
 use crate::{App, Route, Source};
 
-/// How long the server has to confirm a stop before the run shows again.
-pub const CONFIRM_SECS: f64 = 5.0;
 /// How long the fixture's server takes to confirm one.
 pub const FIXTURE_SECS: f64 = 1.2;
 /// How much of the fixture's stream was already on its way when the stop went out.
@@ -28,194 +26,28 @@ const ON_THE_WAY_SECS: f64 = 0.3;
 /// pressed holds in all of them.
 #[derive(Default)]
 pub struct Stops {
-    /// Sessions stopped, through the frame in which the server confirms.
-    by: HashMap<String, Stop>,
-    seq: Seq,
+    inner: StopMachine,
     /// `/api/session/active` sync & retry state shared across the server's windows
     /// (`reconnect::ActiveSync`). Stored here rather than adding another field to `App`.
     pub(crate) active_sync: crate::reconnect::ActiveSync,
 }
 
-/// One session's stop.
-#[derive(Clone, Debug, PartialEq)]
-enum Stop {
-    /// Asked at `at` (wall milliseconds, `App::now_ms`, the same in every window), until the
-    /// server confirms within `CONFIRM_SECS`; `attempt` is its interrupt's.
-    Asked { at: i64, attempt: Attempt, prompt: Option<String>, started: Option<i64> },
-    /// Retire on the next poll, even if no final step event ever arrives.
-    Confirmed { prompt: Option<String> },
+impl std::ops::Deref for Stops {
+    type Target = StopMachine;
+    fn deref(&self) -> &Self::Target { &self.inner }
 }
 
-/// What happens to a session's stop.
-enum Event {
-    /// Stop pressed, at `now` (wall milliseconds).
-    Pressed { now: i64, prompt: Option<String> },
-    /// The run ended, or the server said it was already idle.
-    Confirmed,
-    /// Its interrupt failed (`attempt`'s answer).
-    Failed { attempt: Attempt },
-    /// `now` is past its confirmation window.
-    Due { now: i64 },
-    /// A start raced the interrupt; keep its timestamp until a delivery proves ownership.
-    Started(i64),
-    /// A successor was identified.
-    Resumed,
-    /// A prompt went to the session, or a send failed before asking.
-    Forgotten,
-    /// The frame that confirmed the stop has finished.
-    Closed,
-}
-
-#[derive(Debug, PartialEq)]
-enum Effect {
-    /// Send the interrupt under this attempt.
-    Interrupt(Attempt),
-    /// The stop is undone: the run shows again; `failed` says the interrupt failed rather than
-    /// went unconfirmed.
-    Resume { failed: bool },
-}
-
-fn is_due(at: i64, now: i64) -> bool {
-    (now - at) as f64 / 1000.0 >= CONFIRM_SECS
-}
-
-/// One session's stop machine: `None` is not stopping.
-fn step(stop: &mut Option<Stop>, seq: &mut Seq, event: Event) -> Effects<Effect> {
-    match (stop.take(), event) {
-        (None | Some(Stop::Confirmed { .. }), Event::Pressed { now, prompt }) => {
-            let attempt = seq.next();
-            *stop = Some(Stop::Asked { at: now, attempt, prompt, started: None });
-            Effects::one(Effect::Interrupt(attempt))
-        }
-        (Some(Stop::Asked { at, attempt, prompt, .. }), Event::Started(started)) => {
-            *stop = Some(Stop::Asked { at, attempt, prompt, started: Some(started) });
-            Effects::none()
-        }
-        (Some(Stop::Asked { prompt, .. }), Event::Confirmed) => {
-            *stop = Some(Stop::Confirmed { prompt });
-            Effects::none()
-        }
-        (Some(Stop::Asked { attempt, .. }), Event::Failed { attempt: a }) if attempt == a => {
-            *stop = None;
-            Effects::one(Effect::Resume { failed: true })
-        }
-        (Some(Stop::Asked { at, .. }), Event::Due { now }) if is_due(at, now) => {
-            *stop = None;
-            Effects::one(Effect::Resume { failed: false })
-        }
-        (Some(_), Event::Forgotten | Event::Resumed)
-        | (Some(Stop::Confirmed { .. }), Event::Closed) => Effects::none(),
-        (previous, _) => {
-            *stop = previous;
-            Effects::none()
-        }
-    }
+impl std::ops::DerefMut for Stops {
+    fn deref_mut(&mut self) -> &mut Self::Target { &mut self.inner }
 }
 
 impl Stops {
-    /// Approximate heap bytes owned by pending/confirmed stop entries.
-    #[cfg(feature = "perf-monitor")]
-    pub(crate) fn estimated_bytes(&self) -> usize {
-        let mut total = self.by.capacity().saturating_mul(size_of::<String>() + size_of::<Stop>() + 1);
-        for (sid, stop) in &self.by {
-            total = total.saturating_add(sid.capacity());
-            let prompt = match stop {
-                Stop::Asked { prompt, .. } | Stop::Confirmed { prompt } => prompt.as_ref(),
-            };
-            if let Some(p) = prompt {
-                total = total.saturating_add(p.capacity());
-            }
-        }
-        total
-    }
-
-    /// Stopped, and its last step may still be open: it doesn't count as busy.
-    pub fn has(&self, sid: &str) -> bool {
-        self.by.contains_key(sid)
-    }
-
-    /// Stopped and not confirmed yet: a resync mustn't bring it back.
-    pub fn pending(&self, sid: &str) -> bool {
-        matches!(self.by.get(sid), Some(Stop::Asked { .. }))
-    }
-
-    /// Confirmed this frame; a new execution may start immediately.
-    pub fn confirmed(&self, sid: &str) -> bool {
-        matches!(self.by.get(sid), Some(Stop::Confirmed { .. }))
-    }
-
-    fn step(&mut self, sid: &str, event: Event) -> Effects<Effect> {
-        let mut stop = self.by.remove(sid);
-        let effects = step(&mut stop, &mut self.seq, event);
-        if let Some(stop) = stop { self.by.insert(sid.to_owned(), stop); }
-        effects
-    }
-
-    pub fn defer_start(&mut self, sid: &str, at: i64) {
-        self.step(sid, Event::Started(at));
-    }
-
-    /// Neither the original echo nor its delivery proves a successor. If the
-    /// start preceded delivery, use the server's start time for Working's age.
-    pub fn resumed(&mut self, sid: &str, message: Option<&str>, now: i64) -> Option<i64> {
-        let (prompt, started) = match self.by.get(sid)? {
-            Stop::Asked { prompt, started, .. } => (prompt, *started),
-            Stop::Confirmed { prompt } => (prompt, None),
-        };
-        if message.is_some() && message == prompt.as_deref() {
-            return None;
-        }
-        self.step(sid, Event::Resumed);
-        Some(started.unwrap_or(now))
-    }
-
-    fn close(&mut self, sid: &str) -> bool {
-        let had = self.confirmed(sid);
-        self.step(sid, Event::Closed);
-        had && !self.by.contains_key(sid)
-    }
-
-    /// A prompt went to `sid`: it's no longer being stopped.
-    pub fn forget(&mut self, sid: &str) {
-        self.step(sid, Event::Forgotten);
-    }
-
-    /// Seconds left until this server's earliest unconfirmed Stop.
-    pub(crate) fn next_timeout(&self, now_ms: i64) -> Option<f64> {
-        self.by.values().filter_map(|stop| match *stop {
-            Stop::Asked { at, .. } => Some(at),
-            Stop::Confirmed { .. } => None,
-        }).min().map(|at| ((at - now_ms) as f64 / 1000.0 + CONFIRM_SECS).max(0.0))
-    }
-
     /// Parked servers retire confirmations and honor the same deadlines as poll.
     pub(crate) fn parked_readiness(&self, now_ms: i64, now_inst: rune::time::Instant) -> crate::tick::ParkedReadiness {
-        use crate::tick::ParkedReadiness;
-        if self.by.is_empty() {
-            return ParkedReadiness::Idle;
-        }
-        let mut out = ParkedReadiness::Idle;
-        for stop in self.by.values() {
-            let r = match *stop {
-                Stop::Asked { at, .. } => {
-                    if is_due(at, now_ms) {
-                        return ParkedReadiness::ReadyNow;
-                    }
-                    let left = ((at - now_ms) as f64 / 1000.0 + CONFIRM_SECS).max(0.0);
-                    ParkedReadiness::DueAt(now_inst + std::time::Duration::from_secs_f64(left))
-                }
-                Stop::Confirmed { .. } => return ParkedReadiness::ReadyNow,
-            };
-            out = out.merge(r);
-        }
-        out
-    }
-
-    /// A fresh active list also confirms sessions that ended while the event stream was away.
-    pub fn reconcile(&mut self, active: &[String]) {
-        let ended: Vec<String> = self.by.keys().filter(|id| !active.contains(id)).cloned().collect();
-        for id in ended {
-            self.step(&id, Event::Confirmed);
+        match self.inner.readiness(now_ms, now_inst) {
+            Readiness::Idle => crate::tick::ParkedReadiness::Idle,
+            Readiness::ReadyNow => crate::tick::ParkedReadiness::ReadyNow,
+            Readiness::DueAt(at) => crate::tick::ParkedReadiness::DueAt(at),
         }
     }
 }
@@ -240,31 +72,78 @@ impl App {
         // The fixture and the storybook answer as a server would, a little later.
         let fixture = self.fixture_run.stage.is_some() || matches!(*self.source, Source::Fixture);
         let now = *self.now_ms;
+        if let Some((prompt, already_started)) = self.in_flight_prompt_to_hold(&sid, fixture) {
+            let default_min = rune::Tracked::untracked(&self.stops).active_sync.current_epoch().wrapping_add(1);
+            let default_accepted = rune::Tracked::untracked(&self.unsent).state(&prompt) == Some(SendState::Accepted);
+            self.stops.step(&sid, Event::Hold {
+                now,
+                prompt: Some(prompt.clone()),
+                started: already_started.then_some(now),
+            });
+            self.stops.init_held_epoch(&sid, &prompt, default_min, default_accepted);
+            if already_started && rune::Tracked::untracked(&self.running).contains(&sid) {
+                self.running.remove(&sid);
+            }
+            self.tail_moves(&sid);
+            crate::speech::note_stopping(self, &sid);
+            crate::windows::peer::touch(self);
+            return;
+        }
         let prompt = self.transcripts.get(&sid).and_then(|t| t.messages.iter().rev().find_map(|m| match m {
             Message::User { id, .. } => Some(id.clone()),
             _ => None,
         }));
         for effect in self.stops.step(&sid, Event::Pressed { now, prompt }) {
             let Effect::Interrupt(attempt) = effect else { continue };
-            let asked = if fixture {
-                self.fixture_interrupt(&sid);
-                true
-            } else {
-                let ticket = Ticket { kind: TicketKind::Stop, session: sid.clone(), attempt: attempt.0 };
-                self.write(Write::Tracked { ticket, write: Box::new(Write::Interrupt(sid.clone())) })
-            };
-            if asked {
-                self.running.remove(&sid);
-                // Working goes and the turn's actions turn back to Send: glide them.
-                self.tail_moves(&sid);
-                // A stop that comes before the model has answered takes the prompt back.
-                crate::rewind::take_back::stopped(self, &sid, attempt);
-            } else {
-                self.stops.step(&sid, Event::Forgotten);
-            }
+            self.send_interrupt(&sid, attempt, fixture);
         }
         if fixture {
             self.wake_at_playback();
+        }
+    }
+
+    /// Returns `(prompt_id, already_started)` when an unpromoted idle send (checked first so a
+    /// pending follow-up steer or `execution.started` cannot bypass the hold) is still `Sending`
+    /// or `Accepted`, or — when none is tracked — when `sid` is idle and its last settled user
+    /// prompt is still `Sending` or `Accepted`.
+    fn in_flight_prompt_to_hold(&mut self, sid: &str, fixture: bool) -> Option<(String, bool)> {
+        if fixture {
+            return None;
+        }
+        let running = self.running.contains(sid);
+        if let Some(idle_pid) = rune::Tracked::untracked(&self.stops).idle_send(sid).map(str::to_owned) {
+            if is_pending_promotion(&self.unsent, &idle_pid) {
+                return Some((idle_pid, running));
+            }
+            self.stops.clear_idle_send(sid, Some(&idle_pid));
+        }
+        if !running
+            && !self.steers_waiting(sid)
+            && let Some(Message::User { id, .. }) = self.last_settled_for(sid)
+            && is_pending_promotion(&self.unsent, id)
+        {
+            return Some((id.clone(), false));
+        }
+        None
+    }
+
+    fn send_interrupt(&mut self, sid: &str, attempt: Attempt, fixture: bool) {
+        let asked = if fixture {
+            self.fixture_interrupt(sid);
+            true
+        } else {
+            let ticket = Ticket { kind: TicketKind::Stop, session: sid.to_owned(), attempt: attempt.0 };
+            self.write(Write::Tracked { ticket, write: Box::new(Write::Interrupt(sid.to_owned())) })
+        };
+        if asked {
+            if rune::Tracked::untracked(&self.running).contains(sid) {
+                self.running.remove(sid);
+            }
+            // Working goes and the turn's actions turn back to Send: glide them.
+            self.tail_moves(sid);
+            crate::speech::note_stopping(self, sid);
+        } else {
+            self.stops.step(sid, Event::Forgotten);
         }
     }
 
@@ -327,14 +206,18 @@ pub fn key(s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
         return false;
     }
     if s.queue.starts.has_rollback(&id) {
-        press(s, tx);
+        if !tx.key_repeat() {
+            press(s, tx);
+        }
         return true;
     }
     if !s.has_composer() || !s.composer.focused {
         return false;
     }
     if s.busy(&id) {
-        press(s, tx);
+        if !tx.key_repeat() {
+            press(s, tx);
+        }
         return true;
     }
     s.stopping(&id)
@@ -346,24 +229,249 @@ pub fn press(s: &mut App, tx: &mut rune::Tx) {
     s.stop_tx(tx);
 }
 
-/// Whether steer or compaction work waits in `inbox` for the resumed run to deliver it.
-pub fn resuming(inbox: &opencode_kit::model::Inbox) -> bool {
-    inbox.steering().next().is_some() || inbox.compaction.is_some()
-}
-
-/// A late negative reply must not confirm the next Stop. Take-back also
-/// checks the attempt: its positive reply may arrive after the stop closed.
+/// A late negative reply (`!interrupted`) must not confirm a newer Stop.
 pub fn acknowledged(s: &mut App, sid: &str, attempt: u32, interrupted: bool) {
-    let attempt = Attempt(attempt);
-    if !interrupted && matches!(s.stops.by.get(sid), Some(Stop::Asked { attempt: a, .. }) if *a == attempt) {
+    if !interrupted && s.stops.is_asked_attempt(sid, Attempt(attempt)) {
         confirmed(s, sid);
     }
-    crate::rewind::take_back::acknowledged(s, sid, attempt, interrupted);
 }
 
-/// The server ended `sid`'s run.
+/// The server ended `sid`'s run. Always retires a hold already proved promoted by a transcript
+/// page (without sending an interrupt); otherwise drops a started hold only when its prompt is no
+/// longer pending promotion, so an unrelated execution ending cannot discard the hold.
 pub fn confirmed(s: &mut App, sid: &str) {
+    let drop_pid = {
+        let stops = rune::Tracked::untracked(&s.stops);
+        if let Some(pid) = stops.promoted_held_prompt(sid) {
+            Some(Some(pid.to_owned()))
+        } else if stops.has_started_hold(sid)
+            && stops.held_prompt(sid).is_none_or(|pid| !is_pending_promotion(rune::Tracked::untracked(&s.unsent), pid))
+        {
+            Some(stops.held_prompt(sid).map(str::to_owned))
+        } else {
+            None
+        }
+    };
+    if let Some(pid) = drop_pid {
+        s.stops.step(sid, Event::SendFailed);
+        if let Some(pid) = pid.as_deref() {
+            s.stops.clear_idle_send(sid, Some(pid));
+        }
+        s.tail_moves(sid);
+        crate::windows::peer::touch(s);
+        return;
+    }
     s.stops.step(sid, Event::Confirmed);
+}
+
+/// Whether `pid` is actively being dispatched before server acceptance (in-flight HTTP write,
+/// preparing attachments, or an online `Waiting` placeholder such as split-WASM before the inbox
+/// chunk loads) or was already accepted by the server. Excludes offline or retrying `Waiting`
+/// entries that carry a non-empty reason.
+pub(crate) fn is_pending_promotion(unsent: &SendLog, pid: &str) -> bool {
+    unsent.get(pid).is_some_and(|s| match &s.phase {
+        SendPhase::Sending { .. } | SendPhase::Preparing | SendPhase::Accepted => true,
+        SendPhase::Waiting { why } => why.is_empty(),
+        SendPhase::Unconfirmed { .. } | SendPhase::Failed { .. } => false,
+    })
+}
+
+/// Refreshes `min_active_epoch` once when `prompt_id` first transitions to `Accepted`, so an
+/// `Incoming::Active` snapshot dispatched before acceptance cannot erase it.
+pub(crate) fn note_idle_send_accepted(s: &mut App, sid: &str, prompt_id: &str) {
+    let min_epoch = {
+        let stops = rune::Tracked::untracked(&s.stops);
+        if !stops.needs_idle_send_accepted(sid, prompt_id) {
+            return;
+        }
+        stops.active_sync.current_epoch().wrapping_add(1)
+    };
+    s.stops.mark_idle_send_accepted(sid, prompt_id, min_epoch);
+}
+
+/// Drops unpromoted idle sends for sessions absent from the authoritative (pre-filter) active set
+/// unless their prompt is still `Sending` / `Waiting`, or is `Accepted` with an armed post-failure
+/// grace window or a `min_active_epoch` newer than `snapshot_epoch`. Leaves `Stop::Holding` untouched.
+pub(crate) fn reconcile_idle_sends(
+    s: &mut App,
+    active: &std::collections::HashSet<String>,
+    snapshot_epoch: u64,
+) {
+    let unsent = rune::Tracked::untracked(&s.unsent);
+    let keep = |sid: &str, pid: &str, min_active_epoch: u64, grace_armed: bool| {
+        active.contains(sid)
+            || match unsent.state(pid) {
+                Some(SendState::Sending | SendState::Waiting) => true,
+                Some(SendState::Accepted) => grace_armed || !epoch_reaches(snapshot_epoch, min_active_epoch),
+                Some(SendState::Unconfirmed | SendState::Failed) | None => false,
+            }
+    };
+    if rune::Tracked::untracked(&s.stops).any_idle_send(|sid, pid, min, armed| !keep(sid, pid, min, armed)) {
+        s.stops.retain_idle_send(keep);
+    }
+}
+
+/// Updates every held stop's pre-suppression `server_running` flag from the authoritative
+/// (pre-filter) `Incoming::Active` snapshot, and settles any hold already proved promoted by a
+/// transcript page while `active_sync` was unsynced. Idle snapshots predating a hold's
+/// `min_active_epoch` are skipped.
+pub(crate) fn reconcile_held_stops(
+    s: &mut App,
+    active: &std::collections::HashSet<String>,
+    snapshot_epoch: u64,
+) {
+    let actions = {
+        let stops = rune::Tracked::untracked(&s.stops);
+        if stops.is_empty() {
+            return;
+        }
+        stops.held_reconcile_plan(snapshot_epoch, |sid| active.contains(sid))
+    };
+    for action in actions {
+        match action {
+            HeldReconcile::Settle { sid, prompt, running: true } => send_settled(s, &sid, &prompt),
+            HeldReconcile::Settle { sid, prompt, running: false } => send_failed(s, &sid, &prompt),
+            HeldReconcile::SetServerRunning { sid, running } => {
+                s.stops.set_held_server_running(&sid, running);
+            }
+            HeldReconcile::RefreshActive => crate::reconnect::request_active(s, false),
+        }
+    }
+}
+
+/// Clears an unpromoted idle send and settles (or defers) any matching held stop once a server
+/// page proves it already landed in the transcript.
+pub(crate) fn reconcile_page(s: &mut App, sid: &str, messages: &[Message]) -> bool {
+    let (idle_hit, held_hit, server_running, synced, fresh) = {
+        let stops = rune::Tracked::untracked(&s.stops);
+        let has_msg = |pid: &str| messages.iter().any(|m| m.id() == pid);
+        let idle = stops.idle_send(sid).filter(|pid| has_msg(pid)).map(str::to_owned);
+        let held = stops.held_prompt(sid).filter(|pid| has_msg(pid)).map(str::to_owned);
+        let synced = stops.active_sync.synced();
+        let fresh = synced && stops.held_epoch_reached(sid);
+        (idle, held, stops.held_server_running(sid), synced, fresh)
+    };
+    if idle_hit.is_none() && held_hit.is_none() {
+        return false;
+    }
+    let mut changed = false;
+    if let Some(pid) = idle_hit.as_deref() {
+        s.stops.clear_idle_send(sid, Some(pid));
+        changed = true;
+    }
+    if let Some(pid) = held_hit.as_deref() {
+        if !synced {
+            changed |= s.stops.mark_held_page_promoted(sid, pid);
+        } else if rune::Tracked::untracked(&s.running).contains(sid) || server_running {
+            send_settled(s, sid, pid);
+            changed = true;
+        } else if fresh {
+            send_failed(s, sid, pid);
+            changed = true;
+        } else {
+            changed |= s.stops.mark_held_page_promoted(sid, pid);
+            crate::reconnect::request_active(s, false);
+        }
+    }
+    changed
+}
+
+/// Reconciles an unpromoted idle send against an accepted inbox snapshot: records first acceptance
+/// when still present, or clears an inbox-backed entry that disappeared while not running.
+pub(crate) fn reconcile_inbox_snapshot(s: &mut App, sid: &str) {
+    let Some(pid) = rune::Tracked::untracked(&s.stops).idle_send(sid).map(str::to_owned) else {
+        return;
+    };
+    let in_inbox = rune::Tracked::untracked(&s.inboxes)
+        .get(sid)
+        .is_some_and(|ib| ib.items.iter().any(|item| item.id == pid));
+    let (state, is_inbox_send) = {
+        let unsent = rune::Tracked::untracked(&s.unsent);
+        (unsent.state(&pid), unsent.get(&pid).is_none_or(|entry| entry.inbox))
+    };
+    if in_inbox {
+        if state == Some(SendState::Accepted) {
+            note_idle_send_accepted(s, sid, &pid);
+        }
+        return;
+    }
+    if !rune::Tracked::untracked(&s.running).contains(sid)
+        && !matches!(state, Some(SendState::Sending | SendState::Waiting))
+        && is_inbox_send
+    {
+        s.stops.clear_idle_send(sid, Some(&pid));
+    }
+}
+
+/// Sends a held stop's interrupt once its matching in-flight prompt is promoted.
+pub(crate) fn send_settled(s: &mut App, sid: &str, prompt_id: &str) {
+    if rune::Tracked::untracked(&s.stops).has_idle_send(sid, Some(prompt_id)) {
+        s.stops.clear_idle_send(sid, Some(prompt_id));
+    }
+    if !rune::Tracked::untracked(&s.stops).holding(sid, prompt_id) {
+        return;
+    }
+    let now = *s.now_ms;
+    for effect in s.stops.step(sid, Event::SendSettled { now }) {
+        let Effect::Interrupt(attempt) = effect else { continue };
+        s.send_interrupt(sid, attempt, false);
+    }
+}
+
+/// Drops the optimistic transcript echo and `unsent` record of an unpromoted idle send after the
+/// server confirms `session.inbox.cancelled`, and interrupts a still-running pre-promotion
+/// execution so the runner does not advance into an empty step once preparation finishes.
+pub(crate) fn drop_cancelled_idle_send(s: &mut App, sid: &str, prompt_id: &str) -> bool {
+    if !rune::Tracked::untracked(&s.stops).has_idle_send(sid, Some(prompt_id)) {
+        return false;
+    }
+    if rune::Tracked::untracked(&s.unsent).get(prompt_id).is_some() {
+        let _ = s.unsent.take(prompt_id);
+    }
+    if s.composer_ext.attach.echoes.iter().any(|e| e.1 == prompt_id) {
+        s.composer_ext.attach.echoes.retain(|e| e.1 != prompt_id);
+    }
+    let pos = rune::Tracked::untracked(&s.transcripts)
+        .get(sid)
+        .and_then(|t| t.messages.iter().position(|m| m.id() == prompt_id));
+    let removed = if let Some(pos) = pos {
+        let now_empty = s.transcript_edits.edit(&mut s.transcripts, sid, |t| {
+            t.messages.retain(|m| m.id() != prompt_id);
+            t.bump_structural_rev();
+            (Some(pos), t.messages.is_empty() && !t.has_cold())
+        });
+        if now_empty == Some(true) && !rune::Tracked::untracked(&s.pages).sync.live(sid) {
+            s.transcript_edits.remove(&mut s.transcripts, sid);
+            if rune::Tracked::untracked(&s.launch).cold_transcripts.contains_key(sid) {
+                s.launch.cold_transcripts.remove(sid);
+            }
+        }
+        true
+    } else {
+        false
+    };
+    let should_interrupt = {
+        let stops = rune::Tracked::untracked(&s.stops);
+        (rune::Tracked::untracked(&s.running).contains(sid) || stops.held_server_running(sid))
+            && (!stops.pending(sid) || stops.is_holding(sid))
+    };
+    if should_interrupt && matches!(*s.source, Source::Live { allow_send: true, .. }) {
+        let _ = s.write(Write::Interrupt(sid.to_owned()));
+    }
+    removed
+}
+
+/// Drops a held stop silently when its in-flight prompt is definitely rejected, cancelled, or never sent.
+pub(crate) fn send_failed(s: &mut App, sid: &str, prompt_id: &str) {
+    if rune::Tracked::untracked(&s.stops).has_idle_send(sid, Some(prompt_id)) {
+        s.stops.clear_idle_send(sid, Some(prompt_id));
+    }
+    if !rune::Tracked::untracked(&s.stops).holding(sid, prompt_id) {
+        return;
+    }
+    s.stops.step(sid, Event::SendFailed);
+    s.tail_moves(sid);
+    crate::windows::peer::touch(s);
 }
 
 /// Stop `attempt`'s interrupt failed (`Incoming::Settled`): when it's still the session's stop,
@@ -373,7 +481,6 @@ pub fn failed(s: &mut App, sid: &str, attempt: u32, e: &opencode_kit::wire_error
         if effect == (Effect::Resume { failed: true }) {
             s.running.insert(sid.to_owned());
             s.tail_moves(sid);
-            crate::rewind::take_back::forget(s, sid);
             crate::windows::peer::touch(s);
             crate::status_toast::failed_wire(s, opencode_i18n::t!("rune.stop.failed"), e);
         }
@@ -381,33 +488,49 @@ pub fn failed(s: &mut App, sid: &str, attempt: u32, e: &opencode_kit::wire_error
 }
 
 /// Each frame: a stop the server hasn't confirmed in time shows the run again and re-reads
-/// what's running. A terminal event is definitive: an interrupted execution can
-/// leave a user prompt or an unfinished assistant at the tail indefinitely.
+/// what's running. One held for a prompt that can still be delivered keeps waiting, however long
+/// that takes (a slow plugin hook, plugins reloading after a restart). A terminal event is
+/// definitive: an interrupted execution can leave a user prompt or an unfinished assistant at the
+/// tail indefinitely.
 pub fn poll(s: &mut App) -> bool {
     let stops = rune::Tracked::untracked(&s.stops);
-    if stops.by.is_empty() {
+    if stops.is_empty() && !stops.has_expiring_idle_send() {
         return false;
     }
     let now = *s.now_ms;
-    let mut due = Vec::new();
-    let mut closing = Vec::new();
-    for (sid, stop) in &stops.by {
-        match *stop {
-            Stop::Asked { at, .. } if is_due(at, now) => due.push(sid.clone()),
-            Stop::Confirmed { .. } => closing.push(sid.clone()),
-            Stop::Asked { .. } => {}
-        }
-    }
+    let (due, closing) = stops.due_and_closing(now);
+    let expired_idle = stops.due_idle_sends(now);
     let mut late = false;
     for sid in due {
-        for effect in s.stops.step(&sid, Event::Due { now }) {
-            if effect == (Effect::Resume { failed: false }) {
-                late = true;
-                crate::rewind::take_back::forget(s, &sid);
-                s.running.insert(sid.clone());
-                s.tail_moves(&sid);
-                let why = if crate::reconnect::down(s) { opencode_i18n::t!("rune.stop.unreachable") } else { opencode_i18n::t!("rune.stop.unconfirmed") };
-                crate::status_toast::fail(s, why, "");
+        let held_prompt = rune::Tracked::untracked(&s.stops).held_prompt(&sid).map(str::to_owned);
+        // Delivery and cancellation end the hold themselves (`send_settled`, `send_failed`), so an
+        // accepted prompt still held is undelivered, even when its run hasn't started yet or ended
+        // without delivering it.
+        let in_flight = held_prompt.as_deref().is_some_and(|pid| is_pending_promotion(rune::Tracked::untracked(&s.unsent), pid));
+        for effect in s.stops.step(&sid, Event::Due { now, in_flight }) {
+            match effect {
+                Effect::Resume { failed: false } => {
+                    late = true;
+                    s.running.insert(sid.clone());
+                    s.tail_moves(&sid);
+                    let why = if crate::reconnect::down(s) { opencode_i18n::t!("rune.stop.unreachable") } else { opencode_i18n::t!("rune.stop.unconfirmed") };
+                    crate::status_toast::fail(s, why, "");
+                }
+                Effect::HoldExpired => {
+                    late = true;
+                    s.tail_moves(&sid);
+                    let still_in_flight = held_prompt.as_deref().is_some_and(|pid| {
+                        matches!(
+                            rune::Tracked::untracked(&s.unsent).state(pid),
+                            Some(SendState::Sending | SendState::Accepted | SendState::Unconfirmed),
+                        )
+                    });
+                    if still_in_flight {
+                        let why = if crate::reconnect::down(s) { opencode_i18n::t!("rune.stop.unreachable") } else { opencode_i18n::t!("rune.stop.unconfirmed") };
+                        crate::status_toast::fail(s, why, "");
+                    }
+                }
+                Effect::Interrupt(_) | Effect::Resume { failed: true } => {}
             }
         }
     }
@@ -418,6 +541,11 @@ pub fn poll(s: &mut App) -> bool {
             s.tail_moves(&sid);
         }
     }
+    for sid in expired_idle {
+        s.stops.clear_idle_send(&sid, None);
+        closed = true;
+        s.tail_moves(&sid);
+    }
     if late {
         crate::reconnect::request_active(s, false);
     }
@@ -426,4 +554,3 @@ pub fn poll(s: &mut App) -> bool {
     }
     late || closed
 }
-

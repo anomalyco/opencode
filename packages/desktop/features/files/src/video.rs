@@ -108,7 +108,7 @@ pub struct FileVideo {
     /// fetches a fresh URL while keeping an already-open player visible (`opencode#68279`,
     /// `opencode#68381`).
     #[cfg(not(target_arch = "wasm32"))]
-    ticket_expires_at: Option<std::time::Instant>,
+    ticket_expires_at: Option<rune::time::Instant>,
     /// Keeps an authenticated remote download alive on disk until this player drops.
     #[cfg(not(target_arch = "wasm32"))]
     _temp_file: Option<opencode_kit::client::TempMediaFile>,
@@ -143,7 +143,7 @@ impl FileVideo {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn with_ticket(url: &str, expires_in: Option<std::time::Duration>, waker: Option<rune::Waker>) -> FileVideo {
         let mut clip = Self::new(url, waker);
-        clip.ticket_expires_at = expires_in.and_then(|d| std::time::Instant::now().checked_add(d));
+        clip.ticket_expires_at = expires_in.and_then(|d| rune::time::Instant::now().checked_add(d));
         clip
     }
 
@@ -174,7 +174,7 @@ impl FileVideo {
     pub fn ticket_expired(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.ticket_expires_at.is_some_and(|at| std::time::Instant::now() >= at)
+            self.ticket_expires_at.is_some_and(|at| rune::time::Instant::now() >= at)
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -512,7 +512,7 @@ fn seek_by(host: &mut dyn FilesHost, sid: &str, path: &str, delta: f64, tx: &mut
 /// Handles keyboard controls while a video is presented full screen: Esc or `f` exits
 /// full screen, Space toggles play/pause, `m` toggles mute, and Left/Right seek by 5 seconds.
 /// Blocks other shortcuts so switchers, command palettes, and modals never open invisibly behind
-/// the full-screen video overlay while allowing window full-screen and close accelerators through.
+/// the full-screen video overlay while allowing window full-screen, close, and quit accelerators through.
 pub fn fullscreen_key(host: &mut dyn FilesHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some((sid, path)) = active_fullscreen_target(host) else {
         return false;
@@ -520,6 +520,7 @@ pub fn fullscreen_key(host: &mut dyn FilesHost, ev: &KeyEvent, tx: &mut Tx) -> b
     if matches!(ev.key, Key::Modifier { .. })
         || opencode_ui::keymap::Bind::WindowFullScreen.matches_tx(ev, tx)
         || opencode_ui::keymap::Bind::WindowClose.matches_tx(ev, tx)
+        || opencode_ui::keymap::Bind::AppQuit.matches_tx(ev, tx)
     {
         return false;
     }

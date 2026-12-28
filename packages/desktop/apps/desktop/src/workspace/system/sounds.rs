@@ -2,45 +2,36 @@
 //! sound Settings › Notifications › Sound effects picks for each event, played when the agent
 //! finishes or fails in a session with an open tab (or a listed session in list-based navigation layouts), or asks
 //! a permission or a question, and as
-//! a preview when picked. The clips ship as 22 kHz mono WAV (`assets/sounds`, converted from
+//! a preview when picked. The clips ship as 44.1 kHz mono WAV (`assets/sounds`, converted from
 //! Desktop's MP3s). Only a window with a person at it plays (`App::persists`). In a browser the
 //! clips aren't in the module: the page plays them from `sounds/` beside it (`scripts/web.ps1`).
-//! A packaged macOS app plays them from its bundle (`bundle`).
+//! Native builds decode losslessly compressed clips on demand from `opencode-platform`
+//! (embedded on Windows/Linux/unbundled macOS, or from `sounds.pack` in `bundle` on packaged
+//! macOS): at most one buffer on Windows, evicted on sweeps/rest; transient disk cache elsewhere.
 
+use std::collections::HashSet;
 
 use crate::App;
 
-#[cfg(all(not(target_arch = "wasm32"), not(bundle_assets)))]
-macro_rules! clips {
-    ($($id:literal),+ $(,)?) => {
-        &[$(($id, include_bytes!(concat!("../../../assets/sounds/", $id, ".wav")))),+]
-    };
-}
-
-#[cfg(any(target_arch = "wasm32", bundle_assets))]
-macro_rules! clips {
-    ($($id:literal),+ $(,)?) => {
-        &[$(($id, &[])),+]
-    };
-}
-
-static CLIPS: &[(&str, &[u8])] = clips![
-    "alert-01", "alert-02", "alert-03", "alert-04", "alert-05", "alert-06", "alert-07", "alert-08", "alert-09", "alert-10",
-    "bip-bop-01", "bip-bop-02", "bip-bop-03", "bip-bop-04", "bip-bop-05", "bip-bop-06", "bip-bop-07", "bip-bop-08", "bip-bop-09", "bip-bop-10",
-    "staplebops-01", "staplebops-02", "staplebops-03", "staplebops-04", "staplebops-05", "staplebops-06", "staplebops-07",
-    "nope-01", "nope-02", "nope-03", "nope-04", "nope-05", "nope-06", "nope-07", "nope-08", "nope-09", "nope-10", "nope-11", "nope-12",
-    "yup-01", "yup-02", "yup-03", "yup-04", "yup-05", "yup-06",
-];
+#[cfg(not(target_arch = "wasm32"))]
+mod packed;
 
 /// Plays sound `id` now, stopping any sound still playing. Unknown ids play nothing.
 pub fn play(id: &str) {
     if crate::headless() {
         return;
     }
-    if let Some((_, wav)) = CLIPS.iter().find(|(c, _)| *c == id) {
-        platform::play(id, wav);
-    }
+    let Some(idx) = opencode_platform::packed_sounds::NAMES.split('\0').position(|clip| clip == id) else { return };
+    platform::play(id, idx);
 }
+
+/// Evicts the single retained decoded Windows playback buffer (`<= 163,884 B`).
+#[cfg(target_os = "windows")]
+pub(crate) fn trim_decoded(force: bool) { platform::trim(force); }
+
+/// Heap bytes currently retained by the single active decoded Windows playback buffer.
+#[cfg(all(target_os = "windows", feature = "perf-monitor"))]
+pub(crate) fn estimated_decoded_bytes() -> usize { platform::estimated_bytes() }
 
 /// Bounded claim set for sounds already played this run (`MAX_CLAIMED` in
 /// `packages/app/src/shell/notifications/coordinator.ts:9`).
@@ -127,12 +118,42 @@ pub enum ResyncSoundKind<'a> {
     Pending(&'a opencode_kit::model::Pending),
 }
 
+fn is_pending<'a>(
+    app: &'a App,
+    req_id: &str,
+    slice: &mut Option<&'a [opencode_kit::model::Pending]>,
+    ids: &mut Option<HashSet<&'a str>>,
+    lookups: &mut usize,
+) -> bool {
+    let pending = *slice.get_or_insert_with(|| app.pending.as_slice());
+    *lookups += 1;
+    if *lookups == crate::session::meta::status::PENDING_INDEX_LOOKUP
+        && pending.len() > crate::session::meta::status::PENDING_INDEX_MIN
+    {
+        *ids = Some(pending.iter().map(opencode_kit::model::Pending::id).collect());
+    }
+    match ids.as_ref() {
+        Some(set) => set.contains(req_id),
+        None => pending.iter().any(|p| p.id() == req_id),
+    }
+}
+
 /// Decides whether `kind` should sound using the same rules as [`decide`] and claims its dedup
 /// key via [`claim_key`] (sharing the live completion turn key so the same finished turn never
 /// triggers both a live sound and a reconciled sound).
 pub fn claim_and_decide_resync<'a>(
     app: &'a App,
     kind: ResyncSoundKind<'_>,
+) -> Option<(ResyncSoundPriority, &'a str)> {
+    claim_and_decide_resync_with(app, kind, &mut None, &mut None, &mut 0)
+}
+
+fn claim_and_decide_resync_with<'a>(
+    app: &'a App,
+    kind: ResyncSoundKind<'_>,
+    pending_slice: &mut Option<&'a [opencode_kit::model::Pending]>,
+    pending_ids: &mut Option<HashSet<&'a str>>,
+    pending_lookups: &mut usize,
 ) -> Option<(ResyncSoundPriority, &'a str)> {
     if !app.persists() {
         return None;
@@ -170,7 +191,7 @@ pub fn claim_and_decide_resync<'a>(
                 || crate::session_menu::preferences::silenced(app, server, asker)
                 || !(app.session_alert_title(asker).is_some()
                     || app.session_alert_title(app.root_of(asker)).is_some())
-                || !app.pending.iter().any(|p| p.id() == req_id)
+                || !is_pending(app, req_id, pending_slice, pending_ids, pending_lookups)
             {
                 return None;
             }
@@ -189,10 +210,19 @@ pub fn pick_resync_alert<'a>(
     app: &'a App,
     candidates: &[ResyncSoundKind<'_>],
 ) -> Option<(ResyncSoundPriority, &'a str)> {
+    if let [cand] = candidates {
+        return claim_and_decide_resync(app, *cand);
+    }
     let mut best: Option<(ResyncSoundPriority, &str)> = None;
+    let (mut pending_slice, mut pending_ids, mut pending_lookups) = (None, None, 0);
     for &cand in candidates {
-        if let Some((prio, clip)) = claim_and_decide_resync(app, cand)
-            && best.is_none_or(|(cur, _)| prio > cur)
+        if let Some((prio, clip)) = claim_and_decide_resync_with(
+            app,
+            cand,
+            &mut pending_slice,
+            &mut pending_ids,
+            &mut pending_lookups,
+        ) && best.is_none_or(|(cur, _)| prio > cur)
         {
             best = Some((prio, clip));
         }
@@ -285,24 +315,79 @@ fn decide<'a>(app: &'a App, ty: &str, data: &serde_json::Value, sid: &str, runni
 #[allow(unsafe_code)]
 mod platform {
     use std::ffi::c_void;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use rune::time::Instant;
 
     const SND_ASYNC: u32 = 0x0001;
     const SND_NODEFAULT: u32 = 0x0002;
     const SND_MEMORY: u32 = 0x0004;
+    /// Longest clip (`staplebops-07.wav`, 163,884 B) is 1.858 s at 44.1 kHz mono.
+    const SOFT_TRIM_AFTER: Duration = Duration::from_secs(5);
+
+    type ActiveSound = (Box<[u8]>, Instant);
+
+    static ACTIVE: Mutex<Option<ActiveSound>> = Mutex::new(None);
+    static ACTIVE_BYTES: AtomicUsize = AtomicUsize::new(0);
 
     #[link(name = "winmm")]
     unsafe extern "system" {
         fn PlaySoundW(sound: *const u16, module: *mut c_void, flags: u32) -> i32;
     }
 
-    /// `PlaySound` straight from the clip in memory: asynchronous, replacing what plays.
-    pub fn play(_: &str, wav: &'static [u8]) {
-        // SAFETY: `wav` is a whole WAV file that lives for the program, as SND_MEMORY with
-        // SND_ASYNC needs; a null module is allowed with SND_MEMORY.
-        unsafe {
-            PlaySoundW(wav.as_ptr().cast(), std::ptr::null_mut(), SND_ASYNC | SND_NODEFAULT | SND_MEMORY);
-        }
+    fn stop_sound() -> bool {
+        // SAFETY: Null `sound` with `flags == 0` stops any async `PlaySoundW` playback
+        // synchronously before returning; prior `SND_MEMORY` buffers are safe to drop when `!= 0`.
+        unsafe { PlaySoundW(std::ptr::null(), std::ptr::null_mut(), 0) != 0 }
     }
+
+    /// `PlaySound` from one decoded clip (`<= 163,884 B` retained; `<= 327,768 B` across swap).
+    pub fn play(_: &str, idx: usize) {
+        let Some(bytes) = super::packed::decode(idx) else { return };
+        let len = bytes.len();
+        let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = active.replace((bytes, Instant::now()));
+        let ptr: *const u16 = active.as_ref().map_or(std::ptr::null(), |(buf, _)| buf.as_ptr().cast());
+        // SAFETY: `ptr` borrows the non-empty heap WAV already moved into `ACTIVE`, `prev` stays
+        // alive until `PlaySoundW` succeeds or `stop_sound()` returns `true` (else restored), and
+        // `ACTIVE` stays locked until the call completes. Null module is valid for `SND_MEMORY`.
+        let ok = unsafe { PlaySoundW(ptr, std::ptr::null_mut(), SND_ASYNC | SND_NODEFAULT | SND_MEMORY) != 0 };
+        let (drop_prev, rejected) = if ok {
+            ACTIVE_BYTES.store(len, Ordering::Release);
+            (prev, None)
+        } else if let Some(old) = prev {
+            if stop_sound() {
+                ACTIVE_BYTES.store(0, Ordering::Release);
+                (Some(old), active.take())
+            } else {
+                ACTIVE_BYTES.store(old.0.len(), Ordering::Release);
+                (None, active.replace(old))
+            }
+        } else {
+            ACTIVE_BYTES.store(0, Ordering::Release);
+            (None, active.take())
+        };
+        drop(active);
+        drop(drop_prev);
+        drop(rejected);
+    }
+
+    /// Evicts the retained buffer only after `PlaySoundW` stops playback (`!= 0`).
+    pub fn trim(force: bool) {
+        if ACTIVE_BYTES.load(Ordering::Acquire) == 0 { return; }
+        let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+        if !active.as_ref().is_some_and(|(_, at)| force || at.elapsed() >= SOFT_TRIM_AFTER) { return; }
+        if !stop_sound() { return; }
+        ACTIVE_BYTES.store(0, Ordering::Release);
+        let prev = active.take();
+        drop(active);
+        drop(prev);
+    }
+
+    #[cfg(feature = "perf-monitor")]
+    pub fn estimated_bytes() -> usize { ACTIVE_BYTES.load(Ordering::Relaxed) }
 }
 
 /// The page's own audio, from the clip served beside it.
@@ -310,17 +395,22 @@ mod platform {
 mod platform {
     use std::cell::RefCell;
 
+    use wasm_bindgen::JsValue;
+    use wasm_bindgen::closure::Closure;
+
     thread_local! {
         /// The clip playing, which the next one stops, as `PlaySound` replaces.
         static PLAYING: RefCell<Option<web_sys::HtmlAudioElement>> = const { RefCell::new(None) };
+        /// Shared rejection sink so browser autoplay refusals do not surface as unhandled rejections.
+        static NOOP_CATCH: Closure<dyn FnMut(JsValue)> = Closure::new(|_: JsValue| {});
     }
 
-    pub fn play(id: &str, _: &'static [u8]) {
+    pub fn play(id: &str, _: usize) {
         let Ok(audio) = web_sys::HtmlAudioElement::new_with_src(&format!("sounds/{id}.wav")) else { return };
         // A page may play sound only after the person has used it; until then the browser refuses,
         // and the refusal is no error of ours.
         if let Ok(playing) = audio.play() {
-            wasm_bindgen_futures::spawn_local(async move { let _ = wasm_bindgen_futures::JsFuture::from(playing).await; });
+            NOOP_CATCH.with(|f| drop(playing.catch(f)));
         }
         if let Some(last) = PLAYING.replace(Some(audio)) {
             let _ = last.pause();
@@ -330,67 +420,180 @@ mod platform {
 
 #[cfg(not(any(target_os = "windows", target_arch = "wasm32")))]
 mod platform {
-    use std::path::Path;
-    use std::process::{Child, Command, Stdio};
+    use std::io;
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, ExitStatus, Stdio};
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::{Condvar, Mutex};
     use std::time::Duration;
 
-    /// Serializes kill-previous + spawn-next so two workers never overlap audio playback.
-    /// Lock ordering: always acquire `SPAWN_LOCK` before `ACTIVE`.
-    static SPAWN_LOCK: Mutex<()> = Mutex::new(());
-    static ACTIVE: Mutex<Option<(u64, Child)>> = Mutex::new(None);
-    static WAKE: Condvar = Condvar::new();
-    static GENERATION: AtomicU64 = AtomicU64::new(0);
-    #[cfg(not(bundle_assets))]
+    struct Request {
+        dir: PathBuf,
+        path: PathBuf,
+        idx: usize,
+    }
+
+    /// Explicit lifecycle for the single on-demand playback worker (zero threads at rest).
+    ///
+    /// A spawned `Child` stays stored inside `Playing` or `Stopping` until the worker returns from
+    /// `wait_unreaped` and takes ownership to call `Child::wait`. Only the worker ever reaps a
+    /// child, so the OS keeps the child's PID reserved across both `SIGKILL` and `waitid`.
+    enum State {
+        Idle,
+        /// A worker is spawning or active and will pick up `next` once its current step finishes.
+        Queued(Request),
+        /// The worker is caching or spawning its current clip with no active child or newer clip.
+        Preparing,
+        /// The worker is blocked in `wait_unreaped` for this unreaped child.
+        Playing(Child),
+        /// `SIGKILL` has been sent to `child` because `next` superseded it; `child` stays unreaped
+        /// here until the worker wakes from `wait_unreaped` and reaps it.
+        Stopping { child: Child, next: Request },
+    }
+
+    enum Event {
+        Play(Request),
+        SpawnFailed,
+        TakeNext,
+        Spawned(Child),
+        Exited,
+        Abort,
+    }
+
+    enum Effect {
+        None,
+        SpawnWorker,
+        KillActive,
+        Run(Request),
+        Wait(u32),
+        Discard(Child),
+        Reap { child: Child, superseded: bool },
+    }
+
+    static STATE: Mutex<State> = Mutex::new(State::Idle);
     static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+    fn step(state: &mut State, event: Event) -> Effect {
+        let prev = std::mem::replace(state, State::Idle);
+        match (prev, event) {
+            (State::Idle, Event::Play(next)) => {
+                *state = State::Queued(next);
+                Effect::SpawnWorker
+            }
+            (State::Queued(_) | State::Preparing, Event::Play(next)) => {
+                *state = State::Queued(next);
+                Effect::None
+            }
+            (State::Playing(child), Event::Play(next)) => {
+                *state = State::Stopping { child, next };
+                Effect::KillActive
+            }
+            (State::Stopping { child, .. }, Event::Play(next)) => {
+                *state = State::Stopping { child, next };
+                Effect::None
+            }
+            (State::Queued(_), Event::SpawnFailed) | (State::Preparing, Event::TakeNext) => {
+                Effect::None
+            }
+            (State::Queued(next), Event::TakeNext) => {
+                *state = State::Preparing;
+                Effect::Run(next)
+            }
+            (State::Preparing, Event::Spawned(child)) => {
+                let pid = child.id();
+                *state = State::Playing(child);
+                Effect::Wait(pid)
+            }
+            (State::Queued(next), Event::Spawned(child)) => {
+                *state = State::Queued(next);
+                Effect::Discard(child)
+            }
+            (State::Playing(child), Event::Exited) => {
+                *state = State::Preparing;
+                Effect::Reap { child, superseded: false }
+            }
+            (State::Stopping { child, next }, Event::Exited) => {
+                *state = State::Queued(next);
+                Effect::Reap { child, superseded: true }
+            }
+            (State::Playing(child) | State::Stopping { child, .. }, Event::Abort) => {
+                Effect::Discard(child)
+            }
+            (State::Idle | State::Queued(_) | State::Preparing, Event::Abort) => Effect::None,
+            (prev, Event::Spawned(child)) => {
+                *state = prev;
+                Effect::Discard(child)
+            }
+            (prev, _) => {
+                *state = prev;
+                Effect::None
+            }
+        }
+    }
+
+    /// Ensures `STATE` returns to `Idle` and any tracked child is reaped if the worker unwinds.
+    struct WorkerGuard;
+
+    impl Drop for WorkerGuard {
+        fn drop(&mut self) {
+            let abort = {
+                let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                step(&mut state, Event::Abort)
+            };
+            if let Effect::Discard(child) = abort {
+                reap(child);
+            }
+        }
+    }
+
+    fn enqueue(req: Request) {
+        let spawn = {
+            let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+            match step(&mut state, Event::Play(req)) {
+                Effect::SpawnWorker => true,
+                Effect::KillActive => {
+                    // Signal while holding `STATE` so the worker cannot take and reap `child`
+                    // (releasing its PID) before `SIGKILL` is delivered; `kill` is non-blocking.
+                    if let State::Stopping { child, .. } = &mut *state {
+                        child.kill().ok();
+                    }
+                    false
+                }
+                _ => false,
+            }
+        };
+        if spawn
+            && std::thread::Builder::new()
+                .name("opencode-sound".into())
+                .spawn(worker)
+                .is_err()
+        {
+            let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+            step(&mut state, Event::SpawnFailed);
+        }
+    }
+
     /// The clip through the system's player: `afplay` on macOS, PipeWire's `pw-play`,
-    /// PulseAudio's `paplay`, or ALSA's `aplay` elsewhere. It plays from the app's cache folder,
-    /// written there atomically on first use; a packaged macOS app plays the file in its bundle.
-    #[cfg(not(bundle_assets))]
-    pub fn play(id: &str, wav: &'static [u8]) {
+    /// PulseAudio's `paplay`, or ALSA's `aplay` elsewhere, decoded into the cache folder on first
+    /// use (falling back to raw `sounds/<id>.wav` in unbundled dev macOS bundles).
+    pub fn play(id: &str, idx: usize) {
         let Some(dir) = crate::dirs::data().map(|d| d.join("sounds")) else { return };
         let path = dir.join(format!("{id}.wav"));
-        let ticket = GENERATION.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-        WAKE.notify_all();
-        std::thread::Builder::new()
-            .name("opencode-sound".into())
-            .spawn(move || {
-                if GENERATION.load(Ordering::Acquire) != ticket || !ensure_cached(&dir, &path, wav) {
-                    return;
-                }
-                run(&path, ticket);
-            })
-            .ok();
+        enqueue(Request { dir, path, idx });
     }
 
-    #[cfg(bundle_assets)]
-    pub fn play(id: &str, _: &'static [u8]) {
-        let Some(path) = crate::bundle::path(&format!("sounds/{id}.wav")) else { return };
-        let ticket = GENERATION.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-        WAKE.notify_all();
-        std::thread::Builder::new()
-            .name("opencode-sound".into())
-            .spawn(move || {
-                if GENERATION.load(Ordering::Acquire) != ticket {
-                    return;
-                }
-                run(&path, ticket);
-            })
-            .ok();
-    }
-
-    /// Writes `wav` to `path` atomically via a unique sibling temp file and `rename`, so
-    /// concurrent previews or interrupted writes never leave a truncated WAV in the cache.
-    #[cfg(not(bundle_assets))]
-    fn ensure_cached(dir: &Path, path: &Path, wav: &[u8]) -> bool {
-        if std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == wav.len() as u64) {
+    /// Decodes clip `idx` transiently and writes it to `path` atomically via a sibling temp file
+    /// and `rename`, retaining zero persistent heap bytes once written (or when already cached).
+    fn ensure_cached(dir: &Path, path: &Path, idx: usize) -> bool {
+        let Some(expected_len) = super::packed::decoded_len(idx) else { return false };
+        if std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == expected_len as u64) {
             return true;
         }
         if std::fs::create_dir_all(dir).is_err() {
             return false;
         }
+        let Some(wav) = super::packed::decode(idx) else { return false };
+        let wav_len = wav.len() as u64;
         let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("clip.wav");
         let tmp = dir.join(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
@@ -400,7 +603,7 @@ mod platform {
         }
         if std::fs::rename(&tmp, path).is_err() {
             std::fs::remove_file(&tmp).ok();
-            return std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == wav.len() as u64);
+            return std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == wav_len);
         }
         true
     }
@@ -410,100 +613,170 @@ mod platform {
         child.wait().ok();
     }
 
-    /// Kills and reaps the child owned by `ticket` under `SPAWN_LOCK` so no newer worker can
-    /// spawn before the prior child stops.
-    fn reap_owned(ticket: u64) {
-        let _spawn = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mine = {
-            let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-            active.take_if(|(t, _)| *t == ticket)
-        };
-        if let Some((_, child)) = mine {
-            reap(child);
-        }
+    fn is_superseded() -> bool {
+        let state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        matches!(*state, State::Queued(_))
     }
 
-    /// Reaps the child owned by `ticket` when it exits (returning whether it exited with status 0),
-    /// or kills and reaps it immediately if a newer `play` superseded `ticket`.
-    fn wait_and_reap(ticket: u64) -> bool {
-        let mut guard = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+    enum WaitOutcome {
+        Exited,
+        Failed,
+    }
+
+    /// Blocks until child `pid` has exited without reaping it (`WNOWAIT`), keeping its PID
+    /// reserved by the kernel until the worker removes `Child` from `STATE` and calls
+    /// `Child::wait` (matching `browser_pane::transport::os_proc::wait_unreaped`, assuming
+    /// standard child-reaping semantics where `SIGCHLD` is not `SIG_IGN`).
+    #[allow(unsafe_code)]
+    fn wait_unreaped(pid: u32) -> WaitOutcome {
         loop {
-            if GENERATION.load(Ordering::Acquire) != ticket {
-                drop(guard);
-                reap_owned(ticket);
-                return false;
-            }
-            let Some((t, child)) = guard.as_mut() else {
-                return false;
+            // SAFETY: `siginfo_t` is a C POD struct filled by `waitid`; `pid` belongs to our live,
+            // unreaped `Child` stored in `STATE` (only this worker ever calls `Child::wait`), and
+            // `P_PID` with `WEXITED | WNOWAIT` only observes exit without reaping it.
+            let rc = unsafe {
+                let mut info: libc::siginfo_t = std::mem::zeroed();
+                libc::waitid(
+                    libc::P_PID,
+                    libc::id_t::from(pid),
+                    &raw mut info,
+                    libc::WEXITED | libc::WNOWAIT,
+                )
             };
-            if *t != ticket {
-                return false;
+            if rc == 0 {
+                return WaitOutcome::Exited;
             }
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    guard.take();
-                    return status.success();
-                }
-                Ok(None) => {
-                    let (next, _) = WAKE
-                        .wait_timeout(guard, Duration::from_millis(25))
-                        .unwrap_or_else(|e| e.into_inner());
-                    guard = next;
-                }
-                Err(_) => {
-                    drop(guard);
-                    reap_owned(ticket);
-                    return false;
-                }
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
             }
+            if err.raw_os_error() == Some(libc::ECHILD) {
+                return WaitOutcome::Exited;
+            }
+            return WaitOutcome::Failed;
         }
     }
 
-    fn run(path: &Path, ticket: u64) {
+    enum PollOutcome {
+        Status(ExitStatus),
+        Gone(io::Error),
+        KillAndWait(io::Error),
+    }
+
+    /// Fallback when `waitid` fails with an unexpected error (for example `EPERM`, `EINVAL`, or
+    /// `ENOSYS` in a restricted sandbox): keeps `Child` inside `STATE` so a superseding `play` can
+    /// still signal it, sleeping outside the lock between `try_wait` polls until it exits or errors.
+    fn poll_until_exited() -> Option<(io::Result<ExitStatus>, bool)> {
+        loop {
+            let (outcome, exited) = {
+                let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                let child = match &mut *state {
+                    State::Playing(child) | State::Stopping { child, .. } => child,
+                    State::Idle | State::Queued(_) | State::Preparing => return None,
+                };
+                let outcome = match child.try_wait() {
+                    Ok(Some(status)) => PollOutcome::Status(status),
+                    Ok(None) => {
+                        drop(state);
+                        std::thread::sleep(Duration::from_millis(25));
+                        continue;
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(err) if err.raw_os_error() == Some(libc::ECHILD) => PollOutcome::Gone(err),
+                    Err(err) => PollOutcome::KillAndWait(err),
+                };
+                (outcome, step(&mut state, Event::Exited))
+            };
+            let Effect::Reap { child, superseded } = exited else {
+                return None;
+            };
+            return match outcome {
+                PollOutcome::Status(status) => Some((Ok(status), superseded)),
+                PollOutcome::Gone(err) => Some((Err(err), superseded)),
+                PollOutcome::KillAndWait(err) => {
+                    reap(child);
+                    Some((Err(err), superseded))
+                }
+            };
+        }
+    }
+
+    fn worker() {
+        let guard = WorkerGuard;
+        loop {
+            let next = {
+                let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                step(&mut state, Event::TakeNext)
+            };
+            let Effect::Run(req) = next else {
+                // `TakeNext` already transitioned `STATE` to `Idle`; skip the unwind drop lock.
+                std::mem::forget(guard);
+                return;
+            };
+            if !ensure_cached(&req.dir, &req.path, req.idx) {
+                #[cfg(bundle_assets)]
+                if let Some(raw) = super::packed::raw_bundle_path(req.idx) {
+                    run(&raw);
+                }
+                continue;
+            }
+            run(&req.path);
+        }
+    }
+
+    fn run(path: &Path) {
         let players: &[&str] = if cfg!(target_os = "macos") {
             &["afplay"]
         } else {
             &["pw-play", "paplay", "aplay"]
         };
         for player in players {
-            {
-                let _spawn = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-                if GENERATION.load(Ordering::Acquire) != ticket {
-                    return;
-                }
-                let prev = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).take();
-                if let Some((_, child)) = prev {
-                    reap(child);
-                }
-                if GENERATION.load(Ordering::Acquire) != ticket {
-                    return;
-                }
-                let Ok(child) = Command::new(player)
-                    .arg(path)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                else {
-                    continue;
-                };
-                let displaced = {
-                    let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-                    if GENERATION.load(Ordering::Acquire) != ticket {
-                        Some(child)
-                    } else {
-                        active.replace((ticket, child)).map(|(_, old)| old)
-                    }
-                };
-                if let Some(old) = displaced {
-                    reap(old);
-                    if GENERATION.load(Ordering::Acquire) != ticket {
-                        return;
-                    }
-                }
+            if is_superseded() {
+                break;
             }
-            if wait_and_reap(ticket) || GENERATION.load(Ordering::Acquire) != ticket {
-                return;
+            let Ok(child) = Command::new(player)
+                .arg(path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            else {
+                continue;
+            };
+            let spawned = {
+                let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                step(&mut state, Event::Spawned(child))
+            };
+            let pid = match spawned {
+                Effect::Wait(pid) => pid,
+                Effect::Discard(child) => {
+                    reap(child);
+                    break;
+                }
+                _ => break,
+            };
+            let (status, superseded) = match wait_unreaped(pid) {
+                WaitOutcome::Exited => {
+                    let exited = {
+                        let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                        step(&mut state, Event::Exited)
+                    };
+                    let Effect::Reap { mut child, superseded } = exited else {
+                        break;
+                    };
+                    (child.wait(), superseded)
+                }
+                WaitOutcome::Failed => {
+                    let Some(result) = poll_until_exited() else {
+                        break;
+                    };
+                    result
+                }
+            };
+            // Only fall back to the next player after a confirmed non-zero/signaled exit (not
+            // `Err`, such as `ECHILD` when `SIGCHLD` is `SIG_IGN` and auto-reaped the player).
+            let failed = matches!(status, Ok(s) if !s.success());
+            if superseded || !failed {
+                break;
             }
         }
     }

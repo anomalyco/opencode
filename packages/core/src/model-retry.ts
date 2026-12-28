@@ -117,6 +117,7 @@ const ONE_SHOT_RETRIES = 3
 const NOT_SENT_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"])
 
 const notRun = (error: AIError) => {
+  if (error.reason._tag === "ContentFilter") return false
   if (error.reason.http !== undefined && error.reason.http.status >= 400) {
     const hint = error.reason.http.headers["x-should-retry"]
     if (hint === "true" || hint === "false") return hint === "true"

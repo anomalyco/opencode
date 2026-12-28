@@ -268,8 +268,10 @@ pub(crate) fn latest() -> Result<Release, Fault> {
         return Err(Fault::Untrusted(Distrust::Rule));
     }
     let (final_url, bytes) = fetch_small(source, Duration::from_secs(15), &trust)?;
-    let index: Value = serde_json::from_slice(&bytes)
-        .map_err(|_| Fault::Unexpected { host: Fault::host(&final_url) })?;
+    let index: Value = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|text| serde_json::from_str(text).ok())
+        .ok_or_else(|| Fault::Unexpected { host: Fault::host(&final_url) })?;
     match parse_envelope(&index).ok_or(Fault::NotPublished)? {
         Envelope::Update { version: raw_version, metadata } => {
             let version = Version::parse(raw_version).ok_or(Fault::NotPublished)?;
@@ -422,7 +424,8 @@ fn find_compatible_in_history(index: &Value, source: &str, trust: &Trust) -> Opt
             Err(Fault::Unreachable { .. } | Fault::Blocked { .. }) => break,
             Err(_) => continue,
         };
-        let Ok(hist) = serde_json::from_slice::<Value>(&bytes) else { continue };
+        let Ok(text) = std::str::from_utf8(&bytes) else { continue };
+        let Ok(hist) = serde_json::from_str::<Value>(text) else { continue };
         if !matches_manifest_coords(&hist, app, artifact, channel) || hist["sequence"].as_u64() != Some(seq) {
             continue;
         }

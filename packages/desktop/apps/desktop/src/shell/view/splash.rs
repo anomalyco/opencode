@@ -7,41 +7,102 @@
 //! - `packages/desktop/src/renderer/desktop-app.tsx` (300 ms ease-out opacity fade, `pointer-events-none`)
 //! - `packages/app/src/new-session/wordmark.tsx` (exact 8-path `234×42` outline geometry + `fitStage` pitch grid)
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::cell::Cell;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::OnceLock;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
 use opencode_kernel::Slot;
+#[cfg(not(target_arch = "wasm32"))]
 use rune::machine::Effects;
+#[cfg(not(target_arch = "wasm32"))]
 use rune::time::Instant;
+use rune::{Cx, El, Tx};
+#[cfg(not(target_arch = "wasm32"))]
 use rune::{
-    Anim, Color, Cx, Direction, Easing, El, LineCap, LineJoin, Path, Shape, StrokeStyle,
-    Transition, Tx, canvas, el,
+    Anim, Color, Direction, Easing, LineCap, LineJoin, Path, Shape, StrokeStyle, Transition,
+    WakeKey, canvas, el,
 };
 
 use crate::palette::Pal;
-use crate::{App, Route};
+use crate::App;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::Route;
+
+// Browser (`wasm32`) targets skip native first-launch onboarding, so keep `Splash` as an
+// always-revealed zero-sized slot and stub entrypoints inline (`onboarding_settled` stays
+// native-only because its sole caller is native `workspace/lifecycle/launch/onboarding.rs`).
+#[cfg(target_arch = "wasm32")]
+#[derive(Default)]
+pub(crate) struct Splash;
+
+#[cfg(target_arch = "wasm32")]
+impl Splash {
+    /// Always `true` on `wasm32`, where the native first-launch splash never displays.
+    #[inline]
+    pub(crate) fn is_revealed(&self) -> bool { true }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(crate) fn on_ready(_s: &mut App, _tx: &mut Tx) {}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(crate) fn reveal_now(_s: &mut App, _tx: &mut Tx) {}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(crate) fn poll(_s: &mut App, _tx: &mut Tx) -> bool { false }
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(super) fn view(
+    _s: &App,
+    _p: &Pal,
+    _cx: &Cx<App>,
+    _safe: [f32; 4],
+    _reduced_motion: bool,
+) -> Option<El> {
+    None
+}
 
 /// How long the splash waits while hydrating before revealing the app anyway
 /// (`packages/desktop/src/renderer/startup/machine.ts:12`).
+#[cfg(not(target_arch = "wasm32"))]
 const HYDRATION_TIMEOUT_MS: u64 = 30_000;
 /// Fallback timeout for the 300 ms opacity fade (`packages/desktop/src/renderer/startup/machine.ts:15`).
+#[cfg(not(target_arch = "wasm32"))]
 const FADE_TIMEOUT_MS: u64 = 350;
 
+#[cfg(not(target_arch = "wasm32"))]
 const HYDRATION_TIMEOUT: Duration = Duration::from_millis(HYDRATION_TIMEOUT_MS);
+#[cfg(not(target_arch = "wasm32"))]
 const FADE_TIMEOUT: Duration = Duration::from_millis(FADE_TIMEOUT_MS);
+#[cfg(not(target_arch = "wasm32"))]
 const DRAW_DURATION_MS: f32 = 1_000.0;
+#[cfg(not(target_arch = "wasm32"))]
 const DRAW_DURATION: Duration = Duration::from_millis(1_000);
+#[cfg(not(target_arch = "wasm32"))]
 const FADE_DURATION_SECS: f32 = 0.3;
 /// Animation tick cadence (~60 Hz, aligned with `crate::AMBIENT_FPS`).
+#[cfg(not(target_arch = "wasm32"))]
 const DRAW_STEP_INTERVAL: Duration = Duration::from_millis(16);
+/// Unique even ASCII `WakeKey` (`b"splsh_w0"`, LSB `0`) for first-launch splash draw and timeout wakes.
+#[cfg(not(target_arch = "wasm32"))]
+const SPLASH_WAKE_KEY: WakeKey = WakeKey::new(0x7370_6c73_685f_7730);
 
+#[cfg(not(target_arch = "wasm32"))]
 const WORDMARK_VIEW_W: f32 = 234.0;
+#[cfg(not(target_arch = "wasm32"))]
 const WORDMARK_VIEW_H: f32 = 42.0;
 
 /// Exact 8-path `234×42` OpenCode wordmark outline (`packages/app/src/new-session/wordmark.tsx:16-67`),
 /// matching `features/egg/src/view.rs::logo_at`'s integer `78×14` pitch grid vertex-for-vertex so the
 /// splash outline and New Session wordmark overlap with zero sub-pixel shift.
+#[cfg(not(target_arch = "wasm32"))]
 const WORDMARK_PATHS: [&str; 8] = [
     "M18 12H6V30H18V12ZM24 36H0V6H24V36Z",
     "M36 30H48V12H36V30ZM54 36H36V42H30V6H54V36Z",
@@ -53,12 +114,14 @@ const WORDMARK_PATHS: [&str; 8] = [
     "M216 12V18H228V12H216ZM234 24H216V30H234V36H210V6H234V24Z",
 ];
 
+#[cfg(not(target_arch = "wasm32"))]
 fn wordmark_paths() -> &'static [Path; 8] {
     static PARSED: OnceLock<[Path; 8]> = OnceLock::new();
     PARSED.get_or_init(|| std::array::from_fn(|i| Path::from_svg(WORDMARK_PATHS[i])))
 }
 
 /// Stroke-draw progress sub-phase while [`State::Hydrating`] is active.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DrawPhase {
     /// Tracing the 8 wordmark paths from `0.0 -> 1.0` over `1000 ms ease-out`.
@@ -69,6 +132,7 @@ enum DrawPhase {
 
 /// Explicit first-launch startup splash state machine
 /// (`packages/desktop/src/renderer/startup/machine.ts`).
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum State {
     /// Before Frame 1 has decided whether this window displays the first-launch splash.
@@ -97,6 +161,7 @@ enum State {
     Revealed,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug)]
 enum Event {
     Activate { show: bool, now: Instant, reduced_motion: bool },
@@ -109,6 +174,7 @@ enum Event {
     Tick { now: Instant, reduced_motion: bool },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Effect {
     WakeAfter(Duration),
@@ -116,6 +182,7 @@ enum Effect {
 }
 
 /// Pure transition function for the first-launch splash state machine.
+#[cfg(not(target_arch = "wasm32"))]
 fn step(state: &mut State, event: Event) -> Effects<Effect> {
     match (*state, event) {
         (State::Booting, Event::Activate { show: false, .. }) => {
@@ -209,11 +276,28 @@ fn step(state: &mut State, event: Event) -> Effects<Effect> {
 }
 
 /// Per-window splash state stored in `opencode_kernel::StateSlots` (zero `struct App` fields).
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub(crate) struct Splash {
     state: Cell<State>,
+    wake_armed: Cell<bool>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn arm_wake(slot: &Splash, delay: Duration, tx: &mut Tx) {
+    slot.wake_armed.set(true);
+    tx.wake_after_key(SPLASH_WAKE_KEY, delay);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn disarm_wake(slot: &Splash, tx: &mut Tx) {
+    if slot.wake_armed.get() {
+        slot.wake_armed.set(false);
+        tx.cancel_wake(SPLASH_WAKE_KEY);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl Splash {
     /// True once the boot splash has settled into [`State::Revealed`].
     #[inline]
@@ -224,6 +308,7 @@ impl Splash {
 
 pub(crate) static SPLASH: Slot<Splash> = Slot::new();
 
+#[cfg(not(target_arch = "wasm32"))]
 fn should_show(s: &App) -> bool {
     crate::launch::onboarding::eligible_for_splash(s)
         && !crate::launch::offline(s)
@@ -235,6 +320,7 @@ fn should_show(s: &App) -> bool {
 
 /// Conditions under which an active `Hydrating` splash reveals immediately without a 300 ms fade:
 /// offline/non-local/Drive launch, in-window Settings opening, or restored tabs / route changes.
+#[cfg(not(target_arch = "wasm32"))]
 fn should_reveal_immediately(s: &App) -> bool {
     !crate::launch::onboarding::eligible_for_splash(s)
         || crate::launch::offline(s)
@@ -243,6 +329,7 @@ fn should_reveal_immediately(s: &App) -> bool {
         || !rune::Tracked::untracked(&s.tabs).is_empty()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn fade_target_stamp(s: &App) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -253,6 +340,7 @@ fn fade_target_stamp(s: &App) -> u64 {
     h.finish()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn should_abort_fade(s: &App, target_stamp: u64) -> bool {
     !crate::launch::onboarding::eligible_for_splash(s)
         || crate::launch::offline(s)
@@ -261,10 +349,12 @@ fn should_abort_fade(s: &App, target_stamp: u64) -> bool {
 }
 
 /// Arms the first animation or timeout wake right after Frame 1 presents (`launch::ready`).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn on_ready(s: &mut App, tx: &mut Tx) {
-    let Some(state) = s.kernel.slots.try_untracked(&SPLASH).map(|slot| slot.state.get()) else {
+    let Some(slot) = s.kernel.slots.try_untracked(&SPLASH) else {
         return;
     };
+    let state = slot.state.get();
     let now = Instant::now();
     let reduced_motion = s.effective_reduced_motion_now();
     let delay = match state {
@@ -297,32 +387,38 @@ pub(crate) fn on_ready(s: &mut App, tx: &mut Tx) {
         State::Booting | State::Revealed => None,
     };
     if let Some(delay) = delay {
-        tx.wake_after(delay);
+        arm_wake(slot, delay, tx);
+    } else {
+        disarm_wake(slot, tx);
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn apply_event(s: &mut App, event: Event, tx: &mut Tx) {
-    let Some(current) = s.kernel.slots.try_untracked(&SPLASH).map(|slot| slot.state.get()) else {
+    let Some(slot) = s.kernel.slots.try_untracked(&SPLASH) else {
         return;
     };
+    let current = slot.state.get();
     if current == State::Revealed {
+        disarm_wake(slot, tx);
         return;
     }
     let mut state = current;
     let effects = step(&mut state, event);
-    if let Some(slot) = s.kernel.slots.try_untracked(&SPLASH) {
-        slot.state.set(state);
-    }
+    slot.state.set(state);
     let mut armed = false;
     let mut repaint = false;
     for effect in effects {
         match effect {
             Effect::WakeAfter(dur) => {
-                tx.wake_after(dur);
+                arm_wake(slot, dur, tx);
                 armed = true;
             }
             Effect::Repaint => repaint = true,
         }
+    }
+    if !armed && state == State::Revealed {
+        disarm_wake(slot, tx);
     }
     if repaint && !armed {
         tx.wake_after(Duration::ZERO);
@@ -331,6 +427,7 @@ fn apply_event(s: &mut App, event: Event, tx: &mut Tx) {
 
 /// Immediately reveals the app without a 300 ms fade (for bypassed/ineligible launches, offline
 /// fallback, deferred Desktop seeds, restored tabs, or in-window Settings).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn reveal_now(s: &mut App, tx: &mut Tx) {
     apply_event(s, Event::RevealNow, tx);
 }
@@ -338,6 +435,7 @@ pub(crate) fn reveal_now(s: &mut App, tx: &mut Tx) {
 /// Notifies the splash that first-launch onboarding created and opened the default-project draft
 /// (finishes any remaining stroke draw then transitions to the 300 ms ease-out fade into New Session,
 /// or skips straight to `Revealed` under reduced motion or open Settings).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn onboarding_settled(s: &mut App, tx: &mut Tx) {
     if s.settings_open() {
         reveal_now(s, tx);
@@ -355,11 +453,14 @@ pub(crate) fn onboarding_settled(s: &mut App, tx: &mut Tx) {
 }
 
 /// Per-frame poll advancing the stroke draw, 30 s hydration cap, instant reveals, and 350 ms fade.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    let Some(current) = s.kernel.slots.try_untracked(&SPLASH).map(|slot| slot.state.get()) else {
+    let Some(slot) = s.kernel.slots.try_untracked(&SPLASH) else {
         return false;
     };
+    let current = slot.state.get();
     if current == State::Revealed {
+        disarm_wake(slot, tx);
         return false;
     }
     let now = Instant::now();
@@ -382,15 +483,20 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     };
     let mut state = current;
     let effects = step(&mut state, event);
-    if let Some(slot) = s.kernel.slots.try_untracked(&SPLASH) {
-        slot.state.set(state);
-    }
+    slot.state.set(state);
+    let mut armed = false;
     let mut changed = false;
     for effect in effects {
         match effect {
-            Effect::WakeAfter(dur) => tx.wake_after(dur),
+            Effect::WakeAfter(dur) => {
+                arm_wake(slot, dur, tx);
+                armed = true;
+            }
             Effect::Repaint => changed = true,
         }
+    }
+    if !armed && state == State::Revealed {
+        disarm_wake(slot, tx);
     }
     changed
 }
@@ -399,6 +505,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
 /// `draft.rs` (`48 + (0.25375 * panel_h - 48).max(0)`) and `features/egg/src/lib.rs::Geo::stage`
 /// (`78×14` whole-point pitch grid rounded inside `panel`) so the splash outline and New Session
 /// wordmark overlap with zero horizontal, vertical, or scale shift.
+#[cfg(not(target_arch = "wasm32"))]
 fn wordmark_rect(s: &App, cx: &Cx<App>, safe: [f32; 4]) -> ([f32; 2], [f32; 4]) {
     let (raw_w, raw_h) = cx.window_size();
     let win_w = (if raw_w > 0.0 { raw_w } else { 1280.0 } - safe[1] - safe[3]).max(0.0);
@@ -448,6 +555,7 @@ fn wordmark_rect(s: &App, cx: &Cx<App>, safe: [f32; 4]) -> ([f32; 2], [f32; 4]) 
 /// Builds the 8-path `234×42` outlined OpenCode wordmark trimmed to normalized `progress` (`0..=1`),
 /// matching SVG `pathLength="1"` (`wordmark.tsx:24-56`, `splash.css:1-14`) with a non-scaling `1.0`
 /// stroke (`Shape::view_box` preserves point stroke width).
+#[cfg(not(target_arch = "wasm32"))]
 fn wordmark_shape(color: Color, progress: f32) -> Shape {
     let paths = wordmark_paths();
     let style = StrokeStyle::new().with_cap(LineCap::Butt).with_join(LineJoin::Miter);
@@ -472,6 +580,7 @@ fn wordmark_shape(color: Color, progress: f32) -> Shape {
 
 /// Renders the full-window first-launch splash overlay while `Hydrating`, `FinishingDraw`, or
 /// `Fading`; returns `None` once revealed so returning users incur zero layout or paint overhead.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn view(s: &App, p: &Pal, cx: &Cx<App>, safe: [f32; 4], reduced_motion: bool) -> Option<El> {
     let slot = s.kernel.slots.try_untracked(&SPLASH)?;
     let now = Instant::now();
@@ -554,7 +663,7 @@ pub(super) fn view(s: &App, p: &Pal, cx: &Cx<App>, safe: [f32; 4], reduced_motio
             el().key("first-launch-splash-drag")
                 .pin(Some(0.0), Some(0.0), Some(c.caption_w), None)
                 .h(top_pad)
-                .window_drag()
+                .window_drag_thresholded()
                 .unmirrored()
         }))
         .children(mark);

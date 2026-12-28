@@ -379,7 +379,7 @@ pub(crate) fn on_jump(s: &mut dyn FindHost, index: usize, tx: &mut Tx) {
     if !s.find_previews_enabled() || !s.timeline_visible() {
         return;
     }
-    crate::sync_index(s);
+    crate::sync_and_wake(s, tx);
     if s.find().is_open() {
         s.find_mut().input.focused = true;
         tx.focus("find-input", false);

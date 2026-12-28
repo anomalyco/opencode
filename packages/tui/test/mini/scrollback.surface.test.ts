@@ -476,6 +476,30 @@ test("markdown written in several commits keeps its blank rows on the terminal",
   expect(await terminalText([assistant("# A\n")])).toContain("A!")
 })
 
+test("a reply after a prompt row gets the full width for its first line (#73914)", async () => {
+  const words = "one two three four five six seven eight nine ten eleven twelve thirteen"
+  const text = await terminalText([user("a prompt that fills most of the row"), assistant(words)])
+  // Wrapped as a continuation of the prompt row, the first line would break after about 20 columns.
+  expect(text).toContain("one two three four five six seven eight nine ten eleven")
+})
+
+test("text streamed in several commits keeps each row on its own line (#73916)", async () => {
+  const shell = { kind: "tool", source: "tool", partID: "shell:sh_1", tool: "shell", shell: { command: "x" } } as const
+  const text = await terminalText([
+    { ...shell, text: "", phase: "start" },
+    { ...shell, text: "hi\nthere\n", phase: "progress", toolState: "running" },
+    {
+      ...shell,
+      text: "Shell exited with code 3",
+      phase: "final",
+      toolState: "error",
+      toolError: "Shell exited with code 3",
+    },
+  ])
+  expect(text).toContain("hi\nthere\n")
+  expect(text).not.toContain("hithere")
+})
+
 test("renders completed subagent markdown in monochrome mode", async () => {
   const out = await setup({ mono: true, width: 60 })
 

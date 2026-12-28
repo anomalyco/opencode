@@ -224,6 +224,7 @@ it.live("renames without a feature check and hides unknown terminals", () =>
       database: { path: fixture.database },
       pty: daemon.options,
       fs: { filewatcher: false },
+      models: { fetch: false },
     })
     const base = HttpServer.formatAddress(server.address)
     const created = yield* request(base, "POST", "/api/experimental/session/ses_v8_daemon/terminal", {
@@ -235,10 +236,12 @@ it.live("renames without a feature check and hides unknown terminals", () =>
     const terminal = Schema.decodeUnknownSync(PersistentPty.Info)(created.data)
     expect(terminal.userTitle).toBeNull()
 
+    // Creating without a command boots the terminal's Location to read its `shell` config; check the rename's own ops.
+    const before = daemon.ops.length
     const renamed = yield* request(base, "PUT", `/api/experimental/persistent-pty/${terminal.id}`, { title: "build" })
     expect(renamed.data).toMatchObject({ title: "build", userTitle: "build" })
-    expect(daemon.ops).toContain("rename")
-    expect(daemon.ops).not.toContain("list")
+    expect(daemon.ops.slice(before)).toContain("rename")
+    expect(daemon.ops.slice(before)).not.toContain("list")
 
     const missing = yield* Effect.promise(async () => {
       const response = await fetch(new URL("/api/experimental/persistent-pty/pty_persistent_99", base), {
@@ -249,6 +252,82 @@ it.live("renames without a feature check and hides unknown terminals", () =>
     })
     expect(missing).toBe(404)
   }),
+)
+
+const configuredShell = process.platform === "win32" ? undefined : Bun.which("bash")
+const fallbackShell = process.platform === "win32" ? undefined : (Bun.which("sh") ?? "/bin/sh")
+;(configuredShell && fallbackShell ? it.live : it.live.skip)(
+  "reads the shell from the session Location and falls back to the request Location when the session is missing",
+  () =>
+    Effect.gen(function* () {
+      const fixture = yield* testDirectory()
+      const daemon = yield* fakeDaemon()
+      const server = yield* ServerProcess.start<never, never>({
+        hostname: "127.0.0.1",
+        port: 0,
+        password: "secret",
+        app: { version: "test-version" },
+        database: { path: fixture.database },
+        pty: daemon.options,
+        fs: { filewatcher: false },
+        models: { fetch: false },
+      })
+      const base = HttpServer.formatAddress(server.address)
+      const sessionDirectory = path.join(fixture.root, "session")
+      const cwdDirectory = path.join(fixture.root, "cwd")
+      const fallbackDirectory = path.join(fixture.root, "fallback")
+      yield* Effect.promise(() =>
+        Promise.all([
+          fs.mkdir(sessionDirectory, { recursive: true }),
+          fs.mkdir(cwdDirectory, { recursive: true }),
+          fs.mkdir(fallbackDirectory, { recursive: true }),
+        ]),
+      )
+      yield* Effect.promise(() =>
+        Promise.all([
+          fs.writeFile(path.join(sessionDirectory, "opencode.json"), JSON.stringify({ shell: configuredShell })),
+          fs.writeFile(path.join(cwdDirectory, "opencode.json"), JSON.stringify({ shell: fallbackShell })),
+          fs.writeFile(path.join(fallbackDirectory, "opencode.json"), JSON.stringify({ shell: fallbackShell })),
+        ]),
+      )
+      const created = yield* request(base, "POST", "/api/session", { location: { directory: sessionDirectory } })
+      if (!isRecord(created.data) || typeof created.data.id !== "string")
+        throw new Error("Session creation response was invalid")
+      const createPath = `/api/experimental/session/${created.data.id}/terminal`
+      yield* request(base, "POST", createPath, {
+        args: [],
+        cwd: cwdDirectory,
+        title: "configured",
+        env: {},
+      })
+      const configured = daemon.requests.find((item) => item.op === "create_pty")
+      expect(configured?.program).toBe(configuredShell)
+
+      yield* request(
+        base,
+        "POST",
+        "/api/experimental/session/ses_missing_shell/terminal",
+        {
+          args: [],
+          cwd: sessionDirectory,
+          title: "fallback",
+          env: {},
+        },
+        { "x-opencode-directory": fallbackDirectory },
+      )
+      const fallback = daemon.requests.filter((item) => item.op === "create_pty").at(-1)
+      expect(fallback?.program).toBe(fallbackShell)
+
+      yield* request(base, "POST", createPath, {
+        command: "/bin/sh",
+        args: ["-c", "exit 0"],
+        cwd: fixture.root,
+        title: "explicit",
+        env: {},
+      })
+      const explicit = daemon.requests.filter((item) => item.op === "create_pty").at(-1)
+      expect(explicit?.program).toBe("/bin/sh")
+    }),
 )
 
 async function waitForTitle(client: ReturnType<typeof OpenCode.make>, ptyID: string, title: string) {
@@ -328,6 +407,7 @@ smoke(
         database: { path: fixture.database },
         pty: { root: fixture.directory },
         fs: { filewatcher: false },
+        models: { fetch: false },
       })
       const base = HttpServer.formatAddress(server.address)
       const sessionID = Session.ID.make("ses_persistent_pty_test")

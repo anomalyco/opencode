@@ -181,24 +181,27 @@ pub const TABLE_SURFACE: Knob = Knob::choice(
 ]);
 
 /// How a squeezed Markdown table's columns share its width.
-pub const TABLE_COLUMNS: Knob = Knob::choice("Columns", &["Proportional", "Widest first"], 0)
-    .about("How wide columns share table width")
-    .hints(&[
-        "Share space proportionally so long text breathes",
-        "Shrink the widest column first, keeping short headers flat",
-    ]);
+pub const TABLE_COLUMNS: Knob =
+    Knob::choice("Columns", &["Proportional", "Widest first", "Optimal"], 2)
+        .about("How wide columns share table width")
+        .hints(&[
+            "Share space proportionally so long text breathes",
+            "Shrink the widest column first, keeping short headers flat",
+            "Content-aware breakpoint solver with balanced headers",
+        ]);
 
 /// Horizontal breakout width for top-level reply Markdown tables.
 pub const TABLE_WIDTH: Knob = Knob::choice(
     "Width",
-    &["In column", "Bleed right", "Bleed symmetric"],
-    0,
+    &["In column", "Bleed right", "Bleed symmetric", "Auto"],
+    3,
 )
 .about("How wide reply tables expand horizontally")
 .hints(&[
     "Stay inside the reply prose column",
     "Extend from column into right gutter",
     "Break out evenly on both sides",
+    "Extend right first, then center only when wider",
 ]);
 
 /// Whether narrow Markdown tables hug their content width instead of stretching across the column.
@@ -210,10 +213,11 @@ pub const TABLE_HUG: Knob = Knob::choice("Hug short tables", &["Off", "On"], 1)
     ]);
 
 /// Horizontal scroll edge-fade width on overflowing Markdown tables.
-pub const TABLE_FADE: Knob = Knob::choice("Edge fade", &["16 pt", "36 pt", "56 pt"], 2)
+pub const TABLE_FADE: Knob = Knob::choice("Edge fade", &["16 pt", "24 pt", "36 pt", "56 pt"], 1)
     .about("Soft fade width on scrolling edges")
     .hints(&[
         "Tight 16 pt horizontal scroll fade",
+        "Balanced 24 pt horizontal scroll fade",
         "Medium 36 pt horizontal scroll fade",
         "Wide 56 pt horizontal scroll fade",
     ]);
@@ -225,12 +229,17 @@ pub const TABLES: Group = Group::new(
 )
 .under("Timeline");
 
-/// Pushes the 5 `Tables` knobs into [`opencode_ui::readability`] for this frame's Markdown builds
-/// and row memo stamps.
-pub fn sync_tables(k: &Knobs) {
-    use opencode_ui::readability::{
-        TableColumns, TableFade, TableLook, TableWidth, sync_table_knobs,
-    };
+/// Decodes the 5 `Tables` knobs once for both [`sync_tables`] and deferred row-build snapshots.
+pub(crate) fn decode_tables(
+    k: &Knobs,
+) -> (
+    opencode_ui::readability::TableLook,
+    opencode_ui::readability::TableWidth,
+    bool,
+    opencode_ui::readability::TableFade,
+    opencode_ui::readability::TableColumns,
+) {
+    use opencode_ui::readability::{TableColumns, TableFade, TableLook, TableWidth};
     let look = match k.get(&TABLE_SURFACE).round() as usize {
         0 => TableLook::Flat,
         2 => TableLook::TonalTray,
@@ -238,42 +247,33 @@ pub fn sync_tables(k: &Knobs) {
         _ => TableLook::ConsoleV2,
     };
     let columns = match k.get(&TABLE_COLUMNS).round() as usize {
+        0 => TableColumns::Proportional,
         1 => TableColumns::WidestFirst,
-        _ => TableColumns::Proportional,
+        _ => TableColumns::Optimal,
     };
     let width = match k.get(&TABLE_WIDTH).round() as usize {
+        0 => TableWidth::Column,
         1 => TableWidth::BleedRight,
         2 => TableWidth::BleedSymmetric,
-        _ => TableWidth::Column,
+        _ => TableWidth::Auto,
     };
     let hug = k.get(&TABLE_HUG) > 0.5;
     let fade = match k.get(&TABLE_FADE).round() as usize {
         0 => TableFade::Pt16,
-        1 => TableFade::Pt36,
+        1 => TableFade::Pt24,
+        2 => TableFade::Pt36,
         _ => TableFade::Pt56,
     };
-    sync_table_knobs(look, width, hug, fade, columns);
-    opencode_ui::readability::set_user_markdown(k.get(&USER_MARKDOWN) > 0.5);
+    (look, width, hug, fade, columns)
 }
 
-/// Composer chrome (`rune-chrome-live`): the model button's provider glyph and how it names the
-/// model. Both defaults are `dev`'s look.
-/// The provider's glyph before the model's name: none, bare, or in a 20 pt whisper box.
-pub const PROVIDER_ICON: Knob = Knob::choice("Provider icon", &["None", "Bare", "Whisper"], 0)
-    .about("Provider glyph before the model name")
-    .hints(&[
-        "No glyph, as today",
-        "The glyph alone, muted",
-        "Quiet squircle box",
-    ]);
-/// How the model button names the model.
-pub const MODEL_PATH: Knob = Knob::choice("Model path", &["Provider / model", "Model only"], 0)
-    .about("How the model button names it")
-    .hints(&[
-        "Provider, slash, model, as today",
-        "The model's name alone",
-    ]);
-pub const CHROME: Group = Group::new("Composer chrome", "composer-dock", &[PROVIDER_ICON, MODEL_PATH]).under("Experimental");
+/// Pushes the 5 `Tables` knobs into [`opencode_ui::readability`] for this frame's Markdown builds
+/// and row memo stamps.
+pub fn sync_tables(k: &Knobs) {
+    let (look, width, hug, fade, columns) = decode_tables(k);
+    opencode_ui::readability::sync_table_knobs(look, width, hug, fade, columns);
+    opencode_ui::readability::set_user_markdown(k.get(&USER_MARKDOWN) > 0.5);
+}
 
 /// The Working row's sweep (`working.rs`): a wide soft band at a steady speed.
 /// Seconds per pass in "Fixed period".

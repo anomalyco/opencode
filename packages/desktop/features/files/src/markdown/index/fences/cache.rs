@@ -1,13 +1,18 @@
 //! Per-document incremental `SyntaxSession` cache and phase machine for split fenced code blocks.
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+#[cfg(target_arch = "wasm32")]
+use std::mem::replace;
 use std::mem::size_of;
 use std::rc::Rc;
 
 use rune::{ColorSpan, Span};
 use rune_kit::syntax::{Highlight, Paint, StepBudget, Syntax, SyntaxSession, SyntaxTheme};
+use rustc_hash::FxHashMap;
 
 use super::FENCE_BAND_LINES;
+#[cfg(target_arch = "wasm32")]
+use crate::markdown::split_bridge;
 
 /// Per-document hard bounds for [`FenceSyntaxCache`] (`<= 16` entries and `<= 1 MiB` total
 /// including `SyntaxSession` memory; any single fence exceeding `MAX_FENCE_CACHE_BYTES`
@@ -164,19 +169,138 @@ pub(super) enum BandSpans {
 /// Per-document incremental [`SyntaxSession`] cache for split fenced code blocks, stored on
 /// [`super::super::super::cache::VirtualSlot`], cleared on `rest_trim_cache` / eviction, and
 /// accounted in `tls_estimated_bytes()`.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
-pub(in crate::markdown) struct FenceSyntaxCache {
-    entries: HashMap<u16, FenceSlot>,
+pub(in crate::markdown) struct FenceSyntaxCache(FenceSyntaxCacheInner);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl FenceSyntaxCache {
+    #[inline] pub(in crate::markdown) fn is_empty(&self) -> bool { self.0.is_empty() }
+    pub(in crate::markdown) fn clear(&mut self) { self.0.clear(); }
+    pub(in crate::markdown) fn export_bytes(&self) -> usize { self.0.export_bytes() }
+    pub(in crate::markdown) fn budget_bytes(&self) -> usize { self.0.budget_bytes() }
+    pub(in crate::markdown) fn band_state(&self, fence_idx: u16, ordinal: u32) -> (u8, u64) { self.0.band_state(fence_idx, ordinal) }
+    pub(in crate::markdown) fn has_pending(&self) -> bool { self.0.has_pending() }
+    pub(in crate::markdown) fn step_pending(&mut self) -> (bool, bool) { self.0.step_pending() }
+}
+
+/// Per-document opaque handle (`0` when empty) to a [`FenceSyntaxCacheInner`] owned by
+/// `workspace_markdown_tall` on `wasm32` so `SyntaxSession` maps and drop glue stay out of
+/// `workspace_markdown`.
+#[cfg(target_arch = "wasm32")]
+#[derive(Default)]
+pub(in crate::markdown) struct FenceSyntaxCache(u64);
+
+#[cfg(target_arch = "wasm32")]
+impl FenceSyntaxCache {
+    #[inline] pub(in crate::markdown) fn is_empty(&self) -> bool { self.0 == 0 || split_bridge::fence_cache_is_empty(self.0) }
+    #[inline] pub(in crate::markdown) fn clear(&mut self) { let id = replace(&mut self.0, 0); if id != 0 { split_bridge::drop_fence_cache(id); } }
+    #[inline] pub(in crate::markdown) fn export_bytes(&self) -> usize { if self.0 == 0 { size_of::<Self>() } else { split_bridge::fence_cache_bytes(self.0, false) } }
+    #[inline] pub(in crate::markdown) fn budget_bytes(&self) -> usize { if self.0 == 0 { size_of::<Self>() } else { split_bridge::fence_cache_bytes(self.0, true) } }
+    #[inline] pub(in crate::markdown) fn band_state(&self, fence_idx: u16, ordinal: u32) -> (u8, u64) { if self.0 == 0 { (0, 0) } else { split_bridge::fence_cache_band_state(self.0, fence_idx, ordinal) } }
+    #[inline] pub(in crate::markdown) fn has_pending(&self) -> bool { self.0 != 0 && split_bridge::fence_cache_has_pending(self.0) }
+    #[inline] pub(in crate::markdown) fn step_pending(&mut self) -> (bool, bool) { if self.0 == 0 { (false, false) } else { split_bridge::fence_cache_step_pending(self.0) } }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for FenceSyntaxCache {
+    fn drop(&mut self) { self.clear(); }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn band_spans_in(
+    cache: &RefCell<FenceSyntaxCache>,
+    fence_idx: u16, lang: &str, full_code: &str, band_code: &str, first_line: usize, theme: &SyntaxTheme,
+) -> (BandSpans, bool, bool) {
+    #[cfg(target_arch = "wasm32")]
+    { tall_store::band_spans(cache, fence_idx, lang, full_code, band_code, first_line, theme) }
+    #[cfg(not(target_arch = "wasm32"))]
+    { cache.borrow_mut().0.band_spans(fence_idx, lang, full_code, band_code, first_line, theme) }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(in crate::markdown) mod tall_store {
+    use std::cell::{Cell, RefCell};
+    use std::mem::size_of;
+
+    use rune_kit::syntax::SyntaxTheme;
+
+    use super::{BandSpans, FenceSyntaxCache, FenceSyntaxCacheInner};
+
+    thread_local! {
+        static NEXT_ID: Cell<u64> = const { Cell::new(0) };
+        static CACHES: RefCell<Vec<(u64, FenceSyntaxCacheInner)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn read<R>(id: u64, fallback: R, f: impl FnOnce(&FenceSyntaxCacheInner) -> R) -> R {
+        CACHES
+            .try_with(|c| c.try_borrow().ok().and_then(|l| l.iter().find(|(k, _)| *k == id).map(|(_, v)| f(v))))
+            .ok().flatten().unwrap_or(fallback)
+    }
+
+    #[inline(never)] pub(in crate::markdown) fn is_empty(id: u64) -> bool { read(id, true, FenceSyntaxCacheInner::is_empty) }
+    #[inline(never)] pub(in crate::markdown) fn bytes(id: u64, sessions: bool) -> usize {
+        read(id, size_of::<FenceSyntaxCache>(), |v| if sessions { v.budget_bytes() } else { v.export_bytes() })
+    }
+    #[inline(never)] pub(in crate::markdown) fn band_state(id: u64, fi: u16, ord: u32) -> (u8, u64) { read(id, (0, 0), |v| v.band_state(fi, ord)) }
+    #[inline(never)] pub(in crate::markdown) fn has_pending(id: u64) -> bool { read(id, false, FenceSyntaxCacheInner::has_pending) }
+
+    #[inline(never)]
+    pub(in crate::markdown) fn step_pending(id: u64) -> (bool, bool) {
+        CACHES
+            .try_with(|c| c.try_borrow_mut().ok().and_then(|mut l| l.iter_mut().find(|(k, _)| *k == id).map(|(_, v)| v.step_pending())))
+            .ok().flatten().unwrap_or((false, false))
+    }
+
+    #[inline(never)]
+    pub(in crate::markdown) fn drop_cache(id: u64) {
+        let _ok = CACHES.try_with(|c| {
+            if let Ok(mut list) = c.try_borrow_mut()
+                && let Some(pos) = list.iter().position(|(k, _)| *k == id)
+            {
+                let _removed = list.swap_remove(pos);
+            }
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn band_spans(
+        cache: &RefCell<FenceSyntaxCache>,
+        fence_idx: u16, lang: &str, full_code: &str, band_code: &str, first_line: usize, theme: &SyntaxTheme,
+    ) -> (BandSpans, bool, bool) {
+        let existing = cache.borrow().0;
+        let (assigned, out) = CACHES.with(|c| {
+            let mut list = c.borrow_mut();
+            if existing != 0 && let Some(entry) = list.iter_mut().find(|(k, _)| *k == existing) {
+                return (None, entry.1.band_spans(fence_idx, lang, full_code, band_code, first_line, theme));
+            }
+            let mut inner = FenceSyntaxCacheInner::default();
+            let out = inner.band_spans(fence_idx, lang, full_code, band_code, first_line, theme);
+            let mut id = NEXT_ID.get().wrapping_add(1);
+            while id == 0 || list.iter().any(|(k, _)| *k == id) { id = id.wrapping_add(1); }
+            NEXT_ID.set(id);
+            list.push((id, inner));
+            (Some(id), out)
+        });
+        if let Some(id) = assigned { cache.borrow_mut().0 = id; }
+        out
+    }
+}
+
+#[derive(Default)]
+struct FenceSyntaxCacheInner {
+    entries: FxHashMap<u16, FenceSlot>,
     tick: u64,
 }
 
-impl FenceSyntaxCache {
+impl FenceSyntaxCacheInner {
     #[inline]
-    pub(in crate::markdown) fn is_empty(&self) -> bool {
+    fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    pub(in crate::markdown) fn clear(&mut self) {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn clear(&mut self) {
         self.entries.clear();
         self.entries.shrink_to_fit();
     }
@@ -189,7 +313,7 @@ impl FenceSyntaxCache {
     /// Disjoint wrapper/table bytes reported under `app.files.markdown` (excludes
     /// `SyntaxSession::memory_bytes()` because Rune already attributes active `SyntaxSession`
     /// allocations under `rune.kit.syntax`).
-    pub(in crate::markdown) fn export_bytes(&self) -> usize {
+    fn export_bytes(&self) -> usize {
         let map_b = self
             .entries
             .capacity()
@@ -199,7 +323,7 @@ impl FenceSyntaxCache {
 
     /// Full bytes (wrapper table + `SyntaxSession` memory) used for internal LRU eviction against
     /// [`MAX_FENCE_CACHE_BYTES`] and `MD_VIRTUAL_CACHE`'s internal `2 MiB` eviction budget.
-    pub(in crate::markdown) fn budget_bytes(&self) -> usize {
+    fn budget_bytes(&self) -> usize {
         let sess_b = self
             .entries
             .values()
@@ -211,7 +335,7 @@ impl FenceSyntaxCache {
     /// stays `(0, 0)` for bands that settle synchronously on Frame 1, flips to `(1, gen)` while a
     /// deep-jumped band is pending, transitions to `(2, gen + 1)` once background stepping settles
     /// it, and uses `(3, 0)` for `Oversized` fences that fell back to plain text.
-    pub(in crate::markdown) fn band_state(&self, fence_idx: u16, ordinal: u32) -> (u8, u64) {
+    fn band_state(&self, fence_idx: u16, ordinal: u32) -> (u8, u64) {
         let Some(slot) = self.entries.get(&fence_idx) else {
             return (0, 0);
         };
@@ -234,7 +358,7 @@ impl FenceSyntaxCache {
         }
     }
 
-    pub(in crate::markdown) fn has_pending(&self) -> bool {
+    fn has_pending(&self) -> bool {
         self.entries.values().any(
             |slot| matches!(slot, FenceSlot::Active(e) if !matches!(e.phase, FencePhase::Done)),
         )
@@ -242,7 +366,7 @@ impl FenceSyntaxCache {
 
     /// Advances pending split-fence `SyntaxSession`s in two priority passes: viewport settlement
     /// first, then background `DrainingToFreeze` under one shared aggregate per-poll budget.
-    pub(in crate::markdown) fn step_pending(&mut self) -> (bool, bool) {
+    fn step_pending(&mut self) -> (bool, bool) {
         let (mut settled_any, mut ran_viewport, mut ran_any) = (false, false, false);
         for slot in self.entries.values_mut() {
             let FenceSlot::Active(entry) = slot else {
@@ -385,7 +509,7 @@ impl FenceSyntaxCache {
         demoted
     }
 
-    pub(super) fn band_spans(
+    fn band_spans(
         &mut self,
         fence_idx: u16,
         lang: &str,

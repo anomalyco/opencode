@@ -338,9 +338,26 @@ impl Snapshot {
         let rows_to_write = with_cache(|map| {
             let entry = map.entry(self.server.clone()).or_default();
             let mut reused_kept: Vec<String> = reused.into_iter().filter(|k| entry.rows.contains_key(k)).collect();
-            for k in preserved {
-                if !reused_kept.contains(&k) {
-                    reused_kept.push(k);
+            if !preserved.is_empty() {
+                let total = reused_kept.len() + preserved.len();
+                if total <= 16 {
+                    for k in preserved {
+                        if !reused_kept.contains(&k) {
+                            reused_kept.push(k);
+                        }
+                    }
+                } else {
+                    let keep: Vec<bool> = {
+                        let mut seen = FxHashSet::with_capacity_and_hasher(total, Default::default());
+                        seen.extend(reused_kept.iter().map(String::as_str));
+                        preserved.iter().map(|k| seen.insert(k.as_str())).collect()
+                    };
+                    reused_kept.extend(
+                        preserved
+                            .into_iter()
+                            .zip(keep)
+                            .filter_map(|(k, include)| include.then_some(k)),
+                    );
                 }
             }
             // Borrowed keys: `kept` is done before `reused_kept` and `updated` are consumed below.

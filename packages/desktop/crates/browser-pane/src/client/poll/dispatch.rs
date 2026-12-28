@@ -90,6 +90,9 @@ impl BrowserHost {
                         },
                     );
                 }
+                if !self.tabs.is_empty() {
+                    self.bump_tabs_seq();
+                }
                 rune::marks::mark("browser.engine.ready");
                 // Before any page loads, so the first draws in the app's scheme.
                 match self.color_scheme.load(std::sync::atomic::Ordering::Relaxed) {
@@ -168,6 +171,9 @@ impl BrowserHost {
                     t.fail_refusal(reason);
                     changed = true;
                 }
+                if changed {
+                    self.bump_tabs_seq();
+                }
                 self.sync_has_tabs();
             }
             EngineMsg::ControlledPermissionRefused { tab_id, url } => {
@@ -180,6 +186,9 @@ impl BrowserHost {
                         );
                     }
                     changed = true;
+                }
+                if changed {
+                    self.bump_tabs_seq();
                 }
             }
             EngineMsg::TabList { tabs } => {
@@ -215,6 +224,7 @@ impl BrowserHost {
                 self.clear_tab_ime(tab_id);
                 let fatal_close = if let Some(pos) = self.tabs.iter().position(|t| t.id == tab_id) {
                     let removed = self.tabs.remove(pos);
+                    self.bump_tabs_seq();
                     super::super::release_claimed_tab_id(tab_id);
                     removed.surface.clear();
                     self.surfaces.lock().unwrap_or_else(PoisonError::into_inner).remove(&tab_id);
@@ -234,8 +244,15 @@ impl BrowserHost {
                 self.closed_tabs.push_back((tab_id, fatal_close));
             }
             EngineMsg::InspectState { tab_id, active, picked } => {
-                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                let mut tab_changed = false;
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id)
+                    && t.inspecting != active
+                {
                     t.inspecting = active;
+                    tab_changed = true;
+                }
+                if tab_changed {
+                    self.bump_tabs_seq();
                 }
                 if let Some(el) = picked {
                     self.picked.push_back(el);
@@ -278,6 +295,9 @@ impl BrowserHost {
                     }
                     changed = true;
                 }
+                if changed {
+                    self.bump_tabs_seq();
+                }
             }
             EngineMsg::DownloadSaveRequest { tab_id, id, name, mime, executable } => {
                 let known = self.tabs.iter().any(|t| t.id == tab_id);
@@ -312,6 +332,9 @@ impl BrowserHost {
                         total: count,
                         final_update,
                     });
+                }
+                if changed {
+                    self.bump_tabs_seq();
                 }
             }
             EngineMsg::ContextMenu { tab_id, menu } => { self.push_context_menu(tab_id, menu); changed = true; }
@@ -384,6 +407,9 @@ impl BrowserHost {
                     t.refusal = Some("browser.preview.restricted".into());
                     t.rejected = t.rejected.saturating_add(1);
                     changed = true;
+                }
+                if changed {
+                    self.bump_tabs_seq();
                 }
             }
             EngineMsg::ExtensionWakeTab { tab_id, focus, url, reload } => {

@@ -1,10 +1,7 @@
 //! Shared composer suggestion popover chrome built over `opencode_ui::popover` for the `/`
 //! commands list and Shift+↑ history list.
 
-use opencode_ui::popover::{
-    ComposerPopupRow, ComposerPopupSpec, ComposerPopupStyle, ComposerRowTrail, composer_popup, composer_search_row,
-    composer_search_shell,
-};
+use opencode_ui::popover::{composer_search_row, composer_search_shell};
 use rune::{El, TextEdit, Tx};
 use session_view::palette::Pal;
 
@@ -31,68 +28,10 @@ pub fn suggest_search<H: SuggestionsHost + 'static>(
     )
 }
 
-/// One composer suggestion popover's keys and wording.
-pub struct PopoverSpec {
-    /// The popover's key; its list and scroll are `<key>-list` and `<key>-scroll`.
-    pub key: &'static str,
-    pub label: &'static str,
-    pub empty: &'static str,
-    pub width: f32,
-    /// The timeline's height above the composer, which the popover leaves some of in view;
-    /// none where there is no timeline (a new session).
-    pub boundary: Option<f32>,
-    /// The commands menu's own search field, over its rows and scrolling with them.
-    pub search: Option<El>,
-}
-
-/// One option row in [`popup`].
-pub struct PopoverRow {
-    /// What the suggestion machine knows the row by.
-    pub id: String,
-    pub key: String,
-    pub label: String,
-    pub lead: Option<El>,
-    pub description: String,
-    /// Keycap chips drawn at the row's end for slash commands.
-    pub keycaps: Vec<String>,
-}
-
-/// The popover over the composer, 8 points up and as wide (`editor.tsx:1281-1289`): rows of an
-/// optional lead, a label and a muted description (`:1378-1404`). It appears and goes at once,
-/// and so does its highlight.
-pub fn popup<H: SuggestionsHost + 'static>(p: &Pal, spec: PopoverSpec, rows: Vec<PopoverRow>, active: Option<&str>) -> El {
-    let spec = ComposerPopupSpec {
-        key: spec.key,
-        label: spec.label,
-        empty: spec.empty,
-        width: spec.width,
-        boundary: spec.boundary,
-        search: spec.search,
-        section: None,
-        style: ComposerPopupStyle::ListSurface,
-    };
-    let rows = rows
-        .into_iter()
-        .map(|r| ComposerPopupRow {
-            id: r.id,
-            key: r.key,
-            label: r.label,
-            lead: r.lead,
-            description: r.description,
-            trail: ComposerRowTrail::Keycaps(r.keycaps),
-        })
-        .collect();
-    composer_popup::<H>(
-        p,
-        spec,
-        rows,
-        active,
-        |s, id, tx| super::suggest_pointed(s, id, tx),
-        |s, id, tx| {
-            if s.auto_focus_composer(tx) {
-                s.composer_mut().focused = true;
-            }
-            super::suggest_pick(s, id, tx);
-        },
-    )
+/// Picks a composer suggestion row, focusing the composer first when auto-focus applies.
+pub(crate) fn pick_suggestion(host: &mut dyn SuggestionsHost, id: &str, tx: &mut Tx) {
+    if host.auto_focus_composer(tx) {
+        host.composer_mut().focused = true;
+    }
+    super::suggest_pick(host, id, tx);
 }

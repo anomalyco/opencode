@@ -225,7 +225,7 @@ fn home_on(width: u16, config: Value, mut routes: Vec<MemoryRoute>) -> (Harness,
 #[test]
 fn a_claim_reads_its_width_the_theme_and_the_keymap() {
     let (h, _memory, _root) = home(100, json!({}));
-    let screen = h.wait_for("p0b w100 opencode [] ctrl+p true  0 d: x:-");
+    let screen = h.wait_for("p0b w100 opencode [] ctrl+p,ctrl+shift+p,super+k true  0 d: x:-");
     let row = screen.lines().position(|line| line.contains("p0b w100")).unwrap();
     let column = screen.lines().nth(row).unwrap().find("p0b").unwrap();
     let link = opencode_tui::features::links::link_at(h.app.app(), column as u16, row as u16);

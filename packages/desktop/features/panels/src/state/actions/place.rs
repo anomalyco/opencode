@@ -10,7 +10,7 @@ use crate::state::{CloseTabGuardEvent, Visibility, WidthHoldEvent, all_panels, r
 use crate::tabs::{open_session_tab, place_session_tabs, preview_session_tab, session_tab_pane, split_panel_key};
 use crate::SessionPane;
 
-use super::{focus_panel_tab, prune_chosen_new_tab, set_side_open, view_session};
+use super::{focus_panel_tab, prune_chosen_new_tab, set_side_open, view_session, with_session_mut};
 
 enum PlaceMode {
     Open { target: Option<SessionPane>, preview: bool, first: bool },
@@ -20,6 +20,7 @@ enum PlaceMode {
 /// Resolves `session_id`'s root strip, ensures the plugin is loaded, places `key` per `mode`,
 /// reveals and wakes its pane, notifies its provider, and updates the narrow-screen view.
 fn activate_placed_tab(host: &mut dyn PanelsHost, session_id: &str, key: &str, mode: PlaceMode) {
+    if !host.side_tab_on_active_server(key) { return; }
     // A child session's tabs are its root's (`PanelsHost::panel_root`).
     let strip = host.panel_root(session_id).to_owned();
     let session_id = strip.as_str();
@@ -57,27 +58,31 @@ fn activate_placed_tab(host: &mut dyn PanelsHost, session_id: &str, key: &str, m
                 .filter(|r| r.session_id == session_id)
                 .map(|r| r.entries.iter().filter(|e| e.tab.transient).map(|e| e.key.clone()).collect())
                 .unwrap_or_default();
-            let st = host.side_mut().sessions.entry(session_id.to_owned()).or_default();
-            st.tab_state = if preview {
-                preview_session_tab(&st.tab_state, key, &transient_launchers, pane_choice)
-            } else {
-                open_session_tab(&st.tab_state, key, &transient_launchers, first, pane_choice)
-            };
-            (true, pre_woken, session_tab_pane(&st.tab_state.tabs, key))
+            let actual_pane = with_session_mut(host.side_mut(), session_id, |st| {
+                st.tab_state = if preview {
+                    preview_session_tab(&st.tab_state, key, &transient_launchers, pane_choice)
+                } else {
+                    open_session_tab(&st.tab_state, key, &transient_launchers, first, pane_choice)
+                };
+                session_tab_pane(&st.tab_state.tabs, key)
+            });
+            (true, pre_woken, actual_pane)
         }
         PlaceMode::Show { target } => {
             let fallback = panel.map(|p| p.home_pane(host));
             let prefix = plugin.map(|pl| format!("{pl}:")).unwrap_or_default();
-            let st = host.side_mut().sessions.entry(session_id.to_owned()).or_default();
-            let sibling = st.tab_state.tabs.all.iter().any(|k| k.starts_with(&prefix));
-            let mut next = st.tab_state.tabs.clone();
-            if !next.all.iter().any(|k| k == key) {
-                next.all.push(key.to_owned());
-            }
-            next.active = Some(key.to_owned());
-            let target = target.or(if sibling { None } else { fallback });
-            st.tab_state.tabs = place_session_tabs(&st.tab_state.tabs, next, target);
-            (false, None, session_tab_pane(&st.tab_state.tabs, key))
+            let actual_pane = with_session_mut(host.side_mut(), session_id, |st| {
+                let sibling = st.tab_state.tabs.all.iter().any(|k| k.starts_with(&prefix));
+                let mut next = st.tab_state.tabs.clone();
+                if !next.all.iter().any(|k| k == key) {
+                    next.all.push(key.to_owned());
+                }
+                next.active = Some(key.to_owned());
+                let target = target.or(if sibling { None } else { fallback });
+                st.tab_state.tabs = place_session_tabs(&st.tab_state.tabs, next, target);
+                session_tab_pane(&st.tab_state.tabs, key)
+            });
+            (false, None, actual_pane)
         }
     };
 
@@ -85,7 +90,7 @@ fn activate_placed_tab(host: &mut dyn PanelsHost, session_id: &str, key: &str, m
         let side = host.side_mut();
         let mut revealed = None;
         if actual_pane == SessionPane::Bottom {
-            side.sessions.entry(session_id.to_owned()).or_default().bottom_open = true;
+            with_session_mut(side, session_id, |st| st.bottom_open = true);
             if !was.1 {
                 revealed = Some(true);
             }
@@ -149,6 +154,7 @@ pub fn open_side_tab(
     first: bool,
     tx: &mut Tx,
 ) {
+    if !host.side_tab_on_active_server(key) { return; }
     let Some(sid) = host.active_session_id().map(str::to_owned) else { return };
     open_side_tab_for_session(host, &sid, key, target_pane, preview, first);
     host.on_side_visibility_changed(tx);

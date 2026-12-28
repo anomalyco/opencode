@@ -467,7 +467,7 @@ fn read_messages(
                     if trimmed.is_empty() {
                         continue;
                     }
-                    let Ok(msg) = serde_json::from_str::<HostMsg>(trimmed) else { continue };
+                    let Ok(msg) = HostMsg::from_json_str(trimmed) else { continue };
                     (msg, at)
                 };
                 let fds = if matches!(msg, HostMsg::CpuShmGrant { .. }) {
@@ -525,7 +525,7 @@ fn read_messages(
                 if line.trim().is_empty() {
                     continue;
                 }
-                let Ok(msg) = serde_json::from_str::<HostMsg>(line) else { continue };
+                let Ok(msg) = HostMsg::from_json_str(line) else { continue };
                 if !dispatch_host_msg(id, msg, &events, &previews) {
                     return;
                 }

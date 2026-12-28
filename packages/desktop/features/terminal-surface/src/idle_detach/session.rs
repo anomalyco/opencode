@@ -319,6 +319,14 @@ impl TabSession {
         }
     }
 
+    /// Whether an attached session ended with a retryable transport failure.
+    pub fn is_retryable_failure(&self) -> bool {
+        match self {
+            Self::Attached(s) => s.is_retryable_failure(),
+            Self::Detached(_) => false,
+        }
+    }
+
     pub fn revealed(&self) -> bool {
         match self {
             Self::Attached(s) => s.revealed(),
@@ -435,9 +443,9 @@ impl TabSession {
         }
     }
 
-    pub fn clear_scrollback(&self) {
+    pub fn clear_screen(&self) {
         if let Self::Attached(s) = self {
-            s.clear_scrollback();
+            s.clear_screen();
         }
     }
 

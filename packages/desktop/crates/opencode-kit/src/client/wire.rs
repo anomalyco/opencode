@@ -10,10 +10,10 @@ use serde_json::Value;
 
 pub use stream_events::{
     DeltaKind, EventLocation, PartLifecycleKind, PreparedToolEvent, StreamDelta,
-    StreamPartLifecycle, StreamStep, StreamUsageUpdated,
+    StreamPartLifecycle, StreamStep, StreamUsageUpdated, ToolEventKind,
 };
 use super::Prompt;
-use crate::model::{self, Delivery, EnvSecretScope, Message, ModelRef, Pending, SessionInfo};
+use crate::model::{self, Delivery, Message, ModelRef, Pending, SessionInfo};
 use crate::wire_error::WireError;
 
 /// Outcome of `GET /api/experimental/flag` (`packages/client/src/solid/data.ts:244-252`).
@@ -23,7 +23,9 @@ pub enum FlagsOutcome {
     Loaded { canonical: Option<String>, flags: std::collections::BTreeMap<String, bool> },
     /// Older server answered 404/405/501 without `LocationNotFoundError`: every flag is off.
     Unsupported,
-    /// Transient transport/5xx/malformed/location error: caller should retry rather than cache empty.
+    /// Directory is absent on the server (404 `LocationNotFoundError`): park without backoff polling.
+    LocationNotFound,
+    /// Transient transport/5xx/malformed error: caller should retry rather than cache empty.
     Failed,
 }
 
@@ -41,8 +43,6 @@ pub enum Incoming {
     InterruptAcknowledged { session: String, attempt: u32, interrupted: bool },
     WorktreeCreated { project: String },
     RequestReplied(String),
-    /// Outcome of saving an environment secret and replying to its `env-secret` form.
-    SecretFormSettled { form: String, name: String, error: Option<WireError> },
     PromptAccepted { session: String, id: String },
     /// Every direct subagent session of `parent` (the reply to `Request::Children`).
     Children { parent: String, sessions: Vec<SessionInfo> },
@@ -56,15 +56,16 @@ pub enum Incoming {
     PartLifecycle(StreamPartLifecycle),
     /// Zero-DOM `session.usage.updated` SSE fast path.
     UsageUpdated(StreamUsageUpdated),
-    /// Zero-DOM `session.tool.progress` SSE fast path carrying raw JSON `metadata` in one
-    /// contiguous `Arc<str>` alongside its event-owned pre-scanned `PreparedToolProgress`
+    /// Zero-DOM `session.tool.progress` SSE fast path carrying optional raw JSON `metadata` in one
+    /// contiguous `Arc<str>` (omitted when no consumer requests raw metadata and the tool name was
+    /// known for `prepared`) alongside its event-owned pre-scanned `PreparedToolProgress`
     /// (coalesced and dropped together with zero global cache retention).
     ToolProgress {
         session_id: String,
         assistant_message_id: String,
         id: String,
         location: Option<EventLocation>,
-        raw_metadata: Arc<str>,
+        raw_metadata: Option<Arc<str>>,
         prepared: Option<Arc<model::PreparedToolProgress>>,
     },
     /// Worker-prepared `session.tool.called` / `session.tool.success` / `session.tool.failed`
@@ -97,8 +98,8 @@ pub enum Incoming {
         permissions: Result<Vec<Pending>, WireError>,
         forms: Result<Vec<Pending>, WireError>,
     },
-    /// A session this app just created (its first prompt is already sent).
-    Created(SessionInfo),
+    /// A session this app just created, paired with its initiating prompt id on `Write::Start`.
+    Created(SessionInfo, Option<String>),
     /// The event stream is back after a drop: anything may have changed in the gap.
     Reconnected,
     /// The event stream opened for the first time (`server.connected`): the server is alive for as
@@ -108,11 +109,11 @@ pub enum Incoming {
     Active { ids: Vec<String>, epoch: u64 },
     /// `Request::Active` failed; the app keeps its unsettled-turn fallback and retries with backoff.
     ActiveFailed(WireError),
-    /// The server's project list (`/api/project`).
-    Projects(Vec<model::Project>),
+    /// The server's project list (`/api/project`), carrying the request's dispatch generation.
+    Projects { projects: Vec<model::Project>, epoch: u64 },
     /// The folder the server was started in, its default location (the reply to
-    /// `Request::DefaultDirectory`).
-    DefaultDirectory(String),
+    /// `Request::DefaultDirectory`, carrying its request sequence number).
+    DefaultDirectory(u64, String),
     /// Resolved UI feature flags for `directory` (the reply to `Request::Flags`).
     /// `req` is the id the request carried.
     Flags { directory: Option<String>, req: u64, outcome: FlagsOutcome },
@@ -146,11 +147,13 @@ impl Incoming {
                 raw_metadata,
                 prepared,
             } => {
-                let meta = if seen.insert(Arc::as_ptr(raw_metadata).cast::<()>() as usize) {
-                    raw_metadata.len()
-                } else {
-                    0
-                };
+                let meta = raw_metadata.as_ref().map_or(0, |r| {
+                    if seen.insert(Arc::as_ptr(r).cast::<()>() as usize) {
+                        r.len()
+                    } else {
+                        0
+                    }
+                });
                 let prep = prepared.as_ref().map_or(0, |p| {
                     if seen.insert(Arc::as_ptr(p) as usize) {
                         std::mem::size_of::<model::PreparedToolProgress>()
@@ -175,7 +178,7 @@ impl Incoming {
             Self::Event { ty, data } => {
                 ty.capacity().saturating_add(crate::json::value_heap_bytes_capped(data, 65_536))
             }
-            Self::Status(s) | Self::LookupMissing(s) | Self::RequestReplied(s) | Self::DefaultDirectory(s) => {
+            Self::Status(s) | Self::LookupMissing(s) | Self::RequestReplied(s) | Self::DefaultDirectory(_, s) => {
                 s.capacity()
             }
             Self::SessionWrite { data, .. } => crate::json::value_heap_bytes_capped(data, 65_536),
@@ -220,18 +223,16 @@ pub enum TicketKind {
     Inbox,
     /// `Write::View`, reporting a session viewed.
     View,
-    /// `Write::TakeBack`, after a Stop that came before the model answered.
-    TakeBack,
 }
 
 pub enum Request {
     Session(String),
     Sessions { epoch: u64 },
-    /// The server's project list (`/api/project`).
-    Projects,
+    /// The server's project list (`/api/project`), stamped with a monotonic generation.
+    Projects { epoch: u64 },
     /// The server's default location (`GET /api/location` with no directory), replied as
-    /// `Incoming::DefaultDirectory`; a failed read stays quiet.
-    DefaultDirectory,
+    /// `Incoming::DefaultDirectory` with the same sequence number (empty string on failure).
+    DefaultDirectory(u64),
     /// Resolved UI feature flags for `directory` (`GET /api/experimental/flag`,
     /// `packages/protocol/src/groups/flag.ts`), replied as `Incoming::Flags`.
     /// `req` identifies the request, so overlapping fetches for one directory stay apart.
@@ -265,18 +266,6 @@ pub enum Write {
     Permission { session: String, request: String, decision: String },
     Form { session: String, form: String, answer: Value, directory: Option<String> },
     CancelForm { session: String, form: String, directory: Option<String> },
-    /// Stores a write-only environment secret via `PUT /api/experimental/secret` and replies
-    /// `{ status: "saved", scope }` to the waiting `env-secret` form without ever putting the
-    /// secret value in the form reply or any event.
-    SaveSecretForm {
-        name: String,
-        value: String,
-        scope: EnvSecretScope,
-        project_id: Option<String>,
-        session: String,
-        form: String,
-        directory: Option<String>,
-    },
     /// Stop: interrupts the session's run, which goes on with the steers waiting
     /// (`Server::stop`). `Incoming::InterruptAcknowledged` follows.
     Interrupt(String),
@@ -294,6 +283,9 @@ pub enum Write {
     StartAs { session: String, directory: String, prompt: Prompt },
     /// Withdraws an undelivered prompt (`DELETE /api/session/:id/inbox/:item`).
     Cancel { session: String, item: String },
+    /// `Cancel` for a queued prompt the person removed: fails when the server had already
+    /// delivered it, since the cancel answers 204 either way (#56735).
+    Unqueue { session: String, item: String },
     /// Moves an undelivered prompt between the queue and steering (`PATCH …/inbox/:item`).
     Deliver { session: String, item: String, delivery: Delivery },
     /// Runs one shell command in the session's directory (`POST …/shell`).
@@ -331,9 +323,6 @@ pub enum Write {
     RevertClear(String),
     /// Commits a staged revert (`POST /api/session/:id/revert/commit`).
     RevertCommit(String),
-    /// Takes the unanswered prompt `message` back after a Stop, as Desktop's `revert.takeBack`
-    /// does: waits for the run to settle, stages the revert without its files, commits it.
-    TakeBack { session: String, message: String },
     /// Sends `prompt` while `session` has a staged revert, committing the revert after the agent
     /// switch and before the model switch and admission, as Desktop's `composer/submit.ts` does.
     SendFromRevert { session: String, prompt: Prompt },
@@ -375,8 +364,7 @@ impl Write {
             | Self::Background { session, .. }
             | Self::Permission { session, .. }
             | Self::Form { session, .. }
-            | Self::CancelForm { session, .. }
-            | Self::SaveSecretForm { session, .. } => WriteLane::Control(session.clone()),
+            | Self::CancelForm { session, .. } => WriteLane::Control(session.clone()),
             Self::Tracked { write, .. } => write.lane(),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Gated { write, .. } => write.lane(),
@@ -388,15 +376,14 @@ impl Write {
         match self {
             Self::Prompt { session, .. } | Self::Permission { session, .. }
             | Self::Form { session, .. } | Self::CancelForm { session, .. }
-            | Self::SaveSecretForm { session, .. }
             | Self::Send { session, .. }
             | Self::StartAs { session, .. } | Self::Cancel { session, .. }
+            | Self::Unqueue { session, .. }
             | Self::Deliver { session, .. } | Self::Shell { session, .. }
             | Self::Rename { session, .. } | Self::View { session, .. }
             | Self::Metadata { session, .. } | Self::Background { session, .. }
             | Self::Compact { session, .. }
             | Self::RevertStage { session, .. } | Self::SendFromRevert { session, .. }
-            | Self::TakeBack { session, .. }
             | Self::Fork { session, .. } | Self::StartInNewWorktree { session, .. }
             | Self::Interrupt(session) | Self::Delete(session) | Self::Archive(session)
             | Self::Unarchive(session) | Self::RevertClear(session)

@@ -17,7 +17,18 @@ use crate::plugin_host::ui::prompt_dialog::{
 struct PopoverHost(Rc<str>);
 
 impl PopoverHost {
-    fn open_or_toggle(&self, s: spec::PopoverOpenSpec, toggle: bool) {
+    fn open_or_toggle(&self, s: spec::PopoverOpenSpec, toggle: bool) -> JsResult<()> {
+        let anchor_key = s.anchor_key.filter(|k| !k.is_empty());
+        let point = match (s.x, s.y) {
+            (Some(x), Some(y)) if x.is_finite() && y.is_finite() => Some([x as f32, y as f32]),
+            (Some(_), Some(_)) => {
+                return Err(rune_psychoscript::JsError::runtime("Popover.Open: x and y must be finite numbers"));
+            }
+            _ => None,
+        };
+        if anchor_key.is_none() && point.is_none() {
+            return Err(rune_psychoscript::JsError::runtime("Popover.Open requires anchorKey or both x and y"));
+        }
         let side = match s.side {
             Some(spec::Side::Top) => rune::Side::Top,
             Some(spec::Side::Left) => rune::Side::Left,
@@ -34,7 +45,9 @@ impl PopoverHost {
         });
         cx::ask(&self.0, Request::OpenPopover {
             id: s.id,
-            anchor: s.anchor_key,
+            anchor: anchor_key.unwrap_or_default(),
+            point,
+            offset: s.offset.filter(|o| o.is_finite()).unwrap_or(0.0) as f32,
             trigger: s.trigger_key,
             side,
             align,
@@ -42,18 +55,17 @@ impl PopoverHost {
             data,
             toggle,
         });
+        Ok(())
     }
 }
 
 impl svc_bindings::popover::Service for PopoverHost {
     fn open(&self, _ctx: &mut HostCtx<'_>, spec: spec::PopoverOpenSpec) -> JsResult<()> {
-        self.open_or_toggle(spec, false);
-        Ok(())
+        self.open_or_toggle(spec, false)
     }
 
     fn toggle(&self, _ctx: &mut HostCtx<'_>, spec: spec::PopoverOpenSpec) -> JsResult<()> {
-        self.open_or_toggle(spec, true);
-        Ok(())
+        self.open_or_toggle(spec, true)
     }
 
     fn close(&self, _ctx: &mut HostCtx<'_>) -> JsResult<()> {
@@ -178,7 +190,7 @@ impl svc_bindings::menu::Service for MenuHost {
     }
 }
 
-struct LayoutHost(Rc<str>);
+struct LayoutHost(Rc<str>, Option<std::sync::Arc<str>>);
 
 impl LayoutHost {
     fn ask(&self, req: Request) -> JsResult<()> {
@@ -257,6 +269,9 @@ impl svc_bindings::layout::Service for LayoutHost {
 
     fn stored_panels(&self, _ctx: &mut HostCtx<'_>, session_id: Option<String>) -> JsResult<Encoded<Vec<String>>> {
         with_app("Layout.StoredPanels", |app| {
+            if !super::origin_matches_app(self.1.as_deref(), app) {
+                return Ok(Vec::new().into());
+            }
             let sid = session_id.as_deref().or(app.active_session_id()).unwrap_or_default().to_owned();
             let root = app.panel_root(&sid);
             let list: Vec<String> = app
@@ -265,7 +280,15 @@ impl svc_bindings::layout::Service for LayoutHost {
                 .get(&crate::panels::SIDE)
                 .sessions
                 .get(root)
-                .map(|st| st.tab_state.tabs.all.clone())
+                .map(|st| {
+                    st.tab_state
+                        .tabs
+                        .all
+                        .iter()
+                        .filter(|k| app.side_tab_on_active_server(k))
+                        .cloned()
+                        .collect()
+                })
                 .unwrap_or_default();
             // Records the same dependency as before the read, moving `sid` instead of cloning it.
             cx::read(Dep::StoredPanels(sid));
@@ -299,19 +322,25 @@ impl svc_bindings::layout::Service for LayoutHost {
     }
 
     fn new_draft(&self, _ctx: &mut HostCtx<'_>, directory: String, prompt: Option<String>) -> JsResult<()> {
-        self.ask(Request::NewDraft { directory, prompt: prompt.unwrap_or_default() })
+        let prompt = prompt.unwrap_or_default();
+        if let Some(origin) = self.1.as_deref() {
+            return self.ask(Request::OpenDraft { server: Some(super::session_peer::origin_server_key(origin).as_str().to_owned()), directory, prompt });
+        }
+        self.ask(Request::NewDraft { directory, prompt })
     }
 
     fn open_draft(&self, _ctx: &mut HostCtx<'_>, spec: spec::DraftSpec) -> JsResult<()> {
-        self.ask(Request::OpenDraft {
-            server: spec.server_key,
-            directory: spec.directory,
-            prompt: spec.prompt.unwrap_or_default(),
-        })
+        let Some(target) = super::session_peer::scoped_server_key(self.1.as_deref(), spec.server_key.as_deref().filter(|s| !s.is_empty())) else {
+            return Err(super::JsError::runtime("Remote plugin cannot target another server"));
+        };
+        self.ask(Request::OpenDraft { server: target.map(|k| k.as_str().to_owned()), directory: spec.directory, prompt: spec.prompt.unwrap_or_default() })
     }
 
     fn open_project(&self, _ctx: &mut HostCtx<'_>, server_key: String, title: Option<String>) -> JsResult<()> {
-        self.ask(Request::OpenProject { server: server_key, title: title.unwrap_or_default() })
+        let Some(target) = super::session_peer::scoped_server_key(self.1.as_deref(), Some(server_key.as_str()).filter(|s| !s.is_empty())) else {
+            return Err(super::JsError::runtime("Remote plugin cannot target another server"));
+        };
+        self.ask(Request::OpenProject { server: target.map_or(server_key, |k| k.as_str().to_owned()), title: title.unwrap_or_default() })
     }
 
     fn narrow(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
@@ -380,10 +409,11 @@ impl svc_bindings::layout::Service for LayoutHost {
     }
 }
 
-struct LinksHost(Rc<str>);
+struct LinksHost(Rc<str>, Option<std::sync::Arc<str>>);
 
 impl svc_bindings::links::Service for LinksHost {
     fn open(&self, ctx: &mut HostCtx<'_>, link: spec::Link) -> JsResult<bool> {
+        super::require_active_server(self.1.as_deref(), "Links.Open")?;
         #[cfg(not(target_arch = "wasm32"))]
         let (tool_sid, in_flight) = super::super::commands::current_tool_scope(ctx);
         #[cfg(target_arch = "wasm32")]
@@ -397,7 +427,17 @@ impl svc_bindings::links::Service for LinksHost {
     }
 
     fn exists(&self, _ctx: &mut HostCtx<'_>, link: spec::Link) -> JsResult<bool> {
-        if browser_policy::is_raw_unc_href(&link.href) {
+        let origin = self.1.as_deref();
+        if let Some(handled) = cx::with_app(|app| {
+            super::origin_matches_app(origin, app)
+                .then(|| super::super::commands::link_handler_exists(app, &link.href))
+                .flatten()
+        })
+        .flatten()
+        {
+            return Ok(handled);
+        }
+        if !super::can_reveal_for_origin(origin) || browser_policy::is_raw_unc_href(&link.href) {
             return Ok(false);
         }
         let path = if browser_policy::is_file_scheme(&link.href) {
@@ -412,22 +452,94 @@ impl svc_bindings::links::Service for LinksHost {
     }
 }
 
+/// Non-destructive host navigation, picker, and session UI commands permitted without arguments
+/// from unprivileged (`User` / `Package`) plugins. IDs match registered `CommandEntry` and
+/// built-in plugin command IDs exactly.
+fn is_safe_public_command(id: &str) -> bool {
+    matches!(
+        id,
+        "session.new"
+            | "session.fork"
+            | "session.jumpToMessage"
+            | "message.previous"
+            | "message.next"
+            | "model"
+            | "variant"
+            | "agent"
+            | "agent-back"
+            | "focus"
+            | "commands"
+            | "sessions"
+            | "quick.open"
+            | "file.open"
+            | "settings"
+            | "settings.openWindow"
+            | "home"
+            | "back"
+            | "forward"
+            | "sidebar"
+            | "side"
+            | "find"
+            | "next-tab"
+            | "previous-tab"
+            | "next-unread"
+            | "previous-unread"
+            | "reopen-tab"
+            | "zoom-in"
+            | "zoom-out"
+            | "zoom-reset"
+            | "automations.open"
+            | "select-project"
+            | "session.location.select"
+            | "session.branch.choose"
+            | "review.open"
+            | "terminal.toggle"
+            | "file.browse"
+            | "details.toggle"
+            | "media.open"
+    )
+}
+
+/// Session-mutating host commands permitted without arguments from unprivileged
+/// (`User` / `Package`) plugins only when `Capability::ServerWrite` is granted.
+fn is_mutating_public_command(id: &str) -> bool {
+    matches!(id, "session.undo" | "session.redo" | "session.compact" | "prompt.stop")
+}
+
 struct CommandsHost(Rc<crate::plugin_host::plugin::Half>);
 
 impl svc_bindings::commands::Service for CommandsHost {
     fn run(&self, _ctx: &mut HostCtx<'_>, id: String, input: Option<String>) -> JsResult<bool> {
         if !opencode_plugin_runtime::capabilities::is_privileged_tier(self.0.tier) {
-            // Non-privileged plugins may only run their own contributed commands so they cannot
-            // escalate privileges through built-in plugins or kernel commands.
-            let own = self.0.contribs.borrow().commands.iter().any(|c| c.key == id);
-            if !own {
+            super::require_active_server(self.0.server.as_deref(), "Commands.Run")?;
+            let reserved = id.starts_with("server:") || id == "automations.open" || id == "session.export";
+            let declares_own = !reserved && self.0.contribs.borrow().commands.iter().any(|c| c.key == id);
+            let shadowed = declares_own && cx::with_app(|app| {
+                app.kernel.commands.get(&id).is_some()
+                    || app.plugins.listed().any(|(_, p)| {
+                        opencode_plugin_runtime::capabilities::is_privileged_tier(p.tier)
+                            && p.half.contribs.borrow().commands.iter().any(|c| c.key == id)
+                    })
+            })
+            .unwrap_or(true);
+            if declares_own && !shadowed {
+                cx::ask(&self.0.id, Request::RunCommand { id, input });
+                return Ok(true);
+            }
+            if input.is_some() {
                 return Err(super::JsError::runtime(format!(
-                    "Commands.Run: plugin {:?} may only run its own commands (denied {id:?})",
+                    "Commands.Run: plugin {:?} may not pass input to cross-plugin or host command {id:?}",
                     self.0.id
                 )));
             }
-            cx::ask(&self.0.id, Request::RunCommand { id, input });
-            return Ok(true);
+            if is_mutating_public_command(&id) {
+                self.0.require(spec::Capability::ServerWrite, "Commands.Run")?;
+            } else if !is_safe_public_command(&id) {
+                return Err(super::JsError::runtime(format!(
+                    "Commands.Run: plugin {:?} may only run its own commands, allowlisted non-destructive UI commands, or (with `server-write`) session-mutating commands without input (denied {id:?})",
+                    self.0.id
+                )));
+            }
         }
         let known = with_app("Commands.Run", |app| {
             let builtin = app.kernel.commands.iter_with_chords().any(|(c, _)| c.id == id);
@@ -445,33 +557,8 @@ impl svc_bindings::commands::Service for CommandsHost {
 
     fn keybind(&self, _ctx: &mut HostCtx<'_>, id: String) -> JsResult<Option<String>> {
         with_app("Commands.Keybind", |app| {
-            // A chord Settings bound it reads stroke by stroke ("Ctrl+K Ctrl+C", opencode#64395).
-            if let Some(strokes) = crate::keymap::sequence::first(&id) {
-                return Ok(Some(crate::keymap::sequence::label(&strokes)));
-            }
-            let chord = crate::keymap::overrides::command(&id)
-                .and_then(|k| k.chords().first().copied())
-                .or_else(|| {
-                    app.kernel.commands.iter_with_chords().find(|(c, _)| c.id == id).and_then(
-                        |(c, chord)| {
-                            if c.bind_id.and_then(crate::keymap::Bind::by_id).is_some() { None } else { chord }
-                        },
-                    )
-                })
-                .or_else(|| {
-                    app.plugins.listed().find_map(|(_, p)| {
-                        p.half
-                            .contribs
-                            .borrow()
-                            .commands
-                            .iter()
-                            .find(|c| c.key == id)
-                            .and_then(|c| c.spec.bind.as_deref())
-                            .and_then(|b| b.parse::<rune::Keybind>().ok())
-                            .and_then(|k| k.chords().first().copied())
-                    })
-                });
-            Ok(chord.map(crate::keymap::label))
+            let strokes = crate::keymap::active_command_strokes(app, &id);
+            Ok((!strokes.is_empty()).then(|| crate::keymap::sequence::label(&strokes)))
         })
     }
 }
@@ -488,8 +575,8 @@ pub(super) fn register_menu(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, p
     svc_bindings::menu::register(ctx, obj, half, Rc::new(MenuHost(plugin)))
 }
 
-pub(super) fn register_layout(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, plugin: Rc<str>) -> JsResult<()> {
-    svc_bindings::layout::register(ctx, obj, half, Rc::new(LayoutHost(plugin)))?;
+pub(super) fn register_layout(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, plugin: Rc<str>, server: Option<std::sync::Arc<str>>) -> JsResult<()> {
+    svc_bindings::layout::register(ctx, obj, half, Rc::new(LayoutHost(plugin, server)))?;
     // Handwritten opt-out (`rust: false`): `PanelSidebar.move` (`packages/plugin/src/gui/solid.ts`)
     // leniently delegates any string to `Side::parse`.
     method(ctx, obj, svc_bindings::layout::KEY_MOVE_PANEL_SIDEBAR.as_str(), |ctx, args| {
@@ -506,8 +593,8 @@ pub(super) fn register_layout(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half,
     Ok(())
 }
 
-pub(super) fn register_links(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, plugin: Rc<str>) -> JsResult<()> {
-    svc_bindings::links::register(ctx, obj, half, Rc::new(LinksHost(plugin)))
+pub(super) fn register_links(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, plugin: Rc<str>, server: Option<std::sync::Arc<str>>) -> JsResult<()> {
+    svc_bindings::links::register(ctx, obj, half, Rc::new(LinksHost(plugin, server)))
 }
 
 pub(super) fn register_commands(

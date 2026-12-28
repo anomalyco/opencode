@@ -1,7 +1,7 @@
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use super::{
@@ -10,19 +10,21 @@ use super::{
 };
 
 /// On the supervisor queue: starts `job`'s process and the threads that read and wait for it.
-pub(super) fn start(mut job: Job) {
+pub(super) fn start(mut job: Job, stdin_rx: Option<Receiver<Vec<u8>>>) {
     let mut detached_guard = std::mem::replace(&mut job.detached_guard, DetachedSpawnGuard::arm(false));
     let spec = &job.spec;
-    if job.ctl.life.lock().is_ok_and(|l| matches!(*l, Life::Cancelled(_))) {
+    if job.ctl.life.lock().is_ok_and(|s| matches!(s.life, Life::Cancelled(_))) {
         detached_guard.finish();
         job.ctl.step(LifeEvent::Exited);
+        job.ctl.close_stdin();
         return job.send(Event::Exit { code: None, error: String::new() });
     }
     let resolved = RESOLVER.get().and_then(|resolve| resolve(&spec.program));
     // Re-check cancellation in case the resolver waited (e.g. login-shell probe or CLI staging).
-    if job.ctl.life.lock().is_ok_and(|l| matches!(*l, Life::Cancelled(_))) {
+    if job.ctl.life.lock().is_ok_and(|s| matches!(s.life, Life::Cancelled(_))) {
         detached_guard.finish();
         job.ctl.step(LifeEvent::Exited);
+        job.ctl.close_stdin();
         return job.send(Event::Exit { code: None, error: String::new() });
     }
     let (program, prefix_args, base_env) = match resolved {
@@ -30,7 +32,7 @@ pub(super) fn start(mut job: Job) {
         None => (spec.program.clone(), Vec::new(), None),
     };
     let mut cmd = Command::new(&program);
-    let need_stdin = spec.keep_stdin || !spec.stdin.is_empty();
+    let need_stdin = stdin_rx.is_some();
     let stdio_out = if spec.capture_output { Stdio::piped } else { Stdio::null };
     cmd.args(&prefix_args)
         .args(&spec.args)
@@ -59,27 +61,51 @@ pub(super) fn start(mut job: Job) {
         Err(e) => {
             detached_guard.finish();
             job.ctl.step(LifeEvent::Exited);
+            job.ctl.close_stdin();
             return job.send(Event::Exit { code: None, error: format!("{program}: {e}") });
         }
     };
     if !spec.detached {
         platform::adopt(&child);
     }
-    let mut stdin = child.stdin.take();
-    if let Some(s) = stdin.as_mut()
-        && !spec.stdin.is_empty()
-    {
-        s.write_all(&spec.stdin).and_then(|()| s.flush()).ok();
-    }
-    if spec.keep_stdin {
-        let prev = job.ctl.stdin.lock().ok().and_then(|mut slot| std::mem::replace(&mut *slot, stdin));
-        drop(prev);
-    } else {
-        drop(stdin);
-    }
+    let keep_stdin = job.spec.keep_stdin;
+    let stdin = child.stdin.take();
     detached_guard.finish();
     job.ctl.step(LifeEvent::Started(Killer::of(&child)));
     let job = Arc::new(job);
+    // Drain the pre-created stdin channel (seeded with any initial `spec.stdin` in `launch()`) off
+    // the serial supervisor queue so payloads larger than the OS pipe buffer (4 KiB on Windows)
+    // cannot stall later spawns or block `Kill()`, while preserving writes and close before spawn.
+    match (stdin, stdin_rx) {
+        (Some(mut pipe), Some(rx)) if job.ctl.is_active() => {
+            let ctl = keep_stdin.then(|| Arc::downgrade(&job.ctl));
+            let prog = job.spec.program.clone();
+            if let Err(err) = std::thread::Builder::new()
+                .name("plugin-process-stdin".into())
+                .spawn(move || {
+                    for chunk in rx {
+                        if !chunk.is_empty()
+                            && let Err(e) = pipe.write_all(&chunk).and_then(|()| pipe.flush())
+                        {
+                            crate::tasks::log(format!("plugin process stdin ({prog}): {e}"));
+                            break;
+                        }
+                    }
+                    drop(pipe);
+                    if let Some(ctl) = ctl.and_then(|w| w.upgrade()) {
+                        ctl.close_stdin();
+                    }
+                })
+            {
+                job.ctl.close_stdin();
+                crate::tasks::log(format!("plugin process stdin spawn ({}): {err}", job.spec.program));
+            }
+        }
+        (pipe, rx) => {
+            drop((pipe, rx));
+            job.ctl.close_stdin();
+        }
+    }
     let (read_done, readers_done) = channel::<()>();
     let readers = [
         (1u8, child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>)),
@@ -98,14 +124,8 @@ pub(super) fn start(mut job: Job) {
     })
     .count();
     drop(read_done);
-    if let Some(after) = job.spec.timeout
-        && job.ctl.is_active()
-    {
-        let ctl = job.ctl.clone();
-        std::thread::Builder::new()
-            .name("plugin-process-timeout".into())
-            .spawn(move || ctl.wait_timeout(after))
-            .ok();
+    if let Some(after) = job.spec.timeout {
+        job.ctl.arm_timeout(after);
     }
     let waiter = job.clone();
     let spawned = std::thread::Builder::new().name("plugin-process-wait".into()).spawn(move || {
@@ -121,10 +141,19 @@ pub(super) fn start(mut job: Job) {
                 break;
             }
         }
-        let closed_stdin = waiter.ctl.stdin.lock().ok().and_then(|mut stdin| stdin.take());
-        drop(closed_stdin);
-        if let Some(text) = log.map(|l| l.take(waiter.spec.encoding)).filter(|t| !t.is_empty()) {
-            waiter.send(Event::Output { stream: 2, text });
+        waiter.ctl.close_stdin();
+        if let Some(l) = log {
+            if waiter.spec.encoding == Some(Encoding::Bytes) {
+                let bytes = l.take_bytes();
+                if !bytes.is_empty() {
+                    waiter.send(Event::OutputBytes { stream: 2, bytes });
+                }
+            } else {
+                let text = l.take(waiter.spec.encoding);
+                if !text.is_empty() {
+                    waiter.send(Event::Output { stream: 2, text });
+                }
+            }
         }
         let msg = match status {
             Ok(s) => Event::Exit { code: s.code().map(i64::from), error: String::new() },
@@ -134,6 +163,7 @@ pub(super) fn start(mut job: Job) {
     });
     if spawned.is_err() {
         job.ctl.step(LifeEvent::Stop(End::Killed));
+        job.ctl.close_stdin();
     }
 }
 
@@ -173,15 +203,23 @@ impl StderrFile {
         self.1.as_ref()?.try_clone().ok().map(Stdio::from)
     }
 
-    fn take(mut self, encoding: Option<Encoding>) -> String {
+    fn take_bytes(mut self) -> Vec<u8> {
         let Some(mut file) = self.1.take() else {
-            return String::new();
+            return Vec::new();
         };
         if file.seek(SeekFrom::Start(0)).is_err() {
-            return String::new();
+            return Vec::new();
         }
         let mut bytes = Vec::new();
         if file.take(MAX_OUTPUT_BYTES as u64).read_to_end(&mut bytes).is_err() && bytes.is_empty() {
+            return Vec::new();
+        }
+        bytes
+    }
+
+    fn take(self, encoding: Option<Encoding>) -> String {
+        let bytes = self.take_bytes();
+        if bytes.is_empty() {
             return String::new();
         }
         let mut decoder = Decoder::new(encoding);
@@ -203,6 +241,15 @@ impl Drop for StderrFile {
 /// Reads one pipe to its end, sending decoded chunks.
 fn read(mut pipe: Box<dyn Read + Send>, stream: u8, job: &Job) {
     let mut buf = vec![0u8; 8192];
+    if job.spec.encoding == Some(Encoding::Bytes) {
+        loop {
+            match pipe.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => job.send(Event::OutputBytes { stream, bytes: buf[..n].to_vec() }),
+            }
+        }
+        return;
+    }
     let mut decoder = Decoder::new(job.spec.encoding);
     loop {
         match pipe.read(&mut buf) {

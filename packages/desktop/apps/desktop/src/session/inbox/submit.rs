@@ -2,10 +2,11 @@
 //! `ComposerSubmitState`): a send pressed while a session opens or a fresh draft's choices
 //! load is held rather than dropped. A change of draft or destination cancels the send.
 
+use std::cell::Cell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_kit::servers::ServerKey;
-use rune::Tx;
+use rune::{Tx, WakeKey};
 use rune::machine::{Attempt, Effects, Seq};
 
 use crate::connect::ConnectHost;
@@ -14,7 +15,7 @@ use crate::send::SubmitMode;
 use crate::{App, Route};
 
 /// Non-text composer payload snapshot used to cancel a held submit if attachments, quotes,
-/// secrets, secret scope, or shell mode changed while waiting.
+/// or shell mode changed while waiting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ComposerStamp {
     attach_files_len: usize,
@@ -22,12 +23,11 @@ pub struct ComposerStamp {
     context_len: usize,
     attachments_hash: u64,
     quote_hash: u64,
-    secrets_hash: u64,
     shell_mode: bool,
 }
 
 impl ComposerStamp {
-    fn of(s: &App) -> Self {
+    pub(crate) fn of(s: &App) -> Self {
         let attach = rune::Tracked::untracked(s.composer_ext.attach.queue_tracked());
         let mut ah = DefaultHasher::new();
         attach.files.len().hash(&mut ah);
@@ -50,10 +50,6 @@ impl ComposerStamp {
             }
         }
 
-        let mut sh = DefaultHasher::new();
-        crate::session::composer::secrets::scope_key(s).hash(&mut sh);
-        let _ = crate::session::composer::secrets::hash_payload(s, &mut sh);
-
         let shell_mode = s
             .kernel
             .slots
@@ -66,7 +62,6 @@ impl ComposerStamp {
             context_len: attach.context.len(),
             attachments_hash: ah.finish(),
             quote_hash: qh.finish(),
-            secrets_hash: sh.finish(),
             shell_mode,
         }
     }
@@ -82,10 +77,42 @@ pub enum State {
     Catalog { mode: SubmitMode, draft: String, route: Route, server: ServerKey, directory: String, deadline: f64, stamp: ComposerStamp },
 }
 
+/// Unique even ASCII `WakeKey` (`b"inb_sub0"`, LSB `0`) for deferred draft-catalog submit watchdogs.
+const INBOX_SUBMIT_WAKE_KEY: WakeKey = WakeKey::new(0x696e_625f_7375_6230);
+
 #[derive(Default)]
 pub struct Submit {
     pub state: State,
     seq: Seq,
+    /// Bits of the logical-clock deadline currently armed under [`INBOX_SUBMIT_WAKE_KEY`].
+    wake_due: Cell<Option<u64>>,
+}
+
+fn cancel_wake(s: &App, tx: &mut Tx) {
+    if rune::Tracked::untracked(&s.queue.submit).wake_due.take().is_some() {
+        tx.cancel_wake(INBOX_SUBMIT_WAKE_KEY);
+    }
+}
+
+/// Reconciles the window's single held-submit watchdog against `State::Catalog::deadline` without
+/// pushing back an earlier submission's deadline when a duplicate `hold_for_catalog` is ignored.
+fn sync_wake(s: &App, tx: &mut Tx) {
+    let submit = rune::Tracked::untracked(&s.queue.submit);
+    let State::Catalog { deadline, .. } = &submit.state else {
+        cancel_wake(s, tx);
+        return;
+    };
+    let deadline = *deadline;
+    if !deadline.is_finite() {
+        cancel_wake(s, tx);
+        return;
+    }
+    let (bits, clock) = (deadline.to_bits(), tx.clock());
+    if submit.wake_due.get() == Some(bits) && clock.is_finite() && clock < deadline {
+        return;
+    }
+    submit.wake_due.set(Some(bits));
+    tx.wake_at_key(INBOX_SUBMIT_WAKE_KEY, deadline);
 }
 
 pub enum Event<'a> {
@@ -151,7 +178,7 @@ impl App {
             stamp: ComposerStamp::of(self),
         };
         self.queue.submit.step(event);
-        tx.wake_after(LIMIT);
+        sync_wake(self, tx);
     }
 
     /// Holds a send pressed while the session opens. True when it was held.
@@ -177,40 +204,59 @@ pub(crate) fn choices_failed(s: &mut App) {
 /// Each frame: a held send goes through once the session has opened, or ends when its draft,
 /// route, or composer payload changed. True when it went.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    if s.queue.submit.state == State::Idle {
+    if rune::Tracked::untracked(&s.queue.submit).state == State::Idle {
+        cancel_wake(s, tx);
         return false;
     }
     if crate::location_missing::replaces_composer(s) {
         s.queue.submit.step(Event::Cancel);
+        cancel_wake(s, tx);
         return false;
     }
     let current_stamp = ComposerStamp::of(s);
-    if let State::Catalog { server, directory, route, draft, deadline, stamp, .. } = &s.queue.submit.state {
-        if server != crate::servers::runtime::active(s)
-            || directory != s.draft_dir()
-            || route != &*s.route
-            || draft != &s.composer.text
-            || *stamp != current_stamp
-        {
-            s.queue.submit.step(Event::Cancel);
-            return false;
+    match &rune::Tracked::untracked(&s.queue.submit).state {
+        State::Idle => return false,
+        State::Held { draft, route, stamp, .. } => {
+            cancel_wake(s, tx);
+            if draft == &rune::Tracked::untracked(&s.composer).text
+                && route == rune::Tracked::untracked(&s.route)
+                && *stamp == current_stamp
+                && rune::Tracked::untracked(&s.opening).is_some()
+            {
+                return false;
+            }
         }
-        let choices = s.picker_reads().draft_choices(directory);
-        if *s.clock >= *deadline || !s.server_connected() || choices == DraftChoices::Unavailable {
-            s.queue.submit.step(Event::Cancel);
-            choices_failed(s);
-            return true;
-        }
-        if choices == DraftChoices::Loading {
-            return false;
+        State::Catalog { server, directory, route, draft, deadline, stamp, .. } => {
+            if !crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(s))
+                || directory != s.draft_dir()
+                || route != rune::Tracked::untracked(&s.route)
+                || draft != &rune::Tracked::untracked(&s.composer).text
+                || *stamp != current_stamp
+            {
+                s.queue.submit.step(Event::Cancel);
+                cancel_wake(s, tx);
+                return false;
+            }
+            let choices = s.picker_reads().draft_choices(directory);
+            if *s.clock >= *deadline || !s.server_connected() || choices == DraftChoices::Unavailable {
+                s.queue.submit.step(Event::Cancel);
+                cancel_wake(s, tx);
+                choices_failed(s);
+                return true;
+            }
+            if choices == DraftChoices::Loading || rune::Tracked::untracked(&s.opening).is_some() {
+                sync_wake(s, tx);
+                return false;
+            }
         }
     }
     let event = Event::Settled { draft: &s.composer.text, route: &s.route, stamp: current_stamp, opening: s.opening.is_some() };
     let mut sent = false;
     for effect in s.queue.submit.step(event) {
         let Effect::Submit { mode } = effect;
-        s.submit_mode(mode, tx);
+        s.submit_mode_from(mode, crate::send::PromptOrigin::Deferred, tx);
         sent = true;
     }
+    sync_wake(s, tx);
     sent
 }

@@ -351,6 +351,8 @@ const collectCandidates = Effect.fnUntraced(function* (
     const entries =
       current.entries ?? (yield* fs.readDirectoryEntries(current.dir).pipe(Effect.orElseSucceed(markIncomplete(state))))
     if (!entries) continue
+    // A nested repository (or worktree, whose `.git` is a file) is a separate project: its icons are not ours.
+    if (current.depth > 0 && entries.some((entry) => entry.name === ".git")) continue
     const sorted = entries.toSorted((a, b) => a.name.localeCompare(b.name))
     const relDir = current.rel.toLowerCase()
     const parentName = relDir ? path.posix.basename(relDir) : ""

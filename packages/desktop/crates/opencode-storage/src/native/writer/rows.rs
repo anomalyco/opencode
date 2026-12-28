@@ -1,8 +1,8 @@
 //! What the writer's commits apply, and how it reports on itself.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write as _;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use rune_core::machine::Attempt;
@@ -44,10 +44,9 @@ pub(super) fn apply(tx: &Connection, batch: &Batch, now: i64, touched: &HashMap<
                 let (changed, doc_bytes) = match value {
                     None => (sql::put_document(tx, key, None)?, key.len()),
                     Some(text) => {
-                        let (stored, chunks) = sql::encode_text(text);
-                        for (id, data) in &chunks {
+                        let stored = sql::encode_text_with(text, &mut |id, data| {
                             if touched.get(id).is_some_and(|t| now - t < BLOB_GRACE_MS / 2) {
-                                continue;
+                                return Ok(());
                             }
                             if sql::insert_blob(tx, id, data, now)? {
                                 stats::record_blob(data.len());
@@ -55,8 +54,9 @@ pub(super) fn apply(tx: &Connection, batch: &Batch, now: i64, touched: &HashMap<
                                 sql::touch_blob(tx, id, now)?;
                                 stats::record_blob(0);
                             }
-                            fresh.push(id.clone());
-                        }
+                            fresh.push(id.to_owned());
+                            Ok(())
+                        })?;
                         let len = key.len() + stored.len();
                         (sql::put_document(tx, key, Some(&stored))?, len)
                     }
@@ -201,7 +201,12 @@ pub(super) fn clear_committed_dirty(cache: &Mutex<Cache>, batches: &[Batch]) {
 
 /// Hydrates lazy namespaces from SQLite while pinning lazy plugin namespaces against concurrent
 /// `trim_cold` until `done` runs (and keeping initial loads resident until `items()` consumes them).
-pub(super) fn load_state(conn: &Connection, cache: &Mutex<Cache>, names: Vec<String>, done: Option<crate::Loaded>) {
+pub(super) fn load_state(
+    cache: &Mutex<Cache>,
+    names: Vec<String>,
+    done: Option<crate::Loaded>,
+    mut read: impl FnMut(&str) -> rusqlite::Result<BTreeMap<String, Arc<str>>>,
+) {
     use crate::cache::PostLoadGuard;
     let mut pinned = Vec::new();
     let has_done = done.is_some();
@@ -219,7 +224,7 @@ pub(super) fn load_state(conn: &Connection, cache: &Mutex<Cache>, names: Vec<Str
             }
             continue;
         }
-        match sql::read_namespace(conn, &name) {
+        match read(&name) {
             Ok(rows) => {
                 let mut guard = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 let initial = guard.hydrate(&name, rows);
@@ -248,7 +253,12 @@ pub(super) fn load_state(conn: &Connection, cache: &Mutex<Cache>, names: Vec<Str
 }
 
 /// Hydrates `keys` from SQLite while pinning them against concurrent `trim_cold` until `done` runs.
-pub(super) fn load_docs(conn: &Connection, cache: &Mutex<Cache>, keys: Vec<String>, done: Option<crate::Loaded>) {
+pub(super) fn load_docs(
+    cache: &Mutex<Cache>,
+    keys: Vec<String>,
+    done: Option<crate::Loaded>,
+    mut read: impl FnMut(&str) -> rusqlite::Result<Option<String>>,
+) {
     let mut pinned = Vec::new();
     for key in keys {
         let is_stored = {
@@ -258,7 +268,7 @@ pub(super) fn load_docs(conn: &Connection, cache: &Mutex<Cache>, keys: Vec<Strin
         if !is_stored {
             continue;
         }
-        if let Ok(Some(text)) = sql::read_document(conn, &key) {
+        if let Ok(Some(text)) = read(&key) {
             let mut guard = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             // A write since the request already put the newer text in memory.
             if matches!(guard.docs.get(&key), Some(crate::cache::Doc::Stored)) {
@@ -303,18 +313,22 @@ pub(super) fn query_sqlite_memory_estimate(conn: &Connection) -> usize {
     usize::try_from(db_bytes.min(cache_cap)).unwrap_or(usize::MAX)
 }
 
-/// A write's outcome for `write_trouble`: SQLite's own `SQLITE_FULL`, or the OS saying the disk
-/// has no space (Windows' ERROR_DISK_FULL / ERROR_HANDLE_DISK_FULL, ENOSPC) under an I/O error.
+/// Whether `e` signals an out-of-space failure: SQLite's own `SQLITE_FULL`, or the OS reporting
+/// no space left (Windows `ERROR_DISK_FULL` / `ERROR_HANDLE_DISK_FULL`, POSIX `ENOSPC`) under an
+/// I/O error.
+pub(super) fn is_disk_full(e: &rusqlite::Error) -> bool {
+    matches!(e, rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::DiskFull)
+        || {
+            let lower = e.to_string().to_lowercase();
+            lower.contains("disk is full")
+                || lower.contains("not enough space")
+                || lower.contains("no space left")
+                || lower.contains("os error 112")
+                || lower.contains("os error 39")
+        }
+}
+
+/// A write's outcome for `write_trouble`.
 pub(super) fn note<T>(result: &rusqlite::Result<T>) {
-    crate::note_write(result.as_ref().err().map(|e| {
-        let why = e.to_string();
-        let lower = why.to_lowercase();
-        let full = matches!(e, rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::DiskFull)
-            || lower.contains("disk is full")
-            || lower.contains("not enough space")
-            || lower.contains("no space left")
-            || lower.contains("os error 112")
-            || lower.contains("os error 39");
-        (why, full)
-    }));
+    crate::note_write(result.as_ref().err().map(|e| (e.to_string(), is_disk_full(e))));
 }

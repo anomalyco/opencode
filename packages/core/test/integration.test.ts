@@ -423,6 +423,49 @@ describe("Integration", () => {
     }),
   )
 
+  it.effect("replaces a credential a refused refresh invalidated with the next sign-in, keeping its name", () =>
+    Effect.gen(function* () {
+      const integrations = yield* Integration.Service
+      const credentials = yield* Credential.Service
+      const integrationID = Integration.ID.make("mcp_docs")
+      const methodID = Integration.MethodID.make("oauth")
+      const signedIn = Credential.OAuth.make({
+        type: "oauth",
+        methodID,
+        access: "access",
+        refresh: "refresh",
+        expires: 1,
+      })
+      const other = yield* credentials.create({ integrationID, label: "Production", value: signedIn })
+      const refused = yield* credentials.create({
+        integrationID,
+        label: "Personal",
+        value: Credential.invalidated(signedIn),
+      })
+      yield* integrations.transform((editor) =>
+        editor.method.update({
+          integrationID,
+          method: { id: methodID, type: "oauth", label: "Browser" },
+          authorize: () =>
+            Effect.succeed({
+              mode: "auto" as const,
+              url: "https://example.com/authorize",
+              instructions: "Sign in",
+              callback: Effect.succeed(signedIn),
+            }),
+        }),
+      )
+
+      yield* integrations.oauth.connect({ integrationID, methodID })
+      yield* Effect.yieldNow
+      const saved = yield* credentials.list(integrationID)
+      expect(saved.map((credential) => credential.label)).toEqual(["Production", "Personal"])
+      expect(saved.map((credential) => credential.id)).not.toContain(refused.id)
+      expect(saved[0]?.id).toBe(other.id)
+      expect(saved.some((credential) => Credential.isInvalidated(credential.value))).toBe(false)
+    }),
+  )
+
   failingIt.effect("fails the attempt when credential persistence fails", () =>
     Effect.gen(function* () {
       const integrations = yield* Integration.Service

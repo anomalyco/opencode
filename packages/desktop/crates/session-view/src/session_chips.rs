@@ -5,7 +5,11 @@
 
 use std::hash::{Hash, Hasher};
 
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub mod preview;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[path = "session_chips/preview.rs"]
+mod preview_impl;
 
 pub use opencode_kit::mention::{
     SessionRef, find_session_ids as find, plain_session_ids as plain_ids, short_session_label,
@@ -126,13 +130,16 @@ fn note_label_flags(label: &str, added: &mut RewriteAdded) {
     }
 }
 
-fn write_chips<'a, S: TimelineHost>(
-    s: &S,
+type ChipEntry<'a> = (std::ops::Range<usize>, &'a str, Option<SessionRef>);
+
+#[inline(never)]
+fn write_chips<'a>(
     src: &'a str,
-    entries: impl ExactSizeIterator<Item = (std::ops::Range<usize>, &'a str, Option<SessionRef>)>,
+    count: usize,
+    entries: &mut dyn Iterator<Item = ChipEntry<'a>>,
+    now_minute_ms: &dyn Fn() -> i64,
     mut edits: Option<&mut Vec<RewriteEdit>>,
 ) -> ChipRewrite {
-    let count = entries.len();
     let mut out = String::with_capacity(src.len() + count * 24);
     let mut tips = Vec::new();
     let mut added = RewriteAdded::default();
@@ -160,7 +167,7 @@ fn write_chips<'a, S: TimelineHost>(
                 out.push_str("](session:");
                 out.push_str(id);
                 out.push(')');
-                let now_ms = *now.get_or_insert_with(|| s.now_minute_ms());
+                let now_ms = *now.get_or_insert_with(now_minute_ms);
                 tips.push((session_link(id), tip(&info, id, now_ms)));
             }
             None => {
@@ -190,6 +197,14 @@ fn write_chips<'a, S: TimelineHost>(
 pub(crate) fn rewrite_tracked(
     src: &str,
     known: impl Fn(&str) -> Option<SessionRef>,
+) -> Option<(String, Vec<RewriteEdit>)> {
+    rewrite_tracked_inner(src, &known)
+}
+
+#[inline(never)]
+fn rewrite_tracked_inner(
+    src: &str,
+    known: &dyn Fn(&str) -> Option<SessionRef>,
 ) -> Option<(String, Vec<RewriteEdit>)> {
     let found = find(src);
     if found.is_empty() {
@@ -227,12 +242,21 @@ pub(crate) fn rewrite_tracked(
 /// Computes the exact same memo version as [`version`] while retaining resolved chip matches for
 /// [`rewrite_from_resolved`] on memo misses.
 pub(crate) fn resolve_with_version<S: TimelineHost>(s: &S, src: &str) -> (u64, Vec<ResolvedChip>) {
+    resolve_with_version_inner(src, &|id| s.session_ref(id), &|| s.now_minute_ms())
+}
+
+#[inline(never)]
+fn resolve_with_version_inner(
+    src: &str,
+    lookup: &dyn Fn(&str) -> Option<SessionRef>,
+    now_minute_ms: &dyn Fn() -> i64,
+) -> (u64, Vec<ResolvedChip>) {
     let found = find(src);
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let mut any = false;
     let mut resolved = Vec::with_capacity(found.len());
     for (replace, id) in found {
-        let info = s.session_ref(id);
+        let info = lookup(id);
         any |= info.is_some();
         (id, &info).hash(&mut h);
         let rel = src[replace.clone()].find("ses_").unwrap_or(0);
@@ -244,7 +268,7 @@ pub(crate) fn resolve_with_version<S: TimelineHost>(s: &S, src: &str) -> (u64, V
         });
     }
     if any {
-        (s.now_minute_ms() / 60_000).hash(&mut h);
+        (now_minute_ms() / 60_000).hash(&mut h);
     }
     (h.finish(), resolved)
 }
@@ -255,31 +279,43 @@ pub(crate) fn rewrite_from_resolved<S: TimelineHost>(
     src: &str,
     resolved: Vec<ResolvedChip>,
 ) -> Option<ChipRewrite> {
+    rewrite_from_resolved_inner(src, resolved, &|| s.now_minute_ms())
+}
+
+#[inline(never)]
+fn rewrite_from_resolved_inner(
+    src: &str,
+    resolved: Vec<ResolvedChip>,
+    now_minute_ms: &dyn Fn() -> i64,
+) -> Option<ChipRewrite> {
     if resolved.is_empty() {
         return None;
     }
-    Some(write_chips(
-        s,
-        src,
-        resolved
-            .into_iter()
-            .map(|c| (c.replace, &src[c.id], c.info)),
-        None,
-    ))
+    let count = resolved.len();
+    let mut entries = resolved
+        .into_iter()
+        .map(|c| (c.replace, &src[c.id], c.info));
+    Some(write_chips(src, count, &mut entries, now_minute_ms, None))
 }
 
 /// Single-pass chip rewrite + tooltips executing `find` and `s.session_ref` once.
 pub(crate) fn rewrite_with_tips<S: TimelineHost>(s: &S, src: &str) -> Option<ChipRewrite> {
+    rewrite_with_tips_inner(src, &|id| s.session_ref(id), &|| s.now_minute_ms())
+}
+
+#[inline(never)]
+fn rewrite_with_tips_inner(
+    src: &str,
+    lookup: &dyn Fn(&str) -> Option<SessionRef>,
+    now_minute_ms: &dyn Fn() -> i64,
+) -> Option<ChipRewrite> {
     let found = find(src);
     if found.is_empty() {
         return None;
     }
-    Some(write_chips(
-        s,
-        src,
-        found.into_iter().map(|(r, id)| (r, id, s.session_ref(id))),
-        None,
-    ))
+    let count = found.len();
+    let mut entries = found.into_iter().map(|(r, id)| (r, id, lookup(id)));
+    Some(write_chips(src, count, &mut entries, now_minute_ms, None))
 }
 
 /// Single-pass chip rewrite + tooltips + edit ranges for user-bubble mention remapping.
@@ -287,39 +323,54 @@ pub(crate) fn rewrite_tracked_with_tips<S: TimelineHost>(
     s: &S,
     src: &str,
 ) -> Option<(ChipRewrite, Vec<RewriteEdit>)> {
+    rewrite_tracked_with_tips_inner(src, &|id| s.session_ref(id), &|| s.now_minute_ms())
+}
+
+#[inline(never)]
+fn rewrite_tracked_with_tips_inner(
+    src: &str,
+    lookup: &dyn Fn(&str) -> Option<SessionRef>,
+    now_minute_ms: &dyn Fn() -> i64,
+) -> Option<(ChipRewrite, Vec<RewriteEdit>)> {
     let found = find(src);
     if found.is_empty() {
         return None;
     }
-    let mut edits = Vec::with_capacity(found.len());
-    let chips = write_chips(
-        s,
-        src,
-        found.into_iter().map(|(r, id)| (r, id, s.session_ref(id))),
-        Some(&mut edits),
-    );
+    let count = found.len();
+    let mut edits = Vec::with_capacity(count);
+    let mut entries = found.into_iter().map(|(r, id)| (r, id, lookup(id)));
+    let chips = write_chips(src, count, &mut entries, now_minute_ms, Some(&mut edits));
     Some((chips, edits))
 }
 
 /// What the ids in `src` read as now, for a row's memo: it changes when one is looked up, renamed,
 /// starts or stops, and each minute while any is known, so the hover's "5m ago" stays true.
 pub fn version<S: TimelineHost>(s: &S, src: &str) -> u64 {
+    version_inner(src, &|id| s.session_ref(id), &|| s.now_minute_ms())
+}
+
+#[inline(never)]
+fn version_inner(
+    src: &str,
+    lookup: &dyn Fn(&str) -> Option<SessionRef>,
+    now_minute_ms: &dyn Fn() -> i64,
+) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let mut any = false;
     for (_, id) in find(src) {
-        let r = s.session_ref(id);
+        let r = lookup(id);
         any |= r.is_some();
         (id, r).hash(&mut h);
     }
     if any {
-        (s.now_minute_ms() / 60_000).hash(&mut h);
+        (now_minute_ms() / 60_000).hash(&mut h);
     }
     h.finish()
 }
 
 /// Rewrites `src`'s ids for drawing, when the host knows them.
 pub fn chips<S: TimelineHost>(s: &S, src: &str) -> Option<String> {
-    rewrite(src, |id| s.session_ref(id))
+    rewrite_tracked_inner(src, &|id| s.session_ref(id)).map(|(out, _)| out)
 }
 
 /// A session reference's look (`markdown.css`'s `.markdown-session-link`, anomalyco/opencode#63083):
@@ -356,9 +407,18 @@ pub fn tip(info: &SessionRef, id: &str, now: i64) -> String {
 
 /// The tooltips for the chips [`chips`] drew from `src`, by link.
 pub fn tips<S: TimelineHost>(s: &S, src: &str) -> Vec<(String, String)> {
+    tips_inner(src, &|id| s.session_ref(id), &|| s.now_minute_ms())
+}
+
+#[inline(never)]
+fn tips_inner(
+    src: &str,
+    lookup: &dyn Fn(&str) -> Option<SessionRef>,
+    now_minute_ms: &dyn Fn() -> i64,
+) -> Vec<(String, String)> {
     find(src)
         .into_iter()
-        .filter_map(|(_, id)| Some((session_link(id), tip(&s.session_ref(id)?, id, s.now_minute_ms()))))
+        .filter_map(|(_, id)| Some((session_link(id), tip(&lookup(id)?, id, now_minute_ms()))))
         .collect()
 }
 
@@ -371,5 +431,203 @@ pub(super) fn ago(now: i64, then: i64) -> String {
         60..3600 => opencode_i18n::t!("common.time.minutesAgo.short", count = s / 60),
         3600..86_400 => opencode_i18n::t!("common.time.hoursAgo.short", count = s / 3600),
         _ => opencode_i18n::t!("common.time.daysAgo.short", count = s / 86_400),
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub mod preview {
+    use std::any::Any;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use rune::{Cx, El, Tracked, Tx};
+
+    use super::preview_impl;
+    pub use super::preview_impl::ChipPreview;
+    use crate::TimelineHost;
+    use crate::diagram::{
+        LightboxLoadState, lightbox_state, request_lightbox_load, subscribe_lightbox_ready,
+    };
+    use crate::palette::Pal;
+    use crate::user_parts::session_of_link;
+
+    #[derive(Clone, Copy)]
+    struct ChipPreviewHooks {
+        on_link_hover: fn(&mut dyn Any, Option<&str>, Option<[f32; 4]>, &mut Tx),
+        dismiss: fn(&mut dyn Any, &mut Tx),
+        poll: fn(&mut dyn Any, f64, &mut Tx) -> bool,
+        view: fn(&dyn Any, &Pal, &mut dyn Any) -> Option<El>,
+    }
+
+    struct PendingHover {
+        source_id: u64,
+        url: String,
+        rect: [f32; 4],
+        session: Option<String>,
+    }
+
+    impl PendingHover {
+        fn matches_context(&self, source_id: u64, session: Option<&str>) -> bool {
+            self.source_id == source_id && self.session.as_deref() == session
+        }
+    }
+
+    thread_local! {
+        static HOOKS: Cell<Option<ChipPreviewHooks>> = const { Cell::new(None) };
+        static READY_GEN: Tracked<()> = Tracked::new(());
+        static MEMO_GEN: Rc<Cell<u64>> = Rc::new(Cell::new(0));
+        static PENDING: RefCell<Option<PendingHover>> = const { RefCell::new(None) };
+    }
+
+    fn on_link_hover_hook<S: TimelineHost>(h: &mut dyn Any, url: Option<&str>, rect: Option<[f32; 4]>, tx: &mut Tx) {
+        if let Some(s) = h.downcast_mut::<S>() {
+            preview_impl::on_link_hover(s, url, rect, tx);
+        }
+    }
+
+    fn dismiss_hook<S: TimelineHost>(h: &mut dyn Any, tx: &mut Tx) {
+        if let Some(s) = h.downcast_mut::<S>() {
+            preview_impl::dismiss(s, tx);
+        }
+    }
+
+    fn poll_hook<S: TimelineHost>(h: &mut dyn Any, now: f64, tx: &mut Tx) -> bool {
+        h.downcast_mut::<S>().is_some_and(|s| preview_impl::poll(s, now, tx))
+    }
+
+    fn view_hook<S: TimelineHost>(h: &dyn Any, p: &Pal, cx: &mut dyn Any) -> Option<El> {
+        let s = h.downcast_ref::<S>()?;
+        let cx = cx.downcast_mut::<Cx<S>>()?;
+        preview_impl::view(s, p, cx)
+    }
+
+    #[doc(hidden)]
+    pub fn install_split_hooks<S: TimelineHost>() {
+        HOOKS.set(Some(ChipPreviewHooks {
+            on_link_hover: on_link_hover_hook::<S>,
+            dismiss: dismiss_hook::<S>,
+            poll: poll_hook::<S>,
+            view: view_hook::<S>,
+        }));
+        MEMO_GEN.with(|cell| cell.set(cell.get().wrapping_add(1)));
+        READY_GEN.with(Tracked::touch);
+    }
+
+    #[doc(hidden)]
+    pub fn finish_pending_hover<S: TimelineHost>(s: &mut S, tx: &mut Tx) {
+        let Some(pending) = PENDING.with(|cell| cell.borrow_mut().take()) else {
+            return;
+        };
+        if !S::HAS_CHIP_PREVIEW
+            || !pending.matches_context(s.transcript_source_id(), s.active_session_id())
+        {
+            return;
+        }
+        preview_impl::on_link_hover(s, Some(pending.url.as_str()), Some(pending.rect), tx);
+    }
+
+    /// Handles `on_link_hover` for Markdown and plain-text session chips.
+    pub fn on_link_hover<S: TimelineHost>(
+        s: &mut S,
+        url: Option<&str>,
+        rect: Option<[f32; 4]>,
+        tx: &mut Tx,
+    ) {
+        if let Some(h) = HOOKS.get() {
+            (h.on_link_hover)(s, url, rect, tx);
+            return;
+        }
+        if !S::HAS_CHIP_PREVIEW {
+            return;
+        }
+        let state = lightbox_state();
+        if matches!(state, LightboxLoadState::Failed { stale: true, .. }) {
+            PENDING.with(|cell| *cell.borrow_mut() = None);
+            return;
+        }
+        let hovered = url
+            .filter(|u| session_of_link(u).is_some())
+            .zip(rect)
+            .filter(|(_, r)| r.iter().all(|v| v.is_finite()) && (r[2] > 0.0 || r[3] > 0.0));
+        let Some((u, r)) = hovered else {
+            PENDING.with(|cell| *cell.borrow_mut() = None);
+            return;
+        };
+        let source_id = s.transcript_source_id();
+        let session = s.active_session_id();
+        let (unchanged, target_changed) = PENDING.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if slot.as_ref().is_some_and(|cur| {
+                cur.matches_context(source_id, session)
+                    && cur.url == u
+                    && cur.rect.map(f32::to_bits) == r.map(f32::to_bits)
+            }) {
+                return (true, false);
+            }
+            let target_changed = slot
+                .as_ref()
+                .is_none_or(|cur| !cur.matches_context(source_id, session) || cur.url != u);
+            *slot = Some(PendingHover {
+                source_id,
+                url: u.to_owned(),
+                rect: r,
+                session: session.map(str::to_owned),
+            });
+            (false, target_changed)
+        });
+        if !unchanged
+            && (state == LightboxLoadState::Idle
+                || (target_changed && matches!(state, LightboxLoadState::Failed { stale: false, .. })))
+        {
+            request_lightbox_load();
+        }
+    }
+
+    /// Immediately closes any open or pending session-chip hover card.
+    pub fn dismiss<S: TimelineHost>(s: &mut S, tx: &mut Tx) {
+        if let Some(h) = HOOKS.get() {
+            (h.dismiss)(s, tx);
+            return;
+        }
+        PENDING.with(|cell| *cell.borrow_mut() = None);
+    }
+
+    /// Advances the hover-dwell timer and dismisses stale cards after a session switch.
+    pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
+        if let Some(h) = HOOKS.get() {
+            return (h.poll)(s, now, tx);
+        }
+        PENDING.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if slot
+                .as_ref()
+                .is_some_and(|cur| !cur.matches_context(s.transcript_source_id(), s.active_session_id()))
+            {
+                *slot = None;
+            }
+        });
+        false
+    }
+
+    /// Renders the V2 session hover card anchored to the hovered chip, when open.
+    pub fn view<S: TimelineHost>(s: &S, p: &Pal, cx: &mut Cx<S>) -> Option<El> {
+        if let Some(h) = HOOKS.get() {
+            return (h.view)(s, p, cx);
+        }
+        let active_pending = PENDING.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .is_some_and(|cur| cur.matches_context(s.transcript_source_id(), s.active_session_id()))
+        });
+        if !active_pending {
+            return None;
+        }
+        subscribe_lightbox_ready();
+        READY_GEN.with(|cell| Tracked::token(cell).record());
+        MEMO_GEN.with(rune::memo::track_generation);
+        if lightbox_state() == LightboxLoadState::Idle {
+            request_lightbox_load();
+        }
+        None
     }
 }

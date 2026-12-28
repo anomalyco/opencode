@@ -96,7 +96,7 @@ impl JobProgress {
 /// `packages/schema/src/job.ts`, including `codemode` from #64343 and `video` from #63666).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JobKind {
-    Shell { shell_id: String, command: String },
+    Shell { shell_id: String, command: String, persistent: bool },
     Subagent { child_session_id: String, agent: String, description: String },
     Image { path: String, model: String },
     Video { path: String },
@@ -150,13 +150,16 @@ pub struct JobListQuery {
 }
 
 impl JobListQuery {
+    pub fn running() -> Self {
+        Self { status: Some(JobStatus::Running), ..Self::default() }
+    }
+
     /// Running jobs owned by `session_id` or any descendant subagent session.
     pub fn running_tree(session_id: impl Into<String>) -> Self {
         Self {
             session_id: Some(session_id.into()),
-            kind: None,
-            status: Some(JobStatus::Running),
             descendants: Some(true),
+            ..Self::running()
         }
     }
 }
@@ -187,6 +190,16 @@ impl JobInfo {
         self.status.is_running()
     }
 
+    /// Background work that keeps a session working after its execution ends.
+    pub fn is_working_background(&self) -> bool {
+        self.is_running() && matches!(self.kind, JobKind::CodeMode | JobKind::Shell { persistent: false, .. })
+    }
+
+    fn working_key(&self) -> Option<(&str, Option<i64>)> {
+        let started = (self.time.started > 0).then_some(self.time.started);
+        self.is_working_background().then_some((&self.session_id, started))
+    }
+
     pub fn is_codemode(&self) -> bool {
         matches!(self.kind, JobKind::CodeMode)
     }
@@ -198,7 +211,7 @@ impl JobInfo {
             _ => 0,
         };
         let kind = match &self.kind {
-            JobKind::Shell { shell_id, command } => shell_id.capacity().saturating_add(command.capacity()),
+            JobKind::Shell { shell_id, command, .. } => shell_id.capacity().saturating_add(command.capacity()),
             JobKind::Subagent { child_session_id, agent, description } => {
                 child_session_id.capacity().saturating_add(agent.capacity()).saturating_add(description.capacity())
             }
@@ -270,7 +283,11 @@ pub fn parse_job(v: &Value) -> Option<JobInfo> {
     };
     let progress = v.get("progress").and_then(parse_progress);
     let kind = match v["kind"].as_str().unwrap_or("") {
-        "shell" => JobKind::Shell { shell_id: s(&v["shellID"]), command: s(&v["command"]) },
+        "shell" => JobKind::Shell {
+            shell_id: s(&v["shellID"]),
+            command: s(&v["command"]),
+            persistent: v["persistent"].as_bool().unwrap_or(false),
+        },
         "subagent" => JobKind::Subagent {
             child_session_id: s(&v["childSessionID"]),
             agent: s(&v["agent"]),
@@ -361,6 +378,29 @@ pub fn merge_job_list(
     jobs
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JobListScope {
+    All,
+    Tree(String),
+}
+
+impl JobListScope {
+    pub fn query(self) -> JobListQuery {
+        match self {
+            Self::All => JobListQuery::running(),
+            Self::Tree(session) => JobListQuery::running_tree(session),
+        }
+    }
+}
+
+/// Tree refreshes preserve the coverage of the last successful server-wide read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Coverage {
+    #[default]
+    Partial,
+    Synced,
+}
+
 /// Request phase for [`JobTracker`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum JobLoadPhase {
@@ -371,7 +411,7 @@ pub enum JobLoadPhase {
     /// resurrect a job that already settled (`anomalyco/opencode#64966`).
     Loading {
         attempt: u64,
-        session: String,
+        scope: JobListScope,
         updates: BTreeMap<String, JobInfo>,
     },
     /// This server answered 404/405/501 to `/api/experimental/job` on this connection; skip
@@ -385,13 +425,15 @@ pub enum JobLoadPhase {
 pub struct JobTracker {
     running: BTreeMap<String, JobInfo>,
     phase: JobLoadPhase,
+    coverage: Coverage,
     issued: u64,
+    working_version: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JobTrackerEvent {
-    /// A session opened, or the stream reconnected while it was open.
-    Opened { session: String },
+    /// Hydrate the server or refresh an opened session tree.
+    Opened { scope: JobListScope },
     /// Live `experimental.job.updated` event.
     Updated(JobInfo),
     /// `GET /api/experimental/job` answered with jobs for `attempt`; `in_tree_ids` names existing
@@ -408,7 +450,7 @@ pub enum JobTrackerEvent {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JobTrackerEffect {
-    List { attempt: u64, session: String },
+    List { attempt: u64, scope: JobListScope },
 }
 
 impl JobTracker {
@@ -428,6 +470,24 @@ impl JobTracker {
         &self.phase
     }
 
+    /// Changes only with working job IDs, owning sessions or start times, never progress.
+    pub fn working_version(&self) -> u64 {
+        self.working_version
+    }
+
+    fn clear_running(&mut self) {
+        if self.running.values().any(JobInfo::is_working_background) {
+            self.working_version = self.working_version.wrapping_add(1);
+        }
+        self.running.clear();
+        self.coverage = Coverage::Partial;
+    }
+
+    pub fn can_list(&self, scope: &JobListScope) -> bool {
+        !matches!(self.phase, JobLoadPhase::Unsupported | JobLoadPhase::Loading { scope: JobListScope::All, .. })
+            && !matches!((scope, self.coverage), (JobListScope::All, Coverage::Synced))
+    }
+
     pub fn is_loading(&self) -> bool {
         matches!(self.phase, JobLoadPhase::Loading { .. })
     }
@@ -443,8 +503,10 @@ impl JobTracker {
                 .saturating_add(k.capacity())
                 .saturating_add(j.heap_bytes())
         });
-        if let JobLoadPhase::Loading { session, updates, .. } = &self.phase {
-            total = total.saturating_add(session.capacity());
+        if let JobLoadPhase::Loading { scope, updates, .. } = &self.phase {
+            if let JobListScope::Tree(session) = scope {
+                total = total.saturating_add(session.capacity());
+            }
             for (k, j) in updates {
                 total = total
                     .saturating_add(size_of::<(String, JobInfo)>())
@@ -462,7 +524,7 @@ impl JobTracker {
         attempt: u64,
         mut parent_of: impl FnMut(&str) -> Option<&'a str>,
     ) -> Vec<String> {
-        let JobLoadPhase::Loading { attempt: active, session, .. } = &self.phase else {
+        let JobLoadPhase::Loading { attempt: active, scope: JobListScope::Tree(session), .. } = &self.phase else {
             return Vec::new();
         };
         if *active != attempt {
@@ -478,8 +540,10 @@ impl JobTracker {
     /// Whether applying `info` would mutate running state, buffer an in-flight update, or exit
     /// `Unsupported`. Lets callers avoid dirtying tracked slots on duplicate no-op events.
     pub fn would_change(&self, info: &JobInfo) -> bool {
-        if !matches!(self.phase, JobLoadPhase::Idle) {
-            return true;
+        match &self.phase {
+            JobLoadPhase::Unsupported => return true,
+            JobLoadPhase::Loading { updates, .. } => return updates.get(&info.id) != Some(info),
+            JobLoadPhase::Idle => {}
         }
         match self.running.get(&info.id) {
             Some(prev) if info.is_running() => prev != info,
@@ -490,14 +554,14 @@ impl JobTracker {
 
     pub fn step(&mut self, event: JobTrackerEvent) -> Vec<JobTrackerEffect> {
         match event {
-            JobTrackerEvent::Opened { session } => {
-                if matches!(self.phase, JobLoadPhase::Unsupported) {
+            JobTrackerEvent::Opened { scope } => {
+                if !self.can_list(&scope) {
                     return Vec::new();
                 }
                 self.issued += 1;
                 let attempt = self.issued;
-                self.phase = JobLoadPhase::Loading { attempt, session: session.clone(), updates: BTreeMap::new() };
-                vec![JobTrackerEffect::List { attempt, session }]
+                self.phase = JobLoadPhase::Loading { attempt, scope: scope.clone(), updates: BTreeMap::new() };
+                vec![JobTrackerEffect::List { attempt, scope }]
             }
             JobTrackerEvent::Updated(info) => {
                 if matches!(self.phase, JobLoadPhase::Unsupported) {
@@ -505,6 +569,9 @@ impl JobTracker {
                 }
                 if let JobLoadPhase::Loading { updates, .. } = &mut self.phase {
                     updates.insert(info.id.clone(), info.clone());
+                }
+                if self.get(&info.id).and_then(JobInfo::working_key) != info.working_key() {
+                    self.working_version = self.working_version.wrapping_add(1);
                 }
                 if info.is_running() {
                     self.running.insert(info.id.clone(), info);
@@ -514,23 +581,32 @@ impl JobTracker {
                 Vec::new()
             }
             JobTrackerEvent::Listed { attempt, jobs, in_tree_ids } => {
-                let JobLoadPhase::Loading { attempt: active, session, updates } = &mut self.phase else {
+                let JobLoadPhase::Loading { attempt: active, scope, updates } = &mut self.phase else {
                     return Vec::new();
                 };
                 if *active != attempt {
                     return Vec::new();
                 }
-                let queried = std::mem::take(session);
-                let buffered = std::mem::take(updates);
-                self.running.retain(|_, job| {
-                    job.session_id != queried && !in_tree_ids.iter().any(|id| id == &job.id)
-                });
-                for (id, job) in merge_job_list(jobs, &buffered) {
-                    self.running.insert(id, job);
+                let merged = merge_job_list(jobs, updates);
+                let in_scope = |job: &JobInfo| match &*scope {
+                    JobListScope::All => true,
+                    JobListScope::Tree(root) => job.session_id == *root || in_tree_ids.contains(&job.id),
+                };
+                let changed = merged.iter().any(|(id, j)| self.running.get(id).and_then(JobInfo::working_key) != j.working_key())
+                    || self.running.values().any(|j| j.is_working_background() && in_scope(j) && !merged.contains_key(&j.id));
+                if changed {
+                    self.working_version = self.working_version.wrapping_add(1);
                 }
-                for (id, info) in &buffered {
-                    if !info.is_running() {
-                        self.running.remove(id);
+                match &*scope {
+                    JobListScope::All => {
+                        self.running = merged;
+                        self.coverage = Coverage::Synced;
+                    }
+                    JobListScope::Tree(_) => {
+                        // Updated already applied terminal events to running; the merge keeps
+                        // the HTTP snapshot from resurrecting them.
+                        self.running.retain(|_, job| !in_scope(job));
+                        self.running.extend(merged);
                     }
                 }
                 self.phase = JobLoadPhase::Idle;
@@ -538,7 +614,7 @@ impl JobTracker {
             }
             JobTrackerEvent::Unsupported { attempt } => {
                 if matches!(self.phase, JobLoadPhase::Loading { attempt: active, .. } if active == attempt) {
-                    self.running.clear();
+                    self.clear_running();
                     self.phase = JobLoadPhase::Unsupported;
                 }
                 Vec::new()
@@ -550,7 +626,7 @@ impl JobTracker {
                 Vec::new()
             }
             JobTrackerEvent::Reset => {
-                self.running.clear();
+                self.clear_running();
                 self.phase = JobLoadPhase::Idle;
                 Vec::new()
             }

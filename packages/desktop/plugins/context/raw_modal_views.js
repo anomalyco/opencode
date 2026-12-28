@@ -50,15 +50,24 @@ function sampleImageStates(env, images) {
     return { states, sig: parts.join(",") };
 }
 
-function buildImagePreviews(S, images, states, alpha) {
+function buildImagePreviews(env, S, images, states, alpha) {
     if (!Array.isArray(images) || images.length === 0) return [];
+    const I18n = env.I18n;
     const op = alpha === undefined ? 1 : alpha;
     const cards = [];
     for (let i = 0; i < images.length; i++) {
         const im = images[i];
         if (im.nonImage) {
-            const modLbl = im.modality === "pdf" ? "PDF document" : im.modality === "audio" ? "Audio clip" : im.modality === "video" ? "Video clip" : "Binary attachment";
-            const subLine = S.compact([im.mime, im.bytes > 0 ? analyze.fmtBytes(im.bytes) : "", "Sent natively as binary part"]).join(" \u00b7 ");
+            const modLbl = I18n.T(
+                im.modality === "pdf"
+                    ? "rawModal.media.pdf"
+                    : im.modality === "audio"
+                        ? "rawModal.media.audio"
+                        : im.modality === "video"
+                            ? "rawModal.media.video"
+                            : "rawModal.media.binary"
+            );
+            const subLine = S.compact([im.mime, im.bytes > 0 ? analyze.fmtBytes(im.bytes) : "", I18n.T("rawModal.media.sentBinary")]).join(" \u00b7 ");
             cards.push(
                 ui.row(
                     { key: `rp-media-${i}`, w: "full", px: 14, py: 12, gap: 10, align: "center", fill: "bg-base", radius: 6, border: "border-weak", borderWidth: 0.5 },
@@ -85,12 +94,12 @@ function buildImagePreviews(S, images, states, alpha) {
         }
         const meta = S.compact([im.name, fmt, im.bytes > 0 ? analyze.fmtBytes(im.bytes) : "", w > 0 && h > 0 ? `${w}\u00d7${h}` : ""]).join(" \u00b7 ");
         const body = im.omitted
-            ? ui.box({ w: "full", h: 72, center: true, fill: "surface-2", radius: 6 }, [ui.text("Preview skipped (over 4 MB)", { size: 11, color: "text-faint", opacity: op })])
+            ? ui.box({ w: "full", h: 72, center: true, fill: "surface-2", radius: 6 }, [ui.text(I18n.T("rawModal.media.previewSkipped"), { size: 11, color: "text-faint", opacity: op })])
             : st && st.status === "loaded" && im.imageId
                 ? ui.box({ w: "full", py: 10, px: 10, center: true, fill: "bg-base", radius: 6, border: "border-weak", borderWidth: 0.5 }, [ui.image({ image: im.imageId, w: boxW, h: boxH, fit: "contain", radius: 4, opacity: op })])
                 : st && st.status === "failed"
-                    ? ui.box({ w: "full", h: 64, center: true, fill: "surface-2", radius: 6 }, [ui.text("Could not decode image", { size: 11, color: "text-faint", opacity: op })])
-                    : ui.box({ w: "full", h: 120, center: true, fill: "bg-base", radius: 6, border: "border-weak", borderWidth: 0.5 }, [ui.text("Decoding thumbnail\u2026", { size: 11, color: "text-faint", opacity: op })]);
+                    ? ui.box({ w: "full", h: 64, center: true, fill: "surface-2", radius: 6 }, [ui.text(I18n.T("rawModal.media.decodeFailed"), { size: 11, color: "text-faint", opacity: op })])
+                    : ui.box({ w: "full", h: 120, center: true, fill: "bg-base", radius: 6, border: "border-weak", borderWidth: 0.5 }, [ui.text(I18n.T("rawModal.media.decoding"), { size: 11, color: "text-faint", opacity: op })]);
         cards.push(ui.col({ key: `rp-img-${i}-${im.imageId || 0}`, w: "full", gap: 6 }, [
             body,
             ui.text(meta, { size: 10.5, tabular: true, color: "text-faint", opacity: op, truncate: true }),
@@ -120,7 +129,7 @@ function getTapeBins(rm, allItems, safeTot) {
     return bins;
 }
 
-function buildOrderTape(S, env, view, pal, rm, allItems, totalTok, hovIdx, hoverHandler, selectPartFromNav) {
+function buildOrderTape(S, env, view, pal, localeId, rm, allItems, totalTok, hovIdx, hoverHandler, selectPartFromNav) {
     const safeTot = Math.max(1, totalTok);
     const bins = getTapeBins(rm, allItems, safeTot);
 
@@ -138,7 +147,7 @@ function buildOrderTape(S, env, view, pal, rm, allItems, totalTok, hovIdx, hover
         hovBinSig = first === -1 ? "-2" : extra ? `${first}${extra}` : String(first);
     }
 
-    const tapeBar = view.Memo("rm-rt-bar", `${rm.seq}:${rm.selectedIdx}:${pal.key}:${hovBinSig}`, () => {
+    const tapeBar = view.Memo("rm-rt-bar", `${rm.seq}:${rm.selectedIdx}:${pal.key}:${localeId}:${hovBinSig}`, () => {
         const segs = [];
         let prevSlot = null;
         for (let i = 0; i < bins.length; i++) {
@@ -152,11 +161,11 @@ function buildOrderTape(S, env, view, pal, rm, allItems, totalTok, hovIdx, hover
             const segState = isSel ? 3 : isHov ? 2 : hovIdx !== null ? 1 : 0;
             const target = b.rep;
             segs.push(
-                view.Memo(`rm-rt-${i}`, `${rm.seq}:${rm.selectedIdx}:${pal.key}:${segState}`, () =>
+                view.Memo(`rm-rt-${i}`, `${rm.seq}:${rm.selectedIdx}:${pal.key}:${localeId}:${segState}`, () =>
                     ui.box({
                         key: `rt-b-${i}`,
                         role: "button",
-                        label: target.title,
+                        label: analyze.itemLabel(env, target),
                         grow: b.weight,
                         minW: isSel ? 3 : 1.5,
                         h: isSel ? 12 : isHov ? 10 : 6,
@@ -176,14 +185,14 @@ function buildOrderTape(S, env, view, pal, rm, allItems, totalTok, hovIdx, hover
     });
 
     const active = allItems[hovIdx !== null ? hovIdx : rm.selectedIdx] || allItems[0];
-    const readout = view.Memo("rm-rt-readout", `${rm.seq}:${active ? active.idx : -1}:${pal.key}`, () => {
+    const readout = view.Memo("rm-rt-readout", `${rm.seq}:${active ? active.idx : -1}:${pal.key}:${localeId}`, () => {
         const activeCat = active ? palette.cat(pal, active.cat) : null;
         const offPct = active ? Math.round((active.offsetTok / safeTot) * 100) : 0;
         return ui.row({ w: "full", h: 14, align: "center", justify: "between", gap: 12 }, [
             active
                 ? ui.row({ gap: 6, align: "center", shrink: true, minW: 0 }, S.compact([
                     activeCat && ui.box({ w: 5, h: 5, radius: 1.5, fill: activeCat.dotHex, opacity: 0.9, shrink: false }),
-                    ui.text(active.title, { size: 11, color: "text-muted", truncate: true, shrink: true, minW: 0 }),
+                    ui.text(analyze.itemLabel(env, active), { size: 11, color: "text-muted", truncate: true, shrink: true, minW: 0 }),
                     active.estTok > 0 && ui.text(analyze.fmtTok(active.estTok), { size: 11, tabular: true, color: "text-faint", noWrap: true }),
                 ]))
                 : ui.spacer({ grow: 1 }),
@@ -192,7 +201,7 @@ function buildOrderTape(S, env, view, pal, rm, allItems, totalTok, hovIdx, hover
                 tabular: true,
                 color: "text-faint",
                 noWrap: true,
-                help: active ? `Position in sent prompt (~${analyze.fmtTok(active.offsetTok)} tokens before this part)` : undefined,
+                help: active ? env.I18n.T("rawModal.tape.position", { tokens: analyze.fmtTok(active.offsetTok) }) : undefined,
             }),
         ]);
     });

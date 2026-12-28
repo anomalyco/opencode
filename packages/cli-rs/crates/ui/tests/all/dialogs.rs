@@ -843,6 +843,38 @@ fn options_prepended_before_a_kept_selection_show_it_in_the_same_frame() {
     assert!(screen.contains("Item 100."), "{screen}");
 }
 
+/// Options that land for a filter that matched none show from the top, with the first one selected and in view, though
+/// the list was scrolled before the filter emptied it (TS remounts the scroll box).
+#[test]
+fn options_for_a_filter_that_matched_none_show_from_the_top() {
+    let kit = kit(72, 30);
+    let slot = Rc::new(RefCell::new(None));
+    let handle = slot.clone();
+    kit.dialogs.replace(
+        move |cx| {
+            let mut props = SelectProps::new("Pick", numbered(30, |i| format!("Item {i:02}.")));
+            props.preserve_selection = true;
+            let (view, select) = select::select(cx, props);
+            *handle.borrow_mut() = Some(select);
+            view
+        },
+        None,
+        Default::default(),
+    );
+    kit.app.render();
+    let select = slot.take().unwrap();
+    press(&kit, "down", 25, true);
+    assert!(select.scroll_top() > 0.0);
+    kit.app.type_text("Older");
+    assert!(kit.app.render().text().contains("No results found"));
+    let older = (0..20).map(|i| SelectOption::new(format!("Older {i:02}."), 100 + i));
+    select.set_options(numbered(30, |i| format!("Item {i:02}.")).into_iter().chain(older).collect());
+    let screen = kit.app.render().text();
+    let first = select.filtered()[0].title.clone();
+    assert_eq!(select.selected().map(|option| option.title), Some(first.clone()));
+    assert!(screen.lines().any(|line| line.contains("┃") && line.contains(&first)), "{first} not shown:\n{screen}");
+}
+
 #[test]
 fn a_select_follows_a_terminal_resize() {
     for ((width, height), (to_width, to_height)) in [((80, 50), (48, 22)), ((48, 22), (80, 50))] {

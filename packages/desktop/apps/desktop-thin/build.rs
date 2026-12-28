@@ -14,13 +14,19 @@
 const THIN_VERSION: &str = "1.1.1";
 
 fn main() {
-    for name in ["OPENCODE_RUNE_BUILD_CHANNEL", "OPENCODE_RUNE_WINDOW_TITLE"] {
-        println!("cargo:rerun-if-env-changed={name}");
-    }
+    println!("cargo:rerun-if-changed=build.rs");
     #[allow(clippy::disallowed_methods)]
     let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
     if env("CARGO_CFG_TARGET_OS").as_deref() != Some("windows") {
         return;
+    }
+    for name in ["OPENCODE_RUNE_BUILD_CHANNEL", "OPENCODE_RUNE_WINDOW_TITLE"] {
+        println!("cargo:rerun-if-env-changed={name}");
+    }
+    // `win_install::resources::embed` reads these on `gnu` targets.
+    if env("CARGO_CFG_TARGET_ENV").as_deref() == Some("gnu") {
+        println!("cargo:rerun-if-env-changed=WINDRES");
+        println!("cargo:rerun-if-env-changed=CROSS_COMPILE");
     }
     // No console window and no console host, as for the one-file exe (apps/desktop/build.rs).
     if env("OPENCODE_RUNE_BUILD_CHANNEL").is_some_and(|c| c != "local") || env("PROFILE").as_deref() == Some("release") {

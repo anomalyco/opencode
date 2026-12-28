@@ -17,7 +17,7 @@ pub async fn run_vertex(client: &Client) -> Result<(String, Vec<String>)> {
         .location("global")
         .build();
     let catalog_models = [
-        vertex.model("gemini-3.5-flash")?,
+        vertex.gemini("gemini-3.5-flash")?,
         vertex.interactions("gemini-3.8-flash")?,
         vertex.chat("deepseek-ai/deepseek-v3.2-maas")?,
         vertex.responses("xai/grok-4.20-reasoning")?,
@@ -45,7 +45,7 @@ pub async fn run_vertex(client: &Client) -> Result<(String, Vec<String>)> {
     let express = google_vertex::GoogleVertex::builder()
         .api_key("fixture")
         .build()
-        .model("gemini-3.5-flash")?;
+        .gemini("gemini-3.5-flash")?;
     let text = client
         .text(Request::prompt(
             express,

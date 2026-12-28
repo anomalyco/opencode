@@ -292,7 +292,7 @@ test("remote Windows and git references retain aliases and emit server-flavor UR
   ])
 })
 
-test("respects hidden references, alias boundaries, error isolation, loading isolation, and late catalog", async () => {
+test("respects hidden references, alias boundaries, and error isolation", async () => {
   await using failing = await mount({ failHome: true })
 
   await failing.mockInput.typeText("@secret/")
@@ -308,8 +308,9 @@ test("respects hidden references, alias boundaries, error isolation, loading iso
   await failing.mockInput.typeText("/")
   await failing.waitForFrame((frame) => frame.includes("Could not search files"))
   expect(failing.captureCharFrame()).not.toContain("src/homepage.tsx")
+})
 
-  // Slow listing does not leak workspace files while loading.
+test("slow reference listing does not leak workspace files while loading", async () => {
   const gate = Promise.withResolvers<void>()
   const started = Promise.withResolvers<void>()
   await using slow = await mount({ deferHome: gate.promise, onHomeStart: () => started.resolve() })
@@ -321,8 +322,9 @@ test("respects hidden references, alias boundaries, error isolation, loading iso
   expect(slow.captureCharFrame()).not.toContain("src/homepage.tsx")
   gate.resolve()
   await slow.waitForFrame((frame) => frame.includes("home/README.md"))
+})
 
-  // Navigating from @home/ into @home/guides/ clears parent entries while loading so Enter cannot pick them.
+test("navigating into a reference subdirectory clears parent entries while loading", async () => {
   const guidesGate = Promise.withResolvers<void>()
   const guidesStarted = Promise.withResolvers<void>()
   await using subdir = await mount({
@@ -339,8 +341,9 @@ test("respects hidden references, alias boundaries, error isolation, loading iso
   expect(subdir.renderer.currentFocusedEditor?.plainText).toBe("@home/guides/")
   guidesGate.resolve()
   await subdir.waitForFrame((frame) => frame.includes("home/guides/intro.md"))
+})
 
-  // Late-arriving references route an already-typed @home/ query.
+test("late-arriving references route an already-typed reference query", async () => {
   const delay = Promise.withResolvers<void>()
   await using late = await mount({ referencesDelay: delay.promise })
   await late.mockInput.typeText("@home/")

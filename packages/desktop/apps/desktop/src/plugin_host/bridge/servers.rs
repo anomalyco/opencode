@@ -57,19 +57,20 @@ pub fn changed(app: &mut App, tx: &mut Tx) {
     let pending = super::server_sources::pending_sources();
     let facts = &mut app.plugins.shared.facts;
     let before_health = facts.health.len();
-    facts.health.retain(|key, _| servers.iter().any(|s| &s.key == key && s.rec.state == ServerState::Ready) || pending.iter().any(|(plugin, _)| key.starts_with(&format!("{plugin}:"))));
+    facts.health.retain(|key, _| servers.iter().any(|s| &s.key == key && s.rec.state == ServerState::Ready) || pending.iter().any(|(plugin, _)| key.strip_prefix(plugin.as_str()).is_some_and(|rest| rest.starts_with(':'))));
     if facts.health.len() != before_health {
         facts.health_version = facts.health_version.wrapping_add(1);
     }
     sync_actions_with(&servers);
+    sync_wake(app, earliest_timeout(), tx);
     flush_removed(app, tx);
     let fresh: Vec<Contributed> = servers.into_iter().filter(|s| !s.by_address() && s.rec.state == ServerState::Ready && !s.rec.url.is_empty() && !app.plugins.checking.contains(&s.key)).filter(|s| !app.plugins.shared.facts.health.contains_key(&s.key)).collect();
     for s in fresh {
         app.plugins.checking.insert(s.key.clone());
         let deliver = app.deliverer();
-        crate::plugin_host::tasks::run_health(move || {
+        crate::plugin_host::tasks::run_health_async(async move {
             let server = opencode_kit::client::Server::new(&s.rec.url).with_password(&s.rec.password);
-            let version = server.get_json_with("/api/info", parse_info_version_bytes).ok().flatten();
+            let version = server.get_json_with("/api/info", parse_info_version_bytes).await.ok().flatten();
             deliver(Box::new(move |app: &mut App, tx: &mut Tx| {
                 app.plugins.checking.remove(&s.key);
                 let still = all(app).into_iter().any(|c| c.key == s.key && c.rec.url == s.rec.url && c.rec.state == ServerState::Ready);
@@ -122,8 +123,8 @@ pub fn read_own_version(app: &mut App) {
         server.clone()
     };
     let deliver = app.deliverer();
-    crate::plugin_host::tasks::run_health(move || {
-        let version = server.get_json_with("/api/info", parse_info_version_bytes).ok().flatten();
+    crate::plugin_host::tasks::run_health_async(async move {
+        let version = server.get_json_with("/api/info", parse_info_version_bytes).await.ok().flatten();
         deliver(Box::new(move |app: &mut App, _: &mut Tx| {
             if let Some(v) = version {
                 set_own_version(app, &v);
@@ -157,11 +158,12 @@ fn parse_info_version_bytes(bytes: &[u8]) -> Result<Option<String>, String> {
 /// nothing connects or switches.
 pub fn connect(app: &mut App, key: &str, tx: &mut Tx) {
     // One that waits for a sign-in starts it, as Home's Authenticate does.
-    sync_actions(app);
+    let list = all(app);
+    sync_actions_with(&list);
     if can_authenticate(key) {
         return authenticate(app, key, tx);
     }
-    if !all(app).into_iter().any(|s| !s.by_address() && s.key == key && s.rec.listed && s.rec.state == ServerState::Ready) {
+    if !list.into_iter().any(|s| !s.by_address() && s.key == key && s.rec.listed && s.rec.state == ServerState::Ready) {
         return;
     }
     app.focus_server(&opencode_kit::servers::ServerKey::new(key), tx);
@@ -215,6 +217,36 @@ enum Link {
 }
 
 const MAX_REMOVED_LOG: usize = 32;
+
+/// Unique even ASCII `WakeKey` (`b"plg_srvp"`, LSB `0`) for plugin server sign-in timeouts.
+const PLUGIN_SERVERS_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x706c_675f_7372_7670);
+
+fn earliest_timeout() -> Option<f64> {
+    ACTIONS.with_borrow(|a| {
+        a.values()
+            .filter_map(|s| match s.timeout {
+                Timeout::Due { at, .. } if at.is_finite() => Some(at),
+                Timeout::Due { .. } | Timeout::Off => None,
+            })
+            .reduce(f64::min)
+    })
+}
+
+fn sync_wake(app: &App, due: Option<f64>, tx: &mut Tx) {
+    let armed = &rune::Tracked::untracked(&app.plugins).cover_visit.armed_wake;
+    if let Some(at) = due.filter(|d| d.is_finite()) {
+        let clock = tx.clock();
+        if armed.get().is_some_and(|prev| prev > clock && prev.to_bits() == at.to_bits()) {
+            return;
+        }
+        armed.set(Some(at));
+        tx.wake_at_key(PLUGIN_SERVERS_WAKE_KEY, at);
+        return;
+    }
+    if armed.take().is_some() {
+        tx.cancel_wake(PLUGIN_SERVERS_WAKE_KEY);
+    }
+}
 
 thread_local! {
     static ACTIONS: RefCell<HashMap<String, Action>> = RefCell::default();
@@ -273,6 +305,7 @@ pub(crate) fn authenticating_plugin(plugin_id: &str) -> bool {
 /// drop triggers `reconnect` again.
 pub fn on_stream_up(app: &App, key: &opencode_kit::servers::ServerKey) {
     crate::plugin_host::dormant::invalidate_goal_server(app, key);
+    crate::plugin_host::retry_failed_resources(app, key);
     if key.is_sidecar() || key.as_str().starts_with("http://") || key.as_str().starts_with("https://") {
         return;
     }
@@ -293,8 +326,9 @@ pub fn on_stream_down(app: &mut App, key: &opencode_kit::servers::ServerKey, tx:
     if key.is_sidecar() || key_str.starts_with("http://") || key_str.starts_with("https://") {
         return;
     }
-    sync_actions(app);
-    let is_managed = all(app).into_iter().any(|c| !c.by_address() && c.key == key_str && c.rec.managed && c.rec.state == ServerState::Ready);
+    let list = all(app);
+    sync_actions_with(&list);
+    let is_managed = list.into_iter().any(|c| !c.by_address() && c.key == key_str && c.rec.managed && c.rec.state == ServerState::Ready);
     if !is_managed {
         return;
     }
@@ -324,16 +358,11 @@ pub fn poll_actions(app: &mut App, tx: &mut Tx) {
     let stamp = (super::server_sources::version(), crate::servers::version(), hv);
     let stamp_changed = LAST_POLL_STAMP.get() != Some(stamp);
     let has_settled = SETTLED.with_borrow(|v| !v.is_empty());
-    let next_due = ACTIONS.with_borrow(|a| a.values().filter_map(|s| match s.timeout {
-        Timeout::Due { at, .. } => Some(at),
-        Timeout::Off => None,
-    }).reduce(f64::min));
+    let next_due = earliest_timeout();
     let timeout_due = next_due.is_some_and(|at| now >= at);
     let has_removed = pending_flush(&rune::Tracked::untracked(&app.plugins).cover_visit);
     if !stamp_changed && !has_settled && !timeout_due && !has_removed {
-        if let Some(at) = next_due {
-            tx.wake_at(at);
-        }
+        sync_wake(app, next_due, tx);
         return;
     }
     LAST_POLL_STAMP.set(Some(stamp));
@@ -390,12 +419,7 @@ pub fn poll_actions(app: &mut App, tx: &mut Tx) {
             super::server_sources::call(app, &key, "reconnect", None, tx);
         }
     }
-    if let Some(at) = ACTIONS.with_borrow(|a| a.values().filter_map(|s| match s.timeout {
-        Timeout::Due { at, .. } => Some(at),
-        Timeout::Off => None,
-    }).reduce(f64::min)) {
-        tx.wake_at(at);
-    }
+    sync_wake(app, earliest_timeout(), tx);
 }
 
 /// Every plugin server has a machine following its entry; one no longer listed is disposed.
@@ -537,7 +561,7 @@ fn run_actions(app: &mut App, key: &str, effects: rune::machine::Effects<plugin_
                         slot.timeout = Timeout::Due { attempt, at };
                     }
                 });
-                tx.wake_at(at);
+                sync_wake(app, earliest_timeout(), tx);
                 let answer = key.to_owned();
                 let settle: super::server_sources::Settle = Box::new(move |ready| SETTLED.with_borrow_mut(|q| q.push((answer, attempt, ready))));
                 // A source without `connect` can't sign in: the attempt ends at once.
@@ -553,6 +577,7 @@ fn run_actions(app: &mut App, key: &str, effects: rune::machine::Effects<plugin_
             plugin_server::Effect::NotifyConnected(_) => {}
         }
     }
+    sync_wake(app, earliest_timeout(), tx);
     tx.instant();
 }
 
@@ -564,6 +589,8 @@ pub struct CoverVisit {
     removed_seq: u64,
     needs_reconcile: bool,
     reconcile_stamp: (u64, u64),
+    /// Earliest timeout deadline currently armed under [`PLUGIN_SERVERS_WAKE_KEY`] on this window.
+    armed_wake: Cell<Option<f64>>,
 }
 
 impl Default for CoverVisit {
@@ -574,6 +601,7 @@ impl Default for CoverVisit {
             removed_seq: REMOVED_SEQ.get(),
             needs_reconcile: false,
             reconcile_stamp: (0, 0),
+            armed_wake: Cell::new(None),
         }
     }
 }
@@ -607,6 +635,7 @@ pub fn dialog_shows(app: &App) -> bool {
         || app.kernel.slots.get(&crate::session_menu::MENUS).confirming().is_some()
         || app.kernel.slots.get(&crate::connect::CONNECT).is_modal_open()
         || app.kernel.slots.get(&crate::mcp::MCP).open.is_some()
+        || crate::connect::has_pending_modal(app)
         || crate::servers::dialog::is_open(app)
         || app.kernel.slots.get(&crate::projects::REMOTE_PICKER).is_open()
 }
@@ -615,13 +644,25 @@ pub fn dialog_shows(app: &App) -> bool {
 /// window half of the plugin whose server the tab is on while that server isn't ready and its
 /// source has a `cover`. None otherwise; the tab stays mounted under it.
 pub fn cover(app: &App, p: &crate::palette::Pal) -> Option<rune::El> {
-    let (server, tab) = match &*app.route {
-        crate::Route::Session { server, id } => (server.clone(), format!("{}:{id}", server.as_str())),
-        crate::Route::Draft(id) => (app.tabs.iter().find(|t| t.id == *id)?.server.clone(), id.clone()),
+    let (server, id, is_session) = match &*app.route {
+        crate::Route::Session { server, id } => (server, id.as_str(), true),
+        crate::Route::Draft(id) => (&app.tabs.iter().find(|t| t.id == *id)?.server, id.as_str(), false),
         crate::Route::Home | crate::Route::Automations => return None,
     };
-    let c = all(app).into_iter().find(|c| !c.by_address() && c.key == server.as_str() && c.rec.state != ServerState::Ready)?;
-    crate::plugin_host::surfaces::server_cover(app, p, &c.key, &c.rec, &tab)
+    let server_key = server.as_str();
+    // Plugin server keys are always `<plugin>:<id>`, so `sidecar` and colon-less keys never match.
+    if server.is_sidecar() || !server_key.contains(':') {
+        return None;
+    }
+    // Check `http://`/`https://` keys too: manifests allow plugin IDs `"http"`/`"https"` and entry
+    // IDs starting with `"//"`. `find_non_ready` scans sources by borrow, cloning only a match.
+    let rec = super::server_sources::find_non_ready(server_key)?;
+    if is_session {
+        let tab = format!("{server_key}:{id}");
+        crate::plugin_host::surfaces::server_cover(app, p, server_key, &rec, &tab)
+    } else {
+        crate::plugin_host::surfaces::server_cover(app, p, server_key, &rec, id)
+    }
 }
 
 /// Contributed server `c`'s connection row in Settings › Servers, as its plugin draws it.

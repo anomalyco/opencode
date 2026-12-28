@@ -8,9 +8,7 @@ use std::collections::{BTreeSet, HashSet};
 use super::super::Out;
 use super::super::model::{Contract, MemberKind, Service, TypeDef, TypeKind};
 use super::super::sig;
-use super::bindings::{
-    DESKTOP_ONLY_SERVICES, is_rust_u32_opaque, record_has_non_data, strip_generic_args,
-};
+use super::bindings::{is_rust_u32_opaque, record_has_non_data, strip_generic_args};
 use super::service_meta::{head, unwrap_collection_ty, upper};
 use super::types::{self, RustField, snake};
 
@@ -147,7 +145,7 @@ pub(super) fn runtime_record_files(c: &Contract, services: &[&Service]) -> Resul
     let web_services: Vec<&Service> = services
         .iter()
         .copied()
-        .filter(|s| !DESKTOP_ONLY_SERVICES.contains(&s.name.as_str()))
+        .filter(|s| !s.is_desktop_only())
         .collect();
     let web_types = collect_types(c, &web_services)?;
     let mut files = Vec::new();

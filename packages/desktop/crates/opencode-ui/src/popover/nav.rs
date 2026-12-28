@@ -78,7 +78,7 @@ impl Highlight {
 pub fn nav_step_tx(ev: &KeyEvent, ctrl_alt: bool, tx: &Tx) -> Option<i64> {
     use crate::keymap::base::Bind;
     let hit = |b: Bind, alt: Bind| b.matches_tx(ev, tx) || (ctrl_alt && alt.matches_tx(ev, tx));
-    let plain = !ev.mods.alt && !ev.mods.cmd && !ev.mods.shift;
+    let plain = ev.mods == Default::default();
     match &ev.key {
         Key::Down if plain => Some(1),
         Key::Up if plain => Some(-1),

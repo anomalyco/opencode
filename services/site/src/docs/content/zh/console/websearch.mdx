@@ -1,17 +1,20 @@
 ---
 title: "控制台网页搜索"
-description: "通过控制台为 OpenCode 提供托管网页搜索。"
+description: "通过控制台为 OpenCode 和你自己的代码提供托管网页搜索。"
 ---
 
-控制台为已连接的 OpenCode 用户提供托管网页搜索。工作区所有者或管理员只需为工作区启用一次，成员无需另外配置搜索提供商的密钥。
+控制台提供托管网页搜索 **OpenCode Web Search**，供已连接的 OpenCode 用户使用，你自己的代码也可以通过 [HTTP](#http-api) 调用。成员无需另外配置搜索提供商的密钥。
 
-每次成功搜索收费 **$0.01**，计入工作区余额和成员支出限额。
+每次成功搜索收费 **$0.01**，计入工作区余额和支出限额。
 
 ## 启用
 
+OpenCode Web Search 默认开启。如果工作区当前订阅或曾经订阅过 [Go](/console/go)，则默认关闭。
+
+工作区所有者和管理员可以随时开启或关闭该功能：
+
 1. 以工作区所有者或管理员身份登录 [控制台](https://opencode.ai/console)。
-2. 打开 **Integrations**，在 **Hosted Web Search** 上点击 **Set up**。
-3. 点击 **Enable**。
+2. 打开 **Settings › Workspace**，在 **General** 下开启或关闭 **OpenCode Web Search**。
 
 之后，每位成员使用 `/connect` 将 OpenCode 连接到该工作区。
 
@@ -33,11 +36,141 @@ Find the latest Bun release and summarize the changes with source links.
 
 如需配置权限或禁用该工具，请参阅[网页搜索指南](/websearch)。
 
+## HTTP API
+
+`POST https://opencode.ai/console/api/websearch` 可以从你自己的代码中执行一次搜索，所用的提供商、价格和限制都与 OpenCode 相同。
+
+```bash
+curl --fail-with-body "https://opencode.ai/console/api/websearch" \
+  --header "Authorization: Bearer oc_sk_..." \
+  --header "Content-Type: application/json" \
+  --data '{"query": "latest Bun release notes"}'
+```
+
+该 API 只负责搜索，不提供抓取网页的端点。如果返回的段落不够用，请自行下载结果中的 `url`。
+
+### 认证
+
+将[个人 API 密钥](/console/api#personal-api-keys)或[服务账号密钥](/console/api#service-accounts)作为 bearer 令牌发送。搜索费用由创建该密钥的工作区支付，并计入该密钥所代表的成员或服务账号的[预算](/console/budgets)。
+
+```text
+Authorization: Bearer oc_sk_...
+```
+
+密钥需要具备 **Models › Request** 权限。**Models only** 和 **Full access** 密钥都具备该权限。**Read only** 密钥无法搜索，会返回 `403`。**Custom** 密钥需要：
+
+```text
+Permissions: Custom
+Models:      Request
+```
+
+### 请求
+
+发送包含查询内容的 JSON 请求体。
+
+```json
+{ "query": "latest Bun release notes" }
+```
+
+| 字段         | 必填 | 值                                                       |
+| ------------ | ---- | -------------------------------------------------------- |
+| `query`      | 是   | 1 到 500 个字符，开头和结尾不能有空白字符。              |
+| `providerID` | 否   | `opencode`，这是唯一的提供商。其他任何值都会返回 `400`。 |
+
+- 包含其他字段、请求体超过 4 KB，或查询不符合上述规则时，都会返回 `400`。
+- 查询会发送到公开的网页搜索，因此请勿包含机密信息或私有代码。
+
+### 响应
+
+搜索成功时返回 `200`，最多包含 8 条结果。结果列表可能为空。
+
+```json
+{
+  "providerID": "opencode",
+  "results": [
+    {
+      "url": "https://bun.sh/blog/bun-v1.3",
+      "title": "Bun v1.3",
+      "content": "Bun v1.3 adds ...",
+      "time": { "published": 1760054400000 }
+    }
+  ]
+}
+```
+
+| 字段                       | 含义                                                     |
+| -------------------------- | -------------------------------------------------------- |
+| `providerID`               | 始终为 `opencode`。                                      |
+| `results[].url`            | 页面的 HTTPS URL。                                       |
+| `results[].title`          | 页面标题。可能缺失。                                     |
+| `results[].content`        | 页面中与查询最匹配的段落，最多 16,000 个字符。可能缺失。 |
+| `results[].time.published` | 页面发布时间，以自 Unix 纪元起的毫秒数表示。未知时缺失。 |
+
+### 检查可用性
+
+`GET https://opencode.ai/console/api/websearch/provider` 会列出提供商，既不执行搜索，也不产生任何费用。如果工作区关闭了网页搜索，则返回 `404`。**Read only** 密钥也可以调用该端点。
+
+```bash
+curl --fail-with-body "https://opencode.ai/console/api/websearch/provider" \
+  --header "Authorization: Bearer oc_sk_..."
+```
+
+```json
+[{ "id": "opencode", "name": "OpenCode Web Search" }]
+```
+
+### 作为工具使用
+
+如需为任意模型提供网页搜索能力，可以定义一个名为 `web_search` 的普通函数工具，让它接收 `query` 参数。模型调用该工具时，将查询发送到此端点，并把结果作为工具结果返回。
+
+```json
+{
+  "name": "web_search",
+  "description": "Search the public web. Returns up to 8 results, each with a URL, title, and matching passages.",
+  "parameters": {
+    "type": "object",
+    "properties": { "query": { "type": "string", "minLength": 1, "maxLength": 500 } },
+    "required": ["query"]
+  }
+}
+```
+
+```ts
+async function webSearch(query: string) {
+  const response = await fetch("https://opencode.ai/console/api/websearch", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${process.env.OPENCODE_API_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ query: query.trim() }),
+  })
+  if (!response.ok) return { error: `Web search failed with status ${response.status}` }
+  return (await response.json()).results
+}
+```
+
+### 限制
+
+- 每个工作区每秒最多可执行 5 次搜索，由该工作区的所有成员和密钥共享。
+- 超出限制或服务繁忙时，搜索会返回 `429`，并附带以秒为单位的 `Retry-After` 响应头。
+- 控制台不会替你重试搜索。你每次重试的请求都算作一次新的搜索。
+
+### 错误
+
+| 状态  | 含义                                                                                                                             |
+| ----- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `400` | 请求体无效。请参阅[请求](#request)。                                                                                             |
+| `401` | 未提供凭据，或密钥已过期或已被吊销。                                                                                             |
+| `402` | 工作区无法支付本次搜索费用。可能是余额或授信额度不足、超出预算，或存在逾期发票。响应不会说明具体原因，请在控制台中查看计费情况。 |
+| `403` | 密钥不具备 **Models › Request** 权限。                                                                                           |
+| `404` | 工作区关闭了网页搜索，或工作区规则不允许该密钥所属的成员或服务账号使用网页搜索。                                                 |
+| `429` | 超出速率限制。请在 `Retry-After` 响应头指定的秒数后重试。                                                                        |
+| `451` | 网页搜索在你所在的地区不可用。                                                                                                   |
+| `503` | 搜索提供商暂时不可用。请稍后重试；如果存在 `Retry-After` 响应头，请在其指定的秒数后重试。                                        |
+
 ## 计费
 
-搜索返回有效的结果集后，控制台才会收取 **$0.01**。失败或被限流的搜索不收费。
+搜索返回有效的结果集后，控制台才会收取 **$0.01**。失败或被限流的搜索不收费。通过 HTTP 调用时，只有 `200` 响应会收费，你发送的每次重试都按一次新搜索计费。
 
-在 **Activity › Usage**、**Activity › Overview**、成员活动、发票和 CSV 导出中，网页搜索与模型用量分开显示。覆盖全部支出的预算策略会包含网页搜索费用。
+打开 **Usage › My usage**（如果只显示 **Usage**，则打开 **Usage**），即可查看与模型用量分开列出的网页搜索费用。覆盖全部支出的预算包含网页搜索。[用量导出 API](/console/api/usage-export) 只包含模型用量。
 
 ## 隐私
 

@@ -1,0 +1,205 @@
+import { describe, expect, test } from "bun:test"
+import { Effect } from "effect"
+import { ai, Message, type Capabilities, type ReasoningLevel } from "../src/effect.js"
+import { lowerReasoning } from "../src/reasoning.js"
+import { anthropic, google, minimax, openai, openrouter } from "../src/providers.js"
+import { compileRequest } from "../src/testing.js"
+import { it } from "./lib/effect.js"
+
+const noKey = { apiKey: false as const }
+
+describe("portable reasoning", () => {
+  test("clamps up first, then down, from capabilities.reasoning", () => {
+    const alwaysOn: Capabilities["reasoning"] = { supported: true, effort: ["low", "high", "max"] }
+    expect(lowerReasoning("none", alwaysOn, "openai-chat")).toEqual({ reasoningEffort: "low" })
+    expect(lowerReasoning("minimal", alwaysOn, "openai-chat")).toEqual({ reasoningEffort: "low" })
+    expect(lowerReasoning("medium", alwaysOn, "openai-chat")).toEqual({ reasoningEffort: "high" })
+    expect(lowerReasoning("xhigh", alwaysOn, "openai-chat")).toEqual({ reasoningEffort: "max" })
+
+    const capped: Capabilities["reasoning"] = { supported: true, effort: ["low", "medium", "high"] }
+    expect(lowerReasoning("max", capped, "openai-chat")).toEqual({ reasoningEffort: "high" })
+
+    const toggleable: Capabilities["reasoning"] = { supported: true, toggle: true, effort: ["low", "high", "max"] }
+    expect(lowerReasoning("none", toggleable, "anthropic-messages")).toEqual({ thinking: { type: "disabled" } })
+    expect(lowerReasoning("medium", toggleable, "anthropic-messages")).toEqual({ effort: "high" })
+
+    // Non-standard catalog effort values like "default" are ignored on the portable ladder.
+    const withDefault: Capabilities["reasoning"] = {
+      supported: true,
+      effort: ["none", "default", "low", "medium", "high"],
+    }
+    expect(lowerReasoning("minimal", withDefault, "groq-chat")).toEqual({ reasoningEffort: "low" })
+    expect(lowerReasoning("max", withDefault, "groq-chat")).toEqual({ reasoningEffort: "high" })
+
+    // Non-reasoning model is a no-op; unset capabilities pass through unclamped.
+    expect(lowerReasoning("high", { supported: false }, "openai-chat")).toBeUndefined()
+    expect(lowerReasoning("xhigh", undefined, "openai-chat")).toEqual({ reasoningEffort: "xhigh" })
+    // Meta /v1/messages rejects `thinking: { type: "disabled" }`.
+    expect(lowerReasoning("none", undefined, "meta-messages")).toBeUndefined()
+  })
+
+  test("lowers toggle-only models per protocol", () => {
+    const cap: Capabilities["reasoning"] = { supported: true, toggle: true }
+    const cases: ReadonlyArray<readonly [string, unknown, unknown]> = [
+      ["anthropic-messages", { thinking: { type: "disabled" } }, { thinking: { type: "adaptive" } }],
+      ["bedrock-converse", { thinking: { type: "disabled" } }, { thinking: { type: "adaptive" } }],
+      ["meta-messages", undefined, { thinking: { type: "adaptive" } }],
+      ["alibaba-messages", { thinking: { type: "disabled" } }, { thinking: { type: "enabled" } }],
+      ["zai-messages", { thinking: { type: "disabled" } }, { thinking: { type: "enabled" } }],
+      ["alibaba-chat", { enableThinking: false }, { enableThinking: true }],
+      ["alibaba-responses", { enableThinking: false }, { enableThinking: true }],
+      ["zai-chat", { thinking: { type: "disabled" } }, { thinking: { type: "enabled" } }],
+      ["moonshot-chat", { thinking: { type: "disabled" } }, { thinking: { type: "enabled" } }],
+      ["minimax-chat", { thinking: { type: "disabled" } }, { thinking: { type: "adaptive" } }],
+      ["cohere-chat", { thinking: { type: "disabled" } }, { thinking: { type: "enabled" } }],
+      ["openrouter-chat", { reasoning: { enabled: false } }, { reasoning: { enabled: true } }],
+      ["venice-chat", { reasoning: { enabled: false } }, { reasoning: { enabled: true } }],
+      ["vercel-ai-gateway-chat", { thinking: { type: "disabled" } }, { thinking: { type: "adaptive" } }],
+      ["vercel-ai-gateway-messages", { thinking: { type: "disabled" } }, { thinking: { type: "adaptive" } }],
+      [
+        "gemini",
+        { thinkingConfig: { thinkingBudget: 0, includeThoughts: false } },
+        { thinkingConfig: { thinkingBudget: -1 } },
+      ],
+      ["google-interactions", { thinkingLevel: "minimal" }, { thinkingLevel: "high" }],
+      ["openai-chat", { reasoningEffort: "none" }, undefined],
+    ]
+    for (const [protocol, off, on] of cases) {
+      expect(lowerReasoning("none", cap, protocol), `${protocol} none`).toEqual(off)
+      expect(lowerReasoning("medium", cap, protocol), `${protocol} medium`).toEqual(on)
+    }
+  })
+
+  test("lowers budget-only models with defaults clamped to [min, max]", () => {
+    const cap: Capabilities["reasoning"] = { supported: true, toggle: true, budget: { min: 1024, max: 12000 } }
+    const expected: ReadonlyArray<readonly [ReasoningLevel, unknown]> = [
+      ["none", { thinking: { type: "disabled" } }],
+      ["minimal", { thinking: { type: "enabled", budgetTokens: 1024 } }],
+      ["low", { thinking: { type: "enabled", budgetTokens: 2048 } }],
+      ["medium", { thinking: { type: "enabled", budgetTokens: 8192 } }],
+      ["high", { thinking: { type: "enabled", budgetTokens: 12000 } }],
+      ["xhigh", { thinking: { type: "enabled", budgetTokens: 12000 } }],
+      ["max", { thinking: { type: "enabled", budgetTokens: 12000 } }],
+    ]
+    for (const [level, native] of expected) {
+      expect(lowerReasoning(level, cap, "anthropic-messages"), level).toEqual(native)
+    }
+
+    const alwaysOn: Capabilities["reasoning"] = { supported: true, budget: { min: 128, max: 32768 } }
+    expect(lowerReasoning("none", alwaysOn, "gemini")).toEqual({ thinkingConfig: { thinkingBudget: 128 } })
+    expect(lowerReasoning("max", alwaysOn, "gemini")).toEqual({ thinkingConfig: { thinkingBudget: 16384 } })
+    expect(lowerReasoning("none", { supported: true, budget: { min: 0 } }, "gemini")).toEqual({
+      thinkingConfig: { thinkingBudget: 0, includeThoughts: false },
+    })
+    expect(lowerReasoning("low", { supported: true, budget: {} }, "alibaba-chat")).toEqual({
+      enableThinking: true,
+      thinkingBudget: 2048,
+    })
+    expect(lowerReasoning("low", { supported: true, budget: { min: 1 } }, "cohere-chat")).toEqual({
+      thinking: { type: "enabled", tokenBudget: 2048 },
+    })
+    expect(lowerReasoning("low", { supported: true, budget: {} }, "openrouter-chat")).toEqual({
+      reasoning: { max_tokens: 2048 },
+    })
+  })
+
+  it.effect("omitted and non-reasoning models are no-ops; budgets fit under maxTokens", () =>
+    Effect.gen(function* () {
+      const gpt = openai(noKey).model("gpt-4o-mini")
+      const base = yield* compileRequest(ai.request({ model: gpt, prompt: "hi" }))
+      const withHigh = yield* compileRequest(ai.request({ model: gpt, prompt: "hi", reasoning: "high" }))
+      expect(withHigh.body).toEqual(base.body)
+
+      const claude = anthropic(noKey).model("claude-opus-4-7")
+      const omitted = yield* compileRequest(ai.request({ model: claude, prompt: "hi" }))
+      expect((omitted.body as Record<string, unknown>).output_config).toBeUndefined()
+
+      const mm = yield* compileRequest(
+        ai.request({ model: minimax(noKey).model("MiniMax-M4"), prompt: "hi", reasoning: "none" }),
+      )
+      expect((mm.body as Record<string, unknown>).output_config).toMatchObject({ effort: "low" })
+
+      const haiku = yield* compileRequest(
+        ai.request({
+          model: anthropic(noKey).model("claude-haiku-4-5"),
+          prompt: "hi",
+          reasoning: "high",
+          maxTokens: 4096,
+        }),
+      )
+      expect((haiku.body as Record<string, unknown>).thinking).toMatchObject({ type: "enabled", budget_tokens: 2048 })
+
+      const gem = yield* compileRequest(
+        ai.request({ model: google(noKey).model("gemini-2.5-flash"), prompt: "hi", reasoning: "none" }),
+      )
+      expect((gem.body as { generationConfig: { thinkingConfig: unknown } }).generationConfig.thinkingConfig).toEqual({
+        thinkingBudget: 0,
+        includeThoughts: false,
+      })
+    }),
+  )
+
+  it.effect("merges model.options.native < reasoning < request.native and composes sibling fields", () =>
+    Effect.gen(function* () {
+      const withDefault = openai({ ...noKey, reasoningEffort: "low" }).model("custom-model")
+      const overDefault = yield* compileRequest(ai.request({ model: withDefault, prompt: "hi", reasoning: "high" }))
+      expect((overDefault.body as { reasoning: unknown }).reasoning).toEqual({ effort: "high" })
+      const overReasoning = yield* compileRequest(
+        ai.request({ model: withDefault, prompt: "hi", reasoning: "high", native: { reasoningEffort: "medium" } }),
+      )
+      expect((overReasoning.body as { reasoning: unknown }).reasoning).toEqual({ effort: "medium" })
+
+      const composed = yield* compileRequest(
+        ai.request({
+          model: anthropic(noKey).model("claude-opus-4-7"),
+          prompt: "hi",
+          reasoning: "high",
+          native: { thinking: { type: "adaptive", display: "summarized" } },
+        }),
+      )
+      expect(composed.body).toMatchObject({
+        output_config: { effort: "high" },
+        thinking: { type: "adaptive", display: "summarized" },
+      })
+
+      const orComposed = yield* compileRequest(
+        ai.request({
+          model: openrouter(noKey).model("custom/model"),
+          prompt: "hi",
+          reasoning: "high",
+          native: { reasoning: { exclude: true } },
+        }),
+      )
+      expect((orComposed.body as Record<string, unknown>).reasoning).toEqual({ effort: "high", exclude: true })
+    }),
+  )
+
+  it.effect("feeds resolved reasoning into resolveEffortUpdates before fromRequest", () =>
+    Effect.gen(function* () {
+      const compiled = yield* compileRequest(
+        ai.request({
+          model: anthropic(noKey).model("claude-fable-5-1"),
+          messages: [
+            Message.user("Before."),
+            Message.effort({ effort: "low", previous: "high" }),
+            Message.user("After."),
+          ],
+          reasoning: "none",
+          cache: "none",
+        }),
+      )
+      expect((compiled.body as Record<string, unknown>).output_config).toMatchObject({ effort: "high" })
+      expect((compiled.body as { messages: ReadonlyArray<unknown> }).messages[1]).toEqual({
+        role: "system",
+        content: [],
+        output_config: { effort: "low" },
+      })
+    }),
+  )
+
+  test("Promise ai.request exposes and preserves reasoning", async () => {
+    const { ai: promise } = await import("../src/index.js")
+    const req = promise.request({ model: openai(noKey).model("gpt-4o-mini"), prompt: "hi", reasoning: "medium" })
+    expect(req.reasoning).toBe("medium")
+  })
+})
