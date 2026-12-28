@@ -620,6 +620,7 @@
   "rune.settings.notifications.previews.title": "Message previews",
   "rune.settings.project.menu": "Project",
   "rune.settings.project.saveFailed": "The project couldn't be saved.",
+  "rune.settings.providers.manage": "Manage",
   "rune.settings.server.copyAddress": "Copy address",
   "rune.settings.server.disabled.description": "Add a remote server or enable the local server to manage server settings.",
   "rune.settings.server.disabled.title": "Local server is disabled",

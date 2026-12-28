@@ -499,7 +499,7 @@ fn console_row(
 
 #[inline(never)]
 fn open_console_button(ops: &dyn ProvidersOps, p: &Pal, id: &str) -> El {
-    let label = t!("provider.connect.console.key.console");
+    let label = t!("rune.settings.providers.manage");
     let btn = ops.wire_open_console(button(label, ButtonVariant::GhostMuted).label_with(move |font, ink| {
         row().gap(4.0).center_y().child(text(label).font(font).color(ink)).child(icon(&ic::ARROW_UP_RIGHT, 14.0).color(ink))
     })).build(&kit(p));
