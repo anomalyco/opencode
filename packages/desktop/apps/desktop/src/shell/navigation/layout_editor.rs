@@ -7,6 +7,7 @@
 
 use opencode_feature_settings::new_navigation::RowDetails;
 use opencode_feature_settings::row_layout::{FormItem, ItemForm, Lane, RowItem, RowLayout};
+use opencode_i18n::date::{Unit, relative};
 use opencode_i18n::{plural, t};
 use opencode_ui::focus::FocusExt;
 use opencode_kernel::AppOverlays as _;
@@ -276,13 +277,13 @@ pub(crate) fn view_impl(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let preview = col().key("navigation-layout-preview").w_full().padding(12.0).gap(4.0).radius(8.0).border(0.5, p.border_muted).fill(p.bg_deep)
         .children(
             [
-                ("nle-sample-1", t!("navigation.status.working"), "dev", None, "now", 2, p.accent),
-                ("nle-sample-2", t!("navigation.status.approval"), "sidebar-tests", None, "2 minutes ago", 0, p.v1_icon_warning),
-                ("nle-sample-3", t!("navigation.status.unread"), "dev", Some("devbox"), "14 minutes ago", 0, p.bg_accent),
-                ("nle-sample-4", t!("navigation.status.failed"), "redirects", None, "3 hours ago", 0, p.danger),
+                ("nle-sample-1", t!("navigation.status.working"), "dev", None, t!("rune.navigation.age.now").to_owned(), 2, p.accent),
+                ("nle-sample-2", t!("navigation.status.approval"), "sidebar-tests", None, relative(-2, Unit::Minute), 0, p.v1_icon_warning),
+                ("nle-sample-3", t!("navigation.status.unread"), "dev", Some("devbox"), relative(-14, Unit::Minute), 0, p.bg_accent),
+                ("nle-sample-4", t!("navigation.status.failed"), "redirects", None, relative(-3, Unit::Hour), 0, p.danger),
             ]
             .map(|(key, title, branch, server, age, subagents, dot)| {
-                preview_row(s, p, layout, &SampleRow { key, title, branch, server, age, subagents, dot: Some(dot) })
+                preview_row(s, p, layout, &SampleRow { key, title, branch, server, age: &age, subagents, dot: Some(dot) })
             }),
         );
     let lanes = col().w_full().gap(12.0).children(Lane::ALL.map(|lane| lane_view(s, p, layout, lane)));
