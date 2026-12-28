@@ -27,6 +27,7 @@ import { Auth } from "../route/auth.js"
 import { Protocol } from "../route/protocol.js"
 import { HttpTransport } from "../route/transport/http.js"
 import { AIError, ProviderID, type LLMRequest } from "../schema/index.js"
+import catalog from "./catalog/google-vertex.json" with { type: "json" }
 import { statelessResponses, type OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 import type { OpenAINativeOptionsInput } from "./openai-options.js"
 
@@ -287,6 +288,7 @@ export const googleVertex = (
   return Provider.make({
     id: ID,
     metadataKey: "vertex",
+    catalog,
     apis: {
       language: [
         gemini.with<GeminiNativeOptionsInput>({ baseURL: publisher, auth }),

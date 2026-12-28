@@ -497,7 +497,7 @@ async fn replays_google_vertex_streams_text() {
     let model = google_vertex::GoogleVertex::builder()
         .api_key("fixture")
         .build()
-        .model("gemini-3.5-flash")
+        .gemini("gemini-3.5-flash")
         .unwrap();
 
     let res = client
@@ -518,7 +518,7 @@ async fn replays_google_vertex_calls_a_tool() {
     let model = google_vertex::GoogleVertex::builder()
         .api_key("fixture")
         .build()
-        .model("gemini-3.5-flash")
+        .gemini("gemini-3.5-flash")
         .unwrap();
 
     let res = client
@@ -544,7 +544,7 @@ async fn replays_google_vertex_continues_after_a_tool_result() {
     let model = google_vertex::GoogleVertex::builder()
         .api_key("fixture")
         .build()
-        .model("gemini-3.5-flash")
+        .gemini("gemini-3.5-flash")
         .unwrap();
 
     let res = client
@@ -580,7 +580,7 @@ async fn replays_pdf_gemini_user_input() {
     let (client, transport) = client_for("pdf/gemini-user-input");
     let model = google::Google::from_env()
         .api_key("fixture")
-        .model("gemini-3.5-flash");
+        .gemini("gemini-3.5-flash");
 
     let req = Request::prompt_parts(
         model,
@@ -614,7 +614,7 @@ async fn replays_pdf_gemini_tool_result() {
     let (client, transport) = client_for("pdf/gemini-tool-result");
     let model = google::Google::from_env()
         .api_key("fixture")
-        .model("gemini-3.5-flash");
+        .gemini("gemini-3.5-flash");
     let read_pdf = ToolDefinition::new(
         "read_pdf",
         "Read the attached PDF.",

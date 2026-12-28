@@ -154,6 +154,10 @@ impl MiniMax {
                 }),
             );
         }
+        #[cfg(feature = "catalog")]
+        {
+            pb = pb.catalog(crate::catalog::minimax());
+        }
         Self::from_provider(pb.build_builtin())
     }
 }

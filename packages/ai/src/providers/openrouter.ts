@@ -13,6 +13,7 @@ import { Provider } from "../provider.js"
 import { Protocol } from "../route/protocol.js"
 import { HttpTransport } from "../route/transport/http.js"
 import type { OpenString } from "../schema/index.js"
+import catalog from "./catalog/openrouter.json" with { type: "json" }
 import { statelessResponses, type OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 
 export type { OpenRouterVideoOptions } from "../protocols/openrouter-video.js"
@@ -179,6 +180,7 @@ export const openrouter = Provider.make({
   id: "openrouter",
   baseURL: "https://openrouter.ai/api/v1",
   auth: Provider.apiKey("OPENROUTER_API_KEY"),
+  catalog,
   apis: {
     language: [
       { ...OpenAIChat.api, protocol }.with<OpenRouterNativeOptionsInput>({

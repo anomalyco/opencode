@@ -84,6 +84,10 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
                 .insert("typesafe-danger-zone-images".into(), "true".into());
         }));
     }
+    #[cfg(feature = "catalog")]
+    {
+        pb = pb.catalog(crate::catalog::digitalocean());
+    }
     pb.build_builtin()
 });
 

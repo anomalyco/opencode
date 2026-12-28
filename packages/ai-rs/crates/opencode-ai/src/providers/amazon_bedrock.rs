@@ -440,6 +440,10 @@ impl AmazonBedrockBuilder {
             pb = pb.header(k, v);
         }
 
+        #[cfg(feature = "catalog")]
+        {
+            pb = pb.catalog(crate::catalog::amazon_bedrock());
+        }
         pb.build_builtin()
     }
 }
