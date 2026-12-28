@@ -23,9 +23,9 @@
   {"keys":["enter"]},
   {"checkpoint":"actions","until":"Search actions","fixture":"E.6b/message-actions/actions"},
   {"type":"fork"},
-  {"checkpoint":"filtered","until":"fork","fixture":"E.6b/message-actions/filtered"},
+  {"checkpoint":"filtered","until":"fork","deviation":[{"file":"O89-jump-in-short-transcript","cells":325}],"fixture":"E.6b/message-actions/filtered"},
   {"keys":["escape"]},
-  {"checkpoint":"closed","until":"drops the last token","fixture":"E.6b/message-actions/closed"}
+  {"checkpoint":"closed","until":"drops the last token","deviation":[{"file":"O89-jump-in-short-transcript","cells":354}],"fixture":"E.6b/message-actions/closed"}
  ],
  "requests": {
   "writes": [],
@@ -33,6 +33,7 @@
    {"method":"GET","path":"/api/agent","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":[]}},
    {"method":"GET","path":"/api/command","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":[]}},
    {"method":"GET","path":"/api/config","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":[]},
+   {"method":"GET","path":"/api/experimental/flag","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":{}}},
    {"method":"GET","path":"/api/experimental/job","query":{"descendants":["true"],"sessionID":["ses_m"],"status":["running"]},"status":200,"json":{"data":[]}},
    {"method":"GET","path":"/api/experimental/migration/v1","query":{},"status":200,"json":{"status":"completed"}},
    {"method":"GET","path":"/api/experimental/session/ses_m/terminal","query":{},"status":200,"json":{"data":[]}},

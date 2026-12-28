@@ -22,6 +22,8 @@ type Key = string
 type Act =
   | { op: "step"; session: number }
   | { op: "noteStep"; session: number }
+  | { op: "waitStep"; session: number }
+  | { op: "persistent"; session: number; on: boolean }
   | { op: "addTool"; tool: string; namespace?: string; pinned: boolean }
   | { op: "removeTool"; tool: string }
   | { op: "pin"; tool: string; pinned: boolean }
@@ -98,14 +100,20 @@ class Model {
     const busts: string[] = []
     switch (action.op) {
       case "step":
-      case "noteStep": {
+      case "noteStep":
+      case "waitStep": {
         const session = this.sessions[action.session]!
         const text = `prompt ${++this.prompts}`
         const before = (await this.app.notices(session.id)).length
+        const remindersBefore = (await this.app.reminders(session.id)).length
         if (action.op === "noteStep") {
           // The tool call edits AGENTS.md between the turn's two model calls.
           this.touch(["core/instructions"])
           await this.app.stepWithNote(session.id, text, `Noted in turn ${this.prompts}.`)
+        } else if (action.op === "waitStep") {
+          // Long enough between the turn's two model calls to renew a Persistent deadline, and maybe roll the date.
+          this.touch(["core/date"])
+          await this.app.stepWithWait(session.id, text, 13)
         } else await this.app.step(session.id, text)
         session.prompts.push(text)
         const requests = (await this.app.drain()).filter((item) => item.kind === "step")
@@ -126,6 +134,14 @@ class Model {
         }
         const last = requests.at(-1)
         if (last) issues.push(...(await this.app.audit(session.id, last.request)))
+        issues.push(
+          ...(await this.checkReminders(
+            action.session,
+            requests,
+            (await this.app.reminders(session.id)).slice(remindersBefore),
+            action.op === "waitStep",
+          )),
+        )
         session.dirty.clear()
         session.toolsChanged = false
         session.restarted = false
@@ -198,6 +214,12 @@ class Model {
         const session = this.sessions[action.session]!
         await this.app.entry(session.id, "ticket", action.value ?? undefined)
         session.dirty.add("api/ticket")
+        break
+      }
+      case "persistent": {
+        const session = this.sessions[action.session]!
+        await this.app.entry(session.id, "openai.persistent-mode", action.on ? "Persistent mode is active." : undefined)
+        session.dirty.add("api/openai.persistent-mode")
         break
       }
       case "switchAgent": {
@@ -275,6 +297,40 @@ class Model {
     }
     for (const bust of busts) this.busts[bust] = (this.busts[bust] ?? 0) + 1
     return { issues, busts }
+  }
+
+  /**
+   * Persistent mode's reminders: a bounded number per model call, a deadline and the time in every Persistent request of
+   * the main session, a renewal when a turn outlives half the budget, and only the off notice once it is off.
+   */
+  private async checkReminders(
+    index: number,
+    requests: ReadonlyArray<Recorded>,
+    added: ReadonlyArray<{ readonly text: string }>,
+    waited: boolean,
+  ): Promise<Issue[]> {
+    const issues: Issue[] = []
+    const texts = added.map((item) => item.text)
+    if (added.length > 2 * requests.length + 1)
+      issues.push({
+        name: "reminders-bounded",
+        detail: `${added.length} reminders for ${requests.length} model calls: ${JSON.stringify(texts)}`,
+      })
+    if (!(await this.app.persistent(this.sessions[index]!.id))) {
+      if (texts.some((text) => text !== "The previous reasoning budget and deadline no longer apply."))
+        issues.push({ name: "reminders-off", detail: `reminders while Persistent is off: ${JSON.stringify(texts)}` })
+      return issues
+    }
+    // Forks are separate sessions held to the same rules; the main session is the one known to be a root.
+    if (index !== 0) return issues
+    for (const request of requests) {
+      const sent = flatten(request.body.messages)
+      if (!sent.includes("The task deadline is") || !sent.includes("current_time_reminder"))
+        issues.push({ name: "reminders-visible", detail: "a Persistent request has no deadline or time reminder" })
+    }
+    if (waited && !texts.some((text) => text.includes("This replaces the previous task deadline.")))
+      issues.push({ name: "reminders-renewed", detail: `no renewal after 13 hours: ${JSON.stringify(texts)}` })
+    return issues
   }
 
   /** Checks that `request` resends the session's previous request byte for byte, except where a rebuild is allowed. */
@@ -372,6 +428,9 @@ export default test<Act, undefined, { app: typeof app }>({
     sessions.forEach((session, index) => {
       out.push(choice<Act>({ op: "step", session: index }, index === 0 ? 24 : 8))
       out.push(choice<Act>({ op: "noteStep", session: index }, 3))
+      out.push(choice<Act>({ op: "waitStep", session: index }, 3))
+      out.push(choice<Act>({ op: "persistent", session: index, on: true }, 3))
+      out.push(choice<Act>({ op: "persistent", session: index, on: false }))
       if (session.last) out.push(choice<Act>({ op: "compact", session: index }))
       for (const agent of agents) out.push(choice<Act>({ op: "switchAgent", session: index, agent }))
       out.push(choice<Act>({ op: "entry", session: index, value: `Ticket ${model.edits % 3}.` }))

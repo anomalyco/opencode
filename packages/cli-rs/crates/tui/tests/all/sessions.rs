@@ -523,6 +523,76 @@ fn pin_toggles_session_json() {
     assert!(kit.mutations().is_empty(), "pins are local");
 }
 
+/// #71012: pins are global. A pin no page loaded is read, keeping its row and its slot outside the directory; an
+/// archived pin has neither.
+#[test]
+fn a_pin_outside_the_loaded_page_keeps_its_row_and_slot() {
+    use opencode_api::memory::{Memory, Route as MemoryRoute};
+    let old = session("ses_old", Some("Old pin"), noon(3), json!({ "location": { "directory": "/elsewhere" } }));
+    let archived = session(
+        "ses_archived",
+        Some("Archived pin"),
+        noon(3),
+        json!({ "time": { "created": 1, "updated": 1, "archived": 1 } }),
+    );
+    let memory = Memory::new(vec![
+        MemoryRoute::json("GET", "/api/session", 200, &json!({ "data": [], "cursor": {} })),
+        MemoryRoute::json("GET", "/api/project", 200, &projects()),
+        MemoryRoute::json("GET", "/api/session/ses_old", 200, &json!({ "data": old })),
+        MemoryRoute::json("GET", "/api/session/ses_archived", 200, &json!({ "data": archived })),
+    ]);
+    let home = opencode_util::temp::tempdir().unwrap();
+    let paths = support::home_paths(home.path());
+    std::fs::create_dir_all(&paths.state).unwrap();
+    std::fs::write(paths.state.join("session.json"), r#"{"pinned":["ses_archived","ses_old"]}"#).unwrap();
+    let deps = Deps {
+        directory: DIRECTORY.into(),
+        config: support::config(support::decode(r#"{ "tabs": { "mode": "off" }, "animations": false }"#)),
+        roots: support::roots(paths, "test"),
+        events: true,
+        route: Route::Home,
+        ..support::deps(Arc::new(memory))
+    };
+    let h = support::mount(100, 34, deps);
+    h.app.press("ctrl+x");
+    h.app.press("l");
+    // Both pins are read, so the archived one would hold slot 1 if it counted.
+    let archived = SessionID("ses_archived".into());
+    h.wait("the archived pin was never read", || h.tui.data.read(|state| state.session(&archived).is_some()));
+    let screen = h.wait_for("Old pin");
+    let lines: Vec<&str> = screen.lines().map(str::trim).collect();
+    let row = lines.iter().position(|line| line.contains("Old pin")).unwrap();
+    assert!(lines[row - 1] == "Pinned" && lines[row].starts_with("┃ 1 Old pin"), "{screen}");
+    assert!(!screen.contains("Archived pin"), "{screen}");
+    h.app.press("ctrl+r");
+    let screen = h.wait_for("Rename session");
+    assert!(screen.contains("Old pin"), "{screen}");
+}
+
+/// A pin that lands in the store while the list is open joins it, as TS's `sessionMap` follows the store; a new pin the
+/// store lacks, as from a search result, is read (`local.tsx`'s effect follows the pins). The kit reads nothing else.
+#[test]
+fn a_pin_read_while_the_list_is_open_joins_it() {
+    let kit = Kit::new(Mode::List);
+    kit.open_list();
+    kit.wait_gone("Loading");
+    let pin = |id: &str| opencode_tui::dialogs::session_list::pins::toggle(&kit.tui, &SessionID(id.into()));
+    let row = |text: &str| {
+        let screen = kit.wait_for(text);
+        assert!(screen.lines().any(|line| line.trim().starts_with(text)), "{screen}");
+    };
+    // Not connected yet, so nothing reads the pin: it lands as a read would.
+    pin("ses_later");
+    let later = session("ses_later", Some("Later pin"), noon(2), json!({ "location": { "directory": "/elsewhere" } }));
+    kit.tui.data.remember(serde_json::from_value(later).unwrap());
+    row("2 Later pin");
+    let connected =
+        opencode_api::events::State { status: opencode_api::events::Status::Connected, attempt: 0, error: None };
+    opencode_tui::features::overlays::connection_changed(&kit.tui, &connected);
+    pin("ses_r1");
+    row("3 Review the plan");
+}
+
 #[test]
 fn rename_after_arming_delete_prefills_the_session_title() {
     let kit = Kit::new(Mode::List);
@@ -590,7 +660,7 @@ fn a_running_current_session_keeps_the_current_marker_color_on_its_spinner() {
         let col = line[..line.find('⋯').unwrap()].chars().count();
         capture.cells[row * capture.width as usize + col].fg
     };
-    let selected = harness.tui.page().surface(opencode_ui::theme::Surface::Dialog).text.formfield.selected;
+    let selected = harness.tui.page().surface(opencode_tui_ui::theme::Surface::Dialog).text.formfield.selected;
     assert_eq!(spinner_fg("session-B"), selected);
     assert_ne!(spinner_fg("session-A"), selected);
 }

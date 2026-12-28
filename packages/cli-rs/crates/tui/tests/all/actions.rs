@@ -415,7 +415,7 @@ fn undo_moves_a_web_mention_from_string_indexes_to_cells() {
     kit.wait_writes(3);
     let found = kit.app.wait_until(WAIT, || kit.prompt_text() == "\t中 @note.ts x");
     assert!(found, "{:?}", kit.prompt_text());
-    let start = opencode_ui::prompt_input::parse::measure(&kit.app, "\t中 ");
+    let start = opencode_tui_ui::prompt_input::parse::measure(&kit.app, "\t中 ");
     let marks = kit
         .tui
         .textarea
@@ -712,6 +712,9 @@ fn dialogs_match_typescript() {
     let kit = open("session.timeline");
     kit.wait_for("Search timeline");
     kit.only_dialog();
+    // `support::message_page` always returns a `cursor.next`, so wait for the older-prompt scan to finish.
+    kit.wait_gone("Loading session history…");
+    kit.wait_for_all(&["Fix the bug in parse", "Read the parser"]);
     check(&mut failed, &kit, "E.10a/timeline");
 
     let kit = open("session.fork");

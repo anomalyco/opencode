@@ -59,6 +59,7 @@ interface RequestOptions {
 }
 
 function model(packageName: string | undefined, options: RequestOptions = {}) {
+  const { supportsToolUpdates, ...compatibility } = options.compatibility ?? {}
   const info: Model.MutableInfo = {
     id: ID.make("test-model"),
     modelID: ID.make(options.modelID ?? "api-test-model"),
@@ -66,7 +67,12 @@ function model(packageName: string | undefined, options: RequestOptions = {}) {
     canonical: options.canonical,
     family: options.family === undefined ? undefined : Model.Family.make(options.family),
     name: "Test model",
-    compatibility: options.compatibility,
+    compatibility: options.compatibility
+      ? {
+          ...compatibility,
+          ...(supportsToolUpdates === undefined ? {} : { supportsToolUpdates: [...supportsToolUpdates] }),
+        }
+      : undefined,
     package: packageName,
     settings: options.settings ?? {},
     headers: options.headers ?? { "x-test": "header" },
@@ -672,7 +678,7 @@ describe("ModelResolver", () => {
       withConfigEnv({}, () =>
         Effect.gen(function* () {
           const resolver = yield* ModelResolver.Service
-          const resolved = yield* resolver.resolveModel(native[0])
+          const resolved = yield* resolver.resolveModel({ ...native[0], headers: { "x-gateway-key": "header" } })
           // Its own key, never the identity's token.
           expect((yield* sent(resolved.model)).headers.authorization).toBe("Bearer configured-key")
         }).pipe(
@@ -1137,6 +1143,24 @@ describe("ModelResolver", () => {
 
       expect(prepared.body).not.toHaveProperty("resourceName")
       expect(prepared.body).not.toHaveProperty("apiVersion")
+    }),
+  )
+
+  it.effect("keeps Vertex's connection settings out of a canonical google-vertex provider's other packages", () =>
+    Effect.gen(function* () {
+      const resolved = yield* ModelResolver.fromCatalogModel(
+        model("@opencode/ai/providers/anthropic", {
+          providerID: Provider.ID.make("model-garden"),
+          canonical: Provider.ID.googleVertex,
+          settings: { baseURL: "https://proxy.example.com/v1", project: "my-project", location: "global" },
+          body: {},
+        }),
+        Credential.Key.make({ type: "key", key: "secret" }),
+      )
+      const prepared = yield* compileRequest(ai.request({ model: resolved, prompt: "Hello" }))
+
+      expect(prepared.body).not.toHaveProperty("location")
+      expect(prepared.body).not.toHaveProperty("project")
     }),
   )
 

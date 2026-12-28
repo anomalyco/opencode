@@ -1,7 +1,7 @@
 //! LSP error rows for file writes and edits.
 
 use indexmap::IndexMap;
-use opencode_ui::theme::Paints;
+use opencode_tui_ui::theme::Paints;
 use opentui::prelude::*;
 use serde_json::Value;
 
@@ -28,7 +28,7 @@ pub fn parse(diagnostics: Option<&Value>, path: &str) -> Vec<Diagnostic> {
                 .and_then(Value::as_object)
                 .and_then(|range| range.get("start"))
                 .and_then(Value::as_object)?;
-            let finite = |key: &str| start.get(key).and_then(opencode_ui::tool_info::finite_number);
+            let finite = |key: &str| start.get(key).and_then(opencode_tui_ui::tool_info::finite_number);
             let message = item.get("message").and_then(Value::as_str)?;
             let error = item.get("severity").and_then(Value::as_f64) == Some(1.0);
             if !error || message.is_empty() {

@@ -4,22 +4,24 @@ mod form;
 
 use opencode_api::error::Error;
 use opencode_api::generated::{
-    ConnectionCredentialInfo, ConnectionInfo, CredentialActivateInput, CredentialID, CredentialRemoveInput,
-    CredentialUpdateInput, FormAnswer, IntegrationAttempt, IntegrationAttemptMode, IntegrationAttemptStatus,
-    IntegrationCommandAttemptStatus, IntegrationCommandCancelInput, IntegrationCommandConnectInput,
-    IntegrationCommandMethod, IntegrationCommandStatusInput, IntegrationConnectExternalInput,
-    IntegrationConnectKeyInput, IntegrationExternalMethod, IntegrationID, IntegrationInfo, IntegrationKeyMethod,
-    IntegrationMethod, IntegrationOAuthMethod, IntegrationOauthCancelInput, IntegrationOauthCompleteInput,
-    IntegrationOauthConnectInput, IntegrationOauthStatusInput, LocationQueryInput,
+    ConnectionCredentialInfo, ConnectionInfo, ConnectionStatus, CredentialActivateInput, CredentialID,
+    CredentialRemoveInput, CredentialUpdateInput, FormAnswer, IntegrationAttempt, IntegrationAttemptMode,
+    IntegrationAttemptStatus, IntegrationAttemptTime, IntegrationCommandAttempt, IntegrationCommandAttemptStatus,
+    IntegrationCommandCancelInput, IntegrationCommandConnectInput, IntegrationCommandMethod,
+    IntegrationCommandStatusInput, IntegrationConnectExternalInput, IntegrationConnectKeyInput,
+    IntegrationExternalMethod, IntegrationID, IntegrationInfo, IntegrationKeyMethod, IntegrationMethod,
+    IntegrationNotFoundError, IntegrationOAuthMethod, IntegrationOauthCancelInput, IntegrationOauthCompleteInput,
+    IntegrationOauthConnectInput, IntegrationOauthStatusInput, LocationQueryInput, ModelInfoStatus,
 };
 use opencode_api::js::locale_compare;
 use opencode_store::Catalog;
-use opencode_ui::dialog::{
+use opencode_tui_ui::dialog::{
     DIALOG_INSET, DIALOG_LIST_INSET, DialogCx, DialogSize, FooterAction, FooterProps, footer, layout_view,
 };
-use opencode_ui::keymap::Slash;
-use opencode_ui::prompt::{PromptAction, PromptProps, prompt};
-use opencode_ui::select::{Gutter, SelectAction, truncate};
+use opencode_tui_ui::keymap::Slash;
+use opencode_tui_ui::motion::Spinner;
+use opencode_tui_ui::prompt::{PromptAction, PromptProps, prompt};
+use opencode_tui_ui::select::{Gutter, SelectAction, truncate};
 
 use crate::local::Local;
 use crate::prelude::*;
@@ -27,9 +29,16 @@ use crate::prelude::*;
 /// `INTEGRATION_PRIORITY`: these come first, as "Popular".
 const PRIORITY: [&str; 8] =
     ["opencode", "opencode-go", "google-ai-plan", "openai", "anthropic", "claude-agent", "github-copilot", "google"];
+const CLAUDE_AGENT: &str = "claude-agent";
+const CLAUDE_LOGIN_COMMAND: &str = "claude auth login";
+// The server allows 30 seconds for `claude` to start and 30 more to read each model's context size.
+const CLAUDE_CHECK_TIMEOUT: Duration = Duration::from_millis(65_000);
 /// `LISTED_UNDER`: Claude Agent is its own integration and provider. Anthropic's row offers its sign-in and lists its
 /// account, since that is where people look for a Claude subscription.
-const LISTED_UNDER: [(&str, &str); 1] = [("claude-agent", "anthropic")];
+const LISTED_UNDER: [(&str, &str); 1] = [(CLAUDE_AGENT, "anthropic")];
+/// `SEARCH_TERMS`: extra search terms for integrations people look up by a related product name, without changing the
+/// displayed label.
+const SEARCH_TERMS: [(&str, &[&str]); 1] = [("google-ai-plan", &["antigravity", "agy", "gemini"])];
 const SIGN_IN: &str = "Sign in required →";
 const POLL: Duration = Duration::from_millis(500);
 
@@ -340,7 +349,7 @@ fn build_list(cx: &Rc<DialogCx>, flow: Flow, only: Option<IntegrationID>) -> Vie
 fn list_options(
     local: &Local,
     only: Option<&IntegrationID>,
-    theme: &opencode_ui::theme::Theme,
+    theme: &opencode_tui_ui::theme::Theme,
 ) -> Vec<SelectOption<IntegrationID>> {
     let success = theme.text.feedback.success.base;
     let warning = theme.text.feedback.warning.base;
@@ -352,11 +361,23 @@ fn list_options(
             let choices = connect_choices(&members);
             let connections: Vec<ConnectionInfo> =
                 members.iter().flat_map(|member| member.connections.clone()).collect();
-            let status = members.iter().any(|member| member.connections.first().is_some_and(signed_out));
+            // The integration's own status covers a sign-in nobody has made yet, which has no connection to carry one.
+            let status = members.iter().any(|member| {
+                member.connections.first().is_some_and(signed_out)
+                    || member.experimental.as_ref().is_some_and(|experimental| experimental.status.is_some())
+            });
             // Matches the ID too, so "google" finds the Google integration that shows as "Gemini API key", and what
             // is listed under the row, so "claude" finds Anthropic.
-            let search = std::iter::once(integration.id.0.clone())
-                .chain(members.iter().skip(1).flat_map(|member| [member.id.0.clone(), member.name.clone()]))
+            let search = std::iter::once(integration.id.0.as_str())
+                .chain(members.iter().skip(1).flat_map(|member| [member.id.0.as_str(), member.name.as_str()]))
+                .chain(members.iter().flat_map(|member| {
+                    SEARCH_TERMS
+                        .iter()
+                        .find(|(id, _)| *id == member.id.0.as_str())
+                        .map_or(&[][..], |(_, terms)| *terms)
+                        .iter()
+                        .copied()
+                }))
                 .collect::<Vec<_>>()
                 .join(" ");
             let mut option = SelectOption::new(integration.name.clone(), integration.id.clone())
@@ -405,7 +426,7 @@ struct Manage {
     select: RefCell<Option<select::Select<Account>>>,
     built: (bool, Vec<CredentialID>),
     reopened: Cell<bool>,
-    theme: opencode_ui::theme::Theme,
+    theme: opencode_tui_ui::theme::Theme,
 }
 
 fn manage(flow: &Flow, members: Vec<IntegrationInfo>, choices: Vec<Choice>) {
@@ -558,7 +579,7 @@ impl Manage {
         select.and_then(|select| select.selected()).map(|option| option.value)
     }
 
-    fn options(&self, theme: &opencode_ui::theme::Theme) -> Vec<SelectOption<Account>> {
+    fn options(&self, theme: &opencode_tui_ui::theme::Theme) -> Vec<SelectOption<Account>> {
         let delete_key = self.flow.local.dialogs.keymap().shortcut("dialog.integration.delete").unwrap_or_default();
         let deleting = self.deleting.borrow().clone();
         let current = self.current();
@@ -620,7 +641,9 @@ impl Manage {
             .find_map(|member| credentials(member).into_iter().find(|item| item.id == *id).map(|item| (member, item)));
         let Some((member, connection)) = owned else { return };
         if let Some(status) = &connection.status {
-            if let Some(url) = &status.url {
+            if let Some(url) = &status.url
+                && member.id.0 != CLAUDE_AGENT
+            {
                 if !self.flow.open(url) {
                     self.flow.local.toasts.error("Could not open the browser");
                 }
@@ -641,7 +664,7 @@ impl Manage {
                 match result {
                     // The active account comes first; the marker follows the reloaded list.
                     Ok(()) => local.load_integrations(),
-                    Err(error) => local.toasts.error(error.to_string()),
+                    Err(error) => local.toasts.error(error.tui_message()),
                 }
             }),
         );
@@ -672,7 +695,7 @@ impl Manage {
                                 flow.local.load_integrations();
                                 manage(&flow, members, choices);
                             }
-                            Err(error) => flow.local.toasts.error(error.to_string()),
+                            Err(error) => flow.local.toasts.error(error.tui_message()),
                         },
                     );
                 });
@@ -726,7 +749,7 @@ impl Manage {
                         local.toasts.show(ToastOptions::new(Variant::Success, done));
                         local.dialogs.clear();
                     }
-                    Err(error) => local.toasts.error(error.to_string()),
+                    Err(error) => local.toasts.error(error.tui_message()),
                 }
             }),
         );
@@ -773,6 +796,10 @@ fn open_method(flow: &Flow, integration: IntegrationInfo, method: Method) {
         }
         Method::Command(method) => command_starting(flow, integration, method),
         Method::External(method) => {
+            if integration.id.0 == CLAUDE_AGENT {
+                claude_setup(flow, integration, method);
+                return;
+            }
             let flow = flow.clone();
             with_form(&flow.clone(), method.label.clone(), method.form.clone(), move |answer| {
                 external_starting(&flow, integration, method, answer)
@@ -827,7 +854,7 @@ fn key_prompt(flow: &Flow, integration: IntegrationInfo, title: String, answer: 
                 flow.clone().spawn(async move { client.integration_connect_key(&input).await }, move |result| {
                     match result {
                         Ok(()) => connected(&flow, &integration),
-                        Err(error) => set_error(error.to_string()),
+                        Err(error) => set_error(error.tui_message()),
                     }
                 });
             });
@@ -894,8 +921,349 @@ fn external_starting(
     let flow = flow.clone();
     flow.clone().spawn(async move { client.integration_connect_external(&input).await }, move |result| match result {
         Ok(()) => connected(&flow, &integration),
-        Err(error) => flow.fail(error.to_string()),
+        Err(error) => flow.fail(error.tui_message()),
     });
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClaudePhase {
+    Idle,
+    Starting,
+    Checking,
+    Confirming,
+    Timeout,
+}
+
+struct ClaudeUi {
+    cx: Weak<DialogCx>,
+    error: Text,
+    spinner: View,
+    footer: View,
+    footer_state: Cell<Option<(bool, bool)>>,
+    spinning: Cell<bool>,
+}
+
+/// `ClaudeAgentSetup`: shows the sign-in command before connecting, then waits for the server's check of `claude`.
+struct ClaudeSetup {
+    flow: Flow,
+    integration: IntegrationInfo,
+    method: IntegrationExternalMethod,
+    phase: Cell<ClaudePhase>,
+    error: RefCell<Option<String>>,
+    replaced: RefCell<Vec<CredentialID>>,
+    attempt: Cell<u64>,
+    disposed: Cell<bool>,
+    timer: Cell<Option<TimerId>>,
+    ui: RefCell<Option<ClaudeUi>>,
+}
+
+fn claude_setup(flow: &Flow, integration: IntegrationInfo, method: IntegrationExternalMethod) {
+    let state = Rc::new(ClaudeSetup {
+        flow: flow.clone(),
+        integration,
+        method,
+        phase: Cell::new(ClaudePhase::Idle),
+        error: RefCell::new(None),
+        replaced: RefCell::new(Vec::new()),
+        attempt: Cell::new(0),
+        disposed: Cell::new(false),
+        timer: Cell::new(None),
+        ui: RefCell::new(None),
+    });
+    flow.local.dialogs.replace(move |cx| state.build(cx), None, DialogOptions::default());
+}
+
+impl ClaudeSetup {
+    fn current(&self) -> IntegrationInfo {
+        self.flow.latest(&self.integration.id).unwrap_or_else(|| self.integration.clone())
+    }
+
+    fn credentials(&self) -> Vec<ConnectionCredentialInfo> {
+        credentials(&self.current())
+    }
+
+    // The server lists the active account first, and its status carries the latest check of `claude`.
+    fn active(&self) -> Option<ConnectionCredentialInfo> {
+        self.credentials().into_iter().next()
+    }
+
+    fn problem(&self) -> Option<ConnectionStatus> {
+        self.active().and_then(|account| account.status)
+    }
+
+    fn has_models(&self) -> bool {
+        self.flow.local.models(|models| {
+            models.iter().any(|model| {
+                model.provider_id.0 == self.integration.id.0 && !matches!(model.status, ModelInfoStatus::Deprecated)
+            })
+        })
+    }
+
+    fn checking(&self) -> bool {
+        matches!(self.phase.get(), ClaudePhase::Starting | ClaudePhase::Checking | ClaudePhase::Confirming)
+    }
+
+    fn again(&self) -> bool {
+        !self.credentials().is_empty() || self.phase.get() == ClaudePhase::Timeout || self.error.borrow().is_some()
+    }
+
+    fn message(&self) -> Option<String> {
+        if self.checking() {
+            return None;
+        }
+        if let Some(error) = self.error.borrow().as_ref().filter(|error| !error.is_empty()) {
+            return Some(error.clone());
+        }
+        if let Some(problem) = self.problem() {
+            return Some(problem.message);
+        }
+        if self.phase.get() == ClaudePhase::Timeout {
+            return Some(
+                "Couldn't confirm that Claude Code is ready. Make sure it's installed and signed in, then check again."
+                    .into(),
+            );
+        }
+        None
+    }
+
+    fn copy(&self) {
+        copy_text(&self.flow.local, CLAUDE_LOGIN_COMMAND, "Failed to copy to clipboard");
+    }
+
+    fn set_phase(self: &Rc<Self>, next: ClaudePhase) {
+        if self.phase.get() == next {
+            return;
+        }
+        if let Some(timer) = self.timer.take() {
+            self.flow.local.app.cancel_timer(timer);
+        }
+        self.phase.set(next);
+        if next == ClaudePhase::Checking && !self.disposed.get() {
+            let id = self.attempt.get();
+            self.timer.set(Some(self.flow.local.app.set_timeout(
+                CLAUDE_CHECK_TIMEOUT,
+                bind!(self, |me, _| {
+                    me.timer.set(None);
+                    if me.disposed.get() || me.attempt.get() != id || me.phase.get() != ClaudePhase::Checking {
+                        return;
+                    }
+                    me.set_phase(ClaudePhase::Timeout);
+                    me.evaluate();
+                    me.render();
+                }),
+            )));
+        }
+    }
+
+    // Connecting again is what makes the server check `claude` again.
+    fn check(self: &Rc<Self>) {
+        if self.checking() || self.disposed.get() {
+            return;
+        }
+        let id = self.attempt.get() + 1;
+        self.attempt.set(id);
+        let previous = self.credentials();
+        let label = previous.first().map(|connection| connection.label.clone());
+        let remove: Vec<CredentialID> = previous.into_iter().map(|connection| connection.id).collect();
+        *self.error.borrow_mut() = None;
+        *self.replaced.borrow_mut() = remove.clone();
+        self.set_phase(ClaudePhase::Starting);
+        self.render();
+        let client = self.flow.local.client.clone();
+        let input = IntegrationConnectExternalInput {
+            integration_id: self.integration.id.clone(),
+            location: self.flow.location(),
+            method_id: self.method.id.clone(),
+            answer: None,
+            // Preserve the replaced credential's label instead of naming the new one "Claude Agent 2".
+            label,
+        };
+        let reload = sync_catalog(&self.flow.local);
+        self.flow.local.app.spawn(
+            async move {
+                client.integration_connect_external(&input).await.map_err(|error| error.tui_message())?;
+                // Each connect stores a new active credential, so drop the ones it replaces after saving it.
+                futures_util::future::join_all(remove.into_iter().map(|credential_id| {
+                    let client = client.clone();
+                    async move {
+                        let _ = client.credential_remove(&CredentialRemoveInput { credential_id }).await;
+                    }
+                }))
+                .await;
+                reload.await.map_err(|error| error.tui_message())
+            },
+            bind!(self, |me, _, result| {
+                if me.disposed.get() || me.attempt.get() != id {
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        me.set_phase(ClaudePhase::Checking);
+                        me.evaluate();
+                    }
+                    Err(message) => {
+                        *me.error.borrow_mut() = Some(message);
+                        me.set_phase(ClaudePhase::Idle);
+                    }
+                }
+                me.render();
+            }),
+        );
+    }
+
+    // A check that outlives the timeout can still finish, so a late result replaces the timeout message.
+    fn evaluate(self: &Rc<Self>) {
+        if self.disposed.get() {
+            return;
+        }
+        let state = self.phase.get();
+        if !matches!(state, ClaudePhase::Checking | ClaudePhase::Timeout | ClaudePhase::Confirming) {
+            return;
+        }
+        let Some(account) = self.active() else { return };
+        if self.replaced.borrow().contains(&account.id) {
+            return;
+        }
+        if account.status.is_some() {
+            self.set_phase(ClaudePhase::Idle);
+            return;
+        }
+        if state == ClaudePhase::Confirming || !self.has_models() {
+            return;
+        }
+        let id = self.attempt.get();
+        self.set_phase(ClaudePhase::Confirming);
+        // Re-read the integration before treating models as a working login, since a status problem
+        // arrives on a separate event from the model catalog.
+        let reload = sync_catalog(&self.flow.local);
+        self.flow.local.app.spawn(
+            reload,
+            bind!(self, |me, _, result| {
+                if me.disposed.get() || me.attempt.get() != id || me.phase.get() != ClaudePhase::Confirming {
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        if me.problem().is_some() {
+                            me.set_phase(ClaudePhase::Idle);
+                        } else if !me.has_models() {
+                            me.set_phase(ClaudePhase::Checking);
+                        } else {
+                            me.set_phase(ClaudePhase::Idle);
+                            notify_connected(&me.flow, &me.integration);
+                        }
+                    }
+                    Err(error) => {
+                        *me.error.borrow_mut() = Some(error.tui_message());
+                        me.set_phase(ClaudePhase::Idle);
+                    }
+                }
+                me.render();
+            }),
+        );
+    }
+
+    fn build(self: &Rc<Self>, cx: &Rc<DialogCx>) -> View {
+        cx.dialogs.set_fit(true);
+        let app = &cx.app;
+        let theme = &cx.theme;
+        let head = header(cx, HeaderProps::new(format!("Connect {}", self.integration.name)));
+        let intro =
+            Text::new(app, "Use your Claude plan or another Claude Code login. Install Claude Code and sign in first.")
+                .fg(theme.text.muted)
+                .wrap(WrapMode::Word);
+        let error = Text::new(app, "").fg(theme.text.feedback.error.base).wrap(WrapMode::Word).visible(false);
+        let command_box = View::new(app)
+            .bg(theme.background.raised.high)
+            .padding_x(2)
+            .padding_y(1)
+            .mouse_pointer(MousePointer::POINTER)
+            .child(&Text::new(app, CLAUDE_LOGIN_COMMAND).fg(theme.text.base));
+        command_box.on_mouse(bind!(self, |me, _, event| {
+            if matches!(event.kind, MouseEventKind::Up(_)) {
+                me.copy();
+            }
+        }));
+        let command = View::new(app).child(&Text::new(app, "Sign-in command").fg(theme.text.muted)).child(&command_box);
+        let spinner = View::new(app).visible(false);
+        let body = View::new(app).gap(1).child(&intro).child(&error).child(&command).child(&spinner);
+        let footer_slot = View::new(app);
+        *self.ui.borrow_mut() = Some(ClaudeUi {
+            cx: Rc::downgrade(cx),
+            error,
+            spinner,
+            footer: footer_slot.clone(),
+            footer_state: Cell::new(None),
+            spinning: Cell::new(false),
+        });
+        let submit = |title: &str, when: Condition| {
+            KeymapLayer::new(vec![
+                TuiCommand::inline("return", bind!(self, |me, _, _| me.check())).title(title).group("Dialog"),
+            ])
+            .enabled(when)
+        };
+        cx.layer(submit("Connect Claude Agent", Condition::when(bind!(self, |me| !me.again()))));
+        cx.layer(submit("Check Claude Code again", Condition::when(bind!(self, |me| me.again()))));
+        cx.layer(KeymapLayer::new(vec![
+            TuiCommand::inline("c", bind!(self, |me, _, _| me.copy())).title("Copy sign-in command").group("Dialog"),
+        ]));
+        cx.on_close(self.flow.local.subscribe(bind!(self, |me| {
+            me.evaluate();
+            me.render();
+        })));
+        let closing = self.clone();
+        cx.on_dismiss(move || closing.close());
+        self.render();
+        layout_view(cx, &head, &body, Some(&footer_slot), DIALOG_INSET, 1)
+    }
+
+    fn render(self: &Rc<Self>) {
+        if self.disposed.get() {
+            return;
+        }
+        let ui = self.ui.borrow();
+        let Some(ui) = ui.as_ref() else { return };
+        let Some(cx) = ui.cx.upgrade() else { return };
+        match self.message().filter(|message| !message.is_empty()) {
+            Some(message) => {
+                ui.error.set_text(message);
+                ui.error.visible(true);
+            }
+            None => {
+                ui.error.visible(false);
+            }
+        }
+        let checking = self.checking();
+        if ui.spinning.replace(checking) != checking {
+            ui.spinner.clear();
+            if checking {
+                ui.spinner.add(&Spinner::new(&cx.app).color(cx.theme.text.muted).label("Checking Claude Code…"));
+            }
+            ui.spinner.visible(checking);
+        }
+        let again = self.again();
+        if ui.footer_state.replace(Some((again, checking))) != Some((again, checking)) {
+            let primary = vec![
+                FooterAction::new("copy command").key("c").on_trigger(bind!(self, |me| me.copy())),
+                FooterAction::new(if again { "check again" } else { "connect" })
+                    .key("enter")
+                    .disabled(checking)
+                    .on_trigger(bind!(self, |me| me.check())),
+            ];
+            ui.footer.clear();
+            ui.footer.add(&footer(&cx, FooterProps { primary, ..FooterProps::default() }));
+        }
+        cx.app.request_redraw();
+    }
+
+    fn close(&self) {
+        if let Some(timer) = self.timer.take() {
+            self.flow.local.app.cancel_timer(timer);
+        }
+        self.disposed.set(true);
+        self.attempt.set(self.attempt.get() + 1);
+        self.ui.borrow_mut().take();
+    }
 }
 
 fn oauth_starting(
@@ -920,7 +1288,7 @@ fn oauth_starting(
         let attempt = match result {
             Ok(output) => output.data,
             Err(_) if closed.get() => return,
-            Err(error) => return flow.fail(error.to_string()),
+            Err(error) => return flow.fail(error.tui_message()),
         };
         let oauth = Rc::new(Oauth {
             flow: flow.clone(),
@@ -952,12 +1320,16 @@ struct Oauth {
     timer: Cell<Option<TimerId>>,
 }
 
+/// Whether a status check failed only because the integration is not loaded: an attempt outlives its integration's
+/// registration, which is missing while plugins load or reload. Nothing waits past the attempt's expiry.
+fn unloaded(error: &Error, time: &IntegrationAttemptTime) -> bool {
+    error.declared().is_some_and(|error| error.is::<IntegrationNotFoundError>())
+        && (opencode_util::time::now_ms() as f64) < time.expires
+}
+
 /// A pending device flow keeps polling; an unrecognized status expires it.
-pub(super) async fn oauth_complete(
-    client: opencode_api::client::Client,
-    input: IntegrationOauthStatusInput,
-) -> Result<bool, String> {
-    match client.integration_oauth_status(&input).await.map_err(|error| error.to_string())?.data {
+pub(super) fn oauth_complete(status: IntegrationAttemptStatus) -> Result<bool, String> {
+    match status {
         IntegrationAttemptStatus::Pending(_) => Ok(false),
         IntegrationAttemptStatus::Complete(_) => Ok(true),
         IntegrationAttemptStatus::Failed(failed) => Err(failed.message),
@@ -967,7 +1339,11 @@ pub(super) async fn oauth_complete(
 
 pub(super) fn copy_oauth(local: &Local, attempt: &IntegrationAttempt, failure: &str) {
     let value = oauth_code(&attempt.instructions).unwrap_or_else(|| attempt.url.clone());
-    if crate::features::selection::put(&local.app, &value) {
+    copy_text(local, &value, failure);
+}
+
+fn copy_text(local: &Local, value: &str, failure: &str) {
+    if crate::features::selection::put(&local.app, value) {
         local.toasts.show(ToastOptions::new(Variant::Info, "Copied to clipboard"));
     } else {
         local.toasts.error(failure);
@@ -1024,11 +1400,17 @@ impl Oauth {
         let client = self.flow.local.client.clone();
         let input = self.status_input();
         self.flow.local.app.spawn(
-            oauth_complete(client, input),
+            async move { client.integration_oauth_status(&input).await },
             bind!(self, |me, cx, result| {
                 if me.settled.get() {
                     return;
                 }
+                let result = match result {
+                    Ok(output) => oauth_complete(output.data),
+                    Err(error) if unloaded(&error, &me.attempt.time) => Ok(false),
+                    // A failed status check doesn't end the attempt, so closing still cancels it.
+                    Err(error) => return me.flow.fail(error.tui_message()),
+                };
                 if matches!(result, Ok(false)) {
                     me.timer.set(Some(cx.set_timeout(
                         POLL,
@@ -1092,7 +1474,7 @@ impl Oauth {
                     let (error, app) = (error.clone(), me.flow.local.app.clone());
                     me.flow.spawn(async move { client.integration_oauth_complete(&input).await }, move |result| {
                         if let Err(cause) = result {
-                            error.set_text(cause.to_string());
+                            error.set_text(cause.tui_message());
                             error.visible(true);
                             app.request_redraw();
                         }
@@ -1155,7 +1537,7 @@ impl Oauth {
                                 me.settled.set(true);
                                 connected(&me.flow, &me.integration);
                             }
-                            Err(error) => set_error(error.to_string()),
+                            Err(error) => set_error(error.tui_message()),
                         },
                     );
                 }));
@@ -1318,9 +1700,9 @@ fn command_starting(flow: &Flow, integration: IntegrationInfo, method: Integrati
     let flow = flow.clone();
     flow.clone().spawn(async move { client.integration_command_connect(&input).await }, move |result| {
         let attempt = match result {
-            Ok(output) => output.data.attempt_id,
+            Ok(output) => output.data,
             Err(_) if closed.get() => return,
-            Err(error) => return flow.fail(error.to_string()),
+            Err(error) => return flow.fail(error.tui_message()),
         };
         let command = Rc::new(Command {
             flow: flow.clone(),
@@ -1342,7 +1724,7 @@ fn command_starting(flow: &Flow, integration: IntegrationInfo, method: Integrati
 struct Command {
     flow: Flow,
     integration: IntegrationInfo,
-    attempt: opencode_api::generated::IntegrationAttemptID,
+    attempt: IntegrationCommandAttempt,
     output: RefCell<Option<Text>>,
     settled: Cell<bool>,
     timer: Cell<Option<TimerId>>,
@@ -1372,21 +1754,20 @@ impl Command {
         let client = self.flow.local.client.clone();
         let input = IntegrationCommandStatusInput {
             integration_id: self.integration.id.clone(),
-            attempt_id: self.attempt.clone(),
+            attempt_id: self.attempt.attempt_id.clone(),
             location: self.flow.location(),
         };
         self.flow.local.app.spawn(
             async move { client.integration_command_status(&input).await },
-            bind!(self, |me, cx, result| {
+            bind!(self, |me, _, result| {
                 if me.settled.get() {
                     return;
                 }
                 let status = match result {
                     Ok(output) => output.data,
-                    Err(error) => {
-                        me.settled.set(true);
-                        return me.flow.fail(error.to_string());
-                    }
+                    Err(error) if unloaded(&error, &me.attempt.time) => return me.poll_later(),
+                    // As in `Oauth::poll`, closing cancels the attempt.
+                    Err(error) => return me.flow.fail(error.tui_message()),
                 };
                 match status {
                     IntegrationCommandAttemptStatus::Pending(pending) => {
@@ -1394,13 +1775,7 @@ impl Command {
                             output.set_text(pending.message.unwrap_or_default().trim().to_owned());
                         }
                         me.flow.local.app.request_redraw();
-                        me.timer.set(Some(cx.set_timeout(
-                            POLL,
-                            bind!(me, |me, _| {
-                                me.timer.set(None);
-                                me.poll();
-                            }),
-                        )));
+                        me.poll_later();
                     }
                     IntegrationCommandAttemptStatus::Complete(_) => {
                         me.settled.set(true);
@@ -1419,6 +1794,16 @@ impl Command {
         );
     }
 
+    fn poll_later(self: &Rc<Self>) {
+        self.timer.set(Some(self.flow.local.app.set_timeout(
+            POLL,
+            bind!(self, |me, _| {
+                me.timer.set(None);
+                me.poll();
+            }),
+        )));
+    }
+
     fn close(&self) {
         if let Some(timer) = self.timer.take() {
             self.flow.local.app.cancel_timer(timer);
@@ -1433,7 +1818,7 @@ impl Command {
         let client = self.flow.local.client.clone();
         let input = IntegrationCommandCancelInput {
             integration_id: self.integration.id.clone(),
-            attempt_id: self.attempt.clone(),
+            attempt_id: self.attempt.attempt_id.clone(),
             location: self.flow.location(),
         };
         self.flow.spawn(async move { client.integration_command_cancel(&input).await }, |_| {});
@@ -1460,46 +1845,47 @@ fn command_view(cx: &Rc<DialogCx>, title: &str, message: &str) -> (View, Text) {
     (layout_view(cx, &head, &body, None, DIALOG_INSET, 1), output)
 }
 
-fn connected(flow: &Flow, integration: &IntegrationInfo) {
-    let local = &flow.local;
+fn sync_catalog(local: &Local) -> impl Future<Output = Result<(), opencode_store::Error>> + Send + use<> {
     let reload = futures_util::future::try_join3(
         local.reload(Catalog::Integration),
         local.reload(Catalog::Model),
         local.reload(Catalog::Provider),
     );
+    async move { reload.await.map(|_| ()) }
+}
+
+fn notify_connected(flow: &Flow, integration: &IntegrationInfo) {
+    let local = &flow.local;
+    // Says who signed in. A connection nothing named is labeled after the integration, which the message already says.
+    let before: Vec<_> = credentials(integration).into_iter().map(|item| item.id).collect();
+    let added = flow
+        .latest(&integration.id)
+        .and_then(|updated| credentials(&updated).into_iter().find(|connection| !before.contains(&connection.id)));
+    let message = match added.filter(|added| !added.label.starts_with(&integration.name)) {
+        Some(added) => format!("Connected {} as {}", integration.name, added.label),
+        None => format!("Connected {}", integration.name),
+    };
+    local.toasts.show(ToastOptions::new(Variant::Success, message));
+    match &flow.on_connected {
+        // One integration can serve several providers, such as OpenCode's workspace models and OpenCode Go, so the
+        // model picker that follows lists all of them rather than the first. A gateway such as LiteLLM has no provider
+        // until it discovers its models, so the picker decides once they have had time to arrive.
+        Some(on_connected) => on_connected(local, Some(integration.id.0.clone())),
+        None => local.dialogs.clear(),
+    }
+}
+
+fn connected(flow: &Flow, integration: &IntegrationInfo) {
+    let reload = sync_catalog(&flow.local);
     let flow = flow.clone();
     let integration = integration.clone();
-    local.app.spawn(reload, move |_, result| {
-        let local = &flow.local;
+    flow.local.app.clone().spawn(reload, move |_, result| {
         if let Err(error) = result {
             log::warn!("integration catalog: {error}");
-            local.toasts.error(error.to_string());
+            flow.local.toasts.error(error.tui_message());
             return;
         }
-        // Says who signed in. A connection nothing named is labeled after the integration, which the message already
-        // says.
-        let before: Vec<_> = credentials(&integration).into_iter().map(|item| item.id).collect();
-        let added = flow
-            .latest(&integration.id)
-            .and_then(|updated| credentials(&updated).into_iter().find(|connection| !before.contains(&connection.id)));
-        let message = match added.filter(|added| !added.label.starts_with(&integration.name)) {
-            Some(added) => format!("Connected {} as {}", integration.name, added.label),
-            None => format!("Connected {}", integration.name),
-        };
-        local.toasts.show(ToastOptions::new(Variant::Success, message));
-        match &flow.on_connected {
-            Some(on_connected) => {
-                // One integration can serve several providers, such as OpenCode's workspace models and OpenCode Go, so
-                // the model picker that follows lists all of them rather than the first.
-                let has_provider = local.providers(|providers| {
-                    providers.iter().any(|provider| {
-                        provider.integration_id.as_ref() == Some(&integration.id) || provider.id.0 == integration.id.0
-                    })
-                });
-                on_connected(local, has_provider.then(|| integration.id.0.clone()));
-            }
-            None => local.dialogs.clear(),
-        }
+        notify_connected(&flow, &integration);
     });
 }
 

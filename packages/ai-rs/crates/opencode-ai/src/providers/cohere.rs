@@ -38,6 +38,10 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
             o.base_url = Some(COMPATIBILITY_BASE_URL.to_owned());
         }));
     }
+    #[cfg(feature = "catalog")]
+    {
+        pb = pb.catalog(crate::catalog::cohere());
+    }
     pb.build_builtin()
 });
 

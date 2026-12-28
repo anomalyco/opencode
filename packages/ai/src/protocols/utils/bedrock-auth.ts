@@ -98,7 +98,9 @@ export const sigV4 = (
         )
       }
       const credentials = Effect.isEffect(source) ? yield* source : source
-      const headersForSigning = Headers.set(input.headers, "content-type", "application/json")
+      const headersForSigning = Headers.has(input.headers, "content-type")
+        ? input.headers
+        : Headers.set(input.headers, "content-type", "application/json")
       const signed = yield* signRequest({
         url: input.url,
         body: input.body,

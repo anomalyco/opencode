@@ -51,7 +51,7 @@ mod example {
         let read_pdf = ToolDefinition::new("read_pdf", "Read the attached PDF.", schema);
 
         client
-            .text(
+            .generate(
                 Request::messages(
                     model,
                     [
@@ -91,6 +91,7 @@ mod example {
                 .temperature(0.0),
             )
             .await
+            .map(|response| response.message.text())
     }
 }
 

@@ -12,10 +12,11 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use opencode_ai::providers::{
-    baseten,
+    azure, baseten,
     cloudflare_ai_gateway::{self, CloudflareAiGatewayConfig},
     cloudflare_workers_ai::{self, CloudflareWorkersAiConfig},
-    digitalocean, google, openai, opencode, openrouter, typesafe_ai, vercel_ai_gateway,
+    digitalocean, google, google_vertex, openai, opencode, openrouter, typesafe_ai,
+    vercel_ai_gateway,
 };
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
@@ -937,6 +938,35 @@ async fn puts_media_in_user_message_inside_baseten_state() {
             name: "red".into(),
             probability: 0.99,
         }]
+    );
+}
+
+#[test]
+fn decision_models_use_their_cloud_provider_routes() {
+    let azure = azure::Azure::resource("fixture")
+        .build()
+        .unwrap()
+        .decision("gpt-6-luna");
+    assert_eq!(azure.api().name(), "openai-decisions");
+    assert_eq!(
+        azure.base_url(),
+        Some("https://fixture.openai.azure.com/openai/v1")
+    );
+    assert_eq!(
+        azure.query().get("api-version").map(String::as_str),
+        Some("v1")
+    );
+
+    let vertex = google_vertex::GoogleVertex::builder()
+        .project("fixture")
+        .location("global")
+        .build()
+        .decision("gemini-decision-2")
+        .unwrap();
+    assert_eq!(vertex.api().name(), "google-decisions");
+    assert_eq!(
+        vertex.base_url(),
+        Some("https://aiplatform.googleapis.com/v1beta1/projects/fixture/locations/global")
     );
 }
 

@@ -163,7 +163,7 @@ function startupResponse(requestID: string, reply: SDKControlInitializeResponse)
   }
 }
 
-// The login probe's recorded no-prompt controls by model, parsed on first use. Chat controls stay in the test's script.
+// The login probe and chats share the same recorded context summaries.
 let probeControls: Map<string, any> | undefined
 
 function loadProbeControls() {
@@ -263,8 +263,10 @@ export function make(script: readonly Step[], options?: { readonly probes?: bool
           message.request?.subtype === step.input.request?.subtype &&
           message.response?.request_id === step.input.response?.request_id
         : type === step?.type
-    if (!matches && isProbe(run.args)) {
-      const model = run.received.findLast((message) => message.request?.subtype === "set_model")?.request.model
+    if (!matches && (isProbe(run.args) || type === "get_context_usage")) {
+      const model =
+        run.received.findLast((message) => message.request?.subtype === "set_model")?.request.model ??
+        run.args.find((arg) => arg.startsWith("--model="))?.slice("--model=".length)
       const reply = probeResponse(message, model)
       if (reply) {
         process.stdout.write(JSON.stringify(reply) + "\n")

@@ -61,8 +61,6 @@ const SsoRequired = Schema.Struct({
   connectionId: Schema.String,
 })
 const InvalidGrant = Schema.Struct({ error: Schema.Literal("invalid_grant") })
-// Console's 401 when the session behind the access token was revoked or expired.
-const Unauthorized = Schema.Struct({ _tag: Schema.Literal("Unauthorized") })
 // The workspace's instructions arrive whole, its skills as versions whose files download separately.
 const ConsoleInstructions = Schema.Struct({
   instructions: Schema.Array(Schema.Struct({ id: Schema.String, content: Schema.String })),
@@ -81,7 +79,6 @@ type ConsoleConfig = NonNullable<Effect.Success<ReturnType<typeof fetchConfig>>>
   readonly instructions: (typeof ConsoleInstructions.Type)["instructions"]
   readonly skills: (typeof ConsoleSkills.Type)["skills"]
 }
-const signedOutMessage = "Reconnect OpenCode Console to continue"
 const ssoMessage = (organization: string | undefined) =>
   `Sign in with SSO again to use ${organization ?? "your OpenCode Console organization"}`
 
@@ -91,13 +88,6 @@ class SsoRequiredError extends Schema.TaggedError<SsoRequiredError>()("OpencodeC
 }) {
   override get message() {
     return `${ssoMessage(this.organization)}.`
-  }
-}
-
-// The Console session or refresh token was revoked or expired; only a new device login recovers.
-class SignedOutError extends Schema.TaggedError<SignedOutError>()("OpencodeConsole.SignedOut", {}) {
-  override get message() {
-    return `${signedOutMessage}.`
   }
 }
 
@@ -152,7 +142,7 @@ function oauth(http: HttpClient.HttpClient) {
         })
         if (response.status === 400) {
           const body = yield* HttpClientResponse.schemaBodyJson(InvalidGrant)(response).pipe(Effect.option)
-          if (Option.isSome(body)) return yield* new SignedOutError()
+          if (Option.isSome(body)) return yield* new ConsoleAccess.SignedOutError()
         }
         const token = yield* HttpClientResponse.filterStatusOk(response).pipe(
           Effect.flatMap(HttpClientResponse.schemaBodyJson(Token)),
@@ -176,6 +166,23 @@ function oauth(http: HttpClient.HttpClient) {
                 },
         }
       }),
+    // Revoking the refresh token also ends the sessions issued from it.
+    revoke: (credential) =>
+      http
+        .execute(
+          HttpClientRequest.post(`${ConsoleAccess.server(credential)}/auth/oauth/revoke`).pipe(
+            HttpClientRequest.bodyUrlParams({
+              token: credential.refresh,
+              token_type_hint: "refresh_token",
+              client_id: clientID,
+            }),
+          ),
+        )
+        .pipe(
+          Effect.flatMap(HttpClientResponse.filterStatusOk),
+          // Removal waits on this, so give up quickly; an unrevoked token just expires unused.
+          Effect.timeout("5 seconds"),
+        ),
     label: (credential) => (typeof credential.metadata?.orgName === "string" ? credential.metadata.orgName : undefined),
   } satisfies IntegrationOAuthMethodRegistration
 }
@@ -186,6 +193,7 @@ export const OpencodePlugin = define<
   | Config.Service
   | Flag.Service
   | InstructionDiscovery.Service
+  | ProviderRefresh.Service
   | SharedCache.Service
   | Skill.Service
   | Scope.Scope
@@ -557,6 +565,18 @@ export const OpencodePlugin = define<
           ),
         )
 
+    // Usage limits ask for a reload when Console starts reporting Go for the workspace, since the config fetched before
+    // the subscription still lacks its provider. A config that already lists Go needs nothing.
+    const refreshRequests = yield* ProviderRefresh.Service
+    yield* refreshRequests.register(
+      "opencode",
+      Effect.suspend(() =>
+        snapshot.remote?.providers?.["opencode-go"] === undefined
+          ? refreshGoActive().pipe(Effect.asVoid)
+          : Effect.void,
+      ),
+    )
+
     // Console inference rejects a missing SSO sign-in with a generic 401/403. Re-check the Console config, which
     // reports the reason, and replace the response with instructions when the connection needs the user.
     // A client retrying rejected inference would otherwise send one config request per failed response.
@@ -637,8 +657,10 @@ function fetchConfig(http: HttpClient.HttpClient, value: Credential.Key | Creden
       Effect.gen(function* () {
         if (response.status === 404) return undefined
         if (response.status === 401) {
-          const body = yield* HttpClientResponse.schemaBodyJson(Unauthorized)(response).pipe(Effect.option)
-          if (Option.isSome(body)) return yield* new SignedOutError()
+          const body = yield* HttpClientResponse.schemaBodyJson(ConsoleAccess.Unauthorized)(response).pipe(
+            Effect.option,
+          )
+          if (Option.isSome(body)) return yield* new ConsoleAccess.SignedOutError()
         }
         if (response.status === 403) {
           const body = yield* HttpClientResponse.schemaBodyJson(SsoRequired)(response).pipe(Effect.option)
@@ -708,10 +730,10 @@ function connectionStatus(cause: unknown): IntegrationConnection.Status | undefi
       url: cause.url,
     }
   if (
-    cause instanceof SignedOutError ||
-    (cause instanceof Integration.AuthorizationError && cause.cause instanceof SignedOutError)
+    cause instanceof ConsoleAccess.SignedOutError ||
+    (cause instanceof Integration.AuthorizationError && cause.cause instanceof ConsoleAccess.SignedOutError)
   )
-    return { status: "needs_auth", message: signedOutMessage }
+    return { status: "needs_auth", message: ConsoleAccess.signedOutMessage }
   return undefined
 }
 

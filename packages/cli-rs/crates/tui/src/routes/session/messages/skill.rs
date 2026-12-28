@@ -1,10 +1,10 @@
 //! Inline transcript notices for skills and session changes.
 
 use opencode_api::generated::{ModelInfo, ModelRef};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 use super::list::Context;
-use opencode_ui::locale::titlecase;
+use opencode_tui_ui::locale::{titlecase, truncate_width};
 
 use crate::prelude::*;
 
@@ -42,7 +42,7 @@ impl Notice {
         });
         inner.root.on_hover(bind!(inner, |inner, _, hovered| {
             let child = matches!(&*inner.rendered.borrow(), Some(Line::Completion { child: Some(_), .. }));
-            inner.root.mouse_pointer(opencode_ui::click_pointer(child));
+            inner.root.mouse_pointer(opencode_tui_ui::click_pointer(child));
             inner.hover.set(hovered);
             inner.paint();
         }));
@@ -218,28 +218,4 @@ fn switch_label(model: &ModelRef, models: &[ModelInfo], previous: Option<&ModelR
         _ => String::new(),
     };
     format!("Switched model to {}{variant}", display.name)
-}
-
-pub fn truncate_width(text: &str, width: usize) -> String {
-    if width == 0 {
-        return String::new();
-    }
-    if text.width() <= width {
-        return text.to_owned();
-    }
-    if width == 1 {
-        return "…".to_owned();
-    }
-    let mut used = 0;
-    let mut out = String::new();
-    for character in text.chars() {
-        let next = character.width().unwrap_or(0);
-        if used + next > width - 1 {
-            break;
-        }
-        used += next;
-        out.push(character);
-    }
-    out.push('…');
-    out
 }

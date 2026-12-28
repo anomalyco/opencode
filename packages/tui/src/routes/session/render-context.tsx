@@ -17,9 +17,11 @@ export const context = createContext<{
   /** Shared reactive terminal size for transcript rows. */
   terminal: { width: number; height: number }
   sessionID: string
+  /** True when the session sits on a raised side-panel surface, so cards step one level off it. */
+  raised?: () => boolean
   anchors: ReturnType<typeof createTimelineAnchors>
   /** Saved disclosure, falling back to the verbosity default for the group kind. */
-  groupExpanded: (groupID: string, kind: GroupKind) => boolean
+  groupExpanded: (groupID: string, kind: GroupKind | "compaction") => boolean
   /** An anchor keeps its viewport row through the layout change the toggle causes. */
   setGroupExpanded: (groupID: string, expanded: boolean, anchor?: Renderable | null) => void
   thinkingMode: () => ThinkingMode
@@ -37,6 +39,8 @@ export const context = createContext<{
     /** Set while Find is open with a query. */
     pattern: () => RegExp | undefined
     current: () => FindMatch | undefined
+    /** How many matches a message has, for a compaction that folds them away. */
+    matches?: (messageID: string) => number
     /** A rendered part reports how many matches it shows for the pattern. */
     counted: (part: FindPart, pattern: RegExp, count: number) => void
     /** A part reports the screen row of the current match, so a pending seek can reach it. */

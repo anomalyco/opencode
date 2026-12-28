@@ -41,7 +41,7 @@ const MAX: u32 = 0x10_ffff;
 
 /// Refuses `code`, in `path`, when it may nest deeper than its parsers recurse safely.
 pub(crate) fn bounded(path: &str, code: &str) -> Result<(), String> {
-    match code_nesting(code) > FILE_NESTING {
+    match code_nesting(code, path.ends_with(".ts")) > FILE_NESTING {
         true => Err(format!("{path}: nested more than {FILE_NESTING} levels deep")),
         false => Ok(()),
     }
@@ -60,13 +60,23 @@ pub(crate) fn screen(path: &str, code: &str, program: &Program) -> Result<(), St
 }
 
 /// How deep `code` may nest, read without parsing: its brackets outside strings, templates' text, comments and
-/// regular expressions, and in each line's item the run of what the parsers recurse through without a bracket:
-/// prefix operators, assignments, arrows, conditionals and keywords such as `if` and `typeof`.
-fn code_nesting(code: &str) -> usize {
+/// regular expressions, and in each item the run of what the parsers recurse through without a bracket: prefix
+/// operators, assignments, arrows, conditionals and keywords such as `if` and `typeof`. A line break ends an item only
+/// after a value. In `typescript`, each `<` nests until a `>`, a `;`, its bracket's end or the next statement closes
+/// it, and neither a `,` nor a line break ends an item it holds, as in `B<0,\nB<0, ..>>`; type operators such as
+/// `keyof` nest too. `<=`, `<<=` and a `<<` before a number or `(` open no list.
+fn code_nesting(code: &str, typescript: bool) -> usize {
     let bytes = code.as_bytes();
     let (mut at, mut depth, mut run, mut deepest) = (0, 0usize, 0usize, 0usize);
     // Whether the last token ends a value, after which `/` divides; otherwise it starts a regular expression.
     let mut value = false;
+    // Whether the last token is a word TypeScript reads as a type operator or as a name, after which a `/` is read as
+    // dividing: a regular expression's text then counts, which can only count more.
+    let mut divides = false;
+    // Whether a line break comes after the last token: a `!` after one starts an operand.
+    let mut newline = false;
+    // The `<` open, and how many were open as each bracket opened, which its `;` and closing restore.
+    let (mut angles, mut outer) = (0usize, Vec::new());
     // The depth of each template substitution open, whose `}` resumes its template's text.
     let mut substitutions = Vec::new();
     let mut template = false;
@@ -84,42 +94,66 @@ fn code_nesting(code: &str) -> usize {
                     at += 1;
                     depth += 1;
                     substitutions.push(depth);
+                    outer.push(angles);
                     (template, value) = (false, false);
                 }
                 _ => {}
             }
             at += 1;
-            deepest = deepest.max(depth + run);
+            deepest = deepest.max(depth + angles + run);
             continue;
         }
-        let keyword = std::mem::take(&mut condition);
+        // Blanks and comments keep what the last token said.
+        let (keyword, either, broken) = (condition, divides, newline);
+        if !(matches!(byte, b' ' | b'\t' | b'\r' | b'\n') || (byte == b'/' && matches!(next(at), b'/' | b'*'))) {
+            (condition, divides, newline) = (false, false, false);
+        }
+        // Whether the item is in a list of types: a `<` opened since its bracket is open.
+        let listed = angles > outer.last().copied().unwrap_or(0);
         match byte {
-            b'\n' => (run, condition) = (0, keyword),
-            b';' | b',' => (run, value) = (0, false),
-            b'{' => (depth, run, value) = (depth + 1, 0, false),
+            b'\n' if value && !listed => (run, newline) = (0, true),
+            b'\n' => newline = true,
+            b';' => (run, value, angles) = (0, false, outer.last().copied().unwrap_or(0)),
+            b',' if listed => value = false,
+            b',' => (run, value) = (0, false),
+            b'{' => {
+                outer.push(angles);
+                (depth, run, value) = (depth + 1, 0, false);
+            }
             b'(' => {
                 parens.push(keyword);
+                outer.push(angles);
                 (depth, value) = (depth + 1, false);
             }
-            b'[' => (depth, value) = (depth + 1, false),
+            b'[' => {
+                outer.push(angles);
+                (depth, value) = (depth + 1, false);
+            }
             b'}' if substitutions.last() == Some(&depth) => {
                 substitutions.pop();
+                angles = outer.pop().unwrap_or(angles);
                 (depth, template) = (depth - 1, true);
             }
-            b'}' => (depth, run, value) = (depth.saturating_sub(1), 0, false),
-            b')' => (depth, value) = (depth.saturating_sub(1), !parens.pop().unwrap_or(false)),
-            b']' => (depth, value) = (depth.saturating_sub(1), true),
+            b'}' => {
+                angles = outer.pop().unwrap_or(angles);
+                (depth, run, value) = (depth.saturating_sub(1), 0, false);
+            }
+            b')' => {
+                angles = outer.pop().unwrap_or(angles);
+                (depth, value) = (depth.saturating_sub(1), !parens.pop().unwrap_or(false));
+            }
+            b']' => {
+                angles = outer.pop().unwrap_or(angles);
+                (depth, value) = (depth.saturating_sub(1), true);
+            }
             b'`' => template = true,
             b'\'' | b'"' => {
                 at = skip(bytes, at, |b| b == byte);
                 value = true;
             }
-            b'/' if next(at) == b'/' => {
-                at = code[at..].find('\n').map_or(bytes.len(), |end| at + end) - 1;
-                condition = keyword;
-            }
+            b'/' if next(at) == b'/' => at = code[at..].find('\n').map_or(bytes.len(), |end| at + end) - 1,
             b'/' if next(at) == b'*' => at = code[at + 2..].find("*/").map_or(bytes.len() - 1, |end| at + end + 3),
-            b'/' if !value => {
+            b'/' if !value && !either => {
                 let mut class = false;
                 at = skip(bytes, at, |b| {
                     match b {
@@ -132,6 +166,8 @@ fn code_nesting(code: &str) -> usize {
                 });
                 value = true;
             }
+            // TypeScript's non-null `x!` ends a value as `x` does, and nests: `x!!`. After a line break it is a prefix.
+            b'!' if typescript && value && !broken && next(at) != b'=' => run += 1,
             b'!' | b'~' => (run, value) = (run + 1, false),
             b'+' | b'-' if next(at) == byte => {
                 at += 1;
@@ -147,28 +183,46 @@ fn code_nesting(code: &str) -> usize {
             b'=' => (at, run, value) = (at + usize::from(next(at) == b'>'), run + 1, false),
             b'?' if matches!(next(at), b'.' | b'?') => (at, value) = (at + 1, false),
             b'?' => (run, value) = (run + 1, false),
+            // No type starts with `=`, so `<=` compares and `<<=` assigns. Before a type parameter `<<` is two `<`
+            // (`A<<T>() => R>`); before a digit or `(` it shifts.
+            b'<' if next(at) == b'=' => (at, value) = (at + 1, false),
+            b'<' if next(at) == b'<' && next(at + 1) == b'=' => (at, run, value) = (at + 2, run + 1, false),
+            b'<' if next(at) == b'<' && (!typescript || shifts(&bytes[at + 2..])) => (at, value) = (at + 1, false),
+            b'<' if typescript => (angles, value) = (angles + 1, false),
+            // A `>` may close a list of types, after which a `/` divides: `f<T> / 2`.
+            b'>' if typescript => (angles, value) = (angles - usize::from(listed), true),
             byte if word(byte) => {
                 let end = bytes[at..].iter().position(|&b| !word(b)).map_or(bytes.len(), |len| at + len);
-                let nests = matches!(
-                    &bytes[at..end],
-                    b"if" | b"else" | b"typeof" | b"void" | b"delete" | b"await" | b"new" | b"yield"
-                );
+                let name = &bytes[at..end];
+                // A word on a new line after a value starts a statement unless it continues an expression or a type:
+                // no list of types holds it, so a `<` still open compared.
+                if broken && value && !matches!(name, b"as" | b"satisfies" | b"extends" | b"is" | b"in" | b"instanceof")
+                {
+                    (run, angles) = (0, outer.last().copied().unwrap_or(0));
+                }
+                divides = typescript && matches!(name, b"keyof" | b"readonly" | b"unique" | b"infer");
+                let nests = divides
+                    || matches!(name, b"if" | b"else" | b"typeof" | b"void" | b"delete" | b"await" | b"new" | b"yield");
                 run += usize::from(nests);
-                condition = matches!(&bytes[at..end], b"if" | b"while" | b"for" | b"with" | b"catch");
-                value = !nests
-                    && !matches!(
-                        &bytes[at..end],
-                        b"return" | b"case" | b"do" | b"throw" | b"in" | b"of" | b"instanceof"
-                    );
+                condition = matches!(name, b"if" | b"while" | b"for" | b"with" | b"catch");
+                // TypeScript's `void` is a type too, after which a `/` divides: `x as void / 2`.
+                value = (typescript && name == b"void")
+                    || (!nests
+                        && !matches!(name, b"return" | b"case" | b"do" | b"throw" | b"in" | b"of" | b"instanceof"));
                 at = end - 1;
             }
-            b' ' | b'\t' | b'\r' => condition = keyword,
+            b' ' | b'\t' | b'\r' => {}
             _ => value = false,
         }
         at += 1;
-        deepest = deepest.max(depth + run);
+        deepest = deepest.max(depth + angles + run);
     }
     deepest
+}
+
+/// Whether the token at the start of `rest` is a number or a `(`, which no type parameter starts with.
+fn shifts(rest: &[u8]) -> bool {
+    rest.iter().find(|b| !b.is_ascii_whitespace()).is_some_and(|&b| b.is_ascii_digit() || b == b'(')
 }
 
 /// Whether `byte` is part of a name, a keyword or a number.
@@ -548,8 +602,32 @@ impl Chars {
 mod tests {
     #[test]
     fn a_comment_or_a_condition_ends_before_a_regular_expression() {
-        let nesting = super::code_nesting;
+        let nesting = |code: &str| super::code_nesting(code, true);
         assert_eq!(nesting("if (a) /(((/.test(b)"), nesting("if (a) b.test(c)"));
         assert_eq!(nesting("/**/ a([[0]]) / 2"), nesting("a([[0]]) / 2"));
+        // After TypeScript's `a!`, which nests, a `/` divides; after a line break, `!` is a prefix and `/` starts a
+        // regular expression.
+        assert_eq!(nesting("f(a! / 2) / 3\nb"), nesting("f(a / 2) / 3\nb") + 1);
+        assert_eq!(nesting("f()\n!/`/.test(s)\n[0]"), nesting("f()\n!/a/.test(s)\n[0]"));
+        // A comparison and a closed list of types hold no item open past their lines.
+        let lines =
+            "const narrow = width < 80\nconst wide = width > 120\nif (narrow) { f<A, B>(a, b) }\ntype F = () => void\n";
+        assert!(nesting(&lines.repeat(200)) < 10, "{}", nesting(&lines.repeat(200)));
+    }
+
+    #[test]
+    fn a_comparison_or_a_shift_holds_no_list_past_its_statement() {
+        let lines = |line: &str| (0..300).map(|n| line.replace('N', &n.to_string()) + "\n").collect::<String>();
+        for line in ["const aN = N < 5", "const aN = N <= 5", "const aN = N << 1", "const aN = 1 << n", "a < b"] {
+            for code in [lines(line), format!("function f() {{\n{}}}", lines(line))] {
+                assert_eq!(super::bounded("init.ts", &code), Ok(()), "{line}");
+            }
+        }
+        assert_eq!(super::bounded("init.ts", &format!("const flags = {{\n{}}}", lines("aN: 1 << N,"))), Ok(()));
+        // `<<` before a type parameter opens two lists.
+        for open in ["B<0, ", "B<\n", "B<0\n, ", "A<<T>() => 0, "] {
+            let code = format!("type A = {}x{}", open.repeat(300), ">".repeat(300));
+            assert!(super::bounded("init.ts", &code).is_err(), "{open:?}");
+        }
     }
 }

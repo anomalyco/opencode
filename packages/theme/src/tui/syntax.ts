@@ -1,4 +1,5 @@
-import { SyntaxStyle, type NativeResourceOwner, type RGBA, type ThemeTokenStyle } from "@opentui/core"
+import { RGBA, SyntaxStyle, type NativeResourceOwner, type ThemeTokenStyle } from "@opentui/core"
+import { contrast } from "./color.js"
 import type { ResolvedThemeTokens } from "./index.js"
 
 export function generateSyntax(theme: ResolvedThemeTokens, owner: NativeResourceOwner) {
@@ -15,8 +16,12 @@ export function generateSyntax(theme: ResolvedThemeTokens, owner: NativeResource
     rule(["extmark.skill"], (theme.categorical[1] ?? theme.categorical[0])[step], { bold: true }),
     rule(
       ["extmark.paste"],
-      // The page color: dark in dark mode, light in light mode. A transparent page (the system theme) falls back to the selected-row text.
-      theme.background.base.a === 1 ? theme.background.base : theme.text.action.primary.focused,
+      // The page color: dark in dark mode, light in light mode. A transparent page (the system theme) has no color of
+      // its own to rely on: the terminal's background or text, whichever reads better on the terminal's yellow, or
+      // black or white when neither reads well.
+      theme.background.base.a === 1
+        ? theme.background.base
+        : readableOn(feedback.warning.base, [theme.background.base, theme.text.base]),
       {
         background: feedback.warning.base,
         bold: true,
@@ -88,6 +93,17 @@ export function generateSyntax(theme: ResolvedThemeTokens, owner: NativeResource
     rule(["info"], feedback.info.base),
   ]
   return SyntaxStyle.fromTheme(rules, owner)
+}
+
+// The candidate that reads best on the background, if it reaches 4.5:1; otherwise black or white, one of which always
+// does. A transparent page still carries the terminal's background color, which is what shows through, so candidates
+// are compared and drawn opaque.
+function readableOn(background: RGBA, candidates: readonly RGBA[]) {
+  const best = (colors: readonly RGBA[]) =>
+    colors.reduce((best, color) => (contrast(color, background) > contrast(best, background) ? color : best))
+  const chosen = best(candidates.map((color) => RGBA.fromValues(color.r, color.g, color.b, 1)))
+  if (contrast(chosen, background) >= 4.5) return chosen
+  return best([chosen, RGBA.fromInts(0, 0, 0), RGBA.fromInts(255, 255, 255)])
 }
 
 function rule(

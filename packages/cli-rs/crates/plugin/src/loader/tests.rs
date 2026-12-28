@@ -4,9 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use opencode_ui::dialog::DialogKeymap;
-use opencode_ui::keymap::{Keybinds, Options};
-use opencode_ui::theme::{Catalog, Theme, ThemeMode};
+use opencode_tui_ui::dialog::DialogKeymap;
+use opencode_tui_ui::keymap::{Keybinds, Options};
+use opencode_tui_ui::theme::{Catalog, Theme, ThemeMode};
 use opentui::prelude::*;
 use opentui::testing::TestApp;
 
@@ -1183,7 +1183,6 @@ fn the_loader_picks_carrier_by_entry_extension_and_script_wins_without_entry() {
     };
     check("empty", &[], None);
     check("js", &[("plugin.toml", "id = \"js\"\n"), ("init.js", "")], Some(Carrier::Script));
-    // A `.ts` entry still picks the script carrier, which then refuses it as JavaScript only.
     check("ts", &[("plugin.toml", "id = \"ts\"\n"), ("init.ts", "")], Some(Carrier::Script));
     check("luau-only", &[("plugin.toml", "id = \"luau\"\n"), ("init.luau", "")], Some(Carrier::Luau));
     check("both", &[("plugin.toml", "id = \"both\"\n"), ("init.luau", ""), ("init.ts", "")], Some(Carrier::Script));
@@ -1197,6 +1196,21 @@ fn the_loader_picks_carrier_by_entry_extension_and_script_wins_without_entry() {
         &[("plugin.toml", "id = \"x\"\nentry = \"main.luau\"\n"), ("init.ts", "")],
         Some(Carrier::Luau),
     );
+    // The desktop app's manifest names a 1.x contract; any other contract stays the script carrier's to refuse.
+    let desktop = "id = \"x\"\nname = \"X\"\nversion = \"0.1.0\"\ncontract = \"1.14\"\n\n[[stores]]\nname = \"s\"\n";
+    check("desktop", &[("plugin.toml", desktop), ("init.js", "")], None);
+    check("desktop-luau", &[("plugin.toml", "id = \"x\"\ncontract = '1.0'\n"), ("init.luau", "")], None);
+    check("native", &[("plugin.toml", "id = \"x\"\ncontract = \"2.0\"\n"), ("init.js", "")], Some(Carrier::Script));
+    check("unknown", &[("plugin.toml", "id = \"x\"\ncontract = \"3.0\"\n"), ("init.js", "")], Some(Carrier::Script));
+    check(
+        "in-table",
+        &[("plugin.toml", "id = \"x\"\n[t]\ncontract = \"1.0\"\n"), ("init.js", "")],
+        Some(Carrier::Script),
+    );
+    check("commented", &[("plugin.toml", "contract = \"1.20\" # desktop\n"), ("init.js", "")], None);
+    check("spoof", &[("plugin.toml", "entry = \"a.js\" # \"b.luau\"\n"), ("init.luau", "")], Some(Carrier::Script));
+    check("bare-1", &[("plugin.toml", "contract = \"1\"\n"), ("init.js", "")], Some(Carrier::Script));
+    check("bad-1", &[("plugin.toml", "contract = \"1.bad\"\n"), ("init.js", "")], Some(Carrier::Script));
 }
 
 #[cfg(script)]
@@ -1372,10 +1386,10 @@ pub(crate) mod script_loader_tests {
 /// `text` as the transcript draws Markdown: in the host's theme, with the registry's fence renderers.
 pub(crate) fn fence_view(host: &dyn Host, registry: &crate::Registry, text: &str) -> opentui::widget::Markdown {
     let theme = host.theme();
-    let syntax = opencode_ui::code::syntax_theme(&theme);
+    let syntax = opencode_tui_ui::code::syntax_theme(&theme);
     let renderers = registry.code_blocks({
         let theme = theme.clone();
         Rc::new(move || theme.clone())
     });
-    opencode_ui::markdown::view(host.app(), &theme, &syntax, &renderers, true, false).set_markdown(text)
+    opencode_tui_ui::markdown::view(host.app(), &theme, &syntax, &renderers, true, false).set_markdown(text)
 }

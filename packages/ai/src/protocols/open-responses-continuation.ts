@@ -42,24 +42,50 @@ export interface DriverInput {
 const checkpointValue = (checkpoint: ChannelCheckpoint | undefined) =>
   checkpoint?.protocol === PROTOCOL ? Option.getOrUndefined(decodeCheckpointValue(checkpoint.value)) : undefined
 
-const canonical = (value: unknown): string => {
-  if (value === undefined) return "undefined"
-  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`
-  if (!ProviderShared.isRecord(value)) return ProviderShared.encodeJson(value)
-  return `{${Object.keys(value)
-    .filter((key) => value[key] !== undefined)
-    .sort()
-    .map((key) => `${ProviderShared.encodeJson(key)}:${canonical(value[key])}`)
-    .join(",")}}`
+// Matches canonical JSON string equality without allocating strings: records compare independent of key order
+// and ignore own keys valued `undefined`, -0 equals 0, and non-finite numbers (NaN, +/-Infinity -> "null") or
+// exotic primitives fall back to encodeJson.
+const equal = (a: unknown, b: unknown): boolean => {
+  if (a === b) return true
+  if (a === undefined || b === undefined) return false
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) {
+      if (!equal(a[i], b[i])) return false
+    }
+    return true
+  }
+  if (ProviderShared.isRecord(a) || ProviderShared.isRecord(b)) {
+    if (!ProviderShared.isRecord(a) || !ProviderShared.isRecord(b)) return false
+    let countA = 0
+    for (const key in a) {
+      if (!Object.hasOwn(a, key)) continue
+      const value = a[key]
+      if (value === undefined) continue
+      if (!Object.hasOwn(b, key) || !equal(value, b[key])) return false
+      countA++
+    }
+    let countB = 0
+    for (const key in b) {
+      if (Object.hasOwn(b, key) && b[key] !== undefined) countB++
+    }
+    return countA === countB
+  }
+  if (typeof a === "string" || typeof b === "string" || typeof a === "boolean" || typeof b === "boolean") return false
+  if ((typeof a === "number" && Number.isFinite(a)) || (typeof b === "number" && Number.isFinite(b))) return false
+  return ProviderShared.encodeJson(a) === ProviderShared.encodeJson(b)
 }
 
-const json = (value: unknown) => {
+const json = (value: unknown): unknown => {
   if (typeof value !== "string") return value
-  return Option.getOrElse(Schema.decodeUnknownOption(ProviderShared.Json)(value), () => value)
+  try {
+    return JSON.parse(value)
+  } catch {
+    return value
+  }
 }
 
-const comparable = (value: unknown) => {
-  if (!ProviderShared.isRecord(value)) return value
+const comparable = (value: Record<string, unknown>) => {
   if (value.type === "message" && value.role === "assistant")
     return {
       role: "assistant",
@@ -71,22 +97,50 @@ const comparable = (value: unknown) => {
         : value.content,
       ...(value.phase === undefined ? {} : { phase: value.phase }),
     }
-  if (value.type === "function_call")
-    return {
-      type: value.type,
-      call_id: value.call_id,
-      name: value.name,
-      arguments: json(value.arguments),
-    }
-  if (value.type === "custom_tool_call")
-    return { type: value.type, call_id: value.call_id, name: value.name, input: value.input }
-  if (value.type === "reasoning")
-    return {
-      type: value.type,
-      summary: value.summary,
-      encrypted_content: value.encrypted_content,
-    }
   return value
+}
+
+const equalAssistantContent = (a: unknown, b: unknown): boolean => {
+  if (a === b) return true
+  if (!Array.isArray(a) || !Array.isArray(b)) return equal(a, b)
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const partA = a[i]
+    const partB = b[i]
+    if (partA === partB) continue
+    const textA = ProviderShared.isRecord(partA) && partA.type === "output_text"
+    const textB = ProviderShared.isRecord(partB) && partB.type === "output_text"
+    if (textA && textB) {
+      if (!equal(partA.text, partB.text)) return false
+      continue
+    }
+    if (textA || textB || !equal(partA, partB)) return false
+  }
+  return true
+}
+
+const equalItem = (a: unknown, b: unknown): boolean => {
+  if (a === b) return true
+  if (!ProviderShared.isRecord(a) || !ProviderShared.isRecord(b)) return equal(a, b)
+  if (a.type === "function_call" || b.type === "function_call") {
+    if (a.type !== "function_call" || b.type !== "function_call") return false
+    return (
+      equal(a.call_id, b.call_id) &&
+      equal(a.name, b.name) &&
+      (a.arguments === b.arguments || equal(json(a.arguments), json(b.arguments)))
+    )
+  }
+  if (a.type === "custom_tool_call" || b.type === "custom_tool_call") {
+    if (a.type !== "custom_tool_call" || b.type !== "custom_tool_call") return false
+    return equal(a.call_id, b.call_id) && equal(a.name, b.name) && equal(a.input, b.input)
+  }
+  if (a.type === "reasoning" || b.type === "reasoning") {
+    if (a.type !== "reasoning" || b.type !== "reasoning") return false
+    return equal(a.summary, b.summary) && equal(a.encrypted_content, b.encrypted_content)
+  }
+  if (a.type === "message" && a.role === "assistant" && b.type === "message" && b.role === "assistant")
+    return equal(a.phase, b.phase) && equalAssistantContent(a.content, b.content)
+  return equal(comparable(a), comparable(b))
 }
 
 const invariant = (request: Readonly<Record<string, unknown>>) => {
@@ -109,12 +163,16 @@ const incremental = (
   const input = request.input
   const previousInput = checkpoint.request.input
   if (!Array.isArray(input) || !Array.isArray(previousInput)) return undefined
-  if (canonical(invariant(request)) !== canonical(invariant(checkpoint.request))) return undefined
-  const baseline = [...previousInput, ...checkpoint.output]
-  if (input.length <= baseline.length) return undefined
-  if (!baseline.every((item, index) => canonical(comparable(item)) === canonical(comparable(input[index]))))
-    return undefined
-  return input.slice(baseline.length)
+  const baselineLength = previousInput.length + checkpoint.output.length
+  if (input.length <= baselineLength) return undefined
+  if (!equal(invariant(request), invariant(checkpoint.request))) return undefined
+  for (let i = 0; i < previousInput.length; i++) {
+    if (!equalItem(previousInput[i], input[i])) return undefined
+  }
+  for (let i = 0; i < checkpoint.output.length; i++) {
+    if (!equalItem(checkpoint.output[i], input[previousInput.length + i])) return undefined
+  }
+  return input.slice(baselineLength)
 }
 
 const code = (event: OpenResponses.Event) => OpenResponses.errorDetail(event).code

@@ -181,7 +181,8 @@ Entwickler `opencode auth login` erneut aus.
 ### Verhalten
 
 - Die Konfiguration gilt nur, solange der Entwickler angemeldet ist. `opencode auth logout https://ai.company.example`
-  entfernt sie. Nach der nächsten Anmeldung kehrt sie beim ersten erfolgreichen Abruf zurück.
+  entfernt sie. Nach der nächsten Anmeldung kehrt sie beim ersten erfolgreichen Abruf zurück. Ohne interaktives
+  Terminal übergib zusätzlich das Label oder die Credential-ID des Kontos aus `opencode auth list`.
 - OpenCode ruft die Remote-Konfiguration nach jeder Anmeldung und das Manifest sowie die Remote-Konfiguration ungefähr
   alle 10 Minuten erneut ab.
 - Wenn eine Aktualisierung fehlschlägt, bleibt die zuletzt von OpenCode aufgelöste Konfiguration wirksam.
@@ -298,6 +299,9 @@ Stelle sie wie jede andere Konfiguration bereit: in der Systemkonfigurationsdate
 [Bereitstellen](#deploy)) oder unter `config` in deinem Manifest (siehe
 [Konfiguration über deine Domain bereitstellen](#serve-config-from-your-domain)).
 
+Azure und Vertex brauchen keine Identität; siehe [Azure](/providers#azure) und [Vertex](/providers#vertex). Du kannst
+bei ihnen trotzdem eine angeben.
+
 ### Anmelden
 
 - In `/connect` bietet jeder Anbieter, der die Identität verwendet, nur **Sign in with Acme SSO** an. Ein
@@ -355,6 +359,7 @@ ohne diesen Wert 5 Minuten lang.
 
 ```jsonc
 {
+  "experimental": { "portkey": true },
   "providers": {
     "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
   },
@@ -438,11 +443,12 @@ Team-ID dem Gruppennamen entspricht und dem die Modelle zugeordnet sind, die die
 curl https://ai.company.example/team/new \
   -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"team_id": "platform", "models": ["platform-coder", "platform-vision"]}'
+  -d '{"team_id": "platform", "models": ["claude-sonnet-5-5", "gpt-6-astra"]}'
 ```
 
-- Nach der Anmeldung listet OpenCode nur die Modelle der Teams dieser Person auf. Eine Anfrage für ein anderes Modell
-  schlägt mit LiteLLMs `team_model_access_denied` fehl.
+- Nach der Anmeldung listet OpenCode die Modelle des Teams dieser Person auf. Ist jemand in mehreren Teams, listet
+  LiteLLM die Modelle eines dieser Teams auf, Anfragen können aber die Modelle jedes seiner Teams nutzen. Eine Anfrage
+  für ein Modell, das keines seiner Teams hat, schlägt mit LiteLLMs `team_model_access_denied` fehl.
 - LiteLLM erstellt den Benutzer bei der ersten Nutzung und erfasst die Ausgaben für Benutzer und Team.
 - Gib jeder Gruppe, die sich anmeldet, ein Team. Wenn keine Gruppe einer Person einem Team entspricht, listet LiteLLM
   jedes Modell auf, lehnt aber sämtliche Anfragen ab.
@@ -678,12 +684,15 @@ Server. Behalte `mcp.use` für auf der Maschine konfigurierte Server in der Syst
 
 ## Versionen
 
-| Aktion                                                                         | Erfordert          |
-| ------------------------------------------------------------------------------ | ------------------ |
-| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use` | 2.2.3              |
-| `websearch.use`                                                                | 2.2.6              |
-| `tool.use` für den integrierten Browser                                        | 2.4.0              |
-| `experimental.tool.auto`, `experimental.permission.save`                       | 2.4.4              |
-| `experimental.server.pair`                                                     | Nächste Version    |
+| Funktion                                                                                                                | Erfordert       |
+| ----------------------------------------------------------------------------------------------------------------------- | --------------- |
+| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use`                                          | 2.2.3           |
+| `websearch.use`                                                                                                         | 2.2.6           |
+| `tool.use` für den integrierten Browser                                                                                 | 2.4.0           |
+| `experimental.tool.auto`, `experimental.permission.save`                                                                | 2.4.4           |
+| `experimental.server.pair`                                                                                              | 2.4.6           |
+| [Firmenanmeldung](#company-sign-in) mit `identities`                                                                    | 2.6.0           |
+| [LiteLLM](#litellm) und [Kong AI Gateway](#kong-ai-gateway)                                                             | 2.6.0           |
+| [Portkey](/providers#portkey) und [Bifrost](/providers#bifrost), per `experimental.portkey` bzw. `experimental.bifrost` | 2.6.0           |
 
-Ältere Clients ignorieren diese Anweisungen.
+Ältere Clients ignorieren diese Anweisungen und Einstellungen.

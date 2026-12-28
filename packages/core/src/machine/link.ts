@@ -33,10 +33,8 @@ import { FromWorker, Hello, PROTOCOL_MAX, PROTOCOL_MIN, ToWorker, WORKER_VERSION
 // Bytes are copied on the way in and on the way out, as in noise.ts.
 
 const text = (value: string) => new TextEncoder().encode(value)
-const PROTOCOL = PROTOCOL_MAX
 // Matches Rust opencode-worker's `is_valid_machine_name`: `Machines.Name` (^[a-z][a-z0-9-]{1,62}$ and != "local").
-const isWelcomeName = Schema.is(Machines.Name)
-const isValidWelcomeName = (name: string): boolean => isWelcomeName(name)
+const isValidWelcomeName: (name: string) => boolean = Schema.is(Machines.Name)
 const toWelcomeName = (machine: string) => {
   if (isValidWelcomeName(machine)) return machine
   const slug = machine.toLowerCase().replace(/[^a-z0-9-]/g, "-")
@@ -216,7 +214,7 @@ export const parseHello = (bytes: Uint8Array): ParsedHello => {
   const version = Option.flatMap(message, decodeHelloProtocol)
   if (Option.isNone(message) || Option.isNone(version)) return unreadable
   if (version.value.protocol < PROTOCOL_MIN || version.value.protocol > PROTOCOL_MAX)
-    return { _tag: "Rejected", reason: { type: "protocol-mismatch", worker: version.value.protocol, server: PROTOCOL } }
+    return { _tag: "Rejected", reason: { type: "protocol-mismatch", worker: version.value.protocol, server: PROTOCOL_MAX } }
   const hello = decodeHello(message.value)
   if (Option.isNone(hello)) return unreadable
   return { _tag: "Accepted", hello: hello.value }

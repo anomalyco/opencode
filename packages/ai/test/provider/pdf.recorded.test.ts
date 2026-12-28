@@ -62,7 +62,7 @@ const targets: ReadonlyArray<{
     requires: "GOOGLE_API_KEY",
     filename: "verification.pdf",
     maxTokens: 256,
-    model: google.model("gemini-3.5-flash"),
+    model: google.model("gemini-3.5-flash", { api: "generate-content" }),
   },
   {
     id: "xai",

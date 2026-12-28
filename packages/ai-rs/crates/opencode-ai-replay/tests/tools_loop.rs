@@ -349,7 +349,7 @@ async fn replays_groq_parallel_tool_calls_with_native_passthrough() {
     .tools([lookup.clone()])
     .tool_choice(ToolChoice::required())
     .max_tokens(1536)
-    .reasoning_effort(opencode_ai::ReasoningEffort::None)
+    .reasoning(opencode_ai::ReasoningEffort::None)
     .provider_options(opencode_ai::providers::openai::OpenAiChatOptions::new().parallel_tool_calls(true))
     .http(opencode_ai::HttpOptions::default().body(json!({ "reasoning_format": "parsed" })));
 
@@ -377,7 +377,7 @@ async fn replays_groq_parallel_tool_calls_with_native_passthrough() {
                 .tools([lookup])
                 .tool_choice(ToolChoice::none())
                 .max_tokens(1536)
-                .reasoning_effort(opencode_ai::ReasoningEffort::None)
+                .reasoning(opencode_ai::ReasoningEffort::None)
                 .provider_options(
                     opencode_ai::providers::openai::OpenAiChatOptions::new()
                         .parallel_tool_calls(true),
@@ -807,6 +807,47 @@ async fn loop_stops_at_length_without_running_tool_calls() {
         panic!("expected finish");
     };
     assert_eq!(f.finish.reason, FinishReason::Length);
+}
+
+#[tokio::test]
+async fn loop_stops_at_content_filter_and_unknown_without_running_tool_calls() {
+    for reason in [FinishReason::ContentFilter, FinishReason::Unknown] {
+        let script = ScriptedModel::new();
+        script.push(vec![
+            StreamEvent::ToolCall(ToolCallEvent {
+                id: "call-1".into(),
+                name: "read_file".into(),
+                namespace: None,
+                input: json!({ "path": "a.txt" }),
+                provider_executed: None,
+                native: None,
+            }),
+            finish_ev(reason, None),
+        ]);
+
+        let client = Client::default_http();
+        let events: Vec<StreamEvent> = client
+            .agent_loop(Request::prompt(script.model(), "Read.").tools([read_file_tool()]))
+            .options(LoopOptions::new())
+            .await
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+            .await;
+
+        assert_eq!(script.requests().len(), 1);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, StreamEvent::ToolResult(_)))
+                .count(),
+            0
+        );
+        let Some(StreamEvent::Finish(f)) = events.last() else {
+            panic!("expected finish");
+        };
+        assert_eq!(f.finish.reason, reason);
+    }
 }
 
 #[tokio::test]

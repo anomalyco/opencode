@@ -120,12 +120,15 @@ export const Plugin = {
       const place = { absolute: folder.absolute, environment: { id: folder.environment.id } }
       const resolve = (relative: string) => access.resolve({ path: relative, base: place, kind: "file" })
       const authorize = (targets: readonly FileAccess.Target[]) =>
-        permission.assert({
-          action: "read",
-          resources: targets.map((target) => target.resource),
-          save: [FileAccess.always(folder)],
-          ...Permission.invocation(context),
-        })
+        permission.assert(
+          {
+            action: "read",
+            resources: targets.map((target) => target.resource),
+            save: [FileAccess.always(folder)],
+            ...Permission.invocation(context),
+          },
+          { aliases: FileAccess.aliases(targets) },
+        )
       const absolute = (relative: string) => rules.join(root, ...relative.split("/"))
       const manifest = yield* files
         .stat(absolute(Artifact.manifestFile))

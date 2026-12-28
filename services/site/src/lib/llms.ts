@@ -70,6 +70,7 @@ export async function llmsText(locale: Locale) {
       docs("Agents", "/agents/", "built-in and custom agents"),
       docs("CLI", "/cli/", "the terminal interface and its commands"),
       docs("SDK", "/build/sdk/", "run OpenCode inside your own app with @opencode/sdk"),
+      docs("AI", "/build/ai/", "call language and media models across 38 providers with @opencode/ai and opencode-ai"),
       docs("JavaScript client", "/build/client/", "connect to a running OpenCode server from your own code"),
       docs("Console", "/console/", "OpenCode Console: models, Go subscriptions and workspaces"),
       docs("Migrate from V1", "/migrate-v1/", "upgrade from OpenCode 1"),

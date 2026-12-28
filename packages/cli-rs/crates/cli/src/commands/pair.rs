@@ -7,7 +7,7 @@ use opencode_api::client::Client;
 use opencode_local::service_config::Info;
 use opencode_service::delegate;
 use opencode_service::ts_command::TsCommand;
-use opencode_ui::qr;
+use opencode_tui_ui::qr;
 use opencode_util::{bail, err, error};
 
 use super::Context;
@@ -37,7 +37,7 @@ pub fn run(_context: &Context, args: &PairArgs) -> error::Result<()> {
             return Ok(());
         }
         // Changing the setting restarts the service, and the ensure below starts it again with the tunnel.
-        let child = delegate::enable_remote(&TsCommand::from_env())?;
+        let child = delegate::enable_remote(&TsCommand::from_env()?)?;
         match delegate::exit_code(crate::signals::wait_child("enable remote access", child, false)?) {
             0 => {}
             code => return Err(Exit(u8::try_from(code).unwrap_or(1)).into()),

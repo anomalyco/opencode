@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures_util::{SinkExt, StreamExt};
-use opencode_ui::path::Flavor;
+use opencode_tui_ui::path::Flavor;
 use serde::Deserialize;
 use tokio_tungstenite::tungstenite::Message as Frame;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -453,10 +453,11 @@ impl Context {
 }
 
 pub fn insert_mention(prompt: &crate::prompt::editor::Inner, tui: &Tui, mention: &Mention) {
-    use crate::prompt::autocomplete::{parse, parts};
+    use crate::prompt::autocomplete::{parse, parts, reference};
     let base = prompt.location(tui).directory;
     let path = parse::mention_path(Flavor::NATIVE, &base, &mention.file_path);
-    let mut uri = parse::file_url(Flavor::NATIVE, &absolute(&mention.file_path).to_string_lossy());
+    // As a picked file's, so the same file and lines are one attachment.
+    let mut uri = reference::server_file_url(&absolute(&mention.file_path).to_string_lossy());
     uri.push_str(&format!("?start={}&end={}", mention.line_start, mention.line_end));
     let mut name = format!("{path}#{}", mention.line_start);
     if mention.line_end != mention.line_start {

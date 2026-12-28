@@ -1,0 +1,213 @@
+---
+title: "Responses WebSocket"
+description: "Esegui turni di OpenAI Responses su un unico WebSocket con OpenCode Models o Go, continua con previous_response_id e interrompi una risposta in corso."
+---
+
+Responses WebSocket tiene aperta una connessione per una conversazione invece di inviare una nuova richiesta HTTP a ogni turno. Ogni turno è una normale richiesta Responses, quindi routing dei modelli, traduzione del protocollo, fatturazione e utilizzo funzionano come sull'endpoint [OpenAI Responses](/console/api/inference#openai-responses). Il contesto della conversazione non si conserva dopo la chiusura della connessione.
+
+Usalo con un modello a pagamento di [OpenCode Models](/console/models) o un abbonamento [Go](/console/go) dal tuo client. I modelli chat gratuiti sono disponibili solo dentro OpenCode.
+
+## Endpoint
+
+| Modelli         | URL                                                  |
+| --------------- | ---------------------------------------------------- |
+| OpenCode Models | `wss://opencode.ai/inference/openai/v1/responses`    |
+| Go              | `wss://opencode.ai/inference/go/openai/v1/responses` |
+
+Entrambi gli endpoint accettano gli stessi frame e header. Usa un modello Go sull'URL Go. Vedi gli [endpoint Go](/console/go#endpoints) per gli ID dei modelli Go.
+
+Un frame completo omette `previous_response_id` o lo imposta a `null`, e avvia un nuovo contesto. Il primo frame su una connessione deve essere un frame completo, e un frame completo richiede un `model`. Un delta include `previous_response_id` e continua l'ultima risposta completata sulla connessione. Entrambi sono frame `response.create`.
+
+## Autenticazione
+
+Invia una [chiave API personale](/console/api#personal-api-keys) o una [chiave di account di servizio](/console/api#service-accounts) come token bearer, insieme a un ID di sessione stabile per la conversazione.
+
+```text
+Authorization: Bearer oc_sk_...
+x-opencode-session: conversation-1
+```
+
+Il gateway usa l'ID di sessione per mantenere stabili il routing e l'affinità della cache dei prompt della conversazione. Non è il contesto della conversazione. Una nuova connessione parte senza checkpoint, anche se riutilizzi l'ID di sessione. Per conservare la conversazione, riconnettiti e invia un frame completo che includa l'input precedente.
+
+L'handshake verifica che entrambi gli header siano presenti. Una chiave mancante restituisce HTTP `401`, una sessione mancante `400` e l'assenza di capacità restituisce `503`. Una chiave presente ma non valida supera l'handshake, poi il suo primo turno restituisce un evento `error` con stato `401` e chiude.
+
+## Connettersi e inviare un turno
+
+Installa `ws`, salva l'esempio come `example.mjs` ed eseguilo con la tua chiave API. È un esempio one-shot che invia un turno e chiude il socket quando quel turno termina.
+
+```bash
+npm install ws
+```
+
+```js
+import WebSocket from "ws"
+
+const apiKey = process.env.OPENCODE_API_KEY
+if (!apiKey) throw new Error("Set OPENCODE_API_KEY before running this example.")
+
+const socket = new WebSocket("wss://opencode.ai/inference/openai/v1/responses", {
+  headers: {
+    Authorization: `Bearer ${apiKey}`,
+    "x-opencode-session": "conversation-1",
+  },
+})
+
+socket.on("open", () => {
+  socket.send(
+    JSON.stringify({
+      type: "response.create",
+      model: "gpt-6.1-sol",
+      instructions: "Answer in one sentence.",
+      input: "Say hi",
+    }),
+  )
+})
+
+socket.on("message", (data) => {
+  const event = JSON.parse(data.toString())
+
+  if (event.type === "keepalive") return
+  if (event.type === "response.output_text.delta") process.stdout.write(event.delta)
+  if (event.type === "response.completed") {
+    console.log()
+    console.log(event.response.id)
+    socket.close()
+  }
+  if (event.type === "response.incomplete") {
+    console.error(event.response.incomplete_details?.reason)
+    socket.close()
+  }
+  if (event.type === "error" || event.type === "response.failed") {
+    console.error(event)
+    socket.close()
+  }
+})
+
+socket.on("error", (error) => console.error(error))
+```
+
+```bash
+OPENCODE_API_KEY=oc_sk_... node example.mjs
+```
+
+Per continuare sulla stessa connessione, usa la sezione successiva.
+
+<Callout>
+  Un `WebSocket` del browser non può impostare `Authorization` o `x-opencode-session`. Usa Node con `ws`, Bun o un altro
+  client che possa impostare gli header dell'handshake.
+</Callout>
+
+Un turno di modello è un frame `response.create`. Includi i campi della richiesta Responses accanto a `type`, come `model`, `input`, `instructions` e `tools`. `response.interrupt` è l'unico altro tipo di frame.
+
+Ogni messaggio Responses è un evento JSON dello stream. `response.created` porta l'ID della risposta, `response.output_text.delta` porta il testo e `response.completed` porta la risposta finale con utilizzo e costo. Un turno termina con un evento terminale, e `[DONE]` non si invia.
+
+Il socket fa sempre streaming e non conserva la conversazione, quindi `stream`, `store`, `background` e `stream_options` non ne cambiano il comportamento.
+
+Il `usage` su `response.completed` ha gli stessi campi di costo di una risposta HTTP. Vedi [Costo](/console/api/inference#cost).
+
+## Continuare una conversazione
+
+Invia un delta dopo il completamento della risposta precedente. Il suo input si aggiunge al checkpoint della connessione, che contiene l'input precedente e l'output della risposta completata. Nel gestore di `response.completed` dell'esempio qui sopra, rimuovi `socket.close()` e invia il turno successivo con l'ID appena ricevuto.
+
+```js
+const responseID = event.response.id
+
+socket.send(
+  JSON.stringify({
+    type: "response.create",
+    previous_response_id: responseID,
+    input: "And in one word?",
+  }),
+)
+```
+
+`previous_response_id` deve indicare l'ultima risposta completata su questa connessione. L'ID è il `response.id` di `response.created` o `response.completed`, ad esempio `resp_ws_...`.
+
+- Un frame completo senza `previous_response_id` avvia un nuovo contesto. Il checkpoint precedente resta disponibile se il turno completo fallisce.
+- Un delta non può cambiare il modello. Restituisce `previous_response_not_found` con `param` impostato a `model` e lascia aperta la connessione.
+- Gli altri campi si ereditano dal checkpoint. `client_metadata` è per turno e non si eredita mai. Invia solo ciò che cambia. Gli oggetti annidati come `text` o `reasoning` sostituiscono l'oggetto intero, quindi invia l'oggetto completo. Per svuotare gli strumenti, invia `"tools": []`.
+- Un ID obsoleto, un ID di un'altra connessione o un ID di un'altra risposta restituisce `previous_response_not_found` e lascia aperta la connessione. Invia un frame completo per ricominciare.
+- Un nuovo socket non accetta mai un `previous_response_id`. Avvialo con un frame completo.
+- Solo una risposta completata diventa il checkpoint successivo. I turni falliti e interrotti lasciano il checkpoint precedente al suo posto.
+
+## Interrompere una risposta
+
+Invia un frame `response.interrupt` mentre una risposta è in esecuzione. Usa il `response.id` di `response.created`.
+
+```json
+{
+  "type": "response.interrupt",
+  "response_id": "resp_ws_..."
+}
+```
+
+La prima interruzione di una risposta che ha emesso `response.created` e non ha raggiunto un evento terminale riceve `response.interrupt.accepted`, poi `response.incomplete` con `incomplete_details.reason` impostato a `interrupted`. Le interruzioni ripetute e quelle dopo un evento terminale ricevono solo `response.interrupt.accepted`. Prima di `response.created`, l'evento di accettazione può portare `"response_id": null`.
+
+L'interruzione ferma la consegna e salda il turno, ma non promette un annullamento immediato upstream.
+
+Se `response_id` è omesso, il frame si rivolge alla risposta in corso. Con un turno in corso, un `response_id` diverso restituisce `previous_response_not_found` e mantiene aperta la connessione. Senza un turno in corso, il frame si accetta senza avviarne uno.
+
+## Mantenere viva la connessione
+
+Il server invia `{"type":"keepalive"}` dopo 25 secondi senza altri eventi durante un turno. Ignoralo. Non ha `sequence_number` e non cambia la risposta né il suo utilizzo.
+
+Attendi `response.completed`, `response.failed` o `response.incomplete` prima di inviare il turno successivo. Prima di quell'evento terminale, un frame riceve un evento `error` con codice `response_in_progress` e non si mette in coda.
+
+| Limite                                   | Valore     |
+| ---------------------------------------- | ---------- |
+| Primo frame                              | 30 secondi |
+| Connessione inattiva                     | 3 minuti   |
+| Keepalive                                | 25 secondi |
+| Contesto per connessione                 | 32 MiB     |
+| Output per turno                         | 8 MiB      |
+| Frame in ingresso più grande             | 32 MiB     |
+| Frame in attesa dopo un evento terminale | 256 KiB    |
+
+Dopo un evento terminale, il gateway può essere ancora impegnato a completare quel turno. Il frame successivo attende in un solo slot e deve essere al massimo di 256 KiB. Un frame sopra i 256 KiB e fino a 32 MiB riceve `websocket_connection_limit_reached` e non si mette in coda. Attendi un momento e invialo di nuovo, oppure riconnettiti con un frame completo. Un frame sopra i 32 MiB chiude con il codice `1009`. Il limite di ingresso di 32 MiB vale anche quando nessun turno è in fase di completamento.
+
+Una connessione inattiva si chiude con il codice `1000`. Chiudere il socket ne scarta il contesto. Non esiste una route `GET /responses/{id}` né una conversazione conservata da riprendere.
+
+## Errori
+
+Gli errori a livello di connessione sono un evento `error` con `code`, `message`, `param`, `status` e un oggetto `error` annidato che porta gli stessi `code`, `message` e `param`. Ad esempio, un frame inviato mentre una risposta è in esecuzione restituisce questo evento.
+
+```json
+{
+  "type": "error",
+  "sequence_number": 0,
+  "code": "response_in_progress",
+  "message": "A response is already in progress on this connection.",
+  "param": null,
+  "status": 400,
+  "error": {
+    "type": "invalid_request_error",
+    "code": "response_in_progress",
+    "message": "A response is already in progress on this connection.",
+    "param": null
+  }
+}
+```
+
+Un errore del provider dopo l'avvio dello stream è `response.failed`.
+
+| Cosa è successo                          | Cosa ricevi                                                                  |
+| ---------------------------------------- | ---------------------------------------------------------------------------- |
+| Chiave mancante alla connessione         | HTTP `401`                                                                   |
+| Sessione mancante alla connessione       | HTTP `400`                                                                   |
+| Nessuna capacità alla connessione        | HTTP `503`                                                                   |
+| Chiave non valida                        | evento `error` con stato `401`, poi chiusura                                 |
+| Il provider restituisce `401` o `403`    | evento `error` con quello stato, poi chiusura                                |
+| Frame prima di un evento terminale       | `error` con codice `response_in_progress`                                    |
+| `previous_response_id` obsoleto o errato | `error` con codice `previous_response_not_found`                             |
+| Modello cambiato su un delta             | `previous_response_not_found` con `param` impostato a `model`                |
+| JSON o tipo di frame non valido          | `error`, poi chiusura `1008`                                                 |
+| Nessun primo frame entro 30 secondi      | `error` con codice `websocket_connection_limit_reached`, poi chiusura `1008` |
+| Frame sopra 32 MiB                       | chiusura `1009`                                                              |
+| Contesto o output oltre il budget        | chiusura `1009`                                                              |
+| Capacità condivisa esaurita              | chiusura `1009`                                                              |
+| Inattiva per 3 minuti                    | chiusura `1000`                                                              |
+| Il provider fallisce a metà stream       | `response.failed`                                                            |
+
+Le connessioni condividono la capacità del gateway di inferenza. Un `503` alla connessione o un `1009` a metà turno possono dipendere da quella capacità condivisa anche quando questa connessione resta sotto i propri limiti.
+
+Gli altri rifiuti prima dello stream mantengono la connessione e il checkpoint precedente. Un turno fallito o interrotto non conferma l'output.

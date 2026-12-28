@@ -9,7 +9,9 @@ use super::client::{block_on, connect, here, locale_compare};
 pub fn run(context: &Context) -> error::Result<()> {
     let response = block_on(async {
         let server = connect(context).await?;
-        super::client::wait_for_plugins(&server.client, Some(here()?)).await;
+        super::client::wait_for_plugins(&server.client, Some(here()?))
+            .await
+            .map_err(|error| super::client::report_plugins_not_loaded(&error))?;
         let input = ModelListInput { location: Some(here()?), types: None };
         Ok::<_, error::Error>(server.client.json::<Value>(Client::model_list_call(&input)?).await?)
     })??;
@@ -19,7 +21,7 @@ pub fn run(context: &Context) -> error::Result<()> {
     if models.is_empty() {
         return Ok(());
     }
-    crate::output::print(&opencode_ui::terminal_text(&(models.join("\n") + "\n")))
+    crate::output::print(&opencode_tui_ui::terminal_text(&(models.join("\n") + "\n")))
 }
 
 /// `response.data` of a `{ location, data: [...] }` list.

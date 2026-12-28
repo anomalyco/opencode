@@ -148,9 +148,15 @@ impl MiniMax {
         }
         #[cfg(feature = "video")]
         {
-            pb = pb.api(crate::protocols::minimax_video::api().with(|o| {
-                o.base_url = Some(crate::protocols::minimax_video::DEFAULT_BASE_URL.to_owned());
-            }));
+            pb = pb.api(
+                crate::protocols::minimax_video::api_stripping_v1().with(|o| {
+                    o.base_url = Some(crate::protocols::minimax_video::DEFAULT_BASE_URL.to_owned());
+                }),
+            );
+        }
+        #[cfg(feature = "catalog")]
+        {
+            pb = pb.catalog(crate::catalog::minimax());
         }
         Self::from_provider(pb.build_builtin())
     }

@@ -11,12 +11,12 @@ pub mod queue;
 pub mod status;
 
 use opencode_api::generated::{SessionInboxDelivery, SessionInboxItem, SessionInboxUser};
-use opencode_ui::dialog::{DialogKeymap, expire_leader, route_keys};
-use opencode_ui::keymap::{Keybinds, KeymapLayer, TuiCommand};
-use opencode_ui::prompt_input::editor::{Mention, normalize, realign_mentions};
-use opencode_ui::prompt_input::parse;
-use opencode_ui::prompt_input::paste::{Content, content};
-use opencode_ui::prompt_input::{self, attach, replace};
+use opencode_tui_ui::dialog::{DialogKeymap, expire_leader, route_keys};
+use opencode_tui_ui::keymap::{Keybinds, KeymapLayer, TuiCommand};
+use opencode_tui_ui::prompt_input::editor::{Mention, normalize, realign_mentions};
+use opencode_tui_ui::prompt_input::parse;
+use opencode_tui_ui::prompt_input::paste::{Content, content};
+use opencode_tui_ui::prompt_input::{self, attach, replace};
 use opentui::input::KeyEvent;
 use opentui::input::strip_ansi_sequences;
 use opentui::keymap::{Condition, Disposer};
@@ -527,7 +527,7 @@ impl Inner {
             && let Some(color) =
                 index.and_then(|index| agents[index].color.as_deref()).filter(|color| !color.is_empty())
         {
-            return opencode_ui::theme::from_hex(color);
+            return opencode_tui_ui::theme::from_hex(color);
         }
         let index = index.unwrap_or(0);
         colors.get(index % colors.len().max(1)).copied().unwrap_or(theme.footer.border)
@@ -854,8 +854,15 @@ impl Inner {
             if state.query == query {
                 return;
             }
+            // Keep the active lookup when only the `#line` range changed so an in-flight search stays usable.
+            let same_base = !state.query.is_empty()
+                && !query.is_empty()
+                && parse::file_line_range(&state.query).0 == parse::file_line_range(&query).0;
             state.query = query;
             state.selection = Selection::default();
+            if same_base {
+                return;
+            }
             state.search += 1;
             if state.query.is_empty() {
                 state.files.clear();
@@ -1225,7 +1232,7 @@ impl Inner {
             let result = command
                 .ok_or_else(|| "Set $VISUAL or $EDITOR to open an external editor".to_owned())
                 .and_then(|command| {
-                    opencode_ui::prompt_input::editor::edit(&command, &value, std::path::Path::new(&directory))
+                    opencode_tui_ui::prompt_input::editor::edit(&command, &value, std::path::Path::new(&directory))
                 });
             match result {
                 Ok(None) => {}
@@ -1424,7 +1431,7 @@ fn keymap(app: &App, config: &Info, textarea: &Textarea) -> DialogKeymap {
     };
     DialogKeymap::new(
         keybinds,
-        opencode_ui::keymap::Options { leader_timeout, textarea_enabled: focused, textarea_run: run },
+        opencode_tui_ui::keymap::Options { leader_timeout, textarea_enabled: focused, textarea_run: run },
     )
 }
 
@@ -1686,5 +1693,33 @@ mod tests {
             Some("now".into())
         );
         assert_eq!(selected_command("/other", Some(&restored)), None);
+    }
+
+    /// Editing only a mention's `#line` range keeps the active search token and inserts the current range on Tab.
+    #[test]
+    fn line_range_edits_keep_the_active_file_search() {
+        let theme = crate::theme::resolve(&crate::theme::ThemeInput::default());
+        let app = opentui::testing::TestApp::new(40, 12);
+        let info = opencode_local::cli_config::decode_text("{}").unwrap();
+        let prompt = Prompt::new(&app, &theme, false, &info);
+        app.root().add(prompt.root());
+        prompt.install();
+        prompt.focus();
+        app.type_text("@notes.txt#1");
+        prompt.0.state.borrow_mut().files = vec!["notes.txt".into()];
+        let search = prompt.0.state.borrow().search;
+        app.press("2");
+        assert_eq!(prompt.0.state.borrow().search, search);
+        app.press("tab");
+        assert_eq!(prompt.value(), "@notes.txt#12 ");
+        prompt.0.set_query("#1".into());
+        prompt.0.state.borrow_mut().files = vec!["notes.txt".into()];
+        let before_clear = prompt.0.state.borrow().search;
+        prompt.0.set_query(String::new());
+        assert_eq!(prompt.0.state.borrow().search, before_clear + 1);
+        assert!(prompt.0.state.borrow().files.is_empty());
+        prompt.0.set_query("a.txt#1".into());
+        prompt.0.set_query("b.txt#1".into());
+        assert_eq!(prompt.0.state.borrow().search, before_clear + 3);
     }
 }

@@ -5,12 +5,25 @@ import type { Plugin } from "@opencode/plugin/effect"
 import type { CommandDefinition } from "@opencode/plugin/effect/command"
 import { Event } from "@opencode/schema/event"
 import { Goal } from "@opencode/schema/goal"
+import { Database } from "@opencode/core/database/database"
+import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Location } from "@opencode/core/location"
 import { GoalPlugin } from "@opencode/core/plugin/goal"
 import { Session } from "@opencode/core/session"
+import { SessionContext } from "@opencode/core/session/context"
 import type { SessionEvent } from "@opencode/core/session/event"
-import { it } from "../lib/effect"
+import { LayerNode } from "@opencode/util/effect/layer-node"
+import { tempLocationLayer } from "../fixture/location"
+import { offlineModels } from "../fixture/models"
+import { testEffect } from "../lib/effect"
 import { host } from "./host"
 
+const it = testEffect(
+  AppNodeBuilder.build(LayerNode.group([Session.node, Database.node, SessionContext.node, GoalPlugin.locksNode]), [
+    Location.node.replace(tempLocationLayer),
+    offlineModels,
+  ]),
+)
 const sessionID = Session.ID.make("ses_goal_watchdog")
 // A subagent working for the goal Session, and the subagent's own subagent.
 const child = Session.ID.make("ses_goal_watchdog_child")
@@ -96,8 +109,7 @@ const run = Effect.fnUntraced(function* (seed?: Goal.State) {
   // Let the forked event watcher and startup sweep start.
   yield* Effect.yieldNow
   return {
-    goal: () =>
-      Option.getOrUndefined(Schema.decodeUnknownOption(Goal.State)(stored.get(`session:${sessionID}`))),
+    goal: () => Option.getOrUndefined(Schema.decodeUnknownOption(Goal.State)(stored.get(`session:${sessionID}`))),
     changed,
     get: () => handlers.get?.({ sessionID }) ?? Effect.die("the goal RPC was not registered"),
     command: (text: string) =>
@@ -112,6 +124,21 @@ const run = Effect.fnUntraced(function* (seed?: Goal.State) {
 })
 
 describe("goal plugin waiting", () => {
+  it.effect("advances the goal revision on pause and resume within one clock tick", () =>
+    Effect.gen(function* () {
+      const plugin = yield* run()
+      yield* plugin.command("Ship the release")
+      const original = yield* plugin.get()
+      yield* plugin.command("pause")
+      const paused = yield* plugin.get()
+      yield* plugin.command("resume")
+      const resumed = yield* plugin.get()
+      expect(paused!.updatedAt).toBeGreaterThan(original!.updatedAt)
+      expect(resumed!.updatedAt).toBeGreaterThan(paused!.updatedAt)
+      expect(resumed).toEqual(plugin.goal() ?? null)
+    }),
+  )
+
   it.effect("pauses a goal an earlier server process left active when the plugin starts", () =>
     Effect.gen(function* () {
       const plugin = yield* run({

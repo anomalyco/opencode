@@ -97,6 +97,9 @@ impl LanguageProtocol for OpenRouterChatProtocol {
             request,
             &LoweringHooks {
                 enable_cache_control: true,
+                // OpenRouter accepts continuation details even if the upstream reads reasoning_content.
+                replay_reasoning_details: request.model.compatibility().reasoning_field.as_deref()
+                    == Some("reasoning_content"),
                 assistant_transform: Some(&assistant_transform),
                 ..LoweringHooks::default()
             },
@@ -125,7 +128,11 @@ impl LanguageProtocol for OpenRouterChatProtocol {
         if let Some(r_obj) = request.native.get("reasoning").and_then(Value::as_object) {
             let mut r = r_obj.clone();
             if let Some(budget) = r.get("max_tokens").and_then(Value::as_u64) {
-                let fitted = fit_thinking_budget(budget as i64, request.max_tokens, 1_024) as u64;
+                let fitted = fit_thinking_budget(
+                    i64::try_from(budget).unwrap_or(i64::MAX),
+                    request.max_tokens,
+                    1_024,
+                ) as u64;
                 r.insert("max_tokens".into(), Value::Number(fitted.into()));
             }
             body.insert("reasoning".into(), Value::Object(r));
@@ -185,32 +192,8 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         .api(responses_api);
     #[cfg(feature = "image")]
     {
-        const OPENROUTER_IMAGE_RESOLUTIONS: &[&str] = &["512", "768", "1K", "1.5K", "2K", "4K"];
-        let sizing = Arc::new(
-            |request: &crate::media::image::ImageRequest| -> Option<Map<String, Value>> {
-                let mut map = Map::new();
-                if let Some(aspect) = &request.aspect {
-                    map.insert(
-                        "aspect_ratio".into(),
-                        Value::String(aspect.as_str().to_owned()),
-                    );
-                }
-                if let Some(res) = &request.resolution {
-                    let upper = res.as_str().to_ascii_uppercase();
-                    let mapped = match upper.as_str() {
-                        "0.5K" => "512",
-                        "0.75K" => "768",
-                        other => other,
-                    };
-                    if OPENROUTER_IMAGE_RESOLUTIONS.contains(&mapped) {
-                        map.insert("resolution".into(), Value::String(mapped.to_owned()));
-                    }
-                }
-                (!map.is_empty()).then_some(map)
-            },
-        );
         pb = pb.api(crate::protocols::openai_images::variant(
-            Some(sizing),
+            Some(Arc::new(crate::protocols::openai_images::openrouter_sizing)),
             crate::protocols::openai_images::OpenAiImageInput::References,
             crate::protocols::openai_images::OpenAiImageField::ImageArray,
         ));
@@ -228,6 +211,10 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         pb = pb.api(crate::protocols::system_one::api().with(|o| {
             o.compatibility.media_input = Some(crate::schema::options::MediaInput::State);
         }));
+    }
+    #[cfg(feature = "catalog")]
+    {
+        pb = pb.catalog(crate::catalog::openrouter());
     }
     pb.build_builtin()
 });
@@ -262,5 +249,26 @@ impl OpenRouter {
     /// Build the OpenRouter provider reading `OPENROUTER_API_KEY` lazily on each request.
     pub fn from_env() -> Self {
         Self::from_provider(PROVIDER.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Client;
+    use crate::schema::provider_options::OpenRouterOptions;
+
+    #[test]
+    fn reasoning_max_tokens_above_i64_max_does_not_wrap() {
+        let model = OpenRouter::from_env()
+            .api_key("k")
+            .chat("anthropic/claude-sonnet-4-6");
+        let req = Request::prompt(model, "hi")
+            .max_tokens(4_096)
+            .provider_options(
+                OpenRouterOptions::new().reasoning(json!({ "max_tokens": u64::MAX })),
+            );
+        let compiled = Client::default().compile_request(&req).unwrap();
+        assert_eq!(compiled.body["reasoning"]["max_tokens"], json!(2_048));
     }
 }

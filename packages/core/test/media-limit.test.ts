@@ -60,6 +60,28 @@ describe("MediaLimit.parseMediaCountLimit", () => {
     expect(measureMedia(boundMedia(seven, overrides)).counts.image).toBe(3)
   })
 
+  test("remote images count toward image limits but not inline byte limits", () => {
+    const url = Message.user({
+      type: "media",
+      media: Media.url("https://example.com/a.png", { mediaType: "image/png" }),
+    })
+    const ref = Message.user({ type: "media", media: Media.ref("openai", "file-1", "image/png") })
+    const first = Message.user({ type: "media", media: Media.base64("AAAA", "image/png") })
+    const last = Message.user({ type: "media", media: Media.base64("BBBB", "image/png") })
+    const messages = [url, ref, first, last]
+
+    const bytes = boundMedia(messages, { totalBytes: { trigger: 7, target: 4 } })
+    expect(bytes[0]).toBe(url)
+    expect(bytes[1]).toBe(ref)
+    expect(bytes[2]?.content[0]?.type).toBe("text")
+    expect(bytes[3]).toBe(last)
+
+    const count = boundMedia(messages, { counts: { image: { trigger: 3, target: 2 } } })
+    expect(count[0]?.content[0]?.type).toBe("text")
+    expect(count[1]?.content[0]?.type).toBe("text")
+    expect(count.slice(2)).toEqual([first, last])
+  })
+
   test("totalBytes drops a single oversized file while keeping a smaller follow-up file", () => {
     const huge = Message.user({
       type: "media",

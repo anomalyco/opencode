@@ -11,6 +11,34 @@ export type ImageBlock = {
   readonly image: { readonly format: ImageFormat; readonly source: { readonly bytes: string } }
 }
 
+type VideoFormat = "mkv" | "mov" | "mp4" | "webm" | "flv" | "mpeg" | "mpg" | "wmv" | "three_gp"
+
+type AudioFormat =
+  | "mp3"
+  | "opus"
+  | "wav"
+  | "aac"
+  | "flac"
+  | "mp4"
+  | "ogg"
+  | "mkv"
+  | "mka"
+  | "x-aac"
+  | "m4a"
+  | "mpga"
+  | "pcm"
+  | "webm"
+
+type MediaSource = { readonly bytes: string } | { readonly s3Location: { readonly uri: string } }
+
+export type AudioBlock = {
+  readonly audio: { readonly format: AudioFormat; readonly source: MediaSource }
+}
+
+export type VideoBlock = {
+  readonly video: { readonly format: VideoFormat; readonly source: MediaSource }
+}
+
 // Bedrock document blocks require a user-facing name so the model can refer to
 // the uploaded document.
 export type DocumentFormat = "pdf" | "csv" | "doc" | "docx" | "xls" | "xlsx" | "html" | "txt" | "md"
@@ -29,6 +57,43 @@ const IMAGE_FORMATS = new Map<string, ImageFormat>([
   ["image/jpg", "jpeg"],
   ["image/gif", "gif"],
   ["image/webp", "webp"],
+])
+
+const AUDIO_FORMATS = new Map<string, AudioFormat>([
+  // Voxtral accepts MP3 as "mp3" but rejects Converse's "mpeg" format.
+  ["audio/mpeg", "mp3"],
+  ["audio/mp3", "mp3"],
+  ["audio/wav", "wav"],
+  ["audio/x-wav", "wav"],
+  ["audio/wave", "wav"],
+  ["audio/vnd.wave", "wav"],
+  ["audio/opus", "opus"],
+  ["audio/aac", "aac"],
+  ["audio/x-aac", "x-aac"],
+  ["audio/flac", "flac"],
+  ["audio/x-flac", "flac"],
+  ["audio/mp4", "mp4"],
+  ["audio/ogg", "ogg"],
+  ["audio/mkv", "mkv"],
+  ["audio/mka", "mka"],
+  ["audio/x-matroska", "mka"],
+  ["audio/m4a", "m4a"],
+  ["audio/x-m4a", "m4a"],
+  ["audio/mpga", "mpga"],
+  ["audio/pcm", "pcm"],
+  ["audio/webm", "webm"],
+])
+
+const VIDEO_FORMATS = new Map<string, VideoFormat>([
+  ["video/x-matroska", "mkv"],
+  ["video/quicktime", "mov"],
+  ["video/mp4", "mp4"],
+  ["video/webm", "webm"],
+  ["video/x-flv", "flv"],
+  ["video/mpeg", "mpeg"],
+  ["video/mpg", "mpg"],
+  ["video/x-ms-wmv", "wmv"],
+  ["video/3gpp", "three_gp"],
 ])
 
 const DOCUMENT_FORMATS = new Map<string, DocumentFormat>([
@@ -80,7 +145,12 @@ const mediaBase64 = Effect.fnUntraced(function* (part: MediaPart) {
   return Base64.encode(bytes)
 })
 
-// Route by MIME. Known image/document formats lower into a typed block; anything
+const mediaSource = Effect.fnUntraced(function* (part: MediaPart) {
+  const uri = ProviderShared.mediaUrl(part.media)
+  return uri?.startsWith("s3://") ? { s3Location: { uri } } : { bytes: yield* mediaBase64(part) }
+})
+
+// Route by MIME. Known formats lower into a typed block; anything
 // else fails with a clear error instead of silently degrading to a malformed
 // document block. Image MIME types not in `IMAGE_FORMATS` (e.g. `image/svg+xml`)
 // get an image-specific error so the caller knows it's a format-support issue,
@@ -95,6 +165,10 @@ export const lower = Effect.fnUntraced(function* (part: MediaPart, documentNames
     return yield* ProviderShared.invalidRequest(
       `Bedrock Converse does not support image media type ${part.media.mediaType}`,
     )
+  const audioFormat = AUDIO_FORMATS.get(mime.split(";", 1)[0].trim())
+  if (audioFormat) return [{ audio: { format: audioFormat, source: yield* mediaSource(part) } } satisfies AudioBlock]
+  const videoFormat = VIDEO_FORMATS.get(mime)
+  if (videoFormat) return [{ video: { format: videoFormat, source: yield* mediaSource(part) } } satisfies VideoBlock]
   const documentFormat = DOCUMENT_FORMATS.get(mime)
   if (documentFormat) {
     const name = documentName(part.filename, documentNames)

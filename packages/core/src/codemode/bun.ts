@@ -15,7 +15,7 @@ import { FileWrite } from "../file-write.js"
 import { Permission } from "../permission.js"
 import { fileDiff } from "../tool/plugin/file-diff.js"
 import { CodeModeDiffs } from "./diffs.js"
-import { CodeModeExecution } from "./execution.js"
+import { CodeModeExecution, later } from "./execution.js"
 
 /** The session's file services, which the `Bun` global reads and writes through. */
 export type Services = FileAccess.Service | FileWrite.Service | FileMutation.Service
@@ -80,14 +80,6 @@ const open = (input: string | URL, options?: { readonly type?: string }) => {
   )
 }
 
-// A BunFile's own asynchronous function. A function inside a result is called synchronously, and would make the
-// program wait for its Effect and throw its failure. Handing the Effect back still pending gives the program a
-// promise instead, which a failure rejects.
-const later =
-  <Args extends ReadonlyArray<unknown>, A, E, R>(run: (...args: Args) => Effect.Effect<A, E, R>) =>
-  (...args: Args) =>
-    Effect.succeed(run(...args))
-
 // The part of Bun's BunFile that is implemented.
 const file = (handle: Handle, type: string, size: number, lastModified: number) => {
   const bytes = later(() => read(handle))
@@ -113,8 +105,7 @@ const file = (handle: Handle, type: string, size: number, lastModified: number) 
       ),
     ),
     bytes,
-    // The runtime has no ArrayBuffer: one crosses to a program as a Uint8Array.
-    arrayBuffer: later(() => read(handle)),
+    arrayBuffer: later(() => read(handle).pipe(Effect.map(arrayBuffer))),
     exists: later(() => exists(handle)),
     stat: later(() => stat(handle)),
     slice: (...args: ReadonlyArray<number | string | undefined>): unknown => {
@@ -143,6 +134,12 @@ const read = (handle: Handle) =>
     ),
   )
 
+// Psychoscript copies the buffer into the program. Only shared or partial views need a copy here.
+const arrayBuffer = (bytes: Uint8Array) =>
+  bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+    ? bytes.buffer
+    : bytes.slice().buffer
+
 // As in Bun, only a file exists: a directory doesn't.
 const exists = (handle: Handle) =>
   call("access", handle.name, () =>
@@ -167,7 +164,7 @@ const stat = (handle: Handle) =>
 
 // What a path leads to, through a symlink: reading zero bytes resolves one. A directory behind a link keeps the
 // link's own size.
-const followed = (files: Environment.Files, absolute: string) =>
+export const followed = (files: Environment.Files, absolute: string) =>
   Effect.flatMap(files.stat(absolute), (own) =>
     own.type !== "symlink"
       ? Effect.succeed(own)
@@ -258,7 +255,7 @@ const typeOf = (files: Environment.Files, absolute: string) =>
   )
 
 // Bytes as text when they are valid UTF-8.
-const text = (bytes: Uint8Array) =>
+export const text = (bytes: Uint8Array) =>
   isUtf8(bytes) ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString() : undefined
 
 /** A BunFile given as a `fetch` body, read to a Blob of its type, which Bun sends as the Content-Type. Any other value is left as it is. */
@@ -269,7 +266,7 @@ export const body = <A>(value: A) => {
 }
 
 // A Blob part can't be backed by a SharedArrayBuffer, which a workspace provider's driver may return. Other bytes go in as they are: Blob copies them itself.
-const owned = (bytes: Uint8Array) =>
+export const owned = (bytes: Uint8Array) =>
   bytes.buffer instanceof ArrayBuffer
     ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
     : new Uint8Array(bytes)
@@ -295,10 +292,12 @@ const contents = (data: unknown) => {
 }
 
 const unwritable = () =>
-  new TypeError("Bun.write expects a string, a Uint8Array, a BunFile, or a Response as the data to write.")
+  new TypeError(
+    "Bun.write expects a string, a Uint8Array, an ArrayBuffer, a BunFile, or a Response as the data to write.",
+  )
 
 // A value from a program is a plain copy, so its functions are among its own entries.
-const method = (value: unknown, key: string) => {
+export const method = (value: unknown, key: string) => {
   if (typeof value !== "object" || value === null || ArrayBuffer.isView(value) || value instanceof ArrayBuffer)
     return undefined
   const found: unknown = Object.entries(value).find(([name]) => name === key)?.[1]
@@ -314,7 +313,7 @@ const toBytes = (value: unknown) => {
 }
 
 // As `text()` does in Bun: UTF-8 without a leading byte order mark.
-const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
+export const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
 
 // A subset of Bun's FileSink. Chunks collect here until a flush: the first replaces the file and later ones append to
 // it, so a long write asks edit once per flush, with what that flush adds, not once per chunk. Bun's own sink writes
@@ -340,8 +339,11 @@ const writer = (handle: Handle, options?: { readonly highWaterMark?: number }) =
     })
   return {
     write: (chunk: unknown) => {
-      const bytes = typeof chunk === "string" || chunk instanceof Uint8Array ? toBytes(chunk) : undefined
-      if (!bytes) throw new TypeError("A file writer takes a string or a Uint8Array.")
+      const bytes =
+        typeof chunk === "string" || chunk instanceof Uint8Array || chunk instanceof ArrayBuffer
+          ? toBytes(chunk)
+          : undefined
+      if (!bytes) throw new TypeError("A file writer takes a string, a Uint8Array, or an ArrayBuffer.")
       chunks.push(bytes)
       buffered += bytes.byteLength
       return buffered < (options?.highWaterMark ?? Infinity) ? bytes.byteLength : Effect.as(flush(), bytes.byteLength)
@@ -417,13 +419,16 @@ const glob = (host: Host, given: string, cwd: string, dot: boolean) =>
       kind: "directory",
     })
     yield* host.access.authorizeExternal([target], host.context)
-    yield* host.permission.assert({
-      action: "read",
-      resources: [target.resource],
-      save: [FileAccess.always(target)],
-      metadata: { root: cwd },
-      ...Permission.invocation(host.context),
-    })
+    yield* host.permission.assert(
+      {
+        action: "read",
+        resources: [target.resource],
+        save: [FileAccess.always(target)],
+        metadata: { root: cwd },
+        ...Permission.invocation(host.context),
+      },
+      { aliases: FileAccess.aliases([target]) },
+    )
     const root = target.absolute
     // An absolute result must be addressable again: a file on another machine, or matched by an explicit environment
     // prefix, carries its environment name, as a tool path does.
@@ -449,10 +454,10 @@ const glob = (host: Host, given: string, cwd: string, dot: boolean) =>
       hidden: dot || segments.slice(wild).some((segment) => /(^|[{,(|])\./.test(segment)),
     }).pipe(
       // As in Bun, a fixed part that isn't a directory matches nothing, while a `cwd` that isn't one fails.
-      Effect.catchIf(
-        (error) => wild > 0 && error._tag !== "Environment.Failed",
-        () => Effect.succeed([]),
-      ),
+      Effect.catchTags({
+        "Environment.NotFound": (error) => (wild > 0 ? Effect.succeed([]) : Effect.fail(error)),
+        "Environment.WrongKind": (error) => (wild > 0 ? Effect.succeed([]) : Effect.fail(error)),
+      }),
     )
     const matches = Glob.matcher(pattern, { dot })
     return entries.flatMap((entry) => {
@@ -517,7 +522,7 @@ const supports = (api: string, options: object | undefined, supported: ReadonlyA
   )
 }
 
-const toPath = (input: string | URL) =>
+export const toPath = (input: string | URL) =>
   typeof input === "string" && !input.startsWith("file:") ? input : fileURLToPath(input)
 
 const messages = {
@@ -526,7 +531,7 @@ const messages = {
   ENOTDIR: "not a directory",
 }
 
-const nodeError = (error: unknown, syscall: string, file: string) => {
+export const nodeError = (error: unknown, syscall: string, file: string) => {
   const code = codeOf(error)
   if (code)
     return Object.assign(new Error(`${code}: ${messages[code]}, ${syscall} '${file}'`), {
@@ -580,9 +585,12 @@ const types = Object.fromEntries(
   }).flatMap(([type, extensions]) => extensions.map((extension) => [extension, type])),
 )
 
-const mime = (name: string) => types[path.extname(name).slice(1).toLowerCase()] ?? "application/octet-stream"
+export const mime = (name: string) => types[path.extname(name).slice(1).toLowerCase()] ?? "application/octet-stream"
 
-/** A subset of Bun's file APIs, over the session's files and with the permissions the file tools ask. */
+/**
+ * A subset of Bun's file APIs, over the session's files and with the permissions the file tools ask.
+ * @deprecated Kept silently registered for backward compatibility; use `CodeModeFile.extension` (`file(path)`).
+ */
 export const extension = Extension.make({
   name: "bun",
   modules: { bun: "Bun" },

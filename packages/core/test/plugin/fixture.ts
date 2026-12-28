@@ -8,6 +8,7 @@ import { Command } from "@opencode/core/command"
 import { Config } from "@opencode/core/config"
 import { Credential } from "@opencode/core/credential"
 import { Database } from "@opencode/core/database/database"
+import { aiHttpClient } from "@opencode/core/effect/app-node-platform"
 import { Environment } from "@opencode/core/environment/index"
 import { FileAccess } from "@opencode/core/file-access"
 import { Flag } from "@opencode/core/flag"
@@ -33,6 +34,8 @@ import { ModelsDev } from "@opencode/core/models-dev"
 import { Npm } from "@opencode/util/npm"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
+import { ClaudeWebSearch } from "@opencode/core/plugin/provider/claude-agent/claude/websearch"
+import { ProviderRefresh } from "@opencode/core/plugin/provider/refresh"
 import { Provider } from "@opencode/core/provider"
 import { PushList } from "@opencode/core/push/list"
 import { PushSender } from "@opencode/core/push/sender"
@@ -133,12 +136,15 @@ export const makePluginTestLayer = (
       Form.node,
       Generate.node,
       LayerNodePlatform.httpClient,
+      aiHttpClient,
       Plugin.node,
+      ProviderRefresh.node,
       Agent.node,
       Artifact.node,
       AISDK.node,
       Automation.node,
       BlobStore.node,
+      ClaudeWebSearch.node,
       Provider.node,
       Model.node,
       ModelsDev.node,

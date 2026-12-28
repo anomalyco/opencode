@@ -91,6 +91,7 @@ const Response = Schema.Struct({
 export const make = (
   adapter: OpenResponses.ProviderAdapter,
   lowerTools: (request: LLMRequest) => Effect.Effect<ReadonlyArray<Record<string, unknown>>, AIError>,
+  prepare?: (request: LLMRequest, body: typeof Body.Type) => Effect.Effect<typeof Body.Type, AIError>,
 ): CompactOperation =>
   Effect.fn("ResponsesCompaction.execute")(function* (request, api, executor, options) {
     // The standalone compaction endpoint rejects effort updates (`configuration_update`). Every tool goes in
@@ -113,7 +114,8 @@ export const make = (
       prompt_cache_key: generation.prompt_cache_key,
       ...openAIRequestTTL(requestTTL(request)),
     })
-    const body = Protocol.withNative(api.protocol, request, decoded)
+    const prepared = prepare ? yield* prepare(request, decoded) : decoded
+    const body = Protocol.withNative(api.protocol, request, prepared)
     const url = yield* Endpoint.render(endpoint(api), { request, body: native })
     url.pathname = `${url.pathname.replace(/\/$/, "")}/compact`
     const post = yield* Send.prepareJson({

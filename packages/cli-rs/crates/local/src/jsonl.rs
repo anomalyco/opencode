@@ -1,5 +1,6 @@
-//! Prompt history, stash and frecency files have other writers that do not take our locks. Append on save, trim only
-//! on load and base rewrites on the current file, never a cached copy. Keep unknown prompt fields.
+//! Prompt history, stash and frecency files have other writers that do not take our locks (the TypeScript stash takes
+//! them since #70886, older TUIs do not). Append on save below a limit, trim on load or past the limit, and base
+//! rewrites on the current file, never a cached copy. Keep unknown prompt fields.
 
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -330,49 +331,13 @@ pub fn parse_stash(text: &str) -> Vec<Value> {
     last(entries, MAX_STASH_ENTRIES)
 }
 
-/// `usePromptStash`: the entries in memory. Each change also goes to the file under its lock
-/// ([`save_stash`], [`delete_stash`]), against what the file holds, so entries another client stashed
-/// meanwhile stay.
-#[derive(Debug)]
-pub struct Stash {
-    state: PathBuf,
-    entries: Vec<Value>,
-}
-
-impl Stash {
-    /// Loads `<state>/prompt-stash.jsonl` and, under the lock, rewrites it with its valid, retained
-    /// entries when that changes it.
-    pub fn load(state: &Path) -> Self {
-        let file = stash_file(state);
-        let entries = load_healed(state, &file, parse_stash)
-            .unwrap_or_else(|| parse_stash(&crate::read_lossy(&file).unwrap_or_default()));
-        Self { state: state.to_path_buf(), entries }
-    }
-
-    pub fn list(&self) -> &[Value] {
-        &self.entries
-    }
-
-    pub fn push(&mut self, prompt: Value, now: i64) {
-        let entry = stash_entry(prompt, now);
-        self.entries.push(entry.clone());
-        self.entries = last(std::mem::take(&mut self.entries), MAX_STASH_ENTRIES);
-        log_stash(save_stash(&self.state, &entry));
-    }
-
-    pub fn pop(&mut self) -> Option<Value> {
-        let entry = self.entries.pop()?;
-        log_stash(delete_stash(&self.state, &entry));
-        Some(entry)
-    }
-
-    pub fn remove(&mut self, index: usize) {
-        if index >= self.entries.len() {
-            return;
-        }
-        let entry = self.entries.remove(index);
-        log_stash(delete_stash(&self.state, &entry));
-    }
+/// `usePromptStash`'s load: under the lock, rewrites `<state>/prompt-stash.jsonl` with its valid, retained entries
+/// when that changes it, and returns them.
+pub fn load_stash(state: &Path) -> Vec<Value> {
+    update_stash(state, |_| ()).map(|((), entries)| entries).unwrap_or_else(|error| {
+        log::warn!("prompt-stash.jsonl: {error}");
+        parse_stash(&crate::read_lossy(&stash_file(state)).unwrap_or_default())
+    })
 }
 
 /// A stash entry, `{prompt, timestamp}`.
@@ -380,35 +345,57 @@ pub fn stash_entry(prompt: Value, now: i64) -> Value {
     json!({"prompt": prompt, "timestamp": now})
 }
 
-/// `push`'s write, under the lock: appends the entry. It never trims, as [`save_history`] never does;
-/// [`Stash::load`] and the next delete keep the newest 50.
-pub fn save_stash(state: &Path, entry: &Value) -> Result<(), lock::Error> {
-    let file = stash_file(state);
-    with_lock(state, &file, || append_text(&file, &(jsonc::stringify(entry) + "\n")))
-}
-
-/// `pop` and `remove`'s write, under the lock: rereads the file and drops the newest line equal to
-/// `entry`, keeping every other entry. An entry the file no longer holds changes nothing.
-pub fn delete_stash(state: &Path, entry: &Value) -> Result<(), lock::Error> {
+/// `push`'s write, under the lock: appends the entry to a well-formed file below the limit, so an older TypeScript
+/// TUI's unlocked append cannot be lost to a rename; else rewrites the file with the newest 50, as `update` does.
+/// Returns the entries the file then holds, and whether older ones went.
+pub fn push_stash(state: &Path, entry: &Value) -> Result<(Vec<Value>, bool), lock::Error> {
     let file = stash_file(state);
     with_lock(state, &file, || {
-        rewrite(&file, |text| {
-            let mut entries = parse_stash(text);
-            let index = entries.iter().rposition(|line| jsonc::same(line, entry))?;
-            entries.remove(index);
-            Some(body(entries.iter()))
-        })
+        let text = match crate::read_lossy(&file) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+            text => text?,
+        };
+        let mut entries = parse_stash(&text);
+        if entries.len() < MAX_STASH_ENTRIES && holds(&text, &entries) {
+            append_text(&file, &(jsonc::stringify(entry) + "\n"))?;
+            entries.push(entry.clone());
+            return Ok((entries, false));
+        }
+        let trimmed = entries.len() == MAX_STASH_ENTRIES;
+        change_stash(&file, |entries| entries.push(entry.clone())).map(|((), entries)| (entries, trimmed))
     })
+}
+
+/// `usePromptStash`'s `update`, under the lock: `edit` changes the entries the file holds now, never a cached list,
+/// so another terminal's entries stay. Keeps the newest 50 and returns what `edit` returned with them.
+pub fn update_stash<T>(state: &Path, edit: impl FnMut(&mut Vec<Value>) -> T) -> Result<(T, Vec<Value>), lock::Error> {
+    let file = stash_file(state);
+    with_lock(state, &file, || change_stash(&file, edit))
+}
+
+/// `remove`'s edit: takes the newest entry equal to `entry`; `None` when another terminal took it first.
+pub fn take_stash(entries: &mut Vec<Value>, entry: &Value) -> Option<Value> {
+    let index = entries.iter().rposition(|item| jsonc::same(item, entry))?;
+    Some(entries.remove(index))
+}
+
+// Rewrites `file` when `edit` and the limit change what it holds. A rewrite another writer forced to run again edits
+// the new text, and its result is the one returned.
+fn change_stash<T>(file: &Path, mut edit: impl FnMut(&mut Vec<Value>) -> T) -> io::Result<(T, Vec<Value>)> {
+    let mut result = None;
+    rewrite(file, |text| {
+        let mut entries = parse_stash(text);
+        let value = edit(&mut entries);
+        let entries = last(entries, MAX_STASH_ENTRIES);
+        let next = (!holds(text, &entries)).then(|| body(entries.iter()));
+        result = Some((value, entries));
+        next
+    })?;
+    result.ok_or_else(|| io::Error::other("prompt-stash.jsonl was not read"))
 }
 
 fn stash_file(state: &Path) -> PathBuf {
     state.join("prompt-stash.jsonl")
-}
-
-fn log_stash(result: Result<(), lock::Error>) {
-    if let Err(error) = result {
-        log::warn!("prompt-stash.jsonl: {error}");
-    }
 }
 
 /// One `frecency.jsonl` entry.
@@ -583,25 +570,30 @@ mod tests {
         for name in ["prompt-stash.jsonl", "prompt-history.jsonl", "frecency.jsonl"] {
             fs::create_dir(state.path().join(name)).unwrap();
         }
-        assert!(save_stash(state.path(), &stash_entry(prompt("a"), 1)).is_err());
+        assert!(push_stash(state.path(), &stash_entry(prompt("a"), 1)).is_err());
         assert!(save_history(state.path(), &prompt("a")).is_err());
         assert!(save_frecency(state.path(), Path::new("/w"), "a", 1).is_err());
     }
 
+    // Every change works on what the file holds (#70886): another terminal's entry is the newest a pop takes, an entry
+    // already taken is `None`, and the file keeps the newest 50, appending until then.
     #[test]
-    fn stash_pushes_pops_and_removes() {
+    fn stash_changes_follow_the_file() {
         let state = opencode_util::temp::tempdir().unwrap();
-        let mut stash = Stash::load(state.path());
-        stash.push(prompt("a"), 1);
-        stash.push(prompt("b"), 2);
         let file = state.path().join("prompt-stash.jsonl");
-        assert_eq!(
-            fs::read_to_string(&file).unwrap(),
-            "{\"prompt\":{\"text\":\"a\",\"pasted\":[],\"extra\":1},\"timestamp\":1}\n{\"prompt\":{\"text\":\"b\",\"pasted\":[],\"extra\":1},\"timestamp\":2}\n"
-        );
-        assert_eq!(stash.pop().unwrap()["timestamp"], 2);
-        stash.remove(0);
-        assert_eq!(fs::read_to_string(&file).unwrap(), "");
+        for n in 1..=60 {
+            let (entries, trimmed) = push_stash(state.path(), &stash_entry(prompt(&n.to_string()), n)).unwrap();
+            assert_eq!((entries.len(), trimmed), (n.min(50) as usize, n > 50));
+            assert_eq!(parse_stash(&fs::read_to_string(&file).unwrap()), entries);
+        }
+        ts_stash(&file, "ts", 61);
+        let (popped, entries) = update_stash(state.path(), Vec::pop).unwrap();
+        assert_eq!(popped.unwrap()["prompt"]["text"], "ts");
+        let oldest = entries[0].clone();
+        assert_eq!(update_stash(state.path(), |entries| take_stash(entries, &oldest)).unwrap().0, Some(oldest.clone()));
+        assert_eq!(update_stash(state.path(), |entries| take_stash(entries, &oldest)).unwrap().0, None);
+        assert_eq!(stash_texts(&file), (13..=60).map(|n| n.to_string()).collect::<Vec<_>>());
+        assert_eq!(fs::read_to_string(&file).unwrap(), body(load_stash(state.path()).iter()));
     }
 
     /// The TypeScript TUI's `push`: one appended line, without the lock.

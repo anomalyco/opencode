@@ -12,6 +12,7 @@ import { applyCachePolicy, requestTTL } from "../cache-policy.js"
 import { costFacts, estimateCost } from "../cost.js"
 import { applyAsyncTools } from "../async-tools.js"
 import { applyEffortUpdates } from "../effort-updates.js"
+import { lowerReasoning } from "../reasoning.js"
 import { mapToolUpdates, planToolUpdates } from "../tool-updates.js"
 import { normalizeToolHistory } from "../tool-history.js"
 import { sanitizeSurrogates } from "../utils/sanitize.js"
@@ -178,6 +179,11 @@ const resolveRequestOptions = (request: LLMRequest): LLMRequest => {
   const http = mergeTransport(options, normalized).http
   const capabilities = normalized.model.capabilities
   const generation = mergeGeneration(options, normalized)
+  const protocol = httpApi(normalized.model)?.protocol
+  const lowered =
+    normalized.reasoning !== undefined && protocol !== undefined
+      ? lowerReasoning(normalized.reasoning, capabilities?.reasoning, protocol.id)
+      : undefined
   return {
     ...normalized,
     ...generation,
@@ -185,7 +191,7 @@ const resolveRequestOptions = (request: LLMRequest): LLMRequest => {
     temperature: capabilities?.temperature === false ? undefined : generation.temperature,
     topP: capabilities?.topP === false ? undefined : generation.topP,
     topK: capabilities?.topK === false ? undefined : generation.topK,
-    native: mergeNativeOptions(options?.native, normalized.native),
+    native: mergeNativeOptions(options?.native, lowered, normalized.native),
     // Only a request carries `fetch`; the merge keeps the settings models and routes share.
     http: normalized.http?.fetch === undefined ? http : { ...http, fetch: normalized.http.fetch },
   }
@@ -298,7 +304,13 @@ export const streamPrepared = (
               Effect.mapError(frameError(frame)),
             ),
           ),
-          terminal ? Stream.takeUntil(({ event }) => terminal(event)) : (stream) => stream,
+          terminal
+            ? Stream.takeUntil(({ event }) => {
+                if (!terminal(event)) return false
+                execution.terminal?.()
+                return true
+              })
+            : (stream) => stream,
         )
         const stream = Stream.suspend(() => {
           let state = protocol.stream.initial(request)
@@ -431,18 +443,24 @@ const streamRequestWith = (runtime: TransportRuntime) => (request: LLMRequest, o
         ? compiled.api.run(compiled.request, runtime, resolved).pipe(requireTerminalEvent(route))
         : streamPrepared(compiled.api, compiled.prepared, compiled.request, runtime, resolved)
       const cost = compiled.request.model.cost
+      if (cost === undefined) return stream
       const cacheTTL = requestTTL(compiled.request)
-      return cost === undefined
-        ? stream
-        : stream.pipe(Stream.map((event) => priced(event, cost, compiled.body, cacheTTL)))
+      const overlay = compiled.request.http?.body
+      return stream.pipe(Stream.map((event) => priced(event, cost, compiled.body, cacheTTL, overlay)))
     }),
   )
 
 // A host's reported charge wins; without one, a model with prices gets its estimate when its usage arrives.
-const priced = (event: StreamEvent, cost: Cost, body: unknown, cacheTTL?: string): StreamEvent => {
+const priced = (
+  event: StreamEvent,
+  cost: Cost,
+  body: unknown,
+  cacheTTL?: string,
+  overlay?: Readonly<Record<string, unknown>>,
+): StreamEvent => {
   if ((event.type !== "step-finish" && event.type !== "finish") || event.usage === undefined) return event
   if (event.usage.cost !== undefined) return event
-  const usd = estimateCost(cost, event.usage, costFacts(event.usage, body, undefined, cacheTTL))
+  const usd = estimateCost(cost, event.usage, costFacts(event.usage, body, undefined, cacheTTL, overlay))
   return { ...event, usage: new Usage({ ...event.usage, cost: { usd, source: "estimate" } }) }
 }
 

@@ -6,6 +6,7 @@ import { ChildProcess } from "effect/process"
 import type { ChildProcessHandle } from "effect/process/ChildProcessSpawner"
 import { Environment } from "../environment/index.js"
 import { FileAccess } from "../file-access.js"
+import { toError } from "./errors.js"
 
 /** Mirrors StdioClientTransport: wait this long for a graceful exit after stdin closes. */
 const CLOSE_GRACE = Duration.seconds(2)
@@ -194,7 +195,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           Effect.tapCause((cause) =>
             Effect.sync(() => {
               const error = Cause.squash(cause)
-              transport.onerror?.(error instanceof Error ? error : new Error(String(error)))
+              transport.onerror?.(toError(error))
             }),
           ),
           Effect.ignore,

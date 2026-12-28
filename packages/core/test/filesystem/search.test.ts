@@ -179,6 +179,7 @@ describe("FileSystemSearch", () => {
     Effect.gen(function* () {
       const directory = (yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-fff-lazy-")))).path
       yield* Effect.promise(() => Bun.write(path.join(directory, "src/existing-alpha.ts"), "alpha"))
+      yield* Effect.promise(() => Bun.write(path.join(directory, "src/nested\\existing-alpha.ts"), "nested"))
       expect(Bun.spawnSync(["git", "init", "-q"], { cwd: directory }).exitCode).toBe(0)
 
       const ref = Location.Ref.make({ directory: AbsolutePath.make(directory) })
@@ -198,6 +199,9 @@ describe("FileSystemSearch", () => {
           .find({ query: "existing-alpha", type: "file" })
           .pipe(Effect.map((entries) => entries.map((entry) => entry.path)))
         expect(found).toContain(RelativePath.make("src/existing-alpha.ts"))
+        expect(found).toContain(
+          RelativePath.make(path.sep === "\\" ? "src/nested/existing-alpha.ts" : "src/nested\\existing-alpha.ts"),
+        )
       }).pipe(Effect.provide(layer))
     }),
   )
@@ -233,6 +237,30 @@ describe("FileSystemSearch", () => {
         expect(observed?.cwd).toBe(directory)
         expect(observed?.hidden).toBe(true)
         expect(entries.map((entry) => entry.path)).toEqual([RelativePath.make("remote.ts")])
+      }).pipe(Effect.provide(layer))
+    }),
+  )
+
+  it.live("lists ripgrep entries for an empty query", () =>
+    Effect.gen(function* () {
+      const layer = AppNodeBuilder.build(FileSystemSearch.node, [
+        Location.node.replace(
+          Layer.succeed(
+            Location.Service,
+            Location.Service.of(
+              location({ directory: AbsolutePath.make(path.join(os.tmpdir(), "opencode-search-empty")) }),
+            ),
+          ),
+        ),
+        Ripgrep.node.replace(ripgrepStub("sub/b.txt", () => {})),
+      ])
+      yield* Effect.gen(function* () {
+        const search = yield* FileSystemSearch.Service
+        const entries = yield* search.find({ query: "" })
+        expect(entries.map((entry) => entry.path)).toEqual([
+          RelativePath.make("sub/b.txt"),
+          RelativePath.make(`sub${path.sep}`),
+        ])
       }).pipe(Effect.provide(layer))
     }),
   )

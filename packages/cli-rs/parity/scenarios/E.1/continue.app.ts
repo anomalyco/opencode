@@ -11,10 +11,6 @@ export default defineApp({
       json: { data: [assistant("msg_2", "The parser drops the last token."), user("msg_1", "Why?")], cursor: {} },
     },
     { path: "/api/session/ses_b/inbox", json: { data: [] } },
-    // TS opens a placeholder session route ("dummy") until the list answers; the Rust TUI stays on home.
-    { path: "/api/session/dummy", json: { data: session("dummy", "") } },
-    { path: "/api/session/dummy/message", json: { data: [], cursor: {} } },
-    { path: "/api/session/dummy/inbox", json: { data: [] } },
   ],
   steps: [
     {
