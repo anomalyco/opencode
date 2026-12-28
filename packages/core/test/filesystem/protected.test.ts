@@ -36,7 +36,15 @@ describe("Protected", () => {
 
   test("names skips heavy home folders", () => {
     const names = Protected.names()
-    expect(names.has("node_modules")).toBe(true)
     expect(names.has("Downloads")).toBe(true)
+    if (process.platform === "darwin") {
+      expect(names.has("Library")).toBe(true)
+      return
+    }
+    if (process.platform === "win32") {
+      expect(names.has("AppData")).toBe(true)
+      return
+    }
+    expect(names.has("node_modules")).toBe(true)
   })
 })

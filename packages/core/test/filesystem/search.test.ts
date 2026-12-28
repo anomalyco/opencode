@@ -258,8 +258,9 @@ describe("FileSystemSearch", () => {
         yield* search.find({ query: "" })
         expect(observed?.hidden).toBe(false)
         expect(observed?.limit).toBe(20_000)
-        expect(observed?.exclude).toContain(".cache/**")
-        expect(observed?.exclude).toContain("**/node_modules/**")
+        expect(observed?.exclude).toEqual(
+          [...Protected.names()].map((name) => `${name}/**`).concat("**/node_modules/**"),
+        )
         expect(observed?.signal).toBeInstanceOf(AbortSignal)
       }).pipe(Effect.provide(layer))
     }),

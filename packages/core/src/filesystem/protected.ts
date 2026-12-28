@@ -1,5 +1,6 @@
 import os from "os"
 import path from "path"
+import { FSUtil } from "@opencode/util/fs-util"
 
 const home = os.homedir()
 
@@ -13,8 +14,7 @@ export function isHome(directory: string) {
  * indexing it would index home too.
  */
 export function containsHome(directory: string) {
-  const relative = path.relative(path.resolve(directory), path.resolve(home))
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))
+  return FSUtil.contains(path.resolve(directory), path.resolve(home))
 }
 
 const DARWIN_HOME = [
