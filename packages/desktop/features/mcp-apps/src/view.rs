@@ -341,7 +341,9 @@ fn render_frame(
     if fill {
         box_el = box_el.grow(1.0).min_h(0.0);
     } else {
-        box_el = box_el.h(ready.height);
+        // The page's viewport is in window points (browser pages ignore the app's zoom), so the
+        // CSS px height the view reports covers `height / zoom` layout points.
+        box_el = box_el.h(ready.height / host.zoom());
     }
     if ready.document.border {
         box_el = box_el.border(0.5, p.border);
@@ -595,7 +597,7 @@ pub fn estimate_height(
         let h = match slot.and_then(|s| s.entries.get(&key)) {
             Some(entry) if entry.placement == Placement::SidePanel => 44.0,
             Some(entry) => match &entry.phase {
-                ViewPhase::Ready(r) => 8.0 + 28.0 + r.height,
+                ViewPhase::Ready(r) => 8.0 + 28.0 + r.height / host.zoom(),
                 // The failure's reason takes a line of its own below the title.
                 ViewPhase::Failed { message, .. } if !message.is_empty() => 32.0 + 16.0,
                 ViewPhase::Loading { .. } | ViewPhase::Failed { .. } => 32.0,
