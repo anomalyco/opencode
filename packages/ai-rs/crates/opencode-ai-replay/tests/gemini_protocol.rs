@@ -1466,3 +1466,158 @@ fn usage_visible_output_and_reasoning_part() {
     assert_eq!(u.visible_output_tokens(), 2);
     assert_eq!(ReasoningPart::new("think").text, "think");
 }
+
+#[test]
+fn encodes_google_hosted_tools_and_rejects_unknown_native_tools() {
+    let model = gemini_model("gemini-2.5-flash");
+    let read = ToolDefinition::new("read", "Read.", schema_map(json!({ "type": "object" })));
+    let body = offline_client()
+        .compile_request(
+            &Request::prompt(model.clone(), "Hi")
+                .tools([
+                    read,
+                    google::google_search(google::GoogleSearchOptions::default()),
+                    google::url_context(),
+                    google::code_execution(),
+                ])
+                .tool_choice(ToolChoice::auto()),
+        )
+        .unwrap()
+        .body;
+    assert_eq!(
+        body["tools"],
+        json!([
+            { "functionDeclarations": [{ "name": "read", "description": "Read.", "parametersJsonSchema": { "type": "object" } }] },
+            { "googleSearch": {} },
+            { "urlContext": {} },
+            { "codeExecution": {} },
+        ])
+    );
+    assert_eq!(
+        body["toolConfig"],
+        json!({ "functionCallingConfig": { "mode": "AUTO" } })
+    );
+
+    let hosted_only = offline_client()
+        .compile_request(
+            &Request::prompt(model.clone(), "Hi")
+                .tools([google::google_search(
+                    google::GoogleSearchOptions::default()
+                        .search_types(["web_search", "image_search"]),
+                )])
+                .tool_choice(ToolChoice::auto()),
+        )
+        .unwrap()
+        .body;
+    assert_eq!(
+        hosted_only["tools"],
+        json!([{ "googleSearch": { "searchTypes": { "webSearch": {}, "imageSearch": {} } } }])
+    );
+    assert!(hosted_only.get("toolConfig").is_none());
+
+    for bad in [
+        ToolDefinition::hosted(
+            "file_search",
+            "Bad.",
+            "google",
+            json!({ "type": "file_search" }),
+        ),
+        ToolDefinition::hosted(
+            "web_search",
+            "Foreign.",
+            "meta",
+            json!({ "type": "web_search" }),
+        ),
+        google::google_search(
+            google::GoogleSearchOptions::default().search_types(["enterprise_web_search"]),
+        ),
+    ] {
+        let err = offline_client()
+            .compile_request(&Request::prompt(model.clone(), "Hi").tools([bad]))
+            .unwrap_err();
+        assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+    }
+}
+
+#[tokio::test]
+async fn decodes_and_replays_code_execution_parts() {
+    let model = gemini_model("gemini-2.5-flash");
+    let transport = ScriptedTransport::new(vec![ScriptedResponse::Sse(sse_events(&[
+        json!({
+            "candidates": [{
+                "content": {
+                    "role": "model",
+                    "parts": [{
+                        "executableCode": { "id": "call_1", "language": "PYTHON", "code": "print(2 + 2)\n" },
+                        "thoughtSignature": "sig_1"
+                    }]
+                }
+            }]
+        }),
+        json!({
+            "candidates": [{
+                "content": {
+                    "role": "model",
+                    "parts": [{
+                        "codeExecutionResult": { "id": "call_1", "outcome": "OUTCOME_OK", "output": "4\n" }
+                    }]
+                }
+            }]
+        }),
+        json!({
+            "candidates": [{
+                "content": {
+                    "role": "model",
+                    "parts": [
+                        { "executableCode": { "language": "PYTHON", "code": "x = 1" } },
+                        { "codeExecutionResult": { "outcome": "OUTCOME_OK" } },
+                        { "text": "4" }
+                    ]
+                },
+                "finishReason": "STOP"
+            }]
+        }),
+    ]))]);
+
+    let res = client_with(transport)
+        .generate(Request::prompt(model.clone(), "Compute").tools([google::code_execution()]))
+        .await
+        .unwrap();
+    assert_eq!(res.finish.reason, FinishReason::Stop);
+    match (&res.message.content[2], &res.message.content[3]) {
+        (AssistantContentPart::ToolCall(c), AssistantContentPart::ToolResult(r)) => {
+            assert_eq!(c.provider_executed, Some(true));
+            assert_eq!(r.provider_executed, Some(true));
+            assert_eq!(c.id, r.id);
+        }
+        other => panic!("expected paired code_execution call/result, got {other:?}"),
+    }
+
+    let replay = offline_client()
+        .compile_request(
+            &Request::messages(
+                model,
+                [
+                    Message::user("Compute"),
+                    Message::Assistant(res.message),
+                    Message::user("Next"),
+                ],
+            )
+            .tools([google::code_execution()]),
+        )
+        .unwrap()
+        .body;
+    assert_eq!(
+        replay["contents"][1],
+        json!({
+            "role": "model",
+            "parts": [
+                { "executableCode": { "language": "PYTHON", "code": "print(2 + 2)\n" }, "thoughtSignature": "sig_1" },
+                { "codeExecutionResult": { "outcome": "OUTCOME_OK", "output": "4\n" } },
+                { "executableCode": { "language": "PYTHON", "code": "x = 1" } },
+                { "codeExecutionResult": { "outcome": "OUTCOME_OK" } },
+                { "text": "4" },
+            ]
+        })
+    );
+}

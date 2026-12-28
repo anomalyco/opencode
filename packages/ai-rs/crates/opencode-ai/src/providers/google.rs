@@ -3,9 +3,12 @@
 //! Default language API is Gemini GenerateContent (`"generate-content"`); call
 //! [`Google::interactions`] to select the Google Interactions API (`"interactions"`).
 
+use serde_json::{Map, Value, json};
+
 use crate::api::ApiKind;
 use crate::protocols::{gemini, google_interactions};
 use crate::provider::{AuthSource, Provider};
+use crate::schema::tools::ToolDefinition;
 
 pub(crate) const DEFAULT_BASE_URL: &str = gemini::DEFAULT_BASE_URL;
 pub(crate) const API_KEY_ENV_VARS: &[&str] = &[
@@ -100,4 +103,58 @@ impl Google {
         let builder = builder.catalog(crate::catalog::google());
         Self::from_provider(builder.build_builtin())
     }
+}
+
+/// Options for Google's hosted `google_search` tool.
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct GoogleSearchOptions {
+    /// Search grounding types to enable (e.g. `"web_search"`, `"image_search"`).
+    pub search_types: Option<Vec<String>>,
+}
+
+impl GoogleSearchOptions {
+    /// Set the search grounding types to enable.
+    pub fn search_types(mut self, types: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.search_types = Some(types.into_iter().map(Into::into).collect());
+        self
+    }
+}
+
+/// Google's hosted `google_search` tool for Gemini GenerateContent and Interactions.
+pub fn google_search(options: GoogleSearchOptions) -> ToolDefinition {
+    let mut config = Map::new();
+    config.insert("type".into(), Value::String("google_search".into()));
+    if let Some(types) = options.search_types {
+        config.insert(
+            "search_types".into(),
+            Value::Array(types.into_iter().map(Value::String).collect()),
+        );
+    }
+    ToolDefinition::hosted(
+        "google_search",
+        "Search the web with Google Search.",
+        "google",
+        Value::Object(config),
+    )
+}
+
+/// Google's hosted `url_context` tool for Gemini GenerateContent and Interactions.
+pub fn url_context() -> ToolDefinition {
+    ToolDefinition::hosted(
+        "url_context",
+        "Fetch and read URL context with Google's hosted tool.",
+        "google",
+        json!({ "type": "url_context" }),
+    )
+}
+
+/// Google's hosted `code_execution` tool for Gemini GenerateContent and Interactions.
+pub fn code_execution() -> ToolDefinition {
+    ToolDefinition::hosted(
+        "code_execution",
+        "Execute code with Google's hosted code execution tool.",
+        "google",
+        json!({ "type": "code_execution" }),
+    )
 }
