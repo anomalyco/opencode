@@ -18,6 +18,7 @@ import { Api } from "../../src/api.js"
 import { Auth } from "../../src/route/auth.js"
 import { compileRequest, prepareTransport } from "../../src/route/client.js"
 import { AnthropicMessages } from "../../src/protocols/anthropic-messages.js"
+import { Anthropic } from "../../src/providers/anthropic.js"
 import { GoogleVertex } from "../../src/providers/google-vertex.js"
 import { Meta } from "../../src/providers/meta.js"
 import { continuationRequest, nativeAnthropicMessagesContinuation } from "../continuation-scenarios.js"
@@ -1354,6 +1355,277 @@ describe("Anthropic Messages route", () => {
         {
           role: "assistant",
           content: [{ type: "web_search_tool_result", tool_use_id: "srvtoolu_empty", content: null }],
+        },
+      ])
+    }),
+  )
+
+  it.effect("lowers hosted webSearch, webFetch, and codeExecution tools with options and cache_control", () =>
+    Effect.gen(function* () {
+      const defaults = yield* compileRequest(
+        ai.request({
+          model,
+          prompt: "Hi",
+          tools: [Anthropic.webSearch(), Anthropic.webFetch(), Anthropic.codeExecution()],
+          cache: "none",
+        }),
+      )
+      expect(defaults.body.tools).toEqual([
+        { type: "web_search_20260318", name: "web_search" },
+        { type: "web_fetch_20260318", name: "web_fetch" },
+        { type: "code_execution_20260521", name: "code_execution" },
+      ])
+
+      const configured = yield* compileRequest(
+        ai.request({
+          model,
+          prompt: "Hi",
+          tools: [
+            Anthropic.webSearch({
+              type: "web_search_20250305",
+              maxUses: 3,
+              allowedDomains: ["example.com"],
+              userLocation: { city: "Austin", region: "TX", country: "US", timezone: "America/Chicago" },
+              allowedCallers: ["direct"],
+              responseInclusion: "excluded",
+            }),
+            Anthropic.webFetch({
+              type: "web_fetch_20260309",
+              maxUses: 2,
+              blockedDomains: ["bad.example"],
+              citations: { enabled: true },
+              maxContentTokens: 4000,
+              useCache: false,
+              responseInclusion: "full",
+              allowedCallers: ["direct"],
+            }),
+            ToolDefinition.make({
+              ...Anthropic.codeExecution({ type: "code_execution_20260120", allowedCallers: ["direct"] }),
+              cache: new CacheHint({ type: "ephemeral", ttl: "1h" }),
+            }),
+          ],
+          cache: "none",
+        }),
+      )
+      expect(configured.body.tools).toEqual([
+        {
+          type: "web_search_20250305",
+          name: "web_search",
+          max_uses: 3,
+          allowed_domains: ["example.com"],
+          user_location: {
+            type: "approximate",
+            city: "Austin",
+            region: "TX",
+            country: "US",
+            timezone: "America/Chicago",
+          },
+          allowed_callers: ["direct"],
+          response_inclusion: "excluded",
+        },
+        {
+          type: "web_fetch_20260309",
+          name: "web_fetch",
+          max_uses: 2,
+          blocked_domains: ["bad.example"],
+          citations: { enabled: true },
+          max_content_tokens: 4000,
+          use_cache: false,
+          response_inclusion: "full",
+          allowed_callers: ["direct"],
+        },
+        {
+          type: "code_execution_20260120",
+          name: "code_execution",
+          allowed_callers: ["direct"],
+          cache_control: { type: "ephemeral", ttl: "1h" },
+        },
+      ])
+    }),
+  )
+
+  it.effect("rejects unrecognized or invalid provider-native tools with InvalidRequest", () =>
+    Effect.gen(function* () {
+      const badTools = [
+        Meta.webSearch(),
+        ToolDefinition.make({
+          name: "bogus",
+          description: "Bogus",
+          inputSchema: { type: "object" },
+          native: { anthropic: { type: "bogus_20260101", name: "bogus" } },
+        }),
+        Anthropic.webSearch({ type: "" }),
+        Anthropic.webSearch({ maxUses: -1 }),
+      ]
+      for (const tool of badTools) {
+        const error = yield* compileRequest(ai.request({ model, prompt: "Hi", tools: [tool] })).pipe(Effect.flip)
+        expect(error).toBeInstanceOf(AIError)
+        expect(error.reason._tag).toBe("InvalidRequest")
+      }
+    }),
+  )
+
+  it.effect("decodes and replays bash and text_editor code execution results and server tool caller", () =>
+    Effect.gen(function* () {
+      const bashResult = {
+        type: "bash_code_execution_result",
+        stdout: "42\n",
+        stderr: "",
+        return_code: 0,
+        content: [],
+      }
+      const editorError = {
+        type: "text_editor_code_execution_tool_result_error",
+        error_code: "file_not_found",
+        error_message: null,
+      }
+      const nestedCaller = { type: "code_execution_20260120", tool_id: "srv_ce" }
+      const searchResult = [{ type: "web_search_result", url: "https://example.com", title: "Example" }]
+      const response = yield* generateResponse(ai.request({ model, prompt: "Run." })).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              { type: "message_start", message: { usage: { input_tokens: 5 } } },
+              {
+                type: "content_block_start",
+                index: 0,
+                content_block: {
+                  type: "server_tool_use",
+                  id: "srv_bash",
+                  name: "bash_code_execution",
+                  input: { command: "echo 42" },
+                  caller: { type: "direct" },
+                },
+              },
+              { type: "content_block_stop", index: 0 },
+              {
+                type: "content_block_start",
+                index: 1,
+                content_block: {
+                  type: "bash_code_execution_tool_result",
+                  tool_use_id: "srv_bash",
+                  content: bashResult,
+                },
+              },
+              { type: "content_block_stop", index: 1 },
+              {
+                type: "content_block_start",
+                index: 2,
+                content_block: {
+                  type: "server_tool_use",
+                  id: "srv_edit",
+                  name: "text_editor_code_execution",
+                  input: { command: "view", path: "/tmp/missing" },
+                },
+              },
+              { type: "content_block_stop", index: 2 },
+              {
+                type: "content_block_start",
+                index: 3,
+                content_block: {
+                  type: "text_editor_code_execution_tool_result",
+                  tool_use_id: "srv_edit",
+                  content: editorError,
+                },
+              },
+              { type: "content_block_stop", index: 3 },
+              {
+                type: "content_block_start",
+                index: 4,
+                content_block: {
+                  type: "server_tool_use",
+                  id: "srv_ws",
+                  name: "web_search",
+                  input: { query: "example" },
+                  caller: nestedCaller,
+                },
+              },
+              { type: "content_block_stop", index: 4 },
+              {
+                type: "content_block_start",
+                index: 5,
+                content_block: {
+                  type: "web_search_tool_result",
+                  tool_use_id: "srv_ws",
+                  caller: nestedCaller,
+                  content: searchResult,
+                },
+              },
+              { type: "content_block_stop", index: 5 },
+              { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 10 } },
+              { type: "message_stop" },
+            ),
+          ),
+        ),
+      )
+
+      expect(response.message.content).toMatchObject([
+        { type: "tool-call", id: "srv_bash", name: "bash_code_execution", providerExecuted: true },
+        {
+          type: "tool-result",
+          id: "srv_bash",
+          name: "bash_code_execution",
+          result: { type: "json", value: bashResult },
+          providerExecuted: true,
+        },
+        { type: "tool-call", id: "srv_edit", name: "text_editor_code_execution", providerExecuted: true },
+        {
+          type: "tool-result",
+          id: "srv_edit",
+          name: "text_editor_code_execution",
+          result: { type: "error", value: editorError },
+          providerExecuted: true,
+        },
+        {
+          type: "tool-call",
+          id: "srv_ws",
+          name: "web_search",
+          providerExecuted: true,
+          native: { anthropic: { caller: nestedCaller } },
+        },
+        {
+          type: "tool-result",
+          id: "srv_ws",
+          name: "web_search",
+          providerExecuted: true,
+          native: { anthropic: { blockType: "web_search_tool_result", result: searchResult, caller: nestedCaller } },
+        },
+      ])
+
+      const prepared = yield* compileRequest(ai.request({ model, messages: [response.message], cache: "none" }))
+      expect(prepared.body.messages).toEqual([
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "server_tool_use",
+              id: "srv_bash",
+              name: "bash_code_execution",
+              input: { command: "echo 42" },
+              caller: { type: "direct" },
+            },
+            { type: "bash_code_execution_tool_result", tool_use_id: "srv_bash", content: bashResult },
+            {
+              type: "server_tool_use",
+              id: "srv_edit",
+              name: "text_editor_code_execution",
+              input: { command: "view", path: "/tmp/missing" },
+            },
+            { type: "text_editor_code_execution_tool_result", tool_use_id: "srv_edit", content: editorError },
+            {
+              type: "server_tool_use",
+              id: "srv_ws",
+              name: "web_search",
+              input: { query: "example" },
+              caller: nestedCaller,
+            },
+            {
+              type: "web_search_tool_result",
+              tool_use_id: "srv_ws",
+              content: searchResult,
+              caller: nestedCaller,
+            },
+          ],
         },
       ])
     }),

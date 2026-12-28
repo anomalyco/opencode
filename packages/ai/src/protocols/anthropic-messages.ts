@@ -2,6 +2,7 @@ import { Buffer } from "node:buffer"
 import { Effect, Option, Schema, SchemaGetter } from "effect"
 import { Tool } from "@opencode/schema/tool"
 import { Api } from "../api.js"
+import { httpApi } from "../api-internal.js"
 import type { EndpointInput } from "../route/endpoint.js"
 import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
@@ -148,19 +149,28 @@ type AnthropicToolUseBlock = {
   readonly cache_control?: AnthropicCacheControl
 }
 
-type AnthropicServerToolUseBlock = Omit<AnthropicToolUseBlock, "type"> & { readonly type: "server_tool_use" }
+type AnthropicServerToolUseBlock = Omit<AnthropicToolUseBlock, "type"> & {
+  readonly type: "server_tool_use"
+  readonly caller?: JsonObject
+}
 
-// Server tool result blocks: web_search_tool_result, code_execution_tool_result,
-// and web_fetch_tool_result. The provider executes the tool and inlines the
+// Server tool result blocks: the provider executes the tool and inlines the
 // structured result into the assistant turn — there is no client tool_result
-// round-trip. We round-trip the structured `content` payload as opaque JSON so
-// the next request can echo it back when continuing the conversation.
-type AnthropicServerToolResultType = "web_search_tool_result" | "code_execution_tool_result" | "web_fetch_tool_result"
+// round-trip. We round-trip the structured `content` payload (and `caller` when
+// present, e.g. for dynamic web-tool calls inside code execution) as opaque JSON
+// so the next request can echo it back when continuing the conversation.
+type AnthropicServerToolResultType =
+  | "web_search_tool_result"
+  | "code_execution_tool_result"
+  | "bash_code_execution_tool_result"
+  | "text_editor_code_execution_tool_result"
+  | "web_fetch_tool_result"
 
 type AnthropicServerToolResultBlock = {
   readonly type: AnthropicServerToolResultType
   readonly tool_use_id: string
   readonly content: unknown
+  readonly caller?: JsonObject
   readonly cache_control?: AnthropicCacheControl
 }
 
@@ -210,6 +220,48 @@ type AnthropicTool = {
   readonly input_schema: JsonObject
   readonly cache_control?: AnthropicCacheControl
 }
+
+const NonNegativeCount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+
+const AnthropicHostedTool = Schema.Union([
+  Schema.Struct({
+    type: Schema.String,
+    name: Schema.Literal("web_search"),
+    max_uses: Schema.optional(NonNegativeCount),
+    allowed_domains: Schema.optional(Schema.Array(Schema.String)),
+    blocked_domains: Schema.optional(Schema.Array(Schema.String)),
+    user_location: Schema.optional(
+      Schema.Struct({
+        type: Schema.Literal("approximate"),
+        city: Schema.optional(Schema.String),
+        region: Schema.optional(Schema.String),
+        country: Schema.optional(Schema.String),
+        timezone: Schema.optional(Schema.String),
+      }),
+    ),
+    allowed_callers: Schema.optional(Schema.Array(Schema.String)),
+    response_inclusion: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    type: Schema.String,
+    name: Schema.Literal("web_fetch"),
+    max_uses: Schema.optional(NonNegativeCount),
+    allowed_domains: Schema.optional(Schema.Array(Schema.String)),
+    blocked_domains: Schema.optional(Schema.Array(Schema.String)),
+    citations: Schema.optional(Schema.Struct({ enabled: Schema.optional(Schema.Boolean) })),
+    max_content_tokens: Schema.optional(NonNegativeCount),
+    use_cache: Schema.optional(Schema.Boolean),
+    response_inclusion: Schema.optional(Schema.String),
+    allowed_callers: Schema.optional(Schema.Array(Schema.String)),
+  }),
+  Schema.Struct({
+    type: Schema.String,
+    name: Schema.Literal("code_execution"),
+    allowed_callers: Schema.optional(Schema.Array(Schema.String)),
+  }),
+])
+type AnthropicHostedTool = typeof AnthropicHostedTool.Type & { readonly cache_control?: AnthropicCacheControl }
+const decodeHostedTool = ProviderShared.validateWith(Schema.decodeUnknownEffect(AnthropicHostedTool))
 
 type AnthropicMessage =
   | { readonly role: "user"; readonly content: ReadonlyArray<AnthropicUserBlock> }
@@ -325,7 +377,7 @@ export type AnthropicMessagesBody = {
   readonly model: string
   readonly system?: ReadonlyArray<AnthropicTextBlock>
   readonly messages: ReadonlyArray<AnthropicMessage>
-  readonly tools?: ReadonlyArray<AnthropicTool>
+  readonly tools?: ReadonlyArray<AnthropicTool | AnthropicHostedTool>
   readonly tool_choice?:
     | { readonly type: "auto" | "any" | "none"; readonly disable_parallel_tool_use?: boolean }
     | { readonly type: "tool"; readonly name: string; readonly disable_parallel_tool_use?: boolean }
@@ -394,6 +446,7 @@ const AnthropicStreamBlock = Schema.StructWithRest(
     // server_tool_use id in `tool_use_id`.
     tool_use_id: Schema.optional(Schema.String),
     content: Schema.optional(Schema.Unknown),
+    caller: optionalNull(JsonObject),
   }),
   [JsonObject],
 )
@@ -496,11 +549,26 @@ const redactedDataFromMetadata = (metadata: NativeMetadata | undefined, key: str
   return typeof provider.redactedData === "string" ? provider.redactedData : undefined
 }
 
-const lowerTool = (breakpoints: Cache.Breakpoints, tool: ToolDefinition): AnthropicTool => ({
+const lowerFunctionTool = (breakpoints: Cache.Breakpoints, tool: ToolDefinition): AnthropicTool => ({
   name: tool.name,
   description: tool.description,
   input_schema: tool.inputSchema,
   cache_control: cacheControl(breakpoints, tool.cache),
+})
+
+const lowerTool = Effect.fnUntraced(function* (
+  breakpoints: Cache.Breakpoints,
+  tool: ToolDefinition,
+  deferNative: boolean,
+): Effect.fn.Return<AnthropicTool | AnthropicHostedTool, AIError> {
+  if (tool.native === undefined || deferNative) return lowerFunctionTool(breakpoints, tool)
+  const raw = tool.native.anthropic
+  if (raw === undefined) return yield* invalid(`Anthropic Messages does not support provider-native tool ${tool.name}`)
+  const hosted = yield* decodeHostedTool(raw)
+  if (hosted.type.length === 0)
+    return yield* invalid(`Anthropic Messages hosted tool ${tool.name} requires a non-empty type`)
+  const cache = cacheControl(breakpoints, tool.cache)
+  return cache === undefined ? hosted : { ...hosted, cache_control: cache }
 })
 
 const lowerToolChoice = (toolChoice: NonNullable<LLMRequest["toolChoice"]>) =>
@@ -537,19 +605,24 @@ const lowerToolCall = (part: ToolCallPart, breakpoints: Cache.Breakpoints): Anth
   cache_control: cacheControl(breakpoints, part.cache),
 })
 
-const lowerServerToolCall = (part: ToolCallPart): AnthropicServerToolUseBlock => ({
-  type: "server_tool_use",
-  id: scrubToolCallID(part.id),
-  name: part.name,
-  input: part.input === undefined ? {} : part.input,
-})
+const lowerServerToolCall = (part: ToolCallPart, metadataKey: string): AnthropicServerToolUseBlock => {
+  const caller = part.native?.[metadataKey]?.["caller"]
+  return {
+    type: "server_tool_use",
+    id: scrubToolCallID(part.id),
+    name: part.name,
+    input: part.input === undefined ? {} : part.input,
+    ...(ProviderShared.isRecord(caller) ? { caller } : {}),
+  }
+}
 
-// Server tool result blocks are typed by name. Anthropic ships three today;
-// extend this list when new server tools land. The block content is the
+// Server tool result blocks are typed by name. The block content is the
 // structured payload returned by the provider, which we round-trip as-is.
 const serverToolResultType = (name: string): AnthropicServerToolResultType | undefined => {
   if (name === "web_search") return "web_search_tool_result"
   if (name === "code_execution") return "code_execution_tool_result"
+  if (name === "bash_code_execution") return "bash_code_execution_tool_result"
+  if (name === "text_editor_code_execution") return "text_editor_code_execution_tool_result"
   if (name === "web_fetch") return "web_fetch_tool_result"
   return undefined
 }
@@ -561,10 +634,12 @@ const lowerServerToolResult = Effect.fnUntraced(function* (part: ToolResultPart,
   // Prefer the provider-owned replay payload; fall back to the result value for
   // histories constructed directly from provider events.
   const payload = part.native?.[metadataKey]?.["result"] ?? part.result.value
+  const caller = part.native?.[metadataKey]?.["caller"]
   return {
     type: wireType,
     tool_use_id: scrubToolCallID(part.id),
     content: payload,
+    ...(ProviderShared.isRecord(caller) ? { caller } : {}),
   } satisfies AnthropicServerToolResultBlock
 })
 
@@ -750,7 +825,7 @@ const lowerToolsUpdate = Effect.fnUntraced(function* (
     content: [
       ...ProviderShared.flattenTools(update.add).map((tool) => ({
         type: "tool_addition" as const,
-        tool: { type: "tool_definition" as const, definition: lowerTool(breakpoints, tool) },
+        tool: { type: "tool_definition" as const, definition: lowerFunctionTool(breakpoints, tool) },
       })),
       ...update.remove.map((name) => ({
         type: "tool_removal" as const,
@@ -864,7 +939,9 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
           continue
         }
         if (part.type === "tool-call") {
-          content.push(part.providerExecuted ? lowerServerToolCall(part) : lowerToolCall(part, breakpoints))
+          content.push(
+            part.providerExecuted ? lowerServerToolCall(part, metadataKey) : lowerToolCall(part, breakpoints),
+          )
           continue
         }
         if (part.type === "tool-result" && part.providerExecuted) {
@@ -949,6 +1026,7 @@ const toolUpdates = {
       .findLast((next) => emitsMessage(request, next))?.role
     return role === "user" || role === "tool"
   },
+  declarable: (tool) => ProviderShared.flattenTools([tool]).every((definition) => definition.native === undefined),
 } satisfies ToolUpdateEncoding
 
 const applyThinkingBindingDefault = (model: LLMRequest["model"], thinking: AnthropicThinking | undefined) => {
@@ -988,8 +1066,13 @@ const fromRequest = Effect.fn("AnthropicMessages.fromRequest")(function* (
   const breakpoints = Cache.newBreakpoints(
     topLevelCacheControl === undefined ? ANTHROPIC_BREAKPOINT_CAP : ANTHROPIC_BREAKPOINT_CAP - 1,
   )
+  // meta-messages lowers and validates tool.native after calling base(request).
+  const deferNative = httpApi(request.model)?.protocol.id === "meta-messages"
   const definitions = ProviderShared.flattenTools(updates.request.tools)
-  const tools = definitions.length === 0 ? undefined : definitions.map((tool) => lowerTool(breakpoints, tool))
+  const tools =
+    definitions.length === 0
+      ? undefined
+      : yield* Effect.forEach(definitions, (tool) => lowerTool(breakpoints, tool, deferNative))
   // Anthropic rejects tool_choice when no tool is declared; "none" is only meaningful with tools present.
   const declared = tools !== undefined || addsTools(request)
   const toolChoice = !declared || !request.toolChoice ? undefined : lowerToolChoice(request.toolChoice)
@@ -1144,6 +1227,8 @@ const mergeUsage = (left: Usage | undefined, right: Usage | undefined, metadataK
 const SERVER_TOOL_RESULT_NAMES: Record<AnthropicServerToolResultType, string> = {
   web_search_tool_result: "web_search",
   code_execution_tool_result: "code_execution",
+  bash_code_execution_tool_result: "bash_code_execution",
+  text_editor_code_execution_tool_result: "text_editor_code_execution",
   web_fetch_tool_result: "web_fetch",
 }
 
@@ -1161,7 +1246,11 @@ const serverToolResultEvent = (block: AnthropicStreamBlock, metadataKey: string)
     providerExecuted: true,
     // The complete payload is irreducible provider replay state: subsequent
     // stateless requests must round-trip the typed result block verbatim.
-    native: nativeMetadata(metadataKey, { blockType: block.type, result: content }),
+    native: nativeMetadata(metadataKey, {
+      blockType: block.type,
+      result: content,
+      ...(ProviderShared.isRecord(block.caller) ? { caller: block.caller } : {}),
+    }),
   })
 }
 
@@ -1185,6 +1274,11 @@ const onContentBlockStart = (
   if (block.type === "tool_use" || block.type === "server_tool_use") {
     if (event.index === undefined || !block.id) return [state, NO_EVENTS]
     const lifecycle = Lifecycle.start(nextState.lifecycle)
+    const providerExecuted = block.type === "server_tool_use"
+    const native =
+      providerExecuted && ProviderShared.isRecord(block.caller)
+        ? nativeMetadata(state.metadataKey, { caller: block.caller })
+        : undefined
     return [
       {
         ...nextState,
@@ -1196,7 +1290,8 @@ const onContentBlockStart = (
             block.input !== undefined && (!ProviderShared.isRecord(block.input) || Object.keys(block.input).length > 0)
               ? ProviderShared.encodeJson(block.input)
               : undefined,
-          providerExecuted: block.type === "server_tool_use",
+          providerExecuted,
+          native,
         }),
       },
       [
@@ -1204,7 +1299,8 @@ const onContentBlockStart = (
         StreamEvent.toolInputStart({
           id: block.id,
           name: block.name ?? "",
-          providerExecuted: block.type === "server_tool_use" ? true : undefined,
+          providerExecuted: providerExecuted ? true : undefined,
+          native,
         }),
       ],
     ]

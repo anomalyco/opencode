@@ -1147,6 +1147,220 @@ async fn round_trips_redacted_thinking_and_server_tool_results_with_custom_names
     assert!(err.message().contains("future_server_tool"));
 }
 
+#[test]
+fn lowers_hosted_tools_with_options_and_cache_control() {
+    let client = compile_client();
+    let model = anthropic_model("claude-sonnet-4-5");
+
+    let defaults = client
+        .compile_request(
+            &Request::prompt(model.clone(), "Hi")
+                .tools([
+                    anthropic::web_search(anthropic::WebSearchOptions::default()),
+                    anthropic::web_fetch(anthropic::WebFetchOptions::default()),
+                    anthropic::code_execution(anthropic::CodeExecutionOptions::default()),
+                ])
+                .cache(CachePolicy::None),
+        )
+        .unwrap();
+    assert_eq!(
+        defaults.body["tools"],
+        json!([
+            { "type": "web_search_20260318", "name": "web_search" },
+            { "type": "web_fetch_20260318", "name": "web_fetch" },
+            { "type": "code_execution_20260521", "name": "code_execution" },
+        ])
+    );
+
+    let configured = client
+        .compile_request(
+            &Request::prompt(model, "Hi")
+                .tools([
+                    anthropic::web_search(anthropic::WebSearchOptions {
+                        tool_type: Some("web_search_20250305".into()),
+                        max_uses: Some(3),
+                        allowed_domains: Some(vec!["example.com".into()]),
+                        user_location: Some(anthropic::UserLocation {
+                            city: Some("Austin".into()),
+                            region: Some("TX".into()),
+                            country: Some("US".into()),
+                            timezone: Some("America/Chicago".into()),
+                        }),
+                        allowed_callers: Some(vec!["direct".into()]),
+                        response_inclusion: Some("excluded".into()),
+                        ..Default::default()
+                    }),
+                    anthropic::web_fetch(anthropic::WebFetchOptions {
+                        tool_type: Some("web_fetch_20260309".into()),
+                        max_uses: Some(2),
+                        blocked_domains: Some(vec!["bad.example".into()]),
+                        citations: Some(anthropic::CitationsConfig {
+                            enabled: Some(true),
+                        }),
+                        max_content_tokens: Some(4000),
+                        use_cache: Some(false),
+                        response_inclusion: Some("full".into()),
+                        allowed_callers: Some(vec!["direct".into()]),
+                        ..Default::default()
+                    }),
+                    anthropic::code_execution(anthropic::CodeExecutionOptions {
+                        tool_type: Some("code_execution_20260120".into()),
+                        allowed_callers: Some(vec!["direct".into()]),
+                    })
+                    .cache(CacheHint::ephemeral().ttl(Duration::from_secs(3600))),
+                ])
+                .cache(CachePolicy::None),
+        )
+        .unwrap();
+    assert_eq!(
+        configured.body["tools"],
+        json!([
+            {
+                "type": "web_search_20250305",
+                "name": "web_search",
+                "max_uses": 3,
+                "allowed_domains": ["example.com"],
+                "user_location": {
+                    "type": "approximate",
+                    "city": "Austin",
+                    "region": "TX",
+                    "country": "US",
+                    "timezone": "America/Chicago",
+                },
+                "allowed_callers": ["direct"],
+                "response_inclusion": "excluded",
+            },
+            {
+                "type": "web_fetch_20260309",
+                "name": "web_fetch",
+                "max_uses": 2,
+                "blocked_domains": ["bad.example"],
+                "citations": { "enabled": true },
+                "max_content_tokens": 4000,
+                "use_cache": false,
+                "response_inclusion": "full",
+                "allowed_callers": ["direct"],
+            },
+            {
+                "type": "code_execution_20260120",
+                "name": "code_execution",
+                "allowed_callers": ["direct"],
+                "cache_control": { "type": "ephemeral", "ttl": "1h" },
+            },
+        ])
+    );
+}
+
+#[test]
+fn rejects_unrecognized_or_invalid_native_tools() {
+    let client = compile_client();
+    let model = anthropic_model("claude-sonnet-4-5");
+    let bad_tools = [
+        ToolDefinition::hosted(
+            "web_search",
+            "Meta",
+            "meta",
+            json!({ "type": "web_search" }),
+        ),
+        ToolDefinition::hosted(
+            "bogus",
+            "Bogus",
+            "anthropic",
+            json!({ "type": "bogus_20260101", "name": "bogus" }),
+        ),
+        anthropic::web_search(anthropic::WebSearchOptions {
+            tool_type: Some(String::new()),
+            ..Default::default()
+        }),
+        ToolDefinition::hosted(
+            "web_search",
+            "Bad max_uses",
+            "anthropic",
+            json!({ "type": "web_search_20260318", "name": "web_search", "max_uses": -1 }),
+        ),
+    ];
+    for tool in bad_tools {
+        let err = client
+            .compile_request(&Request::prompt(model.clone(), "Hi").tools([tool]))
+            .unwrap_err();
+        assert!(
+            matches!(err.reason(), AiErrorReason::InvalidRequest { .. }),
+            "expected InvalidRequest, got {err:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn decodes_and_replays_code_execution_results_and_caller() {
+    let bash_result = json!({
+        "type": "bash_code_execution_result",
+        "stdout": "42\n",
+        "stderr": "",
+        "return_code": 0,
+        "content": [],
+    });
+    let editor_error = json!({
+        "type": "text_editor_code_execution_tool_result_error",
+        "error_code": "file_not_found",
+        "error_message": null,
+    });
+    let nested_caller = json!({ "type": "code_execution_20260120", "tool_id": "srv_ce" });
+    let search_result =
+        json!([{ "type": "web_search_result", "url": "https://example.com", "title": "Example" }]);
+    let body = sse_events(&[
+        json!({ "type": "message_start", "message": { "usage": { "input_tokens": 5 } } }),
+        json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "server_tool_use", "id": "srv_bash", "name": "bash_code_execution", "input": { "command": "echo 42" }, "caller": { "type": "direct" } } }),
+        json!({ "type": "content_block_stop", "index": 0 }),
+        json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "bash_code_execution_tool_result", "tool_use_id": "srv_bash", "content": bash_result } }),
+        json!({ "type": "content_block_stop", "index": 1 }),
+        json!({ "type": "content_block_start", "index": 2, "content_block": { "type": "server_tool_use", "id": "srv_edit", "name": "text_editor_code_execution", "input": { "command": "view", "path": "/tmp/missing" } } }),
+        json!({ "type": "content_block_stop", "index": 2 }),
+        json!({ "type": "content_block_start", "index": 3, "content_block": { "type": "text_editor_code_execution_tool_result", "tool_use_id": "srv_edit", "content": editor_error } }),
+        json!({ "type": "content_block_stop", "index": 3 }),
+        json!({ "type": "content_block_start", "index": 4, "content_block": { "type": "server_tool_use", "id": "srv_ws", "name": "web_search", "input": { "query": "example" }, "caller": nested_caller } }),
+        json!({ "type": "content_block_stop", "index": 4 }),
+        json!({ "type": "content_block_start", "index": 5, "content_block": { "type": "web_search_tool_result", "tool_use_id": "srv_ws", "caller": nested_caller, "content": search_result } }),
+        json!({ "type": "content_block_stop", "index": 5 }),
+        json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 10 } }),
+        json!({ "type": "message_stop" }),
+    ]);
+
+    let (client, _) = client_with_sse(body);
+    let model = anthropic_model("claude-sonnet-4-5");
+    let resp = client
+        .generate(Request::prompt(model.clone(), "Run."))
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        &resp.message.content[3],
+        AssistantContentPart::ToolResult(r)
+            if r.name == "text_editor_code_execution"
+                && r.provider_executed == Some(true)
+                && matches!(r.result, ToolResultValue::Error { .. })
+    ));
+
+    let compiled = compile_client()
+        .compile_request(
+            &Request::messages(model, [Message::assistant(resp.message)]).cache(CachePolicy::None),
+        )
+        .unwrap();
+    assert_eq!(
+        compiled.body["messages"],
+        json!([{
+            "role": "assistant",
+            "content": [
+                { "type": "server_tool_use", "id": "srv_bash", "name": "bash_code_execution", "input": { "command": "echo 42" }, "caller": { "type": "direct" } },
+                { "type": "bash_code_execution_tool_result", "tool_use_id": "srv_bash", "content": bash_result },
+                { "type": "server_tool_use", "id": "srv_edit", "name": "text_editor_code_execution", "input": { "command": "view", "path": "/tmp/missing" } },
+                { "type": "text_editor_code_execution_tool_result", "tool_use_id": "srv_edit", "content": editor_error },
+                { "type": "server_tool_use", "id": "srv_ws", "name": "web_search", "input": { "query": "example" }, "caller": nested_caller },
+                { "type": "web_search_tool_result", "tool_use_id": "srv_ws", "content": search_result, "caller": nested_caller },
+            ]
+        }])
+    );
+}
+
 // =============================================================================
 // 3. Stream Parsing, Billing, Finish Reasons, Malformed Events, Errors
 // =============================================================================

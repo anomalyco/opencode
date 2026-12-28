@@ -14,7 +14,7 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::api::{Api, CompiledRequest, LanguageProtocol};
+use crate::api::{Api, ApiImpl, CompiledRequest, LanguageProtocol};
 use crate::classify::{ProviderFailureInput, classify_provider_failure};
 use crate::client::RunOptions;
 use crate::error::{AiError, AiErrorReason, HttpContext, ProviderProblem, Result};
@@ -44,7 +44,7 @@ use crate::schema::options::{
 };
 use crate::schema::request::Request;
 use crate::schema::tools::{
-    ToolChanges, ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue,
+    ToolChanges, ToolChoice, ToolDefinition, ToolEntry, ToolResultContentPart, ToolResultValue,
 };
 use crate::transport::sse::{SseOptions, SseStream};
 use crate::transport::{BoxFuture, ExecutedResponse, RequestExecutor};
@@ -656,6 +656,10 @@ impl LanguageProtocol for PlainAnthropicMessagesProtocol {
         AnthropicMessagesProtocol.tool_update_placeable(request, index)
     }
 
+    fn tool_update_declarable(&self, tool: &ToolEntry) -> bool {
+        AnthropicMessagesProtocol.tool_update_declarable(tool)
+    }
+
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
         encode_anthropic_request(request)
     }
@@ -763,6 +767,12 @@ impl LanguageProtocol for AnthropicMessagesProtocol {
             .rev()
             .find(|m| emits_message(request, m));
         matches!(last_non_system, Some(Message::User(_) | Message::Tool(_)))
+    }
+
+    fn tool_update_declarable(&self, tool: &ToolEntry) -> bool {
+        flatten_tools(std::slice::from_ref(tool))
+            .iter()
+            .all(|def| def.native.is_none())
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
@@ -1267,6 +1277,11 @@ fn encode_anthropic_request(request: &Request) -> Result<Map<String, Value>> {
     };
     let mut breakpoints = Breakpoints::new(inline_breakpoint_cap);
 
+    // meta-messages lowers and validates tool.native after calling encode_request.
+    let defer_native = matches!(
+        &request.model.api().implementation,
+        ApiImpl::Language(p) if p.id() == "meta-messages"
+    );
     let definitions = flatten_tools(&request.tools);
     let tools: Option<Vec<Value>> = if definitions.is_empty() {
         None
@@ -1274,8 +1289,8 @@ fn encode_anthropic_request(request: &Request) -> Result<Map<String, Value>> {
         Some(
             definitions
                 .iter()
-                .map(|t| lower_tool(&mut breakpoints, t))
-                .collect(),
+                .map(|t| lower_tool(&mut breakpoints, t, defer_native))
+                .collect::<Result<Vec<_>>>()?,
         )
     };
 
@@ -1478,7 +1493,77 @@ fn apply_thinking_binding_default(
     })
 }
 
-fn lower_tool(breakpoints: &mut Breakpoints, tool: &ToolDefinition) -> Value {
+#[derive(Deserialize, Serialize)]
+struct WireUserLocation {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    city: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    region: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    country: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timezone: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct WireCitationsConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enabled: Option<bool>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "name")]
+enum WireHostedTool {
+    #[serde(rename = "web_search")]
+    WebSearch {
+        #[serde(rename = "type")]
+        kind: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        max_uses: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        allowed_domains: Option<Vec<String>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        blocked_domains: Option<Vec<String>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        user_location: Option<WireUserLocation>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        allowed_callers: Option<Vec<String>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        response_inclusion: Option<String>,
+    },
+    #[serde(rename = "web_fetch")]
+    WebFetch {
+        #[serde(rename = "type")]
+        kind: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        max_uses: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        allowed_domains: Option<Vec<String>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        blocked_domains: Option<Vec<String>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        citations: Option<WireCitationsConfig>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        max_content_tokens: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        use_cache: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        response_inclusion: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        allowed_callers: Option<Vec<String>>,
+    },
+    #[serde(rename = "code_execution")]
+    CodeExecution {
+        #[serde(rename = "type")]
+        kind: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        allowed_callers: Option<Vec<String>>,
+    },
+}
+
+fn lower_function_tool(breakpoints: &mut Breakpoints, tool: &ToolDefinition) -> Value {
     let mut obj = Map::new();
     obj.insert("name".into(), Value::String(tool.name.clone()));
     obj.insert(
@@ -1490,6 +1575,62 @@ fn lower_tool(breakpoints: &mut Breakpoints, tool: &ToolDefinition) -> Value {
         obj.insert("cache_control".into(), cc);
     }
     Value::Object(obj)
+}
+
+fn lower_tool(
+    breakpoints: &mut Breakpoints,
+    tool: &ToolDefinition,
+    defer_native: bool,
+) -> Result<Value> {
+    let Some(native) = tool.native.as_ref().filter(|_| !defer_native) else {
+        return Ok(lower_function_tool(breakpoints, tool));
+    };
+    let Some(raw) = native.get("anthropic") else {
+        return Err(AiError::invalid_request(format!(
+            "Anthropic Messages does not support provider-native tool {}",
+            tool.name
+        )));
+    };
+    let hosted: WireHostedTool = serde_json::from_value(raw.clone()).map_err(|err| {
+        AiError::invalid_request(format!(
+            "Invalid Anthropic Messages hosted tool {}: {err}",
+            tool.name
+        ))
+    })?;
+    let kind = match &hosted {
+        WireHostedTool::WebSearch {
+            kind,
+            user_location,
+            ..
+        } => {
+            if user_location
+                .as_ref()
+                .is_some_and(|loc| loc.kind != "approximate")
+            {
+                return Err(AiError::invalid_request(
+                    "Invalid Anthropic web_search `user_location.type`: expected `approximate`",
+                ));
+            }
+            kind
+        }
+        WireHostedTool::WebFetch { kind, .. } | WireHostedTool::CodeExecution { kind, .. } => kind,
+    };
+    if kind.is_empty() {
+        return Err(AiError::invalid_request(format!(
+            "Anthropic Messages hosted tool {} requires a non-empty type",
+            tool.name
+        )));
+    }
+    let mut value = serde_json::to_value(hosted).map_err(|err| {
+        AiError::invalid_request(format!(
+            "Invalid Anthropic Messages hosted tool {}: {err}",
+            tool.name
+        ))
+    })?;
+    if let (Some(obj), Some(cc)) = (value.as_object_mut(), breakpoints.take(tool.cache.as_ref())) {
+        obj.insert("cache_control".into(), cc);
+    }
+    Ok(value)
 }
 
 fn lower_tool_choice(choice: &ToolChoice) -> Value {
@@ -1540,7 +1681,12 @@ fn scrub_tool_call_id(id: &str) -> String {
         .collect()
 }
 
-fn lower_tool_call(part: &ToolCallPart, server: bool, cache_control: Option<Value>) -> Value {
+fn lower_tool_call(
+    part: &ToolCallPart,
+    server: bool,
+    cache_control: Option<Value>,
+    metadata_key: &str,
+) -> Value {
     let mut obj = Map::new();
     obj.insert(
         "type".into(),
@@ -1556,7 +1702,17 @@ fn lower_tool_call(part: &ToolCallPart, server: bool, cache_control: Option<Valu
     obj.insert("id".into(), Value::String(scrub_tool_call_id(&part.id)));
     obj.insert("name".into(), Value::String(part.name.clone()));
     obj.insert("input".into(), part.input.clone());
-    if !server && let Some(cc) = cache_control {
+    if server {
+        if let Some(caller) = part
+            .native
+            .as_ref()
+            .and_then(|m| m.get(metadata_key))
+            .and_then(|m| m.get("caller"))
+            .filter(|v| v.is_object())
+        {
+            obj.insert("caller".into(), caller.clone());
+        }
+    } else if let Some(cc) = cache_control {
         obj.insert("cache_control".into(), cc);
     }
     Value::Object(obj)
@@ -1566,6 +1722,8 @@ fn server_tool_result_type(name: &str) -> Option<&'static str> {
     match name {
         "web_search" => Some("web_search_tool_result"),
         "code_execution" => Some("code_execution_tool_result"),
+        "bash_code_execution" => Some("bash_code_execution_tool_result"),
+        "text_editor_code_execution" => Some("text_editor_code_execution_tool_result"),
         "web_fetch" => Some("web_fetch_tool_result"),
         _ => None,
     }
@@ -1575,6 +1733,8 @@ fn server_tool_result_name(block_type: &str) -> Option<&'static str> {
     match block_type {
         "web_search_tool_result" => Some("web_search"),
         "code_execution_tool_result" => Some("code_execution"),
+        "bash_code_execution_tool_result" => Some("bash_code_execution"),
+        "text_editor_code_execution_tool_result" => Some("text_editor_code_execution"),
         "web_fetch_tool_result" => Some("web_fetch"),
         _ => None,
     }
@@ -1603,11 +1763,23 @@ fn lower_server_tool_result(part: &ToolResultPart, metadata_key: &str) -> Result
                 serde_json::to_value(value).unwrap_or(Value::Null)
             }
         });
-    Ok(json!({
-        "type": wire_type,
-        "tool_use_id": scrub_tool_call_id(&part.id),
-        "content": payload,
-    }))
+    let mut obj = Map::new();
+    obj.insert("type".into(), Value::String(wire_type.into()));
+    obj.insert(
+        "tool_use_id".into(),
+        Value::String(scrub_tool_call_id(&part.id)),
+    );
+    obj.insert("content".into(), payload);
+    if let Some(caller) = part
+        .native
+        .as_ref()
+        .and_then(|m| m.get(metadata_key))
+        .and_then(|m| m.get("caller"))
+        .filter(|v| v.is_object())
+    {
+        obj.insert("caller".into(), caller.clone());
+    }
+    Ok(Value::Object(obj))
 }
 
 fn tool_result_text(part: &ToolResultPart) -> String {
@@ -1943,7 +2115,7 @@ fn lower_tools_update(
             "type": "tool_addition",
             "tool": {
                 "type": "tool_definition",
-                "definition": lower_tool(breakpoints, &tool),
+                "definition": lower_function_tool(breakpoints, &tool),
             }
         }));
     }
@@ -2233,7 +2405,7 @@ fn lower_messages(
                             } else {
                                 breakpoints.take(call.cache.as_ref())
                             };
-                            content.push(lower_tool_call(call, server, cc));
+                            content.push(lower_tool_call(call, server, cc, metadata_key));
                         }
                         AssistantContentPart::ToolResult(res)
                             if res.provider_executed == Some(true) =>
@@ -2375,6 +2547,8 @@ struct WireContentBlock<'a> {
     input: Option<Value>,
     #[serde(default, deserialize_with = "deserialize_present_value")]
     content: Option<Value>,
+    #[serde(default)]
+    caller: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -2545,6 +2719,7 @@ struct PendingTool {
     name: String,
     input: String,
     provider_executed: bool,
+    native: Option<NativeMetadata>,
 }
 
 #[derive(Debug, Clone)]
@@ -2797,6 +2972,14 @@ impl ParserState {
                     None => String::new(),
                 };
                 let provider_executed = block_type == "server_tool_use";
+                let native = if provider_executed && let Some(Value::Object(caller)) = block.caller
+                {
+                    let mut m = Map::new();
+                    m.insert("caller".into(), Value::Object(caller));
+                    Some(self.native_meta(m))
+                } else {
+                    None
+                };
                 self.blocks.insert(
                     idx,
                     OpenBlock::Tool(PendingTool {
@@ -2804,6 +2987,7 @@ impl ParserState {
                         name: name.clone(),
                         input: initial_input,
                         provider_executed,
+                        native: native.clone(),
                     }),
                 );
                 events.push(StreamEvent::ToolInputStart(ToolInputStartEvent {
@@ -2811,7 +2995,7 @@ impl ParserState {
                     name,
                     namespace: None,
                     provider_executed: provider_executed.then_some(true),
-                    native: None,
+                    native,
                 }));
             }
             "text" => {
@@ -2931,6 +3115,9 @@ impl ParserState {
                     let mut meta_inner = Map::new();
                     meta_inner.insert("blockType".into(), Value::String(other.to_owned()));
                     meta_inner.insert("result".into(), content.clone());
+                    if let Some(Value::Object(caller)) = block.caller {
+                        meta_inner.insert("caller".into(), Value::Object(caller));
+                    }
                     let result = if is_error {
                         ToolResultValue::error_from_value(content)
                     } else {
@@ -3147,6 +3334,7 @@ impl ParserState {
                         .map(Cow::Borrowed),
                     input: block.get("input").cloned(),
                     content: block.get("content").cloned(),
+                    caller: block.get("caller").cloned(),
                 };
                 self.on_wire_block_start(index, wire_block, raw_str)
             }
@@ -3290,7 +3478,7 @@ impl ParserState {
             id: tool.id.clone(),
             name: tool.name.clone(),
             namespace: None,
-            native: None,
+            native: tool.native.clone(),
         };
         let raw_text = if tool.input.is_empty() {
             "{}"
@@ -3304,7 +3492,7 @@ impl ParserState {
                 namespace: None,
                 input,
                 provider_executed: tool.provider_executed.then_some(true),
-                native: None,
+                native: tool.native,
             }),
             Err(_) if tool.provider_executed => {
                 return Err(self.invalid_event(
