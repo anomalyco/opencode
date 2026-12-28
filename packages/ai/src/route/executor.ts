@@ -240,7 +240,14 @@ const withBodyTimeouts = (
 }
 
 /** The executor over `http`. */
-export const make = (http: HttpClient.HttpClient): Interface => {
+export const make = (client: HttpClient.HttpClient): Interface => {
+  // A request that already carries a `traceparent` (from headers or middleware) keeps it: the client's own trace
+  // propagation would otherwise replace it, and add a `b3` header, with its span's trace when the request is sent.
+  const http = HttpClient.transform(client, (effect, request) =>
+    Object.hasOwn(request.headers, "traceparent")
+      ? effect.pipe(Effect.provideService(HttpClient.TracerPropagationEnabled, false))
+      : effect,
+  )
   const executeOnce = (
     request: HttpClientRequest.HttpClientRequest,
     middleware: HttpMiddleware | undefined,
