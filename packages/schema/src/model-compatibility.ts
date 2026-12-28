@@ -25,6 +25,11 @@ export type CacheFormat = typeof CacheFormat.Type
 export const ToolUpdate = Schema.Literals(["add", "remove", "replace"]).annotate({ identifier: "Model.ToolUpdate" })
 export type ToolUpdate = typeof ToolUpdate.Type
 
+export const ToolChoice = Schema.Literals(["auto", "none", "required", "tool"]).annotate({
+  identifier: "Model.ToolChoice",
+})
+export type ToolChoice = typeof ToolChoice.Type
+
 export interface Compatibility extends Schema.Schema.Type<typeof Compatibility> {}
 export const Compatibility = Schema.Struct({
   /** OpenAI Chat: assistant-message field that carries reasoning. Unset uses the streamed field, else `reasoning_content`. */
@@ -53,6 +58,8 @@ export const Compatibility = Schema.Struct({
   supportsSystemUpdates: Schema.Boolean.pipe(optional),
   /** Mid-conversation tool changes the endpoint accepts in place without breaking the prompt cache. */
   supportsToolUpdates: Schema.Array(ToolUpdate).pipe(optional),
+  /** Tool choice modes the endpoint accepts. Unset keeps the protocol default. */
+  toolChoice: Schema.Array(ToolChoice).pipe(optional),
   /** System One: where the decision host reads media. Unset keeps the route default. */
   mediaInput: MediaInput.pipe(optional),
 }).annotate({ identifier: "Model.Compatibility" })
@@ -65,5 +72,6 @@ export const ProviderCompatibility = Schema.Struct(
     "supportsEffortUpdates",
     "supportsSystemUpdates",
     "supportsToolUpdates",
+    "toolChoice",
   ]),
 ).annotate({ identifier: "Provider.Compatibility" })

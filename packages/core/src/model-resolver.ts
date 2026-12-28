@@ -309,6 +309,7 @@ const CAPABILITY_KEYS = [
   "supportsEffortUpdates",
   "supportsSystemUpdates",
   "supportsToolUpdates",
+  "toolChoice",
   "supportsThinkingBlockBinding",
   "cacheFormat",
 ] as const
@@ -338,8 +339,14 @@ const capabilities = (base: LanguageModel["capabilities"], compatibility: Compat
     ...("streamUsage" in compatibility ? { streamUsage: compatibility.streamUsage } : {}),
     ...(Object.keys(reasoning).length > 0 ? { reasoning: { ...base?.reasoning, ...reasoning } } : {}),
     ...("supportsSystemUpdates" in compatibility ? { systemUpdates: compatibility.supportsSystemUpdates } : {}),
-    ...("supportsToolUpdates" in compatibility
-      ? { tools: { ...base?.tools, updates: compatibility.supportsToolUpdates } }
+    ...("supportsToolUpdates" in compatibility || "toolChoice" in compatibility
+      ? {
+          tools: {
+            ...base?.tools,
+            ...("supportsToolUpdates" in compatibility ? { updates: compatibility.supportsToolUpdates } : {}),
+            ...("toolChoice" in compatibility ? { choice: compatibility.toolChoice } : {}),
+          },
+        }
       : {}),
   }
 }

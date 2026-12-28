@@ -2699,6 +2699,7 @@ declare module "opencode:plugin" {
     supportsEffortUpdates?: boolean
     supportsSystemUpdates?: boolean
     supportsToolUpdates?: ModelToolUpdate[]
+    toolChoice?: ModelToolChoice[]
     mediaInput?: ModelMediaInput
   }
 
@@ -2781,6 +2782,8 @@ declare module "opencode:plugin" {
     id: string
     faster: boolean
   }
+
+  export type ModelToolChoice = "auto" | "none" | "required" | "tool"
 
   export type ModelToolUpdate = "add" | "remove" | "replace"
 

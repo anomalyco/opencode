@@ -168,6 +168,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Ge
 
 const OUTPUT_TOOL = "respond"
 const OUTPUT_TOOL_DESCRIPTION = "Return your answer by calling this tool."
+const OUTPUT_TOOL_INSTRUCTION = `Return your answer by calling the \`${OUTPUT_TOOL}\` tool.`
 
 const defaultMaxTokens = (
   model: ModelResolver.Resolved,
@@ -198,6 +199,16 @@ export const text = Effect.fn("Generate.text")(function* (
     readonly prepare?: (base: LLMRequest) => Effect.Effect<{ request: LLMRequest; options: StreamOptions }>
   },
 ) {
+  const choice = model.model.capabilities?.tools?.choice
+  // Only `respond` is declared, so `required` still forces it when named `tool` choice is unsupported.
+  const forcedChoice =
+    input.output === undefined
+      ? undefined
+      : choice === undefined || choice.includes("tool")
+        ? ({ type: "tool", name: OUTPUT_TOOL } as const)
+        : choice.includes("required")
+          ? ({ type: "required" } as const)
+          : undefined
   const base = ai.request({
     model: model.model,
     prompt: input.prompt,
@@ -216,27 +227,26 @@ export const text = Effect.fn("Generate.text")(function* (
               inputSchema: input.output,
             },
           ],
-    toolChoice: input.output === undefined ? undefined : { type: "tool", name: OUTPUT_TOOL },
+    toolChoice: forcedChoice,
   })
-  const prepared = input.prepare ? yield* input.prepare(base) : { request: base, options: {} }
+  const initial = input.output !== undefined && forcedChoice === undefined ? withAutoToolChoice(base) : base
+  const prepared = input.prepare ? yield* input.prepare(initial) : { request: initial, options: {} }
   const send = (request: LLMRequest) => llm.generate(request, prepared.options).pipe(ModelRetry.retryOneShot)
   const response = yield* send(prepared.request).pipe(
-    // Some providers reject named tool_choice (#45953). Offer just the output tool and ask for it explicitly.
+    // Some providers reject forced tool_choice (#45953). Offer just the output tool and ask for it explicitly.
     Effect.catchIf(
-      (error) => input.output !== undefined && isToolChoiceRejected(error),
-      () =>
-        send({
-          ...prepared.request,
-          toolChoice: { type: "auto" },
-          system: [
-            ...prepared.request.system,
-            SystemPart.make(`Return your answer by calling the \`${OUTPUT_TOOL}\` tool.`),
-          ],
-        }),
+      (error) => forcedChoice !== undefined && isToolChoiceRejected(error),
+      () => send(withAutoToolChoice(prepared.request)),
     ),
   )
   const call = Message.toolCalls(response.message).find((item) => item.name === OUTPUT_TOOL)
   return { text: Message.text(response.message), output: call?.input, usage: response.usage, finish: response.finish }
+})
+
+const withAutoToolChoice = (request: LLMRequest): LLMRequest => ({
+  ...request,
+  toolChoice: { type: "auto" },
+  system: [...request.system, SystemPart.make(OUTPUT_TOOL_INSTRUCTION)],
 })
 
 const isToolChoiceRejected = (error: AIError) => {
