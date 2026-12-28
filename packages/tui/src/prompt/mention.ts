@@ -105,8 +105,8 @@ export function promptMentionsToCells<T extends PromptInput.Prompt>(prompt: T, w
 
 /**
  * Finds skill mentions typed as plain `@skill-id` text instead of picked from the `@` popup. A token counts when it is
- * whitespace-delimited, names a known skill (ignoring trailing punctuation), and does not overlap an existing mention.
- * Ranges are in cells.
+ * whitespace-delimited, names a known skill (ignoring trailing punctuation), is outside fenced code blocks, and does not overlap an
+ * existing mention. Ranges are in cells.
  */
 export function typedSkillMentions(
   prompt: PromptInput.Prompt,
@@ -120,8 +120,30 @@ export function typedSkillMentions(
     ...(prompt.agents ?? []).map((agent) => agent.mention),
     ...(prompt.skills ?? []).map((skill) => skill.mention),
   ].flatMap((mention) => (mention ? [{ start: mention.start, end: mention.end }] : []))
+  // Fenced code blocks hold quoted material (logs, examples, transcripts), not invocations. Ranges are string offsets;
+  // an unclosed fence runs to the end of the text, as in Markdown.
+  const fenced: TextRange[] = []
+  let open: { start: number; fence: string } | undefined
+  let offset = 0
+  for (const line of prompt.text.split("\n")) {
+    const fence = line.match(/^ {0,3}(`{3,}|~{3,})/)?.[1]
+    if (fence && !open) open = { start: offset, fence }
+    else if (
+      fence &&
+      open &&
+      fence[0] === open.fence[0] &&
+      fence.length >= open.fence.length &&
+      line.trim() === fence
+    ) {
+      fenced.push({ start: open.start, end: offset + line.length })
+      open = undefined
+    }
+    offset += line.length + 1
+  }
+  if (open) fenced.push({ start: open.start, end: prompt.text.length })
   const result: Array<{ id: string; mention: PromptMention }> = []
   for (const match of prompt.text.matchAll(/(?<=^|\s)@(\S+)/g)) {
+    if (fenced.some((range) => match.index >= range.start && match.index < range.end)) continue
     // Prose punctuation after the name (`@triage,` or `use @triage.`) is not part of the ID unless a skill is named so.
     const token = match[1]!
     const id = known.has(token) ? token : token.replace(/[.,;:!?)\]}'"]+$/u, "")

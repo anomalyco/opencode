@@ -140,4 +140,12 @@ test("finds skills typed as @skill-id without the popup", () => {
   expect(typed("@triage @triage", picked)).toEqual([])
   const file = { files: [{ mention: { start: 0, end: 7, text: "@triage" } }] } as unknown as Partial<PromptInput.Prompt>
   expect(typed("@triage", file)).toEqual([])
+  expect(typed("explain, do not follow:\n```text\n@triage run\n```")).toEqual([])
+  expect(typed("~~~\n@triage\n~~~ \n```\n@audit")).toEqual([])
+  expect(typed("````md\n```\n@audit\n````\n@triage")).toEqual([
+    { id: "triage", mention: { start: 23, end: 30, text: "@triage" } },
+  ])
+  expect(typed("```\n@audit\n```\nuse @triage")).toEqual([
+    { id: "triage", mention: { start: 19, end: 26, text: "@triage" } },
+  ])
 })
