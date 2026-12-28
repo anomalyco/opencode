@@ -123,7 +123,7 @@ pub(crate) fn panel(p: &Pal) -> El {
 }
 
 pub(crate) fn panel_ready(p: &Pal) -> El {
-    let subscribe_label = t!("session.freeLimit.subscribe");
+    let subscribe_label = t!("rune.session.freeLimit.subscribe");
     let connect_label = t!("session.freeLimit.connect");
 
     let connect = row()
