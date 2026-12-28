@@ -292,6 +292,26 @@ describe("Patch", () => {
     expect(result.content).toBe("cafe\u0301\ntea\n")
   })
 
+  test("keeps the file's indentation on context lines matched by trimmed comparison", () => {
+    const original =
+      'def price(enabled):\n    value = 1\n    if enabled:\n        flag = "old"\n        value = 2\n    return value\n'
+    const update = (patch: string) =>
+      Patch.derive(
+        "sample.py",
+        parse(`*** Begin Patch\n*** Update File: sample.py\n${patch}\n*** End Patch`).flatMap((hunk) =>
+          hunk.type === "update" ? hunk.chunks : [],
+        ),
+        original,
+      ).content
+    expect(update("@@\n     value = 2")).toBe(original)
+    expect(update('@@\n-    flag = "old"\n+    flag = "new"\n     value = 2')).toBe(
+      original.replace('        flag = "old"', '    flag = "new"'),
+    )
+    expect(update("@@\n-        value = 2\n+    value = 2")).toBe(
+      original.replace("        value = 2", "    value = 2"),
+    )
+  })
+
   test("matches Unicode minus signs and spaces", () => {
     expect(
       Patch.derive("minus.txt", [{ oldLines: ["value - 1"], newLines: ["value - 2"] }], "value − 1\n").content,

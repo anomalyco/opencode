@@ -337,7 +337,26 @@ function computeReplacements(lines: ReadonlyArray<string>, path: string, chunks:
       throw new Error(`Failed to find ${expected} in ${path}`)
     }
     if (found === -1) throw new Error(`Failed to find expected lines in ${path}:\n${chunk.oldLines.join("\n")}`)
-    replacements.push([found, oldLines.length, newLines])
+    // A relaxed match can differ from the file in whitespace or punctuation, so keep the file's own text for lines
+    // the chunk leaves unchanged (the longest common subsequence of old and new lines) instead of the patch's spelling.
+    const common = oldLines.map(() => newLines.map(() => 0))
+    const length = (i: number, j: number) => (i < oldLines.length && j < newLines.length ? common[i]![j]! : 0)
+    for (let i = oldLines.length - 1; i >= 0; i--) {
+      for (let j = newLines.length - 1; j >= 0; j--) {
+        common[i]![j] =
+          oldLines[i] === newLines[j] ? length(i + 1, j + 1) + 1 : Math.max(length(i + 1, j), length(i, j + 1))
+      }
+    }
+    const insert = [...newLines]
+    for (let i = 0, j = 0; i < oldLines.length && j < newLines.length; ) {
+      if (oldLines[i] === newLines[j]) {
+        insert[j] = lines[found + i]!
+        i++
+        j++
+      } else if (length(i + 1, j) >= length(i, j + 1)) i++
+      else j++
+    }
+    replacements.push([found, oldLines.length, insert])
     lineIndex = found + oldLines.length
   }
   return replacements.sort((left, right) => left[0] - right[0])
