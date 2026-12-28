@@ -335,8 +335,10 @@ const info = (format: string | undefined, size: string | undefined): Media.Info 
   return match ? { format, width: Number(match[1]), height: Number(match[2]) } : { format }
 }
 
+const imageMime = (format: string) => (format === "svg" ? "image/svg+xml" : `image/${format}`)
+
 const eventImage = (frame: string, label: string, data: string, format: string, size: string | undefined) =>
-  MediaInput.decodedAsset((message, cause) => route.frameError(message, frame, cause), label, data, `image/${format}`, {
+  MediaInput.decodedAsset((message, cause) => route.frameError(message, frame, cause), label, data, imageMime(format), {
     info: info(format, size),
   })
 
@@ -376,7 +378,7 @@ const onDocument = Effect.fnUntraced(function* (frame: Exclude<Frame, string>) {
   )
   // Compatible hosts may omit `output_format` and ignore the requested one, so the bytes decide unreported types.
   const format = decoded.output_format
-  const mediaType = format === undefined ? undefined : `image/${format}`
+  const mediaType = format === undefined ? undefined : imageMime(format)
   const images = yield* Effect.forEach(decoded.data, (item, index) =>
     MediaInput.imageOutput(invalid, `${route.name} result ${index}`, item, mediaType, {
       info: info(format, decoded.size),

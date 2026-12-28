@@ -782,11 +782,16 @@ impl ProviderAdapter for OpenAiAdapter {
             .get("output_format")
             .and_then(Value::as_str)
             .unwrap_or("png");
+        let mime = if fmt == "svg" {
+            "image/svg+xml".to_owned()
+        } else {
+            format!("image/{fmt}")
+        };
         Ok(Some(ToolResultValue::Content {
             value: vec![ToolResultContentPart::File {
-                uri: Some(format!("data:image/{fmt};base64,{b64}")),
+                uri: Some(format!("data:{mime};base64,{b64}")),
                 data: None,
-                mime: format!("image/{fmt}"),
+                mime,
                 filename: None,
             }],
         }))
@@ -939,19 +944,15 @@ fn validate_openai_image_tool(native: &Map<String, Value>) -> Result<Value> {
     let mut out = Map::new();
     out.insert("type".into(), Value::String("image_generation".into()));
 
-    let enum_fields: &[(&str, &[&str])] = &[
-        ("action", &["auto", "generate", "edit"]),
-        ("background", &["auto", "opaque", "transparent"]),
-        ("input_fidelity", &["low", "high"]),
-        ("output_format", &["png", "jpeg", "webp"]),
-        ("quality", &["auto", "low", "medium", "high"]),
-    ];
-    for &(field, allowed) in enum_fields {
+    for field in [
+        "action",
+        "background",
+        "input_fidelity",
+        "output_format",
+        "quality",
+    ] {
         if let Some(v) = native.get(field) {
-            let s = v
-                .as_str()
-                .filter(|s| allowed.contains(s))
-                .ok_or_else(invalid)?;
+            let s = v.as_str().ok_or_else(invalid)?;
             out.insert(field.into(), Value::String(s.to_owned()));
         }
     }
@@ -980,9 +981,161 @@ fn validate_openai_image_tool(native: &Map<String, Value>) -> Result<Value> {
     Ok(Value::Object(out))
 }
 
-fn native_openai_tool<'a>(tool: &'a ToolDefinition, kind: &str) -> Option<&'a Map<String, Value>> {
-    let openai = tool.native.as_ref()?.get("openai")?.as_object()?;
-    (openai.get("type").and_then(Value::as_str) == Some(kind)).then_some(openai)
+fn string_array(value: &Value) -> Option<Value> {
+    let items = value.as_array()?;
+    items.iter().all(Value::is_string).then(|| value.clone())
+}
+
+fn validate_openai_web_search_tool(native: &Map<String, Value>) -> Result<Value> {
+    let invalid =
+        || AiError::invalid_request("OpenAI Responses web_search tool options are invalid");
+    let mut out = Map::new();
+    out.insert("type".into(), Value::String("web_search".into()));
+    if let Some(v) = native.get("external_web_access") {
+        out.insert(
+            "external_web_access".into(),
+            Value::Bool(v.as_bool().ok_or_else(invalid)?),
+        );
+    }
+    if let Some(v) = native.get("filters") {
+        let obj = v.as_object().ok_or_else(invalid)?;
+        let mut filters = Map::new();
+        if let Some(domains) = obj.get("allowed_domains") {
+            filters.insert(
+                "allowed_domains".into(),
+                string_array(domains).ok_or_else(invalid)?,
+            );
+        }
+        out.insert("filters".into(), Value::Object(filters));
+    }
+    if let Some(v) = native.get("search_content_types") {
+        out.insert(
+            "search_content_types".into(),
+            string_array(v).ok_or_else(invalid)?,
+        );
+    }
+    if let Some(v) = native.get("search_context_size") {
+        out.insert(
+            "search_context_size".into(),
+            Value::String(v.as_str().ok_or_else(invalid)?.to_owned()),
+        );
+    }
+    if let Some(v) = native.get("user_location") {
+        let obj = v.as_object().ok_or_else(invalid)?;
+        if obj.get("type").and_then(Value::as_str) != Some("approximate") {
+            return Err(invalid());
+        }
+        let mut loc = Map::new();
+        loc.insert("type".into(), Value::String("approximate".into()));
+        for field in ["city", "country", "region", "timezone"] {
+            if let Some(val) = obj.get(field) {
+                loc.insert(
+                    field.into(),
+                    Value::String(val.as_str().ok_or_else(invalid)?.to_owned()),
+                );
+            }
+        }
+        out.insert("user_location".into(), Value::Object(loc));
+    }
+    Ok(Value::Object(out))
+}
+
+fn validate_openai_file_search_tool(native: &Map<String, Value>) -> Result<Value> {
+    let invalid =
+        || AiError::invalid_request("OpenAI Responses file_search tool options are invalid");
+    let mut out = Map::new();
+    out.insert("type".into(), Value::String("file_search".into()));
+    let ids = native
+        .get("vector_store_ids")
+        .and_then(string_array)
+        .ok_or_else(invalid)?;
+    out.insert("vector_store_ids".into(), ids);
+    if let Some(v) = native.get("max_num_results") {
+        let n = v
+            .as_u64()
+            .filter(|n| (1..=50).contains(n))
+            .ok_or_else(invalid)?;
+        out.insert("max_num_results".into(), Value::Number(n.into()));
+    }
+    if let Some(v) = native.get("filters") {
+        if !v.is_object() {
+            return Err(invalid());
+        }
+        out.insert("filters".into(), v.clone());
+    }
+    if let Some(v) = native.get("ranking_options") {
+        let obj = v.as_object().ok_or_else(invalid)?;
+        let mut ranking = Map::new();
+        if let Some(ranker) = obj.get("ranker") {
+            ranking.insert(
+                "ranker".into(),
+                Value::String(ranker.as_str().ok_or_else(invalid)?.to_owned()),
+            );
+        }
+        if let Some(threshold) = obj.get("score_threshold") {
+            threshold
+                .as_f64()
+                .filter(|t| (0.0..=1.0).contains(t))
+                .ok_or_else(invalid)?;
+            ranking.insert("score_threshold".into(), threshold.clone());
+        }
+        if let Some(hybrid) = obj.get("hybrid_search") {
+            let h = hybrid.as_object().ok_or_else(invalid)?;
+            let emb = h
+                .get("embedding_weight")
+                .filter(|w| w.as_f64().is_some_and(f64::is_finite))
+                .ok_or_else(invalid)?;
+            let txt = h
+                .get("text_weight")
+                .filter(|w| w.as_f64().is_some_and(f64::is_finite))
+                .ok_or_else(invalid)?;
+            ranking.insert(
+                "hybrid_search".into(),
+                json!({ "embedding_weight": emb, "text_weight": txt }),
+            );
+        }
+        out.insert("ranking_options".into(), Value::Object(ranking));
+    }
+    Ok(Value::Object(out))
+}
+
+fn validate_openai_code_interpreter_tool(native: &Map<String, Value>) -> Result<Value> {
+    let invalid =
+        || AiError::invalid_request("OpenAI Responses code_interpreter tool options are invalid");
+    let container = match native.get("container").ok_or_else(invalid)? {
+        Value::String(id) => Value::String(id.clone()),
+        Value::Object(obj) if obj.get("type").and_then(Value::as_str) == Some("auto") => {
+            let mut c = Map::new();
+            c.insert("type".into(), Value::String("auto".into()));
+            if let Some(ids) = obj.get("file_ids") {
+                c.insert("file_ids".into(), string_array(ids).ok_or_else(invalid)?);
+            }
+            if let Some(limit) = obj.get("memory_limit") {
+                c.insert(
+                    "memory_limit".into(),
+                    Value::String(limit.as_str().ok_or_else(invalid)?.to_owned()),
+                );
+            }
+            Value::Object(c)
+        }
+        _ => return Err(invalid()),
+    };
+    Ok(json!({ "type": "code_interpreter", "container": container }))
+}
+
+fn hosted_tool_choice_type(tool: &ToolDefinition) -> Option<&str> {
+    let ty = tool
+        .native
+        .as_ref()?
+        .get("openai")?
+        .as_object()?
+        .get("type")?
+        .as_str()?;
+    matches!(
+        ty,
+        "image_generation" | "web_search" | "file_search" | "code_interpreter"
+    )
+    .then_some(ty)
 }
 
 fn validate_openai_video_read_tool(native: &Map<String, Value>) -> Result<Value> {
@@ -1000,13 +1153,26 @@ pub(crate) fn lower_openai_tool_entry(
 ) -> Result<Value> {
     match entry {
         ToolEntry::Tool(def) => {
-            if let Some(video) = native_openai_tool(def, "video_read") {
-                return validate_openai_video_read_tool(video);
+            if let Some(openai) = def
+                .native
+                .as_ref()
+                .and_then(|n| n.get("openai"))
+                .and_then(Value::as_object)
+            {
+                match openai.get("type").and_then(Value::as_str) {
+                    Some("video_read") => return validate_openai_video_read_tool(openai),
+                    Some("image_generation") => return validate_openai_image_tool(openai),
+                    Some("web_search") => return validate_openai_web_search_tool(openai),
+                    Some("file_search") => return validate_openai_file_search_tool(openai),
+                    Some("code_interpreter") => {
+                        return validate_openai_code_interpreter_tool(openai);
+                    }
+                    _ => {}
+                }
             }
-            if let Some(img) = native_openai_tool(def, "image_generation") {
-                return validate_openai_image_tool(img);
-            }
-            if let Some(spec) = custom.get(&def.name) {
+            if def.native.is_none()
+                && let Some(spec) = custom.get(&def.name)
+            {
                 return Ok(lower_custom_tool(def, spec));
             }
             lower_function_tool(NAME, def)
@@ -1039,21 +1205,13 @@ fn lower_tool_choice_openai(
         ToolChoice::Auto { .. } => Value::String("auto".into()),
         ToolChoice::None => Value::String("none".into()),
         ToolChoice::Required { .. } => Value::String("required".into()),
-        ToolChoice::Tool { name, .. } => {
-            let is_image = tools.iter().any(|entry| {
-                matches!(
-                    entry,
-                    ToolEntry::Tool(def)
-                        if def.name == *name
-                            && native_openai_tool(def, "image_generation").is_some()
-                )
-            });
-            if is_image {
-                json!({ "type": "image_generation" })
-            } else {
-                named_tool(name, custom)
-            }
-        }
+        ToolChoice::Tool { name, .. } => tools
+            .iter()
+            .find_map(|entry| match entry {
+                ToolEntry::Tool(def) if def.name == *name => hosted_tool_choice_type(def),
+                _ => None,
+            })
+            .map_or_else(|| named_tool(name, custom), |ty| json!({ "type": ty })),
     }
 }
 
