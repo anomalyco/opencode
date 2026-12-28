@@ -89,10 +89,18 @@ function DialogConnectedModels(props: {
   const isFavorite = (value: { providerID: string; modelID: string } | undefined) =>
     value !== undefined &&
     local.model.favorite().some((item) => item.providerID === value.providerID && item.modelID === value.modelID)
-  // Under new designs the detail row shows the price, so the trailing slot only marks favorites.
+  // The connected picker has no detail row, so keep the Free badge in the trailing slot alongside favorites.
   const trailing = (model: ModelInfo, favorite: boolean) => {
-    if (newDesigns()) return favorite ? <FavoriteMarker /> : undefined
-    return isFreeModel(model) ? "Free" : undefined
+    const free = isFreeModel(model)
+    if (!newDesigns()) return free ? "Free" : undefined
+    if (free && favorite)
+      return (
+        <>
+          Free <FavoriteMarker />
+        </>
+      )
+    if (favorite) return <FavoriteMarker />
+    return free ? "Free" : undefined
   }
   // OpenCode's own free models get their own group at the end of the list instead of joining "OpenCode".
   const freeGroup = (model: ModelInfo) =>
@@ -148,8 +156,8 @@ function DialogConnectedModels(props: {
             description: newDesigns() ? undefined : favorite ? "(Favorite)" : undefined,
             category: connected() ? (freeGroup(model) ? "Free" : (provider?.name ?? model.providerID)) : undefined,
             footer: trailing(model, favorite),
-            // Search results name the provider inline. The trailing slot keeps the favorite marker instead of
-            // falling back to the provider name.
+            // Search results name the provider inline. The trailing slot keeps the Free badge and favorite marker
+            // instead of falling back to the provider name.
             searchDescription: newDesigns() ? (provider?.name ?? model.providerID) : undefined,
             searchFooter: newDesigns() ? (trailing(model, favorite) ?? "") : undefined,
             free: isFreeModel(model),
