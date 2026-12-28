@@ -343,7 +343,7 @@ test("signed-out home shows free-tier cues and /usage opens connect on enter", a
   await setup.waitForFrame(
     (frame) =>
       frame.includes("Big Pickle OpenCode · Free") &&
-      frame.includes("● Tip Run /connect to add a provider and start coding"),
+      frame.includes("Run /connect to add a provider and start coding") && !frame.includes("● Tip"),
   )
 
   // Clicking the model segment opens the model picker.
