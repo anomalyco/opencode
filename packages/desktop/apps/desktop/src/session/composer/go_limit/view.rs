@@ -168,7 +168,7 @@ pub(crate) fn tray(s: &App, p: &Pal, session_id: &str) -> Option<El> {
                 }
             }
             None => {
-                action_els.push(link_btn("session-go-limit-extra-usage".to_owned(), t!("session.goLimit.extraUsage").to_owned(), current.link.clone(), true));
+                action_els.push(link_btn("session-go-limit-extra-usage".to_owned(), t!("session.goAction.extraUsage").to_owned(), current.link.clone(), true));
             }
         }
         if has_free {
