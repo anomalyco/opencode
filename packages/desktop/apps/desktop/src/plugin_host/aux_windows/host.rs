@@ -434,6 +434,7 @@ pub(super) struct SpawnParams {
     pub theme: String,
     pub scheme: crate::settings::Scheme,
     pub reduced_motion: bool,
+    pub font_smoothing: rune::FontSmoothing,
     pub generation: u64,
 }
 
@@ -509,6 +510,7 @@ pub(super) fn spawn_os_window(params: SpawnParams) -> (WindowHandle, AppHandle<A
         theme,
         scheme,
         reduced_motion,
+        font_smoothing,
         generation,
     } = params;
     let initial_title: &'static str = if title.is_empty() {
@@ -529,6 +531,7 @@ pub(super) fn spawn_os_window(params: SpawnParams) -> (WindowHandle, AppHandle<A
     let mut rune_app = rune::App::new(app_spec)
         .gpu_backend(rune::GpuBackend::Metal)
         .color_scheme(scheme.color_scheme())
+        .font_smoothing(font_smoothing)
         .cpu_first(crate::appearance::launch_cpu_first())
         .release_gpu_when_minimized(std::time::Duration::from_secs(30))
         .init(move || {

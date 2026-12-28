@@ -478,6 +478,7 @@ mod native {
                 theme: app.settings.theme.clone(),
                 scheme: app.settings.scheme,
                 reduced_motion: *app.appearance_state.reduced_motion,
+                font_smoothing: crate::text_rendering::effective_mode(app),
                 generation,
             });
             if let Some(entry) = entry_mut(app, &key) {
@@ -529,6 +530,8 @@ mod native {
             (mkey, title, entry.phase.is_focused(), w, h, entry.last_render_stamp, entry.app_handle.clone())
         };
         let p = *pal(effective_dark(app));
+        let font_smoothing = crate::text_rendering::effective_mode(app);
+        let (font_sans, font_mono) = crate::settings::families(&app.settings);
         let surface_key = format!("window:{id}");
         let plugins = rune::Tracked::untracked(&app.plugins);
         let reads = plugins.list[i].half.reads.borrow().get(&surface_key).cloned().unwrap_or_default();
@@ -536,6 +539,7 @@ mod native {
         (
             plugins.list[i].half.surface_version(plugins.list[i].script()),
             p.theme, p.generation, p.dark, app.settings.scheme, *app.appearance_state.reduced_motion,
+            font_smoothing, &font_sans, &font_mono,
             surfaces::stamp_surface_deps(app, plugins, &reads),
             &title, focused, width.to_bits(), height.to_bits(),
         )
@@ -580,6 +584,8 @@ mod native {
                 aux.settings.scheme = scheme;
                 *aux.appearance_state.reduced_motion = reduced_motion;
                 tx.set_color_scheme(scheme.color_scheme());
+                tx.set_font_smoothing(font_smoothing);
+                tx.set_font_families(font_sans, font_mono);
                 if let Some(cfg) = aux.kernel.slots.try_get_mut(&AUX_HOST).and_then(|s| s.config.as_mut()) {
                     cfg.generation = generation;
                 }

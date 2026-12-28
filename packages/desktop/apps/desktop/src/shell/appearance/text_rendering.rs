@@ -113,6 +113,13 @@ pub(super) fn poll_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
     changed
 }
 
+/// The mode a window draws with right now: a forced `--font-smoothing` launch override, else the
+/// window's resolved Text rendering setting. Auxiliary windows use this so their text matches
+/// their owning window.
+pub(crate) fn effective_mode(app: &crate::App) -> FontSmoothing {
+    measured().map_or_else(|| app.appearance_state.text_rendering.mode(), |(mode, _)| mode)
+}
+
 /// `--font-smoothing <mode>`, for the launch bench only: the run draws with that mode whatever
 /// Text rendering says, including `original`, the CPU outline rasteriser Windows drew with before
 /// DirectWrite (`FontSmoothing::Off`), which the picker doesn't offer.
