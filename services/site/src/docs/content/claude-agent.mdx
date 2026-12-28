@@ -20,12 +20,23 @@ as `claude-agent/opus#high`.
 /models
 ```
 
-You can also connect from the CLI with `auth login claude-agent`.
+To connect from the CLI, run these commands and look for models starting with `claude-agent/` in the output.
 
-OpenCode finds `claude` on your `PATH`. To use another copy, set `OPENCODE_CLAUDE_PATH` on the server.
+```bash
+opencode auth login claude-agent
+opencode models
+```
+
+If the CLI reports a connection but lists no Claude Agent models, check that the OpenCode server can find `claude`.
+The background service may have started before you added Claude Code to your `PATH`.
+
+To point the background service at a specific executable, replace the example path below with the full path to `claude`.
+Changing the setting stops the service, so start it again before checking the model list.
 
 ```bash
 opencode service set env OPENCODE_CLAUDE_PATH /opt/claude/bin/claude
+opencode service start
+opencode models
 ```
 
 ## How it works
