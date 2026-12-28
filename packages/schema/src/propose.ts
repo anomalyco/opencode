@@ -48,14 +48,6 @@ export const FieldHint = Schema.Struct({
 }).annotate({ identifier: "Propose.FieldHint" })
 export interface FieldHint extends Schema.Schema.Type<typeof FieldHint> {}
 
-export const AllowRule = Schema.Struct({
-  action: Schema.String,
-  resources: Schema.Array(Schema.String)
-    .annotate({ description: 'Resource patterns, ["*"] by default' })
-    .pipe(optional),
-}).annotate({ identifier: "Propose.AllowRule" })
-export interface AllowRule extends Schema.Schema.Type<typeof AllowRule> {}
-
 export const Input = Schema.Struct({
   title: Schema.String.annotate({ description: "What the user approves, in a few words" }),
   data: Schema.Record(Schema.String, Value).annotate({
@@ -67,9 +59,6 @@ export const Input = Schema.Struct({
       description:
         'What the user may change; the rest is read-only. A data key makes that value editable, a list of rows by its key makes its rows removable, and "list.column" makes that column\'s cells editable',
     })
-    .pipe(optional),
-  allow: Schema.Array(AllowRule)
-    .annotate({ description: "Permission rules the approved work needs, shown to the user" })
     .pipe(optional),
 })
 export interface Input extends Schema.Schema.Type<typeof Input> {}

@@ -22,7 +22,22 @@ import {
   Error as ToolError,
   isIdempotent,
 } from "@opencode/schema/tool"
-import { Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Option, Ref, Schema, Scope, Semaphore } from "effect"
+import {
+  Cause,
+  Clock,
+  Context,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Option,
+  Ref,
+  Result as EffectResult,
+  Schema,
+  Scope,
+  Semaphore,
+} from "effect"
 import type { SessionSchema } from "../session/schema.js"
 import { toSessionError } from "../session/to-session-error.js"
 import { definition, normalizedName } from "../tool/runtime.js"
@@ -30,6 +45,8 @@ import { Environment } from "../environment/index.js"
 import { FileAccess } from "../file-access.js"
 import { FileMutation } from "../file-mutation.js"
 import { FileWrite } from "../file-write.js"
+import type { Flag } from "../flag.js"
+import { Form } from "../form.js"
 import { Location } from "../location.js"
 import { Permission } from "../permission.js"
 import { PositiveInt } from "../schema.js"
@@ -43,6 +60,8 @@ import { CodeModeFetch } from "./fetch.js"
 import { CodeModeJobRun } from "./job-run.js"
 import { ServerHandoff } from "./handoff-signal.js"
 import { CodeModeInputBlocks } from "./input-blocks.js"
+import { CodeModePropose } from "./propose.js"
+import { ProposeMacro } from "./propose-macro.js"
 import type { Database } from "../database/database.js"
 import { CodeModeRepl } from "./repl.js"
 import { CodeModeSh } from "./sh.js"
@@ -91,18 +110,40 @@ type Tools = {
 /**
  * Runs a durable tool's phases through the registry, which applies the same input handling, permission state and
  * plugin hooks as a direct call: `start` begins the work and returns its JSON data, `wait` settles it, and
- * `cancel` stops it on a real abort.
+ * `cancel` stops it on a real abort. `grants` are the permission rules an approved propose block gives this one call.
  */
 export type Durable = {
-  readonly start: (name: string, tool: Info, input: unknown, context: ToolContext) => Effect.Effect<Schema.Json, Error>
-  readonly wait: (name: string, tool: Info, data: Schema.Json, context: ToolContext) => Effect.Effect<Result, Error>
+  readonly start: (
+    name: string,
+    tool: Info,
+    input: unknown,
+    context: ToolContext,
+    grants?: Permission.Ruleset,
+  ) => Effect.Effect<Schema.Json, Error>
+  readonly wait: (
+    name: string,
+    tool: Info,
+    data: Schema.Json,
+    context: ToolContext,
+    grants?: Permission.Ruleset,
+  ) => Effect.Effect<Result, Error>
   readonly cancel: (name: string, tool: Info, data: Schema.Json, context: ToolContext) => Effect.Effect<void, unknown>
 }
 
 // What a runtime needs from a durable tool call; each phase gets the call's context from the execute call.
 type DurablePhases = {
-  readonly start: (name: string, tool: Info, input: unknown, key: string) => Effect.Effect<Schema.Json, unknown>
-  readonly wait: (name: string, tool: Info, data: Schema.Json, key: string) => Effect.Effect<unknown, unknown>
+  readonly start: (
+    name: string,
+    tool: Info,
+    input: unknown,
+    call: Tool.ToolContext,
+  ) => Effect.Effect<Schema.Json, unknown>
+  readonly wait: (
+    name: string,
+    tool: Info,
+    data: Schema.Json,
+    call: Tool.ToolContext,
+  ) => Effect.Effect<unknown, unknown>
   readonly cancel: (name: string, tool: Info, data: Schema.Json) => Effect.Effect<void, unknown>
 }
 
@@ -161,14 +202,28 @@ type Prepared =
   | { readonly ok: true; readonly script: CodeMode.Script; readonly inputs: Record<string, string> | undefined }
   | { readonly ok: false; readonly error: CodeMode.Diagnostic }
 
-/** The program `code` runs, its input blocks taken out and the rest compiled, or why it can't start. */
-export function prepare(code: string): Prepared {
-  return prepareSource(CodeModeInputBlocks.parse(code))
+/**
+ * The program `code` runs, its input blocks taken out and the rest compiled, or why it can't start. `propose` offers
+ * `propose(spec, block)`; without it, a call to it is an error.
+ */
+export function prepare(code: string, options: { readonly propose: boolean } = { propose: false }): Prepared {
+  const blocks = CodeModeInputBlocks.parse(code)
+  if (!blocks.ok) return blocks
+  const expanded = expand(blocks, options.propose)
+  if (EffectResult.isFailure(expanded)) return { ok: false, error: expanded.failure }
+  return prepareSource(blocks, expanded.success)
 }
 
-function prepareSource(blocks: CodeModeInputBlocks.Parsed): Prepared {
-  if (!blocks.ok) return blocks
-  const compiled = CodeMode.compile(blocks.code)
+type Blocks = Extract<CodeModeInputBlocks.Parsed, { ok: true }>
+
+const expand = (blocks: Blocks, enabled: boolean) =>
+  ProposeMacro.expand(blocks.code, { enabled }).pipe(
+    EffectResult.map((expanded) => expanded.code),
+    EffectResult.mapError((error) => CodeModeInputBlocks.explain(blocks, error)),
+  )
+
+function prepareSource(blocks: Blocks, code: string): Prepared {
+  const compiled = CodeMode.compile(code)
   if (!compiled.ok) return { ok: false, error: CodeModeInputBlocks.explain(blocks, compiled.error) }
   return { ok: true, script: compiled.value, inputs: blocks.inputs }
 }
@@ -206,6 +261,8 @@ export type Inventory = {
 const runExtensions = (mode: Mode) => [
   CodeModeFetch.extension,
   CodeModeSh.extension,
+  // Whatever the flag, since a saved run needs the globals it started with.
+  CodeModePropose.extension,
   ...(mode.full ? [CodeModeBun.extension] : []),
   ...(mode.agents ? [CodeModeAgents.extension] : []),
 ]
@@ -371,8 +428,9 @@ const RunState = Schema.Struct({
   // Each unsettled call's before-hook outcome by its key, so an idempotent call run again on resume fires the hook once.
   before: Schema.Record(Schema.String, Schema.Struct({ callID: CallID, tool: Schema.String, input: Schema.Json })),
   diffs: CodeModeDiffs.State,
-  // The permission rules an approved proposal gave this run. Optional, so a cancel still decodes older states.
-  grants: Schema.optionalKey(Permission.Ruleset),
+  // What the user approved in this run and the proposal cards still open. Optional, so a cancel still decodes older states.
+  approvals: Schema.optionalKey(Schema.Record(Schema.String, CodeModePropose.Approval)),
+  cards: Schema.optionalKey(Schema.Array(Form.ID)),
 })
 type RunState = typeof RunState.Type
 const decodeRunState = Schema.decodeUnknownOption(RunState)
@@ -394,7 +452,7 @@ type RunData = typeof RunData.Type
  * the old saved data to the new cancel (when the old `RunState` still decodes), so cancel must accept the previous
  * shape; its errors are ignored, so the work could be left running.
  */
-const RUN_STATE_FORMAT = "run-state/2"
+const RUN_STATE_FORMAT = "run-state/3"
 
 const lost = (runID: string) =>
   new ToolError({
@@ -407,17 +465,23 @@ type Resumable = {
   readonly state: RunState
 }
 
-/** Stops the inner durable work a saved run still had in flight. */
+/** Stops the inner durable work a saved run still had in flight and removes its open proposal cards. */
 const cancelWork = (input: {
   readonly state: RunState
   readonly context: ToolContext
   readonly tools: ReadonlyMap<string, Info>
   readonly durable: Durable | undefined
+  readonly forms: Form.Interface | undefined
 }): Effect.Effect<void> => {
+  const forms = input.forms
+  const cards =
+    forms === undefined
+      ? Effect.void
+      : Effect.forEach(input.state.cards ?? [], (id) => forms.cancel(id).pipe(Effect.ignore), { discard: true })
   const durable = input.durable
-  if (durable === undefined) return Effect.void
+  if (durable === undefined) return cards
   const phases = nestedPhases(durable, { ...input.context, codemode: true })
-  return Effect.forEach(
+  const work = Effect.forEach(
     Object.values(input.state.durable),
     (call) => {
       const tool = input.tools.get(call.name)
@@ -426,6 +490,7 @@ const cancelWork = (input: {
     },
     { discard: true },
   )
+  return Effect.andThen(cards, work)
 }
 
 /**
@@ -486,6 +551,8 @@ export const discard = (input: {
   readonly tools?: ReadonlyMap<string, Info>
   /** The registry's runner for durable tools, which cancels the saved calls. */
   readonly durable?: Durable
+  /** Where the run's proposal cards are, so none stays open without it. */
+  readonly forms?: Form.Interface
   /** Scoped REPL service when discarding a REPL run. */
   readonly repl?: CodeModeRepl.Interface
 }): Effect.Effect<void> =>
@@ -523,6 +590,7 @@ export const discard = (input: {
         context: input.context,
         tools: input.tools,
         durable: input.durable,
+        forms: input.forms,
       }).pipe(Effect.ignoreCause)
     yield* store.remove(input.runID)
   })
@@ -666,12 +734,50 @@ const nestedCall = <A>(parentID: CallID, effect: Effect.Effect<A, Error>) =>
     ),
   )
 
+type Declined = Permission.DeclinedError | Permission.CancelledError
+type Stop = (defect: Declined) => Effect.Effect<never>
+
+const isDeclined = (value: unknown): value is Declined =>
+  value instanceof Permission.DeclinedError || value instanceof Permission.CancelledError
+
+// Hands a permission the user declined to `stop`, which ends the whole execute call: Code Mode would turn the defect into
+// an error the program can catch and go on from. A Promise plugin may rethrow it wrapped in a Tool.Error.
+const stopping = <A, E, R>(effect: Effect.Effect<A, E, R>, stop: Stop) =>
+  Effect.catchCause(effect, (cause) => {
+    const declined = cause.reasons
+      .map((reason) => {
+        if (Cause.isDieReason(reason)) return reason.defect
+        return Cause.isFailReason(reason) && reason.error instanceof ToolError ? reason.error.error : undefined
+      })
+      .find(isDeclined)
+    return declined === undefined ? Effect.failCause(cause) : stop(declined)
+  })
+
+// `Bun` asks through the file services too, which hold a Permission service of their own.
+const stoppingServices = (services: Context.Context<Services>, stop: Stop) => {
+  const access = Context.get(services, FileAccess.Service)
+  const write = Context.get(services, FileWrite.Service)
+  return services.pipe(
+    Context.add(FileAccess.Service, {
+      ...access,
+      authorizeExternal: (...args) => stopping(access.authorizeExternal(...args), stop),
+      authorizeRead: (...args) => stopping(access.authorizeRead(...args), stop),
+    }),
+    Context.add(FileWrite.Service, {
+      ...write,
+      target: (...args) => stopping(write.target(...args), stop),
+      authorize: (...args) => stopping(write.authorize(...args), stop),
+      write: (...args) => stopping(write.write(...args), stop),
+    }),
+  )
+}
+
 // A durable tool's phases as nested calls of the execute call `context` runs under (already marked `codemode`).
 const nestedPhases = (durable: Durable, context: ToolContext) => ({
-  start: (name: string, tool: Info, input: unknown) =>
-    nestedCall(context.id, durable.start(name, tool, input, context)),
-  wait: (name: string, tool: Info, data: Schema.Json) =>
-    nestedCall(context.id, durable.wait(name, tool, data, context)),
+  start: (name: string, tool: Info, input: unknown, grants?: Permission.Ruleset) =>
+    nestedCall(context.id, durable.start(name, tool, input, context, grants)),
+  wait: (name: string, tool: Info, data: Schema.Json, grants?: Permission.Ruleset) =>
+    nestedCall(context.id, durable.wait(name, tool, data, context, grants)),
   cancel: (name: string, tool: Info, data: Schema.Json) =>
     durable.cancel(name, tool, data, context).pipe(Effect.provideService(Parent, context.id)),
 })
@@ -696,6 +802,8 @@ export const create = (options: {
   readonly durable?: Durable
   /** The process's handoff signal: while a handoff is in flight, no new full script starts. */
   readonly handoff?: ServerHandoff.Interface
+  /** What `propose(spec, block)` shows its card through; without it, a script can't propose. */
+  readonly propose?: { readonly forms: Form.Interface; readonly flags: Flag.Interface }
   /** Database for persisting session REPL state when `mode.repl` is enabled. */
   readonly db?: Database.Interface["db"]
   /** Scoped REPL service when `mode.repl` is enabled. */
@@ -714,7 +822,13 @@ export const create = (options: {
   // Stops the inner durable work a saved run still had in flight, as its own abort would: through the registry runner,
   // so the tool's cancel runs with the call's ID and span. A failure is dropped, since the run is gone either way.
   const cancelSaved = (state: RunState, context: ToolContext) =>
-    cancelWork({ state, context, tools: cancelTools, durable: options.durable })
+    cancelWork({
+      state,
+      context,
+      tools: cancelTools,
+      durable: options.durable,
+      forms: options.propose?.forms,
+    })
 
   // Runs a program, or a saved one resumed with its rows, in a fiber of its own that outlives the call that started it.
   const launch = <E>(
@@ -742,6 +856,27 @@ export const create = (options: {
       // Durable calls whose wait settled, until the program takes the result. A suspend drops it, and the resumed
       // run waits again, so a result is recorded only then.
       const settledCalls = new Map<string, { name: string; input: unknown; index: number; result: Result }>()
+      const approvals = CodeModePropose.makeApprovals(restored?.approvals)
+      const cards = new Set(restored?.cards)
+      // Settles the whole call when the user declines something, past any `catch` in the program.
+      const stopped = yield* Deferred.make<never>()
+      const stop: Stop = (defect) => Deferred.die(stopped, defect).pipe(Effect.andThen(Effect.never))
+      // Extensions such as `fetch` ask for the execute call itself.
+      const permission: Permission.Interface = {
+        ...options.permission,
+        assert: (...args) => stopping(options.permission.assert(...args), stop),
+        assertEditable: (...args) => stopping(options.permission.assertEditable(...args), stop),
+      }
+      const services = options.services && stoppingServices(options.services, stop)
+      // The rules a propose block's call runs with. A call outside a block has none.
+      const admit = (tool: Info, call: Tool.ToolContext): Effect.Effect<Permission.Ruleset, Error> => {
+        if (call.scope === undefined) return Effect.succeed([])
+        // A call run again after a suspend was counted the first time.
+        if (call.again === true) return Effect.succeed(approvals.rules(call.scope))
+        return Effect.fromResult(approvals.admit(call.scope, qualifiedName(tool))).pipe(
+          Effect.mapError((message) => new ToolFailure({ message })),
+        )
+      }
       const lock = Semaphore.makeUnsafe(1)
       // Each update replaces the last, so send at most one per 100 ms; a trailing one carries the latest rows.
       // A success drops a pending one when the scope closes, since the result carries the final rows.
@@ -805,8 +940,8 @@ export const create = (options: {
         })
       }
       const settled = Effect.gen(function* () {
-        yield* options.permission.scopedGrants(context, restored?.grants)
-        const executed = yield* run.run().pipe(
+        yield* Effect.addFinalizer(() => Effect.sync(approvals.revoke))
+        const running = run.run().pipe(
           // Only a resume fails: the saved state can't be continued in this runtime, so its inner work is stopped.
           Effect.catch((error) =>
             error instanceof CodeMode.SnapshotError
@@ -820,6 +955,7 @@ export const create = (options: {
             offers,
             executeTool: (name, tool, input, callContext) =>
               Effect.gen(function* () {
+                const grants = yield* admit(tool, callContext)
                 const index = yield* nextIndex
                 const key = callContext.key
                 // A call run again after a suspend reuses its ID and the input its before hook produced. Arguments the
@@ -829,7 +965,7 @@ export const create = (options: {
                 // until the program ends its permission requests show on this call's.
                 const id = recorded?.callID ?? CallID.make(`call_${Identifier.ascending()}`)
                 yield* options.permission.nested(id, context.id).pipe(Scope.provide(scope))
-                const call = nestedCall(
+                const executing = nestedCall(
                   context.id,
                   options.executeTool(name, tool, input, {
                     ...context,
@@ -853,6 +989,13 @@ export const create = (options: {
                     },
                   }),
                 ).pipe(Effect.tapError((error) => recordMetadata(key, input, error.metadata)))
+                // The rules end with this call, so nothing running beside it or after it gets them.
+                const call = stopping(
+                  options.permission
+                    .scopedGrants({ messageID: context.messageID, id }, grants)
+                    .pipe(Effect.andThen(executing), Effect.scoped),
+                  stop,
+                )
                 // The name the program called, so a namespaced tool that happens to be named edit or write records nothing.
                 const executed = yield* CodeModeDiffs.around(diffs, name, input, call).pipe(
                   // A suspend keeps the record for the call's re-run; any other end settles it.
@@ -871,12 +1014,14 @@ export const create = (options: {
                 : {
                     // The call's output-file index, input and name are taken when it starts, and the data its start
                     // returned is added once it does, so a run that can't be resumed can cancel the work.
-                    start: (name, tool, input, key) =>
+                    start: (name, tool, input, callContext) =>
                       Effect.gen(function* () {
+                        const grants = yield* admit(tool, callContext)
+                        const key = callContext.key
                         const index = yield* nextIndex
                         const call = { index, input: jsonClone(input), name }
                         durableCalls.set(key, call)
-                        return yield* phases.start(name, tool, input).pipe(
+                        return yield* stopping(phases.start(name, tool, input, grants), stop).pipe(
                           Effect.tap((data) => Effect.sync(() => durableCalls.set(key, { ...call, data }))),
                           Effect.tapError((error) => {
                             durableCalls.delete(key)
@@ -884,13 +1029,15 @@ export const create = (options: {
                           }),
                         )
                       }),
-                    wait: (name, tool, data, key) =>
+                    wait: (name, tool, data, callContext) =>
                       Effect.gen(function* () {
+                        const key = callContext.key
                         const started = durableCalls.get(key)
                         const index = started?.index ?? (yield* nextIndex)
-                        const waited = yield* phases
-                          .wait(name, tool, data)
-                          .pipe(Effect.tapError((error) => recordMetadata(key, started?.input, error.metadata)))
+                        const grants = callContext.scope === undefined ? [] : approvals.rules(callContext.scope)
+                        const waited = yield* stopping(phases.wait(name, tool, data, grants), stop).pipe(
+                          Effect.tapError((error) => recordMetadata(key, started?.input, error.metadata)),
+                        )
                         settledCalls.set(key, { name, input: started?.input, index, result: waited })
                         return resultValue(waited)
                       }),
@@ -916,30 +1063,38 @@ export const create = (options: {
           ),
           // Readers outlive the fetch call that returned them, up to the end of this program's scope.
           Effect.provide(
-            yield* executionServices(
-              context,
-              options.permission,
-              options.mode,
-              options.services,
-              options.api,
-              options.agents,
-              runID,
-            ),
+            yield* executionServices(context, permission, options.mode, services, options.api, options.agents, runID),
           ),
           Effect.provideService(CodeModeDiffs.Service, diffs),
+          Effect.provideService(
+            CodeModePropose.Current,
+            options.propose && {
+              ...options.propose,
+              approvals,
+              cards,
+              stop,
+              resolve: (path) => {
+                const found =
+                  find(options.inventory, path) ??
+                  (offers(path.replaceAll(".", "_")) ? findUnlisted(options.inventory, path) : undefined)
+                return (
+                  found && {
+                    path: qualifiedName(found.registration),
+                    action: found.registration.options?.permission ?? found.id,
+                  }
+                )
+              },
+            },
+          ),
         )
-        if (executed.ok === "suspended") {
-          // The save reads the run's grants, which end with this scope.
-          const live = runs.get(runID)
-          if (live?.status === "live" && live.saving !== undefined) yield* Deferred.await(live.saving)
-          return undefined
-        }
+        const executed = yield* Effect.raceFirst(running, Deferred.await(stopped))
+        if (executed.ok === "suspended") return undefined
         const toolCalls = calls.slice()
         const collected = (yield* Ref.get(files))
           .toSorted((left, right) => left.index - right.index)
           .flatMap((item) => item.files)
         const value: typeof ExecuteOutput.Type = {
-          output: formatResult(executed, toolCalls, hasInputs),
+          output: approvals.redact(formatResult(executed, toolCalls, hasInputs, approvals.notes())),
           // A call's metadata is for the app, which reads it from the execute call's metadata.
           toolCalls: toolCalls.map(({ metadata: _, ...call }) => call),
           files: collected,
@@ -962,7 +1117,7 @@ export const create = (options: {
         }
         return { output: value, content, metadata }
       }).pipe(Scope.provide(scope), Effect.ensuring(Scope.close(scope, Exit.void)))
-      const state = Effect.map(options.permission.granted(context), (grants) => ({
+      const state = Effect.sync(() => ({
         toolCalls: calls.slice(),
         rows: Object.fromEntries(keys),
         files: Ref.getUnsafe(files),
@@ -970,7 +1125,8 @@ export const create = (options: {
         durable: Object.fromEntries(durableCalls),
         before: Object.fromEntries(beforeCalls),
         diffs: diffs.state(),
-        ...(grants.length > 0 ? { grants } : {}),
+        approvals: approvals.state(),
+        cards: Array.from(cards),
       }))
       // The run stays registered after it ends, until its waiter, a cancel or a suspend takes it.
       const local: LiveRun = {
@@ -982,6 +1138,7 @@ export const create = (options: {
           context,
           tools: cancelTools,
           durable: options.durable,
+          forms: options.propose?.forms,
           repl: options.repl,
         }),
         program: run,
@@ -1075,6 +1232,7 @@ export const create = (options: {
           context,
           tools: cancelTools,
           durable: options.durable,
+          forms: options.propose?.forms,
           repl: options.repl,
         })
 
@@ -1089,6 +1247,12 @@ export const create = (options: {
         const runID = (yield* CodeModeJobRun.RunID) ?? `cmr_${Identifier.ascending()}`
         const blocks = CodeModeInputBlocks.parse(code)
         if (!blocks.ok) return { runID, failed: formatResult({ ok: false, error: blocks.error, toolCalls: [] }, []) }
+        const expanded = expand(
+          blocks,
+          options.propose !== undefined && (yield* options.propose.flags.enabled("propose")),
+        )
+        if (EffectResult.isFailure(expanded))
+          return { runID, failed: formatResult({ ok: false, error: expanded.failure, toolCalls: [] }, []) }
         if (options.mode.full && options.mode.repl === true && options.repl !== undefined) {
           if (!warmed) yield* warmup
           yield* launch(
@@ -1104,7 +1268,7 @@ export const create = (options: {
               modeKey: CodeModeRepl.modeKey(options.mode.agents),
               location,
               subagent: options.mode.subagent,
-              code: blocks.code,
+              code: expanded.success,
               bindings: bindings(context.sessionID, blocks.inputs),
               onParseError: (error) => CodeModeInputBlocks.explain(blocks, error),
             }),
@@ -1113,7 +1277,7 @@ export const create = (options: {
           )
           return { runID }
         }
-        const program = prepareSource(blocks)
+        const program = prepareSource(blocks, expanded.success)
         if (!program.ok) return { runID, failed: formatResult({ ok: false, error: program.error, toolCalls: [] }, []) }
         if (!warmed) yield* warmup
         yield* launch(
@@ -1313,24 +1477,31 @@ function renderCatalog(root: CatalogNode): ReadonlyArray<CodeModeCatalog.Tool | 
 const runtimes = new WeakMap<Inventory, CodeMode.Runtime<RunServices>>()
 
 function unlisted(inventory: Inventory): ((path: string) => CodeMode.Unlisted<Run> | undefined) | undefined {
-  const registry = inventory.registry
-  if (registry === undefined) return undefined
+  if (inventory.registry === undefined) return undefined
   const cache = new Map<string, CodeMode.Unlisted<Run>>()
   return (path) => {
-    const id = path.replaceAll(".", "_")
-    const registration = registry.get(id)
-    if (!registration || inventory.tools.has(id)) return undefined
-    if (path !== id && path !== qualifiedName(registration)) return undefined
+    const found = findUnlisted(inventory, path)
+    if (found === undefined) return undefined
+    const id = found.id
     let entry = cache.get(id)
     if (entry === undefined) {
       entry = {
-        tool: adaptTool(inventory, id, registration),
+        tool: adaptTool(inventory, id, found.registration),
         offered: Run.use((run) => Effect.succeed(run.offers(id))),
       }
       cache.set(id, entry)
     }
     return entry
   }
+}
+
+/** A registered tool the catalog leaves out, by the path a program may still call it at when the request offers it. */
+function findUnlisted(inventory: Inventory, path: string) {
+  const id = path.replaceAll(".", "_")
+  const registration = inventory.registry?.get(id)
+  if (!registration || inventory.tools.has(id)) return undefined
+  if (path !== id && path !== qualifiedName(registration)) return undefined
+  return { id, registration }
 }
 
 function runtime(inventory: Inventory) {
@@ -1368,8 +1539,15 @@ export const check = (
   // Durable phases run as nested calls of the execute call, failing as a direct call would.
   const context = { ...input.context, codemode: true }
   const nested = durable === undefined ? undefined : nestedPhases(durable, context)
+  // Nobody approves a propose block here, so no call may claim to be made by one.
+  const unscoped = <A, E>(call: Tool.ToolContext, effect: Effect.Effect<A, E>) =>
+    call.scope === undefined
+      ? effect
+      : Effect.fail(
+          new ToolFailure({ message: "Call tools through `tools`: there is no approved propose block here." }),
+        )
   const phases: DurablePhases | undefined = nested && {
-    start: nested.start,
+    start: (name, tool, input, call) => unscoped(call, nested.start(name, tool, input)),
     wait: (name, tool, data) => nested.wait(name, tool, data).pipe(Effect.map(resultValue)),
     cancel: nested.cancel,
   }
@@ -1385,7 +1563,8 @@ export const check = (
     .pipe(
       (program) => (warmed ? program : Effect.andThen(warmup, program)),
       Effect.provideService(Run, {
-        executeTool: (name, tool, input) => executeTool(name, tool, input).pipe(Effect.map(resultValue)),
+        executeTool: (name, tool, input, call) =>
+          unscoped(call, executeTool(name, tool, input).pipe(Effect.map(resultValue))),
         durable: phases,
         hooks: {},
         offers: () => false,
@@ -1430,8 +1609,8 @@ function adaptTool(inventory: Inventory, name: string, registration: Info): Tool
     execute:
       durable !== undefined
         ? Tool.durable({
-            start: (input, { key }) => phase((runner) => runner.start(name, registration, input, key)),
-            wait: (data, { key }) => phase((runner) => runner.wait(name, registration, data, key)),
+            start: (input, call) => phase((runner) => runner.start(name, registration, input, call)),
+            wait: (data, call) => phase((runner) => runner.wait(name, registration, data, call)),
             cancel: (data) => phase((runner) => runner.cancel(name, registration, data)),
           })
         : idempotent
@@ -1586,7 +1765,12 @@ const MISSING_INPUTS_HINT = [
   "END",
 ].join("\n")
 
-function formatResult(result: CodeMode.Result, calls: ReadonlyArray<ExecuteCall>, hasInputs = true) {
+function formatResult(
+  result: CodeMode.Result,
+  calls: ReadonlyArray<ExecuteCall>,
+  hasInputs = true,
+  edits: ReadonlyArray<string> = [],
+) {
   const output = result.ok
     ? formatValue(result.value)
     : [
@@ -1607,19 +1791,20 @@ function formatResult(result: CodeMode.Result, calls: ReadonlyArray<ExecuteCall>
       ? `Warnings:\n${result.warnings.map((item) => `- [${item.kind}] ${item.message}`).join("\n")}`
       : undefined
   const logs = result.logs && result.logs.length > 0 ? `Logs:\n${result.logs.join("\n")}` : undefined
-  const notes = callNotes(calls)
+  const notes = formatNotes(calls, edits)
   // A program that only logs returns undefined (sent as null); a "null" line before its logs says nothing.
   const value = result.ok && result.value === null && (warnings || logs || notes) ? undefined : output
   return [value, warnings, logs, notes].filter((part) => part !== undefined && part !== "").join("\n\n")
 }
 
-// What the model must know about its calls even when the script drops it, such as arguments the user edited.
-function callNotes(calls: ReadonlyArray<ExecuteCall>) {
-  const notes = new Set(
-    calls.flatMap((call) =>
+// What the model must know about its calls and proposals even when the script drops it, such as values the user edited.
+function formatNotes(calls: ReadonlyArray<ExecuteCall>, edits: ReadonlyArray<string>) {
+  const notes = new Set([
+    ...edits.map((edit) => `- ${edit}`),
+    ...calls.flatMap((call) =>
       typeof call.metadata?.note === "string" ? [`- ${callLine(call, 150)}: ${call.metadata.note}`] : [],
     ),
-  )
+  ])
   return notes.size > 0 ? `Notes:\n${Array.from(notes).join("\n")}` : undefined
 }
 

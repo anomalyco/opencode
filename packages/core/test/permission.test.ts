@@ -1577,61 +1577,56 @@ describe("shell scanner permission impact", () => {
   )
 })
 
-describe("run-scoped grants", () => {
-  const run = { messageID: SessionMessage.ID.make("msg_run"), id: Tool.CallID.make("call_run") }
-  const child = { messageID: run.messageID, id: Tool.CallID.make("call_child") }
+describe("call-scoped grants", () => {
+  const call = { messageID: SessionMessage.ID.make("msg_run"), id: Tool.CallID.make("call_run") }
+  const child = { messageID: call.messageID, id: Tool.CallID.make("call_child") }
+  const sibling = { messageID: call.messageID, id: Tool.CallID.make("call_sibling") }
   const allow = (action: string, resource = "*"): Permission.Rule => ({ action, resource, effect: "allow" })
-  const decide = Effect.fnUntraced(function* (action: string, resource: string, call: Permission.Row = child) {
+  const decide = Effect.fnUntraced(function* (action: string, resource: string, row: Permission.Row = child) {
     const service = yield* Permission.Service
-    const source = { type: "tool" as const, ...call }
+    const source = { type: "tool" as const, ...row }
     return (yield* service.ask(
       assertion({ id: Permission.ID.create(), action, resources: [resource], source, save: ["*"] }),
     )).effect
   })
-  const open = Effect.gen(function* () {
+  // The execute call `call` makes both others.
+  const open = Effect.fnUntraced(function* (rules: Permission.Ruleset, row: Permission.Row = child) {
     const service = yield* Permission.Service
-    yield* service.scopedGrants(run)
-    yield* service.nested(child.id, run.id)
-    return service
+    yield* service.nested(child.id, call.id)
+    yield* service.nested(sibling.id, call.id)
+    yield* service.scopedGrants(row, rules)
   })
 
-  it.effect("settle the asks of the run and its nested calls, for the listed actions and resources only", () =>
+  it.effect("settle the asks of that call, for the listed actions and resources only", () =>
     Effect.gen(function* () {
       yield* setup([{ action: "*", resource: "*", effect: "ask" }])
-      const service = yield* open
-      const requests = [
-        ["shell", "gh pr create --fill"],
-        ["demo_deploy", "*"],
-        ["edit", "CHANGELOG.md"],
-        ["webfetch", "https://api.github.com/repos"],
-      ] as const
-      for (const [action, resource] of requests) expect(yield* decide(action, resource)).toBe("ask")
-      const rules = [
-        allow("shell", "gh pr create *"),
-        allow("demo_deploy"),
-        allow("edit", "CHANGELOG.md"),
-        allow("webfetch", "https://api.github.com/*"),
-      ]
-      yield* service.grant(run, rules.slice(0, 1))
-      yield* service.grant(run, rules.slice(1))
-      expect(yield* service.granted(run)).toEqual(rules)
-      for (const [action, resource] of requests) {
-        expect(yield* decide(action, resource)).toBe("allow")
-        expect(yield* decide(action, resource, run)).toBe("allow")
-      }
+      yield* open([allow("shell", "gh pr create *"), allow("demo_deploy")])
+      expect(yield* decide("shell", "gh pr create --fill")).toBe("allow")
+      expect(yield* decide("demo_deploy", "*")).toBe("allow")
       expect(yield* decide("shell", "gh pr merge 1")).toBe("ask")
       expect(yield* decide("demo_delete", "*")).toBe("ask")
       expect(yield* decide("external_directory", "/other/*")).toBe("ask")
-      yield* service.grant(run, [allow("external_directory", "/other/*")])
-      expect(yield* decide("external_directory", "/other/*")).toBe("allow")
+    }),
+  )
+
+  it.effect("reach neither the call that made it, nor one beside it, nor one it makes", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      yield* open([allow("shell")])
+      expect(yield* decide("shell", "pwd")).toBe("allow")
+      expect(yield* decide("shell", "pwd", sibling)).toBe("ask")
+      expect(yield* decide("shell", "pwd", call)).toBe("ask")
+      yield* open([allow("webfetch")], call)
+      expect(yield* decide("webfetch", "https://example.com", call)).toBe("allow")
+      expect(yield* decide("webfetch", "https://example.com")).toBe("ask")
+      expect(yield* decide("shell", "pwd", { ...child, messageID: SessionMessage.ID.make("msg_other") })).toBe("ask")
     }),
   )
 
   it.effect("never override a configured deny, a managed policy or an evaluate hook", () =>
     Effect.gen(function* () {
       yield* setup([{ action: "shell", resource: "rm *", effect: "deny" }])
-      const service = yield* open
-      yield* service.grant(run, [allow("*")])
+      yield* open([allow("*")])
       expect(yield* decide("shell", "rm -rf build")).toBe("deny")
       expect(yield* decide("shell", "git push")).toBe("allow")
 
@@ -1658,34 +1653,55 @@ describe("run-scoped grants", () => {
     }),
   )
 
-  it.effect("end with their scope and reach no other call, even one with the same ID", () =>
+  it.effect("end with their scope", () =>
     Effect.gen(function* () {
       yield* setup()
-      const service = yield* Permission.Service
-      const other = { messageID: SessionMessage.ID.make("msg_other"), id: run.id }
       yield* Effect.gen(function* () {
-        yield* service.scopedGrants(run, [allow("shell")])
-        yield* service.scopedGrants(other)
-        expect(yield* decide("shell", "pwd", run)).toBe("allow")
-        expect(yield* decide("shell", "pwd", other)).toBe("ask")
-        expect(yield* decide("shell", "pwd", child)).toBe("ask")
+        yield* open([allow("shell")])
+        expect(yield* decide("shell", "pwd")).toBe("allow")
       }).pipe(Effect.scoped)
-      expect(yield* decide("shell", "pwd", run)).toBe("ask")
-      yield* service.grant(run, [allow("shell")])
-      expect(yield* service.granted(run)).toEqual([])
-      expect(yield* decide("shell", "pwd", run)).toBe("ask")
+      expect(yield* decide("shell", "pwd")).toBe("ask")
     }),
   )
 
   it.effect("survive a scope for the same call that closes late", () =>
     Effect.gen(function* () {
       yield* setup()
-      const service = yield* Permission.Service
       const old = yield* Scope.make()
-      yield* service.scopedGrants(run).pipe(Scope.provide(old))
-      yield* service.scopedGrants(run, [allow("shell")])
+      yield* open([]).pipe(Scope.provide(old))
+      yield* open([allow("shell")])
       yield* Scope.close(old, Exit.void)
-      expect(yield* decide("shell", "pwd", run)).toBe("allow")
+      expect(yield* decide("shell", "pwd")).toBe("allow")
+    }),
+  )
+
+  it.effect("are previewed from the rules and policies they can't change", () =>
+    Effect.gen(function* () {
+      yield* setup([
+        { action: "shell", resource: "git *", effect: "allow" },
+        { action: "shell", resource: "rm *", effect: "deny" },
+        { action: "demo_off", resource: "*", effect: "deny" },
+        { action: "demo_on", resource: "*", effect: "allow" },
+      ])
+      const service = yield* Permission.Service
+      const preview = (action: string, resources?: ReadonlyArray<string>) =>
+        service.preview({ sessionID: Session.ID.make("ses_test"), action, resources })
+      expect(yield* preview("shell", ["ls *"])).toBe("granted")
+      expect(yield* preview("shell", ["git push *"])).toBe("allowed")
+      expect(yield* preview("shell", ["rm *"])).toBe("denied")
+      expect(yield* preview("shell")).toBe("granted")
+      expect(yield* preview("demo_deploy")).toBe("granted")
+      expect(yield* preview("demo_on")).toBe("allowed")
+      expect(yield* preview("demo_off")).toBe("denied")
+
+      yield* setPolicies({ action: "experimental.permission.save", resource: "*", effect: "deny" })
+      expect(yield* preview("demo_deploy")).toBe("asks")
+      expect(yield* preview("demo_on")).toBe("allowed")
+      yield* setPolicies({ action: "experimental.tool.auto", resource: "*", effect: "deny" })
+      expect(yield* preview("demo_on")).toBe("asks")
+      expect(yield* preview("demo_off")).toBe("denied")
+      yield* setPolicies({ action: "tool.use", resource: "demo_on:*", effect: "deny" })
+      expect(yield* preview("demo_on")).toBe("denied")
     }),
   )
 })

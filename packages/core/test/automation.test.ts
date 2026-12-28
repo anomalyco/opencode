@@ -3294,8 +3294,11 @@ describe("Automation", () => {
         expect(yield* bad("return await tools.automation.create({})")).toMatchObject({
           reason: "Tool automation.create cannot be used inside an automation",
         })
-        expect(yield* bad("return await tools.propose({})")).toMatchObject({
-          reason: "Tool propose cannot be used inside an automation",
+        expect(
+          yield* bad(`return await propose({ title: "t", data: { a: 1 } }, async (data) => data.a)`),
+        ).toMatchObject({
+          _tag: "Automation.InvalidError",
+          reason: expect.stringContaining("propose(spec, block) is not enabled here"),
         })
         expect(
           yield* Effect.flip(

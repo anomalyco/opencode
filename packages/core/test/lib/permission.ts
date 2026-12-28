@@ -6,8 +6,7 @@ export const permissionLayer = (overrides: Partial<Permission.Interface> = {}) =
     close: Effect.void,
     nested: () => Effect.void,
     scopedGrants: () => Effect.void,
-    grant: () => Effect.void,
-    granted: () => Effect.succeed([]),
+    preview: () => Effect.succeed("granted"),
     ...overrides,
   })
 

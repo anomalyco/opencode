@@ -34,8 +34,7 @@ const permission = Layer.effect(
       list: () => Effect.sync(() => Array.from(pending.values())),
       nested: () => Effect.void,
       scopedGrants: () => Effect.void,
-      grant: () => Effect.void,
-      granted: () => Effect.succeed([]),
+      preview: () => Effect.succeed("granted"),
     })
   }),
 )

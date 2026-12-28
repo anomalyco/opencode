@@ -45,6 +45,7 @@ import { CodeModeSnapshots } from "./codemode/snapshots.js"
 import { Database } from "./database/database.js"
 import { CodeModeTool } from "./codemode/tool.js"
 import { Flag } from "./flag.js"
+import { Form } from "./form.js"
 import { Image } from "./image.js"
 import { Mime } from "./mime.js"
 import { Permission } from "./permission.js"
@@ -196,6 +197,7 @@ const layer = Layer.effect(
     const image = yield* Image.Service
     const permission = yield* Permission.Service
     const flags = yield* Flag.Service
+    const forms = yield* Form.Service
     const bus = yield* Bus.Service
     const snapshots = yield* CodeModeSnapshots.Service
     const handoff = yield* ServerHandoff.Service
@@ -445,7 +447,7 @@ const layer = Layer.effect(
       // An automation's own call IDs, which are not nested under a permission parent, as for its other calls.
       callID?: Effect.Effect<Tool.CallID>,
     ): CodeModeTool.Durable => ({
-      start: Effect.fn("Tool.durable.start")(function* (name, tool, input, context) {
+      start: Effect.fn("Tool.durable.start")(function* (name, tool, input, context, grants = []) {
         // One nested call for the whole durable call: its start, wait and cancel all report the same ID, and it is
         // saved so a wait in another process keeps it.
         return yield* Effect.scoped(
@@ -453,6 +455,7 @@ const layer = Layer.effect(
             const id = callID === undefined ? Tool.CallID.make(`call_${Identifier.ascending()}`) : yield* callID
             yield* annotateCall(name, id, context)
             if (callID === undefined) yield* permission.nested(id, context.id)
+            yield* permission.scopedGrants({ messageID: context.messageID, id }, grants)
             const phase = phaseContext(context, id)
             const event = yield* beforeExecute(name, tool, input, phase)
             const selected = event.tool === name ? tool : tools.get(event.tool)
@@ -505,7 +508,7 @@ const layer = Layer.effect(
           }),
         )
       }),
-      wait: Effect.fn("Tool.durable.wait")(function* (name, tool, data, context) {
+      wait: Effect.fn("Tool.durable.wait")(function* (name, tool, data, context, grants = []) {
         const stored = decodeSaved(data)
         if (Option.isNone(stored))
           return yield* new Tool.Error({ message: `Tool "${name}" cannot resume its durable call.` })
@@ -520,6 +523,7 @@ const layer = Layer.effect(
           Effect.gen(function* () {
             const id = record.callID
             if (callID === undefined) yield* permission.nested(id, context.id)
+            yield* permission.scopedGrants({ messageID: context.messageID, id }, grants)
             const phase = phaseContext(context, id)
             const execution = yield* Effect.suspend(() =>
               spec.wait(record.data, { ...phase, tool: calls(tools, phase) }),
@@ -674,6 +678,7 @@ const layer = Layer.effect(
                   agents: options?.agents,
                   durable: durableRunner(reachable),
                   handoff,
+                  propose: { forms, flags },
                   db: database?.db,
                   repl,
                   offers: (id) => direct.has(id),
@@ -776,7 +781,11 @@ const layer = Layer.effect(
                 const call: Option.Option<CodeMode.Input & CodeModeJob.Options> = Schema.decodeUnknownOption(
                   codemode.tool.input,
                 )(event.input)
-                if (Option.isNone(call) || !CodeModeTool.prepare(call.value.code).ok) return yield* run(context)
+                if (
+                  Option.isNone(call) ||
+                  !CodeModeTool.prepare(call.value.code, { propose: yield* flags.enabled("propose") }).ok
+                )
+                  return yield* run(context)
                 return yield* background(context, run, mode.full ? call.value : undefined)
               }
               const tool = direct.get(name)
@@ -881,6 +890,7 @@ const layer = Layer.effect(
           // when full_codemode is off or a policy hides it.
           tools: data.tools,
           durable: durableRunner(data.tools),
+          forms,
           repl,
         })
       }),
@@ -1015,6 +1025,7 @@ export const node = makeLocationNode({
     Image.node,
     Permission.node,
     Flag.node,
+    Form.node,
     Bus.node,
     CodeModeSnapshotFile.node,
     ServerHandoff.node,

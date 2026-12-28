@@ -190,6 +190,20 @@ export function isActionDenied(action: string, ...rulesets: Permission.Ruleset[]
 /** The call a request shows on. A provider may repeat a call ID in another message, so the ID alone names no one call. */
 export type Row = Pick<Tool.Context, "messageID" | "id">
 
+export interface PreviewInput {
+  readonly sessionID: SessionSchema.ID
+  readonly agent?: Agent.ID
+  readonly action: string
+  /** Every use of the action when left out. */
+  readonly resources?: ReadonlyArray<string>
+}
+
+/**
+ * `granted`: asks now, and a scoped grant settles it. `allowed`: needs no grant. `asks`: a policy makes it ask whatever
+ * is granted. `denied`: fails whatever is granted.
+ */
+export type Preview = "granted" | "allowed" | "asks" | "denied"
+
 export interface Interface {
   readonly close: Effect.Effect<void>
   readonly ask: (
@@ -222,14 +236,12 @@ export interface Interface {
    */
   readonly nested: (call: Tool.CallID, parent: Tool.CallID) => Effect.Effect<void, never, Scope.Scope>
   /**
-   * Lets `grant` give `call` rules of its own until the scope closes, starting from `initial`. Like saved approvals,
-   * they only settle requests from it and its nested calls that would otherwise ask.
+   * Gives `call` rules of its own until the scope closes. Like saved approvals, they only settle requests that would
+   * otherwise ask. They reach no other call, not even one `call` makes or the one that made it.
    */
-  readonly scopedGrants: (call: Row, initial?: Permission.Ruleset) => Effect.Effect<void, never, Scope.Scope>
-  /** Adds rules to the call's open grant scope. Does nothing without one. */
-  readonly grant: (call: Row, rules: Permission.Ruleset) => Effect.Effect<void>
-  /** The rules the call's open grant scope holds, for saving with a suspended run. */
-  readonly granted: (call: Row) => Effect.Effect<Permission.Ruleset>
+  readonly scopedGrants: (call: Row, rules: Permission.Ruleset) => Effect.Effect<void, never, Scope.Scope>
+  /** What `scopedGrants` would change for a use of `action`, from the rules and policies alone: hooks are not asked. */
+  readonly preview: (input: PreviewInput) => Effect.Effect<Preview, SessionErrors.NotFoundError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Permission") {}
@@ -258,7 +270,7 @@ const layer = Layer.effect(
     const options = yield* evaluateOptions
     const pending = new Map<ID, Pending>()
     const parents = new Map<string, Tool.CallID>()
-    const grants = new Map<string, Permission.Rule[]>()
+    const grants = new Map<string, Permission.Ruleset>()
     let closed = false
 
     const close = Effect.gen(function* () {
@@ -308,29 +320,22 @@ const layer = Layer.effect(
     }
 
     function grantKey(source: NonNullable<AssertInput["source"]>) {
-      return JSON.stringify([source.messageID, parents.get(source.id) ?? source.id])
+      return JSON.stringify([source.messageID, source.id])
     }
 
-    const scopedGrants: Interface["scopedGrants"] = (call, initial = []) =>
+    const scopedGrants: Interface["scopedGrants"] = (call, rules) =>
       Effect.acquireRelease(
         Effect.sync(() => {
-          const rules = [...initial]
-          const key = grantKey({ type: "tool", ...call })
-          grants.set(key, rules)
-          return { key, rules }
+          const scope = { key: grantKey({ type: "tool", ...call }), rules: rules.slice() }
+          grants.set(scope.key, scope.rules)
+          return scope
         }),
-        // A run resumed in this process may have opened its own scope before the suspended one closes.
+        // A call resumed in this process may have opened its own scope before the suspended one closes.
         (scope) =>
           Effect.sync(() => {
             if (grants.get(scope.key) === scope.rules) grants.delete(scope.key)
           }),
       ).pipe(Effect.asVoid)
-
-    const grant: Interface["grant"] = (call, rules) =>
-      Effect.sync(() => void grants.get(grantKey({ type: "tool", ...call }))?.push(...rules))
-
-    const granted: Interface["granted"] = (call) =>
-      Effect.sync(() => grants.get(grantKey({ type: "tool", ...call }))?.slice() ?? [])
 
     const resolveDirectory = Effect.map(currentWorkingDirectory, (cwd) =>
       cwd.environment.id === environment.id ? cwd.absolute : location.directory,
@@ -361,12 +366,12 @@ const layer = Layer.effect(
       const policy = ManagedPolicy.toolPolicy(statements, input, evaluationOptions)
       if (policy?.effect === "deny") return { effect: "deny" as const, message: policy.message, policy: base }
       const saveDenied = ManagedPolicy.saveDenied(statements, input, evaluationOptions)
-      const runRules = (input.source && grants.get(grantKey(input.source))) ?? []
+      const granted = (input.source && grants.get(grantKey(input.source))) ?? []
       const effective = saveDenied
         ? base
         : PermissionPolicy.fallback(
             base,
-            PermissionPolicy.fallback(yield* savedPolicy(), PermissionPolicy.fromRules(runRules)),
+            PermissionPolicy.fallback(yield* savedPolicy(), PermissionPolicy.fromRules(granted)),
           )
       const effect = PermissionPolicy.evaluateAll(effective, input.action, input.resources, evaluationOptions)
       const event = yield* hooks.trigger("permission", "evaluate", {
@@ -525,6 +530,24 @@ const layer = Layer.effect(
       return (yield* evaluateInput(input, assertOptions)).effect === "allow"
     })
 
+    const preview = Effect.fn("Permission.preview")(function* (input: PreviewInput) {
+      const decide = (policy: PermissionPolicy.Policy): Permission.Effect => {
+        if (input.resources !== undefined)
+          return PermissionPolicy.evaluateAll(policy, input.action, input.resources, options)
+        const effects = PermissionPolicy.reachableEffects(policy, input.action)
+        if (effects.has("ask")) return "ask"
+        return effects.has("allow") ? "allow" : "deny"
+      }
+      const request = { action: input.action, resources: input.resources ?? ["*"] }
+      const statements = ManagedPolicy.statements(yield* config.entries())
+      const base = yield* configured(input.sessionID, input.agent)
+      if (decide(base) === "deny") return "denied"
+      const policy = ManagedPolicy.toolPolicy(statements, request, options)
+      if (policy) return policy.effect === "deny" ? "denied" : "asks"
+      if (ManagedPolicy.saveDenied(statements, request, options)) return decide(base) === "allow" ? "allowed" : "asks"
+      return decide(PermissionPolicy.fallback(base, yield* savedPolicy())) === "allow" ? "allowed" : "granted"
+    })
+
     const validate = Effect.fnUntraced(function* (request: Request, input: ReplyInput) {
       if (input.answer === undefined) return
       const invalid = (message: string) => new InvalidReplyError({ requestID: request.id, message })
@@ -635,8 +658,7 @@ const layer = Layer.effect(
       list,
       nested,
       scopedGrants,
-      grant,
-      granted,
+      preview,
       close,
     })
   }),

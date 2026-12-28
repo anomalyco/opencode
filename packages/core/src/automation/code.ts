@@ -39,7 +39,6 @@ const FORBIDDEN_TOOLS = new Set([
   "automation.resume",
   "automation.delete",
   "opencode.session.move",
-  "propose",
 ])
 
 export interface RunInput {
@@ -78,7 +77,7 @@ function scan(code: string) {
 }
 
 // Prepared as `Tool.check` prepares it when the program runs, so authorization at creation and every run see the same
-// program whatever the flags.
+// program whatever the flags. Neither offers `propose(spec, block)`, since nobody is there to approve it.
 function scanProgram(code: string): Result.Result<ProgramScan, string> {
   const prepared = CodeModeTool.prepare(code)
   if (!prepared.ok) return Result.fail(prepared.error.message)

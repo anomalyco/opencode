@@ -1,8 +1,7 @@
 export * as Propose from "./propose.js"
 
-import type { Permission } from "@opencode/schema/permission"
 import { Propose } from "@opencode/schema/propose"
-import { Equal } from "effect"
+import { Equal, Schema } from "effect"
 import { Form } from "./form.js"
 
 export const Input = Propose.Input
@@ -10,6 +9,27 @@ export type Input = Propose.Input
 
 export const Output = Propose.Output
 export type Output = Propose.Output
+
+export const Value = Propose.Value
+export type Value = Propose.Value
+
+/** A tool the approved block may call, and what its permission does once the user approves. */
+export const Action = Schema.Struct({
+  tool: Schema.String,
+  action: Schema.String,
+  /** The uses this covers, as permission patterns; every use when left out. */
+  resources: Schema.optionalKey(Schema.Array(Schema.String)),
+  effect: Schema.Literals(["granted", "allowed", "asks", "denied"]),
+  note: Schema.optionalKey(Schema.String),
+})
+export interface Action extends Schema.Schema.Type<typeof Action> {}
+
+const EFFECTS: Record<Action["effect"], string> = {
+  granted: "allowed by this approval",
+  allowed: "already allowed",
+  asks: "will still ask",
+  denied: "denied",
+}
 
 const MESSAGE_VALUE_CHARS = 200
 const MESSAGE_ROWS = 20
@@ -48,15 +68,6 @@ export function validate(input: Input) {
     const invalid = invalidValue(input, key)
     if (invalid) return invalid
   }
-  for (const rule of input.allow ?? []) {
-    // A name with space around it matches no action, so the card would promise what the rule can't give.
-    if (rule.action === "" || rule.action !== rule.action.trim())
-      return `allow has the action "${rule.action}", which must be a permission name with no space around it`
-    if (rule.resources?.length === 0)
-      return `allow gives "${rule.action}" no resources: leave resources out to allow them all`
-    if (rule.resources?.some((resource) => resource.trim() === ""))
-      return `allow gives "${rule.action}" an empty resource`
-  }
   // The user must be able to approve every value as proposed, so editable ones are checked too. An empty value may be
   // there for the user to fill in.
   return Form.validateFields(
@@ -74,18 +85,14 @@ export function toFormFields(input: Input): Form.Fields {
   return [first, ...rest]
 }
 
-/** The permission rules an approval gives the script that proposed. */
-export function toPermissionRules(allow: Input["allow"] = []): Permission.Ruleset {
-  return allow.flatMap((rule) =>
-    (rule.resources ?? ["*"]).map((resource) => ({ action: rule.action, resource, effect: "allow" as const })),
-  )
-}
-
 /**
- * Plain text for clients that can't mark a value read-only or show a table: the read-only values, every table, and the
- * permission rules an approval gives the script.
+ * Plain text for clients that can't mark a value read-only, show a table or show the block: the read-only values, every
+ * table, the tools the block may call, and its source.
  */
-export function plainMessage(input: Input) {
+export function plainMessage(
+  input: Input,
+  block: { readonly actions?: ReadonlyArray<Action>; readonly source?: string } = {},
+) {
   const context = Object.entries(input.data).flatMap(([key, value]) => {
     const label = hintFor(input, key)?.label ?? key
     const columns = columnKeys(input, key)
@@ -102,10 +109,15 @@ export function plainMessage(input: Input) {
     if (isEditable(input, key)) return []
     return [`${label}: ${preview(Array.isArray(value) ? value.join(", ") : String(value))}`]
   })
-  const allow = (input.allow ?? []).map((rule) => `- ${rule.action}: ${(rule.resources ?? ["*"]).join(", ")}`)
-  return [...context, ...(allow.length > 0 ? [["Approving allows for this script:", ...allow].join("\n")] : [])].join(
-    "\n",
-  )
+  const actions = (block.actions ?? []).map((item) => {
+    const uses = item.resources === undefined ? "" : `: ${item.resources.join(", ")}`
+    return `- ${item.tool}${uses} (${EFFECTS[item.effect]}${item.note === undefined ? "" : `: ${item.note}`})`
+  })
+  return [
+    ...context,
+    ...(actions.length > 0 ? ["Approving runs this block. It may call:", ...actions] : []),
+    ...(block.source === undefined ? [] : ["Block:", block.source]),
+  ].join("\n")
 }
 
 /** The approved values, what the user changed, and a note that tells the model about it. */

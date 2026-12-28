@@ -35,8 +35,7 @@ const permission = Layer.succeed(
     list: () => Effect.succeed([]),
     nested: () => Effect.void,
     scopedGrants: () => Effect.void,
-    grant: () => Effect.void,
-    granted: () => Effect.succeed([]),
+    preview: () => Effect.succeed("granted"),
   }),
 )
 
