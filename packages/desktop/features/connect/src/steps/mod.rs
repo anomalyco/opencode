@@ -387,8 +387,12 @@ fn console_sign_in<H: ConnectHost + 'static>(s: &H, p: &Pal, copied: Option<Copi
             .key("console-copy-link")
     });
     let open_btn = has_url.then(|| {
-        let variant = if failed { ButtonVariant::Submit } else { ButtonVariant::Neutral };
-        ui::button(opencode_i18n::t!("provider.connect.console.openBrowserAgain"), variant)
+        let (label, variant) = if failed {
+            (opencode_i18n::t!("provider.connect.oauth.openBrowser"), ButtonVariant::Submit)
+        } else {
+            (opencode_i18n::t!("provider.connect.console.openBrowserAgain"), ButtonVariant::Neutral)
+        };
+        ui::button(label, variant)
             .on_press(|s: &mut H, tx: &mut Tx| input(s, Input::BrowserOpen, tx))
             .build(&kit(p))
             .key("console-open-browser")
@@ -437,9 +441,9 @@ fn build_console_sign_in_layout(
             .child(digits.label(opencode_i18n::t!("provider.connect.console.deviceCode.label", code = code)))
     });
     let waiting = if code.is_some() {
-        opencode_i18n::t!("rune.connect.console.waiting")
+        opencode_i18n::t!("provider.connect.console.waiting")
     } else {
-        opencode_i18n::t!("rune.connect.console.openingBrowser")
+        opencode_i18n::t!("provider.connect.console.openingBrowser")
     };
     let status = ui::status_row(p, "connect-waiting", waiting).busy(true).shrink().min_w(0.0);
     let footer = col()
@@ -458,7 +462,7 @@ fn build_console_sign_in_layout(
                 .children(open_btn),
         );
     let lead = if failed {
-        opencode_i18n::t!("provider.connect.console.browserFailed")
+        opencode_i18n::t!("rune.connect.console.instructionsManual")
     } else {
         opencode_i18n::t!("rune.connect.console.instructions")
     };
