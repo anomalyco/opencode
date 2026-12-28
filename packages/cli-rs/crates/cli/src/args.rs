@@ -362,17 +362,17 @@ pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
                 ..optional("name", "Print only one path: db, home, data, config, cache, state, tmp, bin, log, repos")
             })]),
         ]),
-        Spec::new("auth", "manage integrations and credentials").globals(SERVER_FLAGS).commands(&[
-            Spec::new("list", "list integrations and credentials").params(&[FORMAT]),
-            Spec::new("login", "connect an integration").params(LOGIN),
-            Spec::new("logout", "log out of a saved account").params(&[TARGET, CREDENTIAL]),
-            Spec::new("export", "print stored credentials, including secrets, as JSON").params(&[Param::Arg(optional(
+        Spec::new("auth", "Manage integrations and credentials").globals(SERVER_FLAGS).commands(&[
+            Spec::new("list", "List integrations and credentials").params(&[FORMAT]),
+            Spec::new("login", "Connect an integration").params(LOGIN),
+            Spec::new("logout", "Log out of a saved account").params(&[TARGET, CREDENTIAL]),
+            Spec::new("export", "Print stored credentials, including secrets, as JSON").params(&[Param::Arg(optional(
                 "target",
                 "Integration ID or name (exports every integration when omitted)",
             ))]),
-            Spec::new("import", "import credentials exported by auth export")
+            Spec::new("import", "Import credentials exported by auth export")
                 .params(&[Param::Arg(optional("file", "JSON file to import (reads stdin when omitted)"))]),
-            Spec::new("switch", "switch the active account for an integration").params(&[TARGET, CREDENTIAL]),
+            Spec::new("switch", "Switch the active account for an integration").params(&[TARGET, CREDENTIAL]),
         ]),
         Spec::new("login", "Connect an integration (alias for auth login)")
             .hidden()
