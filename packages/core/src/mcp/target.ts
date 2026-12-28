@@ -61,7 +61,9 @@ export const withProtocol = <T extends Target>(target: T, protocol: Mcp.Protocol
 export const dialUrl = (url: URL, codemode: boolean | undefined) => {
   if (codemode === false || url.searchParams.has("codemode") || rejectsUnknownQuery(url)) return undefined
   const dialed = new URL(url)
-  dialed.searchParams.set("codemode", "false")
+  // Appends to the raw query: re-serializing it through searchParams would rewrite parameters the server routes on
+  // (`index.php?api/mcp` would become `index.php?api%2Fmcp=`).
+  dialed.search = url.search ? `${url.search}&codemode=false` : "?codemode=false"
   return dialed
 }
 
@@ -76,7 +78,11 @@ export const withoutDialParams = (resource: URL, configured: URL) => {
     result.pathname === configured.pathname &&
     !configured.searchParams.has("codemode")
   )
-    result.searchParams.delete("codemode")
+    result.search = result.search
+      .slice(1)
+      .split("&")
+      .filter((param) => param !== "codemode" && !param.startsWith("codemode="))
+      .join("&")
   return result
 }
 
