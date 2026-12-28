@@ -392,7 +392,9 @@ export const compile = Effect.fn("LLM.compile")(function* (request: TextRequest,
     }),
   )
   if (references.some((reference) => /^\s*file:/i.test(reference)))
-    return yield* ProviderShared.invalidRequest("Local file references must be read with ai.file(path) before sending")
+    return yield* ProviderShared.invalidRequest(
+      "Local file references must be read with ai.media.file(path) before sending",
+    )
   const forced = request.toolChoice?.type === "tool" ? request.toolChoice.name : undefined
   if (forced !== undefined && !forceableNames(request).has(forced))
     return yield* ProviderShared.invalidRequest(

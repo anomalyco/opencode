@@ -74,7 +74,12 @@ describe("HTTP transport timeouts", () => {
       yield* TestClock.adjust("5 minutes")
       const error = yield* Fiber.join(fiber)
 
-      expect(error.reason).toMatchObject({ _tag: "Timeout", operation: "request", scope: "headers", timeoutMs: 300_000 })
+      expect(error.reason).toMatchObject({
+        _tag: "Timeout",
+        operation: "request",
+        scope: "headers",
+        timeoutMs: 300_000,
+      })
     }),
   )
 
@@ -171,8 +176,8 @@ describe("HTTP transport timeouts", () => {
         yield* TestClock.adjust("10 minutes")
         expect(Message.text((yield* Fiber.join(textFiber)).message)).toBe("Hi")
 
-        const embedFiber = yield* ai.embedding
-          .generate({ model: embeddingModel, values: ["hi"], http: { timeout } })
+        const embedFiber = yield* ai
+          .embed({ model: embeddingModel, values: ["hi"], http: { timeout } })
           .pipe(Effect.provide(okEmbedding), Effect.forkChild({ startImmediately: true }))
         yield* TestClock.adjust("10 minutes")
         expect((yield* Fiber.join(embedFiber)).embeddings).toHaveLength(1)
@@ -239,8 +244,8 @@ describe("HTTP transport timeouts", () => {
     Effect.gen(function* () {
       const embeddingModel = openai.embedding("text-embedding-3-small")
 
-      const stringFiber = yield* ai.embedding
-        .generate({ model: embeddingModel, values: ["hi"], http: { timeout: "30 seconds" } })
+      const stringFiber = yield* ai
+        .embed({ model: embeddingModel, values: ["hi"], http: { timeout: "30 seconds" } })
         .pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
       yield* TestClock.adjust("30 seconds")
       expect((yield* Fiber.join(stringFiber)).reason).toMatchObject({
@@ -250,8 +255,8 @@ describe("HTTP transport timeouts", () => {
         timeoutMs: 30_000,
       })
 
-      const durationFiber = yield* ai.embedding
-        .generate({ model: embeddingModel, values: ["hi"], http: { timeout: Duration.millis(20) } })
+      const durationFiber = yield* ai
+        .embed({ model: embeddingModel, values: ["hi"], http: { timeout: Duration.millis(20) } })
         .pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
       yield* TestClock.adjust("20 millis")
       expect((yield* Fiber.join(durationFiber)).reason).toMatchObject({
@@ -261,8 +266,8 @@ describe("HTTP transport timeouts", () => {
         timeoutMs: 20,
       })
 
-      const objectFiber = yield* ai.embedding
-        .generate({ model: embeddingModel, values: ["hi"], http: { timeout: { seconds: 10 } } })
+      const objectFiber = yield* ai
+        .embed({ model: embeddingModel, values: ["hi"], http: { timeout: { seconds: 10 } } })
         .pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
       yield* TestClock.adjust("10 seconds")
       expect((yield* Fiber.join(objectFiber)).reason).toMatchObject({
@@ -272,8 +277,8 @@ describe("HTTP transport timeouts", () => {
         timeoutMs: 10_000,
       })
 
-      const configFiber = yield* ai.embedding
-        .generate({ model: embeddingModel, values: ["hi"], http: { timeout: { headers: Duration.seconds(5) } } })
+      const configFiber = yield* ai
+        .embed({ model: embeddingModel, values: ["hi"], http: { timeout: { headers: Duration.seconds(5) } } })
         .pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
       yield* TestClock.adjust("5 seconds")
       expect((yield* Fiber.join(configFiber)).reason).toMatchObject({
@@ -328,8 +333,8 @@ describe("HTTP transport timeouts", () => {
           .pipe(Effect.provide(silentServer), Effect.flip)
         expect(textError.reason._tag).toBe("InvalidRequest")
 
-        const mediaError = yield* ai.embedding
-          .generate({
+        const mediaError = yield* ai
+          .embed({
             model: openai.embedding("text-embedding-3-small"),
             values: ["hi"],
             http: { timeout: timeout as never },
@@ -430,12 +435,12 @@ describe("HTTP transport timeouts", () => {
         "image.status": ai.image.status(image, "job"),
         "image.result": ai.image.result(image, "job"),
         "image.cancel": ai.image.cancel(image, "job"),
-        "decision.generate": ai.decision.generate({
+        decide: ai.decide({
           model: bind(OpenAIDecisions.api.with(openaiConnection), "openai", { id: "gpt-6-luna", options }),
           input: "hello",
           questions: [{ name: "greeting", type: "choice", instructions: "Greeting?", choices: [{ value: true }] }],
         }),
-        "embedding.generate": ai.embedding.generate({
+        embed: ai.embed({
           model: bind(OpenAIEmbeddings.api.with(openaiConnection), "openai", {
             id: "text-embedding-3-small",
             options,
@@ -465,19 +470,17 @@ describe("HTTP transport timeouts", () => {
       }
       // Asset reads download with the asset's own options, not a model's.
       const local = [
-        "bytes",
-        "base64",
-        "dataUrl",
-        "chunks",
-        "materialize",
-        "file",
-        "write",
+        "media.bytes",
+        "media.base64",
+        "media.dataUrl",
+        "media.chunks",
+        "media.materialize",
+        "media.file",
+        "media.write",
         "request",
         "collect",
         "canCompact",
         "image.request",
-        "decision.request",
-        "embedding.request",
         "video.request",
         "speech.request",
         "transcription.request",

@@ -67,7 +67,7 @@ import { Video, type VideoModel, type VideoRequest, type VideoRequestInput } fro
 /**
  * Promise-first entrypoint for scripts and non-Effect callers. One `ManagedRuntime` hosts the text, image, video, speech,
  * transcription, decision and embedding clients over a request executor; every method runs the corresponding Effect API
- * from `@opencode/ai/effect` and rethrows `AIError` unchanged. `file` and `write` load `node:fs/promises` on first use,
+ * from `@opencode/ai/effect` and rethrows `AIError` unchanged. `media.file` and `media.write` load `node:fs/promises` on first use,
  * so importing this module does not.
  */
 export interface ClientOptions {
@@ -299,54 +299,56 @@ const make = (options: ClientOptions = {}) => {
   }
 
   return {
-    /** Decoded asset bytes, downloading `url` sources through the executor. */
-    bytes: (asset: Media.Asset, options?: AssetRunOptions) => run(MediaIO.bytes(asset), options),
-    base64: (asset: Media.Asset, options?: AssetRunOptions) => run(MediaIO.base64(asset), options),
-    /** The asset as a `data:<mediaType>;base64,` URL, downloading `url` sources like `bytes`. */
-    dataUrl: (asset: Media.Asset, options?: AssetRunOptions) => run(MediaIO.dataUrl(asset), options),
-    /** Yields the asset's bytes as they download; inline sources yield their bytes at once. */
-    chunks: (asset: Media.Asset, options?: AssetRunOptions) => iterate(MediaIO.chunks(asset), options),
-    /** Pull a `url` asset into owned bytes before the provider URL expires. */
-    materialize: (asset: Media.Asset, options?: AssetRunOptions) => run(MediaIO.materialize(asset), options),
-    /** Read a file into an asset: sniffed media type, then the extension's. */
-    file: async (path: string, options?: Media.AssetOptions & AssetRunOptions) => {
-      if (disposed) throw disposedError()
-      const { readFile } = await import("node:fs/promises")
-      return run(
-        Effect.tryPromise({
-          try: (signal) => readFile(path, { signal }),
-          catch: (cause) => fileError(`Failed to read media file ${path}`, cause),
-        }).pipe(
-          Effect.map((buffer) => {
-            const data = new Uint8Array(buffer)
-            return Media.bytes(data, fileMediaType(data, path), options)
-          }),
-        ),
-        { signal: options?.signal },
-      )
-    },
-    /** Write an asset's bytes, streamed through a temporary file that replaces `path` on success. */
-    write: async (asset: Media.Asset, path: string, options?: AssetRunOptions) => {
-      if (disposed) throw disposedError()
-      const { open, rename, rm } = await import("node:fs/promises")
-      options?.signal?.throwIfAborted()
-      const temporary = `${path}.${crypto.randomUUID()}.tmp`
-      try {
-        const file = await open(temporary, "w")
-        try {
-          for await (const chunk of iterate(MediaIO.chunks(asset), options)) await file.write(chunk)
-        } finally {
-          await file.close()
-        }
-        // An abort after the last chunk still leaves `path` as it was.
+    media: {
+      /** Decoded asset bytes, downloading `url` sources through the executor. */
+      bytes: (asset: Media.Asset, options?: AssetRunOptions) => run(MediaIO.bytes(asset), options),
+      base64: (asset: Media.Asset, options?: AssetRunOptions) => run(MediaIO.base64(asset), options),
+      /** The asset as a `data:<mediaType>;base64,` URL, downloading `url` sources like `bytes`. */
+      dataUrl: (asset: Media.Asset, options?: AssetRunOptions) => run(MediaIO.dataUrl(asset), options),
+      /** Yields the asset's bytes as they download; inline sources yield their bytes at once. */
+      chunks: (asset: Media.Asset, options?: AssetRunOptions) => iterate(MediaIO.chunks(asset), options),
+      /** Pull a `url` asset into owned bytes before the provider URL expires. */
+      materialize: (asset: Media.Asset, options?: AssetRunOptions) => run(MediaIO.materialize(asset), options),
+      /** Read a file into an asset: sniffed media type, then the extension's. */
+      file: async (path: string, options?: Media.AssetOptions & AssetRunOptions) => {
+        if (disposed) throw disposedError()
+        const { readFile } = await import("node:fs/promises")
+        return run(
+          Effect.tryPromise({
+            try: (signal) => readFile(path, { signal }),
+            catch: (cause) => fileError(`Failed to read media file ${path}`, cause),
+          }).pipe(
+            Effect.map((buffer) => {
+              const data = new Uint8Array(buffer)
+              return Media.bytes(data, fileMediaType(data, path), options)
+            }),
+          ),
+          { signal: options?.signal },
+        )
+      },
+      /** Write an asset's bytes, streamed through a temporary file that replaces `path` on success. */
+      write: async (asset: Media.Asset, path: string, options?: AssetRunOptions) => {
+        if (disposed) throw disposedError()
+        const { open, rename, rm } = await import("node:fs/promises")
         options?.signal?.throwIfAborted()
-        await rename(temporary, path)
-      } catch (cause) {
-        // A failed cleanup must not replace the failure that caused it.
-        await rm(temporary, { force: true }).catch(() => undefined)
-        if (cause instanceof AIError || cause === options?.signal?.reason) throw cause
-        throw fileError(`Failed to write media file ${path}`, cause)
-      }
+        const temporary = `${path}.${crypto.randomUUID()}.tmp`
+        try {
+          const file = await open(temporary, "w")
+          try {
+            for await (const chunk of iterate(MediaIO.chunks(asset), options)) await file.write(chunk)
+          } finally {
+            await file.close()
+          }
+          // An abort after the last chunk still leaves `path` as it was.
+          options?.signal?.throwIfAborted()
+          await rename(temporary, path)
+        } catch (cause) {
+          // A failed cleanup must not replace the failure that caused it.
+          await rm(temporary, { force: true }).catch(() => undefined)
+          if (cause instanceof AIError || cause === options?.signal?.reason) throw cause
+          throw fileError(`Failed to write media file ${path}`, cause)
+        }
+      },
     },
     /** `request` from `@opencode/ai/effect`, typed with the input's millisecond `http`. */
     request: <
@@ -397,24 +399,14 @@ const make = (options: ClientOptions = {}) => {
       cancel: (model: ImageModel, id: string, options?: RunOptions & JobOptions) =>
         run(Image.cancel(model, id, options), options),
     },
-    decision: {
-      request: <const Model extends DecisionModel, const Questions extends DecisionQuestions>(
-        input: PromiseRequest<DecisionRequestInput<Model, Questions>>,
-      ): PromiseRequest<DecisionRequest<Model, Questions>> => ({ ...Decision.request(input), http: input.http }),
-      generate: <const Model extends DecisionModel, const Questions extends DecisionQuestions>(
-        input: PromiseRequest<DecisionRequestInput<Model, Questions>>,
-        options?: RunOptions,
-      ) => run(Decision.generate(input), options),
-    },
-    embedding: {
-      request: <const Model extends EmbeddingModel>(
-        input: PromiseRequest<EmbeddingRequestInput<Model>>,
-      ): PromiseRequest<EmbeddingRequest<Model>> => ({ ...Embedding.request(input), http: input.http }),
-      generate: <const Model extends EmbeddingModel>(
-        input: PromiseRequest<EmbeddingRequestInput<Model>>,
-        options?: RunOptions,
-      ) => run(Embedding.generate(input), options),
-    },
+    decide: <const Model extends DecisionModel, const Questions extends DecisionQuestions>(
+      input: PromiseRequest<DecisionRequestInput<Model, Questions>>,
+      options?: RunOptions,
+    ) => run(Decision.generate(input), options),
+    embed: <const Model extends EmbeddingModel>(
+      input: PromiseRequest<EmbeddingRequestInput<Model>>,
+      options?: RunOptions,
+    ) => run(Embedding.generate(input), options),
     video: {
       request: <const Model extends VideoModel>(
         input: PromiseRequest<VideoRequestInput<Model>>,

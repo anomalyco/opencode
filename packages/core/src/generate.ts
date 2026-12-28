@@ -328,9 +328,11 @@ export const layer = Layer.effect(
       // URL results are downloaded so every image comes back inline, like the request's own files.
       // Materializing also detects the type of a downloaded image from its bytes when the URL didn't say.
       const outputs = yield* Effect.forEach(response.images, (asset) =>
-        ai.materialize(asset).pipe(
+        ai.media.materialize(asset).pipe(
           Effect.flatMap((image) =>
-            ai.base64(image).pipe(Effect.map((data) => ({ type: "image" as const, data, mime: image.mediaType }))),
+            ai.media
+              .base64(image)
+              .pipe(Effect.map((data) => ({ type: "image" as const, data, mime: image.mediaType }))),
           ),
           Effect.provideService(HttpClient.HttpClient, http),
           Effect.mapError((error) => providerError(input.model, error)),
@@ -348,8 +350,8 @@ export const layer = Layer.effect(
         .resolveDecision(input.model)
         .pipe(Effect.mapError((error) => resolutionError(input.model, "decision", error)))
       if (!model) return yield* missing(input.model, "decision")
-      const response = yield* ai.decision
-        .generate({
+      const response = yield* ai
+        .decide({
           model,
           input: input.input.map((part) =>
             part.type === "file"
@@ -592,7 +594,7 @@ export const layer = Layer.effect(
           mime: file.mediaType,
           width: file.info?.width,
           height: file.info?.height,
-          stream: ai.chunks(file).pipe(
+          stream: ai.media.chunks(file).pipe(
             Stream.provideService(HttpClient.HttpClient, http),
             Stream.mapError((error) => providerError(ref, error)),
           ),

@@ -4,10 +4,12 @@ import { generateWith } from "./route/client.js"
 
 type Interface = AI.Interface
 
-/** Any part of `AI`: text operations at the top, and any subset of each media group. */
+type TopLevel = "stream" | "generate" | "compact" | "decide" | "embed"
+
+/** Any part of `AI`: top-level operations, and any subset of each media group. */
 export type Implementation = Partial<
-  Pick<Interface, "stream" | "generate" | "compact"> & {
-    readonly [Group in Exclude<keyof Interface, "stream" | "generate" | "compact">]: Partial<Interface[Group]>
+  Pick<Interface, TopLevel> & {
+    readonly [Group in Exclude<keyof Interface, TopLevel>]: Partial<Interface[Group]>
   }
 >
 
@@ -54,12 +56,8 @@ export const make = (implementation: Implementation): Interface => ({
     result: implementation.transcription?.result ?? effect("transcription.result"),
     cancel: implementation.transcription?.cancel ?? effect("transcription.cancel"),
   },
-  decision: {
-    generate: implementation.decision?.generate ?? effect("decision.generate"),
-  },
-  embedding: {
-    generate: implementation.embedding?.generate ?? effect("embedding.generate"),
-  },
+  decide: implementation.decide ?? effect("decide"),
+  embed: implementation.embed ?? effect("embed"),
 })
 
 /** `AI` provided by `make(implementation)`. */

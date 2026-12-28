@@ -48,7 +48,7 @@ describe("Google Interactions Images recorded", () => {
         const response = yield* ai.image.result(model, job.id)
         expect(response.images).toHaveLength(1)
         expect(response.images[0].mediaType).toBe("image/jpeg")
-        expect(dimensions(yield* ai.bytes(response.images[0]))).toEqual({ width: 1024, height: 1024 })
+        expect(dimensions(yield* ai.media.bytes(response.images[0]))).toEqual({ width: 1024, height: 1024 })
         expect(response.usage?.image?.output?.tokens).toBeGreaterThan(0)
         expect(response.native?.google?.interactionId).toBe(job.id)
       }),
@@ -93,7 +93,7 @@ describe("Google Interactions Images recorded", () => {
         )
         expect(edited.images).toHaveLength(1)
         expect(edited.images[0].mediaType).toBe("image/jpeg")
-        expect((yield* ai.bytes(edited.images[0])).length).toBeGreaterThan(0)
+        expect((yield* ai.media.bytes(edited.images[0])).length).toBeGreaterThan(0)
         expect(edited.native?.google?.interactionId).not.toBe(firstId)
       }),
     { timeout: 5 * 60 * 1000 },
@@ -125,7 +125,7 @@ describe("Google Interactions Images recorded", () => {
         )
         expect(response.images).toHaveLength(1)
         expect(response.images[0].mediaType).toBe("image/jpeg")
-        expect(dimensions(yield* ai.bytes(response.images[0]))).toEqual({ width: 1024, height: 1024 })
+        expect(dimensions(yield* ai.media.bytes(response.images[0]))).toEqual({ width: 1024, height: 1024 })
         expect(response.usage?.image?.output?.tokens).toBeGreaterThan(0)
       }),
     { timeout: 5 * 60 * 1000 },

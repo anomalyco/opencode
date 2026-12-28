@@ -4,7 +4,7 @@ Schema-first APIs for text, images, video, speech, transcription, decisions, and
 Extraction and realtime voice are [experimental](#experimental).
 
 `@opencode/ai` is the Promise API: plain Promises and `AsyncIterable`s, no Effect types. One managed runtime runs the
-text and media methods, plus asset helpers. `ai.file` and `ai.write` load `node:fs/promises` on first use, so no
+text and media methods, plus asset helpers. `ai.media.file` and `ai.media.write` load `node:fs/promises` on first use, so no
 Effect `FileSystem` is needed:
 
 ```ts
@@ -23,7 +23,7 @@ const generated = await ai.image.generate({
   model: provider.image("gpt-image-2"),
   prompt: "A lighthouse",
 })
-await ai.write(generated.images[0], "./lighthouse.png") // also ai.file(path), ai.bytes(asset), ai.base64(asset), ai.dataUrl(asset), ai.chunks(asset), ai.materialize(asset)
+await ai.media.write(generated.images[0], "./lighthouse.png") // also ai.media.file(path), ai.media.bytes(asset), ai.media.base64(asset), ai.media.dataUrl(asset), ai.media.chunks(asset), ai.media.materialize(asset)
 for await (const event of ai.stream(ai.request(input))) {
   // StreamEvent
 }
@@ -442,16 +442,16 @@ const image = Effect.gen(function* () {
     resolution: "1K",
     native: { quality: "high" }, // typed per image model
   })
-  yield* ai.write(response.images[0], "./garden.png")
+  yield* ai.media.write(response.images[0], "./garden.png")
 })
 
-// `ai.file` / `ai.write` use the Effect `FileSystem` service; provide your platform's layer.
+// `ai.media.file` / `ai.media.write` use the Effect `FileSystem` service; provide your platform's layer.
 await Effect.runPromise(image.pipe(Effect.provide(AI.layerFetch), Effect.provide(NodeFileSystem.layer)))
 ```
 
 Advanced: `AI.layer` requires Effect's standard `HttpClient.HttpClient`; `AI.layerWith(http)` provides `AI` over
 `http` and keeps the client in its output. Compose your own with `Layer.provideMerge`, not `Layer.provide`:
-`ai.bytes`, `ai.write`, Realtime, and Gemini's `media` output parts need the client too, and hiding it fails
+`ai.media.bytes`, `ai.media.write`, Realtime, and Gemini's `media` output parts need the client too, and hiding it fails
 type-checking with `HttpClient` left in the requirements. A client that presents client certificates reads the
 request's `http.tls` from `AI.CurrentTls`.
 
@@ -532,7 +532,7 @@ const asset = Media.url("https://files.example.com/report.pdf", {
     return next(request)
   },
 })
-await ai.write(asset, "./report.pdf") // also ai.bytes(asset), ai.base64(asset), ai.dataUrl(asset), ai.chunks(asset), ai.materialize(asset)
+await ai.media.write(asset, "./report.pdf") // also ai.media.bytes(asset), ai.media.base64(asset), ai.media.dataUrl(asset), ai.media.chunks(asset), ai.media.materialize(asset)
 ```
 
 ## OpenCode
@@ -624,8 +624,8 @@ import { ai } from "@opencode/ai/effect"
 import { openai } from "@opencode/ai/providers"
 
 const program = Effect.gen(function* () {
-  const photo = yield* ai.file(fileURLToPath(new URL("../assets/photo.jpg", import.meta.url)))
-  return yield* ai.decision.generate({
+  const photo = yield* ai.media.file(fileURLToPath(new URL("../assets/photo.jpg", import.meta.url)))
+  return yield* ai.decide({
     model: openai().decision("gpt-6-luna"),
     input: [
       { type: "text", text: "I was charged twice for this order. Please refund the duplicate payment." },
@@ -699,7 +699,7 @@ Embedding models turn each value into a vector, returned in value order.
 import { openai } from "@opencode/ai/providers"
 
 // `ai` is the default client from "@opencode/ai", or one from `AI.make()`.
-const response = await ai.embedding.generate({
+const response = await ai.embed({
   model: openai().embedding("text-embedding-3-small"),
   values: ["I was charged twice.", "How do I reset my password?"],
   dimensions: 256,
@@ -752,9 +752,9 @@ task into the text instead (`task: search result | query: …`, `title: none | t
 ```ts
 import { google, googleVertex } from "@opencode/ai/providers"
 
-const response = await ai.embedding.generate({
+const response = await ai.embed({
   model: google().embedding("gemini-embedding-2"),
-  values: [await ai.file("./receipt.png"), "A receipt for two coffees."],
+  values: [await ai.media.file("./receipt.png"), "A receipt for two coffees."],
   dimensions: 768,
 })
 
@@ -1124,7 +1124,7 @@ export const program = Effect.gen(function* () {
     native: { quality: "low", outputFormat: "jpeg", outputCompression: 30 },
   })
   const image = response.images[0]
-  const bytes = yield* ai.bytes(image)
+  const bytes = yield* ai.media.bytes(image)
   return { mediaType: image.mediaType, size: bytes.byteLength }
 })
 ```
@@ -1163,29 +1163,29 @@ edits endpoint, so input images go to `/images/generations` as `input_references
 
 `Media.Asset` is the one asset type shared by image requests, image responses, LLM messages, and tool results.
 An asset is plain data: `asset.source` is the serializable `Media.Source` (`bytes`, `base64`, `url`, or `ref`). Both
-APIs read it the same way: `ai.bytes(asset)`, `ai.base64(asset)` and `ai.dataUrl(asset)` decode or download lazily and
-cache, `ai.chunks(asset)` yields its bytes as they download, `ai.materialize(asset)` pulls a `url` asset into owned
-bytes before the provider URL expires, and `ai.write(asset, path)` saves it. Construct assets with `Media.bytes`,
-`Media.base64`, `Media.url`, `Media.ref(provider, id)`, `Media.fromDataUrl`, or `ai.file(path)`.
+APIs read it the same way: `ai.media.bytes(asset)`, `ai.media.base64(asset)` and `ai.media.dataUrl(asset)` decode or download lazily and
+cache, `ai.media.chunks(asset)` yields its bytes as they download, `ai.media.materialize(asset)` pulls a `url` asset into owned
+bytes before the provider URL expires, and `ai.media.write(asset, path)` saves it. Construct assets with `Media.bytes`,
+`Media.base64`, `Media.url`, `Media.ref(provider, id)`, `Media.fromDataUrl`, or `ai.media.file(path)`.
 
 <!-- example: media/inputs#assets -->
 ```ts
 // One asset type for messages, tool results and media requests. Sniffed from magic bytes, else from the extension.
-const photo = await ai.file(fileURLToPath(new URL("../assets/photo.jpg", import.meta.url)))
-const bytes = await ai.bytes(photo)
+const photo = await ai.media.file(fileURLToPath(new URL("../assets/photo.jpg", import.meta.url)))
+const bytes = await ai.media.bytes(photo)
 
 const same = [
   Media.bytes(bytes, "image/jpeg"),
-  Media.base64(await ai.base64(photo), "image/jpeg"),
-  Media.fromDataUrl(await ai.dataUrl(photo)),
+  Media.base64(await ai.media.base64(photo), "image/jpeg"),
+  Media.fromDataUrl(await ai.media.dataUrl(photo)),
 ]
 const remote = Media.url("https://example.com/receipt.png", { mediaType: "image/png" }) // downloads lazily
 const stored = Media.ref("openai", "file_123") // a provider's file handle, sent only to that provider
 
 let streamed = 0
-for await (const chunk of ai.chunks(photo)) streamed += chunk.byteLength
-const owned = await ai.materialize(photo) // pulls a url asset into bytes before it expires; inline assets stay as is
-await ai.write(owned, path.join(tmpdir(), "photo-copy.jpg"))
+for await (const chunk of ai.media.chunks(photo)) streamed += chunk.byteLength
+const owned = await ai.media.materialize(photo) // pulls a url asset into bytes before it expires; inline assets stay as is
+await ai.media.write(owned, path.join(tmpdir(), "photo-copy.jpg"))
 ```
 
 File inputs (message `media` parts, image `images`, decision `media` parts, transcription `audio`) also take plain data: a `Uint8Array`,
@@ -1226,7 +1226,7 @@ const composed = Effect.gen(function* () {
 
 `Media.ref(provider, id)` represents provider file handles such as OpenAI file IDs or Gemini Files URIs; routes
 only forward refs that belong to their own provider (OpenAI, xAI, and Gemini images accept them). No shipped route
-returns a ref yet, and `ai.bytes` / `ai.materialize` on a ref fail by design. Empty or omitted `images` uses
+returns a ref yet, and `ai.media.bytes` / `ai.media.materialize` on a ref fail by design. Empty or omitted `images` uses
 text-to-image generation; a
 non-empty array selects the provider's edit behavior (see the table above for routes that limit the count). OpenAI
 uses multipart for byte/data-URL edits and its JSON reference body for URL or file-ID edits. Inpainting is a
@@ -1353,7 +1353,7 @@ const edited = await ai.image.generate(
   },
   { poll: { interval: 5_000, timeout: 10 * 60_000 } },
 )
-const bytes = await ai.bytes(edited.images[0])
+const bytes = await ai.media.bytes(edited.images[0])
 ```
 
 ### Z.ai images
@@ -1376,7 +1376,7 @@ const glm = ai.image.generate({
 ```
 
 Z.ai does not include trustworthy MIME metadata for output URLs, so generated images use
-`application/octet-stream` until materialized. Output URLs expire after 30 days; call `ai.materialize(asset)` and
+`application/octet-stream` until materialized. Output URLs expire after 30 days; call `ai.media.materialize(asset)` and
 persist the bytes promptly if they must remain available.
 
 ### MiniMax images
@@ -1498,7 +1498,7 @@ export const program = Effect.gen(function* () {
     },
     { poll: { interval: "5 seconds", timeout: "10 minutes" } },
   )
-  const video = yield* ai.materialize(videos[0])
+  const video = yield* ai.media.materialize(videos[0])
   return { mediaType: video.mediaType, source: video.source.type }
 })
 ```
@@ -1523,7 +1523,7 @@ export const program = Effect.gen(function* () {
       Effect.catchReason("AI.Error", "Unsupported", () => Effect.succeed(status.status)),
     )
   const { videos } = yield* ai.video.result(model, job.id)
-  return (yield* ai.bytes(videos[0])).byteLength
+  return (yield* ai.media.bytes(videos[0])).byteLength
 })
 ```
 
@@ -1546,7 +1546,7 @@ outcomes (xAI `respect_moderation`) fail with a `ContentFilter` reason when no v
 retry transient failures (rate limits, provider 5xx, network errors) with backoff that honors `retry-after`; `start`
 and `cancel` never retry. `cancel` fails with an `Unsupported` reason on providers without a cancel endpoint,
 such as xAI, where the job keeps running and billing. Finished videos are usually URLs that expire (`expiresAt` when the
-provider documents it): download them with `ai.write`, `ai.chunks` or `ai.materialize` before then.
+provider documents it): download them with `ai.media.write`, `ai.media.chunks` or `ai.media.materialize` before then.
 
 Provider notes:
 
@@ -1614,7 +1614,7 @@ if (status.status !== "completed") {
   return status.status
 }
 const { videos } = await ai.video.result(model, job.id)
-const bytes = await ai.bytes(videos[0])
+const bytes = await ai.media.bytes(videos[0])
 ```
 
 ## Speech generation
@@ -1694,7 +1694,7 @@ const response = await ai.speech.generate({
   format: "mp3",
   instructions: "Warm and unhurried.",
 })
-response.audio // a Media.Asset; save it with ai.write(response.audio, "hello.mp3")
+response.audio // a Media.Asset; save it with ai.media.write(response.audio, "hello.mp3")
 
 // Chunks as they arrive, then one finish with the assembled clip.
 let received = 0
@@ -1719,8 +1719,8 @@ any network call; `speakers` must be a positive integer (`> 0`), and a route may
 const model = openai().transcription("gpt-4o-mini-transcribe")
 
 export const program = Effect.gen(function* () {
-  // `ai.file` needs an Effect `FileSystem`.
-  const audio = yield* ai.file(fileURLToPath(new URL("../assets/hello.mp3", import.meta.url)))
+  // `ai.media.file` needs an Effect `FileSystem`.
+  const audio = yield* ai.media.file(fileURLToPath(new URL("../assets/hello.mp3", import.meta.url)))
   const { text } = yield* ai.transcription.generate({ model, audio, language: "en" })
   const streamed = yield* ai.transcription.stream({ model, audio, language: "en" }).pipe(
     Stream.filter((event) => event.type === "text-delta"),
@@ -1752,7 +1752,7 @@ The promise client mirrors the Effect API:
 
 ```ts
 const model = openai().transcription("gpt-4o-mini-transcribe")
-const audio = await ai.file(fileURLToPath(new URL("../assets/hello.mp3", import.meta.url)))
+const audio = await ai.media.file(fileURLToPath(new URL("../assets/hello.mp3", import.meta.url)))
 
 const { text } = await ai.transcription.generate({ model, audio, language: "en" })
 
@@ -1767,7 +1767,7 @@ for await (const event of ai.transcription.stream({ model, audio, language: "en"
 ```ts
 // AssemblyAI is queued: `generate` and `stream` poll it for you, or manage the job yourself.
 const model = assemblyai({ baseURL: "https://api.eu.assemblyai.com" }).transcription("universal-3-5-pro")
-const audio = await ai.file(fileURLToPath(new URL("../assets/hello.mp3", import.meta.url)))
+const audio = await ai.media.file(fileURLToPath(new URL("../assets/hello.mp3", import.meta.url)))
 
 const job = await ai.transcription.start({ model, audio, diarize: true }) // uploads the audio, then submits
 const status = await ai.transcription.status(model, job.id)
@@ -1800,10 +1800,10 @@ Everything below is exported from `@opencode/ai/effect` unless noted.
 - **`ai.speech.request` / `generate` / `stream`** — text-to-speech; see [Speech generation](#speech-generation).
 - **`ai.transcription.request` / `generate` / `stream` / `start` / `status` / `result` / `cancel`** — speech-to-text, with queued jobs addressed like video; see [Transcription](#transcription).
 - **`Media`** — the shared asset type (`Media.Asset`, `Media.Source`) and constructors used by messages, tool results, and media requests.
-- **`ai.decision.request` / `ai.decision.generate`** — typed predicate, choice, and score questions over text, JSON, and media input.
-- **`ai.embedding.request` / `ai.embedding.generate`** — one vector per text or media value, with optional `dimensions` and `inputType`.
-- **`AI`** — one Effect service for every operation: text as `stream`, `generate` and `compact`, and media grouped as `image`, `video`, `speech`, `transcription`, `decision` and `embedding`. `ai.*` from `@opencode/ai/effect` runs through it. `AI.layer` requires Effect's `HttpClient.HttpClient`; `AI.layerWith(http)` and `AI.layerFetch` provide `AI` and the client in one layer. `AI.layerMiddleware` and `AI.withMiddleware` hook HTTP for every call or for one Effect or Stream, and `AI.CurrentTls` carries a request's client certificate to the `HttpClient`.
-- **`@opencode/ai`** (Promise root) — a default `ai` with the text calls (`request`, `generate`, `text`, `stream`, `loop`, `collect`, `compact`, `canCompact`) at the top level plus `image`, `video`, `speech`, `transcription`, `decision` and `embedding` as Promise / `AsyncIterable` APIs, plus `file`, `write`, `bytes`, `base64`, `dataUrl`, `chunks`, and `materialize` for assets. `AI.make({ fetch?, middleware?, webSocket? })` builds a disposable client (`dispose()` / `await using`) with its own `fetch`, client-wide `middleware` and [WebSocket](#websocket-mode) pool; calling a disposed client fails with `AIError` (`InvalidRequest`). The same `ai` from `@opencode/ai/effect` returns `Effect` and `Stream`.
+- **`ai.decide`** — typed predicate, choice, and score questions over text, JSON, and media input.
+- **`ai.embed`** — one vector per text or media value, with optional `dimensions` and `inputType`.
+- **`AI`** — one Effect service for every operation: `stream`, `generate`, `compact`, `decide` and `embed` at the top level, and media grouped as `image`, `video`, `speech` and `transcription`. `ai.*` from `@opencode/ai/effect` runs through it. `AI.layer` requires Effect's `HttpClient.HttpClient`; `AI.layerWith(http)` and `AI.layerFetch` provide `AI` and the client in one layer. `AI.layerMiddleware` and `AI.withMiddleware` hook HTTP for every call or for one Effect or Stream, and `AI.CurrentTls` carries a request's client certificate to the `HttpClient`.
+- **`@opencode/ai`** (Promise root) — a default `ai` with the text calls (`request`, `generate`, `text`, `stream`, `loop`, `collect`, `compact`, `canCompact`), `decide` and `embed` at the top level, `image`, `video`, `speech` and `transcription` as Promise / `AsyncIterable` APIs, and `media` (`file`, `write`, `bytes`, `base64`, `dataUrl`, `chunks`, and `materialize`) for assets. `AI.make({ fetch?, middleware?, webSocket? })` builds a disposable client (`dispose()` / `await using`) with its own `fetch`, client-wide `middleware` and [WebSocket](#websocket-mode) pool; calling a disposed client fails with `AIError` (`InvalidRequest`). The same `ai` from `@opencode/ai/effect` returns `Effect` and `Stream`.
 - **`@opencode/ai/experimental`** — APIs that may change without compatibility guarantees: `Extraction` and `Realtime`. See [Experimental](#experimental).
 
 ## Experimental
