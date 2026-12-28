@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { pathToFileURL } from "url"
-import { CodeMode } from "@opencode/codemode"
+import { CodeMode, Extension, Host } from "@opencode/codemode"
 import { CodeModeDiffs } from "@opencode/core/codemode/diffs"
 import { CodeModeExecution } from "@opencode/core/codemode/execution"
 import { CodeModeFetch } from "@opencode/core/codemode/fetch"
@@ -354,6 +354,216 @@ describe("Code Mode file(path)", () => {
     } finally {
       await server.stop(true)
     }
+  })
+
+  const withResponse = (globals: Record<string, unknown>) =>
+    CodeMode.make({ extensions: [CodeModeFile.extension, Extension.make({ name: "probe", globals })] })
+
+  const provideFile = <A, E>(
+    effect: Effect.Effect<A, E, CodeModeExecution.Service | Permission.Service>,
+    services: Context.Context<CodeModeTool.Services>,
+    permission = allowAll,
+  ) =>
+    effect.pipe(
+      Effect.provide(services),
+      Effect.provideService(CodeModeExecution.Service, { ...context, signal: new AbortController().signal }),
+      Effect.provideService(Permission.Service, permission),
+    )
+
+  const onFirstChunk = (dir: string, onChunk: () => void) =>
+    codeModeServices(dir, undefined, undefined, (files) => ({
+      writeStream: (target, chunks) =>
+        files.writeStream!(target, Stream.tap(chunks, () => Effect.sync(onChunk))),
+    }))
+
+  test("streams fetch Response bodies on write and append, and writes 0 bytes for 204", async () => {
+    await using tmp = await tmpdir()
+    await Bun.write(path.join(tmp.path, "empty.bin"), "old")
+    const release = Promise.withResolvers<void>()
+    const part1 = new Uint8Array([0, 1, 255, 16])
+    const part2 = new Uint8Array([0xfe, 0xed, 42])
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const pathname = new URL(req.url).pathname
+        if (pathname === "/empty") return new Response(null, { status: 204 })
+        if (pathname === "/tail")
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(c) {
+                c.enqueue(new Uint8Array([7]))
+                c.enqueue(new Uint8Array(0))
+                c.enqueue(new Uint8Array([8, 9]))
+                c.close()
+              },
+            }),
+          )
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async start(c) {
+              c.enqueue(part1)
+              await release.promise
+              c.enqueue(part2)
+              c.close()
+            },
+          }),
+        )
+      },
+    })
+    try {
+      const base = server.url.href.replace(/\/$/, "")
+      const result = await run(
+        tmp.path,
+        `const r = await fetch("${base}/bin")
+        return {
+          wrote: await file("out.bin").write(r),
+          bodyUsed: r.bodyUsed,
+          appended: await file("out.bin").append(await fetch("${base}/tail")),
+          empty: await file("empty.bin").write(await fetch("${base}/empty")),
+        }`,
+        allowAll,
+        onFirstChunk(tmp.path, () => release.resolve()),
+      )
+      expect(result).toEqual({ wrote: 7, bodyUsed: true, appended: 3, empty: 0 })
+      expect([...(await Bun.file(path.join(tmp.path, "out.bin")).bytes())]).toEqual([...part1, ...part2, 7, 8, 9])
+      expect((await Bun.file(path.join(tmp.path, "empty.bin")).bytes()).byteLength).toBe(0)
+    } finally {
+      release.resolve()
+      await server.stop(true)
+    }
+  })
+
+  test("leaves target untouched on mid-stream Response failure or non-Uint8Array chunk", async () => {
+    await using tmp = await tmpdir()
+    await Bun.write(path.join(tmp.path, "keep.txt"), "original")
+    const release = Promise.withResolvers<void>()
+    const badCancelled = Promise.withResolvers<void>()
+    const runtime = withResponse({
+      failing: () =>
+        new Extension.StreamingResponse(
+          new Response(
+            new ReadableStream<Uint8Array>({
+              async start(c) {
+                c.enqueue(new Uint8Array([1, 2, 3]))
+                await release.promise
+                c.error(new Error("upstream reset"))
+              },
+            }),
+          ),
+          false,
+        ),
+      badChunk: () =>
+        new Extension.StreamingResponse(
+          new Response(
+            new ReadableStream({
+              start: (c) => c.enqueue("not-bytes"),
+              cancel: () => badCancelled.resolve(),
+            }),
+          ),
+          false,
+        ),
+    })
+    const result = await Effect.runPromise(
+      provideFile(
+        runtime
+          .program(
+            `${failure}
+            return [
+              (await failure(() => file("keep.txt").write(failing()))).message,
+              (await failure(() => file("keep.txt").write(badChunk()))).name,
+            ]`,
+          )
+          .run(),
+        onFirstChunk(tmp.path, () => release.resolve()),
+      ),
+    )
+    await badCancelled.promise
+    expect(result).toMatchObject({ ok: true, value: ["upstream reset", "TypeError"] })
+    expect(await Bun.file(path.join(tmp.path, "keep.txt")).text()).toBe("original")
+    expect((await fs.readdir(tmp.path)).filter((name) => name.startsWith(".opencode-copy-"))).toEqual([])
+  })
+
+  test("cancels a streamed Response reader on interrupt without touching the target", async () => {
+    await using tmp = await tmpdir()
+    await Bun.write(path.join(tmp.path, "keep.txt"), "original")
+    const firstWritten = Promise.withResolvers<void>()
+    const cancelled = Promise.withResolvers<void>()
+    const runtime = withResponse({
+      hanging: () =>
+        new Extension.StreamingResponse(
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start: (c) => c.enqueue(new Uint8Array([9, 9])),
+              cancel: () => cancelled.resolve(),
+            }),
+          ),
+          false,
+        ),
+    })
+    const fiber = Effect.runFork(
+      provideFile(
+        runtime.program(`await file("keep.txt").write(hanging())`).run(),
+        onFirstChunk(tmp.path, () => firstWritten.resolve()),
+      ),
+    )
+    await firstWritten.promise
+    await Effect.runPromise(Fiber.interrupt(fiber))
+    await cancelled.promise
+    expect(await Bun.file(path.join(tmp.path, "keep.txt")).text()).toBe("original")
+    expect((await fs.readdir(tmp.path)).filter((name) => name.startsWith(".opencode-copy-"))).toEqual([])
+  })
+
+  test("skips reading Response on denied write and clears the suspend hold after write", async () => {
+    await using tmp = await tmpdir()
+    let pulls = 0
+    const parked = Promise.withResolvers<void>()
+    const runtime = withResponse({
+      tracked: () =>
+        new Extension.StreamingResponse(
+          new Response(
+            new ReadableStream<Uint8Array>(
+              {
+                pull(c) {
+                  pulls++
+                  c.enqueue(new Uint8Array([7, 8, 9]))
+                  c.close()
+                },
+              },
+              { highWaterMark: 0 },
+            ),
+          ),
+          false,
+        ),
+      park: Host.fn(() => Effect.sync(() => parked.resolve()).pipe(Effect.andThen(Effect.never)), {
+        type: "async",
+        idempotent: () => true,
+      }),
+    })
+    const denyEdit = deny(["edit"])
+    const denied = await Effect.runPromise(
+      provideFile(
+        runtime
+          .program(
+            `${failure}
+            const r = tracked()
+            return [(await failure(() => file("no.bin").write(r))) !== null, r.bodyUsed, r.body.locked]`,
+          )
+          .run(),
+        codeModeServices(tmp.path, denyEdit),
+        permissionService(denyEdit),
+      ),
+    )
+    expect(denied).toMatchObject({ ok: true, value: [true, false, false] })
+    expect(pulls).toBe(0)
+
+    const program = runtime.program(
+      `const r = tracked(); await file("done.bin").write(r); await park(); return [r.bodyUsed, r.status]`,
+    )
+    const running = Effect.runFork(provideFile(program.run(), codeModeServices(tmp.path)))
+    await parked.promise
+    const outcome = await Effect.runPromise(program.suspend().pipe(Effect.andThen(Fiber.join(running))))
+    expect(outcome.ok).toBe("suspended")
+    expect([...(await Bun.file(path.join(tmp.path, "done.bin")).bytes())]).toEqual([7, 8, 9])
   })
 
   test("writeStream fallback stages safely, rejects directories, and cleans up on failure or interrupt", async () => {
