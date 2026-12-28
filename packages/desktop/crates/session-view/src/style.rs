@@ -23,12 +23,14 @@ pub(crate) mod diff;
 mod heading;
 mod outline;
 mod reasoning;
+mod tasks;
 mod wrap;
 
 pub(crate) use self::reasoning::{
     THOUGHT, TRIGGER_INSET, ThoughtStreamMeta, reasoning_in_row, thought_font, thought_height_hint,
 };
 pub use self::reasoning::{ThoughtPart, reasoning, reasoning_at};
+pub use self::tasks::{MarkdownPart, markdown_parts};
 
 pub use self::wrap::CodeWrap;
 pub(crate) use self::wrap::{

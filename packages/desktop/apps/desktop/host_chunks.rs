@@ -19,6 +19,12 @@ struct HostChunkSpec {
 const SHARED_HOST_CHUNKS: &[HostChunkSpec] = &[
     HostChunkSpec {
         rel_path: "src/plugin_host/runtime/vm.rs",
+        source: HostChunkSource::Const("MARKDOWN_COMPONENTS"),
+        name: "=opencode.markdown",
+        out_file: "markdown.psbc",
+    },
+    HostChunkSpec {
+        rel_path: "src/plugin_host/runtime/vm.rs",
         source: HostChunkSource::Inline,
         name: "=opencode.fire",
         out_file: "fire.psbc",

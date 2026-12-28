@@ -6770,6 +6770,20 @@ interface MarkdownHighlight {
     kind?: "match" | "current";
 }
 
+/** One Markdown task list item. */
+interface MarkdownTask {
+    /** Whether the task is complete. */
+    checked: boolean;
+    /** The rendered item body without its checkbox. */
+    content: UiNode;
+}
+
+/** Custom renderers for Markdown elements. */
+interface MarkdownComponents {
+    /** Build a task row from `{ checked, content }`. Tasks inside quotes or ordinary list items keep their native layout. */
+    task?: (item: MarkdownTask) => UiNode;
+}
+
 /** `ui.markdown` props. Native: parsing, shaping, code fences and Mermaid diagrams stay in the host. */
 interface UiMarkdownProps {
     /** Identity among siblings across renders, and the anchor key for popovers and menus. */
@@ -6844,6 +6858,8 @@ interface UiMarkdownProps {
     cursor?: "default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out";
     /** The Markdown. */
     source: string;
+    /** Override individual Markdown elements. Streaming documents and documents with link reference definitions use the native renderer. */
+    components?: MarkdownComponents;
     /** Body font size in points or preset (`"small"` 12/18, `"normal"` 13/20, `"large"` 14/22). Defaults to 14. */
     size?: number | ControlSize;
     /** Body line height in points. */
