@@ -35,7 +35,7 @@ import { SessionRunnerRetry } from "./runner/retry.js"
 import { toLLMMessages } from "./runner/to-llm-message.js"
 import { SessionRecentText } from "./recent-text.js"
 import { SessionStore } from "./store.js"
-import { contentFilterError, toSessionError } from "./to-session-error.js"
+import { contentFilterError, toSessionError, unknownFinishMessage } from "./to-session-error.js"
 import { SessionUsage } from "./usage.js"
 
 export type Settings = {
@@ -870,7 +870,7 @@ export const layer = Layer.effect(
                     return Effect.fail(
                       new AIError({
                         reason: new AIError.Provider({
-                          message: "The provider response ended with an unknown finish reason.",
+                          message: unknownFinishMessage(event.raw),
                           problem: "incomplete-stream",
                         }),
                       }),

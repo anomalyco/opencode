@@ -42,6 +42,7 @@ import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { Money } from "@opencode/schema/money"
+import type { SessionError } from "@opencode/schema/session-error"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionRunCoordinator } from "@opencode/core/session/run-coordinator"
@@ -7578,6 +7579,24 @@ describe("SessionRunnerLLM", () => {
     expect(yield* s.context).toMatchObject([
       { type: "user" },
       Expected.assistant({ finish: "stop" }, [Expected.text("Recovered")]),
+    ])
+  })
+
+  scenario("names the raw provider finish reason when it is unknown", function* (s) {
+    yield* s.admit("Retry repetition finish")
+    const hooks = yield* PluginHooks.Service
+    const errors: SessionError.Error[] = []
+    yield* hooks.register("session", "retry", (event) =>
+      Effect.sync(() => {
+        errors.push(event.error)
+        event.decision = { retry: false }
+      }),
+    )
+    yield* s.llm.push([StreamEvent.finish({ reason: "unknown", raw: "repetition" })])
+    yield* s.resume.pipe(Effect.exit)
+
+    expect(errors).toEqual([
+      expect.objectContaining({ message: "The provider response ended with an unknown finish reason: repetition." }),
     ])
   })
 

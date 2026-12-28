@@ -181,6 +181,13 @@ const incompleteType = {
   stop: "provider.invalid-output",
 } satisfies Record<FinishReason, string>
 
+/** Names the provider's raw finish reason, when it sent one, so an unrecognized stop such as `repetition` is diagnosable. */
+export function unknownFinishMessage(raw: string | undefined) {
+  return raw
+    ? `The provider response ended with an unknown finish reason: ${raw}.`
+    : "The provider response ended with an unknown finish reason."
+}
+
 export function contentFilterError(summary: string, detail: string | undefined): SessionError.Error {
   return { type: "provider.content-filter", message: detail ? `${summary}: ${detail}` : summary }
 }
