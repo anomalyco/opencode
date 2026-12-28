@@ -7,7 +7,7 @@ use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
 use opencode_ui::tab::TabExt;
 use opencode_ui::virtual_key::{format_u64, with_prefixed_key, with_stack_key_parts};
-use rune::{Color, El, GrowthSpec, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Color, El, GrowthSpec, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::row_actions::{ArchiveAction, ROW_END_PAD, STATUS_OVERHANG, actions_clear, inline_actions, open_session_menu, visible_action_count};
@@ -548,10 +548,11 @@ fn pinned_drag(row_el: El, uid: &str, offset: f32, lifted: bool) -> El {
     }
 }
 
-/// Quantized age bucket for a row's relative timestamp ("now", "5m", "2h", "3d", "2w", "4mo",
-/// "1y"). Depends solely on the floor-minute delta `(now - then).div_euclid(60_000)`; formatted with
-/// the active locale inside `rune::memo` so memo hits allocate nothing and stay invariant across
-/// minute ticks that format to the same label.
+/// Quantized age bucket for a row's relative timestamp ("now", "5 minutes ago", "2 hours ago",
+/// "3 days ago", "2 weeks ago", "4 months ago", "1 year ago"). Depends solely on the floor-minute
+/// delta `(now - then).div_euclid(60_000)`; formatted with the active locale inside `rune::memo`
+/// so memo hits allocate nothing and stay invariant across minute ticks that format to the same
+/// label.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum AgeBucket {
     Now,
@@ -585,16 +586,18 @@ impl AgeBucket {
         }
     }
 
-    /// Formats the bucket with no "ago": "now", then "5m", "2h", "3d", "2w", "4mo", "1y".
+    /// Formats the bucket as a relative time: "now", then "5 minutes ago", "2 hours ago",
+    /// "3 days ago", "2 weeks ago", "4 months ago", "1 year ago".
     pub(crate) fn format(self) -> String {
+        use opencode_i18n::date::{Unit, relative};
         match self {
             Self::Now => t!("rune.navigation.age.now").into(),
-            Self::Minutes(count) => t!("rune.navigation.age.minutes", count = count),
-            Self::Hours(count) => t!("rune.navigation.age.hours", count = count),
-            Self::Days(count) => t!("rune.navigation.age.days", count = count),
-            Self::Weeks(count) => t!("rune.navigation.age.weeks", count = count),
-            Self::Months(count) => t!("rune.navigation.age.months", count = count),
-            Self::Years(count) => t!("rune.navigation.age.years", count = count),
+            Self::Minutes(count) => relative(-count, Unit::Minute),
+            Self::Hours(count) => relative(-count, Unit::Hour),
+            Self::Days(count) => relative(-count, Unit::Day),
+            Self::Weeks(count) => relative(-count, Unit::Week),
+            Self::Months(count) => relative(-count, Unit::Month),
+            Self::Years(count) => relative(-count, Unit::Year),
         }
     }
 }

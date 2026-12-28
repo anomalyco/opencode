@@ -147,7 +147,7 @@ pub(crate) fn slot_age_el(age: &str, slot_w: f32, color: Color) -> El {
 }
 
 const AGE_WIDTH_CACHE_CAP: usize = 64;
-const AGE_WIDTH_MAX_BYTES: usize = 32;
+const AGE_WIDTH_MAX_BYTES: usize = 64;
 
 thread_local! {
     static AGE_W: StampCache<Box<str>, f32, AGE_WIDTH_CACHE_CAP> = const { StampCache::new() };

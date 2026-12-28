@@ -145,7 +145,7 @@ impl Default for NavigationSettings {
             row_layout: None,
             show_project: false,
             show_server: false,
-            show_time: false,
+            show_time: true,
             show_count: true,
             row_actions: Vec::new(),
             hide_action: HideAction::Ask,

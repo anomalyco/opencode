@@ -277,9 +277,9 @@ pub(crate) fn view_impl(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         .children(
             [
                 ("nle-sample-1", t!("navigation.status.working"), "dev", None, "now", 2, p.accent),
-                ("nle-sample-2", t!("navigation.status.approval"), "sidebar-tests", None, "2m", 0, p.v1_icon_warning),
-                ("nle-sample-3", t!("navigation.status.unread"), "dev", Some("devbox"), "14m", 0, p.bg_accent),
-                ("nle-sample-4", t!("navigation.status.failed"), "redirects", None, "3h", 0, p.danger),
+                ("nle-sample-2", t!("navigation.status.approval"), "sidebar-tests", None, "2 minutes ago", 0, p.v1_icon_warning),
+                ("nle-sample-3", t!("navigation.status.unread"), "dev", Some("devbox"), "14 minutes ago", 0, p.bg_accent),
+                ("nle-sample-4", t!("navigation.status.failed"), "redirects", None, "3 hours ago", 0, p.danger),
             ]
             .map(|(key, title, branch, server, age, subagents, dot)| {
                 preview_row(s, p, layout, &SampleRow { key, title, branch, server, age, subagents, dot: Some(dot) })

@@ -18,6 +18,8 @@ const RUNE: &str = "rune.settings";
 const LANGUAGE: &str = "language";
 /// One-time marker in `rune.settings` recording that the `foldUserMessages` default flip has run.
 const FOLD_USER_DEFAULT_ON: &str = "foldUserMessagesDefaultOn";
+/// One-time marker in `rune.settings` recording that the sidebar `showTime` default flip has run.
+const NAV_TIME_DEFAULT_ON: &str = "navigationTimeDefaultOn";
 
 /// The flat keys kept in `settings.v3`, and where: (flat key, v3 section, v3 key).
 static SHARED: [(&str, &str, &str); 25] = [
@@ -81,6 +83,27 @@ pub fn load() -> Settings {
             .and_then(|r| r.get(FOLD_USER_DEFAULT_ON))
             .and_then(Value::as_bool)
             != Some(true);
+    // Earlier builds defaulted the sidebar's row time to off and persisted that default; flip
+    // existing profiles to the new default (`true`) once without overriding an opt-out recorded
+    // after this migration.
+    let legacy_nav_time_default = v3
+        .as_ref()
+        .and_then(|v| v.get("navigation"))
+        .and_then(|n| n.get("showTime"))
+        .and_then(Value::as_bool)
+        == Some(false)
+        || rune
+            .as_ref()
+            .and_then(|r| r.get("newNavigation"))
+            .and_then(|n| n.get("showTime"))
+            .and_then(Value::as_bool)
+            == Some(false);
+    let migrate_nav_time_default = legacy_nav_time_default
+        && rune
+            .as_ref()
+            .and_then(|r| r.get(NAV_TIME_DEFAULT_ON))
+            .and_then(Value::as_bool)
+            != Some(true);
     let flat = match (before_split, rune, v3) {
         (true, Some(rune), _) => rune,
         (_, rune, v3) => flat(rune.unwrap_or_else(|| json!({})), v3, language),
@@ -89,7 +112,10 @@ pub fn load() -> Settings {
     if migrate_fold_default {
         settings.fold_user = true;
     }
-    if before_split || corrupted_nav || migrate_fold_default {
+    if migrate_nav_time_default {
+        settings.new_navigation.show_time = true;
+    }
+    if before_split || corrupted_nav || migrate_fold_default || migrate_nav_time_default {
         save(&settings);
     }
     settings
@@ -119,6 +145,7 @@ pub fn save(settings: &Settings) {
         _ => storage::delete(GLOBAL, LANGUAGE),
     }
     rune.insert(FOLD_USER_DEFAULT_ON.into(), json!(true));
+    rune.insert(NAV_TIME_DEFAULT_ON.into(), json!(true));
     storage::write_json(GLOBAL, RUNE, &Value::Object(rune));
 }
 
