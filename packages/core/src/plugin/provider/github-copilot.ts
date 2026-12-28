@@ -456,9 +456,8 @@ export const GithubCopilotPlugin = define({
       (evt) =>
         Effect.gen(function* () {
           if (evt.model.id !== CopilotModels.auto) return
-          // Titles wait too: the title hook finds its utility model in the same list.
+          // Titles never route, but the title hook needs the list to find Copilot's utility model.
           if (!discovered.current.models) yield* discovered.settled.pipe(Effect.timeoutOption("10 seconds"))
-          // Titles use Copilot's utility model, so they never route.
           if (evt.kind === "title") return
           const tier = evt.model.variant === "default" ? undefined : evt.model.variant
           // An unknown tier list leaves the tier to Copilot's router, which routes tiers it doesn't know untiered.
