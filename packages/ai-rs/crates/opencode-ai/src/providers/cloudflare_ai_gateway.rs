@@ -19,7 +19,7 @@ use crate::providers::cloudflare_shared::{
 use crate::secret::Secret;
 
 /// Configuration for Cloudflare AI Gateway.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct CloudflareAiGatewayConfig {
     /// Account ID.
     pub account_id: Option<String>,
@@ -39,6 +39,25 @@ pub struct CloudflareAiGatewayConfig {
     pub skip_cache: Option<bool>,
     /// Collect log.
     pub collect_log: Option<bool>,
+}
+
+impl std::fmt::Debug for CloudflareAiGatewayConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CloudflareAiGatewayConfig")
+            .field("account_id", &self.account_id)
+            .field(
+                "base_url",
+                &crate::secret::RedactedOptUrl(self.base_url.as_deref()),
+            )
+            .field("gateway_id", &self.gateway_id)
+            .field("gateway_api_key", &self.gateway_api_key)
+            .field("metadata", &self.metadata)
+            .field("cache_ttl", &self.cache_ttl)
+            .field("cache_key", &self.cache_key)
+            .field("skip_cache", &self.skip_cache)
+            .field("collect_log", &self.collect_log)
+            .finish()
+    }
 }
 
 impl CloudflareAiGatewayConfig {
@@ -162,7 +181,30 @@ impl CloudflareAiGateway {
 
     /// Set base URL.
     pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
-        self.inner = self.inner.base_url(base_url);
+        let base_url = base_url.into();
+        #[cfg(feature = "decision")]
+        {
+            let run_base = crate::providers::cloudflare_shared::run_base_url(
+                None,
+                Some(&base_url),
+                "CloudflareAIGateway",
+            );
+            self.inner.update_api_overrides(
+                crate::api::ApiKind::Decision,
+                "cloudflare-run-decisions",
+                |o| match run_base {
+                    Ok(url) => {
+                        o.base_url = Some(url);
+                        o.config_error = None;
+                    }
+                    Err(msg) => {
+                        o.base_url = None;
+                        o.config_error = Some(msg);
+                    }
+                },
+            );
+        }
+        self.inner.set_default_base_url(Some(base_url));
         if self.native_passthrough {
             for name in ["responses", "messages"] {
                 self.inner
@@ -432,11 +474,23 @@ fn build_gateway_provider(config: CloudflareAiGatewayConfig, gateway: &str) -> P
     }
 }
 
-#[cfg(all(test, feature = "decision"))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::AiErrorReason;
 
+    #[test]
+    fn config_debug_redacts_base_url_credentials() {
+        let cfg = CloudflareAiGatewayConfig::base_url(
+            "https://proxy.example.com/ai/v1?api_key=secret123",
+        );
+        let rendered = format!("{cfg:?}");
+        assert!(
+            !rendered.contains("secret123"),
+            "leaked secret in {rendered}"
+        );
+    }
+
+    #[cfg(feature = "decision")]
     #[test]
     fn cloudflare_ai_gateway_decision_without_account_does_not_panic() {
         let err = CloudflareAiGateway::builder()
@@ -445,7 +499,47 @@ mod tests {
             .unwrap_err();
         assert!(matches!(
             err.reason(),
-            AiErrorReason::ProviderConfiguration { .. }
+            crate::error::AiErrorReason::ProviderConfiguration { .. }
+        ));
+    }
+
+    #[cfg(feature = "decision")]
+    #[test]
+    fn post_build_base_url_derives_decision_run_url() {
+        let gw = CloudflareAiGateway::account("acct")
+            .build()
+            .base_url("https://proxy.example.com/ai/v1/");
+        assert_eq!(
+            gw.chat("llama").base_url(),
+            Some("https://proxy.example.com/ai/v1/")
+        );
+        assert_eq!(
+            gw.responses("gpt-5").base_url(),
+            Some("https://proxy.example.com/ai/v1/")
+        );
+        assert_eq!(
+            gw.decision("@cf/meta/llama-guard-3-8b").unwrap().base_url(),
+            Some("https://proxy.example.com/ai/run")
+        );
+
+        let from_empty = CloudflareAiGateway::builder()
+            .build()
+            .base_url("https://proxy.example.com/ai/v1");
+        assert_eq!(
+            from_empty
+                .decision("@cf/meta/llama-guard-3-8b")
+                .unwrap()
+                .base_url(),
+            Some("https://proxy.example.com/ai/run")
+        );
+
+        let invalid = gw
+            .base_url("https://proxy.example.com/custom")
+            .decision("@cf/meta/llama-guard-3-8b")
+            .unwrap_err();
+        assert!(matches!(
+            invalid.reason(),
+            crate::error::AiErrorReason::ProviderConfiguration { .. }
         ));
     }
 }

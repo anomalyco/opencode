@@ -8867,4 +8867,29 @@ describe("SessionRunnerLLM", () => {
       ),
     ).toBe(false)
   })
+
+  scenario("evicts cached session history when a drain finishes or is interrupted", function* (s) {
+    const watched = () =>
+      s.db
+        .all<{ session_id: string }>(sql`SELECT session_id FROM session_history_watch WHERE session_id = ${sessionID}`)
+        .pipe(Effect.map((rows) => rows.map((row) => row.session_id)))
+
+    // Active mid-drain, evicted on interrupt.
+    yield* s.admit("Hold open")
+    const tools = yield* s.blockTools()
+    yield* s.llm.push(
+      TestLLM.hangAfter(StreamEvent.toolCall({ id: "call-evict", name: "echo", input: { text: "wait" } })),
+    )
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* tools.started
+    expect(yield* watched()).toEqual([sessionID])
+    yield* s.session.interrupt(sessionID)
+    yield* Fiber.await(run)
+    expect(yield* watched()).toEqual([])
+
+    // Evicted on normal completion too.
+    yield* s.llm.push(TestLLM.text("Done.", "msg_done"))
+    yield* s.runPrompt("Finish")
+    expect(yield* watched()).toEqual([])
+  })
 })

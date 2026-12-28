@@ -104,6 +104,8 @@ impl LanguageProtocol for AlibabaMessagesProtocol {
                     }))
                     .collect();
             body.insert("thinking".into(), Value::Object(map));
+        } else {
+            body.remove("thinking");
         }
 
         Ok(body)
@@ -111,5 +113,38 @@ impl LanguageProtocol for AlibabaMessagesProtocol {
 
     fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
         anthropic_messages::decode_stream(request, response)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::{ModelDefinition, Provider};
+    use crate::schema::options::ReasoningCapabilities;
+
+    #[test]
+    fn removes_default_injected_thinking_when_option_absent() {
+        let model = Provider::builder("alibaba")
+            .base_url("https://dashscope.aliyuncs.com/apps/anthropic/v1")
+            .api(api())
+            .build_builtin()
+            .try_model_with(
+                "qwen-plus",
+                ModelDefinition::default().capabilities(Capabilities {
+                    reasoning: Some(ReasoningCapabilities {
+                        block_binding: Some(true),
+                        ..ReasoningCapabilities::default()
+                    }),
+                    ..Capabilities::default()
+                }),
+            )
+            .unwrap();
+        let body = AlibabaMessagesProtocol
+            .encode_request(&Request::prompt(model, "hi"))
+            .unwrap();
+        assert!(
+            !body.contains_key("thinking"),
+            "unexpected thinking: {body:?}"
+        );
     }
 }

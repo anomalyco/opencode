@@ -220,6 +220,9 @@ impl TerminalSurfaceHost for App {
     }
 
     fn intercept_terminal_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> TerminalKeyIntercept {
+        if self.popup.is_open() {
+            return TerminalKeyIntercept::SkipTerminal;
+        }
         crate::key_sequence::terminal_key(self, ev, tx)
     }
 

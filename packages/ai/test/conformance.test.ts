@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test"
+import { costFacts, estimateCost, type Facts } from "../src/cost.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { ToolSchemaProjection } from "../src/protocols/utils/tool-schema.js"
 import { providerErrorMessage } from "../src/provider-error.js"
 import { httpFailure } from "../src/route/executor.js"
-import { ToolDefinition, type JsonSchema } from "../src/schema/index.js"
+import { ToolDefinition, Usage, type Cost, type JsonSchema, type UsageInput } from "../src/schema/index.js"
 import { languageModel } from "./lib/model.js"
 
 interface ErrorVector {
@@ -35,8 +36,30 @@ const errorVectors: ReadonlyArray<ErrorVector> = await Bun.file(
   new URL("./fixtures/conformance/error-classification.json", import.meta.url),
 ).json()
 
+interface CostFixture {
+  readonly estimate: ReadonlyArray<{
+    readonly name: string
+    readonly cost: Cost
+    readonly usage: UsageInput
+    readonly facts: Facts
+    readonly expectedUsd: number
+  }>
+  readonly facts: ReadonlyArray<{
+    readonly name: string
+    readonly usage: UsageInput
+    readonly body?: unknown
+    readonly nowEpochMs: number
+    readonly cacheTTL?: string
+    readonly expected: Facts
+  }>
+}
+
 const toolSchemaVectors: ReadonlyArray<ToolSchemaVector> = await Bun.file(
   new URL("./fixtures/conformance/tool-schema.json", import.meta.url),
+).json()
+
+const costFixture: CostFixture = await Bun.file(
+  new URL("./fixtures/conformance/cost.json", import.meta.url),
 ).json()
 
 describe("shared conformance vectors", () => {
@@ -87,6 +110,23 @@ describe("shared conformance vectors", () => {
       const first = projected[0]
       expect(first?.type).toBe("tool")
       if (first?.type === "tool") expect(first.inputSchema).toEqual(vector.expected)
+    })
+  })
+
+  describe("cost estimation", () => {
+    test.each(costFixture.estimate)("$name", (vector) => {
+      expect(estimateCost(vector.cost, Usage.make(vector.usage), vector.facts)).toBeCloseTo(vector.expectedUsd, 12)
+    })
+  })
+
+  describe("cost facts", () => {
+    test.each(costFixture.facts)("$name", (vector) => {
+      const actual = Object.fromEntries(
+        Object.entries(costFacts(Usage.make(vector.usage), vector.body, new Date(vector.nowEpochMs), vector.cacheTTL)).filter(
+          ([, value]) => value !== undefined,
+        ),
+      )
+      expect(actual).toEqual(vector.expected)
     })
   })
 })

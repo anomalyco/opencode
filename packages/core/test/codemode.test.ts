@@ -234,8 +234,10 @@ describe("CodeMode", () => {
           ["// @input: x <<'EOF'", "1", "EOF", "const after = `", "EOF", "`", "return inputs.x + after"].join("\n"),
         ),
       ).toBe("1\nEOF\n")
-      // After program code, an opener without a closing line is a plain comment.
-      expect(yield* run(["const x = 1", "// @input: note <<'EOF'", "return x"].join("\n"))).toBe("1")
+      // After program code, an opener without a closing line is still rejected as unclosed.
+      expect(yield* run(["const x = 1", "// @input: note <<'EOF'", "return x"].join("\n"))).toBe(
+        'SyntaxError: input block "note" has no closing EOF line\n    at <program>:2:1',
+      )
       expect(yield* run(["// @input: note <<'EOF'", "a"].join("\n"))).toBe(
         'SyntaxError: input block "note" has no closing EOF line\n    at <program>:1:1',
       )

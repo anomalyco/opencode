@@ -206,19 +206,17 @@ const layer = Layer.effect(
       const agent = yield* selectAgent(session)
       // Session permissions narrow discovery the same way they narrow the tool snapshot.
       const policy = Permission.Policy.fromRules(agent.info.permissions, session.permissions ?? [])
-      const [selected, hasWebSearch, fullCodeMode, replFlag, opencodeApi, agentsFlag, agentsImplementation] =
-        yield* Effect.all(
-          [
-            models.select(session, model.available).pipe(Effect.orElseSucceed(() => undefined)),
-            websearch.available(),
-            flags.enabled("full_codemode"),
-            flags.enabled("codemode_repl"),
-            flags.enabled("opencode_api"),
-            flags.enabled("codemode_agents"),
-            agentRunner.current,
-          ],
-          { concurrency: "unbounded" },
-        )
+      const [selected, hasWebSearch, fullCodeMode, replFlag, agentsFlag, agentsImplementation] = yield* Effect.all(
+        [
+          models.select(session, model.available).pipe(Effect.orElseSucceed(() => undefined)),
+          websearch.available(),
+          flags.enabled("full_codemode"),
+          flags.enabled("codemode_repl"),
+          flags.enabled("codemode_agents"),
+          agentRunner.current,
+        ],
+        { concurrency: "unbounded" },
+      )
       // The flag alone isn't enough: the plugin that runs agent() and llm() registers only if it was on at startup.
       const codeModeAgents = agentsFlag && agentsImplementation !== undefined
       const fallbackRef = session.model ?? agent.info.model
@@ -240,7 +238,7 @@ const layer = Layer.effect(
         // `opencode://` reaches this server's own API, which a confined workspace environment must not.
         api: Context.make(
           CodeModeApi.Service,
-          environment.id === Environment.localID ? (opencodeApi ? api : CodeModeApi.disabled) : CodeModeApi.unavailable,
+          environment.id === Environment.localID ? api : CodeModeApi.unavailable,
         ).pipe(Context.add(Location.Service, location)),
         agents: agentRunner,
         // An agent that can't run `execute` keeps every tool direct, so give it the flag-off policy.

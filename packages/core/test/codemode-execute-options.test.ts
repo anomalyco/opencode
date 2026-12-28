@@ -128,12 +128,42 @@ describe("execute timeout and background", () => {
       expect(fiber.pollUnsafe()).toBeUndefined()
       yield* TestClock.adjust("1 millis")
       const result = yield* Fiber.join(fiber)
+      const jobID = String(result.metadata?.jobID)
       expect(result.metadata?.jobID).toBeDefined()
-      expect((yield* h.jobs.get(String(result.metadata?.jobID)))?.status).toBe("running")
+      expect(result.content).toEqual([
+        {
+          type: "text",
+          text: `Script ${jobID} is still running after 0.15 seconds and moved to the background. You'll be notified when it finishes. Don't poll, sleep, or run it again.`,
+        },
+      ])
+      expect((yield* h.jobs.get(jobID))?.status).toBe("running")
       yield* TestClock.adjust("600 millis")
       yield* Deferred.await(h.notified)
-      expect(h.notices[0]?.metadata).toMatchObject({ jobID: result.metadata?.jobID, state: "completed" })
+      expect(h.notices[0]?.metadata).toMatchObject({ jobID, state: "completed" })
       expect(h.notices[0]?.text).toContain("done")
+    }),
+  )
+
+  it.effect("a foreground script moved to the background before its timeout does not report a timeout", () =>
+    Effect.gen(function* () {
+      const h = yield* harness
+      const sessionID = Session.ID.make("ses_manual_bg")
+      const fiber = yield* h.run(context(sessionID), script(600)).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Deferred.await(h.blocking)
+      const moved = yield* h.jobs.backgroundAll({ sessionID })
+      const result = yield* Fiber.join(fiber)
+      const jobID = String(result.metadata?.jobID)
+      expect(moved.map((job) => job.id)).toEqual([jobID])
+      expect(result.content).toEqual([
+        {
+          type: "text",
+          text: `Script ${jobID} was moved to the background. You'll be notified when it finishes. Don't poll, sleep, or run it again.`,
+        },
+      ])
+      expect((yield* h.jobs.get(jobID))?.status).toBe("running")
+      yield* TestClock.adjust("600 millis")
+      yield* Deferred.await(h.notified)
+      expect(h.notices[0]?.metadata).toMatchObject({ jobID, state: "completed" })
     }),
   )
 
@@ -165,7 +195,14 @@ describe("execute timeout and background", () => {
     Effect.gen(function* () {
       const h = yield* harness
       const result = yield* h.run(context("ses_bg_timeout"), script(300), { background: true, timeout: 50 })
-      expect((yield* h.jobs.get(String(result.metadata?.jobID)))?.status).toBe("running")
+      const jobID = String(result.metadata?.jobID)
+      expect(result.content).toEqual([
+        {
+          type: "text",
+          text: `Script ${jobID} started in the background. You'll be notified when it finishes. Don't poll, sleep, or run it again.`,
+        },
+      ])
+      expect((yield* h.jobs.get(jobID))?.status).toBe("running")
       // A quietly cancelled script sends no notice and leaves no outbox row.
       const cancelled = yield* h.run(context("ses_bg_timeout"), script(60_000), { background: true })
       yield* h.jobs.cancel(String(cancelled.metadata?.jobID), { quiet: true })

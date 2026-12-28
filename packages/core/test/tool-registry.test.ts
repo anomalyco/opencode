@@ -109,7 +109,7 @@ const transform = (service: Tool.Interface, tools: Readonly<Record<string, Info>
     Object.entries(tools).forEach(([name, tool]) => editor.add({ ...tool, name, options: options ?? tool.options })),
   )
 
-describe("Code Mode path and Bun", () => {
+describe("Code Mode globals", () => {
   const types = Effect.fnUntraced(function* (full: boolean) {
     const tools = yield* Tool.Service
     const snapshot = yield* tools.snapshot(undefined, {
@@ -134,9 +134,9 @@ describe("Code Mode path and Bun", () => {
     }),
   )
 
-  it.effect("are available with full_codemode", () =>
+  it.effect("expose Bun without path under full_codemode", () =>
     Effect.gen(function* () {
-      expect(yield* types(true)).toEqual(["object", "object"])
+      expect(yield* types(true)).toEqual(["undefined", "object"])
     }),
   )
 })
@@ -1100,6 +1100,35 @@ describe("Tool", () => {
       )
       expect(hidden.definitions.map((tool) => tool.name)).toEqual(["bash"])
       expect(yield* hidden.execute(call("mcp_lookup")).pipe(Effect.flip)).toBeInstanceOf(Tool.Error)
+    }),
+  )
+
+  it.effect("offers fetch in the execute description unless webfetch is wholly denied", () =>
+    Effect.gen(function* () {
+      const service = yield* Tool.Service
+      yield* transform(service, { lookup: make() }, { namespace: "mcp" })
+      const execute = (policy: Permission.Policy.Policy) =>
+        service
+          .snapshot(policy)
+          .pipe(Effect.map((snapshot) => snapshot.definitions.find((tool) => tool.name === "execute")!.description))
+
+      const allowed = yield* execute(Permission.Policy.empty)
+      expect(allowed).toContain("Use `fetch` for HTTP requests")
+      expect(allowed).toContain("HTTP requests")
+
+      const scoped = yield* execute(
+        Permission.Policy.fromRules([{ action: "webfetch", resource: "https://example.com/*", effect: "deny" }]),
+      )
+      expect(scoped).toContain("Use `fetch` for HTTP requests")
+
+      const denied = yield* execute(
+        Permission.Policy.fromRules([{ action: "webfetch", resource: "*", effect: "deny" }]),
+      )
+      expect(denied).not.toContain("Use `fetch` for HTTP requests")
+      expect(denied).not.toContain("HTTP requests")
+      expect(denied).toContain("HTTP `fetch` is denied by permission policy")
+      // A cached definition from an earlier policy is not reused.
+      expect(yield* execute(Permission.Policy.empty)).toBe(allowed)
     }),
   )
 

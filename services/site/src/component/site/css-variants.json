@@ -2,7 +2,7 @@
   "root": {
     "data-spacer": "line",
     "data-hero-install": "off",
-    "data-home-announcement": "on",
+    "data-home-announcement": "off",
     "data-logo": "icon",
     "data-selection": null,
     "data-blue": null,

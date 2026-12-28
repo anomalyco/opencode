@@ -8,7 +8,7 @@ import { ToolHooks } from "../tools/hooks.js"
 import { ToolNames } from "../tools/names.js"
 import type { PendingTools } from "../tools/pending.js"
 import { ToolServer } from "../tools/server.js"
-import type { ClaudeIO } from "./io.js"
+import { ClaudeIO } from "./io.js"
 
 const ISOLATION_ENV = {
   CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1",
@@ -94,7 +94,7 @@ export function base(input: {
 }): Options {
   return {
     pathToClaudeCodeExecutable: input.executable,
-    spawnClaudeCodeProcess: input.io.spawn,
+    spawnClaudeCodeProcess: input.io.spawn ?? ClaudeIO.spawnFor(input.executable),
     env: { ...input.io.env(), ...input.connection, ...ISOLATION_ENV },
     settingSources: [],
     settings: { disableAllHooks: true },
@@ -123,6 +123,7 @@ export async function session(input: {
   // Side calls run without saving a transcript
   readonly persist: boolean
   readonly resume?: string
+  readonly resumeAt?: string
 }): Promise<Options> {
   const options: Options = {
     ...base(input),
@@ -148,6 +149,7 @@ export async function session(input: {
   }
   if (input.resume !== undefined) {
     options.resume = input.resume
+    if (input.resumeAt !== undefined) options.resumeSessionAt = input.resumeAt
     return options
   }
   options.sessionId = crypto.randomUUID()

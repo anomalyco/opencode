@@ -1192,6 +1192,44 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
             "anthropic_beta": ["thinking-display-titles-2026-12-01"]
         })
     );
+
+    // thinking-display-updates-2026-08-18 is emitted only when display is "updates"
+    let updates_56 = client
+        .compile_request(
+            &Request::prompt(test_model("global.anthropic.claude-opus-5-6"), "Hi")
+                .provider_options(
+                    BedrockConverseOptions::new()
+                        .thinking(BedrockThinking::adaptive_display("updates")),
+                )
+                .cache(CachePolicy::None),
+        )
+        .unwrap()
+        .body;
+    assert_eq!(
+        updates_56["additionalModelRequestFields"],
+        json!({
+            "thinking": { "type": "adaptive", "display": "updates", "block_binding": binding },
+            "anthropic_beta": [THINKING_BINDING_BETA, "thinking-display-updates-2026-08-18"]
+        })
+    );
+    let updates_48 = client
+        .compile_request(
+            &Request::prompt(test_model("global.anthropic.claude-opus-4-8"), "Hi")
+                .provider_options(
+                    BedrockConverseOptions::new()
+                        .thinking(BedrockThinking::adaptive_display("updates")),
+                )
+                .cache(CachePolicy::None),
+        )
+        .unwrap()
+        .body;
+    assert_eq!(
+        updates_48["additionalModelRequestFields"],
+        json!({
+            "thinking": { "type": "adaptive", "display": "updates" },
+            "anthropic_beta": ["thinking-display-updates-2026-08-18"]
+        })
+    );
 }
 
 #[test]
@@ -2372,7 +2410,7 @@ async fn signs_bedrock_and_mantle_rotates_credentials_and_validates_auth_modes()
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn enforces_bedrock_chunk_timeout_deterministically() {
     struct HangingChunkTransport;
     impl Transport for HangingChunkTransport {
@@ -2394,7 +2432,7 @@ async fn enforces_bedrock_chunk_timeout_deterministically() {
         .unwrap();
     let req = Request::prompt(test_model("us.amazon.nova-micro-v1:0"), "Hi").http(
         HttpOptions::default().timeout(TimeoutConfig {
-            chunk: Some(Timeout::Duration(Duration::ZERO)),
+            chunk: Some(Timeout::Duration(Duration::from_millis(1))),
             ..TimeoutConfig::default()
         }),
     );

@@ -4,9 +4,7 @@
 use std::sync::Arc;
 
 use opencode_ai::providers::{google, meta, minimax, openrouter, xai};
-use opencode_ai::{
-    Client, JobStatus, MediaSource, UsageCostSource, VideoRequest, detect_media_type,
-};
+use opencode_ai::{Client, MediaSource, UsageCostSource, VideoRequest, detect_media_type};
 use opencode_ai_replay::{CassetteTransport, InstantClock, ReplayOptions};
 
 fn client_for(cassette: &str) -> (Client, CassetteTransport) {
@@ -197,7 +195,7 @@ async fn replays_xai_video_generates_a_video() {
     let last_completed;
     loop {
         let status = client.video().status(&model, &job.id).await.unwrap();
-        if let JobStatus::Running { progress: Some(p) } = status {
+        if let Some(p) = status.progress() {
             progress.push(p);
         } else if status.is_terminal() {
             last_completed = status.is_completed();

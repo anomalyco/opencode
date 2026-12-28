@@ -428,7 +428,7 @@ impl VeniceParserState {
                     Value::String(visible.to_owned()),
                 );
             }
-            if marker_pos.is_some() && !delta.contains_key("reasoning_details") {
+            if marker_pos.is_some() && delta.get("reasoning_details").is_none_or(Value::is_null) {
                 delta.insert("reasoning_details".into(), Value::Array(Vec::new()));
             }
         }
@@ -769,5 +769,38 @@ mod tests {
             .expect("compiled")
             .body;
         assert!(body.get("prompt_cache_key").is_none());
+    }
+
+    #[test]
+    fn encrypted_marker_replaces_null_reasoning_details_with_empty_array() {
+        let model = Venice::from_env().api_key("fixture").model("qwen3-6-27b");
+        let req = Request::prompt(model, "Hello");
+        let mut state = VeniceParserState {
+            shared: openai_chat::ParserState::from_request(&req),
+            pending: String::new(),
+            reasoning: String::new(),
+            encrypted: false,
+            signature: None,
+            tools: BTreeMap::new(),
+        };
+        let chunk = serde_json::json!({
+            "choices": [{
+                "index": 0,
+                "delta": {
+                    "reasoning_content": "__ENCRYPTED_REASONING__opaque",
+                    "reasoning_details": null,
+                    "content": "hi"
+                },
+                "finish_reason": "stop"
+            }]
+        });
+        let mut events = state.step(&chunk, &chunk.to_string()).unwrap();
+        events.extend(state.finalize().unwrap());
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, StreamEvent::ReasoningStart(_))),
+            "expected ReasoningStart for opaque-only reasoning with null reasoning_details, got {events:?}"
+        );
     }
 }
