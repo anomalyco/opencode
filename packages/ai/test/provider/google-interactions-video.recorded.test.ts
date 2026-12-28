@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schedule } from "effect"
-import { ai, type VideoStatus } from "../../src/effect.js"
+import { ai, type JobStatus } from "../../src/effect.js"
 import { Google } from "../../src/providers/google.js"
 import { recordedTests } from "../recorded-test.js"
 import { queuedPoll } from "./queued-recording.js"
@@ -28,7 +28,7 @@ describe("Google Interactions Video recorded", () => {
           resolution: "360p",
           duration: 3,
         })
-        const observed: Array<VideoStatus> = []
+        const observed: Array<JobStatus> = []
         yield* ai.video.status(model, job.id).pipe(
           Effect.tap((status) => Effect.sync(() => observed.push(status))),
           Effect.repeat({

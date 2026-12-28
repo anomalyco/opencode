@@ -521,7 +521,7 @@ const answer = await ai.text(
 Downloading a `url` asset never uses the caller's scoped middleware, so hooks that add credentials can't reach another
 host such as a CDN or a presigned storage URL. A result URL on the provider's own origin carries the middleware of the
 call that returned it (`asset.middleware`), so it downloads the same way later. Set `middleware` yourself with
-`Media.url(url, { middleware })`: a `FetchMiddleware` from `@opencode/ai`, an `HttpMiddleware` from `@opencode/ai/effect`.
+`Media.url(url, { middleware })`: an `HttpMiddleware` from `@opencode/ai` (fetch-typed) or `@opencode/ai/effect` (Effect-typed).
 
 ```ts
 import { ai, Media } from "@opencode/ai"

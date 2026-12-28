@@ -77,8 +77,6 @@ export type ImageRequestInput<Model extends ImageModel = ImageModel> = Omit<
 /** A submitted generation on a queued route. Store `id` with the model to read the job later, from any process. */
 export type ImageJob = Job
 
-export type ImageStatus = Status
-
 export class ImageResponse extends Schema.Class<ImageResponse>("Image.Response")({
   images: Schema.Array(Media.AssetSchema),
   usage: Schema.optional(Usage),
@@ -176,7 +174,7 @@ export const status = (
   model: ImageModel,
   id: string,
   options?: JobOptions,
-): Effect.Effect<ImageStatus, AIError, AIService> => AIService.use((ai) => ai.image.status(model, id, options))
+): Effect.Effect<Status, AIError, AIService> => AIService.use((ai) => ai.image.status(model, id, options))
 
 /** The finished result; fails while the job is still running, or with the provider's reason when it failed. */
 export const result = (

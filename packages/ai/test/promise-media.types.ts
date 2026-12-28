@@ -1,6 +1,6 @@
 import type { Effect, Stream } from "effect"
-import type { FetchMiddleware, Media } from "../src/index.js"
-import type { HttpMiddleware } from "../src/route/executor-service.js"
+import type { HttpMiddleware, Media } from "../src/index.js"
+import type { RequestExecutor } from "../src/route/executor.js"
 
 // The Promise entry's `Media` takes fetch-typed download middleware and has no Effect-returning functions, and
 // `Media.Asset` is plain data: both APIs read assets with `ai.media.bytes(asset)` and friends.
@@ -24,6 +24,6 @@ type Middleware<F> = F extends (...args: infer P) => unknown
 export type Checks = [
   Assert<{ returns: Equal<Extract<Returns<(typeof Media)[Functions]>, Effectful>, never> }>,
   Assert<{ asset: Equal<Extract<Returns<Media.Asset[AssetMethods]>, Effectful>, never> }>,
-  Assert<{ options: Equal<Media.AssetOptions["middleware"], FetchMiddleware | undefined> }>,
-  Assert<{ parameters: Equal<Extract<Middleware<(typeof Media)[Functions]>, HttpMiddleware>, never> }>,
+  Assert<{ options: Equal<Media.AssetOptions["middleware"], HttpMiddleware | undefined> }>,
+  Assert<{ parameters: Equal<Extract<Middleware<(typeof Media)[Functions]>, RequestExecutor.HttpMiddleware>, never> }>,
 ]

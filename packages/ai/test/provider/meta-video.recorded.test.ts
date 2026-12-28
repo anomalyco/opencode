@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schedule } from "effect"
-import { Media, ai, type VideoStatus } from "../../src/effect.js"
+import { Media, ai, type JobStatus } from "../../src/effect.js"
 import { Meta } from "../../src/providers/meta.js"
 import { recordedTests } from "../recorded-test.js"
 import { queuedPoll } from "./queued-recording.js"
@@ -27,7 +27,7 @@ describe("Meta Video recorded", () => {
           aspect: "16:9",
           duration: 4,
         })
-        const observed: Array<VideoStatus> = []
+        const observed: Array<JobStatus> = []
         yield* ai.video.status(model, job.id).pipe(
           Effect.tap((status) => Effect.sync(() => observed.push(status))),
           Effect.repeat({

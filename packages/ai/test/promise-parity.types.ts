@@ -1,9 +1,9 @@
 import type { Effect, Schema, Stream } from "effect"
 import type * as PromiseModule from "../src/index.js"
-import type { Client, GenerationStatus, Poll, PromiseRequest, RunOptions } from "../src/index.js"
+import type { Client, JobStatus, Poll, RunOptions } from "../src/index.js"
 import type * as EffectModule from "../src/effect.js"
 import type { ai, Media } from "../src/effect.js"
-import type { Json, JsonObject } from "../src/schema/options.js"
+import type { Json, JsonObject, PromiseRequest } from "../src/schema/options.js"
 import type { deepgram, elevenlabs, openai, xai } from "../src/providers.js"
 
 // The Promise `ai` mirrors the Effect `ai`: same namespaces, methods, arguments and results. The only allowed differences
@@ -54,7 +54,7 @@ type WithoutRunOptions<T> = T extends object ? Omit<T, keyof RunOptions | "http"
 // The Promise side polls in milliseconds.
 type Polled<T> = "poll" extends keyof T ? Omit<T, "poll"> & { readonly poll?: Poll } : T
 
-type PromisedResult<A> = A extends EffectModule.GenerationStatus ? GenerationStatus : A
+type PromisedResult<A> = A extends EffectModule.JobStatus ? JobStatus : A
 
 type Promised<R> =
   R extends Effect.Effect<infer A, infer _E, infer _R>

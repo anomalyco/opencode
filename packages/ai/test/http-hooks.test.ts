@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect } from "effect"
-import { AI, AIError, StreamEvent, Media, Message, type FetchMiddleware } from "../src/index.js"
+import { AI, AIError, StreamEvent, Media, Message, type HttpMiddleware } from "../src/index.js"
 import { AssemblyAI } from "../src/providers/assemblyai.js"
 import { OpenAI } from "../src/providers/openai.js"
 import { XAI } from "../src/providers/xai.js"
@@ -28,7 +28,7 @@ const image = openai.image("gpt-image-2", { api: "openai-images" })
 const chat = { model: openai.model("gpt-4o-mini", { api: "chat-completions" }), prompt: "Hello" }
 
 type Client = ReturnType<typeof AI.make>
-type Call = (ai: Client, middleware: FetchMiddleware) => Promise<unknown> | AsyncIterable<unknown>
+type Call = (ai: Client, middleware: HttpMiddleware) => Promise<unknown> | AsyncIterable<unknown>
 
 const providerCalls: Record<string, Call> = {
   generate: (ai, middleware) => ai.generate(chat, { middleware }),
@@ -133,7 +133,7 @@ describe("fetch middleware", () => {
         ),
       })
       // Answers 400 so the call stops at once: a transport failure would be retried.
-      const middleware: FetchMiddleware = async (request) => {
+      const middleware: HttpMiddleware = async (request) => {
         hooked.push(request.url)
         return new Response("{}", { status: 400 })
       }
@@ -263,7 +263,7 @@ describe("Media fetch middleware", () => {
         return next(request)
       },
     })
-    const caller: FetchMiddleware = (request, next) => {
+    const caller: HttpMiddleware = (request, next) => {
       request.headers.set("authorization", "Bearer caller")
       return next(request)
     }

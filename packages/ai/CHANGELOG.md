@@ -37,6 +37,8 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Changed
 
+- **Breaking: `JobStatus` and `HttpMiddleware` renames:** renamed `GenerationStatus` to `JobStatus` (matching `JobOptions` and `opencode-ai::JobStatus`), and renamed `FetchMiddleware` to `HttpMiddleware` on `@opencode/ai` (matching `@opencode/ai/effect` and `opencode-ai::HttpMiddleware`).
+- **Breaking: `GenerationOptionsFields` and `DeprecatedNative` moved to `@opencode/ai/effect`:** removed both from the `@opencode/ai` Promise root; `GenerationOptionsFields` remains on `@opencode/ai/effect`, and `DeprecatedNative` remains there for `Message` schema declaration emit (legacy `providerMetadata` message decoding is unchanged).
 - **Breaking: Text request and loop type renames:** renamed `LLMRequest` to `TextRequest`, `LLMRequestInput` to `TextRequestInput`, and `LLMLoopInput` to `LoopInput` (with no deprecated aliases) to match `TextResponse` and the other modality request types.
 - **SSE framing:** raised the maximum pending SSE event size from 10 MiB to 64 MiB (matching `opencode-ai`).
 - **Breaking: Zero HTTP timeouts are rejected:** `http.timeout` (and `parseTimeouts` / `decodeTimeout`) now rejects zero durations (`0`, `0n`, `Duration.zero`, `"0 millis"`, `"0 seconds"`, `[0, 0]`, `{ seconds: 0 }`, and zero `total`/`headers`/`chunk` fields) with `AIError.InvalidRequest` instead of treating a zero `total` as unlimited, matching `HttpTimeout`. Pass `false` (or `Duration.infinity` in Effect) to disable a timeout.
@@ -60,6 +62,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Removed
 
+- **Breaking: Redundant status aliases and internal root types:** removed `ImageStatus`, `VideoStatus`, and `TranscriptionStatus` (use `JobStatus`), and stopped exporting `PromiseRequest` and `AssetRunOptions` from `@opencode/ai`.
 - **Breaking: `ReasoningLevel`:** removed `ReasoningLevel` in favor of `ReasoningEffort` (including on `TextRequest.reasoning`, `TextRequestInput`, `TextInput`, and `LoopInput`); unknown effort strings pass through unclamped on reasoning models, matching `opencode-ai`.
 - **Breaking: Tool input deltas:** removed `ToolInputDelta.input`. Delta events now carry only raw `text` fragments without reparsing accumulated JSON; parsed input remains available on the final `tool-call` event.
 - **Breaking: Structured output:** removed `ai.object`, the `schema` option on `generate`, `stream`, and `loop`, and `ObjectResponse`.
