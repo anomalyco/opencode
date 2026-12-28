@@ -482,7 +482,7 @@ const guide = [
   "",
   "```ts",
   "file(path: string): FileRef // lazy; supports ~, machine:path, fetch body",
-  "// src: string | Uint8Array | FileRef | Response (creates parents; streams FileRef and Response)",
+  "// src: string | Uint8Array | FileRef | Response (creates parents; streams)",
   "type FileRef = {",
   "  path: string",
   "  text(): Promise<string>; json(): Promise<unknown>; bytes(): Promise<Uint8Array>",
