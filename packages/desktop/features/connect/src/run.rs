@@ -475,12 +475,16 @@ fn run_sign_in(host: &mut dyn ConnectHost, server: &ServerKey, dir: Option<&str>
     let (dir, console) = (dir.map(str::to_owned), provider == CONSOLE);
     match effect {
         SignIn::Load { attempt } => spawn_server_on(host, server, ConnectRequest::LoadIntegration { session, provider, dir, attempt }),
-        SignIn::Start { attempt, method, answer } => {
-            let (answer, method_id, kind) = (answer.map(Value::Object), method.id.unwrap_or_default(), method.kind);
+        SignIn::Start { attempt, method, mut answer } => {
+            let (method_id, kind) = (method.id.unwrap_or_default(), method.kind);
             if !host.can_write() {
                 defer_dialog(host, server, session, provider, start_failed_event(attempt, console, kind, read_only()));
                 return;
             }
+            if console && method_id == "device" && method.form.iter().any(|f| f.key == "client_id") {
+                answer.get_or_insert_default().insert("client_id".to_owned(), Value::String("opencode-desktop".to_owned()));
+            }
+            let answer = answer.map(Value::Object);
             let (window_id, desktop_return) = (host.window_id().to_owned(), host.console_desktop_return());
             spawn_server_on(host, server, ConnectRequest::StartSignIn(Box::new(StartSignInRequest { session, provider, dir, attempt, method_id, kind, answer, window_id, desktop_return })));
         }

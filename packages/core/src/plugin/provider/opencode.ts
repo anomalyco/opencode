@@ -34,7 +34,10 @@ import { OpencodeArtifacts } from "./opencode-artifacts.js"
 import { OpencodeWatches } from "./opencode-watches.js"
 import { ProviderRefresh } from "./refresh.js"
 
-const clientID = "opencode-cli"
+const defaultClientID = "opencode-cli"
+const clientIDs = new Set(["opencode-cli", "opencode-tui", "opencode-desktop"])
+const resolveClientID = (value: unknown) =>
+  typeof value === "string" && clientIDs.has(value) ? value : defaultClientID
 const methodID = Integration.MethodID.make("device")
 const pollInterval = Duration.minutes(5)
 const pollJitter = Duration.minutes(1)
@@ -111,11 +114,18 @@ function oauth(http: HttpClient.HttpClient) {
           hidden: true,
           default: ConsoleAccess.defaultServer,
         },
+        {
+          key: "client_id",
+          type: "string",
+          hidden: true,
+          default: defaultClientID,
+        },
       ],
     },
     authorize: (answer) =>
       Effect.gen(function* () {
         const server = yield* normalizeServer(answer.server ?? ConsoleAccess.defaultServer)
+        const clientID = resolveClientID(answer.client_id)
         const device = yield* post(
           http,
           `${server}/auth/device/code`,
@@ -149,6 +159,7 @@ function oauth(http: HttpClient.HttpClient) {
           callback: poll(
             http,
             server,
+            clientID,
             device.device_code,
             interval,
             expiresAt ?? created + Duration.toMillis(defaultDeviceLifetime),
@@ -160,7 +171,7 @@ function oauth(http: HttpClient.HttpClient) {
         const response = yield* send(http, `${ConsoleAccess.server(credential)}/auth/device/token`, {
           grant_type: "refresh_token",
           refresh_token: credential.refresh,
-          client_id: clientID,
+          client_id: resolveClientID(credential.metadata?.clientID),
         })
         if (response.status === 400) {
           const body = yield* HttpClientResponse.schemaBodyJson(InvalidGrant)(response).pipe(Effect.option)
@@ -196,7 +207,7 @@ function oauth(http: HttpClient.HttpClient) {
             HttpClientRequest.bodyUrlParams({
               token: credential.refresh,
               token_type_hint: "refresh_token",
-              client_id: clientID,
+              client_id: resolveClientID(credential.metadata?.clientID),
             }),
           ),
         )
@@ -873,6 +884,7 @@ function normalizeServer(input: unknown) {
 function poll(
   http: HttpClient.HttpClient,
   server: string,
+  clientID: string,
   deviceCode: string,
   interval: Duration.Duration,
   expiresAt: number,
@@ -920,7 +932,7 @@ function poll(
         return yield* loop(wait, deviceRetryDelay(wait, failures, outcome.status, outcome.retryAfter), failures + 1)
       }
       const result = outcome.body
-      if ("access_token" in result) return yield* credential(http, server, result)
+      if ("access_token" in result) return yield* credential(http, server, clientID, result)
       if (result.error === "authorization_pending") return yield* loop(wait, wait, 0)
       if (result.error === "slow_down") {
         const next = Duration.min(Duration.sum(wait, Duration.seconds(5)), maxDevicePollBackoff)
@@ -950,7 +962,7 @@ function deviceErrorMessage(code: string) {
   return `Device authorization failed: ${code}`
 }
 
-function credential(http: HttpClient.HttpClient, server: string, token: typeof Token.Type) {
+function credential(http: HttpClient.HttpClient, server: string, clientID: string, token: typeof Token.Type) {
   return Effect.gen(function* () {
     const [user, orgs] = yield* Effect.all(
       [
@@ -974,6 +986,7 @@ function credential(http: HttpClient.HttpClient, server: string, token: typeof T
       expires: Date.now() + token.expires_in * 1000,
       metadata: {
         server,
+        clientID,
         accountID: user.id,
         email: user.email,
         orgID: org?.id,

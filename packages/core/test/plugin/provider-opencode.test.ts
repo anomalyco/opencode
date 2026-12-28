@@ -158,6 +158,7 @@ describe("OpencodePlugin", () => {
           label: "OpenCode account",
           form: [
             { key: "server", type: "string", format: "uri", hidden: true, default: "https://opencode.ai/console" },
+            { key: "client_id", type: "string", hidden: true, default: "opencode-cli" },
           ],
         },
         { type: "key", label: "API key (service account)" },
@@ -220,6 +221,141 @@ describe("OpencodePlugin", () => {
         }),
       ({ server }) => Effect.promise(() => server.stop(true)),
     ),
+  )
+
+  for (const scenario of [
+    { label: "default", input: undefined, expected: "opencode-cli", refreshOrgID: null },
+    { label: "opencode-tui", input: "opencode-tui", expected: "opencode-tui", refreshOrgID: "org-2" },
+    { label: "opencode-desktop", input: "opencode-desktop", expected: "opencode-desktop", refreshOrgID: null },
+    { label: "unknown fallback", input: "unknown-client", expected: "opencode-cli", refreshOrgID: "org" },
+  ]) {
+    it.live(`binds client_id across device code, poll, refresh, and revoke (${scenario.label})`, () =>
+      Effect.gen(function* () {
+        const seen: { endpoint: string; grant?: string; client_id?: string }[] = []
+        const server = "https://console.example.com"
+        const handler = {
+          fetch: async (request: Request) => {
+            const path = new URL(request.url).pathname
+            if (path === "/auth/device/code") {
+              const body = (await request.json()) as { client_id?: string }
+              seen.push({ endpoint: path, client_id: body.client_id })
+              return Response.json({
+                device_code: "device",
+                user_code: "user",
+                verification_uri_complete: `${server}/device?user_code=user`,
+                expires_in: 60,
+                interval: 0,
+              })
+            }
+            if (path === "/auth/device/token") {
+              const body = (await request.json()) as { grant_type?: string; client_id?: string }
+              seen.push({ endpoint: path, grant: body.grant_type, client_id: body.client_id })
+              if (body.grant_type === "refresh_token") {
+                return Response.json({
+                  access_token: "access-2",
+                  refresh_token: "refresh-2",
+                  expires_in: 600,
+                  org_id: scenario.refreshOrgID,
+                })
+              }
+              return Response.json({ access_token: "access-1", refresh_token: "refresh-1", expires_in: 600 })
+            }
+            if (path === "/auth/oauth/revoke") {
+              const params = new URLSearchParams(await request.text())
+              seen.push({ endpoint: path, client_id: params.get("client_id") ?? undefined })
+              return Response.json({})
+            }
+            if (path === "/api/user") return Response.json({ id: "user", email: "user@example.com" })
+            if (path === "/api/orgs") return Response.json([{ id: "org", name: "Org" }])
+            return new Response(null, { status: 404 })
+          },
+        }
+
+        yield* addPlugin().pipe(inProcess(handler))
+        const integrations = yield* Integration.Service
+        const credentials = yield* Credential.Service
+        const integrationID = Integration.ID.make("opencode")
+        const attempt = yield* integrations.oauth.connect({
+          integrationID,
+          methodID: Integration.MethodID.make("device"),
+          answer: scenario.input === undefined ? { server } : { server, client_id: scenario.input },
+        })
+        yield* eventually(
+          integrations.oauth.status({ integrationID, attemptID: attempt.attemptID }),
+          (status) => status.status === "complete",
+        )
+
+        const created = required((yield* credentials.list(integrationID))[0])
+        if (created.value.type !== "oauth") throw new Error("Expected OAuth credential")
+        expect(created.value.metadata?.clientID).toBe(scenario.expected)
+
+        yield* credentials.update(created.id, { value: { ...created.value, expires: 1 } })
+        yield* integrations.connection.resolve({
+          type: "credential",
+          method: "oauth",
+          id: created.id,
+          label: created.label,
+        })
+        const refreshed = required(yield* credentials.get(created.id))
+        if (refreshed.value.type !== "oauth") throw new Error("Expected OAuth credential")
+        expect(refreshed.value.refresh).toBe("refresh-2")
+        expect(refreshed.value.metadata?.clientID).toBe(scenario.expected)
+
+        yield* integrations.connection.remove(created.id)
+        expect(seen).toEqual([
+          { endpoint: "/auth/device/code", client_id: scenario.expected },
+          {
+            endpoint: "/auth/device/token",
+            grant: "urn:ietf:params:oauth:grant-type:device_code",
+            client_id: scenario.expected,
+          },
+          { endpoint: "/auth/device/token", grant: "refresh_token", client_id: scenario.expected },
+          { endpoint: "/auth/oauth/revoke", client_id: scenario.expected },
+        ])
+      }),
+    )
+  }
+
+  it.effect("falls back to opencode-cli when refreshing and revoking a legacy credential without clientID", () =>
+    Effect.gen(function* () {
+      const seen: { endpoint: string; client_id?: string }[] = []
+      const handler = {
+        fetch: async (request: Request) => {
+          const path = new URL(request.url).pathname
+          if (path === "/auth/device/token") {
+            const body = (await request.json()) as { client_id?: string }
+            seen.push({ endpoint: path, client_id: body.client_id })
+            return Response.json({ access_token: "access-2", refresh_token: "refresh-2", expires_in: 600 })
+          }
+          if (path === "/auth/oauth/revoke") {
+            const params = new URLSearchParams(await request.text())
+            seen.push({ endpoint: path, client_id: params.get("client_id") ?? undefined })
+            return Response.json({})
+          }
+          return new Response(null, { status: 404 })
+        },
+      }
+      const credentials = yield* Credential.Service
+      const integrations = yield* Integration.Service
+      const legacy = yield* credentials.create({
+        integrationID: Integration.ID.make("opencode"),
+        value: Credential.OAuth.make({
+          type: "oauth",
+          methodID: Integration.MethodID.make("device"),
+          access: "expired",
+          refresh: "legacy-refresh",
+          expires: 1,
+          metadata: { server: "https://console.example.com" },
+        }),
+      })
+      yield* addPlugin().pipe(inProcess(handler))
+      yield* integrations.connection.remove(legacy.id)
+
+      expect(seen).toEqual([
+        { endpoint: "/auth/device/token", client_id: "opencode-cli" },
+        { endpoint: "/auth/oauth/revoke", client_id: "opencode-cli" },
+      ])
+    }),
   )
 
   it.live("rejects malformed device verification URLs", () =>
