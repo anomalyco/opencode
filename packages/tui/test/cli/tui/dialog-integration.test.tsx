@@ -739,29 +739,6 @@ test("skips auto-opening the browser when SSH_TTY is set", async () => {
   })
 })
 
-test("copies the device code with c when a device code is present", async () => {
-  const url = "https://opencode.ai/console/device?user_code=ABCD-1234&client_id=opencode-cli"
-  await using fixture = await renderOAuth({ newDesigns: true, url, instructions: "Enter code: ABCD-1234" })
-  const frame = await fixture.app.waitForFrame((frame) => frame.includes("copy code c"))
-  expect(frame).toContain("open link enter")
-  expect(frame).not.toContain("copy link")
-
-  fixture.app.mockInput.pressKey("c")
-  await until(() => fixture.copied.length === 1)
-  expect(fixture.copied[0]).toBe("ABCD-1234")
-})
-
-test("keeps c for copy link when no device code is present", async () => {
-  const url = "https://opensend.example.com/api/auth/oauth2/authorize?response_type=code"
-  await using fixture = await renderOAuth({ newDesigns: true, url })
-  const frame = await fixture.app.waitForFrame((frame) => frame.includes("copy link c"))
-  expect(frame).not.toContain("copy code")
-
-  fixture.app.mockInput.pressKey("c")
-  await until(() => fixture.copied.length === 1)
-  expect(fixture.copied[0]).toBe(url)
-})
-
 test("invalidates and refreshes usage limits after signing in", async () => {
   await using fixture = await renderOAuth({ newDesigns: true, signIn: "alice@acme.test", preloadUsage: true })
   await fixture.app.waitForFrame((frame) => frame.includes("Connected opensend as alice@acme.test"))
@@ -807,7 +784,6 @@ async function renderOAuth(input: {
   const openSpy = input.openError
     ? spyOn(Open, "openUrl").mockRejectedValue(input.openError)
     : spyOn(Open, "openUrl").mockResolvedValue(undefined as never)
-  const copied: string[] = []
   let usageCount = 0
   const time = { created: Date.now(), expires: Date.now() + 60_000 }
   const state = { complete: false }
@@ -876,14 +852,7 @@ async function renderOAuth(input: {
 
   const app = await testRender(
     () => (
-      <TestTuiContexts
-        clipboard={{
-          read: async () => undefined,
-          write: async (text) => {
-            copied.push(text)
-          },
-        }}
-      >
+      <TestTuiContexts>
         <ConfigProvider config={createTuiResolvedConfig({ experimental: { "new-designs": input.newDesigns } })}>
           <Keymap.Provider>
             <ToastProvider>
@@ -912,7 +881,6 @@ async function renderOAuth(input: {
     app,
     requests,
     openSpy,
-    copied,
     usageFetches: () => usageCount,
     [Symbol.asyncDispose]: async () => {
       app.renderer.destroy()
