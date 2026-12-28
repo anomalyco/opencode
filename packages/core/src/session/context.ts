@@ -63,6 +63,8 @@ export interface Loaded {
   readonly model: SessionRunnerModel.Resolved
   readonly initial: ReadonlyArray<Instructions.Rendered>
   readonly messages: ReadonlyArray<SessionMessage.Info>
+  /** Stored sequence numbers by message ID, for anchoring in-place tool updates. */
+  readonly messageSeqs?: ReadonlyMap<string, number>
   readonly tools: Tool.Snapshot
   /** Where pasted attachments are stored, for the request to name; see {@link Interface.attachmentPaths}. */
   readonly attachmentPaths?: AttachmentPaths
@@ -298,7 +300,14 @@ const layer = Layer.effect(
       const model = yield* resolveModel(session, { kind: "primary", agent: agent.id })
       const history = yield* SessionHistory.entriesForRunner(db, session.id, instructions, model)
       const messages = history.entries.map((entry) => entry.message)
-      return { model, initial: history.initial, messages, attachmentPaths: yield* attachmentPaths(messages) }
+      const messageSeqs = new Map<string, number>(history.entries.map((entry) => [entry.message.id, entry.seq]))
+      return {
+        model,
+        initial: history.initial,
+        messages,
+        messageSeqs,
+        attachmentPaths: yield* attachmentPaths(messages),
+      }
     })
 
     const replay = Effect.fn("SessionContext.replay")(function* (
