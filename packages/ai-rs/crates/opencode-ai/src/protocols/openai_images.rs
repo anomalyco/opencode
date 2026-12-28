@@ -806,7 +806,7 @@ fn handle_json_document(phase: &mut ImageStreamPhase, body: &str) -> Result<Vec<
         ));
     }
     let format = decoded.output_format.clone();
-    let media_type = format.as_deref().map(|f| format!("image/{f}"));
+    let media_type = format.as_deref().map(image_mime);
     let info = parse_size_info(format.as_deref(), decoded.size.as_deref());
     let mut events = Vec::with_capacity(decoded.data.len());
     for (index, item) in decoded.data.iter().enumerate() {
@@ -835,6 +835,14 @@ fn handle_json_document(phase: &mut ImageStreamPhase, body: &str) -> Result<Vec<
         usage_raw,
     }));
     Ok(events)
+}
+
+fn image_mime(format: &str) -> String {
+    if format == "svg" {
+        "image/svg+xml".to_owned()
+    } else {
+        format!("image/{format}")
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -897,7 +905,7 @@ fn handle_sse_frame(phase: &mut ImageStreamPhase, frame: &str) -> Result<Vec<Ima
             let parsed: OpenAiImagePartialFrame<'_> =
                 serde_json::from_str(frame).map_err(invalid)?;
             let format = parsed.output_format.as_ref();
-            let media_type = format!("image/{format}");
+            let media_type = image_mime(format);
             let info = parse_size_info(Some(format), parsed.size.as_deref());
             let image = decoded_asset(
                 |msg| ROUTE.frame_error(msg, Some(frame.to_owned())),
@@ -919,7 +927,7 @@ fn handle_sse_frame(phase: &mut ImageStreamPhase, frame: &str) -> Result<Vec<Ima
             let size = parsed.size.map(Cow::into_owned);
             let quality = parsed.quality.map(Cow::into_owned);
             let background = parsed.background.map(Cow::into_owned);
-            let media_type = format!("image/{format}");
+            let media_type = image_mime(format);
             let info = parse_size_info(Some(format), size.as_deref());
             let idx = phase.completed_count();
             let image = decoded_asset(

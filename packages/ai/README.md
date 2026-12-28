@@ -1424,7 +1424,7 @@ The provider may send fewer previews than requested when the final image is read
 Imagen is not available: Google shut it down on the Gemini API, and Vertex discontinued the Imagen 4 models on
 2026-06-30. `google().image(id)` uses Gemini-native image models.
 
-Conversational image generation remains part of the LLM interaction. OpenAI Responses exposes it through its hosted image tool:
+Conversational image generation remains part of the LLM interaction. OpenAI Responses exposes it through its hosted image tool (alongside `webSearch`, `fileSearch`, and `codeInterpreter` from `@opencode/ai/providers/openai`):
 
 ```ts
 import { openai } from "@opencode/ai/providers"

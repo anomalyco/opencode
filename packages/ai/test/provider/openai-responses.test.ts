@@ -162,6 +162,195 @@ describe("OpenAI Responses route", () => {
     }),
   )
 
+  it.effect("accepts xhigh/max, gif/svg, and future strings for imageGeneration and maps svg MIME", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          prompt: "Draw an icon.",
+          tools: [OpenAI.imageGeneration({ quality: "xhigh", outputFormat: "svg", action: "future-action" })],
+        }),
+      )
+      expect(prepared.body.tools).toEqual([
+        { type: "image_generation", quality: "xhigh", output_format: "svg", action: "future-action" },
+      ])
+
+      const gif = yield* compileRequest(
+        ai.request({
+          model,
+          prompt: "Animate.",
+          tools: [OpenAI.imageGeneration({ quality: "max", outputFormat: "gif" })],
+        }),
+      )
+      expect(gif.body.tools).toEqual([{ type: "image_generation", quality: "max", output_format: "gif" }])
+
+      const svg = Buffer.from("<svg/>").toString("base64")
+      const response = yield* generateResponse(ai.request({ model, prompt: "Draw." })).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              {
+                type: "response.output_item.done",
+                item: {
+                  type: "image_generation_call",
+                  id: "ig_svg",
+                  status: "completed",
+                  result: svg,
+                  output_format: "svg",
+                },
+              },
+              { type: "response.completed", response: { usage: { input_tokens: 1, output_tokens: 1 } } },
+            ),
+          ),
+        ),
+      )
+      expect(response.events.find((event) => event.type === "tool-result")).toMatchObject({
+        id: "ig_svg",
+        name: "image_generation",
+        result: {
+          type: "content",
+          value: [{ type: "file", uri: `data:image/svg+xml;base64,${svg}`, mime: "image/svg+xml" }],
+        },
+      })
+    }),
+  )
+
+  it.effect("lowers hosted webSearch, fileSearch, and codeInterpreter tools and tool_choice", () =>
+    Effect.gen(function* () {
+      const web = yield* compileRequest(
+        ai.request({
+          model,
+          prompt: "Search.",
+          tools: [
+            OpenAI.webSearch({
+              externalWebAccess: false,
+              filters: { allowedDomains: ["example.com"] },
+              searchContentTypes: ["text", "image"],
+              searchContextSize: "low",
+              userLocation: { city: "San Francisco", region: "CA", country: "US", timezone: "America/Los_Angeles" },
+            }),
+          ],
+          toolChoice: { type: "tool", name: "web_search" },
+        }),
+      )
+      expect(web.body.tools).toEqual([
+        {
+          type: "web_search",
+          external_web_access: false,
+          filters: { allowed_domains: ["example.com"] },
+          search_content_types: ["text", "image"],
+          search_context_size: "low",
+          user_location: {
+            type: "approximate",
+            city: "San Francisco",
+            region: "CA",
+            country: "US",
+            timezone: "America/Los_Angeles",
+          },
+        },
+      ])
+      expect(web.body.tool_choice).toEqual({ type: "web_search" })
+
+      const file = yield* compileRequest(
+        ai.request({
+          model,
+          prompt: "Find.",
+          tools: [
+            OpenAI.fileSearch({
+              vectorStoreIds: ["vs_1"],
+              maxNumResults: 5,
+              filters: {
+                type: "and",
+                filters: [
+                  { key: "tag", type: "eq", value: "docs" },
+                  { key: "version", type: "gte", value: 2 },
+                ],
+              },
+              rankingOptions: {
+                ranker: "auto",
+                scoreThreshold: 0.5,
+                hybridSearch: { embeddingWeight: 0.7, textWeight: 0.3 },
+              },
+            }),
+          ],
+          toolChoice: { type: "tool", name: "file_search" },
+        }),
+      )
+      expect(file.body.tools).toEqual([
+        {
+          type: "file_search",
+          vector_store_ids: ["vs_1"],
+          max_num_results: 5,
+          filters: {
+            type: "and",
+            filters: [
+              { key: "tag", type: "eq", value: "docs" },
+              { key: "version", type: "gte", value: 2 },
+            ],
+          },
+          ranking_options: {
+            ranker: "auto",
+            score_threshold: 0.5,
+            hybrid_search: { embedding_weight: 0.7, text_weight: 0.3 },
+          },
+        },
+      ])
+      expect(file.body.tool_choice).toEqual({ type: "file_search" })
+
+      const codeDefault = yield* compileRequest(
+        ai.request({
+          model,
+          prompt: "Run.",
+          tools: [OpenAI.codeInterpreter()],
+          toolChoice: { type: "tool", name: "code_interpreter" },
+        }),
+      )
+      expect(codeDefault.body.tools).toEqual([{ type: "code_interpreter", container: { type: "auto" } }])
+      expect(codeDefault.body.tool_choice).toEqual({ type: "code_interpreter" })
+
+      const codeId = yield* compileRequest(
+        ai.request({ model, prompt: "Run.", tools: [OpenAI.codeInterpreter({ container: "cntr_123" })] }),
+      )
+      expect(codeId.body.tools).toEqual([{ type: "code_interpreter", container: "cntr_123" }])
+
+      const codeAuto = yield* compileRequest(
+        ai.request({
+          model,
+          prompt: "Run.",
+          tools: [OpenAI.codeInterpreter({ container: { type: "auto", fileIds: ["file_1"], memoryLimit: "4g" } })],
+        }),
+      )
+      expect(codeAuto.body.tools).toEqual([
+        { type: "code_interpreter", container: { type: "auto", file_ids: ["file_1"], memory_limit: "4g" } },
+      ])
+
+      const badFile = yield* compileRequest(
+        ai.request({
+          model,
+          prompt: "Find.",
+          tools: [OpenAI.fileSearch({ vectorStoreIds: ["vs_1"], maxNumResults: 51 })],
+        }),
+      ).pipe(Effect.flip)
+      expect(badFile.message).toContain("file_search tool options are invalid")
+
+      const unknownNative = yield* compileRequest(
+        ai.request({
+          model,
+          prompt: "Hi.",
+          tools: [
+            ToolDefinition.make({
+              name: "mystery",
+              description: "Unknown.",
+              inputSchema: { type: "object" },
+              native: { openai: { type: "mystery" } },
+            }),
+          ],
+        }),
+      ).pipe(Effect.flip)
+      expect(unknownNative.message).toContain("does not support provider-native tool mystery")
+    }),
+  )
+
   it.effect("lowers the hosted OpenAI video_read tool and an uploaded video reference", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(

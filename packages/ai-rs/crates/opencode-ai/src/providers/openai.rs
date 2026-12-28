@@ -367,6 +367,438 @@ pub fn image_generation(options: ImageGenerationOptions) -> ToolDefinition {
     .with_hosted_native(native)
 }
 
+/// Approximate user location for OpenAI's hosted `web_search` tool.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct UserLocation {
+    /// City.
+    pub city: Option<String>,
+    /// Two-letter ISO country code.
+    pub country: Option<String>,
+    /// Region.
+    pub region: Option<String>,
+    /// IANA timezone.
+    pub timezone: Option<String>,
+}
+
+impl UserLocation {
+    /// Create a new `UserLocation`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set city.
+    pub fn city(mut self, city: impl Into<String>) -> Self {
+        self.city = Some(city.into());
+        self
+    }
+
+    /// Set two-letter ISO country code.
+    pub fn country(mut self, country: impl Into<String>) -> Self {
+        self.country = Some(country.into());
+        self
+    }
+
+    /// Set region.
+    pub fn region(mut self, region: impl Into<String>) -> Self {
+        self.region = Some(region.into());
+        self
+    }
+
+    /// Set IANA timezone.
+    pub fn timezone(mut self, timezone: impl Into<String>) -> Self {
+        self.timezone = Some(timezone.into());
+        self
+    }
+}
+
+/// Filters for OpenAI's hosted `web_search` tool.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WebSearchFilters {
+    /// Allowed domains (including subdomains).
+    pub allowed_domains: Option<Vec<String>>,
+}
+
+impl WebSearchFilters {
+    /// Create a new `WebSearchFilters`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set allowed domains.
+    pub fn allowed_domains(mut self, domains: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.allowed_domains = Some(domains.into_iter().map(Into::into).collect());
+        self
+    }
+}
+
+/// Options for OpenAI's hosted `web_search` tool in Responses.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WebSearchOptions {
+    /// Whether live internet access is enabled (defaults to `true` on the server).
+    pub external_web_access: Option<bool>,
+    /// Search filters.
+    pub filters: Option<WebSearchFilters>,
+    /// Content types to include in search results (e.g. `"text"`, `"image"`).
+    pub search_content_types: Option<Vec<String>>,
+    /// Search context size (e.g. `"low"`, `"medium"`, `"high"`).
+    pub search_context_size: Option<String>,
+    /// Approximate user location.
+    pub user_location: Option<UserLocation>,
+}
+
+impl WebSearchOptions {
+    /// Create a new `WebSearchOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set whether live internet access is enabled.
+    pub fn external_web_access(mut self, enabled: bool) -> Self {
+        self.external_web_access = Some(enabled);
+        self
+    }
+
+    /// Set search filters.
+    pub fn filters(mut self, filters: WebSearchFilters) -> Self {
+        self.filters = Some(filters);
+        self
+    }
+
+    /// Set content types to include in search results.
+    pub fn search_content_types(
+        mut self,
+        types: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.search_content_types = Some(types.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Set search context size.
+    pub fn search_context_size(mut self, size: impl Into<String>) -> Self {
+        self.search_context_size = Some(size.into());
+        self
+    }
+
+    /// Set approximate user location.
+    pub fn user_location(mut self, location: UserLocation) -> Self {
+        self.user_location = Some(location);
+        self
+    }
+}
+
+/// Build OpenAI's hosted `web_search` [`ToolDefinition`] for OpenAI Responses.
+pub fn web_search(options: WebSearchOptions) -> ToolDefinition {
+    let mut cfg = Map::new();
+    cfg.insert("type".into(), Value::String("web_search".into()));
+    if let Some(v) = options.external_web_access {
+        cfg.insert("external_web_access".into(), Value::Bool(v));
+    }
+    if let Some(filters) = options.filters {
+        let mut f = Map::new();
+        if let Some(domains) = filters.allowed_domains {
+            f.insert(
+                "allowed_domains".into(),
+                Value::Array(domains.into_iter().map(Value::String).collect()),
+            );
+        }
+        cfg.insert("filters".into(), Value::Object(f));
+    }
+    if let Some(types) = options.search_content_types {
+        cfg.insert(
+            "search_content_types".into(),
+            Value::Array(types.into_iter().map(Value::String).collect()),
+        );
+    }
+    if let Some(size) = options.search_context_size {
+        cfg.insert("search_context_size".into(), Value::String(size));
+    }
+    if let Some(loc) = options.user_location {
+        let mut l = Map::new();
+        l.insert("type".into(), Value::String("approximate".into()));
+        if let Some(v) = loc.city {
+            l.insert("city".into(), Value::String(v));
+        }
+        if let Some(v) = loc.country {
+            l.insert("country".into(), Value::String(v));
+        }
+        if let Some(v) = loc.region {
+            l.insert("region".into(), Value::String(v));
+        }
+        if let Some(v) = loc.timezone {
+            l.insert("timezone".into(), Value::String(v));
+        }
+        cfg.insert("user_location".into(), Value::Object(l));
+    }
+    ToolDefinition::hosted(
+        "web_search",
+        "Search the web using OpenAI's hosted web search tool.",
+        "openai",
+        Value::Object(cfg),
+    )
+}
+
+/// Hybrid search weights for OpenAI's hosted `file_search` tool.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct FileSearchHybridSearch {
+    /// Weight of the embedding match in reciprocal rank fusion.
+    pub embedding_weight: f64,
+    /// Weight of the keyword match in reciprocal rank fusion.
+    pub text_weight: f64,
+}
+
+impl FileSearchHybridSearch {
+    /// Create a new `FileSearchHybridSearch`.
+    pub fn new(embedding_weight: f64, text_weight: f64) -> Self {
+        Self {
+            embedding_weight,
+            text_weight,
+        }
+    }
+}
+
+/// Ranking options for OpenAI's hosted `file_search` tool.
+#[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
+pub struct FileSearchRankingOptions {
+    /// Ranker (e.g. `"auto"`, `"default-2024-11-15"`).
+    pub ranker: Option<String>,
+    /// Score threshold between `0.0` and `1.0`.
+    pub score_threshold: Option<f64>,
+    /// Hybrid search weights.
+    pub hybrid_search: Option<FileSearchHybridSearch>,
+}
+
+impl FileSearchRankingOptions {
+    /// Create a new `FileSearchRankingOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set ranker.
+    pub fn ranker(mut self, ranker: impl Into<String>) -> Self {
+        self.ranker = Some(ranker.into());
+        self
+    }
+
+    /// Set score threshold.
+    pub fn score_threshold(mut self, threshold: f64) -> Self {
+        self.score_threshold = Some(threshold);
+        self
+    }
+
+    /// Set hybrid search weights.
+    pub fn hybrid_search(mut self, hybrid: FileSearchHybridSearch) -> Self {
+        self.hybrid_search = Some(hybrid);
+        self
+    }
+}
+
+/// Options for OpenAI's hosted `file_search` tool in Responses.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct FileSearchOptions {
+    /// IDs of the vector stores to search.
+    pub vector_store_ids: Vec<String>,
+    /// Maximum number of results to return (`1..=50`).
+    pub max_num_results: Option<u64>,
+    /// Comparison or compound attribute filter JSON object.
+    pub filters: Option<Value>,
+    /// Ranking options.
+    pub ranking_options: Option<FileSearchRankingOptions>,
+}
+
+impl FileSearchOptions {
+    /// Create a new `FileSearchOptions` for the given vector store IDs.
+    pub fn new(vector_store_ids: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self {
+            vector_store_ids: vector_store_ids.into_iter().map(Into::into).collect(),
+            max_num_results: None,
+            filters: None,
+            ranking_options: None,
+        }
+    }
+
+    /// Set maximum number of results to return.
+    pub fn max_num_results(mut self, max: u64) -> Self {
+        self.max_num_results = Some(max);
+        self
+    }
+
+    /// Set comparison or compound attribute filter JSON object.
+    pub fn filters(mut self, filters: Value) -> Self {
+        self.filters = Some(filters);
+        self
+    }
+
+    /// Set ranking options.
+    pub fn ranking_options(mut self, ranking: FileSearchRankingOptions) -> Self {
+        self.ranking_options = Some(ranking);
+        self
+    }
+}
+
+/// Build OpenAI's hosted `file_search` [`ToolDefinition`] for OpenAI Responses.
+pub fn file_search(options: FileSearchOptions) -> ToolDefinition {
+    let mut cfg = Map::new();
+    cfg.insert("type".into(), Value::String("file_search".into()));
+    cfg.insert(
+        "vector_store_ids".into(),
+        Value::Array(
+            options
+                .vector_store_ids
+                .into_iter()
+                .map(Value::String)
+                .collect(),
+        ),
+    );
+    if let Some(v) = options.max_num_results {
+        cfg.insert("max_num_results".into(), Value::Number(v.into()));
+    }
+    if let Some(v) = options.filters {
+        cfg.insert("filters".into(), v);
+    }
+    if let Some(ranking) = options.ranking_options {
+        let mut r = Map::new();
+        if let Some(v) = ranking.ranker {
+            r.insert("ranker".into(), Value::String(v));
+        }
+        if let Some(v) = ranking.score_threshold {
+            r.insert("score_threshold".into(), serde_json::json!(v));
+        }
+        if let Some(h) = ranking.hybrid_search {
+            r.insert(
+                "hybrid_search".into(),
+                serde_json::json!({
+                    "embedding_weight": h.embedding_weight,
+                    "text_weight": h.text_weight,
+                }),
+            );
+        }
+        cfg.insert("ranking_options".into(), Value::Object(r));
+    }
+    ToolDefinition::hosted(
+        "file_search",
+        "Search files in OpenAI vector stores using OpenAI's hosted file search tool.",
+        "openai",
+        Value::Object(cfg),
+    )
+}
+
+/// Automatic container configuration for OpenAI's hosted `code_interpreter` tool.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CodeInterpreterAutoContainer {
+    /// Uploaded file IDs to make available to the container.
+    pub file_ids: Option<Vec<String>>,
+    /// Memory limit (e.g. `"1g"`, `"4g"`, `"16g"`, `"64g"`).
+    pub memory_limit: Option<String>,
+}
+
+impl CodeInterpreterAutoContainer {
+    /// Create a new `CodeInterpreterAutoContainer`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set uploaded file IDs.
+    pub fn file_ids(mut self, ids: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.file_ids = Some(ids.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Set memory limit.
+    pub fn memory_limit(mut self, limit: impl Into<String>) -> Self {
+        self.memory_limit = Some(limit.into());
+        self
+    }
+}
+
+/// Container selection for OpenAI's hosted `code_interpreter` tool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CodeInterpreterContainer {
+    /// Existing container ID.
+    Id(String),
+    /// Automatically provisioned container.
+    Auto(CodeInterpreterAutoContainer),
+}
+
+impl Default for CodeInterpreterContainer {
+    fn default() -> Self {
+        Self::Auto(CodeInterpreterAutoContainer::default())
+    }
+}
+
+impl From<String> for CodeInterpreterContainer {
+    fn from(id: String) -> Self {
+        Self::Id(id)
+    }
+}
+
+impl From<&str> for CodeInterpreterContainer {
+    fn from(id: &str) -> Self {
+        Self::Id(id.to_owned())
+    }
+}
+
+impl From<CodeInterpreterAutoContainer> for CodeInterpreterContainer {
+    fn from(auto: CodeInterpreterAutoContainer) -> Self {
+        Self::Auto(auto)
+    }
+}
+
+/// Options for OpenAI's hosted `code_interpreter` tool in Responses.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CodeInterpreterOptions {
+    /// Container ID or automatic container configuration (defaults to `{ "type": "auto" }`).
+    pub container: Option<CodeInterpreterContainer>,
+}
+
+impl CodeInterpreterOptions {
+    /// Create a new `CodeInterpreterOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set the container ID or automatic container configuration.
+    pub fn container(mut self, container: impl Into<CodeInterpreterContainer>) -> Self {
+        self.container = Some(container.into());
+        self
+    }
+}
+
+/// Build OpenAI's hosted `code_interpreter` [`ToolDefinition`] for OpenAI Responses.
+pub fn code_interpreter(options: CodeInterpreterOptions) -> ToolDefinition {
+    let container = match options.container.unwrap_or_default() {
+        CodeInterpreterContainer::Id(id) => Value::String(id),
+        CodeInterpreterContainer::Auto(auto) => {
+            let mut c = Map::new();
+            c.insert("type".into(), Value::String("auto".into()));
+            if let Some(ids) = auto.file_ids {
+                c.insert(
+                    "file_ids".into(),
+                    Value::Array(ids.into_iter().map(Value::String).collect()),
+                );
+            }
+            if let Some(limit) = auto.memory_limit {
+                c.insert("memory_limit".into(), Value::String(limit));
+            }
+            Value::Object(c)
+        }
+    };
+    ToolDefinition::hosted(
+        "code_interpreter",
+        "Run Python code in a container using OpenAI's hosted code interpreter tool.",
+        "openai",
+        serde_json::json!({ "type": "code_interpreter", "container": container }),
+    )
+}
+
 /// Build OpenAI's hosted `video_read` [`ToolDefinition`] for OpenAI Responses.
 ///
 /// OpenAI reads the metadata, frames and audio of videos referenced in user messages: a

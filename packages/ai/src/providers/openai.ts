@@ -23,9 +23,9 @@ export interface ImageGenerationOptions {
   readonly background?: OpenString<"auto" | "opaque" | "transparent">
   readonly inputFidelity?: OpenString<"low" | "high">
   readonly outputCompression?: number
-  readonly outputFormat?: OpenString<"png" | "jpeg" | "webp">
+  readonly outputFormat?: OpenString<"png" | "jpeg" | "webp" | "gif" | "svg">
   readonly partialImages?: number
-  readonly quality?: OpenString<"auto" | "low" | "medium" | "high" | "standard" | "hd">
+  readonly quality?: OpenString<"auto" | "low" | "medium" | "high" | "xhigh" | "max">
   readonly size?: OpenString<
     "auto" | "256x256" | "512x512" | "1024x1024" | "1536x1024" | "1024x1536" | "1792x1024" | "1024x1792"
   >
@@ -47,6 +47,127 @@ export const imageGeneration = (options: ImageGenerationOptions = {}) =>
         partial_images: options.partialImages,
         quality: options.quality,
         size: options.size,
+      },
+    },
+  })
+
+export interface WebSearchOptions {
+  readonly externalWebAccess?: boolean
+  readonly filters?: {
+    readonly allowedDomains?: ReadonlyArray<string>
+  }
+  readonly searchContentTypes?: ReadonlyArray<OpenString<"text" | "image">>
+  readonly searchContextSize?: OpenString<"low" | "medium" | "high">
+  readonly userLocation?: {
+    readonly city?: string
+    readonly country?: string
+    readonly region?: string
+    readonly timezone?: string
+  }
+}
+
+export const webSearch = (options: WebSearchOptions = {}) =>
+  ToolDefinition.make({
+    name: "web_search",
+    description: "Search the web using OpenAI's hosted web search tool.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    native: {
+      openai: {
+        type: "web_search",
+        external_web_access: options.externalWebAccess,
+        filters: options.filters === undefined ? undefined : { allowed_domains: options.filters.allowedDomains },
+        search_content_types: options.searchContentTypes,
+        search_context_size: options.searchContextSize,
+        user_location:
+          options.userLocation === undefined ? undefined : { type: "approximate", ...options.userLocation },
+      },
+    },
+  })
+
+export interface FileSearchComparisonFilter {
+  readonly key: string
+  readonly type: OpenString<"eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "in" | "nin">
+  readonly value: string | number | boolean | ReadonlyArray<string | number>
+}
+
+export interface FileSearchCompoundFilter {
+  readonly type: "and" | "or"
+  readonly filters: ReadonlyArray<FileSearchFilter>
+}
+
+export type FileSearchFilter = FileSearchComparisonFilter | FileSearchCompoundFilter
+
+export interface FileSearchOptions {
+  readonly vectorStoreIds: ReadonlyArray<string>
+  readonly maxNumResults?: number
+  readonly filters?: FileSearchFilter
+  readonly rankingOptions?: {
+    readonly ranker?: OpenString<"auto" | "default-2024-11-15">
+    readonly scoreThreshold?: number
+    readonly hybridSearch?: {
+      readonly embeddingWeight: number
+      readonly textWeight: number
+    }
+  }
+}
+
+export const fileSearch = (options: FileSearchOptions) =>
+  ToolDefinition.make({
+    name: "file_search",
+    description: "Search files in OpenAI vector stores using OpenAI's hosted file search tool.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    native: {
+      openai: {
+        type: "file_search",
+        vector_store_ids: options.vectorStoreIds,
+        max_num_results: options.maxNumResults,
+        filters: options.filters,
+        ranking_options:
+          options.rankingOptions === undefined
+            ? undefined
+            : {
+                ranker: options.rankingOptions.ranker,
+                score_threshold: options.rankingOptions.scoreThreshold,
+                hybrid_search:
+                  options.rankingOptions.hybridSearch === undefined
+                    ? undefined
+                    : {
+                        embedding_weight: options.rankingOptions.hybridSearch.embeddingWeight,
+                        text_weight: options.rankingOptions.hybridSearch.textWeight,
+                      },
+              },
+      },
+    },
+  })
+
+export interface CodeInterpreterAutoContainer {
+  readonly type: "auto"
+  readonly fileIds?: ReadonlyArray<string>
+  readonly memoryLimit?: OpenString<"1g" | "4g" | "16g" | "64g">
+}
+
+export interface CodeInterpreterOptions {
+  readonly container?: string | CodeInterpreterAutoContainer
+}
+
+export const codeInterpreter = (options: CodeInterpreterOptions = {}) =>
+  ToolDefinition.make({
+    name: "code_interpreter",
+    description: "Run Python code in a container using OpenAI's hosted code interpreter tool.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    native: {
+      openai: {
+        type: "code_interpreter",
+        container:
+          options.container === undefined
+            ? { type: "auto" }
+            : typeof options.container === "string"
+              ? options.container
+              : {
+                  type: "auto",
+                  file_ids: options.container.fileIds,
+                  memory_limit: options.container.memoryLimit,
+                },
       },
     },
   })

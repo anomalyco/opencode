@@ -12,8 +12,10 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use opencode_ai::providers::openai::{
-    self, AllowedTools, ImageGenerationOptions, OpenAiResponsesOptions, PersistentReasoning,
-    ReasoningContext, ReasoningMode, ServiceTier, StreamOptions, TextVerbosity, Truncation,
+    self, AllowedTools, CodeInterpreterAutoContainer, CodeInterpreterOptions,
+    FileSearchHybridSearch, FileSearchOptions, FileSearchRankingOptions, ImageGenerationOptions,
+    OpenAiResponsesOptions, PersistentReasoning, ReasoningContext, ReasoningMode, ServiceTier,
+    StreamOptions, TextVerbosity, Truncation, UserLocation, WebSearchFilters, WebSearchOptions,
 };
 use opencode_ai::providers::openai_compatible;
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
@@ -21,9 +23,9 @@ use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, CachePolicy, Capabilities, Client,
     FinishReason, Freeform, HttpOptions, MediaAsset, MediaPart, Message, MessagePhase,
     ModelDefinition, NativeMetadata, ReasoningCapabilities, ReasoningEffort, ReasoningPart,
-    Request, StreamEvent, TextPart, ToolCallPart, ToolCapabilities, ToolChanges, ToolDefinition,
-    ToolEntry, ToolNamespace, ToolResultPart, ToolResultValue, ToolUpdateKind, UsageCostSource,
-    UserContentPart,
+    Request, StreamEvent, TextPart, ToolCallPart, ToolCapabilities, ToolChanges, ToolChoice,
+    ToolDefinition, ToolEntry, ToolNamespace, ToolResultContentPart, ToolResultPart,
+    ToolResultValue, ToolUpdateKind, UsageCostSource, UserContentPart,
 };
 use serde_json::{Map, Value, json};
 
@@ -703,6 +705,217 @@ fn lowers_hosted_video_read_tool_and_uploaded_video_reference() {
     assert!(
         err.message()
             .contains("video_read tool supports only server execution")
+    );
+}
+
+#[tokio::test]
+async fn lowers_hosted_search_and_code_interpreter_tools_and_svg_image_mime() {
+    let client = Client::default();
+    let model = openai_model("gpt-4.1-mini");
+
+    let web = client
+        .compile_request(
+            &Request::prompt(model.clone(), "Search.")
+                .tools([openai::web_search(
+                    WebSearchOptions::new()
+                        .external_web_access(false)
+                        .filters(WebSearchFilters::new().allowed_domains(["example.com"]))
+                        .search_content_types(["text", "image"])
+                        .search_context_size("low")
+                        .user_location(
+                            UserLocation::new()
+                                .city("San Francisco")
+                                .region("CA")
+                                .country("US")
+                                .timezone("America/Los_Angeles"),
+                        ),
+                )])
+                .tool_choice(ToolChoice::tool("web_search")),
+        )
+        .unwrap();
+    assert_eq!(
+        web.body["tools"],
+        json!([{
+            "type": "web_search",
+            "external_web_access": false,
+            "filters": { "allowed_domains": ["example.com"] },
+            "search_content_types": ["text", "image"],
+            "search_context_size": "low",
+            "user_location": {
+                "type": "approximate",
+                "city": "San Francisco",
+                "region": "CA",
+                "country": "US",
+                "timezone": "America/Los_Angeles"
+            }
+        }])
+    );
+    assert_eq!(web.body["tool_choice"], json!({ "type": "web_search" }));
+
+    let file = client
+        .compile_request(
+            &Request::prompt(model.clone(), "Find.")
+                .tools([openai::file_search(
+                    FileSearchOptions::new(["vs_1"])
+                        .max_num_results(5)
+                        .filters(json!({ "key": "tag", "type": "eq", "value": "docs" }))
+                        .ranking_options(
+                            FileSearchRankingOptions::new()
+                                .ranker("auto")
+                                .score_threshold(0.5)
+                                .hybrid_search(FileSearchHybridSearch::new(0.7, 0.3)),
+                        ),
+                )])
+                .tool_choice(ToolChoice::tool("file_search")),
+        )
+        .unwrap();
+    assert_eq!(
+        file.body["tools"],
+        json!([{
+            "type": "file_search",
+            "vector_store_ids": ["vs_1"],
+            "max_num_results": 5,
+            "filters": { "key": "tag", "type": "eq", "value": "docs" },
+            "ranking_options": {
+                "ranker": "auto",
+                "score_threshold": 0.5,
+                "hybrid_search": { "embedding_weight": 0.7, "text_weight": 0.3 }
+            }
+        }])
+    );
+    assert_eq!(file.body["tool_choice"], json!({ "type": "file_search" }));
+
+    let code_default = client
+        .compile_request(
+            &Request::prompt(model.clone(), "Run.")
+                .tools([openai::code_interpreter(CodeInterpreterOptions::new())])
+                .tool_choice(ToolChoice::tool("code_interpreter")),
+        )
+        .unwrap();
+    assert_eq!(
+        code_default.body["tools"],
+        json!([{ "type": "code_interpreter", "container": { "type": "auto" } }])
+    );
+    assert_eq!(
+        code_default.body["tool_choice"],
+        json!({ "type": "code_interpreter" })
+    );
+
+    let code_id =
+        client
+            .compile_request(&Request::prompt(model.clone(), "Run.").tools([
+                openai::code_interpreter(CodeInterpreterOptions::new().container("cntr_123")),
+            ]))
+            .unwrap();
+    assert_eq!(
+        code_id.body["tools"],
+        json!([{ "type": "code_interpreter", "container": "cntr_123" }])
+    );
+
+    let code_auto = client
+        .compile_request(
+            &Request::prompt(model.clone(), "Run.").tools([openai::code_interpreter(
+                CodeInterpreterOptions::new().container(
+                    CodeInterpreterAutoContainer::new()
+                        .file_ids(["file_1"])
+                        .memory_limit("4g"),
+                ),
+            )]),
+        )
+        .unwrap();
+    assert_eq!(
+        code_auto.body["tools"],
+        json!([{
+            "type": "code_interpreter",
+            "container": { "type": "auto", "file_ids": ["file_1"], "memory_limit": "4g" }
+        }])
+    );
+
+    let bad_file = client
+        .compile_request(
+            &Request::prompt(model.clone(), "Find.").tools([openai::file_search(
+                FileSearchOptions::new(["vs_1"]).max_num_results(51),
+            )]),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        bad_file.reason(),
+        AiErrorReason::InvalidRequest { .. }
+    ));
+
+    let unknown = ToolDefinition::hosted(
+        "mystery",
+        "Unknown.",
+        "openai",
+        json!({ "type": "mystery" }),
+    );
+    let err = client
+        .compile_request(&Request::prompt(model.clone(), "Hi.").tools([unknown]))
+        .unwrap_err();
+    assert!(
+        err.message()
+            .contains("does not support provider-native tool mystery")
+    );
+
+    let img = client
+        .compile_request(
+            &Request::prompt(model.clone(), "Draw.").tools([openai::image_generation(
+                ImageGenerationOptions::new()
+                    .quality("xhigh")
+                    .output_format("svg")
+                    .action("future-action"),
+            )]),
+        )
+        .unwrap();
+    assert_eq!(
+        img.body["tools"],
+        json!([{
+            "type": "image_generation",
+            "action": "future-action",
+            "output_format": "svg",
+            "quality": "xhigh"
+        }])
+    );
+
+    let svg_b64 = "PHN2Zy8+";
+    let resp = client_sse(vec![
+        json!({
+            "type": "response.output_item.done",
+            "item": {
+                "type": "image_generation_call",
+                "id": "ig_svg",
+                "status": "completed",
+                "result": svg_b64,
+                "output_format": "svg"
+            }
+        }),
+        json!({
+            "type": "response.completed",
+            "response": { "usage": { "input_tokens": 1, "output_tokens": 1 } }
+        }),
+    ])
+    .generate(Request::prompt(model, "Draw."))
+    .await
+    .unwrap();
+    let result = resp
+        .message
+        .content
+        .iter()
+        .find_map(|p| match p {
+            AssistantContentPart::ToolResult(tr) => Some(&tr.result),
+            _ => None,
+        })
+        .expect("image tool result");
+    assert_eq!(
+        result,
+        &ToolResultValue::Content {
+            value: vec![ToolResultContentPart::File {
+                uri: Some(format!("data:image/svg+xml;base64,{svg_b64}")),
+                data: None,
+                mime: "image/svg+xml".into(),
+                filename: None,
+            }],
+        }
     );
 }
 

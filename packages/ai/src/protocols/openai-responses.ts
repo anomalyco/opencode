@@ -52,15 +52,17 @@ export type PersistentReasoning = typeof PersistentReasoning.Type
 export const Experimental = Schema.Struct({ persistentReasoning: Schema.optional(PersistentReasoning) })
 export type Experimental = typeof Experimental.Type
 
+const ImageOutputFormat = ProviderShared.knownString<"png" | "jpeg" | "webp" | "gif" | "svg">()
+
 const OpenAIResponsesImageGenerationTool = Schema.Struct({
   type: Schema.tag("image_generation"),
-  action: Schema.optional(Schema.Literals(["auto", "generate", "edit"])),
-  background: Schema.optional(Schema.Literals(["auto", "opaque", "transparent"])),
-  input_fidelity: Schema.optional(Schema.Literals(["low", "high"])),
+  action: Schema.optional(ProviderShared.knownString<"auto" | "generate" | "edit">()),
+  background: Schema.optional(ProviderShared.knownString<"auto" | "opaque" | "transparent">()),
+  input_fidelity: Schema.optional(ProviderShared.knownString<"low" | "high">()),
   output_compression: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 100 }))),
-  output_format: Schema.optional(Schema.Literals(["png", "jpeg", "webp"])),
+  output_format: Schema.optional(ImageOutputFormat),
   partial_images: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-  quality: Schema.optional(Schema.Literals(["auto", "low", "medium", "high"])),
+  quality: Schema.optional(ProviderShared.knownString<"auto" | "low" | "medium" | "high" | "xhigh" | "max">()),
   size: Schema.optional(
     Schema.String.check(
       Schema.makeFilter((value) => {
@@ -71,6 +73,58 @@ const OpenAIResponsesImageGenerationTool = Schema.Struct({
       }),
     ),
   ),
+})
+
+const OpenAIResponsesWebSearchTool = Schema.Struct({
+  type: Schema.tag("web_search"),
+  external_web_access: Schema.optional(Schema.Boolean),
+  filters: Schema.optional(
+    Schema.Struct({
+      allowed_domains: Schema.optional(Schema.Array(Schema.String)),
+    }),
+  ),
+  search_content_types: Schema.optional(Schema.Array(ProviderShared.knownString<"text" | "image">())),
+  search_context_size: Schema.optional(ProviderShared.knownString<"low" | "medium" | "high">()),
+  user_location: Schema.optional(
+    Schema.Struct({
+      type: Schema.Literal("approximate"),
+      city: Schema.optional(Schema.String),
+      country: Schema.optional(Schema.String),
+      region: Schema.optional(Schema.String),
+      timezone: Schema.optional(Schema.String),
+    }),
+  ),
+})
+
+const OpenAIResponsesFileSearchTool = Schema.Struct({
+  type: Schema.tag("file_search"),
+  vector_store_ids: Schema.Array(Schema.String),
+  max_num_results: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 }))),
+  filters: Schema.optional(JsonObject),
+  ranking_options: Schema.optional(
+    Schema.Struct({
+      ranker: Schema.optional(ProviderShared.knownString<"auto" | "default-2024-11-15">()),
+      score_threshold: Schema.optional(Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 }))),
+      hybrid_search: Schema.optional(
+        Schema.Struct({
+          embedding_weight: Schema.Finite,
+          text_weight: Schema.Finite,
+        }),
+      ),
+    }),
+  ),
+})
+
+const OpenAIResponsesCodeInterpreterTool = Schema.Struct({
+  type: Schema.tag("code_interpreter"),
+  container: Schema.Union([
+    Schema.String,
+    Schema.Struct({
+      type: Schema.Literal("auto"),
+      file_ids: Schema.optional(Schema.Array(Schema.String)),
+      memory_limit: Schema.optional(ProviderShared.knownString<"1g" | "4g" | "16g" | "64g">()),
+    }),
+  ]),
 })
 
 const OpenAIResponsesVideoReadTool = Schema.Struct({
@@ -127,12 +181,15 @@ const OpenAIResponsesHostedToolItem = Schema.Union([
       id: Schema.String,
       status: Schema.optional(Schema.String),
       result: optionalNull(Schema.String),
-      output_format: Schema.optional(Schema.Literals(["png", "jpeg", "webp"])),
+      output_format: Schema.optional(ImageOutputFormat),
       revised_prompt: optionalNull(Schema.String),
     }),
     [JsonObject],
   ),
 ])
+
+type HostedToolChoiceType = "image_generation" | "web_search" | "file_search" | "code_interpreter"
+const HOSTED_TOOL_CHOICE_TYPES = new Set<string>(["image_generation", "web_search", "file_search", "code_interpreter"])
 
 type OpenAIResponsesTool =
   | OpenResponses.Tool
@@ -144,6 +201,9 @@ type OpenAIResponsesTool =
       readonly tools: ReadonlyArray<OpenResponses.Tool>
     }
   | typeof OpenAIResponsesImageGenerationTool.Type
+  | typeof OpenAIResponsesWebSearchTool.Type
+  | typeof OpenAIResponsesFileSearchTool.Type
+  | typeof OpenAIResponsesCodeInterpreterTool.Type
   | typeof OpenAIResponsesVideoReadTool.Type
   | { readonly type: "clock" }
 
@@ -151,7 +211,7 @@ export type OpenAIResponsesBody = Omit<OpenResponses.OpenResponsesBody, "tools" 
   readonly prompt_cache_retention?: string
   readonly prompt_cache_options?: { readonly ttl?: string }
   readonly tools?: ReadonlyArray<OpenAIResponsesTool>
-  readonly tool_choice?: OpenResponses.ToolChoice | { readonly type: "image_generation" }
+  readonly tool_choice?: OpenResponses.ToolChoice | { readonly type: HostedToolChoiceType }
   readonly reasoning?: NonNullable<OpenResponses.OpenResponsesBody["reasoning"]> & {
     readonly mode?: ReasoningMode
     readonly context?: ReasoningContext
@@ -219,31 +279,40 @@ const isHostedTool = (tool: ToolEntry) => tool.type === "tool" && tool.native !=
 const declaresInPlace = (request: LLMRequest) =>
   request.native?.contextManagement === undefined && toolUpdateKinds(request).includes("add")
 
-const nativeImageToolInput = (tool: ToolDefinition) => {
+const hostedToolChoiceType = (tool: ToolDefinition): HostedToolChoiceType | undefined => {
   const native = tool.native?.openai
-  return ProviderShared.isRecord(native) && native.type === "image_generation" ? native : undefined
-}
-
-const nativeImageTool = (tool: ToolDefinition) => {
-  const native = nativeImageToolInput(tool)
-  return Schema.is(OpenAIResponsesImageGenerationTool)(native) ? native : undefined
+  if (!ProviderShared.isRecord(native) || typeof native.type !== "string") return undefined
+  return HOSTED_TOOL_CHOICE_TYPES.has(native.type) ? (native.type as HostedToolChoiceType) : undefined
 }
 
 const lowerTool = Effect.fnUntraced(function* (
   tool: ToolDefinition,
   custom: ReadonlyMap<string, OpenAIFreeform.Custom>,
 ) {
-  const video = tool.native?.openai
-  if (ProviderShared.isRecord(video) && video.type === "video_read") {
-    if (Schema.is(OpenAIResponsesVideoReadTool)(video)) return video
-    return yield* ProviderShared.invalidRequest("OpenAI Responses video_read tool supports only server execution")
+  const native = tool.native?.openai
+  if (ProviderShared.isRecord(native)) {
+    if (native.type === "video_read") {
+      if (Schema.is(OpenAIResponsesVideoReadTool)(native)) return native
+      return yield* ProviderShared.invalidRequest("OpenAI Responses video_read tool supports only server execution")
+    }
+    if (native.type === "image_generation") {
+      if (Schema.is(OpenAIResponsesImageGenerationTool)(native)) return native
+      return yield* ProviderShared.invalidRequest("OpenAI Responses image generation tool options are invalid")
+    }
+    if (native.type === "web_search") {
+      if (Schema.is(OpenAIResponsesWebSearchTool)(native)) return native
+      return yield* ProviderShared.invalidRequest("OpenAI Responses web_search tool options are invalid")
+    }
+    if (native.type === "file_search") {
+      if (Schema.is(OpenAIResponsesFileSearchTool)(native)) return native
+      return yield* ProviderShared.invalidRequest("OpenAI Responses file_search tool options are invalid")
+    }
+    if (native.type === "code_interpreter") {
+      if (Schema.is(OpenAIResponsesCodeInterpreterTool)(native)) return native
+      return yield* ProviderShared.invalidRequest("OpenAI Responses code_interpreter tool options are invalid")
+    }
   }
-  const native = nativeImageToolInput(tool)
-  if (native !== undefined) {
-    if (Schema.is(OpenAIResponsesImageGenerationTool)(native)) return native
-    return yield* ProviderShared.invalidRequest("OpenAI Responses image generation tool options are invalid")
-  }
-  const definition = custom.get(tool.name)
+  const definition = tool.native === undefined ? custom.get(tool.name) : undefined
   if (definition) return OpenResponses.lowerCustomTool(tool, definition)
   return yield* OpenResponses.lowerTool(NAME, tool)
 })
@@ -329,10 +398,11 @@ const lowerToolChoice = (
     auto: () => "auto" as const,
     none: () => "none" as const,
     required: () => "required" as const,
-    tool: (name) =>
-      tools.some((tool) => tool.type === "tool" && tool.name === name && nativeImageTool(tool) !== undefined)
-        ? ({ type: "image_generation" } as const)
-        : OpenResponses.namedTool(name, custom),
+    tool: (name) => {
+      const match = tools.find((tool) => tool.type === "tool" && tool.name === name)
+      const type = match?.type === "tool" ? hostedToolChoiceType(match) : undefined
+      return type !== undefined ? { type } : OpenResponses.namedTool(name, custom)
+    },
   })
 
 const fromRequest = Effect.fn("OpenAIResponses.fromRequest")(function* (
@@ -434,13 +504,14 @@ const hostedToolResult = Effect.fnUntraced(function* (raw: ResponsesHostedTools.
       ),
     )
     const format = item.output_format ?? "png"
+    const mime = format === "svg" ? "image/svg+xml" : `image/${format}`
     return {
       type: "content" as const,
       value: [
         {
           type: "file" as const,
-          uri: `data:image/${format};base64,${item.result}`,
-          mime: `image/${format}`,
+          uri: `data:${mime};base64,${item.result}`,
+          mime,
         },
       ],
     }
