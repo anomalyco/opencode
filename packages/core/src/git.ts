@@ -60,7 +60,11 @@ export interface CaptureInput {
    */
   readonly ignores?: Repository
   readonly maximumUntrackedFileBytes?: number
+  /** Collects existing paths omitted by the untracked file size limit. */
+  readonly skipped?: Set<RelativePath>
 }
+
+type Capture = { readonly tree: TreeID; readonly skipped: Iterable<RelativePath> }
 
 export class OperationError extends Schema.TaggedError<OperationError>()("Git.OperationError", {
   operation: Schema.Literals([
@@ -744,7 +748,7 @@ const layer = Layer.effect(
     // A clean capture returns the tree last written from the exact index it scanned.
     const lastCaptures = new Map<string, { readonly fingerprint: string; readonly tree: TreeID }>()
     const preparedStores = new Set<string>()
-    const pendingCaptures = new Map<string, Deferred.Deferred<TreeID, OperationError>>()
+    const pendingCaptures = new Map<string, Deferred.Deferred<Capture, OperationError>>()
     // Untracked files skipped for size, by path, with the stamp they had when skipped.
     const oversizedFiles = new Map<string, Map<RelativePath, string>>()
 
@@ -790,7 +794,7 @@ const layer = Layer.effect(
                 : new Set<RelativePath>()
               : undefined
           if (last && excluded && untracked.every((file) => excluded.has(file) || stillOversized.has(file)))
-            return last.tree
+            return { tree: last.tree, skipped: stillOversized }
           const skipped = (yield* Effect.forEach(changes, (change) =>
             updateIndex({ ...input, changes: change, index, excluded }),
           )).flatMap((update) => update.skipped)
@@ -804,11 +808,11 @@ const layer = Layer.effect(
               )).filter((entry): entry is readonly [RelativePath, string] => entry[1] !== undefined),
             ),
           )
-          return yield* writeTree(input.repository, index)
+          return { tree: yield* writeTree(input.repository, index), skipped }
         }),
       )
       if (result.installed)
-        lastCaptures.set(input.repository.gitDirectory, { fingerprint: result.installed, tree: result.value })
+        lastCaptures.set(input.repository.gitDirectory, { fingerprint: result.installed, tree: result.value.tree })
       if (!result.installed) lastCaptures.delete(input.repository.gitDirectory)
       return result.value
     })
@@ -823,11 +827,17 @@ const layer = Layer.effect(
         Effect.orElseSucceed(() => undefined),
       )
 
+    const captureTree = Effect.fn("Git.tree.capture")(function* (input: CaptureInput) {
+      const result = yield* sharedCapture(input)
+      if (input.skipped) for (const file of result.skipped) input.skipped.add(file)
+      return result.tree
+    })
+
     /**
      * Callers queued behind a running capture share the next one, which starts after they all asked, so it still
      * sees every change made before each call.
      */
-    const captureTree = Effect.fn("Git.tree.capture")(function* (input: CaptureInput) {
+    const sharedCapture = Effect.fnUntraced(function* (input: CaptureInput) {
       const key = JSON.stringify([
         input.repository.gitDirectory,
         input.repository.worktree,
@@ -840,7 +850,7 @@ const layer = Layer.effect(
         const exit = yield* Effect.exit(Deferred.await(pending))
         if (Exit.isSuccess(exit) || !Cause.hasInterruptsOnly(exit.cause)) return yield* exit
       }
-      const deferred = Deferred.makeUnsafe<TreeID, OperationError>()
+      const deferred = Deferred.makeUnsafe<Capture, OperationError>()
       const release = () => {
         if (pendingCaptures.get(key) === deferred) pendingCaptures.delete(key)
       }
