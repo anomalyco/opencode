@@ -355,7 +355,7 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
         },
         Request::OpenLink { href, tool_sid, in_tool } => {
             if !in_tool && app.plugins.is_builtin_plugin(plugin) {
-                app.open_reply_link(&href, tx);
+                crate::files::split::open_reply_link(app, &href, crate::files::ops::OpenOrigin::Elsewhere, tx);
             } else {
                 let target_sid = tool_sid.unwrap_or_else(|| app.active_session_id().map(str::to_owned));
                 app.open_restricted_plugin_link(target_sid.as_deref(), &href, in_tool, tx);
