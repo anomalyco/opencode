@@ -301,6 +301,10 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
     {
         pb = pb.api(crate::protocols::openai_decisions::api());
     }
+    #[cfg(feature = "catalog")]
+    {
+        pb = pb.catalog(crate::catalog::vercel_ai_gateway().clone());
+    }
     pb.build_builtin()
 });
 

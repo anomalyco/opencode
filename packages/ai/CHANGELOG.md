@@ -10,6 +10,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Added
 
+- **Bundled catalogs for all first-class providers:** added models.dev catalogs for the remaining 30 first-class providers present in models.dev (33 total, excluding `assemblyai`, `cartesia`, `deepgram`, and the generic `openai-compatible` / `anthropic-compatible` adapters), covering the APIs each provider registers at its default endpoint.
 - **Bundled non-chat catalogs and OpenCode media APIs:** `openai` and `opencode` (alongside `anthropic`) now bundle models.dev entries for all seven SDK model kinds (`chat`, `image`, `video`, `speech`, `transcription`, `embedding`, `decision`; non-chat entries are `{}` for API routing and IDs), provider accessor autocomplete is narrowed to each kind's bundled model IDs, and `opencode()` registers `openrouter-images`, `minimax-openai-images`, `meta-video`, and `openrouter-video`.
 - **Anthropic Messages and Bedrock Converse:** added `"titles"` and `"updates"` to the `thinking.display` type and attached the `thinking-display-titles-2026-12-01` beta only when `thinking.display` is `"titles"`.
 - **Decisions:** Azure OpenAI and Google Vertex AI now expose `decision()` and dedicated `/decisions` package entrypoints.

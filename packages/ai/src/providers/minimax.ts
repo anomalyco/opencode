@@ -8,6 +8,7 @@ import { ProviderShared } from "../protocols/shared.js"
 import { Provider } from "../provider.js"
 import { Protocol } from "../route/protocol.js"
 import type { LLMRequest } from "../schema/index.js"
+import catalog from "./catalog/minimax.json" with { type: "json" }
 
 export type MessagesOptionsInput = {
   /** M3 defaults to disabled; M2.x always thinks. */
@@ -53,6 +54,7 @@ export const minimax = ({ baseURL, ...settings }: Provider.Settings<MessagesOpti
     id: "minimax",
     baseURL: baseURL ?? "https://api.minimax.io/v1",
     auth: Provider.apiKey("MINIMAX_API_KEY"),
+    catalog,
     apis: {
       language: [
         AnthropicMessages.compatibleApi().with<MessagesOptionsInput>({

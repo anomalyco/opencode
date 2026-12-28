@@ -255,7 +255,7 @@ describe("cloud providers", () => {
   it.effect("read Google Vertex's project and location from the environment", () =>
     Effect.gen(function* () {
       const model = inProcessEnv({ GOOGLE_CLOUD_PROJECT: "env-project", GOOGLE_CLOUD_LOCATION: "us-east5" }, () =>
-        GoogleVertex.googleVertex({ accessToken: "t" }).model("gemini-3.5-flash"),
+        GoogleVertex.googleVertex({ accessToken: "t" }).model("gemini-3.5-flash", { api: "generate-content" }),
       )
       expect(model.api.baseURL).toBe(
         "https://us-east5-aiplatform.googleapis.com/v1beta1/projects/env-project/locations/us-east5/publishers/google",

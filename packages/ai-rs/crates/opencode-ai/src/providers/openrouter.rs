@@ -212,6 +212,10 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
             o.compatibility.media_input = Some(crate::schema::options::MediaInput::State);
         }));
     }
+    #[cfg(feature = "catalog")]
+    {
+        pb = pb.catalog(crate::catalog::openrouter().clone());
+    }
     pb.build_builtin()
 });
 

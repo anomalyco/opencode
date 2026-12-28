@@ -53,6 +53,10 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
     {
         pb = pb.api(crate::protocols::xai_speech::api());
     }
+    #[cfg(feature = "catalog")]
+    {
+        pb = pb.catalog(crate::catalog::xai().clone());
+    }
     pb.build_builtin()
 });
 
