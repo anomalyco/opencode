@@ -341,7 +341,9 @@ test("signed-out home shows free-tier cues and /usage opens connect on enter", a
 
   await setup.ready
   await setup.waitForFrame(
-    (frame) => frame.includes("Big Pickle OpenCode · Free") && frame.includes("Free tier · /connect to sign in"),
+    (frame) =>
+      frame.includes("Big Pickle OpenCode · Free") &&
+      frame.includes("● Tip Run /connect to add a provider and start coding"),
   )
 
   // Clicking the model segment opens the model picker.
@@ -351,11 +353,18 @@ test("signed-out home shows free-tier cues and /usage opens connect on enter", a
   setup.mockInput.pressEscape()
   await setup.waitForFrame((frame) => !frame.includes("Free models"))
 
-  // Signed-out /usage offers a connect action bound to Enter.
+  // Clicking the connect tip opens the integration dialog.
+  const tip = setup.renderer.root.findDescendantById("home.connect-tip")!
+  await setup.mockMouse.click(tip.x, tip.y)
+  await setup.waitForFrame((frame) => frame.includes("Connect an integration") || frame.includes("Search integrations"))
+  setup.mockInput.pressEscape()
+  await setup.waitForFrame((frame) => !frame.includes("Connect an integration") && !frame.includes("Search integrations"))
+
+  // Signed-out /usage offers a sign-in action bound to Enter.
   await setup.mockInput.typeText("/usage")
   setup.mockInput.pressEnter()
   await setup.waitForFrame(
-    (frame) => frame.includes("Sign in to OpenCode Console") && frame.includes("connect enter"),
+    (frame) => frame.includes("Sign in to OpenCode Console") && frame.includes("sign in enter"),
   )
   setup.mockInput.pressEnter()
   await setup.waitForFrame((frame) => !frame.includes("Sign in to OpenCode Console") && frame.includes("OpenCode"))

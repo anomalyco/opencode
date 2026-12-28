@@ -91,7 +91,7 @@ export function DialogUsage() {
   Keymap.createLayer(() => ({
     mode: "modal",
     enabled: limits.info() === null,
-    commands: [{ bind: "return", title: "Connect integration", group: "Dialog", run: connect }],
+    commands: [{ bind: "return", title: "Sign in", group: "Dialog", run: connect }],
   }))
   onMount(() => limits.load(true))
   const key = (model: ModelInfo) => `${model.providerID}/${model.id}`
@@ -163,7 +163,7 @@ export function DialogUsage() {
       <Match when={limits.info() === null}>
         <DialogLayout
           header={<DialogHeader title="Usage" />}
-          footer={{ actions: { primary: [{ title: "connect", key: "enter", onTrigger: connect }] } }}
+          footer={{ actions: { primary: [{ title: "sign in", key: "enter", onTrigger: connect }] } }}
         >
           <text fg={theme.text.muted} wrapMode="word">
             Sign in to OpenCode Console with /connect to see your workspace's usage limits.

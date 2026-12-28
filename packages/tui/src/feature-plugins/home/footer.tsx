@@ -3,44 +3,13 @@ import { createMemo, Match, Show, Switch } from "solid-js"
 import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import { usePlugin } from "../../plugin/context"
 import { Slot } from "../../plugin/render"
-import { hasConnectedProvider } from "../../util/connected-provider"
 
 export function homeFooterVisibility(width: number) {
   return {
-    connectHint: width >= 64,
     mcpCommand: width >= 64,
     pluginCommand: width >= 80,
     version: width >= 64,
   }
-}
-
-export function HomeConnectHint(props: { context: Plugin.Context }) {
-  const dimensions = useTerminalDimensions()
-  const visibility = createMemo(() => homeFooterVisibility(dimensions().width))
-  const show = createMemo(() => {
-    if (!visibility().connectHint) return false
-    const integrations = props.context.data.location.integration.list(props.context.location)
-    const providers = props.context.data.location.provider.list(props.context.location)
-    const models = props.context.data.location.model.list(props.context.location)
-    if (!integrations || !providers || !models) return false
-    return !hasConnectedProvider({ integrations, providers, models })
-  })
-
-  return (
-    <Show when={show()}>
-      <box
-        id="home.footer.connect"
-        flexDirection="row"
-        flexShrink={1}
-        minWidth={0}
-        onMouseUp={() => props.context.keymap.dispatch("provider.connect")}
-      >
-        <text fg={props.context.theme.text.muted} wrapMode="none" truncate>
-          Free tier · <span style={{ fg: props.context.theme.text.base }}>/connect</span> to sign in
-        </text>
-      </box>
-    </Show>
-  )
 }
 
 function Mcp(props: { context: Plugin.Context }) {
@@ -121,7 +90,6 @@ function View(props: { context: Plugin.Context }) {
         flexShrink={0}
         gap={2}
       >
-        <HomeConnectHint context={props.context} />
         <Mcp context={props.context} />
         <Plugins context={props.context} />
         <Slot path="home.footer.status" />

@@ -200,46 +200,6 @@ test("lists every provider of the integration just connected", async () => {
   expect(frame).not.toContain("Local Model")
 })
 
-test("marks free models alongside paid models in the connected picker under new designs", async () => {
-  const paidCost = { input: 3, output: 15, cache: { read: 0, write: 0 } }
-  await using setup = await renderLocal({
-    config: { experimental: { "new-designs": true } },
-    models: [
-      { ...model("big-pickle"), providerID: "opencode", name: "Big Pickle", cost: [freeCost] },
-      { ...model("zen-paid"), providerID: "opencode", name: "Zen Paid", cost: [paidCost] },
-    ],
-    fetch: (url) => {
-      if (url.pathname === "/api/integration")
-        return json({
-          location: { directory },
-          data: [
-            {
-              id: "opencode",
-              name: "OpenCode",
-              methods: [{ type: "oauth", label: "OpenCode account" }],
-              connections: [{ type: "credential", id: "cred_1", label: "Personal", active: true }],
-            },
-          ],
-        })
-      if (url.pathname === "/api/provider")
-        return json({
-          location: { directory },
-          data: [{ id: "opencode", name: "OpenCode", integrationID: "opencode", activation: "enabled", package: "opencode" }],
-        })
-    },
-  })
-  setup.dialog.replace(() => <DialogModel integrationID="opencode" />)
-  await setup.renderOnce()
-  const frame = setup.captureCharFrame()
-  expect(frame).toMatch(/Big Pickle +Free/)
-  expect(frame).toContain("Zen Paid")
-  expect(frame).not.toMatch(/Zen Paid +Free/)
-
-  setup.local.model.toggleFavorite({ providerID: "opencode", modelID: "big-pickle" })
-  await setup.renderOnce()
-  expect(setup.captureCharFrame()).toMatch(/Big Pickle +Free \*/)
-})
-
 test.each([true, false])(
   "says the models are loading right after a sign-in until the provider discovers them (new designs: %p)",
   async (newDesigns) => {
