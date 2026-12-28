@@ -25,7 +25,7 @@ import { useClient } from "../../context/client"
 import { useData } from "../../context/data"
 import { getScrollAcceleration } from "../../util/scroll"
 import { useTuiPaths } from "../../context/runtime"
-import { useConfig, useNewDesigns } from "../../config"
+import { useConfig, useModelMentionsExperiment, useNewDesigns } from "../../config"
 import { useLocation } from "../../context/location"
 import { useTheme } from "../../context/theme"
 import { SplitBorder } from "../../ui/border"
@@ -69,7 +69,7 @@ export type AutocompleteOption = {
   path?: string
   absolute?: string
   destructive?: { id: string; confirm: string; run: () => void }
-  kind?: "skill" | "agent" | "reference"
+  kind?: "skill" | "agent" | "reference" | "model"
   queueable?: boolean
 }
 
@@ -116,6 +116,7 @@ export function Autocomplete(props: {
   const frecency = useFrecency()
   const config = useConfig().data
   const newDesigns = useNewDesigns()
+  const modelMentions = useModelMentionsExperiment()
   const paths = useTuiPaths()
   const location = useLocation()
   const [store, setStore] = createStore({
@@ -606,6 +607,37 @@ export function Autocomplete(props: {
       ),
   )
 
+  // Variants are listed once the query has a "#", so they don't crowd out other models.
+  const models = createMemo(() => {
+    if (!modelMentions() || store.visible !== "reference" || !search()) return []
+    return (data.location.model.list(location.ref) ?? [])
+      .filter((model) => model.status !== "deprecated")
+      .flatMap((model) => {
+        const reference = `${model.providerID}/${model.id}`
+        const references = search().includes("#")
+          ? model.variants.map((variant) => `${reference}#${variant.id}`)
+          : [reference]
+        return references.map(
+          (value): AutocompleteOption => ({
+            display: "@" + value,
+            aliases: [model.name],
+            description: model.name,
+            kind: "model",
+            onSelect: () => insertModel(value),
+          }),
+        )
+      })
+  })
+
+  // A model is mentioned as plain text, as on desktop, so it needs no attachment to survive queueing, undo and history.
+  function insertModel(reference: string) {
+    const input = props.input()
+    const cursor = input.cursorOffset
+    const space = input.getTextRange(cursor, cursor + 1) === " " ? "" : " "
+    deleteCells(input, store.index, cursor)
+    input.insertText(`@${reference}${space}`)
+  }
+
   function insertSlash(name: string) {
     const newText = `/${name} `
     const cursor = props.input().logicalCursor
@@ -730,7 +762,19 @@ export function Autocomplete(props: {
         return alias ? { ...arr.obj, display: `/${alias}`.padEnd(arr.obj.display.length) } : arr.obj
       })
 
-    return [...fuzziedNonFiles, ...fileOptions].slice(0, 10)
+    const modelOptions = fuzzysort
+      .go(searchValue, models(), {
+        keys: ["display", (obj) => obj.aliases?.join(" ") ?? ""],
+        threshold: 0.5,
+        limit: 10,
+      })
+      .map((result) => result.obj)
+    // Naming a provider asks for its models. Otherwise they come last, in a few rows files can't take.
+    const provider = searchValue.includes("/") ? searchValue.split("/")[0] : undefined
+    if (provider && modelOptions.some((option) => option.display.startsWith(`@${provider}/`)))
+      return [...modelOptions, ...fuzziedNonFiles, ...fileOptions].slice(0, 10)
+    const trailing = modelOptions.slice(0, 3)
+    return [...[...fuzziedNonFiles, ...fileOptions].slice(0, 10 - trailing.length), ...trailing]
   })
 
   createEffect(() => {
@@ -999,6 +1043,7 @@ export function Autocomplete(props: {
     }
     if (files.loading) return "Searching…"
     if (fileSearch.failed) return "Could not search files. Keep typing to try again."
+    if (modelMentions()) return "No matching files, agents, references, or models"
     return "No matching files, agents, or references"
   })
   const emptyError = createMemo(() => store.visible === "reference" && !files.loading && visibleFiles().failed)
@@ -1008,6 +1053,7 @@ export function Autocomplete(props: {
     skill: "skill",
     agent: "agent",
     reference: "reference",
+    model: "model",
   }
 
   return (

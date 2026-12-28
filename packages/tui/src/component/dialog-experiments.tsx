@@ -57,6 +57,11 @@ export const experiments: Experiment[] = [
     description: "Inline video, a fullscreen media viewer and picture-in-picture",
     flag: "rich_media",
   },
+  {
+    id: "model-mentions",
+    title: "Model mentions",
+    description: "Type @ to name a model, such as one for a subagent, without switching models",
+  },
 ]
 
 export function DialogExperiments() {
