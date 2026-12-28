@@ -6,11 +6,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::{google, google_vertex};
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
     AiErrorReason, Client, HttpOptions, ImageEvent, ImageRequest, MediaAsset, MediaSource,
-    ModelDefinition, PollConfig, Provider,
+    PollConfig, Provider,
 };
 use opencode_ai_replay::ManualClock;
 use serde_json::{Value, json};

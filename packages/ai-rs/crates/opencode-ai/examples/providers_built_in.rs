@@ -1,7 +1,8 @@
 //! Built-in providers, API selectors & `Secret` credentials — mirrors `packages/ai/examples/providers/built-in.ts`.
 
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::{anthropic, google, openai};
-use opencode_ai::{Client, ModelDefinition, Result, Secret, TextRequest};
+use opencode_ai::{Client, Result, Secret, TextRequest};
 
 async fn run(client: &Client, key: Option<&str>) -> Result<(Vec<String>, usize)> {
     // #region providers

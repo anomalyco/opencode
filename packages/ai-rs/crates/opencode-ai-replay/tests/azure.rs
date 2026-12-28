@@ -10,11 +10,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use opencode_ai::error::TimeoutScope;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::azure;
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
-    AiErrorReason, CachePolicy, CachePolicyObject, Client, FinishReason, HttpOptions,
-    ModelDefinition, TextRequest, Timeout, TimeoutConfig, TimeoutScope, ToolDefinition,
+    AiErrorReason, CachePolicy, CachePolicyObject, Client, FinishReason, HttpOptions, TextRequest,
+    Timeout, TimeoutConfig, ToolDefinition,
 };
 use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 use serde_json::{Map, json};

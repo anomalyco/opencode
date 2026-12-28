@@ -10,12 +10,13 @@ use opencode_ai::schema::events::{
     StepStartEvent, TextDeltaEvent, TextEndEvent, TextStartEvent, ToolCallEvent,
     ToolInputErrorEvent,
 };
+use opencode_ai::schema::events::{UsageCost, UsageCostSource};
+use opencode_ai::schema::options::{MaxTokensField, ToolCapabilities};
 use opencode_ai::{
     AiError, AiErrorReason, Api, AssistantContentPart, AssistantMessage, Capabilities, Client,
-    Compatibility, EventStream, FinishDetails, FinishEvent, FinishReason, LoopOptions,
-    MaxTokensField, Message, Provider, ProviderProblem, StreamEvent, TextRequest, Tool,
-    ToolCallPart, ToolCapabilities, ToolChoice, ToolDefinition, ToolFailure, ToolResultContentPart,
-    ToolResultValue, Usage, UsageCost, UsageCostSource,
+    Compatibility, EventStream, FinishDetails, FinishEvent, FinishReason, LoopOptions, Message,
+    Provider, ProviderProblem, StreamEvent, TextRequest, Tool, ToolCallPart, ToolChoice,
+    ToolDefinition, ToolFailure, ToolResultContentPart, ToolResultValue, Usage,
 };
 use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 use schemars::JsonSchema as DeriveJsonSchema;
@@ -181,7 +182,7 @@ async fn replays_deepinfra_tool_loop_end_to_end() {
     .api_key("fixture")
     .model_with(
         "meta-llama/Llama-3.3-70B-Instruct-Turbo",
-        opencode_ai::ModelDefinition::default().compatibility(Compatibility {
+        opencode_ai::provider::ModelDefinition::default().compatibility(Compatibility {
             max_tokens_field: Some(MaxTokensField::MaxTokens),
             require_reasoning: Some(true),
             ..Compatibility::default()
@@ -319,7 +320,7 @@ async fn replays_groq_parallel_tool_calls_with_native_passthrough() {
             .api_key("fixture")
             .model_with(
                 "qwen/qwen3.6-27b",
-                opencode_ai::ModelDefinition::default().capabilities(Capabilities {
+                opencode_ai::provider::ModelDefinition::default().capabilities(Capabilities {
                     tools: Some(ToolCapabilities {
                         strict: Some(false),
                         ..Default::default()
@@ -1021,8 +1022,9 @@ async fn collect_folds_single_stream_and_rejects_missing_finish() {
 #[tokio::test]
 async fn openai_chat_encodes_and_streams_freeform_custom_tools() {
     use bytes::Bytes;
+    use opencode_ai::Freeform;
+    use opencode_ai::schema::options::FreeformFormat;
     use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
-    use opencode_ai::{Freeform, FreeformFormat};
     use std::collections::BTreeMap;
 
     let ff_model =
@@ -1030,7 +1032,7 @@ async fn openai_chat_encodes_and_streams_freeform_custom_tools() {
             .api_key("test")
             .model_with(
                 "gpt-5.4",
-                opencode_ai::ModelDefinition::default().capabilities(Capabilities {
+                opencode_ai::provider::ModelDefinition::default().capabilities(Capabilities {
                     tools: Some(ToolCapabilities {
                         freeform: Some(vec![
                             FreeformFormat::Text,
@@ -1141,7 +1143,7 @@ fn inline_tool_updates_fold_into_top_level_tools_on_openai_chat() {
 
 #[test]
 fn tool_schema_projection_selects_sanitizer_by_model_and_compatibility() {
-    use opencode_ai::ToolSchemaSanitizer;
+    use opencode_ai::schema::options::ToolSchemaSanitizer;
 
     let client = Client::default_http();
     let orig: Map<String, Value> = serde_json::from_value(json!({
@@ -1174,7 +1176,7 @@ fn tool_schema_projection_selects_sanitizer_by_model_and_compatibility() {
             .api_key("test")
             .model_with(
                 "my-endpoint",
-                opencode_ai::ModelDefinition::default().compatibility(Compatibility {
+                opencode_ai::provider::ModelDefinition::default().compatibility(Compatibility {
                     sanitizer: Some(ToolSchemaSanitizer::Moonshot),
                     ..Default::default()
                 }),

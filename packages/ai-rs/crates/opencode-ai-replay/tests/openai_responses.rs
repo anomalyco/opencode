@@ -9,14 +9,19 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use opencode_ai::error::{NetworkDelivery, NetworkRecovery};
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::openai::{self, ImageGenerationOptions};
 use opencode_ai::providers::opencode;
+use opencode_ai::transport::{
+    WebSocketConnector, WebSocketFallback, WebSocketFrame, WebSocketHandshake, WebSocketPool,
+    WebSocketPoolSettings,
+};
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, CachePolicy, Client, FinishReason, MediaAsset, MediaPart,
-    Message, ModelDefinition, NetworkDelivery, NetworkRecovery, RunOptions, StreamEvent, TextPart,
-    TextRequest, ToolCallPart, ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultPart,
-    ToolResultValue, UserContentPart, WebSocketConnector, WebSocketFallback, WebSocketFrame,
-    WebSocketHandshake, WebSocketOptions, WebSocketPool, WebSocketPoolSettings,
+    Message, RunOptions, StreamEvent, TextPart, TextRequest, ToolCallPart, ToolChoice,
+    ToolDefinition, ToolResultContentPart, ToolResultPart, ToolResultValue, UserContentPart,
+    WebSocketOptions,
 };
 use opencode_ai_replay::{
     CassetteTransport, CassetteWebSocketConnector, RedactOptions, ReplayOptions,

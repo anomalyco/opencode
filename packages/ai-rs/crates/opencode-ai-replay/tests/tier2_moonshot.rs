@@ -8,13 +8,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::moonshot;
 use opencode_ai::transport::BoxFuture;
+use opencode_ai::transport::{HttpRequest, HttpResponse, TransportError};
 use opencode_ai::{
-    AiErrorReason, AuthSource, Client, FinishReason, HttpOptions, HttpRequest, HttpResponse,
-    MediaAsset, MediaPart, Message, ModelDefinition, ReasoningPart, StreamEvent, TextRequest,
-    TextResponse, ToolChoice, ToolDefinition, ToolResultPart, ToolResultValue, Transport,
-    TransportError, UserContentPart,
+    AiErrorReason, AuthSource, Client, FinishReason, HttpOptions, MediaAsset, MediaPart, Message,
+    ReasoningPart, StreamEvent, TextRequest, TextResponse, ToolChoice, ToolDefinition,
+    ToolResultPart, ToolResultValue, Transport, UserContentPart,
 };
 use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 use serde_json::{Map, Value, json};

@@ -12,15 +12,18 @@ use opencode_ai::providers::openai::{
 };
 use opencode_ai::providers::openai_compatible;
 
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
+use opencode_ai::transport::{
+    WebSocketChannel, WebSocketConnector, WebSocketFallback, WebSocketFrame, WebSocketHandshake,
+    WebSocketPool, WebSocketPoolSettings,
+};
 use opencode_ai::{
     AiErrorReason, Api, AssistantContentPart, AssistantMessage, CachePolicy, CachePolicyObject,
     Client, CompactionMechanism, CompactionPart, CompactionResponse, HttpOptions, MediaAsset,
-    MediaPart, Message, MessagePhase, ModelDefinition, NativeMetadata, ReasoningEffort, RunOptions,
-    StreamEvent, TextPart, TextRequest, ToolCallPart, ToolChoice, ToolDefinition, ToolResultPart,
-    ToolResultValue, UserContentPart, WebSocketChannel, WebSocketConnector, WebSocketFallback,
-    WebSocketFrame, WebSocketHandshake, WebSocketOptions, WebSocketPool, WebSocketPoolSettings,
-    middleware_fn,
+    MediaPart, Message, MessagePhase, NativeMetadata, ReasoningEffort, RunOptions, StreamEvent,
+    TextPart, TextRequest, ToolCallPart, ToolChoice, ToolDefinition, ToolResultPart,
+    ToolResultValue, UserContentPart, WebSocketOptions, middleware_fn,
 };
 use serde_json::{Map, Value, json};
 

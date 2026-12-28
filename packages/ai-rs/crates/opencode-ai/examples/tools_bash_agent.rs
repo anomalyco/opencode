@@ -4,7 +4,8 @@
 use std::process::Command;
 
 use opencode_ai::providers::anthropic::Anthropic;
-use opencode_ai::{AiError, Client, JsonSchema, Result, TextRequest, Tool, ToolFailure};
+use opencode_ai::{AiError, Client, Result, TextRequest, Tool, ToolFailure};
+use schemars::JsonSchema;
 use serde::Deserialize;
 
 #[derive(Deserialize, JsonSchema)]

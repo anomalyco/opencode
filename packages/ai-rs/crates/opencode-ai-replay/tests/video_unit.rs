@@ -12,11 +12,13 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::StreamExt;
+use opencode_ai::error::JobIncompleteState;
 use opencode_ai::providers::{byteplus, google, meta, minimax, openrouter, volcengine, xai};
+use opencode_ai::schema::events::UsageCostSource;
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
-    AiErrorReason, Client, HttpOptions, JobIncompleteState, MediaAsset, MediaSource, PollConfig,
-    UsageCostSource, VideoEvent, VideoRequest, middleware_fn,
+    AiErrorReason, Client, HttpOptions, MediaAsset, MediaSource, PollConfig, VideoEvent,
+    VideoRequest, middleware_fn,
 };
 use opencode_ai_replay::ManualClock;
 use serde_json::{Value, json};

@@ -2,10 +2,9 @@
 
 use std::time::Duration;
 
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::openai;
-use opencode_ai::{
-    Client, HttpOptions, ModelDefinition, Result, TextRequest, Timeout, TimeoutConfig,
-};
+use opencode_ai::{Client, HttpOptions, Result, TextRequest, Timeout, TimeoutConfig};
 
 async fn run(client: &Client, provider: openai::OpenAi) -> Result<[String; 2]> {
     // #region timeouts

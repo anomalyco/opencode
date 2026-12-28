@@ -323,10 +323,11 @@ mod quickstart_conversation {
 mod quickstart_messages {
     // #region messages
     use opencode_ai::providers::openai::OpenAi;
+    use opencode_ai::schema::options::CacheMessagesPolicy;
     use opencode_ai::{
-        AssistantContentPart, CacheHint, CacheMessagesPolicy, CachePolicy, CachePolicyObject,
-        CompactionPart, Message, ReasoningEffort, ReasoningPart, SystemPart, TextPart, TextRequest,
-        ToolCallPart, ToolDefinition, ToolResultPart, ToolResultValue, UserContentPart,
+        AssistantContentPart, CacheHint, CachePolicy, CachePolicyObject, CompactionPart, Message,
+        ReasoningEffort, ReasoningPart, SystemPart, TextPart, TextRequest, ToolCallPart,
+        ToolDefinition, ToolResultPart, ToolResultValue, UserContentPart,
     };
     use serde_json::json;
 

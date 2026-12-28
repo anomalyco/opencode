@@ -9,13 +9,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
+use opencode_ai::provider::{AuthResolver, ModelDefinition};
 use opencode_ai::providers::google_vertex;
+use opencode_ai::schema::options::ToolSchemaSanitizer;
+use opencode_ai::transport::{HttpRequest, HttpResponse, TransportError};
 use opencode_ai::{
-    AiErrorReason, AssistantContentPart, AssistantMessage, AuthResolver, AuthSource, Client,
-    Compatibility, FinishDetails, FinishReason, HttpRequest, HttpResponse, Message,
-    ModelDefinition, ReasoningPart, Secret, StreamEvent, TextPart, TextRequest, ToolCallPart,
-    ToolDefinition, ToolResultPart, ToolResultValue, ToolSchemaSanitizer, Transport,
-    TransportError,
+    AiErrorReason, AssistantContentPart, AssistantMessage, AuthSource, Client, Compatibility,
+    FinishDetails, FinishReason, Message, ReasoningPart, Secret, StreamEvent, TextPart,
+    TextRequest, ToolCallPart, ToolDefinition, ToolResultPart, ToolResultValue, Transport,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::Mutex;

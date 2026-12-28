@@ -103,7 +103,7 @@ fn model_with_updates(updates: Option<&[ToolUpdateKind]>) -> crate::Model {
         Some(u) => provider
             .model_with(
                 "gpt-4.1-mini",
-                crate::ModelDefinition::default().capabilities(Capabilities {
+                crate::provider::ModelDefinition::default().capabilities(Capabilities {
                     tools: Some(ToolCapabilities {
                         updates: Some(u.to_vec()),
                         ..Default::default()
@@ -897,7 +897,7 @@ fn async_tools_keep_running_on_supporting_route_and_fold_elsewhere() {
             .api_key("test")
             .model_with(
                 "gpt-6-luna",
-                crate::ModelDefinition::default().capabilities(Capabilities {
+                crate::provider::ModelDefinition::default().capabilities(Capabilities {
                     tools: Some(ToolCapabilities {
                         async_tools: Some(true),
                         ..Default::default()

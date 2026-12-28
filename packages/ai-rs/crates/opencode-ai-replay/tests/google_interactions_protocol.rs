@@ -7,12 +7,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::google::{self, GoogleInteractionsOptions, SafetySetting};
+use opencode_ai::schema::options::ToolUpdateKind;
+use opencode_ai::transport::{HttpRequest, HttpResponse, TransportError};
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, Capabilities, Client, FinishDetails,
-    FinishReason, HttpRequest, HttpResponse, MediaAsset, MediaPart, Message, Model,
-    ModelDefinition, ProviderProblem, StreamEvent, TextRequest, ToolCallPart, ToolChanges,
-    ToolDefinition, ToolResultPart, ToolResultValue, ToolUpdateKind, Transport, TransportError,
+    FinishReason, MediaAsset, MediaPart, Message, Model, ProviderProblem, StreamEvent, TextRequest,
+    ToolCallPart, ToolChanges, ToolDefinition, ToolResultPart, ToolResultValue, Transport,
     UserContentPart,
 };
 use serde_json::{Map, Value, json};

@@ -11,6 +11,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use opencode_ai::error::TimeoutScope;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::{
     azure, baseten,
     cloudflare_ai_gateway::{self, CloudflareAiGatewayConfig},
@@ -18,12 +20,13 @@ use opencode_ai::providers::{
     digitalocean, google, google_vertex, openai, opencode, openrouter, typesafe_ai,
     vercel_ai_gateway,
 };
+use opencode_ai::schema::events::{UsageCost, UsageCostSource};
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
     AiErrorReason, ChoiceOption, ChoiceProbability, ChoiceValue, Client, DecisionAnswer,
     DecisionErrorReason, DecisionPart, DecisionQuestion, DecisionRequest, DecisionResponse,
-    HttpOptions, MediaAsset, Model, ModelDefinition, PredicateCriteria, ScoreLevel,
-    ScoreProbability, Timeout, TimeoutConfig, TimeoutScope, Usage, UsageCost, UsageCostSource,
+    HttpOptions, MediaAsset, Model, PredicateCriteria, ScoreLevel, ScoreProbability, Timeout,
+    TimeoutConfig, Usage,
 };
 use opencode_ai_replay::{CassetteTransport, RedactOptions, ReplayOptions};
 use regex::Regex;

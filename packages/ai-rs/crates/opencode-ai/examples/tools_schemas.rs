@@ -1,7 +1,8 @@
 //! Typed (`schemars::JsonSchema`) and raw JSON Schema tools — mirrors `packages/ai/examples/tools/schemas.ts`.
 
 use opencode_ai::providers::openai;
-use opencode_ai::{Client, FinishDetails, JsonSchema, Model, Result, TextRequest, Tool};
+use opencode_ai::{Client, FinishDetails, Model, Result, TextRequest, Tool};
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
 

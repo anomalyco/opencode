@@ -20,7 +20,7 @@
     feature = "xai"
 ))]
 pub fn tier1_models() -> Vec<opencode_ai::Model> {
-    use opencode_ai::ModelDefinition;
+    use opencode_ai::provider::ModelDefinition;
     use opencode_ai::providers::{
         cerebras, cloudflare_ai_gateway, cloudflare_workers_ai, cohere, deepinfra, deepseek,
         digitalocean, fireworks, groq, mistral, openai_compatible, openrouter, togetherai, venice,
@@ -122,8 +122,9 @@ fn main() {
 mod tests {
     use std::sync::Arc;
 
+    use opencode_ai::provider::ModelDefinition;
     use opencode_ai::providers::{cohere, openrouter};
-    use opencode_ai::{Client, ModelDefinition, TextRequest};
+    use opencode_ai::{Client, TextRequest};
     use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 
     #[tokio::test]

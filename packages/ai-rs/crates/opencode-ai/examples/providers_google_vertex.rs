@@ -5,9 +5,11 @@
 #[cfg(feature = "google-vertex")]
 use opencode_ai::apis;
 #[cfg(feature = "google-vertex")]
+use opencode_ai::provider::ModelDefinition;
+#[cfg(feature = "google-vertex")]
 use opencode_ai::providers::google_vertex;
 #[cfg(feature = "google-vertex")]
-use opencode_ai::{AuthSource, Client, ModelDefinition, Provider, Result, TextRequest};
+use opencode_ai::{AuthSource, Client, Provider, Result, TextRequest};
 
 #[cfg(feature = "google-vertex")]
 pub async fn run_vertex(client: &Client) -> Result<(String, Vec<String>)> {

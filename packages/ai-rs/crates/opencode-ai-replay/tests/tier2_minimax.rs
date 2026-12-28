@@ -5,12 +5,13 @@
 
 use std::sync::Arc;
 
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::minimax;
 use opencode_ai::transport::BoxFuture;
+use opencode_ai::transport::{HttpRequest, HttpResponse, TransportError};
 use opencode_ai::{
-    AssistantContentPart, AuthSource, Client, FinishReason, HttpRequest, HttpResponse, Message,
-    ModelDefinition, StreamEvent, TextRequest, TextResponse, ToolChoice, ToolDefinition,
-    ToolResultPart, ToolResultValue, Transport, TransportError,
+    AssistantContentPart, AuthSource, Client, FinishReason, Message, StreamEvent, TextRequest,
+    TextResponse, ToolChoice, ToolDefinition, ToolResultPart, ToolResultValue, Transport,
 };
 use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 use serde_json::{Map, Value, json};

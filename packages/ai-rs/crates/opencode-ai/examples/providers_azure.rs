@@ -7,8 +7,9 @@
 
 #[cfg(feature = "azure")]
 mod example {
+    use opencode_ai::provider::ModelDefinition;
     use opencode_ai::providers::azure;
-    use opencode_ai::{Client, ModelDefinition, TextRequest};
+    use opencode_ai::{Client, TextRequest};
 
     pub async fn run_azure_chat(
         client: &Client,

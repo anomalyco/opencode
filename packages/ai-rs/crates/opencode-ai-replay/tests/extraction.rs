@@ -11,13 +11,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use opencode_ai::error::TimeoutScope;
 use opencode_ai::experimental::{
     CloudflareExtractionSettings, ExtractionAnswer, ExtractionEstimateAnswer, ExtractionField,
     ExtractionForecastAnswer, ExtractionListAnswer, ExtractionListItem, ExtractionRequest,
     ExtractionValueAnswer, NumberOrDate, cloudflare_workers_ai_extraction_model,
 };
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
-use opencode_ai::{AiErrorReason, Client, HttpOptions, Timeout, TimeoutConfig, TimeoutScope};
+use opencode_ai::{AiErrorReason, Client, HttpOptions, Timeout, TimeoutConfig};
 use opencode_ai_replay::{CassetteTransport, RedactOptions, ReplayOptions};
 use regex::Regex;
 use serde_json::{Map, Value, json};

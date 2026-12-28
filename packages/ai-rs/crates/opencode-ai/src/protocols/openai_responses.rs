@@ -1277,9 +1277,10 @@ pub(crate) fn encode_openai_responses_body(request: &TextRequest) -> Result<Map<
 mod ws_driver_unit_tests {
     use serde_json::{Map, Value, json};
 
+    use crate::AiErrorReason;
     use crate::api::LanguageProtocol;
+    use crate::error::NetworkRecovery;
     use crate::transport::websocket::{ChannelMode, ChannelObservation};
-    use crate::{AiErrorReason, NetworkRecovery};
 
     fn schema_obj(v: Value) -> Map<String, Value> {
         v.as_object().cloned().unwrap()

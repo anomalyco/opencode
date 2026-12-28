@@ -2,9 +2,10 @@
 
 #[cfg(all(feature = "anthropic", feature = "opencode"))]
 mod example {
+    use opencode_ai::provider::ModelDefinition;
     use opencode_ai::providers::anthropic::{self, AnthropicOptions, AnthropicThinking};
     use opencode_ai::providers::opencode;
-    use opencode_ai::{Client, ModelDefinition, Result, Secret, TextRequest};
+    use opencode_ai::{Client, Result, Secret, TextRequest};
 
     pub async fn run(client: &Client) -> Result<String> {
         // #region providers

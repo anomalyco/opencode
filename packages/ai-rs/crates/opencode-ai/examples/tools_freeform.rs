@@ -1,7 +1,8 @@
 //! Freeform (OpenAI custom) tool — mirrors `packages/ai/examples/tools/freeform.ts`.
 
 use opencode_ai::providers::openai;
-use opencode_ai::{Client, Freeform, JsonSchema, Model, Result, TextRequest, Tool, ToolChoice};
+use opencode_ai::{Client, Freeform, Model, Result, TextRequest, Tool, ToolChoice};
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
 

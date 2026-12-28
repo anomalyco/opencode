@@ -6,15 +6,16 @@
 
 use std::sync::Arc;
 
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::{
     cerebras, cloudflare_ai_gateway, cloudflare_workers_ai, cohere, deepinfra, digitalocean, groq,
     mistral, openai_compatible, openrouter, venice, vercel_ai_gateway, xai,
 };
+use opencode_ai::schema::options::FreeformFormat;
 use opencode_ai::{
-    AiErrorReason, CachePolicy, Client, FinishReason, Freeform, FreeformFormat, HttpOptions,
-    MediaAsset, MediaPart, Message, Model, ModelDefinition, StreamEvent, SystemPart, TextPart,
-    TextRequest, ToolCallPart, ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultPart,
-    ToolResultValue, UserContentPart,
+    AiErrorReason, CachePolicy, Client, FinishReason, Freeform, HttpOptions, MediaAsset, MediaPart,
+    Message, Model, StreamEvent, SystemPart, TextPart, TextRequest, ToolCallPart, ToolChoice,
+    ToolDefinition, ToolResultContentPart, ToolResultPart, ToolResultValue, UserContentPart,
 };
 use opencode_ai_replay::{CassetteTransport, RedactOptions, ReplayOptions};
 use serde_json::{Map, Value, json};

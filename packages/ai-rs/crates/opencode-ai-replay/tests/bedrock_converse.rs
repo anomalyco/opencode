@@ -55,14 +55,17 @@ fn encode_frame(headers: &[(&str, &str)], payload: &[u8]) -> Vec<u8> {
     frame.extend_from_slice(&message_crc.to_be_bytes());
     frame
 }
+use opencode_ai::error::TimeoutScope;
+use opencode_ai::provider::ModelDefinition;
+use opencode_ai::schema::options::{CacheTarget, ExplicitCacheCapability};
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, CacheHint, CachePolicy,
-    CachePolicyObject, CacheTarget, Capabilities, Client, ExplicitCacheCapability, FinishDetails,
-    FinishReason, HttpOptions, MediaAsset, MediaPart, Message, ModelDefinition, NativeMetadata,
-    ProviderProblem, ReasoningEffort, ReasoningPart, StreamEvent, SystemPart, TextPart,
-    TextRequest, Timeout, TimeoutConfig, TimeoutScope, ToolCallPart, ToolChoice, ToolDefinition,
-    ToolResultContentPart, ToolResultPart, ToolResultValue, UserContentPart,
+    CachePolicyObject, Capabilities, Client, FinishDetails, FinishReason, HttpOptions, MediaAsset,
+    MediaPart, Message, NativeMetadata, ProviderProblem, ReasoningEffort, ReasoningPart,
+    StreamEvent, SystemPart, TextPart, TextRequest, Timeout, TimeoutConfig, ToolCallPart,
+    ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultPart, ToolResultValue,
+    UserContentPart,
 };
 use opencode_ai_replay::{CassetteTransport, RedactOptions, ReplayOptions};
 use serde_json::{Map, Value, json};

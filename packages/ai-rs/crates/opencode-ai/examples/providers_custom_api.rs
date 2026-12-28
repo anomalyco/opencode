@@ -5,9 +5,10 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use opencode_ai::schema::events::{FinishEvent, TextDeltaEvent};
+use opencode_ai::transport::HttpRequest;
 use opencode_ai::{
-    AiError, Api, AuthSource, Client, EventStream, FinishDetails, FinishReason, HttpRequest,
-    Provider, Result, StreamEvent, TextRequest, Transport,
+    AiError, Api, AuthSource, Client, EventStream, FinishDetails, FinishReason, Provider, Result,
+    StreamEvent, TextRequest, Transport,
 };
 use serde_json::{Value, json};
 

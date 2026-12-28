@@ -10,14 +10,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::google::{self, GeminiOptions, GeminiThinkingConfig, SafetySetting};
 use opencode_ai::providers::google_vertex;
+use opencode_ai::schema::events::{UsageCost, UsageCostSource};
+use opencode_ai::transport::{HttpRequest, HttpResponse, TransportError};
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, Client, FinishDetails, FinishReason,
-    HttpOptions, HttpRequest, HttpResponse, MediaAsset, MediaPart, Message, Model, ModelDefinition,
-    ProviderProblem, ReasoningPart, StreamEvent, TextPart, TextRequest, Timeout, TimeoutConfig,
-    ToolCallPart, ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultPart,
-    ToolResultValue, Transport, TransportError, Usage, UsageCost, UsageCostSource, UserContentPart,
+    HttpOptions, MediaAsset, MediaPart, Message, Model, ProviderProblem, ReasoningPart,
+    StreamEvent, TextPart, TextRequest, Timeout, TimeoutConfig, ToolCallPart, ToolChoice,
+    ToolDefinition, ToolResultContentPart, ToolResultPart, ToolResultValue, Transport, Usage,
+    UserContentPart,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, Notify};

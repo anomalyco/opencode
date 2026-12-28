@@ -17,19 +17,20 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::{
     cerebras, cloudflare_ai_gateway, cloudflare_workers_ai, cohere, deepinfra, deepseek,
     digitalocean, fireworks, groq, mistral, openai_compatible, openrouter, togetherai, venice,
     vercel_ai_gateway, xai,
 };
+use opencode_ai::schema::options::{CacheMessagesPolicy, ReasoningCapabilities};
+use opencode_ai::transport::{HttpRequest, HttpResponse, TransportError};
 use opencode_ai::{
-    AiErrorReason, AssistantContentPart, AssistantMessage, CacheHint, CacheMessagesPolicy,
-    CachePolicy, CachePolicyObject, Capabilities, Client, FinishReason, HttpOptions, HttpRequest,
-    HttpResponse, MediaAsset, MediaPart, Message, ModelDefinition, NativeMetadata, ProviderProblem,
-    ReasoningCapabilities, ReasoningPart, StreamEvent, SystemPart, TextPart, TextRequest,
-    TimeoutConfig, ToolCallPart, ToolChoice, ToolDefinition, ToolEntry, ToolNamespace,
-    ToolResultContentPart, ToolResultPart, ToolResultValue, Transport, TransportError,
-    UserContentPart,
+    AiErrorReason, AssistantContentPart, AssistantMessage, CacheHint, CachePolicy,
+    CachePolicyObject, Capabilities, Client, FinishReason, HttpOptions, MediaAsset, MediaPart,
+    Message, NativeMetadata, ProviderProblem, ReasoningPart, StreamEvent, SystemPart, TextPart,
+    TextRequest, TimeoutConfig, ToolCallPart, ToolChoice, ToolDefinition, ToolEntry, ToolNamespace,
+    ToolResultContentPart, ToolResultPart, ToolResultValue, Transport, UserContentPart,
 };
 use serde_json::{Map, Value, json};
 
