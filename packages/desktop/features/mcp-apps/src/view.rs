@@ -24,6 +24,11 @@ use super::state::{
     INLINE_SURFACE_PREFIX, McpAppEntry, PANEL_SURFACE_PREFIX, PendingEnsure, ViewKey, retry_view,
 };
 
+/// The inline card's header: the server's name and the side panel button.
+const HEADER_HEIGHT: f32 = 32.0;
+/// Space between the card's edge and a view that wants a border.
+const FRAME_PAD: f32 = 8.0;
+
 const PROGRESS_KEYS: EngineProgressKeys = EngineProgressKeys {
     card: "mcp-app-engine-installing",
     mb: "mcp-app-engine-dl-mb",
@@ -280,7 +285,10 @@ fn render_card_inner(
             wrap.child(render_failed(ops, p, key, &entry.call.server, message))
         }
         ViewPhase::Ready(ready) => {
-            if !fill {
+            let frame = render_frame(host, ops, p, key, ready, fill);
+            if fill {
+                wrap.child(frame)
+            } else {
                 let btn_key = ["mcp-app-move-", key.tab_id.as_str()].concat();
                 let move_btn = ops
                     .wire_key_action(
@@ -296,16 +304,36 @@ fn render_card_inner(
                     .build(&kit(p))
                     .key(btn_key)
                     .focus_default(p);
-                wrap = wrap.child(
-                    row()
-                        .key(["mcp-app-bar-", key.tab_id.as_str()].concat())
-                        .w_full()
-                        .justify_end()
-                        .mb(4.0)
-                        .child(move_btn),
-                );
+                let bordered = ready.document.border;
+                let header = row()
+                    .key(["mcp-app-bar-", key.tab_id.as_str()].concat())
+                    .w_full()
+                    .h(HEADER_HEIGHT)
+                    .gap(8.0)
+                    .center_y()
+                    .child(
+                        text(entry.call.server.clone())
+                            .font(UI)
+                            .color(p.muted)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .truncate(),
+                    )
+                    .child(move_btn);
+                let mut card = col()
+                    .key(["mcp-app-card-", key.tab_id.as_str()].concat())
+                    .w_full()
+                    .min_w(0.0);
+                if bordered {
+                    card = card
+                        .px(FRAME_PAD)
+                        .pb(FRAME_PAD)
+                        .radius(12.0)
+                        .fill(p.bg_base)
+                        .border(0.5, p.border);
+                }
+                wrap.child(card.child(header).child(frame))
             }
-            wrap.child(render_frame(host, ops, p, key, ready, fill))
         }
     }
 }
@@ -345,7 +373,8 @@ fn render_frame(
         // CSS px height the view reports covers `height / zoom` layout points.
         box_el = box_el.h(ready.height / host.zoom());
     }
-    if ready.document.border {
+    // Inline, the card around the header and the view draws the border.
+    if fill && ready.document.border {
         box_el = box_el.border(0.5, p.border);
     }
 
@@ -597,7 +626,10 @@ pub fn estimate_height(
         let h = match slot.and_then(|s| s.entries.get(&key)) {
             Some(entry) if entry.placement == Placement::SidePanel => 44.0,
             Some(entry) => match &entry.phase {
-                ViewPhase::Ready(r) => 8.0 + 28.0 + r.height / host.zoom(),
+                ViewPhase::Ready(r) => {
+                    let pad = if r.document.border { FRAME_PAD } else { 0.0 };
+                    8.0 + HEADER_HEIGHT + r.height / host.zoom() + pad
+                }
                 // The failure's reason takes a line of its own below the title.
                 ViewPhase::Failed { message, .. } if !message.is_empty() => 32.0 + 16.0,
                 ViewPhase::Loading { .. } | ViewPhase::Failed { .. } => 32.0,
