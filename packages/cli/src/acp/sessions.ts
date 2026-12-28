@@ -6,7 +6,7 @@ import { Mcp } from "@opencode/schema/mcp"
 import type { Model } from "@opencode/schema/model"
 import type { Session } from "@opencode/schema/session"
 import { FSUtil } from "@opencode/util/fs-util"
-import { Cause, Deferred, Effect, Exit, Queue, Ref, Scope, Stream } from "effect"
+import { Cause, Deferred, Effect, Exit, Queue, Ref, Scope, Semaphore, Stream } from "effect"
 import type { ACPCatalog, Catalog } from "./catalog"
 import { ACPClient } from "./client"
 import { availableCommands, configOptions, currentMode, modeState, type Change, type Selection } from "./config-option"
@@ -68,6 +68,15 @@ export const make = Effect.fnUntraced(function* (input: {
   const sessions = new Map<string, Entry>()
   // Outlives entries so re-attaching does not re-add servers.
   const mcpBySession = new Map<string, McpState>()
+  // Serializes MCP add and remove per normalized directory so a closing session cannot delete a newer session's server.
+  const mcpLocks = new Map<string, Semaphore.Semaphore>()
+  const mcpLock = (directory: string) => {
+    const existing = mcpLocks.get(directory)
+    if (existing) return existing
+    const created = Semaphore.makeUnsafe(1)
+    mcpLocks.set(directory, created)
+    return created
+  }
   const connected = yield* Deferred.make<void>()
 
   // Subscribe before any attach so a switch right after `sessions.set` reaches the session.
@@ -174,34 +183,66 @@ export const make = Effect.fnUntraced(function* (input: {
 
   const registerMcp = (attached: Attached, servers: readonly SupportedMcpServer[]) =>
     Effect.suspend(() => {
-      const mcp = mcpBySession.get(attached.id) ?? { servers: new Map(), registered: new Map() }
-      mcpBySession.set(attached.id, mcp)
-      servers.forEach((server) => mcp.servers.set(server.name, mcpConfig(server)))
-      return Effect.forEach(
-        [...mcp.servers],
-        ([name, config]) =>
-          Effect.suspend(() => {
-            if (isDeepStrictEqual(mcp.registered.get(name), config)) return Effect.void
-            mcp.registered.set(name, config)
-            return input.client.experimental.mcp
-              .add({ server: name, location: { directory: attached.cwd }, config })
-              .pipe(
-                Effect.catch(ACPClient.classify),
-                Effect.onError(() => Effect.sync(() => mcp.registered.delete(name))),
-                Effect.uninterruptible,
-              )
-          }),
-        { concurrency: "unbounded", discard: true },
+      if (servers.length === 0 && !mcpBySession.has(attached.id)) return Effect.void
+      return mcpLock(FSUtil.resolve(attached.cwd)).withPermit(
+        Effect.suspend(() => {
+          if (sessions.get(attached.id)?.attached !== attached) return Effect.void
+          const mcp = mcpBySession.get(attached.id) ?? { servers: new Map(), registered: new Map() }
+          mcpBySession.set(attached.id, mcp)
+          servers.forEach((server) => mcp.servers.set(server.name, mcpConfig(server)))
+          return Effect.forEach(
+            [...mcp.servers],
+            ([name, config]) =>
+              Effect.suspend(() => {
+                if (isDeepStrictEqual(mcp.registered.get(name), config)) return Effect.void
+                mcp.registered.set(name, config)
+                return input.client.experimental.mcp
+                  .add({ server: name, location: { directory: attached.cwd }, config })
+                  .pipe(
+                    Effect.catch(ACPClient.classify),
+                    Effect.onError(() => Effect.sync(() => mcp.registered.delete(name))),
+                    Effect.uninterruptible,
+                  )
+              }),
+            { concurrency: "unbounded", discard: true },
+          )
+        }),
+      )
+    })
+
+  // Servers are registered per directory, so keep one while another attached session there still registers it.
+  const unregisterMcp = (cwd: string, mcp: McpState) =>
+    Effect.suspend(() => {
+      if (mcp.servers.size === 0) return Effect.void
+      const target = FSUtil.resolve(cwd)
+      return mcpLock(target).withPermit(
+        Effect.suspend(() =>
+          Effect.forEach(
+            [...mcp.registered.keys()].filter(
+              (name) =>
+                ![...sessions.values()].some(
+                  (other) =>
+                    FSUtil.resolve(other.attached.cwd) === target &&
+                    mcpBySession.get(other.attached.id)?.registered.has(name),
+                ),
+            ),
+            (server) =>
+              input.client.experimental.mcp.remove({ server, location: { directory: cwd } }).pipe(Effect.ignore),
+            { concurrency: "unbounded", discard: true },
+          ),
+        ),
       )
     })
 
   const remove = (sessionID: string, entry: Entry) =>
     Effect.suspend(() => {
-      if (sessions.get(sessionID) === entry) {
-        sessions.delete(sessionID)
-        mcpBySession.delete(sessionID)
-      }
-      return Scope.close(entry.scope, Exit.void)
+      if (sessions.get(sessionID) !== entry) return Scope.close(entry.scope, Exit.void)
+      sessions.delete(sessionID)
+      const mcp = mcpBySession.get(sessionID)
+      mcpBySession.delete(sessionID)
+      return Scope.close(entry.scope, Exit.void).pipe(
+        Effect.andThen(mcp ? unregisterMcp(entry.attached.cwd, mcp) : Effect.void),
+      )
     })
 
   return {
@@ -294,7 +335,10 @@ export const make = Effect.fnUntraced(function* (input: {
       )
     }),
     restoreMcp: Effect.fnUntraced(function* (attached) {
-      if (mcpBySession.has(attached.id)) yield* registerMcp(attached, [])
+      const mcp = mcpBySession.get(attached.id)
+      if (!mcp || [...mcp.servers].every(([name, config]) => isDeepStrictEqual(mcp.registered.get(name), config)))
+        return
+      yield* registerMcp(attached, [])
     }),
   } satisfies Interface
 })
