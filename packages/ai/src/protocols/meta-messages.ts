@@ -5,14 +5,37 @@ import { AnthropicMessages } from "./anthropic-messages.js"
 import { MetaResponses } from "./meta-responses.js"
 import { ProviderShared } from "./shared.js"
 
+const NativeTool = Schema.Union([MetaResponses.WebSearch, MetaResponses.CodeInterpreter])
+
 const fromRequest = Effect.fn("MetaMessages.fromRequest")(function* (
   request: LLMRequest,
   base: typeof AnthropicMessages.protocol.body.from,
 ) {
   const body = yield* base(request)
   const definitions = ProviderShared.flattenTools(request.tools)
+  let container: string | undefined
+  const tools =
+    body.tools === undefined
+      ? undefined
+      : yield* Effect.forEach(body.tools, (tool, index) =>
+          Effect.gen(function* () {
+            const native = definitions[index]?.native
+            if (native === undefined) return tool
+            const parsed = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(NativeTool))(native.meta)
+            if (parsed.type === "code_interpreter") {
+              if (typeof parsed.container === "string") container = parsed.container
+              if (typeof parsed.container === "object" && parsed.container.file_ids !== undefined)
+                return yield* ProviderShared.invalidRequest("Meta Messages does not support container fileIds")
+              return { type: "code_execution_20250522" as const, name: "code_execution" as const }
+            }
+            if (parsed.search_context_size !== undefined)
+              return yield* ProviderShared.invalidRequest("Meta Messages does not support searchContextSize")
+            return { type: "web_search" as const, name: "web_search" as const, user_location: parsed.user_location }
+          }),
+        )
   return {
     ...body,
+    ...(container === undefined ? {} : { container }),
     messages: body.messages.map((message) => {
       if (message.role !== "user") return message
       const videos: Array<(typeof message.content)[number]> = []
@@ -23,21 +46,7 @@ const fromRequest = Effect.fn("MetaMessages.fromRequest")(function* (
       })
       return videos.length === 0 ? message : { ...message, content: [...content, ...videos] }
     }),
-    tools:
-      body.tools === undefined
-        ? undefined
-        : yield* Effect.forEach(body.tools, (tool, index) =>
-            Effect.gen(function* () {
-              const native = definitions[index]?.native
-              if (native === undefined) return tool
-              const search = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(MetaResponses.WebSearch))(
-                native.meta,
-              )
-              if (search.search_context_size !== undefined)
-                return yield* ProviderShared.invalidRequest("Meta Messages does not support searchContextSize")
-              return { type: "web_search" as const, name: "web_search" as const, user_location: search.user_location }
-            }),
-          ),
+    tools,
   }
 })
 

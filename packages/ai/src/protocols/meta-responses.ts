@@ -35,7 +35,18 @@ export const ImageGeneration = Schema.Struct({
   enable_shell: Schema.optional(Schema.Boolean),
 })
 
-const NativeTool = Schema.Union([WebSearch, ImageGeneration])
+export const CodeInterpreter = Schema.Struct({
+  type: Schema.Literal("code_interpreter"),
+  container: Schema.Union([
+    Schema.String,
+    Schema.Struct({
+      type: Schema.Literal("auto"),
+      file_ids: Schema.optional(Schema.Array(Schema.String)),
+    }),
+  ]),
+})
+
+const NativeTool = Schema.Union([WebSearch, ImageGeneration, CodeInterpreter])
 const ImageItem = Schema.Struct({
   type: Schema.Literal("image_generation_call"),
   id: Schema.String,
@@ -102,6 +113,7 @@ const fromRequest = Effect.fn("MetaResponses.fromRequest")(function* (
 
 const HOSTED_TOOLS = {
   web_search_call: ResponsesHostedTools.common.web_search_call,
+  code_interpreter_call: ResponsesHostedTools.common.code_interpreter_call,
   image_generation_call: {
     name: "image_generation",
     input: () => ({}),

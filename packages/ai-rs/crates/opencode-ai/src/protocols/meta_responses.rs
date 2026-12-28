@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use crate::api::{Api, LanguageProtocol};
 use crate::error::{AiError, Result};
 use crate::protocols::open_responses::{
-    self, DialectAdapter, ParserState, ProviderAdapter, emit_hosted_tool_done,
+    self, DialectAdapter, ParserState, ProviderAdapter, common_hosted_tool, emit_hosted_tool_done,
     is_common_hosted_item,
 };
 use crate::protocols::regional_shared::{parse_opt_bool, parse_opt_obj, parse_opt_str};
@@ -80,9 +80,95 @@ impl<'a> MetaWebSearchTool<'a> {
     }
 }
 
+/// Parsed Meta `code_interpreter` container (shared with `meta_messages`).
+pub(crate) enum MetaCodeInterpreterContainer<'a> {
+    Id(&'a str),
+    Auto { file_ids: Option<Vec<&'a str>> },
+}
+
+/// Parsed Meta `code_interpreter` hosted tool definition (shared with `meta_messages`).
+pub(crate) struct MetaCodeInterpreterTool<'a> {
+    pub(crate) container: MetaCodeInterpreterContainer<'a>,
+}
+
+impl<'a> MetaCodeInterpreterTool<'a> {
+    pub(crate) fn parse(meta: &'a Map<String, Value>) -> Result<Self> {
+        if meta.get("type").and_then(Value::as_str) != Some("code_interpreter") {
+            return Err(AiError::invalid_request(
+                "Invalid Meta native tool: expected type `code_interpreter`",
+            ));
+        }
+        let container = match meta.get("container") {
+            Some(Value::String(id)) => MetaCodeInterpreterContainer::Id(id.as_str()),
+            Some(Value::Object(obj)) => {
+                if obj.get("type").and_then(Value::as_str) != Some("auto") {
+                    return Err(AiError::invalid_request(
+                        "Invalid Meta code_interpreter `container.type`: expected `auto`",
+                    ));
+                }
+                let file_ids = match obj.get("file_ids") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Array(items)) => Some(
+                        items
+                            .iter()
+                            .map(|item| {
+                                item.as_str().ok_or_else(|| {
+                                    AiError::invalid_request(format!(
+                                        "Invalid Meta code_interpreter `container.file_ids` entry: expected string, got {item}"
+                                    ))
+                                })
+                            })
+                            .collect::<Result<Vec<_>>>()?,
+                    ),
+                    Some(other) => {
+                        return Err(AiError::invalid_request(format!(
+                            "Invalid option `file_ids`: expected array, got {other}"
+                        )));
+                    }
+                };
+                MetaCodeInterpreterContainer::Auto { file_ids }
+            }
+            other => {
+                return Err(AiError::invalid_request(format!(
+                    "Invalid Meta code_interpreter `container`: expected string or object, got {other:?}"
+                )));
+            }
+        };
+        Ok(Self { container })
+    }
+
+    fn into_wire(self) -> Map<String, Value> {
+        let container = match self.container {
+            MetaCodeInterpreterContainer::Id(id) => Value::String(id.to_owned()),
+            MetaCodeInterpreterContainer::Auto { file_ids } => {
+                let mut obj = Map::new();
+                obj.insert("type".into(), Value::String("auto".into()));
+                if let Some(ids) = file_ids {
+                    obj.insert(
+                        "file_ids".into(),
+                        Value::Array(
+                            ids.into_iter()
+                                .map(|s| Value::String(s.to_owned()))
+                                .collect(),
+                        ),
+                    );
+                }
+                Value::Object(obj)
+            }
+        };
+        [
+            ("type".to_owned(), Value::String("code_interpreter".into())),
+            ("container".to_owned(), container),
+        ]
+        .into_iter()
+        .collect()
+    }
+}
+
 enum MetaHostedTool<'a> {
     WebSearch(MetaWebSearchTool<'a>),
     ImageGeneration(Map<String, Value>),
+    CodeInterpreter(MetaCodeInterpreterTool<'a>),
 }
 
 impl<'a> MetaHostedTool<'a> {
@@ -112,6 +198,9 @@ impl<'a> MetaHostedTool<'a> {
                 }
                 Ok(Self::ImageGeneration(out))
             }
+            Some("code_interpreter") => {
+                Ok(Self::CodeInterpreter(MetaCodeInterpreterTool::parse(meta)?))
+            }
             other => Err(AiError::invalid_request(format!(
                 "Unsupported Meta native tool type: {other:?}"
             ))),
@@ -122,6 +211,7 @@ impl<'a> MetaHostedTool<'a> {
         match self {
             Self::WebSearch(ws) => Value::Object(ws.into_wire()),
             Self::ImageGeneration(map) => Value::Object(map),
+            Self::CodeInterpreter(ci) => Value::Object(ci.into_wire()),
         }
     }
 }
@@ -270,17 +360,15 @@ fn handle_hosted_done(
     item: &Map<String, Value>,
 ) -> Result<Option<Vec<StreamEvent>>> {
     match item.get("type").and_then(Value::as_str) {
-        Some("web_search_call") => {
-            let input = item
-                .get("action")
-                .filter(|v| !v.is_null())
-                .cloned()
-                .unwrap_or_else(|| json!({}));
+        Some(item_type @ ("web_search_call" | "code_interpreter_call")) => {
+            let Some(def) = common_hosted_tool(item_type) else {
+                return Ok(None);
+            };
             Ok(Some(emit_hosted_tool_done(
                 state,
                 item,
-                "web_search",
-                input,
+                def.name,
+                (def.input)(item),
                 None,
             )))
         }

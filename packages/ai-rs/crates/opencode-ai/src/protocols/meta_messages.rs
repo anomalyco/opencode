@@ -9,7 +9,9 @@ use serde_json::{Map, Value};
 use crate::api::{Api, LanguageProtocol};
 use crate::error::{AiError, Result};
 use crate::protocols::anthropic_messages;
-use crate::protocols::meta_responses::MetaWebSearchTool;
+use crate::protocols::meta_responses::{
+    MetaCodeInterpreterContainer, MetaCodeInterpreterTool, MetaWebSearchTool,
+};
 use crate::protocols::shared::flatten_tools;
 use crate::schema::events::EventStream;
 use crate::schema::options::{Capabilities, ExplicitCacheCapability, ToolUpdateKind};
@@ -83,7 +85,8 @@ impl LanguageProtocol for MetaMessagesProtocol {
             }
         }
 
-        // Lower Meta hosted tools (only `web_search` without `searchContextSize` is supported).
+        // Lower Meta hosted tools (`web_search` without `searchContextSize`, and `code_interpreter` without `fileIds`).
+        let mut container: Option<String> = None;
         if let Some(Value::Array(tools)) = body.get_mut("tools") {
             for (tool_val, def) in tools.iter_mut().zip(definitions.iter()) {
                 let Some(native) = &def.native else {
@@ -98,6 +101,23 @@ impl LanguageProtocol for MetaMessagesProtocol {
                             def.name
                         ))
                     })?;
+                if meta.get("type").and_then(Value::as_str) == Some("code_interpreter") {
+                    let ci = MetaCodeInterpreterTool::parse(meta)?;
+                    match ci.container {
+                        MetaCodeInterpreterContainer::Id(id) => container = Some(id.to_owned()),
+                        MetaCodeInterpreterContainer::Auto { file_ids: Some(_) } => {
+                            return Err(AiError::invalid_request(
+                                "Meta Messages does not support container fileIds",
+                            ));
+                        }
+                        MetaCodeInterpreterContainer::Auto { file_ids: None } => {}
+                    }
+                    *tool_val = serde_json::json!({
+                        "type": "code_execution_20250522",
+                        "name": "code_execution",
+                    });
+                    continue;
+                }
                 let search = MetaWebSearchTool::parse(meta)?;
                 if search.search_context_size.is_some() {
                     return Err(AiError::invalid_request(
@@ -117,6 +137,9 @@ impl LanguageProtocol for MetaMessagesProtocol {
                 .collect();
                 *tool_val = Value::Object(lowered);
             }
+        }
+        if let Some(id) = container {
+            body.insert("container".into(), Value::String(id));
         }
 
         Ok(body)
