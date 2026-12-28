@@ -312,7 +312,7 @@ export const formatTimeout = (ms: number) =>
 
 // Invariant model-facing guidance; the changing tool catalog is delivered through Instructions. With `full_codemode`,
 // the runtime also has Bun's file APIs. Without `fetch`, the policy denies every `webfetch`, so HTTP isn't offered.
-const description = (full: boolean, repl: boolean, fetch: boolean) =>
+const description = (full: boolean, repl: boolean, fetch: boolean, propose: boolean) =>
   [
     full
       ? `Run JavaScript in a confined Code Mode runtime to work with files and data, script tool calls${fetch ? " and HTTP requests" : ""}, and compose results.`
@@ -330,6 +330,14 @@ const description = (full: boolean, repl: boolean, fetch: boolean) =>
         ? "Use `fetch` for HTTP requests. Imports, direct filesystem access, and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`."
         : "HTTP `fetch` is denied by permission policy. Imports, direct filesystem access, and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`.",
     'Compose shell commands with the `sh` template tag, which returns the command as a string: sh`gh pr create --title ${title} ${draft ? ["--draft"] : []}`. It quotes each value for the shell as one argument, and an array as one argument per element, so don\'t put quotes around `${...}`.',
+    ...(propose
+      ? [
+          "Use `await propose(spec, async (data) => { ... })` to ask the user to review and edit values before running a block of external or consequential tool calls.",
+          'Pass `{ title, data, fields?, editable? }` as `spec`. `data` holds scalars, string lists, or lists of flat scalar rows (tables). `editable` lists top-level keys, a table key (allows row removal), or `"list.column"` paths (makes that column editable); everything else is read-only. Optional `fields` entries `{ key, label?, kind?, options?, min?, max?, required?, help?, placeholder? }` customize display and validation (`kind`: `text`, `markdown`, `number`, `integer`, `boolean`, `select`, `multiselect`, `url`, `date`, `date-time`; `options`: `[{ value, label? }]`).',
+          "The second argument must be a closed literal arrow function with one parameter: inside it, use only that parameter, JS built-ins, static `tools.<path>(...)` calls, and `sh` templates (no outer variables, `this`, `fetch`, `Bun`, `agent`, dynamic tool paths, or code strings). Put every input the block needs in `data`.",
+          "Approving runs only that block with permission scoped to its listed tool calls and static `sh` command prefixes (never the rest of the script); rejecting ends the turn.",
+        ]
+      : []),
     'Inside `execute`, call only tools listed in the Code Mode catalog instructions or returned by `search`, via `tools` with their exact paths and signatures; ignore tools shown outside that catalog, which this runtime lacks. Don\'t infer or normalize names; keep bracket notation like `tools.<namespace>["tool-name"](input)`.',
     "Prefer an explicit `return`; if omitted, the final top-level expression becomes the result.",
     "Await every call whose completion matters; pending calls are interrupted when the script ends. Do as much as you can in one script: independent calls together with `Promise.allSettled`, dependent steps in order.",
@@ -759,20 +767,24 @@ const stopping = <A, E, R>(effect: Effect.Effect<A, E, R>, stop: Stop) =>
 
 // `Bun` asks through the file services too, which hold a Permission service of their own.
 const stoppingServices = (services: Context.Context<Services>, stop: Stop) => {
-  const access = Context.get(services, FileAccess.Service)
-  const write = Context.get(services, FileWrite.Service)
+  const access = Context.getOption(services, FileAccess.Service)
+  const write = Context.getOption(services, FileWrite.Service)
   return services.pipe(
-    Context.add(FileAccess.Service, {
-      ...access,
-      authorizeExternal: (...args) => stopping(access.authorizeExternal(...args), stop),
-      authorizeRead: (...args) => stopping(access.authorizeRead(...args), stop),
-    }),
-    Context.add(FileWrite.Service, {
-      ...write,
-      target: (...args) => stopping(write.target(...args), stop),
-      authorize: (...args) => stopping(write.authorize(...args), stop),
-      write: (...args) => stopping(write.write(...args), stop),
-    }),
+    Option.isSome(access)
+      ? Context.add(FileAccess.Service, {
+          ...access.value,
+          authorizeExternal: (...args) => stopping(access.value.authorizeExternal(...args), stop),
+          authorizeRead: (...args) => stopping(access.value.authorizeRead(...args), stop),
+        })
+      : (value) => value,
+    Option.isSome(write)
+      ? Context.add(FileWrite.Service, {
+          ...write.value,
+          target: (...args) => stopping(write.value.target(...args), stop),
+          authorize: (...args) => stopping(write.value.authorize(...args), stop),
+          write: (...args) => stopping(write.value.write(...args), stop),
+        })
+      : (value) => value,
   )
 }
 
@@ -807,7 +819,7 @@ export const create = (options: {
   /** The process's handoff signal: while a handoff is in flight, no new full script starts. */
   readonly handoff?: ServerHandoff.Interface
   /** What `propose(spec, block)` shows its card through; without it, a script can't propose. */
-  readonly propose?: { readonly forms: Form.Interface; readonly flags: Flag.Interface }
+  readonly propose?: { readonly forms: Form.Interface; readonly flags: Flag.Interface; readonly describe?: boolean }
   /** Database for persisting session REPL state when `mode.repl` is enabled. */
   readonly db?: Database.Interface["db"]
   /** Scoped REPL service when `mode.repl` is enabled. */
@@ -1302,7 +1314,12 @@ export const create = (options: {
 
   const created = {
     name: "execute",
-    description: description(options.mode.full, options.mode.full && options.mode.repl === true, options.fetch ?? true),
+    description: description(
+      options.mode.full,
+      options.mode.full && options.mode.repl === true,
+      options.fetch ?? true,
+      options.propose?.describe === true,
+    ),
     input: options.mode.full ? FullInput : CodeMode.Input,
     freeform: { type: "text", field: "code" },
     output: ExecuteOutput,

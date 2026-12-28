@@ -1421,3 +1421,30 @@ testEffect(PluginTestLayer).effect("subagents are denied propose and the build a
     expect(yield* isDenied("build")).toBe(false)
   }),
 )
+
+live("execute describes propose(spec, block) only when the flag is on and policy allows it", () =>
+  Effect.gen(function* () {
+    const read = (flags: string, rules: Permission.Ruleset = []) =>
+      onServer(
+        Effect.gen(function* () {
+          const registry = yield* Tool.Service
+          const snapshot = yield* registry.snapshot(PermissionPolicy.fromRules(rules), {
+            mode: { full: true, agents: false },
+          })
+          return snapshot.definitions.find((item) => item.name === "execute")?.description ?? ""
+        }),
+        { flags, rules },
+      )
+
+    const enabled = yield* read("full_codemode,propose")
+    expect(enabled).toContain("await propose(spec, async (data) => { ... })")
+    expect(enabled).toContain("closed literal arrow function")
+    expect(enabled).not.toContain("tools.propose")
+
+    const flagOff = yield* read("full_codemode,-propose")
+    expect(flagOff).not.toContain("propose(spec,")
+
+    const denied = yield* read("full_codemode,propose", [{ action: "propose", resource: "*", effect: "deny" }])
+    expect(denied).not.toContain("propose(spec,")
+  }),
+)

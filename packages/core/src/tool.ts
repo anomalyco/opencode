@@ -649,11 +649,13 @@ const layer = Layer.effect(
           }
           // Every tool this request offers, directly or inside Code Mode, which a call's `tool.call` may reach.
           const reachable = new Map([...direct, ...codemodeEntries])
+          const propose =
+            codeModeEnabled && !PermissionPolicy.isActionDenied(policy, "propose") && (yield* flags.enabled("propose"))
           const codemode = !codeModeEnabled
             ? undefined
             : (() => {
                 const fetch = !PermissionPolicy.isActionDenied(policy, "webfetch")
-                const key = `${mode.full ? "1" : "0"}${mode.repl ? "1" : "0"}${fetch ? "1" : "0"}\0${codemodeEntries.map(([name]) => name).join("\0")}`
+                const key = `${mode.full ? "1" : "0"}${mode.repl ? "1" : "0"}${fetch ? "1" : "0"}${propose ? "1" : "0"}\0${codemodeEntries.map(([name]) => name).join("\0")}`
                 // Discovery is immutable for a registry revision and visible tool set. Keep executors
                 // fresh, but share the inventory, whose prepared runtime and much larger rendered catalog
                 // are cached by identity, and the execute tool's definition across steps.
@@ -678,7 +680,7 @@ const layer = Layer.effect(
                   agents: options?.agents,
                   durable: durableRunner(reachable),
                   handoff,
-                  propose: { forms, flags },
+                  propose: { forms, flags, describe: propose },
                   db: database?.db,
                   repl,
                   offers: (id) => direct.has(id),
