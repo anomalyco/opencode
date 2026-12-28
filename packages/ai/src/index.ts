@@ -34,13 +34,13 @@ import {
   type CompactionCheckpointResponse,
   type CompactionResponse,
   type HttpOptionTypes,
-  type LLMRequest,
+  type TextRequest,
   type NativeOptions,
   type PromiseRequest,
   type StreamEvent,
   type ToolChoice,
 } from "./schema/index.js"
-import type { LLMLoopInput, LLMRequestInput, PromiseLoopTools, PromiseRequestTools, TextInput } from "./text.js"
+import type { LoopInput, TextRequestInput, PromiseLoopTools, PromiseRequestTools, TextInput } from "./text.js"
 import { Text } from "./text.js"
 import { Speech, type SpeechModel, type SpeechRequest, type SpeechRequestInput } from "./speech.js"
 import {
@@ -116,20 +116,20 @@ export type { PromiseRequest }
 
 // The Effect API's request types, as `@opencode/ai` exports them: with `http` time limits in milliseconds.
 type PromiseBaseRequest<Model, Options = NativeOptions> = PromiseRequest<BaseRequest<Model, Options>>
-type PromiseLLMRequest<Model extends LanguageModel = LanguageModel> = PromiseRequest<LLMRequest<Model>>
+type PromiseTextRequest<Model extends LanguageModel = LanguageModel> = PromiseRequest<TextRequest<Model>>
 type PromiseTextInput<Model extends LanguageModel = LanguageModel> = PromiseRequest<
   TextInput<Model, PromiseMessageInput>
 >
-type PromiseLLMRequestInput<
+type PromiseTextRequestInput<
   Model extends LanguageModel = LanguageModel,
   Tools extends PromiseRequestTools = PromiseRequestTools,
   Choice extends ToolChoice.Input = ToolChoice.Input,
-> = PromiseRequest<LLMRequestInput<Model, Tools, Choice, PromiseMessageInput>>
-type PromiseLLMLoopInput<
+> = PromiseRequest<TextRequestInput<Model, Tools, Choice, PromiseMessageInput>>
+type PromiseLoopInput<
   Model extends LanguageModel = LanguageModel,
   Tools extends PromiseLoopTools = PromiseLoopTools,
   Choice extends ToolChoice.Input = ToolChoice.Input,
-> = PromiseRequest<LLMLoopInput<Model, Tools, Choice, PromiseMessageInput>>
+> = PromiseRequest<LoopInput<Model, Tools, Choice, PromiseMessageInput>>
 type PromiseImageRequest<Model extends ImageModel = ImageModel> = PromiseRequest<ImageRequest<Model>>
 type PromiseImageRequestInput<Model extends ImageModel = ImageModel> = PromiseRequest<ImageRequestInput<Model>>
 type PromiseVideoRequest<Model extends VideoModel = VideoModel> = PromiseRequest<VideoRequest<Model>>
@@ -157,9 +157,9 @@ type PromiseEmbeddingRequestInput<Model extends EmbeddingModel = EmbeddingModel>
 export type {
   PromiseBaseRequest as BaseRequest,
   PromiseTextInput as TextInput,
-  PromiseLLMRequest as LLMRequest,
-  PromiseLLMRequestInput as LLMRequestInput,
-  PromiseLLMLoopInput as LLMLoopInput,
+  PromiseTextRequest as TextRequest,
+  PromiseTextRequestInput as TextRequestInput,
+  PromiseLoopInput as LoopInput,
   PromiseImageRequest as ImageRequest,
   PromiseImageRequestInput as ImageRequestInput,
   PromiseVideoRequest as VideoRequest,
@@ -251,7 +251,7 @@ const make = (options: ClientOptions = {}) => {
     Tools extends PromiseRequestTools = PromiseRequestTools,
     const Choice extends ToolChoice.Input = ToolChoice.Input,
   >(
-    input: PromiseLLMRequestInput<Model, Tools, Choice>,
+    input: PromiseTextRequestInput<Model, Tools, Choice>,
     options?: PromiseOptions<StreamOptions>,
   ): Promise<TextResponse> => run(Text.generate(input, { ...options, http: undefined }), options)
 
@@ -260,7 +260,7 @@ const make = (options: ClientOptions = {}) => {
     Tools extends PromiseRequestTools = PromiseRequestTools,
     const Choice extends ToolChoice.Input = ToolChoice.Input,
   >(
-    input: PromiseLLMRequestInput<Model, Tools, Choice>,
+    input: PromiseTextRequestInput<Model, Tools, Choice>,
     options?: PromiseOptions<StreamOptions>,
   ): AsyncIterable<StreamEvent> => iterate(Text.stream(input, { ...options, http: undefined }), options)
 
@@ -269,7 +269,7 @@ const make = (options: ClientOptions = {}) => {
     Tools extends PromiseLoopTools = PromiseLoopTools,
     const Choice extends ToolChoice.Input = ToolChoice.Input,
   >(
-    input: PromiseLLMLoopInput<Model, Tools, Choice>,
+    input: PromiseLoopInput<Model, Tools, Choice>,
     options?: PromiseOptions<StreamOptions>,
   ): AsyncIterable<StreamEvent> => iterate(Text.loop(input, { ...options, http: undefined }), options)
 
@@ -354,11 +354,11 @@ const make = (options: ClientOptions = {}) => {
       Tools extends PromiseRequestTools = PromiseRequestTools,
       const Choice extends ToolChoice.Input = ToolChoice.Input,
     >(
-      input: PromiseLLMRequestInput<Model, Tools, Choice>,
-    ): PromiseRequest<LLMRequest<Model>> => ({ ...Text.request(input), http: input.http }),
+      input: PromiseTextRequestInput<Model, Tools, Choice>,
+    ): PromiseRequest<TextRequest<Model>> => ({ ...Text.request(input), http: input.http }),
     generate,
     /**
-     * Run one model call from plain input (no `tools`, never a built `LLMRequest`) and return the text of its answer,
+     * Run one model call from plain input (no `tools`, never a built `TextRequest`) and return the text of its answer,
      * which may be empty. Any stop but `"stop"` rejects with an `AIError` whose `partial` holds what arrived.
      */
     text: <const Model extends LanguageModel>(

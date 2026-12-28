@@ -78,7 +78,7 @@ request's own `apiKey` wins over the provider's. Every `apiKey` takes a string o
 `"<redacted>"` from `String`, `JSON.stringify` and `console.log`; `Secret.value(secret)` reads one.
 
 Run `ai.stream(...)` instead of `generate` when you want incremental `StreamEvent`s. Both accept input or a prebuilt
-`ai.request(...)`. `ai.text(...)` takes plain input only (no `tools`, never a built `LLMRequest`; pass built requests
+`ai.request(...)`. `ai.text(...)` takes plain input only (no `tools`, never a built `TextRequest`; pass built requests
 to `ai.generate`, `ai.stream`, or `ai.loop`). Input takes either `prompt`, a single user message, or `messages`, the
 whole conversation, never both; `system` goes with either. The event stream is provider-neutral — same shape across OpenAI Chat, OpenAI Responses,
 Anthropic Messages, Gemini, Bedrock Converse, and any OpenAI-compatible deployment.
@@ -1786,9 +1786,9 @@ transcript.segments // [{ text, startSeconds, endSeconds, speaker: "A" }]
 
 Everything below is exported from `@opencode/ai/effect` unless noted.
 
-- **`ai.request({...})`** — build a provider-neutral `LLMRequest`, a plain object. Accepts ergonomic inputs (`system: string`, `prompt: string`) and normalizes them into `system`, `messages` and `tools` arrays. Edit it with a spread, or pass the edited object back to `ai.request`.
-- **`ai.generate` / `ai.stream`** — run direct input or an `LLMRequest` through the `AI` service for one-import use.
-- **`ai.text`** — run one model call from plain input (no `tools`, never a built `LLMRequest`; use `ai.generate`, `ai.stream` or `ai.loop` for built requests) and return only a complete text answer; see [Outcomes](#outcomes).
+- **`ai.request({...})`** — build a provider-neutral `TextRequest`, a plain object. Accepts ergonomic inputs (`system: string`, `prompt: string`) and normalizes them into `system`, `messages` and `tools` arrays. Edit it with a spread, or pass the edited object back to `ai.request`.
+- **`ai.generate` / `ai.stream`** — run direct input or a `TextRequest` through the `AI` service for one-import use.
+- **`ai.text`** — run one model call from plain input (no `tools`, never a built `TextRequest`; use `ai.generate`, `ai.stream` or `ai.loop` for built requests) and return only a complete text answer; see [Outcomes](#outcomes).
 - **`ai.loop`** — stream model calls, running `tool(...)` tools between them until the model stops calling tools.
 - **`ai.collect`** — fold a stream from `ai.stream` or `ai.loop` into its final result (`message`, `steps`, `messages`, `usage`, and `finish`).
 - **`Message.user(...)` / `Message.assistant(...)` / `Message.tool(...)`** — message constructors from the canonical schema model. `Message.tool(...)` takes one result or an array of results; string results default to text and other values to JSON unless `resultType` is set.
@@ -1911,7 +1911,7 @@ Response helpers build common event arrays: `TestLLM.text(value, id)`, `textWith
 `complete({ reason, usage?, native? }, ...events)`. `failAfter(error, ...events)` and `hangAfter(...events)`
 return streams that fail or never finish after the given events.
 
-`compileRequest`, also from `@opencode/ai/testing`, compiles an `LLMRequest` through its route without sending it, so
+`compileRequest`, also from `@opencode/ai/testing`, compiles a `TextRequest` through its route without sending it, so
 tests can assert the provider payload.
 
 To stub individual operations instead, `TestAI.layer` builds a full `AI` service from the parts you pass, text
@@ -2190,7 +2190,7 @@ Provider references: [OpenAI](https://developers.openai.com/api/docs/guides/comp
 
 ## Caching
 
-Prompt caching is **on by default**. Every `LLMRequest` resolves to `cache: "auto"` unless the caller opts out with `cache: "none"`. Each protocol translates `CacheHint`s to its wire format (`cache_control` on Anthropic, `cachePoint` on Bedrock; OpenAI and Gemini do implicit caching server-side and don't need inline markers — auto is a no-op there).
+Prompt caching is **on by default**. Every `TextRequest` resolves to `cache: "auto"` unless the caller opts out with `cache: "none"`. Each protocol translates `CacheHint`s to its wire format (`cache_control` on Anthropic, `cachePoint` on Bedrock; OpenAI and Gemini do implicit caching server-side and don't need inline markers — auto is a no-op there).
 
 ### Auto placement
 

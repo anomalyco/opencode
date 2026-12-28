@@ -87,7 +87,7 @@ export type {
   RequestHttpOptions,
   RequestOptions,
   NativeOptionsOf,
-  LLMRequest,
+  TextRequest,
   MediaPartInput,
   RequestTimeout,
   TimeoutConfig,
@@ -197,5 +197,5 @@ export type {
   ToolSchema,
   ToolToModelOutput,
 } from "./tool.js"
-export type { LLMLoopInput, LLMRequestInput, TextInput } from "./text.js"
+export type { LoopInput, TextRequestInput, TextInput } from "./text.js"
 export type { Collected } from "./loop.js"

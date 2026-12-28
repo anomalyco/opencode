@@ -29,7 +29,7 @@ import {
   Usage,
   type NativeOptionsOf,
   type GenerationOptionsFields,
-  type LLMRequest,
+  type TextRequest,
   type ReasoningLevel,
   type ToolEntry,
   type ToolEntryInput,
@@ -48,8 +48,8 @@ import { runTools } from "./tool-runtime.js"
 import { addUsage, nextRequest, pendingCalls } from "./loop.js"
 import { foldTools } from "./tool-updates.js"
 
-/** Input accepted by `ai.request`, `ai.generate`, `ai.stream` and `ai.compact`. An `LLMRequest` is also a valid input. */
-export type LLMRequestInput<
+/** Input accepted by `ai.request`, `ai.generate`, `ai.stream` and `ai.compact`. A `TextRequest` is also a valid input. */
+export type TextRequestInput<
   Model extends LanguageModel = LanguageModel,
   Tools extends RequestTools = RequestTools,
   Choice extends ToolChoice.Input = ToolChoice.Input,
@@ -57,7 +57,7 @@ export type LLMRequestInput<
 > = TextRequestFields<Model, Tools, Choice> & PromptOrMessages<MessageInput>
 
 /**
- * What `text` takes: plain input without `tools` or `toolChoice`, never a built `LLMRequest` (which always carries
+ * What `text` takes: plain input without `tools` or `toolChoice`, never a built `TextRequest` (which always carries
  * `tools`). Callers with a built request use `generate`, `stream` or `loop`.
  */
 export type TextInput<Model extends LanguageModel = LanguageModel, MessageInput = Message.Input> = Omit<
@@ -140,13 +140,13 @@ export const generate = <
   Tools extends RequestTools = RequestTools,
   const Choice extends ToolChoice.Input = ToolChoice.Input,
 >(
-  input: LLMRequestInput<Model, Tools, Choice>,
+  input: TextRequestInput<Model, Tools, Choice>,
   options?: StreamOptions,
 ): Effect.Effect<TextResponse, AIError, AI.Service> =>
   prepare(input).pipe(Effect.flatMap((built) => AI.Service.use((ai) => ai.generate(built, options))))
 
 /**
- * Run one model call from plain input (no `tools`, never a built `LLMRequest`) and return the text of its answer,
+ * Run one model call from plain input (no `tools`, never a built `TextRequest`) and return the text of its answer,
  * which may be empty. Only a complete answer (`finish.reason` `"stop"`) returns; any other stop fails with an
  * `AIError` whose `partial` holds what arrived. Callers with a built request use `generate`, `stream` or `loop`.
  */
@@ -166,7 +166,7 @@ const validatePlainInput = (input: {
 }): Effect.Effect<void, AIError> => {
   const detail =
     input.tools !== undefined
-      ? "takes plain input without `tools`, not a built `LLMRequest`"
+      ? "takes plain input without `tools`, not a built `TextRequest`"
       : input.toolChoice !== undefined
         ? "takes plain input without `toolChoice`"
         : input.messages?.some((message) => message.role === "system" && (message.tools?.add?.length ?? 0) > 0)
@@ -188,7 +188,7 @@ export const stream = <
   Tools extends RequestTools = RequestTools,
   const Choice extends ToolChoice.Input = ToolChoice.Input,
 >(
-  input: LLMRequestInput<Model, Tools, Choice>,
+  input: TextRequestInput<Model, Tools, Choice>,
   options?: StreamOptions,
 ): Stream.Stream<StreamEvent, AIError, AI.Service> =>
   Stream.unwrap(
@@ -201,7 +201,7 @@ export const stream = <
     ),
   )
 
-export type LLMLoopInput<
+export type LoopInput<
   Model extends LanguageModel = LanguageModel,
   Tools extends LoopTools = LoopTools,
   Choice extends ToolChoice.Input = ToolChoice.Input,
@@ -228,7 +228,7 @@ export const loop = <
   Tools extends LoopTools = LoopTools,
   const Choice extends ToolChoice.Input = ToolChoice.Input,
 >(
-  input: LLMLoopInput<Model, Tools, Choice>,
+  input: LoopInput<Model, Tools, Choice>,
   options?: StreamOptions,
 ): Stream.Stream<StreamEvent, AIError, AI.Service> => {
   const { tools, until, ...rest } = input
@@ -273,7 +273,7 @@ interface Step {
  * the step's first event, so a call that fails before producing any has none.
  */
 const stepStream = (
-  request: LLMRequest,
+  request: TextRequest,
   index: number | undefined,
   options: StreamOptions | undefined,
   after: (step: Step) => Stream.Stream<StreamEvent, AIError, AI.Service>,
@@ -327,13 +327,13 @@ const stepStream = (
 
 interface LoopContext {
   readonly tools: ReadonlyArray<AnyTool>
-  readonly until: LLMLoopInput["until"]
+  readonly until: LoopInput["until"]
   readonly options: StreamOptions | undefined
 }
 
 const driveLoop = (
   context: LoopContext,
-  request: LLMRequest,
+  request: TextRequest,
   steps: ReadonlyArray<TextResponse>,
   usage: Usage | undefined,
 ): Stream.Stream<StreamEvent, AIError, AI.Service> =>
@@ -354,7 +354,7 @@ const driveLoop = (
     )
   })
 
-const prepare = (input: LLMRequestInput) => tryRequest(() => request(input))
+const prepare = (input: TextRequestInput) => tryRequest(() => request(input))
 
 /** The failure for a response that is not a complete answer, or `undefined` when the model finished with `stop`. */
 const incompleteAnswer = (response: TextResponse) => {
@@ -375,14 +375,14 @@ const incompleteAnswer = (response: TextResponse) => {
   return new AIError({ reason: new AIError.Incomplete({ message, finish }), partial })
 }
 
-/** Normalize text request input into a plain `LLMRequest`, with `prompt` turned into the one user message. */
+/** Normalize text request input into a plain `TextRequest`, with `prompt` turned into the one user message. */
 export const request = <
   const Model extends LanguageModel,
   Tools extends RequestTools = RequestTools,
   const Choice extends ToolChoice.Input = ToolChoice.Input,
 >(
-  input: LLMRequestInput<Model, Tools, Choice>,
-): LLMRequest<Model> => {
+  input: TextRequestInput<Model, Tools, Choice>,
+): TextRequest<Model> => {
   if ((input.prompt === undefined) === (input.messages === undefined))
     throw new AIError({
       reason: new AIError.InvalidRequest({
@@ -464,7 +464,7 @@ export function compact(
 
 /** Compact through `AI` for `options.mechanism`, failing typed when the request's route does not support it. */
 const compactRequest = (
-  request: LLMRequest,
+  request: TextRequest,
   options?: EndpointCompactOptions | TriggerCompactOptions,
 ): Effect.Effect<CompactionResponse | CompactionCheckpointResponse, AIError, AI.Service> =>
   Effect.gen(function* () {

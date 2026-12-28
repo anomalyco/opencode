@@ -3,8 +3,8 @@ import { Effect, Schema, Stream } from "effect"
 import {
   ai,
   AIError,
-  type LLMLoopInput,
-  type LLMRequestInput,
+  type LoopInput,
+  type TextRequestInput,
   StreamEvent,
   tool,
   ToolFailure,
@@ -28,7 +28,7 @@ const read_file = tool({
     path === "missing.txt" ? new ToolFailure({ message: `No such file: ${path}` }) : Effect.succeed("hello"),
 })
 
-const collect = (until?: LLMLoopInput["until"]) =>
+const collect = (until?: LoopInput["until"]) =>
   ai.loop({ model, prompt: "Read the file.", tools: [read_file], until }).pipe(
     Stream.runCollect,
     Effect.map((events) => Array.from(events)),
@@ -379,7 +379,7 @@ describe("ai.loop", () => {
   it.effect("fails untyped input that has neither or both of prompt and messages", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
-      const untyped = (input: object) => input as LLMRequestInput
+      const untyped = (input: object) => input as TextRequestInput
       const message = "Pass exactly one of `prompt` or `messages`, not both or neither"
       const neither = yield* ai.generate(untyped({ model })).pipe(Effect.flip)
       const both = yield* ai

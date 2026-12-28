@@ -5,7 +5,7 @@ import {
   ai,
   CacheHint,
   GenerationOptions,
-  type LLMRequestInput,
+  type TextRequestInput,
   Message,
   StreamEvent,
   ToolEntry,
@@ -190,7 +190,7 @@ describe("llm constructors", () => {
 
   test("reads tool choice strings only as modes", () => {
     const model = languageModel({ id: "fake-model", provider: "fake", api: chatApi })
-    const choose = (toolChoice: LLMRequestInput["toolChoice"]) =>
+    const choose = (toolChoice: TextRequestInput["toolChoice"]) =>
       ai.request({ model, prompt: "Use tools if needed.", toolChoice }).toolChoice
 
     expect(choose("auto")).toEqual({ type: "auto" })

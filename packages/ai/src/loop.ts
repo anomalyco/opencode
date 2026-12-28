@@ -12,7 +12,7 @@ import {
   ToolCallPart,
   type Finish,
   type FinishDetails,
-  type LLMRequest,
+  type TextRequest,
   type ToolInputError,
 } from "./schema/index.js"
 import type { DispatchResult, PendingCall } from "./tool-runtime.js"
@@ -74,11 +74,11 @@ export const stepMessages = (
  * `toolChoice` applies to the first step only.
  */
 export const nextRequest = (
-  request: LLMRequest,
+  request: TextRequest,
   response: TextResponse,
   calls: ReadonlyArray<PendingCall>,
   results: ReadonlyArray<DispatchResult>,
-): LLMRequest => ({
+): TextRequest => ({
   ...request,
   toolChoice:
     request.toolChoice?.type === "required" || request.toolChoice?.type === "tool"
