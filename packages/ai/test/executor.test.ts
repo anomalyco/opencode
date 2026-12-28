@@ -65,17 +65,27 @@ describe("RequestExecutor", () => {
           .execute(HttpClientRequest.post(new URL(path, server.url).href, { headers }), middleware)
           .pipe(Effect.flatMap((response) => response.text))
 
-      yield* send("/direct", { TraceParent: parent })
-      yield* send("/middleware", {}, (input, next) =>
-        next(HttpClientRequest.setHeader(input, "traceparent", parent)),
+      yield* send("/direct", { TraceParent: parent, tracestate: "vendor=value" })
+      yield* send("/middleware", {}, (input, next) => next(HttpClientRequest.setHeader(input, "traceparent", parent)))
+      yield* send(
+        "/custom-fetch",
+        {},
+        RequestExecutor.withFetch(globalThis.fetch, (input, next) =>
+          next(HttpClientRequest.setHeader(input, "traceparent", parent)),
+        ),
       )
       yield* send("/native")
+      yield* send("/custom-fetch-native", {}, RequestExecutor.withFetch(globalThis.fetch))
 
       expect(received.get("/direct")?.traceparent).toBe(parent)
+      expect(received.get("/direct")?.tracestate).toBe("vendor=value")
       expect(received.get("/direct")?.b3).toBeUndefined()
       expect(received.get("/middleware")?.traceparent).toBe(parent)
       expect(received.get("/middleware")?.b3).toBeUndefined()
+      expect(received.get("/custom-fetch")?.traceparent).toBe(parent)
+      expect(received.get("/custom-fetch")?.b3).toBeUndefined()
       expect(received.get("/native")?.traceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/)
+      expect(received.get("/custom-fetch-native")?.traceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/)
     }).pipe(Effect.provide(RequestExecutor.layer.pipe(Layer.provide(RequestExecutor.fetchHttp)))),
   )
 
