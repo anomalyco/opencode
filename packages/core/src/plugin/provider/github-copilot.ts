@@ -15,7 +15,6 @@ import { Provider } from "../../provider.js"
 import { SessionAffinity } from "../../session/affinity.js"
 import type { Session } from "@opencode/schema/session"
 import { SharedCache } from "../../shared-cache.js"
-import { KeyedMutex } from "../../effect/keyed-mutex.js"
 import { activeCredential, credentialSettings } from "./credential-settings.js"
 import { ProviderRefresh } from "./refresh.js"
 import type { PluginInternal } from "../internal.js"
@@ -452,14 +451,15 @@ export const GithubCopilotPlugin = define({
       // Retry routing soon when the router fails or picks a model this client cannot serve.
       return { model: fallback.id, account: loaded.token, until: now + 5 * 60_000 }
     })
-    // A Session's title and first reply resolve together and share one pick.
-    const routing = KeyedMutex.makeUnsafe<Session.ID>()
     yield* ctx.session.hook(
       "experimental.model.resolve",
       (evt) =>
         Effect.gen(function* () {
           if (evt.model.id !== CopilotModels.auto) return
+          // Titles wait too: the title hook finds its utility model in the same list.
           if (!discovered.current.models) yield* discovered.settled.pipe(Effect.timeoutOption("10 seconds"))
+          // Titles use Copilot's utility model, so they never route.
+          if (evt.kind === "title") return
           const tier = evt.model.variant === "default" ? undefined : evt.model.variant
           // An unknown tier list leaves the tier to Copilot's router, which routes tiers it doesn't know untiered.
           if (tier && discovered.current.tiers && !discovered.current.tiers.includes(tier))
@@ -474,7 +474,7 @@ export const GithubCopilotPlugin = define({
           for (const [id, route] of routes) if (route.until <= now) routes.delete(id)
           routes.set(evt.sessionID, current)
           evt.model = Model.Ref.make({ providerID: Provider.ID.githubCopilot, id: Model.ID.make(current.model) })
-        }).pipe(routing.withLock(evt.sessionID)),
+        }),
       { providerID: Provider.ID.githubCopilot },
     )
     // Compaction rewrites the prompt, so the request after it routes again, like Copilot's own clients. The compaction

@@ -801,7 +801,8 @@ describe("GithubCopilotPlugin", () => {
           })
           .pipe(Effect.map((event) => event.headers["Copilot-Session-Token"]))
 
-      expect(yield* resolve("title")).toBe("routed")
+      expect(yield* resolve("title")).toBeUndefined()
+      expect(picks).toEqual([])
       expect(yield* resolve("primary")).toBe("routed")
       expect(yield* resolve("primary")).toBe("routed")
       expect(yield* resolve("generate")).toBe("routed")
@@ -855,21 +856,17 @@ describe("GithubCopilotPlugin", () => {
 
   const startup = Effect.fn(function* (models: Response) {
     const release = yield* Deferred.make<void>()
-    const picks: string[] = []
     const api = HttpClient.make((request) =>
       Effect.gen(function* () {
         if (request.url.endsWith("/models")) {
           yield* Deferred.await(release)
           return HttpClientResponse.fromWeb(request, models)
         }
-        if (request.url.endsWith("/auto")) {
-          picks.push(request.url)
-          yield* Effect.yieldNow
+        if (request.url.endsWith("/auto"))
           return HttpClientResponse.fromWeb(
             request,
             Response.json({ session_token: "token", expires_at: 4_000_000_000, selected_model: { id: "routed" } }),
           )
-        }
         return HttpClientResponse.fromWeb(request, new Response(null, { status: 404 }))
       }),
     )
@@ -879,7 +876,6 @@ describe("GithubCopilotPlugin", () => {
     const hooks = yield* PluginHooks.Service
     const ids = yield* sessions()
     return {
-      picks,
       release: Deferred.succeed(release, undefined),
       auto: catalog
         .available()
@@ -899,13 +895,13 @@ describe("GithubCopilotPlugin", () => {
           .pipe(Effect.map((event) => String(event.model.id))),
     }
   })
-  const listed = (auto: boolean, fallback = true) =>
+  const listed = (auto: boolean) =>
     Response.json({
       data: [
         {
           model_picker_enabled: true,
           auto,
-          is_chat_fallback: fallback,
+          is_chat_fallback: true,
           id: "routed",
           name: "routed",
           version: "routed",
@@ -925,23 +921,14 @@ describe("GithubCopilotPlugin", () => {
         CopilotModels.standardTiers.map((tier) => Model.VariantID.make(tier)),
       )
       const picked = yield* copilot.resolve().pipe(Effect.forkChild({ startImmediately: true }))
+      const title = yield* copilot.resolve("title").pipe(Effect.forkChild({ startImmediately: true }))
       yield* drain
       expect(picked.pollUnsafe()).toBeUndefined()
+      expect(title.pollUnsafe()).toBeUndefined()
       yield* copilot.release
+      yield* Fiber.join(title)
       expect(yield* Fiber.join(picked)).toBe("routed")
       expect((yield* copilot.auto)?.limit).toEqual({ context: 64_000, input: 64_000, output: 8_000 })
-    }),
-  )
-
-  it.effect("shares one pick between the title and the reply on an Auto-only account", () =>
-    Effect.gen(function* () {
-      const copilot = yield* startup(listed(true, false))
-      yield* copilot.release
-      expect(yield* Effect.all([copilot.resolve("title"), copilot.resolve()], { concurrency: "unbounded" })).toEqual([
-        "routed",
-        "routed",
-      ])
-      expect(copilot.picks).toHaveLength(1)
     }),
   )
 
