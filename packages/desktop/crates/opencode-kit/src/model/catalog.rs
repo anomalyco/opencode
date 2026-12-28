@@ -510,17 +510,23 @@ impl Model {
     }
 
     /// Clamps `selected` onto an effort level this model actually offers (`""` when it offers none,
-    /// or when `allow_default` is true and `selected` is unset or `"default"`).
+    /// or when `allow_default` is true and `selected` is unset, `"default"`, or unsupported).
     pub fn clamp_effort(&self, selected: Option<&str>, allow_default: bool) -> &str {
-        match selected {
-            Some(id) if !super::is_default_effort(id) => self.resolve_effort(Some(id)).unwrap_or(""),
-            _ if allow_default => "",
-            _ => self.starting_effort().unwrap_or(""),
+        if let Some(id) = selected
+            && !super::is_default_effort(id)
+            && let Some(found) = self.effort_levels().find(|v| *v == id)
+        {
+            return found;
         }
+        if allow_default {
+            return "";
+        }
+        self.starting_effort().unwrap_or("")
     }
 
     /// The effort level a model starts on when none was chosen: the catalog's declared default
-    /// when present, otherwise the middle of its offered effort levels (ordered lowest to highest).
+    /// when present, otherwise the lower middle of its offered effort levels (ordered lowest to
+    /// highest) so even-length lists never default to the most expensive level.
     pub fn starting_effort(&self) -> Option<&str> {
         if let Some(default) = self.default_variant() {
             return Some(default);
@@ -536,7 +542,7 @@ impl Model {
         levels.extend(iter);
         levels.sort_unstable_by(|a, b| (effort_rank(a), *a).cmp(&(effort_rank(b), *b)));
         levels.dedup();
-        levels.get(levels.len() / 2).copied()
+        levels.get((levels.len() - 1) / 2).copied()
     }
 
     #[inline]
