@@ -5610,6 +5610,23 @@ describe("SessionRunnerLLM", () => {
     expect(userTexts(s.requests[2])).toEqual(["Start working", "Queue first", "Queue second"])
   })
 
+  scenario("applies the model a queued prompt recorded when it is delivered", function* (s) {
+    yield* s.admit("Start working")
+
+    yield* s.llm.push(TestLLM.text("Done", "done"), TestLLM.text("Done", "done"))
+
+    const first = yield* s.resumePaused
+    yield* s.session.prompt({
+      sessionID,
+      text: "Queue with the other model",
+      delivery: "queue",
+      metadata: { model: { providerID: "fake", modelID: "replacement" } },
+    })
+    yield* first.finish
+
+    expect(s.requests.map((request) => request.model)).toEqual([model, replacementModel])
+  })
+
   scenario("stops a steer-scoped drain before queued input", function* (s) {
     yield* s.session.prompt({ sessionID, text: "Queue for later", delivery: "queue", resume: false })
     yield* s.session.prompt({ sessionID, text: "Steer now", resume: false })
