@@ -26,6 +26,8 @@ export type PermissionPresentationInput = {
   metadata?: unknown
   input?: unknown
   toolMetadata?: unknown
+  /** Arguments shown elsewhere, which `args` leaves out. */
+  shown?: ReadonlyArray<string>
 }
 
 export function permissionPresentation(
@@ -172,12 +174,15 @@ export function permissionPresentation(
     icon: "⚙",
     title: `Call tool ${source.action}`,
     lines: [`Tool: ${source.action}`],
-    ...argumentRows(dict(source.metadata).input ?? source.input),
+    ...argumentRows(dict(source.metadata).input ?? source.input, source.shown),
   }
 }
 
-function argumentRows(input: unknown): Pick<PermissionPresentation, "args" | "argsOmitted"> {
-  const entries = isRecord(input) ? Object.entries(input) : []
+function argumentRows(
+  input: unknown,
+  shown: ReadonlyArray<string> = [],
+): Pick<PermissionPresentation, "args" | "argsOmitted"> {
+  const entries = isRecord(input) ? Object.entries(input).filter(([key]) => !shown.includes(key)) : []
   if (entries.length === 0) return {}
   return {
     args: entries.slice(0, MAX_ARGS).map(([key, value]) => ({

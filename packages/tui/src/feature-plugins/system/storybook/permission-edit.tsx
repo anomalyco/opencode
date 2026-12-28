@@ -1,17 +1,24 @@
 import type { Plugin } from "@opencode/plugin/tui"
-import type { FormAnswer, PermissionReply, PermissionRequest } from "@opencode/client"
+import type { FormAnswer, FormInfo, PermissionReply, PermissionRequest } from "@opencode/client"
+import type { SessionMessageAssistantTool } from "@opencode/client/promise"
+import { useRenderer } from "@opentui/solid"
 import { useTerminalDimensions } from "../../../util/terminal-dimensions"
 import { createSignal, Show } from "solid-js"
+import { DialogExecute } from "../../../routes/session/dialog-execute"
+import { FormView } from "../../../routes/session/form"
 import { PermissionCard } from "../../../routes/session/permission"
-import { formInitialValues } from "../../../util/form"
+import { useDialog } from "../../../ui/dialog"
 import type { Story } from "./index"
 import { StoryFooter } from "./footer"
 
-type Scene = { title: string; request: PermissionRequest; input?: unknown }
+type Scene =
+  | { title: string; kind: "permission"; request: PermissionRequest; input?: unknown }
+  | { title: string; kind: "proposal"; form: FormInfo; script: string }
 type Reply = { decision: PermissionReply; message?: string; answer?: FormAnswer }
 
 const command = "git push --force origin main"
 const issue = {
+  project: "web",
   title: "Login button does nothing on Safari 17",
   priority: "high",
   notify: true,
@@ -22,7 +29,103 @@ const issue = {
 
 const scenes: Scene[] = [
   {
+    title: "proposal",
+    kind: "proposal",
+    script: `const { data } = await tools.propose({ title: "Create pull request", data, fields, editable, allow })
+return await tools.shell({ command: sh\`gh pr create --title \${data.title} --base \${data.base}\` })`,
+    form: {
+      id: "frm_fixture_pr",
+      sessionID: "ses_fixture",
+      title: "Create pull request",
+      metadata: {
+        kind: "propose",
+        message: "Approving also allows for this script:\n- shell: gh pr create *",
+      },
+      fields: [
+        { key: "head", type: "string", title: "Head", readOnly: true, default: "propose-dataview" },
+        { key: "commits", type: "integer", title: "Commits", readOnly: true, default: 4 },
+        {
+          key: "title",
+          type: "string",
+          title: "Title",
+          required: true,
+          default: "feat(core): let scripts propose values for approval",
+        },
+        {
+          key: "base",
+          type: "string",
+          title: "Base",
+          required: true,
+          custom: true,
+          options: ["dev", "main"].map((value) => ({ value, label: value })),
+          default: "dev",
+        },
+        { key: "draft", type: "boolean", title: "Draft", default: true },
+        {
+          key: "labels",
+          type: "multiselect",
+          title: "Labels",
+          custom: false,
+          options: ["core", "tui", "experimental"].map((value) => ({ value, label: value })),
+          default: ["core", "tui"],
+        },
+        {
+          key: "body",
+          type: "string",
+          title: "Body",
+          default:
+            "Scripts can now stop and show what they are about to do.\n\n- one card for proposals and approvals\n- values are edited in place",
+        },
+      ],
+    },
+  },
+  {
+    title: "proposal table",
+    kind: "proposal",
+    script: `const { data } = await tools.propose({ title: "Close stale issues", data: { issues }, editable: ["issues.comment"] })`,
+    form: {
+      id: "frm_fixture_table",
+      sessionID: "ses_fixture",
+      title: "Close stale issues",
+      metadata: { kind: "propose", message: "No activity in the last 90 days." },
+      fields: [
+        { key: "repository", type: "string", title: "Repository", readOnly: true, default: "example/tracker" },
+        {
+          key: "issues",
+          type: "table",
+          title: "Issues",
+          required: true,
+          removable: true,
+          columns: [
+            { key: "number", type: "integer", title: "Issue", readOnly: true },
+            { key: "title", type: "string", title: "Title", readOnly: true },
+            {
+              key: "reason",
+              type: "string",
+              title: "Reason",
+              required: true,
+              options: ["stale", "duplicate", "completed"].map((value) => ({ value, label: value })),
+            },
+            { key: "comment", type: "string", title: "Comment", maxLength: 60 },
+          ],
+          rows: [
+            {
+              id: "41",
+              cells: { number: 41, title: "Login button does nothing", reason: "stale", comment: "No reply" },
+            },
+            { id: "57", cells: { number: 57, title: "Crash when the config is empty", reason: "completed" } },
+            {
+              id: "102",
+              cells: { number: 102, title: "Docs: typo in the setup guide", reason: "duplicate", comment: "See 98" },
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     title: "MCP tool",
+    kind: "permission",
     request: {
       id: "per_fixture_issue",
       sessionID: "ses_fixture",
@@ -51,6 +154,7 @@ const scenes: Scene[] = [
               default: issue.notify,
             },
             { key: "estimate", type: "integer", title: "Estimate", minimum: 1, maximum: 13, default: issue.estimate },
+            { key: "project", type: "string", title: "Project", readOnly: true, default: issue.project },
             {
               key: "labels",
               type: "multiselect",
@@ -67,6 +171,7 @@ const scenes: Scene[] = [
   {
     title: "shell command",
     input: { command },
+    kind: "permission",
     request: {
       id: "per_fixture_shell",
       sessionID: "ses_fixture",
@@ -80,6 +185,7 @@ const scenes: Scene[] = [
   },
   {
     title: "not editable",
+    kind: "permission",
     request: {
       id: "per_fixture_read",
       sessionID: "ses_fixture",
@@ -92,56 +198,60 @@ const scenes: Scene[] = [
 
 function PermissionEditStory(props: { context: Plugin.Context }) {
   const dimensions = useTerminalDimensions()
+  const renderer = useRenderer()
+  const dialog = useDialog()
   const theme = props.context.theme
   // A new object each time, so choosing or resetting a scene mounts a fresh card.
   const [scene, setScene] = createSignal({ ...scenes[0]! })
-  const [reply, setReply] = createSignal<Reply>()
+  const [submitted, setSubmitted] = createSignal<string>()
   const [failing, setFailing] = createSignal(false)
 
   const show = (index: number) => {
     setScene({ ...scenes[index]! })
-    setReply(undefined)
+    setSubmitted(undefined)
     setFailing(false)
   }
-  const edited = () => {
-    const answer = reply()?.answer
-    if (!answer) return false
-    const proposed = formInitialValues(scene().request.experimental?.edit?.fields ?? []).answers
-    return JSON.stringify(proposed) !== JSON.stringify(answer)
+  const submit = async (current: Scene, payload: unknown, answer?: FormAnswer) => {
+    if (answer && failing()) {
+      setFailing(false)
+      throw new Error("Form field is too short: title")
+    }
+    setSubmitted(JSON.stringify(payload))
+    setScene({ ...current })
   }
-  const payload = (input: Reply) =>
-    JSON.stringify({
-      decision: input.decision,
-      message: input.message,
-      ...(input.answer ? { experimental: { answer: input.answer } } : {}),
-    })
 
+  // Cards own their input mode, so the story's keys bind in every mode, below the card's own and never while typing.
+  const typing = () => renderer.currentFocusedEditor !== null || dialog.stack.length > 0
   props.context.keymap.layer(() => ({
-    // Over the card's own escape, which would reject. The edit form has its own mode and keeps every key.
-    priority: 1,
+    mode: "global",
+    priority: -1,
     commands: [
       {
-        bind: "escape",
+        bind: "q",
         title: "Back to storybook",
         group: "Storybook",
+        enabled: () => !typing(),
         run: () => props.context.ui.router.navigate({ type: "plugin", name: "storybook" }),
       },
       ...scenes.map((item, index) => ({
         bind: String(index + 1),
         title: `Show ${item.title}`,
         group: "Storybook",
+        enabled: () => !typing(),
         run: () => show(index),
       })),
       {
         bind: "f",
-        title: "Fail the next edited submit",
+        title: "Fail the next answer",
         group: "Storybook",
+        enabled: () => !typing(),
         run: () => setFailing((value) => !value),
       },
       {
         bind: "x",
         title: "Reset scene",
         group: "Storybook",
+        enabled: () => !typing(),
         run: () => show(scenes.findIndex((item) => item.title === scene().title)),
       },
     ],
@@ -150,55 +260,80 @@ function PermissionEditStory(props: { context: Plugin.Context }) {
   return (
     <box width={dimensions().width} height={dimensions().height} backgroundColor={theme.background.base}>
       <box flexGrow={1} flexShrink={1} minHeight={0} paddingTop={1} paddingLeft={2} paddingRight={2} gap={1}>
-        <Show when={reply()} fallback={<text fg={theme.text.muted}>Nothing submitted yet</text>}>
-          {(value) => (
-            <>
-              <text fg={theme.text.base}>
-                <span style={{ fg: theme.text.muted }}>Submitted</span> {payload(value())}
-              </text>
-              <Show when={edited()}>
-                <text fg={theme.text.muted}>ran with edited arguments · 0 extra model steps</text>
-              </Show>
-            </>
-          )}
+        <Show when={submitted()} fallback={<text fg={theme.text.muted}>Nothing submitted yet</text>}>
+          <text fg={theme.text.base}>
+            <span style={{ fg: theme.text.muted }}>Submitted</span> {submitted()}
+          </text>
         </Show>
       </box>
       <box flexShrink={0} paddingLeft={2} paddingRight={2} paddingBottom={1}>
         <Show when={scene()} keyed>
-          {(current) => (
-            <PermissionCard
-              request={current.request}
-              input={current.input}
-              onReply={async (input) => {
-                if (input.answer && failing()) {
-                  setFailing(false)
-                  throw new Error("Form field is too short: title")
+          {(current) =>
+            current.kind === "permission" ? (
+              <PermissionCard
+                request={current.request}
+                input={current.input}
+                onReply={(input: Reply) =>
+                  submit(
+                    current,
+                    {
+                      decision: input.decision,
+                      message: input.message,
+                      ...(input.answer ? { experimental: { answer: input.answer } } : {}),
+                    },
+                    input.answer,
+                  )
                 }
-                setReply(input)
-                setScene({ ...current })
-              }}
-            />
-          )}
+              />
+            ) : (
+              <FormView
+                mode="card"
+                id={current.form.id}
+                title={current.form.title}
+                fields={current.form.fields}
+                metadata={current.form.metadata}
+                submitLabel="Approve"
+                cancelLabel="Reject"
+                onSubmit={(answer) => submit(current, { answer }, answer)}
+                onSendBack={(message) => submit(current, { cancelled: true, message })}
+                onInspectCode={() => {
+                  const part = execution(current.script)
+                  dialog.replace(() => <DialogExecute part={part} />)
+                }}
+                onCancel={() => submit(current, { cancelled: true })}
+              />
+            )
+          }
         </Show>
       </box>
       <StoryFooter
         context={props.context}
-        title="storybook / permission edit"
+        title="storybook / approval cards"
         details={[scene().title]}
-        message={failing() ? "The next edited submit fails once with a 400" : "Submissions stay in this story"}
+        message={failing() ? "The next answer fails once with a 400" : "Submissions stay in this story"}
         controls={[
-          { shortcut: "1-3", label: "scene" },
-          { shortcut: "f", label: failing() ? "cancel 400" : "fail next submit" },
+          { shortcut: `1-${scenes.length}`, label: "scene" },
+          { shortcut: "f", label: failing() ? "cancel 400" : "fail next answer" },
           { shortcut: "x", label: "reset" },
-          { shortcut: "esc", label: "back" },
+          { shortcut: "q", label: "back" },
         ]}
       />
     </box>
   )
 }
 
+function execution(code: string): SessionMessageAssistantTool {
+  return {
+    type: "tool",
+    id: "call_fixture",
+    name: "execute",
+    time: { created: 0, ran: 0 },
+    state: { status: "running", input: { code }, metadata: {} },
+  }
+}
+
 export const permissionEditStory: Story = {
   id: "permission-edit",
-  title: "Permission edit",
+  title: "Approval cards",
   render: (context) => <PermissionEditStory context={context} />,
 }

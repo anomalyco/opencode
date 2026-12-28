@@ -1,5 +1,5 @@
 /** @jsxImportSource @opentui/solid */
-import type { OpenCodeEvent } from "@opencode/client"
+import type { OpenCodeEvent, SessionInfo, SessionMessageInfo } from "@opencode/client"
 import { InputRenderable, TextareaRenderable } from "@opentui/core"
 import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
@@ -15,7 +15,9 @@ import { Keymap } from "../../../src/context/keymap"
 import { ConfigProvider } from "../../../src/config"
 import { DialogProvider, useDialog, type DialogContext } from "../../../src/ui/dialog"
 import { ToastProvider } from "../../../src/ui/toast"
+import { createAppFixture } from "../../fixture/app"
 import { emptyThemeSource, tmpdir } from "../../fixture/fixture"
+import { waitForHighlightedFrame } from "../../fixture/frame"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
 import { createApi, createEventStream, createFetch, directory, json } from "../../fixture/tui-client"
@@ -27,6 +29,7 @@ async function mountForm(
   height = 20,
   clipboardText?: string,
   response?: { reply?: 404 | 409; cancel?: 404 | 409; syncFailure?: boolean },
+  metadata?: FormWithLocation["metadata"],
 ) {
   const state = path.join(root, "state")
   await mkdir(state, { recursive: true })
@@ -42,6 +45,7 @@ async function mountForm(
     id: "frm_test",
     sessionID: "ses_test",
     title: "Authorization required",
+    metadata,
     fields: fields ?? [
       {
         key: "authorization",
@@ -73,7 +77,7 @@ async function mountForm(
         return response?.reply ? failure(response.reply) : new Response(null, { status: 204 })
       })
     if (url.pathname === "/api/session/ses_test/form/frm_test" && request.method === "DELETE") {
-      cancellations.push(true)
+      cancellations.push(url.searchParams.get("message") ?? true)
       return response?.cancel ? failure(response.cancel) : new Response(null, { status: 204 })
     }
   }, events)
@@ -947,4 +951,222 @@ test("escape closes an open command palette instead of cancelling an arriving qu
   } finally {
     scene.app.renderer.destroy()
   }
+})
+
+const issues: Extract<FormWithLocation["fields"][number], { type: "table" }> = {
+  key: "issues",
+  type: "table",
+  title: "Issues",
+  required: true,
+  removable: true,
+  columns: [
+    { key: "number", type: "integer", title: "Issue", readOnly: true },
+    { key: "title", type: "string", title: "Title", readOnly: true },
+    { key: "reason", type: "string", title: "Reason", required: true, minLength: 3 },
+    { key: "weight", type: "integer", title: "Weight", maximum: 5 },
+  ],
+  rows: [
+    { id: "a", cells: { number: 41, title: "Login does nothing", reason: "stale", weight: 1 } },
+    { id: "b", cells: { number: 57, title: "Crash on empty config", reason: "done" } },
+  ],
+}
+
+function mountProposal(root: string, fields: FormWithLocation["fields"], width = 80, height = 30) {
+  return mountForm(root, width, fields, height, undefined, undefined, {
+    kind: "propose",
+    message: "Also allows: shell gh issue close *",
+  })
+}
+
+test.each([80, 140])("a proposal shows every value and is approved with one key at %d columns", async (width) => {
+  await using tmp = await tmpdir()
+  const prompt = await mountProposal(
+    tmp.path,
+    [
+      { key: "repository", type: "string", title: "Repository", readOnly: true, default: "example/tracker" },
+      { key: "draft", type: "boolean", title: "Draft", default: true },
+      issues,
+    ],
+    width,
+  )
+  try {
+    const lines = prompt.app.captureCharFrame().split("\n")
+    expect(lines.join("\n")).toContain("Also allows: shell gh issue close *")
+    expect(lines.join("\n")).toContain("Repository: example/tracker")
+    expect(lines.join("\n")).toContain("Approve   Send back   Reject")
+    const header = lines.find((line) => line.includes("Issue ") && line.includes("Reason"))!
+    const rows = ["Login does nothing", "Crash on empty config"].map(
+      (text) => lines.find((line) => line.includes(text))!,
+    )
+    expect(rows[0]!.indexOf("Login")).toBe(header.indexOf("Title"))
+    expect(rows[1]!.indexOf("Crash")).toBe(header.indexOf("Title"))
+    expect(rows[0]!.indexOf("stale")).toBe(header.indexOf("Reason"))
+    expect(rows[1]!.indexOf("done")).toBe(header.indexOf("Reason"))
+
+    prompt.app.mockInput.pressEnter()
+    await prompt.app.waitFor(() => prompt.replies.length === 1)
+    expect(prompt.replies).toEqual([{ answer: { draft: true, issues: issues.rows } }])
+  } finally {
+    prompt.app.renderer.destroy()
+  }
+})
+
+test.each([80, 140])("a table's rows are removed and their cells edited in place at %d columns", async (width) => {
+  await using tmp = await tmpdir()
+  const prompt = await mountProposal(tmp.path, [issues], width)
+  const input = prompt.app.mockInput
+  const editor = (text: string) =>
+    prompt.app.waitFor(() => prompt.app.renderer.currentFocusedEditor?.plainText === text)
+  try {
+    input.pressArrow("up")
+    await prompt.app.waitForFrame((frame) => frame.includes("› [✓] 57"))
+    input.pressEnter()
+    await editor("done")
+    // Each column checks its own value.
+    input.pressBackspace()
+    input.pressBackspace()
+    input.pressEnter()
+    await prompt.app.waitForFrame((frame) => frame.includes("Must be at least 3 characters"))
+    await input.typeText("ne")
+    input.pressEnter()
+    await prompt.app.waitForFrame((frame) => frame.includes("Weight:"))
+    await editor("")
+    await input.typeText("9")
+    input.pressEnter()
+    await prompt.app.waitForFrame((frame) => frame.includes("Must be at most 5"))
+    input.pressBackspace()
+    await input.typeText("4")
+    input.pressEnter()
+    await prompt.app.waitForFrame((frame) => frame.includes("(not set) → 4") && frame.includes("1 edited"))
+
+    input.pressArrow("up")
+    input.pressKey(" ")
+    await prompt.app.waitForFrame((frame) => frame.includes("› [ ] 41") && frame.includes("1 of 2 rows kept"))
+    expect(prompt.app.captureCharFrame()).toContain("2 edited")
+    input.pressKey("\t")
+    input.pressEnter()
+    await prompt.app.waitFor(() => prompt.replies.length === 1)
+    expect(prompt.replies).toEqual([
+      {
+        answer: {
+          issues: [{ id: "b", cells: { number: 57, title: "Crash on empty config", reason: "done", weight: 4 } }],
+        },
+      },
+    ])
+  } finally {
+    prompt.app.renderer.destroy()
+  }
+})
+
+test("escape in a row drops all of its open edits, and a required table keeps a row", async () => {
+  await using tmp = await tmpdir()
+  const prompt = await mountProposal(tmp.path, [issues])
+  const input = prompt.app.mockInput
+  try {
+    input.pressArrow("up")
+    input.pressEnter()
+    await prompt.app.waitFor(() => prompt.app.renderer.currentFocusedEditor?.plainText === "done")
+    await input.typeText("!")
+    input.pressEnter()
+    await prompt.app.waitForFrame((frame) => frame.includes("done → done!"))
+    input.pressEscape()
+    await prompt.app.waitForFrame((frame) => !frame.includes("edited") && frame.includes("esc reject"))
+    expect(prompt.cancellations).toEqual([])
+
+    input.pressKey(" ")
+    input.pressArrow("up")
+    input.pressKey(" ")
+    await prompt.app.waitForFrame((frame) => frame.includes("0 of 2 rows kept"))
+    input.pressKey("\t")
+    input.pressEnter()
+    await prompt.app.waitForFrame((frame) => frame.includes("Issues: Keep at least one row"))
+    expect(prompt.replies).toEqual([])
+    input.pressKey("r")
+    await prompt.app.waitForFrame((frame) => frame.includes("Issues: 2 rows"))
+    input.pressEscape()
+    await prompt.app.waitFor(() => prompt.cancellations.length === 1)
+    expect(prompt.cancellations).toEqual([true])
+  } finally {
+    prompt.app.renderer.destroy()
+  }
+})
+
+test("n sends a proposal back with a note", async () => {
+  await using tmp = await tmpdir()
+  const prompt = await mountProposal(tmp.path, [issues])
+  const input = prompt.app.mockInput
+  try {
+    input.pressKey("n")
+    await prompt.app.waitFor(() => prompt.app.renderer.currentFocusedEditor?.plainText === "")
+    input.pressEnter()
+    await prompt.app.waitForFrame((frame) => frame.includes("Write what should change"))
+    input.pressEscape()
+    await prompt.app.waitForFrame((frame) => frame.includes("enter approve"))
+    expect(prompt.cancellations).toEqual([])
+    input.pressKey("n")
+    await prompt.app.waitFor(() => prompt.app.renderer.currentFocusedEditor?.plainText === "")
+    await input.typeText("only close 57")
+    input.pressEnter()
+    await prompt.app.waitFor(() => prompt.cancellations.length === 1)
+    expect(prompt.cancellations).toEqual(["only close 57"])
+  } finally {
+    prompt.app.renderer.destroy()
+  }
+})
+
+test("c shows the script a proposal comes from", async () => {
+  const session = {
+    id: "ses_propose",
+    title: "Proposal",
+    projectID: "proj_test",
+    location: { directory },
+    cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    time: { created: 0, updated: 0 },
+  } satisfies SessionInfo
+  const form = {
+    id: "frm_script",
+    sessionID: session.id,
+    title: "Run the plan",
+    metadata: { kind: "propose", tool: { messageID: "msg_script", id: "call_script" } },
+    fields: [{ key: "draft", type: "boolean", title: "Draft", default: true }],
+  } satisfies FormWithLocation
+  const messages: SessionMessageInfo[] = [
+    {
+      type: "assistant",
+      id: "msg_script",
+      agent: "build",
+      model: { providerID: "fixture", id: "fixture" },
+      time: { created: 1 },
+      content: [
+        { type: "text", text: "Preparing it" },
+        {
+          type: "tool",
+          id: "call_script",
+          name: "execute",
+          time: { created: 1, ran: 1 },
+          state: { status: "running", input: { code: "await tools.propose(plan)" }, metadata: {} },
+        },
+      ],
+    },
+  ]
+  await using setup = await createAppFixture({
+    width: 100,
+    height: 40,
+    config: { animations: false, tabs: { mode: "off" } },
+    args: { sessionID: session.id },
+    fetch: (url) => {
+      if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
+      if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
+      if (url.pathname.endsWith("/message")) return json({ data: messages, cursor: {} })
+      if (url.pathname.endsWith("/inbox")) return json({ data: [] })
+      if (url.pathname === `/api/session/${session.id}/form`) return json({ data: [form] })
+    },
+  })
+  await waitForHighlightedFrame(setup, (frame) => frame.includes("Preparing it"))
+  await setup.waitForFrame((frame) => frame.includes("c script"))
+  setup.mockInput.pressKey("c")
+  await setup.waitForFrame((frame) => frame.includes("await tools.propose(plan)"))
+  setup.mockInput.pressEscape()
+  await setup.waitForFrame((frame) => !frame.includes("await tools.propose(plan)") && frame.includes("enter approve"))
 })

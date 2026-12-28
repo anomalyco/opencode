@@ -111,17 +111,20 @@ async function mountCard(
   }
 }
 
-test.each([80, 140])("lists a tool's arguments and offers to edit them at %d columns", async (width) => {
+test.each([80, 140])("shows a tool's arguments as editable fields at %d columns", async (width) => {
   await using card = await mountCard(issue, { width })
   const frame = card.app.captureCharFrame()
   expect(frame).toContain("Call tool tracker_create_issue")
-  expect(frame).toContain("title: Broken login")
-  expect(frame).toContain('labels: ["bug","web"]')
+  expect(frame).toContain("Title: Broken login")
+  expect(frame).toContain("Labels: bug, web")
+  // An argument without a field is still shown, and only once.
   expect(frame).toContain('reporter: {"name":"Kit"}')
-  expect(frame).toContain("e edit  enter confirm")
+  expect(frame).not.toContain("title: Broken login")
+  expect(frame).toContain("Allow once   Always allow   Reject")
+  expect(frame).toContain("enter allow once")
 })
 
-test("shows every argument the terminal has room for, and says how many it leaves out", async () => {
+test("shows every argument without a field the terminal has room for, and says how many it leaves out", async () => {
   const input = Object.fromEntries(Array.from({ length: 14 }, (_, index) => [`arg${index}`, index]))
   await using card = await mountCard({ ...issue, metadata: { input } }, { height: 40 })
   const frame = card.app.captureCharFrame()
@@ -136,26 +139,35 @@ test("enter on an untouched card allows once without an answer", async () => {
   expect(card.replies).toEqual([{ decision: "once" }])
 })
 
-test("edits a value, reviews the change and allows it once", async () => {
+test("an untouched card allows once also where its values would not be a valid answer", async () => {
+  await using card = await mountCard(editable([{ key: "title", type: "string", title: "Title", required: true }]))
+  expect(card.app.captureCharFrame()).toContain("Title: (Answer required)")
+  card.app.mockInput.pressEnter()
+  await card.app.waitFor(() => card.replies.length > 0)
+  expect(card.replies).toEqual([{ decision: "once" }])
+})
+
+test("edits values in place and allows them once", async () => {
   await using card = await mountCard(issue)
-  card.app.mockInput.pressKey("e")
+  card.app.mockInput.pressKey("\t")
+  await card.app.waitForFrame((frame) => frame.includes("› Title"))
+  card.app.mockInput.pressEnter()
   await card.editor("Broken login")
-  expect(card.app.captureCharFrame()).not.toContain("•")
   await card.app.mockInput.typeText(" page")
   card.app.mockInput.pressEnter()
-  await card.app.waitForFrame((frame) => frame.includes("Title •") && frame.includes("2. high ✓"))
+  await card.app.waitForFrame((frame) => frame.includes("Title: Broken login → Broken login page"))
+  card.app.mockInput.pressArrow("down")
+  await card.app.waitForFrame((frame) => frame.includes("› Priority"))
+  card.app.mockInput.pressEnter()
+  await card.app.waitForFrame((frame) => frame.includes("2. high ✓"))
   card.app.mockInput.pressKey("1")
-  await card.app.waitForFrame((frame) => frame.includes("Priority •") && frame.includes("[✓] web"))
-  card.app.mockInput.pressArrow("right")
-  await card.app.waitForFrame((frame) => frame.includes("2 edited · r reset"))
-  const frame = card.app.captureCharFrame()
-  expect(frame).toContain("Title: Broken login → Broken login page")
-  expect(frame).toContain("Priority: high → low")
-  expect(frame).toContain("Labels: bug, web")
-  expect(frame).not.toContain("Labels •")
-  expect(frame).toContain("enter allow once")
+  await card.app.waitForFrame((frame) => frame.includes("Priority: high → low") && frame.includes("2 edited · r reset"))
+  // A saved rule cannot carry edits.
+  expect(card.app.captureCharFrame()).not.toContain("Always allow")
   expect(card.replies).toEqual([])
 
+  card.app.mockInput.pressKey("\t")
+  await card.app.waitForFrame((frame) => frame.includes("enter allow once"))
   card.app.mockInput.pressEnter()
   await card.app.waitFor(() => card.replies.length > 0)
   expect(card.replies).toEqual([
@@ -163,105 +175,145 @@ test("edits a value, reviews the change and allows it once", async () => {
   ])
 })
 
-test("a single option field is reviewed before it runs", async () => {
+test("space and enter toggle a boolean without an editor", async () => {
   await using card = await mountCard(editable([{ key: "force", type: "boolean", title: "Force", default: true }]))
-  card.app.mockInput.pressKey("e")
-  await card.app.waitForFrame((frame) => frame.includes("1. Yes ✓"))
-  card.app.mockInput.pressKey("2")
+  card.app.mockInput.pressArrow("up")
+  await card.app.waitForFrame((frame) => frame.includes("› Force: Yes"))
+  card.app.mockInput.pressKey(" ")
   await card.app.waitForFrame((frame) => frame.includes("Force: Yes → No"))
+  card.app.mockInput.pressEnter()
+  await card.app.waitForFrame((frame) => frame.includes("Force: Yes") && !frame.includes("edited"))
   expect(card.replies).toEqual([])
 })
 
-test("r on the review restores the proposed values", async () => {
+test("read-only values are shown, skipped and left out of the answer", async () => {
+  await using card = await mountCard(
+    editable([
+      { key: "project", type: "string", title: "Project", readOnly: true, default: "web" },
+      { key: "force", type: "boolean", title: "Force", default: true },
+    ]),
+  )
+  expect(card.app.captureCharFrame()).toContain("Project: web")
+  card.app.mockInput.pressKey("\t")
+  await card.app.waitForFrame((frame) => frame.includes("› Force"))
+  card.app.mockInput.pressArrow("up")
+  card.app.mockInput.pressKey(" ")
+  await card.app.waitForFrame((frame) => frame.includes("› Force: Yes → No"))
+  card.app.mockInput.pressArrow("down")
+  card.app.mockInput.pressEnter()
+  await card.app.waitFor(() => card.replies.length > 0)
+  expect(card.replies).toEqual([{ decision: "once", answer: { force: false } }])
+})
+
+test("r restores the proposed values, and allowing them once sends no answer", async () => {
   await using card = await mountCard(issue)
-  card.app.mockInput.pressKey("e")
+  card.app.mockInput.pressKey("\t")
+  card.app.mockInput.pressEnter()
   await card.editor("Broken login")
   // A text field keeps its own r.
   await card.app.mockInput.typeText("r")
   await card.editor("Broken loginr")
   card.app.mockInput.pressEnter()
-  await card.app.waitForFrame((frame) => frame.includes("2. high ✓"))
-  card.app.mockInput.pressKey("1")
-  await card.app.waitForFrame((frame) => frame.includes("[✓] bug"))
-  card.app.mockInput.pressKey("1")
-  await card.app.waitForFrame((frame) => frame.includes("[ ] bug"))
-  card.app.mockInput.pressArrow("right")
-  await card.app.waitForFrame((frame) => frame.includes("3 edited · r reset"))
+  await card.app.waitForFrame((frame) => frame.includes("1 edited"))
+  card.app.mockInput.pressArrow("down")
+  card.app.mockInput.pressArrow("down")
+  await card.app.waitForFrame((frame) => frame.includes("› Labels"))
+  card.app.mockInput.pressEnter()
+  await card.app.waitForFrame((frame) => frame.includes("1. [✓] bug"))
+  card.app.mockInput.pressKey(" ")
+  await card.app.waitForFrame((frame) => frame.includes("1. [ ] bug"))
+  card.app.mockInput.pressEnter()
+  await card.app.waitForFrame((frame) => frame.includes("Labels: bug, web → web") && frame.includes("r reset"))
 
   card.app.mockInput.pressKey("r")
-  await card.app.waitForFrame((frame) => !frame.includes("r reset"))
+  await card.app.waitForFrame((frame) => !frame.includes("edited"))
   const frame = card.app.captureCharFrame()
-  expect(frame).not.toContain("•")
   expect(frame).not.toContain("→")
-  card.app.mockInput.pressArrow("right")
-  await card.editor("Broken login")
-  card.app.mockInput.pressKey("\t", { shift: true })
-  await card.app.waitForFrame((frame) => frame.includes("enter allow once"))
+  expect(frame).toContain("Always allow")
+  card.app.mockInput.pressKey("\t")
   card.app.mockInput.pressEnter()
   await card.app.waitFor(() => card.replies.length > 0)
-  expect(card.replies).toEqual([
-    { decision: "once", answer: { title: "Broken login", priority: "high", labels: ["bug", "web"] } },
-  ])
+  expect(card.replies).toEqual([{ decision: "once" }])
 })
 
-test("passing through or undoing a field leaves its proposed value exactly as it was", async () => {
+test("saving or undoing a value leaves the proposed one exactly as it was", async () => {
   const fields = [
     { key: "body", type: "string", title: "Body", default: "  first\r\nsecond \n" },
     { key: "suffix", type: "string", title: "Suffix", default: "" },
-    { ...issue.experimental.edit.fields[2]!, required: false },
+    { key: "force", type: "boolean", title: "Force", default: true },
   ] satisfies Parameters<typeof editable>[0]
   await using card = await mountCard(editable(fields))
-  card.app.mockInput.pressKey("e")
+  card.app.mockInput.pressKey("\t")
+  card.app.mockInput.pressEnter()
   await card.editor("  first\nsecond \n")
+  card.app.mockInput.pressEnter()
+  card.app.mockInput.pressArrow("down")
   card.app.mockInput.pressEnter()
   await card.editor("")
   card.app.mockInput.pressEnter()
-  await card.app.waitForFrame((frame) => frame.includes("[✓] bug"))
-  card.app.mockInput.pressKey("1")
-  await card.app.waitForFrame((frame) => frame.includes("[ ] bug"))
-  card.app.mockInput.pressKey("1")
-  await card.app.waitForFrame((frame) => frame.includes("[✓] bug"))
-  card.app.mockInput.pressArrow("right")
-  await card.app.waitForFrame((frame) => frame.includes("enter allow once"))
+  await card.app.waitForFrame((frame) => frame.includes("› Suffix: (empty)"))
   expect(card.app.captureCharFrame()).not.toContain("edited")
+  card.app.mockInput.pressArrow("down")
+  card.app.mockInput.pressKey(" ")
+  await card.app.waitForFrame((frame) => frame.includes("1 edited"))
+  card.app.mockInput.pressKey("\t")
   card.app.mockInput.pressEnter()
   await card.app.waitFor(() => card.replies.length > 0)
   expect(card.replies).toEqual([
-    { decision: "once", answer: { body: "  first\r\nsecond \n", suffix: "", labels: ["bug", "web"] } },
+    { decision: "once", answer: { body: "  first\r\nsecond \n", suffix: "", force: false } },
   ])
 })
 
 test("clearing an optional value shows its removal", async () => {
   await using card = await mountCard(editable([{ key: "note", type: "string", title: "Note", default: "ab" }]))
-  card.app.mockInput.pressKey("e")
+  card.app.mockInput.pressKey("\t")
+  card.app.mockInput.pressEnter()
   await card.editor("ab")
   card.app.mockInput.pressBackspace()
   card.app.mockInput.pressBackspace()
   await card.editor("")
   card.app.mockInput.pressEnter()
   await card.app.waitForFrame((frame) => frame.includes("Note: ab → (removed)"))
+  card.app.mockInput.pressKey("\t")
   card.app.mockInput.pressEnter()
   await card.app.waitFor(() => card.replies.length > 0)
   expect(card.replies).toEqual([{ decision: "once", answer: {} }])
 })
 
-test("escape leaves the edit without replying and drops the changes", async () => {
+test("escape drops an open edit without rejecting, then rejects", async () => {
   await using card = await mountCard(issue)
-  card.app.mockInput.pressKey("e")
+  card.app.mockInput.pressKey("\t")
+  card.app.mockInput.pressEnter()
   await card.editor("Broken login")
   await card.app.mockInput.typeText(" page")
-  card.app.mockInput.pressEnter()
-  await card.app.waitForFrame((frame) => frame.includes("Title •"))
   card.app.mockInput.pressEscape()
-  await card.app.waitForFrame((frame) => frame.includes("Permission required"))
+  await card.app.waitForFrame((frame) => frame.includes("› Title: Broken login") && frame.includes("esc reject"))
+  card.app.mockInput.pressArrow("up")
+  card.app.mockInput.pressArrow("down")
+  card.app.mockInput.pressArrow("down")
+  card.app.mockInput.pressEnter()
+  await card.app.waitForFrame((frame) => frame.includes("1. [✓] bug"))
+  card.app.mockInput.pressKey("1")
+  await card.app.waitForFrame((frame) => frame.includes("1. [ ] bug"))
+  card.app.mockInput.pressEscape()
+  await card.app.waitForFrame((frame) => frame.includes("Labels: bug, web") && !frame.includes("edited"))
   expect(card.replies).toEqual([])
 
-  card.app.mockInput.pressKey("e")
-  await card.editor("Broken login")
-  expect(card.app.captureCharFrame()).not.toContain("•")
+  card.app.mockInput.pressEscape()
+  await card.app.waitFor(() => card.replies.length > 0)
+  expect(card.replies).toEqual([{ decision: "reject" }])
 })
 
-test("a refused answer shows its error in the edit, which can be corrected", async () => {
+test("always allow explains its rule while it is focused", async () => {
+  await using card = await mountCard(issue)
+  card.app.mockInput.pressArrow("right")
+  await card.app.waitForFrame((frame) => frame.includes("This will always allow tracker_create_issue"))
+  card.app.mockInput.pressEnter()
+  await card.app.waitFor(() => card.replies.length > 0)
+  expect(card.replies).toEqual([{ decision: "always" }])
+})
+
+test("a refused answer shows its error on the card, where it can be corrected", async () => {
   await using card = await mountCard(
     editable([{ key: "title", type: "string", title: "Title", required: true, default: "Broken login" }]),
     {
@@ -270,40 +322,61 @@ test("a refused answer shows its error in the edit, which can be corrected", asy
       },
     },
   )
-  card.app.mockInput.pressKey("e")
+  card.app.mockInput.pressKey("\t")
+  card.app.mockInput.pressEnter()
   await card.editor("Broken login")
   await card.app.mockInput.typeText("!")
   card.app.mockInput.pressEnter()
   await card.app.waitForFrame((frame) => frame.includes("1 edited"))
+  card.app.mockInput.pressKey("\t")
   card.app.mockInput.pressEnter()
   await card.app.waitForFrame((frame) => frame.includes("Form field is too long: title"))
   expect(card.app.captureCharFrame()).toContain("Title: Broken login → Broken login!")
 
-  card.app.mockInput.pressArrow("left")
+  card.app.mockInput.pressKey("\t")
+  card.app.mockInput.pressEnter()
   await card.editor("Broken login!")
   card.app.mockInput.pressBackspace()
   card.app.mockInput.pressBackspace()
   await card.editor("Broken logi")
   card.app.mockInput.pressEnter()
   await card.app.waitForFrame((frame) => frame.includes("→ Broken logi ") && !frame.includes("too long"))
+  card.app.mockInput.pressKey("\t")
   card.app.mockInput.pressEnter()
   await card.app.waitFor(() => card.replies.length === 2)
   expect(card.replies[1]).toEqual({ decision: "once", answer: { title: "Broken logi" } })
 })
 
-test("a request without editable fields has no edit", async () => {
+test.each([80, 140])("a card taller than the terminal scrolls to every value at %d columns", async (width) => {
+  const field = (index: number) => ({
+    key: `arg${index}`,
+    type: "string" as const,
+    title: `Arg ${index}`,
+    readOnly: index !== 29,
+    default: `value ${index}`,
+  })
+  const rest = Array.from({ length: 29 }, (_, index) => field(index + 1))
+  await using card = await mountCard(editable([field(0), ...rest]), { width, height: 24 })
+  expect(card.app.captureCharFrame()).toContain("Arg 0: value 0")
+  expect(card.app.captureCharFrame()).not.toContain("Arg 29")
+  expect(card.app.captureCharFrame()).toContain("Allow once")
+  card.app.mockInput.pressArrow("down")
+  await card.app.waitForFrame((frame) => !frame.includes("Arg 0:") && frame.includes("Arg 1:"))
+  card.app.mockInput.pressArrow("up")
+  await card.app.waitForFrame((frame) => frame.includes("› Arg 29: value 29"))
+  expect(card.app.captureCharFrame()).toContain("Allow once")
+})
+
+test("a request without editable fields keeps the plain card", async () => {
   await using card = await mountCard({ ...issue, experimental: undefined })
   expect(card.app.captureCharFrame()).toContain("title: Broken login")
-  expect(card.app.captureCharFrame()).not.toContain("e edit")
-  card.app.mockInput.pressKey("e")
-  await card.app.renderOnce()
-  expect(card.app.captureCharFrame()).toContain("Permission required")
+  expect(card.app.captureCharFrame()).toContain("⇆ select  enter confirm")
   card.app.mockInput.pressEnter()
   await card.app.waitFor(() => card.replies.length > 0)
   expect(card.replies).toEqual([{ decision: "once" }])
 })
 
-test("a session sends the edited answer, keeps the form on a 400, and lists the arguments that ran", async () => {
+test("a session sends the edited answer, keeps the card on a 400, and lists the arguments that ran", async () => {
   const session = {
     id: "ses_test",
     title: "Edited call",
@@ -364,16 +437,14 @@ test("a session sends the edited answer, keeps the form on a 400, and lists the 
   expect(setup.captureCharFrame()).toContain("tracker_close_issue [number=42, quiet=true]")
 
   setup.events.emit({ id: "evt_asked", created: 4, type: "permission.asked", data: issue })
-  await setup.waitForFrame((frame) => frame.includes("e edit"))
-  setup.mockInput.pressKey("e")
+  await setup.waitForFrame((frame) => frame.includes("enter allow once"))
+  setup.mockInput.pressKey("\t")
+  setup.mockInput.pressEnter()
   await setup.waitFor(() => setup.renderer.currentFocusedEditor?.plainText === "Broken login")
   await setup.mockInput.typeText("!")
   setup.mockInput.pressEnter()
-  await setup.waitForFrame((frame) => frame.includes("2. high ✓"))
-  setup.mockInput.pressArrow("left")
-  await setup.waitFor(() => setup.renderer.currentFocusedEditor?.plainText === "Broken login!")
-  setup.mockInput.pressKey("\t", { shift: true })
   await setup.waitForFrame((frame) => frame.includes("1 edited"))
+  setup.mockInput.pressKey("\t")
   setup.mockInput.pressEnter()
   await setup.waitForFrame((frame) => frame.includes("Form field is too long: title"))
   setup.mockInput.pressEnter()

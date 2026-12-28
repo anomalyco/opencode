@@ -2,18 +2,25 @@ import { expect, test } from "bun:test"
 import type { FormField, FormValue } from "@opencode/client"
 import {
   formCustom,
+  formCellKey,
   formDisplayValue,
+  formEditable,
   formInitialValues,
   formLabel,
+  formRowKey,
   formRows,
   formSelected,
   formSetMultiselectCustom,
+  formTableChanges,
+  formTableProblem,
+  formTableRows,
+  formTableValues,
   formTextual,
   formToggleMultiselect,
   formValidateValue,
   isFormAnswerField,
 } from "../../src/util/form"
-import type { FormAnswerField } from "../../src/util/form"
+import type { FormAnswerField, FormTableField } from "../../src/util/form"
 
 const option = {
   key: "choice",
@@ -107,4 +114,59 @@ test("updates multiselects without mutating their source", () => {
   expect(formToggleMultiselect(source, "two")).toEqual(["one", "custom", "two"])
   expect(formSetMultiselectCustom(source, "custom", "replacement")).toEqual(["one", "replacement"])
   expect(source).toEqual(["one", "custom"])
+})
+
+const table: FormTableField = {
+  key: "files",
+  type: "table",
+  required: true,
+  removable: true,
+  columns: [
+    { key: "path", type: "string", title: "Path", readOnly: true },
+    { key: "mode", type: "string", title: "Mode", required: true, minLength: 2 },
+    { key: "size", type: "integer", title: "Size" },
+  ],
+  rows: [
+    { id: "a", cells: { path: "a.ts", mode: "add", size: 0 } },
+    { id: "b", cells: { path: "b.ts", mode: "" } },
+  ],
+}
+
+test("reads a table's rows and changes back from its cells", () => {
+  const values = formTableValues([table])
+  expect(formTableRows(table, values)).toEqual(table.rows)
+  expect(formTableChanges(table, table.rows)).toEqual([])
+
+  const mode = formCellKey(table, "a", "mode")
+  const rows = formTableRows(table, { ...values, [mode]: "edit", [formRowKey(table, "b")]: false })
+  expect(rows).toEqual([{ id: "a", cells: { path: "a.ts", mode: "edit", size: 0 } }])
+  expect(formTableChanges(table, rows)).toEqual([
+    { type: "edited", key: mode, row: table.rows[0]!, column: table.columns[1]!, before: "add", after: "edit" },
+    { type: "removed", key: formRowKey(table, "b"), row: table.rows[1]! },
+  ])
+  // An emptied cell is the same as one that was empty.
+  expect(
+    formTableChanges(table, formTableRows(table, { ...values, [formCellKey(table, "b", "mode")]: undefined })),
+  ).toEqual([])
+})
+
+test("checks a table's rows and the cells that can change", () => {
+  expect(formTableProblem(table, table.rows)).toEqual({ row: table.rows[1]!, message: "Mode: Answer required" })
+  expect(formTableProblem(table, [table.rows[0]!])).toBeUndefined()
+  expect(formTableProblem(table, [])).toEqual({ message: "Keep at least one row" })
+  expect(formTableProblem({ ...table, removable: false }, [table.rows[0]!])).toEqual({
+    message: "Rows cannot be removed",
+  })
+  expect(formTableProblem({ ...table, readOnly: true }, table.rows)).toBeUndefined()
+})
+
+test("read-only values are neither editable nor checked", () => {
+  const text = { key: "name", type: "string", minLength: 3, default: "a" } satisfies FormField
+  expect([formEditable(text), formEditable({ ...text, readOnly: true })]).toEqual([true, false])
+  expect(formValidateValue({ ...text, readOnly: true }, "a")).toBeUndefined()
+  expect([
+    formEditable(table),
+    formEditable({ ...table, readOnly: true }),
+    formEditable({ ...table, removable: false, columns: [table.columns[0]!] }),
+  ]).toEqual([true, false, false])
 })

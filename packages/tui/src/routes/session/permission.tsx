@@ -8,7 +8,6 @@ import type { FormAnswer, PermissionReply, PermissionRequest } from "@opencode/c
 import { SplitBorder } from "../../ui/border"
 import { useData } from "../../context/data"
 import { filetype } from "../../util/filetype"
-import { formInitialValues } from "../../util/form"
 import { permissionAlwaysLines, permissionOptionLabel, permissionPresentation } from "../../util/permission"
 import { getScrollAcceleration } from "../../util/scroll"
 import { useConfig, useCursorStyle } from "../../config"
@@ -20,7 +19,7 @@ import { PatchDiff } from "../../component/patch-diff"
 import { useToast } from "../../ui/toast"
 import { FormView } from "./form"
 
-type PermissionStage = "permission" | "reject" | "edit"
+type PermissionStage = "permission" | "reject"
 
 function EditBody(props: { file?: string; diff?: string; patch?: string }) {
   const theme = useTheme()
@@ -136,6 +135,10 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
       input={source().input}
       toolMetadata={source().metadata}
       subagent={Boolean(session()?.parentID)}
+      // A reply removes the request from data, so one still listed is only hidden and its edits are worth restoring.
+      keepDraft={() =>
+        data.session.permission.list(props.request.sessionID)?.some((item) => item.id === props.request.id) === true
+      }
       onReply={(input) => {
         const reply = data.session.permission.reply({
           sessionID: props.request.sessionID,
@@ -144,7 +147,7 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
           message: input.message,
           ...(input.answer ? { experimental: { answer: input.answer } } : {}),
         })
-        // The edit form shows its own failures. The card has nowhere to, so they go to a toast.
+        // Only a card with fields shows a failure, and a refused answer is one to correct there. The rest go to a toast.
         return input.answer ? reply : reply.catch((error: unknown) => toast.error(error))
       }}
     />
@@ -157,6 +160,8 @@ export function PermissionCard(props: {
   toolMetadata?: unknown
   /** Whether the asking session is a subagent's, whose rejection takes a message. */
   subagent?: boolean
+  /** Asked on unmount: whether to restore the edits when the same request mounts again. */
+  keepDraft?: () => boolean
   /** A rejection is shown only for a reply with an answer. */
   onReply: (input: { decision: PermissionReply; message?: string; answer?: FormAnswer }) => Promise<void>
 }) {
@@ -169,6 +174,7 @@ export function PermissionCard(props: {
   const dimensions = useTerminalDimensions()
   const scrollAcceleration = createMemo(() => getScrollAcceleration(config))
 
+  const editableFields = createMemo(() => props.request.experimental?.edit?.fields ?? [])
   const current = createMemo(() =>
     permissionPresentation(
       {
@@ -177,19 +183,37 @@ export function PermissionCard(props: {
         metadata: props.request.metadata,
         input: props.input,
         toolMetadata: props.toolMetadata,
+        shown: editableFields().map((field) => field.key),
       },
       pathFormatter.format,
     ),
   )
-  const editableFields = createMemo(() => props.request.experimental?.edit?.fields ?? [])
-  const baseline = createMemo(() => formInitialValues(editableFields()).answers)
-  const edit = () => setStore("stage", "edit")
+  const reject = () => {
+    if (props.subagent) {
+      setStore("stage", "reject")
+      return
+    }
+    return props.onReply({ decision: "reject" })
+  }
 
-  Keymap.createLayer(() => ({
-    mode: "base",
-    enabled: store.stage === "permission" && editableFields().length > 0,
-    commands: [{ bind: "e", title: "Edit arguments", group: "Permission", run: edit }],
-  }))
+  const argumentLines = (args: { key: string; value: string }[]) => (
+    <>
+      <For each={args}>
+        {(arg) => (
+          <text fg={theme.text.base} flexShrink={0}>
+            <span style={{ fg: theme.text.muted }}>{arg.key}:</span> {arg.value}
+          </text>
+        )}
+      </For>
+      <Show when={current().argsOmitted}>
+        {(omitted) => (
+          <text fg={theme.text.muted} flexShrink={0}>
+            … {omitted()} more
+          </text>
+        )}
+      </Show>
+    </>
+  )
 
   const presentationBody = () =>
     props.request.action === "edit" ? (
@@ -239,20 +263,7 @@ export function PermissionCard(props: {
               },
             }}
           >
-            <For each={args()}>
-              {(arg) => (
-                <text fg={theme.text.base} flexShrink={0}>
-                  <span style={{ fg: theme.text.muted }}>{arg.key}:</span> {arg.value}
-                </text>
-              )}
-            </For>
-            <Show when={current().argsOmitted}>
-              {(omitted) => (
-                <text fg={theme.text.muted} flexShrink={0}>
-                  … {omitted()} more
-                </text>
-              )}
-            </Show>
+            {argumentLines(args())}
           </scrollbox>
         )}
       </Show>
@@ -285,15 +296,55 @@ export function PermissionCard(props: {
           onCancel={() => setStore("stage", "permission")}
         />
       </Match>
-      <Match when={store.stage === "edit"}>
+      <Match when={editableFields().length > 0}>
         <FormView
+          mode="card"
           id={props.request.id}
           title={current().title || props.request.action}
+          header={header()}
           fields={editableFields()}
-          submitLabel={permissionOptionLabel("once")}
-          baseline={baseline()}
+          cancelLabel={permissionOptionLabel("reject")}
+          context={
+            <Show when={current().args}>
+              {(args) => (
+                <box paddingLeft={2} flexShrink={0}>
+                  {argumentLines(args())}
+                </box>
+              )}
+            </Show>
+          }
+          semantics={{
+            id: "session.permission",
+            label: permissionSemanticLabel(props.request.action, current().title),
+          }}
+          actions={[
+            {
+              id: "once",
+              label: permissionOptionLabel("once"),
+              run: (form) => {
+                // Untouched arguments run as the tool sent them, also where the form would not accept them.
+                if (!form.edited) return props.onReply({ decision: "once" })
+                const answer = form.answer()
+                if (answer) return props.onReply({ decision: "once", answer })
+              },
+            },
+            ...(props.request.save?.length
+              ? [
+                  {
+                    id: "always",
+                    label: permissionOptionLabel("always"),
+                    // The rule is saved for later calls, so it cannot also carry this call's edits.
+                    untouched: true,
+                    detail: permissionAlwaysLines(props.request),
+                    run: () => props.onReply({ decision: "always" }),
+                  },
+                ]
+              : []),
+            { id: "reject", label: permissionOptionLabel("reject"), run: reject },
+          ]}
+          keepDraft={props.keepDraft}
           onSubmit={(answer) => props.onReply({ decision: "once", answer })}
-          onCancel={() => setStore("stage", "permission")}
+          onCancel={reject}
         />
       </Match>
       <Match when={store.stage === "permission"}>
@@ -320,16 +371,15 @@ export function PermissionCard(props: {
                 }
               : { once: permissionOptionLabel("once"), reject: permissionOptionLabel("reject") }
           }
-          hints={editableFields().length > 0 ? [{ key: "e", label: "edit", onSelect: edit }] : undefined}
           maxHeight={current().args ? dimensions().height - 10 : undefined}
           escapeKey="reject"
           fullscreen
           onSelect={(option) => {
-            if (option === "reject" && props.subagent) {
-              setStore("stage", "reject")
+            if (option === "reject") {
+              void reject()
               return
             }
-            void props.onReply({ decision: option === "always" || option === "reject" ? option : "once" })
+            void props.onReply({ decision: option === "always" ? option : "once" })
           }}
         />
       </Match>
@@ -490,8 +540,6 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
   fullscreen?: boolean
   /** Rows it may take before its body scrolls, at least the default of 15. */
   maxHeight?: number
-  /** Keys the caller binds, shown in the hint row. */
-  hints?: { key: string; label: string; onSelect?: () => void }[]
   onSelect: (option: keyof T) => void
 }) {
   const theme = useTheme()
@@ -681,13 +729,6 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
               {"⇆"} <span style={{ fg: theme.text.muted }}>select</span>
             </text>
           </Show>
-          <For each={props.hints}>
-            {(hint) => (
-              <text fg={theme.text.base} onMouseUp={() => hint.onSelect?.()}>
-                {hint.key} <span style={{ fg: theme.text.muted }}>{hint.label}</span>
-              </text>
-            )}
-          </For>
           <text fg={theme.text.base}>
             enter <span style={{ fg: theme.text.muted }}>confirm</span>
           </text>

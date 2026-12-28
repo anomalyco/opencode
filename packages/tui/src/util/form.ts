@@ -1,7 +1,22 @@
 import type { FormField, FormValue } from "@opencode/client"
 
-// Tables have no editor yet, so they are never answered here.
+// The fields with one value. A table is answered through its cells and rows, see `formTableRows`.
 export type FormAnswerField = Exclude<FormField, { type: "external" | "table" }>
+export type FormTableField = Extract<FormField, { type: "table" }>
+export type FormTableRow = FormTableField["rows"][number]
+export type FormTableColumn = FormTableField["columns"][number]
+export type FormAnswers = Readonly<Record<string, FormValue | undefined>>
+
+export type FormTableChange =
+  | { type: "removed"; key: string; row: FormTableRow }
+  | {
+      type: "edited"
+      key: string
+      row: FormTableRow
+      column: FormTableColumn
+      before: FormValue | undefined
+      after: FormValue | undefined
+    }
 
 export type FormRow = {
   value: string | boolean
@@ -32,6 +47,82 @@ export function formInitialValues(fields: ReadonlyArray<FormField>) {
       }),
     ) as Record<string, string>,
   }
+}
+
+/** Whether the user can change anything in the field. */
+export function formEditable(field: FormField) {
+  if (field.type === "external") return false
+  if (field.readOnly) return false
+  return field.type !== "table" || field.removable === true || field.columns.some((column) => !column.readOnly)
+}
+
+/** Under which key a table cell's value is kept among the answers while the form is edited. */
+export function formCellKey(field: FormTableField, rowID: string, columnKey: string) {
+  return JSON.stringify([field.key, rowID, columnKey])
+}
+
+/** Under which key the answers hold `false` for a removed row. */
+export function formRowKey(field: FormTableField, rowID: string) {
+  return JSON.stringify([field.key, rowID])
+}
+
+/** The cells of every table as answers, so one editor serves fields and cells. */
+export function formTableValues(fields: ReadonlyArray<FormField>): Record<string, FormValue | undefined> {
+  return Object.fromEntries(
+    fields.flatMap((field) =>
+      field.type === "table"
+        ? field.rows.flatMap((row) =>
+            field.columns.map((column) => [formCellKey(field, row.id, column.key), row.cells[column.key]] as const),
+          )
+        : [],
+    ),
+  )
+}
+
+/** The rows of a table as answered: the kept ones in their proposed order, with the current cells. */
+export function formTableRows(field: FormTableField, answers: FormAnswers): FormTableRow[] {
+  return field.rows
+    .filter((row) => answers[formRowKey(field, row.id)] !== false)
+    .map((row) => ({
+      id: row.id,
+      cells: Object.fromEntries(
+        field.columns.flatMap((column) => {
+          const value = answers[formCellKey(field, row.id, column.key)]
+          return value === undefined || Array.isArray(value) ? [] : [[column.key, value] as const]
+        }),
+      ),
+    }))
+}
+
+/** What the given rows change of the proposed ones. A removed row counts once, whatever its cells were. */
+export function formTableChanges(field: FormTableField, rows: ReadonlyArray<FormTableRow>): FormTableChange[] {
+  return field.rows.flatMap((row): FormTableChange[] => {
+    const current = rows.find((item) => item.id === row.id)
+    if (!current) return [{ type: "removed", key: formRowKey(field, row.id), row }]
+    return field.columns.flatMap((column) => {
+      const before = row.cells[column.key]
+      const after = current.cells[column.key]
+      if (formSameValue(before, after)) return []
+      return [{ type: "edited" as const, key: formCellKey(field, row.id, column.key), row, column, before, after }]
+    })
+  })
+}
+
+// Ignores differences the editors make on their own: selection order, line endings, and an empty text read as no answer.
+export function formSameValue(before: FormValue | undefined, after: FormValue | undefined) {
+  if (Array.isArray(before) && Array.isArray(after)) {
+    const previous = formSelections(before)
+    const next = formSelections(after)
+    return (
+      previous.length === next.length &&
+      previous.every((item) => next.includes(item)) &&
+      next.every((item) => previous.includes(item))
+    )
+  }
+  if (before === "") return after === "" || after === undefined
+  if (typeof before === "string" && typeof after === "string")
+    return before.replace(/\r\n?/g, "\n") === after.replace(/\r\n?/g, "\n")
+  return before === after
 }
 
 export function formTextual(field: FormField | undefined) {
@@ -70,7 +161,21 @@ export function formSelected(field: FormField | undefined, value: FormValue | un
   return 0
 }
 
+/** The first thing wrong with a table's rows, and the row to point at. */
+export function formTableProblem(field: FormTableField, rows: ReadonlyArray<FormTableRow>) {
+  if (!formEditable(field)) return
+  if (field.required && rows.length === 0) return { message: "Keep at least one row" }
+  if (!field.removable && rows.length < field.rows.length) return { message: "Rows cannot be removed" }
+  for (const row of rows) {
+    for (const column of field.columns) {
+      const message = formValidateValue(column, row.cells[column.key])
+      if (message) return { row, message: `${formLabel(column)}: ${message}` }
+    }
+  }
+}
+
 export function formValidateValue(field: FormAnswerField, value: FormValue | undefined): string | undefined {
+  if (field.readOnly) return
   if (value === undefined) return field.required ? "Answer required" : undefined
   if (field.required && (value === "" || (Array.isArray(value) && value.length === 0)))
     return field.type === "multiselect" ? "Select at least one option" : "Answer required"
