@@ -73,6 +73,7 @@ export const Plugin = define({
           "General-purpose agent for researching complex questions and executing multi-step tasks. Use this agent to execute multiple units of work in parallel."
         item.mode = "subagent"
         item.permissions.push({ action: "question", resource: "*", effect: "deny" })
+        item.permissions.push({ action: "propose", resource: "*", effect: "deny" })
       })
 
       editor.update(Agent.ID.make("explore"), (item) => {

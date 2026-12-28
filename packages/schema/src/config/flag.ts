@@ -21,6 +21,8 @@ export const registry = {
     "Offer a model's faster and slower service tiers (fast, flex…) as speeds of that model: one entry in the model picker with a speed selector, instead of a separate entry per tier such as gpt-5.5-fast.",
   permission_edit:
     "Let a permission prompt change a tool call's arguments before allowing it once, so the call runs with the changed arguments without another model step.",
+  propose:
+    "Offer the propose tool: a script shows the user an editable data card to review and approve, then continues with the approved values.",
   full_codemode: "Enable the full Code Mode work in progress.",
   codemode_repl:
     "Keep Code Mode top-level declarations alive across execute calls within a session, persisted to SQLite with lazy unloading of cold bindings. Requires full_codemode.",

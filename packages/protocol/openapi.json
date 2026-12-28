@@ -21657,6 +21657,9 @@
               "permission_edit": {
                 "type": "boolean"
               },
+              "propose": {
+                "type": "boolean"
+              },
               "full_codemode": {
                 "type": "boolean"
               },

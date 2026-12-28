@@ -3125,6 +3125,7 @@ export type ConfigEntry =
           model_promotions?: boolean
           model_speeds?: boolean
           permission_edit?: boolean
+          propose?: boolean
           full_codemode?: boolean
           codemode_repl?: boolean
           codemode_agents?: boolean
