@@ -111,10 +111,6 @@ pub struct Usage {
 #[derive(Debug, Clone, Default)]
 pub struct TurnState {
     pub started: bool,
-    /// Inbox ids of enqueued synthetic subagent reports still pending delivery on this session.
-    pub reports: HashSet<String>,
-    /// The running fold was started by a report's delivery, not the turn's own prompt or command.
-    pub report_turn: bool,
     /// By session and tool call ID, in the order the tools started.
     pub tools: IndexMap<(SessionID, String), Tool>,
     pub retries: HashMap<String, Retry>,
@@ -123,9 +119,14 @@ pub struct TurnState {
     pub open_children: HashSet<String>,
     /// Background shells that will wake their session, by session, with the inbox ID of each notice once queued.
     pub shells: HashMap<String, HashMap<String, Option<String>>>,
-    /// Delegation tool calls still in progress, by child session: a `subagent` tool call completes
-    /// when the child settles, not when the delegation returns (`child_ended` completes them).
-    pub subagent_tools: HashMap<String, Vec<String>>,
+    /// Delegation tool calls still in progress, by call ID: the session the call belongs to (its completion
+    /// is routed there) and the child it waits on. A `subagent` call completes when the child settles, not
+    /// when the delegation returns (`child_ended` completes them).
+    pub subagent_tools: HashMap<String, HeldDelegation>,
+    /// Each known child's last terminal status, cleared when the child starts again.
+    pub child_outcomes: HashMap<String, ChildOutcome>,
+    /// The prompt this state belongs to; an outcome from an earlier prompt does not end a new delegation.
+    pub generation: u64,
     pub asks: HashSet<String>,
     /// Text and reasoning streamed so far per part, so the authoritative `.ended` snapshot only adds what deltas missed.
     pub streamed: IndexMap<(PartKind, String, i64), String>,
@@ -133,6 +134,24 @@ pub struct TurnState {
     pub usage: Option<Usage>,
     pub step_error: Option<SessionStructuredError>,
     pub execution_error: Option<SessionStructuredError>,
+}
+
+/// A delegation tool call held open until its child settles.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldDelegation {
+    /// The session the tool call belongs to; the completion is routed there.
+    pub session: String,
+    /// The child the call waits on.
+    pub child: String,
+}
+
+/// A known child's last terminal status and the prompt generation that recorded it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChildOutcome {
+    pub status: String,
+    /// The prompt that recorded the outcome; a delegation in a later prompt holds for a restart instead of
+    /// completing at once.
+    pub generation: u64,
 }
 
 /// A scheduled retry, as `_meta["opencode/retry"]` shows it.
@@ -288,26 +307,39 @@ pub fn fold<'a>(state: &mut TurnState, incoming: &'a Event, ctx: &'a TurnContext
     match event {
         V2Event::SessionInboxEnqueued(enqueued) => {
             shell_noticed(state, &enqueued.data);
-            report_noticed(state, &enqueued.data, ctx);
             return Folded::default();
         }
         V2Event::SessionInboxDelivered(SessionInboxDelivered { data, .. })
         | V2Event::SessionInboxCancelled(SessionInboxCancelled { data, .. }) => {
             let inbox = data.inbox_id.as_str();
+            let cancelled = matches!(event, V2Event::SessionInboxCancelled(_));
+            // A cancelled shell notice never wakes its session: re-settle the ancestors waiting on it.
+            let owners: Vec<String> = if cancelled {
+                state
+                    .shells
+                    .iter()
+                    .filter(|(_, shells)| shells.values().any(|notice| notice.as_deref() == Some(inbox)))
+                    .map(|(session, _)| session.clone())
+                    .collect()
+            } else {
+                Vec::new()
+            };
             for shells in state.shells.values_mut() {
                 shells.retain(|_, notice| notice.as_deref() != Some(inbox));
             }
             state.shells.retain(|_, shells| !shells.is_empty());
-            let report = state.reports.remove(inbox);
             if session_id == ctx.session_id
-                && matches!(event, V2Event::SessionInboxDelivered(_))
+                && !cancelled
                 && !state.started
                 && ctx.start.as_ref().is_none_or(|start| inbox == start.id)
             {
                 state.started = true;
-                state.report_turn = report;
             }
-            return Folded::default();
+            let mut outputs = Vec::new();
+            for owner in owners {
+                outputs.extend(re_evaluate(state, ctx, &owner));
+            }
+            return Folded::new(outputs);
         }
         _ => {}
     }
@@ -332,20 +364,6 @@ fn shell_noticed(state: &mut TurnState, data: &SessionInboxEnqueuedData) {
     let text = |key| item.payload.metadata.as_ref()?.get(key)?.as_str();
     let (Some(shell), Some(_)) = (text("shellID"), text("jobID")) else { return };
     state.shells.entry(data.session_id.0.clone()).or_default().insert(shell.to_owned(), Some(data.inbox_id.0.clone()));
-}
-
-/// A subagent's completion report wakes the parent as a synthetic item. Its delivery may stream the report's
-/// turn, but it must never resolve a command turn, which carries no inbox id of its own to match.
-fn report_noticed(state: &mut TurnState, data: &SessionInboxEnqueuedData, ctx: &TurnContext) {
-    if data.session_id.as_str() != ctx.session_id {
-        return;
-    }
-    let SessionInboxItem::Synthetic(item) = &data.item else { return };
-    let source = || item.payload.metadata.as_ref()?.get("source")?.as_str();
-    if source() != Some("subagent") {
-        return;
-    }
-    state.reports.insert(data.inbox_id.0.clone());
 }
 
 /// `projectChild`: without the child capability, only the prompt turn that started a child shows its work.
@@ -495,13 +513,18 @@ fn child_event<'a>(
     match &incoming.event {
         V2Event::SessionExecutionStarted(_) => {
             state.open_children.insert(child.id.clone());
+            // A restarted child's earlier outcome is stale.
+            state.child_outcomes.remove(&child.id);
             Folded::new(child_status(ctx, child, child::Event::Status("running", None)))
         }
         V2Event::SessionExecutionSucceeded(_) => {
             child_ended(state, ctx, child, child::Event::Status("completed", None))
         }
         V2Event::SessionExecutionInterrupted(_) => {
-            child_ended(state, ctx, child, child::Event::Status("interrupted", None))
+            let mut folded = child_ended(state, ctx, child, child::Event::Status("interrupted", None));
+            // An interrupted child sends no report, so the ancestors waiting on it get no further event.
+            folded.outputs.extend(re_evaluate(state, ctx, &child.id));
+            folded
         }
         V2Event::SessionExecutionFailed(_) => {
             child_ended(state, ctx, child, child::Event::Status("failed", Some(forwarded(incoming))))
@@ -642,16 +665,39 @@ fn session_event<'a>(
             // A subagent delegation returns while the child is still running: keep the tool call in
             // progress so the client's card spins until the child settles (`child_ended` completes it).
             if let Some(link) = tracked.and_then(|tool| subagent_link(ctx, &tool.name, metadata)) {
-                state.subagent_tools.entry(link.session_id.clone()).or_default().push(data.id.clone());
-                let tool = tracked.map_or_else(|| new_tool("tool"), |tool| tool.clone());
-                let mut update = Update::from(Kind::ToolCallUpdate(tools::running_tool_update(
-                    Cow::Borrowed(data.id.as_str()),
-                    &tool.name,
-                    &tool.input,
-                    cwd,
-                )));
-                update.meta.subagent_session_info = Some(link);
-                return Folded::new(route(ctx, child, update));
+                let known = state.children.contains_key(&link.session_id);
+                // Hold only for a known child that has not already ended for good: an unknown child
+                // (resumed after a restart) gets no further events here, and one that ended during this
+                // prompt will not end again, so both complete at once. A child that ended in an earlier
+                // prompt may be resumed and start after this success, so it is held.
+                let ended = if known {
+                    state
+                        .child_outcomes
+                        .get(&link.session_id)
+                        .filter(|outcome| outcome.generation == state.generation && !deferred(state, &link.session_id))
+                        .map(|outcome| outcome.status.clone())
+                } else {
+                    None
+                };
+                if known && ended.is_none() {
+                    state.subagent_tools.insert(
+                        data.id.clone(),
+                        HeldDelegation { session: data.session_id.0.clone(), child: link.session_id.clone() },
+                    );
+                    let tool = tracked.map_or_else(|| new_tool("tool"), |tool| tool.clone());
+                    let mut update = Update::from(Kind::ToolCallUpdate(tools::running_tool_update(
+                        Cow::Borrowed(data.id.as_str()),
+                        &tool.name,
+                        &tool.input,
+                        cwd,
+                    )));
+                    update.meta.subagent_session_info = Some(link);
+                    return Folded::new(route(ctx, child, update));
+                }
+                if let Some(status) = ended {
+                    let held = HeldDelegation { session: data.session_id.0.clone(), child: link.session_id.clone() };
+                    return Folded::new(vec![complete_delegation(state, ctx, &data.id, &held, &status)]);
+                }
             }
             let tool = state
                 .tools
@@ -667,7 +713,7 @@ fn session_event<'a>(
             }
             let parts: Vec<Part> = data.content.iter().map(Part::of).collect();
             let id = Cow::Borrowed(data.id.as_str());
-            let update = Update::from(Kind::ToolCallUpdate(tools::completed_tool_update(
+            let mut update = Update::from(Kind::ToolCallUpdate(tools::completed_tool_update(
                 id,
                 &tool.name,
                 &tool.input,
@@ -675,6 +721,9 @@ fn session_event<'a>(
                 metadata.map(Cow::Borrowed),
                 cwd,
             )));
+            // A delegation to a child this connection does not know completes here instead of being held,
+            // and the card still reads its link from the completed update.
+            update.meta.subagent_session_info = subagent_link(ctx, &tool.name, metadata);
             let source = DiffSource { tool_name: tool.name, input: tool.input, metadata: metadata.cloned() };
             let outputs = route(ctx, child, update);
             return Folded::new(outputs.into_iter().map(|output| with_diff(output, &source)).collect());
@@ -874,68 +923,109 @@ fn child_ended<'a>(
         child::Event::Status(status, _) => Some(*status),
         _ => None,
     };
-    let mut outputs: Vec<Output<'a>> = child_status(ctx, child, status).into_iter().collect();
     if let Some(status) = settled {
-        outputs.extend(settle_subagent_tools(state, ctx, &child.id, status));
+        state
+            .child_outcomes
+            .insert(child.id.clone(), ChildOutcome { status: status.to_owned(), generation: state.generation });
+    }
+    let mut outputs: Vec<Output<'a>> = child_status(ctx, child, status).into_iter().collect();
+    if settled.is_some() {
+        outputs.extend(settle_subagent_tools(state, ctx, &child.id));
     }
     Folded::new(outputs)
+}
+
+/// Whether a child still has open background work of its own: it only sleeps between rounds, so the calls
+/// waiting on it keep spinning until the last wake source closes.
+fn deferred(state: &TurnState, child_id: &str) -> bool {
+    state.open_children.iter().any(|id| state.children.get(id).is_some_and(|child| child.parent_id == child_id))
+        || state.shells.get(child_id).is_some_and(|shells| !shells.is_empty())
 }
 
 /// Complete the delegation tool calls a settling child leaves behind: the card stops spinning when
 /// the child's work ends, succeeded or not. A child that still has open background work of its own
 /// (a grandchild or a shell) only sleeps between rounds, so the card keeps spinning until the last
 /// wake source closes and the child settles with nothing left to wake it.
-fn settle_subagent_tools(
-    state: &mut TurnState,
-    ctx: &TurnContext,
-    child_id: &str,
-    status: &str,
-) -> Vec<Output<'static>> {
-    let deferred =
-        state.open_children.iter().any(|id| state.children.get(id).is_some_and(|child| child.parent_id == child_id))
-            || state.shells.get(child_id).is_some_and(|shells| !shells.is_empty());
-    if deferred {
+fn settle_subagent_tools(state: &mut TurnState, ctx: &TurnContext, child_id: &str) -> Vec<Output<'static>> {
+    if deferred(state, child_id) {
         return Vec::new();
     }
-    let Some(ids) = state.subagent_tools.remove(child_id) else { return Vec::new() };
+    let Some(outcome) = state.child_outcomes.get(child_id) else {
+        return Vec::new();
+    };
+    let status = outcome.status.clone();
+    let ids: Vec<String> =
+        state.subagent_tools.iter().filter(|(_, held)| held.child == child_id).map(|(id, _)| id.clone()).collect();
+    ids.into_iter()
+        .filter_map(|id| {
+            let held = state.subagent_tools.remove(&id)?;
+            Some(complete_delegation(state, ctx, &id, &held, &status))
+        })
+        .collect()
+}
+
+/// Re-settle the sessions waiting on one whose wake source closed without waking it: an interrupted child
+/// sends no report and a cancelled shell notice never wakes its session, so the idle ancestors above get no
+/// further event. Each ancestor that already ended and has nothing left open completes the calls waiting on
+/// it with its own last outcome; one still running or still waiting on other work is left to its own events.
+fn re_evaluate(state: &mut TurnState, ctx: &TurnContext, session_id: &str) -> Vec<Output<'static>> {
+    let mut outputs = Vec::new();
+    let mut current = session_id.to_owned();
+    while current != ctx.session_id {
+        let Some(child) = state.children.get(&current).cloned() else {
+            break;
+        };
+        let settled = state.child_outcomes.contains_key(&current) && !deferred(state, &current);
+        if settled {
+            outputs.extend(settle_subagent_tools(state, ctx, &current));
+        }
+        if !settled {
+            break;
+        }
+        current = child.parent_id.clone();
+    }
+    outputs
+}
+
+/// The completion update for one held delegation call, routed to the session the call belongs to.
+fn complete_delegation(
+    state: &mut TurnState,
+    ctx: &TurnContext,
+    id: &str,
+    held: &HeldDelegation,
+    status: &str,
+) -> Output<'static> {
+    let tool = state.tools.shift_remove(&ToolRef(&held.session, id)).unwrap_or_else(|| new_tool("subagent"));
     let failed = status != "completed";
     let error = match status {
         "interrupted" => "Cancelled",
         "failed" => "Subagent failed",
         _ => "",
     };
-    let link = ctx.subagents.then(|| SubagentSessionInfo { session_id: child_id.to_owned(), message_start_index: 0 });
-    ids.into_iter()
-        .map(|id| {
-            let tool = state
-                .tools
-                .shift_remove(&ToolRef(ctx.session_id.as_str(), &id))
-                .unwrap_or_else(|| new_tool("subagent"));
-            let update = if failed {
-                tools::error_tool_update(
-                    Cow::Owned(id),
-                    &tool.name,
-                    &tool.input,
-                    &[],
-                    Some(Cow::Owned(tool.metadata)),
-                    error,
-                    &ctx.cwd,
-                )
-            } else {
-                tools::completed_tool_update(
-                    Cow::Owned(id),
-                    &tool.name,
-                    &tool.input,
-                    &[],
-                    Some(Cow::Owned(tool.metadata)),
-                    &ctx.cwd,
-                )
-            };
-            let mut update = Update::from(Kind::ToolCallUpdate(update));
-            update.meta.subagent_session_info = link.clone();
-            Output::SessionUpdate { update, diff: None }
-        })
-        .collect()
+    let link = ctx.subagents.then(|| SubagentSessionInfo { session_id: held.child.clone(), message_start_index: 0 });
+    let update = if failed {
+        tools::error_tool_update(
+            Cow::Owned(id.to_owned()),
+            &tool.name,
+            &tool.input,
+            &[],
+            Some(Cow::Owned(tool.metadata)),
+            error,
+            &ctx.cwd,
+        )
+    } else {
+        tools::completed_tool_update(
+            Cow::Owned(id.to_owned()),
+            &tool.name,
+            &tool.input,
+            &[],
+            Some(Cow::Owned(tool.metadata)),
+            &ctx.cwd,
+        )
+    };
+    let mut update = Update::from(Kind::ToolCallUpdate(update));
+    update.meta.subagent_session_info = link;
+    Output::SessionUpdateTo { session: held.session.clone(), update, diff: None }
 }
 
 fn record_step(state: &mut TurnState, tokens: &TokenUsageInfo) {

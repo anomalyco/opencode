@@ -4,8 +4,9 @@ use serde_json::{Value, json};
 
 use crate::wire::{
     Reply, Server, Wire, WireOptions, assert_matches, background_shell, background_subagent, child_created, delivered,
-    durable_event, ephemeral_event, events, lock, permission_asked, reasoning_delta, shell_notice, start_session,
-    step_ended, succeeded, text_delta, tokens, tool_called, tool_progress, tool_started, tool_succeeded, turn,
+    durable_event, ephemeral_event, events, interrupted, lock, permission_asked, reasoning_delta, shell_notice,
+    start_session, step_ended, succeeded, text_delta, tokens, tool_called, tool_progress, tool_started, tool_succeeded,
+    turn,
 };
 
 fn child_work() -> WireOptions {
@@ -133,6 +134,15 @@ async fn sends_nested_and_background_child_work_through_the_extension() {
 /// The `subagent_update` notifications the client received, each with the session it was announced on.
 fn subagent_updates(acp: &Wire) -> Vec<Value> {
     acp.turn_updates().into_iter().filter(|item| item["update"]["sessionUpdate"] == "subagent_update").collect()
+}
+
+/// The statuses of one tool call's updates on one session, in the order they arrived.
+fn call_statuses(acp: &Wire, session: &str, call: &str) -> Vec<String> {
+    acp.turn_updates()
+        .into_iter()
+        .filter(|item| item["sessionId"] == session && item["update"]["toolCallId"] == call)
+        .map(|item| item["update"]["status"].as_str().unwrap_or_default().to_owned())
+        .collect()
 }
 
 /// The child lifecycle of `child_work` as `subagent_update` notifications: every child announced on its immediate
@@ -321,6 +331,294 @@ async fn a_delegation_spins_through_the_rounds_a_wake_source_keeps_open() {
     ]);
     acp.until("child idle for good", || (idles() == 2).then_some(())).await;
     assert_eq!(statuses().last(), Some(&"completed".to_owned()));
+}
+
+// A delegation held over from the previous prompt still completes when the child settles during this one:
+// the next prompt inherits the held calls, not just the children.
+#[tokio::test]
+async fn a_child_settling_during_the_next_prompt_completes_the_delegation() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                let session = call.session_id.as_str();
+                if call.count > 1 {
+                    return turn(session, &call.id, vec![succeeded("ses_bg")]);
+                }
+                let mut events = vec![child_created("ses_bg", session, "Research")];
+                events.extend(background_subagent(session, "ses_bg"));
+                turn(session, &call.id, events)
+            })),
+            ..WireOptions::default()
+        },
+        json!({ "subagents": {} }),
+    )
+    .await;
+    acp.prompt(&acp.session_id, "hello").await.unwrap();
+    acp.prompt(&acp.session_id, "again").await.unwrap();
+    acp.until("delegation completed", || {
+        (call_statuses(&acp, &acp.session_id, "call_ses_bg").last().is_some_and(|status| status == "completed"))
+            .then_some(())
+    })
+    .await;
+}
+
+// A nested delegation completes on the session that made the call, not the root: the held call records its
+// owning session, so the child's card stops spinning on ses_bg while the root sees nothing of it.
+#[tokio::test]
+async fn a_nested_delegation_completes_on_the_session_that_made_the_call() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                let session = call.session_id.as_str();
+                let mut events = vec![child_created("ses_bg", session, "Research")];
+                events.extend(background_subagent(session, "ses_bg"));
+                events.push(child_created("ses_deep", "ses_bg", "Deeper"));
+                events.extend(background_subagent("ses_bg", "ses_deep"));
+                events.push(succeeded("ses_deep"));
+                turn(session, &call.id, events)
+            })),
+            ..WireOptions::default()
+        },
+        json!({ "subagents": {} }),
+    )
+    .await;
+    acp.prompt(&acp.session_id, "hello").await.unwrap();
+    acp.until("nested delegation completed", || {
+        (call_statuses(&acp, "ses_bg", "call_ses_deep").last().is_some_and(|status| status == "completed"))
+            .then_some(())
+    })
+    .await;
+    assert!(call_statuses(&acp, &acp.session_id, "call_ses_deep").is_empty());
+}
+
+// A delegation to a child this connection does not know (resumed after a restart, so its events never reach
+// this fold) completes at once instead of spinning forever.
+#[tokio::test]
+async fn a_delegation_to_a_child_unknown_to_this_connection_completes_at_once() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                let session = call.session_id.as_str();
+                let mut events = background_subagent(session, "ses_old");
+                events.push(durable_event("session.execution.started", json!({ "sessionID": "ses_old" })));
+                events.push(succeeded("ses_old"));
+                turn(session, &call.id, events)
+            })),
+            ..WireOptions::default()
+        },
+        json!({ "subagents": {} }),
+    )
+    .await;
+    acp.prompt(&acp.session_id, "hello").await.unwrap();
+    acp.until("delegation completed", || {
+        (call_statuses(&acp, &acp.session_id, "call_ses_old").last().is_some_and(|status| status == "completed"))
+            .then_some(())
+    })
+    .await;
+}
+
+// A child that already ended for good when the delegation returns completes the call at once, with the
+// child's own outcome, instead of waiting for an end that already happened.
+#[tokio::test]
+async fn a_delegation_to_a_child_that_already_ended_completes_at_once() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                let session = call.session_id.as_str();
+                let mut events = vec![child_created("ses_bg", session, "Research"), succeeded("ses_bg")];
+                events.extend(background_subagent(session, "ses_bg"));
+                turn(session, &call.id, events)
+            })),
+            ..WireOptions::default()
+        },
+        json!({ "subagents": {} }),
+    )
+    .await;
+    acp.prompt(&acp.session_id, "hello").await.unwrap();
+    acp.until("delegation completed", || {
+        (call_statuses(&acp, &acp.session_id, "call_ses_bg").last().is_some_and(|status| status == "completed"))
+            .then_some(())
+    })
+    .await;
+}
+
+// A child that ended in an earlier prompt may be resumed, so a new delegation to it is held for that
+// resume instead of completing at once with the outcome the earlier prompt recorded.
+#[tokio::test]
+async fn a_delegation_to_a_child_that_ended_in_an_earlier_prompt_is_held_for_a_resume() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                let session = call.session_id.as_str();
+                if call.count > 1 {
+                    return turn(session, &call.id, background_subagent(session, "ses_bg"));
+                }
+                turn(
+                    session,
+                    &call.id,
+                    vec![
+                        child_created("ses_bg", session, "Research"),
+                        durable_event("session.execution.started", json!({ "sessionID": "ses_bg" })),
+                        succeeded("ses_bg"),
+                    ],
+                )
+            })),
+            ..WireOptions::default()
+        },
+        json!({ "subagents": {} }),
+    )
+    .await;
+    acp.prompt(&acp.session_id, "hello").await.unwrap();
+    acp.prompt(&acp.session_id, "again").await.unwrap();
+    assert_eq!(call_statuses(&acp, &acp.session_id, "call_ses_bg").last().map(String::as_str), Some("in_progress"));
+    acp.server
+        .send(&[durable_event("session.execution.started", json!({ "sessionID": "ses_bg" })), succeeded("ses_bg")]);
+    acp.until("delegation completed", || {
+        (call_statuses(&acp, &acp.session_id, "call_ses_bg").last().is_some_and(|status| status == "completed"))
+            .then_some(())
+    })
+    .await;
+}
+
+// A delegation whose tool success arrives while the child sleeps on open background work of its own is
+// held: the outcome it recorded is deferred, so completing at once would read done while the child can
+// still be woken.
+#[tokio::test]
+async fn a_delegation_returning_while_the_child_sleeps_on_open_work_is_held() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                let session = call.session_id.as_str();
+                let mut events = vec![
+                    child_created("ses_bg", session, "Research"),
+                    durable_event("session.execution.started", json!({ "sessionID": "ses_bg" })),
+                    child_created("ses_deep", "ses_bg", "Deeper"),
+                    durable_event("session.execution.started", json!({ "sessionID": "ses_deep" })),
+                    succeeded("ses_bg"),
+                ];
+                events.extend(background_subagent(session, "ses_bg"));
+                turn(session, &call.id, events)
+            })),
+            ..WireOptions::default()
+        },
+        json!({ "subagents": {} }),
+    )
+    .await;
+    acp.prompt(&acp.session_id, "hello").await.unwrap();
+    assert_eq!(call_statuses(&acp, &acp.session_id, "call_ses_bg").last().map(String::as_str), Some("in_progress"));
+    acp.server.send(&[
+        durable_event("session.execution.started", json!({ "sessionID": "ses_bg" })),
+        succeeded("ses_deep"),
+        succeeded("ses_bg"),
+    ]);
+    acp.until("delegation completed", || {
+        (call_statuses(&acp, &acp.session_id, "call_ses_bg").last().is_some_and(|status| status == "completed"))
+            .then_some(())
+    })
+    .await;
+}
+
+// An interrupted grandchild sends no report, so the ancestors waiting on it get no further event: the walk
+// up from the interruption completes their held calls with each ancestor's own last outcome.
+#[tokio::test]
+async fn an_interrupted_grandchild_settles_the_ancestors_waiting_on_it() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                let session = call.session_id.as_str();
+                let mut events = vec![child_created("ses_bg", session, "Research")];
+                events.extend(background_subagent(session, "ses_bg"));
+                events.push(child_created("ses_deep", "ses_bg", "Deeper"));
+                events.push(interrupted("ses_bg"));
+                events.push(interrupted("ses_deep"));
+                turn(session, &call.id, events)
+            })),
+            ..WireOptions::default()
+        },
+        json!({ "subagents": {} }),
+    )
+    .await;
+    acp.prompt(&acp.session_id, "hello").await.unwrap();
+    acp.until("delegation failed", || {
+        (call_statuses(&acp, &acp.session_id, "call_ses_bg").last().is_some_and(|status| status == "failed"))
+            .then_some(())
+    })
+    .await;
+}
+
+// A child that succeeded first keeps its own outcome when its grandchild is interrupted afterwards: the
+// card completes as completed, not failed.
+#[tokio::test]
+async fn a_succeeded_child_whose_grandchild_is_interrupted_completes_with_its_own_outcome() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                let session = call.session_id.as_str();
+                let mut events = vec![
+                    child_created("ses_bg", session, "Research"),
+                    durable_event("session.execution.started", json!({ "sessionID": "ses_bg" })),
+                ];
+                events.extend(background_subagent(session, "ses_bg"));
+                events.push(child_created("ses_deep", "ses_bg", "Deeper"));
+                events.push(durable_event("session.execution.started", json!({ "sessionID": "ses_deep" })));
+                events.push(succeeded("ses_bg"));
+                events.push(interrupted("ses_deep"));
+                turn(session, &call.id, events)
+            })),
+            ..WireOptions::default()
+        },
+        json!({ "subagents": {} }),
+    )
+    .await;
+    acp.prompt(&acp.session_id, "hello").await.unwrap();
+    acp.until("delegation completed", || {
+        (call_statuses(&acp, &acp.session_id, "call_ses_bg").last().is_some_and(|status| status == "completed"))
+            .then_some(())
+    })
+    .await;
+}
+
+// A cancelled shell notice never wakes its session, so the ancestors waiting on that shell are re-evaluated
+// instead of spinning until the next prompt.
+#[tokio::test]
+async fn a_cancelled_shell_notice_settles_the_ancestors_waiting_on_it() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                let session = call.session_id.as_str();
+                let mut events = vec![
+                    child_created("ses_bg", session, "Research"),
+                    durable_event("session.execution.started", json!({ "sessionID": "ses_bg" })),
+                ];
+                events.extend(background_subagent(session, "ses_bg"));
+                events.extend(background_shell("ses_bg", "sh_bg"));
+                events.push(shell_notice("ses_bg", "inbox_sh", "sh_bg", true));
+                events.push(succeeded("ses_bg"));
+                turn(session, &call.id, events)
+            })),
+            ..WireOptions::default()
+        },
+        json!({ "subagents": {} }),
+    )
+    .await;
+    acp.prompt(&acp.session_id, "hello").await.unwrap();
+
+    let idles = || {
+        subagent_updates(&acp)
+            .into_iter()
+            .filter(|item| item["update"]["sessionId"] == "ses_bg" && item["update"]["state"]["state"] == "idle")
+            .count()
+    };
+    acp.until("child idle", || (idles() == 1).then_some(())).await;
+    assert_eq!(call_statuses(&acp, &acp.session_id, "call_ses_bg").last().map(String::as_str), Some("in_progress"));
+
+    acp.server
+        .send(&[durable_event("session.inbox.cancelled", json!({ "sessionID": "ses_bg", "inboxID": "inbox_sh" }))]);
+    acp.until("delegation completed", || {
+        (call_statuses(&acp, &acp.session_id, "call_ses_bg").last().is_some_and(|status| status == "completed"))
+            .then_some(())
+    })
+    .await;
 }
 
 // #67598: a client advertising the standard `subagents` capability sees each child session as `subagent_update`

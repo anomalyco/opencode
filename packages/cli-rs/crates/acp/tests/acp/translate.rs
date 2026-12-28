@@ -3,8 +3,8 @@ use serde_json::{Value, json};
 
 use crate::wire::{
     assert_matches, background_shell, child_created, delivered, durable_event, failed, file_diff, interrupted,
-    reasoning_delta, shell_notice, step_ended, subagent_report, succeeded, text_delta, tool_called, tool_failed,
-    tool_progress, tool_started, tool_succeeded, usage,
+    reasoning_delta, shell_notice, step_ended, succeeded, text_delta, tool_called, tool_failed, tool_progress,
+    tool_started, tool_succeeded, usage,
 };
 
 const ROOT: &str = "ses_root";
@@ -24,18 +24,6 @@ fn live(events: Vec<Value>) -> Vec<Value> {
     let mut all = vec![delivered(ROOT, "msg_input")];
     all.extend(events);
     all
-}
-
-/// A command turn: no inbox id of its own, so any delivery may start its fold.
-fn command_ctx() -> TurnContext {
-    TurnContext {
-        session_id: ROOT.to_owned(),
-        cwd: "/workspace".to_owned(),
-        start: None,
-        child_updates: false,
-        subagents: false,
-        compaction: false,
-    }
 }
 
 struct Run {
@@ -956,26 +944,6 @@ fn reports_child_lifecycle_as_standard_subagent_updates() {
         &json!(both_run.children),
         &json!([{ "childSessionId": "ses_child", "depth": 1, "type": "status", "status": "created" }]),
     );
-}
-
-/// A command turn records what started its fold: a report's delivery streams the report's parent turn but is
-/// reset before resolving (`consume`), a prompt delivery is the turn's own. Without the terminal event, which
-/// resets `started` itself for the next fold (`terminal`), so the flags here are the delivery gate's record.
-#[test]
-fn a_command_turn_records_whether_a_report_delivery_started_its_fold() {
-    let events = [
-        subagent_report(ROOT, "msg_report", "ses_child"),
-        delivered(ROOT, "msg_report"),
-        text_delta(ROOT, "msg_report_reply", "found", 0),
-    ];
-    let report = run(&events, &command_ctx());
-    assert!(report.state.started);
-    assert!(report.state.report_turn);
-    assert_eq!(report.updates.len(), 1);
-
-    let prompt = run(&[delivered(ROOT, "msg_input"), text_delta(ROOT, "msg_reply", "hi", 0)], &command_ctx());
-    assert!(prompt.state.started);
-    assert!(!prompt.state.report_turn);
 }
 
 /// A child's completed tool call is delivered only to the child session in the standard `subagents` path, and it

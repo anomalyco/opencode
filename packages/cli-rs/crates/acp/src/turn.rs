@@ -374,11 +374,7 @@ impl Turns {
                     return Prompt { turn: next, background: Arc::new(Mutex::new(Some(turn))) };
                 }
             }
-            let inherited = lock(&previous.state);
-            state = inherit(&inherited);
-            // `inherit` predates reports; carry them like the other background work.
-            state.reports = inherited.reports.clone();
-            state.subagent_tools = inherited.subagent_tools.clone();
+            state = inherit(&lock(&previous.state));
         }
         let scope = self.scope.child_token();
         let id = self.serial.fetch_add(1, Ordering::Relaxed);
@@ -999,6 +995,9 @@ fn inherit(state: &TurnState) -> TurnState {
         asks: state.asks.clone(),
         streamed: state.streamed.clone(),
         tools: state.tools.clone(),
+        subagent_tools: state.subagent_tools.clone(),
+        child_outcomes: state.child_outcomes.clone(),
+        generation: state.generation + 1,
         ..TurnState::default()
     }
 }
@@ -1006,7 +1005,7 @@ fn inherit(state: &TurnState) -> TurnState {
 fn background_turn(turn: &Turn) -> Turn {
     Turn {
         ctx: Arc::new(TurnContext { start: None, ..(*turn.ctx).clone() }),
-        state: Arc::new(Mutex::new(TurnState { started: false, report_turn: false, ..lock(&turn.state).clone() })),
+        state: Arc::new(Mutex::new(TurnState { started: false, ..lock(&turn.state).clone() })),
         subscription: turn.subscription.clone(),
         cancelled: CancellationToken::new(),
     }

@@ -13,6 +13,21 @@ reason (`crates/acp/src/translate.rs`). The `subagent` tool call additionally ca
 it. The extension keeps serving clients that opted in through `_meta`, and the projection is unchanged for everyone
 else; a client advertising both capabilities receives both forms.
 
+**Hold.** The delegation tool call stays in progress — the card spins — until the child settles, not when the
+delegation returns (`crates/acp/src/translate.rs`). A child with open background work of its own (a grandchild or
+a shell) only sleeps between rounds, so the card keeps spinning until the last wake source closes. Each held call
+records the session it belongs to, and the completion is routed there, so a nested delegation completes on its own
+session rather than the root. A child this connection does not know (resumed after a restart, so its events never
+reach the fold) and one that already ended for good during this prompt complete the call at once; a child that
+ended in an earlier prompt is held, because it may be resumed and start only after the tool success. An
+interrupted child sends no report and a cancelled shell notice never wakes its session, so the waiting ancestors
+are re-evaluated from that point up and complete their held calls with each ancestor's own last outcome; a
+succeeded grandchild's report wakes the child instead, so normal success cascades on its own.
+
+**Limits.** The re-evaluation triggers on an interrupted execution and a cancelled shell notice only: a failed
+grandchild is left to the server's report, and a cancelled subagent report cannot be told apart from a cancelled
+user item (the event carries no item metadata), so both can leave a card spinning until the next prompt.
+
 **Reason.** Generic ACP v1 clients understand neither OpenCode extension, so background subagent work is invisible to
 them once the parent's turn ends (#67598). The RFD's capability-gated updates are the standard way to announce child
 sessions, and the Rust adapter implements them ahead of the TypeScript client, whose clients opt in through `_meta`
