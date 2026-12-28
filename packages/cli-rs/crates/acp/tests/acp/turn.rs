@@ -3,9 +3,10 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use crate::wire::{
-    Reply, Server, Wire, WireOptions, assert_matches, background_shell, child_created, delivered, durable_event,
-    ephemeral_event, events, lock, permission_asked, reasoning_delta, shell_notice, start_session, step_ended,
-    succeeded, text_delta, tokens, tool_called, tool_started, tool_succeeded, turn,
+    Reply, Server, Wire, WireOptions, assert_matches, background_shell, child_created, command_events, delivered,
+    durable_event, enqueued_event, ephemeral_event, events, lock, permission_asked, reasoning_delta, shell_notice,
+    start_session, step_ended, succeeded, text_delta, tokens, tool_called, tool_started, tool_succeeded, turn,
+    user_item,
 };
 
 fn child_work() -> WireOptions {
@@ -433,18 +434,43 @@ async fn streams_wakes_slash_commands_and_hands_off_across_prompts() {
         v.extend(turn(s, id, vec![text_delta(s, id, t, 0)]));
         v
     };
-    let acp = wire(f).await;
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(move |c| f(&c.session_id, &c.id, &c.text))),
+            on_command: Some(command_events(|call| {
+                // The server enqueues the expanded prompt as a user item at command time; its delivery queues
+                // behind any run still active on the session.
+                let session = call.session_id.as_str();
+                vec![enqueued_event(session, "msg_command_expanded", user_item(""))]
+            })),
+            ..WireOptions::default()
+        },
+        json!({}),
+    )
+    .await;
     let s = &acp.session_id;
     assert_eq!(acp.prompt(s, "launch").await.unwrap()["stopReason"], "end_turn");
     let before = acp.server.state().requests.iter().filter(|(_, p)| p == "/api/event").count();
     acp.server.send(&[delivered(s, "mw1"), text_delta(s, "m1", "w1", 0), succeeded(s)]);
     acp.server.send(&[delivered(s, "mw3"), text_delta(s, "m3", "w3a", 0)]);
     acp.wait_for_update("w3a", |u| u["update"]["content"]["text"] == "w3a").await;
-    assert_eq!(acp.prompt(s, "/review").await.unwrap()["stopReason"], "end_turn");
-    acp.server.send(&[text_delta(s, "m3", "w3b", 1)]);
+    // A wake still running does not answer the command: its expanded prompt waits for its own delivery.
+    let command = tokio::spawn(acp.begin_prompt("/review"));
+    acp.until("the expanded prompt enqueued", || {
+        acp.server.state().pending.iter().any(|item| item["id"] == "msg_command_expanded").then_some(())
+    })
+    .await;
+    acp.server.send(&[text_delta(s, "m3", "w3b", 1), succeeded(s)]);
+    acp.wait_for_update("w3b", |u| u["update"]["content"]["text"] == "w3b").await;
+    assert!(!command.is_finished());
+    acp.server.send(&[delivered(s, "msg_command_expanded"), text_delta(s, "m_review", "reviewed", 0)]);
+    acp.wait_for_update("reviewed", |u| u["update"]["content"]["text"] == "reviewed").await;
+    assert!(!command.is_finished());
+    acp.server.send(&[succeeded(s)]);
+    assert_eq!(command.await.unwrap().unwrap()["stopReason"], "end_turn");
     assert_eq!(acp.prompt(s, "next").await.unwrap(), json!({ "stopReason": "end_turn", "_meta": {} }));
     assert_eq!(acp.server.state().requests.iter().filter(|(_, p)| p == "/api/event").count(), before);
-    assert_eq!(texts(&acp), ["launch", "w1", "w3a", "w3b", "next"]);
+    assert_eq!(texts(&acp), ["launch", "w1", "w3a", "w3b", "reviewed", "next"]);
 }
 
 #[tokio::test]

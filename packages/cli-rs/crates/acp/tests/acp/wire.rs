@@ -156,6 +156,25 @@ pub fn shell_notice(session_id: &str, inbox_id: &str, shell_id: &str, job: bool)
     )
 }
 
+/// An inbox item enqueued under a server-generated id, as a command's expanded prompt or a subagent's report.
+pub fn enqueued_event(session_id: &str, inbox_id: &str, item: Value) -> Value {
+    durable_event("session.inbox.enqueued", json!({ "sessionID": session_id, "inboxID": inbox_id, "item": item }))
+}
+
+/// The user item a command's expanded prompt runs as.
+pub fn user_item(text: &str) -> Value {
+    json!({ "type": "user", "payload": { "text": text }, "delivery": "steer" })
+}
+
+/// The synthetic item a subagent's report runs as.
+pub fn report_item(child_id: &str) -> Value {
+    json!({
+        "type": "synthetic",
+        "payload": { "text": "report", "metadata": { "source": "subagent", "childID": child_id } },
+        "delivery": "steer",
+    })
+}
+
 pub fn tool_failed(session_id: &str, id: &str, input: Value) -> Value {
     let mut data = json!({ "sessionID": session_id, "assistantMessageID": "msg_tools", "id": id, "executed": true });
     if let (Some(data), Value::Object(input)) = (data.as_object_mut(), input) {
@@ -368,6 +387,10 @@ pub struct State {
     pub project_id: String,
     /// Sessions `/api/session/active` lists as running.
     pub active: Vec<String>,
+    /// Inbox items enqueued and not yet delivered or cancelled, as `inbox.list` returns them.
+    pub pending: Vec<Value>,
+    /// Sessions with a delivery or execution start and no terminal yet.
+    pub running: Vec<String>,
 }
 
 impl State {
@@ -418,6 +441,7 @@ impl Server {
     /// Stamps ids and sequence numbers and sends `events` on every open event stream.
     pub fn send(&self, events: &[Value]) {
         for event in events {
+            self.track(event);
             let seq = self.events.fetch_add(1, Ordering::SeqCst) + 1;
             let mut stamped = event.clone();
             stamped["id"] = json!(format!("evt_{seq}"));
@@ -433,6 +457,43 @@ impl Server {
     /// Ends every open event stream while the server keeps answering requests.
     pub fn close_events(&self) {
         lock(&self.streams).clear();
+    }
+
+    /// Keeps the inbox and active-session state a real server holds, so tests answer `inbox.list` and
+    /// `session.active` from the events they sent. A delivery starts a run; an execution terminal ends it.
+    fn track(&self, event: &Value) {
+        let kind = event["type"].as_str().unwrap_or_default();
+        let data = &event["data"];
+        let session = data["sessionID"].as_str().unwrap_or_default().to_owned();
+        {
+            let mut state = self.state();
+            match kind {
+                "session.inbox.enqueued" => {
+                    let item = &data["item"];
+                    state.pending.push(json!({
+                        "id": data["inboxID"], "sessionID": session, "time": { "created": 0 },
+                        "type": item["type"], "payload": item["payload"], "delivery": item["delivery"],
+                    }));
+                }
+                "session.inbox.delivered" | "session.inbox.cancelled" => {
+                    let inbox = data["inboxID"].as_str().unwrap_or_default();
+                    state.pending.retain(|item| item["id"].as_str() != Some(inbox));
+                    if kind == "session.inbox.delivered" && !session.is_empty() && !state.running.contains(&session) {
+                        state.running.push(session);
+                    }
+                }
+                "session.execution.started" => {
+                    if !session.is_empty() && !state.running.contains(&session) {
+                        state.running.push(session);
+                    }
+                }
+                "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted" => {
+                    state.running.retain(|id| id != &session);
+                }
+                _ => return,
+            }
+        }
+        self.changed();
     }
 
     /// Drops the connection of every open event stream.
@@ -522,9 +583,23 @@ impl Server {
                 json_response(200, json!({ "data": session }))
             }
             ("GET", ["api", "session", "active"]) => {
-                let active: serde_json::Map<String, Value> =
-                    self.state().active.iter().map(|id| (id.clone(), json!({ "type": "running" }))).collect();
+                let state = self.state();
+                let mut active: serde_json::Map<String, Value> =
+                    state.active.iter().map(|id| (id.clone(), json!({ "type": "running" }))).collect();
+                for id in &state.running {
+                    active.entry(id.clone()).or_insert_with(|| json!({ "type": "running" }));
+                }
                 json_response(200, json!({ "data": active }))
+            }
+            ("GET", ["api", "session", id, "inbox"]) => {
+                let items: Vec<Value> = self
+                    .state()
+                    .pending
+                    .iter()
+                    .filter(|item| item["sessionID"].as_str() == Some(*id))
+                    .cloned()
+                    .collect();
+                json_response(200, json!({ "data": items }))
             }
             ("GET", ["api", "session", id]) => match self.state().sessions.get(*id) {
                 Some(session) => json_response(200, json!({ "data": session })),

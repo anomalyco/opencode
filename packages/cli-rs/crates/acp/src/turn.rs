@@ -1,7 +1,7 @@
 //! Each prompt runs in its own task so it can settle and respond after cancellation. A background follower tracks
 //! unfinished children and the parent turns their reports start. The next prompt inherits those children.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -13,8 +13,8 @@ use opencode_api::client::Client;
 use opencode_api::events::CONNECTED;
 use opencode_api::generated::{
     PromptInputFileAttachment, SessionCommandInput, SessionCompactInput, SessionGetInput, SessionID,
-    SessionInboxDelivery, SessionInterruptInput, SessionListInput, SessionMessageID, SessionPromptInput,
-    SessionSyntheticInput, SessionsCursor, V2Event,
+    SessionInboxDelivery, SessionInboxListInput, SessionInterruptInput, SessionListInput, SessionMessageID,
+    SessionPromptInput, SessionSyntheticInput, SessionsCursor, V2Event,
 };
 use opencode_util::lock;
 use serde_json::{Value, json};
@@ -304,27 +304,6 @@ impl Turns {
         let attached = self.sessions.require(session_id)?;
         self.sessions.restore_mcp(&attached).await?;
         let prepared = prompt::prepare(&self.catalogs.get(&attached.cwd).await?, content).await?;
-        // Commands don't have a matching inbox delivery. Leave the existing consumer running.
-        if prepared.command.is_some()
-            && lock(&self.backgrounds)
-                .get(&attached.id)
-                .is_some_and(|bg| Weak::ptr_eq(&bg.attached, &Arc::downgrade(&attached)) && bg.active.is_some())
-        {
-            let exit = if cancel.is_cancelled() {
-                Exit::Interrupted
-            } else {
-                tokio::select! {
-                    result = self.submit(&attached, &prepared) => {
-                        result.map_or_else(Exit::Failed, |()| Exit::Done(Terminal::Succeeded))
-                    }
-                    () = cancel.cancelled() => {
-                        self.interrupt(&attached.id).await;
-                        Exit::Interrupted
-                    }
-                }
-            };
-            return self.settle(&attached, &TurnState::default(), exit, cancel).await;
-        }
         let capabilities = *lock(&self.capabilities);
         let prompt = self
             .open(
@@ -488,7 +467,25 @@ impl Turns {
         // the request resolved. The expanded prompt runs through the same inbox, so its turn ends with a
         // terminal like any other; a client that cannot wait cancels the request.
         let work = async {
+            // Items already pending when the command is submitted are not its work.
+            let baseline = if prepared.start.kind == StartKind::Command {
+                let input = SessionInboxListInput { session_id: SessionID(attached.id.clone()) };
+                check(self.client.session_inbox_list(&input).await)
+                    .ok()
+                    .map(|items| items.iter().map(|item| item.id().to_owned()).collect::<HashSet<_>>())
+            } else {
+                None
+            };
             self.submit(attached, prepared).await?;
+            // A plugin command can acknowledge without enqueuing anything; waiting for a delivery then hangs
+            // until cancelled. Once the server acknowledged the command, resolve when neither this turn nor
+            // the server shows work it started. The server is asked because the turn's events can still be in
+            // flight over the event stream; there is no timeout that could cut off a slow real command.
+            if prepared.start.kind == StartKind::Command
+                && !self.command_started_work(attached, prompt, baseline).await?
+            {
+                return Ok(Terminal::Succeeded);
+            }
             join(&mut joined).await
         };
         tokio::select! {
@@ -500,6 +497,40 @@ impl Turns {
                 self.wind_down(turn, &mut result, &abort).await;
                 Exit::Interrupted
             }
+        }
+    }
+
+    /// Whether an acknowledged command started work worth waiting for: this turn saw its delivery or a child it
+    /// created, or the server holds inbox work that was not already pending at submission, or an active run for
+    /// the session. A status check that fails reads as work, so a failure never cuts off a slow real command.
+    async fn command_started_work(
+        &self,
+        attached: &Attached,
+        prompt: &Prompt,
+        baseline: Option<HashSet<String>>,
+    ) -> Result<bool, Failure> {
+        {
+            let state = lock(&prompt.turn.state);
+            if state.started || !state.command_children.is_empty() {
+                return Ok(true);
+            }
+        }
+        if let Some(background) = lock(&prompt.background).clone()
+            && !lock(&background.state).command_children.is_empty()
+        {
+            return Ok(true);
+        }
+        let Some(baseline) = baseline else {
+            return Ok(true);
+        };
+        let session_id = SessionID(attached.id.clone());
+        let input = SessionInboxListInput { session_id };
+        let (inbox, active) = tokio::join!(self.client.session_inbox_list(&input), self.client.session_active());
+        match (check(inbox), check(active)) {
+            (Ok(inbox), Ok(active)) => {
+                Ok(inbox.iter().any(|item| !baseline.contains(item.id())) || active.contains_key(&attached.id))
+            }
+            _ => Ok(true),
         }
     }
 
@@ -630,6 +661,8 @@ impl Turns {
         }
         // A cancelled prompt may already have scheduled work that will wake this session.
         if existing.is_none() && matches!(exit, Exit::Interrupted) {
+            // Recordings from a command prompt cancelled before its delivery must not authorize a later turn.
+            lock(&turn.state).command_children.clear();
             let (idle, has_children) = {
                 let state = lock(&turn.state);
                 (!state.started && !translate::pending(&state), !state.children.is_empty())
@@ -652,6 +685,8 @@ impl Turns {
             listener.parked = Some(session_scope.clone());
         }
         let ended = CancellationToken::new();
+        // Recordings from a command prompt that was cancelled before its delivery must not authorize a later turn.
+        lock(&next.state).command_children.clear();
         lock(&self.backgrounds).insert(
             attached.id.clone(),
             Background {
@@ -801,17 +836,28 @@ impl Turns {
             // An idle session can wake even after we submit a prompt, up to its matching delivery.
             let background = lock(&prompt.background).clone();
             if let Some(bg) = background {
-                let delivered = matches!(
-                    &event.event,
-                    V2Event::SessionInboxDelivered(d)
-                        if d.data.session_id.as_str() == turn.ctx.session_id
-                            && Some(d.data.inbox_id.as_str()) == start_id
-                );
-                if !delivered {
+                let attach = match &event.event {
+                    V2Event::SessionInboxDelivered(delivered)
+                        if delivered.data.session_id.as_str() == turn.ctx.session_id =>
+                    {
+                        translate::delivery_starts(&lock(&bg.state), &turn.ctx, delivered.data.inbox_id.as_str())
+                    }
+                    _ => false,
+                };
+                if !attach {
+                    // A child this command creates before its own delivery still authorizes its report.
+                    if let V2Event::SessionCreated(created) = &event.event
+                        && created.data.parent_id.as_ref().map(SessionID::as_str) == Some(turn.ctx.session_id.as_str())
+                        && turn.ctx.start.as_ref().is_some_and(|start| start.kind == StartKind::Command)
+                    {
+                        lock(&bg.state).command_children.insert(created.data.session_id.0.clone());
+                    }
                     self.advance(&bg, &event).await?;
                     continue;
                 }
-                *lock(&turn.state) = inherit(&lock(&bg.state));
+                let mut inherited = inherit(&lock(&bg.state));
+                inherited.command_children = std::mem::take(&mut lock(&bg.state).command_children);
+                *lock(&turn.state) = inherited;
                 *lock(&prompt.background) = None;
             }
             let Some(terminal) = self.advance(turn, &event).await? else { continue };
@@ -989,6 +1035,7 @@ fn inherit(state: &TurnState) -> TurnState {
         asks: state.asks.clone(),
         streamed: state.streamed.clone(),
         tools: state.tools.clone(),
+        inbox: state.inbox.clone(),
         ..TurnState::default()
     }
 }
@@ -996,7 +1043,11 @@ fn inherit(state: &TurnState) -> TurnState {
 fn background_turn(turn: &Turn) -> Turn {
     Turn {
         ctx: Arc::new(TurnContext { start: None, ..(*turn.ctx).clone() }),
-        state: Arc::new(Mutex::new(TurnState { started: false, ..lock(&turn.state).clone() })),
+        state: Arc::new(Mutex::new(TurnState {
+            started: false,
+            command_children: HashSet::new(),
+            ..lock(&turn.state).clone()
+        })),
         subscription: turn.subscription.clone(),
         cancelled: CancellationToken::new(),
     }

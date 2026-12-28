@@ -45,6 +45,17 @@ pub enum Terminal {
     Interrupted,
 }
 
+/// The enqueued item behind an inbox id, so a delivery can be told apart from the turn's own prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InboxKind {
+    /// A user prompt; a command's expanded prompt runs as one under a server-generated id.
+    User,
+    Shell,
+    /// A subagent's report, naming the child it came from.
+    Report(String),
+    Other,
+}
+
 #[derive(Debug, Clone)]
 pub struct TurnContext {
     pub session_id: String,
@@ -126,6 +137,10 @@ pub struct TurnState {
     /// The messages with a text part still open, by session; while listed, their reasoning is held rather than
     /// streamed.
     pub open_text: HashSet<(SessionID, String)>,
+    /// The enqueued item type behind each inbox id this turn has seen, so a delivery can be told apart.
+    pub inbox: HashMap<String, InboxKind>,
+    /// Children this command turn created, whose reports may start it.
+    pub command_children: HashSet<String>,
     pub finish: Option<SessionMessageAssistantFinish>,
     pub usage: Option<Usage>,
     pub step_error: Option<SessionStructuredError>,
@@ -259,25 +274,19 @@ pub fn fold<'a>(state: &mut TurnState, incoming: &'a Event, ctx: &'a TurnContext
     match event {
         V2Event::SessionInboxEnqueued(enqueued) => {
             shell_noticed(state, &enqueued.data);
+            classify_inbox(state, &enqueued.data);
             return Folded::default();
         }
         V2Event::SessionInboxDelivered(SessionInboxDelivered { data, .. })
         | V2Event::SessionInboxCancelled(SessionInboxCancelled { data, .. }) => {
             let inbox = data.inbox_id.as_str();
             // A background shell's notice delivery wakes the session; it is not the turn's own prompt.
-            let shell = matches!(event, V2Event::SessionInboxDelivered(_))
-                && state.shells.values().any(|notice| notice.as_deref() == Some(inbox));
             state.shells.retain(|_, notice| notice.as_deref() != Some(inbox));
-            // A command's expanded prompt is enqueued under a server-generated inbox id, so any delivery to
-            // the session starts a command turn — except a shell wake, which is not the command's response.
-            // A plain prompt waits for its own inbox item.
-            if session_id == ctx.session_id
+            let starts = session_id == ctx.session_id
                 && matches!(event, V2Event::SessionInboxDelivered(_))
-                && ctx
-                    .start
-                    .as_ref()
-                    .is_none_or(|start| (start.kind == StartKind::Command && !shell) || inbox == start.id)
-            {
+                && delivery_starts(state, ctx, inbox);
+            state.inbox.remove(inbox);
+            if starts {
                 state.started = true;
             }
             return Folded::default();
@@ -368,6 +377,42 @@ fn shell_noticed(state: &mut TurnState, data: &SessionInboxEnqueuedData) {
     let text = |key| item.payload.metadata.as_ref()?.get(key)?.as_str();
     let (Some(shell), Some(_)) = (text("shellID"), text("jobID")) else { return };
     state.shells.insert(shell.to_owned(), Some(data.inbox_id.0.clone()));
+}
+
+/// Records the item type behind an inbox id, so its delivery can be told apart from the turn's own prompt.
+fn classify_inbox(state: &mut TurnState, data: &SessionInboxEnqueuedData) {
+    let kind = match &data.item {
+        SessionInboxItem::User(_) => InboxKind::User,
+        SessionInboxItem::Synthetic(item) => {
+            let text = |key: &str| item.payload.metadata.as_ref()?.get(key)?.as_str();
+            match (text("source"), text("childID"), text("shellID")) {
+                (Some("subagent"), Some(child), _) => InboxKind::Report(child.to_owned()),
+                (_, _, Some(_)) => InboxKind::Shell,
+                _ => InboxKind::Other,
+            }
+        }
+        _ => InboxKind::Other,
+    };
+    state.inbox.insert(data.inbox_id.0.clone(), kind);
+}
+
+/// Whether a delivery to the session starts this turn. A plain prompt waits for its own inbox item; a command's
+/// expanded prompt arrives under a server-generated id, so the enqueued item's type decides: a user item may
+/// start it — another client's prompt is indistinguishable from it — a shell notice or a subagent's report may
+/// not, except the report of a child this command created. Unknown items fail closed.
+pub fn delivery_starts(state: &TurnState, ctx: &TurnContext, inbox: &str) -> bool {
+    let Some(start) = ctx.start.as_ref() else { return true };
+    if inbox == start.id {
+        return true;
+    }
+    if start.kind != StartKind::Command {
+        return false;
+    }
+    match state.inbox.get(inbox) {
+        Some(InboxKind::User) => true,
+        Some(InboxKind::Report(child)) => state.command_children.contains(child),
+        _ => false,
+    }
 }
 
 /// `projectChild`: without the child capability, only the prompt turn that started a child shows its work.
@@ -461,6 +506,10 @@ fn child_created<'a>(state: &mut TurnState, data: &SessionCreatedData, ctx: &'a 
     let parent = (parent_id != ctx.session_id).then(|| state.children.get(parent_id)).flatten();
     if parent.is_none() && parent_id != ctx.session_id {
         return Folded::default();
+    }
+    // A config command with `subagent: true` prompts only its child; the child's report is this turn's response.
+    if parent_id == ctx.session_id && ctx.start.as_ref().is_some_and(|start| start.kind == StartKind::Command) {
+        state.command_children.insert(data.session_id.0.clone());
     }
     let child = Arc::new(child::Session {
         id: data.session_id.0.clone(),
