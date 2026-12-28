@@ -562,9 +562,9 @@ fn key_method() -> Method {
     }
 }
 
-/// Sets `client_id=opencode-desktop` (and `return_window` when set) on `url`, replacing any
-/// existing `client_id` / `return_window` parameter (such as the sidecar's `client_id=opencode-cli`)
-/// and inserting before any `#fragment`.
+/// Sets `client_id=opencode-desktop` (and `window` when set) on `url`, replacing any existing
+/// `client_id`, `window`, or legacy `return_window` parameter (such as the sidecar's
+/// `client_id=opencode-cli`) and inserting before any `#fragment`.
 fn append_console_desktop_params(url: &mut String, window_id: &str) {
     let (base, frag) = match url.split_once('#') {
         Some((b, f)) => (b, Some(f)),
@@ -580,13 +580,13 @@ fn append_console_desktop_params(url: &mut String, window_id: &str) {
         .filter(|pair| !pair.is_empty())
         .filter(|pair| {
             let key = decode_query_key(pair.split_once('=').map_or(*pair, |(k, _)| k));
-            key != "client_id" && key != "return_window"
+            key != "client_id" && key != "window" && key != "return_window"
         })
         .map(str::to_owned)
         .collect();
     params.push("client_id=opencode-desktop".to_owned());
     if !window_id.is_empty() {
-        params.push(format!("return_window={}", encode_query(window_id)));
+        params.push(format!("window={}", encode_query(window_id)));
     }
     let joined = params.join("&");
     *url = match frag {
