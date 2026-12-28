@@ -438,6 +438,17 @@ pub fn settle<S: TimelineHost>(s: &S, tx: &mut Tx) {
     settle_held(tx, held(s).as_ref());
 }
 
+/// Like [`settle`] for an already-mounted timeline (background resync or history settle): lands
+/// running motion without re-pinning a detached reader to the end, and without re-issuing
+/// `scroll_key_to` against the top row so virtualized intra-row anchoring stays intact.
+pub fn settle_in_place<S: TimelineHost>(s: &S, tx: &mut Tx) {
+    if s.displayed_session_id().is_some_and(|id| !s.ends().at_end(id)) {
+        tx.settle_keep_scroll();
+        return;
+    }
+    tx.settle();
+}
+
 /// The displayed timeline's place a settle must keep: its session, its first row showing and where.
 /// A place read again within a point of the one kept last is that one, so holding it twice puts
 /// it on the same pixel (the drawn rect it's read from is snapped to pixels; the offset isn't).

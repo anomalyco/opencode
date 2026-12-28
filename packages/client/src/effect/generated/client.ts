@@ -97,6 +97,12 @@ import type {
   ExperimentalSessionImportOutput,
   ExperimentalSessionExportInput,
   ExperimentalSessionExportOutput,
+  ExperimentalSessionSideCreateInput,
+  ExperimentalSessionSideCreateOutput,
+  ExperimentalSessionSideListInput,
+  ExperimentalSessionSideListOutput,
+  ExperimentalSessionSideMetadataInput,
+  ExperimentalSessionSideMetadataOutput,
   ExperimentalSessionSkillInput,
   ExperimentalSessionSkillOutput,
   ExperimentalSessionWaitInput,
@@ -345,7 +351,6 @@ import type {
   ExperimentalSpaceUnsubscribeInput,
   ExperimentalSpaceUnsubscribeOutput,
   ExperimentalSpaceResetOutput,
-  ExperimentalLocationScratchOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -910,6 +915,36 @@ const EndpointExperimentalSessionExport =
       ),
     )
 
+const EndpointExperimentalSessionSideCreate =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionSideCreateInput) =>
+    preserveEffect<ExperimentalSessionSideCreateOutput>()(
+      raw["session.side.create"]({
+        params: { sessionID: input["sessionID"] },
+        payload: { question: input["question"] },
+      }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
+const EndpointExperimentalSessionSideList =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionSideListInput) =>
+    preserveEffect<ExperimentalSessionSideListOutput>()(
+      raw["session.side.list"]({ params: { sessionID: input["sessionID"] } }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
+const EndpointExperimentalSessionSideMetadata =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionSideMetadataInput) =>
+    preserveEffect<ExperimentalSessionSideMetadataOutput>()(
+      raw["session.side.metadata"]({ params: { sessionID: input["sessionID"] } }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
 const EndpointExperimentalSessionSkill = (raw: RawClient["server.session"]) => (input: ExperimentalSessionSkillInput) =>
   preserveEffect<ExperimentalSessionSkillOutput>()(
     raw["session.skill"]({
@@ -1007,6 +1042,11 @@ const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
   stats: EndpointExperimentalSessionStats(raw),
   import: EndpointExperimentalSessionImport(raw),
   export: EndpointExperimentalSessionExport(raw),
+  side: {
+    create: EndpointExperimentalSessionSideCreate(raw),
+    list: EndpointExperimentalSessionSideList(raw),
+    metadata: EndpointExperimentalSessionSideMetadata(raw),
+  },
   skill: EndpointExperimentalSessionSkill(raw),
   wait: EndpointExperimentalSessionWait(raw),
   contextUsage: EndpointExperimentalSessionContextUsage(raw),
@@ -2211,9 +2251,6 @@ const EndpointExperimentalSpaceUnsubscribe =
 const EndpointExperimentalSpaceReset = (raw: RawClient["server.experimental"]) => () =>
   preserveEffect<ExperimentalSpaceResetOutput>()(raw["space.reset"]({}).pipe(Effect.mapError(mapClientError)))
 
-const EndpointExperimentalLocationScratch = (raw: RawClient["server.experimental"]) => () =>
-  preserveEffect<ExperimentalLocationScratchOutput>()(raw["location.scratch"]({}).pipe(Effect.mapError(mapClientError)))
-
 const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
   persistentPty: {
     read: EndpointExperimentalPersistentPtyRead(raw),
@@ -2287,7 +2324,6 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     unsubscribe: EndpointExperimentalSpaceUnsubscribe(raw),
     reset: EndpointExperimentalSpaceReset(raw),
   },
-  location: { scratch: EndpointExperimentalLocationScratch(raw) },
 })
 
 const EndpointShellList = (raw: RawClient["server.shell"]) => (input?: ShellListInput) =>

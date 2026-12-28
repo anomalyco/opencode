@@ -1,10 +1,10 @@
 export * as ConfigVariable from "./variable.js"
 
-import os from "os"
 import path from "path"
 import { Effect } from "effect"
 import { type ParseError, parse } from "jsonc-parser"
 import { FSUtil } from "@opencode/util/fs-util"
+import { Global } from "@opencode/util/global"
 
 type ParseSource =
   | {
@@ -85,8 +85,7 @@ const substituteTokens = Effect.fnUntraced(function* (input: SubstituteInput) {
     }
 
     const filePath = replaceEnv(match[1], input.env, false)
-    const expandedPath = filePath.startsWith("~/") ? path.join(os.homedir(), filePath.slice(2)) : filePath
-    const resolvedPath = path.resolve(configDir, expandedPath)
+    const resolvedPath = path.resolve(configDir, FSUtil.expandHome(filePath, Global.Path.home))
     input.references?.add(resolvedPath)
     // Like a missing {env:VAR}, a missing or unreadable file substitutes empty so one stale secret
     // reference cannot take down every Location that loads this config.

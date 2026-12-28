@@ -564,3 +564,59 @@ fn controller_switches_without_disconnecting_observers() {
         .expect("latest remaining controller is promoted on detach");
     service.terminate(terminal.id).expect("terminal removed");
 }
+
+fn is_running(pid: i32) -> bool {
+    // SAFETY: signal zero only checks whether the PID still exists.
+    if unsafe { libc::kill(pid, 0) } != 0 {
+        return false;
+    }
+    // Containers whose PID 1 does not reap orphans leave a killed child as a
+    // zombie, which still answers kill(pid, 0).
+    #[cfg(target_os = "linux")]
+    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        && let Some((_, rest)) = stat.rsplit_once(") ")
+        && rest.starts_with(['Z', 'X'])
+    {
+        return false;
+    }
+    true
+}
+
+#[test]
+fn terminate_kills_a_program_that_ignores_sighup() {
+    let service = std::sync::Arc::new(TerminalService::default());
+    // Non-interactive sh keeps the backgrounded sleep in its own process group,
+    // and sleep inherits the ignored SIGHUP.
+    let mut request = command("trap '' HUP; sleep 30 & printf 'child:%s\\nready\\n' \"$!\"; wait");
+    request
+        .env
+        .insert("PATH".into(), env::var("PATH").unwrap_or_default());
+    let terminal = service.create_pty(request).expect("create terminal");
+    let pid = terminal.pid.expect("pid") as i32;
+    let mut child_pid = None;
+    wait_for(|| {
+        let Ok(rows) = service.read_rows(terminal.id, None) else {
+            return false;
+        };
+        if !rows.lines.iter().any(|line| line == "ready") {
+            return false;
+        }
+        child_pid = rows
+            .lines
+            .iter()
+            .find_map(|line| line.strip_prefix("child:")?.parse::<i32>().ok());
+        child_pid.is_some()
+    });
+    let child_pid = child_pid.expect("child pid");
+
+    let (done, terminated) = std::sync::mpsc::channel();
+    let terminating = std::sync::Arc::clone(&service);
+    thread::spawn(move || done.send(terminating.terminate(terminal.id).is_ok()));
+    let answer = terminated.recv_timeout(Duration::from_secs(10));
+    if answer.is_err() {
+        // SAFETY: kill has no memory preconditions; terminate has not reaped the child.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+    assert_eq!(answer, Ok(true), "terminate did not return");
+    wait_for(|| !is_running(child_pid));
+}

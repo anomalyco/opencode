@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { CompactionPart, Message, ToolCallPart, Media, TextPart } from "@opencode/ai/effect"
+import { CompactionPart, Message, SystemMessage, ToolCallPart, Media, TextPart } from "@opencode/ai/effect"
 import { openai } from "@opencode/ai/providers/openai"
 import { Bus } from "@opencode/core/bus"
 import { Event } from "@opencode/schema/event"
@@ -184,7 +184,11 @@ it.effect("loads and replays a pre-v2.1 providerContext checkpoint with pre-2.0.
     ).not.toHaveProperty("native")
     yield* s.prompt("continue")
     const history = yield* SessionHistory.load(s.db, sessionID, target)
-    expect(toLLMMessages(history, model.ref).slice(0, 2)).toEqual([...decode(legacyCheckpoint)])
+    const decoded = decode(legacyCheckpoint)
+    expect(toLLMMessages(history, model.ref).slice(0, 2)).toEqual([
+      decoded[0]!,
+      Message.make({ ...decoded[1]!, id: history[0]!.id }),
+    ])
     expect(history.some(SessionHistory.isNativeCompaction)).toBe(true)
     const local = yield* SessionHistory.load(s.db, sessionID, "local")
     expect(local.some(SessionHistory.isNativeCompaction)).toBe(false)
@@ -251,8 +255,9 @@ it.effect(
             model.ref,
           ),
         ).toEqual([
-          ...replacement,
-          Message.system("newest instructions"),
+          ...replacement.slice(0, -1),
+          Message.make({ ...replacement.at(-1)!, id: replayed.entries[0]!.message.id }),
+          Message.make({ id: replayed.entries[1]!.message.id, role: "system", content: "newest instructions" }),
           expect.objectContaining({ role: "user", content: [TextPart.make("continue")] }),
         ])
         for (const incompatible of [
@@ -333,7 +338,13 @@ it.effect("falls back to an earlier compatible native or local checkpoint", () =
         replayed.entries.map((entry) => entry.message),
         model.ref,
       ).filter((message) => message.role === "system"),
-    ).toEqual([Message.system("post-epoch update")])
+    ).toEqual([
+      new SystemMessage({
+        id: replayed.entries[2]!.message.id,
+        role: "system",
+        content: [TextPart.make("post-epoch update")],
+      }),
+    ])
     const local = yield* s.load("local")
     expect(Instructions.join(local.initial)).toBe("new native baseline")
     expect(local.entries.map((entry) => entry.message.type)).toEqual(["compaction", "user", "user", "system"])

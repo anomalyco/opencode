@@ -13,6 +13,7 @@ type Ready = {
   readonly configDir?: string
   readonly fromChat?: boolean
   readonly context?: ContextWindow
+  readonly stamp?: string
 }
 
 export type State =
@@ -47,9 +48,11 @@ export const make = Effect.fn("ClaudeStatus.make")(function* (
   const refresh = Effect.fn("ClaudeStatus.refresh")(function* () {
     const executable = io.which()
     if (!executable) return yield* SubscriptionRef.set(state, { type: "missing" })
+    // Read the stamp before probing so an upgrade mid-probe is not saved with the old model list.
+    const stamp = yield* Effect.promise(() => io.stamp(executable))
     const env = ClaudeQueryOptions.withoutDefaultFolder(yield* connection(), io)
     const next = yield* ClaudeProbe.run(ClaudeQueryOptions.base({ executable, io, connection: env })).pipe(
-      Effect.map((probe): State => ({ type: "ready", probe, configDir: env.CLAUDE_CONFIG_DIR })),
+      Effect.map((probe): State => ({ type: "ready", probe, configDir: env.CLAUDE_CONFIG_DIR, stamp })),
       Effect.catch((error) =>
         Effect.logWarning("Claude Code login check failed", { cause: error.cause }).pipe(
           Effect.as<State>({

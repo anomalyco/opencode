@@ -125,25 +125,18 @@ pub struct ActiveSync {
     /// Monotonic dispatch generation stamped onto `Request::Sessions` and `Request::Active`
     /// so post-gap resyncs ignore pre-gap in-flight replies even when a pre-gap read fails.
     epoch: u64,
+    /// Monotonic generation stamped onto `Request::Projects` and the minimum accepted reply.
+    projects_sent: std::sync::atomic::AtomicU64,
+    projects_floor: u64,
 }
 
 impl ActiveSync {
-    pub fn synced(&self) -> bool {
-        self.active.synced()
-    }
-
-    pub(crate) fn current_epoch(&self) -> u64 {
-        self.epoch
-    }
-
-    pub(crate) fn next_epoch(&mut self) -> u64 {
-        self.epoch = self.epoch.wrapping_add(1);
-        self.epoch
-    }
-
-    pub fn mark_boot_synced(&mut self) {
-        let _ = self.active.settle();
-    }
+    pub fn synced(&self) -> bool { self.active.synced() }
+    pub(crate) fn current_epoch(&self) -> u64 { self.epoch }
+    pub(crate) fn next_epoch(&mut self) -> u64 { self.epoch = self.epoch.wrapping_add(1); self.epoch }
+    pub(crate) fn next_projects_epoch(&self) -> u64 { self.projects_sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_add(1) }
+    pub(crate) fn note_projects_opened(&mut self) { self.projects_floor = self.next_projects_epoch(); self.projects.settle(); }
+    pub fn mark_boot_synced(&mut self) { let _ = self.active.settle(); }
 
     pub fn absorb(&mut self, from: ActiveSync) {
         if !self.synced() && from.synced() {
@@ -165,8 +158,11 @@ impl ActiveSync {
         self.sessions.settle();
     }
 
-    pub fn projects_landed(&mut self) {
+    pub fn projects_landed(&mut self, epoch: u64) -> bool {
+        if epoch < self.projects_floor { return false; }
+        self.projects_floor = epoch;
         self.projects.settle();
+        true
     }
 
     pub(crate) fn release_owner(&mut self, token: u64) -> bool {
@@ -194,22 +190,19 @@ pub fn request_active(s: &mut App, reset_synced: bool) {
     }
 }
 
-/// Requests `/api/session` and `/api/project` on reconnect, collapsing duplicate in-flight reads.
-pub fn request_shared(s: &mut App) {
+/// Requests `/api/session` and `/api/project` on stream open or reconnect, collapsing in-flight reads.
+pub fn request_shared(s: &mut App, reset: bool) {
     if !matches!(&*s.source, Source::Live { requests: Some(_), .. }) {
         return;
     }
     let (owner, now) = (crate::windows::peer::token(s), Instant::now());
-    let ask_sessions = s.stops.active_sync.sessions.start(true, true, owner, now);
-    let ask_projects = s.stops.active_sync.projects.start(true, true, owner, now);
+    let ask_sessions = s.stops.active_sync.sessions.start(reset, true, owner, now);
+    let ask_projects = s.stops.active_sync.projects.start(reset, true, owner, now);
     let sessions_epoch = ask_sessions.then(|| s.stops.active_sync.next_epoch());
+    let projects_epoch = ask_projects.then(|| s.stops.active_sync.next_projects_epoch());
     if let Source::Live { requests: Some(r), .. } = &*s.source {
-        if let Some(epoch) = sessions_epoch {
-            r.send(Request::Sessions { epoch }).ok();
-        }
-        if ask_projects {
-            r.send(Request::Projects).ok();
-        }
+        if let Some(epoch) = sessions_epoch { r.send(Request::Sessions { epoch }).ok(); }
+        if let Some(epoch) = projects_epoch { r.send(Request::Projects { epoch }).ok(); }
     }
 }
 
@@ -587,11 +580,11 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
             let ask_active = sync.active.is_due(now_inst) && sync.active.start(false, true, owner, now_inst);
             let ask_sessions = sync.sessions.is_due(now_inst) && sync.sessions.start(false, true, owner, now_inst);
             let ask_projects = sync.projects.is_due(now_inst) && sync.projects.start(false, true, owner, now_inst);
-            let (active_epoch, sessions_epoch) = (ask_active.then(|| sync.next_epoch()), ask_sessions.then(|| sync.next_epoch()));
+            let (active_epoch, sessions_epoch, projects_epoch) = (ask_active.then(|| sync.next_epoch()), ask_sessions.then(|| sync.next_epoch()), ask_projects.then(|| sync.next_projects_epoch()));
             if let Source::Live { requests: Some(r), .. } = &*s.source {
                 if let Some(epoch) = active_epoch { r.send(Request::Active { epoch }).ok(); }
                 if let Some(epoch) = sessions_epoch { r.send(Request::Sessions { epoch }).ok(); }
-                if ask_projects { r.send(Request::Projects).ok(); }
+                if let Some(epoch) = projects_epoch { r.send(Request::Projects { epoch }).ok(); }
             }
             if ask_active || ask_sessions || ask_projects { crate::windows::peer::touch(s); }
         }

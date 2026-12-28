@@ -22,6 +22,10 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
     {
         pb = pb.api(crate::protocols::openai_embeddings::api());
     }
+    #[cfg(feature = "catalog")]
+    {
+        pb = pb.catalog(crate::catalog::fireworks());
+    }
     pb.build_builtin()
 });
 

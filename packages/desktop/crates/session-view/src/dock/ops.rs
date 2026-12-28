@@ -150,7 +150,7 @@ pub(super) fn morph(s: &mut dyn DockOps, tx: &mut Tx) {
     tx.follow_edge();
     if shown(s).is_none() {
         s.dock().clear_rendered();
-        if s.dock_refocus() {
+        if s.dock_refocus() && focus_left_in_dock(tx) {
             s.composer_edit_mut().focused = true;
         }
     } else {
@@ -167,6 +167,16 @@ pub(super) fn morph(s: &mut dyn DockOps, tx: &mut Tx) {
             focus_active_dock(s, false, tx);
         }
     }
+}
+
+/// The composer takes the keyboard back only from the closing dock (or from nowhere). A request
+/// resolved elsewhere (another client, a stopped turn) must not pull typing out of a terminal or
+/// any other field the user moved to while it waited.
+fn focus_left_in_dock(tx: &Tx) -> bool {
+    let focused = question::effective_focus(tx);
+    question::focus_in_dock(focused)
+        || focused.is_some_and(|k| k.starts_with("perm"))
+        || tx.focus_within("composer")
 }
 
 fn perm_sync_next(s: &dyn DockOps) -> Option<QueueState> {
@@ -377,6 +387,17 @@ pub(super) fn perm_matches_bound(s: &dyn DockOps, bound: &BoundRequest) -> bool 
     let mut matched = false;
     perm_with_active(s, &mut |p, _| {
         matched = p.id() == bound.id && p.session() == bound.session;
+    });
+    matched
+}
+
+#[inline(never)]
+pub(super) fn perm_matches_session_bound(s: &dyn DockOps, bound: &BoundRequest) -> bool {
+    if !bound_matches_context(bound, s) { return false; }
+    let mut matched = false;
+    s.visit_dock_pending(&bound.session, &mut |p| {
+        matched = matches!(p, Pending::Permission { .. }) && p.id() == bound.id && p.session() == bound.session;
+        if matched { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
     });
     matched
 }

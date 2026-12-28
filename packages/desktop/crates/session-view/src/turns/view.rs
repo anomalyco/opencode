@@ -73,7 +73,7 @@ struct VirtualRowSpec {
 }
 struct StepHostSnap<'a> {
     expanded: &'a crate::disclosure::Disclosures, knobs: &'a rune_knobs::Knobs,
-    detail: crate::detail::Detail, session_dir: Option<&'a str>, source_id: u64, flags: [bool; 9],
+    detail: crate::detail::Detail, session_dir: Option<&'a str>, source_id: u64, flags: [bool; 10],
 }
 trait StepMemoHost: 'static {
     fn step_snap(&self, session: &str) -> StepHostSnap<'_>;
@@ -154,7 +154,7 @@ mod ops {
         fn text_stamp(&self, plan: &GroupPlan, session: &str) -> Option<u64>;
         fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript)) -> bool;
         fn mcp_apps_enabled(&self, session: &str) -> bool;
-        fn render_mcp_apps(&self, p: &Pal, session: &str, c: &Call<'_>) -> Option<El>;
+        fn render_mcp_apps_group(&self, p: &Pal, session: &str, calls: &[Call<'_>]) -> Option<El>;
         fn attach_trigger_press(&self, trigger: El, session: String, key: String) -> El;
         fn build_words(&self, p: &Pal, a: WordsCall<'_>) -> El;
         fn build_virtual_list(&self, p: &Pal, v: chrome::VirtualListArgs<'_>, live: bool, fade: f32) -> El;
@@ -184,7 +184,7 @@ mod ops {
                     <S as TimelineHost>::smooth_timeline(self), <S as TimelineHost>::reduced_motion(self),
                     crate::disclosure::springing(self), <S as TimelineHost>::assistive(self),
                     <S as TimelineHost>::timeline_tiles(self), <S as TimelineHost>::flatten_code_mode(self),
-                    <S as TimelineHost>::full_codemode(self, session),
+                    <S as TimelineHost>::full_codemode(self, session), <S as TimelineHost>::screen_reader(self),
                 ],
             }
         }
@@ -227,8 +227,8 @@ mod ops {
             <S as TimelineHost>::with_transcript(self, session, f).is_some()
         }
         fn mcp_apps_enabled(&self, session: &str) -> bool { <S as TimelineHost>::mcp_apps_enabled(self, session) }
-        fn render_mcp_apps(&self, p: &Pal, session: &str, c: &Call<'_>) -> Option<El> {
-            <S as TimelineHost>::render_mcp_apps(self, p, session, c)
+        fn render_mcp_apps_group(&self, p: &Pal, session: &str, calls: &[Call<'_>]) -> Option<El> {
+            <S as TimelineHost>::render_mcp_apps_group(self, p, session, calls)
         }
         fn attach_trigger_press(&self, trigger: El, session: String, key: String) -> El {
             trigger.on_press(move |s: &mut S, tx: &mut rune::Tx| super::super::heights::press_group(s, tx, &session, &key))
@@ -364,7 +364,10 @@ pub fn group<S: TimelineHost>(
 
 // Keep the frames beside the disclosure so folding the steps never unmounts a live app.
 fn with_apps(s: &dyn ops::GroupOps, p: &Pal, session: &str, row: El, steps: &[Step]) -> El {
-    with_apps_in(row, steps, &|c| s.mcp_apps_enabled(session).then(|| s.render_mcp_apps(p, session, c)).flatten())
+    if !s.mcp_apps_enabled(session) {
+        return row;
+    }
+    with_apps_in(row, steps, &|calls| s.render_mcp_apps_group(p, session, calls))
 }
 
 #[inline(never)]

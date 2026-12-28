@@ -334,6 +334,7 @@ mod timeline_ops {
         fn software_decorative_reduced(&self) -> bool;
         fn rows(&self, t: &Transcript) -> Rc<Projection>;
         fn assistive(&self) -> bool;
+        fn screen_reader(&self) -> bool;
         fn inside_root_document(&self) -> bool;
         fn ends(&self) -> &Ends;
         fn more_above(&self, id: &str) -> bool;
@@ -381,6 +382,7 @@ mod timeline_ops {
         fn software_decorative_reduced(&self) -> bool { <S as TimelineHost>::software_decorative_reduced(self) }
         fn rows(&self, t: &Transcript) -> Rc<Projection> { rows(self, t) }
         fn assistive(&self) -> bool { <S as TimelineHost>::assistive(self) }
+        fn screen_reader(&self) -> bool { <S as TimelineHost>::screen_reader(self) }
         fn inside_root_document(&self) -> bool { <S as TimelineHost>::inside_root_document(self) }
         fn ends(&self) -> &Ends { <S as TimelineHost>::ends(self) }
         fn more_above(&self, id: &str) -> bool { <S as TimelineHost>::more_above(self, id) }
@@ -542,6 +544,7 @@ fn timeline_inner_ops(
             software_decorative_reduced: &|| s.software_decorative_reduced(),
             build_specs: &|| t.map(|t| s.rows(t)).unwrap_or_default(),
             assistive: &|| s.assistive(),
+            screen_reader: &|| s.screen_reader(),
             inside_root_document: &|| s.inside_root_document(),
             ends: &|| s.ends(),
             more_above: &|| s.more_above(id),

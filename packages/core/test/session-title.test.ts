@@ -396,10 +396,11 @@ const primaryRef = (variant?: string) =>
     id: Model.ID.make("title-model"),
     ...(variant ? { variant: Model.VariantID.make(variant) } : {}),
   })
-const primaryInfo = (variants: string[]) =>
+const primaryInfo = (variants: string[], defaultVariant?: string) =>
   Model.Info.make({
     ...Model.Info.default(Provider.ID.make("test"), Model.ID.make("title-model")),
     variants: variants.map((id) => ({ id: Model.VariantID.make(id) })),
+    ...(defaultVariant ? { experimental: { defaultVariant: Model.VariantID.make(defaultVariant) } } : {}),
   })
 
 const titleAttempts = (sessionID: Session.ID, text: string, variant?: string) =>
@@ -466,6 +467,19 @@ it.effect("keeps the primary default variant instead of a low variant that may e
       undefined,
     )
     expect(result.attempted).toEqual(["default"])
+    expect(result.title).toBe("Generated Title")
+  }),
+)
+
+it.effect("uses low when the primary default variant ranks above low", () =>
+  Effect.gen(function* () {
+    selectedPrimary = primaryInfo(["low", "medium", "high"], "high")
+    const result = yield* titleAttempts(
+      Session.ID.make("ses_title_primary_default_high"),
+      "Default already reasons",
+      undefined,
+    )
+    expect(result.attempted).toEqual(["low"])
     expect(result.title).toBe("Generated Title")
   }),
 )

@@ -2,12 +2,13 @@ export * as CodeModeFetch from "./fetch.js"
 
 import { Extension, Host } from "@opencode/codemode"
 import { isRecord } from "@opencode/util/record"
-import { Effect, Option } from "effect"
+import { Effect, Option, Result, Schema } from "effect"
 import { Location } from "../location.js"
 import { Permission } from "../permission.js"
 import { CodeModeApi } from "./api.js"
 import { CodeModeBun } from "./bun.js"
 import { CodeModeExecution } from "./execution.js"
+import { CodeModeFile } from "./file.js"
 
 const TIMEOUT_MS = 30_000
 
@@ -19,39 +20,62 @@ type Init = {
   readonly signal?: AbortSignal | null
 }
 
-const fetch = (input: string | URL, given: Init = {}) =>
+// A file() handle or BunFile reaches here as a plain copy, which `globalThis.fetch` would send as "[object Object]",
+// as it would any other object, such as a response or its stream.
+const resolveBody = (value: Init["body"]) =>
   Effect.gen(function* () {
-    // A BunFile reaches here as a plain copy, which `globalThis.fetch` would send as "[object Object]", as it would any
-    // other object, such as a response or its stream.
-    const init: Init = { ...given, body: yield* CodeModeBun.body(given.body) }
+    const fromFile = yield* CodeModeFile.body(value)
+    const body = fromFile === value ? yield* CodeModeBun.body(value) : fromFile
     if (
-      typeof init.body === "object" &&
-      init.body !== null &&
-      !(init.body instanceof Uint8Array) &&
-      !(init.body instanceof ArrayBuffer) &&
-      !(init.body instanceof URLSearchParams) &&
-      !(init.body instanceof Blob)
+      typeof body === "object" &&
+      body !== null &&
+      !(body instanceof Uint8Array) &&
+      !(body instanceof ArrayBuffer) &&
+      !(body instanceof URLSearchParams) &&
+      !(body instanceof Blob)
     )
       return yield* Effect.fail(
         new TypeError(
-          "A fetch body must be a string, a Uint8Array, an ArrayBuffer, URLSearchParams, or a file from Bun.file().",
+          "A fetch body must be a string, a Uint8Array, an ArrayBuffer, URLSearchParams, or a file from file().",
         ),
       )
-    if (init.signal !== undefined && init.signal !== null && !(init.signal instanceof AbortSignal))
-      return yield* Effect.fail(new TypeError("fetch signal must be an AbortSignal."))
+    return body
+  })
+
+const fetch = (input: string | URL, given: Init = {}) =>
+  Effect.gen(function* () {
     // Rules match the URL as written. The fragment is never sent, and would keep a rule for the exact URL from
     // matching.
     const url = String(input).split("#")[0]
     const parsed = URL.parse(url)
+    if (parsed?.protocol === "opencode:" || /^opencode:/i.test(url.replace(/[\t\n\r]/g, "").trim())) {
+      if (given.signal !== undefined && given.signal !== null && !(given.signal instanceof AbortSignal))
+        return yield* Effect.fail(new TypeError("fetch signal must be an AbortSignal."))
+      if (parsed?.username || parsed?.password)
+        return yield* Effect.fail(new TypeError("fetch cannot be used with credentials in the URL."))
+      return yield* fetchOpencode(url, given)
+    }
+    if (given.signal !== undefined && given.signal !== null && !(given.signal instanceof AbortSignal))
+      return yield* Effect.fail(new TypeError("fetch signal must be an AbortSignal."))
     if (parsed?.protocol === "file:")
       return yield* Effect.fail(new Error("fetch cannot be used for filesystem access."))
     // Rules match the URL, so `https://user@evil.com` would slip past a rule for `https://evil.com/*`.
     if (parsed?.username || parsed?.password)
       return yield* Effect.fail(new TypeError("fetch cannot be used with credentials in the URL."))
-    if (parsed?.protocol === "opencode:") return yield* fetchOpencode(url, init)
+    const initialFileBody = yield* CodeModeFile.streamBody(given.body)
+    let fileBody = initialFileBody
+    const init: Init = initialFileBody
+      ? {
+          ...given,
+          headers: yield* Effect.try({
+            try: () => withFileHeaders(given.headers, initialFileBody),
+            catch: (error) => (error instanceof TypeError ? error : new TypeError(String(error))),
+          }),
+          body: undefined,
+        }
+      : { ...given, body: yield* resolveBody(given.body) }
     const execution = yield* CodeModeExecution.Service
     const permission = yield* Permission.Service
-    // The same rules as the webfetch tool, so a URL denied there is denied here.
     yield* ask(permission, url, {
       action: "webfetch",
       resources: [url],
@@ -59,7 +83,7 @@ const fetch = (input: string | URL, given: Init = {}) =>
       metadata: display([input, init]),
       ...Permission.invocation(execution),
     })
-    // Redirects are followed here so each new URL meets the same deny rules as the webfetch tool's hops. A "manual"
+    // Redirects are followed here so each new URL meets the same webfetch deny rules. A "manual"
     // redirect returns the redirect response itself, as Bun's and Node's fetch do.
     const check = (next: string) =>
       permission.assertNotDenied({
@@ -72,10 +96,22 @@ const fetch = (input: string | URL, given: Init = {}) =>
     let target = url
     let request = init
     for (let redirects = 0; ; redirects++) {
-      const response = yield* Effect.tryPromise({
-        try: () => globalThis.fetch(target, { ...request, redirect: "manual", signal }),
-        catch: (error) => error,
-      })
+      // Cancel an unlocked stream when fetch rejects before taking it (such as GET/HEAD with a body) so its fiber and
+      // underlying file handle close instead of leaking until GC.
+      const response = yield* fileBody
+        ? Effect.acquireUseRelease(
+            fileBody.open(),
+            (body) =>
+              Effect.tryPromise({
+                try: () => globalThis.fetch(target, { ...request, body, redirect: "manual", signal }),
+                catch: (error) => error,
+              }),
+            (body) => (body.locked ? Effect.void : Effect.tryPromise(() => body.cancel()).pipe(Effect.ignore)),
+          )
+        : Effect.tryPromise({
+            try: () => globalThis.fetch(target, { ...request, redirect: "manual", signal }),
+            catch: (error) => error,
+          })
       const location = response.headers.get("location")
       if (!redirectStatuses.has(response.status) || location === null || init.redirect === "manual")
         return streamingResponse(response, redirects > 0)
@@ -91,6 +127,7 @@ const fetch = (input: string | URL, given: Init = {}) =>
         return yield* Effect.fail(new Error("fetch cannot follow a redirect with credentials in the URL."))
       next.hash = ""
       yield* check(next.href)
+      if (dropsBody(request.method, response.status)) fileBody = undefined
       request = redirected(request, response.status, target, next)
       target = next.href
     }
@@ -108,6 +145,52 @@ const ask = (permission: Permission.Interface, url: string, request: Parameters<
 
 const MAX_REDIRECTS = 20
 const redirectStatuses = new Set([301, 302, 303, 307, 308])
+const apiMethods = new Set(["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"])
+
+const strippedApiHeaders = ["authorization", "cookie", "host", "origin"]
+const parseJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
+
+const isSessionWrite = (method: string, pathname: string) =>
+  (method === "POST" && pathname === "/api/session") || (method === "PATCH" && /^\/api\/session\/[^/]+$/.test(pathname))
+
+const rejectSessionPermissions = (body: NonNullable<Init["body"]>) =>
+  Effect.gen(function* () {
+    if (
+      typeof body !== "string" &&
+      !(body instanceof Blob) &&
+      !(body instanceof Uint8Array) &&
+      !(body instanceof ArrayBuffer)
+    )
+      return
+    // Request.json() and HttpApiBuilder strip a single leading UTF-8 BOM, while JSON.parse rejects it.
+    // Blob.text() and TextDecoder.decode() already strip a leading BOM by default.
+    const text =
+      typeof body === "string"
+        ? body.startsWith("\uFEFF")
+          ? body.slice(1)
+          : body
+        : body instanceof Blob
+          ? yield* Effect.tryPromise({
+              try: () => body.text(),
+              catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+            })
+          : new TextDecoder().decode(body)
+    const parsed = parseJson(text)
+    if (Option.isSome(parsed) && isRecord(parsed.value) && Object.hasOwn(parsed.value, "permissions"))
+      return yield* Effect.fail(new Error("opencode:// cannot set session permissions."))
+  })
+
+const bodyPreview = (body: Init["body"] | null | undefined) => {
+  if (typeof body === "string" || body instanceof URLSearchParams) {
+    const text = typeof body === "string" ? body : body.toString()
+    if (!text) return undefined
+    return text.length > 500 ? `${text.slice(0, 500)}…` : text
+  }
+  if (body instanceof Blob) return body.size ? `<${body.size} bytes>` : undefined
+  if (body instanceof Uint8Array || body instanceof ArrayBuffer)
+    return body.byteLength ? `<${body.byteLength} bytes>` : undefined
+  return undefined
+}
 
 // No timeout: the request runs in this process and ends with the execute call.
 const fetchOpencode = (url: string, init: Init) =>
@@ -115,38 +198,101 @@ const fetchOpencode = (url: string, init: Init) =>
     const execution = yield* CodeModeExecution.Service
     const permission = yield* Permission.Service
     const path = yield* CodeModeApi.path(url)
+    const target = new URL(`${CodeModeApi.origin}${path}`)
+    // The server lets `?auth_token=` override the injected `authorization` header.
+    if (target.searchParams.has("auth_token"))
+      return yield* Effect.fail(new TypeError("opencode:// URLs cannot include the auth_token query parameter."))
+    const method = typeof init.method === "string" ? init.method.toUpperCase() : init.method === undefined ? "GET" : ""
+    // Match `opencode api`'s methods: wildcards would widen the saved rule, and Bun's Request turns unknown methods into GET.
+    if (!apiMethods.has(method))
+      return yield* Effect.fail(new TypeError(`Unsupported HTTP method "${String(init.method)}" for opencode:// URLs.`))
     const api = Option.getOrElse(yield* Effect.serviceOption(CodeModeApi.Service), () => CodeModeApi.unavailable)
-    const method = (init.method ?? "GET").toUpperCase()
-    // The call is checked as the `opencode api` command that would make it, so shell rules for that command cover it
-    // too, and saving approval saves what the shell tool saves for it.
-    yield* ask(permission, url, {
-      action: "shell",
-      resources: [`opencode api ${method.toLowerCase()} ${path}`],
-      save: ["opencode *"],
-      metadata: display([url, init]),
+    if (!CodeModeApi.isAvailable(api)) return streamingResponse(yield* api.fetch(new Request(target.href)), false)
+    const signal = init.signal ? AbortSignal.any([execution.signal, init.signal]) : execution.signal
+    if (signal.aborted)
+      return yield* Effect.fail(
+        signal.reason instanceof Error ? signal.reason : new DOMException("The operation was aborted.", "AbortError"),
+      )
+    if (!CodeModeApi.allows(method, target.pathname))
+      return yield* Effect.fail(new Error(CodeModeApi.disallowed(method, target.pathname)))
+    const headers = yield* Effect.try({
+      try: () => new Headers(init.headers),
+      catch: (error) => (error instanceof TypeError ? error : new TypeError(String(error))),
+    })
+    strippedApiHeaders.forEach((name) => headers.delete(name))
+    const body = method === "GET" || method === "HEAD" ? undefined : yield* resolveBody(init.body)
+    if (body !== undefined && body !== null && isSessionWrite(method, target.pathname))
+      yield* rejectSessionPermissions(body)
+    const canonical = `opencode://${path}`
+    const headerDirectory = headers.get("x-opencode-directory")
+    const directory =
+      target.searchParams.get("location[directory]") ||
+      (headerDirectory
+        ? Result.getOrElse(
+            Result.try(() => decodeURIComponent(headerDirectory)),
+            () => headerDirectory,
+          )
+        : undefined)
+    const preview = bodyPreview(body)
+    yield* ask(permission, canonical, {
+      action: "opencode_api",
+      resources: [`${method} ${target.pathname}`],
+      save: [`${method} *`],
+      metadata: {
+        input: {
+          method,
+          url: canonical,
+          ...(directory ? { directory } : {}),
+          ...(preview ? { body: preview } : {}),
+        },
+      },
       ...Permission.invocation(execution),
     })
-    const headers = new Headers(init.headers)
+    if (method !== "GET" && method !== "HEAD" && typeof body === "string" && !headers.has("content-type"))
+      headers.set("content-type", "application/json")
     // Without a directory the server would answer for its own default Location, not the session's.
     const location = yield* Effect.serviceOption(Location.Service)
-    if (Option.isSome(location) && !headers.has("x-opencode-directory") && !path.includes("location[directory]="))
+    if (
+      Option.isSome(location) &&
+      !headers.get("x-opencode-directory") &&
+      !target.searchParams.get("location[directory]")
+    )
       headers.set("x-opencode-directory", encodeURIComponent(location.value.directory))
     const response = yield* api.fetch(
-      new Request(new URL(path, "http://opencode.local").href, {
+      new Request(target.href, {
         method,
         headers,
-        body: method === "GET" || method === "HEAD" ? undefined : init.body,
-        signal: init.signal ? AbortSignal.any([execution.signal, init.signal]) : execution.signal,
+        body,
+        signal,
       }),
     )
+    if (
+      redirectStatuses.has(response.status) &&
+      response.headers.get("location") !== null &&
+      init.redirect === "error"
+    ) {
+      yield* Effect.tryPromise({ try: async () => response.body?.cancel(), catch: (error) => error })
+      return yield* Effect.fail(new TypeError(`fetch got a redirect from ${url} with redirect: "error".`))
+    }
     return streamingResponse(response, false)
   })
+
+const withFileHeaders = (given: Init["headers"], file: CodeModeFile.StreamBody): Array<[string, string]> => {
+  const headers = new Headers(given)
+  if (!headers.has("content-type")) headers.set("content-type", file.type)
+  if (file.size !== undefined && !headers.has("content-length")) headers.set("content-length", String(file.size))
+  return Array.from(headers)
+}
+
+const dropsBody = (given: string | undefined, status: number) => {
+  const method = given?.toUpperCase() ?? "GET"
+  return status === 303 ? method !== "HEAD" : (status === 301 || status === 302) && method === "POST"
+}
 
 // The request a browser sends after a redirect: 303, and 301/302 after a POST, become a GET without a body, and
 // credentials are not sent to another origin.
 const redirected = (request: Init, status: number, from: string, to: URL): Init => {
-  const method = request.method?.toUpperCase() ?? "GET"
-  const toGet = status === 303 ? method !== "HEAD" : (status === 301 || status === 302) && method === "POST"
+  const toGet = dropsBody(request.method, status)
   const headers = new Headers(request.headers)
   if (toGet)
     ["content-type", "content-length", "content-encoding", "content-language", "content-location"].forEach((name) =>

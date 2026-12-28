@@ -15,6 +15,7 @@ import {
 } from "@opencode/ai/effect"
 import { ChatCompletions, Messages } from "@opencode/ai/apis"
 import { openai } from "@opencode/ai/providers/openai"
+import { anthropic } from "@opencode/ai/providers/anthropic"
 import { TestLLM, compileRequest } from "@opencode/ai/testing"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Database } from "@opencode/core/database/database"
@@ -91,6 +92,7 @@ import {
   Exit,
   Fiber,
   Layer,
+  Option,
   Queue,
   Schema,
   Scope,
@@ -361,6 +363,18 @@ const layer = Layer.unwrap(
               input: Schema.Struct({}),
               output: Schema.Struct({}),
               execute: () => Effect.succeed({ output: {} }),
+            },
+            // Stands in for the handoff tool, which only side threads see.
+            handoff: {
+              name: "handoff",
+              description: "Pass a message to the main agent",
+              input: Schema.Struct({ message: Schema.String }),
+              output: Schema.Struct({}),
+              execute: ({ message }) =>
+                Effect.sync(() => {
+                  state.executions.push(`handoff: ${message}`)
+                  return { output: {} }
+                }),
             },
           },
           { codemode: false },
@@ -1911,6 +1925,94 @@ describe("SessionRunnerLLM", () => {
   })
 
   scenario(
+    "a side thread repeats the main session's request and offers handoff after the copied history",
+    function* (s) {
+      // Anthropic takes a tool added partway through the conversation without changing the leading tool list.
+      s.experimental = new ConfigExperimental.Info({ tool_updates: true })
+      s.currentModel = anthropic({ apiKey: "test" }).model("claude-opus-5")
+      yield* s.llm.push(TestLLM.text("First answer", "text-first"))
+      yield* s.runPrompt("First question")
+      yield* s.llm.push(
+        TestLLM.toolCall("call-handoff", "handoff", { message: "Use the other approach" }),
+        TestLLM.text("Passed on", "text-passed"),
+      )
+      const before = s.requests.length
+      const thread = yield* s.session.createSide({ sessionID, question: "Why that approach?" })
+      yield* s.session.wait(thread.id)
+      const side = s.requests[before]
+      // The added tool runs, though the leading tool list leaves it out.
+      expect(s.executions).toEqual(["handoff: Use the other approach"])
+      yield* s.runPrompt("Main follow-up")
+      const main = s.requests.at(-1)
+      if (!side || !main) throw new Error("Expected both requests")
+
+      expect(thread).toMatchObject({ title: "Why that approach?", fork: { sessionID } })
+      expect(thread.fork).not.toHaveProperty("side")
+      expect(thread.metadata).toBeUndefined()
+      yield* s.session.setMetadata({
+        sessionID: thread.id,
+        metadata: { note: "keep", $opencode_experimental_side: false },
+      })
+      expect((yield* s.session.get(thread.id)).metadata).toEqual({ note: "keep" })
+      expect(yield* s.session.sideParent(thread.id)).toBe(sessionID)
+      const promoted = yield* s.session.fork({ sessionID: thread.id })
+      expect(yield* s.session.sideParent(promoted.id)).toBeUndefined()
+      expect(promoted.metadata).toEqual({ note: "keep" })
+      yield* s.session.setMetadata({
+        sessionID: promoted.id,
+        metadata: { note: "keep", $opencode_experimental_side: true },
+      })
+      expect(yield* s.session.sideParent(promoted.id)).toBeUndefined()
+      expect((yield* s.session.get(promoted.id)).metadata).toEqual({ note: "keep" })
+      expect(yield* s.session.sideParent(sessionID)).toBeUndefined()
+      expect(side.tools.map((tool) => tool.name)).not.toContain("handoff")
+      expect(side.messages.find((message) => message.role === "system" && message.tools)).toMatchObject({
+        tools: { add: [{ name: "handoff" }] },
+      })
+      expect(userTexts(side).at(-1)).toBe("Why that approach?")
+      // On the wire, the tools, system prompt and copied history match, so the main session's cached prefix holds.
+      const sent = (yield* compileRequest({ ...side, cache: "none" })).body
+      const expected = (yield* compileRequest({ ...main, cache: "none" })).body
+      const messages = Schema.decodeUnknownSync(Schema.Array(Schema.Unknown))
+      const copied = messages(expected.messages).slice(0, -1)
+      expect(sent.tools).toEqual(expected.tools)
+      expect(sent.system).toEqual(expected.system)
+      expect(messages(sent.messages).slice(0, copied.length)).toEqual(copied)
+      expect(JSON.stringify(sent.messages)).toContain("tool_addition")
+      expect(JSON.stringify(sent.messages)).toContain("<side-thread>")
+    },
+  )
+
+  scenario(
+    "a side thread copies the history from the latest summary on and is listed only with its session",
+    function* (s) {
+      yield* s.runPrompt("Before summary")
+      yield* s.bus.publish(SessionEvent.Compaction.Ended, {
+        sessionID,
+        reason: "manual",
+        model: Model.Ref.make({
+          id: Model.ID.make(s.currentModel.id),
+          providerID: Provider.ID.make(s.currentModel.provider),
+        }),
+        text: "## Objective\n- Side summary",
+      })
+      yield* s.runPrompt("After summary")
+      const thread = yield* s.session.createSide({ sessionID, question: "What next?" })
+      yield* s.session.wait(thread.id)
+
+      const copied = yield* s.session.messages({ sessionID: thread.id, order: "asc" })
+      expect(copied[0]?.type).toBe("compaction")
+      expect(copied.some((message) => message.type === "user" && message.text === "Before summary")).toBe(false)
+      expect(copied.some((message) => message.type === "user" && message.text === "After summary")).toBe(true)
+      expect((yield* s.session.listSides(sessionID)).map((item) => item.id)).toEqual([thread.id])
+      expect((yield* s.session.list({})).data.map((item) => item.id)).not.toContain(thread.id)
+
+      yield* s.session.remove(sessionID)
+      expect(yield* s.session.get(thread.id).pipe(Effect.option)).toEqual(Option.none())
+    },
+  )
+
+  scenario(
     "restores installed native context with auto disabled and preserves it across fork and revert",
     function* (s) {
       const compaction = yield* SessionCompaction.Service
@@ -1939,17 +2041,20 @@ describe("SessionRunnerLLM", () => {
       const after = yield* s.runPrompt("After checkpoint")
       const continued = s.requests.at(-1)
       if (!continued) throw new Error("Expected continuation request")
-      expect(continued.messages[0]).toEqual(replacement[0])
+      expect(continued.messages[0]).toEqual(Message.make({ ...replacement[0]!, id: checkpoint.id }))
       expect(continued.system.map((part) => part.text)).toContain("Checkpoint instructions")
       expect(systemTexts(continued)).toEqual(["Newest instructions"])
 
       const forked = yield* s.session.fork({ sessionID, before: after.id })
       yield* s.session.prompt({ sessionID: forked.id, text: "Fork prompt", resume: false })
       yield* s.session.resume(forked.id)
-      expect(s.requests.at(-1)?.messages[0]).toEqual(replacement[0])
+      const forkedFirst = s.requests.at(-1)?.messages[0]
+      expect(forkedFirst?.id).toBeString()
+      expect(forkedFirst).toEqual(Message.make({ ...replacement[0]!, id: forkedFirst?.id }))
       // The fork keeps the parent's baseline and the copied update, as the parent's request had them.
       expect(s.requests.at(-1)?.system.map((part) => part.text)).toContain("Checkpoint instructions")
-      expect(s.requests.at(-1)?.messages.filter((message) => message.role === "system")).toEqual([
+      const forkedSystem = s.requests.at(-1)?.messages.filter((message) => message.role === "system")
+      expect(forkedSystem?.map(({ id: _, ...rest }) => Message.make(rest))).toEqual([
         Message.system("Newest instructions"),
       ])
       expect(
@@ -1961,9 +2066,12 @@ describe("SessionRunnerLLM", () => {
       yield* s.session.prompt({ sessionID: forked.id, text: "Switched fork", resume: false })
       yield* s.session.resume(forked.id)
       expect(s.requests.at(-1)?.messages[0]?.content).toEqual([TextPart.make("Original request")])
-      expect(s.requests.at(-1)?.messages.filter((message) => message.role === "system")).toEqual([
-        Message.system("Newest instructions"),
-      ])
+      expect(
+        s.requests
+          .at(-1)
+          ?.messages.filter((message) => message.role === "system")
+          .map(({ id: _, ...rest }) => Message.make(rest)),
+      ).toEqual([Message.system("Newest instructions")])
       s.currentModel = original
 
       yield* s.bus.publish(SessionEvent.RevertEvent.Committed, { sessionID, to: checkpoint.id })
@@ -2863,7 +2971,11 @@ describe("SessionRunnerLLM", () => {
     yield* s.runPrompt("Second")
 
     expect(messageRoles(s.requests[1])).toEqual(["user", "assistant", "system", "user"])
-    expect(s.requests[1]?.messages[2]).toEqual(Message.effort({ effort: "low", previous: "high" }))
+    const effortMessage = s.requests[1]?.messages[2]
+    expect(effortMessage?.id).toBeString()
+    expect(effortMessage).toEqual(
+      Message.make({ ...Message.effort({ effort: "low", previous: "high" }), id: effortMessage?.id }),
+    )
 
     const compiled = yield* compileRequest(s.requests[1]!)
     expect(compiled.body).toMatchObject({
@@ -8866,5 +8978,30 @@ describe("SessionRunnerLLM", () => {
           JSON.stringify(item.content).includes("web_search_call"),
       ),
     ).toBe(false)
+  })
+
+  scenario("evicts cached session history when a drain finishes or is interrupted", function* (s) {
+    const watched = () =>
+      s.db
+        .all<{ session_id: string }>(sql`SELECT session_id FROM session_history_watch WHERE session_id = ${sessionID}`)
+        .pipe(Effect.map((rows) => rows.map((row) => row.session_id)))
+
+    // Active mid-drain, evicted on interrupt.
+    yield* s.admit("Hold open")
+    const tools = yield* s.blockTools()
+    yield* s.llm.push(
+      TestLLM.hangAfter(StreamEvent.toolCall({ id: "call-evict", name: "echo", input: { text: "wait" } })),
+    )
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* tools.started
+    expect(yield* watched()).toEqual([sessionID])
+    yield* s.session.interrupt(sessionID)
+    yield* Fiber.await(run)
+    expect(yield* watched()).toEqual([])
+
+    // Evicted on normal completion too.
+    yield* s.llm.push(TestLLM.text("Done.", "msg_done"))
+    yield* s.runPrompt("Finish")
+    expect(yield* watched()).toEqual([])
   })
 })

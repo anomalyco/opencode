@@ -178,6 +178,16 @@ test("reads past the host's bound are released, not lost", async () => {
   expect(text(mount.draw())).toBe("n 1")
 })
 
+test("a disposed slot draws a hidden box, which takes no row or gap", () => {
+  const fake = host()
+  const ctx = plugin("t.disposed", fake)
+  const dispose = ctx.ui.slot({ append: "sidebar.content", render: () => h("text", { children: "probe" }) })
+  const mount = view(fake, 0, "a", { session_id: "s1" })
+  expect(text(mount.draw())).toBe("probe")
+  dispose()
+  expect(mount.draw()).toEqual({ type: "box", visible: false })
+})
+
 test("a read the host could not answer rejects its sync", async () => {
   const fake = host((key) => (key === "messages:big" ? "error:the read is 300000 bytes, over 262144" : []))
   const ctx = plugin("t.errors", fake)

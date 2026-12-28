@@ -7,6 +7,7 @@ import { AlibabaResponses } from "../protocols/alibaba-responses.js"
 import { OpenAIEmbeddings } from "../protocols/openai-embeddings.js"
 import { Provider } from "../provider.js"
 import { ToolDefinition } from "../schema/index.js"
+import catalog from "./catalog/alibaba.json" with { type: "json" }
 
 export type Region =
   | "ap-southeast-1"
@@ -63,6 +64,7 @@ export const alibaba = ({
     id: "alibaba",
     baseURL: at("/compatible-mode/v1"),
     auth: Provider.apiKey(["DASHSCOPE_API_KEY", "ALIBABA_API_KEY"]),
+    catalog,
     apis: {
       language: [
         AlibabaChat.api.with<ChatOptionsInput>({ compatibility: AlibabaChat.compatibility }),

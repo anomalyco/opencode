@@ -176,10 +176,24 @@ impl PluginHostFeature {
         }
         let full_rest = mode == CachePruneMode::FullRest;
         let prune_menu_reads = mode == CachePruneMode::QuietMaintenance && !popup_open;
-        let plugins = rune::Tracked::untracked(&s.plugins);
         if full_rest {
-            plugins.shared.images.borrow_mut().rest();
+            #[cfg(target_arch = "wasm32")]
+            {
+                let hidden = s
+                    .kernel
+                    .slots
+                    .try_untracked(&crate::plugin_host::services::app_meta::WINDOW_VISIBILITY)
+                    .is_some_and(|v| !v.is_visible());
+                if hidden {
+                    rune::Tracked::untracked(&s.plugins).shared.images.borrow_mut().rest();
+                } else {
+                    let _ = Self::trim_source_images_active(s);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            rune::Tracked::untracked(&s.plugins).shared.images.borrow_mut().rest();
         }
+        let plugins = rune::Tracked::untracked(&s.plugins);
         let clear_code_node =
             full_rest && !s.any_other_live_window() && rune::Tracked::untracked(&s.tabs).is_empty();
         let mut pruned = engine::ready(s).is_some_and(|eng| (eng.trim_code_node_cache)(clear_code_node));
