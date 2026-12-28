@@ -1483,13 +1483,13 @@ declare module "opencode:plugin" {
       console_watches?: boolean
       model_promotions?: boolean
       model_speeds?: boolean
+      tool_updates?: boolean
       full_codemode?: boolean
       codemode_repl?: boolean
       codemode_agents?: boolean
       machines?: boolean
       home_memory?: boolean
       project_overlay?: boolean
-      opencode_api?: boolean
       sqlite_fts?: boolean
       portkey?: boolean
       bifrost?: boolean
@@ -2698,6 +2698,7 @@ declare module "opencode:plugin" {
     supportsThinkingBlockBinding?: boolean
     supportsEffortUpdates?: boolean
     supportsSystemUpdates?: boolean
+    supportsToolUpdates?: ModelToolUpdate[]
     mediaInput?: ModelMediaInput
   }
 
@@ -2780,6 +2781,8 @@ declare module "opencode:plugin" {
     id: string
     faster: boolean
   }
+
+  export type ModelToolUpdate = "add" | "remove" | "replace"
 
   export type ModelType = "chat" | "decision" | "image" | "video" | "realtime" | "embedding" | "transcription" | "speech" | string
 

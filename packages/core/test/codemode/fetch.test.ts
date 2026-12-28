@@ -363,7 +363,7 @@ describe("fetch opencode:// URLs", () => {
     for (const [url] of cases) {
       expect(await run(`return await (await fetch(${JSON.stringify(url)})).text()`, { permission, api })).toBe("ok")
     }
-    expect(asked).toEqual(cases.map(([, expected]) => `opencode api get ${expected}`))
+    expect(asked).toEqual(cases.map(([, expected]) => `GET ${expected.split("?")[0]}`))
     expect(sent).toEqual(cases.map(([, expected]) => `http://opencode.local${expected}`))
   })
 
@@ -449,13 +449,13 @@ describe("fetch opencode:// URLs", () => {
     const permission = permissionService({ assert: () => Effect.sync(() => void (asked += 1)) })
     const spy = spyOn(CodeModeBun, "body")
     try {
-      for (const api of [undefined, CodeModeApi.unavailable, CodeModeApi.disabled]) {
+      for (const api of [undefined, CodeModeApi.unavailable]) {
         const outcome = (await run(caught(`await fetch("opencode:///api/session", { method: "POST", body: "{}" })`), {
           permission,
           api,
         })) as { ok: boolean; message?: string }
         expect(outcome.ok).toBe(false)
-        expect(outcome.message).toContain(api === CodeModeApi.disabled ? "OPENCODE_FLAGS=opencode_api" : "unavailable")
+        expect(outcome.message).toContain("unavailable")
       }
       expect(asked).toBe(0)
       expect(spy).not.toHaveBeenCalled()

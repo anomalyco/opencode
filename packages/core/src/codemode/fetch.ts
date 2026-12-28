@@ -2,7 +2,7 @@ export * as CodeModeFetch from "./fetch.js"
 
 import { Extension, Host } from "@opencode/codemode"
 import { isRecord } from "@opencode/util/record"
-import { Effect, Option, Schema } from "effect"
+import { Effect, Option, Result, Schema } from "effect"
 import { Location } from "../location.js"
 import { Permission } from "../permission.js"
 import { CodeModeApi } from "./api.js"
@@ -154,6 +154,18 @@ const rejectSessionPermissions = (body: NonNullable<Init["body"]>) =>
       return yield* Effect.fail(new Error("opencode:// cannot set session permissions."))
   })
 
+const bodyPreview = (body: Init["body"] | null | undefined) => {
+  if (typeof body === "string" || body instanceof URLSearchParams) {
+    const text = typeof body === "string" ? body : body.toString()
+    if (!text) return undefined
+    return text.length > 500 ? `${text.slice(0, 500)}…` : text
+  }
+  if (body instanceof Blob) return body.size ? `<${body.size} bytes>` : undefined
+  if (body instanceof Uint8Array || body instanceof ArrayBuffer)
+    return body.byteLength ? `<${body.byteLength} bytes>` : undefined
+  return undefined
+}
+
 // No timeout: the request runs in this process and ends with the execute call.
 const fetchOpencode = (url: string, init: Init) =>
   Effect.gen(function* () {
@@ -169,8 +181,7 @@ const fetchOpencode = (url: string, init: Init) =>
     if (!apiMethods.has(method))
       return yield* Effect.fail(new TypeError(`Unsupported HTTP method "${String(init.method)}" for opencode:// URLs.`))
     const api = Option.getOrElse(yield* Effect.serviceOption(CodeModeApi.Service), () => CodeModeApi.unavailable)
-    if (api === CodeModeApi.unavailable || api === CodeModeApi.disabled)
-      return streamingResponse(yield* api.fetch(new Request(target.href)), false)
+    if (!CodeModeApi.isAvailable(api)) return streamingResponse(yield* api.fetch(new Request(target.href)), false)
     const signal = init.signal ? AbortSignal.any([execution.signal, init.signal]) : execution.signal
     if (signal.aborted)
       return yield* Effect.fail(
@@ -186,13 +197,29 @@ const fetchOpencode = (url: string, init: Init) =>
     const body = method === "GET" || method === "HEAD" ? undefined : yield* resolveBody(init.body)
     if (body !== undefined && body !== null && isSessionWrite(method, target.pathname))
       yield* rejectSessionPermissions(body)
-    // The call is checked as the `opencode api` command that would make it, so shell rules for that command cover it
-    // too, and saving approval saves what the shell tool saves for it.
-    yield* ask(permission, url, {
-      action: "shell",
-      resources: [`opencode api ${method.toLowerCase()} ${path}`],
-      save: [`opencode api ${method.toLowerCase()} *`],
-      metadata: display([url, init]),
+    const canonical = `opencode://${path}`
+    const headerDirectory = headers.get("x-opencode-directory")
+    const directory =
+      target.searchParams.get("location[directory]") ||
+      (headerDirectory
+        ? Result.getOrElse(
+            Result.try(() => decodeURIComponent(headerDirectory)),
+            () => headerDirectory,
+          )
+        : undefined)
+    const preview = bodyPreview(body)
+    yield* ask(permission, canonical, {
+      action: "opencode_api",
+      resources: [`${method} ${target.pathname}`],
+      save: [`${method} *`],
+      metadata: {
+        input: {
+          method,
+          url: canonical,
+          ...(directory ? { directory } : {}),
+          ...(preview ? { body: preview } : {}),
+        },
+      },
       ...Permission.invocation(execution),
     })
     if (method !== "GET" && method !== "HEAD" && typeof body === "string" && !headers.has("content-type"))

@@ -29,6 +29,12 @@ describe("OpenRouter Images recorded", () => {
         })
 
         expect(dimensions(yield* ai.bytes(response.images[0]))).toEqual({ width: 2752, height: 1536 })
+        expect(response.usage?.native?.openrouter).toMatchObject({
+          prompt_tokens: 12,
+          completion_tokens: 1680,
+          total_tokens: 1692,
+          cost: 0.100806,
+        })
       }),
     { timeout: 120_000 },
   )

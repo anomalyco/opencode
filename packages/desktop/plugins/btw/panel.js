@@ -37,9 +37,11 @@ const LABEL_TEXT = Object.freeze({
     weight: "regular",
     lineHeight: 20,
     color: "text-muted",
+    noWrap: true,
     truncate: true,
     shrink: true,
     minW: 0,
+    maxW: 160,
 });
 
 panel.label = function (env, view, props) {

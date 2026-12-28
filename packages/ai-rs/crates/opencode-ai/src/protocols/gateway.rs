@@ -91,6 +91,10 @@ impl LanguageProtocol for GatewayProtocol {
         self.inner.supports_async_tools()
     }
 
+    fn supports_namespaces(&self) -> bool {
+        self.inner.supports_namespaces()
+    }
+
     fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
         self.inner.tool_update_kinds()
     }
@@ -241,6 +245,7 @@ mod tests {
             anthropic_messages::AnthropicMessagesProtocol.tool_update_kinds()
         );
         assert!(!gw_anth.supports_async_tools());
+        assert!(!gw_anth.supports_namespaces());
         #[cfg(feature = "openai-responses")]
         {
             let gw_openai = GatewayProtocol::new(
@@ -254,6 +259,7 @@ mod tests {
                 },
             );
             assert!(gw_openai.supports_async_tools());
+            assert!(gw_openai.supports_namespaces());
         }
     }
 }

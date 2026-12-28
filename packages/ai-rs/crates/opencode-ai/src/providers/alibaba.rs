@@ -178,6 +178,8 @@ fn build_alibaba_provider(urls: AlibabaUrls) -> Provider {
     let pb = pb.api(crate::protocols::openai_embeddings::api().with(|o| {
         o.base_url = Some(urls.compatible);
     }));
+    #[cfg(feature = "catalog")]
+    let pb = pb.catalog(crate::catalog::alibaba());
     pb.build_builtin()
 }
 

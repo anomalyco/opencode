@@ -189,6 +189,10 @@ pub(crate) fn open_file_spec(
                 s.open_workspace_file_source(&sid, &path, preview, lines, false, tx);
                 return;
             }
+            if caller.as_deref() == Some(PLUGIN) && lines.is_none() {
+                s.open_workspace_file_from(&sid, &path, preview, None, false, crate::files::ops::OpenOrigin::Sidebar, tx);
+                return;
+            }
             s.open_workspace_file_for_session(&sid, &path, preview, lines, false, tx);
             // When opened explicitly via Workspace.OpenFile (for example browser's "View source"),
             // show raw HTML source rather than Rune's simplified static HTML reader.

@@ -346,6 +346,7 @@ pub struct State {
     pub cancelled_forms: Vec<Value>,
     pub replied_forms: Vec<Value>,
     pub mcp: Vec<Value>,
+    pub mcp_removed: Vec<Value>,
     /// Method and path of every request.
     pub requests: Vec<(String, String)>,
     /// Every request as `{ method, path, query, body }`.
@@ -675,6 +676,13 @@ impl Server {
                     "name": name,
                     "directory": query.get("location[directory]"),
                     "config": body["config"],
+                }));
+                no_content()
+            }
+            ("DELETE", ["api", "experimental", "mcp", name]) => {
+                self.state().mcp_removed.push(json!({
+                    "name": name,
+                    "directory": query.get("location[directory]"),
                 }));
                 no_content()
             }

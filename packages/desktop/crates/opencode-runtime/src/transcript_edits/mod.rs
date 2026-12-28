@@ -61,6 +61,9 @@ pub struct TranscriptEdits {
     stream_gaps: HashMap<String, HashSet<String>>,
     /// Per-server pre-gap last message ID per resident transcript, scoping `is_apart` across drops.
     gap_anchors: HashMap<String, String>,
+    /// Per-server newest message ID confirmed by a server page read, so stream-only arrivals cannot
+    /// hide a gap from `is_apart` when no reconnect anchor is present.
+    page_anchors: HashMap<String, String>,
     /// Sessions with a new execution, prompt, or inbox delivery awaiting their next step's reload.
     step_reloads: HashSet<String>,
 }
@@ -94,6 +97,7 @@ impl TranscriptEdits {
                 self.unpacked_at.clear();
                 self.stream_gaps.clear();
                 self.gap_anchors.clear();
+                self.page_anchors.clear();
                 self.step_reloads.clear();
             }
             self.turn_or_tool_settled_seq = self.turn_or_tool_settled_seq.wrapping_add(1);
@@ -254,6 +258,18 @@ impl TranscriptEdits {
         if !self.stream_gaps.is_empty() && self.stream_gaps.get(id).is_some_and(HashSet::is_empty) {
             self.stream_gaps.remove(id);
         }
+        if ty == "session.revert.committed"
+            && self.page_anchors.get(id).is_some_and(|anc| !t.contains_id(anc))
+        {
+            match last_message_id(t) {
+                Some(last) => {
+                    self.page_anchors.insert(id.to_owned(), last.to_owned());
+                }
+                None => {
+                    self.page_anchors.remove(id);
+                }
+            }
+        }
         let cold_after = t.cold_chunks().len();
         if cold_after < cold_before {
             self.note_unpacked(id);
@@ -309,6 +325,7 @@ impl TranscriptEdits {
                 // A newly inserted or reopened session gets its own non-reusable epoch with
                 // `prev_base: None` so prior versions from before a tab close never match.
                 self.keys_epoch = next_epoch();
+                self.page_anchors.remove(id);
                 self.sessions.insert(id.to_owned(), SessionEditLog::new(None));
                 (
                     true,
@@ -348,6 +365,7 @@ impl TranscriptEdits {
         self.unpacked_at.remove(id);
         self.stream_gaps.remove(id);
         self.gap_anchors.remove(id);
+        self.page_anchors.remove(id);
         self.step_reloads.remove(id);
         if let Ok(mut cache) = self.stamp_cache.try_borrow_mut() { cache.forget_child(id); }
         if removed.is_some() {
@@ -552,6 +570,31 @@ impl TranscriptEdits {
         self.gap_anchors.remove(id);
     }
 
+    pub fn page_anchor(&self, id: &str) -> Option<&str> {
+        self.page_anchors.get(id).map(String::as_str)
+    }
+
+    /// Records the newest non-empty message ID confirmed by a server page read for `id`.
+    /// When `replace` is false, an existing anchor positioned at or after `last_id` is kept so an
+    /// out-of-order older read cannot rewind it.
+    pub fn note_page_anchor(&mut self, id: &str, last_id: Option<&str>, t: Option<&Transcript>, replace: bool) {
+        let Some(last) = last_id.filter(|s| !s.is_empty()) else {
+            if replace {
+                self.page_anchors.remove(id);
+            }
+            return;
+        };
+        if !replace
+            && let Some(existing) = self.page_anchors.get(id)
+            && let Some(t) = t
+            && let (Some(cur), Some(next)) = (anchor_order(t, existing), anchor_order(t, last))
+            && next <= cur
+        {
+            return;
+        }
+        self.page_anchors.insert(id.to_owned(), last.to_owned());
+    }
+
     /// True when `id` has at least one open assistant step captured across a stream gap
     /// (excluding the `UNSEEN` sentinel alone).
     pub fn has_step_gap(&self, id: &str) -> bool {
@@ -577,6 +620,7 @@ impl TranscriptEdits {
     pub fn retain_gaps(&mut self, keep: impl Fn(&str) -> bool) {
         self.stream_gaps.retain(|id, _| keep(id));
         self.gap_anchors.retain(|id, _| keep(id));
+        self.page_anchors.retain(|id, _| keep(id));
         self.step_reloads.retain(|id| keep(id));
     }
 
@@ -603,6 +647,9 @@ impl TranscriptEdits {
                 }
                 Some(_) => {}
             }
+        }
+        for (id, incoming) in std::mem::take(&mut from.page_anchors) {
+            self.page_anchors.entry(id).or_insert(incoming);
         }
         self.step_reloads.extend(std::mem::take(&mut from.step_reloads));
     }
@@ -688,6 +735,21 @@ impl TranscriptEdits {
             self.unpacked_at.shrink_to_fit();
         }
     }
+}
+
+fn last_message_id(t: &Transcript) -> Option<&str> {
+    t.messages
+        .iter()
+        .rev()
+        .map(opencode_kit::model::Message::id)
+        .find(|id| !id.is_empty())
+        .or_else(|| {
+            t.cold_chunks()
+                .iter()
+                .rev()
+                .map(opencode_kit::model::ColdChunk::last_id)
+                .find(|id| !id.is_empty())
+        })
 }
 
 fn anchor_order(t: &Transcript, id: &str) -> Option<(u8, usize)> {

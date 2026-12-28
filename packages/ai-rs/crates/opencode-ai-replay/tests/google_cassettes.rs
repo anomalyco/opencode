@@ -153,7 +153,7 @@ async fn replays_google_interactions_streams_text_and_reports_usage() {
 
     let req = Request::prompt(model, "Reply with exactly one word: hello")
         .max_tokens(2048)
-        .reasoning_effort(opencode_ai::ReasoningEffort::Low);
+        .reasoning(opencode_ai::ReasoningEffort::Low);
 
     let mut stream = client.stream(req).await.unwrap();
     let mut events = Vec::new();
@@ -213,7 +213,7 @@ async fn replays_google_interactions_streams_reasoning_and_retains_thought_signa
         "Find the smallest positive integer that leaves remainder 1 modulo 7, 2 modulo 9, and 3 modulo 11. Explain briefly.",
     )
     .max_tokens(4096)
-    .reasoning_effort(opencode_ai::ReasoningEffort::High)
+    .reasoning(opencode_ai::ReasoningEffort::High)
     .provider_options(
         opencode_ai::providers::google::GoogleInteractionsOptions::default()
             .thinking_summaries("auto"),
@@ -269,7 +269,7 @@ async fn replays_google_interactions_stateless_tool_results_and_signatures() {
         .tools([weather_tool()])
         .tool_choice(ToolChoice::tool("get_weather"))
         .max_tokens(2048)
-        .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+        .reasoning(opencode_ai::ReasoningEffort::Low)
         .provider_options(
             opencode_ai::providers::google::GoogleInteractionsOptions::default()
                 .thinking_summaries("auto"),
@@ -307,7 +307,7 @@ async fn replays_google_interactions_stateless_tool_results_and_signatures() {
     .tools([weather_tool()])
     .tool_choice(ToolChoice::none())
     .max_tokens(2048)
-    .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+    .reasoning(opencode_ai::ReasoningEffort::Low)
     .provider_options(
         opencode_ai::providers::google::GoogleInteractionsOptions::default()
             .thinking_summaries("auto"),
@@ -338,7 +338,7 @@ async fn replays_google_interactions_continues_with_previous_interaction_id() {
         .tools([weather_tool()])
         .tool_choice(ToolChoice::required())
         .max_tokens(2048)
-        .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+        .reasoning(opencode_ai::ReasoningEffort::Low)
         .provider_options(
             opencode_ai::providers::google::GoogleInteractionsOptions::default().store(true),
         );
@@ -373,7 +373,7 @@ async fn replays_google_interactions_continues_with_previous_interaction_id() {
     .tools([weather_tool()])
     .tool_choice(ToolChoice::none())
     .max_tokens(2048)
-    .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+    .reasoning(opencode_ai::ReasoningEffort::Low)
     .provider_options(
         opencode_ai::providers::google::GoogleInteractionsOptions::default()
             .previous_interaction_id(interaction_id.clone())
@@ -425,7 +425,7 @@ async fn replays_google_interactions_system_and_tool_updates() {
         .tools([weather_tool()])
         .tool_choice(ToolChoice::tool("get_weather"))
         .max_tokens(2048)
-        .reasoning_effort(opencode_ai::ReasoningEffort::Low);
+        .reasoning(opencode_ai::ReasoningEffort::Low);
 
     let first = client.generate(first_req).await.unwrap();
     let call = first.message.tool_calls()[0].clone();
@@ -448,7 +448,7 @@ async fn replays_google_interactions_system_and_tool_updates() {
         .system(system)
         .tools([weather_tool()])
         .max_tokens(2048)
-        .reasoning_effort(opencode_ai::ReasoningEffort::Low);
+        .reasoning(opencode_ai::ReasoningEffort::Low);
 
     let compiled = client.compile_request(&loop_req).unwrap();
     let top_tools: Vec<&str> = compiled.body["tools"]
@@ -478,7 +478,7 @@ async fn replays_google_interactions_system_and_tool_updates() {
         .system(system)
         .tools([weather_tool()])
         .max_tokens(2048)
-        .reasoning_effort(opencode_ai::ReasoningEffort::Low);
+        .reasoning(opencode_ai::ReasoningEffort::Low);
 
     let third = client.generate(third_req).await.unwrap();
     let third_calls: Vec<&str> = third
@@ -497,7 +497,7 @@ async fn replays_google_vertex_streams_text() {
     let model = google_vertex::GoogleVertex::builder()
         .api_key("fixture")
         .build()
-        .model("gemini-3.5-flash")
+        .gemini("gemini-3.5-flash")
         .unwrap();
 
     let res = client
@@ -518,7 +518,7 @@ async fn replays_google_vertex_calls_a_tool() {
     let model = google_vertex::GoogleVertex::builder()
         .api_key("fixture")
         .build()
-        .model("gemini-3.5-flash")
+        .gemini("gemini-3.5-flash")
         .unwrap();
 
     let res = client
@@ -544,7 +544,7 @@ async fn replays_google_vertex_continues_after_a_tool_result() {
     let model = google_vertex::GoogleVertex::builder()
         .api_key("fixture")
         .build()
-        .model("gemini-3.5-flash")
+        .gemini("gemini-3.5-flash")
         .unwrap();
 
     let res = client
@@ -580,7 +580,7 @@ async fn replays_pdf_gemini_user_input() {
     let (client, transport) = client_for("pdf/gemini-user-input");
     let model = google::Google::from_env()
         .api_key("fixture")
-        .model("gemini-3.5-flash");
+        .gemini("gemini-3.5-flash");
 
     let req = Request::prompt_parts(
         model,
@@ -614,7 +614,7 @@ async fn replays_pdf_gemini_tool_result() {
     let (client, transport) = client_for("pdf/gemini-tool-result");
     let model = google::Google::from_env()
         .api_key("fixture")
-        .model("gemini-3.5-flash");
+        .gemini("gemini-3.5-flash");
     let read_pdf = ToolDefinition::new(
         "read_pdf",
         "Read the attached PDF.",

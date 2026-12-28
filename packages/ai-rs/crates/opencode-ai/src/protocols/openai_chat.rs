@@ -2828,9 +2828,7 @@ impl ParserState {
             self.finished_tool_events.extend(flushed);
         }
         let tool_events = std::mem::take(&mut self.finished_tool_events);
-        let has_tool_calls = tool_events
-            .iter()
-            .any(|e| matches!(e, StreamEvent::ToolCall(_)));
+        let has_tool_calls = !tool_events.is_empty();
         events.extend(tool_events);
 
         let mut finish = self.finish.take().unwrap_or_else(|| {
@@ -3512,5 +3510,31 @@ there"));
                 |event| matches!(event, StreamEvent::TextDelta(delta) if delta.text == "Hello")
             )
         );
+    }
+
+    #[test]
+    fn malformed_tool_call_only_finishes_as_tool_calls() {
+        let mut state = test_state();
+        let mut out = VecDeque::new();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{bad"}}]},"finish_reason":"stop"}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        out.extend(state.finalize().unwrap());
+        assert!(
+            out.iter()
+                .any(|event| matches!(event, StreamEvent::ToolInputError(_)))
+        );
+        assert!(
+            !out.iter()
+                .any(|event| matches!(event, StreamEvent::ToolCall(_)))
+        );
+        let finish = out
+            .iter()
+            .find_map(StreamEvent::as_finish)
+            .expect("finish event");
+        assert_eq!(finish.finish.reason, FinishReason::ToolCalls);
     }
 }
