@@ -26,7 +26,7 @@ import { errorMessage } from "../../util/error"
 import { isRecord } from "../../util/record"
 import { getScrollAcceleration } from "../../util/scroll"
 import { stringWidth } from "../../util/string-width"
-import { DialogExecute } from "./dialog-execute"
+import { DialogBlock, DialogExecute } from "./dialog-execute"
 import {
   formCellKey,
   formCustom,
@@ -92,6 +92,48 @@ type FormDraft = {
   note?: string
 }
 
+type ProposalAction = {
+  tool: string
+  action: string
+  resources: ReadonlyArray<string>
+  effect: keyof typeof actionEffects
+  note?: string
+}
+
+/** What approving a block means for each use of a tool in it. */
+const actionEffects = {
+  granted: "allowed by this approval",
+  allowed: "already allowed",
+  asks: "will still ask",
+  denied: "denied",
+}
+
+function proposalActions(metadata: Record<string, unknown> | undefined) {
+  const actions = metadata?.["kind"] === "propose" ? metadata["actions"] : undefined
+  if (!Array.isArray(actions)) return []
+  return actions.flatMap((item: unknown): ProposalAction[] => {
+    if (!isRecord(item) || typeof item.tool !== "string" || typeof item.action !== "string") return []
+    const effect = item.effect
+    if (effect !== "granted" && effect !== "allowed" && effect !== "asks" && effect !== "denied") return []
+    return [
+      {
+        tool: item.tool,
+        action: item.action,
+        resources: Array.isArray(item.resources) ? item.resources.filter((it) => typeof it === "string") : [],
+        effect,
+        note: typeof item.note === "string" ? item.note : undefined,
+      },
+    ]
+  })
+}
+
+/** The block of the script that approving a proposal runs, and the line of the script it starts at. */
+export function proposalBlock(metadata: Record<string, unknown> | undefined) {
+  const block = metadata?.["kind"] === "propose" ? metadata["block"] : undefined
+  if (!isRecord(block) || typeof block.source !== "string" || !block.source) return
+  return { source: block.source, line: typeof block.line === "number" ? block.line : 1 }
+}
+
 // Holds in-progress answers per form across FormView remounts, since the
 // session route is keyed by sessionID and unmounts on tab switch. Mirrors
 // component/prompt/draft-stash.ts: a draft is consumed on take.
@@ -120,6 +162,12 @@ export function FormPrompt(props: { form: FormWithLocation }) {
       .flatMap((message) => (message.type === "assistant" ? message.content : []))
       .findLast((part) => part.type === "tool" && part.id === tool.id && part.name === "execute")
   })
+  const inspect = () => {
+    const block = proposalBlock(props.form.metadata)
+    if (block) return () => dialog.replace(() => <DialogBlock {...block} />)
+    const part = script()
+    if (part?.type === "tool") return () => dialog.replace(() => <DialogExecute part={part} />)
+  }
   return (
     <FormView
       id={props.form.id}
@@ -145,14 +193,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
         data.session.form.reply({ sessionID: props.form.sessionID, formID: props.form.id, answer }, props.form.location)
       }
       onSendBack={proposal() ? cancel : undefined}
-      onInspectCode={
-        script()
-          ? () => {
-              const part = script()
-              if (part?.type === "tool") dialog.replace(() => <DialogExecute part={part} />)
-            }
-          : undefined
-      }
+      onInspectCode={inspect()}
       onCancel={() => cancel()}
     />
   )
@@ -192,7 +233,7 @@ export function FormView(props: {
   onSubmit: (answer: FormAnswer) => Promise<void>
   /** Lets a card be sent back with a note. */
   onSendBack?: (note: string) => Promise<void>
-  /** Lets a card show the script that asks. */
+  /** Lets a card show the block it approves, or the script that asks. */
   onInspectCode?: () => void
   onCancel: () => void | Promise<void>
 }) {
@@ -236,25 +277,11 @@ export function FormView(props: {
   let review: ScrollBoxRenderable | undefined
   const stopTargets = new Map<string, BoxRenderable>()
 
+  const proposed = createMemo(() => (card() ? proposalActions(props.metadata) : []))
+  const inspectLabel = () => (proposalBlock(props.metadata) ? "block" : "script")
   const message = createMemo(() => {
-    if (card() && props.metadata?.["kind"] === "propose") {
-      const allow = props.metadata?.["allow"]
-      if (Array.isArray(allow) && allow.length > 0) {
-        const lines = allow.flatMap((rule) => {
-          if (!rule || typeof rule !== "object" || !("action" in rule) || typeof rule.action !== "string") return []
-          const resources =
-            "resources" in rule &&
-            Array.isArray(rule.resources) &&
-            rule.resources.every((item: unknown) => typeof item === "string")
-              ? rule.resources
-              : ["*"]
-          return [`- ${rule.action}: ${resources.join(", ")}`]
-        })
-        if (lines.length > 0) return ["Approving allows for this script:", ...lines].join("\n")
-      }
-      // `plainFallback` repeats read-only values and tables for clients that can't render them natively.
-      if (props.metadata?.["plainFallback"] === true) return undefined
-    }
+    // `plainFallback` repeats read-only values, tables and actions for clients that can't render them natively.
+    if (card() && props.metadata?.["kind"] === "propose" && props.metadata["plainFallback"] === true) return
     const value = props.metadata?.["message"]
     return typeof value === "string" ? value : undefined
   })
@@ -1218,7 +1245,9 @@ export function FormView(props: {
       { bind: "space", title: "Toggle value", group: "Form", run: toggleStop },
       ...(edited().size > 0 ? [{ bind: "r", title: "Reset edits", group: "Form", run: reset }] : []),
       ...(props.onSendBack ? [{ bind: "n", title: "Send back with a note", group: "Form", run: openNote }] : []),
-      ...(props.onInspectCode ? [{ bind: "c", title: "Show script", group: "Form", run: props.onInspectCode }] : []),
+      ...(props.onInspectCode
+        ? [{ bind: "c", title: `Show ${inspectLabel()}`, group: "Form", run: props.onInspectCode }]
+        : []),
     ],
   }))
 
@@ -1669,6 +1698,35 @@ export function FormView(props: {
           <text fg={theme.text.base}>{message()}</text>
         </box>
       </Show>
+      <Show when={proposed().length > 0}>
+        <box paddingLeft={2} paddingBottom={1} flexShrink={0}>
+          <text fg={theme.text.base}>Approving runs this block. It may call:</text>
+          <For each={proposed()}>
+            {(item) => (
+              <box flexDirection="row" flexShrink={0}>
+                <text fg={theme.text.muted} width={2} flexShrink={0}>
+                  -
+                </text>
+                <text fg={theme.text.base} flexShrink={1}>
+                  {item.tool}
+                  {/* An action is mostly its tool's name with other separators, which says nothing more. */}
+                  {item.action === item.tool.replaceAll(".", "_") ? "" : ` (${item.action})`}
+                  {item.resources.length > 0 ? `: ${item.resources.join(", ")}` : ""}
+                  <span style={{ fg: theme.text.muted }}> · </span>
+                  <span
+                    style={{
+                      fg: item.effect === "asks" || item.effect === "denied" ? theme.text.base : theme.text.muted,
+                    }}
+                  >
+                    {actionEffects[item.effect]}
+                  </span>
+                  <span style={{ fg: theme.text.muted }}>{item.note ? ` (${item.note})` : ""}</span>
+                </text>
+              </box>
+            )}
+          </For>
+        </box>
+      </Show>
       <For each={visibleFields()}>
         {(item) => {
           if (item.type === "table") return <Table field={item} />
@@ -1868,7 +1926,7 @@ export function FormView(props: {
                 <Hint shortcut="n" label="note" onSelect={openNote} />
               </Show>
               <Show when={props.onInspectCode}>
-                <Hint shortcut="c" label="script" onSelect={() => props.onInspectCode?.()} />
+                <Hint shortcut="c" label={inspectLabel()} onSelect={() => props.onInspectCode?.()} />
               </Show>
             </Show>
             <Hint

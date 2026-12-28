@@ -1,11 +1,10 @@
 import type { Plugin } from "@opencode/plugin/tui"
 import type { FormAnswer, FormInfo, PermissionReply, PermissionRequest } from "@opencode/client"
-import type { SessionMessageAssistantTool } from "@opencode/client/promise"
 import { useRenderer } from "@opentui/solid"
 import { useTerminalDimensions } from "../../../util/terminal-dimensions"
 import { createSignal, Show } from "solid-js"
-import { DialogExecute } from "../../../routes/session/dialog-execute"
-import { FormView } from "../../../routes/session/form"
+import { DialogBlock } from "../../../routes/session/dialog-execute"
+import { FormView, proposalBlock } from "../../../routes/session/form"
 import { PermissionCard } from "../../../routes/session/permission"
 import { useDialog } from "../../../ui/dialog"
 import type { Story } from "./index"
@@ -13,7 +12,7 @@ import { StoryFooter } from "./footer"
 
 type Scene =
   | { title: string; kind: "permission"; request: PermissionRequest; input?: unknown }
-  | { title: string; kind: "proposal"; form: FormInfo; script: string }
+  | { title: string; kind: "proposal"; form: FormInfo }
 type Reply = { decision: PermissionReply; message?: string; answer?: FormAnswer }
 
 const command = "git push --force origin main"
@@ -31,15 +30,31 @@ const scenes: Scene[] = [
   {
     title: "proposal",
     kind: "proposal",
-    script: `const { data } = await tools.propose({ title: "Create pull request", data, fields, editable, allow })
-return await tools.shell({ command: sh\`gh pr create --title \${data.title} --base \${data.base}\` })`,
     form: {
       id: "frm_fixture_pr",
       sessionID: "ses_fixture",
       title: "Create pull request",
       metadata: {
         kind: "propose",
-        message: "Approving also allows for this script:\n- shell: gh pr create *",
+        tool: { messageID: "msg_fixture", id: "call_fixture" },
+        block: {
+          line: 12,
+          source: `async ({ data }) => {
+  await tools.shell({ command: "git push --set-upstream origin HEAD" })
+  const created = await tools.shell({ command: sh\`gh pr create --title \${data.title} --base \${data.base}\` })
+  await tools.github.add_label({ url: created.output.trim(), labels: data.labels })
+  await tools.shell({ command: data.after })
+  return created.output
+}`,
+        },
+        actions: [
+          { tool: "shell", action: "shell", resources: ["gh pr create *"], effect: "granted" },
+          { tool: "shell", action: "shell", resources: ["git push *"], effect: "denied", note: "by your config" },
+          { tool: "github.add_label", action: "github_add_label", effect: "allowed" },
+          { tool: "shell", action: "shell", effect: "asks", note: "dynamic command" },
+        ],
+        message: "Head: propose-dataview\nCommits: 4",
+        plainFallback: true,
       },
       fields: [
         { key: "head", type: "string", title: "Head", readOnly: true, default: "propose-dataview" },
@@ -82,12 +97,29 @@ return await tools.shell({ command: sh\`gh pr create --title \${data.title} --ba
   {
     title: "proposal table",
     kind: "proposal",
-    script: `const { data } = await tools.propose({ title: "Close stale issues", data: { issues }, editable: ["issues.comment"] })`,
     form: {
       id: "frm_fixture_table",
       sessionID: "ses_fixture",
       title: "Close stale issues",
-      metadata: { kind: "propose", message: "No activity in the last 90 days." },
+      metadata: {
+        kind: "propose",
+        tool: { messageID: "msg_fixture", id: "call_fixture" },
+        block: {
+          line: 8,
+          source: `async ({ data }) => {
+  for (const issue of data.issues) await tools.tracker.close_issue(issue)
+}`,
+        },
+        actions: [
+          {
+            tool: "tracker.close_issue",
+            action: "tracker_close_issue",
+            effect: "asks",
+            note: "needs approval per call by policy",
+          },
+        ],
+        message: "No activity in the last 90 days.",
+      },
       fields: [
         { key: "repository", type: "string", title: "Repository", readOnly: true, default: "example/tracker" },
         {
@@ -297,8 +329,8 @@ function PermissionEditStory(props: { context: Plugin.Context }) {
                 onSubmit={(answer) => submit(current, { answer }, answer)}
                 onSendBack={(message) => submit(current, { cancelled: true, message })}
                 onInspectCode={() => {
-                  const part = execution(current.script)
-                  dialog.replace(() => <DialogExecute part={part} />)
+                  const block = proposalBlock(current.form.metadata)
+                  if (block) dialog.replace(() => <DialogBlock {...block} />)
                 }}
                 onCancel={() => submit(current, { cancelled: true })}
               />
@@ -320,16 +352,6 @@ function PermissionEditStory(props: { context: Plugin.Context }) {
       />
     </box>
   )
-}
-
-function execution(code: string): SessionMessageAssistantTool {
-  return {
-    type: "tool",
-    id: "call_fixture",
-    name: "execute",
-    time: { created: 0, ran: 0 },
-    state: { status: "running", input: { code }, metadata: {} },
-  }
 }
 
 export const permissionEditStory: Story = {

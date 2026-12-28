@@ -1225,7 +1225,84 @@ test("n sends a proposal back with a note", async () => {
   }
 })
 
-test("c shows the script a proposal comes from", async () => {
+const actions: Record<string, string | string[]>[] = [
+  { tool: "shell", action: "shell", resources: ["gh issue close *", "gh issue edit *"], effect: "granted" },
+  { tool: "github.add_label", action: "github_add_label", effect: "allowed" },
+  { tool: "write", action: "edit", effect: "asks", note: "needs approval per call by policy" },
+  { tool: "webfetch", action: "webfetch", effect: "denied" },
+]
+
+test.each([80, 140])("a proposal lists what its block may call at %d columns", async (width) => {
+  await using tmp = await tmpdir()
+  const prompt = await mountForm(tmp.path, width, [issues], 30, undefined, undefined, {
+    kind: "propose",
+    actions,
+    message: "Repeated as text",
+    plainFallback: true,
+  })
+  try {
+    const lines = prompt.app
+      .captureCharFrame()
+      .split("\n")
+      .map((line) => line.replace(/^[┃\s]+/, "").trimEnd())
+    const start = lines.indexOf("Approving runs this block. It may call:")
+    expect(lines.slice(start + 1, start + 6)).toEqual([
+      "- shell: gh issue close *, gh issue edit * · allowed by this approval",
+      "- github.add_label · already allowed",
+      "- write (edit) · will still ask (needs approval per call by policy)",
+      "- webfetch · denied",
+      "",
+    ])
+    expect(lines.join("\n")).not.toContain("Repeated as text")
+  } finally {
+    prompt.app.renderer.destroy()
+  }
+})
+
+test("a proposal shows its own message above its actions", async () => {
+  await using tmp = await tmpdir()
+  const prompt = await mountForm(tmp.path, 80, [issues], 30, undefined, undefined, {
+    kind: "propose",
+    actions,
+    message: "No activity in 90 days",
+  })
+  try {
+    const frame = prompt.app.captureCharFrame()
+    expect(frame).toContain("No activity in 90 days")
+    expect(frame.indexOf("No activity in 90 days")).toBeLessThan(frame.indexOf("Approving runs this block."))
+  } finally {
+    prompt.app.renderer.destroy()
+  }
+})
+
+test("c shows a proposal's block before its tool part is loaded", async () => {
+  await using tmp = await tmpdir()
+  const source = "async () => {\n  await tools.shell({ command })\n}"
+  const prompt = await mountForm(tmp.path, 80, [issues], 30, undefined, undefined, {
+    kind: "propose",
+    tool: { messageID: "msg_missing", id: "call_missing" },
+    block: { source, line: 9 },
+  })
+  try {
+    expect(prompt.app.captureCharFrame()).toContain("c block")
+    prompt.app.mockInput.pressKey("c")
+    await waitForHighlightedFrame(prompt.app, (frame) => /^\W*11 }/m.test(frame))
+    const frame = prompt.app.captureCharFrame()
+    expect(frame).toContain("Proposed block")
+    expect(frame).toMatch(/^\W*9  async \(\) => \{/m)
+    expect(frame).toMatch(/^\W*10   await tools\.shell\(\{ command \}\)/m)
+    prompt.app.mockInput.pressKey("c")
+    await prompt.app.waitForFrame((frame) => frame.includes("✓ copied"))
+    expect(prompt.copied).toEqual([source])
+  } finally {
+    prompt.app.renderer.destroy()
+  }
+})
+
+test.each([
+  { shows: "the script a proposal comes from", block: undefined, hint: "c script" },
+  { shows: "only the block a proposal runs", block: { source: "await tools.close(41)", line: 2 }, hint: "c block" },
+])("c shows $shows", async ({ block, hint }) => {
   const session = {
     id: "ses_propose",
     title: "Proposal",
@@ -1239,7 +1316,7 @@ test("c shows the script a proposal comes from", async () => {
     id: "frm_script",
     sessionID: session.id,
     title: "Run the plan",
-    metadata: { kind: "propose", tool: { messageID: "msg_script", id: "call_script" } },
+    metadata: { kind: "propose", tool: { messageID: "msg_script", id: "call_script" }, ...(block ? { block } : {}) },
     fields: [{ key: "draft", type: "boolean", title: "Draft", default: true }],
   } satisfies FormWithLocation
   const messages: SessionMessageInfo[] = [
@@ -1256,7 +1333,7 @@ test("c shows the script a proposal comes from", async () => {
           id: "call_script",
           name: "execute",
           time: { created: 1, ran: 1 },
-          state: { status: "running", input: { code: "await tools.propose(plan)" }, metadata: {} },
+          state: { status: "running", input: { code: "prepare()\nawait tools.close(41)\nfinish()" }, metadata: {} },
         },
       ],
     },
@@ -1275,9 +1352,12 @@ test("c shows the script a proposal comes from", async () => {
     },
   })
   await waitForHighlightedFrame(setup, (frame) => frame.includes("Preparing it"))
-  await setup.waitForFrame((frame) => frame.includes("c script"))
+  await setup.waitForFrame((frame) => frame.includes(hint))
   setup.mockInput.pressKey("c")
-  await setup.waitForFrame((frame) => frame.includes("await tools.propose(plan)"))
+  await waitForHighlightedFrame(setup, (frame) => /2 await tools\.close\(41\)/.test(frame))
+  const frame = setup.captureCharFrame()
+  expect(frame.includes("1 prepare()")).toBe(!block)
+  expect(frame.includes("3 finish()")).toBe(!block)
   setup.mockInput.pressEscape()
-  await setup.waitForFrame((frame) => !frame.includes("await tools.propose(plan)") && frame.includes("enter approve"))
+  await setup.waitForFrame((frame) => !frame.includes("await tools.close(41)") && frame.includes("enter approve"))
 })

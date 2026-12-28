@@ -200,6 +200,87 @@ export function DialogExecute(props: { part: SessionMessageAssistantTool }) {
   )
 }
 
+/** Shows one block of a script and nothing else of it, numbered as in the script. */
+export function DialogBlock(props: { source: string; line: number }) {
+  const dialog = useDialog()
+  const clipboard = useClipboard()
+  const toast = useToast()
+  const theme = useTheme().surface("dialog")
+  const contentTheme = useTheme()
+  const dimensions = useTerminalDimensions()
+  const config = useConfig().data
+  const [copied, setCopied] = createSignal(false)
+  const maxHeight = createMemo(() => Math.max(3, Math.floor(dimensions().height * 0.7) - 6))
+  let scroll: ScrollBoxRenderable | undefined
+
+  dialog.setSize("xlarge")
+  dialog.setCentered(true)
+
+  const digits = createMemo(() => String(props.line + lineCount(props.source) - 1).length)
+  const height = createMemo(() => {
+    const width = Math.max(20, Math.min(dialogWidth(dialog.size), dimensions().width - 2) - DIALOG_INSET * 2)
+    return Math.min(maxHeight(), wrappedRows(props.source, Math.max(1, width - digits() - 1)) + 2)
+  })
+  const copy = () => {
+    void clipboard
+      .write(props.source)
+      .then(() => setCopied(true))
+      .catch(toast.error)
+  }
+
+  Keymap.createLayer(() => ({
+    mode: "modal",
+    commands: [
+      { bind: "up", title: "Scroll up", group: "Block", run: () => scroll?.scrollBy(-1) },
+      { bind: "down", title: "Scroll down", group: "Block", run: () => scroll?.scrollBy(1) },
+      { bind: "pageup", title: "Previous page", group: "Block", run: () => scroll?.scrollBy(-maxHeight()) },
+      { bind: "pagedown", title: "Next page", group: "Block", run: () => scroll?.scrollBy(maxHeight()) },
+      { bind: "home", title: "Scroll to start", group: "Block", run: () => scroll?.scrollTo(0) },
+      { bind: "end", title: "Scroll to end", group: "Block", run: () => scroll?.scrollTo(Infinity) },
+      { bind: "c", title: "Copy code", group: "Block", run: copy },
+    ],
+  }))
+
+  const copyAction = () =>
+    copied()
+      ? { title: "✓ copied", color: theme.text.feedback.success.base, onTrigger: copy }
+      : { title: "copy code", key: "c", onTrigger: copy }
+
+  return (
+    <DialogLayout
+      header={<DialogHeader title="Proposed block" />}
+      footer={{ actions: { primary: [copyAction()] } }}
+      footerGap={0}
+      legacyFooter={
+        <DialogFooter
+          actions={{
+            secondary: [
+              { title: "scroll", key: "↑/↓" },
+              copyAction(),
+              { title: "back", key: "esc", onTrigger: () => dialog.clear() },
+            ],
+          }}
+        />
+      }
+    >
+      <DialogBleed>
+        <scrollbox
+          ref={(value: ScrollBoxRenderable) => (scroll = value)}
+          height={height()}
+          contentOptions={{ minHeight: 0 }}
+          backgroundColor={contentTheme.background.raised.high}
+          scrollbarOptions={{ visible: false }}
+          scrollAcceleration={getScrollAcceleration(config)}
+        >
+          <box paddingLeft={DIALOG_INSET} paddingRight={DIALOG_INSET} paddingTop={1} paddingBottom={1}>
+            <GutteredCode content={props.source} filetype="typescript" digits={digits()} start={props.line} />
+          </box>
+        </scrollbox>
+      </DialogBleed>
+    </DialogLayout>
+  )
+}
+
 function executeCode(input: SessionMessageAssistantTool["state"]["input"]) {
   if (typeof input === "string") return
   return typeof input.code === "string" && input.code ? input.code : undefined
@@ -238,14 +319,22 @@ function wrappedRows(text: string | undefined, width: number) {
 // One shared left-aligned gutter keeps the title and every line number on the
 // same column, and keeps code and output on one content column. The gutter
 // follows the wrapped layout so continuation rows stay unnumbered.
-function GutteredCode(props: { content: string; filetype: "typescript" | "json"; digits: number }) {
+function GutteredCode(props: {
+  content: string
+  filetype: "typescript" | "json"
+  digits: number
+  /** The number of the first line. 1 when left out. */
+  start?: number
+}) {
   const theme = useTheme()
   const syntax = useThemes().currentSyntax
   const [info, setInfo] = createSignal<LineInfo>()
   const gutter = createMemo(() => {
     const sources = info()?.lineSources ?? props.content.split("\n").map((_, index) => index)
     return sources
-      .map((source, index) => (sources[index - 1] === source ? "" : String(source + 1)).padEnd(props.digits))
+      .map((source, index) =>
+        (sources[index - 1] === source ? "" : String(source + (props.start ?? 1))).padEnd(props.digits),
+      )
       .join("\n")
   })
   const track = (block: CodeRenderable) => {

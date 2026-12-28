@@ -1,13 +1,15 @@
 /** @jsxImportSource @opentui/solid */
 import type { FormAnswer, PermissionReply, PermissionRequest, SessionInfo, SessionMessageInfo } from "@opencode/client"
-import { testRender } from "@opentui/solid"
+import type { Plugin } from "@opencode/plugin/tui"
+import { testRender, type JSX } from "@opentui/solid"
 import { expect, test } from "bun:test"
 import { ConfigProvider } from "../../../src/config"
 import { ClientProvider } from "../../../src/context/client"
 import { DataProvider } from "../../../src/context/data"
 import { Keymap } from "../../../src/context/keymap"
 import { LocationProvider } from "../../../src/context/location"
-import { ThemeProvider } from "../../../src/context/theme"
+import { ThemeProvider, useTheme } from "../../../src/context/theme"
+import { permissionEditStory } from "../../../src/feature-plugins/system/storybook/permission-edit"
 import { PermissionCard } from "../../../src/routes/session/permission"
 import { DialogProvider } from "../../../src/ui/dialog"
 import { ToastProvider } from "../../../src/ui/toast"
@@ -72,8 +74,31 @@ async function mountCard(
     onReply?: (input: Reply) => Promise<void>
   } = {},
 ) {
-  const tmp = await tmpdir()
   const replies: Reply[] = []
+  const mounted = await mount(
+    () => (
+      <PermissionCard
+        request={request}
+        subagent={options.subagent}
+        keepDraft={options.keepDraft}
+        onReply={async (input) => {
+          replies.push(input)
+          await options.onReply?.(input)
+        }}
+      />
+    ),
+    options,
+  )
+  await mounted.app.waitForFrame((frame) => frame.includes("Permission required"))
+  return {
+    ...mounted,
+    replies,
+    editor: (text: string) => mounted.app.waitFor(() => mounted.app.renderer.currentFocusedEditor?.plainText === text),
+  }
+}
+
+async function mount(View: () => JSX.Element, options: { width?: number; height?: number }) {
+  const tmp = await tmpdir()
   const app = await testRender(
     () => (
       <TestTuiContexts directory={tmp.path} paths={{ home: tmp.path, state: tmp.path, worktree: tmp.path }}>
@@ -85,15 +110,7 @@ async function mountCard(
                   <ThemeProvider mode="dark" source={emptyThemeSource}>
                     <ToastProvider>
                       <DialogProvider>
-                        <PermissionCard
-                          request={request}
-                          subagent={options.subagent}
-                          keepDraft={options.keepDraft}
-                          onReply={async (input) => {
-                            replies.push(input)
-                            await options.onReply?.(input)
-                          }}
-                        />
+                        <View />
                       </DialogProvider>
                     </ToastProvider>
                   </ThemeProvider>
@@ -107,17 +124,62 @@ async function mountCard(
     { width: options.width ?? 100, height: options.height ?? 30, kittyKeyboard: true, targetFps: 240, maxFps: 1000 },
   )
   app.renderer.start()
-  await app.waitForFrame((frame) => frame.includes("Permission required"))
   return {
     app,
-    replies,
-    editor: (text: string) => app.waitFor(() => app.renderer.currentFocusedEditor?.plainText === text),
     async [Symbol.asyncDispose]() {
       app.renderer.destroy()
       await tmp[Symbol.asyncDispose]()
     },
   }
 }
+
+test.each([80, 140])("the story's cards fit, and its proposals show their block, at %d columns", async (width) => {
+  await using story = await mount(
+    () =>
+      permissionEditStory.render({
+        theme: useTheme(),
+        keymap: { layer: Keymap.createLayer },
+        ui: { router: { navigate() {} } },
+      } as unknown as Plugin.Context),
+    { width, height: 44 },
+  )
+  const { app } = story
+  await app.waitForFrame((frame) => frame.includes("approval cards · proposal"))
+  const proposal = app.captureCharFrame()
+  expect(proposal).toContain("Approving runs this block. It may call:")
+  expect(proposal).toContain("- shell: gh pr create * · allowed by this approval")
+  expect(proposal).toContain("- shell: git push * · denied (by your config)")
+  expect(proposal).toContain("- github.add_label · already allowed")
+  expect(proposal).toContain("- shell · will still ask (dynamic command)")
+  // The text for clients without cards repeats the field below it.
+  expect(proposal.split("Head: propose-dataview")).toHaveLength(2)
+  expect(proposal).toContain("c block")
+  expect(proposal).toContain("esc reject")
+  app.mockInput.pressKey("c")
+  await waitForHighlightedFrame(app, (frame) => frame.includes("18 }"))
+  expect(app.captureCharFrame()).toContain("12 async ({ data }) => {")
+  app.mockInput.pressEscape()
+  await app.waitForFrame((frame) => !frame.includes("Proposed block"))
+
+  app.mockInput.pressKey("2")
+  await app.waitForFrame((frame) => frame.includes("approval cards · proposal table"))
+  const table = app.captureCharFrame()
+  expect(table).toContain("No activity in the last 90 days.")
+  expect(table.replace(/[┃\s]+/g, " ")).toContain(
+    "- tracker.close_issue · will still ask (needs approval per call by policy)",
+  )
+  expect(table).toContain("Crash when the config is empty")
+  app.mockInput.pressKey("c")
+  await waitForHighlightedFrame(app, (frame) => frame.includes("10 }"))
+  expect(app.captureCharFrame()).toContain("8  async ({ data }) => {")
+  app.mockInput.pressEscape()
+  await app.waitForFrame((frame) => !frame.includes("Proposed block"))
+
+  for (const [index, text] of ["Call tool tracker_create_issue", "git push --force", "permission.ts"].entries()) {
+    app.mockInput.pressKey(String(index + 3))
+    await app.waitForFrame((frame) => frame.includes(text) && frame.includes("Allow once"))
+  }
+})
 
 test.each([80, 140])("shows a tool's arguments as editable fields at %d columns", async (width) => {
   await using card = await mountCard(issue, { width })
