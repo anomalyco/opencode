@@ -457,21 +457,24 @@ function directoryArgs(
   if (head === "popd" || head === "pop-location") return { directories: [], complete: false }
 
   if (!powershell) {
+    const stackRotation =
+      head === "pushd" || ((head === "cd" || head === "chdir") && ShellSelect.name(shell) === "zsh")
     let endOfOptions = false
-    const operands = command.slice(1).filter((part) => {
-      if (endOfOptions) return true
+    const operands = command.slice(1).flatMap((part) => {
+      if (endOfOptions) return [{ part, stack: false }]
       if (part.text === "--") {
         endOfOptions = true
-        return false
+        return []
       }
-      if (part.text === "-") return true
-      return !part.text.startsWith("-")
+      // `-` is the previous directory, and `+N` (quoted or not) selects from the directory stack in `pushd`, and in
+      // zsh's `cd`: neither is a path.
+      if (part.text === "-") return [{ part, stack: true }]
+      if (part.text.startsWith("-")) return []
+      return [{ part, stack: stackRotation && /^\+\d+$/.test(part.text) }]
     })
     if (operands.length === 0) return { directories: [], complete: false }
-    const resolved = operands.map((part) =>
-      part.text === "-"
-        ? undefined
-        : directoryArgument(part.text, false, cwd, shell, part.unquotedTilde ?? false, home, rules),
+    const resolved = operands.map(({ part, stack }) =>
+      stack ? undefined : directoryArgument(part.text, false, cwd, shell, part.unquotedTilde ?? false, home, rules),
     )
     const directories = resolved.filter((item): item is string => item !== undefined)
     return { directories, complete: directories.length === operands.length }
