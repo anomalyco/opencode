@@ -4,10 +4,10 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use opencode_ui::video_overlay::{Event, speed};
-use rune::{Align, Color, El, Icon, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
+use opencode_ui::video_overlay::{Event, sound, speed};
+use rune::{Align, Color, Direction, El, Icon, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
 
-use super::{Clip, seek};
+use super::{Clip, seek, seek::Layout};
 use crate::media::{PAUSE_ICON, PLAY_ICON, format_clock, toggle_player};
 use crate::{TimelineHost, palette::Pal, style::{INSTANT, UI_SMALL}};
 
@@ -75,39 +75,88 @@ fn expand<S: TimelineHost>(c: &Rc<Clip>, name: &str) -> El {
     expand_face().on_press(move |s: &mut S, tx: &mut Tx| s.fullscreen_reply_video(&name, clip.clone(), tx))
 }
 
-fn controls<S: TimelineHost>(c: &Rc<Clip>, name: &str) -> El {
+fn mute<S: TimelineHost>(c: &Rc<Clip>, width: f32) -> El {
+    let (glyph, label) = if c.player.muted() {
+        (&sound::MUTED, opencode_i18n::t!("voice.unmute"))
+    } else {
+        (&sound::SOUND, opencode_i18n::t!("voice.mute"))
+    };
+    let clip = c.clone();
+    button_face("media-mute", Cow::Borrowed(label), icon(glyph, 20.0).color(Color::WHITE), width, c.player.has_sound() == Some(false))
+        .on_press(move |s: &mut S, tx: &mut Tx| {
+            clip.player.set_muted(!clip.player.muted());
+            clip.refresh(s, tx);
+        })
+}
+
+fn buttons<S: TimelineHost>(c: &Rc<Clip>, name: &str) -> El {
+    let layout = c.track.layout(&c.player);
+    let compact = layout.compact();
+    let clip = c.clone();
+    let wrap = !matches!(layout, Layout::Full | Layout::Volume);
+    let speed = speed::control(c.speed.get(), c.player.rate(), wrap, move |s: &mut S, event, tx| {
+        clip.speed_event(event);
+        if !clip.player.is_audio() { clip.observe(Event::Moved { now: tx.clock() }, tx); }
+        clip.refresh(s, tx);
+    });
+    let buttons = row().key("buttons").dir(Direction::Ltr).pin(Some(0.0), None, Some(0.0), Some(0.0)).h(44.0).center_y();
+    if c.speed.get() == speed::State::Choosing {
+        return buttons.justify_center().child(speed);
+    }
     let playing = c.track.continuing(&c.player);
     let action = if playing { opencode_i18n::t!("lab.pause") } else { opencode_i18n::t!("lab.play") };
     let long = c.player.duration().is_some_and(|d| d >= 3600.0);
-    let compact = c.track.compact(&c.player);
-    let time_w = if compact { 52.0 } else if long { 102.0 } else { 75.0 };
-    let readout = controls_readout(c, compact, time_w);
-    let clip = c.clone();
-    let speed = speed::control(c.speed.get(), c.player.rate(), move |s: &mut S, event, tx| {
-        clip.speed_event(event);
-        clip.observe(Event::Moved { now: tx.clock() }, tx);
-        clip.refresh(s, tx);
-    });
-    let buttons = row().key("buttons").pin(Some(0.0), None, Some(0.0), Some(0.0)).h(44.0).center_y();
-    let buttons = if c.speed.get() == speed::State::Choosing {
-        buttons.justify_center().child(speed)
-    } else {
-        // Keep the scrubber, speed and expand available even on very narrow portrait tiles.
-        buttons.px(if compact { 2.0 } else { 8.0 })
-            .child(row().w(0.0).grow(1.0).min_w(46.0).center_y().child(speed))
-            .children((!compact).then(|| button::<S>("back-15", Cow::Borrowed(opencode_i18n::t!("rune.video.back15")), skip_glyph(&BACK), 44.0, c, Some(-SKIP))))
-            .child(button::<S>("transport", Cow::Owned([action, ": ", name].concat()), icon(if playing { &PAUSE_ICON } else { &PLAY_ICON }, 25.0).color(Color::WHITE), 52.0, c, None))
-            .children((!compact).then(|| button::<S>("forward-15", Cow::Borrowed(opencode_i18n::t!("rune.video.forward15")), skip_glyph(&AHEAD), 44.0, c, Some(SKIP))))
-            .child(row().w(0.0).grow(1.0).min_w(time_w + 40.0).justify_end().center_y()
-                .child(readout).child(expand::<S>(c, name)))
-    };
+    let time_w = if compact { 52.0 } else if long { 108.0 } else { 80.0 };
+    let wide = layout == Layout::Full;
+    let width = if compact { 32.0 } else { 40.0 };
+    buttons.px(if compact { 2.0 } else { 6.0 })
+        .child(button::<S>("transport", Cow::Owned([action, ": ", name].concat()), icon(if playing { &PAUSE_ICON } else { &PLAY_ICON }, 22.0).color(Color::WHITE), width, c, None))
+        .children(wide.then(|| button::<S>("back-15", Cow::Borrowed(opencode_i18n::t!("rune.video.back15")), skip_glyph(&BACK), 40.0, c, Some(-SKIP))))
+        .children(wide.then(|| button::<S>("forward-15", Cow::Borrowed(opencode_i18n::t!("rune.video.forward15")), skip_glyph(&AHEAD), 40.0, c, Some(SKIP))))
+        .children((layout != Layout::Tiny).then(|| controls_readout(c, compact, time_w)))
+        .child(el().grow(1.0))
+        .child(mute::<S>(c, width))
+        .children((!wrap).then(|| {
+            let clip = c.clone();
+            sound::slider(&c.player, move |s: &mut S, value, tx| {
+                sound::set_volume(&clip.player, value);
+                clip.refresh(s, tx);
+            }).mr(6.0)
+        }))
+        .child(speed)
+        .children((!c.player.is_audio()).then(|| expand::<S>(c, name)))
+}
+
+impl Clip {
+    pub(crate) fn active_audio(&self) -> bool { self.player.is_playing() || self.track.dragging() }
+
+    pub(crate) fn poll_audio(&self, active: bool, tx: &mut Tx) -> bool {
+        if active { self.track.poll(&self.player); }
+        self.presentation_changed(false, tx)
+    }
+
+    pub(crate) fn audio_bar<S: TimelineHost>(self: &Rc<Self>, name: &str) -> El {
+        let clip = self.clone();
+        material(el().key("audio-controls").w_full().h(68.0), 12.0)
+            .child(buttons::<S>(self, name))
+            .child(seek::view::<S>(self, name).pin(Some(0.0), Some(0.0), Some(0.0), None))
+            .on_hover_change(move |s: &mut S, inside, tx| {
+                if !inside && clip.speed.get() == speed::State::Choosing {
+                    clip.speed_event(speed::Event::Cancel);
+                    clip.refresh(s, tx);
+                } else { tx.live_only(); }
+            })
+    }
+}
+
+fn controls<S: TimelineHost>(c: &Rc<Clip>, name: &str) -> El {
     let shown = c.shown();
     let hud = el().key("controls").w_full().h(HUD_HEIGHT)
         .group_opacity(if shown { 1.0 } else { 0.0 }, 1.0)
         .opacity_motion(if shown { INSTANT } else { HUD_HIDE })
         .child(material(el().key("material").pin(Some(0.0), Some(23.0), Some(0.0), Some(0.0)), 12.0)
             .on_background_press(|_: &mut S, tx: &mut Tx| tx.live_only()))
-        .child(buttons)
+        .child(buttons::<S>(c, name))
         .child(seek::view::<S>(c, name).pin(Some(0.0), Some(0.0), Some(0.0), None));
     el().key("hud").pin(Some(10.0), None, Some(10.0), Some(8.0)).h(HUD_HEIGHT)
         .hover_group_focus().hover_motion(INSTANT, HUD_HIDE).child(hud)

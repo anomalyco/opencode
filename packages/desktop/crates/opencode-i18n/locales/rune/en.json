@@ -702,6 +702,7 @@
   "rune.video.playInline": "Play video",
   "rune.video.seek": "Seek",
   "rune.video.speed": "Playback speed",
+  "rune.video.volume": "Volume",
   "rune.web.loading": "Loading…",
   "rune.web.needsWasm": "Update your browser to use OpenCode: Chrome or Edge 114, Firefox 112, Safari 17.4 or newer. On iPhone and iPad every browser needs iOS 17.4.",
   "rune.web.signOut": "Sign out",

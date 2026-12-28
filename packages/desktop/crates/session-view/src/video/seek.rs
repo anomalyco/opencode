@@ -9,7 +9,8 @@ use crate::media::{format_clock, toggle_player};
 use crate::{TimelineHost, style::UI_SMALL};
 
 const INSET: f32 = 14.0;
-const MID: f32 = 35.0;
+// Keep the audio hit area inside the bar; movies have room above the track.
+fn mid(player: &Player) -> f32 { if player.is_audio() { 15.0 } else { 35.0 } }
 const GRIP: f32 = 12.0;
 const STAMP_W: f32 = 64.0;
 const FRAME_W: f32 = 124.0;
@@ -78,6 +79,19 @@ impl Scrub {
 /// Per-`Track` even `WakeKey` allocator (`0x0700_0700_...`, step `+2`) for scrub preview wakes.
 static NEXT_VIDEO_SEEK_WAKE_KEY: AtomicU64 = AtomicU64::new(0x0700_0700_0000_0000);
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Layout {
+    Tiny,
+    Compact,
+    Standard,
+    Volume,
+    Full,
+}
+
+impl Layout {
+    pub(super) fn compact(self) -> bool { matches!(self, Self::Tiny | Self::Compact) }
+}
+
 pub(super) struct Track {
     state: Cell<Scrub>,
     wake_key: WakeKey,
@@ -114,9 +128,14 @@ impl Track {
         match self.state.get() { Scrub::Dragging { resume, .. } => resume, _ => player.is_playing() }
     }
 
-    pub(super) fn compact(&self, player: &Player) -> bool {
+    pub(super) fn layout(&self, player: &Player) -> Layout {
         let width = self.width.get();
-        width > 0.0 && width < if player.duration().is_some_and(|s| s >= 3600.0) { 344.0 } else { 317.0 }
+        let extra = if player.duration().is_some_and(|s| s >= 3600.0) { 30.0 } else { 0.0 };
+        if width < 204.0 { Layout::Tiny }
+        else if width < 270.0 + extra { Layout::Compact }
+        else if width < 342.0 + extra { Layout::Standard }
+        else if width < 430.0 + extra { Layout::Volume }
+        else { Layout::Full }
     }
 
     pub(super) fn position(&self, player: &Player) -> f64 {
@@ -131,7 +150,7 @@ impl Track {
     pub(super) fn sync(&self, player: &Player) {
         let at = self.position(player);
         let duration = player.duration();
-        let seconds = (at as u64, duration.map(|v| v as u64), self.compact(player));
+        let seconds = (at as u64, duration.map(|v| v as u64), self.layout(player).compact());
         if self.seconds.replace(Some(seconds)) != Some(seconds) {
             let elapsed = format_clock(seconds.0);
             self.time.set(if seconds.2 { elapsed } else {
@@ -145,12 +164,12 @@ impl Track {
         let point = match self.state.get() {
             Scrub::Idle => None,
             Scrub::Pointing(target) => Some((target, STAMP_W)),
-            Scrub::Dragging { preview, .. } => Some((preview.at(), frame_box(player)[0])),
+            Scrub::Dragging { preview, .. } => Some((preview.at(), if player.is_audio() { STAMP_W } else { frame_box(player)[0] })),
         };
         let (thick, grip) = if point.is_some() { (4.0, GRIP) } else { (3.0, 8.0) };
-        self.rail.set([INSET, MID - thick / 2.0, span, thick]);
-        self.fill.set([INSET, MID - thick / 2.0, x(at), thick]);
-        self.grip.set([INSET + x(at) - grip / 2.0, MID - grip / 2.0, grip, grip]);
+        self.rail.set([INSET, mid(player) - thick / 2.0, span, thick]);
+        self.fill.set([INSET, mid(player) - thick / 2.0, x(at), thick]);
+        self.grip.set([INSET + x(at) - grip / 2.0, mid(player) - grip / 2.0, grip, grip]);
         if let Some((target, bubble_width)) = point {
             let px = INSET + x(target);
             self.marker.set([px, 0.0]);
@@ -194,10 +213,10 @@ impl Track {
 }
 
 fn peek(c: &Clip) -> El {
-    let frame = c.track.dragging();
+    let frame = !c.player.is_audio() && c.track.dragging();
     let [fw, fh] = frame_box(&c.player);
     let (w, h) = if frame { (fw, fh + 21.0) } else { (STAMP_W, 23.0) };
-    let mut tip = material(el().key("peek").absolute(0.0, MID - h - 11.0).size(w, h), 7.0)
+    let mut tip = material(el().key("peek").absolute(0.0, mid(&c.player) - h - 11.0).size(w, h), 7.0)
         .clip_rounded(7.0).live_offset(&c.track.peek_offset).live_opacity(&c.track.peek_alpha)
         .a11y_hidden().inert();
     if frame {
@@ -213,10 +232,10 @@ fn peek(c: &Clip) -> El {
 
 #[inline(never)]
 fn handle_layout(c: &Clip, w: f32) -> bool {
-    let compact = c.track.compact(&c.player);
+    let layout = c.track.layout(&c.player);
     c.track.width.set(w);
     c.track.sync(&c.player);
-    compact != c.track.compact(&c.player)
+    layout != c.track.layout(&c.player)
 }
 
 #[inline(never)]
@@ -311,7 +330,7 @@ fn view_inner(c: &Rc<Clip>, name: &str, wire: &dyn ops::SeekOps) -> El {
     };
     // A message row may spring its children into place; the rail belongs to the
     // pointer, so never add that row motion to its live rects.
-    let mut slider = el().key("seek").w_full().h(44.0).instant_changes().role("slider").focusable(true)
+    let mut slider = el().key("seek").w_full().h(if c.player.is_audio() { 24.0 } else { 44.0 }).instant_changes().role("slider").focusable(true)
         .label(format!("{}: {name}", opencode_i18n::t!("rune.video.seek")))
         .range_value(t.position(&c.player), 0.0, c.player.duration().unwrap_or_default()).range_step(1.0)
         .focus_ring(1.0, -3.0, Color::WHITE.alpha(0.8))
@@ -319,7 +338,7 @@ fn view_inner(c: &Rc<Clip>, name: &str, wire: &dyn ops::SeekOps) -> El {
         .child(line("elapsed", Color::WHITE, &t.fill, 2.0))
         .child(line("thumb", Color::WHITE, &t.grip, GRIP / 2.0));
     if !t.dragging() {
-        slider.push_child(el().key("hover-mark").absolute(-1.0, MID - 4.0).size(2.0, 8.0)
+        slider.push_child(el().key("hover-mark").absolute(-1.0, mid(&c.player) - 4.0).size(2.0, 8.0)
             .radius(1.0).fill(Color::WHITE.alpha(0.8)).live_offset(&t.marker).live_opacity(&t.peek_alpha).inert());
     }
     let (hover, leave) = (c.clone(), c.clone());

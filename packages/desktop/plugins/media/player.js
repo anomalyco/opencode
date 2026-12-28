@@ -1,5 +1,5 @@
 const ui = require("@opencode/ui");
-const rates = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+const rates = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 
 // A replay of the same file owns a new run. A late completion or menu choice
 // from the previous run must never change the new player.
@@ -9,6 +9,26 @@ function step(current, event) {
         return { next: event.ok ? { status: "idle" } : { status: "failed", src: current.src } };
     }
     if (event.type === "stop") return { next: { status: "idle" } };
+    if (event.type === "sound") {
+        if (current.run !== event.run) return null;
+        const sound = event.value > 0
+            ? { mode: "audible", level: event.value }
+            : { mode: "muted", level: current.sound.level };
+        return { next: { ...current, sound }, effect: "sound" };
+    }
+    if (event.type === "seek") {
+        if (current.run !== event.run) return null;
+        const { status, run, src, sound } = current;
+        const resume = status === "scrubbing" ? current.resume : status;
+        if (event.committed) {
+            return { next: { status: resume, run, src, sound }, effect: status === "scrubbing" && resume === "playing" ? "seekResume" : "seek" };
+        }
+        return {
+            next: { status: "scrubbing", run, src, sound, resume, time: event.time },
+            effect: status === "playing" ? "pause" : "preview",
+        };
+    }
+    if (current.src === event.src && current.status === "scrubbing") return null;
     if (current.src === event.src && current.status === "playing") {
         if (!event.canPause) return { next: { status: "idle" } };
         return { next: { ...current, status: "paused" }, effect: "pause" };
@@ -16,7 +36,7 @@ function step(current, event) {
     if (current.src === event.src && current.status === "paused") {
         return { next: { ...current, status: "playing" }, effect: "resume" };
     }
-    return { next: { status: "playing", src: event.src, run: {} }, effect: "play" };
+    return { next: { status: "playing", src: event.src, run: {}, sound: { mode: "audible", level: 1 } }, effect: "play" };
 }
 
 async function dispatch(env, event) {
@@ -37,8 +57,26 @@ async function dispatch(env, event) {
         }
     }
     env.changed.Fire();
-    if (effect === "pause") return run.video != null ? env.Video.Pause(run.video) : env.Audio.Pause();
-    if (effect === "resume") return run.video != null ? env.Video.Play(run.video) : env.Audio.Resume();
+    if (effect === "sound") {
+        const muted = next.sound.mode === "muted";
+        if (run.video == null) return env.Audio.SetVolume(muted ? 0 : next.sound.level);
+        if (!muted) env.Video.SetVolume(run.video, next.sound.level);
+        return env.Video.SetMuted(run.video, muted);
+    }
+    if (effect === "pause") {
+        if (run.video != null) env.Video.Pause(run.video);
+        else env.Audio.Pause();
+    }
+    if (next.status === "scrubbing") {
+        // Show video frames as the thumb moves. Keep audio silent until release.
+        if (run.video != null) env.Video.Seek(run.video, next.time);
+        return;
+    }
+    if (effect === "seek" || effect === "seekResume") {
+        if (run.video != null) env.Video.Seek(run.video, event.time);
+        else env.Audio.Seek(event.time);
+    }
+    if (effect === "resume" || effect === "seekResume") return run.video != null ? env.Video.Play(run.video) : env.Audio.Resume();
     if (effect !== "play") return;
 
     run.watch = env.Sessions.RoutedChanged.Connect((session) => {
@@ -56,7 +94,7 @@ async function dispatch(env, event) {
     function update(id) {
         if (id !== run.video || env.state.playback.run !== run) return;
         const { status } = env.Video.State(id);
-        if (status === "ended" || status === "failed") {
+        if ((status === "ended" && env.state.playback.status !== "scrubbing") || status === "failed") {
             dispatch(env, { type: "finished", run, ok: status === "ended" });
         }
     }
@@ -72,7 +110,7 @@ function clock(time) {
     return `${prefix}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-function controls(env, item, expanded, button) {
+function controls(env, item, expanded, width, button) {
     const key = expanded ? "expanded" : item.id;
     const current = env.state.playback;
     const run = current.run;
@@ -86,20 +124,38 @@ function controls(env, item, expanded, button) {
         }, 250);
     }
     if (!position) return null;
-    const { time, duration, rate } = position;
+    const { duration, rate } = position;
+    const time = current.status === "scrubbing" ? current.time : position.time;
     const speed = env.I18n.T("rune.video.speed");
     const label = `${rate}×`;
     const speedKey = `media-rate-${key}`;
-    return ui.col({ w: "full", px: 8, pb: 5, gap: 1 }, [
-        ui.row({ w: "full", h: 26, align: "center", gap: 4, dir: "ltr" }, [
+    const muted = current.sound.mode === "muted";
+    const expand = run.video != null && !expanded;
+    const showVolume = expanded || width >= (expand ? 246 : 228);
+    const compact = !expanded && width < (expand ? 230 : 205) + (showVolume ? 54 : 0);
+    const total = duration ? clock(duration) : "–:––";
+    const sound = (value) => dispatch(env, { type: "sound", run, value });
+    return ui.col({ w: "full", px: 8, pb: 5, gap: 1, dir: "ltr" }, [
+        ui.slider({
+            key: `media-seek-${key}`, w: "full", size: "small", help: env.I18n.T("rune.video.seek"),
+            value: time, max: duration, disabled: !duration,
+            onChange: (event) => dispatch(env, { type: "seek", run, time: event.numberValue, committed: event.committed }),
+        }),
+        ui.row({ w: "full", h: 28, align: "center", gap: 2 }, [
             button,
-            ui.text(`${clock(time)} / ${duration ? clock(duration) : "–:––"}`, {
-                size: 12, lineHeight: 16, color: "text-base", tabular: true, noWrap: true, shrink: true, minW: 0,
+            ui.text(compact ? `${clock(time)}\n/ ${total}` : `${clock(time)} / ${total}`, {
+                size: compact ? 10 : 12, lineHeight: compact ? 13 : 16, color: "text-base", tabular: true, noWrap: !compact, shrink: true, minW: 0,
             }),
             ui.row({ grow: 1 }, []),
-            run.video != null && !expanded ? ui.iconButton({
-                key: `media-expand-${key}`, icon: "outline-expand", label: env.I18n.T("expand"), size: "small", variant: "ghost-muted",
-                onPress: () => env.Dialog.Open("video", item),
+            ui.iconButton({
+                key: `media-mute-${key}`, icon: muted ? "volume-off" : "volume",
+                label: env.I18n.T(muted ? "voice.unmute" : "voice.mute"), size: "small", variant: "ghost-muted",
+                onPress: () => sound(muted ? current.sound.level : 0),
+            }),
+            showVolume ? ui.slider({
+                key: `media-volume-${key}`, w: expanded ? 72 : 48, size: "small", help: env.I18n.T("rune.video.volume"),
+                value: muted ? 0 : current.sound.level, max: 1, step: 0.01,
+                onChange: (event) => sound(event.numberValue),
             }) : null,
             ui.row({
                 key: speedKey, h: 24, px: 4, gap: 3, align: "center", radius: 5, hover: "surface-hover",
@@ -116,34 +172,27 @@ function controls(env, item, expanded, button) {
                 ui.text(label, { size: 12, lineHeight: 16, color: "text-chrome" }),
                 ui.icon("select-chevron", { size: 12, color: "icon-weak" }),
             ]),
-        ]),
-        ui.row({ w: "full", px: 4, h: 18, align: "center", dir: "ltr" }, [
-            ui.slider({
-                key: `media-seek-${key}`, w: "full", size: "small", help: env.I18n.T("rune.video.seek"),
-                value: time, max: duration, disabled: !duration,
-                onChange(event) {
-                    if (env.state.playback.run !== run) return;
-                    if (run.video != null) env.Video.Seek(run.video, event.numberValue);
-                    else env.Audio.Seek(event.numberValue);
-                    env.changed.Fire();
-                },
-            }),
+            expand ? ui.iconButton({
+                key: `media-expand-${key}`, icon: "outline-expand", label: env.I18n.T("expand"), size: "small", variant: "ghost-muted",
+                onPress: () => env.Dialog.Open("video", item),
+            }) : null,
         ]),
     ]);
 }
 
-function player(env, item, expanded = false) {
+function player(env, item, expanded = false, width = 0) {
     const src = item.file.clip;
     const kind = item.type;
     const current = env.state.playback;
-    const status = current.src === src ? current.status : "idle";
+    const active = current.status === "scrubbing" ? current.resume : current.status;
+    const status = current.src === src ? active : "idle";
     const canPause = kind === "video" || env.App.Platform !== "linux";
     const playing = status === "playing";
     const icon = playing ? (canPause ? "pause" : "stop") : "play";
     const help = status === "paused" ? "resume" : status === "failed" ? "retry" : icon;
     const press = () => dispatch(env, { type: "toggle", src, kind, canPause });
     const typeIcon = kind === "video" ? "video-camera" : "waveform";
-    const bar = canPause && (playing || status === "paused") ? controls(env, item, expanded, ui.iconButton({
+    const bar = canPause && (playing || status === "paused") ? controls(env, item, expanded, width, ui.iconButton({
         key: `media-toggle-${expanded ? "expanded" : item.id}`, icon, label: env.I18n.T(help), size: "small", onPress: press,
     })) : null;
     // Separate identities keep Rune from morphing the play button into the seek bar.

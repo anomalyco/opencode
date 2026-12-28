@@ -82,6 +82,7 @@ struct Presentation {
     scrub_bits: Option<u64>,
     playing: bool,
     muted: bool,
+    volume_bits: u32,
     speed: speed::State,
     rate_bits: u32,
     has_sound: Option<bool>,
@@ -212,6 +213,7 @@ impl FileVideo {
             scrub_bits,
             playing: p.is_playing(),
             muted: p.muted(),
+            volume_bits: p.volume().to_bits(),
             speed: self.speed.get(),
             rate_bits: p.rate().to_bits(),
             has_sound: p.has_sound(),
@@ -642,7 +644,7 @@ pub(super) fn on_stage_hover_change(host: &mut dyn FilesHost, sid: &str, path: &
     else { step_stage_overlay(host, sid, path, Event::Left, tx); }
 }
 
-pub(super) fn on_button_press(host: &mut dyn FilesHost, sid: &str, path: &str, press: fn(&FileVideo), tx: &mut Tx) {
+pub(super) fn on_button_press(host: &mut dyn FilesHost, sid: &str, path: &str, press: impl FnOnce(&FileVideo), tx: &mut Tx) {
     let Some(v) = video_ref(host, sid, path) else { return };
     let was_playing = v.player.is_playing();
     press(v);
