@@ -160,9 +160,33 @@ describe("Bash redirect resource oracle", () => {
     ])
   })
 
-  test("redirect before cd operand retains the target directory", async () => {
+  test("redirect before cd operand retains the target directory and command", async () => {
     const source = "pwd && cd >out /outside"
     const parsed = await Effect.runPromise(ShellParse.scan(source, "/bin/bash", "/workspace"))
-    expect(parsed).toEqual({ commands: [{ resource: "pwd", save: "pwd *" }], directories: ["/outside"] })
+    expect(parsed).toEqual({
+      commands: [
+        { resource: "pwd", save: "pwd *" },
+        { resource: "cd >out /outside", save: "cd *" },
+      ],
+      directories: ["/outside"],
+    })
+  })
+
+  test.each([
+    ["cd . > /tmp/out", "/bin/bash", "."],
+    ["cd .>out.txt", "/bin/bash", "."],
+    ["cd . &> all.txt", "/bin/bash", "."],
+    ["cd . 2>&1", "/bin/bash", "."],
+    ["pushd . 2> /tmp/err", "/bin/bash", "."],
+    ["pushd /tmp >> log.txt", "/bin/bash", "/tmp"],
+    ["Set-Location . > out.txt", "pwsh", "."],
+    ["Set-Location . 2>&1", "pwsh", "."],
+    ["Push-Location /tmp >> log.txt", "pwsh", "/tmp"],
+  ])("keeps a redirected directory command subject to shell permissions: %s", async (source, shell, directory) => {
+    const parsed = await Effect.runPromise(ShellParse.scan(source, shell, "/workspace"))
+    expect(parsed.directories).toEqual([directory])
+    expect(parsed.commands).toHaveLength(1)
+    expect(parsed.commands[0]!.resource).toBe(source)
+    expect(Wildcard.match(parsed.commands[0]!.resource, parsed.commands[0]!.save)).toBe(true)
   })
 })

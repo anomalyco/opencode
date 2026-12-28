@@ -20,6 +20,8 @@ type Command = {
   wordEnds?: number[]
   statementHead?: true
   declaration?: true
+  // A redirect makes the command more than a directory change even when it starts with `cd`.
+  hasRedirect?: true
   // Words before the first redirect when redirects appear between arguments.
   redirectWordCount?: number
   // Exclusive prefix end relative to resource for commandless or group redirects.
@@ -398,6 +400,7 @@ function finishBashCommand(state: BashState, boundary = false, newline = false) 
       ...(state.redirectWordCount !== undefined && state.redirectWordCount < state.words.length
         ? { redirectWordCount: state.redirectWordCount - name }
         : {}),
+      ...(state.hasRedirect ? { hasRedirect: true as const } : {}),
     }
     state.commands.push(command)
     const builtin = bashBuiltinIndex(state)
@@ -1875,6 +1878,7 @@ function scanPowerShellList(
   let indexable: false | "variable" | "closed" | "member" = false
   let memberChainStart: number | undefined
   let hasMemberAccess = false
+  let hasRedirect = false
   let hasFileRedirect = false
   let stopParsing = false
   let commandEnd = start
@@ -1925,6 +1929,7 @@ function scanPowerShellList(
         words: [...words],
         rawWords: [...rawWords],
         wordEnds: wordEnds.map((value) => value - segment),
+        ...(hasRedirect ? { hasRedirect: true as const } : {}),
         ...(statementHead && !invocation && !expression && !clause ? { statementHead: true as const } : {}),
       })
     else if (
@@ -1939,6 +1944,7 @@ function scanPowerShellList(
     rawWords.length = 0
     wordEnds.length = 0
     redirectTarget = false
+    hasRedirect = false
     hasFileRedirect = false
     invocation = false
     expression = initialExpression
@@ -2086,6 +2092,7 @@ function scanPowerShellList(
       if (redirectTarget || words.length === 0 || (clause && clause !== "member"))
         return { kind: "opaque", reason: "invalid-redirect" }
       redirectTarget = !redirect.includes("&")
+      hasRedirect = true
       if (redirectTarget) hasFileRedirect = true
       resetMember()
       index += redirect.length - 1
@@ -2156,6 +2163,7 @@ function scanPowerShellList(
       rawWords.length = 0
       wordEnds.length = 0
       expression = false
+      hasRedirect = false
       hasFileRedirect = false
       resetMember()
       if (!assign || char !== "=") index++

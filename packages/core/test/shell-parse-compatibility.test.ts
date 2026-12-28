@@ -123,7 +123,15 @@ const compatibilityCases: Array<[string, string, Record<string, string>, ShellPa
       { CDPATH: "/outside" },
       { commands: [{ resource: "pwd", save: "pwd *" }], directories: ["child"] },
     ],
-    ["bash", "cd /workspace > output", {}, { commands: [], directories: ["/workspace"] }],
+    [
+      "bash",
+      "cd /workspace > output",
+      {},
+      {
+        commands: [{ resource: "cd /workspace > output", save: "cd *" }],
+        directories: ["/workspace"],
+      },
+    ],
     [
       "bash",
       "export X=value; unset X; git status",
@@ -214,6 +222,15 @@ const compatibilityCases: Array<[string, string, Record<string, string>, ShellPa
     ["pwsh", "Set-Location -LiteralPath:/outside", {}, { commands: [], directories: ["/outside"] }],
     ["pwsh", "Set-Location -LiteralPath:'/outside path'", {}, { commands: [], directories: ["/outside path"] }],
     ["pwsh", 'Set-Location -PATH:"../outside path"', {}, { commands: [], directories: ["../outside path"] }],
+    [
+      "pwsh",
+      "Set-Location /workspace > output",
+      {},
+      {
+        commands: [{ resource: "Set-Location /workspace > output", save: "Set-Location *" }],
+        directories: ["/workspace"],
+      },
+    ],
     [
       "pwsh",
       "Set-Location $HOME; Set-Location $PWD; Set-Location $target",
