@@ -96,21 +96,22 @@ export const Plugin = define({
     const warm = Effect.fnUntraced(function* (sessionID: Session.ID, settings: Settings, sent: number) {
       const expires = sent + Duration.toMillis(settings.duration)
       while (true) {
+        const deadline = Math.min(sent + Duration.toMillis(settings.ttl), expires)
         const due = Math.min(sent + Duration.toMillis(settings.interval), expires)
         yield* Effect.sleep(Duration.millis(due - (yield* Clock.currentTimeMillis)))
-        if ((yield* Clock.currentTimeMillis) >= expires) return
+        const now = yield* Clock.currentTimeMillis
+        if (now >= deadline) return
         const request = running.get(sessionID)
         if (request) {
           // Ping as soon as the request ends, unless it outlasted the cache: then a ping would only write a new one,
           // so the next real request starts warming again.
-          const remaining = sent + Duration.toMillis(settings.ttl) - (yield* Clock.currentTimeMillis)
-          const ended = yield* Deferred.await(request).pipe(
-            Effect.timeoutOption(Duration.millis(Math.max(0, remaining))),
-          )
+          const ended = yield* Deferred.await(request).pipe(Effect.timeoutOption(Duration.millis(deadline - now)))
           if (Option.isNone(ended)) return
         }
 
-        sent = yield* Clock.currentTimeMillis
+        const nextSent = yield* Clock.currentTimeMillis
+        if (nextSent >= deadline) return
+        sent = nextSent
         yield* Effect.logInfo("warming session", { sessionID })
         const result = yield* ctx.session
           .generate({ sessionID, prompt: settings.prompt })

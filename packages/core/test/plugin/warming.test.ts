@@ -296,6 +296,20 @@ describe("WarmingPlugin timing", () => {
     }),
   )
 
+  it.effect("does not send another ping after the previous ping outlasts the cache", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(
+        { interval: "4 minutes", duration: "15 minutes" },
+        { ttl: "5m" },
+        [hit],
+        Duration.minutes(8),
+      )
+      yield* warming.turn
+      for (const minutes of [4, 12, 15]) yield* warming.at(minutes)
+      expect(warming.warms).toEqual([4])
+    }),
+  )
+
   it.effect("waits for a request running at the due time, then pings while the cache lasts", () =>
     Effect.gen(function* () {
       const warming = yield* run(true, { ttl: "5m" })
