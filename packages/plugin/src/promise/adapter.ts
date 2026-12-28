@@ -33,11 +33,25 @@ const compiledEndpoints = new WeakMap<object, CompiledEndpoint>()
 
 // The bus shares a publication across matching plugins. Keep the encoded value private.
 const encodedEvents = new WeakMap<object, OpenCodeEventEncoded>()
-let subscribers = 0
-const retainSubscriber = Effect.acquireRelease(
-  Effect.sync(() => subscribers++),
-  () => Effect.sync(() => subscribers--),
-)
+const subscribers = new Map<string | undefined, number>()
+const count = (type?: string) => subscribers.get(type) ?? 0
+
+function retainSubscriber(types?: readonly string[]) {
+  // Like the host, treat an omitted or empty filter as a subscription to all types.
+  const keys = types?.length ? new Set(types) : [undefined]
+  const update = (delta: number) =>
+    Effect.sync(() => {
+      for (const key of keys) {
+        const next = count(key) + delta
+        if (next === 0) {
+          subscribers.delete(key)
+          continue
+        }
+        subscribers.set(key, next)
+      }
+    })
+  return Effect.acquireRelease(update(1), () => update(-1))
+}
 
 const JsonInput = Schema.fromJsonString(Schema.Unknown)
 const isMissingSession = Schema.is(
@@ -242,11 +256,11 @@ export function fromPromise(plugin: Plugin) {
           ]),
         )
         const encode = Schema.encodeUnknownEffect(OpenCodeEvent)
-        const encodeOpenCodeEvent = (event: object) => {
+        const encodeOpenCodeEvent = (event: { readonly type: string }) => {
           const cached = encodedEvents.get(event)
           if (cached) return Effect.succeed(clonePlain(cached))
-          // A single stream can take ownership of the result without copying it.
-          if (subscribers === 1) return encode(event)
+          // Only matching streams need separate copies.
+          if (count() + count(event.type) === 1) return encode(event)
           return Effect.map(encode(event), (value) => {
             encodedEvents.set(event, value)
             return clonePlain(value)
@@ -416,7 +430,7 @@ export function fromPromise(plugin: Plugin) {
             ) =>
               streams(
                 host.event.subscribe({ types: options?.types }).pipe(
-                  Stream.onStart(retainSubscriber),
+                  Stream.onStart(retainSubscriber(options?.types)),
                   Stream.scoped,
                   Stream.mapEffect(encodeOpenCodeEvent),
                   Stream.map((event) => event as SelectedEvent<OpenCodeEvent, Type>),
