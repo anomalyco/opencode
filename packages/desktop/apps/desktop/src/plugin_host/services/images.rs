@@ -494,7 +494,7 @@ pub fn node(a: &mut NodeArgs) -> Result<El, String> {
             }
         };
         if !a.flag("preview") {
-            return Ok(out);
+            return opencode_plugin_runtime::ui_nodes::media_shadow(a, out);
         }
         let Some((image, bytes)) =
             state.and_then(crate::plugin_host::images::shown).filter(|_| loaded)

@@ -171,6 +171,19 @@ fn flag_or_true(a: &NodeArgs, key: &str) -> bool {
     a.get(key).is_none() || a.flag(key)
 }
 
+/// Applies `ui.image` / `ui.video`'s `shadow` elevation as an alpha-cast drop shadow from the
+/// rendered media silhouette instead of a box shadow around its transparent rectangle. Only the
+/// elevation's blurred drops cast; its hairline ring and lit top edge belong to card surfaces.
+pub fn media_shadow(a: &NodeArgs, el: El) -> Result<El, String> {
+    let Some(name) = a.string("shadow") else { return Ok(el) };
+    let Some(shadows) = crate::theme::shadows(name, a.dark()) else { return Ok(el) };
+    Ok(shadows
+        .into_iter()
+        .rev()
+        .filter(|s| !s.inset && s.blur > 0.0)
+        .fold(el, |el, s| el.drop_shadow(s.x, s.y, s.blur, s.color)))
+}
+
 /// The text style the props describe, from `base`.
 pub fn text_style(a: &NodeArgs, base: TextStyle) -> TextStyle {
     let mut s = base;

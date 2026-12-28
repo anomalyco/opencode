@@ -1,4 +1,4 @@
-// OpenCode plugin contract 1.23: TypeScript ambient declarations for Psychoscript JS plugins.
+// OpenCode plugin contract 1.24: TypeScript ambient declarations for Psychoscript JS plugins.
 // Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 // Type-check plugins with `tsc --noEmit -p plugins/tsconfig.json`.
 
@@ -2041,6 +2041,11 @@ interface UiImageProps {
     fadeIn?: boolean;
     /** A press opens it in the app's image viewer, which grows it out of its place, with zoom; Escape flies it back. Give it a `label`: the viewer's name for it. */
     preview?: boolean;
+    /**
+     * A shadow from the app's elevation scale, cast from the image's rendered alpha silhouette rather than its bounding box.
+     * @since 1.24
+     */
+    shadow?: Elevation;
 }
 
 /** `ui.video` props. Give it a size and either `video` (from `Video.Open`) or `src`. */
@@ -2156,6 +2161,11 @@ interface UiVideoProps {
      * @since 1.14
      */
     poster?: string;
+    /**
+     * A shadow from the app's elevation scale, cast from the video's rendered alpha silhouette rather than its bounding box.
+     * @since 1.24
+     */
+    shadow?: Elevation;
 }
 
 /** Pointer event delivered by `ui.surface` (`onPointerDown`, `onPointerMove`, `onPointerUp`). */

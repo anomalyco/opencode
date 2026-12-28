@@ -1,6 +1,6 @@
 {
   "$comment": "The OpenCode plugin contract: the single source of truth for TypeScript plugin declarations (plugins/opencode.d.ts), plugin.toml schema, API docs and the host's Rust decoders. Edit this file, then run `cargo run -p opencode-plugin-spec -- --write`. Type strings use the canonical contract DSL; `integer` is a whole number (JS `number`), `buffer` maps to `Uint8Array`, and `*Async` methods return `Promise<T>`.",
-  "contract": "1.23",
+  "contract": "1.24",
   "versioning": {
     "format": "MAJOR.MINOR",
     "rules": [
@@ -905,7 +905,8 @@
       { "name": "radius", "type": "number?", "doc": "Corner radius." },
       { "name": "placeholder", "type": "Color?", "doc": "The fill under the image: shown while it loads and through its transparent pixels." },
       { "name": "fadeIn", "type": "boolean?", "doc": "Accepted for compatibility. Loaded images appear immediately." },
-      { "name": "preview", "type": "boolean?", "doc": "A press opens it in the app's image viewer, which grows it out of its place, with zoom; Escape flies it back. Give it a `label`: the viewer's name for it." }
+      { "name": "preview", "type": "boolean?", "doc": "A press opens it in the app's image viewer, which grows it out of its place, with zoom; Escape flies it back. Give it a `label`: the viewer's name for it." },
+      { "name": "shadow", "type": "Elevation?", "since": "1.24", "doc": "A shadow from the app's elevation scale, cast from the image's rendered alpha silhouette rather than its bounding box." }
     ] },
     { "name": "UiVideoProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.video` props. Give it a size and either `video` (from `Video.Open`) or `src`.", "fields": [
       { "name": "video", "type": "VideoId?", "since": "1.14", "doc": "A video handle opened with `Video.Open`." },
@@ -917,7 +918,8 @@
       { "name": "fit", "type": "ImageFit?", "doc": "How it fills its box: `contain` letterboxes it, `cover` crops it." },
       { "name": "radius", "type": "number?", "doc": "Corner radius." },
       { "name": "controls", "type": "boolean?", "since": "1.14", "doc": "Draws native playback controls (play/pause, time, scrub bar, mute) over the video." },
-      { "name": "poster", "type": "string?", "since": "1.14", "doc": "Optional poster image source (`Images.Load`) shown until the video renders or if it fails." }
+      { "name": "poster", "type": "string?", "since": "1.14", "doc": "Optional poster image source (`Images.Load`) shown until the video renders or if it fails." },
+      { "name": "shadow", "type": "Elevation?", "since": "1.24", "doc": "A shadow from the app's elevation scale, cast from the video's rendered alpha silhouette rather than its bounding box." }
     ] },
     { "name": "SurfacePointerEvent", "kind": "record", "doc": "Pointer event delivered by `ui.surface` (`onPointerDown`, `onPointerMove`, `onPointerUp`).", "fields": [
       { "name": "kind", "type": "UiEventKind", "doc": "`pointer-down`, `pointer-move`, or `pointer-up`." },

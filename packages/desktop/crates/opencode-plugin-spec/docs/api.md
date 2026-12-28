@@ -1,4 +1,4 @@
-# OpenCode plugin API reference (contract 1.23)
+# OpenCode plugin API reference (contract 1.24)
 
 > Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit. For a walkthrough, read [Writing a plugin](writing-a-plugin.md).
 
@@ -6,7 +6,7 @@ Contents: [Versioning](#versioning) · [Modules and globals](#modules-and-global
 
 ## Versioning
 
-Contract versions are `MAJOR.MINOR`. This is contract `1.23`.
+Contract versions are `MAJOR.MINOR`. This is contract `1.24`.
 
 - A plugin names the contract it targets in plugin.toml: `contract = "1.0"`.
 - Minor versions (1.1, 1.2, …) only add: new optional properties on `ui.*` nodes and specs, new semantic tokens (each with a 1.0 fallback token), new services, methods, signals, contribution kinds and enum values. A plugin that targets 1.0 runs unchanged on every 1.x host.
@@ -2399,6 +2399,7 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | `placeholder` | `Color \| undefined` | The fill under the image: shown while it loads and through its transparent pixels. |
 | `fadeIn` | `boolean \| undefined` | Accepted for compatibility. Loaded images appear immediately. |
 | `preview` | `boolean \| undefined` | A press opens it in the app's image viewer, which grows it out of its place, with zoom; Escape flies it back. Give it a `label`: the viewer's name for it. |
+| `shadow` | `Elevation \| undefined` | A shadow from the app's elevation scale, cast from the image's rendered alpha silhouette rather than its bounding box. Since 1.24. |
 
 ### UiVideoProps
 
@@ -2418,6 +2419,7 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | `radius` | `number \| undefined` | Corner radius. |
 | `controls` | `boolean \| undefined` | Draws native playback controls (play/pause, time, scrub bar, mute) over the video. Since 1.14. |
 | `poster` | `string \| undefined` | Optional poster image source (`Images.Load`) shown until the video renders or if it fails. Since 1.14. |
+| `shadow` | `Elevation \| undefined` | A shadow from the app's elevation scale, cast from the video's rendered alpha silhouette rather than its bounding box. Since 1.24. |
 
 ### SurfacePointerEvent
 

@@ -377,7 +377,7 @@ pub fn video_node(a: &mut NodeArgs) -> Result<El, String> {
         }
 
         let Some(id) = id else {
-            return Ok(out);
+            return opencode_plugin_runtime::ui_nodes::media_shadow(a, out);
         };
 
         cx::read(Dep::VideoHandle(plugin.clone(), id));
@@ -426,7 +426,7 @@ pub fn video_node(a: &mut NodeArgs) -> Result<El, String> {
             }
         }
 
-        Ok(out)
+        opencode_plugin_runtime::ui_nodes::media_shadow(a, out)
     })
     .ok_or_else(|| "ui.video draws only in a window".to_owned())?
 }
