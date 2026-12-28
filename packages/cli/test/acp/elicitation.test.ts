@@ -11,7 +11,11 @@ import {
   toolSucceeded,
 } from "./wire-fixture"
 
-const questions = (sessionID: string, id = "frm_question") =>
+const questions = (
+  sessionID: string,
+  id = "frm_question",
+  extra: ReadonlyArray<ACPElicitation.AskedForm["fields"][number]> = [],
+) =>
   ephemeralEvent("form.created", {
     form: {
       id,
@@ -38,6 +42,7 @@ const questions = (sessionID: string, id = "frm_question") =>
           options: [{ value: "Fast", label: "Fast", description: "Speed" }],
           custom: true,
         },
+        ...extra,
       ],
     },
   })
@@ -55,6 +60,33 @@ const accept = (content: Record<string, string | number | boolean | string[]>): 
 })
 
 describe("acp elicitation mapping", () => {
+  test("leaves read-only fields out and refuses tables", () => {
+    expect(
+      ACPElicitation.requestedSchema(
+        form([
+          { key: "env", type: "string", required: true, readOnly: true, default: "production" },
+          { key: "unset", type: "string", required: true, readOnly: true, hidden: true },
+          { key: "reason", type: "boolean", required: true },
+        ]),
+        capable,
+      ),
+    ).toMatchObject({ properties: { reason: { type: "boolean" } }, required: ["reason"] })
+    expect(
+      Object.keys(
+        ACPElicitation.requestedSchema(
+          form([{ key: "env", type: "string", readOnly: true, default: "production" }]),
+          capable,
+        )?.properties ?? {},
+      ),
+    ).toEqual([])
+    expect(
+      ACPElicitation.requestedSchema(
+        form([{ key: "files", type: "table", columns: [{ key: "path", type: "string" }], rows: [] }]),
+        capable,
+      ),
+    ).toBeUndefined()
+  })
+
   test("cancels forms from unsupported clients, unknown flows, and credential-looking fields", () => {
     const fields: ACPElicitation.AskedForm["fields"] = [{ key: "name", type: "string" }]
     expect(ACPElicitation.requestedSchema(form(fields), { ...capable, formElicitation: false })).toBeUndefined()
@@ -125,9 +157,10 @@ describe("acp elicitation over the wire", () => {
       onPrompt: ({ sessionID, id }) => [
         delivered(sessionID, id),
         toolStarted(sessionID, "call_question", "question"),
-        questions(sessionID),
+        questions(sessionID, "frm_question", [{ key: "env", type: "string", readOnly: true, default: "production" }]),
       ],
-      elicitation: () => accept({ q0: "Bun", q1: ["Fast"], q1_custom: "Small" }),
+      // The client sends an edit of the read-only field, which the reply leaves out.
+      elicitation: () => accept({ q0: "Bun", q1: ["Fast"], q1_custom: "Small", env: "staging" }),
       onFormReply: ({ sessionID, formID }) => [
         ephemeralEvent("form.replied", { sessionID, id: formID, answer: {} }),
         toolSucceeded(sessionID, "call_question", {}, "answered"),

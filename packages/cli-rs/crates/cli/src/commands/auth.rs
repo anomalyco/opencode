@@ -1129,6 +1129,19 @@ pub(super) fn answer_form(fields: Option<&[FormField]>, input: &[String]) -> err
             }
             continue;
         }
+        if form::read_only(field) {
+            let proposed = default(field);
+            if let Some(provided) = supplied.get(key)
+                && Some(supplied_answer(field, provided)?) != proposed
+            {
+                bail!("Read-only form field cannot be modified: {key}");
+            }
+            // Kept in the answer so later conditions see it.
+            if let Some(value) = proposed {
+                answer.insert(key.to_owned(), value);
+            }
+            continue;
+        }
         let external = matches!(field, FormField::External(_));
         let value = match supplied.get(key) {
             Some(provided) => Some(supplied_answer(field, provided)?),
@@ -1618,6 +1631,34 @@ mod tests {
                 format!("{url}: a host name must be ASCII; write an international name in its punycode (xn--) form")
             );
         }
+    }
+
+    #[test]
+    fn read_only_fields_keep_their_defaults_without_a_prompt() {
+        let fields: Vec<FormField> = serde_json::from_str(
+            r#"[{"type":"string","key":"env","required":true,"readOnly":true,"default":"production"},
+                {"type":"multiselect","key":"scopes","readOnly":true,"options":[{"value":"read","label":"Read"}],"default":["read"]},
+                {"type":"integer","key":"unset","required":true,"readOnly":true},
+                {"type":"table","key":"files","required":true,"readOnly":true,"columns":[{"type":"string","key":"path"}],"rows":[]},
+                {"type":"string","key":"reason","required":true,"when":[{"key":"env","op":"eq","value":"production"}]}]"#,
+        )
+        .unwrap();
+        let answer = |input: &[&str]| {
+            let input: Vec<String> = input.iter().map(|item| item.to_string()).collect();
+            answer_form(Some(&fields), &input).map(Option::unwrap).map_err(|error| error.to_string())
+        };
+        let expected = FormAnswer::from_iter([
+            ("env".to_owned(), FormValue::String("production".to_owned())),
+            ("scopes".to_owned(), FormValue::Array(vec!["read".to_owned()])),
+            ("reason".to_owned(), FormValue::String("release".to_owned())),
+        ]);
+        assert_eq!(answer(&["reason=release"]).unwrap(), expected);
+        assert_eq!(answer(&["reason=release", "env=production", r#"scopes=["read"]"#]).unwrap(), expected);
+        for (key, input) in [("env", "env=staging"), ("scopes", "scopes=[]"), ("unset", "unset=1")] {
+            let error = answer(&["reason=release", input]).unwrap_err();
+            assert_eq!(error, format!("Read-only form field cannot be modified: {key}"));
+        }
+        assert_eq!(answer(&["files=[]"]).unwrap_err(), "files: Table fields are not supported here");
     }
 
     #[test]

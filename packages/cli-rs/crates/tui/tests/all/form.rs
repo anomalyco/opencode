@@ -138,6 +138,27 @@ fn a_pasted_custom_answer_loses_its_escape_sequences() {
 }
 
 #[test]
+fn a_read_only_field_shows_its_value_and_submits_it_unchanged() {
+    let harness = session_form(json!([
+        { "key": "env", "type": "string", "title": "Environment", "required": true, "readOnly": true, "default": "prod",
+          "options": [{ "value": "prod", "label": "Production" }, { "value": "dev", "label": "Development" }] },
+        { "key": "owner", "type": "string", "required": true, "readOnly": true },
+    ]));
+    let screen = harness.wait_for("Environment (read-only)");
+    assert!(screen.contains("Production") && !screen.contains("Development"), "{screen}");
+    assert!(screen.contains("enter next") && !screen.contains("↑↓ select"), "{screen}");
+    harness.app.type_text("x2");
+    harness.app.press("enter");
+    let screen = harness.wait_for("owner (read-only)");
+    assert!(screen.contains("(none)"), "{screen}");
+    harness.app.press("enter");
+    let screen = harness.wait_for("enter submit");
+    assert!(screen.contains("Environment: Production") && !screen.contains("(required)"), "{screen}");
+    harness.app.press("enter");
+    assert_eq!(harness.sent(1), [reply("ses_root", "frm_1", json!({ "env": "prod" }))]);
+}
+
+#[test]
 fn escape_cancels_the_form() {
     let harness = session_form(json!([{ "key": "ok", "type": "boolean", "title": "Continue?" }]));
     let screen = harness.wait_for("Deploy settings");

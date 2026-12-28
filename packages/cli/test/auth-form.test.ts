@@ -45,6 +45,40 @@ test("parses typed answers and evaluates conditions in form order", async () => 
   ).toEqual({ deployment: "enterprise", host: "example.com", enabled: false, count: 0, rate: 1.5, scopes: ["read"] })
 })
 
+test("keeps read-only fields at their defaults without prompting", async () => {
+  const fields = [
+    { type: "string", key: "env", required: true, readOnly: true, default: "production" },
+    {
+      type: "multiselect",
+      key: "scopes",
+      readOnly: true,
+      options: [{ value: "read", label: "Read" }],
+      default: ["read"],
+    },
+    { type: "integer", key: "unset", required: true, readOnly: true },
+    { type: "string", key: "reason", required: true, when: [{ key: "env", op: "eq", value: "production" }] },
+  ] satisfies FormFields
+  const answer = { env: "production", scopes: ["read"], reason: "release" }
+  expect(await Effect.runPromise(answerForm(fields, ["reason=release"]))).toEqual(answer)
+  expect(await Effect.runPromise(answerForm(fields, ["reason=release", "env=production", 'scopes=["read"]']))).toEqual(
+    answer,
+  )
+  for (const input of ["env=staging", "scopes=[]", "unset=1"]) {
+    const error = await Effect.runPromise(answerForm(fields, ["reason=release", input]).pipe(Effect.flip))
+    expect(error).toMatchObject({ message: `Read-only form field cannot be modified: ${input.split("=")[0]}` })
+  }
+})
+
+test("skips tables unless they need an answer", async () => {
+  const table = { type: "table", key: "files", columns: [{ type: "string", key: "path" }], rows: [] } as const
+  const run = (field: FormFields[number], input: string[] = []) => Effect.runPromise(answerForm([field], input))
+  expect(await run({ ...table, columns: [...table.columns], rows: [] })).toEqual({})
+  expect(await run({ ...table, columns: [...table.columns], rows: [], required: true, readOnly: true })).toEqual({})
+  await expect(run({ ...table, columns: [...table.columns], rows: [], required: true })).rejects.toThrow(
+    "files: Table fields are not supported here",
+  )
+})
+
 test("preserves empty strings and equals signs in supplied text", async () => {
   expect(
     await Effect.runPromise(

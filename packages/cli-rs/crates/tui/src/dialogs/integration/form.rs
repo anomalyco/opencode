@@ -55,7 +55,7 @@ impl Run {
                 self.index.set(self.index.get() + 1);
                 continue;
             }
-            if field.hidden() == Some(true) {
+            if field.hidden() == Some(true) || field.read_only() == Some(true) {
                 let key = crate::routes::session::form::key(&field).to_owned();
                 if let Some(value) = initial_values(std::slice::from_ref(&field)).0.shift_remove(&key) {
                     self.answer.borrow_mut().insert(key, value);

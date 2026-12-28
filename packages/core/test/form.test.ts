@@ -442,6 +442,76 @@ describe("Form", () => {
     }),
   )
 
+  it.effect("rejects malformed table rows without throwing", () =>
+    Effect.sync(() => {
+      const malformed: ReadonlyArray<unknown> = [
+        [null],
+        [undefined],
+        new Array(1),
+        [["r1"]],
+        [{ id: "r1" }],
+        [{ id: 1, cells: {} }],
+        [{ id: "r1", cells: 5 }],
+        [{ id: "r1", cells: null }],
+        [{ id: "r1", cells: [] }],
+        [{ id: "r1", cells: new Map() }],
+        [{ ...first, note: "extra" }],
+        [{ id: "r1", cells: { ...first.cells, note: null } }],
+        [{ id: "r1", cells: { ...first.cells, note: { nested: true } } }],
+      ]
+      for (const files of malformed) {
+        expect(Form.validateAnswer([{ ...table, removable: true }], { files: files as Form.Answer[string] })).toBe(
+          "Expected table rows for form field: files",
+        )
+      }
+    }),
+  )
+
+  it.effect("evaluates conditions against read-only fields left out of the answer", () =>
+    Effect.sync(() => {
+      const fields = [
+        { key: "gate", type: "boolean", default: false },
+        { key: "env", type: "string", readOnly: true, default: "production" },
+        { key: "reason", type: "string", required: true, when: [{ key: "env", op: "eq", value: "production" }] },
+        { key: "skip", type: "string", when: [{ key: "env", op: "neq", value: "production" }] },
+      ] satisfies ReadonlyArray<Form.Field>
+
+      expect(Form.validateFields(fields)).toBeUndefined()
+      expect(Form.validateAnswer(fields, {})).toBe("Missing required form field: reason")
+      expect(Form.validateAnswer(fields, { env: "production" })).toBe("Missing required form field: reason")
+      expect(Form.validateAnswer(fields, { reason: "release" })).toBeUndefined()
+      expect(Form.validateAnswer(fields, { reason: "release", skip: "x" })).toBe("Form field is not active: skip")
+
+      // The default of a read-only field that is itself inactive does not count.
+      const [gate, env, reason] = fields
+      const cascading = [
+        gate,
+        { ...env, when: [{ key: "gate", op: "eq", value: true }] },
+        reason,
+      ] satisfies ReadonlyArray<Form.Field>
+      expect(Form.validateAnswer(cascading, { gate: false })).toBeUndefined()
+      expect(Form.validateAnswer(cascading, { gate: true })).toBe("Missing required form field: reason")
+      // An editable default is only a suggestion, so leaving the field out still means unanswered.
+      expect(Form.validateAnswer([{ ...env, readOnly: false }, reason], {})).toBeUndefined()
+    }),
+  )
+
+  it.effect("rejects invalid read-only defaults at creation", () =>
+    Effect.gen(function* () {
+      const service = yield* Form.Service
+      const error = yield* service
+        .create({
+          sessionID: "global",
+          title: "Invalid default",
+          fields: [{ key: "n", type: "integer", readOnly: true, default: 1.5 }],
+        })
+        .pipe(Effect.flip)
+      expect(error).toEqual(new Form.InvalidFormError({ message: "Expected integer for form field: n" }))
+      expect(Form.validateFields([{ key: "n", type: "integer", readOnly: true, default: 1 }])).toBeUndefined()
+      expect(Form.validateFields([{ key: "n", type: "integer", readOnly: true }])).toBeUndefined()
+    }),
+  )
+
   it.effect("rejects invalid table definitions at creation", () =>
     Effect.gen(function* () {
       const service = yield* Form.Service
@@ -472,6 +542,9 @@ describe("Form", () => {
       expect(
         yield* message(table, { key: "why", type: "string", when: [{ key: "files", op: "eq", value: "r1" }] }),
       ).toBe("Form field condition cannot reference a table: why -> files")
+      expect(
+        yield* message({ key: "ok", type: "boolean" }, { ...table, when: [{ key: "ok", op: "eq", value: true }] }),
+      ).toBe("Form table cannot have a condition: files")
     }),
   )
 

@@ -63,6 +63,27 @@ fn cancels_forms_from_unsupported_clients_unknown_flows_and_credential_looking_f
 }
 
 #[test]
+fn leaves_read_only_fields_out_and_refuses_tables() {
+    let question = json!({ "kind": "question" });
+    let fields = json!([
+        { "key": "env", "type": "string", "required": true, "readOnly": true, "default": "production" },
+        { "key": "unset", "type": "string", "required": true, "readOnly": true, "hidden": true },
+        { "key": "reason", "type": "boolean", "required": true },
+    ]);
+    assert_eq!(
+        requested_schema(&form(fields, question.clone()), &CAPABLE),
+        Some(json!({
+            "type": "object",
+            "properties": { "reason": { "type": "boolean" } },
+            "required": ["reason"],
+        }))
+    );
+    let table =
+        json!([{ "key": "files", "type": "table", "columns": [{ "key": "path", "type": "string" }], "rows": [] }]);
+    assert!(requested_schema(&form(table, question), &CAPABLE).is_none());
+}
+
+#[test]
 fn asks_a_choice_worded_like_a_credential_without_its_typed_answer() {
     let choice = |custom: bool| {
         json!([

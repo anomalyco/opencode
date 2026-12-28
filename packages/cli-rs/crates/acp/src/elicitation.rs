@@ -65,11 +65,15 @@ pub fn requested_schema(form: &Value, capabilities: &Capabilities) -> Option<Val
     }) {
         return None;
     }
-    if fields.iter().any(|field| flag(field, "hidden") && flag(field, "required") && field.get("default").is_none()) {
+    if fields.iter().any(|field| {
+        flag(field, "hidden") && flag(field, "required") && !flag(field, "readOnly") && field.get("default").is_none()
+    }) {
         return None;
     }
     let keys: HashSet<&str> = fields.iter().filter_map(|field| field.get("key")?.as_str()).collect();
-    let visible: Vec<&Value> = fields.iter().map(Cow::as_ref).filter(|field| !flag(field, "hidden")).collect();
+    // Elicitation has no read-only property; core accepts an answer that leaves these fields out.
+    let visible: Vec<&Value> =
+        fields.iter().map(Cow::as_ref).filter(|field| !flag(field, "hidden") && !flag(field, "readOnly")).collect();
     if !visible.iter().all(|field| representable(field, &keys)) {
         return None;
     }
@@ -176,6 +180,9 @@ fn form_value(value: &Value) -> bool {
 
 fn field_answer(field: &Value, content: &Map<String, Value>) -> Option<Value> {
     let kind = kind_of(field);
+    if kind != "external" && flag(field, "readOnly") {
+        return None;
+    }
     if kind != "external" && flag(field, "hidden") {
         return field.get("default").cloned();
     }
@@ -394,5 +401,20 @@ async fn cancel(client: &Client, form: &Value, message: Option<String>) {
     if let Ok(session_id) = decode_session_id(&session_id) {
         let _ =
             client.session_interrupt(&SessionInterruptInput { session_id: SessionID(session_id), resume: None }).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answers_never_carry_a_value_for_a_read_only_field() {
+        let form = json!({ "fields": [
+            { "key": "env", "type": "string", "readOnly": true, "default": "production" },
+            { "key": "reason", "type": "string" },
+        ] });
+        let response = json!({ "action": "accept", "content": { "env": "staging", "reason": "release" } });
+        assert_eq!(answer(&form, &response), Some(json!({ "reason": "release" })));
     }
 }

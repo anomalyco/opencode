@@ -1,5 +1,5 @@
 import { confirm, log, multiselect, password, select, text, type Option } from "@clack/prompts"
-import { Effect, Schema } from "effect"
+import { Effect, Equal, Schema } from "effect"
 import { formSelections, formValidateValue } from "@opencode/tui/util/form"
 import type { FormAnswer, FormField, FormFields } from "@opencode/client"
 import { openUrl, prompt, requireInteractive } from "../../../ui/prompt"
@@ -43,6 +43,14 @@ export const answerForm = Effect.fn("cli.auth.form")(function* (
       continue
     }
     const provided = supplied.get(field.key)
+    if (field.type !== "external" && field.readOnly) {
+      if (provided !== undefined && !Equal.equals(yield* suppliedAnswer(field, provided), field.default)) {
+        return yield* Effect.fail(new Error(`Read-only form field cannot be modified: ${field.key}`))
+      }
+      // Kept in the answer so later conditions see it.
+      if (field.default !== undefined) answer[field.key] = field.default
+      continue
+    }
     const value =
       provided !== undefined
         ? yield* suppliedAnswer(field, provided)

@@ -1,8 +1,8 @@
 use indexmap::IndexMap;
 use opencode_api::generated::{FormAnswer, FormField, FormInfo, FormValue};
 use opencode_tui_ui::form::{
-    custom, display_value, initial_values, key, label, required, rows, selected_row, set_multiselect_custom, textual,
-    toggle_multiselect, validate,
+    custom, display_value, initial_values, key, label, read_only, required, rows, selected_row, set_multiselect_custom,
+    textual, toggle_multiselect, validate,
 };
 
 use super::scroll::Scroller;
@@ -105,6 +105,10 @@ impl State {
         if matches!(field, FormField::External(_)) || textual(Some(&field)) {
             return;
         }
+        if read_only(&field) {
+            self.set_field(form, self.field + 1);
+            return;
+        }
         let choices = rows(Some(&field));
         if self.selected == choices.len() && custom(Some(&field)) {
             self.editing = true;
@@ -192,6 +196,7 @@ pub fn confirm(form: &FormInfo, state: &State) -> bool {
 /// `formSingle`: one field that answers and submits at once.
 pub fn single(form: &FormInfo) -> bool {
     form.fields.len() == 1
+        && !read_only(&form.fields[0])
         && matches!(
             form.fields[0],
             FormField::Boolean(_)
@@ -271,6 +276,9 @@ pub fn action(form: &FormInfo, state: &State, width: u16) -> &'static str {
     }
     if textual(field) || state.editing {
         return "save";
+    }
+    if field.is_some_and(read_only) {
+        return "next";
     }
     let Some(field) = field.filter(|field| matches!(field, FormField::External(_))) else { return "choose" };
     if state.acknowledged(field) {
@@ -400,11 +408,21 @@ pub fn paint(app: &App, root: &View, body: &Body<'_>) -> Painted {
         let block = View::new(app).column().width(Length::percent(100.0)).shrink(0.0).gap(gap).child(&line(
             format!(
                 "{question}{}{}",
-                if required(field) { " (required)" } else { "" },
-                if multiple { " (select all that apply)" } else { "" }
+                if read_only(field) {
+                    " (read-only)"
+                } else if required(field) {
+                    " (required)"
+                } else {
+                    ""
+                },
+                if multiple && !read_only(field) { " (select all that apply)" } else { "" }
             ),
             theme.text,
         ));
+        if read_only(field) {
+            let value = display_value(field, state.answer(field), "");
+            block.add(&line(if value.is_empty() { "(none)".to_owned() } else { value }, theme.muted));
+        }
         if !is_textual && !state.editing {
             let list = View::new(app).column().width(Length::percent(100.0)).shrink(0.0);
             let value = state.answer(field);
@@ -603,7 +621,7 @@ pub fn paint(app: &App, root: &View, body: &Body<'_>) -> Painted {
             "enter submit   esc dismiss".to_owned()
         } else if editing {
             "enter save   esc dismiss".to_owned()
-        } else if external.is_some() {
+        } else if external.is_some() || field.is_some_and(read_only) {
             format!("enter {}   esc dismiss", action(form, state, width))
         } else if body.mono {
             "up/down select   enter choose   tab next   esc dismiss".to_owned()
@@ -671,6 +689,24 @@ mod tests {
         assert_eq!(state.error, "");
         assert_eq!(answer(&form, &state).unwrap().get("count"), Some(&FormValue::Number(3.0)));
         assert_eq!(invalid(&form, &State::new(&form)).as_deref(), Some("Count: Answer required"));
+    }
+
+    #[test]
+    fn read_only_fields_are_passed_over_and_sent_unchanged() {
+        let form = form(serde_json::json!([
+            { "type": "string", "key": "env", "required": true, "readOnly": true, "default": "production" },
+            { "type": "boolean", "key": "unset", "required": true, "readOnly": true },
+        ]));
+        let mut state = State::new(&form);
+        assert!(!state.editing && !single(&form));
+        assert_eq!(action(&form, &state, 80), "next");
+        state.pick(&form);
+        state.pick(&form);
+        assert!(confirm(&form, &state));
+        assert_eq!(
+            answer(&form, &state).unwrap(),
+            FormAnswer::from_iter([("env".to_owned(), FormValue::String("production".to_owned()))])
+        );
     }
 
     #[test]

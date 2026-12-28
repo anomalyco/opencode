@@ -56,9 +56,11 @@ export function requestedSchema(form: AskedForm, capabilities: Capabilities): El
     (field): field is InputField => field.type !== "external" && field.type !== "table",
   )
   if (fields.length !== form.fields.length || fields.some((field) => field.when?.length)) return undefined
-  if (fields.some((field) => field.hidden && field.required && field.default === undefined)) return undefined
+  if (fields.some((field) => field.hidden && field.required && !field.readOnly && field.default === undefined))
+    return undefined
   const keys = new Set(fields.map((field) => field.key))
-  const visible = fields.filter((field) => !field.hidden)
+  // Elicitation has no read-only property; core accepts an answer that leaves these fields out.
+  const visible = fields.filter((field) => !field.hidden && !field.readOnly)
   if (!visible.every((field) => representable(field, keys))) return undefined
   return {
     type: "object",
@@ -216,7 +218,7 @@ function options(field: SelectField): EnumOption[] {
 }
 
 function fieldAnswer(field: Form.Field, content: Form.Answer) {
-  if (field.type === "table") return undefined
+  if (field.type === "table" || (field.type !== "external" && field.readOnly)) return undefined
   if (field.type !== "external" && field.hidden) return field.default
   const value = content[field.key]
   if ((field.type !== "string" && field.type !== "multiselect") || !field.custom || !hasOptions(field)) return value

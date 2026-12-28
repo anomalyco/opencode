@@ -29,7 +29,8 @@ export interface Option extends Schema.Schema.Type<typeof Option> {}
 // hold (AND) against the current answers for the field to be active. Semantics:
 // - `value` must match the referenced field's type; against a multiselect answer, `eq` means
 //   "selection includes value" and `neq` means "selection does not include value".
-// - An unanswered referenced field makes the condition false for both ops.
+// - An unanswered referenced field makes the condition false for both ops. A read-only field left
+//   out of the answer counts as answered with its `default`.
 // - `key` must reference a field defined earlier in the form's field list.
 // Inactive fields are neither required nor answerable.
 export const When = Schema.Struct({
@@ -132,8 +133,8 @@ export const TableRow = Schema.Struct({
 export interface TableRow extends Schema.Schema.Type<typeof TableRow> {}
 
 // `rows` are the proposed rows. An answer may edit cells of columns that are not read-only and,
-// when `removable`, leave rows out. It never adds rows. Columns cannot carry `when`, and no
-// condition can reference a table.
+// when `removable`, leave rows out. It never adds rows. Neither the table nor its columns
+// can carry `when`, and no condition can reference a table.
 export const TableField = Schema.Struct({
   ...FieldBase,
   type: Schema.Literal("table"),

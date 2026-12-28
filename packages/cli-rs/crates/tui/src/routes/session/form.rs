@@ -316,6 +316,7 @@ impl Inner {
     fn single(&self) -> bool {
         let fields = self.fields();
         match fields.as_slice() {
+            [field] if read_only(field) => false,
             [FormField::Boolean(_)] => true,
             [FormField::String(field)] => field.options.is_some(),
             _ => false,
@@ -332,6 +333,10 @@ impl Inner {
 
     fn answer_field(&self) -> Option<FormField> {
         self.field().filter(is_answer)
+    }
+
+    fn on_read_only(&self) -> bool {
+        self.field().is_some_and(|field| read_only(&field))
     }
 
     fn external_key(&self) -> Option<String> {
@@ -450,10 +455,16 @@ impl Inner {
         if self.single() {
             return "submit";
         }
+        if self.on_read_only() {
+            return "next";
+        }
         "confirm"
     }
 
     fn completed(&self, field: &FormField) -> bool {
+        if read_only(field) {
+            return true;
+        }
         let draft = self.draft.borrow();
         let Some(value) = draft.answers.get(key(field)) else { return false };
         if matches!(field, FormField::External(_)) {
@@ -585,6 +596,10 @@ impl Inner {
     }
 
     fn select_option(self: &Rc<Self>) {
+        if self.on_read_only() {
+            self.move_tab(1);
+            return;
+        }
         if self.other() {
             if !self.multi() {
                 self.draft.borrow_mut().editing = true;
@@ -1188,6 +1203,19 @@ impl Inner {
             }));
             body.add(&view);
         }
+        if !confirm && let Some(field) = fields.get(draft.tab).filter(|field| read_only(field)) {
+            let question = description(field).map_or_else(|| label(field), str::to_owned);
+            let value = display_value(field, draft.answers.get(key(field)), "(none)");
+            let value = if value.is_empty() { "(none)".to_owned() } else { value };
+            body.add(
+                &View::new(app)
+                    .column()
+                    .gap(1)
+                    .padding_edge(Edge::Left, 1)
+                    .child(&Text::new(app, format!("{question} (read-only)")).fg(theme.text.base))
+                    .child(&Text::new(app, value).fg(theme.text.muted)),
+            );
+        }
         if !confirm && let Some(field) = self.answer_field() {
             body.add(&self.field_view(tui, theme, &field, &draft));
         }
@@ -1360,7 +1388,7 @@ impl Inner {
                 }
             } else {
                 let answer = draft.answers.get(key(field));
-                let missing = answer.is_none() && required(field);
+                let missing = answer.is_none() && required(field) && !read_only(field);
                 match (validate(field, answer), answer) {
                     (Some(invalid), _) => (invalid, theme.text.feedback.error.base),
                     (None, Some(answer)) => (display_value(field, Some(answer), "(none)"), theme.text.base),
@@ -1438,7 +1466,7 @@ impl Inner {
         if !single {
             hints.add(&hint("⇆", "tab"));
         }
-        if !confirm && !textual && !external && !draft.editing {
+        if !confirm && !textual && !external && !draft.editing && !self.on_read_only() {
             hints.add(&hint("↑↓", "select"));
         }
         if confirm && self.review_lines.get() > review_max_height(height) {

@@ -3,6 +3,7 @@ export * as Form from "./form.js"
 import { Form } from "@opencode/schema/form"
 import { Cache, Context, Deferred, Duration, Effect, Equal, Exit, Layer, Option, Schema, Stream } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { isRecord } from "@opencode/util/record"
 import { Bus } from "./bus.js"
 import { SessionEvent } from "./session/event.js"
 import { InteractionSettlement } from "./session/interaction-settlement.js"
@@ -258,13 +259,17 @@ export function validateAnswer(form: ReadonlyArray<Form.Field>, answer: Answer) 
   for (const key of Object.keys(answer)) {
     if (!fields.has(key)) return `Unknown form field: ${key}`
   }
+  // What conditions see: the answers, and the defaults of active read-only fields left out of them.
+  const known = new Map<string, Form.Value>()
   for (const field of form) {
     const value = answer[field.key]
     if (field.type === "external") {
       if (value !== true) return `External form field must be acknowledged: ${field.key}`
       continue
     }
-    const active = isActive(field, answer)
+    const active = isActive(field, known)
+    const resolved = value ?? (field.readOnly && field.type !== "table" ? field.default : undefined)
+    if (active && resolved !== undefined) known.set(field.key, resolved)
     if (value === undefined) {
       if (field.required && active && !field.readOnly) return `Missing required form field: ${field.key}`
       continue
@@ -283,9 +288,9 @@ export function validateAnswer(form: ReadonlyArray<Form.Field>, answer: Answer) 
 type InputField = Exclude<Form.Field, Form.ExternalField>
 type ConditionTarget = Exclude<InputField, Form.TableField>
 
-function isActive(field: InputField, answer: Answer) {
+function isActive(field: InputField, known: ReadonlyMap<string, Form.Value>) {
   if (!field.when) return true
-  return field.when.every((when) => matches(when, answer[when.key]))
+  return field.when.every((when) => matches(when, known.get(when.key)))
 }
 
 // An unanswered referenced field makes the condition false for both ops. Combined with inactive
@@ -298,8 +303,10 @@ function matches(when: Form.When, value: Form.Value | undefined) {
 
 // Create-time validation of `when` references: each condition must point at an earlier field,
 // carry a value matching that field's type, and use a declared option when the field's options
-// are closed. Tables cannot be referenced, and their proposed rows must fit their columns. Rejecting these at creation surfaces authoring mistakes to the caller instead of
-// silently never matching.
+// are closed. Tables can neither carry nor be referenced by a condition. Also checks what no answer
+// could correct: a table's proposed rows and read-only defaults must fit their own definitions.
+// Rejecting these at creation surfaces authoring mistakes to the caller instead of silently never
+// matching.
 export function validateFields(fields: ReadonlyArray<Form.Field>) {
   if (fields.length === 0) return "Form must have at least one field"
   const earlier = new Map<string, InputField>()
@@ -319,11 +326,16 @@ export function validateFields(fields: ReadonlyArray<Form.Field>) {
       const invalid = validateTable(field)
       if (invalid) return invalid
     }
+    if (field.type !== "table" && field.readOnly && field.default !== undefined) {
+      const invalid = validateField(field, field.default)
+      if (invalid) return invalid
+    }
     earlier.set(field.key, field)
   }
 }
 
 function validateTable(field: Form.TableField) {
+  if (field.when?.length) return `Form table cannot have a condition: ${field.key}`
   const columns = new Set<string>()
   for (const column of field.columns) {
     if (columns.has(column.key)) return `Duplicate form table column: ${field.key}.${column.key}`
@@ -453,8 +465,26 @@ function validateField(field: InputField, value: Form.Value): string | undefined
   return validateRows(field, value)
 }
 
-function isTableRows(value: Form.Value): value is ReadonlyArray<Form.TableRow> {
-  return Array.isArray(value) && value.every((item) => typeof item !== "string")
+// In-process callers reach validation without a schema decode, so rows are checked in full.
+function isTableRows(value: unknown): value is ReadonlyArray<Form.TableRow> {
+  // `Array.from` turns holes, which `every` would skip, into undefined.
+  return Array.isArray(value) && Array.from<unknown>(value).every(isTableRow)
+}
+
+function isTableRow(value: unknown) {
+  return (
+    isPlainRecord(value) &&
+    Object.keys(value).every((key) => key === "id" || key === "cells") &&
+    typeof value.id === "string" &&
+    isPlainRecord(value.cells) &&
+    Object.values(value.cells).every((cell) => ["string", "number", "boolean"].includes(typeof cell))
+  )
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value)) return false
+  const prototype = Object.getPrototypeOf(value)
+  return prototype === Object.prototype || prototype === null
 }
 
 function isStringArray(value: Form.Value): value is ReadonlyArray<string> {

@@ -37,8 +37,14 @@ pub fn conditions(field: &FormField) -> &[FormWhen] {
     field.when().unwrap_or_default()
 }
 
+/// Whether the field shows its proposed value without taking an answer.
+pub fn read_only(field: &FormField) -> bool {
+    field.read_only() == Some(true)
+}
+
+/// Whether the user answers the field here.
 pub fn is_answer(field: &FormField) -> bool {
-    !matches!(field, FormField::External(_))
+    !matches!(field, FormField::External(_) | FormField::Table(_)) && !read_only(field)
 }
 
 pub fn label(field: &FormField) -> String {
@@ -88,9 +94,9 @@ pub fn initial_values(fields: &[FormField]) -> (IndexMap<String, FormValue>, Has
     (answers, custom)
 }
 
-/// `formTextual`: a number, an integer, or a string without options takes typed text.
+/// `formTextual`: a number, an integer, or a string without options takes typed text. A read-only field takes none.
 pub fn textual(field: Option<&FormField>) -> bool {
-    match field {
+    match field.filter(|field| !read_only(field)) {
         Some(FormField::Number(_) | FormField::Integer(_)) => true,
         Some(FormField::String(field)) => field.options.is_none(),
         _ => false,
@@ -99,23 +105,28 @@ pub fn textual(field: Option<&FormField>) -> bool {
 
 /// `formCustom`: whether a choice field offers "Type your own answer".
 pub fn custom(field: Option<&FormField>) -> bool {
-    match field {
+    match field.filter(|field| !read_only(field)) {
         Some(FormField::String(field)) => field.options.is_some() && field.custom == Some(true),
         Some(FormField::Multiselect(field)) => field.custom == Some(true),
         _ => false,
     }
 }
 
+/// The choices the field offers; none when it is read-only.
 pub fn rows(field: Option<&FormField>) -> Vec<Row> {
+    field.filter(|field| !read_only(field)).map(choices).unwrap_or_default()
+}
+
+fn choices(field: &FormField) -> Vec<Row> {
     let options: &[FormOption] = match field {
-        Some(FormField::Boolean(_)) => {
+        FormField::Boolean(_) => {
             return [(true, "Yes"), (false, "No")]
                 .into_iter()
                 .map(|(value, label)| Row { value: FormValue::Bool(value), label: label.to_owned(), description: None })
                 .collect();
         }
-        Some(FormField::Multiselect(field)) => &field.options,
-        Some(FormField::String(field)) => field.options.as_deref().unwrap_or_default(),
+        FormField::Multiselect(field) => &field.options,
+        FormField::String(field) => field.options.as_deref().unwrap_or_default(),
         _ => &[],
     };
     options
@@ -144,8 +155,12 @@ pub fn selected_row(field: Option<&FormField>, value: Option<&FormValue>) -> usi
     0
 }
 
-/// `formValidateValue`: why `value` is not a valid answer, if it is not.
+/// `formValidateValue`: why `value` is not a valid answer, if it is not. A read-only field needs none, and the server
+/// checked its default.
 pub fn validate(field: &FormField, value: Option<&FormValue>) -> Option<String> {
+    if read_only(field) {
+        return None;
+    }
     let required = required(field);
     let Some(value) = value else { return required.then(|| "Answer required".to_owned()) };
     let empty = match value {
@@ -248,7 +263,7 @@ pub fn validate(field: &FormField, value: Option<&FormValue>) -> Option<String> 
 /// `formDisplayValue`: the answer as the review shows it, with option labels.
 pub fn display_value(field: &FormField, value: Option<&FormValue>, empty_multiselect: &str) -> String {
     let Some(value) = value else { return String::new() };
-    let rows = rows(Some(field));
+    let rows = choices(field);
     let label = |item: &FormValue| {
         rows.iter().find(|row| row.value == *item).map_or_else(|| value_text(item), |row| row.label.clone())
     };
