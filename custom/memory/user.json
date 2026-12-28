@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "revision": 3,
+  "updatedAt": "2026-12-28T00:30:01.680Z",
+  "entries": [
+    {
+      "id": "mem_my6fu617_094ebe",
+      "scope": "user",
+      "type": "preference",
+      "content": "User communicates in Persian (Farsi) and prefers Persian responses with clear, concise technical detail.",
+      "summary": "Speaks Persian; prefers Persian responses",
+      "tags": [
+        "language",
+        "style"
+      ],
+      "createdAt": "2026-12-27T22:46:48.331Z",
+      "updatedAt": "2026-12-27T22:46:48.331Z",
+      "version": 1,
+      "source": {
+        "kind": "tool",
+        "sessionId": "ses_d47f187bfffdmqeB50gk3cjNZJ",
+        "agent": "build"
+      },
+      "history": []
+    },
+    {
+      "id": "mem_my6fu61c_4a7e84",
+      "scope": "user",
+      "type": "preference",
+      "content": "User wants Hermes-style evolving memory: at the end of each task the agent should propose durable facts via auto-capture (memory_capture) and let the user confirm with the form before saving. The persistent-memory layer is maintained in ./opencode-persistent-memory.",
+      "summary": "Wants Hermes-style evolving memory with end-of-task confirmation",
+      "tags": [
+        "memory",
+        "auto-capture",
+        "workflow"
+      ],
+      "createdAt": "2026-12-27T22:46:48.336Z",
+      "updatedAt": "2026-12-27T22:46:48.336Z",
+      "version": 1,
+      "source": {
+        "kind": "tool",
+        "sessionId": "ses_d47f187bfffdmqeB50gk3cjNZJ",
+        "agent": "build"
+      },
+      "history": []
+    },
+    {
+      "id": "mem_my6jiwuo_fa0dd4",
+      "scope": "user",
+      "type": "preference",
+      "content": "کاربر ترجیح می‌دهد خروجی گزارش‌های تحقیقاتی و تحلیلی (مثل تحقیق بازار) علاوه بر متن، به صورت فایل PDF فارسی و راست‌به‌چپ در کنار فایل Markdown تحویل داده شود.",
+      "summary": "تحویل گزارش‌ها به صورت PDF فارسی",
+      "tags": [
+        "pdf",
+        "report",
+        "output-format",
+        "persian"
+      ],
+      "createdAt": "2026-12-28T00:30:01.680Z",
+      "updatedAt": "2026-12-28T00:30:01.680Z",
+      "version": 1,
+      "source": {
+        "kind": "tool",
+        "sessionId": "ses_d462ec2bfffdquhDuvMfVpCaU2",
+        "agent": "build"
+      },
+      "history": [],
+      "pinned": true
+    }
+  ]
+}

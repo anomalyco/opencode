@@ -1,0 +1,6 @@
+﻿{
+  "name": "opencode-persistent-memory",
+  "version": "1.1.0",
+  "type": "module",
+  "exports": { ".": "./index.ts" }
+}

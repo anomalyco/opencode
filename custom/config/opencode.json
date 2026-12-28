@@ -1,0 +1,7946 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "tokenharbor": {
+      "name": "Token Harbor",
+      "env": [
+        "TOKENHARBOR_API_KEY"
+      ],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://tokenharbor.ai/v1",
+        "apiKey": "{env:TOKENHARBOR_API_KEY}"
+      },
+      "models": {
+        "mimo-v2.5:free": {
+          "name": "MiMo V2.5 (Free)",
+          "limit": {
+            "context": 1048576
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true
+          }
+        },
+        "deepseek-v4-flash:free": {
+          "name": "DeepSeek V4 Flash (Free)",
+          "limit": {
+            "context": 1000000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true
+          }
+        },
+        "deepseek-v4.1-flash:free": {
+          "name": "DeepSeek V4.1 Flash (Free)",
+          "limit": {
+            "context": 1048576
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true
+          }
+        },
+        "mimo-v2.6-flash:free": {
+          "name": "MiMo V2.6 Flash (Free)",
+          "limit": {
+            "context": 1048576
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true
+          }
+        },
+        "grok-4.5": {
+          "disabled": true
+        },
+        "qwen3.7-max": {
+          "disabled": true
+        },
+        "gpt-6.1-sol": {
+          "disabled": true
+        },
+        "mimo-v2.5-pro": {
+          "disabled": true
+        },
+        "claude-fable-5.2-fast": {
+          "disabled": true
+        },
+        "qwen3.8-flash": {
+          "disabled": true
+        },
+        "gemini-3.8-flash": {
+          "disabled": true
+        },
+        "gpt-6.2-sol-fast": {
+          "disabled": true
+        },
+        "claude-opus-5.5-fast": {
+          "disabled": true
+        },
+        "gpt-6.3-astra-fast": {
+          "disabled": true
+        },
+        "gpt-6-sol": {
+          "disabled": true
+        },
+        "gpt-6.1-terra": {
+          "disabled": true
+        },
+        "gpt-6-astra": {
+          "disabled": true
+        },
+        "qwen3.8-max": {
+          "disabled": true
+        },
+        "muse-spark-1-3": {
+          "disabled": true
+        },
+        "gpt-6-astra-fast": {
+          "disabled": true
+        },
+        "gemini-4-neon-fast": {
+          "disabled": true
+        },
+        "gpt-6.1-terra-fast": {
+          "disabled": true
+        },
+        "gpt-6-luna-fast": {
+          "disabled": true
+        },
+        "inkling-2-small": {
+          "disabled": true
+        },
+        "mimo-v2.6-flash": {
+          "disabled": true
+        },
+        "gpt-6.3-astra": {
+          "disabled": true
+        },
+        "mimo-v2.5": {
+          "disabled": true
+        },
+        "gpt-5.6-terra-fast": {
+          "disabled": true
+        },
+        "gpt-5.6-terra": {
+          "disabled": true
+        },
+        "gpt-6.1-sol-fast": {
+          "disabled": true
+        },
+        "gpt-6-luna": {
+          "disabled": true
+        },
+        "glm-5.3-flashx": {
+          "disabled": true
+        },
+        "claude-opus-5-fast": {
+          "disabled": true
+        },
+        "gemini-4-carbon": {
+          "disabled": true
+        },
+        "qwen3.6-27b": {
+          "disabled": true
+        },
+        "claude-opus-4.8": {
+          "disabled": true
+        },
+        "claude-fable-5.2": {
+          "disabled": true
+        },
+        "mistral-large-4": {
+          "disabled": true
+        },
+        "qwen3.5-27b": {
+          "disabled": true
+        },
+        "gpt-5.6-luna-fast": {
+          "disabled": true
+        },
+        "glm-5.3-flashx-legal": {
+          "disabled": true
+        },
+        "deepseek-v4.1-flash-1017-ultrafast": {
+          "disabled": true
+        },
+        "gemini-helium": {
+          "disabled": true
+        },
+        "gpt-6.2-astra-fast": {
+          "disabled": true
+        },
+        "muse-ember": {
+          "disabled": true
+        },
+        "claude-fable-5": {
+          "disabled": true
+        },
+        "kimi-k3.1-pro": {
+          "disabled": true
+        },
+        "glm-5.3": {
+          "disabled": true
+        },
+        "kimi-k3": {
+          "disabled": true
+        },
+        "claude-opus-5.5": {
+          "disabled": true
+        },
+        "deepseek-r1-0528": {
+          "disabled": true
+        },
+        "claude-sonnet-5": {
+          "disabled": true
+        },
+        "minimax-m3.1-flash": {
+          "disabled": true
+        },
+        "deepseek-v4.1-flash-1017": {
+          "disabled": true
+        },
+        "deepseek-v4.1-flash": {
+          "disabled": true
+        },
+        "deepseek-v4-pro": {
+          "disabled": true
+        },
+        "gemini-4-hydrogen": {
+          "disabled": true
+        },
+        "qwen4-35b-a3b": {
+          "disabled": true
+        },
+        "claude-haiku-5.5": {
+          "disabled": true
+        },
+        "ling-3.1-flash": {
+          "disabled": true
+        },
+        "glm-5.2": {
+          "disabled": true
+        },
+        "glm-5.1": {
+          "disabled": true
+        },
+        "gpt-5.6-sol": {
+          "disabled": true
+        },
+        "grok-4.7": {
+          "disabled": true
+        },
+        "claude-sonnet-4.6": {
+          "disabled": true
+        },
+        "minimax-m4": {
+          "disabled": true
+        },
+        "glm-5.3-fast": {
+          "disabled": true
+        },
+        "deepseek-v4.1-flash-1214": {
+          "disabled": true
+        },
+        "gemini-3.7-flash": {
+          "disabled": true
+        },
+        "claude-sonnet-5.5": {
+          "disabled": true
+        },
+        "step-5": {
+          "disabled": true
+        },
+        "qwen3.8-27b": {
+          "disabled": true
+        },
+        "gpt-5.6-luna": {
+          "disabled": true
+        },
+        "gpt-5.6-sol-fast": {
+          "disabled": true
+        },
+        "mistral-large-2512": {
+          "disabled": true
+        },
+        "glm-5.4": {
+          "disabled": true
+        },
+        "kimi-k2.6": {
+          "disabled": true
+        },
+        "grok-4.6": {
+          "disabled": true
+        },
+        "claude-fable-5.1": {
+          "disabled": true
+        },
+        "qwen3.6-flash": {
+          "disabled": true
+        },
+        "ling-3.1-flash-1019": {
+          "disabled": true
+        },
+        "mimo-v2.6-pro": {
+          "disabled": true
+        },
+        "qwen4-max": {
+          "disabled": true
+        },
+        "muse-spark-1.2": {
+          "disabled": true
+        },
+        "gemini-3.6-flash": {
+          "disabled": true
+        },
+        "gemini-4-argon": {
+          "disabled": true
+        },
+        "gemini-4-neon": {
+          "disabled": true
+        },
+        "deepseek-v4.1-flash-1017-fast": {
+          "disabled": true
+        },
+        "deepseek-v3.2": {
+          "disabled": true
+        },
+        "deepseek-v4.1-flash-1214-fast": {
+          "disabled": true
+        },
+        "gpt-6.2-sol": {
+          "disabled": true
+        },
+        "qwen3.7-flash": {
+          "disabled": true
+        },
+        "gpt-6.2-astra": {
+          "disabled": true
+        },
+        "muse-spark-1.1": {
+          "disabled": true
+        },
+        "claude-opus-5": {
+          "disabled": true
+        },
+        "gpt-6-sol-fast": {
+          "disabled": true
+        },
+        "muse-ember-1.1": {
+          "disabled": true
+        },
+        "kimi-k3-fast": {
+          "disabled": true
+        },
+        "muse-wonder-1.0": {
+          "disabled": true
+        },
+        "glm-5.3-flash": {
+          "disabled": true
+        },
+        "deepseek-v4-flash": {
+          "disabled": true
+        }
+      }
+    },
+    "numes": {
+      "name": "Numes",
+      "env": [
+        "NUMES_API_KEY"
+      ],
+      "package": "@opencode/ai/providers/openrouter",
+      "settings": {
+        "baseURL": "https://api.numes.ai/api/v1",
+        "apiKey": "{env:NUMES_API_KEY}"
+      },
+      "models": {
+        "deepseek/deepseek-v4.1-flash:free": {
+          "name": "DeepSeek V4.1 Flash (free)",
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true,
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "max"
+              ],
+              "toggle": true
+            }
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0.0,
+            "output": 0.0,
+            "cache": {
+              "read": 0.0
+            }
+          }
+        }
+      }
+    },
+    "quickway": {
+      "name": "Amazon Quick (QuickWay)",
+      "env": [
+        "QUICKWAY_API_KEY"
+      ],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:8741/v1",
+        "apiKey": "{env:QUICKWAY_API_KEY}"
+      },
+      "models": {
+        "quick-fast": {
+          "name": "Quick Fast (cloud)",
+          "limit": {
+            "context": 200000,
+            "output": 32000
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": false
+          }
+        },
+        "quick-balanced": {
+          "name": "Quick Balanced (cloud)",
+          "limit": {
+            "context": 200000,
+            "output": 32000
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": false
+          }
+        },
+        "quick-smart": {
+          "name": "Quick Smart (cloud)",
+          "limit": {
+            "context": 200000,
+            "output": 32000
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": false
+          }
+        }
+      }
+    },
+    "llmgateway-providers": {
+      "name": "LLM Gateway",
+      "models": {
+        "openai/gpt-transcribe": {},
+        "openai/gpt-live-transcribe": {},
+        "azure/gpt-transcribe": {},
+        "azure/gpt-live-transcribe": {},
+        "vertex-anthropic/claude-opus-4-7": {
+          "disabled": true
+        },
+        "vertex-anthropic/claude-fable-5-1": {
+          "disabled": true
+        },
+        "vertex-anthropic/claude-opus-5-5": {
+          "disabled": true
+        },
+        "vertex-anthropic/claude-fable-5-2": {
+          "disabled": true
+        },
+        "vertex-anthropic/claude-opus-4-6": {
+          "disabled": true
+        },
+        "vertex-anthropic/claude-sonnet-5": {
+          "disabled": true
+        },
+        "vertex-anthropic/claude-haiku-5-5": {
+          "disabled": true
+        },
+        "vertex-anthropic/claude-sonnet-5-5": {
+          "disabled": true
+        },
+        "vertex-anthropic/claude-sonnet-4-6": {
+          "disabled": true
+        },
+        "vertex-anthropic/claude-opus-4-5-20251101": {
+          "disabled": true
+        },
+        "vertex-anthropic/claude-haiku-4-5": {
+          "disabled": true
+        },
+        "anthropic/claude-opus-4-7": {
+          "disabled": true
+        },
+        "anthropic/claude-fable-5-1": {
+          "disabled": true
+        },
+        "anthropic/claude-opus-4-8": {
+          "disabled": true
+        },
+        "anthropic/claude-opus-5-5": {
+          "disabled": true
+        },
+        "anthropic/claude-fable-5-2": {
+          "disabled": true
+        },
+        "anthropic/claude-haiku-4-5-20251001": {
+          "disabled": true
+        },
+        "anthropic/claude-opus-4-6": {
+          "disabled": true
+        },
+        "anthropic/claude-sonnet-5": {
+          "disabled": true
+        },
+        "anthropic/claude-haiku-5-5": {
+          "disabled": true
+        },
+        "anthropic/claude-sonnet-5-5": {
+          "disabled": true
+        },
+        "anthropic/claude-opus-5": {
+          "disabled": true
+        },
+        "anthropic/claude-sonnet-4-6": {
+          "disabled": true
+        },
+        "anthropic/claude-opus-4-5-20251101": {
+          "disabled": true
+        },
+        "anthropic/claude-haiku-4-5": {
+          "disabled": true
+        },
+        "anthropic/claude-fable-5": {
+          "disabled": true
+        },
+        "perplexity/sonar": {
+          "disabled": true
+        },
+        "google-vertex/gemini-4-hydrogen": {
+          "disabled": true
+        },
+        "google-vertex/gemini-3.5-flash": {
+          "disabled": true
+        },
+        "google-vertex/gemini-3.8-flash": {
+          "disabled": true
+        },
+        "google-vertex/gemini-3.6-flash": {
+          "disabled": true
+        },
+        "google-vertex/gemini-helium": {
+          "disabled": true
+        },
+        "google-vertex/gemini-3.5-flash-lite": {
+          "disabled": true
+        },
+        "google-vertex/gemini-3.1-pro-preview": {
+          "disabled": true
+        },
+        "google-vertex/gemini-3-flash-preview": {
+          "disabled": true
+        },
+        "google-vertex/gemini-4-argon": {
+          "disabled": true
+        },
+        "google-vertex/gemini-3.1-flash-lite": {
+          "disabled": true
+        },
+        "google-vertex/gemini-3.7-flash": {
+          "disabled": true
+        },
+        "google-vertex/gemini-4-carbon": {
+          "disabled": true
+        },
+        "google-vertex/gemini-4-neon": {
+          "disabled": true
+        },
+        "vertex-openai/grok-4-20-reasoning": {
+          "disabled": true
+        },
+        "vertex-openai/grok-4-20-non-reasoning": {
+          "disabled": true
+        },
+        "vertex-openai/grok-4-6": {
+          "disabled": true
+        },
+        "vertex-openai/deepseek-v4.1-flash-1017": {
+          "disabled": true
+        },
+        "vertex-openai/grok-4-7": {
+          "disabled": true
+        },
+        "moonshot/kimi-k2.7-code": {
+          "disabled": true
+        },
+        "moonshot/kimi-k3.1-pro": {
+          "disabled": true
+        },
+        "moonshot/kimi-k3.1-pro-highspeed": {
+          "disabled": true
+        },
+        "moonshot/kimi-k2.6": {
+          "disabled": true
+        },
+        "moonshot/kimi-k3": {
+          "disabled": true
+        },
+        "moonshot/kimi-k2.5": {
+          "disabled": true
+        },
+        "moonshot/kimi-k2.7-code-highspeed": {
+          "disabled": true
+        },
+        "greenference/qwen3-14b": {
+          "disabled": true
+        },
+        "greenference/glm-5.3-flash": {
+          "disabled": true
+        },
+        "greenference/qwen3.6-27b": {
+          "disabled": true
+        },
+        "greenference/qwen3-30b-a3b": {
+          "disabled": true
+        },
+        "novita/ling-3.0-flash": {
+          "disabled": true
+        },
+        "novita/glm-5.3": {
+          "disabled": true
+        },
+        "novita/glm-4.6": {
+          "disabled": true
+        },
+        "novita/glm-5.2": {
+          "disabled": true
+        },
+        "novita/step-3.7-flash": {
+          "disabled": true
+        },
+        "novita/qwen3.8-2.4t-a95b": {
+          "disabled": true
+        },
+        "novita/qwen3.8-27b": {
+          "disabled": true
+        },
+        "novita/deepseek-v4.1-flash": {
+          "disabled": true
+        },
+        "novita/ling-3.1-flash": {
+          "disabled": true
+        },
+        "novita/glm-5.1": {
+          "disabled": true
+        },
+        "novita/kimi-k2.6": {
+          "disabled": true
+        },
+        "novita/kimi-k3": {
+          "disabled": true
+        },
+        "novita/qwen3-vl-30b-a3b-instruct": {
+          "disabled": true
+        },
+        "novita/glm-5": {
+          "disabled": true
+        },
+        "novita/hy3": {
+          "disabled": true
+        },
+        "novita/deepseek-v4.1-flash-1017": {
+          "disabled": true
+        },
+        "novita/kimi-k2": {
+          "disabled": true
+        },
+        "novita/qwen3.8-flash": {
+          "disabled": true
+        },
+        "novita/glm-5.3-flash": {
+          "disabled": true
+        },
+        "novita/deepseek-v4-flash-0731": {
+          "disabled": true
+        },
+        "novita/qwen3.8-max": {
+          "disabled": true
+        },
+        "novita/glm-4.7": {
+          "disabled": true
+        },
+        "azure-anthropic/claude-opus-4-7": {
+          "disabled": true
+        },
+        "azure-anthropic/claude-fable-5-1": {
+          "disabled": true
+        },
+        "azure-anthropic/claude-opus-4-8": {
+          "disabled": true
+        },
+        "azure-anthropic/claude-opus-5-5": {
+          "disabled": true
+        },
+        "azure-anthropic/claude-opus-4-6": {
+          "disabled": true
+        },
+        "azure-anthropic/claude-sonnet-5": {
+          "disabled": true
+        },
+        "azure-anthropic/claude-sonnet-5-5": {
+          "disabled": true
+        },
+        "azure-anthropic/claude-opus-5": {
+          "disabled": true
+        },
+        "azure-anthropic/claude-fable-5": {
+          "disabled": true
+        },
+        "inference.net/ergo-1.0": {
+          "disabled": true
+        },
+        "inference.net/deepseek-v4.1-flash-1214": {
+          "disabled": true
+        },
+        "inference.net/glm-5.3": {
+          "disabled": true
+        },
+        "inference.net/minimax-m3.1-flash": {
+          "disabled": true
+        },
+        "inference.net/deepseek-v4.1-flash-cyber": {
+          "disabled": true
+        },
+        "inference.net/deepseek-v4.1-flash": {
+          "disabled": true
+        },
+        "inference.net/kimi-k3.1-pro": {
+          "disabled": true
+        },
+        "inference.net/deepseek-v4.1-flash-latest": {
+          "disabled": true
+        },
+        "inference.net/deepseek-v4-flash": {
+          "disabled": true
+        },
+        "inference.net/kimi-k3.1-pro-cyber": {
+          "disabled": true
+        },
+        "inference.net/deepseek-v4.1-flash-1017": {
+          "disabled": true
+        },
+        "inference.net/glm-5.3-flash": {
+          "disabled": true
+        },
+        "hetzner/glm-5.3": {
+          "disabled": true
+        },
+        "hetzner/kolibri-1": {
+          "disabled": true
+        },
+        "hetzner/glm-5.3-flash": {
+          "disabled": true
+        },
+        "reka-ai/ergo-1.0": {
+          "disabled": true
+        },
+        "reka-ai/inkling-2-small": {
+          "disabled": true
+        },
+        "reka-ai/deepseek-v4.1-flash-1214": {
+          "disabled": true
+        },
+        "reka-ai/glm-5.3": {
+          "disabled": true
+        },
+        "reka-ai/deepseek-v4.1-flash": {
+          "disabled": true
+        },
+        "reka-ai/kimi-k3.1-pro": {
+          "disabled": true
+        },
+        "reka-ai/deepseek-v4.1-flash-latest": {
+          "disabled": true
+        },
+        "reka-ai/reka-edge-2603": {
+          "disabled": true
+        },
+        "reka-ai/deepseek-v4.1-flash-1017": {
+          "disabled": true
+        },
+        "reka-ai/glm-5.3-flash": {
+          "disabled": true
+        },
+        "canopywave/kimi-k2.7-code": {
+          "disabled": true
+        },
+        "canopywave/deepseek-v4.1-flash-1214": {
+          "disabled": true
+        },
+        "canopywave/glm-5.3": {
+          "disabled": true
+        },
+        "canopywave/glm-5.2": {
+          "disabled": true
+        },
+        "canopywave/minimax-m3.1-flash": {
+          "disabled": true
+        },
+        "canopywave/kimi-k3.1-pro": {
+          "disabled": true
+        },
+        "canopywave/deepseek-v4.1-flash-latest": {
+          "disabled": true
+        },
+        "canopywave/kimi-k3": {
+          "disabled": true
+        },
+        "canopywave/deepseek-v4-pro-0813": {
+          "disabled": true
+        },
+        "canopywave/deepseek-v4.1-flash-1017": {
+          "disabled": true
+        },
+        "canopywave/qwen3.8-flash": {
+          "disabled": true
+        },
+        "canopywave/glm-5.3-flash": {
+          "disabled": true
+        },
+        "canopywave/deepseek-v4-flash-0731": {
+          "disabled": true
+        },
+        "baidu/ernie-5.5-flash-preview": {
+          "disabled": true
+        },
+        "baidu/glm-5.4": {
+          "disabled": true
+        },
+        "baidu/glm-5.3": {
+          "disabled": true
+        },
+        "baidu/glm-5.2": {
+          "disabled": true
+        },
+        "baidu/deepseek-v4.1-flash": {
+          "disabled": true
+        },
+        "baidu/glm-5.1": {
+          "disabled": true
+        },
+        "baidu/kimi-k3": {
+          "disabled": true
+        },
+        "baidu/deepseek-v4.1-flash-1017": {
+          "disabled": true
+        },
+        "baidu/deepseek-v4-pro": {
+          "disabled": true
+        },
+        "baidu/glm-5.3-flash": {
+          "disabled": true
+        },
+        "baidu/deepseek-v4-flash-0731": {
+          "disabled": true
+        },
+        "openai/gpt-5.4-nano": {
+          "disabled": true
+        },
+        "openai/gpt-5.1": {
+          "disabled": true
+        },
+        "openai/gpt-6-astra": {
+          "disabled": true
+        },
+        "openai/gpt-5.5": {
+          "disabled": true
+        },
+        "openai/gpt-4o-transcribe": {
+          "disabled": true
+        },
+        "openai/gpt-5.6-sol": {
+          "disabled": true
+        },
+        "openai/gpt-6.1-sol": {
+          "disabled": true
+        },
+        "openai/gpt-4.1-mini": {
+          "disabled": true
+        },
+        "openai/gpt-4o-mini-transcribe": {
+          "disabled": true
+        },
+        "openai/gpt-5.4-mini": {
+          "disabled": true
+        },
+        "openai/gpt-5.2": {
+          "disabled": true
+        },
+        "openai/gpt-6-sol": {
+          "disabled": true
+        },
+        "openai/gpt-6.3-astra": {
+          "disabled": true
+        },
+        "openai/gpt-4.1": {
+          "disabled": true
+        },
+        "openai/gpt-5.2-pro": {
+          "disabled": true
+        },
+        "openai/gpt-6.1-terra": {
+          "disabled": true
+        },
+        "openai/gpt-6.2-sol": {
+          "disabled": true
+        },
+        "openai/gpt-5.3-codex": {
+          "disabled": true
+        },
+        "openai/gpt-6-luna": {
+          "disabled": true
+        },
+        "openai/gpt-5.6-luna": {
+          "disabled": true
+        },
+        "openai/gpt-5.4": {
+          "disabled": true
+        },
+        "openai/gpt-6.2-astra": {
+          "disabled": true
+        },
+        "openai/gpt-5.6-terra": {
+          "disabled": true
+        },
+        "openai/gpt-4o": {
+          "disabled": true
+        },
+        "openai/gpt-5.4-pro": {
+          "disabled": true
+        },
+        "openai/gpt-5.5-pro": {
+          "disabled": true
+        },
+        "openai/gpt-4o-mini": {
+          "disabled": true
+        },
+        "xiaomi/mimo-v2.6-pro": {
+          "disabled": true
+        },
+        "xiaomi/mimo-v2.6-flash": {
+          "disabled": true
+        },
+        "xiaomi/mimo-v2.6-pro-ultraspeed": {
+          "disabled": true
+        },
+        "together-ai/nemotron-3.5-super-vl": {
+          "disabled": true
+        },
+        "together-ai/inkling-2-small": {
+          "disabled": true
+        },
+        "together-ai/muse-glimmer-30b": {
+          "disabled": true
+        },
+        "together-ai/deepseek-v4.1-flash-1214": {
+          "disabled": true
+        },
+        "together-ai/glm-5.3": {
+          "disabled": true
+        },
+        "together-ai/hy4": {
+          "disabled": true
+        },
+        "together-ai/minimax-m3.1-flash": {
+          "disabled": true
+        },
+        "together-ai/deepseek-v4.1-flash": {
+          "disabled": true
+        },
+        "together-ai/kimi-k3.1-pro": {
+          "disabled": true
+        },
+        "together-ai/deepseek-v4.1-flash-latest": {
+          "disabled": true
+        },
+        "together-ai/kimi-k3": {
+          "disabled": true
+        },
+        "together-ai/deepseek-v4.1-flash-1017": {
+          "disabled": true
+        },
+        "together-ai/step-5": {
+          "disabled": true
+        },
+        "together-ai/glm-5.3-flash": {
+          "disabled": true
+        },
+        "together-ai/muse-spark-open": {
+          "disabled": true
+        },
+        "together-ai/beam-1.0-501b-a23b": {
+          "disabled": true
+        },
+        "together-ai/glm-4.7": {
+          "disabled": true
+        },
+        "meta/muse-spark-1.3": {
+          "disabled": true
+        },
+        "meta/muse-spark-1.1": {
+          "disabled": true
+        },
+        "meta/muse-ember-1.1": {
+          "disabled": true
+        },
+        "meta/muse-spark-1.2": {
+          "disabled": true
+        },
+        "meta/muse-ember-1.0": {
+          "disabled": true
+        },
+        "meta/muse-wonder-1.0": {
+          "disabled": true
+        },
+        "morph/ergo-1.0": {
+          "disabled": true
+        },
+        "morph/glm-5.3": {
+          "disabled": true
+        },
+        "morph/glm-5.2": {
+          "disabled": true
+        },
+        "morph/deepseek-v4.1-flash-1214-abliterated": {
+          "disabled": true
+        },
+        "morph/deepseek-v4.1-flash": {
+          "disabled": true
+        },
+        "morph/kimi-k3.1-pro": {
+          "disabled": true
+        },
+        "morph/kimi-k3": {
+          "disabled": true
+        },
+        "morph/deepseek-v4.1-flash-1017": {
+          "disabled": true
+        },
+        "morph/glm-5.3-flash": {
+          "disabled": true
+        },
+        "morph/deepseek-v4.1-flash-abliterated": {
+          "disabled": true
+        },
+        "morph/kimi-k3.1-pro-abliterated": {
+          "disabled": true
+        },
+        "morph/ergo-1.0-abliterated": {
+          "disabled": true
+        },
+        "morph/kimi-k3-fast": {
+          "disabled": true
+        },
+        "morph/deepseek-v4-flash-0731": {
+          "disabled": true
+        },
+        "minimax/minimax-m2.1": {
+          "disabled": true
+        },
+        "minimax/minimax-m3.1-flash": {
+          "disabled": true
+        },
+        "minimax/minimax-m2.7-highspeed": {
+          "disabled": true
+        },
+        "minimax/minimax-m2": {
+          "disabled": true
+        },
+        "minimax/minimax-m2.5": {
+          "disabled": true
+        },
+        "minimax/minimax-m2.7": {
+          "disabled": true
+        },
+        "minimax/minimax-m2.5-highspeed": {
+          "disabled": true
+        },
+        "minimax/minimax-m3": {
+          "disabled": true
+        },
+        "minimax/minimax-m2.1-lightning": {
+          "disabled": true
+        },
+        "deepinfra/ling-3.2-flash": {
+          "disabled": true
+        },
+        "deepinfra/nemotron-3.5-super-vl": {
+          "disabled": true
+        },
+        "deepinfra/inkling-2-small": {
+          "disabled": true
+        },
+        "deepinfra/muse-glimmer-30b": {
+          "disabled": true
+        },
+        "deepinfra/qwen3-vl-235b-a22b-instruct": {
+          "disabled": true
+        },
+        "deepinfra/mimo-v2.6-pro": {
+          "disabled": true
+        },
+        "deepinfra/deepseek-v4.1-flash-1214": {
+          "disabled": true
+        },
+        "deepinfra/hy4": {
+          "disabled": true
+        },
+        "deepinfra/mistral-nemo": {
+          "disabled": true
+        },
+        "deepinfra/gemma-4-26b-a4b-it": {
+          "disabled": true
+        },
+        "deepinfra/deepseek-v4.1-flash": {
+          "disabled": true
+        },
+        "deepinfra/deepseek-v4.1-flash-latest": {
+          "disabled": true
+        },
+        "deepinfra/deepseek-v4-flash": {
+          "disabled": true
+        },
+        "deepinfra/mimo-v2.6-flash": {
+          "disabled": true
+        },
+        "deepinfra/deepseek-v4-flash-vision-exp": {
+          "disabled": true
+        },
+        "deepinfra/gemma-4-31b-it": {
+          "disabled": true
+        },
+        "deepinfra/deepseek-v3.2": {
+          "disabled": true
+        },
+        "deepinfra/qwen3-vl-30b-a3b-instruct": {
+          "disabled": true
+        },
+        "deepinfra/qwen3.5-9b": {
+          "disabled": true
+        },
+        "deepinfra/deepseek-v4.1-flash-1017": {
+          "disabled": true
+        },
+        "deepinfra/deepseek-v4-pro": {
+          "disabled": true
+        },
+        "deepinfra/hy4-flash": {
+          "disabled": true
+        },
+        "deepinfra/glm-5.3-flash": {
+          "disabled": true
+        },
+        "deepinfra/nemotron-3-ultra-550b": {
+          "disabled": true
+        },
+        "deepinfra/deepseek-v4-flash-0731": {
+          "disabled": true
+        },
+        "deepinfra/minimax-m3": {
+          "disabled": true
+        },
+        "deepinfra/inkling-2-mini": {
+          "disabled": true
+        },
+        "entrim/glm-5.3": {
+          "disabled": true
+        },
+        "entrim/deepseek-v4.1-flash-1017": {
+          "disabled": true
+        },
+        "entrim/glm-5.3-flash": {
+          "disabled": true
+        },
+        "cerebras/gpt-oss-120b": {
+          "disabled": true
+        },
+        "runware/deepseek-v4.1-flash-1214": {
+          "disabled": true
+        },
+        "runware/glm-5.3": {
+          "disabled": true
+        },
+        "runware/glm-5.2": {
+          "disabled": true
+        },
+        "runware/kimi-k3.1-pro": {
+          "disabled": true
+        },
+        "runware/deepseek-v4.1-flash-latest": {
+          "disabled": true
+        },
+        "runware/deepseek-v4-flash": {
+          "disabled": true
+        },
+        "runware/gemma-4-31b-it": {
+          "disabled": true
+        },
+        "runware/deepseek-v4.1-flash-1017": {
+          "disabled": true
+        },
+        "runware/glm-5.3-flash": {
+          "disabled": true
+        },
+        "corvex-ai/deepseek-v4.1-flash-1017": {
+          "disabled": true
+        },
+        "scx-ai-gp/kimi-k2.7-code": {
+          "disabled": true
+        },
+        "scx-ai-gp/deepseek-v4.1-flash-1214": {
+          "disabled": true
+        },
+        "scx-ai-gp/glm-5.4": {
+          "disabled": true
+        },
+        "scx-ai-gp/glm-5.3": {
+          "disabled": true
+        },
+        "scx-ai-gp/glm-5.2": {
+          "disabled": true
+        },
+        "scx-ai-gp/deepseek-v4.1-flash": {
+          "disabled": true
+        },
+        "scx-ai-gp/kimi-k3.1-pro": {
+          "disabled": true
+        },
+        "scx-ai-gp/glm-5.2-fast": {
+          "disabled": true
+        },
+        "scx-ai-gp/deepseek-v4.1-flash-latest": {
+          "disabled": true
+        },
+        "scx-ai-gp/kimi-k3.1-pro-highspeed": {
+          "disabled": true
+        },
+        "scx-ai-gp/qwen4-max": {
+          "disabled": true
+        },
+        "scx-ai-gp/kimi-k3": {
+          "disabled": true
+        },
+        "scx-ai-gp/deepseek-v4.1-flash-1017": {
+          "disabled": true
+        },
+        "scx-ai-gp/glm-5.3-flash": {
+          "disabled": true
+        },
+        "scx-ai-gp/glm-5.3-fast": {
+          "disabled": true
+        },
+        "scx-ai-gp/qwen3.8-max": {
+          "disabled": true
+        },
+        "mistral/mistral-large-2512": {
+          "disabled": true
+        },
+        "mistral/codestral-2508": {
+          "disabled": true
+        },
+        "mistral/mistral-large-4": {
+          "disabled": true
+        },
+        "mistral/ministral-8b-2512": {
+          "disabled": true
+        },
+        "mistral/glm-5.4": {
+          "disabled": true
+        },
+        "mistral/glm-5.3": {
+          "disabled": true
+        },
+        "mistral/mistral-large-latest": {
+          "disabled": true
+        },
+        "mistral/mistral-5-nano": {
+          "disabled": true
+        },
+        "mistral/devstral-2512": {
+          "disabled": true
+        },
+        "mistral/mistral-small-2506": {
+          "disabled": true
+        },
+        "mistral/deepseek-v4.1-flash-1017": {
+          "disabled": true
+        },
+        "mistral/ministral-14b-2512": {
+          "disabled": true
+        },
+        "mistral/mistral-medium-3-5": {
+          "disabled": true
+        },
+        "mistral/glm-5.3-flash": {
+          "disabled": true
+        },
+        "mistral/mistral-small-2603": {
+          "disabled": true
+        },
+        "mistral/mistral-5-flash": {
+          "disabled": true
+        },
+        "mistral/ministral-3b-2512": {
+          "disabled": true
+        },
+        "xai/grok-4-6": {
+          "disabled": true
+        },
+        "xai/grok-4-3": {
+          "disabled": true
+        },
+        "xai/grok-4-5": {
+          "disabled": true
+        },
+        "xai/grok-4-20-beta-0309-reasoning": {
+          "disabled": true
+        },
+        "xai/grok-4": {
+          "disabled": true
+        },
+        "xai/grok-4-7": {
+          "disabled": true
+        },
+        "xai/grok-4-20-beta-0309-non-reasoning": {
+          "disabled": true
+        },
+        "zai/glm-4.6v": {
+          "disabled": true
+        },
+        "zai/glm-4.6v-flashx": {
+          "disabled": true
+        },
+        "zai/glm-4.7-flashx": {
+          "disabled": true
+        },
+        "zai/glm-5.4": {
+          "disabled": true
+        },
+        "zai/glm-5.3": {
+          "disabled": true
+        },
+        "zai/glm-4.6": {
+          "disabled": true
+        },
+        "zai/glm-5.2": {
+          "disabled": true
+        },
+        "zai/glm-4.5-air": {
+          "disabled": true
+        },
+        "zai/glm-5.1": {
+          "disabled": true
+        },
+        "zai/glm-4.5v": {
+          "disabled": true
+        },
+        "zai/glm-4.5-airx": {
+          "disabled": true
+        },
+        "zai/glm-4-32b-0414-128k": {
+          "disabled": true
+        },
+        "zai/glm-5.3-flashx": {
+          "disabled": true
+        },
+        "zai/glm-5": {
+          "disabled": true
+        },
+        "zai/glm-5.3-flash": {
+          "disabled": true
+        },
+        "zai/glm-4.5-x": {
+          "disabled": true
+        },
+        "zai/glm-4.5": {
+          "disabled": true
+        },
+        "zai/glm-4.7": {
+          "disabled": true
+        },
+        "flexai/ergo-1.0": {
+          "disabled": true
+        },
+        "flexai/qwen4-35b-a3b": {
+          "disabled": true
+        },
+        "flexai/deepseek-v4.1-flash-1214": {
+          "disabled": true
+        },
+        "flexai/glm-5.2": {
+          "disabled": true
+        },
+        "flexai/minimax-m3.1-flash": {
+          "disabled": true
+        },
+        "flexai/gemma-4-26b-a4b-it": {
+          "disabled": true
+        },
+        "flexai/deepseek-v4.1-flash-latest": {
+          "disabled": true
+        },
+        "flexai/deepseek-v4-flash": {
+          "disabled": true
+        },
+        "flexai/mimo-v2.6-flash": {
+          "disabled": true
+        },
+        "flexai/qwen3.5-9b": {
+          "disabled": true
+        },
+        "flexai/deepseek-v4.1-flash-1017": {
+          "disabled": true
+        },
+        "flexai/glm-5.3-flash": {
+          "disabled": true
+        },
+        "flexai/deepseek-v4-flash-0731": {
+          "disabled": true
+        },
+        "flexai/gpt-oss-120b": {
+          "disabled": true
+        },
+        "google-ai-studio/gemini-4-hydrogen": {
+          "disabled": true
+        },
+        "google-ai-studio/gemini-3.8-flash": {
+          "disabled": true
+        },
+        "google-ai-studio/gemini-3.6-flash": {
+          "disabled": true
+        },
+        "google-ai-studio/gemini-helium": {
+          "disabled": true
+        },
+        "google-ai-studio/gemini-3.5-flash-lite": {
+          "disabled": true
+        },
+        "google-ai-studio/gemini-3.1-pro-preview": {
+          "disabled": true
+        },
+        "google-ai-studio/gemini-3-flash-preview": {
+          "disabled": true
+        },
+        "google-ai-studio/gemini-pro-latest": {
+          "disabled": true
+        },
+        "google-ai-studio/gemini-3.1-flash-lite": {
+          "disabled": true
+        },
+        "google-ai-studio/gemini-4-carbon": {
+          "disabled": true
+        },
+        "google-ai-studio/gemini-4-neon": {
+          "disabled": true
+        },
+        "bytedance/seed-2-0-pro-260328": {
+          "disabled": true
+        },
+        "bytedance/glm-5.2": {
+          "disabled": true
+        },
+        "bytedance/seed-2-0-lite-260428": {
+          "disabled": true
+        },
+        "bytedance/seed-2-0-code-preview-260328": {
+          "disabled": true
+        },
+        "bytedance/deepseek-v4-pro": {
+          "disabled": true
+        },
+        "bytedance/deepseek-v4-flash-0731": {
+          "disabled": true
+        },
+        "bytedance/seed-2-0-mini-260428": {
+          "disabled": true
+        },
+        "azure/gpt-5.4-nano": {
+          "disabled": true
+        },
+        "azure/gpt-5.1": {
+          "disabled": true
+        },
+        "azure/gpt-6-astra": {
+          "disabled": true
+        },
+        "azure/gpt-5-pro": {
+          "disabled": true
+        },
+        "azure/gpt-5": {
+          "disabled": true
+        },
+        "azure/gpt-5.5": {
+          "disabled": true
+        },
+        "azure/grok-4-1-fast-reasoning": {
+          "disabled": true
+        },
+        "azure/gpt-5-mini": {
+          "disabled": true
+        },
+        "azure/gpt-4o-transcribe": {
+          "disabled": true
+        },
+        "azure/gpt-5.6-sol": {
+          "disabled": true
+        },
+        "azure/gpt-6.1-sol": {
+          "disabled": true
+        },
+        "azure/gpt-4.1-mini": {
+          "disabled": true
+        },
+        "azure/gpt-4o-mini-transcribe": {
+          "disabled": true
+        },
+        "azure/gpt-4.1-nano": {
+          "disabled": true
+        },
+        "azure/gpt-5.4-mini": {
+          "disabled": true
+        },
+        "azure/gpt-5.2": {
+          "disabled": true
+        },
+        "azure/gpt-6-sol": {
+          "disabled": true
+        },
+        "azure/gpt-4.1": {
+          "disabled": true
+        },
+        "azure/gpt-6.1-terra": {
+          "disabled": true
+        },
+        "azure/gpt-5.2-codex": {
+          "disabled": true
+        },
+        "azure/gpt-5-nano": {
+          "disabled": true
+        },
+        "azure/gpt-6.2-sol": {
+          "disabled": true
+        },
+        "azure/grok-4-3": {
+          "disabled": true
+        },
+        "azure/gpt-5.3-codex": {
+          "disabled": true
+        },
+        "azure/gpt-6-luna": {
+          "disabled": true
+        },
+        "azure/gpt-5.1-codex": {
+          "disabled": true
+        },
+        "azure/gpt-5.6-luna": {
+          "disabled": true
+        },
+        "azure/gpt-5.4": {
+          "disabled": true
+        },
+        "azure/gpt-5.1-codex-mini": {
+          "disabled": true
+        },
+        "azure/gpt-6.2-astra": {
+          "disabled": true
+        },
+        "azure/gpt-5.6-terra": {
+          "disabled": true
+        },
+        "azure/gpt-4o": {
+          "disabled": true
+        },
+        "azure/gpt-5.4-pro": {
+          "disabled": true
+        },
+        "azure/gpt-oss-120b": {
+          "disabled": true
+        },
+        "azure/gpt-4o-mini": {
+          "disabled": true
+        },
+        "consensusprotocol/qwen4-35b-a3b": {
+          "disabled": true
+        },
+        "consensusprotocol/deepseek-v4.1-flash-uncensored": {
+          "disabled": true
+        },
+        "consensusprotocol/deepseek-v4.1-flash-1214": {
+          "disabled": true
+        },
+        "consensusprotocol/qwen3.8-27b": {
+          "disabled": true
+        },
+        "consensusprotocol/deepseek-v4.1-flash": {
+          "disabled": true
+        },
+        "consensusprotocol/deepseek-v4.1-flash-latest": {
+          "disabled": true
+        },
+        "consensusprotocol/deepseek-v4-flash": {
+          "disabled": true
+        },
+        "consensusprotocol/gemma-4-31b-it": {
+          "disabled": true
+        },
+        "consensusprotocol/deepseek-v4.1-flash-1017": {
+          "disabled": true
+        },
+        "consensusprotocol/glm-5.3-flash": {
+          "disabled": true
+        },
+        "consensusprotocol/gpt-oss-20b": {
+          "disabled": true
+        },
+        "consensusprotocol/glm-5.3-flash-cybersecurity": {
+          "disabled": true
+        },
+        "runpod/glm-5.3": {
+          "disabled": true
+        },
+        "runpod/kimi-k3.1-pro": {
+          "disabled": true
+        },
+        "runpod/kimi-k3.1-pro-highspeed": {
+          "disabled": true
+        },
+        "runpod/kimi-k3": {
+          "disabled": true
+        },
+        "tencent/hy-mt2-plus": {
+          "disabled": true
+        },
+        "tencent/kimi-k2.7-code": {
+          "disabled": true
+        },
+        "tencent/mimo-v2.6-pro": {
+          "disabled": true
+        },
+        "tencent/glm-5.3": {
+          "disabled": true
+        },
+        "tencent/glm-5.2": {
+          "disabled": true
+        },
+        "tencent/hy4": {
+          "disabled": true
+        },
+        "tencent/deepseek-v4.1-flash": {
+          "disabled": true
+        },
+        "tencent/glm-5.1": {
+          "disabled": true
+        },
+        "tencent/mimo-v2.6-flash": {
+          "disabled": true
+        },
+        "tencent/kimi-k2.6": {
+          "disabled": true
+        },
+        "tencent/kimi-k3": {
+          "disabled": true
+        },
+        "tencent/kimi-k2.8-preview": {
+          "disabled": true
+        },
+        "tencent/glm-5-turbo": {
+          "disabled": true
+        },
+        "tencent/glm-5.3-flashx": {
+          "disabled": true
+        },
+        "tencent/minimax-m2.7": {
+          "disabled": true
+        },
+        "tencent/glm-5": {
+          "disabled": true
+        },
+        "tencent/hy3": {
+          "disabled": true
+        },
+        "tencent/deepseek-v4.1-flash-1017": {
+          "disabled": true
+        },
+        "tencent/deepseek-v4-pro": {
+          "disabled": true
+        },
+        "tencent/hy4-flash": {
+          "disabled": true
+        },
+        "tencent/glm-5.3-flash": {
+          "disabled": true
+        },
+        "tencent/step-5-preview": {
+          "disabled": true
+        },
+        "tencent/glm-5v-turbo": {
+          "disabled": true
+        },
+        "tencent/hy4-preview": {
+          "disabled": true
+        },
+        "tencent/kimi-k2.7-code-highspeed": {
+          "disabled": true
+        },
+        "tencent/minimax-m3": {
+          "disabled": true
+        },
+        "aws-mantle/gpt-6-astra": {
+          "disabled": true
+        },
+        "aws-mantle/gpt-5.5": {
+          "disabled": true
+        },
+        "aws-mantle/gpt-5.6-sol": {
+          "disabled": true
+        },
+        "aws-mantle/gpt-6.1-sol": {
+          "disabled": true
+        },
+        "aws-mantle/gpt-6-sol": {
+          "disabled": true
+        },
+        "aws-mantle/gpt-6.1-terra": {
+          "disabled": true
+        },
+        "aws-mantle/gpt-6.2-sol": {
+          "disabled": true
+        },
+        "aws-mantle/gpt-6-luna": {
+          "disabled": true
+        },
+        "aws-mantle/gpt-5.6-luna": {
+          "disabled": true
+        },
+        "aws-mantle/gpt-5.4": {
+          "disabled": true
+        },
+        "aws-mantle/gpt-6.2-astra": {
+          "disabled": true
+        },
+        "aws-mantle/gpt-oss-20b": {
+          "disabled": true
+        },
+        "aws-mantle/gpt-5.6-terra": {
+          "disabled": true
+        },
+        "aws-mantle/gpt-oss-120b": {
+          "disabled": true
+        },
+        "fireworks/inkling-2-small": {
+          "disabled": true
+        },
+        "fireworks/glm-5.3": {
+          "disabled": true
+        },
+        "fireworks/minimax-m3.1-flash": {
+          "disabled": true
+        },
+        "fireworks/qwen3.8-2.4t-a95b": {
+          "disabled": true
+        },
+        "fireworks/deepseek-v4.1-flash": {
+          "disabled": true
+        },
+        "fireworks/kimi-k3.1-pro": {
+          "disabled": true
+        },
+        "fireworks/kimi-k3": {
+          "disabled": true
+        },
+        "fireworks/deepseek-v4.1-flash-1017": {
+          "disabled": true
+        },
+        "fireworks/hy4-flash": {
+          "disabled": true
+        },
+        "fireworks/glm-5.3-flash": {
+          "disabled": true
+        },
+        "fireworks/deepseek-v4.1-flash-1017-ultrafast": {
+          "disabled": true
+        },
+        "fireworks/kimi-k3-fast": {
+          "disabled": true
+        },
+        "fireworks/muse-spark-open": {
+          "disabled": true
+        },
+        "deepseek/deepseek-v4.1-flash-1214": {
+          "disabled": true
+        },
+        "deepseek/deepseek-v4.1-flash-latest": {
+          "disabled": true
+        },
+        "deepseek/deepseek-v4-pro": {
+          "disabled": true
+        },
+        "cloudflare/inkling-2-small": {
+          "disabled": true
+        },
+        "cloudflare/deepseek-v4.1-flash-1214": {
+          "disabled": true
+        },
+        "cloudflare/glm-5.3": {
+          "disabled": true
+        },
+        "cloudflare/deepseek-v4.1-flash-latest": {
+          "disabled": true
+        },
+        "cloudflare/deepseek-v4.1-flash-1017": {
+          "disabled": true
+        },
+        "alibaba/qwen4-35b-a3b": {
+          "disabled": true
+        },
+        "alibaba/glm-5.3-prime": {
+          "disabled": true
+        },
+        "alibaba/kimi-k2.7-code": {
+          "disabled": true
+        },
+        "alibaba/qwen3-vl-plus": {
+          "disabled": true
+        },
+        "alibaba/deepseek-v4.1-flash-1214": {
+          "disabled": true
+        },
+        "alibaba/glm-5.3": {
+          "disabled": true
+        },
+        "alibaba/glm-5.2": {
+          "disabled": true
+        },
+        "alibaba/qwen3.8-2.4t-a95b": {
+          "disabled": true
+        },
+        "alibaba/qwen3.8-27b": {
+          "disabled": true
+        },
+        "alibaba/deepseek-v4.1-flash": {
+          "disabled": true
+        },
+        "alibaba/qwen-flash": {
+          "disabled": true
+        },
+        "alibaba/kimi-k3.1-pro": {
+          "disabled": true
+        },
+        "alibaba/glm-5.1": {
+          "disabled": true
+        },
+        "alibaba/deepseek-v4.1-flash-latest": {
+          "disabled": true
+        },
+        "alibaba/qwen4-max": {
+          "disabled": true
+        },
+        "alibaba/qwen3.5-27b": {
+          "disabled": true
+        },
+        "alibaba/kimi-k3": {
+          "disabled": true
+        },
+        "alibaba/qwen3.7-flash": {
+          "disabled": true
+        },
+        "alibaba/qwen-plus": {
+          "disabled": true
+        },
+        "alibaba/qwen3.5-35b-a3b": {
+          "disabled": true
+        },
+        "alibaba/qwen-max": {
+          "disabled": true
+        },
+        "alibaba/glm-5": {
+          "disabled": true
+        },
+        "alibaba/deepseek-v4.1-flash-1017": {
+          "disabled": true
+        },
+        "alibaba/qwen35-397b-a17b": {
+          "disabled": true
+        },
+        "alibaba/qwen3.7-plus": {
+          "disabled": true
+        },
+        "alibaba/deepseek-v4-pro": {
+          "disabled": true
+        },
+        "alibaba/qwen3.7-max": {
+          "disabled": true
+        },
+        "alibaba/qwen3.8-flash": {
+          "disabled": true
+        },
+        "alibaba/kimi-k3.1-pro-prime": {
+          "disabled": true
+        },
+        "alibaba/kimi-k2.5": {
+          "disabled": true
+        },
+        "alibaba/qwen3.5-122b-a10b": {
+          "disabled": true
+        },
+        "alibaba/qwen3.6-flash": {
+          "disabled": true
+        },
+        "alibaba/qwen3-coder-flash": {
+          "disabled": true
+        },
+        "alibaba/qwen3.8-omni-flash": {
+          "disabled": true
+        },
+        "alibaba/qwen-plus-latest": {
+          "disabled": true
+        },
+        "alibaba/deepseek-v4-flash-0731": {
+          "disabled": true
+        },
+        "alibaba/qwen3.6-35b-a3b": {
+          "disabled": true
+        },
+        "alibaba/qwen3.8-max": {
+          "disabled": true
+        },
+        "alibaba/qwen3.6-plus": {
+          "disabled": true
+        },
+        "luminal/deepseek-v4.1-flash": {
+          "disabled": true
+        },
+        "scx-ai/qwen3-32b": {
+          "disabled": true
+        },
+        "scx-ai/minimax-m2.7": {
+          "disabled": true
+        },
+        "scx-ai/gpt-oss-120b": {
+          "disabled": true
+        },
+        "groq/gpt-oss-20b": {
+          "disabled": true
+        },
+        "groq/gpt-oss-120b": {
+          "disabled": true
+        },
+        "quartz/gemini-3.1-pro-preview": {
+          "disabled": true
+        },
+        "aws-bedrock/ergo-1.0": {
+          "disabled": true
+        },
+        "aws-bedrock/claude-opus-4-7": {
+          "disabled": true
+        },
+        "aws-bedrock/mistral-large-2512": {
+          "disabled": true
+        },
+        "aws-bedrock/claude-fable-5-1": {
+          "disabled": true
+        },
+        "aws-bedrock/claude-opus-4-8": {
+          "disabled": true
+        },
+        "aws-bedrock/claude-opus-5-5": {
+          "disabled": true
+        },
+        "aws-bedrock/claude-fable-5-2": {
+          "disabled": true
+        },
+        "aws-bedrock/claude-haiku-4-5-20251001": {
+          "disabled": true
+        },
+        "aws-bedrock/grok-4-6": {
+          "disabled": true
+        },
+        "aws-bedrock/claude-opus-4-6": {
+          "disabled": true
+        },
+        "aws-bedrock/claude-sonnet-5": {
+          "disabled": true
+        },
+        "aws-bedrock/pixtral-large-2502": {
+          "disabled": true
+        },
+        "aws-bedrock/kimi-k3": {
+          "disabled": true
+        },
+        "aws-bedrock/claude-haiku-5-5": {
+          "disabled": true
+        },
+        "aws-bedrock/grok-4-3": {
+          "disabled": true
+        },
+        "aws-bedrock/claude-sonnet-5-5": {
+          "disabled": true
+        },
+        "aws-bedrock/claude-sonnet-4-5-20250929": {
+          "disabled": true
+        },
+        "aws-bedrock/grok-4-7": {
+          "disabled": true
+        },
+        "aws-bedrock/claude-opus-5": {
+          "disabled": true
+        },
+        "aws-bedrock/claude-sonnet-4-6": {
+          "disabled": true
+        },
+        "aws-bedrock/claude-opus-4-5-20251101": {
+          "disabled": true
+        },
+        "aws-bedrock/claude-sonnet-4-5": {
+          "disabled": true
+        },
+        "aws-bedrock/claude-haiku-4-5": {
+          "disabled": true
+        },
+        "aws-bedrock/claude-fable-5": {
+          "disabled": true
+        },
+        "sakana/sakana-namazu": {
+          "disabled": true
+        },
+        "sakana/fugu-max": {
+          "disabled": true
+        },
+        "sakana/fugu-ultra-v2.0": {
+          "disabled": true
+        },
+        "sakana/fugu-ultra": {
+          "disabled": true
+        },
+        "alibaba/glm-5.4": {
+          "disabled": true
+        },
+        "aws-mantle/gpt-6.3-astra": {
+          "disabled": true
+        },
+        "azure/gpt-6.3-astra": {
+          "disabled": true
+        },
+        "cerebras/inkling-2-small": {
+          "disabled": true
+        },
+        "deepinfra/muse-glimmer-1.5": {
+          "disabled": true
+        },
+        "deepinfra/qwen4-35b-a3b": {
+          "disabled": true
+        },
+        "fireworks/minimax-m4": {
+          "disabled": true
+        },
+        "minimax/minimax-m4": {
+          "disabled": true
+        },
+        "prime-intellect/intellect-4": {
+          "disabled": true
+        },
+        "vertex-openai/muse-ember-1.0": {
+          "disabled": true
+        },
+        "vertex-openai/muse-ember-1.1": {
+          "disabled": true
+        },
+        "vertex-openai/muse-spark-1.3": {
+          "disabled": true
+        },
+        "vertex-openai/muse-wonder-1.0": {
+          "disabled": true
+        }
+      }
+    },
+    "cloudflare": {
+      "name": "Cloudflare Workers AI",
+      "env": [
+        "CLOUDFLARE_API_KEY",
+        "CLOUDFLARE_EMAIL"
+      ],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://api.cloudflare.com/client/v4/accounts/0ebe4669066181087e7f4d6ee7408ca3/ai/v1"
+      },
+      "headers": {
+        "X-Auth-Email": "{env:CLOUDFLARE_EMAIL}",
+        "X-Auth-Key": "{env:CLOUDFLARE_API_KEY}"
+      },
+      "models": {
+        "gpt-oss-120b": {
+          "modelID": "@cf/openai/gpt-oss-120b",
+          "name": "GPT-OSS 120B",
+          "limit": {
+            "context": 128000,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "gpt-oss-20b": {
+          "modelID": "@cf/openai/gpt-oss-20b",
+          "name": "GPT-OSS 20B",
+          "limit": {
+            "context": 128000,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "qwen3.8-27b": {
+          "modelID": "@cf/qwen/qwen3.8-27b",
+          "name": "Qwen 3.8 27B",
+          "limit": {
+            "context": 262144,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "gemma-4-26b-a4b-it": {
+          "modelID": "@cf/google/gemma-4-26b-a4b-it",
+          "name": "Gemma 4 26B A4B",
+          "limit": {
+            "context": 256000,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "glm-4.7-flash": {
+          "modelID": "@cf/zai-org/glm-4.7-flash",
+          "name": "GLM 4.7 Flash",
+          "limit": {
+            "context": 131072,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "llama-4-scout": {
+          "modelID": "@cf/meta/llama-4-scout-17b-16e-instruct",
+          "name": "Llama 4 Scout 17B",
+          "limit": {
+            "context": 131000,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "llama-3.3-70b-fp8-fast": {
+          "modelID": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+          "name": "Llama 3.3 70B FP8 Fast",
+          "limit": {
+            "context": 24000,
+            "output": 8192
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "mistral-small-3.1": {
+          "modelID": "@cf/mistralai/mistral-small-3.1-24b-instruct",
+          "name": "Mistral Small 3.1 24B",
+          "limit": {
+            "context": 128000,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "granite-4.0-h-micro": {
+          "modelID": "@cf/ibm-granite/granite-4.0-h-micro",
+          "name": "Granite 4.0 H Micro",
+          "limit": {
+            "context": 131000,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "phonellm-mini-alpha-2": {
+          "modelID": "@cf/daily-co/phonellm-mini-alpha-2",
+          "name": "PhoneLLM Mini Alpha 2",
+          "limit": {
+            "context": 262140,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        }
+      }
+    },
+    "cloudflare-workers-ai": {
+      "name": "Cloudflare Workers AI (catalog, hidden)",
+      "models": {
+        "@cf/google/gemma-4-26b-a4b-it": {
+          "disabled": true
+        },
+        "@cf/thinkingmachines/inkling-2-small": {
+          "disabled": true
+        },
+        "@cf/qwen/qwen3.8-27b": {
+          "disabled": true
+        },
+        "@cf/qwen/qwen2.5-coder-32b-instruct": {
+          "disabled": true
+        },
+        "@cf/openai/gpt-oss-20b": {
+          "disabled": true
+        },
+        "@cf/openai/gpt-oss-120b": {
+          "disabled": true
+        },
+        "@cf/meta/llama-3.2-11b-vision-instruct": {
+          "disabled": true
+        },
+        "@cf/meta/llama-guard-3-8b": {
+          "disabled": true
+        },
+        "@cf/meta/llama-3.3-70b-instruct-fp8-fast": {
+          "disabled": true
+        },
+        "@cf/meta/llama-4-scout-17b-16e-instruct": {
+          "disabled": true
+        },
+        "@cf/daily-co/phonellm-mini-alpha-2": {
+          "disabled": true
+        },
+        "@cf/aisingapore/gemma-sea-lion-v4-27b-it": {
+          "disabled": true
+        },
+        "@cf/zai-org/glm-5.3": {
+          "disabled": true
+        },
+        "@cf/zai-org/glm-4.7-flash": {
+          "disabled": true
+        },
+        "@cf/deepseek-ai/deepseek-v4.1-flash-1214": {
+          "disabled": true
+        },
+        "@cf/deepseek-ai/deepseek-v4.1-flash-1017": {
+          "disabled": true
+        },
+        "@cf/ibm-granite/granite-4.0-h-micro": {
+          "disabled": true
+        },
+        "@cf/cloudflare/clairic-flash": {
+          "disabled": true
+        },
+        "@cf/mistralai/mistral-small-3.1-24b-instruct": {
+          "disabled": true
+        }
+      }
+    },
+    "zai-free": {
+      "name": "Z.AI (free models)",
+      "env": [
+        "ZAI_API_KEY"
+      ],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://api.z.ai/api/paas/v4"
+      },
+      "models": {
+        "glm-4.7-flash": {
+          "name": "GLM-4.7-Flash",
+          "limit": {
+            "context": 202752,
+            "output": 131072
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "glm-4.5-flash": {
+          "name": "GLM-4.5-Flash",
+          "limit": {
+            "context": 131072,
+            "output": 98304
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "glm-4.6v-flash": {
+          "name": "GLM-4.6V-Flash (vision)",
+          "limit": {
+            "context": 131072,
+            "output": 32768
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        }
+      }
+    },
+    "openrouter": {
+      "name": "OpenRouter (free models)",
+      "env": [
+        "OPENROUTER_API_KEY"
+      ],
+      "models": {
+        "mistralai/ministral-3b-2512": {
+          "disabled": true
+        },
+        "mistralai/mistral-small-3.1-24b-instruct": {
+          "disabled": true
+        },
+        "mistralai/mistral-medium-3-5": {
+          "disabled": true
+        },
+        "mistralai/ministral-14b-2512": {
+          "disabled": true
+        },
+        "mistralai/mistral-5-nano": {
+          "disabled": true
+        },
+        "mistralai/ministral-8b-2512": {
+          "disabled": true
+        },
+        "mistralai/mistral-small-3.2-24b-instruct": {
+          "disabled": true
+        },
+        "mistralai/mistral-large-2512": {
+          "disabled": true
+        },
+        "mistralai/voxtral-small-24b-2507": {
+          "disabled": true
+        },
+        "mistralai/mistral-large-4-0": {
+          "disabled": true
+        },
+        "mistralai/pixtral-large-2502": {
+          "disabled": true
+        },
+        "mistralai/mistral-nemo": {
+          "disabled": true
+        },
+        "mistralai/mistral-5-flash": {
+          "disabled": true
+        },
+        "mistralai/mistral-small-24b-instruct-2501": {
+          "disabled": true
+        },
+        "mistralai/codestral-2508": {
+          "disabled": true
+        },
+        "mistralai/mistral-small-2603": {
+          "disabled": true
+        },
+        "aion-labs/aion-3.5-mini": {
+          "disabled": true
+        },
+        "aion-labs/aion-2.0": {
+          "disabled": true
+        },
+        "aion-labs/aion-3.0-mini": {
+          "disabled": true
+        },
+        "aion-labs/aion-3.5": {
+          "disabled": true
+        },
+        "aion-labs/aion-rp-llama-3.1-8b": {
+          "disabled": true
+        },
+        "aion-labs/aion-3.0": {
+          "disabled": true
+        },
+        "meta/muse-spark-1.3": {
+          "disabled": true
+        },
+        "meta/muse-ember-1.1": {
+          "disabled": true
+        },
+        "meta/muse-glimmer-1.5": {
+          "disabled": true
+        },
+        "meta/muse-glimmer-30b": {
+          "disabled": true
+        },
+        "meta/muse-ember": {
+          "disabled": true
+        },
+        "meta/muse-spark-1.2": {
+          "disabled": true
+        },
+        "meta/muse-spark-open": {
+          "disabled": true
+        },
+        "meta/muse-spark-1.1": {
+          "disabled": true
+        },
+        "meta/muse-wonder": {
+          "disabled": true
+        },
+        "inference-net/schematron-v2-turbo": {
+          "disabled": true
+        },
+        "inference-net/schematron-v2-small": {
+          "disabled": true
+        },
+        "tencent/hy-mt2-1.8b": {
+          "disabled": true
+        },
+        "tencent/hy4-flash": {
+          "disabled": true
+        },
+        "tencent/hy-mt2-30b-a3b": {
+          "disabled": true
+        },
+        "tencent/hy4": {
+          "disabled": true
+        },
+        "tencent/hy-mt2-7b": {
+          "disabled": true
+        },
+        "~anthropic/claude-fable-latest": {
+          "disabled": true
+        },
+        "~anthropic/claude-haiku-latest": {
+          "disabled": true
+        },
+        "~anthropic/claude-sonnet-latest": {
+          "disabled": true
+        },
+        "~anthropic/claude-opus-latest": {
+          "disabled": true
+        },
+        "amazon/nova-lite-v1": {
+          "disabled": true
+        },
+        "amazon/nova-micro-v1": {
+          "disabled": true
+        },
+        "amazon/nova-2-lite-v1": {
+          "disabled": true
+        },
+        "amazon/ergo-1.0:tee": {
+          "disabled": true
+        },
+        "amazon/ergo-1.0": {
+          "disabled": true
+        },
+        "amazon/nova-pro-v1": {
+          "disabled": true
+        },
+        "~moonshotai/kimi-pro-latest": {
+          "disabled": true
+        },
+        "~moonshotai/kimi-latest": {
+          "disabled": true
+        },
+        "~moonshotai/kimi-latest:tee": {
+          "disabled": true
+        },
+        "prism-ml/ternary-bonsai-2-27b": {
+          "disabled": true
+        },
+        "prism-ml/ternary-bonsai-2-9b": {
+          "disabled": true
+        },
+        "scaledown/extract": {
+          "disabled": true
+        },
+        "scaledown/summarize": {
+          "disabled": true
+        },
+        "scaledown/toolcall:free": {
+          "name": "ScaleDown Toolcall (free)",
+          "limit": {
+            "context": 1000000,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "scaledown/toolcall-fast:free": {
+          "name": "ScaleDown Toolcall Fast (free)",
+          "limit": {
+            "context": 100000,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "fireworks/ember-1": {
+          "disabled": true
+        },
+        "inclusionai/ling-3.2-flash": {
+          "disabled": true
+        },
+        "inclusionai/ling-3.2-air": {
+          "disabled": true
+        },
+        "inclusionai/ling-3.1-flash": {
+          "disabled": true
+        },
+        "inclusionai/lingsante-3.1-air-vl": {
+          "disabled": true
+        },
+        "inclusionai/ling-3.0-flash": {
+          "disabled": true
+        },
+        "thinkingmachines/inkling-2-small": {
+          "disabled": true
+        },
+        "thinkingmachines/inkling": {
+          "disabled": true
+        },
+        "thinkingmachines/inkling-small": {
+          "disabled": true
+        },
+        "thinkingmachines/inkling-2-mini": {
+          "disabled": true
+        },
+        "thinkingmachines/inkling-2-mini:tee": {
+          "disabled": true
+        },
+        "radixark/daisyrose-27b": {
+          "disabled": true
+        },
+        "elorian/glimpse": {
+          "disabled": true
+        },
+        "z-ai/glm-5.3:free": {
+          "name": "Z.ai GLM 5.3 (free)",
+          "limit": {
+            "context": 1048576,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "z-ai/glm-4.7": {
+          "disabled": true
+        },
+        "z-ai/glm-5": {
+          "disabled": true
+        },
+        "z-ai/glm-5.4": {
+          "disabled": true
+        },
+        "z-ai/glm-5.3": {
+          "disabled": true
+        },
+        "z-ai/glm-5.3-prime": {
+          "disabled": true
+        },
+        "z-ai/glm-5.2": {
+          "disabled": true
+        },
+        "z-ai/glm-5.1": {
+          "disabled": true
+        },
+        "z-ai/glm-4.6": {
+          "disabled": true
+        },
+        "z-ai/glm-5.3-flash:tee": {
+          "disabled": true
+        },
+        "z-ai/glm-5v-turbo": {
+          "disabled": true
+        },
+        "z-ai/glm-5.3-flashx": {
+          "disabled": true
+        },
+        "z-ai/glm-5.3-flashx-legal": {
+          "disabled": true
+        },
+        "z-ai/glm-4.5-air": {
+          "disabled": true
+        },
+        "z-ai/glm-5.1:tee": {
+          "disabled": true
+        },
+        "z-ai/glm-5.3-flash": {
+          "disabled": true
+        },
+        "z-ai/glm-4.6v": {
+          "disabled": true
+        },
+        "z-ai/glm-4.7-flash": {
+          "disabled": true
+        },
+        "microsoft/phi-4": {
+          "disabled": true
+        },
+        "thedrummer/skyfall-36b-v2": {
+          "disabled": true
+        },
+        "thedrummer/cydonia-24b-v4.1": {
+          "disabled": true
+        },
+        "thedrummer/unslopnemo-12b": {
+          "disabled": true
+        },
+        "minimax/minimax-m3": {
+          "disabled": true
+        },
+        "minimax/minimax-m2.7": {
+          "disabled": true
+        },
+        "minimax/minimax-m4": {
+          "disabled": true
+        },
+        "minimax/minimax-m3.1-flash": {
+          "disabled": true
+        },
+        "minimax/minimax-m2.5": {
+          "disabled": true
+        },
+        "moonshotai/kimi-k3:tee": {
+          "disabled": true
+        },
+        "moonshotai/kimi-k3.1-pro": {
+          "disabled": true
+        },
+        "moonshotai/kimi-k2.6": {
+          "disabled": true
+        },
+        "moonshotai/kimi-k2.7-code": {
+          "disabled": true
+        },
+        "moonshotai/kimi-k3": {
+          "disabled": true
+        },
+        "moonshotai/kimi-k2.5": {
+          "disabled": true
+        },
+        "motif-technologies/motif-3": {
+          "disabled": true
+        },
+        "morph/morph-v3-large": {
+          "disabled": true
+        },
+        "morph/morph-v3-fast": {
+          "disabled": true
+        },
+        "gryphe/mythomax-l2-13b": {
+          "disabled": true
+        },
+        "~openai/gpt-astra-latest": {
+          "disabled": true
+        },
+        "~openai/gpt-sol-latest": {
+          "disabled": true
+        },
+        "~openai/gpt-luna-latest": {
+          "disabled": true
+        },
+        "~openai/gpt-terra-latest": {
+          "disabled": true
+        },
+        "~openai/gpt-mini-latest": {
+          "disabled": true
+        },
+        "~deepseek/deepseek-pro-latest": {
+          "disabled": true
+        },
+        "~deepseek/deepseek-flash-latest": {
+          "disabled": true
+        },
+        "~deepseek/deepseek-flash-latest:tee": {
+          "disabled": true
+        },
+        "~deepseek/deepseek-v4-flash-latest": {
+          "disabled": true
+        },
+        "cohere/command-r-plus-08-2024": {
+          "disabled": true
+        },
+        "cohere/command-r7b-12-2024": {
+          "disabled": true
+        },
+        "cohere/command-a-plus": {
+          "disabled": true
+        },
+        "cohere/command-a": {
+          "disabled": true
+        },
+        "cohere/command-r-08-2024": {
+          "disabled": true
+        },
+        "particle-ai/particle-1": {
+          "disabled": true
+        },
+        "~google/gemini-carbon-latest": {
+          "disabled": true
+        },
+        "~google/gemini-neon-latest": {
+          "disabled": true
+        },
+        "~google/gemini-pro-latest": {
+          "disabled": true
+        },
+        "~google/gemini-flash-latest": {
+          "disabled": true
+        },
+        "~google/gemini-helium-latest": {
+          "disabled": true
+        },
+        "xiaomi/mimo-v2.6-flash-mopd": {
+          "disabled": true
+        },
+        "xiaomi/mimo-v2.6-pro-ultraspeed": {
+          "disabled": true
+        },
+        "xiaomi/mimo-v2.6-flash": {
+          "disabled": true
+        },
+        "xiaomi/mimo-v2.6-pro": {
+          "disabled": true
+        },
+        "kt/midm-k-3.0-pro": {
+          "disabled": true
+        },
+        "perplexity/sonar-pro-search": {
+          "disabled": true
+        },
+        "perplexity/sonar-reasoning-pro": {
+          "disabled": true
+        },
+        "perplexity/sonar": {
+          "disabled": true
+        },
+        "perplexity/sonar-deep-research": {
+          "disabled": true
+        },
+        "perplexity/sonar-pro": {
+          "disabled": true
+        },
+        "writer/palmyra-x5": {
+          "disabled": true
+        },
+        "rekaai/reka-flash-3": {
+          "disabled": true
+        },
+        "rekaai/reka-edge": {
+          "disabled": true
+        },
+        "anthropic/claude-opus-4.7": {
+          "disabled": true
+        },
+        "anthropic/claude-fable-5.1": {
+          "disabled": true
+        },
+        "anthropic/claude-opus-5.5": {
+          "disabled": true
+        },
+        "anthropic/claude-opus-4.1": {
+          "disabled": true
+        },
+        "anthropic/claude-fable-5.2": {
+          "disabled": true
+        },
+        "anthropic/claude-sonnet-4.6": {
+          "disabled": true
+        },
+        "anthropic/claude-fable-5": {
+          "disabled": true
+        },
+        "anthropic/claude-haiku-5.5": {
+          "disabled": true
+        },
+        "anthropic/claude-opus-4.6": {
+          "disabled": true
+        },
+        "anthropic/claude-sonnet-4.5": {
+          "disabled": true
+        },
+        "anthropic/claude-opus-4.5": {
+          "disabled": true
+        },
+        "anthropic/claude-opus-5": {
+          "disabled": true
+        },
+        "anthropic/claude-sonnet-5": {
+          "disabled": true
+        },
+        "anthropic/claude-opus-4.8": {
+          "disabled": true
+        },
+        "anthropic/claude-haiku-4.5": {
+          "disabled": true
+        },
+        "anthropic/claude-sonnet-5.5": {
+          "disabled": true
+        },
+        "qwen/qwen3.5-flash-02-23": {
+          "disabled": true
+        },
+        "qwen/qwen3-coder": {
+          "disabled": true
+        },
+        "qwen/qwen4-max": {
+          "disabled": true
+        },
+        "qwen/qwen3-vl-30b-a3b-instruct": {
+          "disabled": true
+        },
+        "qwen/qwen3.7-flash": {
+          "disabled": true
+        },
+        "qwen/qwen3.5-plus-02-15": {
+          "disabled": true
+        },
+        "qwen/qwen3.7-plus": {
+          "disabled": true
+        },
+        "qwen/qwen3.8-max-0902": {
+          "disabled": true
+        },
+        "qwen/qwen4-35b-a3b": {
+          "disabled": true
+        },
+        "qwen/qwen3.5-397b-a17b": {
+          "disabled": true
+        },
+        "qwen/qwen3.8-max-prime": {
+          "disabled": true
+        },
+        "qwen/qwen3-coder-next": {
+          "disabled": true
+        },
+        "qwen/qwen-2.5-coder-32b-instruct": {
+          "disabled": true
+        },
+        "qwen/qwen3.5-122b-a10b": {
+          "disabled": true
+        },
+        "qwen/qwen3.5-27b:tee": {
+          "disabled": true
+        },
+        "qwen/qwen-plus": {
+          "disabled": true
+        },
+        "qwen/qwen3-next-80b-a3b-instruct": {
+          "disabled": true
+        },
+        "qwen/qwen3-30b-a3b-instruct-2507": {
+          "disabled": true
+        },
+        "qwen/qwen3.5-9b": {
+          "disabled": true
+        },
+        "qwen/qwen-2.5-72b-instruct": {
+          "disabled": true
+        },
+        "qwen/qwen3.8-27b:tee": {
+          "disabled": true
+        },
+        "qwen/qwen3.6-flash": {
+          "disabled": true
+        },
+        "qwen/qwen3-235b-a22b-2507": {
+          "disabled": true
+        },
+        "qwen/qwen3.8-2.4t-a95b": {
+          "disabled": true
+        },
+        "qwen/qwen3.5-27b": {
+          "disabled": true
+        },
+        "qwen/qwen3-coder-flash": {
+          "disabled": true
+        },
+        "qwen/qwen3.6-27b:tee": {
+          "disabled": true
+        },
+        "qwen/qwen3.6-27b": {
+          "disabled": true
+        },
+        "qwen/qwen3-vl-8b-instruct": {
+          "disabled": true
+        },
+        "qwen/qwen4-35b-a3b:tee": {
+          "disabled": true
+        },
+        "qwen/qwen3-coder-30b-a3b-instruct": {
+          "disabled": true
+        },
+        "qwen/qwen3-32b": {
+          "disabled": true
+        },
+        "qwen/qwen3-14b": {
+          "disabled": true
+        },
+        "qwen/qwen3.7-max": {
+          "disabled": true
+        },
+        "qwen/qwen3-vl-235b-a22b-instruct": {
+          "disabled": true
+        },
+        "qwen/qwen3.8-omni-flash": {
+          "disabled": true
+        },
+        "qwen/qwen3.8-flash": {
+          "disabled": true
+        },
+        "qwen/qwen3-30b-a3b": {
+          "disabled": true
+        },
+        "qwen/qwen3.6-plus": {
+          "disabled": true
+        },
+        "qwen/qwen3.8-27b": {
+          "disabled": true
+        },
+        "qwen/qwen3.5-35b-a3b": {
+          "disabled": true
+        },
+        "qwen/qwen3.6-35b-a3b": {
+          "disabled": true
+        },
+        "qwen/qwen2.5-vl-72b-instruct": {
+          "disabled": true
+        },
+        "qwen/qwen3.5-plus-20260420": {
+          "disabled": true
+        },
+        "reflection/beam-1.0-501b-a23b": {
+          "disabled": true
+        },
+        "openai/gpt-6.1-terra": {
+          "disabled": true
+        },
+        "openai/gpt-6.3-astra": {
+          "disabled": true
+        },
+        "openai/gpt-6.2-astra-pro": {
+          "disabled": true
+        },
+        "openai/gpt-5.6-luna": {
+          "disabled": true
+        },
+        "openai/gpt-4o-mini-2024-07-18": {
+          "disabled": true
+        },
+        "openai/gpt-5.4-mini": {
+          "disabled": true
+        },
+        "openai/gpt-chat-latest": {
+          "disabled": true
+        },
+        "openai/gpt-audio": {
+          "disabled": true
+        },
+        "openai/gpt-5.4-pro": {
+          "disabled": true
+        },
+        "openai/gpt-4.1-nano": {
+          "disabled": true
+        },
+        "openai/gpt-6-astra": {
+          "disabled": true
+        },
+        "openai/gpt-4o-mini": {
+          "disabled": true
+        },
+        "openai/gpt-5.5": {
+          "disabled": true
+        },
+        "openai/gpt-5-mini": {
+          "disabled": true
+        },
+        "openai/gpt-5.6-luna-pro": {
+          "disabled": true
+        },
+        "openai/gpt-5.1-codex": {
+          "disabled": true
+        },
+        "openai/gpt-4o-2024-05-13": {
+          "disabled": true
+        },
+        "openai/gpt-5.1-codex-mini": {
+          "disabled": true
+        },
+        "openai/gpt-6-luna-pro": {
+          "disabled": true
+        },
+        "openai/gpt-6.2-sol-pro": {
+          "disabled": true
+        },
+        "openai/gpt-6.1-sol": {
+          "disabled": true
+        },
+        "openai/gpt-5.6-sol": {
+          "disabled": true
+        },
+        "openai/gpt-5.2-pro": {
+          "disabled": true
+        },
+        "openai/gpt-6-sol-pro": {
+          "disabled": true
+        },
+        "openai/gpt-6.1-terra-pro": {
+          "disabled": true
+        },
+        "openai/gpt-audio-mini": {
+          "disabled": true
+        },
+        "openai/gpt-5.2-codex": {
+          "disabled": true
+        },
+        "openai/gpt-4.1-mini": {
+          "disabled": true
+        },
+        "openai/gpt-6.2-astra": {
+          "disabled": true
+        },
+        "openai/gpt-5.1-codex-max": {
+          "disabled": true
+        },
+        "openai/gpt-5.3-codex": {
+          "disabled": true
+        },
+        "openai/gpt-6.2-sol": {
+          "disabled": true
+        },
+        "openai/gpt-6.1-sol-pro": {
+          "disabled": true
+        },
+        "openai/gpt-5.4": {
+          "disabled": true
+        },
+        "openai/gpt-5-nano": {
+          "disabled": true
+        },
+        "openai/gpt-5.5-pro": {
+          "disabled": true
+        },
+        "openai/gpt-4o": {
+          "disabled": true
+        },
+        "openai/gpt-6-luna": {
+          "disabled": true
+        },
+        "openai/gpt-oss-20b": {
+          "disabled": true
+        },
+        "openai/gpt-oss-120b": {
+          "disabled": true
+        },
+        "openai/gpt-5": {
+          "disabled": true
+        },
+        "openai/gpt-5.2": {
+          "disabled": true
+        },
+        "openai/gpt-6-sol": {
+          "disabled": true
+        },
+        "openai/gpt-4o-2024-08-06": {
+          "disabled": true
+        },
+        "openai/gpt-oss-safeguard-20b": {
+          "disabled": true
+        },
+        "openai/gpt-6-astra-pro": {
+          "disabled": true
+        },
+        "openai/gpt-5.4-nano": {
+          "disabled": true
+        },
+        "openai/gpt-5.6-sol-pro": {
+          "disabled": true
+        },
+        "openai/gpt-5.6-terra": {
+          "disabled": true
+        },
+        "openai/gpt-4.1": {
+          "disabled": true
+        },
+        "openai/gpt-5.6-terra-pro": {
+          "disabled": true
+        },
+        "openai/gpt-5.1": {
+          "disabled": true
+        },
+        "openai/gpt-4o-2024-11-20": {
+          "disabled": true
+        },
+        "openai/gpt-5.4-image-2": {
+          "disabled": true
+        },
+        "google/gemini-3.1-flash-lite-image": {
+          "disabled": true
+        },
+        "google/gemma-4-26b-a4b-it:free": {
+          "name": "Google Gemma 4 26B (free)",
+          "limit": {
+            "context": 262144,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "google/gemma-4-31b-it:tee": {
+          "disabled": true
+        },
+        "google/gemini-3-pro-image": {
+          "disabled": true
+        },
+        "google/gemini-2.5-flash-image": {
+          "disabled": true
+        },
+        "google/lyria-3-pro-preview": {
+          "disabled": true
+        },
+        "google/gemma-4-26b-a4b-it": {
+          "disabled": true
+        },
+        "google/gemma-3-27b-it": {
+          "disabled": true
+        },
+        "google/gemini-3.5-flash-lite": {
+          "disabled": true
+        },
+        "google/gemini-3.5-flash": {
+          "disabled": true
+        },
+        "google/gemma-3-12b-it": {
+          "disabled": true
+        },
+        "google/gemini-helium": {
+          "disabled": true
+        },
+        "google/gemini-3.1-flash-image": {
+          "disabled": true
+        },
+        "google/gemini-nano-banana-3": {
+          "disabled": true
+        },
+        "google/gemini-omni-1.1-flash": {
+          "disabled": true
+        },
+        "google/gemini-4-neon": {
+          "disabled": true
+        },
+        "google/gemini-3.1-flash-image-preview": {
+          "disabled": true
+        },
+        "google/gemini-3.1-flash-lite": {
+          "disabled": true
+        },
+        "google/gemini-3.8-flash": {
+          "disabled": true
+        },
+        "google/gemini-3-pro-image-preview": {
+          "disabled": true
+        },
+        "google/lyria-3-clip-preview": {
+          "disabled": true
+        },
+        "google/gemini-3.7-flash": {
+          "disabled": true
+        },
+        "google/gemini-3.1-pro-preview-customtools": {
+          "disabled": true
+        },
+        "google/gemini-4-carbon": {
+          "disabled": true
+        },
+        "google/gemini-omni-1.2-flash": {
+          "disabled": true
+        },
+        "google/gemma-2-27b-it": {
+          "disabled": true
+        },
+        "google/gemini-3.1-flash-lite-preview": {
+          "disabled": true
+        },
+        "google/gemini-nano-banana-2.1": {
+          "disabled": true
+        },
+        "google/gemini-3.6-flash": {
+          "disabled": true
+        },
+        "google/gemma-4-31b-it:free": {
+          "name": "Google Gemma 4 31B (free)",
+          "limit": {
+            "context": 262144,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "google/gemma-3-4b-it": {
+          "disabled": true
+        },
+        "google/gemini-4-argon": {
+          "disabled": true
+        },
+        "google/gemini-3.1-pro-preview": {
+          "disabled": true
+        },
+        "google/gemma-4-26b-a4b-it:tee": {
+          "disabled": true
+        },
+        "google/gemma-4-31b-it": {
+          "disabled": true
+        },
+        "google/gemini-3-flash-preview": {
+          "disabled": true
+        },
+        "google/gemini-2.5-flash-lite": {
+          "disabled": true
+        },
+        "google/gemini-4-hydrogen": {
+          "disabled": true
+        },
+        "google/gemini-2.5-pro-preview": {
+          "disabled": true
+        },
+        "google/lyria-4": {
+          "disabled": true
+        },
+        "upstage/solar-mini-4-5": {
+          "disabled": true
+        },
+        "upstage/solar-pro-4-contributor": {
+          "disabled": true
+        },
+        "upstage/solar-pro4": {
+          "disabled": true
+        },
+        "sakana/sakana-namazu": {
+          "disabled": true
+        },
+        "sakana/fugu-ultra": {
+          "disabled": true
+        },
+        "sakana/fugu-max": {
+          "disabled": true
+        },
+        "sakana/fugu-ultra-v2": {
+          "disabled": true
+        },
+        "meta-llama/llama-guard-4-12b": {
+          "disabled": true
+        },
+        "meta-llama/llama-4-maverick": {
+          "disabled": true
+        },
+        "meta-llama/llama-3.3-70b-instruct": {
+          "disabled": true
+        },
+        "meta-llama/llama-3.1-70b-instruct": {
+          "disabled": true
+        },
+        "meta-llama/llama-3.2-3b-instruct": {
+          "disabled": true
+        },
+        "meta-llama/llama-3.1-8b-instruct": {
+          "disabled": true
+        },
+        "meta-llama/llama-4-scout": {
+          "disabled": true
+        },
+        "prime-intellect/intellect-4": {
+          "disabled": true
+        },
+        "prime-intellect/intellect-4:free": {
+          "name": "Prime Intellect INTELLECT-4 (free)",
+          "limit": {
+            "context": 1048576,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "relace/relace-search": {
+          "disabled": true
+        },
+        "relace/relace-apply-3": {
+          "disabled": true
+        },
+        "ibm-granite/granite-4.2-8b": {
+          "disabled": true
+        },
+        "x-ai/grok-4.3": {
+          "disabled": true
+        },
+        "x-ai/grok-4.5": {
+          "disabled": true
+        },
+        "x-ai/grok-4.7": {
+          "disabled": true
+        },
+        "x-ai/grok-4.20": {
+          "disabled": true
+        },
+        "x-ai/grok-4.20-multi-agent": {
+          "disabled": true
+        },
+        "x-ai/grok-4.6": {
+          "disabled": true
+        },
+        "ricursiveai/ripple-65b-preview": {
+          "disabled": true
+        },
+        "recursive/flint-v1.1:free": {
+          "name": "Recursive Flint 1.1 (free)",
+          "limit": {
+            "context": 262144,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "bytedance/ui-tars-1.5-7b": {
+          "disabled": true
+        },
+        "cognitivecomputations/dolphin-mistral-24b-venice-edition": {
+          "disabled": true
+        },
+        "stepfun/step-3.7-flash": {
+          "disabled": true
+        },
+        "stepfun/step-5": {
+          "disabled": true
+        },
+        "nex-agi/nex-ic": {
+          "disabled": true
+        },
+        "liquid/lfm-3-1.7b:free": {
+          "name": "LiquidAI LFM3-1.7B (free)",
+          "limit": {
+            "context": 262144,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "liquid/lfm-2.5-24b-a2b": {
+          "disabled": true
+        },
+        "liquid/lfm-3-1.7b": {
+          "disabled": true
+        },
+        "~x-ai/grok-latest": {
+          "disabled": true
+        },
+        "deepseek/deepseek-chat-v3.1": {
+          "disabled": true
+        },
+        "deepseek/deepseek-v4-flash-0731": {
+          "disabled": true
+        },
+        "deepseek/deepseek-chat": {
+          "disabled": true
+        },
+        "deepseek/deepseek-v4.1-flash-1017": {
+          "disabled": true
+        },
+        "deepseek/deepseek-v4.1-flash-1214:tee": {
+          "disabled": true
+        },
+        "deepseek/deepseek-v4.1-flash-1214": {
+          "disabled": true
+        },
+        "deepseek/deepseek-v3.2": {
+          "disabled": true
+        },
+        "deepseek/deepseek-v4-pro-0813": {
+          "disabled": true
+        },
+        "deepseek/deepseek-r1-0528": {
+          "disabled": true
+        },
+        "deepseek/deepseek-chat-v3-0324": {
+          "disabled": true
+        },
+        "deepseek/deepseek-v4-pro": {
+          "disabled": true
+        },
+        "deepseek/deepseek-v4.1-flash-1017:tee": {
+          "disabled": true
+        },
+        "deepseek/deepseek-v4.1-flash": {
+          "disabled": true
+        },
+        "deepseek/deepseek-v4-flash": {
+          "disabled": true
+        },
+        "deepseek/deepseek-v4-flash-vision-exp": {
+          "disabled": true
+        },
+        "deepseek/deepseek-v3.1-terminus": {
+          "disabled": true
+        },
+        "deepseek/deepseek-v3.2-exp": {
+          "disabled": true
+        },
+        "juice/juice-1": {
+          "disabled": true
+        },
+        "tngtech/deepseek-r1t2-chimera": {
+          "disabled": true
+        },
+        "baidu/ernie-light-dt-1.0-intl": {
+          "disabled": true
+        },
+        "baidu/ernie-5.5-flash-preview": {
+          "disabled": true
+        },
+        "bytedance-seed/seed-2-1-turbo": {
+          "disabled": true
+        },
+        "bytedance-seed/seed-2.0-lite": {
+          "disabled": true
+        },
+        "bytedance-seed/seed-2.0-mini": {
+          "disabled": true
+        },
+        "perceptron/perceptron-mk1": {
+          "disabled": true
+        },
+        "perceptron/perceptron-mk1.5": {
+          "disabled": true
+        },
+        "nvidia/nemotron-3.5-lightning:free": {
+          "name": "NVIDIA Nemotron 3.5 Lightning (free)",
+          "limit": {
+            "context": 1000000,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "nvidia/nemotron-3-super-120b-a12b": {
+          "disabled": true
+        },
+        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free": {
+          "name": "NVIDIA Nemotron 3 Nano Omni (free)",
+          "limit": {
+            "context": 256000,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "nvidia/nemotron-3.5-super-vl": {
+          "disabled": true
+        },
+        "nvidia/nemotron-3-ultra-550b-a55b:free": {
+          "name": "NVIDIA Nemotron 3 Ultra (free)",
+          "limit": {
+            "context": 1000000,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "nvidia/nemotron-3-ultra-550b-a55b": {
+          "disabled": true
+        },
+        "nvidia/nemotron-3.5-super-vl:free": {
+          "name": "NVIDIA Nemotron 3.5 Super VL (free)",
+          "limit": {
+            "context": 1000000,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "nvidia/nemotron-3-nano-30b-a3b": {
+          "disabled": true
+        },
+        "nvidia/nemotron-3.5-lightning": {
+          "disabled": true
+        },
+        "~z-ai/glm-flash-latest": {
+          "disabled": true
+        },
+        "~z-ai/glm-flash-latest:tee": {
+          "disabled": true
+        },
+        "~z-ai/glm-latest": {
+          "disabled": true
+        },
+        "openrouter/fusion": {
+          "disabled": true
+        },
+        "openrouter/free": {
+          "name": "OpenRouter Free Models Router",
+          "limit": {
+            "context": 200000,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "openrouter/auto": {
+          "disabled": true
+        },
+        "openrouter/pareto-code": {
+          "disabled": true
+        },
+        "nousresearch/hermes-4-405b": {
+          "disabled": true
+        },
+        "sao10k/l3-lunaris-8b": {
+          "disabled": true
+        },
+        "~recursive/flint-latest:free": {
+          "name": "Recursive Flint Latest (free)",
+          "limit": {
+            "context": 262144,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "~z-ai/glm-latest:free": {
+          "name": "Z.ai GLM Latest (free)",
+          "limit": {
+            "context": 1048576,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "thinkingmachines/inkling-2-small:tee": {
+          "disabled": true
+        },
+        "z-ai/glm-5.3:tee": {
+          "disabled": true
+        },
+        "~z-ai/glm-latest:tee": {
+          "disabled": true
+        }
+      }
+    },
+    "gemini-free": {
+      "name": "Google AI Studio (free tier)",
+      "env": [
+        "GEMINI_FREE_API_KEY"
+      ],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://generativelanguage.googleapis.com/v1beta/openai"
+      },
+      "models": {
+        "gemini-3.8-flash": {
+          "name": "Gemini 3.8 Flash",
+          "limit": {
+            "context": 1048576,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "gemini-3.7-flash": {
+          "name": "Gemini 3.7 Flash",
+          "limit": {
+            "context": 1048576,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "gemini-3.6-flash": {
+          "name": "Gemini 3.6 Flash",
+          "limit": {
+            "context": 1048576,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "gemini-3.5-flash": {
+          "name": "Gemini 3.5 Flash",
+          "limit": {
+            "context": 1048576,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "gemini-3.5-flash-lite": {
+          "name": "Gemini 3.5 Flash Lite",
+          "limit": {
+            "context": 1048576,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "gemini-flash-latest": {
+          "name": "Gemini Flash Latest",
+          "limit": {
+            "context": 1048576,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "gemini-flash-lite-latest": {
+          "name": "Gemini Flash Lite Latest",
+          "limit": {
+            "context": 1048576,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "gemma-4-26b-a4b-it": {
+          "name": "Gemma 4 26B A4B",
+          "limit": {
+            "context": 262144,
+            "output": 32768
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "gemma-4-31b-it": {
+          "name": "Gemma 4 31B",
+          "limit": {
+            "context": 262144,
+            "output": 32768
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        }
+      }
+    },
+    "freemodel": {
+      "name": "FreeModel",
+      "env": [
+        "FREEMODEL_API_KEY"
+      ],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://freemodel.in/v1"
+      },
+      "models": {
+        "claude-haiku-5.5": {
+          "name": "Claude Haiku 5.5",
+          "limit": {
+            "context": 1000000,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "gpt-6-luna": {
+          "name": "GPT-6 Luna",
+          "limit": {
+            "context": 1000000,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "grok-4.7": {
+          "name": "Grok 4.7",
+          "limit": {
+            "context": 131072,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "glm-5.3-flash": {
+          "name": "GLM 5.3 Flash",
+          "limit": {
+            "context": 1000000,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "deepseek-v4.1-flash-1017": {
+          "name": "DeepSeek V4.1 Flash 1017",
+          "limit": {
+            "context": 1000000,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "claude-opus-4-6": {
+          "disabled": true
+        },
+        "claude-haiku-4-5-20251001": {
+          "disabled": true
+        },
+        "claude-sonnet-4-6": {
+          "disabled": true
+        },
+        "claude-opus-4-7": {
+          "disabled": true
+        },
+        "claude-opus-4-8": {
+          "disabled": true
+        }
+      }
+    },
+    "sandbase": {
+      "name": "SandBase",
+      "env": [
+        "SANDBASE_API_KEY"
+      ],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://www.sandbase.ai/v1"
+      },
+      "models": {
+        "deepseek/deepseek-v4.1-flash:free": {
+          "name": "DeepSeek V4.1 Flash (free)",
+          "limit": {
+            "context": 1000000,
+            "output": 384000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "deepseek/deepseek-v4.1-flash-1214:free": {
+          "name": "DeepSeek V4.1 Flash 1214 (free)",
+          "limit": {
+            "context": 1000000,
+            "output": 384000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "deepseek/deepseek-v4-flash": {
+          "disabled": true
+        },
+        "deepseek/deepseek-v4-pro": {
+          "disabled": true
+        },
+        "openai/gpt-5.6-sol": {
+          "disabled": true
+        },
+        "openai/gpt-5.6-luna": {
+          "disabled": true
+        },
+        "openai/gpt-5.6-terra": {
+          "disabled": true
+        },
+        "alibaba/qwen3.7-plus": {
+          "disabled": true
+        },
+        "alibaba/qwen3.7-max": {
+          "disabled": true
+        },
+        "moonshotai/kimi-k3": {
+          "disabled": true
+        },
+        "z-ai/glm-5.3-flash": {
+          "disabled": true
+        },
+        "z-ai/glm-5.3": {
+          "disabled": true
+        }
+      }
+    },
+    "openai": {
+      "settings": {
+        "baseURL": "https://api.xingchiapi.com/v1",
+        "apiKey": "{env:XINGCHI_API_KEY}"
+      },
+      "models": {
+        "gpt-6": {
+          "name": "GPT-6 (Astra)",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6-astra": {
+          "name": "GPT-6 Astra",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-5.2": {
+          "name": "GPT-5.2",
+          "limit": {
+            "context": 400000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          }
+        },
+        "gpt-5.6": {
+          "name": "GPT-5.6 (Sol)",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6.1-terra": {
+          "name": "GPT-6.1 Terra",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "toggle": true
+            }
+          }
+        },
+        "gpt-6.3-astra": {
+          "name": "GPT-6.3 Astra",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6.2-sol": {
+          "name": "GPT-6.2 Sol",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6.2-astra": {
+          "name": "GPT-6.2 Astra",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6.1-sol": {
+          "name": "GPT-6.1 Sol",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6-sol": {
+          "name": "GPT-6 Sol",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "toggle": true
+            }
+          }
+        },
+        "gpt-5.6-sol": {
+          "name": "GPT-5.6 Sol",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-5.6-terra": {
+          "name": "GPT-5.6 Terra",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6-luna": {
+          "name": "GPT-6 Luna",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "toggle": true
+            }
+          }
+        },
+        "gpt-5.6-luna": {
+          "name": "GPT-5.6 Luna",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-5.5": {
+          "name": "GPT-5.5",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          }
+        },
+        "gpt-5.4": {
+          "name": "GPT-5.4",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          }
+        },
+        "gpt-5.4-mini": {
+          "name": "GPT-5.4 Mini",
+          "limit": {
+            "context": 400000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          }
+        },
+        "gpt-5.3-codex-spark": {
+          "name": "GPT-5.3 Codex Spark",
+          "limit": {
+            "context": 128000,
+            "output": 32000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          }
+        },
+        "codex-mini-latest": {
+          "name": "Codex Mini",
+          "limit": {
+            "context": 200000,
+            "output": 100000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high"
+              ]
+            }
+          }
+        },
+        "gpt-6-luna-healthcare": {
+          "disabled": true
+        },
+        "gpt-5.5-pro": {
+          "disabled": true
+        },
+        "gpt-5.1": {
+          "disabled": true
+        },
+        "gpt-5.4-nano": {
+          "disabled": true
+        },
+        "gpt-6.2-sol-healthcare": {
+          "disabled": true
+        },
+        "gpt-5.4-pro": {
+          "disabled": true
+        },
+        "gpt-image-2": {
+          "disabled": true
+        },
+        "gpt-6.1-terra-healthcare": {
+          "disabled": true
+        },
+        "text-embedding-3-small": {
+          "disabled": true
+        },
+        "text-embedding-3-large": {
+          "disabled": true
+        },
+        "gpt-6.2-astra-healthcare": {
+          "disabled": true
+        },
+        "text-embedding-ada-002": {
+          "disabled": true
+        },
+        "gpt-4o": {
+          "disabled": true
+        },
+        "gpt-5.2-pro": {
+          "disabled": true
+        },
+        "gpt-5.3-codex": {
+          "disabled": true
+        },
+        "gpt-6-astra-healthcare": {
+          "disabled": true
+        },
+        "gpt-6.1-sol-healthcare": {
+          "disabled": true
+        },
+        "gpt-6.3-astra-healthcare": {
+          "disabled": true
+        },
+        "gpt-4.1-mini": {
+          "disabled": true
+        },
+        "gpt-4o-mini": {
+          "disabled": true
+        },
+        "gpt-4o-2024-08-06": {
+          "disabled": true
+        },
+        "gpt-daybreak-red-latest": {
+          "disabled": true
+        },
+        "gpt-4.1": {
+          "disabled": true
+        },
+        "gpt-4o-2024-11-20": {
+          "disabled": true
+        },
+        "gpt-daybreak-blue-latest": {
+          "disabled": true
+        },
+        "chat-latest": {
+          "disabled": true
+        },
+        "gpt-5-search-api": {
+          "disabled": true
+        },
+        "gpt-5.2-fast": {
+          "disabled": true
+        },
+        "gpt-5.2-flex": {
+          "disabled": true
+        },
+        "gpt-5.4-fast": {
+          "disabled": true
+        },
+        "gpt-5.4-flex": {
+          "disabled": true
+        },
+        "gpt-5.4-mini-fast": {
+          "disabled": true
+        },
+        "gpt-5.4-mini-flex": {
+          "disabled": true
+        },
+        "gpt-5.5-fast": {
+          "disabled": true
+        },
+        "gpt-5.5-flex": {
+          "disabled": true
+        },
+        "gpt-5.6-cyber": {
+          "disabled": true
+        },
+        "gpt-5.6-fast": {
+          "disabled": true
+        },
+        "gpt-5.6-luna-fast": {
+          "disabled": true
+        },
+        "gpt-5.6-luna-flex": {
+          "disabled": true
+        },
+        "gpt-5.6-luna-pro": {
+          "disabled": true
+        },
+        "gpt-5.6-pro": {
+          "disabled": true
+        },
+        "gpt-5.6-sol-fast": {
+          "disabled": true
+        },
+        "gpt-5.6-sol-flex": {
+          "disabled": true
+        },
+        "gpt-5.6-sol-pro": {
+          "disabled": true
+        },
+        "gpt-5.6-terra-fast": {
+          "disabled": true
+        },
+        "gpt-5.6-terra-flex": {
+          "disabled": true
+        },
+        "gpt-5.6-terra-pro": {
+          "disabled": true
+        },
+        "gpt-6-astra-fast": {
+          "disabled": true
+        },
+        "gpt-6-astra-flex": {
+          "disabled": true
+        },
+        "gpt-6-astra-healthcare-fast": {
+          "disabled": true
+        },
+        "gpt-6-astra-pro": {
+          "disabled": true
+        },
+        "gpt-6-astra-ultrafast": {
+          "disabled": true
+        },
+        "gpt-6-cyber": {
+          "disabled": true
+        },
+        "gpt-6-luna-fast": {
+          "disabled": true
+        },
+        "gpt-6-luna-flex": {
+          "disabled": true
+        },
+        "gpt-6-luna-healthcare-fast": {
+          "disabled": true
+        },
+        "gpt-6-luna-pro": {
+          "disabled": true
+        },
+        "gpt-6-sol-fast": {
+          "disabled": true
+        },
+        "gpt-6-sol-flex": {
+          "disabled": true
+        },
+        "gpt-6-sol-pro": {
+          "disabled": true
+        },
+        "gpt-6.1-sol-fast": {
+          "disabled": true
+        },
+        "gpt-6.1-sol-flex": {
+          "disabled": true
+        },
+        "gpt-6.1-sol-healthcare-fast": {
+          "disabled": true
+        },
+        "gpt-6.1-sol-pro": {
+          "disabled": true
+        },
+        "gpt-6.1-sol-ultrafast": {
+          "disabled": true
+        },
+        "gpt-6.1-terra-fast": {
+          "disabled": true
+        },
+        "gpt-6.1-terra-flex": {
+          "disabled": true
+        },
+        "gpt-6.1-terra-healthcare-fast": {
+          "disabled": true
+        },
+        "gpt-6.1-terra-pro": {
+          "disabled": true
+        },
+        "gpt-6.2-astra-fast": {
+          "disabled": true
+        },
+        "gpt-6.2-astra-healthcare-fast": {
+          "disabled": true
+        },
+        "gpt-6.2-astra-pro": {
+          "disabled": true
+        },
+        "gpt-6.2-astra-ultrafast": {
+          "disabled": true
+        },
+        "gpt-6.2-sol-fast": {
+          "disabled": true
+        },
+        "gpt-6.2-sol-healthcare-fast": {
+          "disabled": true
+        },
+        "gpt-6.2-sol-pro": {
+          "disabled": true
+        },
+        "gpt-6.2-sol-ultrafast": {
+          "disabled": true
+        },
+        "gpt-6.3-astra-fast": {
+          "disabled": true
+        },
+        "gpt-6.3-astra-healthcare-fast": {
+          "disabled": true
+        },
+        "gpt-audio-1.5": {
+          "disabled": true
+        }
+      }
+    },
+    "openai-2": {
+      "name": "Xingchi OpenAI #2 ($300 credit)",
+      "package": "@opencode/ai/providers/openai",
+      "settings": {
+        "baseURL": "https://api.xingchiapi.com/v1",
+        "apiKey": "{env:XINGCHI2_API_KEY}"
+      },
+      "models": {
+        "gpt-6": {
+          "name": "GPT-6 (Astra)",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6-astra": {
+          "name": "GPT-6 Astra",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-5.2": {
+          "name": "GPT-5.2",
+          "limit": {
+            "context": 400000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          }
+        },
+        "gpt-5.6": {
+          "name": "GPT-5.6 (Sol)",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6.1-terra": {
+          "name": "GPT-6.1 Terra",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "toggle": true
+            }
+          }
+        },
+        "gpt-6.3-astra": {
+          "name": "GPT-6.3 Astra",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6.2-sol": {
+          "name": "GPT-6.2 Sol",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6.2-astra": {
+          "name": "GPT-6.2 Astra",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6.1-sol": {
+          "name": "GPT-6.1 Sol",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6-sol": {
+          "name": "GPT-6 Sol",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "toggle": true
+            }
+          }
+        },
+        "gpt-5.6-sol": {
+          "name": "GPT-5.6 Sol",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-5.6-terra": {
+          "name": "GPT-5.6 Terra",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6-luna": {
+          "name": "GPT-6 Luna",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "toggle": true
+            }
+          }
+        },
+        "gpt-5.6-luna": {
+          "name": "GPT-5.6 Luna",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-5.5": {
+          "name": "GPT-5.5",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          }
+        },
+        "gpt-5.4": {
+          "name": "GPT-5.4",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          }
+        },
+        "gpt-5.4-mini": {
+          "name": "GPT-5.4 Mini",
+          "limit": {
+            "context": 400000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          }
+        },
+        "gpt-5.3-codex-spark": {
+          "name": "GPT-5.3 Codex Spark",
+          "limit": {
+            "context": 128000,
+            "output": 32000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          }
+        },
+        "codex-mini-latest": {
+          "name": "Codex Mini",
+          "limit": {
+            "context": 200000,
+            "output": 100000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "openai-3": {
+      "name": "Xingchi OpenAI #3 (no balance)",
+      "package": "@opencode/ai/providers/openai",
+      "settings": {
+        "baseURL": "https://api.xingchiapi.com/v1",
+        "apiKey": "{env:XINGCHI3_API_KEY}"
+      },
+      "models": {
+        "gpt-6": {
+          "name": "GPT-6 (Astra)",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6-astra": {
+          "name": "GPT-6 Astra",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-5.2": {
+          "name": "GPT-5.2",
+          "limit": {
+            "context": 400000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          }
+        },
+        "gpt-5.6": {
+          "name": "GPT-5.6 (Sol)",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6.1-terra": {
+          "name": "GPT-6.1 Terra",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "toggle": true
+            }
+          }
+        },
+        "gpt-6.3-astra": {
+          "name": "GPT-6.3 Astra",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6.2-sol": {
+          "name": "GPT-6.2 Sol",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6.2-astra": {
+          "name": "GPT-6.2 Astra",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6.1-sol": {
+          "name": "GPT-6.1 Sol",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6-sol": {
+          "name": "GPT-6 Sol",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "toggle": true
+            }
+          }
+        },
+        "gpt-5.6-sol": {
+          "name": "GPT-5.6 Sol",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-5.6-terra": {
+          "name": "GPT-5.6 Terra",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6-luna": {
+          "name": "GPT-6 Luna",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "toggle": true
+            }
+          }
+        },
+        "gpt-5.6-luna": {
+          "name": "GPT-5.6 Luna",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-5.5": {
+          "name": "GPT-5.5",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          }
+        },
+        "gpt-5.4": {
+          "name": "GPT-5.4",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          }
+        },
+        "gpt-5.4-mini": {
+          "name": "GPT-5.4 Mini",
+          "limit": {
+            "context": 400000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          }
+        },
+        "gpt-5.3-codex-spark": {
+          "name": "GPT-5.3 Codex Spark",
+          "limit": {
+            "context": 128000,
+            "output": 32000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          }
+        },
+        "codex-mini-latest": {
+          "name": "Codex Mini",
+          "limit": {
+            "context": 200000,
+            "output": 100000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "openai-4": {
+      "name": "Xingchi OpenAI #4",
+      "package": "@opencode/ai/providers/openai",
+      "settings": {
+        "baseURL": "https://api.xingchiapi.com/v1",
+        "apiKey": "{env:XINGCHI4_API_KEY}"
+      },
+      "models": {
+        "gpt-6": {
+          "name": "GPT-6 (Astra)",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6-astra": {
+          "name": "GPT-6 Astra",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-5.2": {
+          "name": "GPT-5.2",
+          "limit": {
+            "context": 400000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          }
+        },
+        "gpt-5.6": {
+          "name": "GPT-5.6 (Sol)",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6.1-terra": {
+          "name": "GPT-6.1 Terra",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "toggle": true
+            }
+          }
+        },
+        "gpt-6.3-astra": {
+          "name": "GPT-6.3 Astra",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6.2-sol": {
+          "name": "GPT-6.2 Sol",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6.2-astra": {
+          "name": "GPT-6.2 Astra",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6.1-sol": {
+          "name": "GPT-6.1 Sol",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6-sol": {
+          "name": "GPT-6 Sol",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "toggle": true
+            }
+          }
+        },
+        "gpt-5.6-sol": {
+          "name": "GPT-5.6 Sol",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-5.6-terra": {
+          "name": "GPT-5.6 Terra",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6-luna": {
+          "name": "GPT-6 Luna",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "toggle": true
+            }
+          }
+        },
+        "gpt-5.6-luna": {
+          "name": "GPT-5.6 Luna",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-5.5": {
+          "name": "GPT-5.5",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          }
+        },
+        "gpt-5.4": {
+          "name": "GPT-5.4",
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          }
+        },
+        "gpt-5.4-mini": {
+          "name": "GPT-5.4 Mini",
+          "limit": {
+            "context": 400000,
+            "output": 128000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          }
+        },
+        "gpt-5.3-codex-spark": {
+          "name": "GPT-5.3 Codex Spark",
+          "limit": {
+            "context": 128000,
+            "output": 32000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          }
+        },
+        "codex-mini-latest": {
+          "name": "Codex Mini",
+          "limit": {
+            "context": 200000,
+            "output": 100000
+          },
+          "settings": {
+            "store": false
+          },
+          "body": {
+            "store": false
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "auto": {
+      "name": "Auto",
+      "env": [
+        "LITELLM_MASTER_KEY"
+      ],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:4000/v1",
+        "apiKey": "{env:LITELLM_MASTER_KEY}"
+      },
+      "models": {
+        "auto": {
+          "name": "auto",
+          "limit": {
+            "context": 1048576,
+            "output": 384000
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          }
+        },
+        "smart": {
+          "name": "auto smart",
+          "limit": {
+            "context": 1048576,
+            "output": 384000
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          }
+        },
+        "fast": {
+          "name": "auto fast",
+          "limit": {
+            "context": 1048576,
+            "output": 98304
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          }
+        },
+        "vision": {
+          "name": "auto vision",
+          "limit": {
+            "context": 1048576,
+            "output": 384000
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          },
+          "cost": {
+            "input": 0,
+            "output": 0
+          }
+        }
+      }
+    },
+    "xkiro": {
+      "name": "xKiro",
+      "env": [
+        "XKIRO_API_KEY"
+      ],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://api.xkiro.com/v1",
+        "apiKey": "{env:XKIRO_API_KEY}"
+      },
+      "models": {
+        "cohere/aya-expanse-32b": {
+          "name": "Aya Expanse 32B",
+          "limit": {
+            "context": 128000,
+            "output": 4096
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": false,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "cohere/aya-vision-32b": {
+          "name": "Aya Vision 32B",
+          "limit": {
+            "context": 16384,
+            "output": 4096
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": false,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "cohere/command-a": {
+          "name": "Command A",
+          "limit": {
+            "context": 288000,
+            "output": 8192
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "cohere/command-a-plus": {
+          "name": "Command A+",
+          "limit": {
+            "context": 436000,
+            "output": 64000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true,
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "high"
+              ]
+            }
+          }
+        },
+        "cohere/command-a-reasoning": {
+          "name": "Command A Reasoning",
+          "limit": {
+            "context": 288768,
+            "output": 32768
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true,
+            "reasoning": {
+              "supported": true,
+              "toggle": true,
+              "effort": [
+                "high"
+              ]
+            }
+          }
+        },
+        "cohere/command-a-translate": {
+          "name": "Command A Translate",
+          "limit": {
+            "context": 8992,
+            "output": 8000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "cohere/command-a-vision": {
+          "name": "Command A Vision",
+          "limit": {
+            "context": 128000,
+            "output": 8192
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": false,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "cohere/command-r-08-2024": {
+          "name": "Command R (08-2024)",
+          "limit": {
+            "context": 128000,
+            "output": 4096
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "cohere/command-r-plus-08-2024": {
+          "name": "Command R+ (08-2024)",
+          "limit": {
+            "context": 128000,
+            "output": 4096
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "cohere/command-r7b-12-2024": {
+          "name": "Command R7B (12-2024)",
+          "limit": {
+            "context": 132000,
+            "output": 4096
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "cohere/north-mini-code": {
+          "name": "North Mini Code",
+          "limit": {
+            "context": 200000,
+            "output": 64000
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true,
+            "reasoning": {
+              "supported": true,
+              "toggle": true,
+              "effort": [
+                "high"
+              ]
+            }
+          }
+        },
+        "cohere/north-small-translate": {
+          "name": "North Small Translate",
+          "limit": {
+            "context": 32768,
+            "output": 16384
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": false,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "cohere/tiny-aya-earth": {
+          "name": "Tiny Aya Earth",
+          "limit": {
+            "context": 8192,
+            "output": 8192
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "cohere/tiny-aya-fire": {
+          "name": "Tiny Aya Fire",
+          "limit": {
+            "context": 8192,
+            "output": 8192
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "cohere/tiny-aya-global": {
+          "name": "Tiny Aya Global",
+          "limit": {
+            "context": 8192,
+            "output": 8192
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "cohere/tiny-aya-water": {
+          "name": "Tiny Aya Water",
+          "limit": {
+            "context": 8192,
+            "output": 8192
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "qwen/qwen-plus-2025-07-28:free": {
+          "name": "Qwen Plus 0728 (Free)",
+          "limit": {
+            "context": 131072,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true,
+            "reasoning": {
+              "supported": true,
+              "toggle": true
+            }
+          },
+          "variants": [
+            {
+              "id": "on",
+              "body": {
+                "reasoning_effort": "on"
+              }
+            }
+          ]
+        },
+        "qwen/qwen3-coder-plus:free": {
+          "name": "Qwen3 Coder Plus (Free)",
+          "limit": {
+            "context": 1000000,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true,
+            "reasoning": {
+              "supported": true,
+              "toggle": true
+            }
+          },
+          "variants": [
+            {
+              "id": "on",
+              "body": {
+                "reasoning_effort": "on"
+              }
+            }
+          ]
+        },
+        "qwen/qwen3-max:free": {
+          "name": "Qwen3 Max (Free)",
+          "limit": {
+            "context": 262144,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true,
+            "reasoning": {
+              "supported": true,
+              "toggle": true
+            }
+          },
+          "variants": [
+            {
+              "id": "on",
+              "body": {
+                "reasoning_effort": "on"
+              }
+            }
+          ]
+        },
+        "qwen/qwen3-omni-flash:free": {
+          "name": "Qwen3 Omni Flash (Free)",
+          "limit": {
+            "context": 262144,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "qwen/qwen3-vl-plus:free": {
+          "name": "Qwen3 VL Plus (Free)",
+          "limit": {
+            "context": 262144,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true,
+            "reasoning": {
+              "supported": true,
+              "toggle": true
+            }
+          },
+          "variants": [
+            {
+              "id": "on",
+              "body": {
+                "reasoning_effort": "on"
+              }
+            }
+          ]
+        },
+        "qwen/qwen3.5-397b-a17b:free": {
+          "name": "Qwen3.5 397B A17B (Free)",
+          "limit": {
+            "context": 262144,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true,
+            "reasoning": {
+              "supported": true,
+              "toggle": true
+            }
+          },
+          "variants": [
+            {
+              "id": "on",
+              "body": {
+                "reasoning_effort": "on"
+              }
+            }
+          ]
+        },
+        "qwen/qwen3.5-flash:free": {
+          "name": "Qwen3.5 Flash (Free)",
+          "limit": {
+            "context": 1000000,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true,
+            "reasoning": {
+              "supported": true,
+              "toggle": true
+            }
+          },
+          "variants": [
+            {
+              "id": "on",
+              "body": {
+                "reasoning_effort": "on"
+              }
+            }
+          ]
+        },
+        "qwen/qwen3.5-omni-flash:free": {
+          "name": "Qwen3.5 Omni Flash (Free)",
+          "limit": {
+            "context": 262144,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "qwen/qwen3.5-omni-plus:free": {
+          "name": "Qwen3.5 Omni Plus (Free)",
+          "limit": {
+            "context": 262144,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true
+          }
+        },
+        "qwen/qwen3.5-plus:free": {
+          "name": "Qwen3.5 Plus (Free)",
+          "limit": {
+            "context": 1000000,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true,
+            "reasoning": {
+              "supported": true,
+              "toggle": true
+            }
+          },
+          "variants": [
+            {
+              "id": "on",
+              "body": {
+                "reasoning_effort": "on"
+              }
+            }
+          ]
+        },
+        "qwen/qwen3.6-27b:free": {
+          "name": "Qwen3.6 27B (Free)",
+          "limit": {
+            "context": 262144,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true,
+            "reasoning": {
+              "supported": true,
+              "toggle": true
+            }
+          },
+          "variants": [
+            {
+              "id": "on",
+              "body": {
+                "reasoning_effort": "on"
+              }
+            }
+          ]
+        },
+        "qwen/qwen3.6-35b-a3b:free": {
+          "name": "Qwen3.6 35B A3B (Free)",
+          "limit": {
+            "context": 262144,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true,
+            "reasoning": {
+              "supported": true,
+              "toggle": true
+            }
+          },
+          "variants": [
+            {
+              "id": "on",
+              "body": {
+                "reasoning_effort": "on"
+              }
+            }
+          ]
+        },
+        "qwen/qwen3.6-max-preview:free": {
+          "name": "Qwen3.6 Max Preview (Free)",
+          "limit": {
+            "context": 262144,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true,
+            "reasoning": {
+              "supported": true,
+              "toggle": true
+            }
+          },
+          "variants": [
+            {
+              "id": "on",
+              "body": {
+                "reasoning_effort": "on"
+              }
+            }
+          ]
+        },
+        "qwen/qwen3.6-plus:free": {
+          "name": "Qwen3.6 Plus (Free)",
+          "limit": {
+            "context": 1000000,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true,
+            "reasoning": {
+              "supported": true,
+              "toggle": true
+            }
+          },
+          "variants": [
+            {
+              "id": "on",
+              "body": {
+                "reasoning_effort": "on"
+              }
+            }
+          ]
+        },
+        "qwen/qwen3.7-flash:free": {
+          "name": "Qwen3.7 Flash (Free)",
+          "limit": {
+            "context": 1000000,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true,
+            "reasoning": {
+              "supported": true,
+              "toggle": true
+            }
+          },
+          "variants": [
+            {
+              "id": "on",
+              "body": {
+                "reasoning_effort": "on"
+              }
+            }
+          ]
+        },
+        "qwen/qwen3.7-max:free": {
+          "name": "Qwen3.7 Max (Free)",
+          "limit": {
+            "context": 1000000,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true,
+            "reasoning": {
+              "supported": true,
+              "toggle": true
+            }
+          },
+          "variants": [
+            {
+              "id": "on",
+              "body": {
+                "reasoning_effort": "on"
+              }
+            }
+          ]
+        },
+        "qwen/qwen3.7-plus:free": {
+          "name": "Qwen3.7 Plus (Free)",
+          "limit": {
+            "context": 1000000,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true,
+            "reasoning": {
+              "supported": true,
+              "toggle": true
+            }
+          },
+          "variants": [
+            {
+              "id": "on",
+              "body": {
+                "reasoning_effort": "on"
+              }
+            }
+          ]
+        },
+        "qwen/qwen3.8-max-preview:free": {
+          "name": "Qwen3.8 Max Preview (Free)",
+          "limit": {
+            "context": 1000000,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true,
+            "reasoning": {
+              "supported": true,
+              "toggle": true
+            }
+          },
+          "variants": [
+            {
+              "id": "on",
+              "body": {
+                "reasoning_effort": "on"
+              }
+            }
+          ]
+        },
+        "qwen/qwen3.8-max:free": {
+          "name": "Qwen3.8 Max (Free)",
+          "limit": {
+            "context": 1000000,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true,
+            "reasoning": {
+              "supported": true,
+              "toggle": true
+            }
+          },
+          "variants": [
+            {
+              "id": "on",
+              "body": {
+                "reasoning_effort": "on"
+              }
+            }
+          ]
+        },
+        "qwen/qwen3.8-omni-flash:free": {
+          "name": "Qwen3.8 Omni Flash (Free)",
+          "limit": {
+            "context": 1000000,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true,
+            "reasoning": {
+              "supported": true,
+              "toggle": true
+            }
+          },
+          "variants": [
+            {
+              "id": "on",
+              "body": {
+                "reasoning_effort": "on"
+              }
+            }
+          ]
+        },
+        "recursive/flint-v1.1:free": {
+          "name": "Flint 1.1 (Free)",
+          "limit": {
+            "context": 262144,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true,
+            "reasoning": {
+              "supported": true
+            }
+          }
+        },
+        "reflection/beam-contributor:free": {
+          "name": "Beam 1.0 Contributor (Free)",
+          "limit": {
+            "context": 1048576,
+            "output": 131072
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true,
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "high"
+              ]
+            }
+          }
+        },
+        "sensenova/sensenova-6.8-flash-lite": {
+          "name": "SenseNova 6.8 Flash-Lite",
+          "limit": {
+            "context": 262144,
+            "output": 65536
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true,
+            "reasoning": {
+              "supported": true,
+              "toggle": true,
+              "effort": [
+                "low",
+                "medium",
+                "high"
+              ]
+            }
+          }
+        },
+        "stealth/glyph-cluster:free": {
+          "name": "Glyph Cluster (Free)",
+          "limit": {
+            "context": 256000,
+            "output": 131072
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true,
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          }
+        },
+        "stealth/iceman:free": {
+          "name": "Iceman Contributor (Free)",
+          "limit": {
+            "context": 262144,
+            "output": 131072
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true,
+            "reasoning": {
+              "supported": true
+            }
+          }
+        }
+      }
+    }
+  },
+  "agents": {
+    "build": {
+      "options": {
+        "store": false
+      }
+    },
+    "plan": {
+      "options": {
+        "store": false
+      }
+    }
+  },
+  "model": "auto/auto"
+}

@@ -1,0 +1,101 @@
+{
+  "name": "Auto",
+  "env": [
+    "LITELLM_MASTER_KEY"
+  ],
+  "package": "@opencode/ai/providers/openai-compatible",
+  "settings": {
+    "baseURL": "http://127.0.0.1:4000/v1",
+    "apiKey": "{env:LITELLM_MASTER_KEY}"
+  },
+  "models": {
+    "auto": {
+      "name": "auto",
+      "limit": {
+        "context": 1048576,
+        "output": 384000
+      },
+      "capabilities": {
+        "tools": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "output": [
+          "text"
+        ],
+        "temperature": true
+      },
+      "cost": {
+        "input": 0,
+        "output": 0
+      }
+    },
+    "smart": {
+      "name": "auto smart",
+      "limit": {
+        "context": 1048576,
+        "output": 384000
+      },
+      "capabilities": {
+        "tools": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "output": [
+          "text"
+        ],
+        "temperature": true
+      },
+      "cost": {
+        "input": 0,
+        "output": 0
+      }
+    },
+    "fast": {
+      "name": "auto fast",
+      "limit": {
+        "context": 1048576,
+        "output": 98304
+      },
+      "capabilities": {
+        "tools": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "output": [
+          "text"
+        ],
+        "temperature": true
+      },
+      "cost": {
+        "input": 0,
+        "output": 0
+      }
+    },
+    "vision": {
+      "name": "auto vision",
+      "limit": {
+        "context": 1048576,
+        "output": 384000
+      },
+      "capabilities": {
+        "tools": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "output": [
+          "text"
+        ],
+        "temperature": true
+      },
+      "cost": {
+        "input": 0,
+        "output": 0
+      }
+    }
+  }
+}

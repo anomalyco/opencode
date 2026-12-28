@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "revision": 1,
+  "updatedAt": "2026-12-27T22:45:57.035Z",
+  "entries": [
+    {
+      "id": "mem_my6ft2gb_f12c7a",
+      "scope": "project",
+      "type": "lesson",
+      "content": "Task: \"Create a file hello.txt with the text 'hi' in the current directory, then reply with one short sentence summarizing what you did.\"\nOutcome: Created `hello.txt` in the current directory containing the text \"hi\".",
+      "summary": "\"Create a file hello.txt with the text 'hi' in the current directory, then reply with one short sentence summa",
+      "tags": [
+        "auto-capture",
+        "write"
+      ],
+      "createdAt": "2026-12-27T22:45:57.035Z",
+      "updatedAt": "2026-12-27T22:45:57.035Z",
+      "version": 1,
+      "source": {
+        "kind": "session",
+        "sessionId": "ses_d46527034ffenHvXBQgQcTePRG",
+        "note": "Auto-captured from a completed task (fallback)"
+      },
+      "history": []
+    }
+  ]
+}

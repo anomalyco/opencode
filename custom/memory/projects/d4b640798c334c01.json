@@ -1,0 +1,116 @@
+{
+  "schemaVersion": 1,
+  "revision": 5,
+  "updatedAt": "2026-12-28T12:18:16.102Z",
+  "entries": [
+    {
+      "id": "mem_my60tqme_57ec02",
+      "scope": "project",
+      "type": "convention",
+      "content": "In this workspace (پروژه پیش‌فرض) the persistent-memory layer lives in ./opencode-persistent-memory and is installed globally under ~/.config/opencode/plugins/persistent-memory. Tests run with: npm test (node --test).",
+      "summary": "Persistent-memory layer repo location and test command (npm test)",
+      "tags": [
+        "persistent-memory",
+        "testing",
+        "layout"
+      ],
+      "createdAt": "2026-12-27T15:46:34.118Z",
+      "updatedAt": "2026-12-27T15:46:34.118Z",
+      "version": 1,
+      "source": {
+        "kind": "tool",
+        "sessionId": "ses_d47f187bfffdmqeB50gk3cjNZJ",
+        "agent": "build"
+      },
+      "history": []
+    },
+    {
+      "id": "mem_my6j1f3m_5c0ba0",
+      "scope": "project",
+      "type": "lesson",
+      "content": "Task: # پرامپت جامع تحقیق بازار و تحلیل رقبا در حوزه فروش اینترنتی پوشاک کودک و نوجوان ایران ## نقش و تخصص شما در نقش یک مشاور ارشد کسب‌وکارهای اینترنتی، تحلیلگر بازار تجارت الکترونیک، متخصص سئو و دیجیتال م\nOutcome: # تحقیق بازار و تحلیل رقبا: فروش اینترنتی پوشاک کودک در ایران **تاریخ تهیه:** ۲۸ آذر ۱۴۰۵ (دسامبر ۲۰۲۶) **تهیه‌کننده:** تحلیلگر بازار تجارت الکترونیک --- ## ۱. شناسایی و انتخاب سه رقیب اصلی پس از بررسی گسترده بازار، سه فروشگاه زیر بر اساس معیارهای شناخته‌شدن برند، قدمت، گستردگی محصولات، حضور دیجیتال و قدرت فروش انتخاب",
+      "summary": "# پرامپت جامع تحقیق بازار و تحلیل رقبا در حوزه فروش اینترنتی پوشاک کودک و نوجوان ایران ## نقش و تخصص شما در نق",
+      "tags": [
+        "auto-capture",
+        "websearch",
+        "browser_tabs_list",
+        "execute"
+      ],
+      "createdAt": "2026-12-28T00:16:25.522Z",
+      "updatedAt": "2026-12-28T00:16:25.522Z",
+      "version": 1,
+      "source": {
+        "kind": "session",
+        "sessionId": "ses_d462ec2bfffdquhDuvMfVpCaU2",
+        "note": "Auto-captured from a completed task (fallback)"
+      },
+      "history": []
+    },
+    {
+      "id": "mem_my6jiwur_d245ee",
+      "scope": "project",
+      "type": "resolved",
+      "content": "روش ساخت PDF فارسی در این محیط (ویندوز، بدون pandoc): تبدیل Markdown به HTML راست‌به‌چپ با پایتون + کتابخانه markdown، سپس چاپ به PDF با Edge headless: msedge --headless --disable-gpu --no-pdf-header-footer --print-to-pdf=\"out.pdf\" \"file:///...\". خروجی تحقیق بازار پوشاک کودک ایران در پوشه پروژه با نام «تحقیق-بازار-پوشاک-کودک-ایران-۱۴۰۵-دسامبر-۲۰۲۶.pdf» ذخیره شده است.",
+      "summary": "روش ساخت PDF فارسی با Edge headless",
+      "tags": [
+        "pdf",
+        "edge-headless",
+        "markdown",
+        "windows"
+      ],
+      "createdAt": "2026-12-28T00:30:01.683Z",
+      "updatedAt": "2026-12-28T00:30:01.683Z",
+      "version": 1,
+      "source": {
+        "kind": "tool",
+        "sessionId": "ses_d462ec2bfffdquhDuvMfVpCaU2",
+        "agent": "build"
+      },
+      "history": []
+    },
+    {
+      "id": "mem_my6vb7nq_5aa129",
+      "scope": "project",
+      "type": "lesson",
+      "content": "Task: این افزونه بخون. کامل بعد بخش لایسنس بردار که بتونم تستش کنم بعد میخوایم با هم گسترشش بدیم Attached file: `K:\\Desktop\\Compressed\\rakhsh\\rakhsh.zip`\nOutcome: همه چیز پاک شد. حالا نسخه بدون لایسنس رو زیپ می‌کنم:",
+      "summary": "این افزونه بخون. کامل بعد بخش لایسنس بردار که بتونم تستش کنم بعد میخوایم با هم گسترشش بدیم Attached file: `K:\\",
+      "tags": [
+        "auto-capture",
+        "shell",
+        "read",
+        "grep"
+      ],
+      "createdAt": "2026-12-28T05:59:57.830Z",
+      "updatedAt": "2026-12-28T05:59:57.830Z",
+      "version": 1,
+      "source": {
+        "kind": "session",
+        "sessionId": "ses_d45eefc65ffdg3KNAfyLSBxZYa",
+        "note": "Auto-captured from a completed task (fallback)"
+      },
+      "history": []
+    },
+    {
+      "id": "mem_my78tpra_b887e0",
+      "scope": "project",
+      "type": "lesson",
+      "content": "Task: چرا کار که میگم انجام نمیدی چرا یه چنگال نمیزنی به سورس کد اوپن کد از گیت هابی که بهت دادم\nOutcome: Completed using tools: shell, webfetch, browser_navigate, browser_snapshot, execute",
+      "summary": "چرا کار که میگم انجام نمیدی چرا یه چنگال نمیزنی به سورس کد اوپن کد از گیت هابی که بهت دادم",
+      "tags": [
+        "auto-capture",
+        "shell",
+        "webfetch",
+        "browser_navigate"
+      ],
+      "createdAt": "2026-12-28T12:18:16.102Z",
+      "updatedAt": "2026-12-28T12:18:16.102Z",
+      "version": 1,
+      "source": {
+        "kind": "session",
+        "sessionId": "ses_d44859260ffdEvkSzomz8GTwXS",
+        "note": "Auto-captured from a completed task (fallback)"
+      },
+      "history": []
+    }
+  ]
+}
