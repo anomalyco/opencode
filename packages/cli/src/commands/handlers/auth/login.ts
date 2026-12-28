@@ -309,7 +309,7 @@ const connectedMessage = Effect.fn("cli.auth.login.connected")(function* (
     client.integration.get({ integrationID: integration.id, location }, { signal }),
   ).pipe(
     Effect.map((response) => response.data),
-    Effect.catch(() => Effect.succeed(undefined)),
+    Effect.orElseSucceed(() => undefined),
   )
   const credential = updated?.connections.find((connection) => connection.type === "credential")
   if (!credential?.label || credential.label === "default") return `Connected to ${integration.name}`

@@ -32,7 +32,7 @@ export const openUrl = Effect.fn("cli.prompt.open-url")(function* (url: string) 
         })
       }).pipe(Effect.raceFirst(Effect.sleep("500 millis").pipe(Effect.as(true))))
     }),
-    Effect.catch(() => Effect.succeed(false)),
+    Effect.orElseSucceed(() => false),
   )
 })
 
