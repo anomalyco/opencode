@@ -448,7 +448,7 @@ impl AzureBuilder {
 
         #[cfg(feature = "catalog")]
         {
-            pb = pb.catalog(crate::catalog::azure().clone());
+            pb = pb.catalog(crate::catalog::azure());
         }
 
         pb.build().map(|inner| Azure {

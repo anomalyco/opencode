@@ -24,7 +24,7 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
     }
     #[cfg(feature = "catalog")]
     {
-        pb = pb.catalog(crate::catalog::fireworks().clone());
+        pb = pb.catalog(crate::catalog::fireworks());
     }
     pb.build_builtin()
 });

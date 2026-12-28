@@ -97,7 +97,7 @@ impl Google {
         #[cfg(feature = "transcription")]
         let builder = builder.api(crate::protocols::google_transcription::api());
         #[cfg(feature = "catalog")]
-        let builder = builder.catalog(crate::catalog::google().clone());
+        let builder = builder.catalog(crate::catalog::google());
         Self::from_provider(builder.build_builtin())
     }
 }

@@ -442,7 +442,7 @@ impl AmazonBedrockBuilder {
 
         #[cfg(feature = "catalog")]
         {
-            pb = pb.catalog(crate::catalog::amazon_bedrock().clone());
+            pb = pb.catalog(crate::catalog::amazon_bedrock());
         }
         pb.build_builtin()
     }

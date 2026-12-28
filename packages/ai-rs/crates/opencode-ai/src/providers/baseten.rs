@@ -45,7 +45,7 @@ impl Baseten {
             .api(openai_chat::api())
             .api(system_one::baseten_api());
         #[cfg(feature = "catalog")]
-        let pb = pb.catalog(crate::catalog::baseten().clone());
+        let pb = pb.catalog(crate::catalog::baseten());
         Self::from_provider(pb.build_builtin())
     }
 }

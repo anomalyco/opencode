@@ -215,7 +215,7 @@ impl OpenAiBuilder {
         }
         #[cfg(feature = "catalog")]
         {
-            pb = pb.catalog(crate::catalog::openai().clone());
+            pb = pb.catalog(crate::catalog::openai());
         }
 
         if let Some(org) = self.organization {

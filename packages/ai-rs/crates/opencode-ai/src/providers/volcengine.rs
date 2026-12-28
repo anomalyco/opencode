@@ -22,7 +22,7 @@ impl Volcengine {
             .auth(AuthSource::bearer_env(["ARK_API_KEY"]))
             .api(crate::protocols::seedance_video::api());
         #[cfg(feature = "catalog")]
-        let pb = pb.catalog(crate::catalog::volcengine().clone());
+        let pb = pb.catalog(crate::catalog::volcengine());
         Self::from_provider(pb.build_builtin())
     }
 }

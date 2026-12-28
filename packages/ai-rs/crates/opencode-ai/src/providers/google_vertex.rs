@@ -796,7 +796,7 @@ impl GoogleVertexBuilder {
 
         #[cfg(feature = "catalog")]
         {
-            builder = builder.catalog(crate::catalog::google_vertex().clone());
+            builder = builder.catalog(crate::catalog::google_vertex());
         }
         builder.build_builtin()
     }

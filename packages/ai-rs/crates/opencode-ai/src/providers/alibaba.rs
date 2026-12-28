@@ -179,7 +179,7 @@ fn build_alibaba_provider(urls: AlibabaUrls) -> Provider {
         o.base_url = Some(urls.compatible);
     }));
     #[cfg(feature = "catalog")]
-    let pb = pb.catalog(crate::catalog::alibaba().clone());
+    let pb = pb.catalog(crate::catalog::alibaba());
     pb.build_builtin()
 }
 

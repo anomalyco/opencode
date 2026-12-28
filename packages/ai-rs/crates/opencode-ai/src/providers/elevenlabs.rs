@@ -26,7 +26,7 @@ impl ElevenLabs {
             .api(elevenlabs_speech::api())
             .api(elevenlabs_transcription::api());
         #[cfg(feature = "catalog")]
-        let pb = pb.catalog(crate::catalog::elevenlabs().clone());
+        let pb = pb.catalog(crate::catalog::elevenlabs());
         Self::from_provider(pb.build_builtin())
     }
 }

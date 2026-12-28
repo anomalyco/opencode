@@ -26,7 +26,7 @@ impl TypeSafeAi {
                     .insert("typesafe-danger-zone-images".into(), "true".into());
             }));
         #[cfg(feature = "catalog")]
-        let pb = pb.catalog(crate::catalog::typesafe_ai().clone());
+        let pb = pb.catalog(crate::catalog::typesafe_ai());
         Self::from_provider(pb.build_builtin())
     }
 }

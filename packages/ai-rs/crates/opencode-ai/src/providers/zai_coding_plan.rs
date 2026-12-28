@@ -62,7 +62,7 @@ impl ZaiCodingPlan {
                 o.base_url = Some(DEFAULT_RESPONSES_BASE_URL.to_owned());
             }));
         #[cfg(feature = "catalog")]
-        let pb = pb.catalog(crate::catalog::zai_coding_plan().clone());
+        let pb = pb.catalog(crate::catalog::zai_coding_plan());
         Self::from_provider(pb.build_builtin())
     }
 }

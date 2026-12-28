@@ -135,7 +135,7 @@ impl VeniceBuilder {
 
         #[cfg(feature = "catalog")]
         {
-            pb = pb.catalog(crate::catalog::venice().clone());
+            pb = pb.catalog(crate::catalog::venice());
         }
         Venice::from_provider(pb.build_builtin())
     }

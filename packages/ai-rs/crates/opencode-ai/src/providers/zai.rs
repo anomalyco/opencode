@@ -43,7 +43,7 @@ impl Zai {
         }
         #[cfg(feature = "catalog")]
         {
-            pb = pb.catalog(crate::catalog::zai().clone());
+            pb = pb.catalog(crate::catalog::zai());
         }
         Self::from_provider(pb.build_builtin())
     }

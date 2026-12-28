@@ -15,7 +15,7 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         .auth(AuthSource::bearer_env(["MISTRAL_API_KEY"]))
         .api(mistral_chat::api());
     #[cfg(feature = "catalog")]
-    let pb = pb.catalog(crate::catalog::mistral().clone());
+    let pb = pb.catalog(crate::catalog::mistral());
     pb.build_builtin()
 });
 

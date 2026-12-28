@@ -580,7 +580,7 @@ pub struct Provider {
     capabilities: Capabilities,
     compatibility: Compatibility,
     native_defaults: NativeOptions,
-    bundled_catalog: Option<Catalog>,
+    bundled_catalog: Option<&'static Catalog>,
 }
 
 impl fmt::Debug for Provider {
@@ -641,7 +641,6 @@ impl Provider {
     /// All model IDs bundled in this provider's models.dev catalog (empty if none).
     pub fn models(&self) -> Vec<&str> {
         self.bundled_catalog
-            .as_ref()
             .map(Catalog::model_ids)
             .unwrap_or_default()
     }
@@ -764,7 +763,7 @@ impl Provider {
     }
 
     fn default_definition_for_kind(&self, kind: ApiKind, id: &ModelId) -> ModelDefinition {
-        let Some(cat) = self.bundled_catalog.as_ref() else {
+        let Some(cat) = self.bundled_catalog else {
             return ModelDefinition::default();
         };
         let Some(list) = self.apis.get(&kind) else {
@@ -1173,7 +1172,7 @@ pub struct ProviderBuilder {
     capabilities: Capabilities,
     compatibility: Compatibility,
     native_defaults: NativeOptions,
-    bundled_catalog: Option<Catalog>,
+    bundled_catalog: Option<&'static Catalog>,
 }
 
 impl ProviderBuilder {
@@ -1210,7 +1209,7 @@ impl ProviderBuilder {
     }
 
     #[cfg(feature = "catalog")]
-    pub(crate) fn catalog(mut self, catalog: Catalog) -> Self {
+    pub(crate) fn catalog(mut self, catalog: &'static Catalog) -> Self {
         self.bundled_catalog = Some(catalog);
         self
     }

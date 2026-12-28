@@ -188,7 +188,7 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         .auth(AuthSource::bearer_env(["GROQ_API_KEY"]))
         .api(api);
     #[cfg(feature = "catalog")]
-    let pb = pb.catalog(crate::catalog::groq().clone());
+    let pb = pb.catalog(crate::catalog::groq());
     pb.build_builtin()
 });
 

@@ -86,7 +86,7 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
     }
     #[cfg(feature = "catalog")]
     {
-        pb = pb.catalog(crate::catalog::digitalocean().clone());
+        pb = pb.catalog(crate::catalog::digitalocean());
     }
     pb.build_builtin()
 });

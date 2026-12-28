@@ -22,7 +22,7 @@ impl BytePlus {
             .auth(AuthSource::bearer_env(["BYTEPLUS_API_KEY"]))
             .api(crate::protocols::seedance_video::api());
         #[cfg(feature = "catalog")]
-        let pb = pb.catalog(crate::catalog::byteplus().clone());
+        let pb = pb.catalog(crate::catalog::byteplus());
         Self::from_provider(pb.build_builtin())
     }
 }

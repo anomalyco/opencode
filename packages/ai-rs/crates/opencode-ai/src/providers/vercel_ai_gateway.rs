@@ -303,7 +303,7 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
     }
     #[cfg(feature = "catalog")]
     {
-        pb = pb.catalog(crate::catalog::vercel_ai_gateway().clone());
+        pb = pb.catalog(crate::catalog::vercel_ai_gateway());
     }
     pb.build_builtin()
 });

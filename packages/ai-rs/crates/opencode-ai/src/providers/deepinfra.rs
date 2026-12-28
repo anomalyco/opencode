@@ -45,7 +45,7 @@ static PROVIDER: std::sync::LazyLock<Provider> = std::sync::LazyLock::new(|| {
     }
     #[cfg(feature = "catalog")]
     {
-        pb = pb.catalog(crate::catalog::deepinfra().clone());
+        pb = pb.catalog(crate::catalog::deepinfra());
     }
     pb.build_builtin()
 });

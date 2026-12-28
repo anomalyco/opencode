@@ -217,7 +217,7 @@ fn build_workers_ai_provider(config: CloudflareWorkersAiConfig) -> Provider {
     }
     #[cfg(feature = "catalog")]
     {
-        builder = builder.catalog(crate::catalog::cloudflare_workers_ai().clone());
+        builder = builder.catalog(crate::catalog::cloudflare_workers_ai());
     }
     builder.build_builtin()
 }

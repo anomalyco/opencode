@@ -89,18 +89,18 @@ impl Catalog {
 #[cfg(feature = "catalog")]
 mod bundled {
     macro_rules! define_catalogs {
-        ($( $fn:ident => ($feature:literal, $file:literal $(, $extra:meta)?) ),* $(,)?) => {
+        ($( $fn:ident => $name:literal $(| $extra:meta)? ),* $(,)?) => {
             $(
-                #[cfg(any(feature = $feature $(, $extra)?))]
+                #[cfg(any(feature = $name $(, $extra)?))]
                 pub(crate) fn $fn() -> &'static super::Catalog {
                     static CATALOG: std::sync::LazyLock<super::Catalog> =
                         std::sync::LazyLock::new(|| {
                             super::Catalog::from_json_str(include_str!(concat!(
                                 "../catalog/",
-                                $file,
+                                $name,
                                 ".json"
                             )))
-                            .expect(concat!("bundled ", $file, ".json catalog is valid"))
+                            .expect(concat!("bundled ", $name, ".json catalog is valid"))
                         });
                     &CATALOG
                 }
@@ -109,39 +109,39 @@ mod bundled {
     }
 
     define_catalogs! {
-        alibaba => ("alibaba", "alibaba"),
-        amazon_bedrock => ("amazon-bedrock", "amazon-bedrock"),
-        anthropic => ("anthropic", "anthropic", test),
-        azure => ("azure", "azure"),
-        baseten => ("baseten", "baseten"),
-        byteplus => ("byteplus", "byteplus"),
-        cerebras => ("cerebras", "cerebras"),
-        cloudflare_ai_gateway => ("cloudflare-ai-gateway", "cloudflare-ai-gateway"),
-        cloudflare_workers_ai => ("cloudflare-workers-ai", "cloudflare-workers-ai"),
-        cohere => ("cohere", "cohere"),
-        deepinfra => ("deepinfra", "deepinfra"),
-        deepseek => ("deepseek", "deepseek"),
-        digitalocean => ("digitalocean", "digitalocean"),
-        elevenlabs => ("elevenlabs", "elevenlabs"),
-        fireworks => ("fireworks", "fireworks"),
-        google => ("google", "google"),
-        google_vertex => ("google-vertex", "google-vertex"),
-        groq => ("groq", "groq"),
-        meta => ("meta", "meta"),
-        minimax => ("minimax", "minimax"),
-        mistral => ("mistral", "mistral"),
-        moonshot => ("moonshot", "moonshot"),
-        openai => ("openai", "openai"),
-        opencode => ("opencode", "opencode"),
-        openrouter => ("openrouter", "openrouter"),
-        togetherai => ("togetherai", "togetherai"),
-        typesafe_ai => ("typesafe-ai", "typesafe-ai"),
-        venice => ("venice", "venice"),
-        vercel_ai_gateway => ("vercel-ai-gateway", "vercel-ai-gateway"),
-        volcengine => ("volcengine", "volcengine"),
-        xai => ("xai", "xai"),
-        zai => ("zai", "zai"),
-        zai_coding_plan => ("zai-coding-plan", "zai-coding-plan"),
+        alibaba => "alibaba",
+        amazon_bedrock => "amazon-bedrock",
+        anthropic => "anthropic" | test,
+        azure => "azure",
+        baseten => "baseten",
+        byteplus => "byteplus",
+        cerebras => "cerebras",
+        cloudflare_ai_gateway => "cloudflare-ai-gateway",
+        cloudflare_workers_ai => "cloudflare-workers-ai",
+        cohere => "cohere",
+        deepinfra => "deepinfra",
+        deepseek => "deepseek",
+        digitalocean => "digitalocean",
+        elevenlabs => "elevenlabs",
+        fireworks => "fireworks",
+        google => "google",
+        google_vertex => "google-vertex",
+        groq => "groq",
+        meta => "meta",
+        minimax => "minimax",
+        mistral => "mistral",
+        moonshot => "moonshot",
+        openai => "openai",
+        opencode => "opencode",
+        openrouter => "openrouter",
+        togetherai => "togetherai",
+        typesafe_ai => "typesafe-ai",
+        venice => "venice",
+        vercel_ai_gateway => "vercel-ai-gateway",
+        volcengine => "volcengine",
+        xai => "xai",
+        zai => "zai",
+        zai_coding_plan => "zai-coding-plan",
     }
 }
 

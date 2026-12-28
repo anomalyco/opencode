@@ -473,7 +473,7 @@ fn build_gateway_provider(config: CloudflareAiGatewayConfig, gateway: &str) -> P
 
     #[cfg(feature = "catalog")]
     {
-        builder = builder.catalog(crate::catalog::cloudflare_ai_gateway().clone());
+        builder = builder.catalog(crate::catalog::cloudflare_ai_gateway());
     }
     let built = builder.build_builtin();
 

@@ -210,7 +210,7 @@ impl Meta {
         }
         #[cfg(feature = "catalog")]
         {
-            pb = pb.catalog(crate::catalog::meta().clone());
+            pb = pb.catalog(crate::catalog::meta());
         }
         Self::from_provider(pb.build_builtin())
     }

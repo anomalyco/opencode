@@ -242,7 +242,7 @@ impl OpenCode {
         }
         #[cfg(feature = "catalog")]
         {
-            builder = builder.catalog(crate::catalog::opencode().clone());
+            builder = builder.catalog(crate::catalog::opencode());
         }
         Self::from_provider(builder.build_builtin())
     }

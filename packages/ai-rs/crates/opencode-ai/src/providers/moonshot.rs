@@ -173,7 +173,7 @@ impl Moonshot {
                 };
             }));
         #[cfg(feature = "catalog")]
-        let pb = pb.catalog(crate::catalog::moonshot().clone());
+        let pb = pb.catalog(crate::catalog::moonshot());
         Self::from_provider(pb.build_builtin())
     }
 }

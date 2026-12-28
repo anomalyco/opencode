@@ -19,7 +19,7 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
             };
         }));
     #[cfg(feature = "catalog")]
-    let pb = pb.catalog(crate::catalog::deepseek().clone());
+    let pb = pb.catalog(crate::catalog::deepseek());
     pb.build_builtin()
 });
 
