@@ -19,7 +19,8 @@ use crate::classify::{
 use crate::client::{RunOptions, apply_request_auth};
 use crate::error::{AiError, AiErrorReason, HttpContext, ProviderProblem, Result};
 use crate::protocols::gemini::{
-    SKIP_THOUGHT_SIGNATURE_VALIDATOR, SafetySetting, decode_safety_settings,
+    GoogleNativeTool, SKIP_THOUGHT_SIGNATURE_VALIDATOR, SafetySetting, decode_google_native_tool,
+    decode_safety_settings,
 };
 use crate::protocols::prepare::fold_tools;
 use crate::protocols::shared::{
@@ -29,8 +30,8 @@ use crate::protocols::shared::{
 };
 use crate::schema::events::{
     EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
-    ReasoningStartEvent, StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent,
-    ToolInputDeltaEvent, ToolInputEndEvent, ToolInputStartEvent, Usage,
+    ReasoningStartEvent, StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent, ToolCallEvent,
+    ToolInputDeltaEvent, ToolInputEndEvent, ToolInputStartEvent, ToolResultEvent, Usage,
 };
 use crate::schema::finish::{FinishDetails, FinishReason};
 use crate::schema::media::{MediaAsset, MediaSource};
@@ -519,7 +520,10 @@ pub(crate) fn execute_interactions_stream(
                         }
                     }
                     WireEvent::StepStart { index, step } => {
-                        if step.step_type == "function_call" {
+                        if step.step_type == "function_call"
+                            || hosted_call_name(&step.step_type).is_some()
+                            || hosted_result_name(&step.step_type).is_some()
+                        {
                             hop.pending_tools.insert(*index);
                         }
                         if hop.pending_tools.contains(index)
@@ -748,6 +752,28 @@ fn interaction_signature<'a>(metadata: Option<&'a NativeMetadata>, key: &str) ->
         .and_then(Value::as_str)
 }
 
+fn hosted_call_name(step_type: &str) -> Option<&'static str> {
+    match step_type {
+        "google_search_call" => Some("google_search"),
+        "url_context_call" => Some("url_context"),
+        "code_execution_call" => Some("code_execution"),
+        _ => None,
+    }
+}
+
+fn hosted_result_name(step_type: &str) -> Option<&'static str> {
+    match step_type {
+        "google_search_result" => Some("google_search"),
+        "url_context_result" => Some("url_context"),
+        "code_execution_result" => Some("code_execution"),
+        _ => None,
+    }
+}
+
+fn is_hosted_tool_name(name: &str) -> bool {
+    matches!(name, "google_search" | "url_context" | "code_execution")
+}
+
 fn lower_tool(tool: &ToolDefinition) -> Value {
     json!({
         "type": "function",
@@ -755,6 +781,22 @@ fn lower_tool(tool: &ToolDefinition) -> Value {
         "description": tool.description,
         "parameters": tool.input_schema,
     })
+}
+
+fn lower_request_tool(tool: &ToolDefinition) -> Result<Value> {
+    let Some(native) = &tool.native else {
+        return Ok(lower_tool(tool));
+    };
+    match decode_google_native_tool("Google Interactions", tool, native)? {
+        GoogleNativeTool::GoogleSearch { search_types: None } => {
+            Ok(json!({ "type": "google_search" }))
+        }
+        GoogleNativeTool::GoogleSearch {
+            search_types: Some(types),
+        } => Ok(json!({ "type": "google_search", "search_types": types })),
+        GoogleNativeTool::UrlContext => Ok(json!({ "type": "url_context" })),
+        GoogleNativeTool::CodeExecution => Ok(json!({ "type": "code_execution" })),
+    }
 }
 
 fn lower_tool_result(part: &ToolResultPart) -> Result<Value> {
@@ -954,6 +996,36 @@ fn lower_messages(request: &Request) -> Result<Vec<Value>> {
                             }
                             steps.push(Value::Object(obj));
                         }
+                        AssistantContentPart::ToolCall(call)
+                            if call.provider_executed == Some(true) =>
+                        {
+                            if !is_hosted_tool_name(&call.name) {
+                                return Err(AiError::invalid_request(format!(
+                                    "Google Interactions does not support replaying provider-executed tool call \"{}\"",
+                                    call.name
+                                )));
+                            }
+                            let sig = interaction_signature(call.native.as_ref(), key);
+                            let mut obj = Map::new();
+                            obj.insert("type".into(), Value::String(format!("{}_call", call.name)));
+                            obj.insert("id".into(), Value::String(call.id.clone()));
+                            obj.insert("arguments".into(), call.input.clone());
+                            if call.name == "google_search"
+                                && let Some(st) = call
+                                    .native
+                                    .as_ref()
+                                    .and_then(|m| m.get(key))
+                                    .and_then(|m| m.get("searchType"))
+                                    .and_then(Value::as_str)
+                            {
+                                obj.insert("search_type".into(), Value::String(st.to_owned()));
+                            }
+                            if let Some(s) = sig {
+                                obj.insert("signature".into(), Value::String(s.to_owned()));
+                                has_signed_step = true;
+                            }
+                            steps.push(Value::Object(obj));
+                        }
                         AssistantContentPart::ToolCall(call) => {
                             let sig = interaction_signature(call.native.as_ref(), key);
                             let mut obj = Map::new();
@@ -969,6 +1041,49 @@ fn lower_messages(request: &Request) -> Result<Vec<Value>> {
                                     "signature".into(),
                                     Value::String(SKIP_THOUGHT_SIGNATURE_VALIDATOR.into()),
                                 );
+                            }
+                            steps.push(Value::Object(obj));
+                        }
+                        AssistantContentPart::ToolResult(res)
+                            if res.provider_executed == Some(true) =>
+                        {
+                            if !is_hosted_tool_name(&res.name) {
+                                return Err(AiError::invalid_request(format!(
+                                    "Google Interactions does not support replaying provider-executed tool result \"{}\"",
+                                    res.name
+                                )));
+                            }
+                            let sig = interaction_signature(res.native.as_ref(), key);
+                            let saved = res
+                                .native
+                                .as_ref()
+                                .and_then(|m| m.get(key))
+                                .and_then(|m| m.get("result"))
+                                .cloned();
+                            let result = match saved {
+                                Some(v) => v,
+                                None => match &res.result {
+                                    ToolResultValue::Json { value } => value.clone(),
+                                    ToolResultValue::Text { value }
+                                    | ToolResultValue::Error { value } => {
+                                        Value::String(value.clone())
+                                    }
+                                    ToolResultValue::Content { .. } => lower_tool_result(res)?,
+                                },
+                            };
+                            let mut obj = Map::new();
+                            obj.insert(
+                                "type".into(),
+                                Value::String(format!("{}_result", res.name)),
+                            );
+                            obj.insert("call_id".into(), Value::String(res.id.clone()));
+                            obj.insert("result".into(), result);
+                            if matches!(res.result, ToolResultValue::Error { .. }) {
+                                obj.insert("is_error".into(), Value::Bool(true));
+                            }
+                            if let Some(s) = sig {
+                                obj.insert("signature".into(), Value::String(s.to_owned()));
+                                has_signed_step = true;
                             }
                             steps.push(Value::Object(obj));
                         }
@@ -1021,11 +1136,10 @@ fn append_turn_content(steps: &mut Vec<Value>, start: usize, step_type: &str, co
 
 pub(crate) fn encode_interactions_body(request: &Request) -> Result<Map<String, Value>> {
     let definitions = flatten_tools(&request.tools);
-    if definitions.iter().any(|t| t.native.is_some()) {
-        return Err(AiError::invalid_request(
-            "Google Interactions hosted tools are not supported",
-        ));
-    }
+    let lowered_tools: Vec<Value> = definitions
+        .iter()
+        .map(lower_request_tool)
+        .collect::<Result<_>>()?;
     if request.top_k.is_some()
         || request.frequency_penalty.is_some()
         || request.presence_penalty.is_some()
@@ -1137,11 +1251,8 @@ pub(crate) fn encode_interactions_body(request: &Request) -> Result<Map<String, 
             .collect();
         body.insert("safety_settings".into(), Value::Array(mapped));
     }
-    if !definitions.is_empty() {
-        body.insert(
-            "tools".into(),
-            Value::Array(definitions.iter().map(lower_tool).collect()),
-        );
+    if !lowered_tools.is_empty() {
+        body.insert("tools".into(), Value::Array(lowered_tools));
     }
     body.insert("generation_config".into(), Value::Object(generation_config));
     Ok(body)
@@ -1159,12 +1270,22 @@ struct RawInteractionsUsage {
     total_thought_tokens: Option<u64>,
     total_tokens: Option<u64>,
     raw_prompt_token: Option<u64>,
+    web_searches: Option<u64>,
     raw: Map<String, Value>,
 }
 
 fn decode_usage(value: &Value) -> Option<RawInteractionsUsage> {
     let obj = value.as_object()?;
     let opt = |k: &str| obj.get(k).and_then(Value::as_u64);
+    let web_searches = obj
+        .get("grounding_tool_count")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter()
+                .find(|item| item.get("type").and_then(Value::as_str) == Some("google_search"))
+        })
+        .and_then(|item| item.get("count"))
+        .and_then(Value::as_u64);
     Some(RawInteractionsUsage {
         total_input_tokens: opt("total_input_tokens"),
         total_cached_tokens: opt("total_cached_tokens"),
@@ -1172,6 +1293,7 @@ fn decode_usage(value: &Value) -> Option<RawInteractionsUsage> {
         total_thought_tokens: opt("total_thought_tokens"),
         total_tokens: opt("total_tokens"),
         raw_prompt_token: opt("raw_prompt_token"),
+        web_searches,
         raw: obj.clone(),
     })
 }
@@ -1252,7 +1374,7 @@ fn map_usage(
         cache_write_input_tokens: None,
         reasoning_tokens: reasoning,
         total_tokens: total,
-        web_searches: None,
+        web_searches: sum(|h| h.web_searches),
         cost: None,
         native: Some(native),
         ..Usage::default()
@@ -1263,8 +1385,12 @@ fn map_usage(
 struct OutputStep {
     step_type: String,
     id: Option<String>,
+    call_id: Option<String>,
     name: Option<String>,
+    search_type: Option<String>,
     arguments: Option<Map<String, Value>>,
+    result: Option<Value>,
+    is_error: Option<bool>,
     signature: Option<String>,
     summary: Vec<String>,
     content: Vec<(String, Option<String>)>,
@@ -1278,6 +1404,17 @@ enum WireDelta {
     ArgumentsDelta(String),
     ThoughtSignature(String),
     ThoughtSummary(String),
+    HostedCall {
+        delta_type: String,
+        arguments: Option<Map<String, Value>>,
+        signature: Option<String>,
+    },
+    HostedResult {
+        delta_type: String,
+        result: Option<Value>,
+        is_error: Option<bool>,
+        signature: Option<String>,
+    },
     Unknown(String),
 }
 
@@ -1446,7 +1583,17 @@ fn parse_output_step(value: &Value) -> std::result::Result<OutputStep, ()> {
         Some(Value::String(s)) => Some(s.clone()),
         _ => return Err(()),
     };
+    let call_id = match obj.get("call_id") {
+        None => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        _ => return Err(()),
+    };
     let name = match obj.get("name") {
+        None => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        _ => return Err(()),
+    };
+    let search_type = match obj.get("search_type") {
         None => None,
         Some(Value::String(s)) => Some(s.clone()),
         _ => return Err(()),
@@ -1454,6 +1601,12 @@ fn parse_output_step(value: &Value) -> std::result::Result<OutputStep, ()> {
     let arguments = match obj.get("arguments") {
         None => None,
         Some(Value::Object(m)) => Some(m.clone()),
+        _ => return Err(()),
+    };
+    let result = obj.get("result").cloned();
+    let is_error = match obj.get("is_error") {
+        None => None,
+        Some(Value::Bool(b)) => Some(*b),
         _ => return Err(()),
     };
     let signature = match obj.get("signature") {
@@ -1490,8 +1643,12 @@ fn parse_output_step(value: &Value) -> std::result::Result<OutputStep, ()> {
     Ok(OutputStep {
         step_type,
         id,
+        call_id,
         name,
+        search_type,
         arguments,
+        result,
+        is_error,
         signature,
         summary,
         content,
@@ -1523,6 +1680,42 @@ fn parse_delta(value: &Value) -> std::result::Result<WireDelta, ()> {
             }
             let text = c.get("text").and_then(Value::as_str).ok_or(())?;
             Ok(WireDelta::ThoughtSummary(text.to_owned()))
+        }
+        "google_search_call" | "url_context_call" | "code_execution_call" => {
+            let arguments = match obj.get("arguments") {
+                None => None,
+                Some(Value::Object(m)) => Some(m.clone()),
+                _ => return Err(()),
+            };
+            let signature = match obj.get("signature") {
+                None => None,
+                Some(Value::String(s)) => Some(s.clone()),
+                _ => return Err(()),
+            };
+            Ok(WireDelta::HostedCall {
+                delta_type: ty.to_owned(),
+                arguments,
+                signature,
+            })
+        }
+        "google_search_result" | "url_context_result" | "code_execution_result" => {
+            let result = obj.get("result").cloned();
+            let is_error = match obj.get("is_error") {
+                None => None,
+                Some(Value::Bool(b)) => Some(*b),
+                _ => return Err(()),
+            };
+            let signature = match obj.get("signature") {
+                None => None,
+                Some(Value::String(s)) => Some(s.clone()),
+                _ => return Err(()),
+            };
+            Ok(WireDelta::HostedResult {
+                delta_type: ty.to_owned(),
+                result,
+                is_error,
+                signature,
+            })
         }
         other => Ok(WireDelta::Unknown(other.to_owned())),
     }
@@ -1797,6 +1990,24 @@ impl ParserState {
                             native: meta,
                         }));
                     }
+                    other if hosted_call_name(other).is_some() => {
+                        if step.id.as_deref().is_none_or(str::is_empty) {
+                            return Err(AiError::invalid_output(
+                                ADAPTER,
+                                format!("Interactions {other} lacks id"),
+                                Some(serde_json::to_string(&step.raw).unwrap_or_default()),
+                            ));
+                        }
+                    }
+                    other if hosted_result_name(other).is_some() => {
+                        if step.call_id.as_deref().is_none_or(str::is_empty) {
+                            return Err(AiError::invalid_output(
+                                ADAPTER,
+                                format!("Interactions {other} lacks call_id"),
+                                Some(serde_json::to_string(&step.raw).unwrap_or_default()),
+                            ));
+                        }
+                    }
                     other => {
                         return Err(AiError::invalid_output(
                             ADAPTER,
@@ -1875,6 +2086,53 @@ impl ParserState {
                             false,
                         ))
                     }
+                    (
+                        WireDelta::HostedCall {
+                            delta_type,
+                            arguments,
+                            signature,
+                        },
+                        st,
+                    ) if delta_type == st => {
+                        if let Some(args) = arguments {
+                            let target = step.arguments.get_or_insert_with(Map::new);
+                            for (k, v) in args {
+                                target.insert(k.clone(), v.clone());
+                            }
+                        }
+                        if let Some(sig) = signature {
+                            step.signature = Some(sig.clone());
+                        }
+                        Ok((Vec::new(), false))
+                    }
+                    (
+                        WireDelta::HostedResult {
+                            delta_type,
+                            result,
+                            is_error,
+                            signature,
+                        },
+                        st,
+                    ) if delta_type == st => {
+                        if let Some(next_res) = result {
+                            match (&mut step.result, next_res) {
+                                (Some(Value::String(cur)), Value::String(add)) => {
+                                    cur.push_str(add);
+                                }
+                                (Some(Value::Array(cur)), Value::Array(add)) => {
+                                    cur.extend(add.iter().cloned());
+                                }
+                                _ => step.result = Some(next_res.clone()),
+                            }
+                        }
+                        if let Some(err) = is_error {
+                            step.is_error = Some(*err);
+                        }
+                        if let Some(sig) = signature {
+                            step.signature = Some(sig.clone());
+                        }
+                        Ok((Vec::new(), false))
+                    }
                     (other, _) => {
                         let kind = match other {
                             WireDelta::Text(_) => "text",
@@ -1882,6 +2140,8 @@ impl ParserState {
                             WireDelta::ArgumentsDelta(_) => "arguments_delta",
                             WireDelta::ThoughtSignature(_) => "thought_signature",
                             WireDelta::ThoughtSummary(_) => "thought_summary",
+                            WireDelta::HostedCall { delta_type, .. }
+                            | WireDelta::HostedResult { delta_type, .. } => delta_type.as_str(),
                             WireDelta::Unknown(raw_ty) => raw_ty.as_str(),
                         };
                         Err(AiError::invalid_output(
@@ -1919,6 +2179,88 @@ impl ParserState {
                         })],
                         false,
                     )),
+                    other if hosted_call_name(other).is_some() => {
+                        let name = hosted_call_name(other).unwrap_or_default();
+                        let Some(call_id) = step.id.as_ref().filter(|s| !s.is_empty()) else {
+                            return Ok((Vec::new(), false));
+                        };
+                        let mut inner = Map::new();
+                        if let Some(sig) = step.signature.as_deref().filter(|s| !s.is_empty()) {
+                            inner.insert(
+                                "interactionSignature".into(),
+                                Value::String(sig.to_owned()),
+                            );
+                        }
+                        if let Some(st) = step.search_type.as_deref().filter(|s| !s.is_empty()) {
+                            inner.insert("searchType".into(), Value::String(st.to_owned()));
+                        }
+                        let native = (!inner.is_empty()).then(|| {
+                            let mut meta = NativeMetadata::new();
+                            meta.insert(self.metadata_key.clone(), inner);
+                            meta
+                        });
+                        Ok((
+                            vec![StreamEvent::ToolCall(ToolCallEvent {
+                                id: call_id.clone(),
+                                name: name.to_owned(),
+                                namespace: None,
+                                input: Value::Object(step.arguments.clone().unwrap_or_default()),
+                                provider_executed: Some(true),
+                                native,
+                            })],
+                            false,
+                        ))
+                    }
+                    other if hosted_result_name(other).is_some() => {
+                        let name = hosted_result_name(other).unwrap_or_default();
+                        let Some(call_id) = step.call_id.as_ref().filter(|s| !s.is_empty()) else {
+                            return Ok((Vec::new(), false));
+                        };
+                        let raw = step.result.clone().unwrap_or_else(|| {
+                            if name == "code_execution" {
+                                Value::String(String::new())
+                            } else {
+                                Value::Array(Vec::new())
+                            }
+                        });
+                        let is_error = step.is_error == Some(true);
+                        let mut inner = Map::new();
+                        if let Some(sig) = step.signature.as_deref().filter(|s| !s.is_empty()) {
+                            inner.insert(
+                                "interactionSignature".into(),
+                                Value::String(sig.to_owned()),
+                            );
+                        }
+                        if is_error && !raw.is_string() {
+                            inner.insert("result".into(), raw.clone());
+                        }
+                        let native = (!inner.is_empty()).then(|| {
+                            let mut meta = NativeMetadata::new();
+                            meta.insert(self.metadata_key.clone(), inner);
+                            meta
+                        });
+                        let result = if is_error {
+                            ToolResultValue::Error {
+                                value: match raw {
+                                    Value::String(s) => s,
+                                    other => serde_json::to_string(&other).unwrap_or_default(),
+                                },
+                            }
+                        } else {
+                            ToolResultValue::Json { value: raw }
+                        };
+                        Ok((
+                            vec![StreamEvent::ToolResult(ToolResultEvent {
+                                id: call_id.clone(),
+                                name: name.to_owned(),
+                                namespace: None,
+                                result,
+                                provider_executed: Some(true),
+                                native,
+                            })],
+                            false,
+                        ))
+                    }
                     _ => {
                         let mut events = Vec::new();
                         if let Some(tool) = self.tools.remove(index) {

@@ -11,6 +11,7 @@ import { GoogleInteractionsVideo } from "../protocols/google-interactions-video.
 import { GoogleSpeech } from "../protocols/google-speech.js"
 import { GoogleTranscription } from "../protocols/google-transcription.js"
 import { Provider } from "../provider.js"
+import { ToolDefinition, type OpenString } from "../schema/index.js"
 import catalog from "./catalog/google.json" with { type: "json" }
 
 export type { OptionsInput as GoogleEmbeddingOptions } from "../protocols/google-embed-content.js"
@@ -52,5 +53,38 @@ export const google = Provider.make({
 export type Settings = Provider.SettingsOf<typeof google>
 
 export const model = Provider.entrypoint(google)
+
+export interface GoogleSearchOptions {
+  readonly searchTypes?: ReadonlyArray<OpenString<"web_search" | "image_search" | "enterprise_web_search">>
+}
+
+export const googleSearch = (options: GoogleSearchOptions = {}) =>
+  ToolDefinition.make({
+    name: "google_search",
+    description: "Search the web with Google Search.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    native: {
+      google: {
+        type: "google_search",
+        ...(options.searchTypes === undefined ? {} : { search_types: options.searchTypes }),
+      },
+    },
+  })
+
+export const urlContext = () =>
+  ToolDefinition.make({
+    name: "url_context",
+    description: "Fetch and read URL context with Google's hosted tool.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    native: { google: { type: "url_context" } },
+  })
+
+export const codeExecution = () =>
+  ToolDefinition.make({
+    name: "code_execution",
+    description: "Execute code with Google's hosted code execution tool.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    native: { google: { type: "code_execution" } },
+  })
 
 export * as Google from "./google.js"

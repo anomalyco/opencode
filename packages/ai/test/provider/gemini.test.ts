@@ -2464,4 +2464,147 @@ describe("Gemini response continuation", () => {
       )
     }),
   )
+
+  it.effect("encodes Google hosted tools alongside functions and rejects unknown native tools", () =>
+    Effect.gen(function* () {
+      const read = ToolDefinition.make({ name: "read", description: "Read.", inputSchema: { type: "object" } })
+      const mixed = yield* compileRequest(
+        ai.request({
+          model,
+          prompt: "Hi",
+          tools: [read, Google.googleSearch(), Google.urlContext(), Google.codeExecution()],
+          toolChoice: "auto",
+        }),
+      )
+      expect(mixed.body.tools).toEqual([
+        { functionDeclarations: [{ name: "read", description: "Read.", parametersJsonSchema: { type: "object" } }] },
+        { googleSearch: {} },
+        { urlContext: {} },
+        { codeExecution: {} },
+      ])
+      expect(mixed.body.toolConfig).toEqual({ functionCallingConfig: { mode: "AUTO" } })
+
+      const hostedOnly = yield* compileRequest(
+        ai.request({
+          model,
+          prompt: "Hi",
+          tools: [Google.googleSearch({ searchTypes: ["web_search", "image_search"] })],
+          toolChoice: "auto",
+        }),
+      )
+      expect(hostedOnly.body.tools).toEqual([{ googleSearch: { searchTypes: { webSearch: {}, imageSearch: {} } } }])
+      expect(hostedOnly.body.toolConfig).toBeUndefined()
+
+      for (const bad of [
+        ToolDefinition.make({
+          name: "file_search",
+          description: "Bad.",
+          inputSchema: { type: "object" },
+          native: { google: { type: "file_search" } },
+        }),
+        ToolDefinition.make({
+          name: "web_search",
+          description: "Foreign.",
+          inputSchema: { type: "object" },
+          native: { meta: { type: "web_search" } },
+        }),
+        Google.googleSearch({ searchTypes: ["enterprise_web_search"] }),
+      ]) {
+        const error = yield* compileRequest(ai.request({ model, prompt: "Hi", tools: [bad] })).pipe(Effect.flip)
+        expect(error.reason._tag).toBe("InvalidRequest")
+      }
+    }),
+  )
+
+  it.effect("decodes and replays executableCode and codeExecutionResult as provider-executed tools", () =>
+    Effect.gen(function* () {
+      const body = sseEvents(
+        {
+          candidates: [
+            {
+              content: {
+                role: "model",
+                parts: [
+                  {
+                    executableCode: { id: "call_1", language: "PYTHON", code: "print(2 + 2)\n" },
+                    thoughtSignature: "sig_1",
+                  },
+                ],
+              },
+            },
+          ],
+        },
+        {
+          candidates: [
+            {
+              content: {
+                role: "model",
+                parts: [{ codeExecutionResult: { id: "call_1", outcome: "OUTCOME_OK", output: "4\n" } }],
+              },
+            },
+          ],
+        },
+        {
+          candidates: [
+            {
+              content: {
+                role: "model",
+                parts: [
+                  { executableCode: { language: "PYTHON", code: "x = 1" } },
+                  { codeExecutionResult: { outcome: "OUTCOME_OK" } },
+                  { text: "4" },
+                ],
+              },
+              finishReason: "STOP",
+            },
+          ],
+        },
+      )
+      const response = yield* ai
+        .generate(ai.request({ model, prompt: "Compute", tools: [Google.codeExecution()] }))
+        .pipe(Effect.provide(fixedResponse(body)))
+
+      expect(response.finish.reason).toBe("stop")
+      expect(response.message.content[0]).toMatchObject({
+        type: "tool-call",
+        id: "call_1",
+        name: "code_execution",
+        input: { language: "PYTHON", code: "print(2 + 2)\n" },
+        providerExecuted: true,
+        native: { google: { thoughtSignature: "sig_1" } },
+      })
+      expect(response.message.content[1]).toMatchObject({
+        type: "tool-result",
+        id: "call_1",
+        name: "code_execution",
+        result: { type: "json", value: { outcome: "OUTCOME_OK", output: "4\n" } },
+        providerExecuted: true,
+      })
+      const secondCall = response.message.content[2]
+      const secondResult = response.message.content[3]
+      expect(secondCall?.type).toBe("tool-call")
+      expect(secondResult?.type).toBe("tool-result")
+      if (secondCall?.type === "tool-call" && secondResult?.type === "tool-result") {
+        expect(secondResult.id).toBe(secondCall.id)
+      }
+
+      const replay = yield* compileRequest(
+        ai.request({
+          model,
+          tools: [Google.codeExecution()],
+          messages: [Message.user("Compute"), response.message, Message.user("Next")],
+        }),
+      )
+      expect(replay.body.contents[1]).toEqual({
+        role: "model",
+        parts: [
+          { executableCode: { language: "PYTHON", code: "print(2 + 2)\n" }, thoughtSignature: "sig_1" },
+          { codeExecutionResult: { outcome: "OUTCOME_OK", output: "4\n" } },
+          { executableCode: { language: "PYTHON", code: "x = 1" } },
+          { codeExecutionResult: { outcome: "OUTCOME_OK" } },
+          { text: "4" },
+        ],
+      })
+    }),
+  )
 })

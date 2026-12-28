@@ -833,13 +833,8 @@ fn folds_tool_updates_without_system_updates_and_rejects_hosted_tools() {
         .body;
     assert_eq!(folded["tools"].as_array().unwrap().len(), 2);
 
-    let hosted = ToolDefinition::hosted(
-        "google_search",
-        "Search.",
-        "google",
-        json!({ "type": "google_search" }),
-    );
-    let err = offline_client()
+    let hosted = google::google_search(google::GoogleSearchOptions::default());
+    let with_hosted = offline_client()
         .compile_request(
             &Request::messages(
                 updating_model(),
@@ -852,12 +847,10 @@ fn folds_tool_updates_without_system_updates_and_rejects_hosted_tools() {
             )
             .tools([read]),
         )
-        .unwrap_err();
-    assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
-    assert_eq!(
-        err.message(),
-        "Google Interactions hosted tools are not supported"
-    );
+        .unwrap()
+        .body;
+    assert_eq!(with_hosted["tools"][1], json!({ "type": "google_search" }));
+    assert_eq!(with_hosted["input"].as_array().unwrap().len(), 3);
 }
 
 #[test]
@@ -1147,4 +1140,129 @@ async fn does_not_resume_when_continuation_gets_http_error() {
     assert_eq!(transport.bodies().await.len(), 2);
     assert!(matches!(err.reason(), AiErrorReason::RateLimit { .. }));
     assert_eq!(err.status(), Some(429));
+}
+
+#[test]
+fn encodes_google_hosted_tools_and_rejects_unknown_native_tools() {
+    let read = define_tool("read", "read tool");
+    let body = offline_client()
+        .compile_request(&Request::prompt(interactions_model(), "Hi").tools([
+            read,
+            google::google_search(google::GoogleSearchOptions::default()),
+            google::url_context(),
+            google::code_execution(),
+        ]))
+        .unwrap()
+        .body;
+    assert_eq!(
+        body["tools"],
+        json!([
+            { "type": "function", "name": "read", "description": "read tool", "parameters": { "type": "object" } },
+            { "type": "google_search" },
+            { "type": "url_context" },
+            { "type": "code_execution" },
+        ])
+    );
+
+    let typed = offline_client()
+        .compile_request(
+            &Request::prompt(interactions_model(), "Hi").tools([google::google_search(
+                google::GoogleSearchOptions::default()
+                    .search_types(["web_search", "enterprise_web_search"]),
+            )]),
+        )
+        .unwrap()
+        .body;
+    assert_eq!(
+        typed["tools"],
+        json!([{ "type": "google_search", "search_types": ["web_search", "enterprise_web_search"] }])
+    );
+
+    let unknown = ToolDefinition::hosted(
+        "file_search",
+        "Unknown.",
+        "google",
+        json!({ "type": "file_search" }),
+    );
+    let err = offline_client()
+        .compile_request(&Request::prompt(interactions_model(), "Hi").tools([unknown]))
+        .unwrap_err();
+    assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+}
+
+#[tokio::test]
+async fn decodes_and_replays_hosted_tool_steps_and_web_searches() {
+    let transport = ScriptedTransport::new(vec![ScriptedResponse::Sse(sse_events(&[
+        json!({ "event_type": "step.start", "index": 0, "step": { "type": "google_search_call", "id": "s1", "search_type": "web_search" } }),
+        json!({ "event_type": "step.delta", "index": 0, "delta": { "type": "google_search_call", "arguments": { "queries": ["bun"] }, "signature": "sig_sc" } }),
+        json!({ "event_type": "step.stop", "index": 0 }),
+        json!({ "event_type": "step.start", "index": 1, "step": { "type": "google_search_result", "call_id": "s1" } }),
+        json!({ "event_type": "step.delta", "index": 1, "delta": { "type": "google_search_result", "result": [{ "search_suggestions": "ok" }], "signature": "sig_sr" } }),
+        json!({ "event_type": "step.stop", "index": 1 }),
+        json!({ "event_type": "step.start", "index": 2, "step": { "type": "url_context_call", "id": "u1" } }),
+        json!({ "event_type": "step.delta", "index": 2, "delta": { "type": "url_context_call", "arguments": { "urls": ["https://example.com"] } } }),
+        json!({ "event_type": "step.stop", "index": 2 }),
+        json!({ "event_type": "step.start", "index": 3, "step": { "type": "url_context_result", "call_id": "u1" } }),
+        json!({ "event_type": "step.delta", "index": 3, "delta": { "type": "url_context_result", "is_error": true, "result": [{ "url": "https://example.com", "status": "error" }] } }),
+        json!({ "event_type": "step.stop", "index": 3 }),
+        json!({ "event_type": "step.start", "index": 4, "step": { "type": "code_execution_call", "id": "c1" } }),
+        json!({ "event_type": "step.delta", "index": 4, "delta": { "type": "code_execution_call", "arguments": { "language": "python", "code": "print(4)" } } }),
+        json!({ "event_type": "step.stop", "index": 4 }),
+        json!({ "event_type": "step.start", "index": 5, "step": { "type": "code_execution_result", "call_id": "c1" } }),
+        json!({ "event_type": "step.delta", "index": 5, "delta": { "type": "code_execution_result", "result": "4\n" } }),
+        json!({ "event_type": "step.stop", "index": 5 }),
+        json!({ "event_type": "step.start", "index": 6, "step": { "type": "model_output" } }),
+        json!({ "event_type": "step.delta", "index": 6, "delta": { "type": "text", "text": "Done." } }),
+        json!({ "event_type": "step.stop", "index": 6 }),
+        json!({
+            "event_type": "interaction.completed",
+            "interaction": {
+                "id": "int_1",
+                "status": "completed",
+                "usage": {
+                    "total_input_tokens": 10,
+                    "total_output_tokens": 5,
+                    "total_tokens": 15,
+                    "grounding_tool_count": [{ "type": "google_search", "count": 2 }]
+                }
+            }
+        }),
+    ]))]);
+
+    let res = client_with(transport)
+        .generate(Request::prompt(interactions_model(), "Go").tools([
+            google::google_search(google::GoogleSearchOptions::default()),
+            google::url_context(),
+            google::code_execution(),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(res.finish.reason, FinishReason::Stop);
+    assert_eq!(res.usage.as_ref().and_then(|u| u.web_searches), Some(2));
+
+    let replay = offline_client()
+        .compile_request(&Request::messages(
+            interactions_model(),
+            [
+                Message::user("Go"),
+                Message::Assistant(res.message),
+                Message::user("Again"),
+            ],
+        ))
+        .unwrap()
+        .body;
+    assert_eq!(
+        replay["input"],
+        json!([
+            { "type": "user_input", "content": [{ "type": "text", "text": "Go" }] },
+            { "type": "google_search_call", "id": "s1", "arguments": { "queries": ["bun"] }, "search_type": "web_search", "signature": "sig_sc" },
+            { "type": "google_search_result", "call_id": "s1", "result": [{ "search_suggestions": "ok" }], "signature": "sig_sr" },
+            { "type": "url_context_call", "id": "u1", "arguments": { "urls": ["https://example.com"] } },
+            { "type": "url_context_result", "call_id": "u1", "result": [{ "url": "https://example.com", "status": "error" }], "is_error": true },
+            { "type": "code_execution_call", "id": "c1", "arguments": { "language": "python", "code": "print(4)" } },
+            { "type": "code_execution_result", "call_id": "c1", "result": "4\n" },
+            { "type": "model_output", "content": [{ "type": "text", "text": "Done." }] },
+            { "type": "user_input", "content": [{ "type": "text", "text": "Again" }] },
+        ])
+    );
 }

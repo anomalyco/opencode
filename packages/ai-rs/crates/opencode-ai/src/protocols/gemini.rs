@@ -26,7 +26,7 @@ use crate::protocols::shared::{
 use crate::schema::events::{
     EventStream, FinishEvent, MediaEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
     ReasoningStartEvent, StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent, ToolCallEvent,
-    Usage, UsageCost, UsageCostSource,
+    ToolResultEvent, Usage, UsageCost, UsageCostSource,
 };
 use crate::schema::finish::{FinishDetails, FinishReason};
 use crate::schema::media::{MediaAsset, MediaSource};
@@ -754,14 +754,25 @@ pub(crate) fn encode_gemini_body(request: &Request) -> Result<Map<String, Value>
             .collect();
         body.insert("systemInstruction".into(), json!({ "parts": parts }));
     }
+    let mut decls = Vec::new();
+    let mut hosted_tools = Vec::new();
     if has_tools {
-        let decls: Vec<Value> = definitions.iter().map(lower_tool).collect();
-        body.insert(
-            "tools".into(),
-            Value::Array(vec![json!({ "functionDeclarations": decls })]),
-        );
+        for tool in &definitions {
+            match &tool.native {
+                None => decls.push(lower_tool(tool)),
+                Some(native) => hosted_tools.push(lower_hosted_tool(tool, native)?),
+            }
+        }
+        let mut tools = Vec::with_capacity(usize::from(!decls.is_empty()) + hosted_tools.len());
+        if !decls.is_empty() {
+            tools.push(json!({ "functionDeclarations": decls }));
+        }
+        tools.append(&mut hosted_tools);
+        body.insert("tools".into(), Value::Array(tools));
     }
-    if has_tools && let Some(choice) = &request.tool_choice {
+    if !decls.is_empty()
+        && let Some(choice) = &request.tool_choice
+    {
         body.insert("toolConfig".into(), lower_tool_config(choice));
     }
     if !generation_config.is_empty() {
@@ -769,6 +780,76 @@ pub(crate) fn encode_gemini_body(request: &Request) -> Result<Map<String, Value>
     }
 
     Ok(body)
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum GoogleNativeTool {
+    GoogleSearch { search_types: Option<Vec<String>> },
+    UrlContext,
+    CodeExecution,
+}
+
+pub(crate) fn decode_google_native_tool(
+    label: &str,
+    tool: &ToolDefinition,
+    native: &Map<String, Value>,
+) -> Result<GoogleNativeTool> {
+    let unsupported = || {
+        AiError::invalid_request(format!(
+            "{label} does not support hosted tool \"{}\"",
+            tool.name
+        ))
+    };
+    let obj = native
+        .get("google")
+        .and_then(Value::as_object)
+        .ok_or_else(unsupported)?;
+    match obj.get("type").and_then(Value::as_str) {
+        Some("google_search") => {
+            let search_types = match obj.get("search_types") {
+                None => None,
+                Some(Value::Array(arr)) => Some(
+                    arr.iter()
+                        .map(|v| v.as_str().map(str::to_owned).ok_or_else(unsupported))
+                        .collect::<Result<Vec<_>>>()?,
+                ),
+                Some(_) => return Err(unsupported()),
+            };
+            Ok(GoogleNativeTool::GoogleSearch { search_types })
+        }
+        Some("url_context") => Ok(GoogleNativeTool::UrlContext),
+        Some("code_execution") => Ok(GoogleNativeTool::CodeExecution),
+        _ => Err(unsupported()),
+    }
+}
+
+fn lower_hosted_tool(tool: &ToolDefinition, native: &Map<String, Value>) -> Result<Value> {
+    match decode_google_native_tool("Gemini", tool, native)? {
+        GoogleNativeTool::UrlContext => Ok(json!({ "urlContext": {} })),
+        GoogleNativeTool::CodeExecution => Ok(json!({ "codeExecution": {} })),
+        GoogleNativeTool::GoogleSearch { search_types: None } => Ok(json!({ "googleSearch": {} })),
+        GoogleNativeTool::GoogleSearch {
+            search_types: Some(types),
+        } => {
+            let mut mapped = Map::new();
+            for entry in types {
+                match entry.as_str() {
+                    "web_search" => {
+                        mapped.insert("webSearch".into(), Value::Object(Map::new()));
+                    }
+                    "image_search" => {
+                        mapped.insert("imageSearch".into(), Value::Object(Map::new()));
+                    }
+                    other => {
+                        return Err(AiError::invalid_request(format!(
+                            "Gemini google_search does not support searchType \"{other}\""
+                        )));
+                    }
+                }
+            }
+            Ok(json!({ "googleSearch": { "searchTypes": mapped } }))
+        }
+    }
 }
 
 fn lower_tool(tool: &ToolDefinition) -> Value {
@@ -957,6 +1038,38 @@ fn lower_messages(request: &Request) -> Result<Vec<Value>> {
                             }
                             parts.push(Value::Object(obj));
                         }
+                        AssistantContentPart::ToolCall(call)
+                            if call.provider_executed == Some(true) =>
+                        {
+                            let Some((language, code)) = (call.name == "code_execution")
+                                .then(|| call.input.as_object())
+                                .flatten()
+                                .and_then(|obj| {
+                                    Some((
+                                        obj.get("language")?.as_str()?,
+                                        obj.get("code")?.as_str()?,
+                                    ))
+                                })
+                            else {
+                                return Err(AiError::invalid_request(format!(
+                                    "Gemini does not support replaying provider-executed tool call \"{}\"",
+                                    call.name
+                                )));
+                            };
+                            let mut obj = Map::new();
+                            obj.insert(
+                                "executableCode".into(),
+                                json!({ "language": language, "code": code }),
+                            );
+                            if let Some(sig) = thought_signature(call.native.as_ref(), metadata_key)
+                            {
+                                obj.insert(
+                                    "thoughtSignature".into(),
+                                    Value::String(sig.to_owned()),
+                                );
+                            }
+                            parts.push(Value::Object(obj));
+                        }
                         AssistantContentPart::ToolCall(call) => {
                             let sig = thought_signature(call.native.as_ref(), metadata_key);
                             let effective_sig = sig
@@ -966,6 +1079,44 @@ fn lower_messages(request: &Request) -> Result<Vec<Value>> {
                             if sig.is_some() {
                                 has_signed_tool_call = true;
                             }
+                        }
+                        AssistantContentPart::ToolResult(res)
+                            if res.provider_executed == Some(true) =>
+                        {
+                            let decoded = if res.name == "code_execution"
+                                && let ToolResultValue::Json { value } = &res.result
+                                && let Some(obj) = value.as_object()
+                                && let Some(outcome) = obj.get("outcome").and_then(Value::as_str)
+                            {
+                                match obj.get("output") {
+                                    None | Some(Value::Null) => Some((outcome, None)),
+                                    Some(Value::String(s)) => Some((outcome, Some(s.as_str()))),
+                                    Some(_) => None,
+                                }
+                            } else {
+                                None
+                            };
+                            let Some((outcome, output)) = decoded else {
+                                return Err(AiError::invalid_request(format!(
+                                    "Gemini does not support replaying provider-executed tool result \"{}\"",
+                                    res.name
+                                )));
+                            };
+                            let mut cer = Map::new();
+                            cer.insert("outcome".into(), Value::String(outcome.to_owned()));
+                            if let Some(out) = output {
+                                cer.insert("output".into(), Value::String(out.to_owned()));
+                            }
+                            let mut obj = Map::new();
+                            obj.insert("codeExecutionResult".into(), Value::Object(cer));
+                            if let Some(sig) = thought_signature(res.native.as_ref(), metadata_key)
+                            {
+                                obj.insert(
+                                    "thoughtSignature".into(),
+                                    Value::String(sig.to_owned()),
+                                );
+                            }
+                            parts.push(Value::Object(obj));
                         }
                         _ => {
                             return Err(AiError::invalid_request(
@@ -1286,6 +1437,18 @@ enum DecodedPart<'a> {
         args: Value,
         signature: Option<&'a str>,
     },
+    ExecutableCode {
+        id: Option<&'a str>,
+        language: &'a str,
+        code: &'a str,
+        signature: Option<&'a str>,
+    },
+    CodeExecutionResult {
+        id: Option<&'a str>,
+        outcome: &'a str,
+        output: Option<&'a str>,
+        signature: Option<&'a str>,
+    },
     Ignored,
 }
 
@@ -1294,7 +1457,9 @@ fn decode_response_part<'a>(value: &'a Value) -> std::result::Result<DecodedPart
     let is_known = obj.contains_key("text")
         || obj.contains_key("inlineData")
         || obj.contains_key("functionCall")
-        || obj.contains_key("functionResponse");
+        || obj.contains_key("functionResponse")
+        || obj.contains_key("executableCode")
+        || obj.contains_key("codeExecutionResult");
     if !is_known {
         return Ok(DecodedPart::Ignored);
     }
@@ -1350,6 +1515,44 @@ fn decode_response_part<'a>(value: &'a Value) -> std::result::Result<DecodedPart
         });
     }
 
+    if let Some(ec_val) = obj.get("executableCode").filter(|v| !v.is_null()) {
+        let ec = ec_val.as_object().ok_or(())?;
+        let id = match ec.get("id") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.as_str()),
+            _ => return Err(()),
+        };
+        let language = ec.get("language").and_then(Value::as_str).ok_or(())?;
+        let code = ec.get("code").and_then(Value::as_str).ok_or(())?;
+        return Ok(DecodedPart::ExecutableCode {
+            id,
+            language,
+            code,
+            signature,
+        });
+    }
+
+    if let Some(cer_val) = obj.get("codeExecutionResult").filter(|v| !v.is_null()) {
+        let cer = cer_val.as_object().ok_or(())?;
+        let id = match cer.get("id") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.as_str()),
+            _ => return Err(()),
+        };
+        let outcome = cer.get("outcome").and_then(Value::as_str).ok_or(())?;
+        let output = match cer.get("output") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.as_str()),
+            _ => return Err(()),
+        };
+        return Ok(DecodedPart::CodeExecutionResult {
+            id,
+            outcome,
+            output,
+            signature,
+        });
+    }
+
     // Recognized `functionResponse` in model output is validated for shape and ignored as output.
     if let Some(fr_val) = obj.get("functionResponse").filter(|v| !v.is_null()) {
         let fr = fr_val.as_object().ok_or(())?;
@@ -1376,6 +1579,7 @@ struct ParserState {
     next_reasoning_id: usize,
     next_text_id: usize,
     seen_call_ids: HashSet<String>,
+    last_code_execution_id: Option<String>,
 }
 
 impl ParserState {
@@ -1396,6 +1600,7 @@ impl ParserState {
             next_reasoning_id: 0,
             next_text_id: 0,
             seen_call_ids: HashSet::new(),
+            last_code_execution_id: None,
         }
     }
 
@@ -1642,6 +1847,61 @@ impl ParserState {
                             native: signature_metadata(&self.metadata_key, text_sig.as_deref()),
                         }));
                     }
+                }
+                DecodedPart::ExecutableCode {
+                    id: supplied,
+                    language,
+                    code,
+                    signature,
+                } => {
+                    let duplicate = supplied.is_some_and(|s| self.seen_call_ids.contains(s));
+                    if let Some(s) = supplied {
+                        self.seen_call_ids.insert(s.to_owned());
+                    }
+                    let call_id = match supplied {
+                        Some(s) if !duplicate => s.to_owned(),
+                        _ => generate_tool_call_id(),
+                    };
+                    self.last_code_execution_id = Some(call_id.clone());
+                    self.end_reasoning(&mut events);
+                    self.end_text(&mut events);
+                    events.push(StreamEvent::ToolCall(ToolCallEvent {
+                        id: call_id,
+                        name: "code_execution".to_owned(),
+                        namespace: None,
+                        input: json!({ "language": language, "code": code }),
+                        provider_executed: Some(true),
+                        native: signature_metadata(&self.metadata_key, signature),
+                    }));
+                }
+                DecodedPart::CodeExecutionResult {
+                    id: supplied,
+                    outcome,
+                    output,
+                    signature,
+                } => {
+                    let call_id = supplied
+                        .map(str::to_owned)
+                        .or_else(|| self.last_code_execution_id.take())
+                        .unwrap_or_else(generate_tool_call_id);
+                    self.last_code_execution_id = None;
+                    self.end_reasoning(&mut events);
+                    self.end_text(&mut events);
+                    let mut value = Map::new();
+                    value.insert("outcome".into(), Value::String(outcome.to_owned()));
+                    if let Some(out) = output {
+                        value.insert("output".into(), Value::String(out.to_owned()));
+                    }
+                    events.push(StreamEvent::ToolResult(ToolResultEvent {
+                        id: call_id,
+                        name: "code_execution".to_owned(),
+                        namespace: None,
+                        result: ToolResultValue::Json {
+                            value: Value::Object(value),
+                        },
+                        provider_executed: Some(true),
+                        native: signature_metadata(&self.metadata_key, signature),
+                    }));
                 }
                 DecodedPart::FunctionCall {
                     id: supplied,

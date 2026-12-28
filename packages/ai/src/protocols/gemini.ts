@@ -97,12 +97,38 @@ const GeminiFunctionResponsePart = Schema.Struct({
   }),
 })
 
+const GeminiExecutableCode = Schema.Struct({
+  id: optionalNull(Schema.String),
+  language: Schema.String,
+  code: Schema.String,
+})
+const decodeExecutableCode = Schema.decodeUnknownOption(GeminiExecutableCode)
+
+const GeminiExecutableCodePart = Schema.Struct({
+  executableCode: GeminiExecutableCode,
+  thoughtSignature: optionalNull(Schema.String),
+})
+
+const GeminiCodeExecutionResult = Schema.Struct({
+  id: optionalNull(Schema.String),
+  outcome: Schema.String,
+  output: optionalNull(Schema.String),
+})
+const decodeCodeExecutionResult = Schema.decodeUnknownOption(GeminiCodeExecutionResult)
+
+const GeminiCodeExecutionResultPart = Schema.Struct({
+  codeExecutionResult: GeminiCodeExecutionResult,
+  thoughtSignature: optionalNull(Schema.String),
+})
+
 const GeminiContentPart = Schema.Union([
   GeminiTextPart,
   GeminiInlineDataPart,
   GeminiFileDataPart,
   GeminiFunctionCallPart,
   GeminiFunctionResponsePart,
+  GeminiExecutableCodePart,
+  GeminiCodeExecutionResultPart,
 ])
 const decodeGeminiContentPart = Schema.decodeUnknownOption(GeminiContentPart)
 
@@ -137,6 +163,25 @@ const Options = Schema.Struct({
 })
 const decodeOptions = ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))
 
+type GeminiTool =
+  | {
+      readonly functionDeclarations: ReadonlyArray<{
+        readonly name: string
+        readonly description: string
+        readonly parametersJsonSchema: JsonObject
+      }>
+    }
+  | {
+      readonly googleSearch: {
+        readonly searchTypes?: {
+          readonly webSearch?: Record<string, never>
+          readonly imageSearch?: Record<string, never>
+        }
+      }
+    }
+  | { readonly urlContext: Record<string, never> }
+  | { readonly codeExecution: Record<string, never> }
+
 export type GeminiBody = {
   readonly cachedContent?: string
   readonly contents: ReadonlyArray<GeminiContent>
@@ -144,13 +189,7 @@ export type GeminiBody = {
   readonly safetySettings?: ReadonlyArray<typeof GeminiGenerateContent.SafetySetting.Type>
   readonly serviceTier?: string
   readonly systemInstruction?: { readonly parts: ReadonlyArray<{ readonly text: string }> }
-  readonly tools?: ReadonlyArray<{
-    readonly functionDeclarations: ReadonlyArray<{
-      readonly name: string
-      readonly description: string
-      readonly parametersJsonSchema: JsonObject
-    }>
-  }>
+  readonly tools?: ReadonlyArray<GeminiTool>
   readonly toolConfig?: {
     readonly functionCallingConfig: {
       readonly mode: "AUTO" | "NONE" | "ANY"
@@ -238,6 +277,7 @@ interface ParserState {
   readonly nextReasoningId: number
   readonly nextTextId: number
   readonly seenCallIds?: ReadonlySet<string>
+  readonly lastCodeExecutionId?: string
 }
 
 // =============================================================================
@@ -248,6 +288,28 @@ const lowerTool = (tool: ToolDefinition) => ({
   name: tool.name,
   description: tool.description,
   parametersJsonSchema: tool.inputSchema,
+})
+
+const lowerHostedTool = Effect.fnUntraced(function* (tool: ToolDefinition, native: Readonly<Record<string, unknown>>) {
+  const hosted = yield* GeminiGenerateContent.nativeTool("Gemini", tool.name, native)
+  if (hosted.type === "url_context") return { urlContext: {} } satisfies GeminiTool
+  if (hosted.type === "code_execution") return { codeExecution: {} } satisfies GeminiTool
+  if (hosted.search_types === undefined) return { googleSearch: {} } satisfies GeminiTool
+  let webSearch: Record<string, never> | undefined
+  let imageSearch: Record<string, never> | undefined
+  for (const entry of hosted.search_types) {
+    if (entry === "web_search") webSearch = {}
+    else if (entry === "image_search") imageSearch = {}
+    else return yield* ProviderShared.invalidRequest(`Gemini google_search does not support searchType "${entry}"`)
+  }
+  return {
+    googleSearch: {
+      searchTypes: {
+        ...(webSearch ? { webSearch } : {}),
+        ...(imageSearch ? { imageSearch } : {}),
+      },
+    },
+  } satisfies GeminiTool
 })
 
 const lowerToolConfig = (toolChoice: NonNullable<LLMRequest["toolChoice"]>) =>
@@ -317,6 +379,24 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
       // Parallel Gemini 3 calls may carry one signature on the first call; unsigned sibling calls are valid.
       let hasSignedToolCall = false
       for (const part of message.content) {
+        if (part.type === "tool-result" && part.providerExecuted === true) {
+          const decoded =
+            part.name === "code_execution" && part.result.type === "json"
+              ? decodeCodeExecutionResult(part.result.value)
+              : Option.none()
+          if (Option.isNone(decoded))
+            return yield* ProviderShared.invalidRequest(
+              `Gemini does not support replaying provider-executed tool result "${part.name}"`,
+            )
+          parts.push({
+            codeExecutionResult: {
+              outcome: decoded.value.outcome,
+              ...(decoded.value.output == null ? {} : { output: decoded.value.output }),
+            },
+            thoughtSignature: thoughtSignature(part.native, metadataKey),
+          })
+          continue
+        }
         if (!ProviderShared.supportsContent(part, ["text", "reasoning", "tool-call", "media"]))
           return yield* ProviderShared.unsupportedContent("Gemini", "assistant", [
             "text",
@@ -343,6 +423,18 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
           continue
         }
         if (part.type === "tool-call") {
+          if (part.providerExecuted === true) {
+            const decoded = part.name === "code_execution" ? decodeExecutableCode(part.input) : Option.none()
+            if (Option.isNone(decoded))
+              return yield* ProviderShared.invalidRequest(
+                `Gemini does not support replaying provider-executed tool call "${part.name}"`,
+              )
+            parts.push({
+              executableCode: { language: decoded.value.language, code: decoded.value.code },
+              thoughtSignature: thoughtSignature(part.native, metadataKey),
+            })
+            continue
+          }
           const lowered = lowerToolCall(part, omitCallIds, metadataKey)
           const signature = lowered.thoughtSignature
           parts.push({
@@ -410,7 +502,13 @@ const fromRequest = Effect.fn("Gemini.fromRequest")(function* (
   request: LLMRequest,
 ): Effect.fn.Return<GeminiBody, AIError> {
   const definitions = ProviderShared.flattenTools(request.tools)
-  const hasTools = definitions.length > 0
+  const functionDeclarations: Array<ReturnType<typeof lowerTool>> = []
+  const hostedTools: GeminiTool[] = []
+  for (const tool of definitions) {
+    if (tool.native === undefined) functionDeclarations.push(lowerTool(tool))
+    else hostedTools.push(yield* lowerHostedTool(tool, tool.native))
+  }
+  const tools: GeminiTool[] = [...(functionDeclarations.length > 0 ? [{ functionDeclarations }] : []), ...hostedTools]
   const options = yield* decodeOptions(request.native ?? {})
   const generationConfig = {
     maxOutputTokens: request.maxTokens,
@@ -446,14 +544,8 @@ const fromRequest = Effect.fn("Gemini.fromRequest")(function* (
     serviceTier: options.serviceTier,
     systemInstruction:
       request.system.length === 0 ? undefined : { parts: request.system.map((part) => ({ text: part.text })) },
-    tools: hasTools
-      ? [
-          {
-            functionDeclarations: definitions.map(lowerTool),
-          },
-        ]
-      : undefined,
-    toolConfig: hasTools && request.toolChoice ? lowerToolConfig(request.toolChoice) : undefined,
+    tools: tools.length > 0 ? tools : undefined,
+    toolConfig: functionDeclarations.length > 0 && request.toolChoice ? lowerToolConfig(request.toolChoice) : undefined,
     generationConfig: Object.values(generationConfig).some((value) => value !== undefined)
       ? generationConfig
       : undefined,
@@ -649,6 +741,7 @@ const step = (state: ParserState, event: GeminiEvent | NextRequest) => {
   let nextTextId = nextState.nextTextId
   // Supplier ids must be tracked across chunks of the same response, not just within one event's parts.
   const seenCallIds = new Set(nextState.seenCallIds)
+  let lastCodeExecutionId = nextState.lastCodeExecutionId
   const signed = (signature: string | undefined) => signatureMetadata(state.metadataKey, signature)
   const endReasoning = () => {
     if (reasoningId === undefined) return
@@ -669,7 +762,9 @@ const step = (state: ParserState, event: GeminiEvent | NextRequest) => {
       !("text" in input) &&
       !("inlineData" in input) &&
       !("functionCall" in input) &&
-      !("functionResponse" in input)
+      !("functionResponse" in input) &&
+      !("executableCode" in input) &&
+      !("codeExecutionResult" in input)
     )
       continue
     const decoded = decodeGeminiContentPart(input)
@@ -714,6 +809,51 @@ const step = (state: ParserState, event: GeminiEvent | NextRequest) => {
       continue
     }
 
+    if ("executableCode" in part) {
+      const supplied = part.executableCode.id ?? undefined
+      const duplicate = supplied !== undefined && seenCallIds.has(supplied)
+      if (supplied !== undefined) seenCallIds.add(supplied)
+      const id = supplied !== undefined && !duplicate ? supplied : `tool_${crypto.randomUUID().replaceAll("-", "")}`
+      lastCodeExecutionId = id
+      endReasoning()
+      endText()
+      lifecycle = Lifecycle.start(lifecycle)
+      events.push(
+        StreamEvent.toolCall({
+          id,
+          name: "code_execution",
+          input: { language: part.executableCode.language, code: part.executableCode.code },
+          providerExecuted: true,
+          native: signed(signature),
+        }),
+      )
+      continue
+    }
+
+    if ("codeExecutionResult" in part) {
+      const id = part.codeExecutionResult.id ?? lastCodeExecutionId ?? `tool_${crypto.randomUUID().replaceAll("-", "")}`
+      lastCodeExecutionId = undefined
+      endReasoning()
+      endText()
+      lifecycle = Lifecycle.start(lifecycle)
+      events.push(
+        StreamEvent.toolResult({
+          id,
+          name: "code_execution",
+          result: {
+            type: "json",
+            value: {
+              outcome: part.codeExecutionResult.outcome,
+              ...(part.codeExecutionResult.output == null ? {} : { output: part.codeExecutionResult.output }),
+            },
+          },
+          providerExecuted: true,
+          native: signed(signature),
+        }),
+      )
+      continue
+    }
+
     if ("functionCall" in part) {
       const input = part.functionCall.args === undefined ? {} : part.functionCall.args
       // Gemini 2.0+ supplies a unique function call ID on the part; when omitted (e.g. Gemini 1.5),
@@ -751,6 +891,7 @@ const step = (state: ParserState, event: GeminiEvent | NextRequest) => {
       nextReasoningId,
       nextTextId,
       seenCallIds,
+      lastCodeExecutionId,
     },
     events,
   ] as const)
@@ -880,12 +1021,10 @@ export const transport: Transport<GeminiBody, Prepared, unknown> = {
         })
       const next = (resume: Resume) =>
         Stream.unwrap(
-          sse
-            .prepare({ ...prepared.input, body: { ...prepared.input.body, continuationToken: resume.token } })
-            .pipe(
-              Effect.flatMap((continued) => sse.execute(continued, request, runtime)),
-              Effect.map((execution) => respond(execution, resume)),
-            ),
+          sse.prepare({ ...prepared.input, body: { ...prepared.input.body, continuationToken: resume.token } }).pipe(
+            Effect.flatMap((continued) => sse.execute(continued, request, runtime)),
+            Effect.map((execution) => respond(execution, resume)),
+          ),
         )
       const first = yield* sse.execute(prepared.http, request, runtime)
       return {

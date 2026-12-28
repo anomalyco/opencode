@@ -1,4 +1,4 @@
-import { Effect, Schema, type Stream } from "effect"
+import { Effect, Option, Schema, type Stream } from "effect"
 import type { Tool } from "@opencode/schema/tool"
 import { Media } from "../../media.js"
 import { Framing } from "../../route/framing.js"
@@ -28,6 +28,23 @@ export const SafetySetting = Schema.Struct({
     | "OFF"
   >(),
 })
+
+export const NativeTool = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("google_search"),
+    search_types: Schema.optional(Schema.Array(Schema.String)),
+  }),
+  Schema.Struct({ type: Schema.Literal("url_context") }),
+  Schema.Struct({ type: Schema.Literal("code_execution") }),
+])
+export type NativeTool = typeof NativeTool.Type
+const decodeNativeTool = Schema.decodeUnknownOption(NativeTool)
+
+export const nativeTool = (label: string, name: string, native: Readonly<Record<string, unknown>>) => {
+  const decoded = decodeNativeTool(native.google)
+  if (Option.isSome(decoded)) return Effect.succeed(decoded.value)
+  return Effect.fail(ProviderShared.invalidRequest(`${label} does not support hosted tool "${name}"`))
+}
 
 /** Gemini's per-modality token counts (`promptTokensDetails`, `candidatesTokensDetails`); malformed ones decode as absent. */
 export const ModalityTokenCounts = lenient(

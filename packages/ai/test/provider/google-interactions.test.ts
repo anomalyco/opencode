@@ -568,26 +568,18 @@ describe("Google Interactions", () => {
         expect(folded.tools).toEqual([fn(read), fn(write)])
         expect(folded.input).toEqual([ui("One."), mo("A."), ui("Two.")])
 
-        const search = ToolDefinition.make({
-          name: "google_search",
-          description: "Search.",
-          inputSchema: { type: "object" },
-          native: { google: { type: "google_search" } },
-        })
-        const error = yield* compile({
+        const withHosted = yield* compile({
           model: updating,
           tools: [read],
           messages: [
             Message.user("One."),
             Message.assistant("A."),
-            Message.tools({ add: [search] }),
+            Message.tools({ add: [Google.googleSearch()] }),
             Message.user("Two."),
           ],
-        }).pipe(Effect.flip)
-        expect(error.reason).toMatchObject({
-          _tag: "InvalidRequest",
-          message: "Google Interactions hosted tools are not supported",
         })
+        expect(withHosted.tools).toEqual([fn(read), { type: "google_search" }])
+        expect(withHosted.input).toEqual([ui("One."), mo("A."), ui("Two.")])
       }),
     )
 
@@ -950,6 +942,160 @@ describe("Google Interactions response continuation", () => {
       expect(server.bodies.map((body) => body.continuation_token)).toEqual([undefined, "next-hop"])
       expect(error.reason).toMatchObject({ _tag: "RateLimit", http: { status: 429 } })
       expect(error.isRetryable).toBe(true)
+    }),
+  )
+
+  it.effect("encodes Google hosted tools and rejects unknown native tools", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          prompt: "Hi",
+          tools: [read, Google.googleSearch(), Google.urlContext(), Google.codeExecution()],
+        }),
+      )
+      expect(prepared.body.tools).toEqual([
+        fn(read),
+        { type: "google_search" },
+        { type: "url_context" },
+        { type: "code_execution" },
+      ])
+
+      const typed = yield* compileRequest(
+        ai.request({
+          model,
+          prompt: "Hi",
+          tools: [Google.googleSearch({ searchTypes: ["web_search", "enterprise_web_search"] })],
+        }),
+      )
+      expect(typed.body.tools).toEqual([
+        { type: "google_search", search_types: ["web_search", "enterprise_web_search"] },
+      ])
+
+      const unknown = ToolDefinition.make({
+        name: "file_search",
+        description: "Unknown.",
+        inputSchema: { type: "object" },
+        native: { google: { type: "file_search" } },
+      })
+      const error = yield* compileRequest(ai.request({ model, prompt: "Hi", tools: [unknown] })).pipe(Effect.flip)
+      expect(error.reason._tag).toBe("InvalidRequest")
+    }),
+  )
+
+  it.effect("decodes and replays hosted tool steps and maps grounding_tool_count", () =>
+    Effect.gen(function* () {
+      const body = sseEvents(
+        {
+          event_type: "step.start",
+          index: 0,
+          step: { type: "google_search_call", id: "s1", search_type: "web_search" },
+        },
+        {
+          event_type: "step.delta",
+          index: 0,
+          delta: { type: "google_search_call", arguments: { queries: ["bun"] }, signature: "sig_sc" },
+        },
+        { event_type: "step.stop", index: 0 },
+        { event_type: "step.start", index: 1, step: { type: "google_search_result", call_id: "s1" } },
+        {
+          event_type: "step.delta",
+          index: 1,
+          delta: { type: "google_search_result", result: [{ search_suggestions: "ok" }], signature: "sig_sr" },
+        },
+        { event_type: "step.stop", index: 1 },
+        { event_type: "step.start", index: 2, step: { type: "url_context_call", id: "u1" } },
+        {
+          event_type: "step.delta",
+          index: 2,
+          delta: { type: "url_context_call", arguments: { urls: ["https://example.com"] } },
+        },
+        { event_type: "step.stop", index: 2 },
+        { event_type: "step.start", index: 3, step: { type: "url_context_result", call_id: "u1" } },
+        {
+          event_type: "step.delta",
+          index: 3,
+          delta: {
+            type: "url_context_result",
+            is_error: true,
+            result: [{ url: "https://example.com", status: "error" }],
+          },
+        },
+        { event_type: "step.stop", index: 3 },
+        { event_type: "step.start", index: 4, step: { type: "code_execution_call", id: "c1" } },
+        {
+          event_type: "step.delta",
+          index: 4,
+          delta: { type: "code_execution_call", arguments: { language: "python", code: "print(4)" } },
+        },
+        { event_type: "step.stop", index: 4 },
+        { event_type: "step.start", index: 5, step: { type: "code_execution_result", call_id: "c1" } },
+        { event_type: "step.delta", index: 5, delta: { type: "code_execution_result", result: "4\n" } },
+        { event_type: "step.stop", index: 5 },
+        { event_type: "step.start", index: 6, step: { type: "model_output" } },
+        { event_type: "step.delta", index: 6, delta: { type: "text", text: "Done." } },
+        { event_type: "step.stop", index: 6 },
+        {
+          event_type: "interaction.completed",
+          interaction: {
+            id: "int_1",
+            status: "completed",
+            usage: {
+              total_input_tokens: 10,
+              total_output_tokens: 5,
+              total_tokens: 15,
+              grounding_tool_count: [{ type: "google_search", count: 2 }],
+            },
+          },
+        },
+      )
+      const response = yield* ai
+        .generate(
+          ai.request({
+            model,
+            prompt: "Go",
+            tools: [Google.googleSearch(), Google.urlContext(), Google.codeExecution()],
+          }),
+        )
+        .pipe(Effect.provide(fixedResponse(body)))
+
+      expect(response.finish.reason).toBe("stop")
+      expect(response.usage?.webSearches).toBe(2)
+      expect(response.message.content.filter((p) => p.type === "tool-call" || p.type === "tool-result")).toHaveLength(6)
+
+      const replay = yield* compileRequest(
+        ai.request({
+          model,
+          messages: [Message.user("Go"), response.message, Message.user("Again")],
+        }),
+      )
+      expect(replay.body.input).toEqual([
+        ui("Go"),
+        {
+          type: "google_search_call",
+          id: "s1",
+          arguments: { queries: ["bun"] },
+          search_type: "web_search",
+          signature: "sig_sc",
+        },
+        {
+          type: "google_search_result",
+          call_id: "s1",
+          result: [{ search_suggestions: "ok" }],
+          signature: "sig_sr",
+        },
+        { type: "url_context_call", id: "u1", arguments: { urls: ["https://example.com"] } },
+        {
+          type: "url_context_result",
+          call_id: "u1",
+          result: [{ url: "https://example.com", status: "error" }],
+          is_error: true,
+        },
+        { type: "code_execution_call", id: "c1", arguments: { language: "python", code: "print(4)" } },
+        { type: "code_execution_result", call_id: "c1", result: "4\n" },
+        mo("Done."),
+        ui("Again"),
+      ])
     }),
   )
 })

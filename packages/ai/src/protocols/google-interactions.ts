@@ -66,6 +66,25 @@ type FunctionTool = {
   readonly description: string
   readonly parameters: JsonObject
 }
+type HostedTool =
+  | { readonly type: "google_search"; readonly search_types?: ReadonlyArray<string> }
+  | { readonly type: "url_context" }
+  | { readonly type: "code_execution" }
+type HostedToolName = "google_search" | "url_context" | "code_execution"
+type HostedCallType = `${HostedToolName}_call`
+type HostedResultType = `${HostedToolName}_result`
+const HOSTED_CALL_NAMES = new Map<string, HostedToolName>([
+  ["google_search_call", "google_search"],
+  ["url_context_call", "url_context"],
+  ["code_execution_call", "code_execution"],
+])
+const HOSTED_RESULT_NAMES = new Map<string, HostedToolName>([
+  ["google_search_result", "google_search"],
+  ["url_context_result", "url_context"],
+  ["code_execution_result", "code_execution"],
+])
+const isHostedToolName = (name: string): name is HostedToolName =>
+  name === "google_search" || name === "url_context" || name === "code_execution"
 type SystemInputStep = {
   readonly type: "system_input"
   readonly content?: ReadonlyArray<typeof Text.Type>
@@ -89,6 +108,20 @@ type InputStep =
       readonly result: unknown
       readonly is_error?: boolean
     }
+  | {
+      readonly type: HostedCallType
+      readonly id: string
+      readonly arguments: unknown
+      readonly search_type?: string
+      readonly signature?: string
+    }
+  | {
+      readonly type: HostedResultType
+      readonly call_id: string
+      readonly result: unknown
+      readonly is_error?: boolean
+      readonly signature?: string
+    }
   | SystemInputStep
 type Body = {
   readonly model: string
@@ -100,7 +133,7 @@ type Body = {
   readonly system_instruction?: string
   readonly service_tier?: string
   readonly safety_settings?: ReadonlyArray<{ readonly type: string; readonly threshold: string }>
-  readonly tools?: ReadonlyArray<FunctionTool>
+  readonly tools?: ReadonlyArray<FunctionTool | HostedTool>
   readonly generation_config: {
     readonly max_output_tokens?: number
     readonly temperature?: number
@@ -128,6 +161,9 @@ const RawUsage = Schema.StructWithRest(
     total_thought_tokens: optionalNull(Schema.Number),
     total_tokens: optionalNull(Schema.Number),
     raw_prompt_token: optionalNull(Schema.Number),
+    grounding_tool_count: optionalNull(
+      Schema.Array(Schema.Struct({ type: optionalNull(Schema.String), count: optionalNull(Schema.Number) })),
+    ),
   }),
   [Schema.Record(Schema.String, Schema.Unknown)],
 )
@@ -135,8 +171,12 @@ type RawUsage = typeof RawUsage.Type
 const OutputStep = Schema.Struct({
   type: Schema.String,
   id: Schema.optional(Schema.String),
+  call_id: Schema.optional(Schema.String),
   name: Schema.optional(Schema.String),
+  search_type: Schema.optional(Schema.String),
   arguments: Schema.optional(JsonObject),
+  result: Schema.optional(Schema.Unknown),
+  is_error: Schema.optional(Schema.Boolean),
   signature: Schema.optional(Schema.String),
   summary: Schema.optional(Schema.Array(Text)),
   content: Schema.optional(Schema.Array(Schema.Struct({ type: Schema.String, text: Schema.optional(Schema.String) }))),
@@ -148,6 +188,12 @@ const KNOWN_DELTA_TYPES = new Set([
   "arguments_delta",
   "thought_signature",
   "thought_summary",
+  "google_search_call",
+  "google_search_result",
+  "url_context_call",
+  "url_context_result",
+  "code_execution_call",
+  "code_execution_result",
 ])
 const UnknownDelta = Schema.Struct({
   type: Schema.String.check(Schema.makeFilter((type) => !KNOWN_DELTA_TYPES.has(type))),
@@ -164,6 +210,17 @@ const Delta = Schema.Union([
   Schema.Struct({ type: Schema.Literal("arguments_delta"), arguments: Schema.String }),
   Schema.Struct({ type: Schema.Literal("thought_signature"), signature: Schema.String }),
   Schema.Struct({ type: Schema.Literal("thought_summary"), content: Text }),
+  Schema.Struct({
+    type: Schema.Literals(["google_search_call", "url_context_call", "code_execution_call"]),
+    arguments: Schema.optional(JsonObject),
+    signature: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    type: Schema.Literals(["google_search_result", "url_context_result", "code_execution_result"]),
+    result: Schema.optional(Schema.Unknown),
+    is_error: Schema.optional(Schema.Boolean),
+    signature: Schema.optional(Schema.String),
+  }),
   // Unknown output modalities must fail explicitly rather than disappearing from a successful response.
   UnknownDelta,
 ])
@@ -354,12 +411,51 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
       }
       if (message.role === "assistant" && part.type === "tool-call") {
         const toolSignature = signature(part.native, key)
+        if (part.providerExecuted === true) {
+          if (!isHostedToolName(part.name))
+            return yield* ProviderShared.invalidRequest(
+              `Google Interactions does not support replaying provider-executed tool call "${part.name}"`,
+            )
+          const searchType = part.native?.[key]?.searchType
+          steps.push({
+            type: `${part.name}_call`,
+            id: part.id,
+            arguments: part.input,
+            ...(part.name === "google_search" && typeof searchType === "string" ? { search_type: searchType } : {}),
+            ...(toolSignature === undefined ? {} : { signature: toolSignature }),
+          })
+          if (toolSignature !== undefined) hasSignedStep = true
+          continue
+        }
         steps.push({
           type: "function_call",
           id: part.id,
           name: part.name,
           arguments: part.input,
           signature: toolSignature ?? (!hasSignedStep ? SKIP_THOUGHT_SIGNATURE_VALIDATOR : undefined),
+        })
+        if (toolSignature !== undefined) hasSignedStep = true
+        continue
+      }
+      if (message.role === "assistant" && part.type === "tool-result" && part.providerExecuted === true) {
+        if (!isHostedToolName(part.name))
+          return yield* ProviderShared.invalidRequest(
+            `Google Interactions does not support replaying provider-executed tool result "${part.name}"`,
+          )
+        const toolSignature = signature(part.native, key)
+        const saved = part.native?.[key]?.result
+        const result =
+          saved !== undefined
+            ? saved
+            : part.result.type === "content"
+              ? yield* lowerToolResult(part)
+              : part.result.value
+        steps.push({
+          type: `${part.name}_result`,
+          call_id: part.id,
+          result,
+          ...(part.result.type === "error" ? { is_error: true } : {}),
+          ...(toolSignature === undefined ? {} : { signature: toolSignature }),
         })
         if (toolSignature !== undefined) hasSignedStep = true
         continue
@@ -435,6 +531,17 @@ const lowerTool = (tool: ToolDefinition) => ({
   parameters: tool.inputSchema,
 })
 
+const lowerRequestTool = Effect.fnUntraced(function* (tool: ToolDefinition) {
+  if (tool.native === undefined) return lowerTool(tool)
+  const hosted = yield* GeminiGenerateContent.nativeTool("Google Interactions", tool.name, tool.native)
+  if (hosted.type === "google_search")
+    return {
+      type: "google_search" as const,
+      ...(hosted.search_types === undefined ? {} : { search_types: hosted.search_types }),
+    }
+  return { type: hosted.type }
+})
+
 // Only function tools can be added or removed in place; changing a hosted one folds as before.
 const toolUpdates = {
   kinds: ["add", "remove", "replace"],
@@ -457,8 +564,7 @@ const fromRequest = Effect.fn("GoogleInteractions.fromRequest")(function* (
 ): Effect.fn.Return<Body, AIError> {
   const options = yield* decodeOptions(request.native ?? {})
   const definitions = ProviderShared.flattenTools(request.tools)
-  if (definitions.some((tool) => tool.native !== undefined))
-    return yield* ProviderShared.invalidRequest("Google Interactions hosted tools are not supported")
+  const tools = definitions.length ? yield* Effect.forEach(definitions, lowerRequestTool) : undefined
   if (request.topK !== undefined || request.frequencyPenalty !== undefined || request.presencePenalty !== undefined)
     return yield* ProviderShared.invalidRequest(
       "Google Interactions does not support topK, frequencyPenalty, or presencePenalty",
@@ -485,7 +591,7 @@ const fromRequest = Effect.fn("GoogleInteractions.fromRequest")(function* (
       type: setting.category.replace(/^HARM_CATEGORY_/, "").toLowerCase(),
       threshold: setting.threshold.toLowerCase(),
     })),
-    tools: definitions.length ? definitions.map(lowerTool) : undefined,
+    tools,
     generation_config: {
       max_output_tokens: request.maxTokens,
       temperature: request.temperature,
@@ -529,6 +635,7 @@ const mapUsage = (usage: RawUsage | undefined, key: string, continued: ParserSta
     totalTokens: continued.length
       ? ProviderShared.totalTokens(input, output, undefined)
       : (usage?.total_tokens ?? undefined),
+    webSearches: sum((hop) => hop.grounding_tool_count?.find((item) => item.type === "google_search")?.count),
     // Keep re-billed input in provider metadata, separate from the logical call's input.
     native: {
       [key]: continued.length
@@ -576,6 +683,12 @@ const onStart = Effect.fnUntraced(function* (state: ParserState, index: number, 
       input: step.arguments && Object.keys(step.arguments).length ? encodeJson(step.arguments) : "",
     })
     events.push(StreamEvent.toolInputStart({ id: step.id, name: step.name, native: metadata(state, step) }))
+  } else if (HOSTED_CALL_NAMES.has(step.type)) {
+    if (!step.id)
+      return yield* ProviderShared.eventError(ADAPTER, `Interactions ${step.type} lacks id`, encodeJson(step))
+  } else if (HOSTED_RESULT_NAMES.has(step.type)) {
+    if (!step.call_id)
+      return yield* ProviderShared.eventError(ADAPTER, `Interactions ${step.type} lacks call_id`, encodeJson(step))
   } else
     return yield* ProviderShared.eventError(ADAPTER, `Unsupported Interactions step: ${step.type}`, encodeJson(step))
   return [
@@ -632,6 +745,39 @@ const onDelta = Effect.fnUntraced(function* (state: ParserState, index: number, 
     if (ToolStream.isError(result)) return yield* result
     return [{ ...state, tools: result.tools }, result.events] satisfies StepResult
   }
+  if (
+    (delta.type === "google_search_call" ||
+      delta.type === "url_context_call" ||
+      delta.type === "code_execution_call") &&
+    step.type === delta.type
+  ) {
+    const next: OutputStep = {
+      ...step,
+      arguments: delta.arguments ? { ...step.arguments, ...delta.arguments } : step.arguments,
+      signature: delta.signature ?? step.signature,
+    }
+    return [{ ...state, steps: { ...state.steps, [index]: next } }, events] satisfies StepResult
+  }
+  if (
+    (delta.type === "google_search_result" ||
+      delta.type === "url_context_result" ||
+      delta.type === "code_execution_result") &&
+    step.type === delta.type
+  ) {
+    const result =
+      typeof step.result === "string" && typeof delta.result === "string"
+        ? step.result + delta.result
+        : Array.isArray(step.result) && Array.isArray(delta.result)
+          ? [...step.result, ...delta.result]
+          : (delta.result ?? step.result)
+    const next: OutputStep = {
+      ...step,
+      result,
+      is_error: delta.is_error ?? step.is_error,
+      signature: delta.signature ?? step.signature,
+    }
+    return [{ ...state, steps: { ...state.steps, [index]: next } }, events] satisfies StepResult
+  }
   return yield* ProviderShared.eventError(
     ADAPTER,
     `Unsupported Interactions delta: ${delta.type === "unknown" ? delta.rawType : delta.type}`,
@@ -656,6 +802,48 @@ const onStop = Effect.fnUntraced(function* (state: ParserState, index: number) {
       { ...state, lifecycle: Lifecycle.textEnd(state.lifecycle, events, blockID(state, index)) },
       events,
     ] satisfies StepResult
+  const callName = HOSTED_CALL_NAMES.get(step.type)
+  if (callName !== undefined && step.id) {
+    const inner = {
+      ...(step.signature ? { interactionSignature: step.signature } : {}),
+      ...(step.search_type ? { searchType: step.search_type } : {}),
+    }
+    return [
+      state,
+      [
+        StreamEvent.toolCall({
+          id: step.id,
+          name: callName,
+          input: step.arguments ?? {},
+          providerExecuted: true,
+          native: Object.keys(inner).length > 0 ? { [state.metadataKey]: inner } : undefined,
+        }),
+      ],
+    ] satisfies StepResult
+  }
+  const resultName = HOSTED_RESULT_NAMES.get(step.type)
+  if (resultName !== undefined && step.call_id) {
+    const raw = step.result ?? (resultName === "code_execution" ? "" : [])
+    const isError = step.is_error === true
+    const inner = {
+      ...(step.signature ? { interactionSignature: step.signature } : {}),
+      ...(isError && typeof raw !== "string" ? { result: raw } : {}),
+    }
+    return [
+      state,
+      [
+        StreamEvent.toolResult({
+          id: step.call_id,
+          name: resultName,
+          result: isError
+            ? { type: "error", value: typeof raw === "string" ? raw : encodeJson(raw) }
+            : { type: "json", value: raw },
+          providerExecuted: true,
+          native: Object.keys(inner).length > 0 ? { [state.metadataKey]: inner } : undefined,
+        }),
+      ],
+    ] satisfies StepResult
+  }
   const result = yield* ToolStream.finish(ADAPTER, state.tools, index)
   return [
     { ...state, tools: result.tools, hasToolCalls: state.hasToolCalls || result.events !== undefined },
@@ -848,7 +1036,12 @@ export const transport: Transport<Body, Prepared, Event | NextRequest> = {
                       }
                       break
                     case "step.start":
-                      if (event.step.type === "function_call") pendingTools.add(event.index)
+                      if (
+                        event.step.type === "function_call" ||
+                        HOSTED_CALL_NAMES.has(event.step.type) ||
+                        HOSTED_RESULT_NAMES.has(event.step.type)
+                      )
+                        pendingTools.add(event.index)
                       if (
                         pendingTools.has(event.index) ||
                         event.step.content?.length ||
