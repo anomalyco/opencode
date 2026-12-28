@@ -10,7 +10,6 @@ export const docsProducts = [
   { label: "Docs", href: docsUrl() },
   { label: "CLI", href: docsUrl("/cli") },
   { label: "Build", href: docsUrl("/build") },
-  { label: "API", href: docsUrl("/api") },
   { label: "Console", href: docsUrl("/console") },
   { label: "V1", href: v1DocsUrl() },
 ]

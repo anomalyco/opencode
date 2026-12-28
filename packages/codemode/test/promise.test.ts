@@ -197,7 +197,11 @@ describe("first-class promise values", () => {
     if (!result.ok) return
     expect(result.value).toBe("done")
     expect(result.warnings).toStrictEqual([
-      { kind: "ToolFailure", message: "Unhandled rejection from an un-awaited promise: Lookup refused" },
+      {
+        kind: "ToolFailure",
+        message: "Unhandled rejection from an un-awaited promise: Error: Lookup refused\n    at <program>:2:7",
+        location: { line: 2, column: 7 },
+      },
     ])
     expect(Schema.decodeUnknownSync(CodeMode.Result)(JSON.parse(JSON.stringify(result)))).toStrictEqual(result)
   })

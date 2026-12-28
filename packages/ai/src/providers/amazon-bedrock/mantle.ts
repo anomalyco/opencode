@@ -1,2 +1,2 @@
-export { responsesModel as model } from "../amazon-bedrock-mantle.js"
-export type { Settings } from "../amazon-bedrock-mantle.js"
+// Hand-written: Mantle's default API is Responses.
+export { model, type Settings } from "./mantle/responses.js"

@@ -4,8 +4,8 @@
  "height": 40,
  "directory": "/tmp/opencode/packages/tui",
  "config": {
+  "experimental": {"new-designs":true,"compaction_fold":true},
   "animations": false,
-  "experimental": {"new-designs":true},
   "theme": {"name":"opencode"}
  },
  "args": {
@@ -17,7 +17,9 @@
   {"path":"/api/session/ses_b/inbox","json":{"data":[]}}
  ],
  "steps": [
-  {"checkpoint":"open","until":"message reverted","fixture":"E.6b/messages/open"}
+  {"checkpoint":"open","until":"message reverted","fixture":"E.6b/messages/open"},
+  {"click":[36,6]},
+  {"checkpoint":"summary","until":"fixing the parser","fixture":"E.6b/messages/summary"}
  ],
  "requests": {
   "writes": [],
@@ -25,6 +27,7 @@
    {"method":"GET","path":"/api/agent","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":[]}},
    {"method":"GET","path":"/api/command","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":[]}},
    {"method":"GET","path":"/api/config","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":[]},
+   {"method":"GET","path":"/api/experimental/flag","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":{}}},
    {"method":"GET","path":"/api/experimental/job","query":{"descendants":["true"],"sessionID":["ses_b"],"status":["running"]},"status":200,"json":{"data":[]}},
    {"method":"GET","path":"/api/experimental/migration/v1","query":{},"status":200,"json":{"status":"completed"}},
    {"method":"GET","path":"/api/experimental/session/ses_b/terminal","query":{},"status":200,"json":{"data":[]}},

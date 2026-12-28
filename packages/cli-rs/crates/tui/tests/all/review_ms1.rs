@@ -23,10 +23,10 @@ struct Server {
 
 impl Transport for Server {
     fn send(&self, request: Request) -> BoxFuture<'_, Result<Response, String>> {
-        if request.method != "GET" || request.url.path() != "/api/session/ses_a/permission" {
+        if request.method != "GET" || request.url.path() != "/api/permission/request" {
             return self.memory.send(request);
         }
-        let body = json!({ "data": *self.permissions.lock().unwrap() });
+        let body = support::list(DIRECTORY, json!(*self.permissions.lock().unwrap()));
         Box::pin(async move { Ok(support::respond(200, &body)) })
     }
 }
@@ -62,7 +62,6 @@ fn routes() -> Vec<MemoryRoute> {
         MemoryRoute::json("GET", "/api/session", 200, &json!({ "data": [], "cursor": {} })),
         MemoryRoute::json("GET", "/api/session/:id/message", 200, &json!({ "data": [], "cursor": {} })),
         MemoryRoute::json("GET", "/api/session/:id/inbox", 200, &json!({ "data": [] })),
-        MemoryRoute::json("GET", "/api/session/:id/permission", 200, &json!({ "data": [] })),
     ]
 }
 
@@ -161,6 +160,7 @@ fn a_reconnect_reads_permissions_again() {
 fn a_resolved_permission_leaves_an_open_dialog_focused() {
     let h = mount(support::session_route("ses_a"));
     h.wait_for("the session", |screen| screen.contains("Review"));
+    h.server.permissions.lock().unwrap().push(permission());
     h.server.memory.emit(&json!({
         "id": "evt_asked", "created": 1, "type": "permission.asked", "data": permission(),
     }));
@@ -168,6 +168,7 @@ fn a_resolved_permission_leaves_an_open_dialog_focused() {
     h.tui.keymap.dispatch("help.show", None);
     h.app.advance(Duration::from_millis(1));
     assert!(h.tui.dialogs.is_open());
+    h.server.permissions.lock().unwrap().clear();
     h.server.memory.emit(&json!({
         "id": "evt_replied", "created": 2, "type": "permission.replied",
         "data": { "sessionID": "ses_a", "requestID": "per_1", "reply": "once" },

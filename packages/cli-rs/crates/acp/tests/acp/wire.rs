@@ -172,8 +172,10 @@ pub fn permission_asked(session_id: &str, id: &str, input: Value) -> Value {
         "resources": input.get("resources").cloned().unwrap_or(json!(["*"])),
         "metadata": input.get("metadata").cloned().unwrap_or(json!({ "command": "printf hello" })),
     });
-    if let (Some(source), Some(data)) = (input.get("source"), data.as_object_mut()) {
-        data.insert("source".to_owned(), source.clone());
+    for key in ["save", "source"] {
+        if let (Some(value), Some(data)) = (input.get(key), data.as_object_mut()) {
+            data.insert(key.to_owned(), value.clone());
+        }
     }
     ephemeral_event("permission.asked", data)
 }
@@ -299,6 +301,8 @@ pub enum Reply {
     Error(String),
     /// Held until the agent sends `$/cancel_request` for it, then answered with the value.
     UntilCancelled(Value),
+    /// Held unanswered until the test writes its JSON-RPC response directly.
+    Pending,
 }
 
 /// Answers a `session/request_permission` or `elicitation/create`.
@@ -882,6 +886,7 @@ impl Reader {
                 lock(&self.held).push((id.clone(), result));
                 return;
             }
+            Reply::Pending => return,
         };
         let _ = answers.send(message);
     }

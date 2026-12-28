@@ -1,0 +1,7 @@
+{
+  "mcp.signIn.paste.label": "URL de redirecionamento",
+  "mcp.signIn.paste.placeholder": "http://127.0.0.1:…/callback?code=…",
+  "mcp.signIn.paste.required": "Cole a URL da barra de endereços do navegador",
+  "readOnly": "Esta janela é somente leitura. Reinicie sem --read-only para agir.",
+  "tryAgain": "Tentar novamente"
+}

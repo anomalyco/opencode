@@ -3,6 +3,7 @@ export * as CommandPlugin from "./command.js"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Effect, Stream } from "effect"
 import { Bus } from "../bus.js"
+import { Command } from "../command.js"
 import { Location } from "../location.js"
 import { Mcp } from "../mcp/index.js"
 import PROMPT_INITIALIZE from "./command/initialize.txt"
@@ -26,32 +27,24 @@ export const Plugin = define({
     )
     loaded.prompts = yield* mcp.prompts()
     yield* ctx.command.transform((editor) => {
-      editor.add({
-        name: "init",
-        description: "guided AGENTS.md setup",
-        execute: (input) =>
-          ctx.session
-            .prompt({
-              ...input.prompt,
-              sessionID: input.sessionID,
-              text: append(PROMPT_INITIALIZE.replace("${path}", location.project.directory), input.prompt.text),
-              delivery: input.delivery,
-            })
-            .pipe(Effect.asVoid),
-      })
-      editor.add({
-        name: "review",
-        description: "review changes [commit|branch|pr], defaults to uncommitted",
-        execute: (input) =>
-          ctx.session
-            .prompt({
-              ...input.prompt,
-              sessionID: input.sessionID,
-              text: append(PROMPT_REVIEW.replace("${path}", location.project.directory), input.prompt.text),
-              delivery: input.delivery,
-            })
-            .pipe(Effect.asVoid),
-      })
+      for (const [name, description, template] of [
+        ["init", "guided AGENTS.md setup", PROMPT_INITIALIZE],
+        ["review", "review changes [commit|branch|pr], defaults to uncommitted", PROMPT_REVIEW],
+      ] as const) {
+        editor.add({
+          name,
+          description,
+          execute: (input) =>
+            ctx.session
+              .prompt({
+                ...input.prompt,
+                sessionID: input.sessionID,
+                text: append(template.replace("${path}", location.project.directory), input.prompt.text),
+                delivery: input.delivery,
+              })
+              .pipe(Effect.asVoid),
+        })
+      }
       for (const prompt of loaded.prompts) {
         const name = mcpCommandName(prompt.server, prompt.name)
         const declared = prompt.arguments ?? []
@@ -60,7 +53,7 @@ export const Plugin = define({
           description: prompt.description,
           execute: (input) =>
             Effect.gen(function* () {
-              const args = parseArguments(input.prompt.text)
+              const args = Command.parseArguments(input.prompt.text)
               const missing = declared.filter((argument, index) => argument.required && args[index] === undefined)
               if (missing.length > 0)
                 return yield* Effect.fail(
@@ -110,10 +103,6 @@ function append(template: string, input: string) {
   return [template, value].filter(Boolean).join("\n\n")
 }
 
-function parseArguments(input: string) {
-  return (input.match(argsRegex) ?? []).map((argument) => argument.replace(quoteTrimRegex, ""))
-}
-
 function promptMessageText(content: Mcp.PromptResult["messages"][number]["content"]) {
   if (content.type === "text") return content.text
   // An embedded text resource is part of the prompt; binary resources and media have no text to send.
@@ -128,6 +117,3 @@ function mcpCommandName(server: string, prompt: string) {
 function sanitize(value: string) {
   return value.replace(/[^a-zA-Z0-9_-]/g, "_")
 }
-
-const argsRegex = /(?:\[Image\s+\d+\]|"[^"]*"|'[^']*'|[^\s"']+)/gi
-const quoteTrimRegex = /^["']|["']$/g

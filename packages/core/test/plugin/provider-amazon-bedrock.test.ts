@@ -1,3 +1,7 @@
+import { ai } from "@opencode/ai/effect"
+import { compileRequest } from "@opencode/ai/testing"
+import { Model } from "@opencode/core/model"
+import { ModelResolver } from "@opencode/core/model-resolver"
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { Credential } from "@opencode/core/credential"
@@ -45,6 +49,70 @@ const seedBedrock = Effect.fn(function* (settings?: Provider.Settings) {
 })
 
 describe("AmazonBedrockPlugin", () => {
+  it.effect("keeps inherited AWS settings out of other packages on a Bedrock alias", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const resolver = yield* ModelResolver.Service
+      const providerID = Provider.ID.make("proxy")
+      yield* providers.transform((editor) => {
+        editor.update(providerID, (provider) => {
+          provider.canonical = Provider.ID.amazonBedrock
+          provider.package = "@opencode/ai/providers/openai-compatible"
+          provider.activation = "enabled"
+          provider.settings = {
+            region: "us-east-1",
+            profile: "work",
+            auth: "sigv4",
+            credentials: { accessKeyId: "fixture", secretAccessKey: "fixture" },
+            custom_option: "keep",
+          }
+        })
+        editor.models.update(providerID, Model.ID.make("chat"), (model) => {
+          model.settings = { baseURL: "https://proxy.${AWS_REGION}.example.com/v1" }
+        })
+        editor.models.update(providerID, Model.ID.make("audio"), (model) => {
+          model.type = "transcription"
+          model.package = "@opencode/ai/protocols/openai-transcription"
+          model.settings = { baseURL: "https://proxy.${AWS_REGION}.example.com/v1" }
+        })
+        editor.models.update(providerID, Model.ID.make("override"), (model) => {
+          model.settings = { baseURL: "https://proxy.example.com/v1", region: "model-region" }
+          model.variants = [{ id: Model.VariantID.make("local"), settings: { region: "variant-region" } }]
+        })
+        editor.models.update(providerID, Model.ID.make("custom"), (model) => {
+          model.package = "custom-provider"
+        })
+        editor.models.update(providerID, Model.ID.make("alibaba"), (model) => {
+          model.package = "@opencode/ai/providers/alibaba/chat"
+        })
+      })
+      const models = yield* Model.Service
+      expect((yield* models.get(providerID, Model.ID.make("custom")))?.settings).toMatchObject({
+        region: "us-east-1",
+        profile: "work",
+      })
+
+      const resolve = (id: string, variant?: Model.VariantID) =>
+        resolver.resolve(Model.Ref.make({ providerID, id: Model.ID.make(id), variant }))
+      const chat = required(yield* resolve("chat")).model
+      const prepared = yield* compileRequest(ai.request({ model: chat, prompt: "Hello" }))
+      expect(chat.api.baseURL).toBe("https://proxy.us-east-1.example.com/v1")
+      expect(prepared.body).not.toHaveProperty("region")
+      expect(prepared.body).not.toHaveProperty("profile")
+      expect(prepared.body).not.toHaveProperty("auth")
+      expect(prepared.body).not.toHaveProperty("credentials")
+      expect(prepared.body).toHaveProperty("custom_option", "keep")
+      expect(required(yield* resolve("override")).model.options?.native?.region).toBe("model-region")
+      expect(required(yield* resolve("override", Model.VariantID.make("local"))).model.options?.native?.region).toBe(
+        "variant-region",
+      )
+      const audio = required(yield* resolver.resolveTranscription({ providerID, id: Model.ID.make("audio") }))
+      expect(audio.api.baseURL).toBe("https://proxy.us-east-1.example.com/v1")
+      expect(audio.options?.native).toEqual({ custom_option: "keep" })
+      expect(required(yield* resolve("alibaba")).model.api.baseURL).toContain("dashscope-us.aliyuncs.com")
+    }).pipe(Effect.provide(ModelResolver.layer)),
+  )
+
   it.effect("moves endpoint setting to baseURL", () =>
     withEnv(noAmbientAWS, () =>
       Effect.gen(function* () {

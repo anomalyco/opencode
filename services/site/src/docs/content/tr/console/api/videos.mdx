@@ -1,0 +1,487 @@
+---
+title: "Videos API'si"
+description: "xAI, OpenRouter ve Google modelleriyle Console'un inference hizmeti üzerinden asenkron video job'ları oluşturun, sorgulayın ve indirin."
+---
+
+Video oluşturma bir job'dur. Bir oluşturma isteği hemen bir job kimliği döndürür ve video, sağlayıcı bitirdikten sonra yapılan bir sorguyla gelir. Oluşturma istekleri hiçbir zaman video baytları döndürmez. [Görseller API'si](/console/api/images) bunun yerine tek istekte yanıt verir.
+
+Örnekler OpenCode Models içindeki ücretli modelleri kullanır. Video job'ları çalışma alanı bakiyesinden faturalandırılır. Örneklerdeki model JSON değerleri temsilidir. [Model kataloğu](/console/models#video-models) xAI video modellerini ve fiyatlarını listeler. [Canlı model listesi](/console/api/models#inference-model-lists) her video modelini ve `api` girdisini döndürür.
+
+## Kimlik doğrulama
+
+Kişisel bir [API anahtarını](/console/api#personal-api-keys) veya bir [hizmet hesabı anahtarını](/console/api#service-accounts) bearer token olarak gönderin.
+
+```text
+Authorization: Bearer oc_sk_...
+```
+
+Google ayrıca `x-goog-api-key` kabul eder. Örnekler tüm sağlayıcılar için Bearer başlığını kullanır.
+
+## Endpoint'ler
+
+Her yol `https://opencode.ai/inference` ile başlar. Aşağıdaki sağlayıcı bölümleri modellerini adlandırır ve her isteği gösterir.
+
+| Aile       | Oluşturma                          | Sorgu                                  |
+| ---------- | ---------------------------------- | -------------------------------------- |
+| xAI        | `POST /xai/v1/videos/generations`  | `GET /xai/v1/videos/{request_id}`      |
+| OpenRouter | `POST /openrouter/api/v1/videos`   | `GET /openrouter/api/v1/videos/{id}`   |
+| Google     | `POST /google/v1beta/interactions` | `GET /google/v1beta/interactions/{id}` |
+
+Google, çalışan bir interaction'ı `POST /google/v1beta/interactions/{id}/cancel` adresinde iptal eder. Console'un xAI veya OpenRouter job'ları için iptal ya da silme endpoint'i yoktur.
+
+Modeller xAI'de `grok-imagine-video-1.5` ve `grok-imagine-video-1.5-lite`, OpenRouter'da `seedance-2.5`, `seedance-2.5-flash`, `veo-3.1` ve `veo-3.1-fast`, Google'da `gemini-omni-1.2-flash` modelleridir. [Canlı model listesi](/console/api/models#inference-model-lists) her modelin `api` girdisiyle güncel kümeyi döndürür.
+
+## Job yaşam döngüsü
+
+1. Model, prompt ve varsa kareler ya da referanslarla bir oluşturma isteği gönderin.
+2. Döndürülen job kimliğini saklayın ve durum terminal olana kadar sorgulayın.
+3. Videoyu terminal yanıttan okuyun. xAI ve OpenRouter bir indirme URL'si döndürür, Google ise satır içi base64 döndürür.
+
+Birkaç saniyede bir sorgulayın. Ağ geçidi 24 saat sonra hâlâ etkin olan bir job'u izlemeyi bırakır, başarısız olarak bildirir ve ücretlendirmez. Sorgu ardından `200` ile başarısız bir durum ve `task_stale` nedeni döndürür. xAI ve OpenRouter job'ları iptal endpoint'i olmadığı için upstream'de çalışmaya devam edebilir. Başarısız, iptal edilmiş veya süresi dolmuş bir job da ücretlendirilmez.
+
+Ağ geçidi oluşturmadan sonra 7 gün, bir Google Omni interaction'ı için 55 gün job kaydı tutar. Bundan sonraki bir sorgu `404` döndürür.
+
+| Aile       | Etkin durumlar           | Terminal durumlar                                                   |
+| ---------- | ------------------------ | ------------------------------------------------------------------- |
+| xAI        | `pending`, `running`     | `done`, `failed`, `expired`                                         |
+| OpenRouter | `pending`, `in_progress` | `completed`, `failed`, `cancelled`, `expired`                       |
+| Google     | `queued`, `in_progress`  | `completed`, `incomplete`, `requires_action`, `failed`, `cancelled` |
+
+`requires_action` kullanımdan kaldırıldı ve ağ geçidi onu tamamlanmış sayar. Ağ geçidinin 24 saatlik duruşu bir `expired` durumu değildir. xAI `error.code: "task_stale"` değerini tutar, OpenRouter mesajı `error` içinde döndürür ve Google, kodu `api_error` olarak yansıtılan ve mesajı `Upstream request failed: [task_stale] Video task did not finish within 24 hours` olan bir `errors[]` girdisi döndürür.
+
+## xAI
+
+xAI'nin Grok Imagine API'si bir job çalıştırır ve job `done` durumuna ulaşana kadar ilerlemeyi bildirir. Console'un xAI job'ları için iptal ya da silme endpoint'i yoktur; çalışan bir job kendi kendine biter ve ağ geçidi 24 saatlik süre dolduğunda onu izlemeyi bırakır.
+
+### xAI job'u oluşturma
+
+```bash
+curl -X POST "https://opencode.ai/inference/xai/v1/videos/generations" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "grok-imagine-video-1.5",
+    "prompt": "A red balloon drifts over a calm lake at sunrise",
+    "duration": 6,
+    "resolution": "720p",
+    "aspect_ratio": "16:9"
+  }'
+```
+
+| Alan               | Gerekli | Notlar                                                                                  |
+| ------------------ | ------- | --------------------------------------------------------------------------------------- |
+| `model`            | Evet    | `grok-imagine-video-1.5` veya `grok-imagine-video-1.5-lite`.                            |
+| `prompt`           | Evet    | Videonun boş olmayan bir açıklaması.                                                    |
+| `image`            | Hayır   | `url` içeren bir nesne; aşağıdaki biçim örneğine bakın.                                 |
+| `last_frame`       | Hayır   | `url` içeren bir nesne; aşağıdaki biçim örneğine bakın.                                 |
+| `reference_images` | Hayır   | `{ "url": "..." }` nesnelerinden oluşan bir dizi.                                       |
+| `reference_audios` | Hayır   | `{ "voice_id": "..." }` nesnelerinden oluşan bir dizi; yalnızca Grok Imagine Video 1.5. |
+| `duration`         | Hayır   | En fazla 15 saniyelik tam sayı; model desteklemediği bir değeri reddeder.               |
+| `aspect_ratio`     | Hayır   | `"16:9"`, `"9:16"` veya `"1:1"` gibi bir oran.                                          |
+| `resolution`       | Hayır   | `480p`, `720p` veya `1080p`; xAI modelin desteklemediği bir değeri reddeder.            |
+| `generate_audio`   | Hayır   | `true` veya `false`.                                                                    |
+
+Oluşturma isteğinde yalnızca bu alanlar kabul edilir. `image`, `last_frame` ve her `reference_images` öğesi `url` içeren nesnelerdir, düz metin değildir. `reference_audios` önceden tanımlı `voice_id` nesneleri alır ve `file_id` referansı reddedilir. Bilinmeyen bir üst düzey alan reddedilir ve modelin desteklemediği bir süre veya çözünürlük job başlamadan önce hata döndürür.
+
+Bir görsel veya kare, `url` içeren bir nesnedir. `reference_images` bu nesnelerden oluşan bir dizidir ve `reference_audios` önceden tanımlı ses nesnelerinden oluşan bir dizidir.
+
+```json
+{
+  "image": { "url": "https://..." },
+  "last_frame": { "url": "https://..." },
+  "reference_images": [{ "url": "https://..." }],
+  "reference_audios": [{ "voice_id": "..." }]
+}
+```
+
+Grok Imagine Video 1.5 belgelerinde referanstan videoya ve ses referansları yer alır. Lite'ın katalog girdisi metin ve görsel girdilerini listeler, ses içermez.
+
+```json
+{ "request_id": "req-9f2c1a8b" }
+```
+
+### xAI job'unu sorgulama
+
+```bash
+curl "https://opencode.ai/inference/xai/v1/videos/req-9f2c1a8b" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+Sorgu, job'ın kendisidir; düzdür ve zarf içermez. Job çalışırken bir durum ve ilerleme bildirir.
+
+```json
+{ "status": "running", "progress": 37, "model": "grok-imagine-video-1.5" }
+```
+
+Tamamlanan job, video URL'sini ve teslim edilen saniye sayısını taşır. URL'nin süresi sınırlıdır; hemen indirin ya da yeni bir URL için tekrar sorgulayın.
+
+```json
+{
+  "status": "done",
+  "progress": 100,
+  "model": "grok-imagine-video-1.5",
+  "video": {
+    "url": "https://vidgen.x.ai/xai-vidgen-bucket/clip.mp4",
+    "duration": 6,
+    "respect_moderation": true
+  },
+  "usage": {
+    "cost": 0.84,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.84,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+`usage`, xAI bildirdiğinde sağlayıcının kendi sayımlarını ve maliyet alanlarını da taşır. `VIDEO_URL` değerini `video.url` değerine ayarlayın ve indirin.
+
+```bash
+curl -L "$VIDEO_URL" -o clip.mp4
+```
+
+Başarısız bir job `status: "failed"` değerini ve sağlayıcının kodu ile mesajını içeren bir hata nesnesini korur.
+
+```json
+{
+  "status": "failed",
+  "error": {
+    "code": "internal_error",
+    "message": "The video could not be generated"
+  }
+}
+```
+
+İptal ya da silme endpoint'i yoktur. Bir job kendi terminal durumuna kadar ya da ağ geçidi 24 saatlik süre dolduğunda onu izlemeyi bırakana kadar çalışır.
+
+## OpenRouter
+
+OpenRouter, Seedance ve Veo job'ları çalıştırır. Oluşturma bir kimlik ve durum döndürür, sorgu ise job tamamlanana kadar job'ın durumunu döndürür. Ağ geçidi çıktıyı kendi içerik yolu üzerinden sunar; bu nedenle aynı Console anahtarı indirir. Console'un OpenRouter job'ları için iptal ya da silme endpoint'i yoktur; bu nedenle bir job upstream'de yine de `cancelled` olarak bitebilir.
+
+### OpenRouter job'u oluşturma
+
+```bash
+curl -X POST "https://opencode.ai/inference/openrouter/api/v1/videos" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "veo-3.1",
+    "prompt": "A slow pan across a misty mountain lake",
+    "duration": 8,
+    "resolution": "720p",
+    "aspect_ratio": "16:9"
+  }'
+```
+
+| Alan               | Gerekli | Notlar                                                                                                                                                  |
+| ------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`            | Evet    | Yukarıdaki OpenRouter modellerinden biri.                                                                                                               |
+| `prompt`           | Evet    | Videonun boş olmayan bir açıklaması.                                                                                                                    |
+| `frame_images`     | Hayır   | Kare nesnelerinden oluşan bir dizi; aşağıdaki biçim örneğine bakın.                                                                                     |
+| `input_references` | Hayır   | Görsel, video veya ses referans nesnelerinden oluşan bir dizi; aşağıya bakın.                                                                           |
+| `duration`         | Hayır   | Modelin desteklediği tam sayı saniye. Veo 3.1 modelleri 4, 6 veya 8 değerlerini kabul eder; sağlayıcı desteklenmeyen bir değeri reddeder. Varsayılan 8. |
+| `aspect_ratio`     | Hayır   | `"16:9"` veya `"9:16"` gibi bir oran.                                                                                                                   |
+| `resolution`       | Hayır   | `480p`, `720p`, `1080p` veya `4K`. Varsayılan 720p; sağlayıcı modelin desteklemediği bir değeri reddeder.                                               |
+| `generate_audio`   | Hayır   | Kabul edilir ve yok sayılır; ağ geçidi her zaman `true` gönderir.                                                                                       |
+| `seed`             | Hayır   | Modelin kabul ettiği bir seed.                                                                                                                          |
+| `provider`         | Hayır   | `provider.options` altındaki modelin kendi seçenekleri.                                                                                                 |
+
+`frame_images` bir dizidir. Her kare, `frame_type` değeri `first_frame` veya `last_frame` olan bir görsel nesnesidir. `input_references` görsel, video veya ses nesnelerinden oluşan bir dizidir.
+
+```json
+{
+  "frame_images": [
+    {
+      "type": "image_url",
+      "image_url": { "url": "https://..." },
+      "frame_type": "first_frame"
+    },
+    {
+      "type": "image_url",
+      "image_url": { "url": "https://..." },
+      "frame_type": "last_frame"
+    }
+  ],
+  "input_references": [
+    { "type": "image_url", "image_url": { "url": "https://..." } },
+    { "type": "video_url", "video_url": { "url": "https://..." } },
+    { "type": "audio_url", "audio_url": { "url": "https://..." } }
+  ]
+}
+```
+
+Kareler ve görsel referansları satır içi veri veya genel bir HTTPS URL'si olabilir. Video ve ses referansları genel HTTPS URL'leri olmalıdır. Veo'nun katalog girdisi metin ve görsel girdilerini listeler; Seedance'inki video ve ses girdilerini de listeler. `callback_url`, `previous_job_id` veya `size` alanı reddedilir.
+
+```json
+{ "id": "gen-vid-01HZX9Q2R7", "status": "pending" }
+```
+
+### OpenRouter job'unu sorgulama
+
+```bash
+curl "https://opencode.ai/inference/openrouter/api/v1/videos/gen-vid-01HZX9Q2R7" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+Çalışan bir job durumunu bildirir; ilerleme ve bir durum ayrıntısı da bildirebilir.
+
+```json
+{
+  "id": "gen-vid-01HZX9Q2R7",
+  "status": "in_progress",
+  "progress": 42,
+  "status_detail": "rendering"
+}
+```
+
+Tamamlanmış bir job, `unsigned_urls` içinde ağ geçidi içerik URL'lerini ve Unix saniyesi cinsinden bir son kullanma zamanı bildirir. URL sayısı çıktı sayısıdır ve her URL kendi `index` değerini taşır.
+
+```json
+{
+  "id": "gen-vid-01HZX9Q2R7",
+  "status": "completed",
+  "generation_id": "gen-1787000000-abc",
+  "unsigned_urls": ["https://opencode.ai/inference/openrouter/api/v1/videos/gen-vid-01HZX9Q2R7/content?index=0"],
+  "expires_at": 1787086400,
+  "usage": {
+    "cost": 3.2,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 3.2,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    },
+    "is_byok": false
+  }
+}
+```
+
+`usage`, faturalandırılan maliyeti ve xAI örneğindeki aynı `opencode` bloğunu bildirir. Bir çıktıyı aynı anahtarla indirin. İçerik yolu, job'ın ücreti kesinleşene kadar `404` döndürür; bu nedenle sorgu `usage` bildirdikten sonra yeniden deneyin.
+
+```bash
+curl -L "$CONTENT_URL" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -o clip.mp4
+```
+
+`CONTENT_URL` değerini `unsigned_urls` değerlerinden birine ayarlayın.
+
+Başarısız bir job durumunu ve bir `error` dizesini korur. Bir güvenlik filtresinin mesajı `content policy` ile başlar.
+
+```json
+{
+  "id": "gen-vid-01HZX9Q2R7",
+  "status": "failed",
+  "error": "content policy: Video generation was blocked by safety filters"
+}
+```
+
+İptal ya da silme endpoint'i yoktur. Bir job kendi terminal durumuna kadar ya da ağ geçidi 24 saatlik süre dolduğunda onu izlemeyi bırakana kadar çalışır. Console'un iptal endpoint'i olmasa da OpenRouter'dan `cancelled` durumu gelebilir.
+
+## Google Omni
+
+Gemini Omni, Interactions görev API'sini kullanır. Oluşturma arka planda bir interaction çalıştırır, sorgu onu okur ve tamamlanan interaction videoyu satır içi base64 olarak taşır. Omni sesi videoyla birlikte üretir ve ses, ayrı bir alan değil video çıktısının parçasıdır. Ağ geçidi videoyu yalnızca satır içi base64 olarak teslim eder ve `"uri"` değerindeki bir `response_format.delivery` reddedilir. Yalnızca sağlayıcı URI'si taşıyan bir tamamlama döndürülmek yerine başarısız olur.
+
+### Google interaction oluşturma
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/interactions" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gemini-omni-1.2-flash",
+    "input": [{ "type": "text", "text": "A paper boat drifts down a rainy street" }],
+    "response_format": { "type": "video", "duration": "3s", "resolution": "720p", "aspect_ratio": "16:9" }
+  }'
+```
+
+| Alan                         | Gerekli | Notlar                                                                                          |
+| ---------------------------- | ------- | ----------------------------------------------------------------------------------------------- |
+| `model`                      | Evet    | `gemini-omni-1.2-flash`.                                                                        |
+| `input`                      | Evet    | Metin, görsel ve video öğelerinden oluşan bir dizi.                                             |
+| `response_format`            | Hayır   | İsteğe bağlı `duration`, `resolution` ve `aspect_ratio` içeren bir video biçimi.                |
+| `response_format.duration`   | Hayır   | `"6s"` gibi bir süre dizesi.                                                                    |
+| `response_format.resolution` | Hayır   | `"720p"` gibi bir çözünürlük.                                                                   |
+| `generation_config`          | Hayır   | Kareler, referanslar, düzenlemeler veya uzatmalar için `{ "video_config": { "task": "..." } }`. |
+| `previous_interaction_id`    | Hayır   | Aynı çalışma alanındaki tamamlanmış bir Omni interaction'ı, onu sürdürmek için.                 |
+
+Bir görsel öğesi `{ "type": "image", "mime_type": "image/png", "data": "<base64>" }` ya da `data` yerine genel bir `uri` içeren aynı öğedir. Bir video öğesi `"type": "video"` ve bir video MIME türü kullanır. `data` ya da `uri` alanlarından tam olarak birini gönderin.
+
+```json
+{
+  "model": "gemini-omni-1.2-flash",
+  "input": [
+    { "type": "text", "text": "Make the camera slowly push in" },
+    { "type": "image", "mime_type": "image/png", "data": "iVBORw0KGgo..." }
+  ],
+  "response_format": { "type": "video" },
+  "generation_config": { "video_config": { "task": "image_to_video" } }
+}
+```
+
+base64 dizesini görsel verisiyle değiştirin. Beş görev değeri `text_to_video`, `image_to_video`, `reference_to_video`, `edit` ve `extend` şeklindedir. Yalnızca metin içeren bir oluşturma görevi dışarıda bırakabilir. Girdi kareler veya referanslar taşıdığında ya da bir video sürdürüldüğünde bunu ayarlayın.
+
+```json
+{
+  "id": "v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx",
+  "status": "in_progress",
+  "object": "interaction"
+}
+```
+
+Ağ geçidi `background: true` ve `store: true` değerlerini zorunlu kılar ve bir video job'ını hiçbir zaman akışa vermez. Bu alanların ikisini de kendiniz göndermeyin.
+
+### Google interaction sorgulama
+
+```bash
+curl "https://opencode.ai/inference/google/v1beta/interactions/v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+Sorgu yerel interaction'ı döndürür. Tamamlanan bir interaction videosunu bir `model_output` adımında taşır.
+
+```json
+{
+  "id": "v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx",
+  "status": "completed",
+  "model": "gemini-omni-1.2-flash",
+  "created": "2026-11-20T00:00:00Z",
+  "updated": "2026-11-20T00:00:04Z",
+  "steps": [
+    {
+      "type": "model_output",
+      "content": [
+        {
+          "type": "video",
+          "data": "AAAAFGZ0eXBpc29t...",
+          "mime_type": "video/mp4"
+        }
+      ]
+    }
+  ],
+  "usage": {
+    "total_tokens": 24435,
+    "total_input_tokens": 44,
+    "total_output_tokens": 23168,
+    "total_thought_tokens": 1223,
+    "output_tokens_by_modality": [{ "modality": "video", "tokens": 23168 }],
+    "cost": 0.29,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.29,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+Kesinleşmiş bir sorgu `usage` içine `cost` ve `opencode` ekler. Bir video job'ı için `opencode.tokens` sıfırdır ve modelin kendi token sayımları yukarıdadır. `steps[].content[].data` değerini base64'ten çözün ve `mime_type` değerini koruyun.
+
+```ts
+import { writeFile } from "node:fs/promises"
+
+// interaction is the JSON poll response above.
+const video = interaction.steps
+  .filter((step) => step.type === "model_output")
+  .flatMap((step) => (Array.isArray(step.content) ? step.content : []))
+  .find((content) => content.type === "video")
+
+if (video?.data == null) throw new Error("No video output")
+
+const bytes = Uint8Array.from(atob(video.data), (char) => char.charCodeAt(0))
+const extension = video.mime_type === "video/webm" ? "webm" : video.mime_type === "video/quicktime" ? "mov" : "mp4"
+await writeFile(`clip.${extension}`, bytes)
+```
+
+Başarısız veya tamamlanmamış bir interaction, sağlayıcı sağladığında nedenini `errors` içinde bildirir. `incomplete` bir interaction videosuz ve `errors` olmadan bitebilir; bu nedenle başarı saymadan önce adımları okuyun.
+
+```json
+{
+  "id": "v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx",
+  "status": "failed",
+  "errors": [{ "code": "content_blocked", "message": "The prompt was blocked" }]
+}
+```
+
+### Google interaction iptal etme
+
+Çalışan bir interaction'ı POST ile iptal edin. Yanıt boş bir nesnedir. Daha sonraki bir sorgu, interaction önce tamamlanmadıysa `cancelled` bildirir. İptalle yarışan bir tamamlama kazanır ve faturalandırılır.
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/interactions/v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx/cancel" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+```json
+{}
+```
+
+Interaction bittikten sonra iptal etmek hiçbir şeyi değiştirmez. Interaction terminal biçimini korur.
+
+## Hatalar
+
+Anahtarı eksik bir oluşturma, video API'sinin zarfıyla `401` döndürür. Anahtarsız bir sorgu, iptal veya içerik isteği bilinmeyen bir job olarak ele alınır ve `404` döndürür; çünkü job onu oluşturan çalışma alanına aittir.
+
+```json
+{
+  "type": "error",
+  "error": { "type": "AuthError", "message": "Missing API key." }
+}
+```
+
+Bilinmeyen bir job, başka bir çalışma alanına ait bir job, saklama süresini aşmış bir kayıt ya da kesinleşmeden önceki bir içerik isteği `404` döndürür.
+
+```json
+{
+  "type": "error",
+  "error": { "type": "not_found_error", "message": "Video task not found" }
+}
+```
+
+API'nin mesaj metni `task` kullanır.
+
+| Durum | Anlamı                                                                                                   |
+| ----- | -------------------------------------------------------------------------------------------------------- |
+| `400` | Gövde, bir seçenek ya da istenen süre veya çözünürlük geçersiz.                                          |
+| `401` | Oluşturmada anahtar yok ya da API anahtarı geçersiz veya süresi dolmuş.                                  |
+| `402` | Çalışma alanı bakiyesi oluşturmayı karşılayamıyor.                                                       |
+| `403` | Bir içerik kuralı, uyumluluk gereksinimi veya erişim politikası isteği reddetti.                         |
+| `404` | Job bilinmiyor, başka bir çalışma alanına ait, kaydının süresi dolmuş ya da içeriği henüz kesinleşmemiş. |
+| `410` | Model kullanımdan kaldırıldı.                                                                            |
+| `413` | İstek gövdesi çok büyük.                                                                                 |
+| `426` | İstek bir plan yükseltmesi gerektiriyor.                                                                 |
+| `429` | İstek bir hız veya kullanım limitini aştı.                                                               |
+| `502` | Sağlayıcı başarısız oldu veya kullanılamaz bir job döndürdü.                                             |
+| `503` | Video oluşturma veya job izleme geçici olarak kullanılamıyor.                                            |
+| `504` | Sağlayıcı zaman aşımına uğradı.                                                                          |
+
+Oluşturmadan sonra başarısız olan bir job HTTP hatası değildir. Sonraki sorgusu terminal bir durum ve ailenin hata biçimiyle `200` döndürür ve job ücretlendirilmez. Oluşturma, doğrulama, kimlik doğrulama ve arama hataları yine yukarıdaki HTTP durumlarını kullanır.
+
+## İlgili
+
+- [Model kataloğu](/console/models#video-models) xAI video modellerini ve fiyatlarını listeler.
+- [Canlı model listesi](/console/api/models#inference-model-lists) her video modelini ve `api` girdisini döndürür.
+- [Inference API](/console/api/inference) kimlik doğrulamayı ve paylaşılan `cost` ile `opencode` alanlarını kapsar.
+- [Görseller API'si](/console/api/images) eşzamanlı görsel isteklerini kapsar.

@@ -137,6 +137,7 @@ impl Setup {
 async fn reading_the_newest_page_again_keeps_the_loaded_history() {
     let reverted: Vec<Value> = notes(1, 25).into_iter().chain(notes(36, 38)).collect();
     let cases = [
+        ("with nothing new", 30, notes(1, 30), vec!["message?limit=20&order=desc"]),
         ("after fewer new messages than a page", 30, notes(1, 35), vec!["message?limit=20&order=desc"]),
         (
             "after more new messages than a page",
@@ -150,8 +151,10 @@ async fn reading_the_newest_page_again_keeps_the_loaded_history() {
         let setup = Setup::new(notes(1, loaded));
         let session = session_id();
         setup.data.message_sync(&session).await.unwrap();
-        setup.data.message_load_more(&session, LoadMore { all: true, cancel: None }).await.unwrap();
+        setup.data.message_load_more(&session, LoadMore { all: true, cancel: None, keep: None }).await.unwrap();
         assert_eq!(setup.ids(), note_ids(&notes(1, loaded)), "{name}");
+        let first = || setup.data.read(|state| state.messages(&session_id())[0].id().as_ptr());
+        let kept = first();
 
         {
             let mut state = setup.server.lock().unwrap();
@@ -165,6 +168,8 @@ async fn reading_the_newest_page_again_keeps_the_loaded_history() {
         assert_eq!(setup.requests(), expected_requests, "{name}");
         // The history was loaded to its start, and still is.
         assert!(!setup.data.read(|state| state.has_more_messages(&session)), "{name}");
+        // It stayed in place: a long history is not copied to be compared.
+        assert_eq!(first(), kept, "{name}");
     }
 }
 
@@ -221,7 +226,7 @@ async fn a_kept_message_that_was_still_running_is_read_again() {
     let setup = Setup::new(initial);
     let session = session_id();
     setup.data.message_sync(&session).await.unwrap();
-    setup.data.message_load_more(&session, LoadMore { all: true, cancel: None }).await.unwrap();
+    setup.data.message_load_more(&session, LoadMore { all: true, cancel: None, keep: None }).await.unwrap();
 
     let updated: Vec<Value> = notes(1, 4)
         .into_iter()
@@ -358,4 +363,67 @@ async fn an_input_does_not_misplace_loaded_history() {
         setup.data.message_sync(&session).await.unwrap();
         assert_eq!(setup.ids(), note_ids(&extended[10..]));
     }
+}
+
+fn revert(to: &str) -> Value {
+    json!({
+        "id": "evt_revert", "created": 100, "type": "session.revert.committed",
+        "durable": { "aggregateID": SESSION, "seq": 100, "version": 1 },
+        "data": { "sessionID": SESSION, "to": to },
+    })
+}
+
+#[tokio::test(flavor = "local")]
+async fn a_committed_revert_keeps_an_automation_message_before_its_boundary() {
+    let automation = json!({ "id": "msg_aut_1_1", "type": "user", "text": "Automation", "time": { "created": 2 } });
+    let messages: Vec<Value> = [note(1), automation].into_iter().chain(notes(3, 5)).collect();
+    let setup = Setup::new(messages.clone());
+    let session = session_id();
+    setup.data.message_sync(&session).await.unwrap();
+    assert_eq!(setup.ids(), note_ids(&messages));
+
+    emit(&setup.data, revert("msg_004"));
+    assert_eq!(setup.ids(), note_ids(&messages[..3]));
+}
+
+#[tokio::test(flavor = "local")]
+async fn a_committed_revert_at_an_automation_message_reads_the_inbox_again_for_prompts_queued_after_it() {
+    let automation = json!({ "id": "msg_aut_1_1", "type": "user", "text": "Automation", "time": { "created": 2 } });
+    let setup = Setup::new(vec![note(1), automation]);
+    let session = session_id();
+    setup.data.message_sync(&session).await.unwrap();
+    let pending =
+        || setup.data.read(|state| state.pending(&session).iter().map(|item| item.id().to_owned()).collect::<Vec<_>>());
+    // An `ascending()` ID minted after the automation prompt sorts below it.
+    emit(
+        &setup.data,
+        json!({
+            "id": "evt_input", "created": 3, "type": "session.inbox.enqueued",
+            "durable": { "aggregateID": SESSION, "seq": 3, "version": 1 },
+            "data": {
+                "sessionID": SESSION, "inboxID": "msg_002",
+                "item": { "type": "user", "delivery": "queue", "payload": { "text": "Queued" } },
+            },
+        }),
+    );
+    assert_eq!(pending(), ["msg_002"]);
+
+    emit(&setup.data, revert("msg_aut_1_1"));
+    // The projector deleted the queued prompt, which the inbox no longer lists.
+    wait(|| pending().is_empty()).await;
+    assert_eq!(setup.ids(), ["msg_001"]);
+}
+
+#[tokio::test(flavor = "local")]
+async fn a_committed_revert_older_than_the_loaded_history_reads_it_again() {
+    let setup = Setup::new(notes(1, 30));
+    let session = session_id();
+    setup.data.message_sync(&session).await.unwrap();
+    assert_eq!(setup.ids(), note_ids(&notes(11, 30)));
+
+    setup.server.lock().unwrap().messages = notes(1, 4);
+    setup.server.lock().unwrap().requests.clear();
+    emit(&setup.data, revert("msg_005"));
+    wait(|| setup.ids() == note_ids(&notes(1, 4))).await;
+    assert_eq!(setup.requests(), vec!["message?limit=20&order=desc"]);
 }

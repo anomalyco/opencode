@@ -629,8 +629,8 @@ Ustaw `todo` na `true`, aby dać agentom narzędzie `todowrite` do śledzenia pr
 
 ### Głębokość zagnieżdżenia subagentów
 
-`subagent_depth` ustawia, jak głęboko subagenty mogą uruchamiać własne subagenty. Domyślnie `1`, więc subagent nie może
-uruchomić kolejnego subagenta.
+`subagent_depth` ustawia, jak głęboko subagenty mogą uruchamiać własne subagenty. Domyślnie `2`, więc subagent może
+uruchamiać własne subagenty, ale one nie mogą uruchamiać kolejnych. Wbudowany subagent `general` może uruchamiać subagenty do tego limitu, ale `explore` nie może.
 
 ### Generowanie obrazów
 

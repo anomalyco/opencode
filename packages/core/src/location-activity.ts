@@ -1,6 +1,6 @@
 export * as LocationActivity from "./location-activity.js"
 
-import { Clock, Context, Duration, Effect, Layer, Option, Schema } from "effect"
+import { Clock, Context, Duration, Effect, Layer, Option, Queue, Schema } from "effect"
 import type { Document } from "@opencode/schema/config"
 import { Bus } from "./bus.js"
 import { Config } from "./config.js"
@@ -29,11 +29,12 @@ export function layer(options: { readonly timeToLive?: Duration.Input; readonly 
       const sessions = yield* SessionStore.Service
       const timeToLive = Duration.fromInputUnsafe(options.timeToLive ?? "60 minutes")
       const entries = new Map<string, { readonly ref: Location.Ref; touchedAt: number }>()
-      const key = (ref: Location.Ref) => `${LocationServiceMap.canonical(ref).directory}\0${ref.workspaceID ?? ""}`
-      const touch = (ref: Location.Ref) =>
-        Effect.sync(() => {
-          entries.set(key(ref), { ref, touchedAt: clock.currentTimeMillisUnsafe() })
-        })
+      const wake = yield* Queue.sliding<void>(1)
+      const touchSync = (ref: Location.Ref) => {
+        entries.set(LocationServiceMap.key(ref), { ref, touchedAt: clock.currentTimeMillisUnsafe() })
+        Queue.offerUnsafe(wake, undefined)
+      }
+      const touch = (ref: Location.Ref) => Effect.sync(() => touchSync(ref))
 
       // Read across every instance cached at the Location (default and private): any opt-out disables eviction,
       // otherwise keep the longest configured timeout so no instance is swept before its own deadline.
@@ -86,11 +87,16 @@ export function layer(options: { readonly timeToLive?: Duration.Input; readonly 
         return locations.has(location).pipe(Effect.flatMap((active) => (active ? touch(location) : Effect.void)))
       })
       yield* Effect.addFinalizer(() => unsubscribe)
-      yield* Effect.gen(function* () {
-        yield* Effect.sleep(options.sweepInterval ?? "1 minute")
+      if (locations.onBoot) {
+        const unwatch = locations.onBoot((ref) => touchSync(LocationServiceMap.canonical(ref)))
+        yield* Effect.addFinalizer(() => Effect.sync(unwatch))
+      }
+      const sweep = Effect.gen(function* () {
         const refs = yield* locations.keys
-        const cached = new Set(refs.map(key))
-        yield* Effect.forEach(refs, (ref) => (entries.has(key(ref)) ? Effect.void : touch(ref)), { discard: true })
+        const cached = new Set(refs.map(LocationServiceMap.key))
+        yield* Effect.forEach(refs, (ref) => (entries.has(LocationServiceMap.key(ref)) ? Effect.void : touch(ref)), {
+          discard: true,
+        })
         for (const id of entries.keys()) {
           if (!cached.has(id)) entries.delete(id)
         }
@@ -110,15 +116,16 @@ export function layer(options: { readonly timeToLive?: Duration.Input; readonly 
         ]
         const occupied = new Set(
           (yield* Effect.forEach(owners, (sessionID) => sessions.get(sessionID))).flatMap((session) =>
-            session ? [key(session.location)] : [],
+            session ? [LocationServiceMap.key(session.location)] : [],
           ),
         )
         yield* Effect.forEach(
           expired,
           (entry) =>
             Effect.gen(function* () {
-              if (occupied.has(key(entry.ref)) || (yield* retained(entry.ref))) return yield* touch(entry.ref)
-              entries.delete(key(entry.ref))
+              if (occupied.has(LocationServiceMap.key(entry.ref)) || (yield* retained(entry.ref)))
+                return yield* touch(entry.ref)
+              entries.delete(LocationServiceMap.key(entry.ref))
               yield* Effect.logInfo("location services evicted", {
                 directory: entry.ref.directory,
                 workspaceID: entry.ref.workspaceID,
@@ -127,7 +134,22 @@ export function layer(options: { readonly timeToLive?: Duration.Input; readonly 
             }),
           { discard: true },
         )
-      }).pipe(Effect.forever, Effect.forkScoped)
+      })
+      // Arm the sweep timer only while at least one Location is cached so an idle host stays asleep.
+      yield* Effect.gen(function* () {
+        while (true) {
+          if (locations.onBoot) {
+            yield* Queue.clear(wake)
+            if ((yield* locations.keys).length === 0) {
+              entries.clear()
+              yield* Queue.take(wake)
+              continue
+            }
+          }
+          yield* Effect.sleep(options.sweepInterval ?? "1 minute")
+          yield* sweep
+        }
+      }).pipe(Effect.forkScoped({ startImmediately: true }))
 
       return Service.of({})
     }),

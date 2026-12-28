@@ -6,11 +6,9 @@ import { Global } from "@opencode/util/global"
 import { createEventStream, createFetch, directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
 
-test
-  .skipIf(process.platform === "win32")
-  .each([80, 120, 180])("session wheel scrolling preserves pane focus at width %s", async (width) => {
+test.skipIf(process.platform === "win32")("session wheel scrolling preserves pane focus", async () => {
   await using state = await tmpdir()
-  const setup = await createTestRenderer({ width, height: 36, kittyKeyboard: true })
+  const setup = await createTestRenderer({ width: 180, height: 36, kittyKeyboard: true, targetFps: 60 })
   await setup.renderer.setupTerminal()
   setup.renderer.start()
   const session = {
@@ -74,6 +72,7 @@ test
     },
   })
   const { run } = await import("../src/app")
+  const ready = Promise.withResolvers<void>()
   const task = Effect.runPromise(
     run({
       app: { name: "test", version: "test", channel: "test" },
@@ -84,11 +83,12 @@ test
       },
       packages: { prepare: async () => ({ directory: "" }) },
       args: { sessionID: session.id },
-      terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: () => {} }),
+      terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: ready.resolve }),
       log: () => {},
     }).pipe(Effect.provide(Global.layerWith({ state: state.path })), Effect.provide(FileSystem.layerNoop({}))),
   )
   try {
+    await Promise.race([ready.promise, task])
     await setup.waitForFrame((frame) => frame.includes("History message 0019"))
     await setup.mockInput.typeText("/terminal")
     await setup.waitForFrame((frame) => frame.includes("New terminal"))

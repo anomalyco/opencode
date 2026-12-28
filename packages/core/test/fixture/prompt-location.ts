@@ -2,6 +2,7 @@ import type { FileSystem } from "@opencode/core/filesystem"
 import { Bus } from "@opencode/core/bus"
 import { Image } from "@opencode/core/image"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { makeLocationServiceMap } from "./location-service-map"
 import type { LocationServices } from "@opencode/core/location-services"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
@@ -18,7 +19,7 @@ export const promptLocationNode = makeGlobalNode({
     LocationServiceMap.Service,
     Effect.gen(function* () {
       const bus = yield* Bus.Service
-      return yield* LocationServiceMap.make(
+      return yield* makeLocationServiceMap(
         (_ref: Location.Ref) =>
           LayerNode.compile(LayerNode.group([PluginHooks.node, Image.node, Skill.node, Plugin.node]), {
             replacements: [

@@ -58,12 +58,17 @@ export function updates(message: SessionMessage.Info, cwd: string, capabilities:
     return update ? [update] : []
   }
   if (message.type !== "assistant") return []
-  // Live reasoning ordinals count only reasoning parts, not the mixed content array.
+  // Live text and reasoning ordinals count only parts of their own type, not the mixed content array.
+  const text = message.content.filter((part) => part.type === "text")
   const reasoning = message.content.filter((part) => part.type === "reasoning")
   return message.content.flatMap((part): SessionUpdate[] => {
     if (part.type === "text")
       return [
-        { sessionUpdate: "agent_message_chunk", messageId: message.id, content: { type: "text", text: part.text } },
+        {
+          sessionUpdate: "agent_message_chunk",
+          messageId: ACPTranslate.textMessageID(message.id, text.indexOf(part)),
+          content: { type: "text", text: part.text },
+        },
       ]
     if (part.type === "reasoning")
       return [

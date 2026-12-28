@@ -6,13 +6,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use opencode_local::cli_config::{Grouping, Info, Session, Verbosity};
+use opencode_store::{MAX_MESSAGES, PAGE_SIZE};
 use opencode_tui::{Deps, Route};
 use opentui::widget::Widget;
 use serde_json::{Value, json};
 
-/// Serves the same messages for every session, newest page first, `limit` at a time, with a cursor that
-/// counts the messages older than the page; `older` counts the reads of an older page. While `failing` is set, every
-/// message read fails.
+/// Serves the same messages for every session as v2.4.6 does (`support::message_page`); `older` counts the reads from
+/// a cursor. While `failing` is set, every message read fails.
 fn fake(messages: Vec<Value>, older: Arc<AtomicUsize>, failing: Arc<AtomicBool>) -> Fake {
     Fake::new(move |seen| {
         let path = seen.path.as_str();
@@ -22,8 +22,6 @@ fn fake(messages: Vec<Value>, older: Arc<AtomicUsize>, failing: Arc<AtomicBool>)
             "GET" if path == "/api/session" => (200, json!({ "data": [], "cursor": {} })),
             "GET" if path == session => (200, json!({ "data": info(id) })),
             "GET" if path == format!("{session}/message") => {
-                let limit = seen.param("limit");
-                let limit: usize = if limit.is_empty() { 20 } else { limit.parse().unwrap() };
                 let cursor = seen.param("cursor");
                 if !cursor.is_empty() {
                     older.fetch_add(1, Ordering::SeqCst);
@@ -31,13 +29,8 @@ fn fake(messages: Vec<Value>, older: Arc<AtomicUsize>, failing: Arc<AtomicBool>)
                 if failing.load(Ordering::SeqCst) {
                     return (500, json!({ "_tag": "UnknownError", "message": "the read failed", "ref": "err_1" }));
                 }
-                let end = if cursor.is_empty() { messages.len() } else { cursor.parse().unwrap() };
-                let start = end.saturating_sub(limit);
-                let page: Vec<_> = messages[start..end].iter().rev().cloned().collect();
-                let next = (start > 0).then(|| start.to_string());
-                (200, json!({ "data": page, "cursor": { "next": next } }))
+                (200, support::message_page(&messages, &seen.param("limit"), &seen.param("order"), &cursor))
             }
-            "GET" if path == format!("{session}/permission") => (200, json!({ "data": [] })),
             _ => support::not_found(),
         }
     })
@@ -95,11 +88,13 @@ deref_harness!(Nav);
 
 fn open(messages: Vec<Value>, info: Info) -> Nav {
     let last = format!("Answer {} three.", messages.len() / 2);
-    open_until(messages, info, &last, 25)
+    open_until(messages, info, &last, 24)
 }
 
 /// [`open`], `height` rows tall, waiting for `shown` instead of the last answer.
-fn open_until(messages: Vec<Value>, info: Info, shown: &str, height: u16) -> Nav {
+fn open_until(messages: Vec<Value>, mut info: Info, shown: &str, height: u16) -> Nav {
+    // Tests here expect classic Low (footers and folded groups visible) unless they set a verbosity.
+    info.session.get_or_insert_with(Session::default).verbosity.get_or_insert(Verbosity::Medium);
     let older = Arc::new(AtomicUsize::new(0));
     let failing = Arc::new(AtomicBool::new(false));
     let fake = fake(messages, older.clone(), failing.clone());
@@ -186,10 +181,10 @@ fn line_half_page_and_page_scroll_by_their_distances() {
     let half = h.press("ctrl+alt+u");
     let moved = shift(&before, &half).unwrap();
     let page = h.press("pageup");
-    assert!((3..=5).contains(&moved), "half page moved {moved}:\n{half}");
-    assert_eq!(shift(&half, &page), Some(moved * 2), "{half}\n=====\n{page}");
+    assert!((7..=8).contains(&moved), "half page moved {moved}:\n{half}");
+    assert!((15..=16).contains(&turn_shift(&half, &page).unwrap()), "{half}\n=====\n{page}");
     let back = h.press("ctrl+alt+d");
-    assert_eq!(shift(&page, &back), Some(-moved), "{back}");
+    assert!((7..=8).contains(&-shift(&page, &back).unwrap()), "{back}");
     for _ in 0..3 {
         h.press("pagedown");
     }
@@ -208,9 +203,8 @@ fn page_up_backfills_then_last_returns_to_the_tail() {
         }
         let previous = screen;
         screen = h.press("pageup");
-        let first = previous.lines().skip(TOP).find(|line| line.contains("Question") || line.contains("Answer"));
-        if let Some(line) = first {
-            assert!(screen.contains(line), "{line:?} left:\n{previous}\n=====\n{screen}");
+        if let Some(moved) = turn_shift(&previous, &screen) {
+            assert!((1..=16).contains(&moved), "moved {moved}:\n{previous}\n=====\n{screen}");
         }
     }
     assert!(screen.contains("┃  Question 1\n"), "{screen}");
@@ -227,10 +221,10 @@ fn page_up_backfills_then_last_returns_to_the_tail() {
 #[test]
 fn first_loads_the_history_and_jump_to_latest_returns() {
     let h = open(turns(30), Info::default());
-    // `session.first` (ctrl+g) loads every older page at once and shows the first message on top.
+    // `session.first` (ctrl+g) reads the first page, from no cursor, and shows the first message on top.
     h.press("ctrl+g");
     let screen = h.wait_for("┃  Question 1\n");
-    assert_eq!(h.older.load(Ordering::SeqCst), 1, "one request for every page");
+    assert_eq!(h.older.load(Ordering::SeqCst), 0, "one request, of the first page");
     assert_eq!(Nav::row(&screen, "Question 1"), Some(TOP + 2), "{screen}");
     assert!(screen.contains("Jump to latest ↓"), "{screen}");
 
@@ -238,8 +232,8 @@ fn first_loads_the_history_and_jump_to_latest_returns() {
     let (x, y) = position(&screen, "Jump to latest");
     h.app.click(x as u16 + 2, y as u16);
     h.app.advance(Duration::from_millis(1));
-    let screen = h.wait_for("Answer 30 three.");
-    assert!(!screen.contains("Jump to latest"), "{screen}");
+    h.wait_for("Answer 30 three.");
+    h.wait_gone("Jump to latest");
 }
 
 #[test]
@@ -283,6 +277,98 @@ fn first_mounts_the_head_and_newer_rows_mount_on_the_way_down() {
     assert_eq!(thumb(&screen), head_thumb, "{screen}");
 }
 
+/// At Low verbosity a run of reads folds into one row, so the first page can be shorter than the view: `Home` takes
+/// newer pages until the view fills, without a scroll, and stops reading at [`MAX_MESSAGES`].
+#[test]
+fn first_fills_a_view_the_folded_first_page_leaves_short() {
+    let first = |reads: u64| {
+        let mut messages = vec![user("msg_000a", 1, "Question 0")];
+        messages.extend((0..reads).map(|at| {
+            let message = assistant(&format!("msg_000b{at:03}"), 2 + at, json!([read(&format!("call_0_{at}"), "a")]));
+            support::merge(message, json!({ "finish": "tool-calls" }))
+        }));
+        // The newest page starts at a prompt, so no older page reads for a cut turn. A third newer page is there.
+        messages.extend(turns(30));
+        let h = open_until(messages, Info::default(), "Answer 30 three.", 25);
+        let screen = h.press("ctrl+g");
+        assert!(screen.contains("┃  Question 0\n"), "{screen}");
+        (h.older.load(Ordering::SeqCst), h.tui.data.read(|state| state.messages(&"ses_n".into()).len()), screen)
+    };
+    let (reads, _, screen) = first(150);
+    assert!(screen.contains("Answer 1 one."), "{screen}");
+    assert_eq!(reads, 2, "two newer pages fill the view");
+    let (reads, loaded, screen) = first(600);
+    assert!(!screen.contains("Question 1"), "{screen}");
+    assert_eq!((reads, loaded), (6, 420), "the reads stop at the window's cap");
+}
+
+/// A Timeline jump to the prompt that ends its page holds the window while newer pages fill the view below the prompt.
+#[test]
+fn a_jump_to_the_end_of_a_page_fills_the_view_below_it() {
+    let messages = [turns(150), vec![user("msg_999a", 9_000_000, "Last prompt")]].concat();
+    let h = open_until(messages, Info::default(), "Last prompt", 25);
+    h.dispatch("session.timeline");
+    h.wait_for("Search timeline");
+    h.app.type_text("Question 51");
+    h.press("return");
+    h.wait_for("Search actions");
+    h.press("escape");
+    let screen = h.wait_for("Answer 51 one.");
+    assert_eq!(Nav::row(&screen, "Question 51"), Some(TOP + 1), "{screen}");
+}
+
+/// A Timeline whose older prompts fail to list toasts the error and keeps the loaded prompts (TS #71385).
+#[test]
+fn a_failed_timeline_listing_keeps_the_loaded_prompts() {
+    let h = open_until(turns(150), Info::default(), "Answer 150 three.", 25);
+    h.failing.store(true, Ordering::SeqCst);
+    h.dispatch("session.timeline");
+    let screen = h.wait_for("the read failed");
+    assert!(screen.contains("Search timeline") && screen.contains("Question 145"), "{screen}");
+    assert!(!screen.contains("Loading session history…"), "{screen}");
+}
+
+/// A prompt admitted while `End` reads the newest page (the window is `reattaching`) is in the inbox and the loaded
+/// messages both, and the Timeline lists it once.
+#[test]
+fn a_prompt_admitted_while_reattaching_shows_once_in_the_timeline() {
+    let h = open_until(turns(150), Info::default(), "Answer 150 three.", 25);
+    let session = opencode_api::generated::SessionID::from("ses_n");
+    h.dispatch("session.first");
+    h.wait_for("Question 1\n");
+    // Every read fails, so the Timeline keeps the prompts it opened with.
+    h.failing.store(true, Ordering::SeqCst);
+    drop(h.tui.data.message_latest(&session));
+    let ids = json!({ "sessionID": "ses_n", "inboxID": "msg_fresh" });
+    let item = json!({ "item": { "type": "user", "delivery": "steer", "payload": { "text": "Fresh prompt" } } });
+    h.tui.data.apply(vec![support::event("ses_n", "session.inbox.enqueued", 1, support::merge(ids, item))]);
+    let both = h.tui.data.read(|state| {
+        state.has_newer_messages(&session)
+            && state.pending(&session).len() == 1
+            && state.message(&session, "msg_fresh").is_some()
+    });
+    assert!(both, "the prompt is not in the inbox and the loaded messages both");
+    h.tui.keymap.dispatch("session.timeline", None);
+    h.app.advance(Duration::from_millis(1));
+    let screen = h.wait_for_all(&["Search timeline", "the read failed"]);
+    assert_eq!(screen.matches("Fresh prompt").count(), 1, "{screen}");
+    assert!(screen.contains("Question 30"), "{screen}");
+}
+
+/// Choosing a prompt in the Timeline without moving onto it first jumps the transcript to it (TS #71385).
+#[test]
+fn choosing_a_timeline_prompt_jumps_to_it() {
+    let h = open(turns(30), Info::default());
+    h.dispatch("session.timeline");
+    h.wait_for("Search timeline");
+    h.press("return");
+    h.wait_for("Search actions");
+    h.press("escape");
+    let screen = settle(&h, h.idle());
+    assert_eq!(Nav::row(&screen, "Question 30"), Some(TOP + 1), "{screen}");
+    assert!(screen.contains("Jump to latest ↓"), "{screen}");
+}
+
 #[test]
 fn message_navigation_aligns_messages_with_the_top() {
     let mut messages = turns(30);
@@ -317,6 +403,13 @@ fn message_navigation_aligns_messages_with_the_top() {
     // A resize ends the jump and drops its slack, so the view is at the bottom again.
     h.app.resize(100, 25);
     let screen = settle(&h, h.idle());
+    assert!(!screen.contains("Jump to latest"), "{screen}");
+    // So does a wheel step up within the slack, and the view follows what lands then.
+    settle(&h, h.press("alt+end"));
+    h.app.scroll(10, 8, false);
+    assert!(!settle(&h, h.idle()).contains("Jump to latest"));
+    h.deliver(3, "Question 32");
+    let screen = h.wait_for("Question 32");
     assert!(!screen.contains("Jump to latest"), "{screen}");
 
     for _ in 0..80 {
@@ -360,12 +453,17 @@ fn a_failed_transcript_read_toasts_its_message() {
 
 #[test]
 fn groups_open_on_click_and_follow_grouping_and_verbosity() {
-    let screen = open(turns(3), Info::default()).app.text();
+    let at = |verbosity| Info {
+        session: Some(Session { verbosity: Some(verbosity), ..Session::default() }),
+        ..Info::default()
+    };
+    let screen = open(turns(3), at(Verbosity::Low)).app.text();
+    assert!(!screen.contains("+ 2 reads") && !screen.contains("Explored"), "{screen}");
+
+    let screen = open(turns(3), at(Verbosity::Medium)).app.text();
     assert!(screen.contains("+ 2 reads") && !screen.contains("Explored"), "{screen}");
 
-    let medium =
-        Info { session: Some(Session { verbosity: Some(Verbosity::Medium), ..Session::default() }), ..Info::default() };
-    let h = open(turns(3), medium);
+    let h = open(turns(3), at(Verbosity::High));
     let screen = h.app.text();
     assert!(screen.contains("→ Explored: 2 reads"), "{screen}");
     let read = "→ Read";
@@ -385,16 +483,8 @@ fn groups_open_on_click_and_follow_grouping_and_verbosity() {
     let screen = settle(&h, h.dispatch("session.toggle.exploration_grouping"));
     assert!(screen.contains("Explored"), "{screen}");
 
-    let high =
-        Info { session: Some(Session { verbosity: Some(Verbosity::High), ..Session::default() }), ..Info::default() };
-    let h = open(turns(3), high);
-    let screen = h.app.text();
-    let lines: Vec<_> = screen.lines().collect();
-    let header = lines.iter().rposition(|line| line.contains("→ Explored")).unwrap();
-    assert!(lines[header + 1].contains(read), "{screen}");
     let screen = settle(&h, h.dispatch("session.verbosity.cycle"));
-    assert!(screen.contains("+ 2 reads"), "{screen}");
-    assert!(!screen.contains("Explored"), "{screen}");
+    assert!(!screen.contains("Explored") && !screen.contains("+ 2 reads"), "{screen}");
 }
 
 #[test]
@@ -460,6 +550,45 @@ fn a_tab_reopens_where_the_reader_left_it() {
     assert!(found, "{first:#?}\n=====\n{}", h.app.text());
 }
 
+/// A tab returns with the slack of the message navigation it was left at, and adds none for a view that grew while
+/// it was away: that view returns to the bottom instead of showing blank rows below the last one.
+#[test]
+fn a_tab_restores_navigation_slack_and_adds_no_blank_rows() {
+    let h = open(turns(30), Info::default());
+    // Below the tab strip, which the second tab grows.
+    let transcript = |screen: &str| screen.lines().skip(TOP).map(str::to_owned).collect::<Vec<_>>();
+    let shows = |id: &str, screen: &str| {
+        h.tui.navigate(support::session_route(id));
+        h.app.advance(Duration::from_millis(1));
+        let found = h.app.wait_until(WAIT, || transcript(&h.app.text()) == transcript(screen));
+        assert!(found, "{id}:\n{screen}\n=====\n{}", h.app.text());
+    };
+    let bottom = h.app.text();
+    let aligned = settle(&h, h.press("alt+end"));
+    assert_eq!(Nav::row(&aligned, "Question 30"), Some(TOP + 1), "{aligned}");
+    shows("ses_m", &bottom);
+    shows("ses_n", &aligned);
+    // The wheel ends the navigation and drops its slack, as the keys do.
+    h.app.scroll(10, 8, true);
+    h.app.advance(Duration::from_millis(1));
+    assert_eq!(transcript(&h.idle()), transcript(&bottom));
+
+    h.press("pageup");
+    shows("ses_m", &bottom);
+    assert!(h.tui.tabs.scroll_anchor(&h.tui, "ses_n").is_some());
+    h.app.resize(80, 40);
+    let bottom = h.idle();
+    h.tui.navigate(support::session_route("ses_n"));
+    h.app.advance(Duration::from_millis(1));
+    // The restore ends at the bottom, which keeps no anchor.
+    let restored = h.app.wait_until(WAIT, || {
+        h.app.render();
+        h.tui.tabs.scroll_anchor(&h.tui, "ses_n").is_none()
+    });
+    assert!(restored, "{}", h.app.text());
+    assert_eq!(transcript(&h.idle()), transcript(&bottom));
+}
+
 #[test]
 fn navigation_frees_the_view_it_replaces() {
     let h = open(turns(3), Info::default());
@@ -520,7 +649,9 @@ fn home_and_end_navigate_a_subagent_transcript() {
     };
     let h = Nav { harness: support::mount(100, 30, deps), older: Arc::default(), failing: Arc::default() };
     let screen = h.wait_for("Message 19");
-    assert!(screen.contains("Subagents"), "{screen}");
+    // A child has no prompt: its strip stands in the prompt's place, its bottom cap on the screen's last row.
+    let rows: Vec<&str> = screen.lines().collect();
+    assert!(rows.len() == 30 && rows[28].contains("✓ done") && rows[29].starts_with("  ╹▀"), "{screen}");
     assert!(!screen.contains("Message 0\n") && !screen.contains("Message 0 "), "{screen}");
     h.press("home");
     let screen = h.wait_for("Message 0");
@@ -535,9 +666,35 @@ fn home_and_end_navigate_a_subagent_transcript() {
 
 const LONG: u64 = 120;
 
-/// A page is half the 15-row view: 7 or 8 rows, as the halves add up. Anything else is a jump.
+/// How far the content of a [`turns`] transcript moved down between two screens, even across a full-page step with no
+/// overlapping row (each turn spans 14 rows).
+fn turn_shift(before: &str, after: &str) -> Option<isize> {
+    let origin = |screen: &str| {
+        screen.lines().enumerate().skip(TOP).find_map(|(row, line)| {
+            let trimmed = line.trim();
+            let (rest, offset) = if let Some(rest) = trimmed.strip_prefix("┃  Question ") {
+                (rest, 0)
+            } else {
+                let rest = trimmed.strip_prefix("Answer ")?;
+                let (num, tail) = rest.split_once(' ')?;
+                let offset = match tail {
+                    "one." => 5,
+                    "two." => 7,
+                    "three." => 9,
+                    _ => return None,
+                };
+                (num, offset)
+            };
+            let turn: isize = rest.parse().ok()?;
+            Some((turn - 1) * 14 + offset - row as isize)
+        })
+    };
+    Some(origin(before)? - origin(after)?)
+}
+
+/// A page is the full 16-row view (17 at the bottom without the hint). Anything else is a jump.
 fn paged(before: &str, after: &str) -> bool {
-    shift(before, after).is_some_and(|moved| (7..=8).contains(&moved.abs()))
+    turn_shift(before, after).is_some_and(|moved| (16..=17).contains(&moved.abs()))
 }
 
 /// The height of the mounted rows: the transcript's scroll content, the tallest widget over its first line.
@@ -611,9 +768,46 @@ fn paging_end_to_end_moves_a_page_at_a_time_over_a_bounded_window() {
         // The last move stops at the edge, so it may be shorter.
         assert!(jumps.len() <= 1, "{key} jumped {} times; the first:\n{}", jumps.len(), jumps[0]);
     }
-    // Both ways cover the transcript twice, at 7.5 rows a page.
-    let height = travelled as f32 * 7.5 / 2.0;
+    // Both ways cover the transcript twice, at a full page (~15 rows) per step.
+    let height = travelled as f32 * 15.0 / 2.0;
     assert!(widest < height / 2.0, "{widest} rows mounted at once, of about {height}");
+}
+
+/// `Home` reads the first page alone, and paging to the end and back holds a bounded window of the server's messages,
+/// in order and each once; while it stops short of the tail a live row stays out of it, and `End` follows the tail.
+#[test]
+fn the_history_window_pages_home_to_end_and_back_bounded() {
+    let messages = turns(300);
+    let ids: Vec<&str> = messages.iter().map(|message| message["id"].as_str().unwrap()).collect();
+    let h = open(messages.clone(), Info::default());
+    let id = opencode_api::generated::SessionID::from("ses_n");
+    let check = || {
+        let (loaded, detached) = h.tui.data.read(|state| {
+            let loaded: Vec<String> = state.messages(&id).iter().map(|message| message.id().to_owned()).collect();
+            (loaded, state.has_newer_messages(&id))
+        });
+        assert!(loaded.len() <= MAX_MESSAGES + PAGE_SIZE as usize, "{} loaded", loaded.len());
+        let at = ids.iter().position(|id| *id == loaded[0]).unwrap();
+        assert_eq!(ids[at..at + loaded.len()], loaded, "the window is a run of the server's messages");
+        detached
+    };
+    h.press("ctrl+g");
+    h.wait_for("┃  Question 1\n");
+    assert!(check(), "Home stops short of the tail");
+    h.deliver(1, "Question live");
+    assert!(check() && !h.idle().contains("Question live"));
+    for (key, edge) in [("pagedown", "Answer 300 three."), ("pageup", "┃  Question 1\n")] {
+        let mut steps = 0;
+        while !h.press(key).contains(edge) {
+            check();
+            steps += 1;
+            assert!(steps < 5000, "{key} never reached {edge:?}");
+        }
+    }
+    assert!(check(), "paging up from the tail left it behind");
+    h.press("end");
+    h.wait_for("Answer 300 three.");
+    assert!(h.app.wait_until(WAIT, || !check()), "End follows the tail again");
 }
 
 #[test]
@@ -642,8 +836,13 @@ fn a_streaming_reply_keeps_the_readers_rows_and_is_followed_at_the_bottom() {
     // Away from the bottom, far enough that rows drop below the view, what streams moves nothing on screen.
     let mut before = h.idle();
     for n in 6..90 {
+        let loaded = h.older.load(Ordering::SeqCst);
         let after = h.press("pageup");
-        assert!(paged(&before, &after), "{before}\n=====\n{after}");
+        if h.older.load(Ordering::SeqCst) == loaded {
+            assert!(paged(&before, &after), "{before}\n=====\n{after}");
+        } else {
+            assert!(turn_shift(&before, &after).is_some_and(|moved| (1..=17).contains(&moved)));
+        }
         line(n);
         let screen = h.idle();
         assert_eq!(screen, after, "line {n} moved the reader:\n{after}\n=====\n{screen}");
@@ -659,11 +858,12 @@ fn a_streaming_reply_keeps_the_readers_rows_and_is_followed_at_the_bottom() {
 #[test]
 fn jumps_land_on_their_target_wherever_the_window_is() {
     let h = open(turns(LONG), Info::default());
-    // From the head, the last user message (a jump by ID) aligns with the top.
+    // From the head, the last user message (a jump by ID) aligns with the top, once the newest page is read again.
     h.press("ctrl+g");
     h.wait_for("┃  Question 1\n");
-    let screen = settle(&h, h.press("alt+end"));
-    assert_eq!(top_question(&screen), Some(LONG), "{screen}");
+    h.press("alt+end");
+    let aligned = h.app.wait_until(WAIT, || top_question(&h.app.text()) == Some(LONG));
+    assert!(aligned, "{}", h.app.text());
     // From the tail, Home shows the head again.
     h.press("end");
     h.wait_for("Answer 120 three.");
@@ -708,7 +908,7 @@ fn what_the_reader_opened_is_open_when_its_rows_come_back() {
         { "type": "text", "text": "Answer 1 one.\n\nAnswer 1 two.\n\nAnswer 1 three." },
     ]);
     // Groups keep their state in the session's settings; ungrouped, each row keeps its own.
-    let session = Session { grouping: Some(Grouping::None), verbosity: Some(Verbosity::Medium), ..Session::default() };
+    let session = Session { grouping: Some(Grouping::None), verbosity: Some(Verbosity::High), ..Session::default() };
     let ungrouped = Info { session: Some(session), ..Info::default() };
     let h = open_until(messages, ungrouped, "Answer 120 three.", 60);
     h.press("ctrl+g");
@@ -773,7 +973,7 @@ fn long_turns(count: u64, tools: u64) -> Vec<Value> {
 }
 
 fn ungrouped() -> Info {
-    let session = Session { grouping: Some(Grouping::None), verbosity: Some(Verbosity::Medium), ..Session::default() };
+    let session = Session { grouping: Some(Grouping::None), verbosity: Some(Verbosity::High), ..Session::default() };
     Info { session: Some(session), ..Info::default() }
 }
 
@@ -884,18 +1084,18 @@ fn a_resize_in_the_frame_of_a_key_never_skips_rows() {
     let head = h.wait_for("┃  Question 1\n");
     let mut before = h.idle();
     let mut jumps = Vec::new();
-    for step in 0..150 {
+    for step in 0..80 {
         h.app.press("pagedown");
-        h.app.resize(80, if step % 2 == 0 { 26 } else { 25 });
+        h.app.resize(80, if step % 2 == 0 { 25 } else { 24 });
         h.app.advance(Duration::from_millis(1));
         let after = h.idle();
-        if shift(&before, &after).is_none_or(|moved| !(-15..0).contains(&moved)) {
+        if turn_shift(&before, &after).is_none_or(|moved| !(-18..0).contains(&moved)) {
             jumps.push(format!("step {step}:\n{before}\n=====\n{after}"));
         }
         before = after;
     }
     assert!(jumps.is_empty(), "{} jumps; the first:\n{}", jumps.len(), jumps[0]);
-    assert!(top_question(&before).is_some_and(|question| question > 60), "{before}");
+    assert!(turn_shift(&head, &before).is_some_and(|moved| moved < -60 * 14), "{before}");
     let screen = page_to_end(&h, "pageup");
     assert_eq!(screen, head);
 }
@@ -909,8 +1109,12 @@ fn freed_rows_go_back_to_the_system_once_the_reader_stops() {
     let start = runs();
     page_to_end(&h, "pagedown");
     assert_eq!(runs(), start, "a release while the rows drop");
-    h.app.advance(Duration::from_secs(2));
-    assert_eq!(runs(), start + 1, "no release once the drops stopped");
+    h.app.advance(Duration::from_millis(1500));
+    h.press("x");
+    h.app.advance(Duration::from_millis(1500));
+    assert_eq!(runs(), start, "a release within 2 s of a key");
+    h.app.advance(Duration::from_millis(500));
+    assert_eq!(runs(), start + 1, "no release once the drops and keys stopped");
     page_to_end(&h, "pageup");
     h.app.advance(Duration::from_secs(2));
     assert_eq!(runs(), start + 1, "a second release within 30 s of the first");
@@ -947,11 +1151,10 @@ fn open_resize(messages: Vec<Value>, width: u16, height: u16, shown: &str) -> Na
     let older = Arc::new(AtomicUsize::new(0));
     let failing = Arc::new(AtomicBool::new(false));
     let fake = fake(messages, older.clone(), failing.clone());
-    let deps = Deps {
-        config: support::config(Info::default()),
-        route: support::session_route("ses_n"),
-        ..support::deps(Arc::new(fake))
-    };
+    let info =
+        Info { session: Some(Session { verbosity: Some(Verbosity::Medium), ..Session::default() }), ..Info::default() };
+    let deps =
+        Deps { config: support::config(info), route: support::session_route("ses_n"), ..support::deps(Arc::new(fake)) };
     let h = Nav { harness: support::mount(width, height, deps), older, failing };
     h.wait_for(shown);
     h

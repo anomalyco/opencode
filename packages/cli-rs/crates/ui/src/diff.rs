@@ -162,7 +162,7 @@ impl Patch {
     pub fn set_view(&self, view: DiffView) {
         for part in self.parts.borrow().iter() {
             if let Part::Diff(diff) = part {
-                diff.view(view);
+                finish(&diff.view(view));
             }
         }
     }
@@ -409,7 +409,7 @@ impl Chunked {
         for code in [left, right] {
             code.fg(look.text).focusable(false);
         }
-        diff
+        finish(&diff)
     }
 
     /// Mounts the chunks that rows `top..top + height` of the file overlap, and one on each side, and unmounts the
@@ -515,10 +515,21 @@ fn fill(
         for code in [left, right] {
             code.fg(look.text).focusable(false);
         }
+        let diff = finish(&diff);
         column.add(&diff);
         parts.push(Part::Diff(diff));
     }
     parts
+}
+
+/// Lets the diff's code views drop their parse trees, about 40 bytes per byte of code, once their highlight lands:
+/// a patch never grows, and a theme restyles the highlight without one. Text that changes, as switching between
+/// unified and split changes it, keeps a tree again until the next call.
+fn finish(diff: &Diff) -> Diff {
+    let (left, right) = diff.code_views();
+    left.finish();
+    right.finish();
+    diff.clone()
 }
 
 /// The largest line number the patch's `@@` lines reach on either side, at least 1.

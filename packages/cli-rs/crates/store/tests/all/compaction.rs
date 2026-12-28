@@ -254,14 +254,14 @@ async fn does_not_resurrect(kind: &str) {
             }),
         ),
     );
-    // The live fold carries the provider window and request usage, as a reloaded session does.
+    // The live fold carries request usage and whether the provider kept a window, as a reloaded session does.
     let messages = fixture.messages();
     assert_eq!(messages.as_array().unwrap().len(), 1);
     let row = &messages[0];
     assert_eq!(row["status"], "completed");
     assert_eq!(row["summary"], "Summary");
     assert_eq!(row["model"], model);
-    assert_eq!(row["native"], json!({ "messages": [] }));
+    assert_eq!(row["native"], json!({ "messages": true }));
     assert_eq!(row["cost"], 0.01);
     assert_eq!(row["tokens"], tokens);
 }
@@ -602,4 +602,58 @@ async fn creation_failure_rejects_gated_prompt_compaction_and_following_preparat
     assert!(fixture.data.read(|state| state.session(&session()).is_none()));
     assert!(fixture.pending(SESSION).is_empty());
     gate.resolve(());
+}
+
+fn cev(op: &str, seq: u64) -> Value {
+    let d = match op {
+        "started" => json!({"sessionID":SESSION,"inputID":format!("m{seq}"),"reason":"manual"}),
+        "ended" => json!({"sessionID":SESSION,"reason":"manual","text":"Summary"}),
+        _ => json!({"sessionID":SESSION,"reason":"manual","error":{"type":"aborted","message":"x"}}),
+    };
+    let mut v = event(&format!("session.compaction.{op}"), d);
+    (v["id"], v["durable"]["seq"]) = (json!(if op == "started" { format!("e{seq}") } else { "ee".into() }), json!(seq));
+    v
+}
+async fn sync_page(body: Value, before: Option<Value>, during: Option<Value>) -> Setup {
+    let (seen, gate): (Slot<()>, Slot<Reply>) = Default::default();
+    let (s, w) = (seen.clone(), gate.clone());
+    let reply: Override = Arc::new(move |_| {
+        s.resolve(());
+        Some(w.wait())
+    });
+    let f = setup(&Parts::default(), Some(reply));
+    before.into_iter().for_each(|e| emit(&f.data, e));
+    let task = f.data.message_sync(&session());
+    seen.wait().await;
+    during.into_iter().for_each(|e| emit(&f.data, e));
+    gate.resolve(ok(json!({"data":body,"cursor":{}})));
+    task.await.unwrap();
+    f
+}
+#[tokio::test(flavor = "local")]
+async fn compaction_seq_dedups_and_skips_unfollowed_or_missing() {
+    for (op, want) in [("ended", "completed"), ("failed", "failed")] {
+        let (f, e) = (setup(&Parts::default(), None), cev(op, 2));
+        [cev("started", 1), e.clone(), e.clone(), cev("started", 3), e].into_iter().for_each(|v| emit(&f.data, v));
+        let r = f.messages();
+        assert!(r.as_array().unwrap().len() == 2 && r[0]["status"] == want && r[1]["status"] == "running");
+    }
+    let f = sync_page(json!([]), None, None).await;
+    f.data.evict(&session());
+    emit(&f.data, cev("ended", 2));
+    assert!(f.data.read(|st| st.sessions().is_empty() && st.transcript(&session()).is_none()));
+    let del = json!({"id":"ed","created":1,"type":"session.deleted","durable":{"aggregateID":SESSION,"seq":1,"version":2},"data":{"sessionID":SESSION}});
+    [del, cev("failed", 2)].into_iter().for_each(|v| emit(&f.data, v));
+    assert!(f.data.read(|st| st.is_missing(&session()) && st.transcript(&session()).is_none()));
+}
+#[tokio::test(flavor = "local")]
+async fn compaction_settlement_and_fallback_reconcile_across_head_read() {
+    let run = json!([{"id":"m1","type":"compaction","status":"running","reason":"manual","summary":"","time":{"created":10}}]);
+    let done = json!([{"id":"m1","type":"compaction","status":"completed","reason":"manual","summary":"Summary","time":{"created":10}}]);
+    for (op, pre, i) in [("ended", true, 0), ("ended", false, 0), ("failed", false, 0), ("ended", false, 1)] {
+        let f = sync_page([&run, &done][i].clone(), pre.then(|| cev("started", 1)), Some(cev(op, 2))).await;
+        f.data.message_sync(&session()).await.unwrap();
+        let (r, want) = (f.messages(), if op == "failed" { "failed" } else { "completed" });
+        assert!(r.as_array().unwrap().len() == 1 && r[0]["id"] == "m1" && r[0]["status"] == want);
+    }
 }

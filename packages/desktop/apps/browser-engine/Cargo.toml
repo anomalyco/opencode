@@ -1,0 +1,59 @@
+[package]
+name = "opencode-browser-engine"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+name = "opencode_browser_engine"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "opencode-browser-engine"
+path = "src/main.rs"
+
+[[bin]]
+name = "opencode-browser-engine-helper"
+path = "src/bin/opencode_browser_engine_helper.rs"
+
+[dependencies]
+base64 = "0.22"
+browser-policy = { path = "../../crates/browser-policy" }
+cef = { version = "=158.1.0", default-features = false, features = ["sandbox"] }
+cef-dll-sys = "=158.1.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+url = "2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.3"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSEvent", "NSResponder"] }
+objc2-foundation = "0.3.2"
+
+# Windows: the app's socket (AF_UNIX, Windows 10 1803 and later) and D3D11 shared-texture frames.
+[target.'cfg(windows)'.dependencies]
+uds_windows = "1.1"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Media",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }

@@ -1,0 +1,504 @@
+---
+title: "API الصور"
+description: "ولّد الصور وعدّلها عبر استدلال Console بنماذج OpenAI وGoogle وxAI وOpenRouter."
+---
+
+توفّر Console نماذج الصور عبر API الصور الأصلي لدى كل مزوّد. وتوليد الصور ليس مهمة. وبشكل افتراضي، يعيد طلب
+الصورة استجابة JSON واحدة تحمل بايتات الصورة بترميز base64. ويمكن لـOpenAI البثّ عبر `stream: true`، ولـGoogle
+البثّ عبر `:streamGenerateContent`؛ وكلاهما ينتهي في الاستجابة نفسها. أما توليد الفيديو فهو مهمة، لذا ابدأ
+بـ[API الفيديو](/console/api/videos) عندما يكون الناتج فيديو.
+
+```bash
+curl https://opencode.ai/inference/openai/v1/images/generations \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-image-2.5-sunburst",
+    "prompt": "A red lighthouse on a rock at sunrise",
+    "size": "1024x1024"
+  }'
+```
+
+## المصادقة
+
+أرسل [مفتاح API شخصي](/console/api#personal-api-keys) أو [مفتاح حساب خدمة](/console/api#service-accounts) كرمز
+bearer. ونماذج الصور جزء من OpenCode Models المدفوعة، وتُحتسب على رصيد مساحة العمل. ولا يغطيها اشتراك Go ولا الخطة
+المجانية.
+
+```text
+Authorization: Bearer oc_sk_...
+```
+
+ويقبل Google ترويسة `x-goog-api-key` الخاصة به كبديل. وتستخدم الأمثلة في هذه الصفحة ترويسة bearer مع كل مزوّد.
+
+## النماذج ونقاط النهاية
+
+تسرد [كتالوج النماذج](/console/models#image-models) نماذج الصور وأسعارها الحالية. وينتمي كل نموذج إلى عائلة API أصلية
+واحدة.
+
+| العائلة       | النماذج                                          | نقطة النهاية                                                   |
+| ------------- | ------------------------------------------------ | -------------------------------------------------------------- |
+| OpenAI Images | `gpt-image-2.5-sunburst`                         | `POST /inference/openai/v1/images/generations` و`/edits`       |
+| Google Gemini | `gemini-nano-banana-2.1`، `gemini-nano-banana-3` | `POST /inference/google/v1beta/models/<model>:generateContent` |
+| xAI Images    | `grok-imagine-image-2.0`                         | `POST /inference/xai/v1/images/generations` و`/edits`          |
+| OpenRouter    | `seedream-5.5`                                   | `POST /inference/openrouter/api/v1/images`                     |
+
+يبدأ كل مسار بـ`https://opencode.ai`. ويمكنك جلب [قائمة النماذج الحالية](/console/api/models#inference-model-lists).
+
+## بثّ الاستجابة
+
+يمكن لـOpenAI وGoogle بثّ استجابة صورة على هيئة Server-Sent Events. وتُحتسب الصورة النهائية مرة واحدة، ولا تُحتسب
+المعاينات الجزئية من OpenAI.
+
+مع OpenAI، اضبط `stream: true` واختياريًا `partial_images` من 0 إلى 3. ويحمل كل حدث بايتات base64، ويحمل حدث
+الاكتمال بيانات الاستخدام.
+
+```bash
+curl -X POST "https://opencode.ai/inference/openai/v1/images/generations" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-image-2.5-sunburst",
+    "prompt": "A paper plane over a blue field",
+    "stream": true,
+    "partial_images": 1
+  }'
+```
+
+```text
+event: image_generation.partial_image
+data: {"type":"image_generation.partial_image","partial_image_index":0,"b64_json":"..."}
+
+event: image_generation.completed
+data: {"type":"image_generation.completed","b64_json":"...","output_format":"png","usage":{"input_tokens":20,"output_tokens":10,"total_tokens":30,"cost":1.00046,"opencode":{"billing_source":"balance","list_cost":1.00046,"tokens":{"input":20,"output":10,"reasoning":0,"cache_read":0,"cache_write_5m":0,"cache_write_1h":0}}}}
+```
+
+أما التعديل فيبثّ `image_edit.partial_image` و`image_edit.completed` بدلًا من ذلك.
+
+ومع Google، استدعِ `:streamGenerateContent` في مسار النموذج. وتجيب Console بأسطر SSE من نوع `data:` تحمل مقاطع
+المرشّحين الأصلية. واقرأ البيانات المضمّنة و`usageMetadata` النهائي.
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/models/gemini-nano-banana-3:streamGenerateContent" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "contents": [{ "role": "user", "parts": [{ "text": "A paper-plane icon on a blue background" }] }],
+    "generationConfig": { "responseModalities": ["IMAGE"] }
+  }'
+```
+
+```text
+data: {"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"..."}}]}}]}
+data: {"candidates":[{"finishReason":"STOP","content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"..."}}]}}]}
+data: {"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":1667,"totalTokenCount":1674,"candidatesTokensDetails":[{"modality":"IMAGE","tokenCount":1667}],"cost":0.0500205,"opencode":{"billing_source":"balance","list_cost":0.0500205,"tokens":{"input":7,"output":1667,"reasoning":0,"cache_read":0,"cache_write_5m":0,"cache_write_1h":0}}}}
+```
+
+ويحمل حدث الاكتمال أو مقطع Google الأخير أيضًا حقول الفوترة الموضّحة في [الفوترة](#billing). و`inlineData.mimeType`
+في مقطع الصورة هو صيغة الإخراج.
+
+## OpenAI Images
+
+تعيد نماذج صور OpenAI بايتات `b64_json`. ولا تعيد Console عنوان URL للصورة أبدًا، لذا اقرأ `data[].b64_json` وفكّ
+ترميزه بالصيغة التي تُبلغ عنها الصورة.
+
+### توليد صورة OpenAI
+
+```bash
+curl -X POST "https://opencode.ai/inference/openai/v1/images/generations" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-image-2.5-sunburst",
+    "prompt": "A flat illustration of a paper plane over a blue field",
+    "size": "1024x1024",
+    "quality": "medium",
+    "output_format": "png"
+  }'
+```
+
+| الحقل                | مطلوب | القيمة                                                      |
+| -------------------- | ----- | ----------------------------------------------------------- |
+| `model`              | نعم   | نموذج صور OpenAI من الكتالوج، مثل `gpt-image-2.5-sunburst`. |
+| `prompt`             | نعم   | وصف غير فارغ للصورة.                                        |
+| `n`                  | لا    | عدد صحيح موجب. وتعيد نماذج OpenAI عادةً صورة واحدة لكل طلب. |
+| `size`               | لا    | `auto` أو أبعاد `WIDTHxHEIGHT` محددة مثل `1024x1024`.       |
+| `quality`            | لا    | `auto` أو `low` أو `medium` أو `high`.                      |
+| `background`         | لا    | `auto` أو `opaque` أو `transparent`.                        |
+| `output_format`      | لا    | `png` أو `jpeg` أو `webp`.                                  |
+| `output_compression` | لا    | مستوى الضغط لصيغة الإخراج المحددة.                          |
+| `moderation`         | لا    | `auto` أو `low`.                                            |
+
+و`response_format` اختياري ولا يقبل إلا `"b64_json"`. ويُرفض أي طلب بـ`"url"`.
+
+```json
+{
+  "created": 1796921949,
+  "size": "1024x1024",
+  "output_format": "png",
+  "data": [{ "b64_json": "iVBORw0KGgo..." }],
+  "usage": {
+    "input_tokens": 12,
+    "output_tokens": 4160,
+    "total_tokens": 4172,
+    "cost": 1.124896,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 1.124896,
+      "tokens": {
+        "input": 12,
+        "output": 4160,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+تبيّن الاستجابة الحجم والصيغة اللذين جرى إنتاجهما، وقد يختلفان عن الطلب عندما يوفّر `auto` قيمة افتراضية.
+
+### تعديل صورة OpenAI
+
+ترفع عمليات التعديل الصور المصدر كبيانات نموذج multipart. أرسل من 1 إلى 16 صورة مرجعية في `image[]`، مع قناع PNG
+اختياري واحد على الأكثر في `mask`.
+
+```bash
+curl -X POST "https://opencode.ai/inference/openai/v1/images/edits" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -F model=gpt-image-2.5-sunburst \
+  -F "image[]=@living-room.png" \
+  -F "mask=@window-mask.png" \
+  -F prompt="Replace the window with a view of the sea" \
+  -F size=1024x1024
+```
+
+ويجب أن تكون كل صورة مرجعية بصيغة PNG أو JPEG أو WebP. ويجب ألا يتجاوز طلب multipart كاملًا، بما فيه الحِمل
+الإضافي، 20 MiB. ويجب أن يكون القناع ملف PNG أصغر من 4 MiB، ولا بد له من صورة مرجعية واحدة على الأقل. والاستجابة هي
+جسم JSON نفسه الذي يعيده التوليد.
+
+## Google Gemini
+
+تستخدم نماذج صور Google طلب `generateContent` واستجابته الأصليين في Gemini. وترسل Console الجسم الأصلي إلى Google
+وتعيد المرشّحين الأصليين مع أجزاء صور مضمّنة بترميز base64.
+
+### توليد صورة Gemini
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/models/gemini-nano-banana-3:generateContent" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "contents": [{ "role": "user", "parts": [{ "text": "A paper-plane icon on a blue background" }] }],
+    "generationConfig": {
+      "responseModalities": ["IMAGE"],
+      "imageConfig": { "aspectRatio": "16:9", "imageSize": "2K" }
+    }
+  }'
+```
+
+| الحقل                                           | مطلوب | القيمة                                                       |
+| ----------------------------------------------- | ----- | ------------------------------------------------------------ |
+| `contents`                                      | نعم   | مصفوفة غير فارغة من كائنات محتوى Gemini.                     |
+| `contents[].parts[].text`                       | نعم   | نص المطالبة.                                                 |
+| `generationConfig.responseModalities`           | لا    | ضمّن `"IMAGE"` ليعيد النموذج صورة.                           |
+| `generationConfig.imageConfig.aspectRatio`      | لا    | نسبة مثل `"1:1"` أو `"16:9"` أو `"9:16"`.                    |
+| `generationConfig.imageConfig.imageSize`        | لا    | فئة حجم مثل `"1K"` أو `"2K"`.                                |
+| `generationConfig.seed`                         | لا    | بذرة لنتيجة قابلة للتكرار.                                   |
+| `generationConfig.thinkingConfig.thinkingLevel` | لا    | `MINIMAL` أو `LOW` أو `MEDIUM` أو `HIGH` حيث يدعمها النموذج. |
+
+تعيد نماذج صور Gemini عادةً صورة واحدة لكل طلب، لكن Console تحتسب كل صورة معادة، لذا اقرأ كل مرشّح وكل جزء مضمّن لا
+يمثّل تفكيرًا. و`n` ليس حقلًا في Gemini؛ أرسل طلبًا آخر للحصول على صورة أخرى.
+
+```json
+{
+  "candidates": [
+    {
+      "finishReason": "STOP",
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "inlineData": {
+              "mimeType": "image/png",
+              "data": "iVBORw0KGgo..."
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 7,
+    "candidatesTokenCount": 1667,
+    "totalTokenCount": 1674,
+    "candidatesTokensDetails": [{ "modality": "IMAGE", "tokenCount": 1667 }],
+    "cost": 0.0500205,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.0500205,
+      "tokens": {
+        "input": 7,
+        "output": 1667,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+اقرأ كل جزء صورة نهائي من `candidates[].content.parts[].inlineData`. والجزء الموسوم بـ`thought: true` مسودة معاينة
+وليس الصورة النهائية. وقد لا يحمل سبب إنهاء غير `STOP` أي صورة، بل شرحًا نصيًا بدلًا منها.
+
+### تعديل صورة Gemini
+
+أضف الصورة المصدر كجزء `inlineData` بجانب المطالبة. والبيانات بترميز base64 لا كعنوان data URL. أرسل هذا JSON
+بطلب POST إلى `https://opencode.ai/inference/google/v1beta/models/gemini-nano-banana-3:generateContent` مع ترويسة
+bearer نفسها.
+
+```json
+{
+  "contents": [
+    {
+      "role": "user",
+      "parts": [
+        { "text": "Replace the sky with a sunset" },
+        { "inlineData": { "mimeType": "image/png", "data": "iVBORw0KGgo..." } }
+      ]
+    }
+  ],
+  "generationConfig": { "responseModalities": ["IMAGE"] }
+}
+```
+
+والاستجابة بالشكل الأصلي نفسه لمرشّحي التوليد.
+
+## xAI Images
+
+تعيد نماذج xAI استجابة JSON بصفوف base64، بصرف النظر عن صيغة الإخراج المطلوبة. وتثبّت Console `response_format` على
+`b64_json`، لذا لا تتوفر استجابة بعنوان URL.
+
+### توليد صورة xAI
+
+```bash
+curl -X POST "https://opencode.ai/inference/xai/v1/images/generations" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "grok-imagine-image-2.0",
+    "prompt": "A red paper lantern above a snowy street",
+    "aspect_ratio": "16:9",
+    "resolution": "2k",
+    "quality": "medium"
+  }'
+```
+
+| الحقل          | مطلوب | القيمة                                                               |
+| -------------- | ----- | -------------------------------------------------------------------- |
+| `model`        | نعم   | نموذج صور xAI من الكتالوج.                                           |
+| `prompt`       | نعم   | وصف غير فارغ للصورة.                                                 |
+| `n`            | لا    | من 1 إلى 10 صور.                                                     |
+| `aspect_ratio` | لا    | نسبة xAI مثل `"1:1"` أو `"16:9"` أو `"9:16"` أو `"3:2"` أو `"auto"`. |
+| `resolution`   | لا    | `1k` أو `1.5k` أو `2k`.                                              |
+| `quality`      | لا    | `low` أو `medium` أو `auto`.                                         |
+
+```json
+{
+  "data": [
+    {
+      "b64_json": "iVBORw0KGgo...",
+      "mime_type": "image/png",
+      "respect_moderation": true
+    }
+  ],
+  "usage": {
+    "cost_in_usd_ticks": 800000000,
+    "cost": 0.08,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.08,
+      "tokens": { "input": 0, "output": 0, "reasoning": 0, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0 }
+    }
+  }
+}
+```
+
+وقد تحجب xAI صورة بسبب الإشراف على المحتوى. ويحمل الصف المحجوب `respect_moderation: false` ولا بايتات فيه. ولا
+تُحتسب إلا الصفوف المسلّمة. و`cost_in_usd_ticks` بيانات وصفية عن المبلغ المحتسب تبلغ بها xAI نفسها، لا المبلغ الذي
+تحتسبه Console؛ وحقلا `cost` و`opencode` هما حقلَا الفوترة في Console.
+
+### تعديل صورة xAI
+
+تستخدم عمليات التعديل في xAI جسم JSON. أرسل صورة مرجعية واحدة في `image` أو عدة صور في `images`. والصورة المرجعية
+عنوان URL عام بـHTTPS أو عنوان data URL بترميز base64.
+
+```bash
+curl -X POST "https://opencode.ai/inference/xai/v1/images/edits" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "grok-imagine-image-2.0",
+    "prompt": "Make the room brighter and remove the chair",
+    "image": { "url": "https://cdn.example.com/room.png" },
+    "resolution": "2k"
+  }'
+```
+
+ويقبل التعديل من 1 إلى 5 صور مرجعية. وتُرفض الصورة المرجعية `file_id`؛ أرسل عنوان URL أو data URL بدلًا منها. وتطابق
+الاستجابة استجابة التوليد.
+
+## OpenRouter Images
+
+يولّد API الصور في OpenRouter صور Seedream ويعيد صفوف base64 في الاستجابة نفسها. والمسار الأصلي هو `/images` على
+عنوان URL الأساسي لـOpenRouter. وتوفّر Console أيضًا مسار `/images/generations` المتوافق مع OpenAI بالجسم نفسه.
+
+### توليد صورة Seedream
+
+```bash
+curl -X POST "https://opencode.ai/inference/openrouter/api/v1/images" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "seedream-5.5",
+    "prompt": "A paper-cut mountain range at dusk",
+    "resolution": "2K",
+    "aspect_ratio": "16:9",
+    "output_format": "png"
+  }'
+```
+
+| الحقل              | مطلوب | القيمة                                                                   |
+| ------------------ | ----- | ------------------------------------------------------------------------ |
+| `model`            | نعم   | `seedream-5.5`.                                                          |
+| `prompt`           | لا    | مطالبة أو عنصر `input_references` واحد على الأقل.                        |
+| `input_references` | لا    | حتى 10 عناصر `{ "type": "image_url", "image_url": { "url": "..." } }`.   |
+| `resolution`       | لا    | `1K` أو `1.5K` أو `2K`.                                                  |
+| `aspect_ratio`     | لا    | نسبة OpenRouter أو Seed مثل `"1:1"` أو `"16:9"` أو `"9:16"` أو `"auto"`. |
+| `output_format`    | لا    | `png` أو `jpeg`.                                                         |
+| `background`       | لا    | `auto` أو `transparent` أو `opaque`.                                     |
+| `n`                | لا    | يجب أن يكون `1`.                                                         |
+
+```json
+{
+  "created": 1796921949,
+  "data": [{ "b64_json": "iVBORw0KGgo...", "media_type": "image/png" }],
+  "usage": {
+    "prompt_tokens": 12,
+    "completion_tokens": 4096,
+    "total_tokens": 4108,
+    "cost": 0.02,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.02,
+      "tokens": {
+        "input": 12,
+        "output": 4096,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+الصورة المرجعية تعديل، لذا أرسلها في `input_references` على نقطة النهاية نفسها. أرسل هذا JSON بطلب POST إلى
+`https://opencode.ai/inference/openrouter/api/v1/images` مع ترويسة bearer نفسها.
+
+```json
+{
+  "model": "seedream-5.5",
+  "prompt": "Put the same chair in a brighter room",
+  "input_references": [{ "type": "image_url", "image_url": { "url": "https://cdn.example.com/chair.png" } }]
+}
+```
+
+### تفكيك صورة Seedream إلى طبقات
+
+يمكن أن يعيد Seedream تفكيكًا إلى طبقات. ويحتاج تفكيك الطبقات إلى مرجع إدخال واحد بالضبط، و`n` مضبوطًا على 1 أو
+محذوفًا، وعدد `max_images` مطلوبًا من 2 إلى 16. احذف `background`؛ فتفكيك الطبقات لا يقبله. أرسل هذا JSON بطلب POST إلى
+`https://opencode.ai/inference/openrouter/api/v1/images` مع ترويسة bearer نفسها.
+
+```json
+{
+  "model": "seedream-5.5",
+  "prompt": "Split the character into reusable layers",
+  "n": 1,
+  "input_references": [{ "type": "image_url", "image_url": { "url": "https://cdn.example.com/character.png" } }],
+  "provider": {
+    "options": {
+      "seed": {
+        "layer_decomposition": true,
+        "layer_decomposition_options": { "max_images": 4 }
+      }
+    }
+  }
+}
+```
+
+ويحمل كل صف معاد `b64_json` و`media_type` وكائن `layer` فيه `z_index` و`name` و`background`. و`z_index` 0 هو الصورة
+الأساسية، والفهارس الأعلى هي طبقات المقدمة. وقد تحمل الطبقة أيضًا `bounding_box` و`description` و`text_recognition`
+عندما يعيدها المزوّد.
+
+```json
+{
+  "data": [
+    {
+      "b64_json": "iVBORw0KGgo...",
+      "media_type": "image/png",
+      "layer": { "z_index": 0, "name": "background", "background": "opaque" }
+    }
+  ]
+}
+```
+
+وتُحتسب كل طبقة معادة كصورة.
+
+## الفوترة
+
+تُحتسب نماذج الصور لكل صورة مكتملة أو لكل رمز من رموز الصورة. وتوجد حقول الفوترة في `usage` مع OpenAI وxAI
+وOpenRouter، وفي `usageMetadata` مع Gemini. ويعكس `opencode.tokens` أعداد الرموز في الاستجابة نفسها. وتضيف OpenAI
+رسم الصورة إلى رسوم رموز الإدخال والإخراج؛ ولا يبلغ مثال xAI عن أي أعداد رموز، لذا عدّاداته صفر. وأعداد الرموز
+والمبالغ للتوضيح فقط. راجع [التكلفة](/console/api/inference#cost).
+
+## الأخطاء
+
+يُعاد `401` عند غياب بيانات الاعتماد. وتستخدم OpenAI وxAI وOpenRouter غلاف خطأ بأسلوب OpenAI.
+
+```json
+{ "error": { "type": "authentication_error", "message": "A credential is required" } }
+```
+
+وتستخدم Google غلافها الخاص.
+
+```json
+{ "error": { "code": 401, "status": "UNAUTHENTICATED", "message": "A credential is required" } }
+```
+
+| الحالة | المعنى                                                                         |
+| ------ | ------------------------------------------------------------------------------ |
+| `400`  | جسم الطلب أو أحد خياراته غير صالح، أو أن النموذج لا يدعم الطلب.                |
+| `401`  | مفتاح API مفقود أو غير صالح أو منتهي الصلاحية.                                 |
+| `402`  | رصيد مساحة العمل لا يغطي الطلب.                                                |
+| `403`  | المفتاح أو مساحة العمل لا يستطيعان استخدام النموذج، أو أن سياسة المحتوى حجبته. |
+| `410`  | النموذج مهمَل.                                                                 |
+| `413`  | جسم الطلب أو تحميل التعديل أكبر من المسموح.                                    |
+| `429`  | تجاوز الطلب حد المعدل أو حد الاستخدام.                                         |
+| `502`  | فشل المزوّد أو لم يُعِد صورة صالحة للاستخدام.                                  |
+| `503`  | توليد الصور غير متاح مؤقتًا.                                                   |
+| `504`  | انتهت مهلة طلب الصورة لدى المزوّد.                                             |
+
+ولا تُحتسب أي صورة فاشلة. ولا تخزّن Console الصور المولّدة؛ احتفظ ببايتات base64 من الاستجابة.
+
+## مواضيع ذات صلة
+
+- [Batch API](/console/api/batches#generate-images) يولّد الصور من المطالبات على نماذج الصور التي تدعم المعالجة
+  الدفعية بسعر الدفعة.
+- [`generate_image`](/tools#image-generate) يستخدم نموذج صور من جلسة OpenCode.
+- [API الفيديو](/console/api/videos) ينشئ مهام فيديو غير متزامنة.

@@ -12,6 +12,7 @@ import { Link } from "@opencode/core/machine/link"
 import { FromWorker, type Hello, Instance, ToWorker } from "@opencode/core/machine/wire"
 import { WorkerClient } from "@opencode/core/machine/worker-client"
 import { Workspace } from "@opencode/core/workspace"
+import { WorkspaceProvider } from "@opencode/core/workspace/provider"
 import { makeWorker } from "./fixture/machine-worker"
 import { it } from "./lib/effect"
 
@@ -135,6 +136,45 @@ describe("EnvironmentDriver.lazy", () => {
       })
       const fileErr = yield* Environment.makeFiles(failing).stat("/x").pipe(Effect.flip)
       expect(fileErr._tag).toBe("Environment.Failed")
+      expect(fileErr._tag === "Environment.Failed" && fileErr.transient).toBeUndefined()
+      const closedDriver = EnvironmentDriver.lazy(Effect.fail(new Link.Closed()), {
+        module: "TestDriver",
+        spawnDescription: "closed",
+      })
+      const closedErr = yield* Environment.makeFiles(closedDriver).stat("/x").pipe(Effect.flip)
+      expect(closedErr._tag === "Environment.Failed" && closedErr.transient).toBe(true)
+
+      const wrappedClosedDriver = EnvironmentDriver.lazy(
+        Effect.fail(new WorkspaceProvider.Error({ message: "closed", cause: new Link.Closed() })),
+        {
+          module: "TestDriver",
+          spawnDescription: "wrapped closed",
+        },
+      )
+      const wrappedClosedErr = yield* Environment.makeFiles(wrappedClosedDriver).stat("/x").pipe(Effect.flip)
+      expect(wrappedClosedErr._tag === "Environment.Failed" && wrappedClosedErr.transient).toBe(true)
+
+      const transientFailedDriver = EnvironmentDriver.lazy(
+        Effect.fail(new Environment.Failed({ path: "/x", cause: new Error("drop"), transient: true })),
+        {
+          module: "TestDriver",
+          spawnDescription: "transient failed",
+        },
+      )
+      const transientFailedErr = yield* Environment.makeFiles(transientFailedDriver).stat("/x").pipe(Effect.flip)
+      expect(transientFailedErr._tag === "Environment.Failed" && transientFailedErr.transient).toBe(true)
+
+      const nonTransientProviderDriver = EnvironmentDriver.lazy(
+        Effect.fail(new WorkspaceProvider.Error({ message: "permanent", cause: new Error("bad") })),
+        {
+          module: "TestDriver",
+          spawnDescription: "permanent",
+        },
+      )
+      const nonTransientErr = yield* Environment.makeFiles(nonTransientProviderDriver).stat("/x").pipe(Effect.flip)
+      expect(nonTransientErr._tag).toBe("Environment.Failed")
+      expect(nonTransientErr._tag === "Environment.Failed" && nonTransientErr.transient).toBeUndefined()
+
       const spawnErr = yield* failing.spawner.spawn(ChildProcess.make("echo", ["hi"])).pipe(Effect.flip)
       expect(spawnErr._tag).toBe("PlatformError")
       expect(spawnErr.message).toContain("failed to connect")
@@ -204,6 +244,43 @@ describe("WorkerClient.dial", () => {
       return homeResult
     })
 
+  it.effect("accepts an explicit hostIdentity signer without Identity.Service in context", () =>
+    Effect.gen(function* () {
+      const homeKey = newKey()
+      const workerKey = newKey()
+      const pair = yield* makeCarrierPair
+      const hostIdentity: Identity.Signer = {
+        publicKey: () => Effect.succeed(homeKey.publicKey),
+        sign: (bytes) => Effect.succeed(homeKey.sign(bytes)),
+      }
+      const worker = yield* makeWorker({
+        connect: (connection) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const linked = yield* Link.connect(pair.worker, { home: homeKey.publicKey, identity: workerKey })
+              linked.send(connection.hello)
+              yield* Effect.forkScoped(
+                Stream.runForEach(connection.messages, (msg) => Effect.sync(() => linked.send(msg))),
+              )
+              yield* Stream.runForEach(linked.messages, (msg) => Effect.sync(() => connection.send(msg as ToWorker)))
+            }),
+          ).pipe(Effect.ignore),
+      })
+      yield* worker.restore
+      // Compile-time proof: passing hostIdentity requires only Scope, never Identity.Service.
+      const dialed: Effect.Effect<Environment.Driver, Link.Refused, Scope.Scope> = WorkerClient.dial(id, pair.home, {
+        peerKey: workerKey.publicKey,
+        hostIdentity,
+      })
+      const driver = yield* dialed
+      const files = Environment.makeFiles(driver)
+      yield* files.write("/hello.txt", text("signed"))
+      const read = yield* files.read("/hello.txt")
+      expect(utf8.decode(read.bytes)).toBe("signed")
+      yield* pair.hangUp
+    }),
+  )
+
   it.effect("authenticates a pinned worker key, runs files and commands, and closes with its scope", () =>
     Effect.gen(function* () {
       const homeKey = newKey()
@@ -246,6 +323,19 @@ describe("WorkerClient.dial", () => {
       yield* run.exit(0)
       expect(yield* Stream.mkString(Stream.decodeText(proc.all))).toBe("from pull\n")
       expect(yield* proc.exitCode).toBe(ChildProcessSpawner.ExitCode(0))
+
+      const fileProc = yield* env.spawnToFile({
+        command: "/bin/echo",
+        args: ["to file"],
+        cwd: "/project",
+        env: {},
+        outputFile: "/project/cmd.out",
+      }).pipe(Scope.provide(driverScope))
+      expect(fileProc).toBeDefined()
+      yield* worker.runs[1]!.print("to file\n")
+      yield* worker.runs[1]!.exit(0)
+      expect(yield* fileProc!.exit).toEqual({ code: 0, bytes: 8, lines: 1 })
+      expect(utf8.decode((yield* env.files.read("/project/cmd.out")).bytes)).toBe("to file\n")
 
       yield* Scope.close(driverScope, Exit.void)
       expect((yield* env.files.stat("/project/app.ts").pipe(Effect.flip))._tag).toBe("Environment.Failed")
@@ -541,6 +631,16 @@ describe("WorkerClient.fromWebSocket", () => {
       expect(over.a.lastCloseCode).toBe(4008)
       expect(over.a.listenerCount()).toBe(0)
 
+      // Frames shorter than Noise's 16-byte tag (including 0-byte frames) close with 4008 and cannot grow the queue.
+      for (const length of [0, 15]) {
+        const under = makeMockWebSocketPair(1)
+        const underCarrier = yield* WorkerClient.fromWebSocket(under.a)
+        under.a.deliverRaw(new Uint8Array(length))
+        expect(yield* underCarrier.receive.pipe(Effect.flip)).toEqual(new Link.Closed())
+        expect(under.a.lastCloseCode).toBe(4008)
+        expect(under.a.listenerCount()).toBe(0)
+      }
+
       // Closing while still CONNECTING fails with Link.Closed and immediately detaches listeners.
       const dying = makeMockWebSocketPair(0)
       const dyingFiber = yield* Effect.forkChild(WorkerClient.fromWebSocket(dying.a), { startImmediately: true })
@@ -555,6 +655,55 @@ describe("WorkerClient.fromWebSocket", () => {
       expect(stalled.a.readyState).toBe(3)
       expect(stalled.a.lastCloseCode).toBe(1000)
       expect(stalled.a.listenerCount()).toBe(0)
+    }),
+  )
+
+  it.effect("handles throwing socket.send and socket.close without defecting", () =>
+    Effect.gen(function* () {
+      const sendThrows = makeMockWebSocketPair(1)
+      const calls = { close: 0 }
+      const brokenSocket: WorkerClient.WebSocketLike = {
+        get readyState() {
+          return sendThrows.a.readyState
+        },
+        send() {
+          throw new Error("socket already reset")
+        },
+        close(code) {
+          calls.close += 1
+          sendThrows.a.close(code)
+          throw new Error("close also threw")
+        },
+        addEventListener: sendThrows.a.addEventListener,
+        removeEventListener: sendThrows.a.removeEventListener,
+      }
+
+      const innerScope = yield* Scope.fork(yield* Effect.scope)
+      const carrier = yield* WorkerClient.fromWebSocket(brokenSocket).pipe(Scope.provide(innerScope))
+      yield* carrier.send(new Uint8Array(32))
+      expect(sendThrows.a.lastCloseCode).toBe(1000)
+      expect(sendThrows.a.listenerCount()).toBe(0)
+      expect(yield* carrier.receive.pipe(Effect.flip)).toEqual(new Link.Closed())
+      yield* Scope.close(innerScope, Exit.void)
+      expect(calls.close).toBe(1)
+
+      // Throwing close during scope teardown on an open socket is also swallowed cleanly.
+      const closeThrows = makeMockWebSocketPair(1)
+      const closeOnlyBroken: WorkerClient.WebSocketLike = {
+        get readyState() {
+          return closeThrows.a.readyState
+        },
+        send: closeThrows.a.send,
+        close() {
+          throw new Error("close failed on teardown")
+        },
+        addEventListener: closeThrows.a.addEventListener,
+        removeEventListener: closeThrows.a.removeEventListener,
+      }
+      const teardownScope = yield* Scope.fork(yield* Effect.scope)
+      yield* WorkerClient.fromWebSocket(closeOnlyBroken).pipe(Scope.provide(teardownScope))
+      yield* Scope.close(teardownScope, Exit.void)
+      expect(closeThrows.a.listenerCount()).toBe(0)
     }),
   )
 })

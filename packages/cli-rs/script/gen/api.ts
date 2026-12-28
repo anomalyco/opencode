@@ -10,8 +10,8 @@ const root = new URL("..", import.meta.url).pathname.replace(/script\/$/, "")
 const directory = `${root}crates/api/src/generated`
 const typesFile = `${root}crates/api-types/src/types.rs`
 const clientFile = `${root}crates/api-types/src/client.rs`
-const operationsFile = `${root}crates/plugin/src/luau/operations.json`
-const samplesFile = `${root}crates/plugin/src/luau/client-samples.json`
+const operationsFile = `${root}crates/plugin/src/operations.json`
+const samplesFile = `${root}crates/plugin/src/client-samples.json`
 const resolveEncoding = SchemaAST.resolveAt<{ readonly _tag: string }>("~httpApiEncoding")
 // As `resolveHttpApiStatus` in httpapi-codegen: a no-content success (204) keeps its status on the
 // context annotations.
@@ -184,7 +184,7 @@ ${methods.map((method) => `        ${method.probe}`).join("\n")}
 }
 `,
 )
-// The operations table, by name, for the Luau prelude's `plugin.client` and the Luau stub's types.
+// The operations table, by name, for the script carriers' client and the type stubs.
 const operations = Object.fromEntries(methods.map((method) => [method.name, method.operation]))
 if (Object.keys(operations).length !== methods.length) throw new Error("two endpoints have one client name")
 // One operation a line: diffs stay readable, and the carrier embeds no indentation.

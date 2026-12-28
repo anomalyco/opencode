@@ -166,3 +166,49 @@ test("HTTP proxy requires local credentials and resolves targets only through it
     target.stop(true)
   }
 }, 15_000)
+
+test("proxy reports 502 CONNECT rejections via onRejected and omits AbortError", async () => {
+  const rejections: BrowserProxy.RejectedRequest[] = []
+  const proxy = await BrowserProxy.make(
+    {
+      openStream: async (dest) => {
+        if (dest.host === "abort.example") {
+          const err = new Error("aborted")
+          err.name = "AbortError"
+          throw err
+        }
+        throw new Error("The operation was aborted due to timeout")
+      },
+    },
+    { onRejected: (info) => rejections.push(info) },
+  )
+  const auth = `Basic ${Buffer.from(`${proxy.credentials.username}:${proxy.credentials.password}`).toString("base64")}`
+  const sendConnect = (authority: string) =>
+    new Promise<number>((resolve, reject) => {
+      const req = request({
+        hostname: proxy.host,
+        port: proxy.port,
+        method: "CONNECT",
+        path: authority,
+        headers: { "Proxy-Authorization": auth },
+      })
+      req.on("connect", (res, socket) => {
+        socket.destroy()
+        resolve(res.statusCode ?? 0)
+      })
+      req.on("error", reject)
+      req.end()
+    })
+  try {
+    // Errors whose prose contains "aborted" (such as TimeoutError) are still reported when a 502 is written.
+    expect(await sendConnect("anoma-ly.slack.com:443")).toBe(502)
+    // Explicit AbortError cancellations are filtered out.
+    expect(await sendConnect("abort.example:443")).toBe(502)
+    expect(rejections).toHaveLength(1)
+    expect(rejections[0]?.method).toBe("CONNECT")
+    expect(rejections[0]?.host).toBe("anoma-ly.slack.com")
+    expect(rejections[0]?.port).toBe(443)
+  } finally {
+    await proxy.close()
+  }
+})

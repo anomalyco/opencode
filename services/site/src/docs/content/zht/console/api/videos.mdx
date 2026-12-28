@@ -1,0 +1,487 @@
+---
+title: "影片 API"
+description: "透過控制台推論，使用 xAI、OpenRouter 與 Google 模型建立、輪詢並下載非同步影片任務。"
+---
+
+影片產生是任務。建立請求會立即回傳一個任務 ID，影片要等供應商完成後由之後的輪詢取得。建立請求從不回傳影片位元組。[圖片 API](/console/api/images) 則在一次請求內給出結果。
+
+範例使用 OpenCode Models 中的付費模型。影片任務從工作區餘額計費。範例中的模型 JSON 值僅用於說明。[模型目錄](/console/models#video-models)列出 xAI 影片模型與其價格。[即時模型清單](/console/api/models#inference-model-lists)會回傳所有影片模型與其 `api` 項目。
+
+## 驗證
+
+以 bearer 權杖傳送[個人 API 金鑰](/console/api#personal-api-keys)或[服務帳號金鑰](/console/api#service-accounts)。
+
+```text
+Authorization: Bearer oc_sk_...
+```
+
+Google 也接受 `x-goog-api-key`。範例對所有供應商都使用 bearer 標頭。
+
+## 端點
+
+所有路徑都以 `https://opencode.ai/inference` 開頭。以下各供應商小節會列出各自的模型，並提供每種請求。
+
+| 系列       | 建立                               | 輪詢                                   |
+| ---------- | ---------------------------------- | -------------------------------------- |
+| xAI        | `POST /xai/v1/videos/generations`  | `GET /xai/v1/videos/{request_id}`      |
+| OpenRouter | `POST /openrouter/api/v1/videos`   | `GET /openrouter/api/v1/videos/{id}`   |
+| Google     | `POST /google/v1beta/interactions` | `GET /google/v1beta/interactions/{id}` |
+
+Google 透過 `POST /google/v1beta/interactions/{id}/cancel` 取消進行中的互動。控制台沒有針對 xAI 或 OpenRouter 任務的取消或刪除端點。
+
+這些模型是 xAI 上的 `grok-imagine-video-1.5` 與 `grok-imagine-video-1.5-lite`，OpenRouter 上的 `seedance-2.5`、`seedance-2.5-flash`、`veo-3.1` 與 `veo-3.1-fast`，以及 Google 上的 `gemini-omni-1.2-flash`。[即時模型清單](/console/api/models#inference-model-lists)會回傳目前的集合，以及每個模型的 `api` 項目。
+
+## 任務生命週期
+
+1. 帶上模型、提示詞以及所需的幀或參考素材，傳送建立請求。
+2. 保存回傳的任務 ID，並持續輪詢，直到狀態進入終態。
+3. 從終態回應讀取影片。xAI 與 OpenRouter 回傳下載 URL，Google 回傳內嵌 base64。
+
+每隔幾秒輪詢一次。任務在 24 小時後仍處於進行中狀態時，閘道會停止追蹤它，把狀態回報為失敗，並且不收費。此後輪詢會回傳 `200`、失敗狀態與 `task_stale` 原因。xAI 與 OpenRouter 任務在上游可能仍在執行，因為它們沒有取消端點。失敗、已取消或已過期的任務同樣不計費。
+
+閘道會從建立起保留任務記錄 7 天；Google Omni 互動保留 55 天。超過之後輪詢會回傳 `404`。
+
+| 系列       | 進行中狀態               | 終態                                                                |
+| ---------- | ------------------------ | ------------------------------------------------------------------- |
+| xAI        | `pending`、`running`     | `done`、`failed`、`expired`                                         |
+| OpenRouter | `pending`、`in_progress` | `completed`、`failed`、`cancelled`、`expired`                       |
+| Google     | `queued`、`in_progress`  | `completed`、`incomplete`、`requires_action`、`failed`、`cancelled` |
+
+`requires_action` 已棄用，閘道會把它當作已完成處理。閘道的 24 小時截止不是 `expired` 狀態。xAI 會保留 `error.code: "task_stale"`，OpenRouter 在 `error` 中回傳訊息，Google 回傳一個 `errors[]` 項目，其 code 會投影為 `api_error`，訊息為 `Upstream request failed: [task_stale] Video task did not finish within 24 hours`。
+
+## xAI
+
+xAI 的 Grok Imagine API 會執行任務並持續回報進度，直到任務到達 `done`。控制台沒有針對 xAI 任務的取消或刪除端點，因此進行中的任務會自行結束；閘道會在 24 小時期限停止追蹤它。
+
+### 建立 xAI 任務
+
+```bash
+curl -X POST "https://opencode.ai/inference/xai/v1/videos/generations" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "grok-imagine-video-1.5",
+    "prompt": "A red balloon drifts over a calm lake at sunrise",
+    "duration": 6,
+    "resolution": "720p",
+    "aspect_ratio": "16:9"
+  }'
+```
+
+| 欄位               | 必填 | 說明                                                                   |
+| ------------------ | ---- | ---------------------------------------------------------------------- |
+| `model`            | 是   | `grok-imagine-video-1.5` 或 `grok-imagine-video-1.5-lite`。            |
+| `prompt`           | 是   | 非空的影片描述。                                                       |
+| `image`            | 否   | 帶 `url` 的物件；見下方的形狀範例。                                    |
+| `last_frame`       | 否   | 帶 `url` 的物件；見下方的形狀範例。                                    |
+| `reference_images` | 否   | 由 `{ "url": "..." }` 物件組成的陣列。                                 |
+| `reference_audios` | 否   | 由 `{ "voice_id": "..." }` 物件組成的陣列；僅 Grok Imagine Video 1.5。 |
+| `duration`         | 否   | 不超過 15 的整數秒；模型會拒絕不支援的值。                             |
+| `aspect_ratio`     | 否   | 比例，例如 `"16:9"`、`"9:16"` 或 `"1:1"`。                             |
+| `resolution`       | 否   | `480p`、`720p` 或 `1080p`；xAI 會拒絕模型不支援的值。                  |
+| `generate_audio`   | 否   | `true` 或 `false`。                                                    |
+
+建立請求只接受這些欄位。`image`、`last_frame` 以及 `reference_images` 的每一項都是帶 `url` 的物件，而不是裸字串。`reference_audios` 接受預設的 `voice_id` 物件，`file_id` 參照會被拒絕。未知的頂層欄位會被拒絕；模型不支援的時長或解析度會在任務開始前回傳錯誤。
+
+圖片或幀是帶 `url` 的物件。`reference_images` 是這類物件組成的陣列，`reference_audios` 是預設音色物件組成的陣列。
+
+```json
+{
+  "image": { "url": "https://..." },
+  "last_frame": { "url": "https://..." },
+  "reference_images": [{ "url": "https://..." }],
+  "reference_audios": [{ "voice_id": "..." }]
+}
+```
+
+Grok Imagine Video 1.5 的文件說明了參考圖生影片與音訊參考。Lite 的目錄項目只列出文字與圖片輸入，沒有音訊。
+
+```json
+{ "request_id": "req-9f2c1a8b" }
+```
+
+### 輪詢 xAI 任務
+
+```bash
+curl "https://opencode.ai/inference/xai/v1/videos/req-9f2c1a8b" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+輪詢回傳的就是任務本身，結構扁平，沒有信封。任務執行時，它會回報狀態與進度。
+
+```json
+{ "status": "running", "progress": 37, "model": "grok-imagine-video-1.5" }
+```
+
+完成的任務會帶上影片 URL 與交付的秒數。URL 有有效期限，請盡快下載，或再次輪詢取得新的 URL。
+
+```json
+{
+  "status": "done",
+  "progress": 100,
+  "model": "grok-imagine-video-1.5",
+  "video": {
+    "url": "https://vidgen.x.ai/xai-vidgen-bucket/clip.mp4",
+    "duration": 6,
+    "respect_moderation": true
+  },
+  "usage": {
+    "cost": 0.84,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.84,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+當 xAI 回報這些資訊時，`usage` 還會帶上供應商自己的計數與費用欄位。把 `VIDEO_URL` 設為 `video.url` 的值並下載。
+
+```bash
+curl -L "$VIDEO_URL" -o clip.mp4
+```
+
+失敗的任務會保留 `status: "failed"` 與一個錯誤物件，其中包含供應商的 code 與訊息。
+
+```json
+{
+  "status": "failed",
+  "error": {
+    "code": "internal_error",
+    "message": "The video could not be generated"
+  }
+}
+```
+
+沒有取消或刪除端點。任務會執行到自己的終態，或執行到閘道在 24 小時期限停止追蹤它為止。
+
+## OpenRouter
+
+OpenRouter 執行 Seedance 與 Veo 任務。建立請求回傳 ID 與狀態，輪詢回傳任務狀態，直到任務完成。閘道透過自己的內容路徑提供輸出，因此用同一個控制台金鑰就能下載。控制台沒有針對 OpenRouter 任務的取消或刪除端點，因此任務仍可能在上游以 `cancelled` 結束。
+
+### 建立 OpenRouter 任務
+
+```bash
+curl -X POST "https://opencode.ai/inference/openrouter/api/v1/videos" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "veo-3.1",
+    "prompt": "A slow pan across a misty mountain lake",
+    "duration": 8,
+    "resolution": "720p",
+    "aspect_ratio": "16:9"
+  }'
+```
+
+| 欄位               | 必填 | 說明                                                                             |
+| ------------------ | ---- | -------------------------------------------------------------------------------- |
+| `model`            | 是   | 上面某個 OpenRouter 模型。                                                       |
+| `prompt`           | 是   | 非空的影片描述。                                                                 |
+| `frame_images`     | 否   | 幀物件組成的陣列；見下方的形狀範例。                                             |
+| `input_references` | 否   | 圖片、影片或音訊參考物件組成的陣列；見下文。                                     |
+| `duration`         | 否   | 模型支援的整數秒。Veo 3.1 模型接受 4、6 或 8；供應商會拒絕不支援的值。預設為 8。 |
+| `aspect_ratio`     | 否   | 比例，例如 `"16:9"` 或 `"9:16"`。                                                |
+| `resolution`       | 否   | `480p`、`720p`、`1080p` 或 `4K`。預設為 720p；供應商會拒絕模型不支援的值。       |
+| `generate_audio`   | 否   | 會被接受但忽略；閘道一律傳送 `true`。                                            |
+| `seed`             | 否   | 模型接受的種子。                                                                 |
+| `provider`         | 否   | `provider.options` 下模型自己的選項。                                            |
+
+`frame_images` 是陣列。每個幀是一個圖片物件，`frame_type` 為 `first_frame` 或 `last_frame`。`input_references` 是圖片、影片或音訊物件組成的陣列。
+
+```json
+{
+  "frame_images": [
+    {
+      "type": "image_url",
+      "image_url": { "url": "https://..." },
+      "frame_type": "first_frame"
+    },
+    {
+      "type": "image_url",
+      "image_url": { "url": "https://..." },
+      "frame_type": "last_frame"
+    }
+  ],
+  "input_references": [
+    { "type": "image_url", "image_url": { "url": "https://..." } },
+    { "type": "video_url", "video_url": { "url": "https://..." } },
+    { "type": "audio_url", "audio_url": { "url": "https://..." } }
+  ]
+}
+```
+
+幀與圖片參考可以是內嵌資料或公開的 HTTPS URL。影片與音訊參考必須是公開的 HTTPS URL。Veo 的目錄項目列出文字與圖片輸入，Seedance 的還列出影片與音訊輸入。`callback_url`、`previous_job_id` 或 `size` 欄位會被拒絕。
+
+```json
+{ "id": "gen-vid-01HZX9Q2R7", "status": "pending" }
+```
+
+### 輪詢 OpenRouter 任務
+
+```bash
+curl "https://opencode.ai/inference/openrouter/api/v1/videos/gen-vid-01HZX9Q2R7" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+進行中的任務會回報狀態，還可能回報進度與狀態詳情。
+
+```json
+{
+  "id": "gen-vid-01HZX9Q2R7",
+  "status": "in_progress",
+  "progress": 42,
+  "status_detail": "rendering"
+}
+```
+
+完成的任務在 `unsigned_urls` 中回報閘道內容 URL，以及以 Unix 秒表示的到期時間。URL 數量就是輸出數量，每個 URL 都帶有自己的 `index`。
+
+```json
+{
+  "id": "gen-vid-01HZX9Q2R7",
+  "status": "completed",
+  "generation_id": "gen-1787000000-abc",
+  "unsigned_urls": ["https://opencode.ai/inference/openrouter/api/v1/videos/gen-vid-01HZX9Q2R7/content?index=0"],
+  "expires_at": 1787086400,
+  "usage": {
+    "cost": 3.2,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 3.2,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    },
+    "is_byok": false
+  }
+}
+```
+
+`usage` 回報計費金額，以及與 xAI 範例相同的 `opencode` 區塊。用同一個金鑰下載輸出。在任務的費用結算完成之前，內容路徑會回傳 `404`，因此請在輪詢回報 `usage` 之後重試。
+
+```bash
+curl -L "$CONTENT_URL" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -o clip.mp4
+```
+
+把 `CONTENT_URL` 設為某個 `unsigned_urls` 的值。
+
+失敗的任務會保留狀態與一個 `error` 字串。安全篩選器的訊息以 `content policy` 開頭。
+
+```json
+{
+  "id": "gen-vid-01HZX9Q2R7",
+  "status": "failed",
+  "error": "content policy: Video generation was blocked by safety filters"
+}
+```
+
+沒有取消或刪除端點。任務會執行到自己的終態，或執行到閘道在 24 小時期限停止追蹤它為止。即使控制台沒有取消端點，`cancelled` 狀態也可能來自 OpenRouter。
+
+## Google Omni
+
+Gemini Omni 使用 Interactions 任務 API。建立請求會啟動一個背景互動，輪詢讀取它，完成的互動以內嵌 base64 攜帶影片。Omni 會隨影片一起產生音訊，音訊是影片輸出的一部分，不是獨立的欄位。閘道只以內嵌 base64 交付影片，`response_format.delivery` 為 `"uri"` 會被拒絕。只帶供應商 URI 的完成結果會直接失敗，而不會回傳。
+
+### 建立 Google 互動
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/interactions" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gemini-omni-1.2-flash",
+    "input": [{ "type": "text", "text": "A paper boat drifts down a rainy street" }],
+    "response_format": { "type": "video", "duration": "3s", "resolution": "720p", "aspect_ratio": "16:9" }
+  }'
+```
+
+| 欄位                         | 必填 | 說明                                                                 |
+| ---------------------------- | ---- | -------------------------------------------------------------------- |
+| `model`                      | 是   | `gemini-omni-1.2-flash`。                                            |
+| `input`                      | 是   | 文字、圖片與影片項目組成的陣列。                                     |
+| `response_format`            | 否   | 影片格式，可帶 `duration`、`resolution` 與 `aspect_ratio`。          |
+| `response_format.duration`   | 否   | 時長字串，例如 `"6s"`。                                              |
+| `response_format.resolution` | 否   | 解析度，例如 `"720p"`。                                              |
+| `generation_config`          | 否   | 用於幀、參考、編輯或續寫的 `{ "video_config": { "task": "..." } }`。 |
+| `previous_interaction_id`    | 否   | 同一工作區中已完成的 Omni 互動，用於繼續該互動。                     |
+
+圖片項目是 `{ "type": "image", "mime_type": "image/png", "data": "<base64>" }`，或同一項目以公開的 `uri` 取代 `data`。影片項目使用 `"type": "video"` 與影片 MIME 類型。`data` 與 `uri` 只能傳送其中一個。
+
+```json
+{
+  "model": "gemini-omni-1.2-flash",
+  "input": [
+    { "type": "text", "text": "Make the camera slowly push in" },
+    { "type": "image", "mime_type": "image/png", "data": "iVBORw0KGgo..." }
+  ],
+  "response_format": { "type": "video" },
+  "generation_config": { "video_config": { "task": "image_to_video" } }
+}
+```
+
+把 base64 字串換成圖片資料。五個 task 值分別是 `text_to_video`、`image_to_video`、`reference_to_video`、`edit` 與 `extend`。純文字建立可以省略 task。當輸入帶有幀或參考素材，或要延續一段影片時，才需要設定它。
+
+```json
+{
+  "id": "v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx",
+  "status": "in_progress",
+  "object": "interaction"
+}
+```
+
+閘道會強制使用 `background: true` 與 `store: true`，而且從不串流影片任務。請勿自行傳送這兩個欄位。
+
+### 輪詢 Google 互動
+
+```bash
+curl "https://opencode.ai/inference/google/v1beta/interactions/v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+輪詢回傳原生互動。完成的互動會在 `model_output` 步驟中攜帶影片。
+
+```json
+{
+  "id": "v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx",
+  "status": "completed",
+  "model": "gemini-omni-1.2-flash",
+  "created": "2026-11-20T00:00:00Z",
+  "updated": "2026-11-20T00:00:04Z",
+  "steps": [
+    {
+      "type": "model_output",
+      "content": [
+        {
+          "type": "video",
+          "data": "AAAAFGZ0eXBpc29t...",
+          "mime_type": "video/mp4"
+        }
+      ]
+    }
+  ],
+  "usage": {
+    "total_tokens": 24435,
+    "total_input_tokens": 44,
+    "total_output_tokens": 23168,
+    "total_thought_tokens": 1223,
+    "output_tokens_by_modality": [{ "modality": "video", "tokens": 23168 }],
+    "cost": 0.29,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.29,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+結算完成的輪詢會在 `usage` 中加上 `cost` 與 `opencode`。影片任務的 `opencode.tokens` 為零，模型自己的 token 數在上方。請從 base64 解碼 `steps[].content[].data`，並保留 `mime_type`。
+
+```ts
+import { writeFile } from "node:fs/promises"
+
+// interaction is the JSON poll response above.
+const video = interaction.steps
+  .filter((step) => step.type === "model_output")
+  .flatMap((step) => (Array.isArray(step.content) ? step.content : []))
+  .find((content) => content.type === "video")
+
+if (video?.data == null) throw new Error("No video output")
+
+const bytes = Uint8Array.from(atob(video.data), (char) => char.charCodeAt(0))
+const extension = video.mime_type === "video/webm" ? "webm" : video.mime_type === "video/quicktime" ? "mov" : "mp4"
+await writeFile(`clip.${extension}`, bytes)
+```
+
+失敗或不完整的互動會在供應商提供原因時把原因寫進 `errors`。`incomplete` 互動可能結束時既沒有影片也沒有 `errors`，因此請在把它當作成功之前先讀取 steps。
+
+```json
+{
+  "id": "v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx",
+  "status": "failed",
+  "errors": [{ "code": "content_blocked", "message": "The prompt was blocked" }]
+}
+```
+
+### 取消 Google 互動
+
+用 POST 取消進行中的互動。回應是一個空物件。除非互動在此之前已經完成，否則之後的輪詢會回報 `cancelled`。與取消競爭的完成結果會勝出，並正常計費。
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/interactions/v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx/cancel" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+```json
+{}
+```
+
+互動完成後再取消不會改變任何東西。互動會保持其終態結構。
+
+## 錯誤
+
+缺少金鑰的建立請求會回傳 `401`，並使用影片 API 的錯誤信封。沒有金鑰的輪詢、取消或內容請求會被當作未知任務處理並回傳 `404`，因為任務屬於建立它的工作區。
+
+```json
+{
+  "type": "error",
+  "error": { "type": "AuthError", "message": "Missing API key." }
+}
+```
+
+未知任務、屬於其他工作區的任務、超過保留期的記錄，以及結算前的內容請求都會回傳 `404`。
+
+```json
+{
+  "type": "error",
+  "error": { "type": "not_found_error", "message": "Video task not found" }
+}
+```
+
+API 的訊息文字使用 `task`。
+
+| 狀態碼 | 意義                                                   |
+| ------ | ------------------------------------------------------ |
+| `400`  | 主體、某個選項，或請求的時長或解析度無效。             |
+| `401`  | 建立請求沒有金鑰，或 API 金鑰無效或已過期。            |
+| `402`  | 工作區餘額不足以支付建立請求。                         |
+| `403`  | 內容規則、合規要求或存取原則拒絕了該請求。             |
+| `404`  | 任務未知、屬於其他工作區、記錄已過期，或內容尚未結算。 |
+| `410`  | 模型已棄用。                                           |
+| `413`  | 請求主體過大。                                         |
+| `426`  | 該請求需要升級方案。                                   |
+| `429`  | 請求超出了速率或用量上限。                             |
+| `502`  | 供應商失敗，或回傳了不可用的任務。                     |
+| `503`  | 影片產生或任務追蹤暫時無法使用。                       |
+| `504`  | 供應商逾時。                                           |
+
+建立之後失敗的任務不是 HTTP 錯誤。之後的輪詢會回傳 `200`、終態以及該系列的錯誤結構，並且不計費。建立、參數驗證、驗證與查找失敗仍然使用上面的 HTTP 狀態碼。
+
+## 相關
+
+- [模型目錄](/console/models#video-models)列出 xAI 影片模型與其價格。
+- [即時模型清單](/console/api/models#inference-model-lists)回傳所有影片模型與其 `api` 項目。
+- [推論 API](/console/api/inference)說明驗證以及共用的 `cost` 與 `opencode` 欄位。
+- [圖片 API](/console/api/images)說明同步圖片請求。

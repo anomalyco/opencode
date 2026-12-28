@@ -39,7 +39,6 @@ fn routes(diff: Value) -> Vec<MemoryRoute> {
         MemoryRoute::json("GET", "/api/vcs/diff", 200, &list(diff)),
         MemoryRoute::json("GET", "/api/session/:id/message", 200, &json!({ "data": [], "cursor": {} })),
         MemoryRoute::json("GET", "/api/session/:id/inbox", 200, &json!({ "data": [] })),
-        MemoryRoute::json("GET", "/api/session/:id/permission", 200, &json!({ "data": [] })),
     ]
 }
 
@@ -60,7 +59,7 @@ fn mount(route: Route) -> Diffs {
 }
 
 fn mount_with(route: Route, diff: Value, width: u16, height: u16) -> Diffs {
-    mount_routes(route, routes(diff), width, height)
+    mount_routes(route, routes(diff), width, height, true)
 }
 
 fn mount_config(route: Route, config: Value) -> Diffs {
@@ -82,13 +81,13 @@ fn mount_config(route: Route, config: Value) -> Diffs {
 /// The session diff's route, which a row may hold.
 const SESSION_DIFF: &str = "/api/session/ses_a/diff";
 
-fn mount_routes(route: Route, routes: Vec<MemoryRoute>, width: u16, height: u16) -> Diffs {
+fn mount_routes(route: Route, routes: Vec<MemoryRoute>, width: u16, height: u16, events: bool) -> Diffs {
     let memory = Memory::new(routes);
     let config = json!({ "animations": false, "session": { "sidebar": "hide" }, "diffs": { "source": "turn" } });
     let deps = Deps {
         config: support::config(support::decode(&config.to_string())),
         route,
-        events: true,
+        events,
         ..support::deps(Arc::new(memory.clone()))
     };
     let harness = support::mount(width, height, deps);
@@ -346,12 +345,25 @@ fn hunk_file(index: usize, lines: usize) -> Value {
 
 fn route(count: usize, lines: usize, width: u16, height: u16) -> Diffs {
     let files: Vec<Value> = (0..count).map(|index| hunk_file(index, lines)).collect();
-    let h = mount_with(Route::Home, Value::Array(files), width, height);
+    // No event connection: these rows send no events, and the reads a connection begins when it opens are ones that
+    // landed in a measured step.
+    let h = mount_routes(Route::Home, routes(Value::Array(files)), width, height, false);
     h.wait_for("/project");
     h.tui.keymap.dispatch("diff.open", None);
     h.wait_for("f0000.rs");
     h.settle();
-    h
+    // Every task the app and the store spawned has ended, so each has handed this thread what it had. The paint
+    // shows what a task the last one spawned left, and the revision says the paint changed nothing.
+    let tasks = h.app.runtime().metrics();
+    loop {
+        h.wait("the startup's tasks to end", || tasks.num_alive_tasks() == 0);
+        let revision = h.tui.data.revision();
+        h.app.render();
+        h.wait("the startup's tasks to end", || tasks.num_alive_tasks() == 0);
+        if !h.app.needs_frame() && h.tui.data.revision() == revision {
+            return h;
+        }
+    }
 }
 
 impl Diffs {
@@ -885,11 +897,17 @@ fn a_hash_in_a_file_name_is_part_of_it() {
 
 /// The route over one image, `assets/logo.png`, whose working-tree bytes are `bytes`.
 fn image_route(bytes: Vec<u8>) -> Diffs {
-    let file = json!({ "file": "assets/logo.png", "patch": "", "additions": 0, "deletions": 0, "status": "added" });
+    image_after(0, bytes)
+}
+
+/// The working tree's diff of `before` patches, then an image at `zz/logo.png` of `bytes`.
+fn image_after(before: usize, bytes: Vec<u8>) -> Diffs {
+    let file = json!({ "file": "zz/logo.png", "patch": "", "additions": 0, "deletions": 0, "status": "added" });
+    let files: Vec<Value> = (0..before).map(|index| hunk_file(index, 4)).chain([file]).collect();
     let memory = Memory::new(
-        routes(file)
+        routes(Value::Array(files))
             .into_iter()
-            .chain([MemoryRoute::body("GET", "/api/fs/read/assets/logo.png", 200, Some("image/png"), bytes)])
+            .chain([MemoryRoute::body("GET", "/api/fs/read/zz/logo.png", 200, Some("image/png"), bytes)])
             .collect(),
     );
     let config = json!({ "animations": false, "diffs": { "source": "working" } });
@@ -902,7 +920,7 @@ fn image_route(bytes: Vec<u8>) -> Diffs {
     let h = Diffs { harness: support::mount(100, 30, deps), memory, turns: Cell::new(0) };
     h.wait_for("/project");
     h.tui.keymap.dispatch("diff.open", None);
-    h.wait_for("Working tree preview");
+    h.wait_for(if before == 0 { "Working tree preview" } else { "f0000.rs" });
     h
 }
 
@@ -941,6 +959,31 @@ fn the_image_preview_ends_with_the_viewer() {
         assert_eq!(h.tui.dialogs.is_open(), replaced);
         assert_eq!(h.tui.dialogs.key(), if replaced { open } else { None });
     }
+}
+
+#[test]
+fn an_image_card_reads_its_bytes_only_near_the_view() {
+    let png =
+        "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAAFUlEQVR42mO4Y2MDRzZRd+CIgXoSAKBcLGFZ7ECVAAAAAElFTkSuQmCC";
+    let h = image_after(60, opencode_plugin::abi::base64::decode(png).unwrap());
+    let read = || h.memory.requests().iter().any(|logged| logged.path == "/api/fs/read/zz/logo.png");
+    h.settle();
+    assert!(!read(), "an image far below the view was read when the diff opened");
+    h.dispatch("diff.last");
+    h.wait_for("Click to enlarge");
+}
+
+#[test]
+fn a_taller_view_reads_the_image_cards_it_brings_near() {
+    let h = image_after(12, vec![0u8; 8]);
+    let read = || h.memory.requests().iter().any(|logged| logged.path.ends_with("logo.png"));
+    // The cards' rows settle as they are measured; then only the view grows.
+    for height in [40, 46, 62] {
+        assert!(!read(), "an image far below the view was read");
+        h.app.resize(100, height);
+        h.settle();
+    }
+    h.wait("the taller view did not read the image", read);
 }
 
 #[test]
@@ -1273,7 +1316,7 @@ fn a_reload_holds_no_content_until_its_reply_lands() {
     });
     let routes =
         routes(diff).into_iter().map(|route| if route.path == SESSION_DIFF { route.held() } else { route }).collect();
-    let h = mount_routes(support::session_route("ses_a"), routes, 140, 30);
+    let h = mount_routes(support::session_route("ses_a"), routes, 140, 30, true);
     h.memory.release(SESSION_DIFF);
     h.wait_for("Review");
     h.tui.keymap.dispatch("diff.open", None);

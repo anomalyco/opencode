@@ -12,11 +12,10 @@ import {
   type ShareOptions,
   type ShareTiming,
 } from "./card"
-import { embedSnippet, embedUrl, packCard } from "./embed"
+import { embedSnippet, embedUrl } from "./embed"
 import { useI18n } from "../context/i18n"
 import { useLanguage } from "../context/language"
 import { translate } from "../i18n"
-import { dataFlag } from "../lib/flag"
 import { route, type Locale } from "../lib/language"
 import { cardLogos, loadShareLogos } from "./logos"
 import { cycleShareOption, designMode, designOnly, setShareOption, shareControls, shareOptions } from "./design"
@@ -26,14 +25,18 @@ import { loadSpectrum, type Spectrum } from "./spectrum"
 import { ShareCalendar, shareDayLabel, shareRangeLabel } from "./calendar"
 
 // `view` is the range the section showed, so an embed of it can show the same. `variant` makes the card again for a
-// focus, for the editor's Date and Lead rows (share/sections.ts).
+// focus, for the editor's Date, Lead and Highlight rows (share/sections.ts). `models` are the ones Highlight offers.
 export type ShareDraft = Omit<ShareCard, "updatedAt" | "url"> & {
   view?: ShareView
   variant?: (focus: ShareFocus) => ShareDraft | undefined
+  models?: { value: string; label: string; detail?: string }[]
 }
 
-/** One column of a bar chart (`day`) instead of the whole range, and whether to lead with the top series or the total. */
-export type ShareFocus = { day?: number; lead?: "top" | "total" }
+/**
+ * One column of a bar chart (`day`) instead of the whole range, whether to lead with the top series or the total, and
+ * a model to highlight (its ID) on a ranked card.
+ */
+export type ShareFocus = { day?: number; lead?: "top" | "total"; model?: string }
 
 const [request, setRequest] = createSignal<ShareDraft>()
 let opener: HTMLElement | undefined
@@ -59,7 +62,6 @@ function step(direction: 1 | -1) {
  * language.
  */
 export function ShareButton(props: { card: (locale: Locale) => ShareDraft | undefined; label: string }) {
-  if (!dataFlag("share")) return null
   const language = useLanguage()
   const i18n = useI18n()
   let element: HTMLButtonElement | undefined
@@ -126,8 +128,6 @@ export function ShareDialog(props: { updatedAt: string | null; url: string }) {
   let playhead: HTMLElement | undefined
   let audio: HTMLAudioElement | undefined
   const [format, setFormat] = createSignal<"image" | "video" | "embed">("video")
-  // An embed shows the latest data by default; a fixed one keeps today's numbers (share/embed.ts).
-  const [fixed, setFixed] = createSignal(false)
   const [snippet, setSnippet] = createSignal("")
   const [copied, setCopied] = createSignal(false)
   const [notice, setNotice] = createSignal<string>()
@@ -207,11 +207,14 @@ export function ShareDialog(props: { updatedAt: string | null; url: string }) {
   const [day, setDay] = createSignal<number>()
   // Lead with the top model or the total: the sections that can say a total (Top Models).
   const [lead, setLead] = createSignal<"top" | "total">("top")
+  // The model a ranked card highlights, such as a new one to show where it lands; "" for none.
+  const [model, setModel] = createSignal("")
   const section = createMemo(() => request()?.id)
   createEffect(() => {
     section()
     setDay(undefined)
     setLead("top")
+    setModel("")
   })
   // A bar chart over its range drawn as bars, or as a race of the leaders overtaking each other (card.ts drawRace).
   // Over a range: bars or a race; for one day: bars, a ranked list or a dot matrix. A style that doesn't
@@ -239,8 +242,9 @@ export function ShareDialog(props: { updatedAt: string | null; url: string }) {
   const card = createMemo(() => {
     const value = request()
     if (!value) return undefined
-    const focus = { day: day(), lead: lead() }
-    const chosen = focus.day === undefined && focus.lead === "top" ? value : (value.variant?.(focus) ?? value)
+    const focus = { day: day(), lead: lead(), model: model() || undefined }
+    const chosen =
+      focus.day === undefined && focus.lead === "top" && !focus.model ? value : (value.variant?.(focus) ?? value)
     const chart =
       style() !== "bars" && chosen.chart.kind === "stacked"
         ? { ...chosen.chart, style: style() as "race" | "list" | "dots" }
@@ -282,7 +286,7 @@ export function ShareDialog(props: { updatedAt: string | null; url: string }) {
     const sound = music()
     return sound ? barTiming(sound.bar, sound.verse, sound.length, sound.beat, spectrum()) : undefined
   })
-  // The code to paste for an embed, rebuilt as its options change; a fixed one packs the card into its fragment.
+  // The code to paste for an embed, rebuilt as its options change.
   createEffect(() => {
     const value = card()
     const opts = options()
@@ -293,15 +297,7 @@ export function ShareDialog(props: { updatedAt: string | null; url: string }) {
       value,
       opts,
     )
-    const done = (address: URL) => setSnippet(embedSnippet(address.toString(), value.title, opts.size))
-    if (!fixed()) return done(url)
-    let current = true
-    onCleanup(() => (current = false))
-    void packCard(value).then((packed) => {
-      if (!current) return
-      url.hash = `card=${packed}`
-      done(url)
-    })
+    setSnippet(embedSnippet(url.toString(), value.title, opts.size))
   })
   let video: { key: string; file: Promise<File> } | undefined
   // The video being rendered, to stop when Cancel is pressed or the editor closes.
@@ -405,6 +401,7 @@ export function ShareDialog(props: { updatedAt: string | null; url: string }) {
       opts.size,
       opts.theme,
       lead(),
+      model(),
       style(),
       day() ?? "",
       rolls(),
@@ -468,7 +465,6 @@ export function ShareDialog(props: { updatedAt: string | null; url: string }) {
   // muted: the track still changes, ready for unmuting. Playing from the start again, as each opening does.
   const shuffle = () =>
     batch(() => {
-      setFixed(pick([false, true] as const))
       setShareOption("layout", pick(layouts).value)
       setShareOption("size", pick(sizes.filter((item) => item.value !== "16:9")).value)
       setShareOption("theme", pick(["dark", "light", "leader"] as const))
@@ -487,13 +483,13 @@ export function ShareDialog(props: { updatedAt: string | null; url: string }) {
       format: format(),
       day: day(),
       lead: lead(),
+      model: model(),
       chart: chartStyle(),
       layout: options().layout,
       size: options().size,
       theme: options().theme,
       track: track(),
       muted: muted(),
-      fixed: fixed(),
     }),
     undefined,
     { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
@@ -515,10 +511,10 @@ export function ShareDialog(props: { updatedAt: string | null; url: string }) {
     restoring = false
     last = now
   })
-  // The remembered settings, in this browser: all but the date, which belongs to its section.
+  // The remembered settings, in this browser: all but the date and the highlighted model, which belong to their section.
   const settingsKey = "opencode-data-share-settings"
   const saveSettings = (value: ReturnType<typeof settings>) => {
-    const { section, day, ...kept } = value
+    const { section, day, model, ...kept } = value
     try {
       localStorage.setItem(settingsKey, JSON.stringify(kept))
     } catch {
@@ -537,7 +533,6 @@ export function ShareDialog(props: { updatedAt: string | null; url: string }) {
       setShareOption("theme", saved.theme)
       setTrack(saved.track)
       setMuted(saved.muted)
-      setFixed(saved.fixed)
     })
     return true
   }
@@ -551,13 +546,13 @@ export function ShareDialog(props: { updatedAt: string | null; url: string }) {
       setFormat(target.format)
       setDay(target.day)
       setLead(target.lead)
+      setModel(target.model)
       setChartStyle(target.chart)
       setShareOption("layout", target.layout)
       setShareOption("size", target.size)
       setShareOption("theme", target.theme)
       setTrack(target.track)
       setMuted(target.muted)
-      setFixed(target.fixed)
     })
   }
 
@@ -788,6 +783,19 @@ export function ShareDialog(props: { updatedAt: string | null; url: string }) {
                     onSelect={setLead}
                   />
                 </Show>
+                <Show when={(request()?.models?.length ?? 0) > 1}>
+                  <Dropdown
+                    id="highlight"
+                    label={i18n.t("share.highlight")}
+                    open={menu()}
+                    onOpen={setMenu}
+                    value={model()}
+                    options={[{ value: "", label: i18n.t("share.highlight.leader") }, ...(request()?.models ?? [])].map(
+                      (item) => ({ ...item, icon: <HighlightGlyph /> }),
+                    )}
+                    onSelect={setModel}
+                  />
+                </Show>
                 <Show when={raceable()}>
                   <Dropdown
                     id="chart"
@@ -862,30 +870,6 @@ export function ShareDialog(props: { updatedAt: string | null; url: string }) {
                   }))}
                   onSelect={(item) => setShareOption("theme", item)}
                 />
-                <Show when={format() === "embed"}>
-                  <Dropdown
-                    id="data"
-                    roll={rolls()}
-                    rollDelay={315}
-                    label={i18n.t("share.data")}
-                    open={menu()}
-                    onOpen={setMenu}
-                    value={fixed() ? "fixed" : "live"}
-                    options={[
-                      {
-                        value: "live" as const,
-                        label: i18n.t("share.data.live"),
-                        icon: <DataGlyph fixed={false} />,
-                      },
-                      {
-                        value: "fixed" as const,
-                        label: i18n.t("share.data.fixed"),
-                        icon: <DataGlyph fixed />,
-                      },
-                    ]}
-                    onSelect={(item) => setFixed(item === "fixed")}
-                  />
-                </Show>
                 <Show when={format() === "video"}>
                   <div data-slot="music-tool" role="group" aria-label={i18n.t("share.music")}>
                     <span data-slot="sheet-label">{i18n.t("share.music")}</span>
@@ -1264,7 +1248,7 @@ function parseSettings(raw: string | null) {
   const theme = one("theme", ["dark", "light", "leader"] as const)
   const track = one("track", ["none", ...shareTracks.map((entry) => entry.id)])
   if (!format || !lead || !chart || !layout || !size || !theme || !track) return undefined
-  return { format, lead, chart, layout, size, theme, track, muted: item.muted === true, fixed: item.fixed === true }
+  return { format, lead, chart, layout, size, theme, track, muted: item.muted === true }
 }
 
 function pick<T>(items: readonly T[]) {
@@ -1504,27 +1488,6 @@ function MusicCover(props: { cover?: string; state?: "playing" | "paused" }) {
   )
 }
 
-// The embed's data: a broadcast for live, a padlock for fixed.
-function DataGlyph(props: { fixed: boolean }) {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-      <g fill="none" stroke="currentColor" stroke-width="1.5">
-        <Show
-          when={props.fixed}
-          fallback={
-            <>
-              <circle cx="8" cy="8" r="1.5" fill="currentColor" stroke="none" />
-              <path d="M5.25 5a4 4 0 0 0 0 6M10.75 5a4 4 0 0 1 0 6M3.25 3a6.75 6.75 0 0 0 0 10M12.75 3a6.75 6.75 0 0 1 0 10" />
-            </>
-          }
-        >
-          <path d="M3.75 7.25h8.5v6.5h-8.5zM5.5 7.25V5a2.5 2.5 0 0 1 5 0v2.25" />
-        </Show>
-      </g>
-    </svg>
-  )
-}
-
 // A size's shape: its ratio as a rectangle, the longer side 12 units.
 function AspectGlyph(props: { size: ShareOptions["size"] }) {
   const box = () => {
@@ -1585,6 +1548,16 @@ function LeadGlyph(props: { lead: "top" | "total" }) {
           <path d="M4.75 2.75h6.5v3a3.25 3.25 0 0 1-6.5 0zM4.75 4H2.75v.75a2.25 2.25 0 0 0 2.25 2.25M11.25 4h2v.75A2.25 2.25 0 0 1 11 7M8 9v4.25M5.25 13.25h5.5" />
         </Show>
       </g>
+    </svg>
+  )
+}
+
+// Three rows of a ranking, the middle one marked.
+function HighlightGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M6 3.75h7.25M6 8h7.25M6 12.25h7.25" fill="none" stroke="currentColor" stroke-width="1.5" />
+      <path d="M2 6.5h3v3H2z" fill="currentColor" />
     </svg>
   )
 }

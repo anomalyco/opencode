@@ -200,6 +200,11 @@ fn the_terminal_and_the_docked_sidebar_take_turns() {
     harness.tui.keymap.dispatch("session.sidebar.toggle", None);
     assert!(harness.wait(|harness| harness.selection()["sessions"]["ses_a"].is_null()));
     assert!(harness.wait(docked), "{}", harness.app.text());
+    // Neither key reaches the panes behind the media viewer.
+    opencode_tui::media::viewer::open(&harness.tui, vec![crate::media::media_item()], 0, Default::default());
+    ["t", "b"].into_iter().for_each(|key| harness.leader(key));
+    let moved = || !harness.selection()["sessions"]["ses_a"].is_null() || !harness.tui.frame.sidebar_shown();
+    assert!(!harness.app.wait_until(Duration::from_secs(1), moved), "{}", harness.app.text());
 }
 
 #[test]
@@ -239,12 +244,18 @@ fn a_failed_socket_reads_as_a_disconnect_unless_the_terminal_exited() {
         harness.run("terminal.toggle");
         harness.attach();
         let deliver = harness.remotes.lock().unwrap()[0].deliver.clone();
+        deliver.try_send(Incoming::Binary(b"some output".to_vec())).unwrap();
+        assert!(harness.wait(|harness| harness.app.render().text().contains("some output")));
+        let marker = std::rc::Rc::new(());
+        support::mark_at(&harness.app, "some output", 1, &marker);
         if exited {
             deliver.try_send(Incoming::Text(r#"{"type":"exited","exitCode":0}"#.into())).unwrap();
         }
         deliver.try_send(Incoming::Failed("reset".into())).unwrap();
         let shown = |harness: &Terminal| harness.app.render().text().contains(text);
         assert!(harness.wait(shown), "{}", harness.app.text());
+        // The failure takes the terminal's place and frees it, scrollback and all.
+        assert!(harness.wait(|_| std::rc::Rc::strong_count(&marker) == 1), "the terminal outlived its failure");
     }
 }
 

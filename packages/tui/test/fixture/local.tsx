@@ -1,3 +1,4 @@
+import type { Clock } from "@opentui/core"
 import { testRender } from "@opentui/solid"
 import type { AgentInfo, ModelInfo, SessionInfo } from "@opencode/client"
 import path from "node:path"
@@ -18,6 +19,7 @@ import { tmpdir } from "./fixture"
 import { createApi, createEventStream, createFetch, directory, json, type FetchHandler } from "./tui-client"
 import { TestTuiContexts } from "./tui-environment"
 import { createTuiResolvedConfig } from "./tui-runtime"
+import { until } from "./turn"
 
 export async function renderLocal(
   input: {
@@ -28,6 +30,7 @@ export async function renderLocal(
     args?: Args
     config?: Parameters<typeof createTuiResolvedConfig>[0]
     fetch?: FetchHandler
+    clock?: Clock
   } = {},
 ) {
   const temporary = await tmpdir()
@@ -87,7 +90,7 @@ export async function renderLocal(
         </ArgsProvider>
       </TestTuiContexts>
     ),
-    { width: 100, height: 30, kittyKeyboard: true },
+    { width: 100, height: 30, kittyKeyboard: true, clock: input.clock },
   )
   await waitForModel(() => local !== undefined && local.model.ready)
   await data.location.sync()
@@ -107,13 +110,7 @@ export async function renderLocal(
   }
 }
 
-async function waitForModel(ready: () => boolean) {
-  const started = Date.now()
-  while (!ready()) {
-    if (Date.now() - started > 2_000) throw new Error("Timed out waiting for local model data")
-    await Bun.sleep(10)
-  }
-}
+const waitForModel = until
 
 export function model(id: string, variants: string[] = []): ModelInfo {
   return {

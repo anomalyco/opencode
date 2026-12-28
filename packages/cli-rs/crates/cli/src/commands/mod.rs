@@ -17,6 +17,7 @@ pub mod service;
 pub mod session;
 pub mod stats;
 pub mod uninstall;
+pub mod updater;
 pub mod upgrade;
 
 use crate::args::{Cli, Command, ServerFlags};
@@ -28,6 +29,8 @@ pub struct Context {
     pub server: ServerFlags,
     /// The arguments after the program name, decoded once in `main`.
     pub args: Vec<String>,
+    /// The terminal's OSC 7577 token (`env::take_resume_token`), for the TUI alone.
+    pub resume_token: Option<String>,
 }
 
 pub fn run(context: &Context, cli: &Cli) -> error::Result<()> {

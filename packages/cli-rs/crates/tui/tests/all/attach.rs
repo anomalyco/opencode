@@ -388,9 +388,10 @@ fn a_failed_stash_save_shows_a_toast() {
     std::fs::create_dir_all(setup.home.path().join("state/prompt-stash.jsonl")).unwrap();
     setup.app.type_text("draft");
     setup.dispatch("prompt.stash");
-    setup.wait_text("");
     setup.wait_for("Could not save the stash");
-    assert_eq!(setup.tui.prompt.stash.list().len(), 1, "the entry stays in memory");
+    // As TS since #70886: the prompt stays, and the stash holds only what the file does.
+    assert_eq!(setup.text(), "draft");
+    assert!(setup.tui.prompt.stash.is_empty());
 }
 
 #[test]
@@ -493,18 +494,38 @@ fn ts_stash(state: &Path, text: &str) {
         .unwrap();
 }
 
+// The stash is the shared file's (#70886): another terminal's entry shows without a restart, and pop takes the file's
+// newest, leaving this TUI's own entry in place.
 #[test]
-fn a_stash_another_tui_made_survives_pop() {
+fn another_terminals_stash_shows_and_pops_first() {
     let setup = Setup::new();
     setup.app.type_text("mine");
     setup.dispatch("prompt.stash");
     setup.wait_stash_file(|file| file.contains("\"mine\""));
     ts_stash(&setup.home.path().join("state"), "ts-important-draft");
-    // Pop takes this TUI's newest entry, and drops only its line.
+    let shown = setup.app.wait_until(WAIT, || setup.tui.prompt.stash.list().len() == 2);
+    assert!(shown, "{:?}", setup.tui.prompt.stash.list());
     setup.dispatch("prompt.stash.pop");
-    setup.wait_text("mine");
-    let file = setup.wait_stash_file(|file| !file.contains("\"mine\""));
-    assert!(file.contains("ts-important-draft"), "{file:?}");
+    setup.wait_text("ts-important-draft");
+    let file = setup.wait_stash_file(|file| !file.contains("ts-important-draft"));
+    assert!(file.contains("\"mine\""), "{file:?}");
+}
+
+// A pop whose prompt goes (Home) before the taken entry comes back stashes it again, as TS does for a disposed
+// prompt, instead of losing it.
+#[test]
+fn a_pop_whose_prompt_went_meanwhile_stashes_the_entry_again() {
+    let setup = Setup::new();
+    setup.app.type_text("kept");
+    setup.dispatch("prompt.stash");
+    let stashed = setup.wait_stash_file(|file| file.contains("\"kept\""));
+    let state = setup.home.path().join("state");
+    let file = state.join("prompt-stash.jsonl").to_string_lossy().into_owned();
+    let lock = opencode_local::lock::acquire(&state.join("locks"), &file, &Default::default()).unwrap();
+    setup.dispatch("prompt.stash.pop");
+    setup.tui.navigate(opencode_tui::Route::Home);
+    lock.release().unwrap();
+    setup.wait_stash_file(|file| file != stashed && file.contains("\"kept\""));
 }
 
 #[test]
@@ -527,7 +548,7 @@ fn a_stash_made_while_the_stash_loads_is_kept() {
     assert!(healed);
     std::thread::sleep(Duration::from_millis(50));
     let early = json!({ "text": "early", "files": [], "agents": [], "skills": [], "pasted": [] });
-    setup.tui.prompt.stash.push(&setup.tui, early);
+    setup.tui.prompt.stash.push(&setup.tui, early, |_| {});
     let texts = || {
         setup
             .tui

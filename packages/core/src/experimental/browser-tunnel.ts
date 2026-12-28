@@ -1,15 +1,15 @@
 export * as BrowserTunnelGateway from "./browser-tunnel.js"
 
 import { randomBytes } from "node:crypto"
-import { StreamWire } from "@opencode/plugin-browser/experimental/stream"
+import { EgressPolicy, StreamWire } from "@opencode/plugin-browser/experimental/stream"
 import { BrowserTunnelHost } from "@opencode/plugin-browser/experimental/tunnel-host"
-
-export type BinarySocket = BrowserTunnelHost.BinarySocket
-export const MAX_WS_FRAME_BYTES = StreamWire.MAX_WS_FRAME_BYTES
 import type { Location } from "@opencode/schema/location"
 import type { Session } from "@opencode/schema/session"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Clock, Context, Duration, Effect, Layer } from "effect"
+
+export type BinarySocket = BrowserTunnelHost.BinarySocket
+export const MAX_WS_FRAME_BYTES = StreamWire.MAX_WS_FRAME_BYTES
 
 const DEFAULT_TTL = Duration.seconds(30)
 const MAX_PENDING_TICKETS = 2_048
@@ -50,13 +50,14 @@ function sameLocation(a: Location.Ref, b: Location.Ref) {
   return a.directory === b.directory && a.workspaceID === b.workspaceID
 }
 
-export const make = (ttl: Duration.Input = DEFAULT_TTL) =>
+const make = (ttl: Duration.Input = DEFAULT_TTL) =>
   Effect.gen(function* () {
     const ttlMs = Math.max(1_000, Duration.toMillis(Duration.fromInputUnsafe(ttl)))
     const expiresIn = Math.max(1, Math.round(ttlMs / 1_000))
     const tickets = new Map<string, TicketEntry>()
     const byAttachment = new Map<string, Set<string>>()
     const reservedPorts = new Set<number>()
+    const pinStore = EgressPolicy.createPinStore()
 
     const removeTicket = (ticket: string) => {
       const entry = tickets.get(ticket)
@@ -147,6 +148,7 @@ export const make = (ttl: Duration.Input = DEFAULT_TTL) =>
       hostForLocation: (enabled) => ({
         enabled,
         reservedLocalPorts: () => reservedPorts,
+        pinStore,
         issueTicket: (binding) => issueTicket(binding).pipe(Effect.orDie),
         revokeAttachment,
       }),

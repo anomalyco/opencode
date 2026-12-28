@@ -1,9 +1,8 @@
 import { expect } from "bun:test"
 import path from "path"
-import { LanguageModel, LLMClient } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
-import { TestLLM } from "@opencode/ai/testing"
-import { llmClient } from "@opencode/core/effect/app-node-platform"
+import { ChatCompletions } from "@opencode/ai/apis"
+import { TestAI, TestLLM } from "@opencode/ai/testing"
+import { aiClient } from "@opencode/core/effect/app-node-platform"
 import { makeMemoryDriver } from "@opencode/core/environment/index"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SharedCache } from "@opencode/core/shared-cache"
@@ -15,11 +14,16 @@ import { Context, Deferred, Effect, Exit, Layer, Schema, Scope } from "effect"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { testEffect } from "../../core/test/lib/effect"
 import { AbsolutePath, Agent, Location, OpenCode } from "../src/effect"
+import { languageModel } from "../../ai/test/lib/model"
 
 const it = testEffect(Layer.empty)
 const metadata = Schema.decodeUnknownSync(Schema.Struct({ threadID: Schema.String }))
 const model = SessionRunnerModel.resolved(
-  LanguageModel.make({ id: "instance-model", provider: "test", route: OpenAIChat.route }),
+  languageModel({
+    id: "instance-model",
+    provider: "test",
+    api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+  }),
   {
     capabilities: { tools: true, input: ["text"], output: ["text"] },
     cost: [],
@@ -37,7 +41,7 @@ it.live(
       const secondScope = yield* Scope.fork(scope)
       const started = yield* Deferred.make<void>()
       const release = yield* Deferred.make<void>()
-      const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+      const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.layer()))
       const configured: string[] = []
       const closed: number[] = []
       const executed: number[] = []
@@ -101,7 +105,7 @@ it.live(
       }
       const embed = {
         overrides: [
-          llmClient.replace(Layer.succeed(LLMClient.Service, llm)),
+          aiClient.replace(TestAI.layer(llm)),
           SessionRunnerModel.node.replace(
             Layer.succeed(SessionRunnerModel.Service, {
               select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
@@ -154,9 +158,7 @@ it.live(
   () =>
     Effect.gen(function* () {
       const directory = yield* tmpdirScoped()
-      const llm = yield* TestLLM.Test.pipe(
-        Effect.provide(TestLLM.testLayer({ fallback: TestLLM.text("Ready", "answer") })),
-      )
+      const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.layer({ fallback: TestLLM.text("Ready", "answer") })))
       const configured: string[] = []
       const placements: Location.Ref[] = []
       const driver = WorkspaceDriver.make({
@@ -197,7 +199,7 @@ it.live(
         },
         {
           overrides: [
-            llmClient.replace(Layer.succeed(LLMClient.Service, llm)),
+            aiClient.replace(TestAI.layer(llm)),
             SessionRunnerModel.node.replace(
               Layer.succeed(SessionRunnerModel.Service, {
                 select: (session) =>

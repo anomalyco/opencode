@@ -85,6 +85,24 @@ describe("Join", () => {
     expect(Option.getOrThrow(Join.decode(encodeRaw({ reach }))).reach).toEqual(reach)
     expect(Option.getOrThrow(Join.decode(Join.encode({ ...value, reach }))).reach).toEqual(reach)
   })
+
+  test("round-trips optional custom relays on an iroh entry and omits the field when absent", () => {
+    const custom = [url("https://home.example"), { type: "iroh" as const, relays: ["https://relay.example"] }]
+    const encoded = Join.encode({ ...value, reach: custom })
+    expect(Option.getOrThrow(Join.decode(encoded)).reach).toEqual(custom)
+
+    const plain = [url("https://home.example"), { type: "iroh" as const }]
+    const plainJson = Buffer.from(Join.encode({ ...value, reach: plain }).slice("ocjoin_".length), "base64url").toString()
+    expect(plainJson).not.toContain("relays")
+
+    // Invalid relay URLs inside an iroh reach entry cause that reach entry to be dropped.
+    for (const bad of ["https://relay.example:abc", "https://%zz", "https://?x", "https://relay.example "]) {
+      const decoded = Option.getOrThrow(
+        Join.decode(encodeRaw({ reach: [url("https://home.example"), { type: "iroh", relays: [bad] }] })),
+      )
+      expect(decoded.reach).toEqual([url("https://home.example")])
+    }
+  })
 })
 
 const global = (directory: string) =>

@@ -105,9 +105,7 @@ pub fn derive(path: &str, chunks: &[Chunk], original: &str) -> Result<String, St
     for (start, remove, insert) in replacements {
         lines.splice(start..start + remove, insert);
     }
-    if lines.last().is_none_or(|line| !line.is_empty()) {
-        lines.push(String::new());
-    }
+    lines.push(String::new());
     Ok(lines.join("\n").trim_start_matches('\u{feff}').to_owned())
 }
 
@@ -360,6 +358,7 @@ mod tests {
     fn derives_with_fuzzy_matching_and_a_trailing_newline() {
         let chunks = vec![Chunk { old_lines: vec!["  b".into()], new_lines: vec!["  B".into()], ..Chunk::default() }];
         assert_eq!(derive("f", &chunks, "a\nb\nc"), Ok("a\n  B\nc\n".into()));
+        assert_eq!(derive("f", &chunks, "a\nb\n\n"), Ok("a\n  B\n\n".into()));
         let append = vec![Chunk { new_lines: vec!["z".into()], ..Chunk::default() }];
         assert_eq!(derive("f", &append, "a\n"), Ok("a\nz\n".into()));
         assert!(derive("f", &chunks, "x\n").is_err());

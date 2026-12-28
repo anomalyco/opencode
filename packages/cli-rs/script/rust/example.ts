@@ -64,10 +64,11 @@ export function example(types: Types, r: R, depth = 0): unknown {
 }
 
 /**
- * The Luau type of a path, query or header field, written in place (the Luau stub types bodies and replies from the
- * OpenAPI document, which has the encoded forms of these fields: a query's number is a string there).
+ * The compact field type of a path, query or header field written into `operations.json` (the script type stub types
+ * bodies and replies from the OpenAPI document, which has the encoded forms of these fields: a query's number is a
+ * string there).
  */
-export function luauType(types: Types, r: R, depth = 0): string {
+export function fieldType(types: Types, r: R, depth = 0): string {
   if (depth > 4) return "any"
   const resolved = types.deref(r)
   switch (resolved._tag) {
@@ -84,17 +85,17 @@ export function luauType(types: Types, r: R, depth = 0): string {
       return union(resolved.enums.map(([, value]) => (typeof value === "string" ? JSON.stringify(value) : "number")))
     case "Arrays": {
       const items = [...resolved.elements.map((element) => element.type), ...resolved.rest]
-      return `{ ${union(items.map((item) => luauType(types, item, depth + 1)))} }`
+      return `{ ${union(items.map((item) => fieldType(types, item, depth + 1)))} }`
     }
     case "Union": {
       const present = resolved.types.filter((member) => !["Null", "Undefined"].includes(types.deref(member)._tag))
-      const type = union(present.map((member) => luauType(types, member, depth + 1)))
+      const type = union(present.map((member) => fieldType(types, member, depth + 1)))
       return present.length < resolved.types.length && type !== "any" && !type.endsWith("?") ? `${type}?` : type
     }
     case "Objects": {
       if (resolved.propertySignatures.length === 0) return "{ [string]: any }"
       const fields = resolved.propertySignatures.map((property) => {
-        const type = luauType(types, property.type, depth + 1)
+        const type = fieldType(types, property.type, depth + 1)
         const optional = property.isOptional && !type.endsWith("?") && type !== "any" ? "?" : ""
         const name = String(property.name)
         return `${/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? name : `[${JSON.stringify(name)}]`}: ${type}${optional}`
