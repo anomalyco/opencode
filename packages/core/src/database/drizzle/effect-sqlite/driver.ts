@@ -5,7 +5,12 @@ import { EffectLogger } from "drizzle-orm/effect-core"
 import { entityKind } from "drizzle-orm/entity"
 import { SQLiteDialect } from "drizzle-orm/sqlite-core/dialect"
 import { SQLiteEffectDatabase } from "../sqlite-core/effect/db.js"
-import { type EffectSQLiteQueryEffectHKT, type EffectSQLiteRunResult, EffectSQLiteSession } from "./session.js"
+import {
+  type EffectSQLiteQueryEffectHKT,
+  type EffectSQLiteRunResult,
+  EffectSQLiteSession,
+  type EffectSQLiteSessionOptions,
+} from "./session.js"
 
 export class EffectSQLiteDatabase extends SQLiteEffectDatabase<EffectSQLiteQueryEffectHKT, EffectSQLiteRunResult> {
   static override readonly [entityKind]: string = "EffectSQLiteDatabase"
@@ -32,12 +37,12 @@ export const DefaultServices = EffectLogger.Default
  * )
  * ```
  */
-export const make = Effect.fn("SQLiteDrizzle.make")(function* () {
+export const make = Effect.fn("SQLiteDrizzle.make")(function* (options?: Pick<EffectSQLiteSessionOptions, "retry">) {
   const client = yield* SqlClient
   const logger = yield* EffectLogger
 
   const dialect = new SQLiteDialect()
-  const session = new EffectSQLiteSession(client, dialect, { logger })
+  const session = new EffectSQLiteSession(client, dialect, { logger, retry: options?.retry })
   const db = new EffectSQLiteDatabase(dialect, session) as EffectSQLiteDatabase & {
     $client: SqlClient
   }
@@ -49,4 +54,5 @@ export const make = Effect.fn("SQLiteDrizzle.make")(function* () {
 /**
  * Convenience function that creates an EffectSQLiteDatabase with `DefaultServices` already provided.
  */
-export const makeWithDefaults = () => make().pipe(Effect.provide(DefaultServices))
+export const makeWithDefaults = (options?: Pick<EffectSQLiteSessionOptions, "retry">) =>
+  make(options).pipe(Effect.provide(DefaultServices))

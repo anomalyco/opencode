@@ -2,7 +2,7 @@ export * as Database from "./database.js"
 
 import { EffectDrizzleSqlite } from "./drizzle.js"
 import { sqliteLayer } from "#sqlite"
-import { Context, Effect, Layer, Schema, Semaphore } from "effect"
+import { Context, Effect, Layer, Schedule, Schema, Semaphore } from "effect"
 import type { SqlClient } from "effect/sql"
 import { Global } from "@opencode/util/global"
 import { closeSync, existsSync, openSync } from "node:fs"
@@ -11,7 +11,9 @@ import { isAbsolute, join } from "path"
 import { DatabaseMigration } from "./migration.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 
-const makeDatabase = EffectDrizzleSqlite.makeWithDefaults()
+const makeDatabase = EffectDrizzleSqlite.makeWithDefaults({
+  retry: Schedule.max([Schedule.spaced("100 millis"), Schedule.during("10 seconds")]).pipe(Schedule.jittered),
+})
 type DatabaseShape = Effect.Success<typeof makeDatabase>
 
 export interface Interface {
