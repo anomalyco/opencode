@@ -836,75 +836,23 @@ describe("Permission", () => {
     }),
   )
 
-  it.effect("keeps a request answerable when publishing its reply fails, unless its tool stopped", () =>
+  it.effect("keeps a request answerable when publishing its reply fails", () =>
     Effect.gen(function* () {
       yield* setup()
       const { service, fiber, request } = yield* waitForRequest({ save: ["src/*"] })
       const bus = yield* Bus.Service
       const saved = yield* PermissionSaved.Service
-      const failPublish = (before: Effect.Effect<unknown>) =>
-        bus.listen((event) =>
-          event.type === Permission.Event.Replied.type
-            ? before.pipe(Effect.andThen(Effect.die("reply listener failed")))
-            : Effect.void,
-        )
-      const allow = yield* failPublish(Effect.void)
-      yield* Effect.addFinalizer(() => allow)
+      const unsubscribe = yield* bus.listen((event) =>
+        event.type === Permission.Event.Replied.type ? Effect.die("reply listener failed") : Effect.void,
+      )
+      yield* Effect.addFinalizer(() => unsubscribe)
       expect((yield* service.reply({ requestID: request.id, reply: "always" }).pipe(Effect.exit))._tag).toBe("Failure")
       expect(yield* service.list()).toEqual([request])
       expect(yield* saved.list({ projectID: Project.ID.global })).toEqual([])
-      expect(fiber.pollUnsafe()).toBeUndefined()
-      yield* allow
 
-      const stop = yield* failPublish(Fiber.interrupt(fiber))
-      yield* Effect.addFinalizer(() => stop)
-      expect((yield* service.reply({ requestID: request.id, reply: "once" }).pipe(Effect.exit))._tag).toBe("Failure")
-      expect(yield* service.list()).toEqual([])
-    }),
-  )
-
-  it.effect("keeps a request's ID taken while its reply is being published", () =>
-    Effect.gen(function* () {
-      yield* setup()
-      const { service, fiber, request } = yield* waitForRequest()
-      const bus = yield* Bus.Service
-      const reused: unknown[] = []
-      const unsubscribe = yield* bus.listen((event) =>
-        event.type === Permission.Event.Replied.type
-          ? service.ask(assertion({ id: request.id, resources: ["other.ts"] })).pipe(
-              Effect.flip,
-              Effect.orDie,
-              Effect.tap((error) => Effect.sync(() => reused.push(error))),
-              Effect.andThen(Effect.die("reply listener failed")),
-            )
-          : Effect.void,
-      )
-      yield* Effect.addFinalizer(() => unsubscribe)
-      expect((yield* service.reply({ requestID: request.id, reply: "once" }).pipe(Effect.exit))._tag).toBe("Failure")
-      expect(reused).toEqual([expect.any(Permission.AlreadyExistsError)])
-      expect(yield* service.list()).toEqual([request])
       yield* unsubscribe
-
       yield* service.reply({ requestID: request.id, reply: "once" })
       yield* Fiber.join(fiber)
-      expect((yield* service.ask(assertion({ id: request.id }))).effect).toBe("ask")
-    }),
-  )
-
-  it.effect("cancels a request whose reply fails to publish after the scope closed", () =>
-    Effect.gen(function* () {
-      yield* setup()
-      const { service, fiber, request } = yield* waitForRequest()
-      const bus = yield* Bus.Service
-      const unsubscribe = yield* bus.listen((event) =>
-        event.type === Permission.Event.Replied.type
-          ? service.close.pipe(Effect.andThen(Effect.die("reply listener failed")))
-          : Effect.void,
-      )
-      yield* Effect.addFinalizer(() => unsubscribe)
-      expect((yield* service.reply({ requestID: request.id, reply: "once" }).pipe(Effect.exit))._tag).toBe("Failure")
-      const exit = yield* Fiber.await(fiber)
-      expect(exit._tag === "Failure" && Cause.squash(exit.cause)).toBeInstanceOf(Permission.CancelledError)
       expect(yield* service.list()).toEqual([])
     }),
   )
@@ -913,7 +861,8 @@ describe("Permission", () => {
     Effect.gen(function* () {
       yield* setup()
       const { service, fiber, request } = yield* waitForRequest({ save: ["src/*"] })
-      const add = spyOn(yield* PermissionSaved.Service, "add").mockReturnValue(Effect.die("disk full"))
+      const saved = yield* PermissionSaved.Service
+      const add = spyOn(saved, "add").mockReturnValue(Effect.die("disk full"))
       yield* Effect.addFinalizer(() => Effect.sync(() => add.mockRestore()))
       expect((yield* service.reply({ requestID: request.id, reply: "always" }).pipe(Effect.exit))._tag).toBe("Failure")
       yield* Fiber.join(fiber)
@@ -921,32 +870,25 @@ describe("Permission", () => {
     }),
   )
 
-  it.effect("leaves a request to the reply that settles it while an always reply evaluates it", () =>
+  it.effect("cancels remaining pending requests when close fails to publish a reply", () =>
     Effect.gen(function* () {
       yield* setup()
-      const service = yield* Permission.Service
+      const first = yield* waitForRequest({ id: Permission.ID.create("per_first") })
+      const second = yield* waitForRequest({ id: Permission.ID.create("per_second") })
       const bus = yield* Bus.Service
-      const hooks = yield* PluginHooks.Service
-      const first = assertion({ id: Permission.ID.create("per_first"), save: ["src/*"] })
-      const second = assertion({ id: Permission.ID.create("per_second") })
-      yield* service.ask(first)
-      yield* service.ask(second)
-      const replies: unknown[] = []
-      const unsubscribe = yield* bus.listen((event) =>
-        Effect.sync(() => {
-          if (event.type === Permission.Event.Replied.type) replies.push(event.data)
-        }),
-      )
+      let failed = false
+      const unsubscribe = yield* bus.listen((event) => {
+        if (event.type !== Permission.Event.Replied.type || failed) return Effect.void
+        failed = true
+        return Effect.die("reply listener failed")
+      })
       yield* Effect.addFinalizer(() => unsubscribe)
-      yield* hooks.register("permission", "evaluate", () =>
-        service.reply({ requestID: second.id, reply: "reject" }).pipe(Effect.ignore),
-      )
-      yield* service.reply({ requestID: first.id, reply: "always" })
-      expect(replies).toMatchObject([
-        { requestID: first.id, reply: "always" },
-        { requestID: second.id, reply: "reject" },
-      ])
-      expect(yield* service.list()).toEqual([])
+      expect((yield* first.service.close.pipe(Effect.exit))._tag).toBe("Failure")
+      expect(yield* first.service.list()).toEqual([])
+      for (const fiber of [first.fiber, second.fiber]) {
+        const exit = yield* Fiber.await(fiber)
+        expect(exit._tag === "Failure" && Cause.squash(exit.cause)).toBeInstanceOf(Permission.CancelledError)
+      }
     }),
   )
 

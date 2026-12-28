@@ -3,7 +3,7 @@ export * as Permission from "./permission.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { isRecord } from "@opencode/util/record"
 import path from "node:path"
-import { Context, Deferred, Effect, Layer, Option, Schema, Scope, Stream } from "effect"
+import { Context, Deferred, Effect, Exit, Layer, Option, Schema, Scope, Stream } from "effect"
 import { Permission } from "@opencode/schema/permission"
 import type { Tool } from "@opencode/schema/tool"
 import { Bus } from "./bus.js"
@@ -250,31 +250,36 @@ const layer = Layer.effect(
         remove(item)
       })
 
-    const publishReply = (item: Pending, reply: Reply) =>
-      bus.publish(Permission.Event.Replied, {
-        sessionID: item.request.sessionID,
-        requestID: item.request.id,
-        reply,
-      })
-
     /** Publishes the reply of a claimed request. If that fails nobody was told, so the request can be answered again. */
     const announce = (item: Pending, reply: Reply) =>
-      publishReply(item, reply).pipe(
-        Effect.onError(() => {
-          if (closed) return Deferred.fail(item.deferred, new CancelledError())
-          // In the same tick as the check, so `close` can't miss it.
-          if (!item.over) pending.set(item.request.id, item)
-          return Effect.void
-        }),
-        Effect.ensuring(Effect.sync(() => settling.delete(item.request.id))),
-      )
+      bus
+        .publish(Permission.Event.Replied, {
+          sessionID: item.request.sessionID,
+          requestID: item.request.id,
+          reply,
+        })
+        .pipe(
+          Effect.onError(() => {
+            if (closed) return Deferred.fail(item.deferred, new CancelledError())
+            // In the same tick as the check, so `close` can't miss it.
+            if (!item.over) pending.set(item.request.id, item)
+            return Effect.void
+          }),
+          Effect.ensuring(Effect.sync(() => settling.delete(item.request.id))),
+        )
 
     const close = Effect.gen(function* () {
       closed = true
-      yield* Effect.forEach(Array.from(pending.values()), (item) => {
-        if (!claim(item)) return Effect.void
-        return publishReply(item, "reject").pipe(Effect.ensuring(Deferred.fail(item.deferred, new CancelledError())))
+      const exits = yield* Effect.forEach(Array.from(pending.values()), (item) => {
+        if (!claim(item)) return Effect.succeed(Exit.void)
+        return announce(item, "reject").pipe(
+          Effect.asVoid,
+          Effect.ensuring(Deferred.fail(item.deferred, new CancelledError())),
+          Effect.exit,
+        )
       })
+      const failed = exits.find(Exit.isFailure)
+      if (failed) return yield* Effect.failCause(failed.cause)
     }).pipe(Effect.uninterruptible)
     yield* Effect.addFinalizer(() => close)
 
