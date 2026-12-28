@@ -206,10 +206,18 @@ const fileType = (type: Environment.FileType): "file" | "directory" | "symlink" 
 
 const mutate = (to: WholeHandle, src: unknown, mode: WriteMode) => {
   const from = handleOf(src)
-  const row: CodeModeExecution.Row = { tool: "write", input: from ? { path: to.name, from: from.name } : { path: to.name } }
+  const row: CodeModeExecution.Row = {
+    tool: "write",
+    input: from ? { path: to.name, from: from.name } : { path: to.name },
+  }
+  const getReader = from ? undefined : bodyReader(src)
   const action = from
     ? copy(to, from, mode)
-    : contents(src, `file.${mode}`).pipe(Effect.flatMap((bytes) => put(to, bytes, mode)))
+    : getReader
+      ? call("open", to.name, (host) =>
+          putStream(host, to, mode, () => Effect.succeed(readerStream(getReader, `file.${mode}`))),
+        )
+      : contents(src, `file.${mode}`).pipe(Effect.flatMap((bytes) => put(to, bytes, mode)))
   return CodeModeExecution.track(row, action)
 }
 
@@ -218,61 +226,75 @@ const copy = (to: WholeHandle, from: Handle, mode: WriteMode) =>
     Effect.gen(function* () {
       const fromError = (error: unknown) => nodeError(error, "open", from.name)
       const source = yield* host.access.authorizeRead(from.name, host.context).pipe(Effect.mapError(fromError))
-      const target = yield* host.fileWrite.target(to.name, host.context)
-      const realpath = mode === "write" ? target.environment.files.realpath : undefined
-      // Follow an existing destination symlink so writeStream's atomic rename updates its target instead of replacing the link.
-      const resolved = realpath
-        ? yield* target.environment.files.stat(target.absolute).pipe(
-            Effect.flatMap((info) =>
-              info.type === "symlink" ? realpath(target.absolute) : Effect.succeed(target.absolute),
-            ),
-            Effect.catchTag("Environment.NotFound", () => Effect.succeed(target.absolute)),
+      return yield* putStream(host, to, mode, (destination) =>
+        Effect.gen(function* () {
+          const sourceInfo = yield* followedFile(source.environment.files, source.absolute).pipe(
+            Effect.mapError(fromError),
           )
-        : target.absolute
-      const destination =
-        resolved === target.absolute
-          ? target
-          : yield* host.access.resolve({ path: resolved, kind: "file", base: target })
-      if (destination !== target) yield* host.access.authorizeExternal([destination], host.context)
-      const targets = destination === target ? [target] : [target, destination]
-      return yield* Effect.gen(function* () {
-        const sourceInfo = yield* followedFile(source.environment.files, source.absolute).pipe(Effect.mapError(fromError))
-        const range = from._tag === "slice" ? resolveRange(from.slices, sourceInfo.size) : undefined
-        const existing = yield* followedOption(destination.environment.files, destination.absolute)
-        if (existing?.type === "directory")
-          return yield* new Environment.WrongKind({ path: target.absolute, actual: existing.type })
-        const status = existing === undefined ? "added" : "modified"
-        yield* host.fileWrite.authorize(targets, host.context)
-        const same =
-          source.environment.id === destination.environment.id &&
-          (source.environment.local
-            ? FSUtil.resolve(source.absolute) === FSUtil.resolve(destination.absolute)
-            : source.absolute === destination.absolute)
-        if (same && range === undefined && mode === "write") return sourceInfo.size
-        if (same && range === undefined && sourceInfo.size === 0) return 0
-        // Bound non-empty appends to the starting size so self-appends (including via links) never chase new bytes,
-        // while leaving 0-byte non-self sources unbounded so pseudo-files such as /proc/* still stream.
-        const options =
-          range !== undefined
-            ? { offset: range.offset, bytesToRead: range.length }
-            : mode === "append" && sourceInfo.size > 0
-              ? { offset: 0, bytesToRead: sourceInfo.size }
-              : undefined
-        const content =
-          range?.length === 0
+          const range = from._tag === "slice" ? resolveRange(from.slices, sourceInfo.size) : undefined
+          const same =
+            source.environment.id === destination.environment.id &&
+            (source.environment.local
+              ? FSUtil.resolve(source.absolute) === FSUtil.resolve(destination.absolute)
+              : source.absolute === destination.absolute)
+          if (same && range === undefined && mode === "write") return sourceInfo.size
+          if (same && range === undefined && sourceInfo.size === 0) return 0
+          // Bound non-empty appends to the starting size so self-appends (including via links) never chase new bytes,
+          // while leaving 0-byte non-self sources unbounded so pseudo-files such as /proc/* still stream.
+          const options =
+            range !== undefined
+              ? { offset: range.offset, bytesToRead: range.length }
+              : mode === "append" && sourceInfo.size > 0
+                ? { offset: 0, bytesToRead: sourceInfo.size }
+                : undefined
+          return range?.length === 0
             ? Stream.empty
             : Environment.stream(source.environment.files, source.absolute, options).pipe(Stream.mapError(fromError))
-        const result =
-          mode === "write"
-            ? yield* host.fileMutation.writeStream({ target: destination, content })
-            : yield* host.fileMutation.appendStream({ target: destination, content })
-        yield* mode === "write"
-          ? CodeModeDiffs.written(target, status, undefined)
-          : CodeModeDiffs.appended(target, status, undefined)
-        return result.bytesWritten
-      }).pipe(host.fileMutation.withLock(targets))
+        }),
+      )
     }),
   )
+
+const putStream = <E1, E2>(
+  host: FileHost,
+  to: WholeHandle,
+  mode: WriteMode,
+  prepare: (destination: FileAccess.Target) => Effect.Effect<Stream.Stream<Uint8Array, E2> | number, E1>,
+) =>
+  Effect.gen(function* () {
+    const target = yield* host.fileWrite.target(to.name, host.context)
+    const realpath = mode === "write" ? target.environment.files.realpath : undefined
+    // Follow an existing destination symlink so writeStream's atomic rename updates its target instead of replacing the link.
+    const resolved = realpath
+      ? yield* target.environment.files.stat(target.absolute).pipe(
+          Effect.flatMap((info) =>
+            info.type === "symlink" ? realpath(target.absolute) : Effect.succeed(target.absolute),
+          ),
+          Effect.catchTag("Environment.NotFound", () => Effect.succeed(target.absolute)),
+        )
+      : target.absolute
+    const destination =
+      resolved === target.absolute ? target : yield* host.access.resolve({ path: resolved, kind: "file", base: target })
+    if (destination !== target) yield* host.access.authorizeExternal([destination], host.context)
+    const targets = destination === target ? [target] : [target, destination]
+    return yield* Effect.gen(function* () {
+      const content = yield* prepare(destination)
+      const existing = yield* followedOption(destination.environment.files, destination.absolute)
+      if (existing?.type === "directory")
+        return yield* new Environment.WrongKind({ path: target.absolute, actual: existing.type })
+      const status = existing === undefined ? "added" : "modified"
+      yield* host.fileWrite.authorize(targets, host.context)
+      if (typeof content === "number") return content
+      const result =
+        mode === "write"
+          ? yield* host.fileMutation.writeStream({ target: destination, content })
+          : yield* host.fileMutation.appendStream({ target: destination, content })
+      yield* mode === "write"
+        ? CodeModeDiffs.written(target, status, undefined)
+        : CodeModeDiffs.appended(target, status, undefined)
+      return result.bytesWritten
+    }).pipe(host.fileMutation.withLock(targets))
+  })
 
 const put = (to: WholeHandle, bytes: Uint8Array, mode: WriteMode) =>
   call("open", to.name, (host) =>
@@ -374,7 +396,54 @@ const handleOf = (value: unknown) => {
   return bytes && handles.get(bytes)
 }
 
-// psychoscript 0.21.0 strips `body.getReader` across `toHost`, so `Response` values are buffered here for now.
+const bodyReader = (value: unknown) => {
+  if (typeof value !== "object" || value === null || !("body" in value)) return undefined
+  return method(value.body, "getReader")
+}
+
+const readerStream = (getReader: Function, api: string): Stream.Stream<Uint8Array, unknown> =>
+  Stream.unwrap(
+    Effect.gen(function* () {
+      let done = false
+      const reader = yield* Effect.acquireRelease(
+        Effect.try({
+          try: () => {
+            const raw: unknown = getReader()
+            const read = method(raw, "read")
+            if (!read) throw new TypeError(`${api} expected Response.body.getReader() to return a reader.`)
+            return { read, cancel: method(raw, "cancel"), releaseLock: method(raw, "releaseLock") }
+          },
+          catch: (error) => error,
+        }),
+        (acquired) => {
+          if (done) {
+            const release = acquired.releaseLock
+            return release ? Effect.try(() => void release()).pipe(Effect.ignore) : Effect.void
+          }
+          // Cancel unfinished readers so psychoscript clears the StreamingResponse suspend hold on failure/interrupt.
+          const cancel = acquired.cancel
+          return cancel ? Effect.tryPromise(async () => void (await cancel())).pipe(Effect.ignore) : Effect.void
+        },
+      )
+      return Stream.paginate(undefined as void, () =>
+        Effect.tryPromise({ try: async (): Promise<unknown> => reader.read(), catch: (error) => error }).pipe(
+          Effect.flatMap((step) => {
+            if (typeof step !== "object" || step === null)
+              return Effect.fail(new TypeError(`${api} expected a stream read result object.`))
+            if ("done" in step && step.done === true) {
+              done = true
+              return Effect.succeed([[] as ReadonlyArray<Uint8Array>, Option.none<void>()] as const)
+            }
+            const chunk = "value" in step ? step.value : undefined
+            if (!(chunk instanceof Uint8Array))
+              return Effect.fail(new TypeError(`${api} expected Uint8Array chunks from Response.body.`))
+            return Effect.succeed([chunk.byteLength > 0 ? [chunk] : [], Option.some<void>(undefined)] as const)
+          }),
+        ),
+      )
+    }),
+  )
+
 const contents = (data: unknown, api: string) => {
   const given = toBytes(data)
   if (given) return Effect.succeed(given)
@@ -413,7 +482,7 @@ const guide = [
   "",
   "```ts",
   "file(path: string): FileRef // lazy; supports ~, machine:path, fetch body",
-  "// src: string | Uint8Array | FileRef | Response (creates parents; streams FileRef)",
+  "// src: string | Uint8Array | FileRef | Response (creates parents; streams FileRef and Response)",
   "type FileRef = {",
   "  path: string",
   "  text(): Promise<string>; json(): Promise<unknown>; bytes(): Promise<Uint8Array>",
