@@ -45,6 +45,7 @@ import { ServerHandoff } from "./handoff-signal.js"
 import { CodeModeInputBlocks } from "./input-blocks.js"
 import type { Database } from "../database/database.js"
 import { CodeModeRepl } from "./repl.js"
+import { CodeModeSh } from "./sh.js"
 import { CodeModeSnapshots } from "./snapshots.js"
 
 const ExecuteFile = Schema.Struct({
@@ -209,6 +210,7 @@ export type Inventory = {
 
 const runExtensions = (mode: Mode) => [
   CodeModeFetch.extension,
+  CodeModeSh.extension,
   ...(mode.full ? [CodeModeBun.extension] : []),
   ...(mode.agents ? [CodeModeAgents.extension] : []),
 ]
@@ -274,6 +276,7 @@ const description = (full: boolean, repl: boolean, fetch: boolean) =>
       : fetch
         ? "Use `fetch` for HTTP requests. Imports, direct filesystem access, and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`."
         : "HTTP `fetch` is denied by permission policy. Imports, direct filesystem access, and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`.",
+    'Compose shell commands with the `sh` template tag, which returns the command as a string: sh`gh pr create --title ${title} ${draft ? ["--draft"] : []}`. It quotes each value for the shell as one argument, and an array as one argument per element, so don\'t put quotes around `${...}`.',
     'Inside `execute`, call only tools listed in the Code Mode catalog instructions or returned by `search`, via `tools` with their exact paths and signatures; ignore tools shown outside that catalog, which this runtime lacks. Don\'t infer or normalize names; keep bracket notation like `tools.<namespace>["tool-name"](input)`.',
     "Prefer an explicit `return`; if omitted, the final top-level expression becomes the result.",
     "Await every call whose completion matters; pending calls are interrupted when the script ends. Do as much as you can in one script: independent calls together with `Promise.allSettled`, dependent steps in order.",
