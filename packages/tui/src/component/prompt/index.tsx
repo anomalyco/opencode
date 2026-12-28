@@ -27,7 +27,12 @@ import { useEvent } from "../../context/event"
 import { editorSelectionKey, useEditorContext, type EditorSelection } from "../../context/editor"
 import { normalizePromptContent, openEditor } from "../../editor"
 import { useExit } from "../../context/exit"
-import { expandPromptInputPastedText, realignPromptInputMentions, typedSkillMentions } from "../../prompt/mention"
+import {
+  currentSkillMentions,
+  expandPromptInputPastedText,
+  realignPromptInputMentions,
+  typedSkillMentions,
+} from "../../prompt/mention"
 import { parseSlashHead } from "../../prompt/parse"
 import { createStore, produce, unwrap } from "solid-js/store"
 import {
@@ -1367,17 +1372,26 @@ export function Prompt(props: PromptProps) {
     // snapshot unless the user has started typing something new.
     const currentMode = store.mode
     // A skill typed as `@skill-id` instead of picked from the popup still attaches, as the skills docs describe.
+    // A picked skill whose text was extended into another skill's ID (`@grill-me` to `@grill-me-html`) is replaced.
+    const skillIDs =
+      currentMode === "shell" ? [] : (data.location.skill.list(currentLocation.ref) ?? []).map((skill) => skill.id)
+    const pickedSkills = store.prompt.skills
+      ? currentSkillMentions(store.prompt, store.prompt.skills, skillIDs, renderer.widthMethod)
+      : undefined
     const typedSkills =
       currentMode === "shell"
         ? []
-        : typedSkillMentions(
-            store.prompt,
-            (data.location.skill.list(currentLocation.ref) ?? []).map((skill) => skill.id),
-            renderer.widthMethod,
-          ).map((skill) => ({ id: Skill.ID.make(skill.id), mention: skill.mention }))
+        : typedSkillMentions(store.prompt, skillIDs, renderer.widthMethod).map((skill) => ({
+            id: Skill.ID.make(skill.id),
+            mention: skill.mention,
+          }))
+    const skills =
+      typedSkills.length || pickedSkills?.length !== store.prompt.skills?.length
+        ? [...(pickedSkills ?? []), ...typedSkills]
+        : store.prompt.skills
     const entry = {
       ...store.prompt,
-      skills: typedSkills.length ? [...(store.prompt.skills ?? []), ...typedSkills] : store.prompt.skills,
+      skills,
       mode: currentMode,
     }
     if (trimmed) {

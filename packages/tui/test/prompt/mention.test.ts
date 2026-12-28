@@ -6,6 +6,7 @@ import {
   promptMentionsToCells,
   realignPromptInputMentions,
   realignPromptMentions,
+  currentSkillMentions,
   typedSkillMentions,
 } from "../../src/prompt/mention"
 
@@ -140,4 +141,17 @@ test("finds skills typed as @skill-id without the popup", () => {
   expect(typed("@triage @triage", picked)).toEqual([])
   const file = { files: [{ mention: { start: 0, end: 7, text: "@triage" } }] } as unknown as Partial<PromptInput.Prompt>
   expect(typed("@triage", file)).toEqual([])
+})
+
+test("a picked skill extended into a longer skill ID is replaced by the typed one", () => {
+  const ids = ["grill-me", "grill-me-html"]
+  const picked = { id: "grill-me", mention: { start: 0, end: 9, text: "@grill-me" } }
+  const prompt = { text: "@grill-me-html review this", skills: [picked] } as unknown as PromptInput.Prompt
+  expect(currentSkillMentions(prompt, [picked], ids, "unicode")).toEqual([])
+  expect(typedSkillMentions(prompt, ids, "unicode")).toEqual([
+    { id: "grill-me-html", mention: { start: 0, end: 14, text: "@grill-me-html" } },
+  ])
+  // An unchanged chip, one followed by punctuation, or one extended into unknown text keeps its skill.
+  for (const text of ["@grill-me review", "@grill-me, review", "@grill-mex review"])
+    expect(currentSkillMentions({ text }, [picked], ids, "unicode")).toEqual([picked])
 })
