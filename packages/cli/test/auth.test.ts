@@ -335,6 +335,86 @@ describe.concurrent("auth command", () => {
     expect(steps).toEqual(["plugins: none", "plugins: loaded", "remove"])
   })
 
+  test("resolves console alias on login and prints the connected workspace label", async () => {
+    using server = authServer((request, url) => {
+      if (url.pathname === "/api/integration") {
+        return Response.json(
+          located([
+            {
+              id: "opencode",
+              name: "OpenCode",
+              methods: [{ id: "device", type: "oauth", label: "OpenCode account" }],
+              connections: [],
+            },
+          ]),
+        )
+      }
+      if (url.pathname === "/api/integration/opencode/connect/oauth" && request.method === "POST") {
+        return Response.json(
+          located({
+            attemptID: "con_oc",
+            url: "https://example.com/authorize",
+            instructions: "Authorize OpenCode",
+            mode: "auto",
+            time: { created: 1, expires: 2 },
+          }),
+        )
+      }
+      if (url.pathname === "/api/integration/opencode/connect/oauth/con_oc" && request.method === "GET") {
+        return Response.json(located({ status: "complete", time: { created: 1, expires: 2 } }))
+      }
+      if (url.pathname === "/api/integration/opencode/connect/oauth/con_oc" && request.method === "DELETE") {
+        return new Response(null, { status: 204 })
+      }
+      if (url.pathname === "/api/integration/opencode" && request.method === "GET") {
+        return Response.json(
+          located({
+            id: "opencode",
+            name: "OpenCode",
+            methods: [{ id: "device", type: "oauth", label: "OpenCode account" }],
+            connections: [{ type: "credential", method: "oauth", id: "cred_acme", label: "Acme" }],
+          }),
+        )
+      }
+      return new Response("Not found", { status: 404 })
+    })
+
+    const result = await cli(["auth", "login", "console", "--server", server.url.toString()])
+    expect({ exitCode: result.exitCode, stderr: result.stderr }).toEqual({ exitCode: 0, stderr: "" })
+    expect(result.stdout).toContain("Connected to OpenCode (Acme)")
+  })
+
+  test("prints the activated account label when switching accounts", async () => {
+    const activated: string[] = []
+    using server = authServer((request, url) => {
+      if (url.pathname === "/api/integration") {
+        return Response.json(
+          located([
+            {
+              id: "opencode",
+              name: "OpenCode",
+              methods: [],
+              connections: [
+                { type: "credential", method: "oauth", id: "cred_personal", label: "Personal" },
+                { type: "credential", method: "oauth", id: "cred_work", label: "Acme" },
+              ],
+            },
+          ]),
+        )
+      }
+      if (url.pathname === "/api/credential/cred_work/activate" && request.method === "POST") {
+        activated.push("cred_work")
+        return new Response(null, { status: 204 })
+      }
+      return new Response("Not found", { status: 404 })
+    })
+
+    const result = await cli(["auth", "switch", "opencode", "cred_work", "--server", server.url.toString()])
+    expect({ exitCode: result.exitCode, stderr: result.stderr }).toEqual({ exitCode: 0, stderr: "" })
+    expect(result.stdout).toContain("Switched OpenCode to Acme")
+    expect(activated).toEqual(["cred_work"])
+  })
+
   test("requires a target outside an interactive terminal, including through acp --login", async () => {
     const [result, acp] = await Promise.all([cli(["auth", "login"]), cli(["acp", "--login"])])
     expect(result.exitCode).toBe(1)
