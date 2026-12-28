@@ -462,7 +462,7 @@ export function Session(props: {
 
   createEffect(
     on(
-      () => [dimensions().width, dimensions().height, props.verticalTabsWidth, props.width] as const,
+      () => [dimensions().width, dimensions().height, props.verticalTabsWidth, embedded() ? props.width : undefined] as const,
       (_, previous) => {
         if (!previous) return
         clearMessageNavigation()
@@ -2079,6 +2079,26 @@ export function Session(props: {
                 )
               }}
             </Show>
+            {/* Kept outside <scrollbox>: scroll.getChildren() is indexed 1:1 with visibleRows(), and a leading <Show> inserts an anchor node. */}
+            <Show when={sideNotice() !== -1 && (copiedCount() > 0 || data.session.message.more(currentSessionID()))}>
+              {(() => {
+                const divider = createMemo(() => {
+                  const raw = "context from main"
+                  const width = Math.max(8, contentWidth())
+                  const label = ` ${Locale.truncate(raw, Math.max(4, width - 6))} `
+                  const rule = Math.max(1, Math.floor((width - label.length) / 2))
+                  const right = Math.max(1, width - label.length - rule)
+                  return `${"─".repeat(rule)}${label}${"─".repeat(right)}`
+                })
+                return (
+                  <box flexShrink={0}>
+                    <text fg={theme.text.muted} wrapMode="none" truncate>
+                      {divider()}
+                    </text>
+                  </box>
+                )
+              })()}
+            </Show>
             <box flexGrow={1} minHeight={0} position="relative">
               <scrollbox
                 ref={(r) => {
@@ -2111,27 +2131,6 @@ export function Session(props: {
                   updateAwayFromBottom()
                 }}
               >
-                <Show when={hidden() === 0 && sideNotice() !== -1 && (copiedCount() > 0 || data.session.message.more(currentSessionID()))}>
-                  {(() => {
-                    const divider = createMemo(() => {
-                      const main = mainSessionID()
-                      const title = main ? (data.session.get(main)?.title ?? "main session") : "main session"
-                      const raw = docked() ? "context from main" : `context from "${title}"`
-                      const width = Math.max(8, contentWidth() - (showScrollbar() ? 2 : 0))
-                      const label = ` ${Locale.truncate(raw, Math.max(4, width - 6))} `
-                      const rule = Math.max(1, Math.floor((width - label.length) / 2))
-                      const right = Math.max(1, width - label.length - rule)
-                      return `${"─".repeat(rule)}${label}${"─".repeat(right)}`
-                    })
-                    return (
-                      <box flexShrink={0}>
-                        <text fg={theme.text.muted} wrapMode="none" truncate>
-                          {divider()}
-                        </text>
-                      </box>
-                    )
-                  })()}
-                </Show>
                 <For each={visibleRows()}>
                   {(row, index) => (
                     <SessionRowView
