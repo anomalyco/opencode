@@ -251,26 +251,17 @@ impl HttpRequest {
         self.apply_encoding(encoding)
     }
 
-    /// Compress a non-empty JSON `POST` body according to `encoding` and set `content-encoding`.
-    ///
-    /// Skips non-`POST` requests, empty bodies, non-JSON `content-type`s, and requests where the
-    /// caller already set `content-encoding`. Call before `AuthSource::apply_custom` so request
-    /// signers (such as AWS SigV4) sign the compressed bytes and `content-encoding` header.
-    pub(crate) fn apply_encoding(&mut self, encoding: Option<RequestEncoding>) -> Result<()> {
-        const FAST_GZIP_THRESHOLD: usize = 2 * 1024 * 1024;
-
-        let Some(encoding) = encoding else {
-            return Ok(());
-        };
-        if encoding == RequestEncoding::None || !self.method.eq_ignore_ascii_case("POST") {
-            return Ok(());
+    fn should_encode(&self, encoding: Option<RequestEncoding>) -> Option<RequestEncoding> {
+        let encoding = encoding.filter(|e| *e != RequestEncoding::None)?;
+        if !self.method.eq_ignore_ascii_case("POST") {
+            return None;
         }
         if self
             .headers
             .keys()
             .any(|k| k.eq_ignore_ascii_case("content-encoding"))
         {
-            return Ok(());
+            return None;
         }
         let is_json = self
             .headers
@@ -281,10 +272,36 @@ impl HttpRequest {
                     .next()
                     .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))
             });
-        if !is_json {
-            return Ok(());
+        if !is_json || !self.body.as_deref().is_some_and(|b| !b.is_empty()) {
+            return None;
         }
-        let Some(body) = self.body.as_deref().filter(|b| !b.is_empty()) else {
+        Some(encoding)
+    }
+
+    /// Validate that `encoding` is available for this request without compressing the body yet.
+    pub(crate) fn validate_encoding(&self, encoding: Option<RequestEncoding>) -> Result<()> {
+        #[cfg(not(feature = "zstd"))]
+        if self.should_encode(encoding) == Some(RequestEncoding::Zstd) {
+            return Err(AiError::invalid_request(
+                "RequestEncoding::Zstd requires enabling the `zstd` Cargo feature on opencode-ai",
+            ));
+        }
+        let _ = encoding;
+        Ok(())
+    }
+
+    /// Compress a non-empty JSON `POST` body according to `encoding` and set `content-encoding`.
+    ///
+    /// Skips non-`POST` requests, empty bodies, non-JSON `content-type`s, and requests where the
+    /// caller already set `content-encoding`. Call before `AuthSource::apply_custom` so request
+    /// signers (such as AWS SigV4) sign the compressed bytes and `content-encoding` header.
+    pub(crate) fn apply_encoding(&mut self, encoding: Option<RequestEncoding>) -> Result<()> {
+        const FAST_GZIP_THRESHOLD: usize = 2 * 1024 * 1024;
+
+        let Some(encoding) = self.should_encode(encoding) else {
+            return Ok(());
+        };
+        let Some(body) = self.body.as_deref() else {
             return Ok(());
         };
 

@@ -23,6 +23,7 @@ use crate::protocols::prepare::{
     plan_tool_updates, tools_update,
 };
 use crate::protocols::shared::{flatten_request, join_url, project_tool_schemas};
+use crate::provider::AuthSource;
 use crate::schema::events::{
     CompactionCheckpointResponse, CompactionMechanism, CompactionResponse, EventStream,
     StreamEvent, TextResponse, UsageCost, UsageCostSource,
@@ -30,7 +31,8 @@ use crate::schema::events::{
 use crate::schema::media::{MediaAsset, MediaSource};
 use crate::schema::messages::{AssistantContentPart, Message, UserContentPart};
 use crate::schema::options::{
-    CachePolicy, HttpOptions, ToolSchemaSanitizer, deep_merge_json, format_cache_ttl,
+    CachePolicy, HttpOptions, RequestEncoding, ToolSchemaSanitizer, deep_merge_json,
+    format_cache_ttl,
 };
 use crate::schema::request::Request;
 use crate::schema::tools::{ToolChoice, ToolEntry, ToolResultContentPart, ToolResultValue};
@@ -293,8 +295,17 @@ impl Client {
                 Ok(price_stream(stream, pricing))
             }
             ApiImpl::Language(protocol) => {
-                let (resolved, mut compiled) =
-                    compile_language_request(request, protocol.as_ref(), AuthResolution::Deferred)?;
+                let encoding_mode = if options.websocket.is_some() {
+                    BodyEncoding::Deferred
+                } else {
+                    BodyEncoding::Eager
+                };
+                let (resolved, mut compiled, pending_encoding) = compile_language_request(
+                    request,
+                    protocol.as_ref(),
+                    AuthResolution::Deferred,
+                    encoding_mode,
+                )?;
                 let merged_http = resolved.model.http().merge(&resolved.http);
                 apply_request_auth(&resolved, &merged_http, &mut compiled.http_request).await?;
                 let timeouts = merged_http.timeout.unwrap_or_default();
@@ -322,10 +333,11 @@ impl Client {
                     {
                         let driver = (ws_support.make_driver)(compiled.body)?;
                         let executor = executor.clone();
-                        let http_request = compiled.http_request;
+                        let mut http_request = compiled.http_request;
                         let middlewares = options.middlewares.clone();
                         let fallback = Box::new(move || {
                             Box::pin(async move {
+                                http_request.apply_encoding(pending_encoding)?;
                                 let resp = executor
                                     .execute(http_request, timeouts, &middlewares)
                                     .await?;
@@ -359,6 +371,7 @@ impl Client {
                     }
                 }
 
+                compiled.http_request.apply_encoding(pending_encoding)?;
                 let stream = protocol
                     .execute_stream(&resolved, compiled, executor, timeouts, &options)
                     .await?;
@@ -1018,7 +1031,8 @@ pub(crate) fn compile_request_standalone(request: &Request) -> Result<CompiledRe
             ));
         }
     };
-    let (_, compiled) = compile_language_request(request, protocol, AuthResolution::Sync)?;
+    let (_, compiled, _) =
+        compile_language_request(request, protocol, AuthResolution::Sync, BodyEncoding::Eager)?;
     Ok(compiled)
 }
 
@@ -1392,11 +1406,18 @@ enum AuthResolution {
     Deferred,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BodyEncoding {
+    Eager,
+    Deferred,
+}
+
 fn compile_language_request(
     request: &Request,
     protocol: &dyn LanguageProtocol,
     auth_mode: AuthResolution,
-) -> Result<(Request, CompiledRequest)> {
+    encoding_mode: BodyEncoding,
+) -> Result<(Request, CompiledRequest, Option<RequestEncoding>)> {
     let base_url = request.model.require_base_url()?;
 
     validate_request(request)?;
@@ -1465,7 +1486,17 @@ fn compile_language_request(
         http_request.set_header(k, v);
     }
     http_request.body = Some(Bytes::from(bytes));
-    http_request.apply_encoding(merged_http.encoding)?;
+    // Defer compression on WebSocket calls until HTTP fallback unless custom auth (e.g. SigV4)
+    // must inspect/sign the finalized compressed body and `content-encoding` header.
+    let pending_encoding = if encoding_mode == BodyEncoding::Deferred
+        && !matches!(resolved.model.auth(), AuthSource::Custom(_))
+    {
+        http_request.validate_encoding(merged_http.encoding)?;
+        merged_http.encoding
+    } else {
+        http_request.apply_encoding(merged_http.encoding)?;
+        None
+    };
     resolved
         .model
         .auth()
@@ -1477,7 +1508,7 @@ fn compile_language_request(
         http_request,
         body,
     };
-    Ok((resolved, compiled))
+    Ok((resolved, compiled, pending_encoding))
 }
 
 enum TerminalGuardPhase {
@@ -2136,6 +2167,177 @@ mod tests {
             custom_hs.headers.get("openai-beta").map(String::as_str),
             Some("custom=2")
         );
+    }
+
+    #[cfg(feature = "openai")]
+    #[tokio::test]
+    async fn websocket_defers_body_encoding_until_http_fallback() {
+        use std::collections::BTreeMap;
+        use std::io::Read;
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::protocols::openai_responses::OpenAiResponsesProtocol;
+        use crate::transport::ws_trait::{
+            WebSocketChannel, WebSocketConnector, WebSocketHandshake, WebSocketOptions, WsBoxFuture,
+        };
+        use crate::transport::{BoxFuture, HttpResponse, TransportError};
+
+        fn gunzip(bytes: &[u8]) -> Vec<u8> {
+            let mut out = Vec::new();
+            flate2::read::GzDecoder::new(bytes)
+                .read_to_end(&mut out)
+                .unwrap();
+            out
+        }
+
+        #[derive(Default)]
+        struct FailingWs(AtomicUsize);
+        impl WebSocketConnector for FailingWs {
+            fn connect(
+                &self,
+                _session: &str,
+                _handshake: WebSocketHandshake,
+            ) -> WsBoxFuture<'_, Result<Box<dyn WebSocketChannel>>> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Err(AiError::invalid_request("ws unavailable")) })
+            }
+        }
+
+        #[derive(Default)]
+        struct CaptureHttp(Mutex<Vec<HttpRequest>>);
+        impl Transport for CaptureHttp {
+            fn send(
+                &self,
+                req: HttpRequest,
+            ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+                self.0.lock().unwrap().push(req);
+                Box::pin(async {
+                    Ok(HttpResponse {
+                        status: 200,
+                        headers: BTreeMap::new(),
+                        body: Box::pin(futures_util::stream::empty()),
+                    })
+                })
+            }
+        }
+
+        let provider = crate::providers::openai::OpenAi::from_env()
+            .api_key("test")
+            .base_url("https://example.test/v1");
+        let mut req = Request::prompt(provider.model("gpt-5.4"), "hello websocket");
+        req.http = HttpOptions::default().encoding(RequestEncoding::Gzip);
+
+        // Deferred compilation leaves the HTTP body uncompressed for non-custom auth.
+        let (_, compiled, pending) = compile_language_request(
+            &req,
+            &OpenAiResponsesProtocol,
+            AuthResolution::Deferred,
+            BodyEncoding::Deferred,
+        )
+        .unwrap();
+        assert_eq!(pending, Some(RequestEncoding::Gzip));
+        assert!(
+            !compiled
+                .http_request
+                .headers
+                .contains_key("content-encoding")
+        );
+        assert_eq!(
+            compiled.http_request.body.as_deref(),
+            Some(serde_json::to_vec(&compiled.body).unwrap().as_slice())
+        );
+
+        // Standalone compile_request still compresses eagerly.
+        let eager = compile_request_standalone(&req).unwrap();
+        assert_eq!(
+            eager
+                .http_request
+                .headers
+                .get("content-encoding")
+                .map(String::as_str),
+            Some("gzip")
+        );
+
+        // HTTP fallback and non-WS-capable protocols both compress the body before sending.
+        let ws = Arc::new(FailingWs::default());
+        let http = Arc::new(CaptureHttp::default());
+        let client = Client::builder()
+            .transport(http.clone())
+            .websocket_pool_with(WebSocketPoolSettings::new().connector(ws.clone()))
+            .build()
+            .unwrap();
+
+        let _ = client
+            .stream(req.clone())
+            .websocket(WebSocketOptions::session("fallback"))
+            .await
+            .unwrap();
+
+        let mut chat_req = Request::prompt(provider.chat("gpt-4.1-mini"), "hello chat");
+        chat_req.http = HttpOptions::default().encoding(RequestEncoding::Gzip);
+        let _ = client
+            .stream(chat_req)
+            .websocket(WebSocketOptions::session("no-ws-protocol"))
+            .await
+            .unwrap();
+
+        let sent = http.0.lock().unwrap().clone();
+        assert_eq!(sent.len(), 2);
+        for sent_req in &sent {
+            assert_eq!(
+                sent_req.headers.get("content-encoding").map(String::as_str),
+                Some("gzip")
+            );
+            let decoded: serde_json::Value =
+                serde_json::from_slice(&gunzip(sent_req.body.as_deref().unwrap())).unwrap();
+            assert!(decoded.get("model").is_some());
+        }
+
+        // Custom auth (e.g. SigV4) still sees the compressed body and content-encoding header.
+        let seen = Arc::new(Mutex::new(None));
+        let seen_clone = Arc::clone(&seen);
+        let signed_provider = crate::providers::openai::OpenAi::from_env()
+            .base_url("https://example.test/v1")
+            .auth(AuthSource::custom(move |r, _| {
+                *seen_clone.lock().unwrap() =
+                    Some((r.headers.get("content-encoding").cloned(), r.body.clone()));
+                Ok(())
+            }));
+        let mut signed_req = Request::prompt(signed_provider.model("gpt-5.4"), "hello signed");
+        signed_req.http = HttpOptions::default().encoding(RequestEncoding::Gzip);
+        let _ = client
+            .stream(signed_req)
+            .websocket(WebSocketOptions::session("signed"))
+            .await
+            .unwrap();
+        let (seen_enc, seen_body) = seen.lock().unwrap().clone().expect("custom auth ran");
+        assert_eq!(seen_enc.as_deref(), Some("gzip"));
+        let last_sent = http.0.lock().unwrap().last().unwrap().clone();
+        assert_eq!(seen_body, last_sent.body);
+        assert_eq!(
+            last_sent
+                .headers
+                .get("content-encoding")
+                .map(String::as_str),
+            Some("gzip")
+        );
+
+        // Without the `zstd` feature, Zstd is still rejected up front before opening a socket.
+        #[cfg(not(feature = "zstd"))]
+        {
+            let connects_before = ws.0.load(Ordering::SeqCst);
+            let mut zstd_req = Request::prompt(provider.model("gpt-5.4"), "hello zstd");
+            zstd_req.http = HttpOptions::default().encoding(RequestEncoding::Zstd);
+            let err = client
+                .stream(zstd_req)
+                .websocket(WebSocketOptions::session("zstd"))
+                .await
+                .err()
+                .expect("expected InvalidRequest for disabled zstd");
+            assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+            assert_eq!(ws.0.load(Ordering::SeqCst), connects_before);
+        }
     }
 
     fn sample_model_cost() -> crate::schema::options::ModelCost {
