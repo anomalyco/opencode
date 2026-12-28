@@ -3,6 +3,7 @@ import { createStore } from "solid-js/store"
 import { TextAttributes, ScrollBoxRenderable } from "@opentui/core"
 import { useRenderer } from "@opentui/solid"
 import type { SessionInfo } from "@opencode/client"
+import { TokenUsage } from "@opencode/schema/token-usage"
 import { useRoute, useRouteData } from "../../../context/route"
 import { useData } from "../../../context/data"
 import { useClient } from "../../../context/client"
@@ -214,8 +215,13 @@ export function SubagentsTab(props: { sessionID: string }) {
             {(entry, index) => {
               const active = createMemo(() => index() === store.selected)
               const cost = createMemo(() => data.session.cost(entry.sessionID))
+              const tokens = createMemo(() => {
+                const usage = data.session.get(entry.sessionID)?.tokens
+                return usage ? TokenUsage.total(usage) : 0
+              })
               const status = createMemo(() => {
                 const parts: string[] = []
+                if (tokens() > 0) parts.push(`${Locale.number(tokens())} tokens`)
                 if (cost() > 0) parts.push(subagentTabMoney.format(cost()))
                 if (entry.status === "running") parts.push("Running")
                 return parts.join(" · ")
