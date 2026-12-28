@@ -2892,6 +2892,7 @@ pub(crate) fn decode_ws_stream_with_adapter(
         execution.frames,
         adapter,
         commit,
+        |_| {},
         #[cfg(any(feature = "alibaba", feature = "meta"))]
         None,
     )
@@ -2909,6 +2910,7 @@ pub fn decode_stream_with_adapter(
         sse,
         adapter,
         None,
+        |frames| frames.get_mut().drain_in_background(),
         #[cfg(any(feature = "alibaba", feature = "meta"))]
         None,
     )
@@ -2923,7 +2925,14 @@ pub(crate) fn decode_stream_with_dialect(
     let adapter: Arc<dyn ProviderAdapter> = dialect.clone();
     let sse = SseStream::new(response.body, SseOptions::default())
         .map(|item| item.map(|frame| frame.data));
-    decode_frames(request, sse, adapter, None, Some(dialect))
+    decode_frames(
+        request,
+        sse,
+        adapter,
+        None,
+        |frames| frames.get_mut().drain_in_background(),
+        Some(dialect),
+    )
 }
 
 #[cfg(any(feature = "alibaba", feature = "meta"))]
@@ -2993,6 +3002,7 @@ fn decode_frames<S>(
     frames: S,
     adapter: Arc<dyn ProviderAdapter>,
     commit: Option<Box<dyn FnOnce() + Send>>,
+    on_terminal: fn(&mut S),
     #[cfg(any(feature = "alibaba", feature = "meta"))] dialect: Option<Arc<dyn DialectAdapter>>,
 ) -> EventStream
 where
@@ -3005,6 +3015,7 @@ where
         dialect: Option<Arc<dyn DialectAdapter>>,
         pending: VecDeque<StreamEvent>,
         commit: Option<Box<dyn FnOnce() + Send>>,
+        on_terminal: fn(&mut S),
         phase: StreamPhase,
         include_raw: bool,
     }
@@ -3016,6 +3027,7 @@ where
         dialect,
         pending: VecDeque::new(),
         commit,
+        on_terminal,
         phase: StreamPhase::Reading,
         include_raw: request.include_raw,
     };
@@ -3045,6 +3057,7 @@ where
                         Ok(events) => {
                             st.pending.extend(events);
                             if st.parser.finished {
+                                (st.on_terminal)(&mut st.frames);
                                 st.phase = StreamPhase::Done;
                                 // Commit checkpoint ONLY once protocol parsing reached finish.
                                 if let Some(commit) = st.commit.take() {

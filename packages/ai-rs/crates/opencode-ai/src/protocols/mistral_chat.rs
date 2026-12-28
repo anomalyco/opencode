@@ -189,6 +189,7 @@ impl LanguageProtocol for MistralChatProtocol {
                     match sse.next().await {
                         Some(Ok(frame)) => {
                             if frame.data == "[DONE]" {
+                                sse.drain_in_background();
                                 finished = true;
                                 match state.finalize() {
                                     Ok(events) => pending.extend(events),

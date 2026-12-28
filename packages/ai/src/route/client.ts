@@ -304,7 +304,13 @@ export const streamPrepared = (
               Effect.mapError(frameError(frame)),
             ),
           ),
-          terminal ? Stream.takeUntil(({ event }) => terminal(event)) : (stream) => stream,
+          terminal
+            ? Stream.takeUntil(({ event }) => {
+                if (!terminal(event)) return false
+                execution.terminal?.()
+                return true
+              })
+            : (stream) => stream,
         )
         const stream = Stream.suspend(() => {
           let state = protocol.stream.initial(request)

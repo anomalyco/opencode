@@ -868,7 +868,11 @@ export const transport: Transport<Body, Prepared, Event | NextRequest> = {
                 }),
               ),
             ),
-            Stream.takeUntil((event) => event.event_type === "interaction.completed"),
+            Stream.takeUntil((event) => {
+              if (event.event_type !== "interaction.completed") return false
+              execution.terminal?.()
+              return true
+            }),
             Stream.catchIf(
               (error) => error.reason._tag === "Network",
               (error) => {
@@ -962,7 +966,9 @@ export const protocol = Protocol.make({
   stream: {
     event: Schema.Union([
       Schema.instanceOf(NextRequest),
-      Schema.declare((value): value is Event => typeof value === "object" && value !== null && decodedEvents.has(value)),
+      Schema.declare(
+        (value): value is Event => typeof value === "object" && value !== null && decodedEvents.has(value),
+      ),
       Schema.toType(Event),
       WireEvent,
     ]),

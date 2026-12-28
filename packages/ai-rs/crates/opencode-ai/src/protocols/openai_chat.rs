@@ -274,6 +274,7 @@ pub fn decode_chat_stream(request: &Request, response: ExecutedResponse) -> Even
                 match sse.next().await {
                     Some(Ok(frame)) => {
                         if frame.data == "[DONE]" {
+                            sse.drain_in_background();
                             phase = DecodePhase::Done;
                             match state.finalize() {
                                 Ok(events) => pending.extend(events),
