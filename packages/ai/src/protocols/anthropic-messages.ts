@@ -916,6 +916,24 @@ const supportsEffortUpdates = (request: LLMRequest) => {
   return version.major > 5 || (version.major === 5 && version.minor >= 1)
 }
 
+const emitsMessage = (request: LLMRequest, message: LLMRequest["messages"][number]) => {
+  if (message.role === "system") return false
+  if (message.role === "user")
+    return message.content.some(
+      (part) => (part.type === "text" && part.text.trim().length > 0) || part.type === "media",
+    )
+  if (message.role === "tool") return message.content.length > 0
+  const metadataKey = request.model.api.metadataKey ?? request.model.provider
+  return message.content.some((part) => {
+    if (part.type === "text") return part.text.trim().length > 0
+    if (part.type !== "reasoning") return true
+    const signature = part.encrypted ?? signatureFromMetadata(part.native, metadataKey)
+    if (signature === undefined && redactedDataFromMetadata(part.native, metadataKey) !== undefined) return true
+    if (signature && signature.trim().length > 0) return true
+    return part.text.trim().length > 0 && !requireThinkingSignature(request, signature)
+  })
+}
+
 // `tool_addition` adds a tool, or redefines one with the same name; `tool_removal` removes one. A held marker is
 // released just before the next assistant message, where Anthropic only accepts a native system message after a
 // user message or tool result; a marker that would land elsewhere folds.
@@ -923,10 +941,12 @@ const toolUpdates = {
   kinds: ["add", "remove", "replace"],
   placeable: (request, index) => {
     if (!supportsNativeSystemUpdates(request)) return false
-    const end = request.messages.findIndex((next, at) => at > index && next.role === "assistant")
+    const end = request.messages.findIndex(
+      (next, at) => at > index && next.role === "assistant" && emitsMessage(request, next),
+    )
     const role = request.messages
       .slice(0, end === -1 ? undefined : end)
-      .findLast((next) => next.role !== "system")?.role
+      .findLast((next) => emitsMessage(request, next))?.role
     return role === "user" || role === "tool"
   },
 } satisfies ToolUpdateEncoding
