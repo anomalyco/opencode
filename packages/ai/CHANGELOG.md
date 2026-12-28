@@ -64,6 +64,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Fixed
 
+- **Anthropic Messages:** fold mid-conversation `Message.tools` updates into top-level `tools` when preceding user, tool, or assistant messages lower to empty content instead of failing with `InvalidRequest`.
 - **Google / Gemini error classification:** classify `429` responses whose `google.rpc.QuotaFailure` violations all carry a `PerMinute` or `PerSecond` `quotaId` (excluding `quotaValue` of `0` and `limit: 0`) as retryable `RateLimit` instead of `QuotaExceeded`, and fall back to `google.rpc.RetryInfo.retryDelay` for `retryAfterMs` when no `Retry-After` or `retry-after-ms` header is present.
 - **OpenAI Images:** preserve unmodeled provider-specific usage fields (such as OpenRouter `prompt_tokens`, `completion_tokens`, `cost`, `is_byok`, and `*_details`) in `usage.native`, matching `opencode-ai`.
 - **Bedrock Converse and Gemini:** preserve unmodeled provider-specific usage fields (such as Bedrock `serverToolUsage`, `cacheDetails`, and `cache{Read,Write}InputTokenCount`, and Gemini `promptTokensDetails`, `candidatesTokensDetails`, `serviceTier`, `trafficType`, and `opencode` metadata) in `usage.native`, matching `opencode-ai`.
