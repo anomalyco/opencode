@@ -180,7 +180,7 @@ export function autoModel(baseURL: string, remote: Snapshot, tiers: readonly str
     .filter((model) => model.auto === true || model.billing?.auto_discount !== undefined)
   if (pool.length === 0) return
   const limits = pool.map((model) => model.capabilities.limits)
-  return {
+  return Model.Info.make({
     ...pendingAuto(baseURL, tiers),
     // Any pool model may serve a Session, so show the smallest window.
     limit: {
@@ -188,7 +188,7 @@ export function autoModel(baseURL: string, remote: Snapshot, tiers: readonly str
       input: Math.min(...limits.map((limit) => limit.max_prompt_tokens)),
       output: Math.min(...limits.map((limit) => limit.max_output_tokens)),
     },
-  }
+  })
 }
 
 /** Auto before the account's model list is known. */

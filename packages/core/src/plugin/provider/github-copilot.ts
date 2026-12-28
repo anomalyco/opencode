@@ -191,18 +191,20 @@ export const GithubCopilotPlugin = define({
       })
       editor.method.update(oauth(ctx.app))
     })
+    const connected = yield* ctx.integration.connection.active("github-copilot")
     const discovered = yield* ProviderRefresh.start({
       integrationID: "github-copilot",
-      initial: { connection: yield* ctx.integration.connection.active("github-copilot") } as {
+      initial: (connected ? { pending: true } : {}) as {
         readonly baseURL?: string
         readonly token?: string
         readonly models?: CopilotModels.Snapshot
         readonly tiers?: readonly string[]
         readonly connection?: Effect.Success<ReturnType<typeof ctx.integration.connection.active>>
+        readonly pending?: true
       },
       active: ctx.integration.connection.active("github-copilot"),
       reload: ctx.provider.reload(),
-      load: Effect.fn("GithubCopilotPlugin.load")(function* (_, options) {
+      load: Effect.fn("GithubCopilotPlugin.load")(function* (previous, options) {
         const { connection, credential } = yield* activeCredential(ctx, "github-copilot")
         const token = copilotToken(credential)
         if (!connection || !token) return { connection, value: {}, poll: false }
@@ -286,7 +288,15 @@ export const GithubCopilotPlugin = define({
                   Effect.timeout("5 seconds"),
                 ),
               })
-              .pipe(Effect.orElseSucceed(() => undefined)),
+              // Cap the wait across SharedCache retries so a stalled /meta cannot hold back /models.
+              .pipe(
+                Effect.timeout("5 seconds"),
+                Effect.orElseSucceed(() =>
+                  IntegrationConnection.key(previous.connection) === IntegrationConnection.key(connection)
+                    ? previous.tiers
+                    : undefined,
+                ),
+              ),
           },
           { concurrency: 2 },
         )
@@ -354,8 +364,8 @@ export const GithubCopilotPlugin = define({
             model.capabilities.input = model.capabilities.input.filter((item) => item !== "pdf")
         })
       }
-      // Most accounts have Auto, so offer it until the live list confirms it.
-      if (loaded.connection)
+      // Most accounts have Auto, so offer it until the first live list settles.
+      if (loaded.pending)
         evt.models.update(item.provider.id, CopilotModels.auto, (model) =>
           Object.assign(model, CopilotModels.pendingAuto(url)),
         )
