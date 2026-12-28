@@ -735,6 +735,7 @@
   "rune.undo.windowClosed": "Window closed",
   "rune.updater.applyFailed": "Couldn't install update {{version}} ({{why}}).",
   "rune.updater.checkFailed": "Couldn't check for updates. Try again later.",
+  "rune.usage.budget.used": "{{amount}} used",
   "rune.video.back15": "Back 15 seconds",
   "rune.video.forward15": "Forward 15 seconds",
   "rune.video.playInline": "Play video",

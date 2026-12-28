@@ -530,29 +530,30 @@ fn dialog_inner(s: &dyn ConnectHost, p: &Pal, win: [f32; 2], hooks: &DialogHooks
         more_btn
     };
 
+    let divider = (!models.is_empty())
+        .then(|| rune::hairline(p.border_muted).key("unpaid-add-more-rule").mx(-8.0));
+
     let add_more = col()
         .key("unpaid-add-more")
         .w_full()
-        .radius(8.0)
-        .fill(if p.dark { p.layer1 } else { p.layer2 })
-        .box_shadow(Pal::ring_in(p.border_muted))
-        .px(10.0)
-        .pt(8.0)
-        .pb(10.0)
+        .pt(if models.is_empty() { 4.0 } else { 12.0 })
+        .pb(4.0)
         .child(
-            row().w_full().h(32.0).px(2.0).pb(8.0).center_y().child(
+            row().w_full().h(32.0).px(12.0).pb(8.0).center_y().child(
                 text(t!("dialog.model.unpaid.addMore.title"))
                     .font(BODY.features("\"tnum\""))
                     .color(p.muted),
             ),
         )
-        .child(grid.child(more_btn));
+        .child(grid.px(12.0))
+        .child(more_btn.mt(6.0));
 
     let body_content = col()
         .w_full()
         .px(8.0)
         .pb(8.0)
         .children(free_section)
+        .children(divider)
         .child(add_more);
     let body = (hooks.scroll)(col().w_full().shrink().min_h(0.0), body_content);
 
