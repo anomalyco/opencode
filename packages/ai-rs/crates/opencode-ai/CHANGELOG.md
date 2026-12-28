@@ -51,6 +51,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - **Anthropic Messages:** fold mid-conversation `Message::tools` updates into top-level `tools` when preceding user, tool, or assistant messages lower to empty content instead of failing with `InvalidRequest`.
 - **Google / Gemini error classification:** classify `429` responses whose `google.rpc.QuotaFailure` violations all carry a `PerMinute` or `PerSecond` `quotaId` (excluding `quotaValue` of `0` and `limit: 0`) as retryable `RateLimit` instead of `QuotaExceeded`, and fall back to `google.rpc.RetryInfo.retryDelay` for `retry_after` when no `Retry-After` or `retry-after-ms` header is present.
+- **Gemini `cachedContent`:** omit `systemInstruction`, `tools`, and `toolConfig` when a non-empty `cachedContent` is set, and treat empty `cachedContent` as unset, because Gemini and Vertex AI reject those fields alongside `cachedContent`; the cached content resource must already include them (matching `@opencode/ai`).
 - **OpenAI Chat:** treat `tool-input-error`-only tool turns as having tool calls when normalizing `finish.reason` from `stop` to `tool-calls`, matching `@opencode/ai`.
 - **Open Responses:** report the API name (e.g. `"responses"`) as `AiErrorReason::InvalidOutput.route` on malformed stream event frames, matching `@opencode/ai`.
 - **Tool result text encoding:** `tool_result_text` now JSON-encodes `ToolResultValue::Content` arrays (affecting file-free Cohere Chat tool results) instead of joining text parts with newlines and dropping files, matching `@opencode/ai`.
