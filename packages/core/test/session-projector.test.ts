@@ -26,6 +26,7 @@ import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { fromRow } from "@opencode/core/session/info"
 import { SessionInbox } from "@opencode/core/session/inbox"
+import { SessionDoorbell } from "@opencode/core/session/doorbell"
 import { SessionStore } from "@opencode/core/session/store"
 import { SessionStored } from "@opencode/core/session/stored"
 import { SessionBlob } from "@opencode/core/session/blob"
@@ -281,6 +282,94 @@ describe("SessionProjector", () => {
       })
       // No instruction update followed the boundary, so the fold survives.
       expect(yield* db.select().from(InstructionStateTable).get().pipe(Effect.orDie)).toMatchObject({ through_seq: 0 })
+    }),
+  )
+
+  it.effect("keeps pre-boundary child subagent reports on revert commit when spawned without a parent tool part", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      const olderChild = Session.ID.make("ses_cmd_child_old")
+      const newerChild = Session.ID.make("ses_cmd_child_new")
+      const boundary = SessionMessage.ID.make("msg_boundary_cmd")
+      yield* db
+        .insert(SessionTable)
+        .values([
+          {
+            id: olderChild,
+            project_id: Project.ID.global,
+            parent_id: sessionID,
+            slug: "old",
+            directory: "/tmp",
+            title: "old",
+            version: "test",
+            time_created: 5,
+            time_updated: 5,
+          },
+          {
+            id: newerChild,
+            project_id: Project.ID.global,
+            parent_id: sessionID,
+            slug: "new",
+            directory: "/tmp",
+            title: "new",
+            version: "test",
+            time_created: 20,
+            time_updated: 20,
+          },
+        ])
+        .run()
+        .pipe(Effect.orDie)
+      yield* db
+        .insert(SessionMessageTable)
+        .values({ ...assistantRow(boundary, 0), time_created: 10 })
+        .run()
+        .pipe(Effect.orDie)
+      yield* Bus.reserveSequence(db, sessionID, 0)
+
+      yield* bus.publish(SessionEvent.RevertEvent.Staged, {
+        sessionID,
+        revert: { messageID: boundary, files: [] },
+      })
+      const keptID = SessionMessage.ID.create()
+      const discardedID = SessionMessage.ID.create()
+      yield* bus.publish(
+        SessionEvent.InboxEnqueued,
+        {
+          inboxID: keptID,
+          sessionID,
+          item: {
+            type: "synthetic",
+            delivery: "steer",
+            payload: {
+              text: "older child report",
+              metadata: { source: "subagent", childID: olderChild, agent: "explore", state: "completed" },
+            },
+          },
+        },
+        { commit: () => SessionDoorbell.ring(db, sessionID) },
+      )
+      yield* bus.publish(
+        SessionEvent.InboxEnqueued,
+        {
+          inboxID: discardedID,
+          sessionID,
+          item: {
+            type: "synthetic",
+            delivery: "steer",
+            payload: {
+              text: "newer child report",
+              metadata: { source: "subagent", childID: newerChild, agent: "explore", state: "completed" },
+            },
+          },
+        },
+        { commit: () => SessionDoorbell.ring(db, sessionID) },
+      )
+
+      yield* bus.publish(SessionEvent.RevertEvent.Committed, { sessionID, to: boundary })
+
+      expect((yield* SessionInbox.list(db, sessionID)).map((item) => item.id)).toEqual([keptID])
+      expect(yield* SessionDoorbell.peek(db, sessionID)).toBe(true)
     }),
   )
 
