@@ -160,6 +160,9 @@ function ConnectTip() {
           maxWidth="100%"
           onMouseUp={() => keymap.dispatch("provider.connect")}
         >
+          <text flexShrink={0} fg={theme.text.feedback.warning.base}>
+            ●{" "}
+          </text>
           <text flexShrink={1} fg={theme.text.muted} wrapMode="word">
             Run <span style={{ fg: theme.text.base }}>/connect</span> to add a provider and start coding
           </text>
