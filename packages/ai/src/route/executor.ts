@@ -239,15 +239,16 @@ const withBodyTimeouts = (
   )
 }
 
+// A request that already carries a `traceparent` (from headers or middleware) keeps it: the client's own trace
+// propagation would otherwise replace it, and add a `b3` header, with its span's trace when the request is sent.
+const keepTraceparent = <A, E, R>(effect: Effect.Effect<A, E, R>, request: HttpClientRequest.HttpClientRequest) =>
+  Object.hasOwn(request.headers, "traceparent")
+    ? effect.pipe(Effect.provideService(HttpClient.TracerPropagationEnabled, false))
+    : effect
+
 /** The executor over `http`. */
 export const make = (client: HttpClient.HttpClient): Interface => {
-  // A request that already carries a `traceparent` (from headers or middleware) keeps it: the client's own trace
-  // propagation would otherwise replace it, and add a `b3` header, with its span's trace when the request is sent.
-  const http = HttpClient.transform(client, (effect, request) =>
-    Object.hasOwn(request.headers, "traceparent")
-      ? effect.pipe(Effect.provideService(HttpClient.TracerPropagationEnabled, false))
-      : effect,
-  )
+  const http = HttpClient.transform(client, keepTraceparent)
   const executeOnce = (
     request: HttpClientRequest.HttpClientRequest,
     middleware: HttpMiddleware | undefined,
@@ -411,7 +412,7 @@ export const withFetch = (
 ): HttpMiddleware | undefined => {
   if (fetch === undefined) return middleware
   const send = (request: HttpClientRequest.HttpClientRequest) =>
-    HttpClient.execute(request).pipe(
+    keepTraceparent(HttpClient.execute(request), request).pipe(
       Effect.provide(FetchHttpClient.layer),
       Effect.provideService(FetchHttpClient.Fetch, fetch),
     )
