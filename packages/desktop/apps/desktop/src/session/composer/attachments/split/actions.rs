@@ -10,7 +10,7 @@
 use std::path::Path;
 
 use opencode_i18n::t;
-use rune::{FileHandle, Key, KeyEvent, Tx};
+use rune::{FileHandle, Key, KeyEvent, Tx, WebFile};
 
 use super::attach_split;
 use super::lazy::{
@@ -32,6 +32,8 @@ use crate::suggestions::{SUGGEST, SuggestionsHost, machine};
 pub(crate) fn attach_path(s: &mut App, path: &Path) { attach_split::attach_path(s, path); }
 
 pub(crate) fn attach_handles(s: &mut App, handles: Vec<FileHandle>) { attach_split::attach_handles(s, handles); }
+
+pub(crate) fn attach_web_files(s: &mut App, files: Vec<WebFile>) { attach_split::attach_web_files(s, files); }
 
 pub(crate) fn upload_clipboard(s: &mut App, name: String, mime: &str, bytes: Vec<u8>) {
     attach_split::upload_clipboard(s, name, mime, bytes);
