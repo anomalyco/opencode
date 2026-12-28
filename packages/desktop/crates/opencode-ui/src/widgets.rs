@@ -35,6 +35,13 @@ fn button_inner(label: String, variant: ButtonVariant) -> Button {
         .label_with(move |font, ink| text(label).key("label").font(font.features("\"tnum\"")).color(ink))
 }
 
+/// Desktop's `Loader` (`rune_kit::Loader`) with `essential(true)` so loading indicators keep
+/// rotating under reduced motion (`opencode#67976`).
+#[inline]
+pub fn loader() -> rune_kit::Loader {
+    rune_kit::Loader::new().essential(true)
+}
+
 /// A disabled control under the pointer: official's `cursor: not-allowed` (`button.css:112-344`,
 /// `submit.css:79`, `icon-button.css:74-126`), which Desktop's cursor reset leaves alone
 /// (`packages/desktop/src/renderer/styles.css:44`, `:not(:disabled)`). A `loading` button is not
