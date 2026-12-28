@@ -216,7 +216,7 @@ pub fn resolve_preview_target_for(
     }
     if browser_pane::policy::is_file_scheme(trimmed) {
         let roots = app.browser_file_roots_for(owner, sid, fallback_dir);
-        if !browser_pane::policy::file_url_within(trimmed, &roots) {
+        if !browser_pane::policy::file_url_within(trimmed, &roots, home_dir_opt(app)) {
             if let Some(target) = browser_pane::policy::local_file_path(trimmed)
                 && let Some(broad) = app.broad_workspace_refusal_for_path(owner, sid, fallback_dir, &target)
             {

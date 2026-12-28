@@ -21,7 +21,7 @@ mod example {
                     responses,
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )
-                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+                .reasoning(opencode_ai::ReasoningEffort::Low)
                 .max_tokens(1024),
             )
             .await?;
@@ -39,7 +39,7 @@ mod example {
             .generate(
                 Request::prompt(model.clone(), prompt)
                     .tools([meta::web_search(WebSearchOptions::default())])
-                    .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+                    .reasoning(opencode_ai::ReasoningEffort::Low)
                     .provider_options(
                         OpenAiResponsesOptions::default()
                             .include(["reasoning.encrypted_content", "web_search_call.results"]),
@@ -60,7 +60,7 @@ mod example {
                         ),
                     ],
                 )
-                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+                .reasoning(opencode_ai::ReasoningEffort::Low)
                 .provider_options(OpenAiResponsesOptions::default().include([
                     "reasoning.encrypted_content",
                     "web_search_call.results",

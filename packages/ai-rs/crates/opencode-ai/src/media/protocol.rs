@@ -585,6 +585,7 @@ pub(crate) async fn submit_media_body(
                 req.set_header("content-type", "application/json");
             }
             req.body = Some(Bytes::from(bytes));
+            req.apply_encoding(exchange.http.encoding)?;
         }
         MediaBody::Multipart(form) => {
             // Remove any caller-supplied content-type so the multipart boundary is authoritative.

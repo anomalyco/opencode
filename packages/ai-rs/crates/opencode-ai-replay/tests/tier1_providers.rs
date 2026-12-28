@@ -580,7 +580,7 @@ async fn replays_cohere_all_cassettes() {
             )
             .unwrap();
         let req = Request::prompt(model, "What is 17 times 23? Answer briefly.")
-            .reasoning_effort(opencode_ai::ReasoningEffort::High)
+            .reasoning(opencode_ai::ReasoningEffort::High)
             .max_tokens(2048);
         let res = client.generate(req).await.unwrap();
         assert!(!res.message.reasoning().is_empty());
@@ -1150,7 +1150,7 @@ async fn replays_venice_chat_all_cassettes() {
         .tools([venice_rate_tool()])
         .max_tokens(4096);
         if let Some(e) = effort {
-            req = req.reasoning_effort(e);
+            req = req.reasoning(e);
         }
 
         let first = client.generate(req.clone()).await.unwrap();
@@ -1357,7 +1357,7 @@ async fn replays_vercel_native_all_cassettes() {
         let model = gw
             .model_with(model_id, ModelDefinition::api(api_name))
             .unwrap();
-        let req = golden_weather_req(model, 2048, None).reasoning_effort(effort);
+        let req = golden_weather_req(model, 2048, None).reasoning(effort);
         let (_, _, events1, events2) = run_weather_tool_loop(&client, req).await;
 
         let all_events: Vec<&StreamEvent> = events1.iter().chain(events2.iter()).collect();

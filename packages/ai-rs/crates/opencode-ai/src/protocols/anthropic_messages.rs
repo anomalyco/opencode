@@ -754,12 +754,14 @@ impl LanguageProtocol for AnthropicMessagesProtocol {
             .iter()
             .enumerate()
             .skip(index + 1)
-            .find_map(|(i, m)| matches!(m, Message::Assistant(_)).then_some(i))
+            .find_map(|(i, m)| {
+                (matches!(m, Message::Assistant(_)) && emits_message(request, m)).then_some(i)
+            })
             .unwrap_or(request.messages.len());
         let last_non_system = request.messages[..end]
             .iter()
             .rev()
-            .find(|m| !matches!(m, Message::System(_)));
+            .find(|m| emits_message(request, m));
         matches!(last_non_system, Some(Message::User(_) | Message::Tool(_)))
     }
 
@@ -2035,6 +2037,39 @@ fn redacted_data_from_metadata<'a>(
     key: &str,
 ) -> Option<&'a str> {
     metadata?.get(key)?.get("redactedData")?.as_str()
+}
+
+fn emits_message(request: &Request, message: &Message) -> bool {
+    match message {
+        Message::System(_) => false,
+        Message::User(user) => user.content.iter().any(|part| match part {
+            UserContentPart::Text(t) => !t.text.trim().is_empty(),
+            UserContentPart::Media(_) => true,
+        }),
+        Message::Tool(tool) => !tool.content.is_empty(),
+        Message::Assistant(assistant) => {
+            let metadata_key = request.model.metadata_key();
+            assistant.content.iter().any(|part| match part {
+                AssistantContentPart::Text(t) => !t.text.trim().is_empty(),
+                AssistantContentPart::Reasoning(r) => {
+                    let signature = r
+                        .encrypted
+                        .as_deref()
+                        .or_else(|| signature_from_metadata(r.native.as_ref(), metadata_key));
+                    if signature.is_none()
+                        && redacted_data_from_metadata(r.native.as_ref(), metadata_key).is_some()
+                    {
+                        return true;
+                    }
+                    if signature.is_some_and(|sig| !sig.trim().is_empty()) {
+                        return true;
+                    }
+                    !r.text.trim().is_empty() && !require_thinking_signature(request, signature)
+                }
+                _ => true,
+            })
+        }
+    }
 }
 
 fn lower_messages(

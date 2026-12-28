@@ -580,7 +580,7 @@ pub struct Provider {
     capabilities: Capabilities,
     compatibility: Compatibility,
     native_defaults: NativeOptions,
-    bundled_catalog: Option<Catalog>,
+    bundled_catalog: Option<&'static Catalog>,
 }
 
 impl fmt::Debug for Provider {
@@ -641,7 +641,6 @@ impl Provider {
     /// All model IDs bundled in this provider's models.dev catalog (empty if none).
     pub fn models(&self) -> Vec<&str> {
         self.bundled_catalog
-            .as_ref()
             .map(Catalog::model_ids)
             .unwrap_or_default()
     }
@@ -763,31 +762,27 @@ impl Provider {
         self
     }
 
-    fn default_language_definition(&self, id: &ModelId) -> ModelDefinition {
-        self.bundled_catalog
-            .as_ref()
-            .and_then(|cat| cat.model_definition(id))
-            .map(|mut def| {
-                if let Some(ref api_name) = def.api {
-                    let has_api = self
-                        .apis
-                        .get(&ApiKind::Language)
-                        .is_some_and(|list| list.iter().any(|a| a.name() == api_name));
-                    if !has_api {
-                        def.api = None;
-                    }
-                }
-                def
-            })
+    fn default_definition_for_kind(&self, kind: ApiKind, id: &ModelId) -> ModelDefinition {
+        let Some(cat) = self.bundled_catalog else {
+            return ModelDefinition::default();
+        };
+        let Some(list) = self.apis.get(&kind) else {
+            return ModelDefinition::default();
+        };
+        cat.model_definition_for_apis(list.iter().map(Api::name), id)
             .unwrap_or_default()
+    }
+
+    fn default_model_for_kind(&self, kind: ApiKind, model_id: impl Into<ModelId>) -> Result<Model> {
+        let id = model_id.into();
+        let definition = self.default_definition_for_kind(kind, &id);
+        self.model_for_kind(kind, id, definition)
     }
 
     /// Build a language [`Model`] on this provider's default (first listed) language API,
     /// consulting the provider's bundled models.dev catalog when present.
     pub fn try_model(&self, model_id: impl Into<ModelId>) -> Result<Model> {
-        let id = model_id.into();
-        let definition = self.default_language_definition(&id);
-        self.model_for_kind(ApiKind::Language, id, definition)
+        self.default_model_for_kind(ApiKind::Language, model_id)
     }
 
     /// Build a language [`Model`] selecting an explicit API name and/or overrides.
@@ -799,10 +794,11 @@ impl Provider {
         self.model_for_kind(ApiKind::Language, model_id, definition)
     }
 
-    /// Build a speech [`Model`] on this provider's default speech API.
+    /// Build a speech [`Model`] on this provider's default speech API,
+    /// consulting the provider's bundled models.dev catalog when present.
     #[cfg(feature = "speech")]
     pub fn try_speech(&self, model_id: impl Into<ModelId>) -> Result<Model> {
-        self.model_for_kind(ApiKind::Speech, model_id, ModelDefinition::default())
+        self.default_model_for_kind(ApiKind::Speech, model_id)
     }
 
     /// Build a speech [`Model`] selecting an explicit API name and/or overrides.
@@ -815,10 +811,11 @@ impl Provider {
         self.model_for_kind(ApiKind::Speech, model_id, definition)
     }
 
-    /// Build a transcription [`Model`] on this provider's default transcription API.
+    /// Build a transcription [`Model`] on this provider's default transcription API,
+    /// consulting the provider's bundled models.dev catalog when present.
     #[cfg(feature = "transcription")]
     pub fn try_transcription(&self, model_id: impl Into<ModelId>) -> Result<Model> {
-        self.model_for_kind(ApiKind::Transcription, model_id, ModelDefinition::default())
+        self.default_model_for_kind(ApiKind::Transcription, model_id)
     }
 
     /// Build a transcription [`Model`] selecting an explicit API name and/or overrides.
@@ -831,10 +828,11 @@ impl Provider {
         self.model_for_kind(ApiKind::Transcription, model_id, definition)
     }
 
-    /// Build an embedding [`Model`] on this provider's default embedding API.
+    /// Build an embedding [`Model`] on this provider's default embedding API,
+    /// consulting the provider's bundled models.dev catalog when present.
     #[cfg(feature = "embedding")]
     pub fn try_embedding(&self, model_id: impl Into<ModelId>) -> Result<Model> {
-        self.model_for_kind(ApiKind::Embedding, model_id, ModelDefinition::default())
+        self.default_model_for_kind(ApiKind::Embedding, model_id)
     }
 
     /// Build an embedding [`Model`] selecting an explicit API name and/or overrides.
@@ -847,10 +845,11 @@ impl Provider {
         self.model_for_kind(ApiKind::Embedding, model_id, definition)
     }
 
-    /// Build a decision [`Model`] on this provider's default decision API.
+    /// Build a decision [`Model`] on this provider's default decision API,
+    /// consulting the provider's bundled models.dev catalog when present.
     #[cfg(feature = "decision")]
     pub fn try_decision(&self, model_id: impl Into<ModelId>) -> Result<Model> {
-        self.model_for_kind(ApiKind::Decision, model_id, ModelDefinition::default())
+        self.default_model_for_kind(ApiKind::Decision, model_id)
     }
 
     /// Build a decision [`Model`] selecting an explicit API name and/or overrides.
@@ -863,10 +862,11 @@ impl Provider {
         self.model_for_kind(ApiKind::Decision, model_id, definition)
     }
 
-    /// Build an image [`Model`] on this provider's default image API.
+    /// Build an image [`Model`] on this provider's default image API,
+    /// consulting the provider's bundled models.dev catalog when present.
     #[cfg(feature = "image")]
     pub fn try_image(&self, model_id: impl Into<ModelId>) -> Result<Model> {
-        self.model_for_kind(ApiKind::Image, model_id, ModelDefinition::default())
+        self.default_model_for_kind(ApiKind::Image, model_id)
     }
 
     /// Build an image [`Model`] selecting an explicit API name and/or overrides.
@@ -879,10 +879,11 @@ impl Provider {
         self.model_for_kind(ApiKind::Image, model_id, definition)
     }
 
-    /// Build a video [`Model`] on this provider's default video API.
+    /// Build a video [`Model`] on this provider's default video API,
+    /// consulting the provider's bundled models.dev catalog when present.
     #[cfg(feature = "video")]
     pub fn try_video(&self, model_id: impl Into<ModelId>) -> Result<Model> {
-        self.model_for_kind(ApiKind::Video, model_id, ModelDefinition::default())
+        self.default_model_for_kind(ApiKind::Video, model_id)
     }
 
     /// Build a video [`Model`] selecting an explicit API name and/or overrides.
@@ -900,6 +901,30 @@ impl Provider {
     pub(crate) fn expect_default_language_model(&self, model_id: impl Into<ModelId>) -> Model {
         self.try_model(model_id)
             .expect("typed built-in provider serves at least one language API")
+    }
+
+    /// Resolve the default model for a statically-guaranteed modality on a typed built-in
+    /// provider, consulting the bundled models.dev catalog restricted to that kind's APIs.
+    #[cfg(all(
+        any_provider,
+        any(
+            feature = "image",
+            feature = "video",
+            feature = "speech",
+            feature = "transcription",
+            feature = "embedding",
+            feature = "decision",
+        )
+    ))]
+    pub(crate) fn expect_default_model_for_kind(
+        &self,
+        kind: ApiKind,
+        model_id: impl Into<ModelId>,
+        context: &'static str,
+    ) -> Model {
+        let id = model_id.into();
+        let definition = self.default_definition_for_kind(kind, &id);
+        self.expect_model_for_kind(kind, id, definition, context)
     }
 
     /// Resolve a model on a statically-guaranteed modality/API for typed built-in providers.
@@ -1147,7 +1172,7 @@ pub struct ProviderBuilder {
     capabilities: Capabilities,
     compatibility: Compatibility,
     native_defaults: NativeOptions,
-    bundled_catalog: Option<Catalog>,
+    bundled_catalog: Option<&'static Catalog>,
 }
 
 impl ProviderBuilder {
@@ -1184,7 +1209,7 @@ impl ProviderBuilder {
     }
 
     #[cfg(feature = "catalog")]
-    pub(crate) fn catalog(mut self, catalog: Catalog) -> Self {
+    pub(crate) fn catalog(mut self, catalog: &'static Catalog) -> Self {
         self.bundled_catalog = Some(catalog);
         self
     }

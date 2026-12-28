@@ -133,6 +133,10 @@ impl VeniceBuilder {
             pb = pb.query_param(k, v);
         }
 
+        #[cfg(feature = "catalog")]
+        {
+            pb = pb.catalog(crate::catalog::venice());
+        }
         Venice::from_provider(pb.build_builtin())
     }
 }

@@ -48,6 +48,7 @@ pub(super) fn icon_button_face(
         .radius(4.0)
         .hover(p.hover)
         .press(p.pressed)
+        .preserve_focus_on_press(true)
         .child(
             icon(glyph, size)
                 .key("ink")
@@ -182,6 +183,7 @@ pub(super) fn steer_button_face(
         .radius(4.0)
         .hover(p.hover)
         .press(p.pressed)
+        .preserve_focus_on_press(true)
         .child(
             icon(&ic::ARROW_UP, 16.0)
                 .key("icon")

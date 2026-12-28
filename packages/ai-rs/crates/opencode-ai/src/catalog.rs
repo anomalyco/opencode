@@ -1,5 +1,5 @@
-//! Bundled models.dev provider catalogs (`catalog/openai.json`, `catalog/opencode.json`,
-//! `catalog/anthropic.json`) synchronized via `bun run --cwd packages/ai catalog`.
+//! Bundled models.dev provider catalogs (`catalog/*.json`) synchronized via
+//! `bun run --cwd packages/ai catalog`.
 
 use std::collections::BTreeMap;
 
@@ -41,19 +41,29 @@ impl Catalog {
         serde_json::from_str(raw)
     }
 
-    /// Look up `model_id` across API groups, returning `(api_name, entry)` when bundled.
-    pub fn lookup(&self, model_id: &str) -> Option<(&str, &CatalogEntry)> {
-        for (api_name, models) in &self.apis {
-            if let Some(entry) = models.get(model_id) {
-                return Some((api_name.as_str(), entry));
-            }
-        }
-        None
+    /// Look up `model_id` in the given `api_names` (in order), returning `(api_name, entry)` for
+    /// the first matching group.
+    pub fn lookup_for_apis<'a>(
+        &self,
+        api_names: impl IntoIterator<Item = &'a str>,
+        model_id: &str,
+    ) -> Option<(&'a str, &CatalogEntry)> {
+        api_names.into_iter().find_map(|api_name| {
+            self.apis
+                .get(api_name)
+                .and_then(|models| models.get(model_id))
+                .map(|entry| (api_name, entry))
+        })
     }
 
-    /// Convert a bundled catalog entry into a [`ModelDefinition`] (including its default API name).
-    pub fn model_definition(&self, model_id: &str) -> Option<ModelDefinition> {
-        let (api_name, entry) = self.lookup(model_id)?;
+    /// Convert the first bundled catalog entry matching `api_names` into a [`ModelDefinition`]
+    /// (including its default API name).
+    pub fn model_definition_for_apis<'a>(
+        &self,
+        api_names: impl IntoIterator<Item = &'a str>,
+        model_id: &str,
+    ) -> Option<ModelDefinition> {
+        let (api_name, entry) = self.lookup_for_apis(api_names, model_id)?;
         Some(ModelDefinition {
             api: Some(api_name.to_owned()),
             capabilities: entry.capabilities.clone(),
@@ -65,64 +75,79 @@ impl Catalog {
         })
     }
 
-    /// All bundled model IDs in this catalog.
+    /// All distinct bundled model IDs in this catalog.
     pub fn model_ids(&self) -> Vec<&str> {
+        let mut seen = std::collections::BTreeSet::new();
         self.apis
             .values()
             .flat_map(|models| models.keys().map(String::as_str))
+            .filter(|id| seen.insert(*id))
             .collect()
     }
 }
 
 #[cfg(feature = "catalog")]
 mod bundled {
-    use std::sync::LazyLock;
-
-    use super::Catalog;
-
-    #[cfg(feature = "openai")]
-    static OPENAI: LazyLock<Catalog> = LazyLock::new(|| {
-        Catalog::from_json_str(include_str!("../catalog/openai.json"))
-            .expect("bundled openai.json catalog is valid")
-    });
-
-    #[cfg(feature = "opencode")]
-    static OPENCODE: LazyLock<Catalog> = LazyLock::new(|| {
-        Catalog::from_json_str(include_str!("../catalog/opencode.json"))
-            .expect("bundled opencode.json catalog is valid")
-    });
-
-    #[cfg(any(test, feature = "anthropic"))]
-    static ANTHROPIC: LazyLock<Catalog> = LazyLock::new(|| {
-        Catalog::from_json_str(include_str!("../catalog/anthropic.json"))
-            .expect("bundled anthropic.json catalog is valid")
-    });
-
-    /// Bundled OpenAI models.dev catalog.
-    #[cfg(feature = "openai")]
-    pub fn openai() -> &'static Catalog {
-        &OPENAI
+    macro_rules! define_catalogs {
+        ($( $fn:ident => $name:literal $(| $extra:meta)? ),* $(,)?) => {
+            $(
+                #[cfg(any(feature = $name $(, $extra)?))]
+                pub(crate) fn $fn() -> &'static super::Catalog {
+                    static CATALOG: std::sync::LazyLock<super::Catalog> =
+                        std::sync::LazyLock::new(|| {
+                            super::Catalog::from_json_str(include_str!(concat!(
+                                "../catalog/",
+                                $name,
+                                ".json"
+                            )))
+                            .expect(concat!("bundled ", $name, ".json catalog is valid"))
+                        });
+                    &CATALOG
+                }
+            )*
+        };
     }
 
-    /// Bundled OpenCode models.dev catalog.
-    #[cfg(feature = "opencode")]
-    pub fn opencode() -> &'static Catalog {
-        &OPENCODE
-    }
-
-    /// Bundled Anthropic models.dev catalog.
-    #[cfg(any(test, feature = "anthropic"))]
-    pub fn anthropic() -> &'static Catalog {
-        &ANTHROPIC
+    define_catalogs! {
+        alibaba => "alibaba",
+        amazon_bedrock => "amazon-bedrock",
+        anthropic => "anthropic" | test,
+        azure => "azure",
+        baseten => "baseten",
+        byteplus => "byteplus",
+        cerebras => "cerebras",
+        cloudflare_ai_gateway => "cloudflare-ai-gateway",
+        cloudflare_workers_ai => "cloudflare-workers-ai",
+        cohere => "cohere",
+        deepinfra => "deepinfra",
+        deepseek => "deepseek",
+        digitalocean => "digitalocean",
+        elevenlabs => "elevenlabs",
+        fireworks => "fireworks",
+        google => "google",
+        google_vertex => "google-vertex",
+        groq => "groq",
+        meta => "meta",
+        minimax => "minimax",
+        mistral => "mistral",
+        moonshot => "moonshot",
+        openai => "openai",
+        opencode => "opencode",
+        openrouter => "openrouter",
+        togetherai => "togetherai",
+        typesafe_ai => "typesafe-ai",
+        venice => "venice",
+        vercel_ai_gateway => "vercel-ai-gateway",
+        volcengine => "volcengine",
+        xai => "xai",
+        zai => "zai",
+        zai_coding_plan => "zai-coding-plan",
     }
 }
 
-#[cfg(all(feature = "catalog", feature = "anthropic"))]
-pub(crate) use bundled::anthropic;
-#[cfg(all(feature = "catalog", feature = "openai"))]
-pub(crate) use bundled::openai;
-#[cfg(all(feature = "catalog", feature = "opencode"))]
-pub(crate) use bundled::opencode;
+#[cfg(feature = "catalog")]
+#[allow(unused_imports)]
+pub(crate) use bundled::*;
 
 #[cfg(all(test, feature = "catalog"))]
 mod tests {
@@ -133,5 +158,31 @@ mod tests {
         let cat = bundled::anthropic();
         assert!(cat.apis.contains_key("messages"));
         assert!(!cat.model_ids().is_empty());
+    }
+
+    #[test]
+    fn lookup_for_apis_restricts_to_kind_and_deduplicates_ids() {
+        let cat = super::Catalog::from_json_str(
+            r#"{
+                "openai-decisions": { "shared": {} },
+                "responses": { "shared": { "limits": { "context": 128000 } } },
+                "openai-images": { "pic": {} }
+            }"#,
+        )
+        .unwrap();
+
+        let (api, entry) = cat
+            .lookup_for_apis(["responses", "chat-completions"], "shared")
+            .unwrap();
+        assert_eq!(api, "responses");
+        assert_eq!(entry.limits.as_ref().and_then(|l| l.context), Some(128_000));
+
+        assert_eq!(
+            cat.lookup_for_apis(["system-one", "openai-decisions"], "shared")
+                .map(|(api, _)| api),
+            Some("openai-decisions")
+        );
+        assert!(cat.lookup_for_apis(["responses"], "pic").is_none());
+        assert_eq!(cat.model_ids().len(), 2);
     }
 }

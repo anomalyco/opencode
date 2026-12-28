@@ -798,7 +798,7 @@ export const layer = (options?: Options) =>
       const restart = Effect.fnUntraced(function* (entry: ServerEntry) {
         advance(entry, { _tag: "Reset", retained: snapshotOf(entry) })
         yield* entry.connection.stop
-        yield* entry.connection.start
+        yield* entry.connection.reconnect
       })
 
       // Runs under the server lock. Another account's tools never carry over, even when the new start ends in

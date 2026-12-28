@@ -5,10 +5,10 @@
 //! sits on are one preference every panel shares, as Desktop's `PanelSidebar`
 //! (`createPanelSidebar`, `review-panel-v2`), which ⌘\ toggles.
 //!
-//! Unlike Desktop, an open file's tree is not that preference: with no file picked (the Open file
-//! launcher) the tree shows, locked; with a file picked it starts shut so the file
-//! has the panel (`files_tree_shown`), and nothing of it is kept across launches. Review's tree keeps Desktop's
-//! persisted preference.
+//! Unlike Desktop, an open file's tree is not persisted across launches: it starts shut, the
+//! Open file launcher forces its tree open, picking a file from the Files sidebar or Open file
+//! launcher keeps the wide-panel tree open, and opening a file directly from the timeline (or
+//! triggering the tree toggle) closes it. Review's tree keeps Desktop's persisted preference.
 
 use std::cell::Cell;
 
@@ -132,8 +132,9 @@ impl Tree {
 pub struct PanelSidebar {
     /// Whether Review's tree shows in a wide panel (Desktop's persisted `sidebarOpened`).
     pub review_opened: bool,
-    /// Whether the tree beside an open file shows in a wide panel; never persisted. Shut again
-    /// whenever a file opens from anywhere but that tree (`App::file_tab_opening`).
+    /// Whether the tree beside an open file shows in a wide panel; never persisted. Opens when a
+    /// file is picked in the Files sidebar or Open file launcher, and closes only on the tree
+    /// toggle or when a file is opened directly from the timeline (`App::file_tab_opening`).
     pub files_tree_shown: bool,
     /// The width the user dragged it to; the default until then.
     pub width: Option<f32>,

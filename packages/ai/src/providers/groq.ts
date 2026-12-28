@@ -4,6 +4,7 @@ import { lenient, ProviderShared } from "../protocols/shared.js"
 import { Provider } from "../provider.js"
 import { Protocol } from "../route/protocol.js"
 import type { LLMRequest } from "../schema/index.js"
+import catalog from "./catalog/groq.json" with { type: "json" }
 import type { OpenAINativeOptionsInput } from "./openai-options.js"
 
 const Options = Schema.Struct({
@@ -46,6 +47,7 @@ export const groq = Provider.make({
   id: "groq",
   baseURL: "https://api.groq.com/openai/v1",
   auth: Provider.apiKey("GROQ_API_KEY"),
+  catalog,
   apis: { language: api },
 })
 

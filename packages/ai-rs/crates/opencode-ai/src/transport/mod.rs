@@ -27,7 +27,7 @@ use crate::classify::{
 use crate::error::{
     AiError, AiErrorReason, HttpContext, Result, TimeoutScope, TransportOperation, TransportType,
 };
-use crate::schema::options::TimeoutConfig;
+use crate::schema::options::{RequestEncoding, TimeoutConfig};
 
 #[cfg(any(test, proto_anthropic_messages, feature = "openai-responses"))]
 pub(crate) use continuation::ChannelCheckpoint;
@@ -206,6 +206,12 @@ pub struct HttpRequest {
     pub body: Option<Bytes>,
     /// Whether the transport follows redirects or returns them to the caller.
     pub redirect: RedirectMode,
+    /// True when `content-encoding` was set by [`Self::apply_encoding`] rather than a caller.
+    #[cfg_attr(
+        not(any(test, feature = "google", proto_anthropic_messages)),
+        allow(dead_code)
+    )]
+    pub(crate) auto_content_encoding: bool,
 }
 
 impl HttpRequest {
@@ -217,13 +223,127 @@ impl HttpRequest {
             headers: BTreeMap::new(),
             body: None,
             redirect: RedirectMode::Follow,
+            auto_content_encoding: false,
         }
     }
 
     /// Set set header.
     pub fn set_header(&mut self, name: impl Into<String>, value: impl Into<String>) {
-        self.headers
-            .insert(name.into().to_ascii_lowercase(), value.into());
+        let name = name.into().to_ascii_lowercase();
+        if name == "content-encoding" {
+            self.auto_content_encoding = false;
+        }
+        self.headers.insert(name, value.into());
+    }
+
+    /// Replace the body of a JSON request and re-apply `encoding`, dropping any `content-encoding`
+    /// previously added by [`Self::apply_encoding`] while preserving caller-supplied headers.
+    #[cfg(any(test, feature = "google", proto_anthropic_messages))]
+    pub(crate) fn replace_json_body(
+        &mut self,
+        bytes: impl Into<Bytes>,
+        encoding: Option<RequestEncoding>,
+    ) -> Result<()> {
+        self.body = Some(bytes.into());
+        if std::mem::take(&mut self.auto_content_encoding) {
+            self.headers.remove("content-encoding");
+        }
+        self.apply_encoding(encoding)
+    }
+
+    fn should_encode(&self, encoding: Option<RequestEncoding>) -> Option<RequestEncoding> {
+        let encoding = encoding.filter(|e| *e != RequestEncoding::None)?;
+        if !self.method.eq_ignore_ascii_case("POST") {
+            return None;
+        }
+        if self
+            .headers
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case("content-encoding"))
+        {
+            return None;
+        }
+        let is_json = self
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+            .is_some_and(|(_, v)| {
+                v.split(';')
+                    .next()
+                    .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))
+            });
+        if !is_json || !self.body.as_deref().is_some_and(|b| !b.is_empty()) {
+            return None;
+        }
+        Some(encoding)
+    }
+
+    /// Validate that `encoding` is available for this request without compressing the body yet.
+    pub(crate) fn validate_encoding(&self, encoding: Option<RequestEncoding>) -> Result<()> {
+        #[cfg(not(feature = "zstd"))]
+        if self.should_encode(encoding) == Some(RequestEncoding::Zstd) {
+            return Err(AiError::invalid_request(
+                "RequestEncoding::Zstd requires enabling the `zstd` Cargo feature on opencode-ai",
+            ));
+        }
+        let _ = encoding;
+        Ok(())
+    }
+
+    /// Compress a non-empty JSON `POST` body according to `encoding` and set `content-encoding`.
+    ///
+    /// Skips non-`POST` requests, empty bodies, non-JSON `content-type`s, and requests where the
+    /// caller already set `content-encoding`. Call before `AuthSource::apply_custom` so request
+    /// signers (such as AWS SigV4) sign the compressed bytes and `content-encoding` header.
+    pub(crate) fn apply_encoding(&mut self, encoding: Option<RequestEncoding>) -> Result<()> {
+        const FAST_GZIP_THRESHOLD: usize = 2 * 1024 * 1024;
+
+        let Some(encoding) = self.should_encode(encoding) else {
+            return Ok(());
+        };
+        let Some(body) = self.body.as_deref() else {
+            return Ok(());
+        };
+
+        let (header, compressed) = match encoding {
+            RequestEncoding::None => return Ok(()),
+            RequestEncoding::Gzip => {
+                use std::io::Write;
+                let level = if body.len() > FAST_GZIP_THRESHOLD {
+                    flate2::Compression::new(1)
+                } else {
+                    flate2::Compression::default()
+                };
+                let mut encoder = flate2::write::GzEncoder::new(Vec::new(), level);
+                let compressed = encoder
+                    .write_all(body)
+                    .and_then(|()| encoder.finish())
+                    .map_err(|err| {
+                        AiError::invalid_request(format!(
+                            "Failed to gzip-compress request body: {err}"
+                        ))
+                    })?;
+                ("gzip", compressed)
+            }
+            #[cfg(feature = "zstd")]
+            RequestEncoding::Zstd => {
+                let compressed = zstd::bulk::compress(body, 0).map_err(|err| {
+                    AiError::invalid_request(format!("Failed to zstd-compress request body: {err}"))
+                })?;
+                ("zstd", compressed)
+            }
+            #[cfg(not(feature = "zstd"))]
+            RequestEncoding::Zstd => {
+                return Err(AiError::invalid_request(
+                    "RequestEncoding::Zstd requires enabling the `zstd` Cargo feature on opencode-ai",
+                ));
+            }
+        };
+
+        self.body = Some(Bytes::from(compressed));
+        self.set_header("content-encoding", header);
+        self.auto_content_encoding = true;
+        Ok(())
     }
 }
 
@@ -921,5 +1041,173 @@ mod tests {
             assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
         }
         assert!(TimeoutConfig::disabled().validate().is_ok());
+    }
+
+    fn json_post(body: &[u8]) -> HttpRequest {
+        let mut req = HttpRequest::new("POST", "https://example.test/v1/messages");
+        req.set_header("content-type", "application/json");
+        req.body = Some(Bytes::copy_from_slice(body));
+        req
+    }
+
+    fn gunzip(data: &[u8]) -> Vec<u8> {
+        use std::io::Read;
+        let mut out = Vec::new();
+        flate2::read::GzDecoder::new(data)
+            .read_to_end(&mut out)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn apply_encoding_gzip_round_trip_and_skips() {
+        use std::io::Write;
+
+        let payload =
+            br#"{"model":"test","messages":[{"role":"user","content":"hello world hello world"}]}"#;
+        let mut req = json_post(payload);
+        req.apply_encoding(Some(RequestEncoding::Gzip)).unwrap();
+        assert_eq!(
+            req.headers.get("content-encoding").map(String::as_str),
+            Some("gzip")
+        );
+        let compressed = req.body.as_deref().unwrap();
+        assert_ne!(compressed, payload);
+        assert_eq!(gunzip(compressed), payload);
+
+        // WebSocket upgrade handshakes strip auto-added content-encoding unless caller-specified.
+        let empty = BTreeMap::new();
+        let hs = crate::transport::ws_trait::WebSocketHandshake::from_http_headers(
+            "wss://example.test/v1",
+            &req.headers,
+            &empty,
+            &empty,
+        );
+        assert!(!hs.headers.contains_key("content-encoding"));
+        let explicit = BTreeMap::from([("Content-Encoding".to_owned(), "gzip".to_owned())]);
+        let hs_explicit = crate::transport::ws_trait::WebSocketHandshake::from_http_headers(
+            "wss://example.test/v1",
+            &req.headers,
+            &empty,
+            &explicit,
+        );
+        assert_eq!(
+            hs_explicit
+                .headers
+                .get("content-encoding")
+                .map(String::as_str),
+            Some("gzip")
+        );
+
+        // Payloads above 2 MiB use gzip level 1 (matching @opencode/ai).
+        let large_text = "abcdefghij0123456789".repeat(120_000);
+        let large = format!(r#"{{"input":"{large_text}"}}"#).into_bytes();
+        assert!(large.len() > 2 * 1024 * 1024);
+        let mut large_req = json_post(&large);
+        large_req
+            .apply_encoding(Some(RequestEncoding::Gzip))
+            .unwrap();
+        let mut expected_enc =
+            flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(1));
+        expected_enc.write_all(&large).unwrap();
+        let expected_level1 = expected_enc.finish().unwrap();
+        assert_eq!(
+            large_req.body.as_deref().unwrap(),
+            expected_level1.as_slice()
+        );
+        assert_eq!(gunzip(large_req.body.as_deref().unwrap()), large);
+
+        // Skips: None, RequestEncoding::None, GET, empty body, non-JSON, explicit content-encoding.
+        for enc in [None, Some(RequestEncoding::None)] {
+            let mut r = json_post(payload);
+            r.apply_encoding(enc).unwrap();
+            assert!(!r.headers.contains_key("content-encoding"));
+            assert_eq!(r.body.as_deref(), Some(payload.as_slice()));
+        }
+        let mut get = json_post(payload);
+        get.method = "GET".into();
+        get.apply_encoding(Some(RequestEncoding::Gzip)).unwrap();
+        assert!(!get.headers.contains_key("content-encoding"));
+
+        let mut empty_body = json_post(b"");
+        empty_body
+            .apply_encoding(Some(RequestEncoding::Gzip))
+            .unwrap();
+        assert!(!empty_body.headers.contains_key("content-encoding"));
+
+        for ct in [
+            "multipart/form-data; boundary=x",
+            "application/octet-stream",
+        ] {
+            let mut r = json_post(payload);
+            r.set_header("content-type", ct);
+            r.apply_encoding(Some(RequestEncoding::Gzip)).unwrap();
+            assert!(!r.headers.contains_key("content-encoding"));
+            assert_eq!(r.body.as_deref(), Some(payload.as_slice()));
+        }
+
+        let mut already = json_post(payload);
+        already.set_header("content-encoding", "identity");
+        already.apply_encoding(Some(RequestEncoding::Gzip)).unwrap();
+        assert_eq!(
+            already.headers.get("content-encoding").map(String::as_str),
+            Some("identity")
+        );
+        assert_eq!(already.body.as_deref(), Some(payload.as_slice()));
+    }
+
+    #[cfg(not(feature = "zstd"))]
+    #[test]
+    fn apply_encoding_zstd_without_feature_returns_invalid_request() {
+        let payload = br#"{"hello":"world"}"#;
+        let mut req = json_post(payload);
+        let err = req.apply_encoding(Some(RequestEncoding::Zstd)).unwrap_err();
+        assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+        assert!(!req.headers.contains_key("content-encoding"));
+        assert_eq!(req.body.as_deref(), Some(payload.as_slice()));
+    }
+
+    #[cfg(feature = "zstd")]
+    #[test]
+    fn apply_encoding_zstd_round_trip() {
+        let payload =
+            br#"{"model":"test","messages":[{"role":"user","content":"hello zstd hello zstd"}]}"#;
+        let mut req = json_post(payload);
+        req.apply_encoding(Some(RequestEncoding::Zstd)).unwrap();
+        assert_eq!(
+            req.headers.get("content-encoding").map(String::as_str),
+            Some("zstd")
+        );
+        let compressed = req.body.as_deref().unwrap();
+        assert_ne!(compressed, payload);
+        let decoded = zstd::bulk::decompress(compressed, payload.len()).unwrap();
+        assert_eq!(decoded, payload);
+    }
+
+    #[cfg(feature = "openai")]
+    #[test]
+    fn compile_request_compresses_before_custom_auth() {
+        use std::sync::Mutex;
+
+        let seen = Arc::new(Mutex::new(None));
+        let seen_clone = Arc::clone(&seen);
+        let provider = crate::providers::openai::OpenAi::from_env().auth(
+            crate::provider::AuthSource::custom(move |req, _| {
+                *seen_clone.lock().unwrap() = Some((
+                    req.headers.get("content-encoding").cloned(),
+                    req.body.clone(),
+                ));
+                Ok(())
+            }),
+        );
+        let mut req = crate::Request::prompt(provider.model("gpt-4.1-mini"), "hello");
+        req.http = crate::HttpOptions::default().encoding(RequestEncoding::Gzip);
+
+        let compiled = crate::client::compile_request_standalone(&req).unwrap();
+        let (seen_enc, seen_body) = seen.lock().unwrap().clone().expect("custom auth ran");
+        assert_eq!(seen_enc.as_deref(), Some("gzip"));
+        assert_eq!(seen_body, compiled.http_request.body);
+        let raw = serde_json::to_vec(&compiled.body).unwrap();
+        assert_eq!(gunzip(seen_body.as_deref().unwrap()), raw);
     }
 }

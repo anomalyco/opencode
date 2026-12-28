@@ -1172,7 +1172,7 @@ describe("Code Mode opencode:// fetch", () => {
     ])
   })
 
-  test("asks as the opencode api command that would make the same call", async () => {
+  test("asks under the opencode_api permission with method and canonical path", async () => {
     const asked: Array<{ action: string; resources: ReadonlyArray<string>; save?: ReadonlyArray<string> }> = []
     const sent: Array<string> = []
     const handle = api((request) => Effect.sync(() => (sent.push(request.url), Response.json({ ok: true }))))
@@ -1189,20 +1189,20 @@ describe("Code Mode opencode:// fetch", () => {
     expect(await run(permissionService({ assert: (input) => Effect.sync(() => void asked.push(input)) }))).toBe("sent")
     expect(asked).toEqual([
       expect.objectContaining({
-        action: "shell",
-        resources: [`opencode api post /api/session/${context.sessionID}/prompt`],
-        save: ["opencode api post *"],
+        action: "opencode_api",
+        resources: [`POST /api/session/${context.sessionID}/prompt`],
+        save: ["POST *"],
       }),
     ])
     const denied = permissionService({
       assert: (input) =>
         Effect.fail(new Permission.BlockedError({ rules: [], permission: input.action, resources: input.resources })),
     })
-    expect(await run(denied)).toContain("Permission denied: shell")
+    expect(await run(denied)).toContain("Permission denied: opencode_api")
     expect(sent).toHaveLength(1)
   })
 
-  test("accepts only opencode:///api/... URLs, reports a disabled API, and fails without one", async () => {
+  test("accepts only opencode:///api/... URLs and fails when the API is unavailable", async () => {
     const run = (code: string, api?: Context.Context<CodeModeTool.Api>) =>
       Effect.runPromise(createCodeMode(new Map(), allowAll, undefined, api).execute({ code }, context)).then(
         (result) => result.output.output,
@@ -1212,10 +1212,10 @@ describe("Code Mode opencode:// fetch", () => {
       expect(await run(`try { await fetch(${JSON.stringify(url)}) } catch (e) { return e.message }`, never)).toContain(
         "use opencode:///api/...",
       )
-    const disabled = Context.add(never, CodeModeApi.Service, CodeModeApi.disabled)
-    expect(await run(`try { await fetch("opencode:///api/info") } catch (e) { return e.message }`, disabled)).toContain(
-      "OPENCODE_FLAGS=opencode_api",
-    )
+    const unavailable = Context.add(never, CodeModeApi.Service, CodeModeApi.unavailable)
+    expect(
+      await run(`try { await fetch("opencode:///api/info") } catch (e) { return e.message }`, unavailable),
+    ).toContain("opencode:// URLs are unavailable")
     expect(await run(`try { await fetch("opencode:///api/info") } catch (e) { return e.message }`)).toContain(
       "opencode:// URLs are unavailable",
     )

@@ -39,8 +39,9 @@ impl_provider_transcription!(OpenAiCompatible);
 impl OpenAiCompatible {
     /// Build a configurable OpenAI-compatible provider targeting `base_url`.
     ///
-    /// Defaults to `provider_id = "openai-compatible"` and keyless auth until `.api_key(...)`
-    /// is set. Use [`Self::with_id`] to bind a custom diagnostic/metadata id.
+    /// Defaults to `provider_id = "openai-compatible"` and requires explicit auth via
+    /// `.api_key(...)`, `.auth(...)`, or `.no_auth()` (no environment variables are read by
+    /// default). Use [`Self::with_id`] to bind a custom diagnostic/metadata id.
     pub fn new(base_url: impl Into<String>) -> Self {
         Self::with_id("openai-compatible", base_url)
     }
@@ -52,7 +53,7 @@ impl OpenAiCompatible {
     ) -> Self {
         let builder = Provider::builder(id)
             .base_url(base_url)
-            .auth(AuthSource::None)
+            .auth(AuthSource::bearer_env(std::iter::empty::<String>()))
             .api(openai_chat::api())
             .api(open_responses::api().with(|o| {
                 o.native_defaults = open_responses::stateless_responses();
@@ -101,5 +102,45 @@ impl OpenAiCompatible {
         definition: ModelDefinition,
     ) -> crate::error::Result<Model> {
         self.inner.try_image_with(model_id, definition)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OpenAiCompatible;
+    use crate::client::Client;
+    use crate::schema::request::Request;
+
+    #[test]
+    fn requires_explicit_auth_or_no_auth() {
+        let client = Client::default();
+        let missing = OpenAiCompatible::new("https://compat.test/v1").model("local");
+        let err = client
+            .compile_request(&Request::prompt(missing, "hi"))
+            .unwrap_err();
+        assert!(err.is_auth(), "expected auth error, got {err:?}");
+
+        let keyless = OpenAiCompatible::new("https://compat.test/v1")
+            .no_auth()
+            .model("local");
+        let compiled = client
+            .compile_request(&Request::prompt(keyless, "hi"))
+            .unwrap();
+        assert!(!compiled.http_request.headers.contains_key("authorization"));
+
+        let keyed = OpenAiCompatible::new("https://compat.test/v1")
+            .api_key("sk-test")
+            .model("local");
+        let compiled = client
+            .compile_request(&Request::prompt(keyed, "hi"))
+            .unwrap();
+        assert_eq!(
+            compiled
+                .http_request
+                .headers
+                .get("authorization")
+                .map(String::as_str),
+            Some("Bearer sk-test")
+        );
     }
 }

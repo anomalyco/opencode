@@ -925,7 +925,7 @@ async fn small_sse_chunks_replay_cleanly_across_all_three_wire_protocols() {
                     provider.messages("qwen3.8-max"),
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )
-                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+                .reasoning(opencode_ai::ReasoningEffort::Low)
                 .max_tokens(4096),
             )
             .await
@@ -954,7 +954,7 @@ async fn small_sse_chunks_replay_cleanly_across_all_three_wire_protocols() {
                     model,
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )
-                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+                .reasoning(opencode_ai::ReasoningEffort::Low)
                 .max_tokens(1024),
             )
             .await

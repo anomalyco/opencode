@@ -530,6 +530,7 @@ pub(crate) async fn execute_media_http(
                 http_request.set_header("content-type", "application/json");
             }
             http_request.body = Some(Bytes::from(bytes));
+            http_request.apply_encoding(merged_http.encoding)?;
         }
         Some(MediaBody::Binary {
             data, content_type, ..

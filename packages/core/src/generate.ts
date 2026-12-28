@@ -236,7 +236,7 @@ export const text = Effect.fn("Generate.text")(function* (
     ),
   )
   const call = Message.toolCalls(response.message).find((item) => item.name === OUTPUT_TOOL)
-  return { text: Message.text(response.message), output: call?.input, usage: response.usage }
+  return { text: Message.text(response.message), output: call?.input, usage: response.usage, finish: response.finish }
 })
 
 const isToolChoiceRejected = (error: AIError) => {

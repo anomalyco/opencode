@@ -551,23 +551,26 @@ provider.model("claude-opus-5-5") // messages, from its bundled entry
 provider.model("claude-opus-4-7", { api: "messages" })
 provider.model("gpt-5.5", { api: "responses" })
 provider.model("gemini-3.5-flash", { api: "generate-content" }) // or "interactions"
-provider.image("gpt-image-2", { api: "openai-images" }) // or "google-images", "interactions-images", "xai-images"
-provider.video("grok-imagine-video-1.5", { api: "xai-video" }) // or "google-interactions-video", "minimax-video", "seedance-video"
+provider.image("gpt-image-2", { api: "openai-images" }) // or "google-images", "interactions-images", "xai-images", "openrouter-images", "minimax-openai-images"
+provider.video("grok-imagine-video-1.5", { api: "xai-video" }) // or "google-interactions-video", "minimax-video", "seedance-video", "meta-video", "openrouter-video"
 provider.embedding("bge-m3")
 provider.transcription("gpt-transcribe")
 provider.decision("jev-1.14") // or { api: "openai-decisions" }
 ```
 
-| API                                                                                                            | Endpoint                                        |
-| -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
-| `chat-completions`, `responses`, `mistral-chat`                                                                | `https://opencode.ai/inference/openai/v1`       |
-| `openai-images`, `openai-embeddings`, `openai-transcription`, `openai-decisions`                               | `https://opencode.ai/inference/openai/v1`       |
-| `messages`                                                                                                     | `https://opencode.ai/inference/anthropic/v1`    |
-| `generate-content`, `interactions`, `google-images`, `interactions-images`, `google-interactions-video` | `https://opencode.ai/inference/google/v1beta`   |
-| `xai-images`, `xai-video`                                                                                      | `https://opencode.ai/inference/xai/v1`          |
-| `minimax-video`                                                                                                | `https://opencode.ai/inference/minimax`         |
-| `seedance-video`                                                                                               | `https://opencode.ai/inference/byteplus/api/v3` |
-| `system-one`                                                                                                   | `https://opencode.ai/inference/systemone/v1`    |
+| API                                                                                                            | Endpoint                                          |
+| -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| `chat-completions`, `responses`, `mistral-chat`                                                                | `https://opencode.ai/inference/openai/v1`         |
+| `openai-images`, `openai-embeddings`, `openai-transcription`, `openai-decisions`                               | `https://opencode.ai/inference/openai/v1`         |
+| `messages`                                                                                                     | `https://opencode.ai/inference/anthropic/v1`      |
+| `generate-content`, `interactions`, `google-images`, `interactions-images`, `google-interactions-video`        | `https://opencode.ai/inference/google/v1beta`     |
+| `xai-images`, `xai-video`                                                                                      | `https://opencode.ai/inference/xai/v1`            |
+| `openrouter-images`, `openrouter-video`                                                                        | `https://opencode.ai/inference/openrouter/api/v1` |
+| `minimax-openai-images`                                                                                        | `https://opencode.ai/inference/minimax/v1`        |
+| `minimax-video`                                                                                                | `https://opencode.ai/inference/minimax`           |
+| `seedance-video`                                                                                               | `https://opencode.ai/inference/byteplus/api/v3`   |
+| `meta-video`                                                                                                   | `https://opencode.ai/inference/meta/v1`           |
+| `system-one`                                                                                                   | `https://opencode.ai/inference/systemone/v1`      |
 
 Each model's [models.dev](https://models.dev) entry lists the APIs it serves.
 
@@ -2376,7 +2379,7 @@ Additional provider entrypoints include:
 
 ### Bundled models
 
-`openai`, `anthropic` and `opencode` bundle their [models.dev](https://models.dev) models (chat and image). `model(id)`
+All 33 first-class providers present in [models.dev](https://models.dev) (every built-in provider except `assemblyai`, `cartesia`, `deepgram`, and the generic `openai-compatible` and `anthropic-compatible` adapters) bundle their models.dev models across the SDK kinds and APIs they serve (chat, image, video, speech, transcription, embedding and decision). `model(id)`
 — and any other kind accessor such as `image(id)` — with a bundled ID builds the model on the API models.dev
 recommends for it; chat entries also populate capabilities, compatibility, `limits`, `cost` (models.dev's v2 pricing,
 keys in camelCase) and `modalities`. IDs autocomplete, any string is accepted, and `provider.models` lists the bundled
@@ -2402,7 +2405,7 @@ const fresh = opencode().model("claude-opus-6", { api: "messages" }) // not bund
 
 Request options in order of stability:
 
-1. **Portable knobs** — `maxTokens`, `temperature`, `topP`, `topK`, `frequencyPenalty`, `presencePenalty`, `seed` and `stop`, at the top level of a text request. The `GenerationOptions` schema, exported from `@opencode/ai` and `@opencode/ai/effect`, defines them.
+1. **Portable knobs** — `maxTokens`, `temperature`, `topP`, `topK`, `frequencyPenalty`, `presencePenalty`, `seed` and `stop`, at the top level of a text request (defined by the `GenerationOptions` schema, exported from `@opencode/ai` and `@opencode/ai/effect`), plus `reasoning?: ReasoningLevel` (`"none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"`). Omitting `reasoning` keeps the provider default; non-reasoning models (`capabilities.reasoning.supported === false`) ignore it. Otherwise it is clamped to `model.capabilities.reasoning` (searching up, then down; `"none"` clamps up on always-on models, and toggle-only / budget-only models map to enable/disable or default token budgets clamped to `[min, max]`) and lowered to the protocol's `native` field with precedence `model.options.native < reasoning < request.native`.
 2. **`affinity`** — stable cache affinity, lowered by each protocol to its provider's field (OpenAI `prompt_cache_key`, xAI `x-grok-conv-id`, …).
 3. **`native: { ... }`** — flat options inferred from the selected model (OpenAI `store`, Anthropic `thinking`, Gemini `thinkingConfig`, OpenRouter routing). Every API maps the keys it types to its own fields and sends any other key as written, so a parameter the API doesn't type yet still reaches the provider. A text request puts unknown keys at the top level of the body, except Gemini, which puts them in `generationConfig` with its other generation settings, and Bedrock Converse, which puts them in `additionalModelRequestFields`. A field the API maps from a typed key wins over the same field written directly, and a typed key the API has no field for, such as `reasoningSummary` on Chat Completions, isn't sent. Media routes put unknown keys where their provider takes parameters: the top level, `generationConfig`, `parameters`, the query or a multipart field. A language model's `model.api.nativeKeys` lists the keys its API types.
 4. **`http: { headers, timeout, fetch, query, body, encoding, tls }`** — per-request HTTP settings. `headers` merge over the provider's, `timeout` is a limit for the whole request, `false` or `{ total, headers, chunk }`, each limit a `Duration.Input` such as `"30 seconds"` in a request from `@opencode/ai/effect` and milliseconds otherwise, and `fetch` (requests only) sends the call through your own `fetch`. `headers` defaults to 5 minutes (`300_000` ms), `chunk` defaults to 15 minutes (`900_000` ms), and `total` is unbounded by default. Pass `false` (or `Duration.infinity` in Effect) to disable a phase or the whole-request timeout; zero, negative, and non-finite values are rejected with `InvalidRequest` (matching `HttpTimeout`). `query` and `body` are last-resort serializable overlays merged into the final HTTP request. Use `body` for raw edits to the body, such as a value `native` wouldn't put where the provider expects it, or a field the API builds that you need to replace. Models and routes take the same `http` under their options, without `fetch` and with time limits in milliseconds, since both entry points share them.
