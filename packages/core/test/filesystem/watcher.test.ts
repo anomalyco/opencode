@@ -1238,6 +1238,62 @@ describeNative("LocationWatcher", () => {
     ),
   )
 
+  const itDarwin = process.platform === "darwin" ? it.live : it.live.skip
+  // When macOS drops events, fs.watch reports a "change" named after the watched directory. Replacing the directory
+  // with a file reports the same event without the load.
+  itDarwin("publishes every watched name when macOS reports the directory itself", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        const fs = yield* FSUtil.Service
+        const watcher = yield* Watcher.Service
+        const root = path.join(directory, "root")
+        const link = path.join(directory, "link")
+        yield* fs.ensureDir(root)
+        yield* fs.symlink(root, link)
+        const updates = yield* watcher.subscribe({ path: link, type: "entries", names: ["a.json", "b.json"] })
+        const update = yield* updates.pipe(
+          Stream.take(2),
+          Stream.runCollect,
+          Effect.forkScoped({ startImmediately: true }),
+        )
+        const replaces = yield* Effect.suspend(() => fs.remove(root, { recursive: true, force: true })).pipe(
+          Effect.andThen(fs.writeFileString(root, "")),
+          Effect.repeat(Schedule.spaced("10 millis")),
+          Effect.forkScoped,
+        )
+        const events = yield* Fiber.join(update).pipe(Effect.ensuring(Fiber.interrupt(replaces)))
+
+        expect(events.map((event) => event.path)).toEqual([path.join(link, "a.json"), path.join(link, "b.json")])
+      }).pipe(Effect.provide(AppNodeBuilder.build(Watcher.node))),
+    ),
+  )
+
+  it.live("ignores a new entry named like the watched directory", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        const fs = yield* FSUtil.Service
+        const watcher = yield* Watcher.Service
+        const root = path.join(directory, "root")
+        yield* fs.ensureDir(root)
+        const updates = yield* watcher.subscribe({ path: root, type: "entries", names: ["a.json", "b.json"] })
+        const update = yield* updates.pipe(
+          Stream.take(1),
+          Stream.runHead,
+          Effect.forkScoped({ startImmediately: true }),
+        )
+        const writes = yield* Effect.suspend(() => fs.writeFileString(path.join(root, "root"), "")).pipe(
+          Effect.andThen(Effect.sleep("100 millis")),
+          Effect.andThen(fs.writeFileString(path.join(root, "b.json"), "")),
+          Effect.repeat(Schedule.spaced("10 millis")),
+          Effect.forkScoped,
+        )
+        const event = yield* Fiber.join(update).pipe(Effect.ensuring(Fiber.interrupt(writes)))
+
+        expect(event.valueOrUndefined?.path).toBe(path.join(root, "b.json"))
+      }).pipe(Effect.provide(AppNodeBuilder.build(Watcher.node))),
+    ),
+  )
+
   it.live("publishes .git/HEAD events", () =>
     withTmp(
       (directory) =>

@@ -470,13 +470,17 @@ export const nativeLayer = Layer.effect(
           const directory = input.type === "file" ? path.dirname(input.target) : input.target
           const names = new Set(input.type === "file" ? [path.basename(input.target)] : input.names)
           return Effect.try({
-            try: () =>
-              watch(directory, { recursive: false }, (_event, file) => {
-                if (file && !names.has(file)) return
-                for (const name of file ? [file] : names) {
+            try: () => {
+              // When macOS drops events, it reports a change to the watched directory instead of the files in it.
+              const self = process.platform === "darwin" ? path.basename(realpathSync(directory)) : undefined
+              return watch(directory, { recursive: false }, (event, file) => {
+                const unknown = !file || (event === "change" && file === self)
+                if (!unknown && !names.has(file)) return
+                for (const name of unknown ? names : [file]) {
                   input.publish({ path: path.join(directory, name), type: "update" })
                 }
-              }),
+              })
+            },
             catch: (error) => error,
           }).pipe(
             Effect.map((subscription): Subscription => {
