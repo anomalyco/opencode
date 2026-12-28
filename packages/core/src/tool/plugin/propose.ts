@@ -47,7 +47,7 @@ export const Plugin = {
           metadata: {
             kind: "propose",
             tool: { messageID: context.messageID, id: parent ?? context.id },
-            ...(message === "" ? {} : { message }),
+            ...(message === "" ? {} : { message, plainFallback: true }),
             ...(saved.input.allow?.length ? { allow: saved.input.allow } : {}),
           },
           fields: saved.fields,

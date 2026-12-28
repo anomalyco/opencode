@@ -237,6 +237,24 @@ export function FormView(props: {
   const stopTargets = new Map<string, BoxRenderable>()
 
   const message = createMemo(() => {
+    if (card() && props.metadata?.["kind"] === "propose") {
+      const allow = props.metadata?.["allow"]
+      if (Array.isArray(allow) && allow.length > 0) {
+        const lines = allow.flatMap((rule) => {
+          if (!rule || typeof rule !== "object" || !("action" in rule) || typeof rule.action !== "string") return []
+          const resources =
+            "resources" in rule &&
+            Array.isArray(rule.resources) &&
+            rule.resources.every((item: unknown) => typeof item === "string")
+              ? rule.resources
+              : ["*"]
+          return [`- ${rule.action}: ${resources.join(", ")}`]
+        })
+        if (lines.length > 0) return ["Approving allows for this script:", ...lines].join("\n")
+      }
+      // `plainFallback` repeats read-only values and tables for clients that can't render them natively.
+      if (props.metadata?.["plainFallback"] === true) return undefined
+    }
     const value = props.metadata?.["message"]
     return typeof value === "string" ? value : undefined
   })
