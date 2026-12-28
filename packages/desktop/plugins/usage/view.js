@@ -248,18 +248,18 @@ function budgetRow(I18n, dir, r, workspace) {
         detail = I18n.T("usage.budget.of", { limit: money(I18n, r.limit, true) });
     }
     return ui.col(ITEM, [
-        ui.row({ w: "full", align: "start" }, [
-            ui.col({ grow: 1, shrink: true, minW: 0, gap: 2 }, [
-                line(dir, budgetLabelText(I18n, r.label), LINE_MED, "text-chrome"),
-                ui.text(scopeText(I18n, r, workspace), {
-                    ...LINE,
-                    color: "text-muted",
-                    dir,
-                    wrap: true,
-                    w: "full",
-                }),
+        ui.col({ w: "full", gap: 2 }, [
+            ui.row({ w: "full", align: "center", gap: 12 }, [
+                line(dir, budgetLabelText(I18n, r.label), LINE_MED, "text-chrome", { grow: 1 }),
+                spend(dir, status, detail, r.reached),
             ]),
-            spend(dir, status, detail, r.reached),
+            ui.text(scopeText(I18n, r, workspace), {
+                ...LINE,
+                color: "text-muted",
+                dir,
+                wrap: true,
+                w: "full",
+            }),
         ]),
         track(r.fill, r.reached),
     ]);

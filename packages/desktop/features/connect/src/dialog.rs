@@ -50,17 +50,10 @@ pub enum ClaudePhase {
     TimedOut { check: u32 },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CopyFeedback {
-    LinkCopied,
-    LinkFailed,
-    CodeCopied,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
     Accounts { action: AccountAction, connect: Conn },
-    Connect { back: ReturnTo, copied: Option<(String, CopyFeedback)>, connect: Conn },
+    Connect { back: ReturnTo, copied: Option<(String, bool)>, connect: Conn },
     Claude { back: ReturnTo, phase: ClaudePhase, connect: Conn },
     /// A Console workspace with no models yet; `pending` when its providers hadn't loaded.
     NoModels { back: ReturnTo, pending: bool, connect: Conn },
@@ -150,7 +143,7 @@ pub enum Event {
     ClaudeStatus { problem: bool, models: bool },
     ClaudeTimedOut { session: u32, check: u32 },
     ClaudeConfirmed { session: u32, check: u32, problem: bool, has_models: bool },
-    Copied { session: u32, attempt_id: String, feedback: CopyFeedback },
+    LinkCopied { session: u32, attempt_id: String, copied: bool },
     ModelConfirmed(String),
     Navigate(BackTarget),
     Disposed,
@@ -270,10 +263,10 @@ pub fn transition(d: &Dialog, event: Event) -> Transition {
             Step::Claude { back, phase, connect } => claude(d, p, *back, phase, connect, e),
             Step::Models => models(d, p, e),
             Step::Connect { back, connect, .. } => match e {
-                Event::Copied { session, attempt_id, feedback }
+                Event::LinkCopied { session, attempt_id, copied }
                     if session == d.session && conn::authorization(connect).is_some_and(|a| a.attempt == attempt_id) =>
                 {
-                    let step = Step::Connect { back: *back, copied: Some((attempt_id, feedback)), connect: connect.clone() };
+                    let step = Step::Connect { back: *back, copied: Some((attempt_id, copied)), connect: connect.clone() };
                     (with_step(d, p, step), vec![])
                 }
                 _ => same(vec![]),

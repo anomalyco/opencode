@@ -57,7 +57,6 @@ fn popular_rank(id: &str) -> usize {
 /// group, what Claude Agent signs in with (`providerNote`, `opencode#70138`).
 fn provider_note(id: &str) -> Option<&'static str> {
     match id {
-        "opencode" => Some(opencode_i18n::t!("dialog.provider.opencode.note")),
         "opencode-go" => Some(opencode_i18n::t!("dialog.provider.opencodeGo.tagline")),
         "claude-agent" => Some(opencode_i18n::t!("dialog.provider.claudeAgent.note")),
         _ => None,
@@ -514,13 +513,8 @@ fn build_provider_row_shell(p: &Pal, r: &Row, active: bool) -> El {
     }
     if let Some(account) = &r.account {
         e = e.child(ui::badge(p, account.clone()).shrink().min_w(0.0));
-    } else {
-        if r.id == "opencode" {
-            e = e.child(ui::badge(p, opencode_i18n::t!("dialog.provider.tag.recommended")));
-        }
-        if let Some(note) = provider_note(&r.id) {
-            e = e.child(text(note).key("provider-note").font(BODY).color(p.muted).shrink().min_w(0.0).truncate());
-        }
+    } else if let Some(note) = provider_note(&r.id) {
+        e = e.child(text(note).key("provider-note").font(BODY).color(p.muted).shrink().min_w(0.0).truncate());
     }
     if r.needs_sign_in {
         e = e

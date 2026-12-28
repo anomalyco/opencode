@@ -2960,7 +2960,7 @@
   "usage.retry": "Try again",
   "usage.section.console": "OpenCode Console",
   "usage.section.go": "OpenCode Go",
-  "usage.signedOut.body": "Connect OpenCode Console to see your workspace's budgets and Go usage.",
+  "usage.signedOut.body": "Sign in to see your workspace's budgets and Go usage.",
   "usage.signedOut.title": "Not signed in to OpenCode Console",
   "usage.time": "{{date}} at {{time}} ({{zone}})",
   "usage.title": "Usage",

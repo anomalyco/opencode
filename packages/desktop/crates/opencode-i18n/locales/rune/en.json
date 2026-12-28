@@ -237,8 +237,6 @@
   "rune.composer.shell.noQueue.description": "Press Enter to run it now.",
   "rune.composer.starting": "Starting a session…",
   "rune.composer.uploading": "Uploading…",
-  "rune.connect.console.codeCopied": "Code copied",
-  "rune.connect.console.copyCode": "Copy code",
   "rune.connect.form.placeholder": "Type your answer",
   "rune.connect.unpaid.opencode.connectedNote": "Subscribe to OpenCode Go or add balance in Console to unlock more models.",
   "rune.crash.fatal": "OpenCode crashed unexpectedly.",

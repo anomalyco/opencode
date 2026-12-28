@@ -435,7 +435,7 @@ fn dialog_inner(s: &dyn ConnectHost, p: &Pal, win: [f32; 2], hooks: &DialogHooks
         if let Some(tagline) = note {
             label_col = label_col.child(text(tagline).font(BODY).color(p.muted).wrap());
         }
-        let mut card = (hooks.provider_card)(
+        let card = (hooks.provider_card)(
             row()
                 .key(format!("unpaid-provider-{id}"))
                 .role("button")
@@ -455,15 +455,6 @@ fn dialog_inner(s: &dyn ConnectHost, p: &Pal, win: [f32; 2], hooks: &DialogHooks
         )
         .child(el().mt(2.0).child(ui::provider_mark(&id, p.icon)))
         .child(label_col);
-        if open_console {
-            card = card.center_y().child(
-                row()
-                    .gap(4.0)
-                    .center_y()
-                    .child(text(t!("provider.connect.console.key.console")).font(BODY_MED).color(p.muted))
-                    .child(icon(&ic::ARROW_UP_RIGHT, 14.0).color(p.icon_muted)),
-            );
-        }
         let card = if models.is_empty() && idx == 0 {
             card.autofocus()
         } else {
