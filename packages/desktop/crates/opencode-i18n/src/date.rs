@@ -3,7 +3,22 @@
 //! digits, hour cycle and calendar (Thai's Buddhist years, Persian's solar months), from the CLDR
 //! patterns `sync.ts` writes to `locales/intl`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::{I18N, Key, PluralKey, key, plural_key, t};
+
+static USE_24_HOUR: AtomicBool = AtomicBool::new(false);
+
+/// Overrides 12-hour locale patterns with 24-hour `HH:mm` (omitting the day period) when `enabled`
+/// is true, matching the operating system's 24-hour clock preference.
+pub fn set_24_hour(enabled: bool) {
+    USE_24_HOUR.store(enabled, Ordering::Relaxed);
+}
+
+/// Whether 12-hour locale patterns are currently overridden to 24-hour time.
+pub fn uses_24_hour() -> bool {
+    USE_24_HOUR.load(Ordering::Relaxed)
+}
 
 /// A wall-clock moment in its own time zone, as the platform reports local time.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -86,6 +101,7 @@ pub fn format_in(locale: usize, style: Style, at: Moment) -> String {
     let (year, month, day) = calendar_date(locale, at);
     let digit_table = locale_digits(locale);
     let table = digit_table.as_ref();
+    let use_24h = uses_24_hour();
     let mut rest = text(pattern);
     let mut out = String::with_capacity(rest.len());
     while let Some(open) = rest.find("{{") {
@@ -96,6 +112,13 @@ pub fn format_in(locale: usize, style: Style, at: Moment) -> String {
         let twelve = match at.hour % 12 { 0 => 12, h => h };
         match token {
             "month" => out.push_str(months.map_or("", |k| nth(text(k), month))),
+            "dayPeriod" if use_24h => {
+                if let Some(after) = rest.strip_prefix(' ') {
+                    rest = after;
+                } else if rest.is_empty() && out.ends_with(' ') {
+                    out.pop();
+                }
+            }
             "dayPeriod" => out.push_str(periods.map_or("", |k| nth(text(k), at.hour + 1))),
             "zone" => out.push_str(&zone_in(locale, at.offset, table)),
             "y" => push_i32(&mut out, year, table),
@@ -103,6 +126,7 @@ pub fn format_in(locale: usize, style: Style, at: Moment) -> String {
             "dd" => push_u32(&mut out, day, 2, table),
             "m" => push_u32(&mut out, at.minute, 1, table),
             "mm" => push_u32(&mut out, at.minute, 2, table),
+            "h" | "hh" | "K" | "KK" if use_24h => push_u32(&mut out, at.hour, 2, table),
             "h" => push_u32(&mut out, twelve, 1, table),
             "hh" => push_u32(&mut out, twelve, 2, table),
             "K" => push_u32(&mut out, at.hour % 12, 1, table),

@@ -52,6 +52,7 @@ const grandchildID = Session.ID.make("ses_push_grandchild")
 const messageID = SessionMessage.ID.create()
 
 const idleID = Session.ID.make("ses_push_idle")
+const archivedID = Session.ID.make("ses_push_archived")
 const running = Location.Ref.make({ directory: AbsolutePath.make("/tmp/push") })
 const idle = Location.Ref.make({ directory: AbsolutePath.make("/tmp/push-idle") })
 
@@ -72,6 +73,13 @@ const sessions = new Map([
   [childID, session(childID, "Look for the cause", parentID, idle)],
   [grandchildID, session(grandchildID, "Read the logs", childID)],
   [idleID, session(idleID, "Tidy the docs", undefined, idle)],
+  [
+    archivedID,
+    Session.Info.make({
+      ...session(archivedID, "Scripted run"),
+      time: { created: DateTime.makeUnsafe(0), updated: DateTime.makeUnsafe(0), archived: DateTime.makeUnsafe(0) },
+    }),
+  ],
 ])
 
 const nodes = LayerNode.group([
@@ -236,6 +244,25 @@ describe("PushWatcher", () => {
           },
         },
       ])
+    }),
+  )
+
+  it.live("does not notify when an archived session finishes a turn", () =>
+    Effect.gen(function* () {
+      const bus = yield* Bus.Service
+      const key = yield* phone()
+
+      yield* step(archivedID)
+      yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID: archivedID })
+      yield* bus.publish(SessionEvent.Execution.Failed, {
+        sessionID: archivedID,
+        error: { type: "provider.rate-limit", message: "x", status: 429, retryAfterMs: 30_000 },
+      })
+      yield* step(parentID)
+      yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID: parentID })
+      yield* waitUntil(Effect.sync(() => boxes.length === 1))
+
+      expect(boxes.map((box) => open(key, box).sessionID)).toEqual([parentID])
     }),
   )
 

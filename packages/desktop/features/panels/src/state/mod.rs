@@ -29,7 +29,7 @@ pub use actions::{
     press_side_toggle, promote_preview_tab, reopen_closed_side_tab, routed_unlisted, select_side_tab, show_pane_tab, show_side_tab,
     sync_empty_side, toggle_bottom_region, toggle_side_region,
 };
-pub(crate) use actions::shut_side_region_left_empty;
+pub(crate) use actions::{promote_empty_split_panes, shut_side_region_left_empty};
 pub use resolve::{peek_resolved_side_region, resolve_side_region};
 
 /// `PANE_HEIGHT_MIN` (`side-region.tsx`): each pane of a split side region keeps this much.
@@ -272,6 +272,10 @@ pub struct SideState {
     /// Side/bottom region keyboard focus and composer-shortcut quiet state machine.
     pub focus: SideFocus,
     pub active_pane_focus: SessionPane,
+    /// `(session_id, focus_key)` captured when opening the side region to restore on close.
+    pub(crate) side_return_focus: Option<(String, String)>,
+    /// `(session_id, focus_key)` captured when opening the bottom dock to restore on close.
+    pub(crate) bottom_return_focus: Option<(String, String)>,
     /// A tab is opening for someone other than the user ([`keeping_keyboard`]), carrying the
     /// saved keyboard focus snapshot until completion.
     pub background_open: BackgroundOpen,
@@ -457,6 +461,8 @@ impl Default for SideState {
             pane_drag: Default::default(),
             focus: SideFocus::default(),
             active_pane_focus: SessionPane::Side,
+            side_return_focus: None,
+            bottom_return_focus: None,
             background_open: BackgroundOpen::Idle,
             close_guard: CloseTabGuard::Disarmed,
             closing: Default::default(),

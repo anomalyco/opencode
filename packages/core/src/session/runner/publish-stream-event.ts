@@ -19,7 +19,7 @@ import type { Tool } from "../../tool.js"
 import { LiveText } from "./live-text.js"
 import { LiveToolMetadata } from "./live-tool-metadata.js"
 import { HOSTED_JSON_RESULT_KEY } from "./to-llm-message.js"
-import { stringify } from "../../tool/runtime.js"
+import { jsonMetadata, stringify } from "../../tool/runtime.js"
 
 type Input = {
   readonly sessionID: SessionSchema.ID
@@ -403,10 +403,12 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       assistantMessageID,
       id,
       error:
-        tool.name === "subagent" && error.type === "aborted" && typeof tool.progress?.sessionID === "string"
+        tool.name === "subagent" &&
+        (error.type === "aborted" || error.type === "tool.interrupted") &&
+        typeof tool.progress?.sessionID === "string"
           ? { ...error, message: `${error.message} (sessionID: ${tool.progress.sessionID})` }
           : error,
-      ...failureSnapshot(tool, metadata),
+      ...failureSnapshot(tool, metadata === undefined ? undefined : jsonMetadata(metadata)),
       executed: tool.providerExecuted,
     })
     return true
@@ -602,13 +604,16 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
   const progress = Effect.fnUntraced(function* (id: string, update: Tool.Metadata) {
     const tool = tools.get(id)
     if (!tool?.called || tool.settled) return yield* Effect.die(new Error(`Tool progress outside running call: ${id}`))
-    tool.progress = update
-    LiveToolMetadata.set(assistantMessageID, id, update)
+    // Progress is display-only, so an update that is not JSON is skipped rather than failing the call.
+    const metadata = jsonMetadata(update)
+    if (metadata === undefined) return
+    tool.progress = metadata
+    LiveToolMetadata.set(assistantMessageID, id, metadata)
     yield* bus.publish(SessionEvent.Tool.Progress, {
       sessionID: input.sessionID,
       assistantMessageID,
       id,
-      metadata: update,
+      metadata,
     })
   })
 

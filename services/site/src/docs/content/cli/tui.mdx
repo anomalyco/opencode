@@ -68,11 +68,13 @@ Some stable releases include release highlights. After you update to one, OpenCo
 
 ## Side questions
 
-Run `/btw <question>` to ask a quick question about the conversation so far. The answer uses the session's context and current model but is not added to the conversation, so it does not affect later prompts. A `/btw` indicator shows in the prompt footer while it runs, and the answer opens in a dialog; press **C** to copy it.
+Run `/btw <question>` (or `/side <question>`) to ask a quick question about the conversation so far. The answer uses the session's context and current model but is not added to the conversation, so it does not affect later prompts. A `/btw` indicator shows in the prompt footer while it runs, and the answer opens in a dialog; press **C** to copy it.
 
 ```text
 /btw why did the test in step 2 fail?
 ```
+
+With the experimental `side_threads` flag, `/btw <question>` opens a side thread instead: a copy of the session's current context in a side panel (or full screen on narrow terminals) that closes with **Esc** when idle. You can ask follow-ups there, and it can read files, search and browse, with edit tools blocked (shell follows the session's rules). When you ask it to pass something on, it hands a message to the main session once you approve it. Run `/btw` on its own to reopen earlier side threads or delete them with **Ctrl+D**.
 
 ## Models
 

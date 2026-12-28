@@ -306,7 +306,7 @@ fn estimated_body_bytes(prompt: &Prompt) -> usize {
 }
 
 fn write_field<T: Serialize + ?Sized>(out: &mut Vec<u8>, prefix: &[u8], value: &T) -> serde_json::Result<()> {
-    out.extend_from_slice(prefix); serde_json::to_writer(out, value)
+    out.extend_from_slice(prefix); crate::json::to_writer_dyn(out, value)
 }
 
 fn write_seq<T>(out: &mut Vec<u8>, prefix: &[u8], items: &[T], write: fn(&T, &mut Vec<u8>) -> serde_json::Result<()>) -> serde_json::Result<()> {
@@ -320,7 +320,7 @@ fn write_json_str_contents(value: &str, out: &mut Vec<u8>) -> serde_json::Result
     // Matches `serde_json`'s `CompactFormatter` escape table (only `< 0x20`, `"`, and `\`).
     if value.bytes().all(|b| b >= 0x20 && b != b'"' && b != b'\\') { out.extend_from_slice(value.as_bytes()); return Ok(()); }
     let start = out.len();
-    serde_json::to_writer(&mut *out, value)?;
+    crate::json::to_writer_dyn(&mut *out, value)?;
     if out.len() >= start + 2 { out.pop(); out.copy_within(start + 1.., start); out.pop(); }
     Ok(())
 }
@@ -329,14 +329,14 @@ fn write_file_input(file: &FileInput, out: &mut Vec<u8>) -> serde_json::Result<(
     // Destructure exhaustively so adding a field to `FileInput` updates this serializer.
     let FileInput { uri, name, mime, mention, inline } = file;
     let Some(Inline { mime: inline_mime, bytes }) = inline else {
-        return serde_json::to_writer(out, &FileRef { uri, name, mime: mime.as_deref(), mention: mention.as_ref() });
+        return crate::json::to_writer_dyn(out, &FileRef { uri, name, mime: mime.as_deref(), mention: mention.as_ref() });
     };
     out.extend_from_slice(b"{\"uri\":\"data:");
     write_json_str_contents(inline_mime, out)?;
     out.extend_from_slice(b";base64,");
     crate::client::base64_into(bytes, out);
-    write_field(out, b"\",\"name\":", name)?;
-    if let Some(mime) = mime { write_field(out, b",\"mime\":", mime)?; }
+    write_field(out, b"\",\"name\":", name.as_str())?;
+    if let Some(mime) = mime { write_field(out, b",\"mime\":", mime.as_str())?; }
     if let Some(mention) = mention { write_field(out, b",\"mention\":", mention)?; }
     out.push(b'}');
     Ok(())
@@ -347,14 +347,14 @@ fn write_comment(comment: &crate::quote::PromptComment, out: &mut Vec<u8>) -> se
     match comment {
         PromptComment::Quote(q) => {
             let Quote { text, comment: _, source } = q;
-            serde_json::to_writer(out, &QuoteRef { kind: "quote", text, comment: q.comment(), source: source.as_ref() })
+            crate::json::to_writer_dyn(out, &QuoteRef { kind: "quote", text, comment: q.comment(), source: source.as_ref() })
         }
         PromptComment::File(FileComment { path, lines, side, end_side, comment, preview, origin, id: _ }) => {
             let selection = lines.map(|(start_line, end_line)| SelectionRef { start_line, end_line, start_char: 0, end_char: 0, side: *side, end_side: *end_side });
-            serde_json::to_writer(out, &FileCommentRef { path, selection, comment: comment.trim(), preview: preview.as_deref(), origin: *origin })
+            crate::json::to_writer_dyn(out, &FileCommentRef { path, selection, comment: comment.trim(), preview: preview.as_deref(), origin: *origin })
         }
         PromptComment::Note(NoteComment { origin, label, title, subtitle, icon, subject, comment, href, live_subject: _, live_href: _ }) =>
-            serde_json::to_writer(out, &NoteCommentRef { kind: "note", origin, label, subject, comment: comment.trim(), title: title.as_deref(), subtitle: subtitle.as_deref(), icon: icon.as_deref(), href: href.as_deref() }),
+            crate::json::to_writer_dyn(out, &NoteCommentRef { kind: "note", origin, label, subject, comment: comment.trim(), title: title.as_deref(), subtitle: subtitle.as_deref(), icon: icon.as_deref(), href: href.as_deref() }),
     }
 }
 
@@ -365,12 +365,12 @@ fn write_prompt_body(prompt: &Prompt, out: &mut Vec<u8>) -> serde_json::Result<(
     write_field(out, b"{\"text\":", text)?;
     if !files.is_empty() { write_seq(out, b",\"files\":[", files, write_file_input)?; }
     if !agents.is_empty() {
-        write_seq(out, b",\"agents\":[", agents, |a: &AgentInput, out: &mut Vec<u8>| { let AgentInput { name, mention } = a; serde_json::to_writer(out, &AgentRef { name, mention: mention.as_ref() }) })?;
+        write_seq(out, b",\"agents\":[", agents, |a: &AgentInput, out: &mut Vec<u8>| { let AgentInput { name, mention } = a; crate::json::to_writer_dyn(out, &AgentRef { name, mention: mention.as_ref() }) })?;
     }
     if !skills.is_empty() {
-        write_seq(out, b",\"skills\":[", skills, |s: &SkillInput, out: &mut Vec<u8>| { let SkillInput { id, name, mention } = s; serde_json::to_writer(out, &SkillRef { id, name, mention: mention.as_ref() }) })?;
+        write_seq(out, b",\"skills\":[", skills, |s: &SkillInput, out: &mut Vec<u8>| { let SkillInput { id, name, mention } = s; crate::json::to_writer_dyn(out, &SkillRef { id, name, mention: mention.as_ref() }) })?;
     }
-    if let Some(id) = id { write_field(out, b",\"id\":", id)?; }
+    if let Some(id) = id { write_field(out, b",\"id\":", id.as_str())?; }
     let display = display_text.as_deref().filter(|&d| d != text);
     let has_text_meta = display.is_some() || !attachments.is_empty() || !comments.is_empty();
     let model_wire = model.as_ref().map(|m| {
@@ -387,7 +387,7 @@ fn write_prompt_body(prompt: &Prompt, out: &mut Vec<u8>) -> serde_json::Result<(
             write_field(out, b",\"attachments\":", attachments)?;
             sep = true;
         }
-        if let Some(agent) = agent { if sep { out.push(b','); } write_field(out, b"\"agent\":", agent)?; sep = true; }
+        if let Some(agent) = agent { if sep { out.push(b','); } write_field(out, b"\"agent\":", agent.as_str())?; sep = true; }
         if let Some(m) = model_wire { if sep { out.push(b','); } write_field(out, b"\"model\":", &m)?; }
         out.push(b'}');
     }

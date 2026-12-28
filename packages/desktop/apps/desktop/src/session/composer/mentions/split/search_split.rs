@@ -1,6 +1,7 @@
 //! Dedicated lazy WebAssembly code-splitting boundary (`#[rune::split("mentions_search")]`) for
-//! live mention search, the deduplicated session index, `fuzzysort`/`query`, streaming catalog
-//! decoders, `/cd` directory completion, and `search_unicode` (`request_unicode_ops`).
+//! all `@` mention row indexing (including bare-`@` empty-query rows), live mention search, the
+//! deduplicated session index, `fuzzysort`/`query`, streaming catalog decoders, `/cd` directory
+//! completion, and `search_unicode` (`request_unicode_ops`).
 //!
 //! Compiled strictly under `all(target_arch = "wasm32", rune_wasm_split)`. Native desktop and
 //! unsplit `-Dev` web builds bind `opencode_feature_mentions` directly inside `super::build_module`
@@ -15,7 +16,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use opencode_feature_mentions::{Item, Kind, MentionsHost, directory};
+use opencode_feature_mentions::{Item, MentionsHost, directory};
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use rune::lazy::{LazyError, LazyView};
@@ -53,23 +54,12 @@ pub(super) fn directory_open(s: &App, tracked: bool) -> bool {
     open && composer_visible(s, tracked)
 }
 
-pub(super) fn context_query_non_empty(s: &App, tracked: bool) -> bool {
-    if tracked {
-        s.kernel.slots.get(&SUGGEST).state.context().is_some_and(|l| !l.query.is_empty())
-    } else {
-        s.kernel.slots.try_untracked(&SUGGEST).and_then(|sg| sg.state.context()).is_some_and(|l| !l.query.is_empty())
-    }
+pub(super) fn context_open_tracked(s: &App) -> bool {
+    s.kernel.slots.get(&SUGGEST).state.context().is_some()
 }
 
 pub(super) fn context_needs_search(s: &App) -> bool {
-    let _paused = Paused::new();
-    let Some(list) = s.kernel.slots.try_untracked(&SUGGEST).and_then(|sg| sg.state.context()) else { return false };
-    if !list.query.is_empty() { return true; }
-    if !matches!(&*s.source, Source::Live { .. }) { return false; }
-    let Some(m) = s.kernel.slots.try_untracked(&super::super::MENTIONS) else { return true };
-    let server = crate::servers::runtime::active(s);
-    let dir = super::super::composer_dir(s).unwrap_or("");
-    opencode_feature_mentions::search::needs_empty_discovery(m, server, dir, crate::servers::runtime::same_peer_key)
+    s.kernel.slots.try_untracked(&SUGGEST).is_some_and(|sg| sg.state.context().is_some())
 }
 
 pub(super) fn capture_origin(s: &mut App) -> ActionOrigin {
@@ -177,43 +167,6 @@ mod loader {
         crate::workspace::search::unicode_split::request_unicode_ops();
         build_module()
     }
-}
-
-/// Inserts a picked bare-`@` mention before `mentions_search` loads. Referenced solely from
-/// `super::build_module` so it stays in `mentions.wasm` without pulling in `mention_items_shared`.
-pub(super) fn pick_empty(s: &mut App, key: &str) {
-    let item = opencode_feature_mentions::index::empty_items_shared(s)
-        .iter()
-        .find(|i| i.key == key)
-        .cloned();
-    let item = match item {
-        Some(found) => found,
-        None => match opencode_feature_mentions::shown_mention(s, key) {
-            Some(found) => found,
-            None => return,
-        },
-    };
-    let composer = <App as MentionsHost>::composer_mut(s);
-    let caret = composer.focus.min(composer.text.len());
-    let pills: Vec<_> = composer.pills().map(|(r, _)| r).collect();
-    let at = composer.text[..caret]
-        .rmatch_indices('@')
-        .map(|(i, _)| i)
-        .find(|i| !pills.iter().any(|r| r.start <= *i && *i < r.end))
-        .unwrap_or(caret);
-    if item.kind == Kind::Attachment
-        && let Some(att_id) = item.key.strip_prefix("attachment:")
-    {
-        opencode_feature_mentions::insert_attachment_mention(composer, att_id, &item.label, Some(at..caret));
-    } else if item.key.starts_with("plugin:") {
-        composer.set_selection(at, caret);
-        composer.insert(&item.content);
-        composer.insert(" ");
-    } else {
-        composer.replace_with_pill(at..caret, item.key.clone(), &item.content);
-        composer.insert(" ");
-    }
-    <App as MentionsHost>::on_mention_inserted(s, &item);
 }
 
 /// Per-window loader slot and deferred search state stored inside [`MENTIONS_SPLIT`].
@@ -764,7 +717,7 @@ pub(super) fn render_pending_overlay(s: &App, cx: &Cx<App>) -> Vec<El> {
     let ctx_valid = split.search.active_context().is_some_and(|ctx| ctx.origin_valid(s, true));
     let dir_valid = split.search.active_directory().is_some_and(|o| o.is_valid(s, true));
     if (has_ctx && !ctx_valid) || (has_dir && !dir_valid) || split.search.slot.value().is_some() { schedule_poll_now(s); }
-    if ctx_valid && context_query_non_empty(s, true) { return render_slot_overlay(s, cx, &split.search.slot, OverlayKind::Mentions, true, retry_pending); }
+    if ctx_valid { return render_slot_overlay(s, cx, &split.search.slot, OverlayKind::Mentions, true, retry_pending); }
     if dir_valid { return render_slot_overlay(s, cx, &split.search.slot, OverlayKind::Directory, true, retry_pending); }
     Vec::new()
 }

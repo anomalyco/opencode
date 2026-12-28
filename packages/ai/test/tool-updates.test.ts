@@ -491,6 +491,22 @@ describe("Anthropic Messages tool updates", () => {
       expect(prepared.body.tools?.map((entry) => entry.name)).toEqual(["read", "write"])
       expect(prepared.body.messages.at(-1)).toEqual({ role: "system", content: [definition(jira)] })
       expect(prepared.body.messages.filter((message) => message.role === "system")).toHaveLength(1)
+
+      const afterEmpty = yield* compileRequest(
+        ai.request({
+          model: opus5,
+          tools: [read],
+          messages: [
+            Message.user("hi"),
+            Message.assistant("hello"),
+            Message.user("   "),
+            Message.tools({ add: [write] }),
+          ],
+          cache: "none",
+        }),
+      )
+      expect(afterEmpty.body.tools?.map((entry) => entry.name)).toEqual(["read", "write"])
+      expect(afterEmpty.body.messages.some((message) => message.role === "system")).toBe(false)
     }),
   )
 

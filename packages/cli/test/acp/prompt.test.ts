@@ -80,7 +80,7 @@ describe("acp prompt turns over the wire", () => {
         submitted.id,
         reasoningDelta(sessionID, "msg_assistant", "think-1"),
         reasoningDelta(sessionID, "msg_assistant", " continued"),
-        textDelta(sessionID, "msg_assistant", "hello", 1),
+        textDelta(sessionID, "msg_assistant", "hello"),
         reasoningDelta(sessionID, "msg_assistant", "think-2", 1),
         toolStarted(sessionID, "call_ok", "shell"),
         toolCalled(sessionID, "call_ok", { command: "printf done", workdir: "sub" }),
@@ -275,6 +275,21 @@ describe("acp prompt turns over the wire", () => {
         { name: "compact", description: "Compact the session" },
       ],
     })
+  })
+
+  test("keeps a slash command's multiline arguments verbatim (#69010)", async () => {
+    await using acp = await startWire()
+    acp.server.catalog.commands = [reviewCommand]
+    await acp.initialize()
+    const session = await acp.newSession()
+
+    await acp.prompt(session.sessionId, '/review def greet():\n    return "hello  world"')
+    await acp.prompt(session.sessionId, "/review\n  indented first line")
+
+    expect(acp.server.submissions).toEqual([
+      expect.objectContaining({ kind: "command", name: "review", text: 'def greet():\n    return "hello  world"' }),
+      expect.objectContaining({ kind: "command", name: "review", text: "  indented first line" }),
+    ])
   })
 
   test("reports a slash command's own failure message (#65715)", async () => {

@@ -123,7 +123,7 @@ The `providers` object is keyed by the provider ID used in model references, suc
 | --- | --- |
 | `name` | Display name. |
 | `env` | Ordered environment variable names that can provide the credential. |
-| `package` | Runtime provider package. |
+| `package` | Runtime provider package. Custom providers without one (and no `canonical`) use `@opencode/ai/providers/openai-compatible`. |
 | `canonical` | Built-in provider ID whose catalog defaults this provider inherits. |
 | `compatibility` | API quirks shared by every model of this provider. See [Compatibility](/models#compatibility). |
 | `settings` | Typed OpenCode controls and JSON options passed to the runtime package. |
@@ -1027,11 +1027,10 @@ sign-in page: your identity provider when LiteLLM has SSO set up, otherwise Lite
 signing in, they pick a team and approve. OpenCode lists the models that user and team can use, and renews the
 sign-in by itself, so nobody pastes a key or signs in daily. Removing the connection signs it out on the proxy too.
 
-To use several proxies in the same session, enable `experimental.litellm_gateways`, give each proxy a provider ID, and set its `canonical` to `litellm`.
+To use several proxies in the same session, give each proxy a provider ID and set its `canonical` to `litellm`.
 
 ```jsonc title="opencode.jsonc"
 {
-  "experimental": { "litellm_gateways": true },
   "providers": {
     "staging": { "canonical": "litellm", "settings": { "baseURL": "https://staging.example.com" } },
     "production": { "canonical": "litellm", "settings": { "baseURL": "https://production.example.com" } },

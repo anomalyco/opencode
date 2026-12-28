@@ -3,7 +3,6 @@
 
 #![deny(unsafe_code)]
 
-use std::cell::Cell;
 use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 use opencode_feature_switcher::{OVERLAY_ID, SwitcherMode, SwitcherPhase};
 use opencode_i18n::t;
@@ -14,7 +13,7 @@ use rune::{Cx, El, Key, KeyEvent, Tracked, Tx, Waker};
 use session_view::dialog::DialogSize;
 use super::modal;
 use super::origin::UiOrigin;
-use super::{PROJECT_SWITCHER, SWITCHER, SWITCHER_SPLIT, SwitcherModule, Target, dismiss, open_mode, project_split, ready_module, remote_split};
+use super::{PROJECT_SWITCHER, SWITCHER, SWITCHER_SPLIT, SwitcherModule, Target, dismiss, index_split, open_mode, project_split, remote_split};
 use crate::surfaces::split::{LoadPhase, WakeGate, slot_failed_stale, toast_load_failure, wake_app};
 use crate::widgets::{self, DialogKind, Fit};
 use crate::{App, jobs::Apply, keymap::Bind};
@@ -29,8 +28,6 @@ pub(super) struct State {
     stale_modal: Option<StaleModal>,
     explicit_request: bool,
     failure_toast_shown: bool,
-    last_home_hash: Option<u64>,
-    queued_home_hash: Cell<Option<u64>>,
 }
 
 impl State {
@@ -97,6 +94,13 @@ pub(super) fn has_pending(s: &App) -> bool {
     s.kernel.slots.try_untracked(&SWITCHER_SPLIT).is_some_and(|st| st.lazy.has_pending())
 }
 
+#[inline]
+pub(super) fn pending_wants_session_search(s: &App) -> bool {
+    s.kernel.slots.try_untracked(&SWITCHER_SPLIT).is_some_and(|st| {
+        st.lazy.pending_open.as_ref().is_some_and(|p| p.kind.switcher_mode() != SwitcherMode::Commands)
+    })
+}
+
 fn schedule_poll_now(s: &App) {
     if let Some(schedule) = s.kernel.slots.try_untracked(&SWITCHER_SPLIT).and_then(|st| st.lazy.schedule_poll.clone()) {
         schedule();
@@ -139,50 +143,12 @@ pub(super) fn request_load(s: &mut App, allow_retry: bool, explicit: bool, mut t
     }
 }
 
-fn hash_query(q: &str) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325_u64;
-    for b in q.bytes() { h ^= u64::from(b); h = h.wrapping_mul(0x0100_0000_01b3); }
-    h
-}
-
 pub(super) fn home_search_loading(s: &App) -> bool {
-    let st = s.kernel.slots.get(&SWITCHER_SPLIT);
-    !st.phase.is_failed() || (matches!(st.phase, LoadPhase::Failed { stale: false }) && st.lazy.queued_home_hash.get().is_some())
+    index_split::is_loading(s)
 }
 
 pub(super) fn maybe_schedule_home_query(s: &App, q: &str) {
-    let st = s.kernel.slots.get(&SWITCHER_SPLIT);
-    let trimmed = q.trim();
-    if trimmed.is_empty() { return; }
-    let h = hash_query(trimmed);
-    let can_start = (st.phase == LoadPhase::Idle && st.slot.is_idle())
-        || (matches!(st.phase, LoadPhase::Failed { stale: false }) && st.lazy.last_home_hash != Some(h));
-    if can_start && st.lazy.queued_home_hash.get() != Some(h) {
-        st.lazy.queued_home_hash.set(Some(h));
-        s.later(Box::new(move |app, tx| ensure_home_loaded(app, h, tx)));
-    }
-}
-
-fn ensure_home_loaded(s: &mut App, query_hash: u64, tx: &mut Tx) {
-    if ready_module(s).is_some() { return; }
-    let allow_retry = {
-        let st = s.kernel.slots.get_or_default_mut_untracked(&SWITCHER_SPLIT);
-        if st.lazy.queued_home_hash.get() == Some(query_hash) { st.lazy.queued_home_hash.set(None); }
-        match st.phase {
-            LoadPhase::Failed { stale: false } if st.lazy.last_home_hash != Some(query_hash) => { st.lazy.last_home_hash = Some(query_hash); true }
-            LoadPhase::Idle => { st.lazy.last_home_hash = Some(query_hash); false }
-            _ => return,
-        }
-    };
-    request_load(s, allow_retry, false, Some(tx));
-}
-
-pub(super) fn ensure_loaded(s: &mut App, tx: &mut Tx) {
-    if ready_module(s).is_some() { return; }
-    let q_hash = { let q = Tracked::untracked(&s.search).text.trim(); (!q.is_empty()).then(|| hash_query(q)) };
-    if let Some(h) = q_hash { ensure_home_loaded(s, h, tx); return; }
-    if let Some(st) = s.kernel.slots.try_get_mut_untracked(&SWITCHER_SPLIT) { st.lazy.last_home_hash = None; }
-    request_load(s, false, false, Some(tx));
+    index_split::maybe_schedule_query(s, q);
 }
 
 pub(super) fn cancel_switcher_for_sibling(s: &mut App) -> Option<(bool, Option<String>)> {
@@ -199,6 +165,7 @@ pub(super) fn cancel_switcher_for_sibling(s: &mut App) -> Option<(bool, Option<S
     };
     s.kernel.slots.touch(&SWITCHER_SPLIT);
     AppOverlays::on_overlay_closed(s, OVERLAY_ID);
+    index_split::cancel_if_unwanted(s, None);
     valid.then_some((removed.restore_composer, removed.restore_focus))
 }
 
@@ -281,7 +248,7 @@ fn restore_after_cancel(s: &mut App, ctx: ModalOrigin, restore: bool, tx: Option
     else if !ctx.restore_composer && let Some(key) = ctx.restore_focus && let Some(tx) = tx { tx.return_focus(key, tx.focus_visible()); }
 }
 
-pub(super) fn cancel_pending(s: &mut App, restore: bool, tx: Option<&mut Tx>) {
+pub(super) fn cancel_pending(s: &mut App, restore: bool, mut tx: Option<&mut Tx>) {
     let removed = {
         let Some(st) = s.kernel.slots.try_get_mut_untracked(&SWITCHER_SPLIT) else { return };
         let Some(removed) = st.lazy.take_modal() else { return };
@@ -293,7 +260,8 @@ pub(super) fn cancel_pending(s: &mut App, restore: bool, tx: Option<&mut Tx>) {
     };
     s.kernel.slots.touch(&SWITCHER_SPLIT);
     AppOverlays::on_overlay_closed(s, OVERLAY_ID);
-    restore_after_cancel(s, *removed, restore, tx);
+    restore_after_cancel(s, *removed, restore, tx.as_deref_mut());
+    index_split::cancel_if_unwanted(s, tx);
 }
 
 pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -344,6 +312,7 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         }).is_some() {
             s.kernel.slots.touch(&SWITCHER_SPLIT);
             AppOverlays::on_overlay_closed(s, OVERLAY_ID);
+            index_split::cancel_if_unwanted(s, Some(tx));
             return true;
         }
         return false;
@@ -363,8 +332,6 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 st.lazy.explicit_request = false;
                 st.lazy.failure_toast_shown = false;
                 st.lazy.wake_gate.disarm();
-                st.lazy.last_home_hash = None;
-                st.lazy.queued_home_hash.set(None);
             }
             let pending = st.lazy.pending_open.take();
             let dropped_stale = st.lazy.stale_modal.take().is_some();
@@ -409,12 +376,16 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if step.changed { s.kernel.slots.touch(&SWITCHER_SPLIT); }
     match step.outcome {
         Outcome::Pending { dropped, loading } => {
-            if dropped { AppOverlays::on_overlay_closed(s, OVERLAY_ID); }
+            if dropped {
+                AppOverlays::on_overlay_closed(s, OVERLAY_ID);
+                index_split::cancel_if_unwanted(s, Some(tx));
+            }
             if loading { modal::sync_wake_timer(s, tx.clock()); }
             step.changed
         }
         Outcome::Failed { stale, dropped, show_toast } => {
             if dropped { AppOverlays::on_overlay_closed(s, OVERLAY_ID); }
+            if dropped || stale { index_split::cancel_if_unwanted(s, Some(tx)); }
             if show_toast { toast_load_failure(s, SURFACE_NAME, stale); }
             step.changed
         }
@@ -437,6 +408,7 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
                     replayed = true;
                 }
             }
+            index_split::cancel_if_unwanted(s, Some(tx));
             step.changed || became_ready || replayed
         }
     }

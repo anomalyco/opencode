@@ -1,4 +1,4 @@
-//! Lazy WebAssembly code-splitting boundary (`#[rune::split("composer_quote")]`) for
+//! Lazy WebAssembly code-splitting boundary (`#[rune::split("annotations_ui", symbol = "composer_quote")]`) for
 //! `opencode-feature-annotations::quote` (timeline/Markdown/terminal quote toolbar, composer
 //! comment cards, and floating quote-comment editor), decoupled from `#[rune::split("annotations")]`.
 //!
@@ -7,8 +7,8 @@
 //! `wasm32`, active timeline/Markdown selections are buffered in `QUOTE_SPLIT` so right-click
 //! Copy/Quote and `context.addSelection` stay synchronous, empty composer quote docks return
 //! `Vec::new()` in O(1) without loading the chunk, and restored or freshly attached quote cards
-//! render immediately via `session_view` while `composer_quote` warms on demand (file-only line
-//! comment cards do not trigger loading `composer_quote`).
+//! render immediately via `session_view` while `annotations_ui` warms on demand (file-only line
+//! comment cards do not trigger `QUOTE_SPLIT` to request `annotations_ui`).
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
@@ -33,7 +33,7 @@ use crate::App;
 mod loader {
     use super::{QuoteModule, build_module};
 
-    #[rune::split("composer_quote")]
+    #[rune::split("annotations_ui", symbol = "composer_quote")]
     pub(super) async fn load_composer_quote_module() -> QuoteModule { build_module() }
 }
 

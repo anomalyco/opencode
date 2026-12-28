@@ -767,12 +767,12 @@ fn read_legacy_json(r: &mut R<'_>, buf: &mut Vec<u8>, depth: usize) -> Option<()
         0 => buf.extend_from_slice(b"null"),
         1 => buf.extend_from_slice(b"false"),
         2 => buf.extend_from_slice(b"true"),
-        3 => serde_json::to_writer(&mut *buf, &r.i()?).ok()?,
+        3 => crate::json::to_writer_dyn(&mut *buf, &r.i()?).ok()?,
         4 => match serde_json::Number::from_f64(r.f()?) {
-            Some(n) => serde_json::to_writer(&mut *buf, &n).ok()?,
+            Some(n) => crate::json::to_writer_dyn(&mut *buf, &n).ok()?,
             None => buf.extend_from_slice(b"null"),
         },
-        5 => serde_json::to_writer(&mut *buf, r.str_slice()?).ok()?,
+        5 => crate::json::to_writer_dyn(&mut *buf, r.str_slice()?).ok()?,
         6 => {
             let n = r.n()?;
             buf.push(b'[');
@@ -787,7 +787,7 @@ fn read_legacy_json(r: &mut R<'_>, buf: &mut Vec<u8>, depth: usize) -> Option<()
             buf.push(b'{');
             for i in 0..n {
                 if i > 0 { buf.push(b','); }
-                serde_json::to_writer(&mut *buf, r.str_slice()?).ok()?;
+                crate::json::to_writer_dyn(&mut *buf, r.str_slice()?).ok()?;
                 buf.push(b':');
                 read_legacy_json(r, buf, depth + 1)?;
             }

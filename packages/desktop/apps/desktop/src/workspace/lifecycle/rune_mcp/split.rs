@@ -4,8 +4,8 @@
 //!
 //! On native desktop and unsplit web builds, `rune_mcp.rs` calls [`init_impl`] and its own
 //! `*_impl` functions directly with zero vtable, slot allocation, or deferral. On split `wasm32`
-//! (`all(target_arch = "wasm32", rune_wasm_split)`), `RuneMcpHost`, the host tool catalog
-//! (`app_control`), `WindowMcp`, `RuneMcpHub`, and `ClientMcp` sit behind
+//! (`all(target_arch = "wasm32", rune_wasm_split)`), `RuneMcpHost`, the host tool catalog and
+//! handlers (`app_control`), `WindowMcp`, `RuneMcpHub`, and `ClientMcp` sit behind
 //! `#[rune::split("rune_mcp")]` in [`lazy`] and load only once a live, writable (or `--client-mcp`
 //! non-default headless) server is active and at least one folder requires a `name=rune`
 //! client-MCP WebSocket.

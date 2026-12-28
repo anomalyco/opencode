@@ -20,6 +20,33 @@ pub use close::{close_side_tab, close_side_tab_for_session, reopen_closed_side_t
 pub(crate) use close::shut_side_region_left_empty;
 pub use place::{open_side_tab, open_side_tab_for_session, show_side_tab};
 
+pub(crate) fn promote_empty_split_panes(side: &mut SideState, sid: &str, is_foreground: bool) {
+    let has_split = side.sessions.get(sid).is_some_and(|st| {
+        st.tab_state
+            .tabs
+            .all
+            .iter()
+            .any(|k| session_tab_pane(&st.tab_state.tabs, k) == SessionPane::Split)
+    });
+    if has_split {
+        return;
+    }
+    for n in &mut side.adding {
+        if n.session_id == sid && n.pane == SessionPane::Split {
+            n.pane = SessionPane::Side;
+        }
+    }
+    if !is_foreground {
+        return;
+    }
+    if let Some(chosen) = side.chosen_new_tab.remove(&SessionPane::Split) {
+        side.chosen_new_tab.entry(SessionPane::Side).or_insert(chosen);
+    }
+    if side.active_pane_focus == SessionPane::Split {
+        side.active_pane_focus = SessionPane::Side;
+    }
+}
+
 /// Begins a background open (`BackgroundOpen::Active`) and snapshots current keyboard focus.
 pub fn begin_keeping_keyboard(host: &mut dyn PanelsHost) {
     let composer_focused = host.composer_focused();
@@ -195,7 +222,7 @@ fn pane_populated(
 pub(super) fn reconcile_pane_focus_after_close(
     host: &mut dyn PanelsHost,
     sid: &str,
-    _was_pane: SessionPane,
+    was_pane: SessionPane,
     reg: Option<&ResolvedRegion>,
     tx: Option<&mut Tx>,
 ) {
@@ -214,14 +241,16 @@ pub(super) fn reconcile_pane_focus_after_close(
         return;
     }
     if host.side().focus.is_focused() {
-        {
+        let saved = {
             let side = host.side_mut();
             side.focus.blur();
             side.active_pane_focus = SessionPane::Side;
-        }
+            let slot = if was_pane == SessionPane::Bottom { &mut side.bottom_return_focus } else { &mut side.side_return_focus };
+            take_return_focus(slot, sid)
+        };
         host.blur_panel_fields();
         if let Some(tx) = tx {
-            tx.return_focus("prompt", tx.focus_visible());
+            restore_panel_focus(host, saved.as_deref(), "prompt", tx);
         }
     }
 }
@@ -318,6 +347,28 @@ pub fn press_side_toggle(host: &mut dyn PanelsHost, tx: &mut Tx) {
     toggle_side_region_inner(host, tx, true);
 }
 
+fn capture_return_focus(sid: &str, tx: &Tx) -> Option<(String, String)> {
+    if tx.focus_within("side-region") || tx.focus_within("side-panel") || tx.focus_within("bottom-dock") || tx.focus_within("bottom-panel") {
+        return None;
+    }
+    let key = match tx.focused()? {
+        "side-toggle-slot" => "side-toggle",
+        "" => return None,
+        k => k,
+    };
+    Some((sid.to_owned(), key.to_owned()))
+}
+
+fn take_return_focus(slot: &mut Option<(String, String)>, sid: &str) -> Option<String> {
+    slot.take().and_then(|(saved_sid, key)| (saved_sid == sid).then_some(key))
+}
+
+fn restore_panel_focus(host: &mut dyn PanelsHost, saved: Option<&str>, fallback: &str, tx: &mut Tx) {
+    let target = saved.unwrap_or(fallback);
+    if target == "prompt" { host.set_composer_focused(true); }
+    tx.return_focus(target, tx.focus_visible());
+}
+
 fn toggle_side_region_inner(host: &mut dyn PanelsHost, tx: &mut Tx, from_toggle: bool) {
     // Narrow windows fold the side region into the mobile view switcher (`side_open` is false),
     // so toggling it must not alter stored visibility or steal focus onto an unmounted panel (#2792).
@@ -336,16 +387,17 @@ fn toggle_side_region_inner(host: &mut dyn PanelsHost, tx: &mut Tx, from_toggle:
         // `toggle`'s `giveBackFocus`), rather than to nothing.
         // The toggle in the region's strip belongs to the session: closing from it hands focus to
         // the header's toggle (`panels.tsx`, opencode#65308, UP-146).
-        if on_toggle {
-            tx.focus_when_shown("side-toggle", tx.focus_visible());
-        } else if returning {
-            let target = if tx.system_screen_reader() { "side-toggle" } else { "prompt" };
-            tx.return_focus(target, tx.focus_visible());
-        }
-        {
+        let saved = {
             let side = host.side_mut();
             set_side_open(side, shared, &sid, false);
             if returning { side.focus.blur(); }
+            take_return_focus(&mut side.side_return_focus, &sid)
+        };
+        if on_toggle {
+            tx.focus_when_shown("side-toggle", tx.focus_visible());
+        } else if returning {
+            let fallback = if tx.system_screen_reader() { "side-toggle" } else { "prompt" };
+            restore_panel_focus(host, saved.as_deref(), fallback, tx);
         }
         if returning { host.blur_panel_fields(); }
         animate_if_panes_moved(host, was, tx);
@@ -353,10 +405,12 @@ fn toggle_side_region_inner(host: &mut dyn PanelsHost, tx: &mut Tx, from_toggle:
         return;
     }
 
+    let prior = capture_return_focus(&sid, tx);
     host.wake_panel_launchers();
     host.wake_pane_plugins(&sid, false);
     {
         let side = host.side_mut();
+        side.side_return_focus = prior;
         set_side_open(side, shared, &sid, true);
         side.focus.focus();
         side.active_pane_focus = SessionPane::Side;
@@ -424,17 +478,16 @@ pub fn toggle_bottom_region(host: &mut dyn PanelsHost, tx: &mut Tx) {
     let was = panes_shown(host);
     if bottom_stored_open(host) {
         let returning = host.side().focus.is_focused() && host.side().active_pane_focus == SessionPane::Bottom;
-        {
+        let saved = {
             let side = host.side_mut();
             side.menu = SideMenu::Closed;
-            side.sessions.entry(sid).or_default().bottom_open = false;
-            if returning {
-                side.focus.blur();
-            }
-        }
+            side.sessions.entry(sid.clone()).or_default().bottom_open = false;
+            if returning { side.focus.blur(); }
+            take_return_focus(&mut side.bottom_return_focus, &sid)
+        };
         if returning {
             host.blur_panel_fields();
-            tx.return_focus("prompt", tx.focus_visible());
+            restore_panel_focus(host, saved.as_deref(), "prompt", tx);
         }
         tx.request_cold_trim();
         animate_if_panes_moved(host, was, tx);
@@ -442,9 +495,11 @@ pub fn toggle_bottom_region(host: &mut dyn PanelsHost, tx: &mut Tx) {
         return;
     }
 
+    let prior = capture_return_focus(&sid, tx);
     host.wake_pane_plugins(&sid, true);
     {
         let side = host.side_mut();
+        side.bottom_return_focus = prior;
         side.menu = SideMenu::Closed;
         with_session_mut(side, &sid, |st| st.bottom_open = true);
         side.focus.focus();
@@ -543,16 +598,19 @@ pub fn move_side_tab(host: &mut dyn PanelsHost, key: &str, pane: SessionPane, be
     {
         let side = host.side_mut();
         side.close_guard.step(CloseTabGuardEvent::RegionOpened);
-        with_session_mut(side, &sid, |st| {
+        let actual_pane = with_session_mut(side, &sid, |st| {
             st.tab_state.tabs = move_session_tab(&st.tab_state.tabs, key, pane, before);
-            if pane == SessionPane::Bottom {
+            let actual = session_tab_pane(&st.tab_state.tabs, key);
+            if actual == SessionPane::Bottom {
                 st.bottom_open = true;
             }
+            actual
         });
-        if pane != SessionPane::Bottom {
+        promote_empty_split_panes(side, &sid, true);
+        if actual_pane != SessionPane::Bottom {
             set_side_open(side, shared, &sid, true);
         }
-        side.active_pane_focus = pane;
+        side.active_pane_focus = actual_pane;
     }
     if !was_open {
         host.wake_pane_plugins(&sid, pane == SessionPane::Bottom);

@@ -20,10 +20,12 @@ use crate::client::RunOptions;
 use crate::error::{AiError, AiErrorReason, HttpContext, ProviderProblem, Result};
 use crate::protocols::anthropic_threads::{self, ThreadObserver};
 use crate::protocols::prepare::{
-    adds_tools, effort_update, fit_thinking_budget, parse_partial_json, reported_billing,
-    resolve_effort_updates, tools_update, wrap_system_update,
+    adds_tools, effort_update, resolve_effort_updates, tools_update, wrap_system_update,
 };
-use crate::protocols::shared::{flatten_tools, json_number_f64, sum_tokens};
+use crate::protocols::shared::{
+    can_finalize_tools, fit_thinking_budget, flatten_tools, is_http_url, json_number_f64,
+    reported_billing, sum_tokens,
+};
 use crate::schema::events::{
     EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
     ReasoningStartEvent, StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent, ToolCallEvent,
@@ -51,11 +53,11 @@ pub const ADAPTER: &str = "anthropic-messages";
 pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com/v1";
 pub const PATH: &str = "/messages";
 pub const DEFAULT_MAX_TOKENS: u64 = 32_000;
-const MIN_THINKING_BUDGET: u64 = 1_024;
-const DEFAULT_EFFORT: &str = "high";
+const MIN_THINKING_BUDGET: i64 = 1_024;
 const ANTHROPIC_BREAKPOINT_CAP: usize = 4;
 pub const THINKING_BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
 pub const THINKING_TITLES_BETA: &str = "thinking-display-titles-2026-12-01";
+pub const THINKING_UPDATES_BETA: &str = "thinking-display-updates-2026-08-18";
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 const SSE_EVENTS: &[&str] = &[
@@ -521,11 +523,36 @@ fn parse_claude_version_at(rest: &str) -> Option<ClaudeVersion> {
 }
 
 pub fn supports_thinking_block_binding(request: &Request) -> bool {
-    if let Some(override_val) = request.model.capabilities().reasoning_block_binding {
+    if let Some(override_val) = request.model.capabilities().reasoning_block_binding() {
         return override_val;
     }
     claude_version(request.model.id())
         .is_some_and(|v| v.major > 5 || (v.major == 5 && v.minor >= 1))
+}
+
+// Anthropic rejects `effort: null` on mid-conversation resets, so resolve the model's actual default.
+fn default_claude_effort(request: &Request) -> &str {
+    if let Some(effort) = request
+        .model
+        .capabilities()
+        .reasoning
+        .as_ref()
+        .and_then(|r| r.default.as_ref())
+        .filter(|d| d.kind.as_deref() == Some("effort"))
+        .and_then(|d| d.value.as_ref())
+        .and_then(Value::as_str)
+    {
+        return effort;
+    }
+    let Some(v) = claude_version(request.model.id()) else {
+        return "high";
+    };
+    let is_medium = match v.family.as_str() {
+        "opus" | "haiku" => (v.major, v.minor) >= (5, 5),
+        "sonnet" => (v.major, v.minor) >= (5, 6),
+        _ => false,
+    };
+    if is_medium { "medium" } else { "high" }
 }
 
 fn supports_native_system_updates(request: &Request) -> bool {
@@ -563,10 +590,15 @@ pub fn api() -> Api {
 }
 
 /// Plain HTTP/SSE Messages API without Anthropic-only beta headers or message threads,
-/// used by compatible hosts (Moonshot, MiniMax).
-#[cfg(any(feature = "minimax", feature = "moonshot"))]
+/// used by compatible hosts (Moonshot, MiniMax, Vercel AI Gateway).
+#[cfg(any(
+    feature = "minimax",
+    feature = "moonshot",
+    feature = "vercel-ai-gateway"
+))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VersionHeader {
+    #[cfg_attr(not(feature = "minimax"), allow(dead_code))]
     Send,
     Omit,
 }
@@ -582,12 +614,20 @@ pub(crate) fn api_plain(version_header: VersionHeader) -> Api {
     })
 }
 
-#[cfg(any(feature = "minimax", feature = "moonshot"))]
-struct PlainAnthropicMessagesProtocol {
-    version_header: VersionHeader,
+#[cfg(any(
+    feature = "minimax",
+    feature = "moonshot",
+    feature = "vercel-ai-gateway"
+))]
+pub(crate) struct PlainAnthropicMessagesProtocol {
+    pub(crate) version_header: VersionHeader,
 }
 
-#[cfg(any(feature = "minimax", feature = "moonshot"))]
+#[cfg(any(
+    feature = "minimax",
+    feature = "moonshot",
+    feature = "vercel-ai-gateway"
+))]
 impl LanguageProtocol for PlainAnthropicMessagesProtocol {
     fn id(&self) -> &'static str {
         ADAPTER
@@ -689,7 +729,7 @@ impl LanguageProtocol for AnthropicMessagesProtocol {
         if is_thinking_off_value(request.native.get("thinking")) {
             return false;
         }
-        if let Some(override_val) = request.model.capabilities().reasoning_updates {
+        if let Some(override_val) = request.model.capabilities().reasoning_updates() {
             return override_val;
         }
         let Some(v) = claude_version(request.model.id()) else {
@@ -714,12 +754,14 @@ impl LanguageProtocol for AnthropicMessagesProtocol {
             .iter()
             .enumerate()
             .skip(index + 1)
-            .find_map(|(i, m)| matches!(m, Message::Assistant(_)).then_some(i))
+            .find_map(|(i, m)| {
+                (matches!(m, Message::Assistant(_)) && emits_message(request, m)).then_some(i)
+            })
             .unwrap_or(request.messages.len());
         let last_non_system = request.messages[..end]
             .iter()
             .rev()
-            .find(|m| !matches!(m, Message::System(_)));
+            .find(|m| emits_message(request, m));
         matches!(last_non_system, Some(Message::User(_) | Message::Tool(_)))
     }
 
@@ -742,7 +784,12 @@ impl LanguageProtocol for AnthropicMessagesProtocol {
         Box::pin(async move {
             let (response, observer) =
                 anthropic_threads::execute(request, compiled, executor, timeouts, options).await?;
-            Ok(decode_anthropic_stream(request, response, observer))
+            let http_ctx = response.http_context();
+            Ok(crate::api::guard_http_stream(
+                request,
+                decode_anthropic_stream(request, response, observer),
+                http_ctx,
+            ))
         })
     }
 }
@@ -824,8 +871,10 @@ fn required_beta_headers(body: &Map<String, Value>) -> Vec<&'static str> {
             if thinking.get("block_binding").is_some_and(|v| !v.is_null()) {
                 betas.push(THINKING_BINDING_BETA);
             }
-            if thinking.get("display").and_then(Value::as_str) == Some("titles") {
-                betas.push(THINKING_TITLES_BETA);
+            match thinking.get("display").and_then(Value::as_str) {
+                Some("titles") => betas.push(THINKING_TITLES_BETA),
+                Some("updates") => betas.push(THINKING_UPDATES_BETA),
+                _ => {}
             }
         }
     }
@@ -1210,7 +1259,13 @@ fn encode_anthropic_request(request: &Request) -> Result<Map<String, Value>> {
         .or(options.output_config_effort.as_deref());
     let (resolved_messages, effective_effort) = resolve_effort_updates(request, requested_effort);
 
-    let mut breakpoints = Breakpoints::new(ANTHROPIC_BREAKPOINT_CAP);
+    // Top-level cache_control counts against the same 4-breakpoint limit.
+    let inline_breakpoint_cap = if options.cache_control.is_some() {
+        ANTHROPIC_BREAKPOINT_CAP - 1
+    } else {
+        ANTHROPIC_BREAKPOINT_CAP
+    };
+    let mut breakpoints = Breakpoints::new(inline_breakpoint_cap);
 
     let definitions = flatten_tools(&request.tools);
     let tools: Option<Vec<Value>> = if definitions.is_empty() {
@@ -1264,8 +1319,13 @@ fn encode_anthropic_request(request: &Request) -> Result<Map<String, Value>> {
             display,
             block_binding,
         } => AnthropicThinking::Enabled {
-            budget_tokens: budget_tokens
-                .map(|b| fit_thinking_budget(b, Some(max_tokens), MIN_THINKING_BUDGET)),
+            budget_tokens: budget_tokens.map(|b| {
+                fit_thinking_budget(
+                    i64::try_from(b).unwrap_or(i64::MAX),
+                    Some(max_tokens),
+                    MIN_THINKING_BUDGET,
+                ) as u64
+            }),
             display,
             block_binding,
         },
@@ -1532,6 +1592,7 @@ fn lower_server_tool_result(part: &ToolResultPart, metadata_key: &str) -> Result
         .as_ref()
         .and_then(|m| m.get(metadata_key))
         .and_then(|m| m.get("result"))
+        .filter(|v| !v.is_null())
         .cloned()
         .unwrap_or_else(|| match &part.result {
             ToolResultValue::Json { value } => value.clone(),
@@ -1588,24 +1649,9 @@ fn lower_tool_result_content(part: &ToolResultPart, request: &Request) -> Result
 }
 
 fn tool_file_to_media(uri: Option<&str>, data: Option<&str>, mime: &str) -> Result<MediaAsset> {
-    if let Some(u) = uri {
-        if let Some(mut parsed) = MediaAsset::parse_data_url(u) {
-            parsed.media_type = mime.to_owned();
-            return Ok(parsed);
-        }
-        return Ok(MediaAsset::from_url(u).media_type(mime));
-    }
-    if let Some(b64) = data {
-        return Ok(MediaAsset::from_base64(b64, mime));
-    }
-    Err(AiError::invalid_request(
-        "Tool result file item must specify either `uri` or `data`",
-    ))
-}
-
-fn is_http_url(value: &str) -> bool {
-    let lower = value.trim().to_ascii_lowercase();
-    lower.starts_with("http://") || lower.starts_with("https://")
+    MediaAsset::from_tool_file(uri, data, mime).ok_or_else(|| {
+        AiError::invalid_request("Tool result file item must specify either `uri` or `data`")
+    })
 }
 
 struct MediaOptions {
@@ -1733,7 +1779,11 @@ fn lower_media(
         if let Some(cc) = &cache_ctrl {
             obj.insert("cache_control".into(), cc.clone());
         }
-        if let Some(title) = options.title.as_deref().or(part.filename.as_deref()) {
+        if let Some(title) = options
+            .title
+            .as_deref()
+            .or_else(|| part.filename.as_deref().filter(|s| !s.is_empty()))
+        {
             obj.insert("title".into(), Value::String(title.to_owned()));
         }
         if let Some(ctx) = &options.context {
@@ -1745,7 +1795,7 @@ fn lower_media(
         Value::Object(obj)
     };
 
-    if let Some(file_id) = &options.file_id {
+    if let Some(file_id) = options.file_id.as_deref().filter(|s| !s.is_empty()) {
         let source = json!({ "type": "file", "file_id": file_id });
         return Ok(if mime.starts_with("image/") {
             build_image(source)
@@ -1802,7 +1852,7 @@ fn lower_media(
 
     Ok(build_image(json!({
         "type": "base64",
-        "media_type": part.media.media_type,
+        "media_type": mime,
         "data": b64,
     })))
 }
@@ -1989,6 +2039,39 @@ fn redacted_data_from_metadata<'a>(
     metadata?.get(key)?.get("redactedData")?.as_str()
 }
 
+fn emits_message(request: &Request, message: &Message) -> bool {
+    match message {
+        Message::System(_) => false,
+        Message::User(user) => user.content.iter().any(|part| match part {
+            UserContentPart::Text(t) => !t.text.trim().is_empty(),
+            UserContentPart::Media(_) => true,
+        }),
+        Message::Tool(tool) => !tool.content.is_empty(),
+        Message::Assistant(assistant) => {
+            let metadata_key = request.model.metadata_key();
+            assistant.content.iter().any(|part| match part {
+                AssistantContentPart::Text(t) => !t.text.trim().is_empty(),
+                AssistantContentPart::Reasoning(r) => {
+                    let signature = r
+                        .encrypted
+                        .as_deref()
+                        .or_else(|| signature_from_metadata(r.native.as_ref(), metadata_key));
+                    if signature.is_none()
+                        && redacted_data_from_metadata(r.native.as_ref(), metadata_key).is_some()
+                    {
+                        return true;
+                    }
+                    if signature.is_some_and(|sig| !sig.trim().is_empty()) {
+                        return true;
+                    }
+                    !r.text.trim().is_empty() && !require_thinking_signature(request, signature)
+                }
+                _ => true,
+            })
+        }
+    }
+}
+
 fn lower_messages(
     request: &Request,
     input_messages: &[Message],
@@ -2008,7 +2091,7 @@ fn lower_messages(
                         .effort
                         .as_ref()
                         .map(|e| e.as_str())
-                        .unwrap_or(DEFAULT_EFFORT);
+                        .unwrap_or_else(|| default_claude_effort(request));
                     messages.push(json!({
                         "role": "system",
                         "content": [],
@@ -2344,6 +2427,8 @@ struct WireAnthropicEvent<'a> {
     event_type: Option<Cow<'a, str>>,
     #[serde(default)]
     index: Option<usize>,
+    #[serde(default)]
+    incomplete: Option<bool>,
     #[serde(borrow, default)]
     content_block: Option<WireContentBlock<'a>>,
     #[serde(borrow, default)]
@@ -2407,12 +2492,13 @@ fn decode_anthropic_stream(
                                     if let Some(obs) = observer.as_mut() {
                                         obs.observe(&raw_json);
                                     }
-                                    if include_raw {
+                                    let res = state.step_value(&raw_json, &frame.data);
+                                    if include_raw && res.is_ok() {
                                         pending.push_back(StreamEvent::Raw(RawEvent {
-                                            data: raw_json.clone(),
+                                            data: raw_json,
                                         }));
                                     }
-                                    state.step_value(&raw_json, &frame.data)
+                                    res
                                 }
                                 Err(_) => Err(state.invalid_event_raw(&frame.data)),
                             }
@@ -2491,6 +2577,11 @@ struct PendingFinish {
     native: Option<NativeMetadata>,
 }
 
+enum FinishedTool {
+    Call(ToolCallEvent),
+    Error(ToolInputErrorEvent),
+}
+
 struct ParserState {
     provider: crate::schema::ids::ProviderId,
     metadata_key: String,
@@ -2498,6 +2589,10 @@ struct ParserState {
     blocks: BTreeMap<usize, OpenBlock>,
     usage: Option<Usage>,
     pending_finish: Option<PendingFinish>,
+    // Hold the last completed tool-call until the next non-fallback block starts
+    // or a safe terminal stop_reason arrives, so refused/truncated replies never
+    // dispatch a cut-off tool call that happened to close as valid JSON.
+    pending_tool_call: Option<ToolCallEvent>,
     saw_message_stop: bool,
 }
 
@@ -2514,8 +2609,13 @@ impl ParserState {
             blocks: BTreeMap::new(),
             usage: None,
             pending_finish: None,
+            pending_tool_call: None,
             saw_message_stop: false,
         }
+    }
+
+    fn take_pending_tool_call(&mut self) -> Option<StreamEvent> {
+        self.pending_tool_call.take().map(StreamEvent::ToolCall)
     }
 
     fn invalid_event(&self, message: impl Into<String>, body: Option<String>) -> AiError {
@@ -2603,7 +2703,9 @@ impl ParserState {
                 };
                 self.on_wire_block_delta(wire.index, delta)
             }
-            "content_block_stop" => self.on_content_block_stop(wire.index),
+            "content_block_stop" => {
+                self.on_content_block_stop(wire.index, wire.incomplete.unwrap_or(false))
+            }
             "message_delta" => {
                 let Some(delta) = wire.delta else {
                     return Err(self.invalid_event_raw(raw_str));
@@ -2625,8 +2727,7 @@ impl ParserState {
                         )
                     }),
                     raw_str,
-                )?;
-                Ok(Vec::new())
+                )
             }
             "message_stop" => {
                 self.saw_message_stop = true;
@@ -2654,6 +2755,10 @@ impl ParserState {
         raw_str: &str,
     ) -> Result<Vec<StreamEvent>> {
         let block_type = block.block_type.as_ref();
+        if block_type == "fallback" {
+            self.pending_tool_call = None;
+            return Ok(Vec::new());
+        }
         if block_type == "compaction" {
             let idx = index.ok_or_else(|| self.invalid_event_raw(raw_str))?;
             let content = match block.content {
@@ -2662,7 +2767,7 @@ impl ParserState {
                 _ => return Err(self.invalid_event_raw(raw_str)),
             };
             self.blocks.insert(idx, OpenBlock::Compaction { content });
-            return Ok(Vec::new());
+            return Ok(self.take_pending_tool_call().into_iter().collect());
         }
 
         let mut events = Vec::new();
@@ -2682,6 +2787,9 @@ impl ParserState {
                         )
                     })?
                     .to_owned();
+                if let Some(ev) = self.take_pending_tool_call() {
+                    events.push(ev);
+                }
                 let name = block.name.map(Cow::into_owned).unwrap_or_default();
                 let initial_input = match block.input {
                     Some(Value::Object(map)) if map.is_empty() => String::new(),
@@ -2707,6 +2815,9 @@ impl ParserState {
                 }));
             }
             "text" => {
+                if let Some(ev) = self.take_pending_tool_call() {
+                    events.push(ev);
+                }
                 if let Some(text) = block.text {
                     let idx = index.unwrap_or(0);
                     let id = match self.blocks.get(&idx) {
@@ -2731,6 +2842,9 @@ impl ParserState {
                 }
             }
             "thinking" => {
+                if let Some(ev) = self.take_pending_tool_call() {
+                    events.push(ev);
+                }
                 if let Some(thinking) = block.thinking {
                     let idx = index.unwrap_or(0);
                     let sig = block.signature.as_deref();
@@ -2779,6 +2893,9 @@ impl ParserState {
                 }
             }
             "redacted_thinking" => {
+                if let Some(ev) = self.take_pending_tool_call() {
+                    events.push(ev);
+                }
                 if let Some(data) = block.data {
                     let idx = index.unwrap_or(0);
                     let mut m = Map::new();
@@ -2801,6 +2918,9 @@ impl ParserState {
                 }
             }
             other => {
+                if let Some(ev) = self.take_pending_tool_call() {
+                    events.push(ev);
+                }
                 if let Some(tool_name) = server_tool_result_name(other) {
                     let content = block.content.unwrap_or(Value::Null);
                     let is_error = content
@@ -2902,13 +3022,11 @@ impl ParserState {
                     && let Some(OpenBlock::Tool(tool)) = self.blocks.get_mut(&idx)
                 {
                     tool.input.push_str(&partial);
-                    let parsed = parse_partial_json(&tool.input);
                     events.push(StreamEvent::ToolInputDelta(ToolInputDeltaEvent {
                         id: tool.id.clone(),
                         name: tool.name.clone(),
                         namespace: None,
                         text: partial.into_owned(),
-                        input: Some(parsed),
                     }));
                 }
             }
@@ -2939,10 +3057,14 @@ impl ParserState {
             return Ok(Vec::new());
         }
 
-        // Validate `index` if present.
+        // Validate `index` and `incomplete` if present.
         let index: Option<usize> = match obj.get("index") {
             None => None,
             Some(v) => Some(v.as_u64().ok_or_else(|| self.invalid_event_raw(raw_str))? as usize),
+        };
+        let incomplete = match obj.get("incomplete") {
+            None | Some(Value::Null) => false,
+            Some(v) => v.as_bool().ok_or_else(|| self.invalid_event_raw(raw_str))?,
         };
 
         // Validate unrelated payload shapes strictly (matches TS TypedAnthropicEvent).
@@ -2981,6 +3103,10 @@ impl ParserState {
                 let Some(block_type) = block.get("type").and_then(Value::as_str) else {
                     return Err(self.invalid_event_raw(raw_str));
                 };
+                if block_type == "fallback" {
+                    self.pending_tool_call = None;
+                    return Ok(Vec::new());
+                }
                 if block_type == "compaction" {
                     let idx = index.ok_or_else(|| self.invalid_event_raw(raw_str))?;
                     let content = match block.get("content") {
@@ -2989,14 +3115,14 @@ impl ParserState {
                         _ => return Err(self.invalid_event_raw(raw_str)),
                     };
                     self.blocks.insert(idx, OpenBlock::Compaction { content });
-                    return Ok(Vec::new());
+                    return Ok(self.take_pending_tool_call().into_iter().collect());
                 }
                 let recognized = matches!(
                     block_type,
                     "text" | "thinking" | "redacted_thinking" | "tool_use" | "server_tool_use"
                 ) || server_tool_result_name(block_type).is_some();
                 if !recognized {
-                    return Ok(Vec::new());
+                    return Ok(self.take_pending_tool_call().into_iter().collect());
                 }
                 if !is_valid_stream_block(cb_val) {
                     return Err(self.invalid_event_raw(raw_str));
@@ -3074,13 +3200,12 @@ impl ParserState {
                 };
                 self.on_wire_block_delta(index, wire_delta)
             }
-            "content_block_stop" => self.on_content_block_stop(index),
+            "content_block_stop" => self.on_content_block_stop(index, incomplete),
             "message_delta" => {
                 let Some(delta) = obj.get("delta").and_then(Value::as_object) else {
                     return Err(self.invalid_event_raw(raw_str));
                 };
-                self.on_message_delta(obj, delta, raw, raw_str)?;
-                Ok(Vec::new())
+                self.on_message_delta(obj, delta, raw, raw_str)
             }
             "message_stop" => {
                 self.saw_message_stop = true;
@@ -3091,18 +3216,55 @@ impl ParserState {
         }
     }
 
-    fn on_content_block_stop(&mut self, index: Option<usize>) -> Result<Vec<StreamEvent>> {
+    fn on_content_block_stop(
+        &mut self,
+        index: Option<usize>,
+        incomplete: bool,
+    ) -> Result<Vec<StreamEvent>> {
         let Some(idx) = index else {
             return Ok(Vec::new());
         };
         let Some(block) = self.blocks.remove(&idx) else {
             return Ok(Vec::new());
         };
+        if incomplete {
+            return match block {
+                OpenBlock::Compaction { .. } | OpenBlock::Tool(_) => Ok(Vec::new()),
+                OpenBlock::Text { id } => Ok(vec![StreamEvent::TextEnd(TextEndEvent {
+                    id,
+                    text: None,
+                    native: None,
+                })]),
+                OpenBlock::Reasoning { id, .. } => {
+                    Ok(vec![StreamEvent::ReasoningEnd(ReasoningEndEvent {
+                        id,
+                        text: None,
+                        native: None,
+                    })])
+                }
+            };
+        }
         match block {
             OpenBlock::Compaction { content } => Ok(vec![StreamEvent::Compaction(
                 CompactionPart::summary(self.provider.clone(), None, content),
             )]),
-            OpenBlock::Tool(tool) => self.finish_tool(tool),
+            OpenBlock::Tool(tool) => {
+                let (end, outcome) = self.finish_tool(tool)?;
+                match outcome {
+                    FinishedTool::Call(call) => {
+                        let mut events = Vec::with_capacity(2);
+                        if let Some(prior) = self.pending_tool_call.replace(call) {
+                            events.push(StreamEvent::ToolCall(prior));
+                        }
+                        events.push(StreamEvent::ToolInputEnd(end));
+                        Ok(events)
+                    }
+                    FinishedTool::Error(err_ev) => Ok(vec![
+                        StreamEvent::ToolInputEnd(end),
+                        StreamEvent::ToolInputError(err_ev),
+                    ]),
+                }
+            }
             OpenBlock::Text { id } => Ok(vec![StreamEvent::TextEnd(TextEndEvent {
                 id,
                 text: None,
@@ -3123,20 +3285,20 @@ impl ParserState {
         }
     }
 
-    fn finish_tool(&self, tool: PendingTool) -> Result<Vec<StreamEvent>> {
-        let end = StreamEvent::ToolInputEnd(ToolInputEndEvent {
+    fn finish_tool(&self, tool: PendingTool) -> Result<(ToolInputEndEvent, FinishedTool)> {
+        let end = ToolInputEndEvent {
             id: tool.id.clone(),
             name: tool.name.clone(),
             namespace: None,
             native: None,
-        });
+        };
         let raw_text = if tool.input.is_empty() {
             "{}"
         } else {
             tool.input.as_str()
         };
-        let call_ev = match serde_json::from_str::<Value>(raw_text) {
-            Ok(input) => StreamEvent::ToolCall(ToolCallEvent {
+        let outcome = match serde_json::from_str::<Value>(raw_text) {
+            Ok(input) => FinishedTool::Call(ToolCallEvent {
                 id: tool.id,
                 name: tool.name,
                 namespace: None,
@@ -3150,14 +3312,14 @@ impl ParserState {
                     Some(tool.input),
                 ));
             }
-            Err(_) => StreamEvent::ToolInputError(ToolInputErrorEvent {
+            Err(_) => FinishedTool::Error(ToolInputErrorEvent {
                 id: tool.id,
                 name: tool.name,
                 namespace: None,
                 raw: tool.input,
             }),
         };
-        Ok(vec![end, call_ev])
+        Ok((end, outcome))
     }
 
     fn apply_message_delta_stop(
@@ -3166,11 +3328,12 @@ impl ParserState {
         stop_sequence: Option<&str>,
         stop_details: Option<(Option<&str>, Option<&str>)>,
         raw_str: &str,
-    ) -> Result<()> {
+    ) -> Result<Vec<StreamEvent>> {
         let Some(stop_reason) = stop_reason else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         if stop_reason == "schema_enforcement_failed" {
+            self.pending_tool_call = None;
             return Err(AiError::new(
                 AiErrorReason::Provider {
                     problem: ProviderProblem::IncompleteStream,
@@ -3203,8 +3366,14 @@ impl ParserState {
         if let Some(d) = detail {
             finish = finish.with_detail(d);
         }
+        let events = if allows_anthropic_tool_release(&finish) {
+            self.take_pending_tool_call().into_iter().collect()
+        } else {
+            self.pending_tool_call = None;
+            Vec::new()
+        };
         self.pending_finish = Some(PendingFinish { finish, native });
-        Ok(())
+        Ok(events)
     }
 
     fn on_message_delta(
@@ -3213,7 +3382,7 @@ impl ParserState {
         delta: &Map<String, Value>,
         raw: &Value,
         raw_str: &str,
-    ) -> Result<()> {
+    ) -> Result<Vec<StreamEvent>> {
         if let Some(usage_val) = obj.get("usage")
             && let Some(mapped) = map_usage(usage_val, &self.metadata_key, Some(raw))
         {
@@ -3251,14 +3420,23 @@ impl ParserState {
             );
         }
 
+        let (finish, native) = match self.pending_finish.take() {
+            Some(pf) => (pf.finish, pf.native),
+            None => (FinishDetails::new(FinishReason::Unknown), None),
+        };
+        let released_pending = if allows_anthropic_tool_release(&finish) {
+            self.take_pending_tool_call()
+        } else {
+            self.pending_tool_call = None;
+            None
+        };
+
         let remaining = std::mem::take(&mut self.blocks);
-        let mut tool_events = Vec::new();
         let mut reasoning_ends = Vec::new();
         let mut text_ends = Vec::new();
 
         for (_, block) in remaining {
             match block {
-                OpenBlock::Tool(tool) => tool_events.extend(self.finish_tool(tool)?),
                 OpenBlock::Reasoning { id, signature } => {
                     let native = signature.map(|sig| {
                         let mut m = Map::new();
@@ -3278,20 +3456,18 @@ impl ParserState {
                         native: None,
                     }));
                 }
-                OpenBlock::Compaction { .. } => {}
+                OpenBlock::Tool(_) | OpenBlock::Compaction { .. } => {}
             }
         }
 
-        let mut events =
-            Vec::with_capacity(tool_events.len() + reasoning_ends.len() + text_ends.len() + 1);
-        events.extend(tool_events);
+        let mut events = Vec::with_capacity(
+            usize::from(released_pending.is_some()) + reasoning_ends.len() + text_ends.len() + 1,
+        );
+        if let Some(ev) = released_pending {
+            events.push(ev);
+        }
         events.extend(reasoning_ends);
         events.extend(text_ends);
-
-        let (finish, native) = match self.pending_finish.take() {
-            Some(pf) => (pf.finish, pf.native),
-            None => (FinishDetails::new(FinishReason::Unknown), None),
-        };
         events.push(StreamEvent::Finish(FinishEvent {
             finish,
             usage: self.usage.take(),
@@ -3411,6 +3587,10 @@ fn map_finish_reason(reason: &str) -> FinishReason {
     }
 }
 
+fn allows_anthropic_tool_release(finish: &FinishDetails) -> bool {
+    can_finalize_tools(finish.reason) && finish.raw.as_deref() != Some("pause_turn")
+}
+
 fn sum_opt_slice(values: impl IntoIterator<Item = Option<u64>>) -> Option<u64> {
     let mut acc: Option<u64> = None;
     for n in values.into_iter().flatten() {
@@ -3456,7 +3636,13 @@ fn map_usage(value: &Value, metadata_key: &str, frame: Option<&Value>) -> Option
             .and_then(Value::as_object)
             .and_then(|d| d.get("thinking_tokens"))
             .and_then(Value::as_u64)
-    }));
+    }))
+    .or_else(|| {
+        obj.get("output_tokens_details")
+            .and_then(Value::as_object)
+            .and_then(|d| d.get("thinking_tokens"))
+            .and_then(Value::as_u64)
+    });
 
     let context_tokens = iterations_arr
         .and_then(|arr| arr.last())
@@ -3477,13 +3663,22 @@ fn map_usage(value: &Value, metadata_key: &str, frame: Option<&Value>) -> Option
         });
 
     let total_tokens = sum_tokens(input_tokens, output_tokens);
-    let cost = reported_billing(value, frame);
+    let cost = match frame {
+        Some(frame) => reported_billing(obj, &[value, frame]),
+        None => reported_billing(obj, &[value]),
+    };
     let web_searches = sum_opt_slice(items.iter().map(|it| {
         it.get("server_tool_use")
             .and_then(Value::as_object)
             .and_then(|s| s.get("web_search_requests"))
             .and_then(Value::as_u64)
-    }));
+    }))
+    .or_else(|| {
+        obj.get("server_tool_use")
+            .and_then(Value::as_object)
+            .and_then(|s| s.get("web_search_requests"))
+            .and_then(Value::as_u64)
+    });
 
     let mut native = NativeMetadata::new();
     native.insert(metadata_key.to_owned(), obj.clone());
@@ -3603,5 +3798,96 @@ mod tests {
             })
         );
         assert_eq!(claude_version("gpt-5"), None);
+    }
+
+    fn test_request() -> Request {
+        let model = crate::provider::Provider::builder("anthropic")
+            .base_url("https://api.anthropic.com/v1")
+            .api(api())
+            .build_builtin()
+            .try_model("claude-sonnet-4-6")
+            .unwrap();
+        Request::prompt(model, "hi")
+    }
+
+    #[test]
+    fn tool_file_to_media_treats_bare_base64_uri_as_inline() {
+        let req = test_request();
+        let img = tool_file_to_media(Some("AQID"), None, "image/png").unwrap();
+        let img_block = lower_media(&MediaPart::new(img), &req, None).unwrap();
+        assert_eq!(
+            img_block["source"],
+            json!({ "type": "base64", "media_type": "image/png", "data": "AQID" })
+        );
+
+        let vid = tool_file_to_media(Some("AQID"), None, "video/mp4").unwrap();
+        let vid_block = lower_media(&MediaPart::new(vid), &req, None).unwrap();
+        assert_eq!(
+            vid_block["source"],
+            json!({ "type": "base64", "media_type": "video/mp4", "data": "AQID" })
+        );
+
+        let url = tool_file_to_media(Some("https://example.com/a.png"), None, "image/png").unwrap();
+        assert!(matches!(url.source, MediaSource::Url { .. }));
+    }
+
+    #[test]
+    fn lower_media_lowercases_inline_image_media_type() {
+        let req = test_request();
+        let part = MediaPart::new(MediaAsset::from_base64("AQID", "image/PNG"));
+        let block = lower_media(&part, &req, None).unwrap();
+        assert_eq!(
+            block["source"],
+            json!({ "type": "base64", "media_type": "image/png", "data": "AQID" })
+        );
+    }
+
+    #[test]
+    fn lower_server_tool_result_falls_back_when_native_result_is_null() {
+        let mut inner = Map::new();
+        inner.insert("result".into(), Value::Null);
+        let mut native = NativeMetadata::new();
+        native.insert("anthropic".into(), inner);
+        let part = ToolResultPart::new(
+            "srvtoolu_1",
+            "web_search",
+            ToolResultValue::Json {
+                value: json!([{ "type": "web_search_result", "url": "https://example.com" }]),
+            },
+        )
+        .provider_executed(true)
+        .native(native);
+        let block = lower_server_tool_result(&part, "anthropic").unwrap();
+        assert_eq!(
+            block["content"],
+            json!([{ "type": "web_search_result", "url": "https://example.com" }])
+        );
+    }
+
+    #[test]
+    fn lower_media_ignores_empty_filename_and_file_id() {
+        let req = test_request();
+        let mut inner = Map::new();
+        inner.insert("file_id".into(), Value::String(String::new()));
+        let mut native = NativeMetadata::new();
+        native.insert("anthropic".into(), inner);
+
+        let mut part = MediaPart::new(MediaAsset::from_base64("JVBERi0=", "application/pdf"));
+        part.filename = Some(String::new());
+        part.native = Some(native);
+        let block = lower_media(&part, &req, None).unwrap();
+        assert_eq!(block.get("title"), None);
+        assert_eq!(
+            block["source"],
+            json!({ "type": "base64", "media_type": "application/pdf", "data": "JVBERi0=" })
+        );
+
+        let mut titled = Map::new();
+        titled.insert("title".into(), Value::String(String::new()));
+        let mut titled_native = NativeMetadata::new();
+        titled_native.insert("anthropic".into(), titled);
+        part.native = Some(titled_native);
+        let block = lower_media(&part, &req, None).unwrap();
+        assert_eq!(block.get("title"), Some(&json!("")));
     }
 }

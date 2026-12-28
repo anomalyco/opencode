@@ -249,15 +249,15 @@ pub(super) fn project_group(s: &mut App, id: &str, at: PopupAnchor, tx: &mut Tx)
         .collect();
     let section = sec::Section { id: id.to_owned(), name: name.clone(), collapsed, members: uids.clone() };
     let project = super::header::group_project(s, &section, &tabs);
-    let (server, place) = match super::header::group_place(s, &section, &tabs, project) {
-        Some((server, place)) => (server, Some(place)),
+    let (server, project) = match super::header::group_place(s, &tabs, project) {
+        Some((server, project)) => (server, Some(project)),
         None => (crate::servers::runtime::active(s).clone(), None),
     };
     let fold_id = id.to_owned();
     let group = project_head::Group {
         server,
         name,
-        place,
+        project,
         unread,
         clear: project_head::Clear::Close(uids),
         collapsed,

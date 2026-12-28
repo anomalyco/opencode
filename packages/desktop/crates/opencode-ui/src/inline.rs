@@ -73,10 +73,16 @@ pub struct InlineSwap {
 }
 
 impl InlineSwap {
+    #[inline]
     pub fn new(key: impl Into<String>, text: impl Into<String>, font: TextStyle, color: Color) -> Self {
+        Self::new_inner(key.into(), text.into(), font, color)
+    }
+
+    #[inline(never)]
+    fn new_inner(key: String, text: String, font: TextStyle, color: Color) -> Self {
         Self {
-            key: key.into(),
-            text: text.into(),
+            key,
+            text,
             font,
             color,
             lead: 0.0,

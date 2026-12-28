@@ -133,10 +133,24 @@ pub(super) fn sync_markdown_find(
         v.applied_mermaid_gen = mermaid_gen;
         return false;
     }
+    #[cfg(target_arch = "wasm32")]
+    if q.is_empty() {
+        v.matches = Vec::new();
+        v.applied = q;
+        v.applied_mermaid_gen = mermaid_gen;
+        v.active = 0;
+        return true;
+    }
+    #[cfg(target_arch = "wasm32")]
+    let Some(find_md) = super::split_bridge::markdown_find_or_request(sid, path, &q) else {
+        return false;
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let find_md = rune_kit::markdown::find_with;
     let fold = rune_kit::search::Fold::for_language(opencode_i18n::locale().tag());
     let split = crate::frontmatter::split(raw_text);
     // The rendered body's offsets, which the highlights in [`rendered`] are given in.
-    v.matches = rune_kit::markdown::find_with(&split.body, &q, Case::Folded(fold), super::DIALECT);
+    v.matches = find_md(&split.body, &q, Case::Folded(fold), super::DIALECT);
     v.applied = q;
     v.applied_mermaid_gen = mermaid_gen;
     v.active = 0;

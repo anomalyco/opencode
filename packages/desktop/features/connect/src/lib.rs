@@ -7,6 +7,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(target_arch = "wasm32")]
+pub mod accounts_split;
 pub mod catalog;
 pub mod dialog;
 pub mod form;
@@ -36,7 +38,7 @@ pub use catalog::{
     provider_infos, seed_catalogs, sync_catalogs,
 };
 pub use picker_reads::{PickerList, PickerRead, PickerReads, SyncActiveStamp};
-pub use run::{ConnectJob, ConnectReply, ConnectRequest, apply_reply, apply_reply_on, execute_request};
+pub use run::{CatalogReply, CatalogRequest, ConnectJob, ConnectReply, ConnectRequest, apply_reply, apply_reply_on, execute_request};
 
 use dialog::{Accounts, Dialog, Event, Provider, Step};
 
@@ -729,7 +731,12 @@ pub fn provider_name(host: &dyn ConnectHost, id: &str) -> String {
 /// The dialog's keys: Escape closes it (or its open account menu), and the list's arrows and
 /// Enter pick a provider.
 pub fn key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
     if welcome::key(host, ev, tx) || usage_limit::key(host, ev, tx) || unpaid::key(host, ev, tx) {
+        return true;
+    }
+    #[cfg(target_arch = "wasm32")]
+    if welcome::key(host, ev, tx) || usage_limit::key(host, ev, tx) {
         return true;
     }
     let (menu_open, in_picker, in_models) = match host.connect().dialog() {
@@ -740,7 +747,12 @@ pub fn key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         ),
         None => return false,
     };
+    #[cfg(not(target_arch = "wasm32"))]
     if menu_open && steps::accounts::menu_key(host, ev, tx) {
+        return true;
+    }
+    #[cfg(target_arch = "wasm32")]
+    if menu_open && accounts_split::menu_key(host, ev, tx) {
         return true;
     }
     if ev.key == Key::Escape {

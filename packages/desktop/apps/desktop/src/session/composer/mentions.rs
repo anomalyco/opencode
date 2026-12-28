@@ -443,7 +443,6 @@ impl MentionsHost for App {
     fn mentions(&self) -> &Mentions { self.kernel.slots.get(&MENTIONS) }
     fn mentions_mut(&mut self) -> &mut Mentions { self.kernel.slots.get_mut(&MENTIONS) }
     fn session_refs(&self) -> &refs::Lookups { self.kernel.slots.get(&SESSION_REFS) }
-    fn session_refs_mut(&mut self) -> &mut refs::Lookups { self.kernel.slots.get_mut(&SESSION_REFS) }
     fn composer(&self) -> &TextEdit { &self.composer }
     fn composer_mut(&mut self) -> &mut TextEdit { &mut self.composer }
     fn server_key(&self) -> ServerKey { crate::servers::runtime::active(self).clone() }
@@ -517,7 +516,6 @@ impl MentionsHost for App {
     fn push_session_info(&mut self, info: SessionInfo) { self.sessions.push(info); }
     fn fetch_session_info(&self, id: &str) { self.fetch_info(id); }
     fn open_session(&mut self, id: &str, tx: &mut Tx) { self.open(id, tx); }
-    fn open_file(&mut self, path: &str, tx: &mut Tx) { self.open_workspace_file(path, true, None, tx); }
 
     fn open_context_menu(&mut self, spec: ContextMenuSpec, press: PointerPress, tx: &mut Tx, on_pick: ContextMenuPick) {
         let mut menu = crate::popup::Menu::new(spec.label).min_width(spec.min_width);

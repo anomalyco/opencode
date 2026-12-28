@@ -9,7 +9,7 @@ use rune::{Color, ColorSpan, Span, TextStyle};
 use rune_kit::syntax::{Paint, Syntax, SyntaxTheme};
 
 use crate::LINE_H;
-use crate::spans::{is_ordered_disjoint_in_bounds, layer_spans_general, sweep_ordered_disjoint};
+use crate::spans::{FgRuns, is_ordered_disjoint_in_bounds, layer_spans_general, sweep_ordered_disjoint};
 
 /// How far in, in mono columns, a line's number starts (`padding-left: 2ch`).
 const NUMBER_INSET: f32 = 2.0;
@@ -244,19 +244,7 @@ impl CodeLook {
         }
         if is_ordered_disjoint_in_bounds(len, highlights) && is_ordered_disjoint_in_bounds(len, bgs)
         {
-            return sweep_ordered_disjoint(highlights, bgs, |a, b, paint, bg| {
-                let color = match word {
-                    Some((fill, ink)) if bg == Some(fill) => Some(ink),
-                    _ => paint.map(|p| self.syntax.paint(p)),
-                };
-                let weight = (paint == Some(Paint::Kind(Syntax::Heading))).then_some(700.0);
-                Span {
-                    color,
-                    bg,
-                    weight,
-                    ..Span::new(a, b)
-                }
-            });
+            return sweep_ordered_disjoint(FgRuns::Paint(highlights, &self.syntax, word), bgs);
         }
         let syntax: Vec<(Range<usize>, Color)> = highlights
             .iter()

@@ -13,10 +13,13 @@ use rune_kit::{
     SegmentedControl, TextInput, TimeField, TimeFieldState,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 use super::super::format::pending_trigger_label;
 use super::super::{AutomationsHost, State};
 use super::dialog::{LABEL, group, hint, label, problem_line, when_line};
 use super::schedule::{Fields, Kind, Unit};
+#[cfg(target_arch = "wasm32")]
+use super::split_bridge::pending_trigger_label;
 use super::{Form, Schedule};
 
 /// Cron weekdays in the order the toggles show them, Monday first.
@@ -189,8 +192,8 @@ impl<H: 'static> ScheduleViewOps for PhantomData<H> {
         })
     }
 
-    fn once_field(&self, p: &Pal, k: &Kit, f: &Fields, saving: bool, layer: &mut Vec<El>) -> El {
-        super::split_bridge::date_time_field::<H>(p, k, &f.once, once_spec(saving), edit_picker_access(), layer)
+    fn once_field(&self, _p: &Pal, k: &Kit, f: &Fields, saving: bool, layer: &mut Vec<El>) -> El {
+        super::split_bridge::date_time_field(k, &f.once, once_spec(saving), edit_picker_access(), layer)
     }
 
     fn wire_every(&self, field: NumberField) -> NumberField {
@@ -213,8 +216,8 @@ impl<H: 'static> ScheduleViewOps for PhantomData<H> {
         })
     }
 
-    fn at_field(&self, p: &Pal, k: &Kit, f: &Fields, saving: bool) -> El {
-        super::split_bridge::time_field::<H>(p, k, &f.at, saving, edit_picker_access())
+    fn at_field(&self, _p: &Pal, k: &Kit, f: &Fields, saving: bool) -> El {
+        super::split_bridge::time_field(k, &f.at, saving, edit_picker_access())
     }
 
     fn wire_cron(&self, input: TextInput) -> TextInput {

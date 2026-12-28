@@ -17,28 +17,27 @@ import { FileInfo, FsError, NonNegativeInt } from "./wire.js"
 // existing JSON RPCs with `MSG_END`. Dynamic channels (`>= 2`) use odd IDs for home-initiated channels and even IDs
 // for worker-initiated channels.
 
-export const HEADER_LEN = 5
+const HEADER_LEN = 5
 /** Largest payload inside one `mux-v1` Noise frame: `65,535 - 16 (tag) - 5 (header) = 65,514`. */
 export const MAX_PAYLOAD = Frames.MAX_FRAME - Frames.MIN_FRAME - HEADER_LEN
-export const CONTROL_CHANNEL = 1
+const CONTROL_CHANNEL = 1
 /** Largest single JSON message carried on pre-opened `control` channel 1 (16 MiB; large files use `bulk`). */
 export const MAX_CONTROL_MESSAGE = 16 * 1024 * 1024
 /** Safe floor for `control` send credit before the peer's initial `SETTINGS` arrives (0-RTT). */
-export const INITIAL_CONTROL_CREDIT = 256 * 1024
-export const DEFAULT_CONTROL_CREDIT = 512 * 1024
-export const DEFAULT_BULK_CREDIT = 4 * 1024 * 1024
+const INITIAL_CONTROL_CREDIT = 256 * 1024
+const DEFAULT_CONTROL_CREDIT = 512 * 1024
+const DEFAULT_BULK_CREDIT = 4 * 1024 * 1024
 /** Max per-channel direct bulk receive window so 4 concurrent transfers run without starving each other. */
 export const PER_CHANNEL_BULK_CREDIT = 1024 * 1024
-export const RELAYED_BULK_CREDIT = 256 * 1024
 export const RELAYED_PER_CHANNEL_BULK_CREDIT = 128 * 1024
-export const RELAYED_BULK_PAYLOAD = 16 * 1024
-export const MIN_CHANNEL_WINDOW = 64 * 1024
-export const MAX_CONCURRENT_CHANNELS = 256
-export const RESET_TOMBSTONE_CAP = 512
-export const MAX_WINDOW = 0xffff_ffff
-export const MAX_REASON_BYTES = 512
+const RELAYED_BULK_PAYLOAD = 16 * 1024
+const MIN_CHANNEL_WINDOW = 64 * 1024
+const MAX_CONCURRENT_CHANNELS = 256
+const RESET_TOMBSTONE_CAP = 512
+const MAX_WINDOW = 0xffff_ffff
+const MAX_REASON_BYTES = 512
 
-export const Kind = {
+const Kind = {
   Settings: 1,
   Open: 2,
   OpenAck: 3,
@@ -47,9 +46,9 @@ export const Kind = {
   Reset: 6,
   GoAway: 7,
 } as const
-export type Kind = (typeof Kind)[keyof typeof Kind]
+type Kind = (typeof Kind)[keyof typeof Kind]
 
-export const Flag = {
+const Flag = {
   Fin: 0x01,
   MsgEnd: 0x02,
 } as const
@@ -76,21 +75,21 @@ export const Settings = Schema.Struct({
 })
 export type Settings = typeof Settings.Type
 
-export const BulkReadOpen = Schema.Struct({
+const BulkReadOpen = Schema.Struct({
   kind: Schema.Literal("bulk-read"),
   path: Schema.String,
   range: Schema.optionalKey(Schema.Struct({ offset: NonNegativeInt, length: NonNegativeInt })),
   initialCredit: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: MAX_WINDOW })),
 })
-export type BulkReadOpen = typeof BulkReadOpen.Type
+type BulkReadOpen = typeof BulkReadOpen.Type
 
-export const BulkWriteOpen = Schema.Struct({
+const BulkWriteOpen = Schema.Struct({
   kind: Schema.Literal("bulk-write"),
   path: Schema.String,
   mode: Schema.Literals(["write", "append"]),
   initialCredit: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: MAX_WINDOW })),
 })
-export type BulkWriteOpen = typeof BulkWriteOpen.Type
+type BulkWriteOpen = typeof BulkWriteOpen.Type
 
 export const OpenPayload = Schema.Union([BulkReadOpen, BulkWriteOpen])
 export type OpenPayload = typeof OpenPayload.Type
@@ -111,11 +110,11 @@ export const OpenAckPayload = Schema.Union([
 export type OpenAckPayload = typeof OpenAckPayload.Type
 
 /** Outcome JSON sent on `bulk-write` as a single `DATA(MSG_END | FIN)` frame once the worker commits or fails. */
-export const BulkWriteOutcome = Schema.Union([
+const BulkWriteOutcome = Schema.Union([
   Schema.Struct({ ok: Schema.Literal(true) }),
   Schema.Struct({ ok: Schema.Literal(false), error: FsError }),
 ])
-export type BulkWriteOutcome = typeof BulkWriteOutcome.Type
+type BulkWriteOutcome = typeof BulkWriteOutcome.Type
 
 export type Frame =
   | { readonly _tag: "Settings"; readonly settings: Settings }
@@ -132,7 +131,7 @@ export type Frame =
   | { readonly _tag: "Reset"; readonly channelID: number; readonly code: ResetCode; readonly reason?: string }
   | { readonly _tag: "GoAway"; readonly lastChannelID: number; readonly code: ResetCode; readonly reason?: string }
 
-export type FrameError = "BadFrame" | "TooLong" | "FlowControl"
+type FrameError = "BadFrame" | "TooLong" | "FlowControl"
 
 export class ChannelError extends Schema.TaggedError<ChannelError>()("Mux.ChannelError", {
   code: Schema.Int.check(Schema.isBetween({ minimum: ResetCode.Cancel, maximum: ResetCode.Superseded })),
@@ -174,8 +173,8 @@ export const WORKERD_BUDGETS: Budgets = {
   bulk: 2 * 1024 * 1024,
 }
 
-export type Role = "home" | "worker"
-export type ChannelClass = "pty" | "mcp" | "forward" | "bulk"
+type Role = "home" | "worker"
+type ChannelClass = "pty" | "mcp" | "forward" | "bulk"
 
 export interface Channel {
   readonly id: number
@@ -495,12 +494,16 @@ export const open = <In, Out>(
       for (const waiter of budgetWaiters[key].splice(0)) Deferred.doneUnsafe(waiter, Effect.void)
     }
 
+    const releaseBudget = (key: keyof typeof availableBudget, amount: number) => {
+      availableBudget[key] += amount
+      wakeBudgetWaiters(key)
+    }
+
     const returnBudget = (ch: DynamicChannelState) => {
       if (ch.reservedBudget === 0) return
-      const key = budgetKey(ch.channelClass)
-      availableBudget[key] += ch.reservedBudget
+      const amount = ch.reservedBudget
       ch.reservedBudget = 0
-      wakeBudgetWaiters(key)
+      releaseBudget(budgetKey(ch.channelClass), amount)
     }
 
     const ch1 = {
@@ -849,6 +852,30 @@ export const open = <In, Out>(
         }
       })
 
+    const reserveChannel = (channelClass: ChannelClass, credit: number) =>
+      Effect.gen(function* () {
+        const key = budgetKey(channelClass)
+        const requested = perChannelCapFor(channelClass, credit)
+        const minRequired = requested > 0 ? Math.min(requested, MIN_CHANNEL_WINDOW) : 0
+        const reserved = yield* reserveBudget(key, requested, minRequired)
+        return { reserved, release: () => releaseBudget(key, reserved) }
+      })
+
+    const registerChannel = (ch: DynamicChannelState) => {
+      dynamicChannels.set(ch.id, ch)
+      ;(ch.channelClass === "pty" ? tier2Order : tier3Order).push(ch.id)
+      notifyBusy()
+    }
+
+    const rejectOpen = (channelID: number, code: ResetCode, message: string, fsError?: FsError) => {
+      recordTombstone(channelID)
+      enqueueTier0({
+        _tag: "OpenAck",
+        channelID,
+        ack: { ok: false, code, message, ...(fsError === undefined ? {} : { fsError }) },
+      })
+    }
+
     const handleFrame = (frame: Frame): Effect.Effect<void, FrameError> => {
       switch (frame._tag) {
         case "Settings": {
@@ -886,30 +913,15 @@ export const open = <In, Out>(
             return Effect.fail("BadFrame")
           lastRemoteChannelID = frame.channelID
           if (localGoAway) {
-            recordTombstone(frame.channelID)
-            enqueueTier0({
-              _tag: "OpenAck",
-              channelID: frame.channelID,
-              ack: { ok: false, code: ResetCode.Superseded, message: "Link draining" },
-            })
+            rejectOpen(frame.channelID, ResetCode.Superseded, "Link draining")
             return Effect.void
           }
           if (dynamicChannels.size + pendingIncoming.size >= MAX_CONCURRENT_CHANNELS) {
-            recordTombstone(frame.channelID)
-            enqueueTier0({
-              _tag: "OpenAck",
-              channelID: frame.channelID,
-              ack: { ok: false, code: ResetCode.FlowControl, message: "Too many concurrent channels" },
-            })
+            rejectOpen(frame.channelID, ResetCode.FlowControl, "Too many concurrent channels")
             return Effect.void
           }
           if (!options.onOpen) {
-            recordTombstone(frame.channelID)
-            enqueueTier0({
-              _tag: "OpenAck",
-              channelID: frame.channelID,
-              ack: { ok: false, code: ResetCode.Unsupported, message: `Unsupported channel kind: ${frame.open.kind}` },
-            })
+            rejectOpen(frame.channelID, ResetCode.Unsupported, `Unsupported channel kind: ${frame.open.kind}`)
             return Effect.void
           }
           const channelClass = classOfOpen(frame.open)
@@ -923,14 +935,10 @@ export const open = <In, Out>(
                 Effect.gen(function* () {
                   if (settled || closed || localGoAway || tombstones.has(frame.channelID)) return undefined
                   settled = true
-                  const key = budgetKey(channelClass)
-                  const requested = perChannelCapFor(channelClass, ack.initialCredit)
-                  const minRequired = requested > 0 ? Math.min(requested, MIN_CHANNEL_WINDOW) : 0
-                  const reserved = yield* restore(reserveBudget(key, requested, minRequired))
+                  const { reserved, release } = yield* restore(reserveChannel(channelClass, ack.initialCredit))
                   pendingIncoming.delete(frame.channelID)
                   if (closed || localGoAway || tombstones.has(frame.channelID)) {
-                    availableBudget[key] += reserved
-                    wakeBudgetWaiters(key)
+                    release()
                     return undefined
                   }
                   const ch: DynamicChannelState = {
@@ -953,9 +961,7 @@ export const open = <In, Out>(
                     finWaiters: [],
                     inbound: Effect.runSync(Queue.unbounded()),
                   }
-                  dynamicChannels.set(frame.channelID, ch)
-                  ;(channelClass === "pty" ? tier2Order : tier3Order).push(frame.channelID)
-                  notifyBusy()
+                  registerChannel(ch)
                   const ackPayload: Extract<OpenAckPayload, { readonly ok: true }> = {
                     ok: true,
                     initialCredit: reserved,
@@ -969,17 +975,7 @@ export const open = <In, Out>(
               if (settled || closed || tombstones.has(frame.channelID)) return
               settled = true
               pendingIncoming.delete(frame.channelID)
-              recordTombstone(frame.channelID)
-              enqueueTier0({
-                _tag: "OpenAck",
-                channelID: frame.channelID,
-                ack: {
-                  ok: false,
-                  code,
-                  message,
-                  ...(fsError === undefined ? {} : { fsError }),
-                },
-              })
+              rejectOpen(frame.channelID, code, message, fsError)
             },
           }
           return options
@@ -1141,15 +1137,9 @@ export const open = <In, Out>(
               new ChannelError({ code: ResetCode.FlowControl, message: "Channel ID space exhausted" }),
             )
 
-          const key = budgetKey(channelClass)
-          const requested = perChannelCapFor(channelClass, payload.initialCredit)
-          const minRequired = requested > 0 ? Math.min(requested, MIN_CHANNEL_WINDOW) : 0
-          const reserved = yield* restore(reserveBudget(key, requested, minRequired))
-
-          const releaseReserved = () => {
-            availableBudget[key] += reserved
-            wakeBudgetWaiters(key)
-          }
+          const { reserved, release: releaseReserved } = yield* restore(
+            reserveChannel(channelClass, payload.initialCredit),
+          )
           if (closed || peerGoAway !== undefined || localGoAway) {
             releaseReserved()
             return yield* Effect.fail(
@@ -1199,9 +1189,7 @@ export const open = <In, Out>(
             inbound: Effect.runSync(Queue.unbounded()),
             ackDeferred,
           }
-          dynamicChannels.set(id, ch)
-          ;(channelClass === "pty" ? tier2Order : tier3Order).push(id)
-          notifyBusy()
+          registerChannel(ch)
           enqueueTier0({ _tag: "Open", channelID: id, open: openWithBudget })
           return yield* restore(Deferred.await(ackDeferred)).pipe(
             Effect.map((ack) => makeChannelHandle(ch, ack)),

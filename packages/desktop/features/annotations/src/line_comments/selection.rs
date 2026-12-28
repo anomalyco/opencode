@@ -182,8 +182,34 @@ fn toolbar_shell(p: &Pal, button: El) -> El {
 }
 
 pub fn toolbar<H: LineCommentsHost + 'static>(s: &H, p: &Pal, cx: &mut Cx<H>) -> Option<El> {
-    let State::Shown(offer) = &s.line_comments().selection else { return None };
-    if !s.spot_on_active_server(&offer.spot) {
+    #[cfg(target_arch = "wasm32")]
+    { toolbar_with(s, p, cx, super::HostCast::<H>::of()) }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let State::Shown(offer) = &s.line_comments().selection else { return None };
+        if !s.spot_on_active_server(&offer.spot) {
+            return None;
+        }
+        let rects = cx.selection_rects();
+        let viewer = cx.window_layout(&offer.viewer)?;
+        let zoomed = cx.layout_with("zoomed", |r| [r[0], r[1]])?;
+        let size = cx.layout_size("line-comment-toolbar");
+        let (x, y, measured) = place_toolbar(&rects, viewer, zoomed, size, offer.backward, cx.hover_none())?;
+        let button = button_shell(p).on_press(|s: &mut H, tx: &mut Tx| {
+            dispatch(s, Event::Add, tx);
+        });
+        let bar = toolbar_shell(p, button).unmirrored();
+        Some(if measured { bar.absolute(x, y).paint_contained_self() } else { bar.absolute(0.0, 0.0).opacity(0.0) })
+    }
+}
+
+/// Like [`toolbar`], taking [`super::HostCast`] so a lazy `wasm32` UI chunk never binds `H` to
+/// [`LineCommentsHost`] or emits a `<H as LineCommentsHost>` vtable reference.
+#[cfg(target_arch = "wasm32")]
+pub fn toolbar_with<H: 'static>(s: &H, p: &Pal, cx: &mut Cx<H>, cast: super::HostCast<H>) -> Option<El> {
+    let host = (cast.as_ref)(s);
+    let State::Shown(offer) = &host.line_comments().selection else { return None };
+    if !host.spot_on_active_server(&offer.spot) {
         return None;
     }
     let rects = cx.selection_rects();
@@ -191,8 +217,8 @@ pub fn toolbar<H: LineCommentsHost + 'static>(s: &H, p: &Pal, cx: &mut Cx<H>) ->
     let zoomed = cx.layout_with("zoomed", |r| [r[0], r[1]])?;
     let size = cx.layout_size("line-comment-toolbar");
     let (x, y, measured) = place_toolbar(&rects, viewer, zoomed, size, offer.backward, cx.hover_none())?;
-    let button = button_shell(p).on_press(|s: &mut H, tx: &mut Tx| {
-        dispatch(s, Event::Add, tx);
+    let button = button_shell(p).on_press(move |s: &mut H, tx: &mut Tx| {
+        dispatch((cast.as_mut)(s), Event::Add, tx);
     });
     let bar = toolbar_shell(p, button).unmirrored();
     Some(if measured { bar.absolute(x, y).paint_contained_self() } else { bar.absolute(0.0, 0.0).opacity(0.0) })

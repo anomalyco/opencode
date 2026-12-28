@@ -10,6 +10,7 @@ import { toolFailure } from "../runtime.js"
 import { Environment } from "../../environment/index.js"
 import { Formatter } from "../../formatter.js"
 import { FileMutation } from "../../file-mutation.js"
+import { FileWrite } from "../../file-write.js"
 import { FileAccess } from "../../file-access.js"
 import { Patch } from "@opencode/util/patch"
 import { Permission } from "../../permission.js"
@@ -31,6 +32,8 @@ type Prepared =
   | (Extract<Patch.Hunk, { readonly type: "add" }> & {
       readonly target: FileAccess.Target
       readonly content: string
+      /** Add overwrites an existing target, so approval and results must show it as modified. */
+      readonly existed: boolean
       readonly before: string
       readonly after: string
     })
@@ -114,11 +117,26 @@ export const Plugin = {
                   const target = yield* resolveTarget(hunk.path)
                   const file = FileAccess.key(target)
                   if (hunk.type === "add") {
+                    const previous = updates.get(file)
+                    const existing =
+                      previous !== undefined
+                        ? previous.content === null
+                          ? undefined
+                          : Bom.split(previous.content).text
+                        : (yield* FileMutation.readOptionalText(target.environment.files, target.absolute).pipe(
+                            Effect.mapError(
+                              (error) =>
+                                new ToolFailure({
+                                  message: `patch verification failed: Failed to read ${target.resource}: ${errorMessage(error)}`,
+                                }),
+                            ),
+                          ))?.text
                     prepared.push({
                       ...hunk,
                       target,
                       content: hunk.contents,
-                      before: "",
+                      existed: existing !== undefined,
+                      before: existing ?? "",
                       after: Bom.split(hunk.contents).text,
                     })
                     updates.set(file, { target, content: hunk.contents })
@@ -198,16 +216,10 @@ export const Plugin = {
                 change.target,
                 ...(change.type === "update" && change.moveTarget ? [change.moveTarget] : []),
               ])
-              yield* permission.assert({
-                action: "edit",
-                resources: [...new Set(targets.map((target) => target.resource))],
-                save: [...new Set(targets.map(FileAccess.always))],
-                metadata: {
-                  filepath: targets.map((target) => target.resource).join(", "),
-                  diff: patchFiles.map((file) => `${file.patch}\n`).join(""),
-                  files: patchFiles,
-                },
-                ...Permission.invocation(context),
+              yield* FileWrite.authorize(permission, targets, context, {
+                filepath: targets.map((target) => target.resource).join(", "),
+                diff: patchFiles.map((file) => `${file.patch}\n`).join(""),
+                files: patchFiles,
               })
 
               yield* Effect.forEach(
@@ -268,11 +280,9 @@ export const Plugin = {
                     )
                     formatted.set(
                       FileAccess.key(target),
-                      (yield* formatter.file(target))
-                        ? yield* FileMutation.syncTextBom(target.environment.files, target.absolute, current.bom).pipe(
-                            Effect.mapError((error) => fail(`Failed to sync ${target.absolute}`, error)),
-                          )
-                        : current.text,
+                      (yield* FileWrite.format(formatter, target, current.bom).pipe(
+                        Effect.mapError((error) => fail(`Failed to sync ${target.absolute}`, error)),
+                      )) ?? current.text,
                     )
                   }),
                 { discard: true },
@@ -315,7 +325,7 @@ function patchFile(change: Prepared, after = change.after): typeof FileDiff.Info
     change.target.absolute,
     change.before,
     after,
-    change.type === "add" ? "added" : change.type === "delete" ? "deleted" : "modified",
+    change.type === "add" && !change.existed ? "added" : change.type === "delete" ? "deleted" : "modified",
   )
   return {
     ...diff,

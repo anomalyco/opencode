@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
 
 use opencode_kit::model::{ToolFileSummary, ToolPayload, ToolStatus};
-use opencode_ui::virtual_key::with_prefixed_key;
+use opencode_ui::virtual_key::{format_u64, with_prefixed_key};
 use rune::{El, col};
 
 use self::heights::block_has_open_fallback_in;
@@ -34,7 +34,10 @@ impl std::fmt::Display for ChangeId<'_> {
 
 /// The id of the change at offset `index` of script `script` in assistant message `msg`: its
 /// card's call and disclosure key.
-pub fn change_id(msg: &str, script: &str, index: usize) -> String { ChangeId(msg, script, index).to_string() }
+pub fn change_id(msg: &str, script: &str, index: usize) -> String {
+    let mut buf = [0u8; 20];
+    [msg, "-", script, "-file-", format_u64(index as u64, &mut buf)].concat()
+}
 
 /// Compact zero-decompression metadata for a non-empty flat-execute `Output` row placed after a
 /// script file change (`OutputPlacement` and `GroupPlan`).
@@ -339,7 +342,7 @@ fn changes_inner(
                 last: ci + 1 == count_len,
                 overlap: has_diffs || ci > 0,
             };
-            card = card.child(s.counts_row_summary(p, cx, format!("change-{id}"), file, shape));
+            card = card.child(s.counts_row_summary(p, cx, ["change-", &id].concat(), file, shape));
         }
         out = out.child(if has_above { card.mt(CARD_GAP) } else { card });
         has_above = true;

@@ -16,7 +16,7 @@ use crate::protocols::speech_common::{
     pull_raw_audio_stream,
 };
 use crate::schema::media::MediaInfo;
-use crate::schema::options::{NativeOptions, deep_merge_json};
+use crate::schema::options::NativeOptions;
 use crate::transport::ExecutedResponse;
 
 pub const DEFAULT_BASE_URL: &str = "https://api.deepgram.com";
@@ -227,9 +227,7 @@ impl SpeechProtocol for DeepgramSpeechProtocol {
 
         let mut body = Map::new();
         body.insert("text".into(), Value::String(request.text.clone()));
-        if let Some(overlay) = request.http.body_object()? {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
 
         Ok(MediaBody::json_with_query(body, query))
     }

@@ -51,7 +51,7 @@ pub fn run(_context: &Context, args: &ServiceArgs) -> error::Result<()> {
                 local.config().read()?;
                 // The TS command creates the tunnel in the foreground, then stops the service and writes
                 // the route; a tunnel that cannot be created leaves remote access off.
-                let child = delegate::enable_remote(&TsCommand::from_env())?;
+                let child = delegate::enable_remote(&TsCommand::from_env()?)?;
                 let status = crate::signals::wait_child("enable remote access", child, false)?;
                 return match delegate::exit_code(status) {
                     0 => Ok(()),

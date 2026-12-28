@@ -19,9 +19,9 @@ pub async fn execute_job(server: &Server, job: FilesJob) -> FilesReply {
             let exists = code_paths::execute_check_code_path(server, &directory, &target).await;
             FilesReply::CodePathChecked { session_id, server_base, directory, doc_path, code, exists }
         }
-        FilesJob::ResolveCodeLink { session_id, server_base, directory, path, code, lines } => {
-            let target = code_paths::execute_resolve_code_link(server, &directory, &path).await;
-            FilesReply::CodeLinkResolved { session_id, server_base, directory, code, lines, target }
+        FilesJob::ResolveCodeLink { session_id, server_base, directory, home, path, code, lines, origin } => {
+            let target = code_paths::execute_resolve_code_link(server, &directory, &home, &path).await;
+            FilesReply::CodeLinkResolved { session_id, server_base, directory, code, lines, origin, target }
         }
     }
 }
@@ -32,8 +32,8 @@ pub fn apply_reply(host: &mut dyn FilesHost, reply: FilesReply, tx: &mut Tx) {
         FilesReply::CodePathChecked { session_id, server_base, directory, doc_path, code, exists } => {
             code_paths::apply_code_path_checked(host, &session_id, &server_base, &directory, &doc_path, code, exists, tx);
         }
-        FilesReply::CodeLinkResolved { session_id, server_base, directory, code, lines, target } => {
-            code_paths::apply_code_link_resolved(host, &session_id, &server_base, &directory, &code, lines, target, tx);
+        FilesReply::CodeLinkResolved { session_id, server_base, directory, code, lines, origin, target } => {
+            code_paths::apply_code_link_resolved(host, &session_id, &server_base, &directory, &code, lines, origin, target, tx);
         }
     }
 }
@@ -229,9 +229,7 @@ pub fn ensure_workspace_files(host: &mut dyn FilesHost, session_id: &str) {
                 if let Some(table) = delimited::Table::parse(path, &text) {
                     ws.tables.insert(path.to_owned(), table.into());
                 }
-                if let Some(page) = html::Page::parse(path, &text) {
-                    ws.html.insert(path.to_owned(), page);
-                }
+                html::cache_or_defer_preview(&mut ws.html, &mut ws.evicted_previews, path, &text);
                 let doc = wrap.doc(path, &text);
                 v.insert(doc);
                 loaded_any = true;
@@ -466,6 +464,8 @@ pub fn read_file(host: &mut dyn FilesHost, sid: &str, path: &str, force: bool) {
     let Some(base) = host.live_server().map(|s| s.base.clone()) else { return };
     let Some(directory) = crate::data::read_directory(host, sid, path) else { return };
     if !bind_live_session_dir(host, sid, &base, &directory) { return; }
+    #[cfg(target_arch = "wasm32")]
+    if force && host.files().sessions.get(sid).is_none_or(|w| !w.is_forced_source(path)) { html::retry_if_failed(path); }
     let loaded = host.files().sessions.get(sid).and_then(|w| w.docs.get(path)).is_some_and(is_doc_loaded);
     if let Some(attempt) = host.files_mut().reads.ask(sid, path, force, loaded) {
         start_read(host, sid, path, attempt);
@@ -516,11 +516,14 @@ pub fn open_html_in_browser(host: &mut dyn FilesHost, sid: &str, path: &str, tx:
 }
 
 /// Where a file was opened from, which decides whether the tree beside it stays shown.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OpenOrigin {
-    /// The Files sidebar: its tree, or what its filter finds.
+    /// The Files sidebar or Open file launcher: its tree, or what its filter finds.
     Sidebar,
-    /// Anywhere else: Open file, quick open, a link, the agent's `open_file`.
+    /// Directly from the session timeline: a reply link, inline code path, or tool row.
+    Timeline,
+    /// Anywhere else: quick open, a link inside an open file, another panel, or `Workspace.OpenFile`.
+    #[default]
     Elsewhere,
 }
 
@@ -551,7 +554,7 @@ pub fn open_workspace_file_for_session(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn open_workspace_file_from(
+pub fn open_workspace_file_from(
     host: &mut dyn FilesHost, sid: &str, path: &str, preview: bool, lines: Option<(u32, u32)>, steal_focus: bool, origin: OpenOrigin, tx: &mut Tx,
 ) {
     // Local HTML opens the Files viewer's inert inline preview, not a browser pane tab. The
@@ -655,6 +658,8 @@ fn open_workspace_file_in_viewer(
     // Absolute paths and virtual files have no row in the session's tree.
     let outside = crate::data::is_outside(path);
     let ws = host.files_mut().sessions.entry(sid.to_owned()).or_default();
+    #[cfg(target_arch = "wasm32")]
+    if !force_source { html::on_open_preview(ws, path); }
     ws.narrow = ws.narrow.step(narrow::NarrowFilesEvent::Opened);
     ws.push_recent(path);
     // Ensure parent folders in the tree are expanded so the active file highlights in context.
@@ -664,6 +669,9 @@ fn open_workspace_file_in_viewer(
     }
     ws.rebuild_tree();
     ws.tree.select(path);
+    if !outside {
+        crate::view::sync_tree_reveal("files-tree", sid, path, origin != OpenOrigin::Sidebar, ws.tree.contains(path), tx);
+    }
 
     if let Some((start, end)) = lines {
         if let Some(doc) = ws.docs.get_mut(path)

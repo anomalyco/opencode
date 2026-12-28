@@ -7,6 +7,7 @@ pub use opencode_feature_workspace_tools::fulltext::*;
 use std::borrow::Cow;
 #[cfg(feature = "perf-monitor")]
 use std::collections::HashSet;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -265,9 +266,5 @@ impl App {
 
     pub(crate) fn fulltext_rows(&self, _which: Surface) -> &[Row] {
         &[]
-    }
-
-    pub(crate) fn fulltext_row(&self, _which: Surface, _id: &str) -> Option<(Arc<[Row]>, usize)> {
-        None
     }
 }

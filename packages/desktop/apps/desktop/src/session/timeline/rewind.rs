@@ -133,6 +133,13 @@ impl RewindHost for App {
     fn truncate_transcript(&mut self, session: &str, keep: usize) { self.truncate_transcript_inner(session, keep); }
     fn inbox(&self, session: &str) -> Option<&Inbox> { self.inboxes.get(session) }
     fn inbox_mut(&mut self, session: &str) -> Option<&mut Inbox> { self.inboxes.get_mut(session) }
+    fn is_unpromoted_prompt(&self, session: &str, message_id: &str) -> bool {
+        rune::Tracked::untracked(&self.stops).has_idle_send(session, Some(message_id))
+            && matches!(
+                rune::Tracked::untracked(&self.unsent).state(message_id),
+                Some(crate::send_failed::State::Sending | crate::send_failed::State::Accepted),
+            )
+    }
     fn rewind_server(&self) -> &str { crate::servers::runtime::active(self).as_str() }
 
     fn with_rewind_server(&mut self, server: &str, f: &mut dyn FnMut(&mut dyn RewindHost)) -> bool {
@@ -175,7 +182,11 @@ impl RewindHost for App {
 
     fn is_simulated(&self) -> bool { self.fixture_run.stage.is_some() || matches!(*self.source, Source::Fixture) }
     fn clear_playback(&mut self, session: &str) { self.fixture_run.playback.retain(|(_, _, d)| d["sessionID"].as_str() != Some(session)); }
-    fn send_write(&mut self, write: Write) -> bool { App::write(self, write) }
+    fn send_write(&mut self, write: Write) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        opencode_kit::client::install_rewind_write_hook();
+        App::write(self, write)
+    }
     fn status_text(&self) -> &str { &self.diag.status }
     fn format_wire_error(&self, err: &WireError) -> String { crate::errors::said(self, "", err) }
     fn touch_peer(&mut self) { crate::windows::peer::touch(self); }

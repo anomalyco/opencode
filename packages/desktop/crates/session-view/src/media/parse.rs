@@ -161,6 +161,7 @@ fn md_options() -> Options {
     Options::ENABLE_TABLES
         | Options::TABLES_INTERRUPT_PARAGRAPH
         | Options::ENABLE_STRIKETHROUGH
+        | Options::STRIKETHROUGH_DOUBLE_TILDE
         | Options::ENABLE_TASKLISTS
 }
 

@@ -44,6 +44,8 @@ use cache::{
 };
 pub use drag::{Dragged, draggable};
 use gallery::gallery_inner;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use gallery::prewarm_frame_fixtures;
 pub use viewer::{Strip, Viewing, opens, poll, shown, view_image, viewer};
 
 /// Newest message window checked by `transcript_ready` (matches `session_pages::LATEST`).

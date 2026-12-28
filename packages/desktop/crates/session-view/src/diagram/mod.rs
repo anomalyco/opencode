@@ -99,6 +99,8 @@ thread_local! {
 pub fn prepare<S: TimelineHost>(s: &S) {
     SHOWN.set(s.diagrams().open_id());
     s.media_store().begin_frame();
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::images::prewarm_frame_fixtures(s);
 }
 
 /// The diagram currently open full size (for `Markdown::diagram_frame_key`).

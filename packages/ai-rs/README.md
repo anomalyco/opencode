@@ -409,7 +409,7 @@ let answer = second.message.text();
 
 ### Freeform tools
 
-A tool with one required string field can set `.freeform(...)` (`Freeform::text()`, `Freeform::regex(...)`, or `Freeform::lark(...)`) so OpenAI models emit raw text matching the grammar while calls and history stay normalized to JSON objects:
+A single-property tool whose sole field is a required string (or a tool with additional properties that names its required string parameter via `.field("...")`) can set `.freeform(...)` (`Freeform::text()`, `Freeform::regex(...)`, or `Freeform::lark(...)`) so OpenAI models emit raw text matching the grammar while calls and history stay normalized to JSON objects:
 
 <!-- example: tools_freeform#freeform -->
 ```rust
@@ -426,7 +426,7 @@ let response = client
         Request::prompt(model, "What is 12 times 7? Use the calculator.")
             .tools([calculate])
             .tool_choice(ToolChoice::required())
-            .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+            .reasoning(opencode_ai::ReasoningEffort::Low),
     )
     .await?;
 let inputs: Vec<Value> = response
@@ -456,7 +456,7 @@ let build_req = |messages: Vec<Message>| {
     Request::messages(model.clone(), messages)
         .system(system)
         .tools([weather.clone()])
-        .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+        .reasoning(opencode_ai::ReasoningEffort::Low)
 };
 
 let mut messages = vec![Message::user(
@@ -837,7 +837,7 @@ let job = client
 
 let status = client.video().status(&model, &job.id).await?;
 if !status.is_completed() {
-    // xAI has no cancel endpoint, so `cancel` fails with Unsupported before sending anything.
+    // xAI cancels via DELETE /videos/{id}; providers without a cancel endpoint fail with Unsupported.
     if let Err(err) = client.video().cancel(&model, &job.id).await
         && !matches!(err.reason(), AiErrorReason::Unsupported { .. })
     {
@@ -930,7 +930,7 @@ if !status.is_completed() {
         return Err(err);
     }
     return Ok(match status {
-        JobStatus::Running { .. } => "running".into(),
+        JobStatus::Running(_) => "running".into(),
         JobStatus::Completed => "completed".into(),
         JobStatus::Failed { .. } => "failed".into(),
         JobStatus::Cancelled => "cancelled".into(),
@@ -1064,7 +1064,7 @@ let request = Request::messages(
         Message::user("I like seafood and old trams."),
     ],
 )
-.reasoning_effort(opencode_ai::ReasoningEffort::Low);
+.reasoning(opencode_ai::ReasoningEffort::Low);
 
 // One call to /responses/compact. `replacement` replaces the whole input window; don't append it.
 assert!(client.can_compact(&request, CompactionMechanism::Endpoint));
@@ -1086,7 +1086,7 @@ let messages = vec![
     Message::user("I like seafood and old trams."),
 ];
 let request = Request::messages(provider.model("gpt-5.4-mini"), messages.clone())
-    .reasoning_effort(opencode_ai::ReasoningEffort::Low);
+    .reasoning(opencode_ai::ReasoningEffort::Low);
 
 assert!(client.can_compact(&request, CompactionMechanism::Trigger));
 // A streamed checkpoint: one encrypted CompactionPart, not a replacement window. You choose what history to keep.
@@ -1214,12 +1214,12 @@ let answers = vec![
 | **Bundles** | `all-providers`, `all-media`, `full` (`rustls-ring` + `catalog` + `all-providers` + `all-media` + `websocket` + `experimental`) |
 | **Opt-in capabilities** | `testing` (enables `opencode_ai::testing`: `TestLlm`, `TestClient`, `compile_request`) |
 | **Transport & TLS** | `reqwest-transport`, `rustls-ring` *(default)*, `native-tls`, `websocket`, `catalog` *(default)* |
-| **Modalities** | `image`, `video`, `speech`, `transcription`, `embedding`, `decision`, `experimental` *(Cloudflare Clairic extraction)* |
+| **Modalities** | `image`, `video`, `speech`, `transcription`, `embedding`, `decision`, `experimental` *(Cloudflare Clairic extraction, realtime session negotiation)* |
 | **Built-in providers** | `openai` *(default)*, `anthropic` *(default)*, `google` *(default)*, `openai-compatible` *(default)*, `alibaba`, `amazon-bedrock`, `anthropic-compatible`, `assemblyai`, `azure`, `baseten`, `byteplus`, `cartesia`, `cerebras`, `cloudflare-ai-gateway`, `cloudflare-workers-ai`, `cohere`, `deepgram`, `deepinfra`, `deepseek`, `digitalocean`, `elevenlabs`, `fireworks`, `google-vertex`, `groq`, `meta`, `minimax`, `mistral`, `moonshot`, `openai-responses`, `opencode`, `openrouter`, `togetherai`, `typesafe-ai`, `venice`, `vercel-ai-gateway`, `volcengine`, `xai`, `zai`, `zai-coding-plan` |
 
 ## Provider options & HTTP overlays
 
-Closed, protocol-validated typed provider options attach via `.provider_options(...)` (with `Request::reasoning_effort(...)` for cross-provider effort), and `HttpOptions::body(serde_json::Value)` is the single raw JSON escape hatch deep-merged last:
+Closed, protocol-validated typed provider options attach via `.provider_options(...)` (with `Request::reasoning(...)` for portable reasoning), and `HttpOptions::body(serde_json::Value)` is the single raw JSON escape hatch deep-merged last:
 
 <!-- example: http_overlays#native -->
 ```rust
@@ -1260,7 +1260,7 @@ let overlaid = client
 
 ## Experimental
 
-Enable the opt-in `experimental` Cargo feature for `opencode_ai::experimental` (Cloudflare Workers AI Clairic structured extraction). Experimental APIs may change without compatibility guarantees.
+Enable the opt-in `experimental` Cargo feature for `opencode_ai::experimental` (Cloudflare Workers AI Clairic structured extraction and realtime session negotiation). Experimental APIs may change without compatibility guarantees.
 
 ## Testing
 

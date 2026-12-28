@@ -16,6 +16,8 @@ export interface TransportExecution<Frame> {
   raw?(frame: Frame): unknown
   /** Optional successful-consumption acknowledgement. HTTP leaves this absent. */
   readonly complete?: Effect.Effect<void>
+  /** Mark an HTTP response body as past its terminal frame so closing drains trailing bytes in the background. */
+  readonly terminal?: () => void
 }
 
 export interface TransportExecuteOptions {

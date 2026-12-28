@@ -208,7 +208,8 @@ pub(super) fn time_scale_host(host: &dyn AppearanceHost) -> f32 {
 
 #[cfg(feature = "knobs")]
 const TABLES_GROUP: Group =
-    Group::new("Tables", "timeline", &[TABLE_SURFACE, TABLE_WIDTH]).under(EXPERIMENTAL_GROUP);
+    Group::new("Tables", "timeline", &[TABLE_SURFACE, TABLE_COLUMNS, TABLE_WIDTH])
+        .under(EXPERIMENTAL_GROUP);
 #[cfg(feature = "knobs")]
 const TILES_GROUP: Group =
     Group::new("Tiles", "timeline", &[TILE_STYLE, TILE_RUNNING]).under(EXPERIMENTAL_GROUP);
@@ -637,8 +638,15 @@ pub(super) fn apply_arg_host(host: &mut dyn AppearanceHost, pair: &str) {
     let found = groups()
         .iter()
         .flat_map(|g| g.knobs.iter().map(move |k| (g, k)))
-        .find(|(_, k)| matches_name(k))
-        .or_else(|| host.story_knob(name));
+        .find(|(_, k)| matches_name(k));
+    #[cfg(all(
+        feature = "knobs",
+        any(
+            all(not(target_arch = "wasm32"), feature = "stories"),
+            all(target_arch = "wasm32", feature = "web-preview"),
+        )
+    ))]
+    let found = found.or_else(|| host.story_knob(name));
     let Some((group, knob)) = found else { return };
     let v = knob
         .labels

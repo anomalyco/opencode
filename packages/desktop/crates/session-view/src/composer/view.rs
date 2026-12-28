@@ -6,7 +6,7 @@ use rune::{Color, El, TextEdit, TextStyle, Transition, col, el, icon, row};
 use rune_theme_opencode::icons as ic;
 
 use super::{
-    COMPOSER_MAX_H, ComposerHost, RADIUS, attachments, composer_fill, field_menu,
+    COMPOSER_MAX_H, ComposerHost, RADIUS, attachments, composer_fill, field_menu, pills,
     ready, record_send_click, stop_from_click, stop_glyph_swap, stopping, submit_button,
     submit_ink,
 };
@@ -487,6 +487,7 @@ fn finish_prompt_pad<S: ComposerHost>(s: &S, p: &Pal, prep: PromptPadPrep<'_>) -
     .on_input_change(S::composer_on_change)
     .on_input_selection(S::composer_on_selection)
     .on_input_key(S::composer_on_key)
+    .on_input_copy(pills::copy::<S>)
     .on_input_paste(attachments::paste::<S>)
     .on_submit(|s: &mut S, tx: &mut rune::Tx| {
         if !tx.key_repeat() {
@@ -587,6 +588,85 @@ pub fn composer_with_region<S: ComposerHost, P: std::ops::Deref<Target = Pal>>(
 /// Renders the shared composer, keyed `{scope}-composer` when `scope` isn't empty.
 pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
     composer_build(s, p, scope, None, build_prompt_pad, build_submit_button)
+}
+
+/// A second composer in the same window. It owns its draft and toolbar, but uses
+/// the same field, scroll, submit control and card as the routed conversation.
+pub struct Embedded<'a, S> {
+    pub edit: &'a rune::TextEdit,
+    pub access: for<'b> fn(&'b mut S, &str) -> Option<&'b mut rune::TextEdit>,
+    pub submit: fn(&mut S, &str, bool, &mut rune::Tx),
+    pub busy: bool,
+    pub submitting: bool,
+    pub placeholder: String,
+    pub toolbar: Vec<El>,
+}
+
+pub fn embedded<S: ComposerHost>(s: &S, p: &Pal, scope: &str, input: Embedded<'_, S>) -> El {
+    let edit = input.edit;
+    let access = input.access;
+    let submit = input.submit;
+    let font = crate::style::bubble_font(p.dark);
+    let min_editor_h = editor_min_h(font);
+    let multiline = prompt_multiline(edit, scope, min_editor_h);
+    let id = scope.to_owned();
+    let target = id.clone();
+    let prompt = prompt_field_face(
+        p,
+        PromptFieldSpec {
+            edit,
+            prompt_font: font,
+            min_editor_h,
+            shell: false,
+            assistive: true,
+            active_popup: None,
+            active_option: None,
+            placeholder: (input.placeholder, p.faint),
+            spellcheck: s.composer_spellcheck(),
+        },
+    )
+    .key(format!("prompt-{scope}"))
+    .field_menu(field_menu::build::<S>, field_menu::pick::<S>)
+    .on_edit_opt(move |s: &mut S| access(s, &id))
+    .on_submit(move |s: &mut S, tx: &mut rune::Tx| {
+        if !tx.key_repeat() {
+            submit(s, &target, false, tx);
+        }
+    });
+    let pad = prompt_pad_frame(p, prompt, multiline, None, edit.text.is_empty());
+    let scrolled = crate::scroller::scroller(format!("editor-scroll-{scope}"))
+        .bar(crate::scroller::Bar::Styled(crate::scroller::native_bar(p)))
+        .build::<S>(p, prompt_viewport_face(multiline, false), pad);
+    let face_tr = s.composer_face_transition();
+    let editor = editor_frame(face_tr, false, None, false, min_editor_h, scrolled);
+    let ready = !edit.text.trim().is_empty();
+    let stop = input.busy && !ready;
+    let live = (ready || stop) && !input.submitting;
+    let b = submit_button_face(p, stop, false, live);
+    let submit_el = if live {
+        let id = scope.to_owned();
+        b.on_press(move |s: &mut S, tx: &mut rune::Tx| submit(s, &id, stop, tx))
+    } else {
+        b
+    };
+    let toolbar = Some(toolbar_frame(face_tr, None, input.toolbar, Vec::new(), Some(submit_el)));
+    let box_el = composer_box_shell(
+        p,
+        ComposerBoxSpec {
+            scope,
+            docked: false,
+            shell: false,
+            min_editor_h,
+            has_face: false,
+            face_bare: s.composer_face_bare(),
+            border_underlay: s.composer_border_underlay(),
+            flight: None,
+            held: None,
+        },
+    );
+    let key = format!("prompt-{scope}");
+    finish_composer_box(box_el, None, None, editor, toolbar)
+        .on_press(move |_: &mut S, tx: &mut rune::Tx| tx.focus(key.clone(), false))
 }
 
 #[inline]

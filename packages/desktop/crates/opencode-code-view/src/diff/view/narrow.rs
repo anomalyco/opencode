@@ -53,8 +53,8 @@ static EXPAND_ALL: Icon = Icon {
     body: r#"<path fill="currentColor" d="M11.47 9.47a.75.75 0 1 1 1.06 1.06l-4 4a.75.75 0 0 1-1.06 0l-4-4a.75.75 0 1 1 1.06-1.06L8 12.94zM7.526 1.418a.75.75 0 0 1 1.004.052l4 4a.75.75 0 1 1-1.06 1.06L8 3.06 4.53 6.53a.75.75 0 1 1-1.06-1.06l4-4z"/>"#,
 };
 
-struct NarrowRowCfg<'a> { viewer_key: &'a str, pal: &'a Pal, look: &'a CodeLook, key_prefix: Option<&'a str> }
-struct NarrowLineCtx { meta: DiffRowMeta, idx: usize, gutter: f32, side: Side, line_no: Option<u32>, selected: bool }
+struct NarrowRowCfg<'a> { viewer_key: &'a str, pal: &'a Pal, look: &'a CodeLook, key_prefix: Option<&'a str>, a11y_active: bool }
+struct NarrowLineCtx<'a> { meta: DiffRowMeta, raw: &'a str, idx: usize, gutter: f32, side: Side, line_no: Option<u32>, wrap: bool, selected: bool, annotated: bool }
 enum NarrowKey { Ignore, Comment, Navigate }
 
 trait NarrowRowOps {
@@ -62,11 +62,12 @@ trait NarrowRowOps {
     fn commented(&self, path: &str, side: Side, line: u32) -> bool;
     fn notes_version(&self, path: &str) -> Option<(u64, bool)>;
     fn plus_quiet_on(&self, path: &str) -> bool;
+    fn has_annotations(&self, path: &str, meta: DiffRowMeta) -> bool;
     fn annotations(&self, path: &str, meta: DiffRowMeta) -> Vec<El>;
     fn share_path(&self, path: &str) -> Option<Rc<str>>;
     fn wire_drag(&self, el: El, file: usize, idx: usize, at: LineRef, path: Option<Rc<str>>) -> El;
     fn plus_button(&self, gutter: f32, label: &str, path: Rc<str>, side: Side, ln: u32) -> Option<El>;
-    fn wire_line_key_and_height(&self, row_el: El, meta: DiffRowMeta, side: Side, line_no: Option<u32>, path: Option<Rc<str>>) -> El;
+    fn wire_line_key_and_height(&self, row_el: El, meta: DiffRowMeta, side: Side, line_no: Option<u32>, path: Option<Rc<str>>, measure_height: bool) -> El;
 }
 
 const _: Option<&dyn NarrowRowOps> = None;
@@ -84,10 +85,19 @@ impl<S: 'static> NarrowRowOps for NarrowRowHooks<'_, S> {
     fn commented(&self, path: &str, side: Side, line: u32) -> bool { self.r.notes.as_ref().is_some_and(|n| n.commented(self.s, path, side, line)) }
     fn notes_version(&self, path: &str) -> Option<(u64, bool)> { self.r.notes.as_ref().map(|n| (n.version(self.s, path), n.plus_quiet_on(self.s, path))) }
     fn plus_quiet_on(&self, path: &str) -> bool { self.r.notes.as_ref().is_some_and(|n| n.plus_quiet_on(self.s, path)) }
+    fn has_annotations(&self, path: &str, meta: DiffRowMeta) -> bool {
+        let Some(nc) = &self.r.notes else { return false };
+        if nc.pose_quiet(self.s, path) { return false; }
+        meta.old_line.is_some_and(|n| nc.has_annotations(self.s, &self.r.pal, path, Side::Old, n))
+            || meta.new_line.is_some_and(|n| nc.has_annotations(self.s, &self.r.pal, path, Side::New, n))
+    }
     fn annotations(&self, path: &str, meta: DiffRowMeta) -> Vec<El> {
         let Some(nc) = &self.r.notes else { return Vec::new() };
-        meta.old_line.into_iter().flat_map(|n| nc.annotations(self.s, &self.r.pal, path, Side::Old, n))
-            .chain(meta.new_line.into_iter().flat_map(|n| nc.annotations(self.s, &self.r.pal, path, Side::New, n))).collect()
+        meta.old_line.filter(|&n| nc.has_annotations(self.s, &self.r.pal, path, Side::Old, n))
+            .into_iter().flat_map(|n| nc.annotations(self.s, &self.r.pal, path, Side::Old, n))
+            .chain(meta.new_line.filter(|&n| nc.has_annotations(self.s, &self.r.pal, path, Side::New, n))
+                .into_iter().flat_map(|n| nc.annotations(self.s, &self.r.pal, path, Side::New, n)))
+            .collect()
     }
     fn share_path(&self, path: &str) -> Option<Rc<str>> { self.r.notes.is_some().then(|| share_path(&self.r.cached_path, path)) }
     fn wire_drag(&self, el: El, f: usize, idx: usize, at: LineRef, path: Option<Rc<str>>) -> El {
@@ -97,8 +107,8 @@ impl<S: 'static> NarrowRowOps for NarrowRowHooks<'_, S> {
         let nc = self.r.notes.clone()?;
         Some(crate::notes::plus_button(&self.r.pal, gutter, label, move |s: &mut S, tx: &mut Tx| nc.plus(s, &path, Some(side), ln, tx)))
     }
-    fn wire_line_key_and_height(&self, row_el: El, meta: DiffRowMeta, side: Side, line_no: Option<u32>, path: Option<Rc<str>>) -> El {
-        let (gm_h, gm_k, prefix_k, notes_k) = (self.r.get_mut.clone(), self.r.get_mut.clone(), self.r.key_prefix.clone(), self.r.notes.clone().zip(path));
+    fn wire_line_key_and_height(&self, row_el: El, meta: DiffRowMeta, side: Side, line_no: Option<u32>, path: Option<Rc<str>>, measure_height: bool) -> El {
+        let (gm_k, prefix_k, notes_k) = (self.r.get_mut.clone(), self.r.key_prefix.clone(), self.r.notes.clone().zip(path));
         let stopped = row_el.on_key(move |s: &mut S, ev: &rune::KeyEvent, tx: &mut Tx| match classify_narrow_key(ev) {
             NarrowKey::Ignore => false,
             NarrowKey::Comment => {
@@ -106,6 +116,8 @@ impl<S: 'static> NarrowRowOps for NarrowRowHooks<'_, S> {
             }
             NarrowKey::Navigate => narrow_line_key((gm_k)(s), prefix_k.as_deref(), &ev.key, tx),
         });
+        if !measure_height { return stopped; }
+        let gm_h = self.r.get_mut.clone();
         crate::report_height(stopped, move |s: &mut S, h| { record_narrow_height((gm_h)(s), meta, h); false })
     }
 }
@@ -144,7 +156,7 @@ impl<S: 'static> DiffRowRenderer<S> {
     }
 
     pub(in super::super) fn row_impl(&self, s: &S, i: usize) -> El {
-        let cfg = NarrowRowCfg { viewer_key: &self.viewer_key, pal: &self.pal, look: &self.look, key_prefix: self.key_prefix.as_deref() };
+        let cfg = NarrowRowCfg { viewer_key: &self.viewer_key, pal: &self.pal, look: &self.look, key_prefix: self.key_prefix.as_deref(), a11y_active: opencode_ui::style::a11y_active() };
         narrow_row_inner(&cfg, (self.get)(s), i, &NarrowRowHooks { r: self, s })
     }
 }
@@ -169,12 +181,14 @@ fn narrow_row_inner(cfg: &NarrowRowCfg<'_>, doc: &DiffDocState, i: usize, ops: &
         }
         DiffRowKind::Line => {
             let (path, (side, line_no)) = (file.path(), match (meta.old_line, meta.new_line) { (Some(o), None) => (Side::Old, Some(o)), (_, n) => (Side::New, n) });
+            let wrap = state_ops::wrap(&doc.state);
             let sel = row_in_selection(doc, meta.file, idx);
             let commented = line_no.is_some_and(|ln| ops.commented(path, side, ln));
             let nver = ops.notes_version(path);
+            let annotated = nver.is_some() && ops.has_annotations(path, meta);
             let hl_ver = line_no.map_or(0, |n| doc.syntax.line_version(meta.file, LineRef::new(side, n)));
-            memo(&key, (cfg.viewer_key, cfg.look.version, locale, state_ops::rev(&doc.state), state_ops::wrap(&doc.state), sel, commented, nver, hl_ver), || {
-                build_narrow_line_inner(cfg, doc, path, NarrowLineCtx { meta, idx, gutter, side, line_no, selected: sel || commented }, ops)
+            memo(&key, (cfg.viewer_key, cfg.look.version, locale, state_ops::rev(&doc.state), (wrap, cfg.a11y_active, sel, commented, annotated), nver, hl_ver), || {
+                build_narrow_line_inner(cfg, doc, path, NarrowLineCtx { meta, raw, idx, gutter, side, line_no, wrap, selected: sel || commented, annotated }, ops)
             })
         }
     }
@@ -183,7 +197,8 @@ fn narrow_row_inner(cfg: &NarrowRowCfg<'_>, doc: &DiffDocState, i: usize, ops: &
 fn narrow_note(l: &CodeLook, file: &FileDiff, gutter: f32) -> El {
     let lbl = if file.binary { DiffLabel::BinaryFile } else if matches!(file.status, FileStatus::Renamed | FileStatus::Copied) { DiffLabel::MovedWithoutChanges } else if file.old_mode != file.new_mode { DiffLabel::ModeChanged } else if matches!(file.status, FileStatus::Added | FileStatus::Deleted) { DiffLabel::EmptyFile } else { DiffLabel::NoChanges };
     let msg = diff_label(lbl).unwrap_or_default();
-    row().w_full().h(NOTE_H).center_y().pl(gutter + l.adv).fill(l.bg).role("note").label(msg.clone()).child(text(msg).font(l.mono_small).color(l.muted))
+    let content = text(msg.as_str()).font(l.mono_small).color(l.muted);
+    row().w_full().h(NOTE_H).center_y().pl(gutter + l.adv).fill(l.bg).role("note").label(msg).child(content)
 }
 
 type WireGap<'a> = &'a dyn Fn(El, El) -> (El, El);
@@ -195,18 +210,18 @@ fn build_narrow_gap(p: &Pal, l: &CodeLook, hidden: u32, expandable: bool, gutter
     if hidden > 0 && expandable {
         let btn = row().key("expand").w(gutter).h(GAP_H).center().fill(p.diff.separator).role("button")
             .label(opencode_i18n::t!("rune.diff.showHidden", count = hidden.min(EXPAND_STEP))).child(icon(&EXPAND_ALL, 16.0).color(p.faint));
-        let words = text(label.clone()).key("words").font(ty).color(p.faint).role("button").label(label.clone());
+        let words = text(label.as_str()).key("words").font(ty).color(p.faint).role("button").label(label.as_str());
         let (btn, words) = wire(btn, words);
         inner = inner.child(btn).child(words);
     } else {
-        inner = inner.pl(l.adv).child(text(label.clone()).font(ty).color(p.faint));
+        inner = inner.pl(l.adv).child(text(label.as_str()).font(ty).color(p.faint));
     }
     row().w_full().h(GAP_H).fill(p.diff.separator).role("group").label(label).child(inner)
 }
 
 #[inline(never)]
-fn build_narrow_line_inner(cfg: &NarrowRowCfg<'_>, doc: &DiffDocState, path: &str, ctx: NarrowLineCtx, ops: &dyn NarrowRowOps) -> El {
-    let NarrowLineCtx { meta, idx, gutter, side, line_no, selected } = ctx;
+fn build_narrow_line_inner(cfg: &NarrowRowCfg<'_>, doc: &DiffDocState, path: &str, ctx: NarrowLineCtx<'_>, ops: &dyn NarrowRowOps) -> El {
+    let NarrowLineCtx { meta, raw, idx, gutter, side, line_no, wrap, selected, annotated } = ctx;
     let ((kind, line_text, changes, no_nl), l) = (resolve_unified_line(doc, meta, side, line_no), cfg.look);
     let tint = match kind { LineKind::Added => Some(&l.add), LineKind::Removed => Some(&l.del), LineKind::Context => None };
     let (bg, fg) = (if selected { l.selected } else { tint.map_or(l.bg, |t| t.line) }, if selected { l.selected_number } else { tint.map_or(l.faint, |t| t.number) });
@@ -238,7 +253,8 @@ fn build_narrow_line_inner(cfg: &NarrowRowCfg<'_>, doc: &DiffDocState, path: &st
         }
     };
     let mut ct = style_narrow_code_text(raw_ct, l);
-    if kind != LineKind::Context
+    if cfg.a11y_active
+        && kind != LineKind::Context
         && let Some(ln) = line_no
         && let Some(ch) = line_text.chars().next()
     {
@@ -250,7 +266,6 @@ fn build_narrow_line_inner(cfg: &NarrowRowCfg<'_>, doc: &DiffDocState, path: &st
         prefix.push(if ch == '\t' { ' ' } else { ch });
         ct = ct.a11y_replace(0..if ch == '\t' { 1 } else { ch.len_utf8() }, prefix);
     }
-    let wrap = doc.wrap();
     ct = if wrap { ct.w_full().wrap_anywhere() } else { ct.single_line() };
     if let Some(n) = line_no { ct = ct.key(crate::notes::text_key(meta.file, Some(side), n)); }
     let mut code = col().key("code").grow(1.0).px(l.adv).child(ct).children(no_nl.then(|| text(opencode_i18n::t!("rune.diff.noNewline")).font(l.mono).color(l.plain).opacity(0.6).key("eof")));
@@ -261,19 +276,27 @@ fn build_narrow_line_inner(cfg: &NarrowRowCfg<'_>, doc: &DiffDocState, path: &st
         line_el = line_el.hover_group().children(ops.plus_button(gutter, &comment_label, Rc::clone(po), side, ln));
     }
     if !selected && kind == LineKind::Context { line_el = line_el.hover(l.hover); }
-    let row_el = if path_rc.is_some() {
-        let items = ops.annotations(path, meta);
-        if items.is_empty() { line_el } else { col().w_full().child(line_el.key("line")).child(crate::notes::annotation_row(cfg.pal, gutter, items)) }
+    let items = if annotated { ops.annotations(path, meta) } else { Vec::new() };
+    let has_items = !items.is_empty();
+    let row_el = if has_items {
+        col().w_full().child(line_el.key("line")).child(crate::notes::annotation_row(cfg.pal, gutter, items))
     } else {
         line_el
     };
-    let a11y = match (kind, line_no) {
-        (LineKind::Added, Some(n)) => opencode_i18n::t!("rune.a11y.diff.added", line = n, code = line_text.trim()),
-        (LineKind::Removed, Some(n)) => opencode_i18n::t!("rune.a11y.diff.removed", line = n, code = line_text.trim()),
-        (_, n) => opencode_i18n::t!("rune.a11y.diff.line", line = n.unwrap_or(0), code = line_text.trim()),
-    };
-    let stopped = row_el.focusable(true).tab_index(-1).focus_fill(l.hover).no_focus_ring().role("listitem").label(a11y);
-    ops.wire_line_key_and_height(stopped, meta, side, line_no, path_rc)
+    let mut stopped = row_el.focusable(true).tab_index(-1).focus_fill(l.hover).no_focus_ring().role("listitem");
+    if cfg.a11y_active {
+        let a11y = match (kind, line_no) {
+            (LineKind::Added, Some(n)) => opencode_i18n::t!("rune.a11y.diff.added", line = n, code = line_text.trim()),
+            (LineKind::Removed, Some(n)) => opencode_i18n::t!("rune.a11y.diff.removed", line = n, code = line_text.trim()),
+            (_, n) => opencode_i18n::t!("rune.a11y.diff.line", line = n.unwrap_or(0), code = line_text.trim()),
+        };
+        stopped = stopped.label(a11y);
+    }
+    let needs_height = wrap || has_items || no_nl || crate::file::view::line_may_break_vertically(line_text, crate::file::view::MAX_SHAPED_LINE_BYTES);
+    if !needs_height && !doc.heights.is_empty() {
+        doc.heights.record(raw, LINE_H);
+    }
+    ops.wire_line_key_and_height(stopped, meta, side, line_no, path_rc, needs_height)
 }
 
 fn resolve_narrow_line_key(doc: &DiffDocState, foc: &str, buf: &mut [u8; 32]) -> Option<usize> {

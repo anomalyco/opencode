@@ -435,21 +435,55 @@ pub(super) fn try_parse_borrowed(payload: &str) -> Option<BorrowedEvent<'_>> {
     serde_json::from_str::<BorrowedEvent<'_>>(payload).ok()
 }
 
+#[inline]
+fn is_fast_event_tail(tail: &[u8]) -> bool {
+    let Some(after) = tail.strip_prefix(b"session.") else {
+        return tail.starts_with(b"server.heartbeat\"");
+    };
+    match after.first().copied() {
+        Some(b't') => {
+            if let Some(rest) = after.strip_prefix(b"text.") {
+                rest.starts_with(b"delta\"")
+                    || rest.starts_with(b"started\"")
+                    || rest.starts_with(b"ended\"")
+            } else if let Some(rest) = after.strip_prefix(b"tool.") {
+                rest.starts_with(b"progress\"")
+                    || rest.starts_with(b"called\"")
+                    || rest.starts_with(b"success\"")
+                    || rest.starts_with(b"failed\"")
+                    || rest.starts_with(b"input.started\"")
+            } else {
+                false
+            }
+        }
+        Some(b'r') => after.strip_prefix(b"reasoning.").is_some_and(|rest| {
+            rest.starts_with(b"delta\"")
+                || rest.starts_with(b"started\"")
+                || rest.starts_with(b"ended\"")
+        }),
+        Some(b'u') => after.starts_with(b"usage.updated\""),
+        Some(b's') => after.starts_with(b"step.streamed\""),
+        _ => false,
+    }
+}
+
 fn has_fast_event_marker(s: &str) -> bool {
-    s.contains("\"session.text.delta\"")
-        || s.contains("\"session.reasoning.delta\"")
-        || s.contains("\"session.text.started\"")
-        || s.contains("\"session.text.ended\"")
-        || s.contains("\"session.reasoning.started\"")
-        || s.contains("\"session.reasoning.ended\"")
-        || s.contains("\"session.usage.updated\"")
-        || s.contains("\"session.step.streamed\"")
-        || s.contains("\"session.tool.input.started\"")
-        || s.contains("\"session.tool.progress\"")
-        || s.contains("\"session.tool.called\"")
-        || s.contains("\"session.tool.success\"")
-        || s.contains("\"session.tool.failed\"")
-        || s.contains("\"server.heartbeat\"")
+    // Shortest marker is `"server.heartbeat"` (18 bytes); any `"` at or past `limit` cannot start one.
+    const MIN_MARKER_LEN: usize = b"\"server.heartbeat\"".len();
+    let bytes = s.as_bytes();
+    if bytes.len() < MIN_MARKER_LEN {
+        return false;
+    }
+    let limit = bytes.len() - (MIN_MARKER_LEN - 1);
+    let mut pos = 0;
+    while let Some(off) = memchr::memchr(b'"', &bytes[pos..limit]) {
+        pos += off + 1;
+        let tail = &bytes[pos..];
+        if tail.first() == Some(&b's') && is_fast_event_tail(tail) {
+            return true;
+        }
+    }
+    false
 }
 
 fn may_be_fast_event(payload: &str) -> bool {

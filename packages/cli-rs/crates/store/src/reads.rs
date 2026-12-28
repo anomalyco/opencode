@@ -128,6 +128,8 @@ pub(crate) enum ReadKey {
     /// The forms that wait at a location.
     Forms(LocationKey),
     Projects,
+    /// Trailing refetch of a session's indexed media assets.
+    Assets(SessionKey),
 }
 
 /// A keyed read named by what it reads, for a caller without its key.

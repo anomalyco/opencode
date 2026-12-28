@@ -52,7 +52,7 @@ fn spawn_import_job_impl(s: &mut App, job: ProjectsJob) {
     if let ProjectsJob::ImportSession { attempt, payload, token } = job {
         s.job_async(move |srv| async move {
             let reply = opencode_feature_projects::execute_import(&srv, attempt, payload, token).await;
-            Box::new(move |s: &mut App, tx: &mut Tx| opencode_feature_projects::apply_reply(s, reply, tx))
+            Box::new(move |s: &mut App, tx: &mut Tx| opencode_feature_projects::apply_import_reply(s, reply, tx))
                 as crate::jobs::Apply
         });
     }
@@ -197,7 +197,7 @@ pub(crate) fn clear_home_project(s: &mut App, tx: &mut Tx) {
 pub(crate) fn spawn_projects_job(s: &mut App, job: ProjectsJob) {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     match job {
-        ProjectsJob::Remote { .. } | ProjectsJob::Local { .. } => {
+        ProjectsJob::Remote { .. } => {
             if let Some(m) = remote_split::ready_module(s) {
                 (m.spawn_job)(s, job);
             }

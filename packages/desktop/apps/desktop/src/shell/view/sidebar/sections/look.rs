@@ -89,14 +89,15 @@ pub(super) fn tab_slot(
     row_h: f32,
     place: Place,
     reduced_motion: bool,
-    virtual_band: bool,
     body: El,
 ) -> El {
-    let slot = super::apply_row_transition(
-        el().key(slot_key).w_full().h(row_h + super::REACH * 2.0).py(super::REACH).motion(super::GLIDE),
-        reduced_motion,
-        virtual_band,
-    );
+    let slot = el()
+        .key(slot_key)
+        .w_full()
+        .h(row_h + super::REACH * 2.0)
+        .py(super::REACH)
+        .motion(super::GLIDE)
+        .transition(super::tab_transition(reduced_motion));
     // A layout switch flies a tab between the titlebar's strip and the sidebar. A tab that just
     // moved within the list (into or out of a section) has no partner to fly from: it fades out
     // where it was and in where it lands (`row_motion`).

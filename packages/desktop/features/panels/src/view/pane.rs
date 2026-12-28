@@ -7,7 +7,7 @@ use std::hash::{Hash, Hasher};
 
 use rune::{Color, El, col, el, text};
 use opencode_ui::palette::Pal;
-use opencode_ui::virtual_key::with_prefixed_key;
+use opencode_ui::virtual_key::{with_prefixed_key, with_stack_key_parts};
 
 use crate::host::PanelsHost;
 use crate::keys::closing_side_entry;
@@ -379,7 +379,7 @@ fn pane_box_inner(host: &dyn PanelsHost, ops: &dyn PaneBoxOps, p: &Pal, args: Pa
     if let Some(bar) = bar {
         let is_compact = side_pane && compact_bar;
         let active_tab_key = if let Some(nt) = shown_new {
-            (!is_compact).then(|| format!("side-new-{}", nt.id))
+            (!is_compact).then(|| ["side-new-", nt.id.as_str()].concat())
         } else {
             pane_active
                 .as_deref()
@@ -390,7 +390,7 @@ fn pane_box_inner(host: &dyn PanelsHost, ops: &dyn PaneBoxOps, p: &Pal, args: Pa
                     } else {
                         "side-tab-"
                     };
-                    format!("{prefix}{}", super::strip::safe_id(k))
+                    super::strip::prefixed_safe_id(prefix, k)
                 })
         };
         if let Some(tab_key) = active_tab_key {
@@ -514,11 +514,11 @@ fn render_selected_panel(
         mobile: false,
     };
     let panel_el = selected.provider.render(host, p, &vctx);
-    let content_key = match selected.tab.group {
-        Some(g) => format!("panel-{}-{g}", selected.plugin),
-        None => format!("panel-{}", selected.key),
+    let wrap = match selected.tab.group {
+        Some(g) => with_stack_key_parts(&["panel-", selected.plugin, "-", g], |k| col().key(k)),
+        None => with_prefixed_key("panel-", &selected.key, |k| col().key(k)),
     };
-    col().key(content_key).w_full().grow(1.0).min_h(0.0).child(panel_el)
+    wrap.w_full().grow(1.0).min_h(0.0).child(panel_el)
 }
 
 /// A pane that shows nothing (`side-region.tsx`'s empty state): OpenCode's mark, 56 wide at 10%,

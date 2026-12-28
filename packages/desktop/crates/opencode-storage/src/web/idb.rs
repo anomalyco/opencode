@@ -10,8 +10,7 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 use rune_core::machine::Attempt;
-use wasm_bindgen::JsCast;
-use wasm_bindgen::prelude::*;
+use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{IdbDatabase, IdbKeyRange, IdbObjectStore, IdbRequest, IdbTransaction, IdbTransactionMode};
 
 use crate::cache::{Doc, DocsIndex};
@@ -56,7 +55,6 @@ pub(crate) enum Idb {
 enum IdbEvent {
     Opened(IdbDatabase),
     OpenFailed,
-    Blocked,
     VersionChange,
     Closed,
 }
@@ -67,7 +65,6 @@ enum IdbEffect {
     DrainOffline(Vec<QueuedIdb>),
     CloseDb(IdbDatabase),
     MarkUnavailable,
-    WarnBlocked,
 }
 
 fn step_idb(state: &mut Idb, event: IdbEvent) -> IdbEffect {
@@ -79,10 +76,6 @@ fn step_idb(state: &mut Idb, event: IdbEvent) -> IdbEffect {
         (Idb::Opening(queued), IdbEvent::OpenFailed) => {
             *state = Idb::Failed;
             IdbEffect::DrainOffline(queued)
-        }
-        (Idb::Opening(queued), IdbEvent::Blocked) => {
-            *state = Idb::Opening(queued);
-            IdbEffect::WarnBlocked
         }
         (Idb::Open(db), IdbEvent::VersionChange) => {
             *state = Idb::Closing;
@@ -103,9 +96,6 @@ fn dispatch_idb(web: &Rc<RefCell<Web>>, event: IdbEvent) {
     let effect = step_idb(&mut web.borrow_mut().idb, event);
     match effect {
         IdbEffect::None => {}
-        IdbEffect::WarnBlocked => {
-            web_sys::console::warn_1(&"opencode-storage: IndexedDB open blocked by another tab".into());
-        }
         IdbEffect::CloseDb(db) => {
             db.close();
             mark_docs_index_ready(web);
@@ -180,36 +170,25 @@ pub(crate) fn on_success(req: &IdbRequest, f: impl FnOnce(JsValue) + 'static) {
     wire::wire_req_boxed(req, Box::new(f), None);
 }
 
+#[inline]
+pub(super) fn schedule_once(win: &web_sys::Window, ms: i32, on_fire: &js_sys::Function) {
+    wire::schedule_once(win.as_ref(), ms, on_fire);
+}
+
 fn attach_db_lifecycle(web: &Rc<RefCell<Web>>) {
     let db = {
         let w = web.borrow();
         let Idb::Open(db) = &w.idb else { return };
         db.clone()
     };
-    let closures: Rc<RefCell<wire::TxClosures>> = Rc::new(RefCell::new(Vec::with_capacity(2)));
-    let vc_db = db.clone();
-    let vc_web = web.clone();
-    let vc_cl = closures.clone();
-    let on_vc = Closure::<dyn FnMut(JsValue)>::new(move |_: JsValue| {
-        vc_db.set_onversionchange(None);
-        vc_db.set_onclose(None);
-        let owned = std::mem::take(&mut *vc_cl.borrow_mut());
-        dispatch_idb(&vc_web, IdbEvent::VersionChange);
-        wire::drop_closures_later(owned);
-    });
-    let cl_db = db.clone();
-    let cl_web = web.clone();
-    let cl_cl = closures.clone();
-    let on_close = Closure::<dyn FnMut(JsValue)>::new(move |_: JsValue| {
-        cl_db.set_onversionchange(None);
-        cl_db.set_onclose(None);
-        let owned = std::mem::take(&mut *cl_cl.borrow_mut());
-        dispatch_idb(&cl_web, IdbEvent::Closed);
-        wire::drop_closures_later(owned);
-    });
-    db.set_onversionchange(Some(on_vc.as_ref().unchecked_ref()));
-    db.set_onclose(Some(on_close.as_ref().unchecked_ref()));
-    closures.borrow_mut().extend([on_vc, on_close]);
+    let end_web = web.clone();
+    wire::attach_db_lifecycle(
+        &db,
+        Box::new(move |version_change| {
+            let ev = if version_change { IdbEvent::VersionChange } else { IdbEvent::Closed };
+            dispatch_idb(&end_web, ev);
+        }),
+    );
 }
 
 pub(super) fn open_idb(web: &Rc<RefCell<Web>>) {
@@ -220,51 +199,15 @@ pub(super) fn open_idb(web: &Rc<RefCell<Web>>) {
         dispatch_idb(web, IdbEvent::OpenFailed);
         return;
     };
-    let closures: Rc<RefCell<wire::TxClosures>> = Rc::new(RefCell::new(Vec::with_capacity(4)));
-    fn cleanup(req: &web_sys::IdbOpenDbRequest, closures: &Rc<RefCell<wire::TxClosures>>) {
-        req.set_onupgradeneeded(None);
-        req.set_onblocked(None);
-        req.set_onerror(None);
-        req.set_onsuccess(None);
-        let owned = std::mem::take(&mut *closures.borrow_mut());
-        wire::drop_closures_later(owned);
-    }
-    let up_req = req.clone();
-    let on_upgrade = Closure::<dyn FnMut(JsValue)>::new(move |_: JsValue| {
-        let Ok(db) = up_req.result().and_then(|r| r.dyn_into::<IdbDatabase>()) else { return };
-        for store in STORES {
-            if !db.object_store_names().contains(store) {
-                db.create_object_store(store).ok();
-            }
-        }
-    });
-    let blk_web = web.clone();
-    let on_blocked = Closure::<dyn FnMut(JsValue)>::new(move |_: JsValue| {
-        dispatch_idb(&blk_web, IdbEvent::Blocked);
-    });
-    let err_req = req.clone();
-    let err_web = web.clone();
-    let err_cl = closures.clone();
-    let on_error = Closure::<dyn FnMut(JsValue)>::new(move |_: JsValue| {
-        cleanup(&err_req, &err_cl);
-        dispatch_idb(&err_web, IdbEvent::OpenFailed);
-    });
-    let ok_req = req.clone();
-    let ok_web = web.clone();
-    let ok_cl = closures.clone();
-    let on_ok = Closure::<dyn FnMut(JsValue)>::new(move |_: JsValue| {
-        let res = ok_req.result().and_then(|r| r.dyn_into::<IdbDatabase>());
-        cleanup(&ok_req, &ok_cl);
-        match res {
-            Ok(db) => dispatch_idb(&ok_web, IdbEvent::Opened(db)),
-            Err(_) => dispatch_idb(&ok_web, IdbEvent::OpenFailed),
-        }
-    });
-    req.set_onupgradeneeded(Some(on_upgrade.as_ref().unchecked_ref()));
-    req.set_onblocked(Some(on_blocked.as_ref().unchecked_ref()));
-    req.set_onerror(Some(on_error.as_ref().unchecked_ref()));
-    req.set_onsuccess(Some(on_ok.as_ref().unchecked_ref()));
-    closures.borrow_mut().extend([on_upgrade, on_blocked, on_error, on_ok]);
+    let done_web = web.clone();
+    wire::attach_open_db(
+        &req,
+        &STORES,
+        Box::new(move |res| match res.dyn_into::<IdbDatabase>() {
+            Ok(db) => dispatch_idb(&done_web, IdbEvent::Opened(db)),
+            Err(_) => dispatch_idb(&done_web, IdbEvent::OpenFailed),
+        }),
+    );
 }
 
 /// The document keys, so a lookup of one that isn't stored answers at once without resurrecting
@@ -303,6 +246,9 @@ pub(crate) fn bytes(v: &JsValue) -> Option<Vec<u8>> {
 pub(crate) fn transaction(web: &Rc<RefCell<Web>>, stores: &[&str], mode: IdbTransactionMode) -> Option<IdbTransaction> {
     let w = web.borrow();
     let Idb::Open(db) = &w.idb else { return None };
+    if let [only] = stores {
+        return db.transaction_with_str_and_mode(only, mode).ok();
+    }
     let names: js_sys::Array = stores.iter().map(|s| JsValue::from_str(s)).collect();
     db.transaction_with_str_sequence_and_mode(&names, mode).ok()
 }
@@ -426,11 +372,17 @@ pub(super) fn put(
 
 #[inline]
 pub(super) fn get(web: &Rc<RefCell<Web>>, name: &str, key: &str, f: impl FnOnce(JsValue) + 'static) {
-    let Some((tx, track, val)) = wire::start_get(web, name, key) else {
-        f(JsValue::UNDEFINED);
-        return;
-    };
-    wire_tx(&tx, track, "IndexedDB get failed", move |res| f(wire::take_get_result(res.is_ok(), &val)));
+    wire::get_boxed(web, name, key, Box::new(f));
+}
+
+#[inline]
+pub(super) fn get_batch(
+    web: &Rc<RefCell<Web>>,
+    name: &str,
+    keys: Vec<String>,
+    f: impl FnOnce(Vec<String>, Option<js_sys::Array>) + 'static,
+) {
+    wire::get_batch_boxed(web, name, keys, Box::new(f));
 }
 
 #[derive(Default)]

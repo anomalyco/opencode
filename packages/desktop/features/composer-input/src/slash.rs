@@ -38,6 +38,9 @@ pub struct Command {
 /// (`composer/commands.tsx:109-162`) and BTW (`gui-plugins/src/btw/renderer.tsx:47`).
 const ORDER: [&str; 18] = ["new", "undo", "redo", "compact", "fork", "export", "cd", "open", "terminal", "mcp", "model", "fast", "speed", "connect", "reload", "agent", "btw", "feedback"];
 
+/// Other names a command here answers to when no command has that name itself: `(alias, name)`.
+const ALIASES: [(&str, &str); 1] = [("side", "btw")];
+
 /// One app or plugin `/` command offered alongside the server's commands.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BuiltinSlashCommand {
@@ -216,10 +219,19 @@ struct SlotEntry { state: SlotState, last_used: Cell<u64> }
 fn next_tick(clock: &Cell<u64>) -> u64 { let n = clock.get().wrapping_add(1); clock.set(n); n }
 fn touch_slot(clock: &Cell<u64>, entry: &SlotEntry) { entry.last_used.set(next_tick(clock)); }
 
+#[cfg(target_arch = "wasm32")]
+thread_local! { static UNICODE_REQUESTER: Cell<Option<fn()>> = const { Cell::new(None) }; }
+
+/// Registers the host callback invoked when a non-empty `/` query needs deferred Unicode folding.
+#[cfg(target_arch = "wasm32")]
+pub fn register_unicode_requester(request: fn()) { UNICODE_REQUESTER.with(|c| c.set(Some(request))); }
+
 struct Projection {
     stamp: u64,
     locale: &'static str,
     overrides: u64,
+    #[cfg(target_arch = "wasm32")] unicode_ready: bool,
+    #[cfg(target_arch = "wasm32")] non_ascii: bool,
     list: Rc<[Item]>,
     arena: opencode_search::SearchArena,
     last_query: Option<(String, Rc<[usize]>)>,
@@ -430,7 +442,6 @@ pub trait SlashHost {
     }
 }
 
-
 /// `parseSlashCommand`: the name after a leading `/` and the trimmed rest.
 pub fn parse_slash(text: &str) -> Option<(&str, &str)> {
     let rest = text.strip_prefix('/')?;
@@ -486,36 +497,54 @@ fn ensure_projection(host: &dyn SlashHost) {
     let stamp = host.builtin_slash_stamp();
     let locale = opencode_i18n::locale().id();
     let overrides = opencode_ui::keymap::overrides::version();
-    if stamp != 0
-        && host.slash().projection.borrow().as_ref().is_some_and(|p| p.stamp == stamp && p.locale == locale && p.overrides == overrides)
-    {
+    #[cfg(target_arch = "wasm32")]
+    let unicode_ready = opencode_search::has_unicode_ops();
+    if stamp != 0 && host.slash().projection.borrow().as_ref().is_some_and(|p| {
+        #[cfg(target_arch = "wasm32")]
+        if p.unicode_ready != unicode_ready { return false; }
+        p.stamp == stamp && p.locale == locale && p.overrides == overrides
+    }) {
         return;
     }
     let mut list = slash_list(host);
     let mut cache = host.slash().projection.borrow_mut();
-    if stamp == 0 && cache.as_ref().is_some_and(|p| p.locale == locale && p.list.as_ref() == list.as_slice()) {
+    if stamp == 0 && cache.as_ref().is_some_and(|p| {
+        #[cfg(target_arch = "wasm32")]
+        if p.unicode_ready != unicode_ready { return false; }
+        p.locale == locale && p.list.as_ref() == list.as_slice()
+    }) {
         return;
     }
-    // Each key on its own row (`2 * i` the name, `2 * i + 1` the title), so a fuzzy match never
+    // Each key on its own row (`3 * i` the name, then its alias and its title), so a fuzzy match never
     // runs from one into the other (`co` isn't in "mcp" then "Toggle MCPs"), and a command
     // ranks by its better key, as fuzzysort's `keys` do.
     let mut arena = opencode_search::SearchArena::default();
+    #[cfg(target_arch = "wasm32")]
+    let mut non_ascii = false;
     for row in &mut list {
         row.row_key = format!("command-{}", row.id);
         row.label = format!("/{}", row.name);
         row.keycaps = opencode_ui::keymap::sequence::caps(&row.keys);
+        #[cfg(target_arch = "wasm32")]
+        if !non_ascii { non_ascii = !row.name.is_ascii() || !row.title.is_ascii(); }
         arena.push(&row.name);
+        arena.push(ALIASES.iter().find(|(_, name)| row.builtin.is_some() && *name == row.name).map_or("", |(alias, _)| alias));
         arena.push(&row.title);
     }
-    *cache = Some(Projection { stamp, locale, overrides, list: Rc::from(list), arena, last_query: None });
+    *cache = Some(Projection {
+        stamp, locale, overrides,
+        #[cfg(target_arch = "wasm32")] unicode_ready,
+        #[cfg(target_arch = "wasm32")] non_ascii,
+        list: Rc::from(list), arena, last_query: None,
+    });
 }
 
 fn matched_indices(query: &str, list: &[Item], arena: &opencode_search::SearchArena) -> Vec<usize> {
     let mut seen = vec![false; list.len()];
     arena
-        .query(query, list.len() * 2)
+        .query(query, list.len() * 3)
         .into_iter()
-        .map(|r| r / 2)
+        .map(|r| r / 3)
         .filter(|&i| !std::mem::replace(&mut seen[i], true))
         .collect()
 }
@@ -535,8 +564,16 @@ pub(super) fn resolve_matches(host: &dyn SlashHost, query: &str) -> Option<Proje
         let indices = Rc::<[usize]>::from(matched_indices(query, &proj.list, &proj.arena));
         proj.last_query = Some((query.to_owned(), indices));
     }
+    #[cfg(target_arch = "wasm32")]
+    let trimmed = query.trim();
+    #[cfg(target_arch = "wasm32")]
+    let need_unicode = !proj.unicode_ready && !trimmed.is_empty() && (proj.non_ascii || !trimmed.is_ascii());
     let indices = proj.last_query.as_ref().map(|(_, ids)| Rc::clone(ids));
-    Some((Rc::clone(&proj.list), indices))
+    let out = (Rc::clone(&proj.list), indices);
+    drop(cache);
+    #[cfg(target_arch = "wasm32")]
+    if need_unicode && let Some(request) = UNICODE_REQUESTER.with(Cell::get) { request(); }
+    Some(out)
 }
 
 /// Cached full `/` command list shared via `Rc<[Item]>`, reusing `Slash::projection` while
@@ -634,9 +671,10 @@ pub fn run_slash(host: &mut dyn SlashHost, text: &str, tx: &mut Tx) -> bool {
     if host.slash().active_commands(host.slash_is_live(), &server_key, &dir).iter().any(|c| c.name == name) {
         return false;
     }
-    let Some(item) = slash_list_shared(host).iter().find(|c| c.builtin.is_some() && c.name == name).cloned() else {
-        return false;
-    };
+    let list = slash_list_shared(host);
+    let named = |name: &str| list.iter().find(|c| c.builtin.is_some() && c.name == name).cloned();
+    let aliased = || ALIASES.iter().find(|(alias, _)| *alias == name).and_then(|(_, name)| named(name));
+    let Some(item) = named(name).or_else(aliased) else { return false };
     if item.args {
         let Some(command) = item.builtin else { return false };
         let composer = host.slash_composer_mut();

@@ -14,7 +14,11 @@ use opencode_kit::servers::ServerKey;
 use rune::Tx;
 
 use super::AutomationsHost;
+#[cfg(not(target_arch = "wasm32"))]
+use super::format::instant_input;
 use super::source::{self, Entry, ProbeToken};
+#[cfg(target_arch = "wasm32")]
+use split_bridge::instant_input;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use dialog::view;
@@ -185,7 +189,7 @@ impl Form {
 
 /// The end as the server reads it, `None` for no end.
 fn ends_text(f: &Fields) -> Option<String> {
-    f.ends_on.then(|| f.ends_ms().map(super::format::instant_input)).flatten()
+    f.ends_on.then(|| f.ends_ms().map(instant_input)).flatten()
 }
 
 /// The interval units on offer: seconds only for code, which may run every 15 seconds, or an

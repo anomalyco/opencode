@@ -1,12 +1,13 @@
-//! Lazy WebAssembly code-splitting boundary (`#[rune::split("plugin_tooltip")]`) for rich
+//! Lazy WebAssembly code-splitting boundary (`#[rune::split("psychoscript", symbol = "plugin_tooltip")]`) for rich
 //! `ui.tooltip(props, { trigger, content })` host nodes, the [`super::step`] visibility machine,
 //! and the floating `PLUGIN_TOP` tooltip card overlay.
 //!
 //! Under `all(target_arch = "wasm32", rune_wasm_split)`, `node_impl`, `overlay_body`,
 //! `on_key_body`, `poll_body`, `clear_plugin_impl`, `dep_version_impl`, `slot_version_any_impl`,
-//! `step`, and `build_card` live in the on-demand `plugin_tooltip` chunk driven by the shared
-//! `HookSplitDriver` (`HookMode::Retryable`, `StaleToast::Once`). When no plugin renders an
-//! enabled `ui.tooltip` with content, zero chunk fetches occur, `overlay_impl` returns empty,
+//! `step`, and `build_card` live in the `psychoscript` chunk, driven by the shared
+//! `HookSplitDriver` (`HookMode::Retryable`, `StaleToast::Once`), requesting the
+//! `plugin_tooltip` entrypoint only when an enabled `ui.tooltip` with content renders; otherwise
+//! `overlay_impl` returns empty,
 //! `on_key_impl` and `poll_impl` return `false`, `clear_plugin` is a no-op, and `dep_version` /
 //! `slot_version_any` return `0` with zero static edges into the split implementation.
 //!
@@ -16,7 +17,7 @@
 //! `rune::tracked::Paused`) to drive `HookSplitSpec::poll` after `tick::setup` populates
 //! `App::waker`. `ensure_waker` lazily attaches its coalesced `App::deliverer()` waker with no
 //! scheduled poll system or edits to `plugin_host/feature.rs` or `engine.rs` (matching
-//! `ui/widgets/split.rs` and `ui/canvas/split.rs`). When `plugin_tooltip` finishes loading after a
+//! `ui/widgets/split.rs` and `ui/canvas/split.rs`). When the `plugin_tooltip` entrypoint finishes loading after a
 //! deferred render, `install_hooks` touches `TOOLTIP` and invalidates plugin surfaces so the live
 //! tooltip anchor and overlay activate immediately. Enabled unloaded tooltips with content
 //! chain a passive zero-capture `BoolHandler` observer directly onto `trigger` across all
@@ -114,7 +115,7 @@ mod imp {
     #[derive(Clone, Copy, Default, PartialEq, Eq)]
     enum BridgeState { #[default] Idle, Loading, Failed { stale: bool }, Ready }
 
-    /// `Copy` vtable of plain function pointers installed when `plugin_tooltip` loads.
+    /// `Copy` vtable of plain function pointers installed when the `plugin_tooltip` entrypoint loads.
     #[derive(Clone, Copy)]
     struct TooltipModule {
         node: NodeFn,
@@ -171,7 +172,7 @@ mod imp {
         use super::install_hooks;
         use crate::surfaces::split::hook_driver::HookModule;
 
-        #[rune::split("plugin_tooltip")]
+        #[rune::split("psychoscript", symbol = "plugin_tooltip")]
         pub(super) async fn load_plugin_tooltip_module() -> HookModule { HookModule(install_hooks) }
     }
 

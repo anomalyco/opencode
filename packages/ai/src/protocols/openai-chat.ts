@@ -277,7 +277,7 @@ export const OpenAIChatChoice = Schema.StructWithRest(
 const OpenAIChatError = Schema.StructWithRest(
   Schema.Struct({
     code: optionalNull(Schema.Union([Schema.String, Schema.Number])),
-    message: Schema.String,
+    message: optionalNull(Schema.String),
   }),
   [Schema.Record(Schema.String, Schema.Unknown)],
 )
@@ -286,7 +286,7 @@ export const OpenAIChatEvent = Schema.StructWithRest(
   Schema.Struct({
     choices: optionalNull(Schema.Array(OpenAIChatChoice)),
     usage: optionalNull(OpenAIChatUsage),
-    error: optionalNull(OpenAIChatError),
+    error: optionalNull(Schema.Union([Schema.String, OpenAIChatError])),
   }),
   [Schema.Record(Schema.String, Schema.Unknown)],
 )
@@ -1225,12 +1225,14 @@ const reasoningMetadata = (
 
 const step = (state: ParserState, event: OpenAIChatEvent) =>
   Effect.gen(function* () {
-    if (event.error) {
+    const error = event.error
+    if (error != null) {
       const body = ProviderShared.encodeJson(event)
+      const code = typeof error === "string" ? undefined : error.code
       return yield* new AIError({
         reason: classifyProviderFailure({
-          message: event.error.message,
-          status: typeof event.error.code === "number" ? event.error.code : undefined,
+          message: typeof error === "string" ? error : (error.message ?? "OpenAI Chat stream error"),
+          status: typeof code === "number" && Number.isInteger(code) && code >= 100 && code <= 599 ? code : undefined,
           rawBody: body,
         }),
       })
@@ -1396,17 +1398,17 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
       events.push(...result.events)
     }
 
-    const incompleteTools = finish?.reason === "content-filter" || finish?.reason === "length"
-    if (finish !== undefined && !incompleteTools && state.finish === undefined && Object.keys(pendingTools).length)
+    const finalizeTools = ProviderShared.canFinalizeTools(finish?.reason)
+    if (finalizeTools && state.finish === undefined && Object.keys(pendingTools).length)
       return yield* ProviderShared.eventError(
         ADAPTER,
         "OpenAI Chat tool call delta is missing id or name",
         ProviderShared.encodeJson(event),
       )
 
-    // Filtering or truncation terminates the response without confirming pending tool calls.
+    // Only normal stop / tool-calls finishes confirm pending tool calls.
     const finished =
-      finish !== undefined && !incompleteTools && state.finish === undefined && Object.keys(tools).length > 0
+      finalizeTools && state.finish === undefined && Object.keys(tools).length > 0
         ? yield* finishTools(state, tools, customCalls)
         : undefined
 
@@ -1481,7 +1483,7 @@ export const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
           reasoningMetadata(state.metadataKey, state.reasoningField),
         )
       : state.lifecycle
-  const ended = Lifecycle.reasoningEnd(started, events, "reasoning-0", metadata)
+  const ended = Lifecycle.textEnd(Lifecycle.reasoningEnd(started, events, "reasoning-0", metadata), events, "text-0")
   const lifecycle = toolCallEvents.length ? Lifecycle.start(ended) : ended
   events.push(...toolCallEvents)
   Lifecycle.finish(lifecycle, events, { ...finish, usage: state.usage })

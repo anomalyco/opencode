@@ -32,8 +32,6 @@ use opencode_feature_plugin_boot::watch_core;
 use opencode_feature_plugin_boot::watch_core::PluginRootWatcher;
 use opencode_plugin_runtime::boot::Boot;
 use opencode_plugin_runtime::capabilities::CapabilitySet;
-#[cfg(target_arch = "wasm32")]
-use opencode_plugin_runtime::dormant::RecordsEvent;
 use opencode_plugin_runtime::dormant::{Record, Wait, Why};
 use opencode_plugin_runtime::machines::LifeEvent;
 use opencode_plugin_runtime::sources::{Found, Origin, Tier};
@@ -644,10 +642,7 @@ impl PluginBootHost for App {
             BootAction::SaveDormant => dormant::save(self),
             #[cfg(target_arch = "wasm32")]
             BootAction::MergeDormantRecords(parsed) => {
-                self.plugins
-                    .dormant
-                    .records
-                    .step(RecordsEvent::MergeMissing(parsed));
+                self.plugins.dormant.records.merge_missing(parsed);
             }
             BootAction::PrintContribIndex => contrib::print_index(self),
             BootAction::MigratePairingKeepScreenActive(id) => {

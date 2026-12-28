@@ -1942,3 +1942,452 @@ async fn waiting_call_during_idle_close_keeps_session_so_close_reaches_its_socke
     let err = second.await.unwrap().unwrap_err();
     assert_eq!(err.code(), Some("close"));
 }
+
+#[tokio::test(start_paused = true)]
+async fn duplex_stray_frame_after_terminal_retires_socket_instead_of_leaving_zombie() {
+    use futures_util::FutureExt;
+
+    let conn = DuplexMockConnector::manual();
+    let pool = WebSocketPool::new(WebSocketPoolSettings::new().connector(conn.clone())).unwrap();
+
+    let mut exec = pool
+        .execute(
+            &WebSocketOptions::session("zombie"),
+            make_exchange("one", None, None, None),
+        )
+        .await
+        .unwrap();
+    let sock0 = conn.opened.lock().unwrap()[0].clone();
+
+    // Fill the entire credit buffer with `completed:done` as the last buffered frame, then push
+    // one stray frame so the reader passes `on_provider_frame()` and parks on `credits.acquire_owned()`.
+    for i in 0..(EXCHANGE_FRAME_BUFFER - 1) {
+        sock0.push_text(format!("frame:{i}"));
+    }
+    sock0.push_text("completed:done");
+    sock0.push_text("stray:after-terminal");
+
+    while sock0.read.load(Ordering::SeqCst) < EXCHANGE_FRAME_BUFFER + 1 {
+        tokio::task::yield_now().await;
+    }
+
+    // Drain all buffered frames without yielding to the reader (bypassing tokio's coop budget) so
+    // `settle_sync_core` transitions `Active -> Idle` and closes `rx` before the reader sends the
+    // stray frame.
+    for got in 0..EXCHANGE_FRAME_BUFFER {
+        let item = tokio::task::unconstrained(exec.frames.next())
+            .now_or_never()
+            .expect("buffered frame must be immediately ready")
+            .expect("stream must yield buffered frame")
+            .expect("buffered frame must succeed");
+        if got == EXCHANGE_FRAME_BUFFER - 1 {
+            assert_eq!(item, "completed:done");
+        }
+    }
+    drop(exec);
+
+    // Start the next exchange immediately (without yielding to the parked reader first):
+    // settlement must already have retired socket 0 before releasing the session permit so
+    // exchange 2 opens a fresh socket instead of reusing socket 0 and getting poisoned.
+    let mut exec2 = tokio::task::unconstrained(pool.execute(
+        &WebSocketOptions::session("zombie"),
+        make_exchange("two", None, None, None),
+    ))
+    .now_or_never()
+    .expect("execute must complete immediately without waiting on the parked reader")
+    .unwrap();
+    assert_eq!(conn.opened.lock().unwrap().len(), 2);
+
+    sock0.wait_closed().await;
+    assert_eq!(
+        sock0.closed.load(Ordering::SeqCst),
+        1,
+        "socket 0 must be retired and closed when a post-terminal frame was in flight"
+    );
+
+    conn.opened.lock().unwrap()[1].push_text("completed:two");
+    assert_eq!(exec2.frames.next().await.unwrap().unwrap(), "completed:two");
+    assert!(exec2.frames.next().await.is_none());
+    pool.close_all().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn direct_executor_enforces_idle_timeout_and_delivery_phase() {
+    use crate::transport::websocket::WebSocketSource;
+    use futures_util::FutureExt;
+
+    let conn = Arc::new(HalfDuplexMockConnector {
+        opened: Arc::new(Mutex::new(Vec::new())),
+        auto_reply_after: usize::MAX,
+    });
+    let source = WebSocketSource::Connector(conn.clone());
+
+    // 1. Explicit idle_timeout before any frame arrives -> Ambiguous delivery.
+    let mut exec = source
+        .execute(
+            &WebSocketOptions::session("d1").idle_timeout(Duration::from_secs(5)),
+            make_exchange("one", None, None, None),
+        )
+        .await
+        .unwrap();
+    let sock0 = conn.opened.lock().unwrap()[0].clone();
+    assert!(exec.frames.next().now_or_never().is_none());
+    tokio::time::advance(Duration::from_secs(5)).await;
+    let err = exec
+        .frames
+        .next()
+        .now_or_never()
+        .expect("direct stream must time out after idle_timeout")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(err.code(), Some("idle-timeout"));
+    assert!(matches!(
+        err.reason(),
+        AiErrorReason::Network {
+            phase: Some(NetworkPhase::Receive),
+            delivery: Some(NetworkDelivery::Ambiguous),
+            ..
+        }
+    ));
+    sock0.wait_closed().await;
+
+    // 2. Explicit idle_timeout after observing a frame -> Accepted delivery.
+    let mut exec = source
+        .execute(
+            &WebSocketOptions::session("d2").idle_timeout(Duration::from_secs(5)),
+            make_exchange("two", None, None, None),
+        )
+        .await
+        .unwrap();
+    let sock1 = conn.opened.lock().unwrap()[1].clone();
+    sock1.push_text("frame:hello");
+    assert_eq!(exec.frames.next().await.unwrap().unwrap(), "frame:hello");
+    assert!(exec.frames.next().now_or_never().is_none());
+    tokio::time::advance(Duration::from_secs(5)).await;
+    let err = exec
+        .frames
+        .next()
+        .now_or_never()
+        .expect("direct stream must time out after stalling mid-stream")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(err.code(), Some("idle-timeout"));
+    assert!(matches!(
+        err.reason(),
+        AiErrorReason::Network {
+            phase: Some(NetworkPhase::Receive),
+            delivery: Some(NetworkDelivery::Accepted),
+            ..
+        }
+    ));
+    sock1.wait_closed().await;
+
+    // 3. Default 30-minute idle timeout when unset.
+    let mut exec = source
+        .execute(
+            &WebSocketOptions::session("d3"),
+            make_exchange("three", None, None, None),
+        )
+        .await
+        .unwrap();
+    assert!(exec.frames.next().now_or_never().is_none());
+    tokio::time::advance(Duration::from_secs(30 * 60 - 1)).await;
+    assert!(exec.frames.next().now_or_never().is_none());
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let err = exec
+        .frames
+        .next()
+        .now_or_never()
+        .expect("direct stream must apply the default 30-minute idle timeout")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(err.code(), Some("idle-timeout"));
+
+    // 4. Disabled idle timeout allows pauses past 30 minutes.
+    let mut exec = source
+        .execute(
+            &WebSocketOptions::session("d4").no_idle_timeout(),
+            make_exchange("four", None, None, None),
+        )
+        .await
+        .unwrap();
+    let sock3 = conn.opened.lock().unwrap()[3].clone();
+    assert!(exec.frames.next().now_or_never().is_none());
+    tokio::time::advance(Duration::from_secs(60 * 60)).await;
+    assert!(exec.frames.next().now_or_never().is_none());
+    sock3.push_text("completed:four");
+    assert_eq!(exec.frames.next().await.unwrap().unwrap(), "completed:four");
+
+    // 5. Request `http.timeout.chunk` is honored when `options.idle_timeout` is unset.
+    #[cfg(feature = "openai")]
+    {
+        let model = crate::providers::OpenAi::from_env().model("gpt-4o");
+        let mut req = crate::Request::prompt(model, "hi");
+        req.http.timeout = Some(crate::TimeoutConfig {
+            total: None,
+            headers: None,
+            chunk: Some(Timeout::Duration(Duration::from_secs(12))),
+        });
+        let mut exchange = make_exchange("five", None, None, None);
+        exchange.request = Some(req);
+        let mut exec = source
+            .execute(&WebSocketOptions::session("d5"), exchange)
+            .await
+            .unwrap();
+        assert!(exec.frames.next().now_or_never().is_none());
+        tokio::time::advance(Duration::from_secs(11)).await;
+        assert!(exec.frames.next().now_or_never().is_none());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let err = exec
+            .frames
+            .next()
+            .now_or_never()
+            .expect("direct stream must honor request http.timeout.chunk")
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(err.code(), Some("idle-timeout"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn sticky_1009_fallback_transitions_before_releasing_session_lock() {
+    let close_1009 = || {
+        AiError::new(
+            AiErrorReason::Network {
+                transport: TransportType::Websocket,
+                operation: TransportOperation::Read,
+                url: None,
+                phase: Some(NetworkPhase::Close),
+                delivery: None,
+                recovery: None,
+            },
+            "WebSocket closed with code 1009",
+        )
+        .with_code(Some("1009".into()))
+    };
+
+    for use_half_duplex in [false, true] {
+        let pool_slot: Arc<Mutex<Option<std::sync::Weak<WebSocketPool>>>> =
+            Arc::new(Mutex::new(None));
+        let observed: Arc<Mutex<Option<(bool, bool)>>> = Arc::new(Mutex::new(None));
+        let pool_slot_cb = pool_slot.clone();
+        let observed_cb = observed.clone();
+        let on_event = move |ev: crate::WebSocketEvent| {
+            if ev.event_type == WebSocketEventType::Fallback
+                && ev.attributes.get("reason").map(String::as_str) == Some("message-too-large")
+                && let Some(pool) = pool_slot_cb
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .and_then(std::sync::Weak::upgrade)
+            {
+                *observed_cb.lock().unwrap() = pool.session_lock_and_fallback(&ev.session);
+            }
+        };
+
+        let (connector, opened): (Arc<dyn WebSocketConnector>, Arc<Mutex<Vec<RecordedSocket>>>) =
+            if use_half_duplex {
+                let c = Arc::new(HalfDuplexMockConnector {
+                    opened: Arc::new(Mutex::new(Vec::new())),
+                    auto_reply_after: usize::MAX,
+                });
+                let opened = c.opened.clone();
+                (c, opened)
+            } else {
+                let c = DuplexMockConnector::manual();
+                let opened = c.opened.clone();
+                (c, opened)
+            };
+
+        let pool = WebSocketPool::new(
+            WebSocketPoolSettings::new()
+                .connector(connector)
+                .fallback(WebSocketFallback::Sticky)
+                .on_event(on_event),
+        )
+        .unwrap();
+        *pool_slot.lock().unwrap() = Some(Arc::downgrade(&pool));
+
+        let mut exec = pool
+            .execute(
+                &WebSocketOptions::session("big"),
+                make_exchange("huge", None, None, None),
+            )
+            .await
+            .unwrap();
+        opened.lock().unwrap()[0].push_err(close_1009());
+        assert_eq!(exec.frames.next().await.unwrap().unwrap(), "fallback:huge");
+        assert_eq!(
+            *observed.lock().unwrap(),
+            Some((true, true)),
+            "half_duplex={use_half_duplex}: HttpFallback must be entered while the session lock is still held"
+        );
+        // Lock is released once fallback starts, and the next call uses HTTP without reconnecting.
+        assert_eq!(pool.session_lock_and_fallback("big"), Some((false, true)));
+        let next = run_pool(&pool, "big", make_exchange("next", None, None, None), None)
+            .await
+            .unwrap();
+        assert_eq!(next, vec!["fallback:next"]);
+        assert_eq!(opened.lock().unwrap().len(), 1);
+        pool.close_all().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn half_duplex_repeated_stream_failures_flip_sticky_session_to_http() {
+    let conn = Arc::new(HalfDuplexMockConnector {
+        opened: Arc::new(Mutex::new(Vec::new())),
+        auto_reply_after: 5,
+    });
+    let pool = WebSocketPool::new(
+        WebSocketPoolSettings::new()
+            .connector(conn.clone())
+            .fallback(WebSocketFallback::Sticky),
+    )
+    .unwrap();
+
+    for i in 0..5 {
+        let mut exec = pool
+            .execute(
+                &WebSocketOptions::session("hd-flaky"),
+                make_exchange(&format!("req-{i}"), None, None, None),
+            )
+            .await
+            .unwrap();
+        let sock = conn.opened.lock().unwrap()[i].clone();
+        if i % 2 == 0 {
+            sock.push_err(
+                AiError::new(
+                    AiErrorReason::Network {
+                        transport: TransportType::Websocket,
+                        operation: TransportOperation::Read,
+                        url: None,
+                        phase: Some(NetworkPhase::Close),
+                        delivery: None,
+                        recovery: None,
+                    },
+                    "socket died",
+                )
+                .with_code(Some("1006".into())),
+            );
+        } else {
+            let _ = sock.inbound_tx.send(Ok(None));
+        }
+        assert!(exec.frames.next().await.unwrap().is_err());
+    }
+
+    let res = run_pool(
+        &pool,
+        "hd-flaky",
+        make_exchange("sixth", None, None, None),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(res, vec!["fallback:sixth"]);
+    assert_eq!(conn.opened.lock().unwrap().len(), 5);
+    pool.close_all().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn queued_close_after_terminal_frame_emits_terminal_and_resets_stream_failures() {
+    let close_1006 = || {
+        AiError::new(
+            AiErrorReason::Network {
+                transport: TransportType::Websocket,
+                operation: TransportOperation::Read,
+                url: None,
+                phase: Some(NetworkPhase::Close),
+                delivery: None,
+                recovery: None,
+            },
+            "socket died",
+        )
+        .with_code(Some("1006".into()))
+    };
+
+    let conn = DuplexMockConnector::manual();
+    let events: Arc<Mutex<Vec<crate::WebSocketEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let events_cb = events.clone();
+    let pool = WebSocketPool::new(
+        WebSocketPoolSettings::new()
+            .connector(conn.clone())
+            .fallback(WebSocketFallback::Sticky)
+            .on_event(move |ev| events_cb.lock().unwrap().push(ev)),
+    )
+    .unwrap();
+
+    // Accumulate 3 consecutive stream failures.
+    for i in 0..3 {
+        let mut exec = pool
+            .execute(
+                &WebSocketOptions::session("term-close"),
+                make_exchange(&format!("fail-{i}"), None, None, None),
+            )
+            .await
+            .unwrap();
+        conn.opened.lock().unwrap()[i].push_err(close_1006());
+        assert!(exec.frames.next().await.unwrap().is_err());
+    }
+
+    // 4th exchange: terminal frame immediately followed by socket close, both queued before the
+    // consumer polls.
+    events.lock().unwrap().clear();
+    let mut exec = pool
+        .execute(
+            &WebSocketOptions::session("term-close"),
+            make_exchange("ok-then-close", None, None, None),
+        )
+        .await
+        .unwrap();
+    let sock3 = conn.opened.lock().unwrap()[3].clone();
+    sock3.push_text("completed:done");
+    sock3.push_err(close_1006());
+    sock3.wait_closed().await;
+
+    assert_eq!(exec.frames.next().await.unwrap().unwrap(), "completed:done");
+    assert!(exec.frames.next().await.is_none());
+    drop(exec);
+
+    {
+        let evs = events.lock().unwrap();
+        assert!(
+            evs.iter()
+                .any(|ev| ev.event_type == WebSocketEventType::Terminal
+                    && ev.attributes.get("type").map(String::as_str) == Some("completed")),
+            "expected Terminal(completed), got {evs:?}"
+        );
+        assert!(
+            !evs.iter()
+                .any(|ev| ev.event_type == WebSocketEventType::Cancellation),
+            "queued close after terminal must not emit Cancellation, got {evs:?}"
+        );
+    }
+
+    // One more failure must NOT flip the session to sticky HTTP fallback (counter was reset to 0).
+    let mut exec5 = pool
+        .execute(
+            &WebSocketOptions::session("term-close"),
+            make_exchange("fail-after-reset", None, None, None),
+        )
+        .await
+        .unwrap();
+    assert_eq!(conn.opened.lock().unwrap().len(), 5);
+    conn.opened.lock().unwrap()[4].push_err(close_1006());
+    assert!(exec5.frames.next().await.unwrap().is_err());
+
+    let mut exec6 = pool
+        .execute(
+            &WebSocketOptions::session("term-close"),
+            make_exchange("still-ws", None, None, None),
+        )
+        .await
+        .unwrap();
+    assert_eq!(conn.opened.lock().unwrap().len(), 6);
+    conn.opened.lock().unwrap()[5].push_text("completed:still-ws");
+    assert_eq!(
+        exec6.frames.next().await.unwrap().unwrap(),
+        "completed:still-ws"
+    );
+    pool.close_all().await;
+}

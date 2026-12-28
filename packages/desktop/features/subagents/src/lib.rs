@@ -142,11 +142,6 @@ pub trait SubagentsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback 
     fn software_decorative_reduced(&self) -> bool {
         false
     }
-    /// Whether the composer has no text, attachments, or quotes (used for Esc-to-parent on a
-    /// subagent's page).
-    fn composer_is_empty(&self) -> bool {
-        false
-    }
     /// Whether the window is at least 640 pt wide (`sm:` breakpoint), showing the `ESC` keycap
     /// on the subagent status bar.
     fn shows_esc_keycap(&self) -> bool {
@@ -431,9 +426,9 @@ fn capsule_group(st: &CapsuleStyle<'_>, key: &str, label: &str, n: usize, traili
     let num_str = &label[..num_end];
     let (count_el, noun_str) = if num_str.parse::<usize>().is_ok() {
         let num = if reduced {
-            text(num_str.to_owned()).key("n").font(UI.features("'tnum' 1")).color(p.text)
+            text(num_str).key("n").font(UI.features("'tnum' 1")).color(p.text)
         } else {
-            odometer(format!("chip-{key}-{id}"), num_str.to_owned(), n as f64, UI, p.text)
+            odometer(["chip-", key, "-", id].concat(), num_str.to_owned(), n as f64, UI, p.text)
         };
         (Some(num), &label[num_end..])
     } else {
@@ -449,14 +444,14 @@ fn capsule_group(st: &CapsuleStyle<'_>, key: &str, label: &str, n: usize, traili
     }
     if !noun_str.is_empty() {
         grp = grp.child(
-            InlineSwap::new(format!("chip-word-{key}-{id}"), noun_str, UI, p.text)
+            InlineSwap::new(["chip-word-", key, "-", id].concat(), noun_str, UI, p.text)
                 .extend(true)
                 .reduced(reduced)
                 .build(),
         );
     }
     if let Some(sep) = trailing_sep {
-        let mut sep_el = text(sep.to_owned()).key("sep").px(8.0).font(UI).color(p.faint);
+        let mut sep_el = text(sep).key("sep").px(8.0).font(UI).color(p.faint);
         if seen && !reduced {
             sep_el = sep_el.transition(
                 Transition::opacity()
@@ -509,17 +504,20 @@ fn build_capsule_shell(host: &dyn SubagentsHost, p: &Pal, id: &str, subs: usize,
     if !reduced {
         words = words.animate_layout().animated_changes().motion(SLIDE);
     }
-    let active: Vec<(&str, &str, usize)> = [
+    let mut active = [("", "", 0usize); 3];
+    let mut len = 0usize;
+    for group in [
         ("count", summary.subagents.as_str(), subs),
         ("scripts", summary.jobs.as_str(), scr),
         ("shells", summary.shells.as_str(), sh),
-    ]
-    .into_iter()
-    .filter(|g| g.2 > 0)
-    .collect();
+    ] {
+        if group.2 > 0 {
+            active[len] = group;
+            len += 1;
+        }
+    }
     let style = CapsuleStyle { p, id, seen, reduced };
-    let len = active.len();
-    for (i, (key, label, n)) in active.into_iter().enumerate() {
+    for (i, &(key, label, n)) in active[..len].iter().enumerate() {
         let sep = (i + 1 < len).then_some(summary.between.as_str());
         let is_trailing = i > 0 && i + 1 == len;
         words = words.child(capsule_group(&style, key, label, n, sep, is_trailing));

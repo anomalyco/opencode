@@ -50,6 +50,10 @@ fn toggle_file_find(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx
     {
         let open = !d.find_open();
         d.set_find_open(open);
+        #[cfg(target_arch = "wasm32")]
+        if markdown::is_markdown(path) {
+            markdown::split_bridge::clear_failed_find_attempt();
+        }
     }
 }
 
@@ -599,6 +603,10 @@ fn on_find_close(host: &mut dyn FilesHost, at: &str, tx: &mut Tx) {
         .and_then(|w| w.docs.get_mut(path))
     {
         d.set_find_open(false);
+        #[cfg(target_arch = "wasm32")]
+        if markdown::is_markdown(path) {
+            markdown::split_bridge::clear_failed_find_attempt();
+        }
     }
 }
 

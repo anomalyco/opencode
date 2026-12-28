@@ -8,6 +8,8 @@ use std::time::Duration;
 pub(crate) mod evict;
 #[cfg(target_os = "macos")]
 pub(super) mod prewarm;
+#[cfg(target_arch = "wasm32")]
+mod web;
 
 use opencode_kit::client::{Request, Server};
 use opencode_kit::project::{WireProject, commit_projects, parse_active_session_ids_bytes, parse_projects_wire_bytes};
@@ -319,13 +321,9 @@ impl First {
         #[cfg(target_arch = "wasm32")]
         let (projects, sessions, active, tier1) = {
             let _ = include_tier1;
-            // A page started Tier-0 reads with itself (`start_first_reads`); a retry starts them here.
-            // On failure, drop only the remaining Tier-0 entries so stale errors never linger across
-            // retries while `?session=` `/message` prefetches stay intact.
-            server.start_gets(&TIER0_READS);
-            let projects = get_projects(projects_path).await.map_err(|e| { server.drop_started_gets(&[sessions_path, active_path]); e.to_string() })?;
-            let sessions = optional_index(get_sessions(sessions_path).await).inspect_err(|_| server.drop_started_gets(&[active_path]))?;
-            let active = optional_index(get_active(active_path).await)?;
+            // Poll all three slots concurrently on poll #1: adopts `STARTED` / `window.opencodeStarted`,
+            // starts missing GETs (retry, server switch) without a duplicate `start_gets`, and decodes on arrival.
+            let (projects, sessions, active) = web::fetch_tier0(server, TIER0_READS, get_projects(projects_path), get_sessions(sessions_path), get_active(active_path)).await?;
             (projects, sessions, active, None)
         };
         // Tier-0 reads in parallel (+ zero-DOM Tier-1 catalogs for synchronous headless snapshots).
@@ -596,13 +594,7 @@ pub(super) fn spawn_probe_waking(s: &App, beta_tabs: bool, fallback_fixture: boo
                 Some(Ok(actual)) => (actual, true, None),
                 Some(Err(err)) => {
                     if crate::servers::sidecar::bundled_probe_version().is_none() {
-                        let mut plain = Server::anonymous(opencode_kit::client::DEFAULT_SERVER);
-                        if let Some(pw) = std::env::var_os("OPENCODE_SERVER_PASSWORD")
-                            .and_then(|v| v.into_string().ok())
-                            .filter(|p| !p.is_empty())
-                        {
-                            plain = plain.with_password(&pw);
-                        }
+                        let plain = crate::servers::dev_fallback_server();
                         let (actual, reached) = probe(&plain, false, Duration::ZERO, None);
                         (actual, reached, Some(err))
                     } else {

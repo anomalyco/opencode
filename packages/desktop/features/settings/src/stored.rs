@@ -16,6 +16,8 @@ pub(crate) const GLOBAL: &str = "opencode.global.dat";
 const V3: &str = "settings.v3";
 const RUNE: &str = "rune.settings";
 const LANGUAGE: &str = "language";
+/// One-time marker in `rune.settings` recording that the `foldUserMessages` default flip has run.
+const FOLD_USER_DEFAULT_ON: &str = "foldUserMessagesDefaultOn";
 
 /// The flat keys kept in `settings.v3`, and where: (flat key, v3 section, v3 key).
 static SHARED: [(&str, &str, &str); 25] = [
@@ -59,12 +61,35 @@ pub fn load() -> Settings {
         .and_then(|v| v.get("appearance"))
         .and_then(|a| a.get("navigation"))
         .is_some_and(Value::is_object);
+    // Earlier builds defaulted `foldUserMessages` to `false` and persisted that default whenever any
+    // setting was saved; flip existing profiles to the new default (`true`) once without overriding
+    // a deliberate opt-out recorded after this migration.
+    let legacy_fold_default = v3
+        .as_ref()
+        .and_then(|v| v.get("general"))
+        .and_then(|g| g.get("foldUserMessages"))
+        .and_then(Value::as_bool)
+        == Some(false)
+        || rune
+            .as_ref()
+            .and_then(|r| r.get("foldUserMessages"))
+            .and_then(Value::as_bool)
+            == Some(false);
+    let migrate_fold_default = legacy_fold_default
+        && rune
+            .as_ref()
+            .and_then(|r| r.get(FOLD_USER_DEFAULT_ON))
+            .and_then(Value::as_bool)
+            != Some(true);
     let flat = match (before_split, rune, v3) {
         (true, Some(rune), _) => rune,
         (_, rune, v3) => flat(rune.unwrap_or_else(|| json!({})), v3, language),
     };
-    let settings = Settings::from_json(&flat);
-    if before_split || corrupted_nav {
+    let mut settings = Settings::from_json(&flat);
+    if migrate_fold_default {
+        settings.fold_user = true;
+    }
+    if before_split || corrupted_nav || migrate_fold_default {
         save(&settings);
     }
     settings
@@ -93,6 +118,7 @@ pub fn save(settings: &Settings) {
         Some(Value::String(locale)) => storage::write_json(GLOBAL, LANGUAGE, &json!({ "locale": locale })),
         _ => storage::delete(GLOBAL, LANGUAGE),
     }
+    rune.insert(FOLD_USER_DEFAULT_ON.into(), json!(true));
     storage::write_json(GLOBAL, RUNE, &Value::Object(rune));
 }
 

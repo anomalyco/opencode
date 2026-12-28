@@ -26,11 +26,12 @@ impl KeyMatch for DesktopKeys {
     }
 }
 
-/// Synchronously installs `opencode-code-view`'s core, diff, and file hook tables before Frame 0 on unsplit web.
+/// Synchronously installs `opencode-code-view`'s core, diff, overview, and file hook tables before Frame 0 on unsplit web.
 #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
 #[inline]
 pub(super) fn install_eager() {
     opencode_code_view::core_ops::install_core_ops();
+    opencode_code_view::diff::overview::split_bridge::install_hooks::<crate::App>();
     opencode_code_view::diff::split_bridge::install_eager::<crate::App>();
     opencode_code_view::file::split_bridge::install_eager::<crate::App>();
 }
@@ -136,6 +137,7 @@ mod imp {
     };
 
     fn install_hooks(s: &mut App, tx: &mut Tx) {
+        opencode_code_view::diff::overview::split_bridge::install_hooks::<App>();
         let deferred = split_bridge::install_hooks::<App>();
         let deferred_narrow = split_bridge::take_deferred_narrow();
         let mut refound = false;
@@ -298,9 +300,8 @@ mod file_imp {
         use super::install_hooks;
         use crate::surfaces::split::hook_driver::HookModule;
 
-        #[rune::split("workspace_file")]
+        #[rune::split("workspace_code", symbol = "workspace_file")]
         pub(super) async fn load_workspace_file_module() -> HookModule {
-            crate::workspace::search::unicode_split::request_unicode_ops();
             HookModule(install_hooks)
         }
     }

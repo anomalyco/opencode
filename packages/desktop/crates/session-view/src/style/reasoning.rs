@@ -222,7 +222,7 @@ fn reasoning_in_row_inner(s: &dyn ops::ReasoningOps, p: &Pal, a: ReasoningHeadAr
             if streaming && active {
                 s.shimmer(p, words, UI)
             } else {
-                row().child(text(words.to_owned()).key("label").font(UI).color(p.muted))
+                row().child(text(words).key("label").font(UI).color(p.muted))
             }
         })
         .build();
@@ -237,50 +237,62 @@ fn reasoning_in_row_inner(s: &dyn ops::ReasoningOps, p: &Pal, a: ReasoningHeadAr
         heading_el,
         meta.tooltip,
     );
-    let hold = format!("{key}/head");
-    let fold_row = row_key
-        .map(str::to_owned)
-        .or_else(|| crate::disclosure::row_key(key))
-        .unwrap_or_else(|| hold.clone());
-    let trigger = if meta.has_details {
-        s.wire_trigger_press(
+    // `open` and `closing` are already gated on `meta.has_details` above, and
+    // `wrap_reasoning_head` reads `hold` only when `expanded` is true.
+    let expanded = open || closing;
+    let (trigger, body, hold) = if meta.has_details {
+        let hold = format!("{key}/head");
+        let fold_row = row_key
+            .map(str::to_owned)
+            .or_else(|| crate::disclosure::row_key(key))
+            .unwrap_or_else(|| hold.clone());
+        let (trigger_fold, trigger_hold, body_keys) = if expanded {
+            (fold_row.clone(), hold.clone(), Some((fold_row, hold)))
+        } else {
+            (fold_row, hold, None)
+        };
+        let trigger = s.wire_trigger_press(
             outline::reasoning_trigger_details_chrome(p, trigger, open),
             CollapseArgs {
                 key: key.to_owned(),
                 default_open,
-                fold_row: fold_row.clone(),
-                hold: hold.clone(),
+                fold_row: trigger_fold,
+                hold: trigger_hold,
                 hint: meta.hint,
             },
-        )
+        );
+        let (body, hold) = if let Some((fold_row, hold)) = body_keys {
+            let body = reasoning_body_inner(
+                s,
+                p,
+                ReasoningBodyArgs {
+                    key,
+                    default_open,
+                    fold_row,
+                    hold: hold.clone(),
+                    hint: meta.hint,
+                    parts,
+                    stream_meta,
+                    closing,
+                    fade,
+                    top_offset: 0.0,
+                },
+            );
+            (Some(body), Some(hold))
+        } else {
+            (None, None)
+        };
+        (trigger, body, hold)
     } else {
-        trigger.role("group")
+        (trigger.role("group"), None, None)
     };
-    let body = (open || closing).then(|| {
-        reasoning_body_inner(
-            s,
-            p,
-            ReasoningBodyArgs {
-                key,
-                default_open,
-                fold_row,
-                hold: hold.clone(),
-                hint: meta.hint,
-                parts,
-                stream_meta,
-                closing,
-                fade,
-                top_offset: 0.0,
-            },
-        )
-    });
     outline::wrap_reasoning_head(
         p,
         trigger,
         meta.has_details,
-        open || closing,
+        expanded,
         sticky,
-        &hold,
+        hold.as_deref().unwrap_or(""),
         body,
     )
 }
@@ -377,7 +389,7 @@ mod ops {
         fn shimmer(&self, p: &Pal, words: &str, font: TextStyle) -> El;
         fn wire_trigger_press(&self, trigger: El, target: CollapseArgs) -> El;
         fn streaming_motion(&self) -> bool;
-        fn assistive(&self) -> bool;
+        fn screen_reader(&self) -> bool;
         fn has_matching_code_block(&self, src: &str) -> bool;
         fn code_blocks_version(&self) -> u64;
         fn reply_link_help_version(&self) -> Option<u64>;
@@ -411,7 +423,7 @@ mod ops {
             ))
         }
         fn streaming_motion(&self) -> bool { streaming_motion(self) }
-        fn assistive(&self) -> bool { <S as TimelineHost>::assistive(self) }
+        fn screen_reader(&self) -> bool { <S as TimelineHost>::screen_reader(self) }
         fn has_matching_code_block(&self, src: &str) -> bool { S::has_markdown_code_blocks() && crate::style::diff::may_have_matching_code_block::<S>(src) }
         fn code_blocks_version(&self) -> u64 { <S as TimelineHost>::code_blocks_version(self) }
         fn reply_link_help_version(&self) -> Option<u64> { S::reply_link_help_version() }
@@ -459,7 +471,7 @@ mod ops {
 fn reasoning_body_inner(s: &dyn ops::ReasoningOps, p: &Pal, a: ReasoningBodyArgs<'_>) -> El {
     let ReasoningBodyArgs { key, default_open, fold_row, hold, hint, parts, stream_meta, closing, fade, top_offset } = a;
     let animate = s.streaming_motion();
-    let base_windowed = allow_windowed_markdown(s.assistive());
+    let base_windowed = allow_windowed_markdown(s.screen_reader());
     let last_idx = match parts {
         [_] => Some(0),
         _ => parts
@@ -539,7 +551,12 @@ fn reasoning_body_inner(s: &dyn ops::ReasoningOps, p: &Pal, a: ReasoningBodyArgs
                 .iter()
                 .enumerate()
                 .filter(|(_, part)| part.streaming || !part.body.is_blank())
-                .map(|(i, part)| col().key(format!("part-{i}")).w_full().child(md(i, part))),
+                .map(|(i, part)| {
+                    let mut key_buf = [0u8; 32];
+                    let part_key =
+                        opencode_ui::virtual_key::format_index_key(b"part-", i, &mut key_buf);
+                    col().key(part_key).w_full().child(md(i, part))
+                }),
         ),
     };
     let trim = last_trim.get();

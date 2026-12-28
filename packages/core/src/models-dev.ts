@@ -1,7 +1,7 @@
 import { Cause, Clock, Context, Duration, Effect, Layer, Option, Result, Schedule, Schema, Semaphore } from "effect"
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { ConfigProvider } from "@opencode/schema/config/provider"
-import { MaxTokensField, MediaInput } from "@opencode/schema/model-compatibility"
+import { MaxTokensField, MediaInput, ToolUpdate } from "@opencode/schema/model-compatibility"
 import { ModelsDev } from "@opencode/schema/models-dev"
 import { Money } from "@opencode/schema/money"
 import { FreeformFormat } from "@opencode/schema/tool"
@@ -15,6 +15,7 @@ import { httpClient } from "@opencode/util/effect/app-node-platform"
 import { Model } from "./model.js"
 import { AISDKNative } from "./aisdk-native.js"
 import { Provider } from "./provider.js"
+import { ProviderPackages } from "./provider-packages.js"
 import { Variant } from "./variant.js"
 import { KV } from "./kv.js"
 import { bundled } from "./models-dev/bundled.js"
@@ -78,7 +79,13 @@ const SourceApi = Schema.Struct({
   capabilities: Schema.optional(
     Schema.Struct({
       // Format names this version doesn't know are skipped when the route is built.
-      tools: Schema.optional(Schema.Struct({ freeform: Schema.optional(Schema.Array(Schema.String)) })),
+      tools: Schema.optional(
+        Schema.Struct({
+          freeform: Schema.optional(Schema.Array(Schema.String)),
+          // Unknown strings and legacy boolean forms are ignored when building the route.
+          updates: Schema.optional(Schema.Unknown),
+        }),
+      ),
       reasoning: Schema.optional(SourceReasoning),
       // Mid-conversation changes the API takes without breaking the prompt cache.
       effort_updates: Schema.optional(Schema.Boolean),
@@ -168,6 +175,7 @@ const decodeContext = Schema.decodeUnknownOption(ContextCondition)
 const decodeMaxTokensField = Schema.decodeUnknownOption(MaxTokensField)
 const decodeMediaInput = Schema.decodeUnknownOption(MediaInput)
 const knownFreeformFormat = Schema.is(FreeformFormat)
+const knownToolUpdate = Schema.is(ToolUpdate)
 const decodeStatus = Schema.decodeUnknownOption(Schema.Literals(["alpha", "beta", "deprecated"]))
 
 /** A realtime model that answers in speech and calls tools, by the API it speaks (`live`, `realtime`…). */
@@ -294,13 +302,28 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
       return model && target ? [{ model, route: target }] : []
     })
     if (sources.length === 0) return []
-    // v2 lists APIs per model, so the provider defaults are what most of its models use. A model that
-    // builds its own URL would inherit a provider baseURL, so then every model carries its own instead.
-    const packaged = sources.filter((source) => source.route.package !== undefined)
-    const packageName = mostCommon(packaged.map((source) => source.route.package))
+    // v2 lists APIs per model, so the provider defaults come from its chat models when it has any
+    // (falling back to all packaged models otherwise), and its baseURL is paired with that package.
+    // A model that builds its own URL would inherit a provider baseURL, so then every model carries its own instead.
+    const packaged = sources.filter(
+      (source): source is typeof source & { readonly route: { readonly package: string } } =>
+        source.route.package !== undefined,
+    )
+    const allHaveURL = packaged.every((source) => source.route.baseURL !== undefined)
+    const chat = packaged.filter((source) => source.model.type === "chat")
+    const candidates = chat.length > 0 ? chat : packaged
+    const packageName = ProviderPackages.mostCommon(
+      candidates.map((source) => source.route.package),
+      (a, b) => ProviderPackages.comparePackage(providerID, a, b, allHaveURL ? undefined : BUILDS_OWN_URL),
+    )
     if (!packageName) return []
-    const urls = packaged.map((source) => source.route.baseURL)
-    const baseURL = urls.every((url) => url !== undefined) ? mostCommon(urls) : undefined
+    const baseURL = allHaveURL
+      ? ProviderPackages.mostCommon(
+          candidates.flatMap((source) =>
+            source.route.package === packageName && source.route.baseURL !== undefined ? [source.route.baseURL] : [],
+          ),
+        )
+      : undefined
     const info = {
       id: providerID,
       name: item.name,
@@ -490,6 +513,8 @@ function route(
 function routeCompatibility(api: SourceApi): Route["compatibility"] {
   const maxTokensField = Option.getOrUndefined(decodeMaxTokensField(api.compatibility?.max_tokens_field))
   const mediaInput = Option.getOrUndefined(decodeMediaInput(api.compatibility?.media_input))
+  const rawToolUpdates = api.capabilities?.tools?.updates
+  const supportsToolUpdates = Array.isArray(rawToolUpdates) ? [...new Set(rawToolUpdates.filter(knownToolUpdate))] : []
   const compatibility = {
     ...(api.compatibility?.reasoning_field ? { reasoningField: api.compatibility.reasoning_field } : {}),
     ...(maxTokensField ? { maxTokensField } : {}),
@@ -498,6 +523,7 @@ function routeCompatibility(api: SourceApi): Route["compatibility"] {
     // model-wide flag isn't read: it can describe another API, such as Chat Completions developer messages.
     ...(api.capabilities?.effort_updates === true ? { supportsEffortUpdates: true } : {}),
     ...(api.capabilities?.system_updates === true ? { supportsSystemUpdates: true } : {}),
+    ...(supportsToolUpdates.length > 0 ? { supportsToolUpdates } : {}),
   }
   return Object.keys(compatibility).length > 0 ? compatibility : undefined
 }
@@ -508,15 +534,6 @@ function loadable(opencodeai: string | undefined, unknown: Set<string>) {
   if (!name?.startsWith("@opencode/ai/") || Provider.builtinPackages.has(name)) return opencodeai
   unknown.add(name)
   return undefined
-}
-
-function mostCommon<T>(values: readonly T[]) {
-  const counts = new Map<T, number>()
-  for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1)
-  return [...counts].reduce<[T, number] | undefined>(
-    (best, entry) => (!best || entry[1] > best[1] ? entry : best),
-    undefined,
-  )?.[0]
 }
 
 function released(date: string) {
@@ -1072,7 +1089,8 @@ export const layer = (options?: Options) =>
       const bus = yield* Bus.Service
       const app = yield* App.Service
       const kv = yield* KV.Service
-      const http = (yield* HttpClient.HttpClient).pipe(
+      const client = yield* HttpClient.HttpClient
+      const http = client.pipe(
         HttpClient.retryTransient({
           retryOn: "errors-and-responses",
           times: 2,

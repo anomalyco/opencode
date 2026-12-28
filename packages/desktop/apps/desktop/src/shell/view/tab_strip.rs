@@ -177,26 +177,30 @@ fn tab_drag_incoming_active(s: &App, tab_drag: &TabDragState) -> bool {
     }
     const CAP: usize = 4;
     thread_local! {
-        static CACHE: std::cell::RefCell<std::collections::VecDeque<(u64, u64, bool)>> =
-            const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+        static CACHE: std::cell::Cell<([(u64, u64, bool); CAP], u8)> =
+            const { std::cell::Cell::new(([(0, 0, false); CAP], 0)) };
     }
     let id = rune::Tracked::id(&s.gestures.tab_drag);
     let ver = rune::Tracked::version(&s.gestures.tab_drag);
-    CACHE.with_borrow_mut(|entries| {
-        if let Some((_, _, active)) = entries.iter().find(|(cid, v, _)| *cid == id && *v == ver) {
-            return *active;
-        }
-        let mut clean = tab_drag.clone();
-        clean.set_incoming(None);
-        let active = *tab_drag != clean;
-        if let Some(pos) = entries.iter().position(|(cid, _, _)| *cid == id) {
-            entries[pos] = (id, ver, active);
-        } else {
-            if entries.len() >= CAP { entries.pop_front(); }
-            entries.push_back((id, ver, active));
-        }
-        active
-    })
+    let (mut entries, mut len) = CACHE.get();
+    let count = usize::from(len);
+    if let Some((_, _, active)) = entries[..count].iter().find(|(cid, v, _)| *cid == id && *v == ver) {
+        return *active;
+    }
+    let mut clean = tab_drag.clone();
+    clean.set_incoming(None);
+    let active = *tab_drag != clean;
+    if let Some(pos) = entries[..count].iter().position(|(cid, _, _)| *cid == id) {
+        entries[pos] = (id, ver, active);
+    } else if count >= CAP {
+        entries.copy_within(1..CAP, 0);
+        entries[CAP - 1] = (id, ver, active);
+    } else {
+        entries[count] = (id, ver, active);
+        len += 1;
+    }
+    CACHE.set((entries, len));
+    active
 }
 
 #[allow(clippy::too_many_arguments)]

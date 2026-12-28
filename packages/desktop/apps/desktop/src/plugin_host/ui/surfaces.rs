@@ -7,7 +7,9 @@ use std::hash::{Hash, Hasher};
 
 use opencode_ui::virtual_key::{with_prefixed_key, with_stack_key_parts};
 use rune::{El, Tx, col, el, row, text};
-use rune_psychoscript::{Data, JsFn, LogLevel, Script};
+#[cfg(not(target_arch = "wasm32"))]
+use rune_psychoscript::Script;
+use rune_psychoscript::{Data, JsFn, LogLevel};
 
 use crate::App;
 use crate::palette::Pal;
@@ -120,6 +122,7 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
         opencode_ui::odometer::set_reduced_motion(reduced_motion);
         let props = build_props();
         let before = script.metrics().renders;
+        #[cfg(not(target_arch = "wasm32"))]
         let props_for_bench = crate::flag("--plugin-bench").then(|| props.clone());
         let trace_on = crate::files::trace::on();
         let trace_args = trace_on.then(|| format!("{props:?}"));
@@ -164,6 +167,7 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
             if let (Some(t0), Some(args_str)) = (t0, trace_args) {
                 crate::files::trace::plugin(&plugin.manifest.id, "render", surface, &args_str, t0.elapsed().as_micros() as u64);
             }
+            #[cfg(not(target_arch = "wasm32"))]
             if !matches!(outcome, Miss::Errored) { bench(app, p, script, surface, f, &props_for_bench); }
         }
         built
@@ -265,6 +269,7 @@ fn hash_dep_unprobed(app: &App, plugins: &crate::plugin_host::PluginHost, dep: &
         }
         cx::Dep::ComposerText => rune::Tracked::untracked(&app.composer).text.hash(h),
         cx::Dep::Locale => opencode_i18n::locale().id().hash(h),
+        cx::Dep::NarrowReview(_) => (services::dep_version(app, dep), opencode_ui::style::a11y_active()).hash(h),
         other => services::dep_version(app, other).hash(h),
     }
 }
@@ -296,6 +301,7 @@ pub(crate) fn stamp_surface_deps(app: &App, plugins: &crate::plugin_host::Plugin
 /// data arrives), runs its render 1,000 more times and prints the p50 and p99 time of one
 /// rebuild (script and `El` construction): `rebuild`, every memo missing; `warm`, as a following
 /// frame sees it, the surface missing and the script's own `view:Memo`s holding what didn't change.
+#[cfg(not(target_arch = "wasm32"))]
 fn bench(app: &App, p: &Pal, script: &Script, surface: &str, f: &JsFn, props: &Option<Data>) {
     thread_local! {
         static DONE: std::cell::RefCell<std::collections::HashMap<String, u32>> = std::cell::RefCell::default();

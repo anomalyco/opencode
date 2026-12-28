@@ -18,7 +18,7 @@ use serde_json::Value;
 use session_view::focus::FocusExt;
 use session_view::palette::Pal;
 use session_view::style::UI;
-use session_view::virtual_key::format_index_key;
+use session_view::virtual_key::{format_index_key, with_prefixed_key};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -148,7 +148,7 @@ impl CachedPlan {
     }
 }
 
-thread_local! {
+rune::tls::thread_local! {
     /// Bounded MRU cache of per-session plans, keyed by `(host_addr, scope, session)`.
     static PLAN: RefCell<Vec<CachedPlan>> = const { RefCell::new(Vec::new()) };
 }
@@ -248,7 +248,7 @@ pub fn current(todos: &[Todo]) -> Option<&Todo> {
 }
 
 fn empty_todos() -> Rc<[Todo]> {
-    thread_local! {
+    rune::tls::thread_local! {
         static EMPTY: Rc<[Todo]> = Rc::from([]);
     }
     EMPTY.with(Rc::clone)
@@ -578,16 +578,15 @@ fn pill_shell(host: &dyn TodosHost, p: &Pal, id: &str) -> Option<El> {
     let todos = shown_todos_rc(host, id);
     let now = current(&todos)?;
     let more = todos.iter().filter(|t| t.status == Status::InProgress).count().saturating_sub(1);
-    let pill_key = format!("todo-pill-{id}");
-    let mut chip = host.todo_chip(p, &pill_key, label(&todos), host.todo_open())
+    let mut chip = with_prefixed_key("todo-pill-", id, |k| host.todo_chip(p, k, label(&todos), host.todo_open()))
         .pl(8.0).gap(6.0).shrink().min_w(0.0)
         .child(glyph(p, now.status, 0.0, None))
-        .child(text(now.content.clone()).key(format!("todo-now-{id}")).dir(rune::Direction::Auto).font(UI).color(p.text).truncate_fade().max_w(PILL_TEXT_MAX).shrink().min_w(0.0));
+        .child(with_prefixed_key("todo-now-", id, |k| text(now.content.as_str()).key(k)).dir(rune::Direction::Auto).font(UI).color(p.text).truncate_fade().max_w(PILL_TEXT_MAX).shrink().min_w(0.0));
     if more > 0 {
         // Desktop's compact `Badge`: 16 tall, a hairline over `layer-02`.
         let hairline = rune::Shadow { spread: 0.5, color: p.border, inset: true, ..rune::Shadow::default() };
         chip = chip.child(
-            row().key(format!("todo-more-{id}")).h(16.0).px(4.0).center().radius(2.0).fill(p.layer2).box_shadow(hairline)
+            with_prefixed_key("todo-more-", id, |k| row().key(k)).h(16.0).px(4.0).center().radius(2.0).fill(p.layer2).box_shadow(hairline)
                 .child(text(opencode_i18n::t!("session.todo.moreInProgress", count = more)).dir(rune::Direction::Ltr).font(BADGE).color(p.muted)),
         );
     }
@@ -700,7 +699,7 @@ fn default_chip(knobs: &Knobs, p: &Pal, key: &str, label: String, open: bool) ->
 /// A row's words, struck through once finished. A todo finishing draws its strike: the same
 /// words, struck with clear glyphs, over its own, in a clip that opens left to right.
 fn words(t: &Todo, color: rune::Color, wrap: f32, fill: Option<&Fill>, cache_host: Option<usize>) -> El {
-    let words = || text(t.content.clone()).dir(rune::Direction::Auto).font(ROW).wrap().w_full();
+    let words = || text(t.content.as_str()).dir(rune::Direction::Auto).font(ROW).wrap().w_full();
     let own = words().key("text").color(color);
     let own = if t.finished() && fill.is_none() { own.strikes(strike::spans(&t.content, wrap).into_iter().map(|(s, e)| (s, e, None))) } else { own };
     el().key("words").grow(1.0).shrink().min_w(0.0).transition(rune::Transition::none()).instant_changes().child(own).children(fill.map(|fill| {
@@ -744,11 +743,12 @@ fn disc(from: Status, swept: f32, r: f32, color: rune::Color) -> Shape {
     let (start, end) = if closed { (-FRAC_PI_2, -FRAC_PI_2 + TAU) } else { (start, end) };
     let steps = ((end - start) / TAU * 64.0).ceil().max(1.0) as usize;
     let at = |a: f32| [8.0 + r * a.cos(), 8.0 + r * a.sin()];
-    let mut points: Vec<[f32; 2]> = (0..=steps).map(|i| at(start + (end - start) * i as f32 / steps as f32)).collect();
+    let mut points = Vec::with_capacity(steps + 1 + usize::from(!closed));
+    points.extend((0..=steps).map(|i| at(start + (end - start) * i as f32 / steps as f32)));
     if !closed {
         points.push([8.0, 8.0]);
     }
-    Shape::new().fill(points, color)
+    Shape::with_capacity(1).fill(points, color)
 }
 
 const DISC_R: f32 = 4.0;

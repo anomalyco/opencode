@@ -456,6 +456,7 @@ impl App {
         crate::location_missing::forget_server(self, key);
         crate::start_location::forget_server(self, key);
         crate::line_comments::forget_server(self, key, permanent, tx);
+        crate::plugin_host::clear_server_resources(self, key, false);
         if permanent {
             crate::session_viewed::forget_server(self, key);
             if rune::Tracked::untracked(&self.turn_diffs).has_server(key) {
@@ -522,6 +523,10 @@ impl Feature<App> for ConnectFeature {
         builder.register_slot(&CONNECT).register_slot(&CATALOGS).register_slot(&CONNECT_SPLIT);
         builder.add_setup("connect.split_waker", |s, w| {
             s.kernel.slots.get_or_default_mut_untracked(&CONNECT_SPLIT).set_waker(w);
+        });
+        #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
+        builder.add_setup("connect_accounts.eager", |_, _| {
+            accounts_split::install_eager::<App>();
         });
         builder.schedule(crate::tick::stage::INGEST_LOCAL, "connect.split", |s, _, tx| split::poll(s, tx));
         builder.add_command(

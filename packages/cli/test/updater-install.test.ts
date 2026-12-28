@@ -681,6 +681,41 @@ unix("curl method detection resolves symlinked home directories", () =>
   }),
 )
 
+it.live("method detection recognizes sibling opencode-server binaries", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const manifest = JSON.stringify({ name: "@opencode/cli", version: "2.2.7", bin: { opencode: "bin/opencode" } })
+    const cases = [
+      ["curl", 0, process.platform === "win32" ? "opencode-server.exe" : "opencode-server"],
+      ["npm", 5, "opencode-server"],
+      ["bun", 5, "opencode-server.EXE"],
+      [undefined, 0, "opencode-server.bak"],
+    ] as const
+    yield* Effect.forEach(cases, ([manager, calls, file]) =>
+      Effect.gen(function* () {
+        const test = yield* fixture(
+          (cmd) => ({ stdout: Buffer.from(cmd.command === manager ? "@opencode/cli@2.3.4" : "") }),
+          "@opencode/cli",
+          false,
+          "@opencode/cli",
+          undefined,
+          (root, home) =>
+            manager === "curl"
+              ? Effect.succeed(path.join(home, ".opencode", "bin", file))
+              : Effect.gen(function* () {
+                  const pkg = path.join(root, ...npmGlobal)
+                  yield* fs.makeDirectory(pkg, { recursive: true })
+                  yield* fs.writeFileString(path.join(pkg, "package.json"), manifest)
+                  return path.join(pkg, "bin", file)
+                }),
+        )
+        expect(yield* test.updater.method()).toBe(manager)
+        expect(test.commands).toHaveLength(calls)
+      }),
+    )
+  }),
+)
+
 windows("windows leaves a source checkout's runtime alone", () =>
   Effect.gen(function* () {
     const layout = { cache: "" }

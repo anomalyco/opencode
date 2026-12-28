@@ -90,11 +90,11 @@ fn sequences_conflict(
 }
 
 /// Hidden built-ins also handled inside picker and focused-pane contexts alongside their `Global`
-/// scope (`features/switcher/src/project/mod.rs` handles `NoProject` and `Tab1..=Tab9` alongside
+/// scope (`features/switcher/src/project/mod.rs` handles `HomeFolder` and `Tab1..=Tab9` alongside
 /// `OpenProject`; `features/panels/src/keys.rs` handles `Tab1..=Tab9` in focused panes).
 fn hidden_overlaps_scope(bind: Bind, target: KeyScope) -> bool {
     scopes_overlap(target, bind.scope())
-        || (bind == Bind::NoProject && target == KeyScope::Picker)
+        || (bind == Bind::HomeFolder && target == KeyScope::Picker)
         || (Bind::TABS.contains(&bind)
             && matches!(target, KeyScope::Picker | KeyScope::Pane | KeyScope::Browser))
 }

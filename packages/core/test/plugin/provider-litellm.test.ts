@@ -41,6 +41,7 @@ const proxy = Effect.acquireRelease(
   Effect.sync(() => {
     const state = {
       info: captured.model_info as unknown,
+      models: captured.models as unknown,
       infoStatus: 200,
       keys: ["sk-key", "corp-token"],
       refusal: undefined as string | undefined,
@@ -119,7 +120,7 @@ const proxy = Effect.acquireRelease(
         if (!authorized) return Response.json({ error: { message: "No api key passed in." } }, { status: 401 })
         if (url.pathname === "/team/info") return Response.json({ team_info: { team_alias: "Payments" } })
         if (url.pathname === "/v1/model/info") return Response.json(state.info, { status: state.infoStatus })
-        if (url.pathname === "/v1/models") return Response.json(captured.models)
+        if (url.pathname === "/v1/models") return Response.json(state.models)
         return new Response(null, { status: 404 })
       },
     })
@@ -128,14 +129,9 @@ const proxy = Effect.acquireRelease(
   ({ server }) => Effect.promise(() => server.stop(true)),
 )
 
-const configure = Effect.fn(function* (providers: unknown = {}, gateways = false) {
+const configure = Effect.fn(function* (providers: unknown = {}) {
   const config = yield* Config.Test
-  yield* config.setEntries([
-    new Document({
-      type: "document",
-      info: decode({ providers, experimental: { litellm_gateways: gateways } }),
-    }),
-  ])
+  yield* config.setEntries([new Document({ type: "document", info: decode({ providers }) })])
 })
 
 const install = Effect.fn(function* () {
@@ -161,6 +157,7 @@ const catalog = Effect.fn(function* () {
     editor.add({
       info: { ...Provider.Info.empty(Provider.ID.make("openai")), package: "@opencode/ai/providers/openai" },
       models: [
+        model("openai", "gpt-4o", { name: "GPT-4o", limit: { context: 128_000, output: 16_384 } }),
         model("openai", "gpt-6-astra", {
           name: "GPT-6 Astra",
           family: Model.Family.make("gpt"),
@@ -687,17 +684,54 @@ describe("LiteLLMPlugin", () => {
         })
         expect(gpt?.variants.map((variant): string => variant.id)).toEqual(["low", "high"])
         expect(yield* discoveredModel("team-sonnet")).toMatchObject({
-          name: "Claude Sonnet 4.5",
+          name: "Claude Sonnet 4.5 (team-sonnet)",
           capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
           limit: { context: 200_000, output: 64_000 },
           cost: [],
         })
         expect(yield* discoveredModel("azure-claude")).toMatchObject({
-          name: "Claude Sonnet 4.5",
+          name: "Claude Sonnet 4.5 (azure-claude)",
           limit: { context: 200_000, output: 64_000 },
         })
         expect((yield* discoveredModel("azure-claude"))?.variants).toEqual([])
         expect(yield* modelIDs).toEqual(["azure-claude", "openai/gpt-6-astra", "team-sonnet"])
+      }),
+    ),
+  )
+
+  it.effect("distinguishes aliases of the same model in the plain list and respects configured names", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        litellm.state.infoStatus = 401
+        litellm.state.models = {
+          data: [
+            { id: "team-primary", model: "openai/gpt-4o" },
+            { id: "team-fallback", base_model: "gpt-4o" },
+            { id: "team-pinned", model: "openai/gpt-4o" },
+            { id: "gpt-4o" },
+            { id: "openai/gpt-4o" },
+          ],
+        }
+        yield* configure({
+          litellm: {
+            settings: { baseURL: litellm.origin, apiKey: "sk-key" },
+            models: { "team-pinned": { name: "Pinned" } },
+          },
+        })
+        yield* catalog()
+        yield* install()
+        yield* installConfig()
+
+        const primary = yield* discoveredModel("team-primary")
+        const fallback = yield* discoveredModel("team-fallback")
+        expect([primary, fallback]).toMatchObject([
+          { modelID: "team-primary", name: "GPT-4o (team-primary)", limit: { context: 128_000 } },
+          { modelID: "team-fallback", name: "GPT-4o (team-fallback)", limit: { context: 128_000 } },
+        ])
+        expect((yield* discoveredModel("team-pinned"))?.name).toBe("Pinned")
+        expect((yield* discoveredModel("gpt-4o"))?.name).toBe("GPT-4o")
+        expect((yield* discoveredModel("openai/gpt-4o"))?.name).toBe("GPT-4o")
       }),
     ),
   )
@@ -721,7 +755,7 @@ describe("LiteLLMPlugin", () => {
         yield* install()
 
         expect(yield* discoveredModel(exposed)).toMatchObject({
-          name: "GPT-6 Astra",
+          name: `GPT-6 Astra (${exposed})`,
           family: "gpt",
           limit: { context: 1_050_000, output: 128_000 },
         })
@@ -881,15 +915,11 @@ describe("LiteLLMPlugin", () => {
         const other = yield* proxy
         process.env.LITELLM_BASE_URL = primary.origin
         const integrations = yield* Integration.Service
-        const bus = yield* Bus.Service
         const settings = { staging: { canonical: "litellm", settings: { baseURL: other.origin } } }
         yield* configure(settings)
         yield* install()
         yield* installConfig()
         const id = Integration.ID.make("staging")
-        expect((yield* integrations.get(id))?.methods.map((m) => m.type)).toEqual(["key"])
-        yield* configure(settings, true)
-        yield* bus.publish(Event.Updated, {})
         yield* eventually(integrations.get(id), (v) => !!v?.methods.some((m) => m.type === "oauth"))
         yield* eventually(
           Effect.sync(() => other.state.requests.length),
@@ -917,13 +947,10 @@ describe("LiteLLMPlugin", () => {
         staging.state.generation = 10
         staging.state.info = { data: [{ model_name: shared }, { model_name: "stage-only" }] }
         production.state.info = { data: [{ model_name: shared }] }
-        yield* configure(
-          {
-            staging: { canonical: "litellm", settings: { baseURL: staging.origin } },
-            production: { canonical: "litellm", settings: { baseURL: production.origin } },
-          },
-          true,
-        )
+        yield* configure({
+          staging: { canonical: "litellm", settings: { baseURL: staging.origin } },
+          production: { canonical: "litellm", settings: { baseURL: production.origin } },
+        })
         yield* install()
         yield* installConfig()
         expect(yield* signIn(Integration.ID.make(stage))).toMatchObject({ status: "complete" })
@@ -977,7 +1004,7 @@ describe("LiteLLMPlugin", () => {
         yield* configure()
         yield* install()
         yield* installConfig()
-        yield* configure(config(first.origin), true)
+        yield* configure(config(first.origin))
         yield* bus.publish(Event.Updated, {})
         yield* eventually(
           integrations.get(id),
@@ -985,7 +1012,7 @@ describe("LiteLLMPlugin", () => {
         )
         expect(yield* signIn(id)).toMatchObject({ status: "complete" })
         yield* eventually(models.get(stage, model), (value) => !!value)
-        yield* configure(config(next.origin), true)
+        yield* configure(config(next.origin))
         yield* bus.publish(Event.Updated, {})
         yield* eventually(providers.get(stage), (p) => p?.settings?.baseURL === next.origin)
         yield* eventually(models.get(stage, model), (value) => !value)
@@ -1012,12 +1039,12 @@ describe("LiteLLMPlugin", () => {
         const config = (baseURL: string) => ({
           staging: { canonical: "litellm", settings: { baseURL }, models: { pinned: {} } },
         })
-        yield* configure(config(staging.origin), true)
+        yield* configure(config(staging.origin))
         yield* install()
         yield* installConfig()
         expect(yield* signIn(id)).toMatchObject({ status: "complete" })
         process.env.STAGING_URL = staging.origin
-        yield* configure(config("${STAGING_URL}"), true)
+        yield* configure(config("${STAGING_URL}"))
         yield* bus.publish(Event.Updated, {})
         yield* eventually(providers.get(stage), (provider) => provider?.settings?.baseURL === "${STAGING_URL}")
         yield* eventually(models.get(stage, pinned), (model) => !!model)

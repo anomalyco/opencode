@@ -63,8 +63,8 @@ impl Default for ComposerInputSplit {
 
 #[rune::split("composer_input")]
 pub(crate) async fn load_composer_input_module() -> ComposerInputModule {
-    #[cfg(target_arch = "wasm32")]
-    crate::workspace::search::unicode_split::request_unicode_ops();
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    opencode_feature_composer_input::slash::register_unicode_requester(lazy::request_unicode_for_slash);
     vtable::build_module()
 }
 
@@ -264,7 +264,6 @@ pub(crate) mod lazy {
     fn drive_requested(st: &mut ComposerInputSplit, tx: &mut Tx) -> bool {
         let LoadPhase::Requested { retry } = st.phase else { return false };
         if st.slot.is_idle() {
-            crate::workspace::search::unicode_split::request_unicode_ops();
             st.phase = LoadPhase::Requested { retry: false };
             return st.slot.load(tx);
         }
@@ -353,6 +352,30 @@ pub(crate) mod lazy {
             return;
         }
         s.kernel.slots.get_or_default_mut_untracked(&COMPOSER_INPUT_SPLIT).lazy.slash_waker = Some(w);
+    }
+
+    fn has_active_slash_query(s: &App) -> bool {
+        s.kernel
+            .slots
+            .try_untracked(&SUGGEST)
+            .is_some_and(|sg| sg.state.commands().is_some_and(|l| !l.query.trim().is_empty()))
+    }
+
+    fn on_unicode_settled(s: &App) {
+        if !opencode_search::has_unicode_ops() || !has_active_slash_query(s) {
+            return;
+        }
+        s.later(Box::new(|app: &mut App, tx: &mut Tx| {
+            if has_active_slash_query(app) {
+                tx.instant();
+                app.refresh_suggestions(tx);
+                app.kernel.slots.touch(&SUGGEST);
+            }
+        }));
+    }
+
+    pub(super) fn request_unicode_for_slash() {
+        let _settled = crate::workspace::search::unicode_split::wait_settled(on_unicode_settled);
     }
 
     fn schedule_poll_now(s: &App) {
@@ -603,7 +626,7 @@ pub(crate) mod lazy {
             schedule_poll_now(s);
             return Vec::new();
         }
-        if split.slot.value().is_some() && crate::workspace::search::unicode_split::is_settled() { schedule_poll_now(s); }
+        if split.slot.value().is_some() { schedule_poll_now(s); }
         render_popover(split, p, cx, slot)
     }
 
@@ -621,7 +644,7 @@ pub(crate) mod lazy {
         let mut changed = drop_flags(st, drops);
         changed |= drive_requested(st, tx);
         changed |= st.slot.poll(tx);
-        if let Some(module) = st.slot.value().copied() && crate::workspace::search::unicode_split::wait_settled(schedule_poll_now) {
+        if let Some(module) = st.slot.value().copied() {
             let became_ready = st.phase != LoadPhase::Initialized;
             if became_ready {
                 st.phase = LoadPhase::Initialized;

@@ -150,32 +150,44 @@ fn folded() -> Case {
     Case::Folded(rune_kit::search::Fold::for_language(opencode_i18n::locale().tag()))
 }
 
+/// Function pointer matching `rune_kit::markdown::find_with`, supplied by `find` on `wasm32`.
+#[cfg(target_arch = "wasm32")]
+pub type MarkdownFindFn = fn(&str, &str, Case, markdown::Dialect) -> Vec<Vec<Range<usize>>>;
+
 /// Matches of `query` in a reply's text as drawn, folded as the interface's language searches:
 /// source byte ranges per match, as `markdown::find` gives them, with an outline's matches in the
 /// words it shows.
-pub fn find(body: &str, query: &str) -> Vec<Vec<Range<usize>>> {
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    { find_impl(body, query) }
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    { split_bridge::find(body, query) }
+#[cfg(not(target_arch = "wasm32"))]
+pub fn find(body: &str, query: &str) -> Vec<Vec<Range<usize>>> { find_impl(body, query) }
+
+/// Matches of `query` in a reply's text as drawn, using caller-supplied `find_md` on `wasm32`.
+#[cfg(target_arch = "wasm32")]
+pub fn find_with(body: &str, query: &str, find_md: MarkdownFindFn) -> Vec<Vec<Range<usize>>> {
+    #[cfg(not(rune_wasm_split))] { find_impl(body, query, find_md) }
+    #[cfg(rune_wasm_split)] { split_bridge::find(body, query, find_md) }
 }
 
-fn find_impl(body: &str, query: &str) -> Vec<Vec<Range<usize>>> {
+fn find_impl(body: &str, query: &str, #[cfg(target_arch = "wasm32")] find_md: MarkdownFindFn) -> Vec<Vec<Range<usize>>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let find_md = markdown::find_with;
     let case = folded();
     let Some(segs) = split_impl(body, false) else {
-        return markdown::find_with(body, query, case, crate::style::REPLY_DIALECT);
+        return find_md(body, query, case, crate::style::REPLY_DIALECT);
     };
     let mut out = Vec::new();
     for seg in segs {
         match seg {
             Seg::Md(r) => out.extend(
-                markdown::find_with(&body[r.clone()], query, case, crate::style::REPLY_DIALECT)
+                find_md(&body[r.clone()], query, case, crate::style::REPLY_DIALECT)
                     .into_iter()
                     .map(|m| shift(m, r.start)),
             ),
             Seg::Ui { src_at, nodes, .. } => {
                 for (at, piece) in inline::pieces(body, src_at, &nodes) {
+                    #[cfg(not(target_arch = "wasm32"))]
                     out.extend(inline::find(piece, query).into_iter().map(|m| shift(m, at)));
+                    #[cfg(target_arch = "wasm32")]
+                    out.extend(inline::find(piece, query, find_md).into_iter().map(|m| shift(m, at)));
                 }
             }
         }
@@ -500,19 +512,15 @@ fn pane_inner_bits(r: [f32; 4]) -> u32 {
 fn timeline_layout_bits<S: TimelineHost, F: Fn([f32; 4]) -> u32 + Copy + 'static>(
     s: &S,
     session: Option<&str>,
+    hold: bool,
     f: F,
 ) -> Option<u32> {
-    if let Some(held_w) = crate::timeline::held_width() {
+    if hold && let Some(held_w) = crate::timeline::held_width() {
         if !crate::timeline::keep_layout_rect("timeline-area") {
-            match s.timeline_frame() {
-                Some(frame) => {
-                    let _ = crate::timeline::keep_layout_rect(frame);
-                }
-                None => {
-                    if let Some(id) = session.or_else(|| s.active_session_id()) {
-                        let _ = with_prefixed_key("scroll-", id, crate::timeline::keep_layout_rect);
-                    }
-                }
+            if let Some(frame) = s.timeline_frame() {
+                let _ = crate::timeline::keep_layout_rect(frame);
+            } else if let Some(id) = session.or_else(|| s.active_session_id()) {
+                let _ = with_prefixed_key("scroll-", id, crate::timeline::keep_layout_rect);
             }
         }
         return Some(f([0.0, 0.0, held_w, 0.0]));
@@ -525,12 +533,12 @@ fn timeline_layout_bits<S: TimelineHost, F: Fn([f32; 4]) -> u32 + Copy + 'static
     })
 }
 
-/// Full inner width of the timeline pane (`pane_w - sides`), floor-bucketed to [`TABLE_STEP`] and
-/// unclamped above `content_w` for wide-table bleed modes (`TableWidth::BleedRight`,
-/// `TableWidth::BleedSymmetric`).
+/// Live inner width of the timeline pane (`pane_w - sides`), floor-bucketed to [`TABLE_STEP`] for
+/// wide-table bleed modes (`Auto`, `BleedRight`, `BleedSymmetric`). Bypasses `held_width` so tables
+/// reflow during divider drags instead of snapping on release; `TABLE_STEP` skips subpixel ticks.
 pub(crate) fn pane_width_for<S: TimelineHost>(s: &S, session: Option<&str>) -> f32 {
     let col_w = crate::style::content_w().max(0.0);
-    timeline_layout_bits(s, session, pane_inner_bits).map_or(col_w, f32::from_bits)
+    timeline_layout_bits(s, session, false, pane_inner_bits).map_or(col_w, f32::from_bits)
 }
 
 /// Layout key of the timeline column container (`timeline_frame` when exposed, else `scroll-{id}`).
@@ -546,13 +554,11 @@ pub(crate) fn column_frame_key_for<S: TimelineHost>(
     }
 }
 
-pub(crate) fn column_frame_key<S: TimelineHost>(s: &S) -> Option<std::rc::Rc<str>> {
-    column_frame_key_for(s, None)
-}
+pub(crate) fn column_frame_key<S: TimelineHost>(s: &S) -> Option<std::rc::Rc<str>> { column_frame_key_for(s, None) }
 
 /// Like [`width`], preferring `session` over `active_session_id` when `timeline_frame` is absent.
 pub(crate) fn width_for<S: TimelineHost>(s: &S, session: Option<&str>) -> f32 {
-    timeline_layout_bits(s, session, clamped_column_bits)
+    timeline_layout_bits(s, session, true, clamped_column_bits)
         .map_or_else(crate::style::content_w, f32::from_bits)
 }
 
@@ -566,16 +572,22 @@ pub fn width<S: TimelineHost>(s: &S) -> f32 { width_for(s, None) }
 
 /// Like [`width_for`], floor-bucketed to [`DIAGRAM_STEP`] below `content_w` for Mermaid sizing.
 pub(crate) fn diagram_width_for<S: TimelineHost>(s: &S, session: Option<&str>) -> f32 {
-    timeline_layout_bits(s, session, bucketed_diagram_bits)
+    timeline_layout_bits(s, session, true, bucketed_diagram_bits)
         .map_or_else(crate::style::content_w, f32::from_bits)
 }
 
 /// Like [`width`], floor-bucketed to [`DIAGRAM_STEP`] below `content_w` for Mermaid diagram sizing.
 pub fn diagram_width<S: TimelineHost>(s: &S) -> f32 { diagram_width_for(s, None) }
 
-/// Like [`width_for`], floor-bucketed to [`TABLE_STEP`] below `content_w` for table sizing.
+/// Like [`width_for`], floor-bucketed to [`TABLE_STEP`] below `content_w` and held during drags.
 pub(crate) fn block_width_for<S: TimelineHost>(s: &S, session: Option<&str>) -> f32 {
-    timeline_layout_bits(s, session, bucketed_block_bits)
+    timeline_layout_bits(s, session, true, bucketed_block_bits)
+        .map_or_else(crate::style::content_w, f32::from_bits)
+}
+
+/// Live [`block_width_for`] for tables, whose solved column widths come from `text_width`.
+pub(crate) fn table_width_for<S: TimelineHost>(s: &S, session: Option<&str>) -> f32 {
+    timeline_layout_bits(s, session, false, bucketed_block_bits)
         .map_or_else(crate::style::content_w, f32::from_bits)
 }
 
@@ -613,8 +625,7 @@ mod split_bridge {
     use std::rc::Rc;
     use opencode_ui::virtual_key::with_u64_key;
     use rune::{El, Tracked, Tx, col, row, text};
-    use rune_kit::markdown;
-    use super::{ReplyInArgs, Seg, find_impl, folded, has_ui_fence, reply_in_impl, split_impl, standalone_impl};
+    use super::{MarkdownFindFn, ReplyInArgs, Seg, find_impl, folded, has_ui_fence, reply_in_impl, split_impl, standalone_impl};
     use crate::focus::FocusExt;
     use crate::palette::Pal;
     use crate::style::{UI, markdown_style, markdown_styled};
@@ -624,11 +635,12 @@ mod split_bridge {
     pub enum GenuiLoadState { #[default] Idle, Loading, Ready, Failed { stale: bool } }
 
     type ReplyInFn = fn(&dyn Any, &Pal, ReplyInArgs<'_>, &mut dyn FnMut() -> f32) -> Option<El>;
+    type FindFn = fn(&str, &str, MarkdownFindFn) -> Vec<Vec<Range<usize>>>;
 
     #[derive(Clone, Copy)]
     struct GenuiHooks {
         split: fn(&str, bool) -> Option<Vec<Seg>>,
-        find: fn(&str, &str) -> Vec<Vec<Range<usize>>>,
+        find: FindFn,
         reply_in: ReplyInFn,
         standalone: fn(&Pal, &str, f32, bool) -> Option<El>,
     }
@@ -716,10 +728,10 @@ mod split_bridge {
         None
     }
 
-    pub(super) fn find(body: &str, query: &str) -> Vec<Vec<Range<usize>>> {
-        if let Some(h) = HOOKS.get() { return (h.find)(body, query); }
+    pub(super) fn find(body: &str, query: &str, find_md: MarkdownFindFn) -> Vec<Vec<Range<usize>>> {
+        if let Some(h) = HOOKS.get() { return (h.find)(body, query, find_md); }
         if has_ui_fence(body) { DEFERRED_FIND.set(true); defer_load(); }
-        markdown::find_with(body, query, folded(), crate::style::REPLY_DIALECT)
+        find_md(body, query, folded(), crate::style::REPLY_DIALECT)
     }
 
     pub(super) fn reply_in<S: TimelineHost>(s: &S, p: &Pal, a: ReplyInArgs<'_>, fade: impl FnOnce() -> f32) -> Option<El> {

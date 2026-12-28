@@ -136,4 +136,25 @@ describe("Bedrock Converse thinking block binding", () => {
       })
     }),
   )
+
+  it.effect("adds the thinking-updates beta only when display is updates", () =>
+    Effect.gen(function* () {
+      expect(
+        yield* fields(
+          bedrock("global.anthropic.claude-opus-5-6", { thinking: { type: "adaptive", display: "updates" } }),
+        ),
+      ).toEqual({
+        thinking: { type: "adaptive", display: "updates", block_binding: binding },
+        anthropic_beta: ["thinking-binding-controls-2026-08-01", "thinking-display-updates-2026-08-18"],
+      })
+      expect(
+        yield* fields(
+          bedrock("global.anthropic.claude-opus-4-8", { thinking: { type: "adaptive", display: "updates" } }),
+        ),
+      ).toEqual({
+        thinking: { type: "adaptive", display: "updates" },
+        anthropic_beta: ["thinking-display-updates-2026-08-18"],
+      })
+    }),
+  )
 })
