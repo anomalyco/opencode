@@ -554,18 +554,10 @@ const serverToolResultType = (name: string): AnthropicServerToolResultType | und
   return undefined
 }
 
-const lowerServerToolResult = (
-  part: ToolResultPart,
-  metadataKey: string,
-): AnthropicServerToolResultBlock | AnthropicTextBlock | undefined => {
+const lowerServerToolResult = Effect.fnUntraced(function* (part: ToolResultPart, metadataKey: string) {
   const wireType = serverToolResultType(part.name)
-  if (!wireType) {
-    // Unrecognized provider-executed results have no native server-tool block or
-    // client tool_use to pair with; degrade to inline text so the assistant turn
-    // stays intact (preserving thinking blocks and local tool_use adjacency).
-    const text = ProviderShared.toolResultText(part)
-    return text.trim().length === 0 ? undefined : { type: "text", text }
-  }
+  if (!wireType)
+    return yield* invalid(`Anthropic Messages does not know how to round-trip server tool result for ${part.name}`)
   // Prefer the provider-owned replay payload; fall back to the result value for
   // histories constructed directly from provider events.
   const payload = part.native?.[metadataKey]?.["result"] ?? part.result.value
@@ -573,8 +565,8 @@ const lowerServerToolResult = (
     type: wireType,
     tool_use_id: scrubToolCallID(part.id),
     content: payload,
-  }
-}
+  } satisfies AnthropicServerToolResultBlock
+})
 
 // Per-part Anthropic block fields, read from `native[metadataKey]` with Anthropic's wire names.
 const MediaOptions = Schema.Struct({
@@ -872,17 +864,11 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
           continue
         }
         if (part.type === "tool-call") {
-          if (part.providerExecuted) {
-            // Anthropic rejects server_tool_use for unknown tool names and non-srvtoolu_ IDs.
-            if (serverToolResultType(part.name)) content.push(lowerServerToolCall(part))
-            continue
-          }
-          content.push(lowerToolCall(part, breakpoints))
+          content.push(part.providerExecuted ? lowerServerToolCall(part) : lowerToolCall(part, breakpoints))
           continue
         }
         if (part.type === "tool-result" && part.providerExecuted) {
-          const block = lowerServerToolResult(part, metadataKey)
-          if (block) content.push(block)
+          content.push(yield* lowerServerToolResult(part, metadataKey))
           continue
         }
         return yield* invalid(

@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Deferred, Effect, Fiber, Logger } from "effect"
+import { Deferred, Effect, Fiber } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import {
   ai,
@@ -16,7 +16,6 @@ import { Auth } from "../../src/route/auth.js"
 import { compileRequest } from "../../src/route/client.js"
 import * as Gemini from "../../src/protocols/gemini.js"
 import { Google } from "../../src/providers/google.js"
-import { GoogleVertex } from "../../src/providers/google-vertex.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents, sseRaw } from "../lib/sse.js"
@@ -64,7 +63,7 @@ describe("Gemini route", () => {
           cachedContent: "cachedContents/example",
           safetySettings: [{ category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_ONLY_HIGH" }],
           serviceTier: "priority",
-          thinkingConfig: { thinkingBudget: 0, includeThoughts: false },
+          thinkingConfig: { thinkingBudget: 0, includeThoughts: false, thinkingLevel: "high" },
         },
       })
       const filtered = yield* compileRequest({
@@ -80,6 +79,7 @@ describe("Gemini route", () => {
       expect(prepared.body.generationConfig?.thinkingConfig).toEqual({
         thinkingBudget: 0,
         includeThoughts: false,
+        thinkingLevel: "high",
       })
       expect(prepared.body.cachedContent).toBe("cachedContents/example")
       expect(prepared.body.safetySettings).toEqual([
@@ -92,155 +92,6 @@ describe("Gemini route", () => {
         thinkingLevel: "high",
       })
       expect(emptySafetySettings.body.safetySettings).toEqual([])
-    }),
-  )
-
-  it.effect("omits systemInstruction, tools, and toolConfig when cachedContent is set", () =>
-    Effect.gen(function* () {
-      const lookup = ToolDefinition.make({
-        name: "lookup",
-        description: "Lookup data",
-        inputSchema: { type: "object" },
-      })
-      const warnings: string[] = []
-      const logger = Logger.make((entry) => {
-        if (entry.logLevel !== "Warn") return
-        warnings.push(String(Array.isArray(entry.message) ? entry.message[0] : entry.message))
-      })
-      const compile = (input: Parameters<typeof compileRequest>[0]) =>
-        compileRequest(input).pipe(Effect.provide(Logger.layer([logger])))
-
-      const prepared = yield* compile(
-        ai.request({
-          model,
-          system: "You are concise.",
-          prompt: "Say hello.",
-          tools: [lookup],
-          toolChoice: { type: "auto" },
-          maxTokens: 20,
-          native: { cachedContent: "cachedContents/example" },
-        }),
-      )
-      expect(JSON.parse(JSON.stringify(prepared.body))).toEqual({
-        cachedContent: "cachedContents/example",
-        contents: [{ role: "user", parts: [{ text: "Say hello." }] }],
-        generationConfig: { maxOutputTokens: 20 },
-      })
-      expect(warnings).toEqual([
-        "Gemini: omitted systemInstruction, tools, toolConfig because cachedContent is set; the cached content must already include them.",
-      ])
-
-      const vertex = GoogleVertex.googleVertex({
-        project: "vertex-project",
-        location: "global",
-        accessToken: "vertex-token",
-      }).model("gemini-3.5-flash", { api: "generate-content" })
-      const vertexPrepared = yield* compile(
-        ai.request({
-          model: vertex,
-          system: "You are concise.",
-          prompt: "Say hello.",
-          tools: [lookup],
-          toolChoice: { type: "required" },
-          native: {
-            cachedContent: "projects/123/locations/global/cachedContents/456",
-            labels: { component: "opencode" },
-          },
-        }),
-      )
-      expect(JSON.parse(JSON.stringify(vertexPrepared.body))).toEqual({
-        cachedContent: "projects/123/locations/global/cachedContents/456",
-        contents: [{ role: "user", parts: [{ text: "Say hello." }] }],
-        labels: { component: "opencode" },
-      })
-
-      warnings.length = 0
-      const bare = yield* compile(
-        ai.request({
-          model,
-          prompt: "Say hello.",
-          native: { cachedContent: "cachedContents/example" },
-        }),
-      )
-      expect(JSON.parse(JSON.stringify(bare.body))).toEqual({
-        cachedContent: "cachedContents/example",
-        contents: [{ role: "user", parts: [{ text: "Say hello." }] }],
-      })
-      expect(warnings).toEqual([])
-
-      const empty = yield* compile(
-        ai.request({
-          model,
-          system: "You are concise.",
-          prompt: "Say hello.",
-          tools: [lookup],
-          toolChoice: { type: "auto" },
-          native: { cachedContent: "" },
-        }),
-      )
-      const emptyBody = JSON.parse(JSON.stringify(empty.body))
-      expect(emptyBody.cachedContent).toBeUndefined()
-      expect(emptyBody.systemInstruction).toEqual({ parts: [{ text: "You are concise." }] })
-      expect(emptyBody.tools).toEqual([
-        {
-          functionDeclarations: [
-            { name: "lookup", description: "Lookup data", parametersJsonSchema: { type: "object" } },
-          ],
-        },
-      ])
-      expect(emptyBody.toolConfig).toEqual({ functionCallingConfig: { mode: "AUTO" } })
-      expect(warnings).toEqual([])
-    }),
-  )
-
-  it.effect("omits thinkingBudget alongside thinkingLevel and on Gemini 4+ models", () =>
-    Effect.gen(function* () {
-      const thinkingConfig = (id: string, config: Record<string, unknown>) =>
-        compileRequest({
-          ...request,
-          model: geminiModel(id),
-          maxTokens: 32_000,
-          native: { thinkingConfig: config },
-        }).pipe(Effect.map((prepared) => prepared.body.generationConfig?.thinkingConfig))
-
-      expect(
-        yield* thinkingConfig("gemini-2.5-flash", { thinkingBudget: 0, includeThoughts: false, thinkingLevel: "high" }),
-      ).toEqual({
-        includeThoughts: false,
-        thinkingLevel: "high",
-      })
-      expect(yield* thinkingConfig("gemini-3.5-flash", { thinkingBudget: 1_024, thinkingLevel: "low" })).toEqual({
-        includeThoughts: true,
-        thinkingLevel: "low",
-      })
-      expect(yield* thinkingConfig("gemini-4-neon", { thinkingBudget: 1_024, thinkingLevel: "low" })).toEqual({
-        includeThoughts: true,
-        thinkingLevel: "low",
-      })
-      expect(yield* thinkingConfig("gemini-4-neon", { thinkingBudget: 0, includeThoughts: false })).toEqual({
-        includeThoughts: false,
-      })
-      expect(yield* thinkingConfig("gemini-4-neon", { thinkingBudget: -1, includeThoughts: true })).toEqual({
-        includeThoughts: true,
-      })
-      expect(yield* thinkingConfig("google/gemini-4-argon", { thinkingBudget: 4_096 })).toEqual({
-        includeThoughts: true,
-      })
-      expect(yield* thinkingConfig("gemini-5-pro", { thinkingBudget: 4_096 })).toEqual({
-        includeThoughts: true,
-      })
-      expect(yield* thinkingConfig("gemini-2.5-flash", { thinkingBudget: 1_024, thinkingLevel: 123 })).toEqual({
-        thinkingBudget: 1_024,
-        includeThoughts: true,
-      })
-      expect(yield* thinkingConfig("gemini-3-flash-preview", { thinkingBudget: 4_096 })).toEqual({
-        thinkingBudget: 4_096,
-        includeThoughts: true,
-      })
-      expect(yield* thinkingConfig("gemma-4-31b-it", { thinkingBudget: 4_096 })).toEqual({
-        thinkingBudget: 4_096,
-        includeThoughts: true,
-      })
     }),
   )
 

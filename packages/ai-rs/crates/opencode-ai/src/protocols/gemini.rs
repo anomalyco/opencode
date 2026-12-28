@@ -76,14 +76,14 @@ fn routes_legacy_tool_media(model_id: &str) -> bool {
     false
 }
 
-fn gemini_major(name: &str) -> Option<(u32, &str)> {
-    let bytes = name.as_bytes();
+fn tool_call_id_mode(model_id: &str) -> ToolCallIdMode {
+    let bytes = model_id.as_bytes();
     let rest = if bytes.len() >= 12 && bytes[..12].eq_ignore_ascii_case(b"gemini-live-") {
-        &name[12..]
+        &model_id[12..]
     } else if bytes.len() >= 7 && bytes[..7].eq_ignore_ascii_case(b"gemini-") {
-        &name[7..]
+        &model_id[7..]
     } else {
-        return None;
+        return ToolCallIdMode::Keep;
     };
     let digits_end = rest
         .as_bytes()
@@ -91,28 +91,12 @@ fn gemini_major(name: &str) -> Option<(u32, &str)> {
         .position(|b| !b.is_ascii_digit())
         .unwrap_or(rest.len());
     if digits_end == 0 {
-        return None;
+        return ToolCallIdMode::Keep;
     }
-    // Every byte in the slice is an ASCII digit, so overflow means > u32::MAX.
-    let major = rest[..digits_end].parse::<u32>().unwrap_or(u32::MAX);
-    Some((major, &rest[digits_end..]))
-}
-
-fn tool_call_id_mode(model_id: &str) -> ToolCallIdMode {
-    match gemini_major(model_id) {
-        Some((major, _)) if major < 3 => ToolCallIdMode::Omit,
+    match rest[..digits_end].parse::<u32>() {
+        Ok(major) if major < 3 => ToolCallIdMode::Omit,
         _ => ToolCallIdMode::Keep,
     }
-}
-
-// Gemini 4 and later reject `thinkingBudget` with HTTP 400 INVALID_ARGUMENT; use `thinkingLevel` instead.
-fn rejects_thinking_budget(model_id: &str) -> bool {
-    let name = model_id.rsplit('/').next().unwrap_or(model_id);
-    matches!(
-        gemini_major(name),
-        Some((major, rest))
-            if major >= 4 && rest.as_bytes().first().is_none_or(|b| matches!(b, b'.' | b'-'))
-    )
 }
 
 /// Safety setting shared by Gemini GenerateContent and Google Interactions.
@@ -172,10 +156,7 @@ impl GeminiThinkingConfig {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct GeminiOptions {
-    /// Cached content resource name. When non-empty, `systemInstruction`, `tools`, and
-    /// `toolConfig` are omitted from the request because Gemini and Vertex AI reject them
-    /// alongside `cachedContent`; the cache must already include them. An empty string is
-    /// treated as unset.
+    /// Cached content.
     #[serde(rename = "cachedContent", skip_serializing_if = "Option::is_none")]
     pub cached_content: Option<String>,
     /// Safety settings.
@@ -190,9 +171,7 @@ pub struct GeminiOptions {
 }
 
 impl GeminiOptions {
-    /// Set the cached content resource name. When non-empty, `systemInstruction`, `tools`,
-    /// and `toolConfig` are omitted from the request (the cache must already include them);
-    /// an empty string is treated as unset.
+    /// Set cached content.
     pub fn cached_content(mut self, cached_content: impl Into<String>) -> Self {
         self.cached_content = Some(cached_content.into());
         self
@@ -673,22 +652,13 @@ pub(crate) fn decode_safety_settings(value: &Value) -> Option<Vec<SafetySetting>
     Some(out)
 }
 
-fn decode_thinking_config(
-    value: &Value,
-    model_id: &str,
-    max_tokens: Option<u64>,
-) -> Option<Map<String, Value>> {
+fn decode_thinking_config(value: &Value, max_tokens: Option<u64>) -> Option<Map<String, Value>> {
     let obj = value.as_object()?;
-    let level = obj.get("thinkingLevel").and_then(Value::as_str);
     let mut out = Map::new();
-    // Gemini rejects `thinkingBudget` alongside `thinkingLevel`, and rejects `thinkingBudget`
-    // outright on Gemini 4+.
-    if level.is_none()
-        && !rejects_thinking_budget(model_id)
-        && let Some(budget) = obj
-            .get("thinkingBudget")
-            .and_then(Value::as_f64)
-            .filter(|n| n.is_finite())
+    if let Some(budget) = obj
+        .get("thinkingBudget")
+        .and_then(Value::as_f64)
+        .filter(|n| n.is_finite())
     {
         let fitted = fit_thinking_budget(budget as i64, max_tokens, MIN_THINKING_BUDGET);
         out.insert("thinkingBudget".into(), Value::Number(fitted.into()));
@@ -698,7 +668,7 @@ fn decode_thinking_config(
         .and_then(Value::as_bool)
         .unwrap_or(true);
     out.insert("includeThoughts".into(), Value::Bool(include));
-    if let Some(level) = level {
+    if let Some(level) = obj.get("thinkingLevel").and_then(Value::as_str) {
         out.insert("thinkingLevel".into(), Value::String(level.to_owned()));
     }
     Some(out)
@@ -713,9 +683,7 @@ pub(crate) fn encode_gemini_body(request: &Request) -> Result<Map<String, Value>
     let cached_content = native
         .get("cachedContent")
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    let cached = cached_content.is_some();
     let safety_settings = native
         .get("safetySettings")
         .and_then(decode_safety_settings);
@@ -725,7 +693,7 @@ pub(crate) fn encode_gemini_body(request: &Request) -> Result<Map<String, Value>
         .map(str::to_owned);
     let thinking_config = native
         .get("thinkingConfig")
-        .and_then(|v| decode_thinking_config(v, request.model.id(), request.max_tokens));
+        .and_then(|v| decode_thinking_config(v, request.max_tokens));
 
     let mut generation_config = Map::new();
     if let Some(max_tokens) = request.max_tokens {
@@ -778,27 +746,23 @@ pub(crate) fn encode_gemini_body(request: &Request) -> Result<Map<String, Value>
     if let Some(tier) = service_tier {
         body.insert("serviceTier".into(), Value::String(tier));
     }
-    // Gemini and Vertex reject systemInstruction, tools, and toolConfig alongside cachedContent;
-    // the cached content resource must already carry them.
-    if !cached {
-        if !request.system.is_empty() {
-            let parts: Vec<Value> = request
-                .system
-                .iter()
-                .map(|p| json!({ "text": p.text }))
-                .collect();
-            body.insert("systemInstruction".into(), json!({ "parts": parts }));
-        }
-        if has_tools {
-            let decls: Vec<Value> = definitions.iter().map(lower_tool).collect();
-            body.insert(
-                "tools".into(),
-                Value::Array(vec![json!({ "functionDeclarations": decls })]),
-            );
-        }
-        if has_tools && let Some(choice) = &request.tool_choice {
-            body.insert("toolConfig".into(), lower_tool_config(choice));
-        }
+    if !request.system.is_empty() {
+        let parts: Vec<Value> = request
+            .system
+            .iter()
+            .map(|p| json!({ "text": p.text }))
+            .collect();
+        body.insert("systemInstruction".into(), json!({ "parts": parts }));
+    }
+    if has_tools {
+        let decls: Vec<Value> = definitions.iter().map(lower_tool).collect();
+        body.insert(
+            "tools".into(),
+            Value::Array(vec![json!({ "functionDeclarations": decls })]),
+        );
+    }
+    if has_tools && let Some(choice) = &request.tool_choice {
+        body.insert("toolConfig".into(), lower_tool_config(choice));
     }
     if !generation_config.is_empty() {
         body.insert("generationConfig".into(), Value::Object(generation_config));

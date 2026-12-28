@@ -645,11 +645,7 @@ async fn await_with_phase_timeout<T>(
     result.map_err(|err| map_transport_error(err, operation, url))
 }
 
-pub(crate) fn map_transport_error(
-    err: TransportError,
-    operation: TransportOperation,
-    url: &str,
-) -> AiError {
+fn map_transport_error(err: TransportError, operation: TransportOperation, url: &str) -> AiError {
     if err.is_timeout {
         return AiError::new(
             AiErrorReason::Timeout {

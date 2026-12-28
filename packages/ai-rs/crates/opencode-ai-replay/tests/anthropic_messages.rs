@@ -1125,133 +1125,26 @@ async fn round_trips_redacted_thinking_and_server_tool_results_with_custom_names
         }])
     );
 
-    // Unknown provider-executed tool calls are dropped and results degrade to inline text.
-    let degraded = client2
+    // Unknown server tool name fails on round-trip
+    let err = client2
         .compile_request(
             &Request::messages(
                 anthropic_model("claude-sonnet-4-5"),
-                [
-                    Message::user("Read note.txt."),
-                    Message::assistant(AssistantMessage::new(vec![
-                        AssistantContentPart::ToolCall(
-                            ToolCallPart::new(
-                                "toolu_foreign",
-                                "read",
-                                json!({ "path": "note.txt" }),
-                            )
-                            .provider_executed(true),
-                        ),
-                        AssistantContentPart::ToolResult(
-                            ToolResultPart::new(
-                                "toolu_foreign",
-                                "read",
-                                ToolResultValue::text("hello"),
-                            )
-                            .provider_executed(true),
-                        ),
-                        AssistantContentPart::ToolResult(
-                            ToolResultPart::new(
-                                "srvtoolu_abc",
-                                "future_server_tool",
-                                ToolResultValue::json(json!({})),
-                            )
-                            .provider_executed(true),
-                        ),
-                        AssistantContentPart::ToolResult(
-                            ToolResultPart::new(
-                                "toolu_err",
-                                "bash",
-                                ToolResultValue::Error {
-                                    value: "exit 1".into(),
-                                },
-                            )
-                            .provider_executed(true),
-                        ),
-                        AssistantContentPart::ToolResult(
-                            ToolResultPart::new(
-                                "toolu_content",
-                                "file_search",
-                                ToolResultValue::Content {
-                                    value: vec![ToolResultContentPart::Text {
-                                        text: "match".into(),
-                                    }],
-                                },
-                            )
-                            .provider_executed(true),
-                        ),
-                        AssistantContentPart::ToolResult(
-                            ToolResultPart::new(
-                                "toolu_empty",
-                                "bash",
-                                ToolResultValue::text("   "),
-                            )
-                            .provider_executed(true),
-                        ),
-                        AssistantContentPart::Text(TextPart::new("Done.")),
-                    ])),
-                    Message::assistant(AssistantMessage::new(vec![
-                        AssistantContentPart::ToolCall(
-                            ToolCallPart::new("toolu_only", "bash", json!({ "command": "true" }))
-                                .provider_executed(true),
-                        ),
-                        AssistantContentPart::ToolResult(
-                            ToolResultPart::new("toolu_only", "bash", ToolResultValue::text(""))
-                                .provider_executed(true),
-                        ),
-                    ])),
-                    Message::assistant(AssistantMessage::new(vec![
-                        AssistantContentPart::ToolCall(ToolCallPart::new(
-                            "toolu_local",
-                            "ping",
-                            json!({}),
-                        )),
-                        AssistantContentPart::ToolCall(
-                            ToolCallPart::new("cc_1", "clock", json!({})).provider_executed(true),
-                        ),
-                        AssistantContentPart::ToolResult(
-                            ToolResultPart::new("cc_1", "clock", ToolResultValue::text("12:00"))
-                                .provider_executed(true),
-                        ),
-                    ])),
-                    Message::tool(ToolResultPart::new(
-                        "toolu_local",
-                        "ping",
-                        ToolResultValue::text("pong"),
-                    )),
-                    Message::user("Thanks."),
-                ],
+                [Message::assistant(AssistantMessage::new(vec![
+                    AssistantContentPart::ToolResult(
+                        ToolResultPart::new(
+                            "srvtoolu_abc",
+                            "future_server_tool",
+                            ToolResultValue::json(json!({})),
+                        )
+                        .provider_executed(true),
+                    ),
+                ]))],
             )
             .cache(CachePolicy::None),
         )
-        .unwrap();
-    assert_eq!(
-        degraded.body["messages"],
-        json!([
-            { "role": "user", "content": [{ "type": "text", "text": "Read note.txt." }] },
-            {
-                "role": "assistant",
-                "content": [
-                    { "type": "text", "text": "hello" },
-                    { "type": "text", "text": "{}" },
-                    { "type": "text", "text": "exit 1" },
-                    { "type": "text", "text": "[{\"type\":\"text\",\"text\":\"match\"}]" },
-                    { "type": "text", "text": "Done." }
-                ]
-            },
-            {
-                "role": "assistant",
-                "content": [
-                    { "type": "tool_use", "id": "toolu_local", "name": "ping", "input": {} },
-                    { "type": "text", "text": "12:00" }
-                ]
-            },
-            {
-                "role": "user",
-                "content": [{ "type": "tool_result", "tool_use_id": "toolu_local", "content": "pong" }]
-            },
-            { "role": "user", "content": [{ "type": "text", "text": "Thanks." }] }
-        ])
-    );
+        .unwrap_err();
+    assert!(err.message().contains("future_server_tool"));
 }
 
 // =============================================================================

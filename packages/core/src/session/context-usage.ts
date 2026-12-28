@@ -352,8 +352,7 @@ function projectMessages(
         })
       }
     }
-    // Keep stored tool IDs so `tools.get(p.id)` and `ItemRef.partID` still match stored parts after a model switch.
-    const wired = toLLMMessages([stubMsg(m)], targetModel, undefined, undefined, undefined, (id) => id)
+    const wired = toLLMMessages([stubMsg(m)], targetModel)
     if (wired.length === 0) continue
 
     if (m.type === "user") {

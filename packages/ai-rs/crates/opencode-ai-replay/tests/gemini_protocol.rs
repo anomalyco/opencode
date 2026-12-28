@@ -259,96 +259,15 @@ fn normalizes_gemini_thinking_options_and_fits_budget() {
                         .thinking_config(
                             GeminiThinkingConfig::default()
                                 .budget(0)
-                                .include_thoughts(false),
+                                .include_thoughts(false)
+                                .level("high"),
                         ),
                 ),
         )
         .unwrap();
     assert_eq!(
         prepared.body["generationConfig"]["thinkingConfig"],
-        json!({ "thinkingBudget": 0, "includeThoughts": false })
-    );
-
-    let thinking_config = |id: &str, cfg: GeminiThinkingConfig| {
-        client
-            .compile_request(
-                &Request::prompt(gemini_model(id), "Hi")
-                    .max_tokens(32_000)
-                    .provider_options(GeminiOptions::default().thinking_config(cfg)),
-            )
-            .unwrap()
-            .body["generationConfig"]["thinkingConfig"]
-            .clone()
-    };
-    assert_eq!(
-        thinking_config(
-            "gemini-2.5-flash",
-            GeminiThinkingConfig::default()
-                .budget(0)
-                .include_thoughts(false)
-                .level("high"),
-        ),
-        json!({ "includeThoughts": false, "thinkingLevel": "high" })
-    );
-    assert_eq!(
-        thinking_config(
-            "gemini-3.5-flash",
-            GeminiThinkingConfig::default().budget(1_024).level("low"),
-        ),
-        json!({ "includeThoughts": true, "thinkingLevel": "low" })
-    );
-    assert_eq!(
-        thinking_config(
-            "gemini-4-neon",
-            GeminiThinkingConfig::default().budget(1_024).level("low"),
-        ),
-        json!({ "includeThoughts": true, "thinkingLevel": "low" })
-    );
-    assert_eq!(
-        thinking_config(
-            "gemini-4-neon",
-            GeminiThinkingConfig::default()
-                .budget(0)
-                .include_thoughts(false),
-        ),
-        json!({ "includeThoughts": false })
-    );
-    assert_eq!(
-        thinking_config(
-            "gemini-4-neon",
-            GeminiThinkingConfig::default()
-                .budget(-1)
-                .include_thoughts(true),
-        ),
-        json!({ "includeThoughts": true })
-    );
-    assert_eq!(
-        thinking_config(
-            "google/gemini-4-argon",
-            GeminiThinkingConfig::default().budget(4_096),
-        ),
-        json!({ "includeThoughts": true })
-    );
-    assert_eq!(
-        thinking_config(
-            "gemini-5-pro",
-            GeminiThinkingConfig::default().budget(4_096)
-        ),
-        json!({ "includeThoughts": true })
-    );
-    assert_eq!(
-        thinking_config(
-            "gemini-3-flash-preview",
-            GeminiThinkingConfig::default().budget(4_096),
-        ),
-        json!({ "thinkingBudget": 4_096, "includeThoughts": true })
-    );
-    assert_eq!(
-        thinking_config(
-            "gemma-4-31b-it",
-            GeminiThinkingConfig::default().budget(4_096),
-        ),
-        json!({ "thinkingBudget": 4_096, "includeThoughts": true })
+        json!({ "thinkingBudget": 0, "includeThoughts": false, "thinkingLevel": "high" })
     );
     assert_eq!(prepared.body["cachedContent"], "cachedContents/example");
     assert_eq!(prepared.body["serviceTier"], "priority");
@@ -382,81 +301,6 @@ fn normalizes_gemini_thinking_options_and_fits_budget() {
     assert_eq!(fit(8_000, 32_000), 8_000);
     assert_eq!(fit(-1, 32_000), -1);
     assert_eq!(fit(8_192, 1_000), 512);
-}
-
-#[test]
-fn omits_system_instruction_and_tools_with_cached_content() {
-    let client = offline_client();
-    let model = gemini_model("gemini-2.5-flash");
-
-    let prepared = client
-        .compile_request(
-            &Request::prompt(model.clone(), "Say hello.")
-                .system("You are concise.")
-                .tools([lookup_tool()])
-                .tool_choice(ToolChoice::auto())
-                .max_tokens(20)
-                .provider_options(
-                    GeminiOptions::default().cached_content("cachedContents/example"),
-                ),
-        )
-        .unwrap();
-    assert_eq!(
-        Value::Object(prepared.body),
-        json!({
-            "cachedContent": "cachedContents/example",
-            "contents": [{ "role": "user", "parts": [{ "text": "Say hello." }] }],
-            "generationConfig": { "maxOutputTokens": 20 }
-        })
-    );
-
-    let vertex = google_vertex::GoogleVertex::builder()
-        .access_token("vertex-token")
-        .project("vertex-project")
-        .labels([("component", "opencode")])
-        .build()
-        .model_with("gemini-3.5-flash", ModelDefinition::api("generate-content"))
-        .unwrap();
-    let vertex_prepared = client
-        .compile_request(
-            &Request::prompt(vertex, "Say hello.")
-                .system("You are concise.")
-                .tools([lookup_tool()])
-                .tool_choice(ToolChoice::required())
-                .provider_options(
-                    GeminiOptions::default()
-                        .cached_content("projects/123/locations/global/cachedContents/456"),
-                ),
-        )
-        .unwrap();
-    assert_eq!(
-        Value::Object(vertex_prepared.body),
-        json!({
-            "cachedContent": "projects/123/locations/global/cachedContents/456",
-            "contents": [{ "role": "user", "parts": [{ "text": "Say hello." }] }],
-            "labels": { "component": "opencode" }
-        })
-    );
-
-    let empty = client
-        .compile_request(
-            &Request::prompt(model, "Say hello.")
-                .system("You are concise.")
-                .tools([lookup_tool()])
-                .tool_choice(ToolChoice::auto())
-                .provider_options(GeminiOptions::default().cached_content("")),
-        )
-        .unwrap();
-    assert!(empty.body.get("cachedContent").is_none());
-    assert_eq!(
-        empty.body["systemInstruction"],
-        json!({ "parts": [{ "text": "You are concise." }] })
-    );
-    assert!(empty.body.get("tools").is_some());
-    assert_eq!(
-        empty.body["toolConfig"],
-        json!({ "functionCallingConfig": { "mode": "AUTO" } })
-    );
 }
 
 #[test]

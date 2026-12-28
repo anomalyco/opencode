@@ -55,7 +55,7 @@ import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
 import { SessionSystemPrompt } from "./system-prompt.js"
 import { ToolState } from "./tool-state.js"
-import { type AttachmentPaths, toLLMMessages, toolIDNormalizer } from "./runner/to-llm-message.js"
+import { type AttachmentPaths, toLLMMessages } from "./runner/to-llm-message.js"
 import type { SessionMessage } from "./message.js"
 
 const IMAGE_BYTES_TRIGGER = 25 * 1024 * 1024 // 25 MiB
@@ -130,24 +130,18 @@ interface History {
 
 export const replay = (input: History) => {
   const metadataKey = input.model.model.api.metadataKey ?? input.model.model.provider
-  const toolID = toolIDNormalizer(input.messages)
   return {
     metadataKey,
     // Hooks read each stored message's metadata on the messages built from it; `prepare` strips it before the request.
     messages: input.messages.flatMap((message) =>
-      toLLMMessages(
-        [message],
-        input.model.ref,
-        metadataKey,
-        input.attachmentPaths,
-        input.model.credentialID,
-        toolID,
-      ).map((item): SessionHookMessage.RequestMessage => {
-        const next =
-          message.metadata === undefined || item.id !== message.id ? item : { ...item, metadata: message.metadata }
-        if (message.type === "user" && message.files?.length) SessionProjectFallback.attachFiles(next, message.files)
-        return next
-      }),
+      toLLMMessages([message], input.model.ref, metadataKey, input.attachmentPaths, input.model.credentialID).map(
+        (item): SessionHookMessage.RequestMessage => {
+          const next =
+            message.metadata === undefined || item.id !== message.id ? item : { ...item, metadata: message.metadata }
+          if (message.type === "user" && message.files?.length) SessionProjectFallback.attachFiles(next, message.files)
+          return next
+        },
+      ),
     ),
   }
 }
