@@ -24,8 +24,12 @@ use super::state::{
     INLINE_SURFACE_PREFIX, McpAppEntry, PANEL_SURFACE_PREFIX, PendingEnsure, ViewKey, retry_view,
 };
 
-/// The inline card's header: the server's name and the side panel button.
-const HEADER_HEIGHT: f32 = 32.0;
+/// The side panel button under an inline view, and the space above it: a reply's copy button's size.
+const ACTION_SIZE: f32 = 24.0;
+const ACTION_GLYPH: f32 = 16.0;
+const ACTION_GAP: f32 = 4.0;
+/// Space under the button, so it reads as part of the view above it and not the next one.
+const ACTION_PAD: f32 = 10.0;
 /// Space between the card's edge and a view that wants a border.
 const FRAME_PAD: f32 = 8.0;
 
@@ -83,6 +87,7 @@ struct SurfaceSpec {
 trait ViewOps {
     fn wire_inline_lifecycle(&self, wrap: El, key: &ViewKey, mount_gen: u64) -> El;
     fn wire_key_action(&self, btn: Button, key: ViewKey, action: KeyAction) -> Button;
+    fn wire_el_action(&self, el: El, key: ViewKey, action: KeyAction) -> El;
     fn wire_install(&self, btn: Button) -> Button;
     fn surface(&self, browser: &BrowserHost, spec: SurfaceSpec) -> El;
 }
@@ -153,6 +158,10 @@ impl<H: McpAppsHost + 'static> ViewOps for H {
 
     fn wire_key_action(&self, btn: Button, key: ViewKey, action: KeyAction) -> Button {
         btn.on_press(move |s: &mut H, tx: &mut Tx| action(s, &key, tx))
+    }
+
+    fn wire_el_action(&self, el: El, key: ViewKey, action: KeyAction) -> El {
+        el.on_press(move |s: &mut H, tx: &mut Tx| action(s, &key, tx))
     }
 
     fn wire_install(&self, btn: Button) -> Button {
@@ -289,50 +298,43 @@ fn render_card_inner(
             if fill {
                 wrap.child(frame)
             } else {
-                let btn_key = ["mcp-app-move-", key.tab_id.as_str()].concat();
-                let move_btn = ops
-                    .wire_key_action(
-                        small_ghost(
-                            p,
-                            btn_key.clone(),
-                            t!("rune.mcpApp.move"),
-                            Some(&ic::OUTLINE_ARROW_TO_CORNER_TOP_RIGHT),
-                        ),
-                        key.clone(),
-                        panel::move_to_panel,
-                    )
-                    .build(&kit(p))
-                    .key(btn_key)
-                    .focus_default(p);
-                let bordered = ready.document.border;
-                let header = row()
-                    .key(["mcp-app-bar-", key.tab_id.as_str()].concat())
-                    .w_full()
-                    .h(HEADER_HEIGHT)
-                    .gap(8.0)
-                    .center_y()
-                    .child(
-                        text(entry.call.server.clone())
-                            .font(UI)
-                            .color(p.muted)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .truncate(),
-                    )
-                    .child(move_btn);
-                let mut card = col()
-                    .key(["mcp-app-card-", key.tab_id.as_str()].concat())
-                    .w_full()
-                    .min_w(0.0);
-                if bordered {
-                    card = card
-                        .px(FRAME_PAD)
-                        .pb(FRAME_PAD)
+                let label = t!("rune.mcpApp.move");
+                let move_btn = row()
+                    .key(["mcp-app-move-", key.tab_id.as_str()].concat())
+                    .role("button")
+                    .label(label)
+                    .help(label)
+                    .help_above()
+                    .size(ACTION_SIZE, ACTION_SIZE)
+                    .radius(4.0)
+                    .center()
+                    .hover(p.hover)
+                    .press(p.pressed)
+                    .focus_default(p)
+                    .child(icon(&ic::LAYOUT_RIGHT, ACTION_GLYPH).color(p.icon_muted));
+                let card = if ready.document.border {
+                    col()
+                        .key(["mcp-app-card-", key.tab_id.as_str()].concat())
+                        .w_full()
+                        .min_w(0.0)
+                        .padding(FRAME_PAD)
                         .radius(12.0)
                         .fill(p.bg_base)
-                        .border(0.5, p.border);
-                }
-                wrap.child(card.child(header).child(frame))
+                        .border(0.5, p.border)
+                        .child(frame)
+                } else {
+                    frame
+                };
+                wrap.child(card).child(
+                    row()
+                        .key(["mcp-app-bar-", key.tab_id.as_str()].concat())
+                        .w_full()
+                        .mt(ACTION_GAP)
+                        .pb(ACTION_PAD)
+                        // The glyph, not its hover box, lines up with the text around it.
+                        .ml((ACTION_GLYPH - ACTION_SIZE) / 2.0)
+                        .child(ops.wire_el_action(move_btn, key.clone(), panel::move_to_panel)),
+                )
             }
         }
     }
@@ -373,7 +375,7 @@ fn render_frame(
         // CSS px height the view reports covers `height / zoom` layout points.
         box_el = box_el.h(ready.height / host.zoom());
     }
-    // Inline, the card around the header and the view draws the border.
+    // Inline, the card around the view draws the border.
     if fill && ready.document.border {
         box_el = box_el.border(0.5, p.border);
     }
@@ -627,8 +629,8 @@ pub fn estimate_height(
             Some(entry) if entry.placement == Placement::SidePanel => 44.0,
             Some(entry) => match &entry.phase {
                 ViewPhase::Ready(r) => {
-                    let pad = if r.document.border { FRAME_PAD } else { 0.0 };
-                    8.0 + HEADER_HEIGHT + r.height / host.zoom() + pad
+                    let pad = if r.document.border { 2.0 * FRAME_PAD } else { 0.0 };
+                    8.0 + r.height / host.zoom() + pad + ACTION_GAP + ACTION_SIZE + ACTION_PAD
                 }
                 // The failure's reason takes a line of its own below the title.
                 ViewPhase::Failed { message, .. } if !message.is_empty() => 32.0 + 16.0,
