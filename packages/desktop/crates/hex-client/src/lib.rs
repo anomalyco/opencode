@@ -215,6 +215,25 @@ impl Hex {
         self.call(&format!("/dictations/{}/cancel", c.id), Some(&c.owner), None, Duration::from_secs(5)).ok();
     }
 
+    /// Runs a transcript through Hex's global processing; None when Hex has it off or refuses.
+    pub fn process(&self, text: &str) -> Option<String> {
+        let mut resp = self
+            .agent
+            .post(format!("{}/processing?process=global", self.base))
+            .config()
+            .timeout_global(Some(Duration::from_secs(5)))
+            .build()
+            .header("Authorization", &format!("Bearer {}", self.token))
+            .header("Content-Type", "application/json")
+            .send(json!({ "text": text }).to_string().as_bytes())
+            .ok()?;
+        if resp.status().as_u16() != 200 {
+            return None;
+        }
+        let v: Value = serde_json::from_str(&net_trust::read_body_string_lossy_limited(resp.body_mut(), net_trust::DEFAULT_BODY_LIMIT).ok()?).ok()?;
+        v["processed"].as_str().map(str::to_owned)
+    }
+
     /// The words so far of a capture started with partials, as (`stable`, which won't change,
     /// `tentative`, which may), until the capture ends. Hex sends them while its model streams
     /// (on a GPU); `finish` has the transcript either way. Read them on their own thread.
@@ -285,4 +304,57 @@ pub fn whole(mut wav: Vec<u8>) -> Vec<u8> {
         wav.truncate(44 + data as usize);
     }
     wav
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread::JoinHandle;
+
+    /// Serves one request with `status` and `body`; returns the `Hex` pointing at it and the raw request
+    /// the server read.
+    fn serve(status: u16, body: &'static str) -> (Hex, JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut req = Vec::new();
+            let mut byte = [0u8; 1];
+            while !req.ends_with(b"\r\n\r\n") {
+                s.read_exact(&mut byte).unwrap();
+                req.push(byte[0]);
+            }
+            let head = String::from_utf8_lossy(&req).to_ascii_lowercase();
+            let len: usize = head.lines().find_map(|l| l.strip_prefix("content-length:")).map_or(0, |v| v.trim().parse().unwrap_or(0));
+            let mut data = vec![0u8; len];
+            s.read_exact(&mut data).unwrap();
+            req.extend_from_slice(&data);
+            s.write_all(format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).unwrap();
+            String::from_utf8_lossy(&req).into_owned()
+        });
+        let base = format!("http://127.0.0.1:{port}");
+        let agent = net_trust::build_agent(net_trust::agent_config_for(&base).http_status_as_error(false).build());
+        let hex = Hex { base, token: "tok".into(), source: "test".into(), outdated: String::new(), agent };
+        (hex, handle)
+    }
+
+    #[test]
+    fn process_returns_hex_processed_text() {
+        let (hex, req) = serve(200, r#"{"processed":"Hello, world."}"#);
+        assert_eq!(hex.process("hello world").as_deref(), Some("Hello, world."));
+        let req = req.join().unwrap();
+        let (head, body) = req.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("POST /processing?process=global HTTP/1.1"));
+        assert!(head.to_ascii_lowercase().contains("authorization: bearer tok"));
+        assert_eq!(body, r#"{"text":"hello world"}"#);
+    }
+
+    #[test]
+    fn process_is_none_when_hex_refuses() {
+        let (hex, req) = serve(403, r#"{"code":"processing-disabled"}"#);
+        assert_eq!(hex.process("hello world"), None);
+        req.join().unwrap();
+    }
 }
