@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin/tui"
-import { createMemo, createSignal, Match, Show, Switch } from "solid-js"
+import { createMemo, createSignal, Match, Show, Switch, useContext } from "solid-js"
 import { contextUsage, formatContextUsage } from "../../util/session"
 import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import { TextAttributes } from "@opentui/core"
@@ -8,6 +8,7 @@ import { stringWidth } from "../../util/string-width"
 import { createGoal, GoalStatus } from "./goal"
 import { busyCounts, busyTab } from "../../routes/session/composer/tabs"
 import { useConfig } from "../../config"
+import { context as SessionContext } from "../../routes/session/render-context"
 
 const money = new Intl.NumberFormat("en-US", {
   style: "currency",
@@ -22,6 +23,9 @@ export function PromptFooter(props: {
   hints?: boolean
 }) {
   const dimensions = useTerminalDimensions()
+  // Inside a session the composer is only as wide as the session pane (without the sidebar or vertical tabs).
+  const session = useContext(SessionContext)
+  const width = () => (session ? session.width - 4 : dimensions().width - 8)
   const [liveHovered, setLiveHovered] = createSignal(false)
   const counts = createMemo(() =>
     props.sessionID
@@ -68,7 +72,7 @@ export function PromptFooter(props: {
     if (items.core.length === 0 && items.extras.length === 0)
       return { usage: [] as string[], shortcuts: hints && dimensions().width >= 44 }
     return promptFooterLayout({
-      width: Math.max(0, dimensions().width - 8),
+      width: Math.max(0, width()),
       core: items.core,
       extras: items.extras,
       shortcuts: command ? [`${command} commands`] : [],
