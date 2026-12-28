@@ -11,6 +11,7 @@ import {
 } from "@opencode/ai/effect"
 import type { Credential } from "@opencode/schema/credential"
 import type { Model } from "@opencode/schema/model"
+import { Hash } from "@opencode/util/hash"
 import { getFilename } from "@opencode/util/path"
 import { Option, Schema } from "effect"
 import { extension } from "mime-types"
@@ -207,9 +208,53 @@ const toolInput = (tool: SessionMessage.AssistantTool) =>
     ? Option.getOrElse(decodeToolInput(tool.state.input), () => tool.state.input)
     : tool.state.input
 
-const toolCall = (tool: SessionMessage.AssistantTool, native: NativeMetadata | undefined): ToolCallPart =>
+// OpenAI Chat Completions enforces the tightest standard tool-call ID cap (40 chars; Responses, Anthropic, and
+// Bedrock allow 64, and Mistral's 9-char rule is handled in its protocol adapter).
+const MAX_TOOL_CALL_ID_LENGTH = 40
+
+const hashToolID = (id: string) => `call_${Hash.sha256(id).slice(0, 32)}`
+
+/**
+ * Deterministic, collision-safe shortener for oversized tool-call IDs from another model.
+ * In-bounds IDs across `messages` are reserved lazily so histories without oversized foreign IDs do not scan.
+ */
+export const toolIDNormalizer = (messages: readonly SessionMessage.Info[]) => {
+  let used: Set<string> | undefined
+  let normalized: Map<string, string> | undefined
+  return (id: string) => {
+    if (id.length <= MAX_TOOL_CALL_ID_LENGTH) return id
+    const previous = normalized?.get(id)
+    if (previous !== undefined) return previous
+    used ??= new Set(
+      messages.flatMap((message) => {
+        if (message.type === "assistant")
+          return message.content.flatMap((item) =>
+            item.type === "tool" && item.id.length <= MAX_TOOL_CALL_ID_LENGTH ? [item.id] : [],
+          )
+        if (message.type === "compaction" && message.status === "completed" && message.native?.messages !== undefined)
+          return decodeNativeWindow(message.native.messages).flatMap((entry) =>
+            entry.content.flatMap((part) =>
+              (part.type === "tool-call" || part.type === "tool-result") && part.id.length <= MAX_TOOL_CALL_ID_LENGTH
+                ? [part.id]
+                : [],
+            ),
+          )
+        return []
+      }),
+    )
+    let attempt = 0
+    let candidate = hashToolID(id)
+    while (used.has(candidate)) candidate = hashToolID(`${id}:${++attempt}`)
+    used.add(candidate)
+    if (normalized === undefined) normalized = new Map()
+    normalized.set(id, candidate)
+    return candidate
+  }
+}
+
+const toolCall = (tool: SessionMessage.AssistantTool, id: string, native: NativeMetadata | undefined): ToolCallPart =>
   ToolCallPart.make({
-    id: tool.id,
+    id,
     name: tool.name,
     input: toolInput(tool),
     providerExecuted: tool.executed,
@@ -226,11 +271,16 @@ const completedResult = (content: SessionMessage.ToolStateCompleted["content"], 
   return { type: "text" as const, value: single.text }
 }
 
-const toolResult = (tool: SessionMessage.AssistantTool, native: NativeMetadata | undefined, jsonResult = false) => {
+const toolResult = (
+  tool: SessionMessage.AssistantTool,
+  id: string,
+  native: NativeMetadata | undefined,
+  jsonResult = false,
+) => {
   if (tool.state.status === "completed") {
     // TODO: Materialize remote and managed URIs before provider-history lowering.
     return ToolResultPart.make({
-      id: tool.id,
+      id,
       name: tool.name,
       result: completedResult(tool.state.content, jsonResult),
       providerExecuted: tool.executed,
@@ -239,7 +289,7 @@ const toolResult = (tool: SessionMessage.AssistantTool, native: NativeMetadata |
   }
   if (tool.state.status === "error") {
     return ToolResultPart.make({
-      id: tool.id,
+      id,
       name: tool.name,
       result: { error: tool.state.error, content: tool.state.content ?? [] },
       resultType: "error",
@@ -258,11 +308,17 @@ const assistant = (
   model: Model.Ref,
   metadataKey: string,
   credentialID: Credential.ID | undefined,
+  toolID: (id: string) => string,
 ) => {
   const sameProvider = message.model.providerID === model.providerID
   const sameModel = sameProvider && message.model.id === model.id
   // Item IDs, encrypted reasoning and signatures belong to the model and the account that produced them.
   const canReplay = sameModel && SessionHistory.sameCredential(message.credentialID, credentialID)
+  // Gateways such as LiteLLM and SAP AI Core embed Gemini thought signatures in tool-call IDs, even under aliases
+  // without "gemini". Keep the producing model's IDs verbatim, and keep same-provider hosted IDs so adapters that
+  // match `part.id` against `native.itemId` (such as Meta image handles) still replay them.
+  const callID = (item: SessionMessage.AssistantTool) =>
+    sameModel || (item.executed === true && sameProvider) ? item.id : toolID(item.id)
   // A failed stream is retried from what had already happened: the local calls that ran and everything
   // before them. Cutting after a local call's result keeps the retried request from ending on an assistant
   // reply; hosted calls after it are provider-side reads, so the retry can redo them.
@@ -321,12 +377,13 @@ const assistant = (
     // Call-side metadata is model-scoped proof of generation (Gemini thought
     // signatures, OpenAI encrypted reasoning): only the producing model may
     // replay it.
-    const call = toolCall(item, canReplay ? nativeMetadata(metadataKey, toolNative) : undefined)
+    const id = callID(item)
+    const call = toolCall(item, id, canReplay ? nativeMetadata(metadataKey, toolNative) : undefined)
     if (item.executed !== true) return [call]
     // Hosted tools (e.g. google_search) run inside the provider, so their
     // native data is provider-format result data rather than model-scoped
     // proof: it stays replayable across models of the same provider.
-    const result = toolResult(item, sameProvider ? nativeMetadata(metadataKey, toolNative) : undefined, hostedJson)
+    const result = toolResult(item, id, sameProvider ? nativeMetadata(metadataKey, toolNative) : undefined, hostedJson)
     return result ? [call, result] : [call]
   })
   const meaningful = content.filter((part) => {
@@ -336,7 +393,7 @@ const assistant = (
   })
   const results = items
     .filter((item): item is SessionMessage.AssistantTool => item.type === "tool" && item.executed !== true)
-    .map((item) => toolResult(item, canReplay ? nativeMetadata(metadataKey, item.native) : undefined))
+    .map((item) => toolResult(item, callID(item), canReplay ? nativeMetadata(metadataKey, item.native) : undefined))
     .filter((message) => message !== undefined)
     .map(Message.tool)
   if (meaningful.length === 0) return results
@@ -372,8 +429,9 @@ function toLLMMessage(
   message: SessionMessage.Info,
   model: Model.Ref,
   metadataKey: string,
-  paths?: AttachmentPaths,
-  credentialID?: Credential.ID,
+  paths: AttachmentPaths | undefined,
+  credentialID: Credential.ID | undefined,
+  toolID: (id: string) => string,
 ): Message[] {
   switch (message.type) {
     case "agent-switched":
@@ -416,7 +474,7 @@ function toLLMMessage(
         }),
       ]
     case "assistant":
-      return assistant(message, model, metadataKey, credentialID)
+      return assistant(message, model, metadataKey, credentialID, toolID)
     case "compaction": {
       if (message.status !== "completed") return []
       const lists = [
@@ -472,4 +530,6 @@ export const toLLMMessages = (
   paths?: AttachmentPaths,
   /** The stored credential serving the request; see {@link SessionHistory.sameCredential}. */
   credentialID?: Credential.ID,
-) => messages.flatMap((message) => toLLMMessage(message, model, metadataKey, paths, credentialID))
+  /** Shared shortener for foreign oversized tool-call IDs when callers lower one message at a time. */
+  toolID: (id: string) => string = toolIDNormalizer(messages),
+) => messages.flatMap((message) => toLLMMessage(message, model, metadataKey, paths, credentialID, toolID))
