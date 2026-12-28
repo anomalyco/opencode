@@ -131,6 +131,50 @@ pub fn image_generation(options: ImageGenerationOptions) -> ToolDefinition {
     def
 }
 
+/// Container configuration for Meta's hosted `code_interpreter` tool.
+#[derive(Debug, Clone)]
+pub enum CodeInterpreterContainer {
+    /// Reuse an existing container by ID.
+    Id(String),
+    /// Automatically create or continue a container, optionally attaching Files API IDs.
+    Auto {
+        /// Files API file IDs (`purpose = "user_data"`) to mount in `/workspace/inputs/`.
+        file_ids: Option<Vec<String>>,
+    },
+}
+
+/// Options for Meta's hosted `code_interpreter` tool.
+#[derive(Debug, Clone, Default)]
+pub struct CodeInterpreterOptions {
+    /// Container to run code in (defaults to `{ "type": "auto" }`).
+    pub container: Option<CodeInterpreterContainer>,
+}
+
+/// Meta's hosted `code_interpreter` tool for Responses and Messages.
+pub fn code_interpreter(options: CodeInterpreterOptions) -> ToolDefinition {
+    let container = match options.container {
+        Some(CodeInterpreterContainer::Id(id)) => Value::String(id),
+        Some(CodeInterpreterContainer::Auto { file_ids }) => {
+            let mut map = Map::new();
+            map.insert("type".into(), Value::String("auto".into()));
+            if let Some(ids) = file_ids {
+                map.insert(
+                    "file_ids".into(),
+                    Value::Array(ids.into_iter().map(Value::String).collect()),
+                );
+            }
+            Value::Object(map)
+        }
+        None => json!({ "type": "auto" }),
+    };
+    ToolDefinition::hosted(
+        "code_interpreter",
+        "Execute Python code with Meta's hosted code interpreter.",
+        "meta",
+        json!({ "type": "code_interpreter", "container": container }),
+    )
+}
+
 define_provider_handle! {
     /// Typed Meta Model API provider handle serving Responses (default), Chat Completions,
     /// Messages, images, and video.

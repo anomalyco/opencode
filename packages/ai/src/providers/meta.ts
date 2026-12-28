@@ -70,6 +70,26 @@ export const imageGeneration = (options: ImageGenerationOptions = {}) =>
     },
   })
 
+export interface CodeInterpreterOptions {
+  readonly container?: string | { readonly type?: "auto"; readonly fileIds?: ReadonlyArray<string> }
+}
+
+export const codeInterpreter = (options: CodeInterpreterOptions = {}) =>
+  ToolDefinition.make({
+    name: "code_interpreter",
+    description: "Execute Python code with Meta's hosted code interpreter.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    native: {
+      meta: {
+        type: "code_interpreter",
+        container:
+          typeof options.container === "string"
+            ? options.container
+            : { type: "auto", file_ids: options.container?.fileIds },
+      },
+    },
+  })
+
 export const meta = Provider.make({
   id: "meta",
   baseURL: "https://api.meta.ai/v1",

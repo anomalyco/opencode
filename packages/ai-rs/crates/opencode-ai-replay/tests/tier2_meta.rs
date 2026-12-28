@@ -8,7 +8,10 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
-use opencode_ai::providers::meta::{self, ImageGenerationOptions, UserLocation, WebSearchOptions};
+use opencode_ai::providers::meta::{
+    self, CodeInterpreterContainer, CodeInterpreterOptions, ImageGenerationOptions, UserLocation,
+    WebSearchOptions,
+};
 use opencode_ai::transport::BoxFuture;
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, Client, FinishReason, HttpOptions, HttpRequest,
@@ -361,6 +364,14 @@ fn meta_rejects_unsupported_native_tools() {
                 user_location: None,
             }),
         ),
+        (
+            provider.messages("muse-spark-1.3"),
+            meta::code_interpreter(CodeInterpreterOptions {
+                container: Some(CodeInterpreterContainer::Auto {
+                    file_ids: Some(vec!["file_1".into()]),
+                }),
+            }),
+        ),
     ];
 
     for (model, tool) in cases {
@@ -369,6 +380,160 @@ fn meta_rejects_unsupported_native_tools() {
             .unwrap_err();
         assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
     }
+}
+
+#[tokio::test]
+async fn meta_lowers_decodes_and_replays_hosted_code_interpreter() {
+    let offline = offline_client();
+    let provider = meta::Meta::from_env().api_key("fixture");
+    let responses = provider.model("muse-spark-1.3");
+    let messages = provider.messages("muse-spark-1.3");
+
+    let auto = offline
+        .compile_request(
+            &Request::prompt(responses.clone(), "Run")
+                .tools([meta::code_interpreter(CodeInterpreterOptions::default())]),
+        )
+        .unwrap();
+    assert_eq!(
+        auto.body["tools"],
+        json!([{ "type": "code_interpreter", "container": { "type": "auto" } }])
+    );
+
+    let with_files = offline
+        .compile_request(&Request::prompt(responses.clone(), "Run").tools([
+            meta::code_interpreter(CodeInterpreterOptions {
+                container: Some(CodeInterpreterContainer::Auto {
+                    file_ids: Some(vec!["file_1".into(), "file_2".into()]),
+                }),
+            }),
+        ]))
+        .unwrap();
+    assert_eq!(
+        with_files.body["tools"],
+        json!([{
+            "type": "code_interpreter",
+            "container": { "type": "auto", "file_ids": ["file_1", "file_2"] }
+        }])
+    );
+
+    let with_id = offline
+        .compile_request(&Request::prompt(responses.clone(), "Run").tools([
+            meta::code_interpreter(CodeInterpreterOptions {
+                container: Some(CodeInterpreterContainer::Id("cntr_123".into())),
+            }),
+        ]))
+        .unwrap();
+    assert_eq!(
+        with_id.body["tools"],
+        json!([{ "type": "code_interpreter", "container": "cntr_123" }])
+    );
+
+    let msg_auto = offline
+        .compile_request(
+            &Request::prompt(messages.clone(), "Run")
+                .tools([meta::code_interpreter(CodeInterpreterOptions::default())]),
+        )
+        .unwrap();
+    assert_eq!(
+        msg_auto.body["tools"],
+        json!([{ "type": "code_execution_20250522", "name": "code_execution" }])
+    );
+    assert!(msg_auto.body.get("container").is_none());
+
+    let msg_with_id = offline
+        .compile_request(
+            &Request::prompt(messages, "Run").tools([meta::code_interpreter(
+                CodeInterpreterOptions {
+                    container: Some(CodeInterpreterContainer::Id("cntr_123".into())),
+                },
+            )]),
+        )
+        .unwrap();
+    assert_eq!(
+        msg_with_id.body["tools"],
+        json!([{ "type": "code_execution_20250522", "name": "code_execution" }])
+    );
+    assert_eq!(msg_with_id.body["container"], json!("cntr_123"));
+
+    let item = json!({
+        "type": "code_interpreter_call",
+        "id": "ci_call_1",
+        "status": "completed",
+        "container_id": "cntr_123",
+        "code": "print(17 * 23)",
+        "outputs": [{ "type": "logs", "logs": "391\n" }]
+    });
+    let item_str = item.to_string();
+    let sse = format!(
+        "event: response.created\ndata: {{\"type\":\"response.created\",\"response\":{{\"id\":\"resp_ci\"}}}}\n\n\
+         event: response.code_interpreter_call.in_progress\ndata: {{\"type\":\"response.code_interpreter_call.in_progress\",\"output_index\":0,\"item_id\":\"ci_call_1\"}}\n\n\
+         event: response.code_interpreter_call_code.delta\ndata: {{\"type\":\"response.code_interpreter_call_code.delta\",\"output_index\":0,\"item_id\":\"ci_call_1\",\"delta\":\"print(17 * 23)\"}}\n\n\
+         event: response.code_interpreter_call.interpreting\ndata: {{\"type\":\"response.code_interpreter_call.interpreting\",\"output_index\":0,\"item_id\":\"ci_call_1\"}}\n\n\
+         event: response.code_interpreter_call.completed\ndata: {{\"type\":\"response.code_interpreter_call.completed\",\"output_index\":0,\"item_id\":\"ci_call_1\"}}\n\n\
+         event: response.output_item.done\ndata: {{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{item_str}}}\n\n\
+         event: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"resp_ci\",\"output\":[{item_str}]}}}}\n\n"
+    );
+    let client = Client::builder()
+        .transport(Arc::new(DynamicTransport {
+            captured: Arc::new(Mutex::new(Vec::new())),
+            response_body: sse,
+        }))
+        .build()
+        .unwrap();
+
+    let (res, events) = collect_events(
+        &client,
+        Request::prompt(responses.clone(), "Compute 17 * 23")
+            .tools([meta::code_interpreter(CodeInterpreterOptions::default())]),
+    )
+    .await;
+    let calls: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            StreamEvent::ToolCall(tc) => Some(tc),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].id, "ci_call_1");
+    assert_eq!(calls[0].name, "code_interpreter");
+    assert_eq!(calls[0].provider_executed, Some(true));
+    assert_eq!(
+        calls[0].input,
+        json!({ "code": "print(17 * 23)", "container_id": "cntr_123" })
+    );
+    let results: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            StreamEvent::ToolResult(tr) => Some(tr),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results.len(), 1);
+    assert_eq!(
+        results[0].result,
+        ToolResultValue::Json {
+            value: item.clone()
+        }
+    );
+
+    let replay = client
+        .compile_request(
+            &Request::messages(
+                responses,
+                [
+                    Message::user("Compute 17 * 23"),
+                    Message::assistant(res.message),
+                    Message::user("Add 9"),
+                ],
+            )
+            .tools([meta::code_interpreter(CodeInterpreterOptions {
+                container: Some(CodeInterpreterContainer::Id("cntr_123".into())),
+            })]),
+        )
+        .unwrap();
+    assert!(replay.body["input"].as_array().unwrap().contains(&item));
 }
 
 #[tokio::test]
