@@ -58,6 +58,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Removed
 
+- **Breaking: `ReasoningLevel`:** removed `ReasoningLevel` in favor of `ReasoningEffort` (including on `TextRequest.reasoning`, `TextRequestInput`, `TextInput`, and `LoopInput`); unknown effort strings pass through unclamped on reasoning models, matching `opencode-ai`.
 - **Breaking: Tool input deltas:** removed `ToolInputDelta.input`. Delta events now carry only raw `text` fragments without reparsing accumulated JSON; parsed input remains available on the final `tool-call` event.
 - **Breaking: Structured output:** removed `ai.object`, the `schema` option on `generate`, `stream`, and `loop`, and `ObjectResponse`.
 - **Breaking: Internal entry point:** removed the `@opencode/ai/internal` export.

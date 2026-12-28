@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import { ai, Message, type Capabilities, type ReasoningLevel } from "../src/effect.js"
+import { ai, Message, type Capabilities, type ReasoningEffort } from "../src/effect.js"
 import { lowerReasoning } from "../src/reasoning.js"
 import { anthropic, google, minimax, openai, openrouter } from "../src/providers.js"
 import { compileRequest } from "../src/testing.js"
@@ -31,8 +31,16 @@ describe("portable reasoning", () => {
     expect(lowerReasoning("minimal", withDefault, "groq-chat")).toEqual({ reasoningEffort: "low" })
     expect(lowerReasoning("max", withDefault, "groq-chat")).toEqual({ reasoningEffort: "high" })
 
-    // Non-reasoning model is a no-op; unset capabilities pass through unclamped.
+    // Non-reasoning model is a no-op; unset capabilities and unknown effort strings pass through unclamped.
     expect(lowerReasoning("high", { supported: false }, "openai-chat")).toBeUndefined()
+    expect(lowerReasoning("future-effort", { supported: false }, "openai-chat")).toBeUndefined()
+    expect(lowerReasoning("future-effort", capped, "openai-chat")).toEqual({ reasoningEffort: "future-effort" })
+    expect(
+      lowerReasoning("future-effort", { supported: true, budget: { min: 1024, max: 12000 } }, "anthropic-messages"),
+    ).toEqual({ effort: "future-effort" })
+    expect(lowerReasoning("future-effort", { supported: true, toggle: true }, "openai-chat")).toEqual({
+      reasoningEffort: "future-effort",
+    })
     expect(lowerReasoning("xhigh", undefined, "openai-chat")).toEqual({ reasoningEffort: "xhigh" })
     // Meta /v1/messages rejects `thinking: { type: "disabled" }`.
     expect(lowerReasoning("none", undefined, "meta-messages")).toBeUndefined()
@@ -72,7 +80,7 @@ describe("portable reasoning", () => {
 
   test("lowers budget-only models with defaults clamped to [min, max]", () => {
     const cap: Capabilities["reasoning"] = { supported: true, toggle: true, budget: { min: 1024, max: 12000 } }
-    const expected: ReadonlyArray<readonly [ReasoningLevel, unknown]> = [
+    const expected: ReadonlyArray<readonly [ReasoningEffort, unknown]> = [
       ["none", { thinking: { type: "disabled" } }],
       ["minimal", { thinking: { type: "enabled", budgetTokens: 1024 } }],
       ["low", { thinking: { type: "enabled", budgetTokens: 2048 } }],
