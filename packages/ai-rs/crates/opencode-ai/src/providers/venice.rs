@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use crate::protocols::{open_responses, venice_chat};
 use crate::provider::{AuthSource, Provider};
-pub use crate::schema::provider_options::VeniceOptions;
+pub use crate::schema::native_options::VeniceOptions;
 use crate::secret::Secret;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://api.venice.ai/api/v1";

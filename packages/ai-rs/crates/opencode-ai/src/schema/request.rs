@@ -2,8 +2,8 @@ use serde_json::Map;
 
 use crate::provider::Model;
 use crate::schema::messages::{Message, SystemPart, UserContentPart};
-use crate::schema::options::{CachePolicy, HttpOptions, NativeOptions, ReasoningEffort};
-use crate::schema::provider_options::ProviderOptions;
+use crate::schema::native_options::NativeOptions;
+use crate::schema::options::{CachePolicy, HttpOptions, NativeMap, ReasoningEffort};
 use crate::schema::tools::{ToolChoice, ToolEntry};
 use crate::secret::Secret;
 use crate::tool::{IntoRequestTool, Tool};
@@ -49,16 +49,16 @@ pub struct Request {
     /// declared `capabilities.reasoning`. Omitted uses the provider default.
     pub reasoning: Option<ReasoningEffort>,
     /// Closed, protocol-validated per-provider options.
-    pub provider_options: Option<ProviderOptions>,
-    /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
+    pub native: Option<NativeOptions>,
+    /// HTTP transport overrides (headers, query parameters, timeouts, raw body overlay).
     pub http: HttpOptions,
     /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
     /// Whether to emit raw provider JSON frames as `StreamEvent::Raw` events.
     pub include_raw: bool,
     /// Internal resolved option map populated from model defaults, `reasoning`, and
-    /// validated `provider_options` before protocol encoding.
-    pub(crate) native: NativeOptions,
+    /// validated `native` before protocol encoding.
+    pub(crate) native_raw: NativeMap,
     pub(crate) tool_handlers: Vec<Tool>,
 }
 
@@ -92,11 +92,11 @@ impl Request {
             cache: None,
             affinity: None,
             reasoning: None,
-            provider_options: None,
+            native: None,
             http: HttpOptions::default(),
             api_key: None,
             include_raw: false,
-            native: Map::new(),
+            native_raw: Map::new(),
             tool_handlers: Vec::new(),
         }
     }
@@ -224,8 +224,8 @@ impl Request {
     /// or `AnthropicOptions`).
     ///
     /// For raw unmapped wire fields, use [`HttpOptions::body`] instead.
-    pub fn provider_options(mut self, options: impl Into<ProviderOptions>) -> Self {
-        self.provider_options = Some(options.into());
+    pub fn native(mut self, options: impl Into<NativeOptions>) -> Self {
+        self.native = Some(options.into());
         self
     }
 

@@ -286,6 +286,19 @@ pub use schema::messages::{
     MediaPart, Message, MessagePhase, ReasoningPart, SystemMessage, SystemPart, TextPart,
     ToolCallPart, ToolMessage, ToolResultPart, UserContentPart, UserMessage,
 };
+#[cfg(feature = "decision")]
+pub use schema::native_options::DecisionNativeOptions;
+#[cfg(feature = "embedding")]
+pub use schema::native_options::EmbeddingNativeOptions;
+#[cfg(feature = "image")]
+pub use schema::native_options::ImageNativeOptions;
+pub use schema::native_options::NativeOptions;
+#[cfg(feature = "speech")]
+pub use schema::native_options::SpeechNativeOptions;
+#[cfg(feature = "transcription")]
+pub use schema::native_options::TranscriptionNativeOptions;
+#[cfg(feature = "video")]
+pub use schema::native_options::VideoNativeOptions;
 pub use schema::options::{
     AnthropicSpeed, AspectRatio, CacheCapabilities, CacheHint, CacheHintKind, CacheMessagesPolicy,
     CachePolicy, CachePolicyObject, CachePrice, CacheTarget, CacheTierConfig, CacheWritePrice,
@@ -297,19 +310,6 @@ pub use schema::options::{
     TextCost, Timeout, TimeoutConfig, TokenPrice, TokenPriceOverride, ToolCapabilities,
     ToolChoiceCapability, ToolSchemaSanitizer, ToolUpdateKind, UnitCost, UnitCostOverride,
 };
-#[cfg(feature = "decision")]
-pub use schema::provider_options::DecisionProviderOptions;
-#[cfg(feature = "embedding")]
-pub use schema::provider_options::EmbeddingProviderOptions;
-#[cfg(feature = "image")]
-pub use schema::provider_options::ImageProviderOptions;
-pub use schema::provider_options::ProviderOptions;
-#[cfg(feature = "speech")]
-pub use schema::provider_options::SpeechProviderOptions;
-#[cfg(feature = "transcription")]
-pub use schema::provider_options::TranscriptionProviderOptions;
-#[cfg(feature = "video")]
-pub use schema::provider_options::VideoProviderOptions;
 pub use schema::request::Request;
 pub use schema::tools::{
     Freeform, ToolChanges, ToolChoice, ToolDefinition, ToolEntry, ToolNamespace,

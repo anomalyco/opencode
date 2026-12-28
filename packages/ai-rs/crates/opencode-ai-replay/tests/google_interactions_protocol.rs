@@ -277,7 +277,7 @@ async fn sends_safety_settings_and_unknown_native_passthrough() {
     client_with(transport.clone())
         .generate(
             Request::prompt(model, "Hi")
-                .provider_options(GoogleInteractionsOptions::default().safety_settings([
+                .native(GoogleInteractionsOptions::default().safety_settings([
                     SafetySetting::new("HARM_CATEGORY_HARASSMENT", "BLOCK_LOW_AND_ABOVE"),
                     SafetySetting::new("HARM_CATEGORY_HATE_SPEECH", "BLOCK_ONLY_HIGH"),
                 ]))
@@ -870,9 +870,7 @@ fn starts_previous_interaction_id_continuation_with_system_update() {
                 [read_result_msg(), Message::system("Reply in French.")],
             )
             .tools([read])
-            .provider_options(
-                GoogleInteractionsOptions::default().previous_interaction_id("int_1"),
-            ),
+            .native(GoogleInteractionsOptions::default().previous_interaction_id("int_1")),
         )
         .unwrap()
         .body;
@@ -1025,10 +1023,7 @@ async fn continues_from_stored_interaction_status_update() {
         ScriptedResponse::Sse(sse_events(&[completed(json!({}))])),
     ]);
     client_with(transport.clone())
-        .generate(
-            continuation_request()
-                .provider_options(GoogleInteractionsOptions::default().store(true)),
-        )
+        .generate(continuation_request().native(GoogleInteractionsOptions::default().store(true)))
         .await
         .unwrap();
     let bodies = transport.bodies().await;

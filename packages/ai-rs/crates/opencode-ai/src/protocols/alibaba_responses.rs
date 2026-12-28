@@ -201,7 +201,7 @@ impl LanguageProtocol for AlibabaResponsesProtocol {
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
-        let opts = AlibabaResponsesOptions::parse(&request.native)?;
+        let opts = AlibabaResponsesOptions::parse(&request.native_raw)?;
         let mut body =
             open_responses::encode_request_with_dialect(request, &AlibabaResponsesAdapter)?;
 

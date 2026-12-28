@@ -505,7 +505,7 @@ fn lower_native_options(
     has_active_tools: bool,
     body: &mut Map<String, Value>,
 ) {
-    let native = &request.native;
+    let native = &request.native_raw;
     if supports_store {
         let store = native
             .get("store")

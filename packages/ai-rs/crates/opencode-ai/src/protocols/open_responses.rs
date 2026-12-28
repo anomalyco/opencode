@@ -35,7 +35,7 @@ use crate::schema::messages::{
     AssistantContentPart, CompactionPart, MediaPart, Message, ReasoningPart, TextPart,
     ToolCallPart, ToolResultPart, UserContentPart,
 };
-use crate::schema::options::{NativeMetadata, NativeOptions, ReasoningEffort};
+use crate::schema::options::{NativeMap, NativeMetadata, ReasoningEffort};
 use crate::schema::request::Request;
 use crate::schema::tools::{
     ToolChanges, ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue,
@@ -59,8 +59,8 @@ const DEFAULT_EFFORT: &str = "medium";
     feature = "vercel-ai-gateway",
     feature = "xai",
 ))]
-pub fn stateless_responses() -> NativeOptions {
-    let mut map = NativeOptions::new();
+pub fn stateless_responses() -> NativeMap {
+    let mut map = NativeMap::new();
     map.insert("store".into(), Value::Bool(false));
     map.insert("include".into(), json!(["reasoning.encrypted_content"]));
     map
@@ -309,7 +309,7 @@ pub struct ResolvedOptions {
     pub parallel_tool_calls: Option<bool>,
 }
 
-pub fn resolve_options(native: &NativeOptions) -> ResolvedOptions {
+pub fn resolve_options(native: &NativeMap) -> ResolvedOptions {
     let store = native.get("store").and_then(Value::as_bool);
     let metadata = native
         .get("metadata")
@@ -601,7 +601,7 @@ fn encode_request_inner(
     lower_native_tool: &dyn Fn(&ToolDefinition) -> Option<Result<Value>>,
 ) -> Result<Map<String, Value>> {
     let definitions = flatten_tools(&request.tools);
-    let mut options = resolve_options(&request.native);
+    let mut options = resolve_options(&request.native_raw);
     let custom = openai_freeform::tools(request);
     let (messages, resolved_effort) =
         resolve_effort_updates(request, options.reasoning_effort.as_deref());
@@ -3282,7 +3282,7 @@ mod tests {
         assert!(body_required.get("tool_choice").is_none());
 
         let mut req_allowed = Request::prompt(model, "Hi");
-        req_allowed.native.insert(
+        req_allowed.native_raw.insert(
             "allowedTools".into(),
             json!({ "mode": "required", "toolNames": ["lookup"] }),
         );
@@ -3729,7 +3729,8 @@ mod tests {
                 Message::user("two"),
             ],
         );
-        req.native.insert("reasoningEffort".into(), json!("high"));
+        req.native_raw
+            .insert("reasoningEffort".into(), json!("high"));
         let body = encode_request_inner(&req, &BaseAdapter, &|_| None).unwrap();
         assert_eq!(body["reasoning"], json!({ "effort": "low" }));
         let items = body["input"].as_array().unwrap();
@@ -3764,7 +3765,7 @@ mod tests {
             ],
         );
         req_mismatch
-            .native
+            .native_raw
             .insert("reasoningEffort".into(), json!("low"));
         let body_mismatch = encode_request_inner(&req_mismatch, &BaseAdapter, &|_| None).unwrap();
         assert_eq!(body_mismatch["reasoning"], json!({ "effort": "low" }));

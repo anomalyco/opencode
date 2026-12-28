@@ -136,7 +136,7 @@ impl LanguageProtocol for AlibabaChatProtocol {
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
-        let opts = AlibabaChatOptions::parse(&request.native)?;
+        let opts = AlibabaChatOptions::parse(&request.native_raw)?;
         let explicit_cache = request
             .model
             .id()

@@ -39,8 +39,8 @@ use crate::schema::messages::{
     ToolResultPart, UserContentPart,
 };
 use crate::schema::options::{
-    CacheHint, CacheHintKind, ExplicitCacheCapability, NativeMetadata, NativeOptions,
-    TimeoutConfig, ToolUpdateKind, deep_merge_json, is_valid_cache_ttl,
+    CacheHint, CacheHintKind, ExplicitCacheCapability, NativeMap, NativeMetadata, TimeoutConfig,
+    ToolUpdateKind, deep_merge_json, is_valid_cache_ttl,
 };
 use crate::schema::request::Request;
 use crate::schema::tools::{
@@ -434,7 +434,7 @@ impl AnthropicOptions {
     }
 }
 
-impl From<AnthropicOptions> for NativeOptions {
+impl From<AnthropicOptions> for NativeMap {
     fn from(options: AnthropicOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -726,7 +726,7 @@ impl LanguageProtocol for AnthropicMessagesProtocol {
     }
 
     fn supports_effort_updates(&self, request: &Request) -> bool {
-        if is_thinking_off_value(request.native.get("thinking")) {
+        if is_thinking_off_value(request.native_raw.get("thinking")) {
             return false;
         }
         if let Some(override_val) = request.model.capabilities().reasoning_updates() {
@@ -900,7 +900,7 @@ struct DecodedOptions {
     output_config_format: Option<Value>,
 }
 
-fn decode_native_options(native: &NativeOptions) -> Result<DecodedOptions> {
+fn decode_native_options(native: &NativeMap) -> Result<DecodedOptions> {
     let context_management = match native.get("contextManagement") {
         None | Some(Value::Null) => None,
         Some(v) => Some(decode_context_management(v)?),
@@ -1252,7 +1252,7 @@ impl Breakpoints {
 }
 
 fn encode_anthropic_request(request: &Request) -> Result<Map<String, Value>> {
-    let options = decode_native_options(&request.native)?;
+    let options = decode_native_options(&request.native_raw)?;
     let requested_effort = options
         .effort
         .as_deref()

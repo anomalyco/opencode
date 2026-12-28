@@ -13,7 +13,7 @@ use opencode_ai::providers::{
     Alibaba, AmazonBedrock, Anthropic, AnthropicCompatible, AssemblyAi, Azure, Baseten, Cartesia,
     Cerebras, CloudflareAiGateway, CloudflareWorkersAi, Cohere, DeepInfra, Deepgram, DigitalOcean,
     ElevenLabs, Google, GoogleVertex, Groq, Meta, MiniMax, Mistral, Moonshot, OpenAi,
-    OpenAiCompatible, OpenCode, OpenRouter, TypeSafeAi, Venice, VercelAiGateway, Xai, Zai,
+    OpenAiCompatible, OpenCode, OpenRouter, TypesafeAi, Venice, VercelAiGateway, Xai, Zai,
 };
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
@@ -198,7 +198,7 @@ fn build_provider(id: &str) -> Result<Provider, AnyError> {
             .into_provider(),
         "opencode" => env_p!(OpenCode),
         "openrouter" => env_p!(OpenRouter),
-        "typesafe-ai" => env_p!(TypeSafeAi),
+        "typesafe-ai" => env_p!(TypesafeAi),
         "venice" => env_p!(Venice),
         "vercel-ai-gateway" => env_p!(VercelAiGateway),
         "xai" => env_p!(Xai),

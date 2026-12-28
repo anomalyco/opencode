@@ -164,7 +164,7 @@ fn minimax_keeps_thinking_controls_native_to_selected_api() {
 
     let messages = client
         .compile_request(
-            &Request::prompt(provider.model("MiniMax-M3"), "Hello").provider_options(
+            &Request::prompt(provider.model("MiniMax-M3"), "Hello").native(
                 opencode_ai::providers::anthropic::AnthropicOptions::new()
                     .thinking(opencode_ai::providers::anthropic::AnthropicThinking::adaptive()),
             ),
@@ -177,7 +177,7 @@ fn minimax_keeps_thinking_controls_native_to_selected_api() {
         .compile_request(
             &Request::prompt(provider.chat("MiniMax-M3"), "Hello")
                 .max_tokens(128)
-                .provider_options(
+                .native(
                     minimax::MiniMaxChatOptions::new()
                         .thinking(json!({ "type": "disabled" }))
                         .reasoning_split(false),
@@ -254,24 +254,24 @@ async fn replays_all_minimax_text_cassettes() {
         let mut def = ModelDefinition::api(*api);
         match opt {
             Some("adaptive") => {
-                def = def.provider_options(
+                def = def.native(
                     opencode_ai::providers::anthropic::AnthropicOptions::new()
                         .thinking(opencode_ai::providers::anthropic::AnthropicThinking::adaptive()),
                 );
             }
             Some("messages-disabled") => {
-                def = def.provider_options(
+                def = def.native(
                     opencode_ai::providers::anthropic::AnthropicOptions::new()
                         .thinking(opencode_ai::providers::anthropic::AnthropicThinking::disabled()),
                 );
             }
             Some("disabled") => {
-                def = def.provider_options(
+                def = def.native(
                     minimax::MiniMaxChatOptions::new().thinking(json!({ "type": "disabled" })),
                 );
             }
             Some("none") => {
-                def = def.provider_options(
+                def = def.native(
                     opencode_ai::providers::openai::OpenAiResponsesOptions::default()
                         .reasoning_effort(opencode_ai::ReasoningEffort::None),
                 );
@@ -376,13 +376,13 @@ async fn replays_all_minimax_tool_loop_cassettes() {
         let mut def = ModelDefinition::api(*api);
         match opt {
             Some("adaptive") => {
-                def = def.provider_options(
+                def = def.native(
                     opencode_ai::providers::anthropic::AnthropicOptions::new()
                         .thinking(opencode_ai::providers::anthropic::AnthropicThinking::adaptive()),
                 );
             }
             Some("minimal") => {
-                def = def.provider_options(
+                def = def.native(
                     opencode_ai::providers::openai::OpenAiResponsesOptions::default()
                         .reasoning_effort(opencode_ai::ReasoningEffort::Minimal),
                 );

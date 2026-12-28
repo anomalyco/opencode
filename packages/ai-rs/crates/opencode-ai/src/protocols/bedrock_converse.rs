@@ -36,7 +36,7 @@ use crate::schema::messages::{
     ToolResultPart, UserContentPart,
 };
 use crate::schema::options::{
-    CacheHint, CacheTarget, ExplicitCacheCapability, NativeMetadata, NativeOptions, ReasoningEffort,
+    CacheHint, CacheTarget, ExplicitCacheCapability, NativeMap, NativeMetadata, ReasoningEffort,
 };
 use crate::schema::request::Request;
 use crate::schema::tools::{ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue};
@@ -273,7 +273,7 @@ impl BedrockConverseOptions {
     }
 }
 
-impl From<BedrockConverseOptions> for NativeOptions {
+impl From<BedrockConverseOptions> for NativeMap {
     fn from(options: BedrockConverseOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -724,8 +724,8 @@ fn decode_bedrock_options(native: &Map<String, Value>) -> Result<BedrockConverse
 fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
     let definitions = flatten_tools(&request.tools);
 
-    // Parse only the typed Bedrock keys from request.native without cloning unknown passthrough keys.
-    let options = decode_bedrock_options(&request.native)?;
+    // Parse only the typed Bedrock keys from request.native_raw without cloning unknown passthrough keys.
+    let options = decode_bedrock_options(&request.native_raw)?;
 
     let merged_http = request.model.http().merge(&request.http);
     let http_body = merged_http.body_object()?;

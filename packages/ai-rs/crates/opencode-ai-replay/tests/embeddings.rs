@@ -322,7 +322,7 @@ async fn sends_text_values_to_openai_and_returns_vectors_in_value_order() {
             EmbeddingRequest::new(model, ["first", "second"])
                 .dimensions(2)
                 .input_type(EmbeddingInputType::Query)
-                .provider_options(opencode_ai::providers::openai::OpenAiEmbeddingOptions {
+                .native(opencode_ai::providers::openai::OpenAiEmbeddingOptions {
                     user: Some("user-1".into()),
                     ..Default::default()
                 }),
@@ -388,7 +388,7 @@ async fn sends_host_fields_through_openai_compatible_and_decodes_base64_vectors(
     let response = client
         .embed(
             EmbeddingRequest::new(model, ["a document"])
-                .provider_options(opencode_ai::providers::openai::OpenAiEmbeddingOptions {
+                .native(opencode_ai::providers::openai::OpenAiEmbeddingOptions {
                     encoding_format: Some("base64".into()),
                     ..Default::default()
                 })
@@ -505,7 +505,7 @@ async fn batches_google_values_as_one_content_each_and_maps_input_type_to_task_t
             )
             .dimensions(256)
             .input_type(EmbeddingInputType::Document)
-            .provider_options(opencode_ai::providers::google::GoogleEmbeddingOptions {
+            .native(opencode_ai::providers::google::GoogleEmbeddingOptions {
                 title: Some("Restroom".into()),
                 ..Default::default()
             }),
@@ -560,7 +560,7 @@ async fn lets_google_task_type_option_replace_input_type_mapping_and_sends_setti
         .embed(
             EmbeddingRequest::new(model, ["query"])
                 .input_type(EmbeddingInputType::Query)
-                .provider_options(opencode_ai::providers::google::GoogleEmbeddingOptions {
+                .native(opencode_ai::providers::google::GoogleEmbeddingOptions {
                     task_type: Some("CODE_RETRIEVAL_QUERY".into()),
                     ..Default::default()
                 }),
@@ -674,7 +674,7 @@ async fn sends_one_vertex_embed_content_request_per_value_with_embed_content_con
                 ],
             )
             .dimensions(128)
-            .provider_options(
+            .native(
                 opencode_ai::providers::google_vertex::GoogleVertexEmbeddingOptions {
                     document_ocr: Some(true),
                     ..Default::default()
@@ -770,7 +770,7 @@ async fn sends_vertex_text_embedding_models_through_predict_with_instances_and_p
             EmbeddingRequest::new(model, ["first", "second"])
                 .dimensions(256)
                 .input_type(EmbeddingInputType::Query)
-                .provider_options(
+                .native(
                     opencode_ai::providers::google_vertex::GoogleVertexPredictEmbeddingOptions {
                         title: Some("Docs".into()),
                         auto_truncate: Some(false),
@@ -827,14 +827,12 @@ async fn sends_gemini_embedding_001_on_vertex_one_text_per_predict_request() {
         .embedding("gemini-embedding-001")
         .unwrap();
     let response = client
-        .embed(
-            EmbeddingRequest::new(model, ["0", "1", "2"]).provider_options(
-                opencode_ai::providers::google_vertex::GoogleVertexPredictEmbeddingOptions {
-                    task_type: Some("CLUSTERING".into()),
-                    ..Default::default()
-                },
-            ),
-        )
+        .embed(EmbeddingRequest::new(model, ["0", "1", "2"]).native(
+            opencode_ai::providers::google_vertex::GoogleVertexPredictEmbeddingOptions {
+                task_type: Some("CLUSTERING".into()),
+                ..Default::default()
+            },
+        ))
         .await
         .unwrap();
 

@@ -270,7 +270,7 @@ fn lowers_adaptive_enabled_disabled_thinking_and_fits_budget() {
 
     let adaptive = client
         .compile_request(
-            &base_request().provider_options(
+            &base_request().native(
                 AnthropicOptions::new()
                     .thinking(AnthropicThinking::adaptive().display("summarized"))
                     .effort("low"),
@@ -283,22 +283,23 @@ fn lowers_adaptive_enabled_disabled_thinking_and_fits_budget() {
     );
     assert_eq!(adaptive.body["output_config"], json!({ "effort": "low" }));
 
-    let enabled =
-        client
-            .compile_request(&base_request().max_tokens(4_096).provider_options(
-                AnthropicOptions::new().thinking(AnthropicThinking::enabled(1_024)),
-            ))
-            .unwrap();
-    let legacy =
-        client
-            .compile_request(&base_request().max_tokens(4_096).provider_options(
-                AnthropicOptions::new().thinking(AnthropicThinking::enabled(2_048)),
-            ))
-            .unwrap();
-    let disabled = client
+    let enabled = client
         .compile_request(
             &base_request()
-                .provider_options(AnthropicOptions::new().thinking(AnthropicThinking::disabled())),
+                .max_tokens(4_096)
+                .native(AnthropicOptions::new().thinking(AnthropicThinking::enabled(1_024))),
+        )
+        .unwrap();
+    let legacy = client
+        .compile_request(
+            &base_request()
+                .max_tokens(4_096)
+                .native(AnthropicOptions::new().thinking(AnthropicThinking::enabled(2_048))),
+        )
+        .unwrap();
+    let disabled = client
+        .compile_request(
+            &base_request().native(AnthropicOptions::new().thinking(AnthropicThinking::disabled())),
         )
         .unwrap();
 
@@ -315,9 +316,11 @@ fn lowers_adaptive_enabled_disabled_thinking_and_fits_budget() {
     // Budget fitting: capped at half max_tokens, floor at 1024
     for (max_tokens, expected_budget) in [(64_000, 31_999), (20_000, 10_000), (1_500, 1_024)] {
         let fitted = client
-            .compile_request(&base_request().max_tokens(max_tokens).provider_options(
-                AnthropicOptions::new().thinking(AnthropicThinking::enabled(31_999)),
-            ))
+            .compile_request(
+                &base_request()
+                    .max_tokens(max_tokens)
+                    .native(AnthropicOptions::new().thinking(AnthropicThinking::enabled(31_999))),
+            )
             .unwrap();
         assert_eq!(
             fitted.body["thinking"],
@@ -336,7 +339,7 @@ fn lowers_typed_options_speed_open_enums_and_http_body_overlay() {
 
     let typed = client
         .compile_request(
-            &base_request().provider_options(
+            &base_request().native(
                 AnthropicOptions::new()
                     .service_tier("auto")
                     .metadata(AnthropicMetadata {
@@ -370,7 +373,7 @@ fn lowers_typed_options_speed_open_enums_and_http_body_overlay() {
 
     let compact_opts = client
         .compile_request(
-            &base_request().provider_options(
+            &base_request().native(
                 AnthropicOptions::new()
                     .service_tier("standard_only")
                     .container(AnthropicContainer::Id("container_2".into()))
@@ -397,7 +400,7 @@ fn lowers_typed_options_speed_open_enums_and_http_body_overlay() {
 
     // Fast mode speed + beta header
     let fast = client
-        .compile_request(&base_request().provider_options(AnthropicOptions::new().speed("fast")))
+        .compile_request(&base_request().native(AnthropicOptions::new().speed("fast")))
         .unwrap();
     assert_eq!(fast.body["speed"], "fast");
     assert_eq!(
@@ -412,7 +415,7 @@ fn lowers_typed_options_speed_open_enums_and_http_body_overlay() {
     let open = client
         .compile_request(
             &base_request()
-                .provider_options(
+                .native(
                     AnthropicOptions::new()
                         .service_tier("future-tier")
                         .thinking(AnthropicThinking::adaptive().display("future-display")),
@@ -430,7 +433,7 @@ fn lowers_typed_options_speed_open_enums_and_http_body_overlay() {
     // Invalid cache_control TTL is still rejected
     let err = client
         .compile_request(
-            &base_request().provider_options(
+            &base_request().native(
                 AnthropicOptions::new()
                     .cache_control(AnthropicCacheControl::ephemeral_with_ttl("future-ttl")),
             ),
@@ -2026,7 +2029,7 @@ async fn compaction_iterations_usage_and_replay_and_malformed_lifecycle() {
         let (client, captured) = client_with_sse(stream_body);
         let req = Request::prompt(model.clone(), "hello")
             .http(HttpOptions::default().header("anthropic-beta", "existing-beta"))
-            .provider_options(AnthropicOptions::new().context_management(
+            .native(AnthropicOptions::new().context_management(
                 opencode_ai::providers::anthropic::ContextManagement {
                     edits: vec![opencode_ai::providers::anthropic::ContextManagementEdit {
                         trigger: Some(
@@ -2178,7 +2181,7 @@ fn thinking_block_binding_defaults_and_explicit_overrides() {
         let compiled = client
             .compile_request(
                 &Request::prompt(fable.clone(), "Hello")
-                    .provider_options(
+                    .native(
                         AnthropicOptions::new()
                             .thinking(thinking.clone())
                             .context_management(
@@ -2235,12 +2238,9 @@ fn thinking_block_binding_defaults_and_explicit_overrides() {
         ),
     ] {
         let compiled = client
-            .compile_request(
-                &Request::prompt(anthropic_model(id), "Hello").provider_options(
-                    AnthropicOptions::new()
-                        .thinking(AnthropicThinking::adaptive().display(display)),
-                ),
-            )
+            .compile_request(&Request::prompt(anthropic_model(id), "Hello").native(
+                AnthropicOptions::new().thinking(AnthropicThinking::adaptive().display(display)),
+            ))
             .unwrap();
         assert_eq!(compiled.http_request.headers["anthropic-beta"], expected);
     }
@@ -2295,7 +2295,7 @@ fn cache_policy_breakpoints_ttl_cap_and_priority() {
         .compile_request(
             &Request::prompt(model.clone(), "hi")
                 .system_parts(["a", "b", "c", "d"].map(|t| SystemPart::new(t).cache(hint.clone())))
-                .provider_options(
+                .native(
                     AnthropicOptions::new()
                         .cache_control(anthropic::AnthropicCacheControl::ephemeral()),
                 )
@@ -2547,7 +2547,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
                     Message::user("After."),
                 ],
             )
-            .provider_options(
+            .native(
                 AnthropicOptions::new()
                     .thinking(AnthropicThinking::between_tools())
                     .effort("low"),

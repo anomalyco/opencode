@@ -29,7 +29,7 @@ use crate::protocols::{
 use crate::provider::{AuthResolver, AuthSource, Model, ModelDefinition, Provider};
 use crate::schema::events::EventStream;
 use crate::schema::options::{
-    ExplicitCacheCapability, HttpOptions, NativeOptions, TimeoutConfig, ToolSchemaSanitizer,
+    ExplicitCacheCapability, HttpOptions, NativeMap, TimeoutConfig, ToolSchemaSanitizer,
     ToolUpdateKind,
 };
 use crate::schema::request::Request;
@@ -86,7 +86,11 @@ fn config_error(message: impl Into<String>) -> AiError {
 
 fn service_tier_header(request: &Request) -> BTreeMap<String, String> {
     let mut headers = BTreeMap::new();
-    if let Some(tier) = request.native.get("serviceTier").and_then(Value::as_str) {
+    if let Some(tier) = request
+        .native_raw
+        .get("serviceTier")
+        .and_then(Value::as_str)
+    {
         headers.insert(
             "x-vertex-ai-llm-shared-request-type".to_owned(),
             tier.to_owned(),
@@ -375,7 +379,7 @@ pub struct GoogleVertexBuilder {
     custom_auth: Option<AuthSource>,
     headers: BTreeMap<String, String>,
     http: HttpOptions,
-    native_defaults: NativeOptions,
+    native_defaults: NativeMap,
 }
 
 impl GoogleVertexBuilder {
@@ -877,7 +881,7 @@ impl LanguageProtocol for VertexGeminiProtocol {
         let mut body = gemini::encode_gemini_body(request)?;
         // Vertex maps `serviceTier` to `x-vertex-ai-llm-shared-request-type` header instead of body.
         body.remove("serviceTier");
-        if let Some(labels_obj) = request.native.get("labels").and_then(Value::as_object) {
+        if let Some(labels_obj) = request.native_raw.get("labels").and_then(Value::as_object) {
             let filtered: Map<String, Value> = labels_obj
                 .iter()
                 .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), Value::String(s.to_owned()))))

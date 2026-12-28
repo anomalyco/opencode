@@ -34,7 +34,7 @@ use crate::schema::events::EventStream;
 use crate::schema::media::MediaKind;
 use crate::schema::messages::MediaPart;
 use crate::schema::options::{
-    CachePolicy, NativeOptions, ReasoningEffort, ToolUpdateKind, format_cache_ttl,
+    CachePolicy, NativeMap, ReasoningEffort, ToolUpdateKind, format_cache_ttl,
 };
 use crate::schema::request::Request;
 use crate::schema::tools::{
@@ -509,7 +509,7 @@ impl OpenAiResponsesOptions {
     }
 }
 
-impl From<OpenAiResponsesOptions> for NativeOptions {
+impl From<OpenAiResponsesOptions> for NativeMap {
     fn from(opts: OpenAiResponsesOptions) -> Self {
         match serde_json::to_value(opts) {
             Ok(Value::Object(map)) => map,
@@ -801,7 +801,7 @@ impl ProviderAdapter for OpenAiAdapter {
 // OpenAI-Specific Option Validation, Tools & Request Encoding
 // =============================================================================
 
-fn validate_context_management(native: &NativeOptions) -> Result<Option<Vec<Value>>> {
+fn validate_context_management(native: &NativeMap) -> Result<Option<Vec<Value>>> {
     let Some(raw) = native.get("contextManagement") else {
         return Ok(None);
     };
@@ -838,7 +838,7 @@ fn validate_context_management(native: &NativeOptions) -> Result<Option<Vec<Valu
 }
 
 /// The persistent reasoning deadline from the `experimental.persistentReasoning` native option.
-pub(crate) fn persistent_reasoning_deadline(native: &NativeOptions) -> Result<Option<String>> {
+pub(crate) fn persistent_reasoning_deadline(native: &NativeMap) -> Result<Option<String>> {
     let Some(experimental) = native.get("experimental") else {
         return Ok(None);
     };
@@ -875,19 +875,24 @@ pub(crate) fn is_persistent_item(item: &Value) -> bool {
 }
 
 fn openai_supports_effort_updates(request: &Request) -> bool {
-    if request.native.contains_key("contextManagement") {
+    if request.native_raw.contains_key("contextManagement") {
         return false;
     }
     // Persistent reasoning sends no effort at all.
     if request
-        .native
+        .native_raw
         .get("experimental")
         .and_then(|e| e.get("persistentReasoning"))
         .is_some_and(|v| !v.is_null())
     {
         return false;
     }
-    if request.native.get("reasoningMode").and_then(Value::as_str) == Some("pro") {
+    if request
+        .native_raw
+        .get("reasoningMode")
+        .and_then(Value::as_str)
+        == Some("pro")
+    {
         return false;
     }
     if request
@@ -922,7 +927,7 @@ fn is_hosted_tool(entry: &ToolEntry) -> bool {
 }
 
 fn openai_declares_in_place(request: &Request) -> bool {
-    !request.native.contains_key("contextManagement")
+    !request.native_raw.contains_key("contextManagement")
         && request
             .model
             .capabilities()
@@ -1144,17 +1149,20 @@ impl ToolChangeLoweringState<'_> {
 }
 
 pub(crate) fn encode_openai_responses_body(request: &Request) -> Result<Map<String, Value>> {
-    let management = validate_context_management(&request.native)?;
-    let persistent = persistent_reasoning_deadline(&request.native)?;
-    let mut options = resolve_options(&request.native);
+    let management = validate_context_management(&request.native_raw)?;
+    let persistent = persistent_reasoning_deadline(&request.native_raw)?;
+    let mut options = resolve_options(&request.native_raw);
     if persistent.is_some() && options.truncation.as_deref() == Some("auto") {
         return Err(AiError::invalid_request(
             "OpenAI persistent reasoning requires truncation: \"disabled\"",
         ));
     }
-    let reasoning_mode = request.native.get("reasoningMode").and_then(Value::as_str);
+    let reasoning_mode = request
+        .native_raw
+        .get("reasoningMode")
+        .and_then(Value::as_str);
     let reasoning_context = request
-        .native
+        .native_raw
         .get("reasoningContext")
         .and_then(Value::as_str);
     let (messages, resolved_effort) =

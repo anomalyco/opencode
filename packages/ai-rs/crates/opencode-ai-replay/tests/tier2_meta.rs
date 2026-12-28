@@ -194,7 +194,7 @@ fn meta_selectors_preserve_overrides_and_chat_token_policy_on_custom_endpoints()
         .header("x-client", "test");
     let base_def = ModelDefinition::default()
         .http(HttpOptions::default().body(json!({ "custom": "value" })))
-        .provider_options(
+        .native(
             opencode_ai::providers::openai::OpenAiResponsesOptions::default()
                 .reasoning_effort(opencode_ai::ReasoningEffort::from("future-effort")),
         );
@@ -208,7 +208,7 @@ fn meta_selectors_preserve_overrides_and_chat_token_policy_on_custom_endpoints()
                 "Hello",
             )
             .max_tokens(64)
-            .provider_options(
+            .native(
                 opencode_ai::providers::openai::OpenAiResponsesOptions::default()
                     .store(true)
                     .include(std::iter::empty::<&str>()),
@@ -241,7 +241,7 @@ fn meta_selectors_preserve_overrides_and_chat_token_policy_on_custom_endpoints()
                 "Hello",
             )
             .max_tokens(64)
-            .provider_options(opencode_ai::providers::openai::OpenAiChatOptions::new().store(true)),
+            .native(opencode_ai::providers::openai::OpenAiChatOptions::new().store(true)),
         )
         .unwrap();
     assert_eq!(chat.body["max_completion_tokens"], 64);
@@ -562,7 +562,7 @@ async fn replays_all_meta_responses_and_chat_reasoning_cassettes() {
             if let Some(e) = effort {
                 req = req.reasoning(e);
                 if api == "responses" && e == "high" {
-                    req = req.provider_options(
+                    req = req.native(
                         opencode_ai::providers::openai::OpenAiResponsesOptions::default()
                             .reasoning_summary("auto"),
                     );
@@ -691,7 +691,7 @@ async fn replays_all_meta_messages_cassettes() {
             "What is 173 multiplied by 219? Reply with only the final integer.",
         )
         .max_tokens(2048)
-        .provider_options(AnthropicOptions::new().thinking(thinking))
+        .native(AnthropicOptions::new().thinking(thinking))
         .reasoning(opencode_ai::ReasoningEffort::Low);
 
         let (res, events) = collect_events(&client, req).await;
@@ -805,12 +805,10 @@ async fn replays_meta_search_grounded_responses_and_messages_cassettes() {
                 r = r.tools([meta::web_search(WebSearchOptions::default())]);
             }
             if api == "responses" {
-                r = r
-                    .reasoning(opencode_ai::ReasoningEffort::Low)
-                    .provider_options(
-                        opencode_ai::providers::openai::OpenAiResponsesOptions::default()
-                            .include(["reasoning.encrypted_content", "web_search_call.results"]),
-                    );
+                r = r.reasoning(opencode_ai::ReasoningEffort::Low).native(
+                    opencode_ai::providers::openai::OpenAiResponsesOptions::default()
+                        .include(["reasoning.encrypted_content", "web_search_call.results"]),
+                );
             } else {
                 r = r.reasoning(opencode_ai::ReasoningEffort::Low);
             }

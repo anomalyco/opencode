@@ -23,7 +23,7 @@ pub(crate) const DEFAULT_MESSAGES_BASE_URL: &str = "https://api.minimax.io/anthr
 pub use crate::protocols::minimax_images::MiniMaxImageOptions;
 #[cfg(feature = "video")]
 pub use crate::protocols::minimax_video::MiniMaxVideoOptions;
-pub use crate::schema::provider_options::MiniMaxChatOptions;
+pub use crate::schema::native_options::MiniMaxChatOptions;
 
 struct ParsedMiniMaxChatOptions<'a> {
     thinking_type: Option<&'a str>,
@@ -60,7 +60,7 @@ impl LanguageProtocol for MiniMaxChatProtocol {
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
-        let opts = ParsedMiniMaxChatOptions::parse(&request.native)?;
+        let opts = ParsedMiniMaxChatOptions::parse(&request.native_raw)?;
         let mut body = openai_chat::encode_request(request)?;
         if let Some(ty) = opts.thinking_type {
             body.insert(

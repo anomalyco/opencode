@@ -528,9 +528,7 @@ async fn replays_cohere_all_cassettes() {
             prov.model("command-a-reasoning-08-2025"),
             "What is 17 times 23? Answer briefly.",
         )
-        .provider_options(
-            cohere::CohereOptions::new().thinking(cohere::CohereThinking::enabled(Some(128))),
-        )
+        .native(cohere::CohereOptions::new().thinking(cohere::CohereThinking::enabled(Some(128))))
         .max_tokens(2048);
         let res = client.generate(req).await.unwrap();
         assert!(!res.message.reasoning().is_empty());
@@ -609,7 +607,7 @@ async fn replays_groq_all_cassettes() {
             .api_key("fixture")
             .model_with(
                 "openai/gpt-oss-20b",
-                ModelDefinition::default().provider_options(
+                ModelDefinition::default().native(
                     groq::GroqOptions::default()
                         .include_reasoning(false)
                         .reasoning_effort("low")
@@ -650,7 +648,7 @@ async fn replays_groq_all_cassettes() {
         let (client, transport) = client_for(cassette, ReplayOptions::default());
         let model = groq::Groq::from_env()
             .api_key("fixture")
-            .model_with(model_id, ModelDefinition::default().provider_options(opts))
+            .model_with(model_id, ModelDefinition::default().native(opts))
             .unwrap();
         let prompt = format!(
             "Look up the current weather in {}. Call lookup_weather once for each city in the same response before answering. After receiving all results, report each city's weather in one short sentence.",
@@ -701,7 +699,7 @@ async fn replays_groq_all_cassettes() {
             .model_with(
                 "qwen/qwen3.6-27b",
                 ModelDefinition::default()
-                    .provider_options(groq::GroqOptions::default().reasoning_effort("default")),
+                    .native(groq::GroqOptions::default().reasoning_effort("default")),
             )
             .unwrap();
         let req = Request::prompt(
@@ -739,7 +737,7 @@ async fn replays_mistral_all_cassettes() {
             .api_key("fixture")
             .model_with(
                 "mistral-small-latest",
-                ModelDefinition::default().provider_options(
+                ModelDefinition::default().native(
                     mistral::MistralOptions::new()
                         .reasoning_effort(opencode_ai::ReasoningEffort::None),
                 ),
@@ -764,7 +762,7 @@ async fn replays_mistral_all_cassettes() {
             .api_key("fixture")
             .model_with(
                 "mistral-small-latest",
-                ModelDefinition::default().provider_options(
+                ModelDefinition::default().native(
                     mistral::MistralOptions::new()
                         .reasoning_effort(opencode_ai::ReasoningEffort::High),
                 ),
@@ -800,7 +798,7 @@ async fn replays_mistral_all_cassettes() {
             .api_key("fixture")
             .model_with(
                 "mistral-small-latest",
-                ModelDefinition::default().provider_options(
+                ModelDefinition::default().native(
                     mistral::MistralOptions::new()
                         .reasoning_effort(opencode_ai::ReasoningEffort::None),
                 ),
@@ -888,7 +886,7 @@ async fn replays_digitalocean_chat_all_cassettes() {
         let prov = digitalocean::DigitalOcean::from_env().api_key("fixture");
         let mut def = ModelDefinition::default();
         if let Some(e) = effort {
-            def = def.provider_options(
+            def = def.native(
                 openrouter::OpenRouterOptions::new()
                     .reasoning_effort(opencode_ai::ReasoningEffort::from(e)),
             );
@@ -931,7 +929,7 @@ async fn replays_openrouter_and_vercel_chat_reasoning_cassettes() {
         .api_key("fixture")
         .model_with(
             "anthropic/claude-sonnet-4.6",
-            ModelDefinition::default().provider_options(
+            ModelDefinition::default().native(
                 openrouter::OpenRouterOptions::new().reasoning(json!({ "max_tokens": 1024 })),
             ),
         )
@@ -1209,7 +1207,7 @@ async fn replays_venice_chat_all_cassettes() {
             "Look up private rates for both ZEBRA and MOOSE using two calls to lookup_rate. Then add the rates and multiply by 7. Use parallel calls if possible.",
         )
         .tools([venice_rate_tool()])
-        .provider_options(
+        .native(
             venice::VeniceOptions::new()
                 .reasoning_effort(opencode_ai::ReasoningEffort::High)
                 .parallel_tool_calls(true),
@@ -1262,7 +1260,7 @@ async fn replays_venice_chat_all_cassettes() {
             model,
             "What is 23 multiplied by 17 plus 9? Reply with just the number.",
         )
-        .provider_options(venice::VeniceOptions::new().reasoning(json!({ "enabled": false })))
+        .native(venice::VeniceOptions::new().reasoning(json!({ "enabled": false })))
         .max_tokens(4096);
         let res = client.generate(req).await.unwrap();
         assert!(res.message.text().contains("400"));
@@ -1434,7 +1432,7 @@ async fn replays_vercel_native_all_cassettes() {
                 SystemPart::new("Reply with OK only."),
             ])
             .max_tokens(32)
-            .provider_options(
+            .native(
                 vercel_ai_gateway::VercelAiGatewayOptions::new()
                     .gateway(json!({ "only": ["anthropic"] })),
             );

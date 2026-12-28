@@ -978,7 +978,7 @@ async fn small_sse_chunks_replay_cleanly_across_all_three_wire_protocols() {
             .api_key("fixture")
             .model_with(
                 "MiniMax-M3",
-                ModelDefinition::api("chat-completions").provider_options(
+                ModelDefinition::api("chat-completions").native(
                     opencode_ai::providers::minimax::MiniMaxChatOptions::new()
                         .thinking(json!({ "type": "disabled" })),
                 ),

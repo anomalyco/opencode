@@ -451,7 +451,7 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
             ttl: Some(std::time::Duration::from_secs(86_400)),
             ..Default::default()
         }))
-        .provider_options(
+        .native(
             OpenAiResponsesOptions::default()
                 .reasoning_effort(ReasoningEffort::Other("custom_effort".into()))
                 .reasoning_mode(ReasoningMode::Pro)
@@ -582,12 +582,12 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
     );
 
     // Suppressed in pro mode.
-    let pro_eff =
-        client
-            .compile_request(&effort_req.provider_options(
-                OpenAiResponsesOptions::default().reasoning_mode(ReasoningMode::Pro),
-            ))
-            .unwrap();
+    let pro_eff = client
+        .compile_request(
+            &effort_req
+                .native(OpenAiResponsesOptions::default().reasoning_mode(ReasoningMode::Pro)),
+        )
+        .unwrap();
     assert!(
         !pro_eff.body["input"]
             .as_array()
@@ -638,7 +638,7 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
             "A",
             schema_obj(json!({ "type": "object", "properties": {} })),
         )])
-        .provider_options(
+        .native(
             OpenAiResponsesOptions::default().allowed_tools(AllowedTools {
                 tool_names: vec!["a".into()],
                 mode: Some("required".into()),
@@ -869,7 +869,7 @@ fn sends_persistent_reasoning_without_effort_and_adds_the_hosted_clock() {
         .compile_request(
             &Request::prompt(model.clone(), "Plan the season.")
                 .tools([lookup])
-                .provider_options(
+                .native(
                     persistent()
                         .reasoning_effort(ReasoningEffort::High)
                         .reasoning_summary("auto")
@@ -900,7 +900,7 @@ fn sends_persistent_reasoning_without_effort_and_adds_the_hosted_clock() {
     let err = client
         .compile_request(
             &Request::prompt(model, "Plan the season.")
-                .provider_options(persistent().truncation(Truncation::Auto)),
+                .native(persistent().truncation(Truncation::Auto)),
         )
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
@@ -947,7 +947,7 @@ async fn keeps_persistent_reasoning_items_and_replays_them_unchanged_while_it_st
     let response = client_sse(events)
         .generate(
             Request::messages(model.clone(), [Message::user("What time is it?")])
-                .provider_options(persistent()),
+                .native(persistent()),
         )
         .await
         .unwrap();
@@ -1020,7 +1020,7 @@ async fn keeps_persistent_reasoning_items_and_replays_them_unchanged_while_it_st
     );
     let client = Client::builder().build().unwrap();
     let on = client
-        .compile_request(&follow_up.clone().provider_options(persistent()))
+        .compile_request(&follow_up.clone().native(persistent()))
         .unwrap();
     let expected: Vec<Value> = [question.clone()]
         .into_iter()
@@ -1057,7 +1057,7 @@ async fn maps_reasoning_deadline_exceeded_to_stop_and_keeps_raw_reason() {
             }
         }),
     ])
-    .generate(Request::prompt(model, "Keep working.").provider_options(persistent()))
+    .generate(Request::prompt(model, "Keep working.").native(persistent()))
     .await
     .unwrap();
     assert_eq!(response.finish.reason, FinishReason::Stop);

@@ -212,7 +212,7 @@ fn zai_chat_retains_native_thinking_and_scopes_tool_streaming_to_supported_model
                     &Request::prompt(provider.try_model(*model_id).unwrap(), "Hello")
                         .max_tokens(123)
                         .tools([lookup_tool()])
-                        .provider_options(
+                        .native(
                             zai::ZaiChatOptions::new()
                                 .thinking(json!({ "type": "enabled", "clear_thinking": false })),
                         ),
@@ -255,7 +255,7 @@ fn zai_chat_retains_native_thinking_and_scopes_tool_streaming_to_supported_model
             }
             let req = Request::prompt(provider.try_model("glm-5.2").unwrap(), "Hello")
                 .tools([lookup_tool()])
-                .provider_options(opts);
+                .native(opts);
             let compiled = client.compile_request(&req).unwrap();
             assert_eq!(compiled.body.get("thinking").cloned(), thinking);
             assert_eq!(compiled.body["tool_stream"], false);
@@ -290,7 +290,7 @@ fn zai_tool_streaming_defaults_require_tools_and_preserve_overrides() {
                 req = req.tools([lookup_tool()]);
             }
             if let Some(v) = override_val {
-                req = req.provider_options(zai::ZaiChatOptions::new().tool_stream(v));
+                req = req.native(zai::ZaiChatOptions::new().tool_stream(v));
             }
             let compiled = client.compile_request(&req).unwrap();
             assert_eq!(
@@ -320,25 +320,25 @@ fn zai_lowers_effort_using_selected_api_without_inventing_thinking() {
         let std_chat = client
             .compile_request(
                 &Request::prompt(std_provider.model("glm-5.3"), "Hello")
-                    .provider_options(zai::ZaiChatOptions::new().reasoning_effort(effort)),
+                    .native(zai::ZaiChatOptions::new().reasoning_effort(effort)),
             )
             .unwrap();
         let chat = client
             .compile_request(
                 &Request::prompt(coding.model("glm-5.3"), "Hello")
-                    .provider_options(zai::ZaiChatOptions::new().reasoning_effort(effort)),
+                    .native(zai::ZaiChatOptions::new().reasoning_effort(effort)),
             )
             .unwrap();
         let messages = client
             .compile_request(
-                &Request::prompt(coding.messages("glm-5.3"), "Hello").provider_options(
+                &Request::prompt(coding.messages("glm-5.3"), "Hello").native(
                     opencode_ai::providers::anthropic::AnthropicOptions::new().effort(effort),
                 ),
             )
             .unwrap();
         let responses = client
             .compile_request(
-                &Request::prompt(coding.responses("glm-5.3"), "Hello").provider_options(
+                &Request::prompt(coding.responses("glm-5.3"), "Hello").native(
                     opencode_ai::providers::openai::OpenAiResponsesOptions::default()
                         .reasoning_effort(effort),
                 ),
@@ -366,8 +366,7 @@ fn zai_lowers_effort_using_selected_api_without_inventing_thinking() {
             .api_key("fixture")
             .model_with(
                 "glm-5.3",
-                ModelDefinition::api("messages")
-                    .provider_options(AnthropicOptions::new().thinking(thinking)),
+                ModelDefinition::api("messages").native(AnthropicOptions::new().thinking(thinking)),
             )
             .unwrap();
         let compiled = client
@@ -434,9 +433,8 @@ fn zai_rejects_invalid_typed_thinking_options_and_preserves_messages_reasoning()
         .api_key("fixture")
         .model_with(
             "glm-5.3",
-            ModelDefinition::default().provider_options(
-                zai::ZaiChatOptions::new().thinking(json!({ "clear_thinking": "false" })),
-            ),
+            ModelDefinition::default()
+                .native(zai::ZaiChatOptions::new().thinking(json!({ "clear_thinking": "false" }))),
         )
         .unwrap();
     let err = client
@@ -498,7 +496,7 @@ async fn zai_applies_configured_request_and_overlay_order_and_coding_plan_http_r
             .base_url("https://gateway.example/custom")
             .model_with(
                 "glm-5.3",
-                ModelDefinition::default().provider_options(
+                ModelDefinition::default().native(
                     zai::ZaiChatOptions::new()
                         .thinking(json!({ "type": "enabled", "clear_thinking": true }))
                         .reasoning_effort(opencode_ai::ReasoningEffort::High),
@@ -509,7 +507,7 @@ async fn zai_applies_configured_request_and_overlay_order_and_coding_plan_http_r
         client
             .generate(
                 Request::prompt(model, "Hello")
-                    .provider_options(
+                    .native(
                         zai::ZaiChatOptions::new()
                             .thinking(json!({ "clear_thinking": false }))
                             .reasoning_effort(opencode_ai::ReasoningEffort::Low),
@@ -580,7 +578,7 @@ async fn zai_applies_configured_request_and_overlay_order_and_coding_plan_http_r
             .messages("glm-5.3");
         client
             .generate(
-                Request::prompt(model, "Hello").provider_options(
+                Request::prompt(model, "Hello").native(
                     opencode_ai::providers::anthropic::AnthropicOptions::new()
                         .thinking(
                             opencode_ai::providers::anthropic::AnthropicThinking::enabled_without_budget(),
@@ -619,7 +617,7 @@ async fn replays_all_zai_glm_5_3_effort_and_tool_loop_cassettes() {
         let provider = zai::Zai::from_env().api_key("fixture");
         let mut def = ModelDefinition::default();
         if let Some(e) = effort {
-            def = def.provider_options(
+            def = def.native(
                 zai::ZaiChatOptions::new().reasoning_effort(opencode_ai::ReasoningEffort::from(e)),
             );
         }
@@ -650,7 +648,7 @@ async fn replays_all_zai_glm_5_3_effort_and_tool_loop_cassettes() {
             .api_key("fixture")
             .model_with(
                 "glm-5.3",
-                ModelDefinition::api("chat-completions").provider_options(
+                ModelDefinition::api("chat-completions").native(
                     zai::ZaiChatOptions::new()
                         .reasoning_effort(opencode_ai::ReasoningEffort::High)
                         .thinking(json!({ "type": "enabled", "clear_thinking": false })),
@@ -715,9 +713,8 @@ async fn replays_all_zai_capability_cassettes() {
             .api_key("fixture")
             .model_with(
                 "glm-5.3",
-                ModelDefinition::default().provider_options(
-                    zai::ZaiChatOptions::new().thinking(json!({ "type": "disabled" })),
-                ),
+                ModelDefinition::default()
+                    .native(zai::ZaiChatOptions::new().thinking(json!({ "type": "disabled" }))),
             )
             .unwrap();
         let err = client
@@ -768,7 +765,7 @@ async fn replays_all_zai_capability_cassettes() {
                 .api_key("fixture")
                 .model_with(
                     model_id,
-                    ModelDefinition::default().provider_options(
+                    ModelDefinition::default().native(
                         zai::ZaiChatOptions::new()
                             .thinking(json!({ "type": ty, "clear_thinking": true })),
                     ),
@@ -813,7 +810,7 @@ async fn replays_all_zai_capability_cassettes() {
             .api_key("fixture")
             .model_with(
                 "glm-5.2",
-                ModelDefinition::default().provider_options(
+                ModelDefinition::default().native(
                     zai::ZaiChatOptions::new()
                         .reasoning_effort(opencode_ai::ReasoningEffort::from(effort)),
                 ),
@@ -845,7 +842,7 @@ async fn replays_all_zai_capability_cassettes() {
             .api_key("fixture")
             .model_with(
                 "glm-5.3-flash",
-                ModelDefinition::default().provider_options(
+                ModelDefinition::default().native(
                     zai::ZaiChatOptions::new().reasoning_effort(opencode_ai::ReasoningEffort::Low),
                 ),
             )
@@ -891,7 +888,7 @@ async fn replays_all_zai_capability_cassettes() {
             .api_key("fixture")
             .model_with(
                 "glm-5.3",
-                ModelDefinition::default().provider_options(
+                ModelDefinition::default().native(
                     zai::ZaiChatOptions::new()
                         .reasoning_effort(opencode_ai::ReasoningEffort::Low)
                         .response_format(json!({ "type": "json_object" })),

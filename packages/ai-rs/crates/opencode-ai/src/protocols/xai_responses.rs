@@ -159,7 +159,7 @@ impl LanguageProtocol for XaiResponsesProtocol {
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
-        if request.native.contains_key("contextManagement") {
+        if request.native_raw.contains_key("contextManagement") {
             return Err(AiError::new(
                 AiErrorReason::Unsupported {
                     operation: "in-band-compaction".into(),
@@ -170,7 +170,7 @@ impl LanguageProtocol for XaiResponsesProtocol {
             ));
         }
 
-        let min_p = match request.native.get("minP") {
+        let min_p = match request.native_raw.get("minP") {
             None => None,
             Some(v) => match v.as_f64().and_then(json_number_f64) {
                 Some(n) => Some(n),

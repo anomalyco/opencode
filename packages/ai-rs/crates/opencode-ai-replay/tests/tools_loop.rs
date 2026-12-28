@@ -350,7 +350,7 @@ async fn replays_groq_parallel_tool_calls_with_native_passthrough() {
     .tool_choice(ToolChoice::required())
     .max_tokens(1536)
     .reasoning(opencode_ai::ReasoningEffort::None)
-    .provider_options(opencode_ai::providers::openai::OpenAiChatOptions::new().parallel_tool_calls(true))
+    .native(opencode_ai::providers::openai::OpenAiChatOptions::new().parallel_tool_calls(true))
     .http(opencode_ai::HttpOptions::default().body(json!({ "reasoning_format": "parsed" })));
 
     let first = client.generate(first_req).await.unwrap();
@@ -378,7 +378,7 @@ async fn replays_groq_parallel_tool_calls_with_native_passthrough() {
                 .tool_choice(ToolChoice::none())
                 .max_tokens(1536)
                 .reasoning(opencode_ai::ReasoningEffort::None)
-                .provider_options(
+                .native(
                     opencode_ai::providers::openai::OpenAiChatOptions::new()
                         .parallel_tool_calls(true),
                 )

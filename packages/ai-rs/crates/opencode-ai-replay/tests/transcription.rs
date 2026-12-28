@@ -1114,7 +1114,7 @@ async fn deepgram_url_source_sends_json_body_and_repeats_array_query_params() {
                 MediaAsset::from_url("https://a.test/call.mp3").media_type("audio/mpeg"),
             )
             .language("en")
-            .provider_options(
+            .native(
                 opencode_ai::providers::deepgram::DeepgramTranscriptionOptions {
                     keyterm: Some(vec!["OpenCode".into(), "Effect".into()]),
                     ..Default::default()
@@ -1466,7 +1466,7 @@ async fn rejects_elevenlabs_prompts_webhooks_multichannel_untimed_diarization_an
                 .generate(
                     TranscriptionRequest::new(el.clone(), audio)
                         .diarize(true)
-                        .provider_options(
+                        .native(
                             opencode_ai::providers::elevenlabs::ElevenLabsTranscriptionOptions {
                                 timestamps_granularity: Some("none".into()),
                                 ..Default::default()
@@ -1542,7 +1542,7 @@ async fn sends_elevenlabs_url_as_source_url_and_groups_diarized_speaker_turns() 
             )
             .language("en")
             .speakers(NonZeroU32::new(2).unwrap())
-            .provider_options(
+            .native(
                 opencode_ai::providers::elevenlabs::ElevenLabsTranscriptionOptions {
                     keyterms: Some(vec!["OpenCode".into(), "Scribe".into()]),
                     tag_audio_events: Some(true),

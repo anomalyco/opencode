@@ -935,7 +935,7 @@ fn maps_effort_per_model_family_fits_thinking_budget_and_omits_nova2_high_max_to
     let client = compile_client();
     let fields = |id: &str, opts: BedrockConverseOptions, max_tokens: u64| {
         let req = Request::prompt(test_model(id), "Hi")
-            .provider_options(opts)
+            .native(opts)
             .max_tokens(max_tokens)
             .cache(CachePolicy::None);
         client.compile_request(&req).unwrap().body
@@ -1018,7 +1018,7 @@ fn maps_effort_per_model_family_fits_thinking_budget_and_omits_nova2_high_max_to
     let mut meta = BTreeMap::new();
     meta.insert("env".into(), "test".into());
     let req = Request::prompt(test_model("us.anthropic.claude-sonnet-4-6"), "Hi")
-        .provider_options(
+        .native(
             BedrockConverseOptions::new()
                 .effort(ReasoningEffort::Low)
                 .service_tier("priority")
@@ -1096,7 +1096,7 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
 
     // Disabled thinking via options or http.body is not bound
     let req_disabled = Request::prompt(test_model("global.anthropic.claude-fable-5-1"), "Hi")
-        .provider_options(BedrockConverseOptions::new().thinking(BedrockThinking::disabled()))
+        .native(BedrockConverseOptions::new().thinking(BedrockThinking::disabled()))
         .cache(CachePolicy::None);
     assert_eq!(
         client.compile_request(&req_disabled).unwrap().body["additionalModelRequestFields"],
@@ -1159,7 +1159,7 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
     let titles_56 = client
         .compile_request(
             &Request::prompt(test_model("global.anthropic.claude-opus-5-6"), "Hi")
-                .provider_options(
+                .native(
                     BedrockConverseOptions::new()
                         .thinking(BedrockThinking::adaptive_display("titles")),
                 )
@@ -1177,7 +1177,7 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
     let titles_48 = client
         .compile_request(
             &Request::prompt(test_model("global.anthropic.claude-opus-4-8"), "Hi")
-                .provider_options(
+                .native(
                     BedrockConverseOptions::new()
                         .thinking(BedrockThinking::adaptive_display("titles")),
                 )
@@ -1197,7 +1197,7 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
     let updates_56 = client
         .compile_request(
             &Request::prompt(test_model("global.anthropic.claude-opus-5-6"), "Hi")
-                .provider_options(
+                .native(
                     BedrockConverseOptions::new()
                         .thinking(BedrockThinking::adaptive_display("updates")),
                 )
@@ -1215,7 +1215,7 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
     let updates_48 = client
         .compile_request(
             &Request::prompt(test_model("global.anthropic.claude-opus-4-8"), "Hi")
-                .provider_options(
+                .native(
                     BedrockConverseOptions::new()
                         .thinking(BedrockThinking::adaptive_display("updates")),
                 )
@@ -2495,7 +2495,7 @@ async fn replays_bedrock_mantle_messages_signed_thinking_tool_loop_and_native_sy
     let initial = Request::prompt(model.clone(), prompt)
         .system("You are a concise assistant.")
         .tools([paris_weather_tool()])
-        .provider_options(
+        .native(
             opencode_ai::providers::anthropic::AnthropicOptions::new()
                 .thinking(
                     opencode_ai::providers::anthropic::AnthropicThinking::adaptive()
@@ -2529,7 +2529,7 @@ async fn replays_bedrock_mantle_messages_signed_thinking_tool_loop_and_native_sy
     let follow_up = Request::messages(model, follow_up_msgs)
         .system("You are a concise assistant.")
         .tools([paris_weather_tool()])
-        .provider_options(
+        .native(
             opencode_ai::providers::anthropic::AnthropicOptions::new()
                 .thinking(
                     opencode_ai::providers::anthropic::AnthropicThinking::adaptive()
@@ -2558,7 +2558,7 @@ async fn replays_bedrock_mantle_messages_haiku_4_5_wrapped_system_update_with_bu
             Message::system("Reply with only the integer."),
         ],
     )
-    .provider_options(
+    .native(
         opencode_ai::providers::anthropic::AnthropicOptions::new()
             .thinking(opencode_ai::providers::anthropic::AnthropicThinking::enabled(1024)),
     )
@@ -2592,7 +2592,7 @@ async fn replays_bedrock_mantle_messages_opus_5_5_effort_updates_and_thinking_bi
     let model = mantle_messages_model("anthropic.claude-opus-5-5");
     let first_prompt = "Compute 37 * 43 step by step, then reply with only the integer.";
     let first_req = Request::prompt(model.clone(), first_prompt)
-        .provider_options(
+        .native(
             opencode_ai::providers::anthropic::AnthropicOptions::new()
                 .thinking(
                     opencode_ai::providers::anthropic::AnthropicThinking::adaptive()
@@ -2626,7 +2626,7 @@ async fn replays_bedrock_mantle_messages_opus_5_5_effort_updates_and_thinking_bi
             Message::user("Add 9 to that result. Reply with only the integer."),
         ],
     )
-    .provider_options(
+    .native(
         opencode_ai::providers::anthropic::AnthropicOptions::new()
             .thinking(
                 opencode_ai::providers::anthropic::AnthropicThinking::adaptive()
@@ -2672,7 +2672,7 @@ async fn replays_bedrock_mantle_messages_strips_unsupported_effort_updates_on_op
             Message::user("Add 8 to that result. Reply with only the integer."),
         ],
     )
-    .provider_options(
+    .native(
         opencode_ai::providers::anthropic::AnthropicOptions::new()
             .thinking(
                 opencode_ai::providers::anthropic::AnthropicThinking::adaptive()

@@ -21,7 +21,7 @@ mod example {
                     messages,
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )
-                .provider_options(AnthropicOptions::new().thinking(AnthropicThinking::adaptive()))
+                .native(AnthropicOptions::new().thinking(AnthropicThinking::adaptive()))
                 .max_tokens(1536),
             )
             .await?;
