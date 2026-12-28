@@ -46,6 +46,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **OpenAI Chat:** treat `tool-input-error`-only tool turns as having tool calls when normalizing `finish.reason` from `stop` to `tool-calls`, matching `@opencode/ai`.
+- **Open Responses:** report the API name (e.g. `"responses"`) as `AiErrorReason::InvalidOutput.route` on malformed stream event frames, matching `@opencode/ai`.
 - **Tool result text encoding:** `tool_result_text` now JSON-encodes `ToolResultValue::Content` arrays (affecting file-free Cohere Chat tool results) instead of joining text parts with newlines and dropping files, matching `@opencode/ai`.
 - **Bedrock OpenAI Responses:** HTTP 400 `Input is too long.`, sent when the request body exceeds Bedrock's byte limit, classifies as payload-too-large so callers can trim media or compact.
 - **Tool namespace flattening:** flatten tool definitions, mid-conversation `Message::tools` updates (turning leaf tools dropped by a redefined namespace into explicit removals), replayed tool call and result names (sanitizing undeclared names with characters outside `[a-zA-Z0-9_-]`), and forced `ToolChoice::Tool` namespace paths (such as `crm.lookup` to `crm_lookup`) once before encoding on all protocols without native namespaces, on `Api::custom_language`, and on xAI Responses `/responses/compact`, while preserving native namespaces on OpenAI Responses (including Azure and `GatewayProtocol` wrappers), matching `@opencode/ai`.
