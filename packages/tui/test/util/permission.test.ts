@@ -81,3 +81,18 @@ test.each([undefined, null, "text", 3, ["a"], {}])("has no argument rows for the
     lines: ["Tool: tool"],
   })
 })
+
+test("leaves out the arguments shown elsewhere, before it counts the rest", () => {
+  const present = (input: unknown, shown?: string[]) =>
+    permissionPresentation({ action: "tool", resources: ["*"], metadata: { input }, shown })
+
+  expect(present({ title: "one", estimate: 3 }, ["title"]).args).toEqual([{ key: "estimate", value: "3" }])
+  expect(present({ title: "one" }, ["title"])).not.toHaveProperty("args")
+  expect(present({ title: "one" }, ["other"]).args).toEqual([{ key: "title", value: "one" }])
+
+  const input = Object.fromEntries(Array.from({ length: 14 }, (_, index) => [`arg${index}`, index]))
+  expect(present(input).argsOmitted).toBe(2)
+  const filtered = present(input, ["arg0", "arg1"])
+  expect(filtered.args?.map((arg) => arg.key)).toEqual(Array.from({ length: 12 }, (_, index) => `arg${index + 2}`))
+  expect(filtered.argsOmitted).toBeUndefined()
+})

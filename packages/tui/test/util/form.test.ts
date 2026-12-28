@@ -132,6 +132,18 @@ const table: FormTableField = {
   ],
 }
 
+test("initializes custom cells with their own text", () => {
+  const custom: FormTableField = {
+    ...table,
+    columns: [{ ...option, key: "mode" }],
+    rows: ["one", "own", ""].map((mode, index) => ({ id: String(index), cells: { mode } })),
+  }
+  expect(formInitialValues([custom])).toEqual({
+    answers: {},
+    custom: { [formCellKey(custom, "1", "mode")]: "own", [formCellKey(custom, "2", "mode")]: "" },
+  })
+})
+
 test("reads a table's rows and changes back from its cells", () => {
   const values = formTableValues([table])
   expect(formTableRows(table, values)).toEqual(table.rows)

@@ -30,6 +30,7 @@ import { DialogExecute } from "./dialog-execute"
 import {
   formCellKey,
   formCustom,
+  formCustomValue,
   formDisplayValue,
   formEditable,
   formInitialValues,
@@ -95,6 +96,11 @@ type FormDraft = {
 // session route is keyed by sessionID and unmounts on tab switch. Mirrors
 // component/prompt/draft-stash.ts: a draft is consumed on take.
 const drafts = new Map<string, FormDraft>()
+
+/** Forgets the unsent edits of a form that was settled while another view was shown in its place. */
+export function dropFormDraft(id: string) {
+  drafts.delete(id)
+}
 
 export function FormPrompt(props: { form: FormWithLocation }) {
   const data = useData()
@@ -517,14 +523,17 @@ export function FormView(props: {
 
   function openEditor(key: string) {
     const next = cells().get(key)?.field ?? fields().find((field) => field.key === key)
+    const value = store.answers[key]
     batch(() => {
       if (!store.undo) setStore("undo", { answers: { ...unwrap(store.answers) }, custom: { ...unwrap(store.custom) } })
       setStore({
         open: key,
-        selected: next && isFormAnswerField(next) ? formSelected(next, store.answers[key]) : 0,
+        selected: next && isFormAnswerField(next) ? formSelected(next, value) : 0,
         editing: false,
         error: "",
       })
+      // The editor of a custom answer starts from its own text, which has to be the current value.
+      if (next && isFormAnswerField(next) && formCustomValue(next, value)) setStore("custom", key, String(value))
     })
   }
 
@@ -611,7 +620,7 @@ export function FormView(props: {
 
   function activate() {
     const current = stop()
-    if (!current) return runAction()
+    if (!current) return
     if (current.kind === "field") {
       if (current.field.type === "boolean") return toggleStop()
       return openEditor(current.key)
@@ -1182,7 +1191,12 @@ export function FormView(props: {
         group: "Form",
         run: () => focusStop(stop() ? undefined : stops()[0]?.key),
       },
-      { bind: "return", title: stop() ? "Edit value" : (action()?.label ?? "Submit"), group: "Form", run: activate },
+      {
+        bind: "return",
+        title: stop() ? "Edit value" : (action()?.label ?? "Submit"),
+        group: "Form",
+        run: () => (stop() ? activate() : runAction()),
+      },
       { bind: "space", title: "Toggle value", group: "Form", run: toggleStop },
       ...(edited().size > 0 ? [{ bind: "r", title: "Reset edits", group: "Form", run: reset }] : []),
       ...(props.onSendBack ? [{ bind: "n", title: "Send back with a note", group: "Form", run: openNote }] : []),
@@ -1429,6 +1443,7 @@ export function FormView(props: {
   }
 
   // A value, or what it was and became.
+  // Muted when it cannot change or was removed, and then not checked either.
   const Value = (input: { field: FormAnswerField; name: string; muted?: boolean }) => {
     const value = () => store.answers[input.name]
     const shown = () => formDisplayValue(input.field, value(), "(none)") || (value() === undefined ? "" : "(empty)")
@@ -1480,6 +1495,8 @@ export function FormView(props: {
           if (renderer.getSelection()?.getSelectedText()) return
           if (focused() && !confirm()) return
           if (!settle()) return
+          // Only what can change is focused, so a click never reaches the actions.
+          if (!stops().some((item) => item.key === input.name)) return
           focusStop(input.name)
           activate()
         }}
@@ -1564,47 +1581,55 @@ export function FormView(props: {
             const key = formRowKey(input.field, row.id)
             const gone = () => store.answers[key] === false
             const open = () => cells().get(store.open ?? "")
-            return (
-              <Stop name={key}>
-                <box flexGrow={1} flexShrink={1}>
-                  <box flexDirection="row" flexShrink={0}>
-                    <Show when={removable()}>
-                      <text
-                        width={4}
-                        flexShrink={0}
-                        fg={
-                          stop()?.key === key
-                            ? theme.text.formfield.focused
-                            : gone()
-                              ? theme.text.muted
-                              : theme.text.formfield.selected
-                        }
-                        onMouseUp={(event) => {
-                          event.stopPropagation()
-                          if (renderer.getSelection()?.getSelectedText() || !settle()) return
-                          focusStop(key)
-                          toggleStop()
-                        }}
-                      >
-                        [{gone() ? " " : "✓"}]
-                      </text>
-                    </Show>
-                    <Cells>
-                      {(column) => (
-                        <text attributes={gone() ? TextAttributes.STRIKETHROUGH : undefined}>
-                          <Value field={column} name={formCellKey(input.field, row.id, column.key)} muted={gone()} />
-                        </text>
-                      )}
-                    </Cells>
-                  </box>
-                  <Show when={open()?.table === input.field && open()?.row.id === row.id}>
-                    <box paddingLeft={removable() ? 4 : 0} flexShrink={0}>
-                      <text fg={theme.text.formfield.focused}>{formLabel(open()!.field)}:</text>
-                      {editor()}
-                    </box>
+            const content = () => (
+              <box flexGrow={1} flexShrink={1}>
+                <box flexDirection="row" flexShrink={0}>
+                  <Show when={removable()}>
+                    <text
+                      width={4}
+                      flexShrink={0}
+                      fg={
+                        stop()?.key === key
+                          ? theme.text.formfield.focused
+                          : gone()
+                            ? theme.text.muted
+                            : theme.text.formfield.selected
+                      }
+                      onMouseUp={(event) => {
+                        event.stopPropagation()
+                        if (renderer.getSelection()?.getSelectedText() || !settle()) return
+                        focusStop(key)
+                        toggleStop()
+                      }}
+                    >
+                      [{gone() ? " " : "✓"}]
+                    </text>
                   </Show>
+                  <Cells>
+                    {(column) => (
+                      <text attributes={gone() ? TextAttributes.STRIKETHROUGH : undefined}>
+                        <Value
+                          field={column}
+                          name={formCellKey(input.field, row.id, column.key)}
+                          muted={gone() || input.field.readOnly || column.readOnly}
+                        />
+                      </text>
+                    )}
+                  </Cells>
                 </box>
-              </Stop>
+                <Show when={open()?.table === input.field && open()?.row.id === row.id}>
+                  <box paddingLeft={removable() ? 4 : 0} flexShrink={0}>
+                    <text fg={theme.text.formfield.focused}>{formLabel(open()!.field)}:</text>
+                    {editor()}
+                  </box>
+                </Show>
+              </box>
+            )
+            if (formEditable(input.field)) return <Stop name={key}>{content()}</Stop>
+            return (
+              <box flexDirection="row" flexShrink={0} paddingLeft={2}>
+                {content()}
+              </box>
             )
           }}
         </For>
@@ -1632,7 +1657,8 @@ export function FormView(props: {
           if (item.type !== "external" && item.readOnly)
             return (
               <text paddingLeft={2} flexShrink={0}>
-                <span style={{ fg: theme.text.muted }}>{formLabel(item)}:</span> <Value field={item} name={item.key} />
+                <span style={{ fg: theme.text.muted }}>{formLabel(item)}:</span>{" "}
+                <Value field={item} name={item.key} muted />
               </text>
             )
           return (

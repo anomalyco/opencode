@@ -64,7 +64,13 @@ function editable(fields: NonNullable<NonNullable<PermissionRequest["experimenta
 
 async function mountCard(
   request: PermissionRequest,
-  options: { width?: number; height?: number; onReply?: (input: Reply) => Promise<void> } = {},
+  options: {
+    width?: number
+    height?: number
+    subagent?: boolean
+    keepDraft?: () => boolean
+    onReply?: (input: Reply) => Promise<void>
+  } = {},
 ) {
   const tmp = await tmpdir()
   const replies: Reply[] = []
@@ -81,6 +87,8 @@ async function mountCard(
                       <DialogProvider>
                         <PermissionCard
                           request={request}
+                          subagent={options.subagent}
+                          keepDraft={options.keepDraft}
                           onReply={async (input) => {
                             replies.push(input)
                             await options.onReply?.(input)
@@ -302,6 +310,38 @@ test("escape drops an open edit without rejecting, then rejects", async () => {
   card.app.mockInput.pressEscape()
   await card.app.waitFor(() => card.replies.length > 0)
   expect(card.replies).toEqual([{ decision: "reject" }])
+})
+
+test("a subagent's card keeps its edits through a cancelled rejection, and forgets them once rejected", async () => {
+  let pending = true
+  const options = {
+    subagent: true,
+    keepDraft: () => pending,
+    onReply: async () => {
+      pending = false
+    },
+  }
+  {
+    await using card = await mountCard(issue, options)
+    card.app.mockInput.pressKey("\t")
+    card.app.mockInput.pressEnter()
+    await card.editor("Broken login")
+    await card.app.mockInput.typeText("!")
+    card.app.mockInput.pressEnter()
+    await card.app.waitForFrame((frame) => frame.includes("1 edited"))
+    card.app.mockInput.pressEscape()
+    await card.app.waitForFrame((frame) => frame.includes("Reject permission"))
+    card.app.mockInput.pressEscape()
+    await card.app.waitForFrame((frame) => frame.includes("Title: Broken login → Broken login!"))
+    card.app.mockInput.pressEscape()
+    await card.app.waitForFrame((frame) => frame.includes("Reject permission"))
+    card.app.mockInput.pressEnter()
+    await card.app.waitFor(() => card.replies.length > 0)
+    expect(card.replies).toEqual([{ decision: "reject", message: undefined }])
+  }
+  await using again = await mountCard(issue)
+  expect(again.app.captureCharFrame()).toContain("Title: Broken login")
+  expect(again.app.captureCharFrame()).not.toContain("edited")
 })
 
 test("always allow explains its rule while it is focused", async () => {

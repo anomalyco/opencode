@@ -40,13 +40,27 @@ export function formInitialValues(fields: ReadonlyArray<FormField>) {
       ),
     ) as Record<string, FormValue | undefined>,
     custom: Object.fromEntries(
-      fields.flatMap((field) => {
-        if (field.type !== "string" || !field.options || !field.custom || typeof field.default !== "string") return []
-        if (field.options.some((option) => option.value === field.default)) return []
-        return [[field.key, field.default]]
+      fields.flatMap((field): (readonly [string, FormValue])[] => {
+        if (field.type === "table")
+          return field.rows.flatMap((row) =>
+            field.columns.flatMap((column) => {
+              const value = row.cells[column.key]
+              return value !== undefined && formCustomValue(column, value)
+                ? [[formCellKey(field, row.id, column.key), value] as const]
+                : []
+            }),
+          )
+        if (field.type !== "string" || field.default === undefined) return []
+        return formCustomValue(field, field.default) ? [[field.key, field.default]] : []
       }),
     ) as Record<string, string>,
   }
+}
+
+/** Whether the value is a text typed instead of one of the options. */
+export function formCustomValue(field: FormField, value: FormValue | undefined) {
+  if (field.type !== "string" || !field.options || !field.custom || typeof value !== "string") return false
+  return !field.options.some((option) => option.value === value)
 }
 
 /** Whether the user can change anything in the field. */

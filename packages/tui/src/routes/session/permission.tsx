@@ -1,5 +1,5 @@
 import { createStore } from "solid-js/store"
-import { createMemo, For, Match, Show, Switch } from "solid-js"
+import { createMemo, For, Match, onCleanup, Show, Switch } from "solid-js"
 import { Portal, useRenderer, type JSX } from "@opentui/solid"
 import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import type { TextareaRenderable } from "@opentui/core"
@@ -17,7 +17,7 @@ import { usePathFormatter } from "../../context/path-format"
 import { SimulationSemantics } from "../../simulation/semantics"
 import { PatchDiff } from "../../component/patch-diff"
 import { useToast } from "../../ui/toast"
-import { FormView } from "./form"
+import { dropFormDraft, FormView } from "./form"
 
 type PermissionStage = "permission" | "reject"
 
@@ -188,6 +188,10 @@ export function PermissionCard(props: {
       pathFormatter.format,
     ),
   )
+  // The rejection takes the place of the fields, which keep their edits in case it is cancelled.
+  onCleanup(() => {
+    if (!props.keepDraft?.()) dropFormDraft(props.request.id)
+  })
   const reject = () => {
     if (props.subagent) {
       setStore("stage", "reject")

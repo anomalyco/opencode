@@ -1091,6 +1091,117 @@ test("escape in a row drops all of its open edits, and a required table keeps a 
   }
 })
 
+test("clicking a row that cannot change does not approve", async () => {
+  await using tmp = await tmpdir()
+  const locked = { ...issues, key: "locked", title: "Locked", readOnly: true }
+  const fixed = {
+    ...issues,
+    key: "fixed",
+    title: "Fixed",
+    removable: false,
+    columns: [{ key: "title", type: "string", title: "Title", readOnly: true }],
+    rows: [{ id: "a", cells: { title: "Fixed row" } }],
+  } satisfies FormWithLocation["fields"][number]
+  const prompt = await mountProposal(tmp.path, [locked, fixed, { key: "draft", type: "boolean", title: "Draft" }])
+  try {
+    const click = async (text: string) => {
+      const lines = prompt.app.captureCharFrame().split("\n")
+      const y = lines.findIndex((line) => line.includes(text))
+      expect(y).toBeGreaterThan(-1)
+      await prompt.app.mockMouse.click(lines[y]!.indexOf(text) + 1, y)
+    }
+    await click("Login does nothing")
+    await click("Fixed row")
+    // A row that can change still answers to a click, so the ones before it were handled too.
+    await click("Draft:")
+    await prompt.app.waitForFrame((frame) => frame.includes("› Draft: (not set) → Yes"))
+    expect(prompt.replies).toEqual([])
+    expect(prompt.cancellations).toEqual([])
+  } finally {
+    prompt.app.renderer.destroy()
+  }
+})
+
+test("read-only values are muted and not checked", async () => {
+  await using tmp = await tmpdir()
+  const locked: typeof issues = {
+    ...issues,
+    readOnly: true,
+    rows: [
+      { id: "a", cells: { number: 41, title: "Login does nothing", reason: "no", weight: 9 } },
+      { id: "b", cells: {} },
+    ],
+  }
+  const prompt = await mountProposal(tmp.path, [
+    { key: "repository", type: "string", title: "Repository", readOnly: true, minLength: 20, default: "tracker" },
+    { key: "note", type: "string", title: "Note", default: "editable text" },
+    locked,
+  ])
+  try {
+    const frame = prompt.app.captureCharFrame()
+    expect(frame).toMatch(/41 +Login does nothing +no +9/)
+    expect(frame).not.toContain("Must be")
+    expect(frame).not.toContain("required)")
+    const color = (text: string) =>
+      prompt.app
+        .captureSpans()
+        .lines.flatMap((line) => line.spans)
+        .find((span) => span.text.includes(text))!
+        .fg.toInts()
+    expect(color("tracker")).toEqual(color("Repository"))
+    expect(color("Login does nothing")).toEqual(color("Repository"))
+    expect(color("editable text")).not.toEqual(color("Repository"))
+
+    prompt.app.mockInput.pressEnter()
+    await prompt.app.waitFor(() => prompt.replies.length === 1)
+    expect(prompt.replies).toEqual([{ answer: { note: "editable text" } }])
+  } finally {
+    prompt.app.renderer.destroy()
+  }
+})
+
+test("a cell with its own value beside the options opens with it, also after a reset", async () => {
+  await using tmp = await tmpdir()
+  const table = {
+    key: "issues",
+    type: "table",
+    title: "Issues",
+    columns: [
+      { key: "reason", type: "string", title: "Reason", options: [{ value: "stale", label: "stale" }], custom: true },
+    ],
+    rows: [{ id: "a", cells: { reason: "wontfix" } }],
+  } satisfies FormWithLocation["fields"][number]
+  const prompt = await mountProposal(tmp.path, [table])
+  const input = prompt.app.mockInput
+  const open = async () => {
+    input.pressEnter()
+    await prompt.app.waitForFrame((frame) => frame.includes("2. wontfix"))
+    input.pressEnter()
+    await prompt.app.waitFor(() => prompt.app.renderer.currentFocusedEditor?.plainText === "wontfix")
+  }
+  try {
+    input.pressArrow("up")
+    await open()
+    input.pressEnter()
+    await prompt.app.waitForFrame((frame) => frame.includes("› wontfix") && !frame.includes("edited"))
+    await open()
+    await input.typeText("!")
+    input.pressEnter()
+    await prompt.app.waitForFrame((frame) => frame.includes("wontfix → wontfix!"))
+    input.pressKey("r")
+    await prompt.app.waitForFrame((frame) => !frame.includes("edited"))
+    await open()
+    input.pressEnter()
+    await prompt.app.waitForFrame((frame) => frame.includes("› wontfix") && !frame.includes("edited"))
+    input.pressKey("\t")
+    input.pressEnter()
+    await prompt.app.waitFor(() => prompt.replies.length === 1)
+    expect(prompt.replies).toEqual([{ answer: { issues: table.rows } }])
+  } finally {
+    prompt.app.renderer.destroy()
+  }
+})
+
 test("n sends a proposal back with a note", async () => {
   await using tmp = await tmpdir()
   const prompt = await mountProposal(tmp.path, [issues])
