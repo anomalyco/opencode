@@ -2406,7 +2406,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
                     Message::user("After."),
                 ],
             )
-            .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+            .reasoning(opencode_ai::ReasoningEffort::Low)
             .cache(CachePolicy::None),
         )
         .unwrap();
@@ -2507,7 +2507,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
                     low_from_high.clone(),
                 ],
             )
-            .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+            .reasoning(opencode_ai::ReasoningEffort::Low)
             .cache(CachePolicy::Auto),
         )
         .unwrap();
@@ -2528,7 +2528,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
                     Message::user("After."),
                 ],
             )
-            .reasoning_effort(opencode_ai::ReasoningEffort::Medium)
+            .reasoning(opencode_ai::ReasoningEffort::Medium)
             .cache(CachePolicy::None),
         )
         .unwrap();
@@ -2579,7 +2579,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
                         Message::user("After."),
                     ],
                 )
-                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+                .reasoning(opencode_ai::ReasoningEffort::Low)
                 .cache(CachePolicy::None),
             )
             .unwrap();
@@ -2612,7 +2612,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
                     Message::user("After."),
                 ],
             )
-            .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+            .reasoning(opencode_ai::ReasoningEffort::Low)
             .cache(CachePolicy::None),
         )
         .unwrap();

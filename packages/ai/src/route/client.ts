@@ -12,6 +12,7 @@ import { applyCachePolicy, requestTTL } from "../cache-policy.js"
 import { costFacts, estimateCost } from "../cost.js"
 import { applyAsyncTools } from "../async-tools.js"
 import { applyEffortUpdates } from "../effort-updates.js"
+import { lowerReasoning } from "../reasoning.js"
 import { mapToolUpdates, planToolUpdates } from "../tool-updates.js"
 import { normalizeToolHistory } from "../tool-history.js"
 import { sanitizeSurrogates } from "../utils/sanitize.js"
@@ -178,6 +179,11 @@ const resolveRequestOptions = (request: LLMRequest): LLMRequest => {
   const http = mergeTransport(options, normalized).http
   const capabilities = normalized.model.capabilities
   const generation = mergeGeneration(options, normalized)
+  const protocol = httpApi(normalized.model)?.protocol
+  const lowered =
+    normalized.reasoning !== undefined && protocol !== undefined
+      ? lowerReasoning(normalized.reasoning, capabilities?.reasoning, protocol.id)
+      : undefined
   return {
     ...normalized,
     ...generation,
@@ -185,7 +191,7 @@ const resolveRequestOptions = (request: LLMRequest): LLMRequest => {
     temperature: capabilities?.temperature === false ? undefined : generation.temperature,
     topP: capabilities?.topP === false ? undefined : generation.topP,
     topK: capabilities?.topK === false ? undefined : generation.topK,
-    native: mergeNativeOptions(options?.native, normalized.native),
+    native: mergeNativeOptions(options?.native, lowered, normalized.native),
     // Only a request carries `fetch`; the merge keeps the settings models and routes share.
     http: normalized.http?.fetch === undefined ? http : { ...http, fetch: normalized.http.fetch },
   }
