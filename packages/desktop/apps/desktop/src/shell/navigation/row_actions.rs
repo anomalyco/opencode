@@ -53,6 +53,8 @@ pub(crate) struct ActionRow<'a> {
     pub hideable: bool,
     /// In the Hidden section: Hide's button shows it again instead.
     pub unhide: bool,
+    /// In the Hidden section or archived on the server.
+    pub closed: bool,
 }
 
 impl<'a> ActionRow<'a> {
@@ -66,6 +68,7 @@ impl<'a> ActionRow<'a> {
             unread: sr.status == Status::Unread,
             hideable: !sr.archived && !sr.session.archived,
             unhide: ArchiveAction::for_row(sr) == ArchiveAction::ShowAgain,
+            closed: sr.archived || sr.session.archived,
         }
     }
 }
@@ -73,6 +76,7 @@ impl<'a> ActionRow<'a> {
 fn action_visible(row: &ActionRow<'_>, act: RowAction) -> bool {
     match act {
         RowAction::HideUntilReply => row.hideable || row.unhide,
+        RowAction::Archive => !row.closed,
         RowAction::Pin | RowAction::MarkRead => true,
     }
 }
@@ -97,6 +101,13 @@ pub(crate) static EYE_OFF: rune::Icon = rune::Icon {
     name: "eye-off",
     view: 16.0,
     body: r#"<path d="M2.5 2.5L13.5 13.5M6.3 6.3A2 2 0 0 0 9.7 9.7M4.2 5.4C2.9 6.2 2 7.1 1.5 8C2.5 9.5 4.5 12 8 12C9.2 12 10.3 11.7 11.2 11.1M7 4.1C7.3 4 7.7 4 8 4C11.5 4 13.5 6.5 14.5 8C14.1 8.6 13.5 9.3 12.8 10" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#,
+};
+
+/// Archive box glyph, matching the Archive action's mark.
+pub(crate) static ARCHIVE: rune::Icon = rune::Icon {
+    name: "archive",
+    view: 16.0,
+    body: r#"<path d="M2.5 5.5H13.5V13H2.5ZM1.5 3H14.5V5.5H1.5ZM6 8.25H10" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/> "#,
 };
 
 /// Shows a hidden session again (`packages/ui/src/icons/catalog.ts` eye).
@@ -173,6 +184,7 @@ pub(crate) fn quick_hide(s: &mut App, server: &opencode_kit::servers::ServerKey,
 /// Applies a `hide:<choice>` pick to `(server, id)`; `false` when `picked` isn't one.
 pub(crate) fn apply_hide(s: &mut App, server: &opencode_kit::servers::ServerKey, id: &str, activity: i64, picked: &str, tx: &mut Tx) -> bool {
     let Some(choice) = picked.strip_prefix("hide:") else { return false };
+    pins::unpin_session(s, id);
     super::archive::select_next_if_current(s, &crate::tabs::session_uid(server, id), tx);
     match choice {
         "reply" => {
@@ -217,6 +229,7 @@ pub(crate) fn action_bar(p: &Pal, target: &ActionRow<'_>, actions: &[RowAction])
             RowAction::MarkRead => (&ic::CHECK, if unread { t!("navigation.rowAction.markRead") } else { t!("navigation.rowAction.undo.markRead") }),
             RowAction::HideUntilReply if unhide => (&EYE, t!("sidebar.recent.unhide")),
             RowAction::HideUntilReply => (&EYE_OFF, t!("rune.navigation.rowAction.hide")),
+            RowAction::Archive => (&ARCHIVE, t!("navigation.rowAction.archive")),
         };
         let btn_key = format!("nav-act-{}-{}", act.name(), target.uid);
         let anchor = btn_key.clone();
@@ -242,6 +255,9 @@ pub(crate) fn action_bar(p: &Pal, target: &ActionRow<'_>, actions: &[RowAction])
                     RowAction::MarkRead => {
                         let target = Target::on(&srv, &id, Spot::Row);
                         crate::session_menu::run(s, &target, if unread { "read" } else { "unread" }, tx);
+                    }
+                    RowAction::Archive => {
+                        crate::servers::runtime::with_server(s, &srv, |s| s.archive_session(&id, tx));
                     }
                     RowAction::HideUntilReply if unhide => super::hide::unhide(s, &srv, &id),
                     RowAction::HideUntilReply if s.settings.new_navigation.hide_action != HideAction::Ask => {

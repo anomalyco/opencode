@@ -1,0 +1,7 @@
+#:schema ../plugin.schema.json
+id = "default-open"
+name = "Default App Open"
+version = "1.0.0"
+contract = "1.22"
+description = "Open open files in the operating system default application for each file type."
+entry = "init.js"

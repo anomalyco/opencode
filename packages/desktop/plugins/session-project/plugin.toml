@@ -1,0 +1,7 @@
+#:schema ../plugin.schema.json
+id = "session-project"
+name = "Session Project"
+version = "1.0.0"
+contract = "1.22"
+description = "Add Change Project to the session right-click menu and the session titlebar menu."
+entry = "init.js"

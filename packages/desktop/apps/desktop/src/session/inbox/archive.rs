@@ -23,6 +23,7 @@ impl App {
         if self.session(id).is_none_or(|s| s.parent.is_some()) {
             return;
         }
+        crate::tabs::pins::unpin_session(self, id);
         let gone_key = crate::tabs::session_uid(&here, id);
         let archive_current = self.nav_current().as_deref() == Some(gone_key.as_str())
             || matches!(&*self.route, Route::Session { server, id: rid }

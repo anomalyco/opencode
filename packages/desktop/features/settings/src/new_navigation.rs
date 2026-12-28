@@ -69,6 +69,7 @@ named_enum! {
         Pin => "pin", "navigation.rowAction.pin",
         MarkRead => "markRead", "navigation.rowAction.markRead",
         HideUntilReply => "hideUntilReply", "rune.navigation.rowAction.hide",
+        Archive => "archive", "navigation.rowAction.archive",
     } optional
 }
 
@@ -85,9 +86,9 @@ named_enum! {
     } default Ask
 }
 
-/// A saved row action: Archive, since replaced by Hide, becomes Hide.
+/// A saved row action, including the restored Archive action.
 fn saved_row_action(name: &str) -> Option<RowAction> {
-    if name == "archive" { Some(RowAction::HideUntilReply) } else { RowAction::parse(name) }
+    RowAction::parse(name)
 }
 
 /// Normalizes row actions to canonical `ROW_ACTIONS` order, deduplicated (`settings/model.tsx:420`).
