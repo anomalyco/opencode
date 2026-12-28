@@ -45,6 +45,8 @@ export const Created = Event.durable({
     location: Location.Ref,
     subpath: RelativePath.pipe(optional),
     parentID: SessionID.pipe(optional),
+    /** Experimental: the session that started this independent one, which is not its parent. */
+    originID: SessionID.pipe(optional),
     slug: Schema.String,
     title: Schema.String.pipe(optional),
     agent: Agent.ID.pipe(optional),

@@ -1,0 +1,11 @@
+{
+  "from": "From {{title}}",
+  "fromHelp": "Open the session that started this one",
+  "spawned.one": "{{count}} started here",
+  "spawned.other": "{{count}} started here",
+  "spawnedHelp": "Sessions this one started",
+  "title": "Started here",
+  "untitled": "Untitled session",
+  "busy": "Working",
+  "more": "The newest {{count}}"
+}
