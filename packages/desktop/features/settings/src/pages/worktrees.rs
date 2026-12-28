@@ -127,11 +127,12 @@ pub enum Filter {
 pub(crate) const COLLAPSE: rune::Anim = rune::Anim::new(rune::Curve::tween(delete::COLLAPSE_MS as f32 / 1000.0, rune::Easing::EASE_OUT));
 const FADE: rune::Anim = rune::Anim::new(rune::Curve::tween(0.12, rune::Easing::EASE_OUT));
 
-/// Asks for each Git project's worktrees.
+/// Asks for each Git project's worktrees, and discovers them so the page opens on a fresh list.
 pub fn load(s: &mut dyn SettingsHost) {
     let ids: Vec<String> = s.projects().iter().map(|p| p.id.clone()).collect();
     for id in ids {
         s.list_worktrees(&id);
+        s.refresh_worktrees(&id);
     }
 }
 

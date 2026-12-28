@@ -335,6 +335,8 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
         Err("reveal unavailable".into())
     }
     fn list_worktrees(&mut self, _project_id: &str) {}
+    /// Runs worktree discovery for the project (`POST /api/worktree/refresh`), deduped per run.
+    fn refresh_worktrees(&mut self, _project_id: &str) {}
     fn project_worktrees(&self, _project_id: &str, _directory: &str) -> Vec<String> {
         Vec::new()
     }
