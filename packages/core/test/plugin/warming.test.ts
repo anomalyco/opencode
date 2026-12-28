@@ -438,6 +438,15 @@ describe("WarmingPlugin timing", () => {
     }),
   )
 
+  it.effect("doesn't warm when an explicit interval is no shorter than the model's cache.ttl", () =>
+    Effect.gen(function* () {
+      const warming = yield* run({ interval: "5 minutes" }, { ttl: "5m" })
+      yield* warming.turn
+      for (const minutes of [5, 10, 15]) yield* warming.at(minutes)
+      expect(warming.warms).toEqual([])
+    }),
+  )
+
   it.effect("keeps an explicit interval longer than five minutes when the cache's lifetime is unknown", () =>
     Effect.gen(function* () {
       const warming = yield* run({ interval: "10 minutes" })
