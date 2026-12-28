@@ -719,10 +719,6 @@ test("keeps the toast to the integration's name when the connection is only labe
   expect(frame).not.toContain("Connected opensend as")
 })
 
-/**
- * `signIn` completes the sign-in with a connection under that label. `started` holds the attempt's start, and
- * `status` answers its status checks in place of the default.
- */
 test("auto-opens the OAuth URL once and reopens it on enter", async () => {
   await withBrowserEnv({ DISPLAY: ":0" }, async () => {
     const url = "https://opencode.ai/console/device?user_code=ABCD-1234"
@@ -809,6 +805,10 @@ async function withBrowserEnv(overrides: Record<string, string | undefined>, fn:
   }
 }
 
+/**
+ * `signIn` completes the sign-in with a connection under that label. `started` holds the attempt's start, and
+ * `status` answers its status checks in place of the default.
+ */
 async function renderOAuth(input: {
   paste?: true
   newDesigns: boolean
