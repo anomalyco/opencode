@@ -299,7 +299,7 @@ pub fn view(s: &App, p: &Pal) -> El {
     let lines = if settings.running_tray() { &list_view.lines_shelf.0 } else { &list_view.lines_inline.0 };
 
     let body = if list_view.empty && s.live() && crate::launch::waiting(s) {
-        let loading = row().key("nav-loading").w_full().padding(8.0).justify_center().child(rune_kit::Loader::new().build(&crate::palette::kit(p)));
+        let loading = row().key("nav-loading").w_full().padding(8.0).justify_center().child(opencode_ui::widgets::loader().build(&crate::palette::kit(p)));
         col().key("nav-sessions-body").w_full().pb(8.0).child(loading)
     } else if list_view.empty {
         let empty = col().key("nav-empty").w_full().py(28.0).px(12.0).gap(4.0).center();
