@@ -40,6 +40,7 @@ import {
 } from "effect"
 import type { SessionSchema } from "../session/schema.js"
 import { toSessionError } from "../session/to-session-error.js"
+import { QuestionTool } from "../tool/plugin/question.js"
 import { definition, normalizedName } from "../tool/runtime.js"
 import { Environment } from "../environment/index.js"
 import { FileAccess } from "../file-access.js"
@@ -734,14 +735,17 @@ const nestedCall = <A>(parentID: CallID, effect: Effect.Effect<A, Error>) =>
     ),
   )
 
-type Declined = Permission.DeclinedError | Permission.CancelledError
+type Declined = Permission.DeclinedError | Permission.CancelledError | QuestionTool.CancelledError
 type Stop = (defect: Declined) => Effect.Effect<never>
 
 const isDeclined = (value: unknown): value is Declined =>
-  value instanceof Permission.DeclinedError || value instanceof Permission.CancelledError
+  value instanceof Permission.DeclinedError ||
+  value instanceof Permission.CancelledError ||
+  value instanceof QuestionTool.CancelledError
 
-// Hands a permission the user declined to `stop`, which ends the whole execute call: Code Mode would turn the defect into
-// an error the program can catch and go on from. A Promise plugin may rethrow it wrapped in a Tool.Error.
+// Hands a permission the user declined, or a question they dismissed, to `stop`, which ends the whole execute call: Code
+// Mode would turn the defect into an error the program can catch and go on from. A Promise plugin may rethrow it wrapped
+// in a Tool.Error.
 const stopping = <A, E, R>(effect: Effect.Effect<A, E, R>, stop: Stop) =>
   Effect.catchCause(effect, (cause) => {
     const declined = cause.reasons

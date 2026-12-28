@@ -341,6 +341,7 @@ const shellPatterns = Effect.fnUntraced(function* (templates: ProposeMacro.Descr
   const shell = yield* sessionShell
   // The `sh` tag supports neither.
   if (["cmd", "nu"].includes(ShellSelect.name(shell))) return templates.map(() => undefined)
+  const powershell = ShellSelect.ps(shell)
   return yield* Effect.forEach(templates, (template) =>
     // Only the commands are used, so the directory `cd` arguments resolve against does not matter.
     ShellParse.scan(
@@ -350,7 +351,7 @@ const shellPatterns = Effect.fnUntraced(function* (templates: ProposeMacro.Descr
       { home: null },
     ).pipe(
       Effect.map((scanned) => {
-        const patterns = scanned.commands.map(shellPattern)
+        const patterns = scanned.commands.map((command) => shellPattern(command, powershell))
         return patterns.every((pattern) => pattern !== undefined) ? patterns : undefined
       }),
       Effect.catchTag("ShellParse.OpaqueError", () => Effect.succeed(undefined)),
@@ -358,18 +359,66 @@ const shellPatterns = Effect.fnUntraced(function* (templates: ProposeMacro.Descr
   )
 })
 
-// Words before a program that is itself an argument: `sudo ${x}` or `sh -c ${x}` runs whatever the value says.
-const RUNNERS =
-  /^(?:(?:builtin|command|doas|env|eval|exec|nice|nohup|sudo|time|timeout|xargs|(?:ba|da|k|z)?sh|\d\S*|-\S*|\w+=\S*)(?:\s+|$))*$/
+// Programs that run what their arguments say: `sudo -u root ${x}` or `sh -c ${x}` runs whatever the value holds.
+const RUNNERS = new Set([
+  ".",
+  "ash",
+  "bash",
+  "builtin",
+  "busybox",
+  "chroot",
+  "chrt",
+  "cmd",
+  "command",
+  "coproc",
+  "csh",
+  "dash",
+  "doas",
+  "env",
+  "eval",
+  "exec",
+  "fish",
+  "flock",
+  "ionice",
+  "ksh",
+  "nice",
+  "nohup",
+  "nu",
+  "parallel",
+  "powershell",
+  "pwsh",
+  "runuser",
+  "setsid",
+  "sh",
+  "source",
+  "stdbuf",
+  "su",
+  "sudo",
+  "taskset",
+  "tcsh",
+  "time",
+  "timeout",
+  "unshare",
+  "watch",
+  "xargs",
+  "zsh",
+])
 
-function shellPattern(command: ShellParse.Result["commands"][number]) {
+function shellPattern(command: ShellParse.Result["commands"][number], powershell: boolean) {
   const index = command.resource.indexOf("__OC_ARG_")
   const literal = index === -1 ? command.resource : command.resource.slice(0, index)
   // Rules have no escape for these, so the rule would allow more than the block says.
   if (/[*?]/.test(literal)) return undefined
   if (index === -1) return literal
   // The value must come after the program's name, which `save` starts with whatever assignments or redirects precede it.
-  if (!literal.split(/\s+/).slice(0, -1).includes(command.save.split(/\s/)[0])) return undefined
-  if (RUNNERS.test(literal)) return undefined
+  const program = command.save.split(/\s/)[0]
+  if (!literal.split(/\s+/).slice(0, -1).includes(program)) return undefined
+  // A quoted, escaped, or expanded name does not say which program it is.
+  if ((powershell ? /["'`$]/ : /["'`$\\]/).test(program)) return undefined
+  const name = program
+    .replace(powershell ? /^.*[/\\]/ : /^.*\//, "")
+    .toLowerCase()
+    .replace(/\.exe$/, "")
+  if (RUNNERS.has(name)) return undefined
   return `${literal}*`
 }

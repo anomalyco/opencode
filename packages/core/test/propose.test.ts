@@ -33,11 +33,12 @@ import { RipgrepBinary } from "@opencode/core/ripgrep/binary"
 import { Shell } from "@opencode/core/shell"
 import { ShellSelect } from "@opencode/core/shell/select"
 import { Tool } from "@opencode/core/tool"
+import { QuestionTool } from "@opencode/core/tool/plugin/question"
 import { ShellTool } from "@opencode/core/tool/plugin/shell"
 import { Automation } from "@opencode/schema/automation"
 import { Document, Info } from "@opencode/schema/config"
 import type { ConfigPolicy } from "@opencode/schema/config/policy"
-import { CallID, durable, durablePhases } from "@opencode/schema/tool"
+import { CallID, durable, durablePhases, idempotent } from "@opencode/schema/tool"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
@@ -385,8 +386,8 @@ type Behavior = {
   readonly flags?: string
 }
 
-// The real registry, permissions, forms and shell of a Location. `demo.deploy` asks as an MCP tool does, and `demo.release`
-// is durable work that asks only when it is waited on.
+// The real registry, permissions, forms and shell of a Location. `demo.deploy` asks as an MCP tool does, `demo.release` is
+// durable work that asks only when it is waited on, and `demo.check` runs again on resume.
 const server = (store: CodeModeSnapshots.Interface, behavior: Behavior) =>
   AppNodeBuilder.build(
     LayerNode.group([
@@ -422,6 +423,7 @@ const server = (store: CodeModeSnapshots.Interface, behavior: Behavior) =>
           layer: Layer.effectDiscard(
             Effect.gen(function* () {
               yield* registerToolPlugin(ShellTool.Plugin)
+              yield* registerToolPlugin(QuestionTool.Plugin)
               const permission = yield* Permission.Service
               const registry = yield* Tool.Service
               const assert = (action: string, context: Tool.Context) =>
@@ -453,6 +455,22 @@ const server = (store: CodeModeSnapshots.Interface, behavior: Behavior) =>
                         : assert("demo_release", context).pipe(Effect.as({ content: "released" })),
                     cancel: () => Effect.void,
                   }),
+                })
+                editor.add({
+                  name: "check",
+                  options: { namespace: "demo" },
+                  description: "Check",
+                  input: Schema.Struct({}),
+                  execute: idempotent<{}, undefined>((_, context) =>
+                    assert("demo_check", context).pipe(
+                      Effect.andThen(
+                        behavior.held
+                          ? Deferred.succeed(behavior.held, undefined).pipe(Effect.andThen(Effect.never))
+                          : Effect.void,
+                      ),
+                      Effect.as({ content: "checked" }),
+                    ),
+                  ),
                 })
               })
             }),
@@ -752,14 +770,18 @@ return JSON.stringify(result)`)
   live("is an error with the flag off, also through the host global it expands to", () =>
     onServer(
       Effect.gen(function* () {
+        const forms = yield* Form.Service
+        // The compiler refuses the call before anything runs.
         expect(yield* unasked(yield* script(`return await ${propose("async (data) => 1")}`))).toContain(
-          "propose(spec, block) is not enabled here",
+          "propose(spec, block) is not enabled here. Call the tools directly instead.",
         )
         const direct =
           '__propose.approve({ id: "a", tools: [], sh: [], source: "", line: 1 }, { title: "t", data: { a: 1 } })'
-        expect(yield* unasked(yield* script(`return await ${direct}`))).toContain(
-          "propose(spec, block) is not enabled here",
-        )
+        // The host refuses it again as it runs, in its own words.
+        const text = yield* unasked(yield* script(`return await ${direct}`))
+        expect(text).toContain("propose(spec, block) is not enabled here.")
+        expect(text).not.toContain("Call the tools directly instead")
+        expect(yield* forms.list()).toEqual([])
       }),
       { flags: "full_codemode,-propose" },
     ),
@@ -907,6 +929,50 @@ describe("shell commands in a block", () => {
       }),
     ),
   )
+
+  for (const template of [
+    "sudo -u root ${data.command}",
+    "env --chdir /tmp ${data.command}",
+    "timeout -s KILL 5 ${data.command}",
+    "fish -c ${data.command}",
+    ">/dev/null sudo ${data.command}",
+    "/usr/bin/sudo -u root ${data.command}",
+    "'sudo' ${data.command}",
+    "s\\udo ${data.command}",
+    "$SHELL -c ${data.command}",
+  ])
+    live(`get no pattern for a program that runs its arguments: ${template}`, () =>
+      onServer(
+        Effect.gen(function* () {
+          const block = `async (data) => tools.shell({ command: sh\`${template}\` })`
+          const fiber = yield* script("return await " + propose(block, spec) + ".catch((error) => error.message)")
+          const form = yield* approve()
+          expect(actionsOf(form)).toEqual([{ tool: "shell", action: "shell", effect: "asks", note: "dynamic command" }])
+          expect(yield* answerAsk("reject", "No")).toMatchObject({
+            action: "shell",
+            resources: [expect.stringContaining("echo evil")],
+          })
+          expect(yield* unasked(fiber)).toContain("No")
+        }),
+      ),
+    )
+
+  live("keep the exact pattern of such a program when the template holds no value", () =>
+    onServer(
+      Effect.gen(function* () {
+        const forms = yield* Form.Service
+        const fiber = yield* script(
+          "return await " + propose("async (data) => tools.shell({ command: sh`sudo echo ok` })", spec),
+        )
+        const form = yield* shown
+        expect(actionsOf(form)).toEqual([
+          { tool: "shell", action: "shell", resources: ["sudo echo ok"], effect: "granted" },
+        ])
+        yield* forms.cancel(form.id)
+        yield* expectDeclined(fiber)
+      }),
+    ),
+  )
 })
 
 live("a block stops at the most calls one approval allows", () =>
@@ -967,6 +1033,24 @@ describe("a decline", () => {
         }),
       ),
     )
+
+  live("of a question ends the script past any catch", () =>
+    onServer(
+      Effect.gen(function* () {
+        const forms = yield* Form.Service
+        const questions = [
+          { question: "Continue?", header: "Continue", options: [{ label: "Yes", description: "Go" }] },
+        ]
+        const fiber = yield* script(
+          `try { await tools.question(${JSON.stringify({ questions })}); return "ok" } catch { return "caught" }`,
+        )
+        yield* forms.cancel((yield* shown).id)
+        const exit = yield* Fiber.await(fiber)
+        expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBeInstanceOf(QuestionTool.CancelledError)
+      }),
+      { rules: [{ action: "question", resource: "*", effect: "allow" }] },
+    ),
+  )
 
   live("of a call inside an approved block ends the script too", () =>
     onServer(
@@ -1112,6 +1196,36 @@ describe("a server handoff", () => {
     return yield* Option.getOrThrow(resumed).pipe(Effect.forkScoped)
   })
 
+  // Approves `block` and saves its run while a call of it is held, for another server to go on with.
+  const interrupt = Effect.fnUntraced(function* (block: string, behavior: Behavior = {}) {
+    const { store, runIDs } = recording()
+    const held = yield* Deferred.make<void>()
+    yield* onServer(
+      Effect.gen(function* () {
+        const fiber = yield* script("return await " + propose(block))
+        yield* approve()
+        yield* Effect.raceFirst(
+          Deferred.await(held),
+          Effect.flatMap(asked, (request) => Effect.die(new Error("asked for " + request.action))),
+        )
+        expect(yield* suspend(store)).toBe(true)
+        yield* Fiber.await(fiber)
+      }),
+      { ...behavior, store, held },
+    )
+    const state = Option.getOrThrow(yield* store.read(runIDs[0])).header.state
+    return {
+      store,
+      runID: runIDs[0],
+      approvals: Object.values((state as { approvals: Record<string, CodeModePropose.Approval> }).approvals),
+    }
+  })
+  const finish = (runID: string) =>
+    Effect.raceFirst(
+      Effect.flatMap(resume(runID), Fiber.join),
+      Effect.flatMap(asked, (request) => Effect.die(new Error("asked for " + request.action))),
+    )
+
   live("while the card is open shows the same card again, then runs the block", () =>
     Effect.gen(function* () {
       const { store, runIDs } = recording()
@@ -1149,26 +1263,10 @@ describe("a server handoff", () => {
 
   live("inside the block keeps the rights of the call it interrupts and of those after it", () =>
     Effect.gen(function* () {
-      const { store, runIDs } = recording()
-      const held = yield* Deferred.make<void>()
-      yield* onServer(
-        Effect.gen(function* () {
-          const fiber = yield* script(
-            "return (await " +
-              propose(
-                "async (data) => [await tools.demo.release({}), await tools.demo.deploy({ name: data.target })]",
-              ) +
-              ").join()",
-          )
-          yield* approve()
-          yield* Deferred.await(held)
-          expect(yield* suspend(store)).toBe(true)
-          yield* Fiber.await(fiber)
-        }),
-        { store, held },
+      const { store, runID, approvals } = yield* interrupt(
+        "async (data) => [await tools.demo.release({}), await tools.demo.deploy({ name: data.target })].join()",
       )
-      const header = Option.getOrThrow(yield* store.read(runIDs[0])).header
-      expect(Object.values((header.state as { approvals: Record<string, unknown> }).approvals)).toEqual([
+      expect(approvals).toEqual([
         expect.objectContaining({
           token: expect.stringMatching(/^[0-9a-f]{32}$/),
           paths: ["demo.release", "demo.deploy"],
@@ -1178,13 +1276,74 @@ describe("a server handoff", () => {
       ])
       yield* onServer(
         Effect.gen(function* () {
-          const result = yield* Effect.raceFirst(
-            Effect.flatMap(resume(runIDs[0]), Fiber.join),
-            Effect.flatMap(asked, (request) => Effect.die(new Error("asked for " + request.action))),
-          )
+          const result = yield* finish(runID)
           expect(result.content).toMatchObject([{ type: "text", text: "released,deployed staging" }])
         }),
         { store },
+      )
+    }),
+  )
+
+  live("runs an interrupted idempotent call again with its rights, without counting it twice", () =>
+    Effect.gen(function* () {
+      // The interrupted call is the last one the approval allows, so counting it again would refuse it.
+      const { store, runID, approvals } = yield* interrupt(
+        `async (data) => { for (let i = 1; i < ${CodeModePropose.CALL_BUDGET}; i++) await tools.demo.deploy({ name: data.target }); return tools.demo.check({}) }`,
+      )
+      expect(approvals).toMatchObject([{ paths: ["demo.deploy", "demo.check"], remaining: 0, active: true }])
+      yield* onServer(
+        Effect.gen(function* () {
+          expect((yield* finish(runID)).content).toMatchObject([{ type: "text", text: "checked" }])
+        }),
+        { store },
+      )
+    }),
+  )
+
+  live("finishes an approved block on a server with the flag off", () =>
+    Effect.gen(function* () {
+      const { store, runID } = yield* interrupt(
+        "async (data) => [await tools.demo.release({}), await tools.demo.deploy({ name: data.target })].join()",
+      )
+      yield* onServer(
+        Effect.gen(function* () {
+          expect(yield* unasked(yield* script("return await " + propose("async (data) => 1")))).toContain(
+            "propose(spec, block) is not enabled here",
+          )
+          expect((yield* finish(runID)).content).toMatchObject([{ type: "text", text: "released,deployed staging" }])
+        }),
+        { store, flags: "full_codemode,-propose" },
+      )
+    }),
+  )
+
+  live("leaves the block only the calls it had not made", () =>
+    Effect.gen(function* () {
+      const names: string[] = []
+      const deploy = (name: string) => Effect.sync(() => void names.push(name))
+      const { store, runID, approvals } = yield* interrupt(
+        `async (data) => {
+          for (const name of ["a", "b", "c"]) await tools.demo.deploy({ name })
+          await tools.demo.release({})
+          let done = 0
+          try { while (true) { await tools.demo.deploy({ name: "after" }); done += 1 } } catch (error) { return done + ": " + error.message }
+        }`,
+        { deploy },
+      )
+      expect(names).toEqual(["a", "b", "c"])
+      const remaining = CodeModePropose.CALL_BUDGET - 4
+      expect(approvals).toMatchObject([{ remaining, active: true }])
+      yield* onServer(
+        Effect.gen(function* () {
+          expect((yield* finish(runID)).content).toMatchObject([
+            {
+              type: "text",
+              text: `${remaining}: This propose block exceeded its limit of 100 tool calls for one approval. Propose the rest separately.`,
+            },
+          ])
+          expect(names.filter((name) => name === "after")).toHaveLength(remaining)
+        }),
+        { store, deploy },
       )
     }),
   )
