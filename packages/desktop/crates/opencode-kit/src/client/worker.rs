@@ -385,9 +385,14 @@ async fn handle_request(r: Request, server: Server, inbox_tx: Sender<Incoming>, 
         Request::Projects { epoch } => send_res(server.projects().await.map(|projects| Incoming::Projects { projects, epoch })),
         Request::DefaultDirectory(seq) => send(Incoming::DefaultDirectory(seq, server.get_json_with("/api/location", crate::project::parse_location_bytes).await.ok().flatten().map_or_else(String::new, |loc| loc.directory))),
         Request::Flags { directory, req } => { let outcome = server.flags(directory.as_deref()).await; send(Incoming::Flags { directory, req, outcome }) }
-        Request::Info(id) => send_res(server.fetch_session(&id).await.map(Incoming::Info)),
-        Request::Lookup(id) => match server.fetch_session(&id).await {
-            Ok(info) => send(Incoming::Info(info)),
+        Request::Info(id) => match server.listed_session(&id).await {
+            Ok(Some(info)) => send(Incoming::Info(info)),
+            Ok(None) => true,
+            Err(e) => send(Incoming::Failed(e)),
+        },
+        Request::Lookup(id) => match server.listed_session(&id).await {
+            Ok(None) => send(Incoming::LookupMissing(id)),
+            Ok(Some(info)) => send(Incoming::Info(info)),
             Err(e) if e.is_session_not_found() => send(Incoming::LookupMissing(id)),
             Err(_) => true,
         },

@@ -81,7 +81,7 @@ export function isUniversalPattern(pattern: string): boolean {
  * Actions only an allow rule naming them grants, such as one saved by "Allow always". A blanket allow, like
  * `"permission": "allow"`, asks for them instead; a deny or ask by any pattern still applies.
  */
-const explicitActions = ["artifact_publish"]
+const explicitActions = ["artifact_publish", "handoff"]
 
 function matchesAction(rule: Permission.Rule, action: string) {
   if (rule.effect === "allow" && rule.action !== action && explicitActions.includes(action)) return false
