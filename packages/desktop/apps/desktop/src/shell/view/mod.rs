@@ -425,8 +425,9 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
     let sidebar_drag = *s.gestures.sidebar_drag;
     let sidebar_dragging = matches!(sidebar_drag, sidebar::Resize::Dragging(_));
     let side_tabs = s.shows_sidebar();
-    // A narrow window's panel runs edge to edge, 1 pt clear for its outline (`--shell-inline-inset`).
-    let inset = if s.narrow() { 1.0 } else { 8.0 };
+    // A narrow window's panel runs edge to edge, 1 pt clear for its outline (`--shell-inline-inset`);
+    // a wide one's meets the window's edges with no outline.
+    let inset = if s.narrow() { 1.0 } else { 0.0 };
     let open = *s.sidebar_open && side_tabs;
     // The side region's width comes from the row's while it's open or sliding shut (it keeps the
     // last as the far end of a close's travel); shut, nothing reads it, so a resize runs no view.
@@ -500,6 +501,11 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
         bar.pl(8.0 + area.inset_l).pr(8.0 + area.inset_r).min_h(57.0 + area.bar_inset_b).h(57.0 + area.bar_inset_b).pb(area.bar_inset_b)
     });
     let sb = area.layout(s, inset, touch_bar.is_some(), bottom.visible, chrome());
+    // Beside an open side region or bottom pane a wide page keeps their 8 pt gap, which holds the
+    // resize handles.
+    let beside_side = !s.settings_open() && s.active_session_id().is_some() && s.side_open();
+    let panel_mr = if beside_side { 8.0 } else { sb.panel_inset_x };
+    let panel_mb = if !s.narrow() && bottom_reserve > 0.0 { 8.0 } else { sb.panel_mb };
     // A layout switch moves the panel, the sidebar and every tab on GLIDE, with the panel on top:
     // the tabs slide under its edges between the titlebar and the sidebar rather than over the
     // page. The titlebar row comes and goes at once, and below the panel while it does.
@@ -515,32 +521,26 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
         _ => s.sidebar_shown_w(),
     };
     let main = [main_x, chrome().main_top()];
-    // `session/screen.tsx`'s frame: bg-base, 10 pt corners, `--v2-elevation-raised`. Its edge rides
+    // The page's frame: bg-base, and in a narrow window 10 pt corners and an outline. Its edge rides
     // the side region's flight by layout in Desktop too, on whole device pixels. Under a phone's
     // side insets the frame reaches the screen's edge and the page (`panel`) sits inside them.
     let sw = opencode_ui::style::settled_software();
+    let frame_r = if s.narrow() { 10.0 } else { 0.0 };
+    let drop_bot_r = if sb.narrow_bleed_x { 0.0 } else { frame_r };
     let surface = |frame: El| {
-        let frame = frame.grow(1.0).shrink().min_w(0.0).min_h(0.0).ml(sb.panel_inset_x).mt(chrome().top()).mr(sb.panel_inset_x).mb(sb.panel_mb)
-            .fill(p.bg_base).elevate(p.raised);
-        let frame = if sb.narrow_bleed_x { frame.corners([10.0, 10.0, 0.0, 0.0]) } else { frame.radius(10.0) };
+        let frame = frame.grow(1.0).shrink().min_w(0.0).min_h(0.0).ml(sb.panel_inset_x).mt(chrome().top()).mr(panel_mr).mb(panel_mb)
+            .fill(p.bg_base);
+        let frame = if s.narrow() { frame.elevate(p.raised).corners([10.0, 10.0, drop_bot_r, drop_bot_r]) } else { frame };
         if sw {
             let frame = frame.motion(Spring::NONE).motion_snaps();
             if switching { frame.raise() } else { frame }
         } else if switching { frame.motion(GLIDE).raise() } else { frame.motion(crate::panels::view::SIDE_SPRING).motion_snaps() }
     };
-    let top_r = if !s.narrow() && !s.settings_open() && session::pose::timeline_owns_pose(s).is_some() { 0.0 } else { 10.0 };
     let bottom_switcher_shown = chrome().bottom && kb <= 0.0 && !kb_resizes;
-    let drop_bot_r = if sb.narrow_bleed_x { 0.0 } else { 10.0 };
-    let bot_r = if sb.narrow_bleed_x || (!bottom_switcher_shown && crate::surfaces::files::narrow_owns_pose(s)) { 0.0 } else { 10.0 };
-    // On wide desktop `Route::Session` with no bottom panel/dock or debug bar touching the outer
-    // 10 pt bottom corners, the centered composer dock sits inset on `p.bg_base` inside `surface`'s
-    // rounded frame; using axis-aligned `clip_soft(0.0)` avoids a full-panel rounded-clip render pass.
-    let panel_soft_clip = !s.narrow()
-        && !s.settings_open()
-        && top_r == 0.0
-        && dock.is_none()
-        && bottom_reserve <= 0.0
-        && !*s.diag.debug;
+    let bot_r = if sb.narrow_bleed_x || (!bottom_switcher_shown && crate::surfaces::files::narrow_owns_pose(s)) { 0.0 } else { frame_r };
+    // A wide panel has square corners: axis-aligned `clip_soft(0.0)` avoids a full-panel
+    // rounded-clip render pass.
+    let panel_soft_clip = !s.narrow();
     let panel_body = col()
         .key("panel-body")
         .w_full()
@@ -555,7 +555,7 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
     let panel_body = if panel_soft_clip {
         panel_body.clip_soft(0.0)
     } else {
-        panel_body.clip_corners([top_r, top_r, bot_r, bot_r])
+        panel_body.clip_corners([frame_r, frame_r, bot_r, bot_r])
     };
     if s.settings_open() || !matches!(*s.route, Route::Session { .. }) {
         clear_rendered_dock(s);
@@ -575,7 +575,7 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
             Route::Session { id, .. } => session_page(s, p, id),
             Route::Draft(_) => draft_region(s, p, panel_sz),
         } });
-    let drop_overlay = crate::dropzone::overlay(s, p, panel_sz).clip_corners([10.0, 10.0, drop_bot_r, drop_bot_r]);
+    let drop_overlay = crate::dropzone::overlay(s, p, panel_sz).clip_corners([frame_r, frame_r, drop_bot_r, drop_bot_r]);
     let page = col()
         .key("panel")
         .role("main")

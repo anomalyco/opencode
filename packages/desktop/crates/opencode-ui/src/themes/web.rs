@@ -32,7 +32,7 @@ static BUNDLED_HEADERS: &[(&str, &str)] = &[
     ("oxocarbon", "Oxocarbon"), ("palenight", "Palenight"), ("poimandres", "Poimandres"), ("rosepine", "Rose Pine"),
     ("sakura", "Sakura"), ("shadesofpurple", "Shades of Purple"), ("solarized", "Solarized"), ("synthwave84", "Synthwave '84"),
     ("tokyonight", "Tokyonight"), ("vercel", "Vercel"), ("vesper", "Vesper"), ("vscode", "VS Code"),
-    ("witchhazel", "Witch Hazel"), ("zenburn", "Zenburn"),
+    ("warm", "Warm"), ("witchhazel", "Witch Hazel"), ("zenburn", "Zenburn"),
 ];
 
 enum CatalogState { Unloaded, Loading, Ready(Arc<str>), Failed }

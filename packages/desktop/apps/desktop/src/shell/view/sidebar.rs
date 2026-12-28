@@ -528,7 +528,8 @@ fn snap_sidebar_live(s: &App, width: f32, drag_from: Option<f32>) {
     }
 }
 
-/// The full 8pt draggable edge, invisible at rest, hovered, and pressed (#64219).
+/// The 8pt draggable edge, half over the sidebar and half over the page, invisible at rest,
+/// hovered, and pressed (#64219).
 pub(super) fn resize_handle(s: &App, w: f32) -> El {
     // Hold the invisible captured handle at its drag-start `x` while `live_width` drives layout
     // under `Tx::live_only()` so debug `live_only` checks see matching rects; snaps exact on `Up`.
@@ -538,7 +539,7 @@ pub(super) fn resize_handle(s: &App, w: f32) -> El {
     };
     el().key("sidebar-resize")
         // Below a titlebar row, which moves the window instead.
-        .absolute(anchor_w, chrome().row_h)
+        .absolute(anchor_w - 4.0, chrome().row_h)
         .w(8.0)
         .h_full()
         .cursor(Cursor::ResizeColumn)

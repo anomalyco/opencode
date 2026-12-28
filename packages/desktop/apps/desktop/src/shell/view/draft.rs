@@ -105,9 +105,32 @@ fn draft_heading() -> El {
         .child(rune::text(label).color(rune::Color::TRANSPARENT).nowrap())
 }
 
-/// The new-session page, as Desktop's `new-session/view.tsx`: the wordmark about a quarter of
-/// the way down, the composer 32 below it with where the session will start under that, and the
-/// wordmark's Easter egg (`egg`) about them while it's out.
+/// The greeting for the local hour, which changes the draft page when it does.
+pub(super) fn greeting(s: &App) -> &'static str {
+    match rune::LocalTime::at(s.now_minute_ms()).hour {
+        5..=11 => opencode_i18n::t!("rune.newSession.greeting.morning"),
+        12..=17 => opencode_i18n::t!("rune.newSession.greeting.afternoon"),
+        _ => opencode_i18n::t!("rune.newSession.greeting.evening"),
+    }
+}
+
+/// The greeting at the foot of the wordmark's box, so the composer stays put when the egg brings
+/// the wordmark back.
+fn greeting_row(s: &App, p: &Pal, width: f32) -> El {
+    const GREETING: rune::TextStyle = rune::TextStyle::new(34.0, 400.0).lh(42.0).family(opencode_ui::style::SERIF);
+    let label = greeting(s);
+    col()
+        .key("draft-greeting")
+        .w_full()
+        .h(crate::egg::view::wordmark_h(width).max(GREETING.line_px()))
+        .justify_end()
+        .items_center()
+        .child(rune::text(label).key("draft-greeting-text").font(GREETING).color(p.text).nowrap())
+}
+
+/// The new-session page: a greeting about a quarter of the way down, the composer 32 below it
+/// with where the session will start under that, and the wordmark with its Easter egg (`egg`) in
+/// the greeting's place while it's out.
 /// `panel_sz`: the panel's `(width, height)` last frame, so Frame 1 positions the wordmark at
 /// exact `25.375%` without waiting a frame for `layout_with("draft")` (preventing any mid-fade jump).
 pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
@@ -213,7 +236,11 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
         .key("draft-content")
         .w_full()
         .max_w(880.0)
-        .child(crate::egg::view::wordmark(s, p, width, above_h.map(|a| 48.0 + a), p.dark))
+        .child({
+            // Built even under the greeting: it leaves the egg the geometry its command starts from.
+            let wordmark = crate::egg::view::wordmark(s, p, width, above_h.map(|a| 48.0 + a), p.dark);
+            if egg { wordmark } else { greeting_row(s, p, width) }
+        })
         .children((!draft_pills.is_empty()).then(|| {
             row().key("activity-lane").w_full().mt(16.0).mb(-24.0).gap(6.0).center_y().children(draft_pills)
         }))

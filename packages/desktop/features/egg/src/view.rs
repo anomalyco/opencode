@@ -154,6 +154,11 @@ pub fn logo_at(k: f32, stem: rune::Color, weak: rune::Color) -> El {
     logo
 }
 
+/// The wordmark box's height in a panel `width` wide.
+pub fn wordmark_h(width: f32) -> f32 {
+    rest_geo(width, None, false).logo[3] as f32
+}
+
 /// The panel's geometry from arithmetic on its size, as the draft page lays it out: what the egg
 /// starts from before a layout of its own has been read.
 fn rest_geo(width: f32, top: Option<f32>, dark: bool) -> Geo {

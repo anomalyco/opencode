@@ -187,13 +187,11 @@ pub fn blur(s: &mut dyn EggHost) {
 // The keyboard's way in. Desktop has none: the egg is the pointer's alone. Here the palette
 // plays it the way a hand would, and the game then takes the keys as Desktop's does.
 
-/// The draft page shows, the lodger is in the "e" or perched with no game yet, and the egg has
-/// been found in this run: an Easter egg the palette lists isn't hidden. Under Reduce Motion there's
-/// no game to play (`wordmark-machine.ts:209`).
+/// The draft page shows, and the lodger is in the "e" or perched with no game yet. The palette is the
+/// egg's way in: a greeting stands where the wordmark was. Under Reduce Motion there's no game to play (`wordmark-machine.ts:209`).
 pub fn can_play_command(s: &dyn EggHost) -> bool {
     let egg = s.egg();
-    egg.found
-        && !s.reduced_motion()
+    !s.reduced_motion()
         && s.is_draft_route()
         && egg.live.as_deref().is_none_or(|l| l.auto == Auto::Off && matches!(l.state, State::Hidden | State::Idle { .. }))
 }

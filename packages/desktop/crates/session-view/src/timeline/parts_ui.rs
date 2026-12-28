@@ -10,6 +10,8 @@ use super::{PENDING_H, markdown_style};
 use crate::palette::Pal;
 use crate::style::INSTANT;
 
+const BUBBLE_RADIUS: f32 = 14.0;
+
 pub(super) struct BubbleChrome {
     pub(super) bubble: El,
     pub(super) surface: Color,
@@ -24,15 +26,15 @@ pub(super) fn user_bubble_shell(
     glow: f32,
 ) -> BubbleChrome {
     let (top, end) = (
-        if above { 4.0 } else { 10.0 },
-        if below { 4.0 } else { 10.0 },
+        if above { 4.0 } else { BUBBLE_RADIUS },
+        if below { 4.0 } else { BUBBLE_RADIUS },
     );
     let fill = if pending { p.layer1 } else { p.layer2 };
     let mut bubble = col()
         .key("bubble")
         .px(12.0)
         .pt(8.0)
-        .corners([10.0, top, end, 10.0])
+        .corners([BUBBLE_RADIUS, top, end, BUBBLE_RADIUS])
         .fill(fill)
         .hover_group_focus();
         // The bubble stays in the timeline's direction, so its tightened corners always face the
@@ -45,7 +47,7 @@ pub(super) fn user_bubble_shell(
                 .absolute(0.0, 0.0)
                 .w_full()
                 .h_full()
-                .corners([10.0, top, end, 10.0])
+                .corners([BUBBLE_RADIUS, top, end, BUBBLE_RADIUS])
                 .fill(lift.alpha(0.1))
                 .opacity(glow)
                 .opacity_motion(INSTANT),

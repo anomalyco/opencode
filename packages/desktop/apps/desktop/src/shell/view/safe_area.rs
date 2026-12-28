@@ -143,8 +143,10 @@ impl Insets {
             0.0
         } else if chrome.bottom {
             8.0 + chrome.foot()
-        } else {
+        } else if chrome.narrow {
             (8.0 - self.bar_inset_b).max(0.0)
+        } else {
+            0.0
         };
         let panel_pb = if !panel_bleed_bottom {
             0.0

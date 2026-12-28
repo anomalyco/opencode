@@ -40,12 +40,17 @@ fn readable_weight(dark: bool) -> f32 {
     }
 }
 
+/// The serif replies and the new-session greeting are set in: each platform's own, none bundled.
+pub const SERIF: rune::Family = rune::Family::Named("Georgia, Cambria, Noto Serif, DejaVu Serif");
+
 /// Prose body font for the current readability mode.
 pub fn md_font(dark: bool) -> TextStyle {
-    if !crate::readability::active() {
-        return MD;
-    }
-    TextStyle::new(14.5, readable_weight(dark)).lh(23.5).tracking(0.07).features("'cv05' 1")
+    let style = if crate::readability::active() {
+        TextStyle::new(14.5, readable_weight(dark)).lh(23.5).tracking(0.07)
+    } else {
+        MD
+    };
+    style.family(SERIF)
 }
 
 fn heading_scale(specs: [(f32, f32, f32); 4], readable: bool) -> [TextStyle; 4] {
@@ -57,10 +62,12 @@ fn heading_scale(specs: [(f32, f32, f32); 4], readable: bool) -> [TextStyle; 4] 
 
 /// Monotonic reply heading scale for the current readability mode.
 pub fn md_headings() -> [TextStyle; 4] {
-    if !crate::readability::active() {
-        return MD_H;
-    }
-    heading_scale([(18.0, 630.0, 25.2), (16.0, 610.0, 23.2), (14.5, 600.0, 21.8), (14.5, 550.0, 21.8)], true)
+    let scale = if crate::readability::active() {
+        heading_scale([(18.0, 630.0, 25.2), (16.0, 610.0, 23.2), (14.5, 600.0, 21.8), (14.5, 550.0, 21.8)], false)
+    } else {
+        MD_H
+    };
+    scale.map(|style| style.family(SERIF))
 }
 
 /// User prompt bubble font for the current readability mode.
@@ -145,7 +152,7 @@ pub const DOCK_W: f32 = CONTENT_W + 2.0 * DOCK_SIDE;
 
 /// The composer box's corner radius: Desktop's form is `rounded-xl`, 10 px (`editor.tsx:254`).
 /// The new-session Easter egg's paddle grows out of the composer from this radius.
-pub const COMPOSER_RADIUS: f32 = 10.0;
+pub const COMPOSER_RADIUS: f32 = 18.0;
 
 /// The composer surface's background fill: `layer1` in dark mode, `bg_base` in light mode.
 pub fn composer_fill(p: &Pal) -> Color {

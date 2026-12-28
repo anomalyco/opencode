@@ -52,7 +52,7 @@ const BUNDLED_IDS_INIT: &str = concat!(
     "modus", "monokai", "nightowl", "nord", "oc-2", "one-dark",
     "onedarkpro", "orng", "osaka-jade", "oxocarbon", "palenight", "poimandres",
     "rosepine", "sakura", "shadesofpurple", "solarized", "synthwave84", "tokyonight",
-    "vercel", "vesper", "vscode", "witchhazel", "zenburn",
+    "vercel", "vesper", "vscode", "warm", "witchhazel", "zenburn",
 );
 static BUNDLED_IDS: &str = BUNDLED_IDS_INIT;
 
@@ -79,7 +79,7 @@ const fn swatch(id_off: u16, id_len: u8, dark: [u32; 5], light: [u32; 5]) -> Bun
 
 /// Bundled theme swatches sorted strictly by ASCII `id` byte order, matching
 /// `packages/ui/src/theme/swatch.ts` (offset-indexed into [`BUNDLED_IDS`], zero relocations).
-const BUNDLED_SWATCHES_INIT: [BundledSwatch; 47] = [
+const BUNDLED_SWATCHES_INIT: [BundledSwatch; 48] = [
     swatch(0, 9, band(0x0e1415, 0x1b2122, 0x262d2e, 0x71ade7, 0xcc8bc9), band(0xe7e7e7, 0xf7f7f7, 0xdfdfdf, 0x325cc0, 0x7a3e9d)), // alabaster
     swatch(9, 6, band(0x000000, 0x0e0e0e, 0x191919, 0xb388ff, 0xff4081), band(0xe0e0e0, 0xf0f0f0, 0xd8d8d8, 0x6200ff, 0xff0080)), // amoled
     swatch(15, 4, band(0x15141b, 0x222129, 0x2e2d35, 0xa277ff, 0xff6767), band(0xe6dff2, 0xf5f0ff, 0xded8ea, 0x996df5, 0xd94f4f)), // aura
@@ -125,10 +125,11 @@ const BUNDLED_SWATCHES_INIT: [BundledSwatch; 47] = [
     swatch(340, 6, band(0x000000, 0x0e0e0e, 0x191919, 0x0070f3, 0x8e4ec6), band(0xefefef, 0xffffff, 0xe7e7e7, 0x0070f3, 0x8e4ec6)), // vercel
     swatch(346, 6, band(0x101010, 0x1d1d1d, 0x282828, 0xffc799, 0xff8080), band(0xe4e4e4, 0xf4f4f4, 0xdcdcdc, 0x9c5319, 0xb32424)), // vesper
     swatch(352, 6, band(0x1f1f1f, 0x2b2b2b, 0x353535, 0x047ad6, 0xc586c0), band(0xefefef, 0xffffff, 0xe7e7e7, 0x005fb8, 0xaf00db)), // vscode
-    swatch(358, 10, band(0x282236, 0x332d41, 0x3c364b, 0xceb1ff, 0xffb8d1), band(0xe3d5ef, 0xf1e6fb, 0xdbcde7, 0x732bc4, 0xad1f73)), // witchhazel
-    swatch(368, 7, band(0x3d3d3a, 0x444441, 0x4a4a47, 0xcc9393, 0x7f9f7f), band(0xefefdc, 0xffffef, 0xe7e7d3, 0x9c4f4f, 0x476b47)), // zenburn
+    swatch(358, 4, band(0x1f1e1d, 0x262624, 0x30302e, 0xd97757, 0x8fbcdc), band(0xf5f4ee, 0xfaf9f5, 0xe8e6dc, 0xb9552f, 0x2f6286)), // warm
+    swatch(362, 10, band(0x282236, 0x332d41, 0x3c364b, 0xceb1ff, 0xffb8d1), band(0xe3d5ef, 0xf1e6fb, 0xdbcde7, 0x732bc4, 0xad1f73)), // witchhazel
+    swatch(372, 7, band(0x3d3d3a, 0x444441, 0x4a4a47, 0xcc9393, 0x7f9f7f), band(0xefefdc, 0xffffef, 0xe7e7d3, 0x9c4f4f, 0x476b47)), // zenburn
 ];
-static BUNDLED_SWATCHES: [BundledSwatch; 47] = BUNDLED_SWATCHES_INIT;
+static BUNDLED_SWATCHES: [BundledSwatch; 48] = BUNDLED_SWATCHES_INIT;
 
 const fn bytes_lt(bytes: &[u8], a_start: usize, a_len: usize, b_start: usize, b_len: usize) -> bool {
     let min_len = if a_len < b_len { a_len } else { b_len };

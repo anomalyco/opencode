@@ -238,7 +238,7 @@ fn resolve_launch_theme(
 ) -> (String, Scheme, bool) {
     let theme_id = cli_theme
         .or_else(|| saved.map(|s| s.theme.clone()))
-        .unwrap_or_else(|| themes::DEFAULT.to_owned());
+        .unwrap_or_else(|| themes::LAUNCH.to_owned());
     let scheme = cli_arg("--scheme")
         .map(|name| Scheme::parse(&name))
         .or_else(|| saved.map(|s| s.scheme))

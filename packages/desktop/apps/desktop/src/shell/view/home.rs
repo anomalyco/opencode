@@ -186,8 +186,8 @@ pub(super) fn connection(s: &App, p: &Pal) -> El {
 /// Home in the panel `panel` big, in a window `window` big (zeros when unknown: a story).
 pub(crate) fn home(s: &App, p: &Pal, [panel_w, panel_h]: [f32; 2], window: [f32; 2]) -> El {
     if connection_required(s) { return connection(s, p); }
-    let panel = if panel_w > 0.0 { panel_w } else { 1280.0 / s.effective_zoom().max(1e-3) - s.sidebar_shown_w() - 16.0 };
-    let window_w = if window[0] > 0.0 { window[0] } else { panel + s.sidebar_shown_w() + 16.0 };
+    let panel = if panel_w > 0.0 { panel_w } else { 1280.0 / s.effective_zoom().max(1e-3) - s.sidebar_shown_w() };
+    let window_w = if window[0] > 0.0 { window[0] } else { panel + s.sidebar_shown_w() };
     let window_h = if window[1] > 0.0 { window[1] } else { 800.0 };
     let tier = Tier::of(window_w);
     // `px-3 lg:px-6`.

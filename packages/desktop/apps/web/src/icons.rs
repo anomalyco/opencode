@@ -243,6 +243,7 @@ const SHARED_ICON_MEMO_PREFIXES: &[&str] = &[
     "composer-dock",
     "composer-body",
     "composer-toolbar-items",
+    "composer-toolbar-trailing",
     "side-body",
     "bottom-body",
     "side-tabbar-",

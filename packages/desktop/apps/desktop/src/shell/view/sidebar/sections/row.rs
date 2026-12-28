@@ -237,6 +237,12 @@ struct TabMeta<'a> {
     act: Option<(ActionRow<'a>, &'a [RowAction])>,
 }
 
+/// Whether something leads the row before its title: a draft's pencil, the project's tile, or a
+/// shortcut hint while hints show.
+fn leads(m: &TabMeta, bare: bool, show_hints: bool) -> bool {
+    m.draft || (!bare && m.line2.design.tile()) || (show_hints && m.shortcut.is_some())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn tab_meta<'a>(
     s: &'a App,
@@ -424,7 +430,7 @@ fn build_pill(
     };
     // Actions (Recent's `inline_actions`) show on hover left of the slot's ✕; with none turned on,
     // the row is as it always was.
-    let has_avatar = m.draft || (!bare && m.line2.design.tile());
+    let has_avatar = leads(m, bare, show_hints);
     let acts_end = SLOT_END + SLOT + tail_extra + ACTION_GAP;
     // When the 42×20 touch pair is active, trim trailing inline actions that would collide with
     // the leading avatar at narrow sidebar widths (all actions stay in the row's context menu).
@@ -624,7 +630,7 @@ pub(super) fn preview_tab(
 ) -> El {
     let ctx = RowCtx::new(s, p, show_hints);
     let meta = tab_meta(s, t, nav_order, ctx.current_tab == Some(t.uid_str()), None, look, ctx.shown, ctx.now_minute_ms, ctx.actions, bare);
-    let touch_cap = ctx.touch_caps.map(|(with_av, no_av)| if meta.draft || (!bare && meta.line2.design.tile()) { with_av } else { no_av });
+    let touch_cap = ctx.touch_caps.map(|(with_av, no_av)| if leads(&meta, bare, show_hints) { with_av } else { no_av });
     let built = build_pill(s, p, &meta, None, ctx.sidebar_w, touch_cap, show_hints, ctx.hover_none, None, lifted, drag_count, look, bare);
     let row_h = built.row_h;
     let two = row_h > super::ROW_H;
@@ -667,7 +673,7 @@ fn build_tab_row(
 ) -> El {
     let hidden_by_preview = place.hidden;
     let is_editing = editing.is_some();
-    let has_avatar = m.draft || (!place.bare && m.line2.design.tile());
+    let has_avatar = leads(m, place.bare, ctx.show_hints);
     let touch_cap = ctx.touch_caps.map(|(with_av, no_av)| if has_avatar { with_av } else { no_av });
     let uid: Rc<str> = Rc::from(m.uid);
     let built = build_pill(s, p, m, Some(&uid), ctx.sidebar_w, touch_cap, ctx.show_hints, ctx.hover_none, editing, false, None, Look::Live, place.bare);
@@ -759,7 +765,7 @@ pub(super) fn tab_row(
 
     let touch_fit_count = ctx.touch_caps.and_then(|(with_av, no_av)| {
         row_status(&meta)?;
-        let cap = if meta.draft || (!place.bare && meta.line2.design.tile()) {
+        let cap = if leads(&meta, place.bare, ctx.show_hints) {
             with_av
         } else {
             no_av

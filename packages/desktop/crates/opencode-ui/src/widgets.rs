@@ -2,7 +2,7 @@
 //! the overlay dialog over its scrim, `Badge`, the loader's status row, provider marks and the
 //! MCP status dot.
 
-use rune::{Color, El, Icon, MotionIntent, Shadow, Spring, TextStyle, Transition, col, el, icon, row, text};
+use rune::{Color, El, Icon, MotionIntent, Spring, TextStyle, Transition, col, el, icon, row, text};
 use rune_kit::{Badge, Button, ButtonVariant};
 use crate::focus::FocusExt;
 use crate::palette::{Elevate as _, Pal, kit};
@@ -210,13 +210,10 @@ pub fn danger_surface(p: &Pal, button: El) -> El {
 }
 
 /// Desktop's composer submit (`editor.tsx:1483-1497`): `icon-button-v2` in the `submit`
-/// variant at `size-7 rounded-md`, as `submit.css` paints it. `bg-icon-button-contrast` under
-/// the top-lit `--submit-highlight` (white at 20%, 60% on dark's light fill), ringed and
-/// lifted by `--v2-elevation-button-contrast` (`theme.css:358-361,507-510`); hover and press
-/// lay `--submit-hover` and `overlay-contrast-pressed` over it. Without anything to send it
+/// variant at `size-7`, drawn flat in `bg-icon-button-contrast`. Without anything to send it
 /// is disabled: the same button at 40% (`submit.css:74-80`), with no hover.
 pub fn submit_button(p: &Pal, live: bool) -> El {
-    submit_surface(el().key("submit").role("button").size(28.0, 28.0).radius(6.0).center(), p, live)
+    submit_surface(el().key("submit").role("button").size(28.0, 28.0).radius(8.0).center(), p, live)
 }
 
 /// Foreground ink for [`submit_button`] / [`submit_surface`] against `surface`: blends to 40%
@@ -225,30 +222,13 @@ pub fn submit_ink(p: &Pal, surface: Color, live: bool) -> Color {
     if live { p.q.submit_text } else { crate::palette::over(surface, p.q.submit_text, 0.4) }
 }
 
-/// Button-v2 submit elevation, including the disabled 40% alpha colors, for icon and labelled buttons.
+/// The flat submit fill, including the disabled 40% alpha colors, for icon and labelled buttons.
 pub fn submit_surface(base: El, p: &Pal, live: bool) -> El {
     let a = if live { 1.0 } else { 0.4 };
     let dim = |c: Color| c.alpha(c.a * a);
-    let shadow = |y: f32, blur: f32, spread: f32, color: Color, inset: bool| Shadow { y, blur, spread, color: dim(color), inset, ..Shadow::default() };
     let (white, black) = (Color::WHITE, Color::BLACK);
-    let elevation = if p.dark {
-        vec![
-            shadow(1.0, 2.0, 0.0, black.alpha(0.4), false),
-            shadow(0.0, 0.0, 0.5, p.q.submit_ring, false),
-            shadow(-0.5, 0.0, 0.0, white.alpha(0.3), false),
-        ]
-    } else {
-        vec![
-            shadow(1.0, 1.5, 0.0, black.alpha(0.2), false),
-            shadow(0.0, 0.0, 0.5, p.q.submit_ring, false),
-            shadow(1.0, 2.0, 0.0, white.alpha(0.14), true),
-            shadow(-1.0, 2.0, 0.0, black.alpha(0.06), true),
-        ]
-    };
-    let b = elevation
-        .into_iter()
-        .fold(base.fill(dim(p.q.submit)), El::box_shadow)
-        .gradient(white.alpha((if p.dark { 0.6 } else { 0.2 }) * a), white.alpha(0.0))
+    let b = base
+        .fill(dim(p.q.submit))
         .motion(Spring::NONE)
         .motion_intent(MotionIntent::CUT);
     if !live {
