@@ -841,6 +841,7 @@ async fn execute_trigger_compaction(
     while let Some(ev_res) = sse.next().await {
         let ev = ev_res?;
         if let Some(done) = collector.step(&ev.data, Some(&http_ctx))? {
+            sse.drain_in_background();
             return Ok(done);
         }
     }

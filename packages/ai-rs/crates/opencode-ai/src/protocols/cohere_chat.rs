@@ -365,6 +365,7 @@ impl LanguageProtocol for CohereChatProtocol {
                                 Ok(events) => {
                                     pending.extend(events);
                                     if state.finished {
+                                        sse.drain_in_background();
                                         phase = StreamPhase::Done;
                                     }
                                 }

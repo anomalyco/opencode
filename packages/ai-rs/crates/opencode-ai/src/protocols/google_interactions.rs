@@ -233,6 +233,7 @@ impl LanguageProtocol for GoogleInteractionsProtocol {
                                     }
                                     pending.extend(events);
                                     if terminal {
+                                        sse.drain_in_background();
                                         phase = StreamPhase::Done;
                                     }
                                 }
@@ -435,8 +436,10 @@ pub(crate) fn execute_interactions_stream(
                                 }
                                 drv.pending.extend(events);
                                 if terminal {
+                                    drv.sse.drain_in_background();
                                     drv.phase = DriverPhase::Done;
                                 } else if is_completed_event {
+                                    drv.sse.drain_in_background();
                                     // `interaction.completed` with `status == "requires_continuation"`:
                                     // mirror TS `Stream.takeUntil(e => e.event_type === "interaction.completed")`
                                     // and trigger end-of-hop continuation, draining queued `Raw` and
