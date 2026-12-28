@@ -351,20 +351,6 @@ export function Session(props: {
       .filter((message) => message.type === "user" || message.type === "assistant").length
   })
   const hasMoreHistory = (id: string) => sideNotice() === -1 && data.session.message.more(id)
-  // The first side thread says once that it can hand work to its main session.
-  const [tips, updateTips] = useStorage().store("btw-tips", { initial: { handoff: true } })
-  createEffect(() => {
-    if (!tips.handoff || !mainSessionID()) return
-    toast.show({
-      title: "/btw side thread",
-      message: 'It can\'t change files. Ask it to "tell the main agent to …" and it hands the work over once you approve.',
-      variant: "info",
-      duration: 8000,
-    })
-    void updateTips((draft) => {
-      draft.handoff = false
-    }).catch(() => undefined)
-  })
   const backToMain = () => {
     if (props.onClose) {
       props.onClose()
@@ -2263,7 +2249,13 @@ export function Session(props: {
                     compact={docked()}
                     accent={mainSessionID() ? sideColor() : undefined}
                     agentLabel={mainSessionID() ? "/btw" : undefined}
-                    placeholder={mainSessionID() ? "Ask a follow-up…" : undefined}
+                    placeholder={
+                      mainSessionID()
+                        ? paneWidth() >= 54
+                          ? 'Ask a follow-up… "Tell the main agent to…"'
+                          : "Ask a follow-up…"
+                        : undefined
+                    }
                   />
                 </Match>
               </Switch>
