@@ -36,7 +36,7 @@
    {
     "name": "auth",
     "aliases": [],
-    "description": "manage integrations and credentials",
+    "description": "Manage integrations and credentials",
     "globalFlags": ["standalone","server"],
     "arguments": [],
     "flags": [],

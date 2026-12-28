@@ -1,5 +1,5 @@
 [1mDESCRIPTION[0m
-  manage integrations and credentials
+  Manage integrations and credentials
 
 [1mUSAGE[0m
   [36mopencode auth <subcommand> [flags][0m

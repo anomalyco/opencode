@@ -22,7 +22,7 @@ describe.concurrent("auth command", () => {
     expect(auth.stdout).toContain("list")
     expect(auth.stdout).toContain("login")
     expect(auth.stdout).toContain("logout")
-    expect(auth.stdout).toContain("manage integrations and credentials")
+    expect(auth.stdout).toContain("Manage integrations and credentials")
     expect(auth.stdout).toContain("list integrations and credentials")
     expect(auth.stdout).toContain("connect an integration")
     expect(auth.stdout).toContain("log out of a saved account")

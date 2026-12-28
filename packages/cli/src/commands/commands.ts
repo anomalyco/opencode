@@ -187,7 +187,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
       ],
     }),
     Spec.make("auth", {
-      description: "manage integrations and credentials",
+      description: "Manage integrations and credentials",
       globalFlags: ServerFlags,
       commands: [
         Spec.make("list", {

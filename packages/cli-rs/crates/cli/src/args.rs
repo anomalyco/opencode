@@ -362,7 +362,7 @@ pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
                 ..optional("name", "Print only one path: db, home, data, config, cache, state, tmp, bin, log, repos")
             })]),
         ]),
-        Spec::new("auth", "manage integrations and credentials").globals(SERVER_FLAGS).commands(&[
+        Spec::new("auth", "Manage integrations and credentials").globals(SERVER_FLAGS).commands(&[
             Spec::new("list", "list integrations and credentials").params(&[FORMAT]),
             Spec::new("login", "connect an integration").params(LOGIN),
             Spec::new("logout", "log out of a saved account").params(&[TARGET, CREDENTIAL]),
