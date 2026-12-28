@@ -257,6 +257,7 @@ function googleErrorDetails(body: string) {
   )
   const shortQuota =
     violations.length > 0 &&
+    !/\blimit:\s*0(?:[^\d.]|$)/i.test(body) &&
     violations.every(
       (v) =>
         v.quotaValue !== 0 && v.quotaValue !== "0" && v.quotaId !== undefined && /Per(?:Minute|Second)/.test(v.quotaId),

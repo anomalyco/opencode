@@ -63,7 +63,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Fixed
 
-- **Google / Gemini error classification:** classify `429` responses whose `google.rpc.QuotaFailure` violations all carry a `PerMinute` or `PerSecond` `quotaId` (with non-zero `quotaValue`) as retryable `RateLimit` instead of `QuotaExceeded`, and fall back to `google.rpc.RetryInfo.retryDelay` for `retryAfterMs` when no `Retry-After` or `retry-after-ms` header is present.
+- **Google / Gemini error classification:** classify `429` responses whose `google.rpc.QuotaFailure` violations all carry a `PerMinute` or `PerSecond` `quotaId` (excluding `quotaValue` of `0` and `limit: 0`) as retryable `RateLimit` instead of `QuotaExceeded`, and fall back to `google.rpc.RetryInfo.retryDelay` for `retryAfterMs` when no `Retry-After` or `retry-after-ms` header is present.
 - **Bedrock Converse and Gemini:** preserve unmodeled provider-specific usage fields (such as Bedrock `serverToolUsage`, `cacheDetails`, and `cache{Read,Write}InputTokenCount`, and Gemini `promptTokensDetails`, `candidatesTokensDetails`, `serviceTier`, `trafficType`, and `opencode` metadata) in `usage.native`, matching `opencode-ai`.
 - **OpenAI Chat:** emit `text-end` before flushing pending `tool-input-end` and `tool-call` events at stream end, matching `opencode-ai`.
 - **Bedrock OpenAI Responses:** HTTP 400 `Input is too long.`, sent when the request body exceeds Bedrock's byte limit, classifies as payload-too-large so callers can trim media or compact.

@@ -165,6 +165,8 @@ static TOKEN_QUOTA_PREFIX: LazyLock<Option<Regex>> =
     LazyLock::new(|| compile_regex(r"(?i)token_$"));
 static RATE_LIMIT_PREFIX: LazyLock<Option<Regex>> =
     LazyLock::new(|| compile_regex(r"(?i)rate[-_\s]?$"));
+static GOOGLE_ZERO_LIMIT: LazyLock<Option<Regex>> =
+    LazyLock::new(|| compile_regex(r"(?i)\blimit:\s*0(?:[^0-9.]|$)"));
 static CONTENT_POLICY_TEXT: LazyLock<Option<Regex>> = LazyLock::new(|| {
     compile_regex(
         r"(?i)violating our usage policy|blocked by content filtering policy|content[-_\s]?policy|rejected (?:as a result of our|by the) safety system|detected potentially unsafe or sensitive content|rejected in accordance with our terms of use|contains sensitive content",
@@ -464,6 +466,9 @@ fn parse_google_error_details(body: &str) -> (bool, Option<u64>) {
         .filter_map(Value::as_object)
         .collect();
     let short_quota = !violations.is_empty()
+        && !GOOGLE_ZERO_LIMIT
+            .as_ref()
+            .is_some_and(|re| re.is_match(body))
         && violations.iter().all(|v| {
             let is_zero = match v.get("quotaValue") {
                 Some(Value::String(s)) => s == "0",
@@ -977,6 +982,7 @@ mod tests {
         assert!(QUOTA_TEXT.is_some());
         assert!(TOKEN_QUOTA_PREFIX.is_some());
         assert!(RATE_LIMIT_PREFIX.is_some());
+        assert!(GOOGLE_ZERO_LIMIT.is_some());
         assert!(CONTENT_POLICY_TEXT.is_some());
         assert!(THINKING_SIGNATURE_TEXT.is_some());
         assert!(SERVER_ERROR_TEXT.is_some());
