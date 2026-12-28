@@ -84,6 +84,53 @@ describe("toLLMMessages", () => {
     expect(messages.map((message) => message.id)).toEqual([id("text"), id("reasoning")])
   })
 
+  test("replaces blank completed tool output so providers never receive empty content", () => {
+    const assistant = (content: SessionMessage.Assistant["content"]) =>
+      SessionMessage.Assistant.make({
+        id: id("tools"),
+        type: "assistant",
+        agent: build,
+        model: { id: Model.ID.make("model"), providerID: Provider.ID.make("provider") },
+        content,
+        finish: "tool-calls",
+        time: { created, completed: created },
+      })
+    const tool = (value: string, content: SessionMessage.ToolStateCompleted["content"]) =>
+      SessionMessage.AssistantTool.make({
+        type: "tool",
+        id: value,
+        name: "shell",
+        state: SessionMessage.ToolStateCompleted.make({ status: "completed", input: {}, content }),
+        time: { created, completed: created, ran: created },
+      })
+    const file = {
+      type: "file" as const,
+      uri: "data:image/png;base64,aGVsbG8=",
+      mime: "image/png",
+      name: "hello.png",
+    }
+    const messages = toLLMMessages(
+      [
+        assistant([
+          tool("newline", [{ type: "text", text: "\n" }]),
+          tool("spaces", [
+            { type: "text", text: " " },
+            { type: "text", text: "" },
+          ]),
+          tool("blank", [{ type: "text", text: "" }]),
+          tool("image", [{ type: "text", text: " \n" }, file]),
+        ]),
+      ],
+      model,
+    )
+
+    expect(messages).toHaveLength(5)
+    expect(messages[1]?.content).toMatchObject([{ id: "newline", result: { type: "text", value: "(no output)" } }])
+    expect(messages[2]?.content).toMatchObject([{ id: "spaces", result: { type: "text", value: "(no output)" } }])
+    expect(messages[3]?.content).toMatchObject([{ id: "blank", result: { type: "text", value: "(no output)" } }])
+    expect(messages[4]?.content).toMatchObject([{ id: "image", result: { type: "content", value: [file] } }])
+  })
+
   test("maps every top-level Session message type", () => {
     const file = FileAttachment.make({
       data: Base64.make("aGVsbG8="),
