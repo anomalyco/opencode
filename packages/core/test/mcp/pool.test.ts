@@ -157,8 +157,8 @@ describe("MCP pool", () => {
       // Server adds a tool without sending notifications/tools/list_changed.
       const before = a.published(McpEvent.ToolsChanged).length
       server.state.added.push("extra")
-      yield* b.mcp.disconnect("fixture")
-      yield* b.mcp.connect("fixture")
+      yield* b.run(b.mcp.disconnect("fixture"))
+      yield* b.run(b.mcp.connect("fixture"))
 
       expect(server.seen.discovers).toBe(1)
       expect(server.seen.lists).toBe(2)
@@ -181,7 +181,7 @@ describe("MCP pool", () => {
 
       // Calling connect directly while already connected also refreshes without dropping the shared slot.
       server.state.added.push("another")
-      yield* b.mcp.connect("fixture")
+      yield* b.run(b.mcp.connect("fixture"))
       expect(server.seen.discovers).toBe(1)
       expect(server.seen.lists).toBe(3)
       expect((yield* b.mcp.tools()).map((tool) => tool.name)).toContain("another")
@@ -257,6 +257,12 @@ describe("MCP pool", () => {
       for (const place of [a, b])
         yield* until("sign-in", place.status("fixture"), (status) => status?.status === "connected")
       expect(yield* b.mcp.callTool({ server: "fixture", name: "echo" })).toMatchObject({ isError: false })
+
+      // A revoked credential discovered during an explicit reconnect also signs every holder out.
+      token.accepted = "best"
+      yield* b.run(b.mcp.connect("fixture"))
+      expect((yield* b.status("fixture"))?.status).toBe("needs_auth")
+      yield* until("needs_auth", a.status("fixture"), (status) => status?.status === "needs_auth")
     }),
   )
 

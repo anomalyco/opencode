@@ -405,10 +405,15 @@ export const layer = Layer.effect(
           if (refresh && outcome.reused) {
             // Re-list before announcing connected so an explicit reconnect picks up server changes (even
             // without list_changed) and notifies every holder without closing their in-flight requests.
-            yield* outcome.slot.connection.refresh.pipe(
+            const failure = yield* outcome.slot.connection.refresh.pipe(
               outcome.slot.lock.withPermit,
               Effect.onInterrupt(() => clear),
             )
+            if (failure) {
+              yield* clear
+              yield* input.events.failed(failure)
+              return true
+            }
           }
           const raw = outcome.slot.connection.client
           mode = {
