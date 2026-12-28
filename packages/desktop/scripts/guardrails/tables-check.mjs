@@ -686,7 +686,7 @@ const readPluginBuf = (rel, full) => {
 // Canonical SHA-256 of opencode-plugin-spec inputs/outputs (plus optional build.rs and
 // rust-toolchain.toml), its sorted Cargo.lock closure, [workspace.package], and matched
 // [workspace.dependencies]. Any mismatch/symlink/ambiguous lockfile runs `--check`.
-const PLUGIN_SPEC_SHA256 = "b321edd786ac15aa9d2b0fc18477778bb4aaaec30a8935d3eb7f840745eafa26";
+const PLUGIN_SPEC_SHA256 = "cd35b0906e3d401448c2970c98f4227a857b863616a85b9f1d0dc18c21b31225";
 const PLUGIN_SPEC_PATHS = [
   "crates/opencode-plugin-spec/Cargo.toml",
   "crates/opencode-plugin-spec/build.rs",

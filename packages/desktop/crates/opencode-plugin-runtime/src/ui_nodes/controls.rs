@@ -185,13 +185,16 @@ pub(super) mod wire_ops {
     use rune_kit::{Collapsible, Slider};
     use rune_psychoscript::{Data, Press};
 
+    use super::super::{LayoutHost, LayoutObserver};
+
     pub(in super::super) struct Wire<S>(PhantomData<fn(&mut S)>);
 
-    pub(in super::super) const fn wire<S: 'static>() -> Wire<S> {
+    pub(in super::super) const fn wire<S: LayoutHost>() -> Wire<S> {
         Wire(PhantomData)
     }
 
     pub(in super::super) trait NodeWireOps: 'static {
+        fn layout(&self, el: El, observer: LayoutObserver) -> El;
         fn context_menu(&self, el: El, press: Press) -> El;
         #[cfg(not(target_arch = "wasm32"))]
         fn file_drop(&self, el: El, press: Press) -> El;
@@ -202,7 +205,11 @@ pub(super) mod wire_ops {
 
     const _: Option<&dyn NodeWireOps> = None;
 
-    impl<S: 'static> NodeWireOps for Wire<S> {
+    impl<S: LayoutHost> NodeWireOps for Wire<S> {
+        fn layout(&self, el: El, observer: LayoutObserver) -> El {
+            S::observe_layout(el, observer)
+        }
+
         fn context_menu(&self, el: El, press: Press) -> El {
             el.on_secondary_press(move |s: &mut S, at: PointerPress, tx: &mut Tx| {
                 press.run(
@@ -303,7 +310,7 @@ fn collapsible_inner(wire: &dyn wire_ops::NodeWireOps, a: &mut NodeArgs) -> Resu
 }
 
 #[inline]
-pub(super) fn collapsible<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
+pub(super) fn collapsible<S: super::LayoutHost>(a: &mut NodeArgs) -> Result<El, String> {
     collapsible_inner(&wire_ops::wire::<S>(), a)
 }
 
@@ -365,6 +372,6 @@ fn slider_inner(wire: &dyn wire_ops::NodeWireOps, a: &mut NodeArgs) -> Result<El
 }
 
 #[inline]
-pub(super) fn slider<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
+pub(super) fn slider<S: super::LayoutHost>(a: &mut NodeArgs) -> Result<El, String> {
     slider_inner(&wire_ops::wire::<S>(), a)
 }

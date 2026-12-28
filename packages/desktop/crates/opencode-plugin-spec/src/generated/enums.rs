@@ -790,6 +790,8 @@ string_enum! {
         Drag = "drag",
         /// An inline link inside `ui.rich` was activated (`href` holds its target).
         Link = "link",
+        /// A `ui.frame` with `onLayout` was drawn at a new place or size. `x`, `y`, `width` and `height` hold it.
+        Layout = "layout",
     }
 }
 
