@@ -4,7 +4,7 @@ import { createTestRenderer } from "@opentui/core/testing"
 import { Effect, FileSystem } from "effect"
 import { Global } from "@opencode/util/global"
 import * as Open from "@opencode/util/open"
-import { waitForGoUpsellConnect } from "../src/component/dialog-go-upsell"
+import { GO_UPSELL_URL, waitForGoUpsellConnect } from "../src/component/dialog-go-upsell"
 import { GoUpsellArtRenderable } from "../src/component/go-upsell-art"
 import { SimulationRenderer } from "@opencode/simulation/frontend/renderer"
 import path from "node:path"
@@ -2018,6 +2018,7 @@ test("free usage limit offers OpenCode Go once per 24h, transitions Subscribe to
   expect(upsell).toContain("OpenCode Go gives you reliable access")
   expect(upsell).toContain("▀▀▀▀ ▀▀▀▀")
   expect(upsell).toContain("opencode.ai/go")
+  expect(upsell).not.toContain("utm_source")
   expect(upsell).toContain("don't show again")
   expect(upsell).toContain("dismiss")
   expect(upsell).toContain("subscribe")
@@ -2094,7 +2095,7 @@ test("free usage limit offers OpenCode Go once per 24h, transitions Subscribe to
   await setup.waitForFrame((frame) => frame.includes("Free limit reached"))
   setup.mockInput.pressEnter()
   await setup.waitForFrame((frame) => frame.includes("GOGO-1234"))
-  expect(openSpy).toHaveBeenCalledWith("https://opencode.ai/go")
+  expect(openSpy).toHaveBeenCalledWith(GO_UPSELL_URL)
   expect(oauthRequests).toEqual([
     { methodID: "device", answer: { server: "https://opencode.ai/console" } },
   ])
@@ -2291,7 +2292,7 @@ test("free usage limit Subscribe handles mid-auth/mid-sync Escape, sync failure,
   })
   await setup.waitForFrame((frame) => frame.includes("Free limit reached"))
   setup.mockInput.pressEnter()
-  expect(openSpy).toHaveBeenCalledWith("https://opencode.ai/go")
+  expect(openSpy).toHaveBeenCalledWith(GO_UPSELL_URL)
   await setup.waitForFrame((frame) => frame.includes("Connect an integration"))
   releaseCatalog()
   await setup.waitForFrame((frame) => frame.includes("Waiting for authorization…"))
@@ -2409,7 +2410,7 @@ test("free usage limit Subscribe handles mid-auth/mid-sync Escape, sync failure,
   releaseNeedsAuthOAuth()
   await waitForGoUpsellConnect()
 
-  // 3b. Cached active credential with needs_auth (and status-free inactive backup): goes straight to device sign-in, then once re-authenticated without Go lands on /models.
+  // 3b. Cached active credential with needs_auth (and status-free inactive backup): goes straight to device sign-in, then once re-authenticated without Go waits for checkout and lets the user browse models.
   oauthGate = Promise.resolve()
   goEntitled = false
   currentNow = baseNow + 4 * 86_400_000
@@ -2433,8 +2434,12 @@ test("free usage limit Subscribe handles mid-auth/mid-sync Escape, sync failure,
   needsAuth = false
   const oauthCallsBeforeCachedExpired = oauthConnectCalls
   setup.mockInput.pressEnter()
-  await setup.waitForFrame((frame) => frame.includes("Select model") && frame.includes("Big Pickle"))
+  await setup.waitForFrame(
+    (frame) => frame.includes("Waiting for OpenCode Go") && frame.includes("Finish subscribing to OpenCode Go"),
+  )
   expect(oauthConnectCalls).toBe(oauthCallsBeforeCachedExpired + 1)
+  setup.mockInput.pressKey("m")
+  await setup.waitForFrame((frame) => frame.includes("Select model") && frame.includes("Big Pickle"))
   setup.mockInput.pressEscape()
   await setup.waitForFrame((frame) => !frame.includes("Select model"))
 
