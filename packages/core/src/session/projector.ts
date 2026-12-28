@@ -11,6 +11,7 @@ import { Bus } from "../bus.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Model } from "@opencode/schema/model"
 import { SessionCwdStore } from "./cwd-store.js"
+import { SessionSide } from "./side.js"
 import { SessionEvent } from "./event.js"
 import { SessionMessage } from "./message.js"
 import { SessionMessageUpdater } from "./message-updater.js"
@@ -192,7 +193,6 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
       parent_id: null,
       fork_session_id: event.data.parentID,
       fork_boundary: event.data.boundary,
-      fork_side: side ? true : null,
       project_id: parent.project_id,
       workspace_id: parent.workspace_id,
       slug: Slug.create(),
@@ -201,7 +201,7 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
       title: forkTitle(parent.title ?? undefined),
       agent: parent.agent,
       model: parent.model,
-      metadata: parent.metadata,
+      metadata: SessionSide.writeStored(parent.metadata, side),
       permission: parent.permission,
       version: parent.version,
       cost: 0,
@@ -1037,7 +1037,7 @@ function projectSession(
             title: event.data.title,
             agent: event.data.agent,
             model: event.data.model,
-            metadata: SessionCwdStore.writeStored(event.data.metadata, undefined),
+            metadata: SessionSide.writeStored(SessionCwdStore.writeStored(event.data.metadata, undefined), false),
             permission: event.data.permissions,
             version: event.data.version,
             time_created: event.created,
@@ -1109,9 +1109,16 @@ function projectSession(
       return setSession(db, event.data.sessionID, { title: event.data.title, time_updated: event.created })
     case SessionEvent.MetadataUpdated.type:
       return Effect.gen(function* () {
-        const existing = yield* SessionCwdStore.read(db, event.data.sessionID)
+        const row = yield* db
+          .select({ metadata: SessionTable.metadata })
+          .from(SessionTable)
+          .where(eq(SessionTable.id, event.data.sessionID))
+          .get()
+          .pipe(Effect.orDie)
+        const cwd = SessionCwdStore.readStored(row?.metadata).cwd
+        const side = SessionSide.readStored(row?.metadata).side
         yield* setSession(db, event.data.sessionID, {
-          metadata: SessionCwdStore.writeStored(event.data.metadata, existing),
+          metadata: SessionSide.writeStored(SessionCwdStore.writeStored(event.data.metadata, cwd), side),
           time_updated: event.created,
         })
       })

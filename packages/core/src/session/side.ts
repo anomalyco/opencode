@@ -3,6 +3,32 @@ export * as SessionSide from "./side.js"
 import type { SessionMessage } from "./message.js"
 import type { SessionSchema } from "./schema.js"
 
+// Experimental storage inside session_v2.metadata so this stays internal with zero DB migration.
+// Stripped from public Session.Info.metadata and preserved across MetadataUpdated.
+const metadataKey = "$opencode_experimental_side"
+export const METADATA_PATH = `$."${metadataKey}"`
+
+export function readStored(metadata: SessionSchema.Metadata | null | undefined): {
+  readonly side: boolean
+  readonly metadata: SessionSchema.Metadata | undefined
+} {
+  if (!metadata) return { side: false, metadata: undefined }
+  if (!Object.hasOwn(metadata, metadataKey)) return { side: false, metadata }
+  const side = metadata[metadataKey] === true
+  const rest = Object.fromEntries(Object.entries(metadata).filter(([key]) => key !== metadataKey))
+  return { side, metadata: Object.keys(rest).length > 0 ? rest : undefined }
+}
+
+export function writeStored(
+  metadata: SessionSchema.Metadata | null | undefined,
+  side: boolean,
+): SessionSchema.Metadata | null {
+  if (!side && (!metadata || !Object.hasOwn(metadata, metadataKey))) return metadata ?? null
+  const clean = Object.fromEntries(Object.entries(metadata ?? {}).filter(([key]) => key !== metadataKey))
+  const next = side ? { ...clean, [metadataKey]: true } : clean
+  return Object.keys(next).length > 0 ? next : null
+}
+
 /** Read first in every side thread, before the user's first question. */
 export const notice = `<side-thread>
 The user opened /btw: a side thread beside the conversation above, which keeps going on its own. Everything after this note belongs to the side thread only.

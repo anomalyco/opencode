@@ -25,6 +25,7 @@ import { ProjectTable } from "@opencode/core/project/sql"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionMessage } from "@opencode/core/session/message"
+import { SessionSide } from "@opencode/core/session/side"
 import { SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
 import { ShellParse } from "@opencode/core/shell/parse"
@@ -378,7 +379,7 @@ describe("Permission", () => {
         .set({
           fork_session_id: Session.ID.make("ses_main"),
           fork_boundary: { type: "through", messageID: SessionMessage.ID.make("msg_main") },
-          fork_side: true,
+          metadata: SessionSide.writeStored(undefined, true),
         })
         .where(eq(SessionTable.id, Session.ID.make("ses_test")))
         .run()

@@ -1948,7 +1948,22 @@ describe("SessionRunnerLLM", () => {
 
       expect(thread).toMatchObject({ title: "Why that approach?", fork: { sessionID } })
       expect(thread.fork).not.toHaveProperty("side")
+      expect(thread.metadata).toBeUndefined()
+      yield* s.session.setMetadata({
+        sessionID: thread.id,
+        metadata: { note: "keep", $opencode_experimental_side: false },
+      })
+      expect((yield* s.session.get(thread.id)).metadata).toEqual({ note: "keep" })
       expect(yield* s.session.sideParent(thread.id)).toBe(sessionID)
+      const promoted = yield* s.session.fork({ sessionID: thread.id })
+      expect(yield* s.session.sideParent(promoted.id)).toBeUndefined()
+      expect(promoted.metadata).toEqual({ note: "keep" })
+      yield* s.session.setMetadata({
+        sessionID: promoted.id,
+        metadata: { note: "keep", $opencode_experimental_side: true },
+      })
+      expect(yield* s.session.sideParent(promoted.id)).toBeUndefined()
+      expect((yield* s.session.get(promoted.id)).metadata).toEqual({ note: "keep" })
       expect(yield* s.session.sideParent(sessionID)).toBeUndefined()
       expect(side.tools.map((tool) => tool.name)).not.toContain("handoff")
       expect(side.messages.find((message) => message.role === "system" && message.tools)).toMatchObject({

@@ -16,6 +16,7 @@ import { Session } from "@opencode/schema/session"
 import { SessionMessageTable, SessionTable } from "./sql.js"
 import { JobTable } from "../job/sql.js"
 import { fromRow } from "./info.js"
+import { SessionSide } from "./side.js"
 import { LiveText } from "./runner/live-text.js"
 import { LiveToolMetadata } from "./runner/live-tool-metadata.js"
 
@@ -187,7 +188,12 @@ const layer = Layer.effect(
         const rows = yield* db
           .select()
           .from(SessionTable)
-          .where(and(eq(SessionTable.fork_session_id, sessionID), eq(SessionTable.fork_side, true)))
+          .where(
+            and(
+              eq(SessionTable.fork_session_id, sessionID),
+              sql`json_type(${SessionTable.metadata}, ${SessionSide.METADATA_PATH}) = 'true'`,
+            ),
+          )
           .orderBy(desc(SessionTable.time_updated), desc(SessionTable.id))
           .all()
           .pipe(Effect.orDie)
@@ -197,7 +203,12 @@ const layer = Layer.effect(
         const row = yield* db
           .select({ parent: SessionTable.fork_session_id })
           .from(SessionTable)
-          .where(and(eq(SessionTable.id, sessionID), eq(SessionTable.fork_side, true)))
+          .where(
+            and(
+              eq(SessionTable.id, sessionID),
+              sql`json_type(${SessionTable.metadata}, ${SessionSide.METADATA_PATH}) = 'true'`,
+            ),
+          )
           .get()
           .pipe(Effect.orDie)
         return row?.parent ?? undefined
@@ -207,7 +218,10 @@ const layer = Layer.effect(
         const requestedOrder = input.order ?? "desc"
         const order = direction === "previous" ? (requestedOrder === "asc" ? "desc" : "asc") : requestedOrder
         const sortColumn = SessionTable.time_updated
-        const conditions: SQL[] = [isNull(SessionTable.fork_side)]
+        // Only forks can be side threads, so short-circuit before inspecting metadata JSON.
+        const conditions: SQL[] = [
+          sql`(${SessionTable.fork_session_id} IS NULL OR ${SessionTable.metadata} IS NULL OR json_type(${SessionTable.metadata}, ${SessionSide.METADATA_PATH}) IS NOT 'true')`,
+        ]
         if ("directory" in input) conditions.push(eq(SessionTable.directory, input.directory))
         if (input.workspaceID) conditions.push(eq(SessionTable.workspace_id, input.workspaceID))
         if ("project" in input) conditions.push(eq(SessionTable.project_id, input.project))
