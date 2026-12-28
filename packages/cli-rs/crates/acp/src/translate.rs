@@ -119,11 +119,12 @@ pub struct TurnState {
     pub asks: HashSet<String>,
     /// Text and reasoning streamed so far per part, so the authoritative `.ended` snapshot only adds what deltas missed.
     pub streamed: IndexMap<(PartKind, String, i64), String>,
-    /// Reasoning held once its message's text is underway, keyed by session, message and part ordinal, so no
-    /// thought lands between that message's chunks; the session's next non-delta update flushes it first.
+    /// Reasoning held while its message's text part is open, keyed by session, message and part ordinal, so no
+    /// thought lands between that message's chunks; it flushes ahead of the session's next non-delta update once
+    /// the text part ends.
     pub thoughts: IndexMap<(SessionID, String, i64), String>,
-    /// The messages whose text has started, by session.
-    pub text_started: HashSet<(SessionID, String)>,
+    /// The messages with a text part still open, by session; their held reasoning waits for the text to end.
+    pub open_text: HashSet<(SessionID, String)>,
     pub finish: Option<SessionMessageAssistantFinish>,
     pub usage: Option<Usage>,
     pub step_error: Option<SessionStructuredError>,
@@ -276,6 +277,18 @@ pub fn fold<'a>(state: &mut TurnState, incoming: &'a Event, ctx: &'a TurnContext
     if child.is_none() && !state.started {
         return Folded::default();
     }
+    // A root terminal ends the turn, so no text part will end after it: release the open parts here so the
+    // terminal's own flush emits what they held instead of stranding it in the state the background inherits.
+    if session_id == ctx.session_id
+        && matches!(
+            event,
+            V2Event::SessionExecutionSucceeded(_)
+                | V2Event::SessionExecutionInterrupted(_)
+                | V2Event::SessionExecutionFailed(_)
+        )
+    {
+        state.open_text.retain(|(id, _)| id.as_str() != session_id);
+    }
     // Held reasoning flushes before the session's next non-delta update, never between its text chunks.
     let mut flushed = if matches!(event, V2Event::SessionTextDelta(_) | V2Event::SessionReasoningDelta(_)) {
         Vec::new()
@@ -298,14 +311,19 @@ pub fn pending(state: &TurnState) -> bool {
 }
 
 /// Flushes the session's held reasoning as one chunk per part, in arrival order, ahead of the update that follows.
+/// Reasoning whose message's text part is still open stays held: no thought lands between that text's chunks.
 fn flush_thoughts<'a>(
     state: &mut TurnState,
     session: &str,
     ctx: &'a TurnContext,
     child: Option<&Arc<child::Session>>,
 ) -> Vec<Output<'a>> {
-    let held: Vec<(SessionID, String, i64)> =
-        state.thoughts.keys().filter(|(id, _, _)| id.as_str() == session).cloned().collect();
+    let held: Vec<(SessionID, String, i64)> = state
+        .thoughts
+        .keys()
+        .filter(|(id, message, _)| id.as_str() == session && !state.open_text.contains(&(id.clone(), message.clone())))
+        .cloned()
+        .collect();
     held.into_iter()
         .flat_map(|key| {
             let text = state.thoughts.shift_remove(&key).unwrap_or_default();
@@ -389,6 +407,8 @@ pub fn response(state: &TurnState, session_id: &str, terminal: Terminal) -> Valu
 // Child compactions are left to the background consumer.
 pub fn abandon<'a>(state: &mut TurnState, ctx: &'a TurnContext) -> Folded<'a> {
     let held: Vec<SessionID> = state.thoughts.keys().map(|(id, _, _)| id.clone()).collect();
+    // The turn is cut short: no text part will end, so nothing stays held back.
+    state.open_text.clear();
     let mut outputs: Vec<Output> = held
         .into_iter()
         .flat_map(|session| {
@@ -444,6 +464,10 @@ fn root_event<'a>(state: &mut TurnState, incoming: &'a Event, ctx: &'a TurnConte
         V2Event::SessionStepEnded(ended) => {
             record_step(state, &ended.data.tokens);
             state.finish = Some(ended.data.finish.clone());
+            // The step boundary closes the message's parts; reasoning held behind its text flushes from here on.
+            state
+                .open_text
+                .remove(&(ended.data.session_id.clone(), ended.data.assistant_message_id.as_str().to_owned()));
             Folded::default()
         }
         V2Event::SessionStepFailed(failed) => {
@@ -544,7 +568,7 @@ fn session_event<'a>(
                 data.ordinal,
                 &data.delta,
             );
-            state.text_started.insert((delta.data.session_id.clone(), data.assistant_message_id.as_str().to_owned()));
+            state.open_text.insert((delta.data.session_id.clone(), data.assistant_message_id.as_str().to_owned()));
             Kind::AgentMessageChunk(chunk(Id::Text(data.assistant_message_id.as_str(), data.ordinal), &data.delta))
                 .into()
         }
@@ -553,7 +577,7 @@ fn session_event<'a>(
             // Only the turn's own response holds reasoning back; child and background sessions stream live.
             if delta.data.session_id.as_str() == ctx.session_id
                 && state
-                    .text_started
+                    .open_text
                     .contains(&(delta.data.session_id.clone(), data.assistant_message_id.as_str().to_owned()))
             {
                 state
@@ -587,13 +611,19 @@ fn session_event<'a>(
             let data = &ended.data;
             let streamed =
                 state.streamed.swap_remove(&PartRef(PartKind::Text, data.assistant_message_id.as_str(), data.ordinal));
-            match data.text.strip_prefix(streamed.as_deref().unwrap_or("")) {
-                Some(missing) if !missing.is_empty() => {
+            // The text part closes here: its missing tail goes out first, then the reasoning held behind it.
+            state.open_text.remove(&(data.session_id.clone(), data.assistant_message_id.as_str().to_owned()));
+            let mut outputs = match data.text.strip_prefix(streamed.as_deref().unwrap_or("")) {
+                Some(missing) if !missing.is_empty() => route(
+                    ctx,
+                    child,
                     Kind::AgentMessageChunk(chunk(Id::Text(data.assistant_message_id.as_str(), data.ordinal), missing))
-                        .into()
-                }
-                _ => return Folded::default(),
-            }
+                        .into(),
+                ),
+                _ => Vec::new(),
+            };
+            outputs.extend(flush_thoughts(state, data.session_id.as_str(), ctx, child));
+            return Folded::new(outputs);
         }
         V2Event::SessionReasoningEnded(ended) => {
             let data = &ended.data;
@@ -602,7 +632,22 @@ fn session_event<'a>(
                 data.assistant_message_id.as_str(),
                 data.ordinal,
             ));
-            match data.text.strip_prefix(streamed.as_deref().unwrap_or("")) {
+            let missing = data.text.strip_prefix(streamed.as_deref().unwrap_or(""));
+            // Reasoning can end before the text's last batched delta arrives; while the message's text part is
+            // open the remainder waits with the held deltas, and the text's own end releases both in order.
+            if data.session_id.as_str() == ctx.session_id
+                && state.open_text.contains(&(data.session_id.clone(), data.assistant_message_id.as_str().to_owned()))
+            {
+                if let Some(missing) = missing.filter(|missing| !missing.is_empty()) {
+                    state
+                        .thoughts
+                        .entry((data.session_id.clone(), data.assistant_message_id.as_str().to_owned(), data.ordinal))
+                        .or_default()
+                        .push_str(missing);
+                }
+                return Folded::default();
+            }
+            match missing {
                 Some(missing) if !missing.is_empty() => Kind::AgentThoughtChunk(chunk(
                     Id::Reasoning(data.assistant_message_id.as_str(), data.ordinal),
                     missing,
