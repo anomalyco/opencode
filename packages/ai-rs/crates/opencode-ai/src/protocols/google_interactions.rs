@@ -40,7 +40,7 @@ use crate::schema::messages::{
 use crate::schema::options::{
     NativeMap, NativeMetadata, TimeoutConfig, ToolSchemaSanitizer, ToolUpdateKind,
 };
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::{
     ToolChoice, ToolDefinition, ToolEntry, ToolResultContentPart, ToolResultValue,
 };
@@ -155,7 +155,7 @@ impl LanguageProtocol for GoogleInteractionsProtocol {
         ]
     }
 
-    fn tool_update_placeable(&self, request: &Request, _index: usize) -> bool {
+    fn tool_update_placeable(&self, request: &TextRequest, _index: usize) -> bool {
         request.model.capabilities().system_updates == Some(true)
     }
 
@@ -165,11 +165,11 @@ impl LanguageProtocol for GoogleInteractionsProtocol {
             .all(|def| def.native.is_none())
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         encode_interactions_body(request)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         let http = HttpContext {
             url: request.model.base_url().unwrap_or_default().to_owned(),
             status: response.status,
@@ -268,7 +268,7 @@ impl LanguageProtocol for GoogleInteractionsProtocol {
 
     fn execute_stream<'a>(
         &'a self,
-        request: &'a Request,
+        request: &'a TextRequest,
         compiled: CompiledRequest,
         executor: &'a RequestExecutor,
         timeouts: TimeoutConfig,
@@ -287,7 +287,7 @@ impl LanguageProtocol for GoogleInteractionsProtocol {
 /// Execute a Google Interactions request with transparent multi-hop `requires_continuation` and
 /// network-drop checkpoint resume. Reused by Vertex Interactions.
 pub(crate) fn execute_interactions_stream(
-    request: Request,
+    request: TextRequest,
     compiled: CompiledRequest,
     executor: RequestExecutor,
     timeouts: TimeoutConfig,
@@ -354,7 +354,7 @@ pub(crate) fn execute_interactions_stream(
         }
 
         struct Driver {
-            request: Request,
+            request: TextRequest,
             compiled: CompiledRequest,
             executor: RequestExecutor,
             timeouts: TimeoutConfig,
@@ -867,7 +867,7 @@ fn lower_system_input(
     (tools, Some(Value::Object(step)))
 }
 
-fn lower_messages(request: &Request) -> Result<Vec<Value>> {
+fn lower_messages(request: &TextRequest) -> Result<Vec<Value>> {
     let mut steps: Vec<Value> = Vec::new();
     let key = request.model.metadata_key();
     let native_system = request.model.capabilities().system_updates == Some(true);
@@ -1019,7 +1019,7 @@ fn append_turn_content(steps: &mut Vec<Value>, start: usize, step_type: &str, co
     steps.push(json!({ "type": step_type, "content": [content] }));
 }
 
-pub(crate) fn encode_interactions_body(request: &Request) -> Result<Map<String, Value>> {
+pub(crate) fn encode_interactions_body(request: &TextRequest) -> Result<Map<String, Value>> {
     let definitions = flatten_tools(&request.tools);
     if definitions.iter().any(|t| t.native.is_some()) {
         return Err(AiError::invalid_request(
@@ -2091,7 +2091,7 @@ mod tests {
     use crate::Client;
     use crate::providers::google::Google;
     use crate::schema::events::StreamEvent;
-    use crate::schema::request::Request;
+    use crate::schema::request::TextRequest;
     use crate::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 
     struct StaticSseTransport(&'static str);
@@ -2124,7 +2124,7 @@ mod tests {
         let model = Google::from_env()
             .api_key("test")
             .interactions("gemini-2.5-flash");
-        let mut req = Request::prompt(model, "hi");
+        let mut req = TextRequest::prompt(model, "hi");
         req.include_raw = true;
 
         let mut stream = client.stream(req).await.expect("open stream");
@@ -2297,7 +2297,10 @@ mod tests {
         let model = Google::from_env()
             .api_key("test")
             .interactions("gemini-2.5-flash");
-        let mut stream = client.stream(Request::prompt(model, "hi")).await.unwrap();
+        let mut stream = client
+            .stream(TextRequest::prompt(model, "hi"))
+            .await
+            .unwrap();
         let err = stream.next().await.unwrap().unwrap_err();
         assert!(
             matches!(
@@ -2322,7 +2325,7 @@ mod tests {
         let model = Google::from_env()
             .api_key("test")
             .interactions("gemini-2.5-flash");
-        let req = Request::prompt(model, "hi")
+        let req = TextRequest::prompt(model, "hi")
             .native(super::GoogleInteractionsOptions::default().store(true));
         let mut stream = client.stream(req).await.unwrap();
         while let Some(item) = stream.next().await {
@@ -2363,7 +2366,10 @@ mod tests {
             .build()
             .unwrap();
         let model = provider.try_model("gemini-2.5-flash").unwrap();
-        let mut stream = client.stream(Request::prompt(model, "hi")).await.unwrap();
+        let mut stream = client
+            .stream(TextRequest::prompt(model, "hi"))
+            .await
+            .unwrap();
         while let Some(item) = stream.next().await {
             item.unwrap();
         }

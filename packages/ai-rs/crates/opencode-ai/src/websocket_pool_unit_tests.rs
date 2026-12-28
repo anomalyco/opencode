@@ -2122,7 +2122,7 @@ async fn direct_executor_enforces_idle_timeout_and_delivery_phase() {
     #[cfg(feature = "openai")]
     {
         let model = crate::providers::OpenAi::from_env().model("gpt-4o");
-        let mut req = crate::Request::prompt(model, "hi");
+        let mut req = crate::TextRequest::prompt(model, "hi");
         req.http.timeout = Some(crate::TimeoutConfig {
             total: None,
             headers: None,

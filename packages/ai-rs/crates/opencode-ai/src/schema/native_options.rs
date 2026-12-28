@@ -1235,10 +1235,10 @@ impl MiniMaxChatOptions {
 // Language NativeOptions enum (protocol-validated!)
 // =============================================================================
 
-/// Closed, protocol-validated per-provider options attached to a language [`crate::Request`].
+/// Closed, protocol-validated per-provider options attached to a language [`crate::TextRequest`].
 ///
 /// Construct directly from any provider options struct via `.native(...)`, for example:
-/// `Request::prompt(model, "Hi").native(AnthropicOptions::new().thinking(...))`.
+/// `TextRequest::prompt(model, "Hi").native(AnthropicOptions::new().thinking(...))`.
 /// Passing options for the wrong provider/protocol fails with [`crate::AiErrorReason::InvalidRequest`].
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]

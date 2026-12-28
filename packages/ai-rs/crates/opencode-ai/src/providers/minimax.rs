@@ -13,7 +13,7 @@ use crate::protocols::{anthropic_messages, open_responses, openai_chat};
 use crate::provider::{AuthSource, Provider};
 use crate::schema::events::EventStream;
 use crate::schema::options::{Capabilities, Compatibility, ExplicitCacheCapability};
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::transport::ExecutedResponse;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://api.minimax.io/v1";
@@ -59,7 +59,7 @@ impl LanguageProtocol for MiniMaxChatProtocol {
         "/chat/completions"
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         let opts = ParsedMiniMaxChatOptions::parse(&request.native_raw)?;
         let mut body = openai_chat::encode_request(request)?;
         if let Some(ty) = opts.thinking_type {
@@ -74,7 +74,7 @@ impl LanguageProtocol for MiniMaxChatProtocol {
         Ok(body)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         openai_chat::decode_stream(request, response)
     }
 }

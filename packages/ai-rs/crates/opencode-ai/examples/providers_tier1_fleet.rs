@@ -123,7 +123,7 @@ mod tests {
     use std::sync::Arc;
 
     use opencode_ai::providers::{cohere, openrouter};
-    use opencode_ai::{Client, ModelDefinition, Request};
+    use opencode_ai::{Client, ModelDefinition, TextRequest};
     use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 
     #[tokio::test]
@@ -142,7 +142,7 @@ mod tests {
             .unwrap();
         let ok = client
             .text(
-                Request::prompt(
+                TextRequest::prompt(
                     cohere::Cohere::from_env()
                         .api_key("fixture")
                         .model("command-a-03-2025"),
@@ -166,7 +166,7 @@ mod tests {
             .unwrap();
         let resp_ok = resp_client
             .text(
-                Request::prompt(
+                TextRequest::prompt(
                     openrouter::OpenRouter::from_env()
                         .api_key("fixture")
                         .model_with("openai/gpt-5.4-mini", ModelDefinition::api("responses"))

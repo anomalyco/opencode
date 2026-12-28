@@ -34,7 +34,7 @@ use crate::schema::options::{
     CachePolicy, HttpOptions, RequestEncoding, ToolSchemaSanitizer, deep_merge_json,
     format_cache_ttl,
 };
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::{ToolChoice, ToolEntry, ToolResultContentPart, ToolResultValue};
 use crate::transport::TimedBodyStream;
 use crate::transport::sse::{SseOptions, SseStream};
@@ -223,15 +223,15 @@ impl Client {
         MediaClient { client: self }
     }
 
-    /// Compile a language [`Request`] into its exact wire [`HttpRequest`] and JSON body without sending it.
-    pub fn compile_request(&self, request: &Request) -> Result<CompiledRequest> {
+    /// Compile a language [`TextRequest`] into its exact wire [`HttpRequest`] and JSON body without sending it.
+    pub fn compile_request(&self, request: &TextRequest) -> Result<CompiledRequest> {
         compile_request_standalone(request)
     }
 
     /// Execute one raw model call without wrapping `finish.message` (used internally by `stream` and `agent_loop`).
     pub(crate) async fn raw_stream_with(
         &self,
-        request: &Request,
+        request: &TextRequest,
         options: RunOptions,
     ) -> Result<EventStream> {
         self.ensure_not_disposed()?;
@@ -402,7 +402,7 @@ impl Client {
     ///
     /// Await directly (`client.stream(req).await?`) or chain `.middleware(...)` /
     /// `.websocket(...)` before awaiting.
-    pub fn stream(&self, request: Request) -> StreamCall<'_> {
+    pub fn stream(&self, request: TextRequest) -> StreamCall<'_> {
         StreamCall {
             client: self,
             request,
@@ -412,7 +412,7 @@ impl Client {
 
     pub(crate) async fn run_stream(
         &self,
-        request: Request,
+        request: TextRequest,
         options: RunOptions,
     ) -> Result<EventStream> {
         let raw = self.raw_stream_with(&request, options).await?;
@@ -423,7 +423,7 @@ impl Client {
     ///
     /// Await directly (`client.generate(req).await?`) or chain `.middleware(...)` /
     /// `.websocket(...)` before awaiting.
-    pub fn generate(&self, request: Request) -> GenerateCall<'_> {
+    pub fn generate(&self, request: TextRequest) -> GenerateCall<'_> {
         GenerateCall {
             client: self,
             request,
@@ -433,7 +433,7 @@ impl Client {
 
     pub(crate) async fn run_generate(
         &self,
-        request: Request,
+        request: TextRequest,
         options: RunOptions,
     ) -> Result<TextResponse> {
         self.ensure_not_disposed()?;
@@ -464,7 +464,7 @@ impl Client {
     ///
     /// Fails with [`AiErrorReason::Incomplete`] (with [`AiError::partial`] populated) if the model
     /// finishes with any reason other than [`crate::FinishReason::Stop`].
-    pub fn text(&self, request: Request) -> TextCall<'_> {
+    pub fn text(&self, request: TextRequest) -> TextCall<'_> {
         TextCall {
             client: self,
             request,
@@ -472,7 +472,11 @@ impl Client {
         }
     }
 
-    pub(crate) async fn run_text(&self, request: Request, options: RunOptions) -> Result<String> {
+    pub(crate) async fn run_text(
+        &self,
+        request: TextRequest,
+        options: RunOptions,
+    ) -> Result<String> {
         validate_plain_text_request(&request)?;
         let response = self.run_generate(request, options).await?;
         if let Some(err) = incomplete_answer_error(&response) {
@@ -487,7 +491,7 @@ impl Client {
     ///
     /// Await directly for the [`EventStream`], or call [`.collect().await`](LoopCall::collect) to
     /// fold all steps into a [`Collected`] result in one `.await`.
-    pub fn agent_loop(&self, request: Request) -> LoopCall<'_> {
+    pub fn agent_loop(&self, request: TextRequest) -> LoopCall<'_> {
         LoopCall {
             client: self,
             request,
@@ -497,7 +501,7 @@ impl Client {
 
     pub(crate) async fn run_agent_loop(
         &self,
-        request: Request,
+        request: TextRequest,
         options: LoopOptions,
     ) -> Result<EventStream> {
         self.ensure_not_disposed()?;
@@ -506,13 +510,13 @@ impl Client {
     }
 
     /// Whether `request`'s model API supports compaction through `mechanism`.
-    pub fn can_compact(&self, request: &Request, mechanism: CompactionMechanism) -> bool {
+    pub fn can_compact(&self, request: &TextRequest, mechanism: CompactionMechanism) -> bool {
         request.model.can_compact(mechanism)
     }
 
     /// Run explicit endpoint compaction (e.g. `POST /responses/compact`), returning a replacement
     /// message window.
-    pub fn compact(&self, request: Request) -> CompactCall<'_> {
+    pub fn compact(&self, request: TextRequest) -> CompactCall<'_> {
         CompactCall {
             client: self,
             request,
@@ -522,7 +526,7 @@ impl Client {
 
     pub(crate) async fn run_compact(
         &self,
-        request: Request,
+        request: TextRequest,
         options: RunOptions,
     ) -> Result<CompactionResponse> {
         self.ensure_not_disposed()?;
@@ -559,7 +563,7 @@ impl Client {
     }
 
     /// Run trigger compaction (`compaction_trigger`), returning one encrypted checkpoint.
-    pub fn compact_checkpoint(&self, request: Request) -> CompactCheckpointCall<'_> {
+    pub fn compact_checkpoint(&self, request: TextRequest) -> CompactCheckpointCall<'_> {
         CompactCheckpointCall {
             client: self,
             request,
@@ -569,7 +573,7 @@ impl Client {
 
     pub(crate) async fn run_compact_checkpoint(
         &self,
-        request: Request,
+        request: TextRequest,
         options: RunOptions,
     ) -> Result<CompactionCheckpointResponse> {
         self.ensure_not_disposed()?;
@@ -814,7 +818,7 @@ macro_rules! define_request_call {
 
 define_request_call! {
     /// Fluent [`IntoFuture`] call builder returned by [`Client::stream`] and `ai::stream`.
-    pub struct StreamCall<'a>(Request) -> EventStream {
+    pub struct StreamCall<'a>(TextRequest) -> EventStream {
         run = run_stream;
         websocket = true;
     }
@@ -822,7 +826,7 @@ define_request_call! {
 
 define_request_call! {
     /// Fluent [`IntoFuture`] call builder returned by [`Client::generate`] and `ai::generate`.
-    pub struct GenerateCall<'a>(Request) -> TextResponse {
+    pub struct GenerateCall<'a>(TextRequest) -> TextResponse {
         run = run_generate;
         websocket = true;
     }
@@ -830,7 +834,7 @@ define_request_call! {
 
 define_request_call! {
     /// Fluent [`IntoFuture`] call builder returned by [`Client::text`] and `ai::text`.
-    pub struct TextCall<'a>(Request) -> String {
+    pub struct TextCall<'a>(TextRequest) -> String {
         run = run_text;
         websocket = true;
     }
@@ -838,7 +842,7 @@ define_request_call! {
 
 define_request_call! {
     /// Fluent [`IntoFuture`] call builder returned by [`Client::compact`] and `ai::compact`.
-    pub struct CompactCall<'a>(Request) -> CompactionResponse {
+    pub struct CompactCall<'a>(TextRequest) -> CompactionResponse {
         run = run_compact;
         websocket = false;
     }
@@ -847,7 +851,7 @@ define_request_call! {
 define_request_call! {
     /// Fluent [`IntoFuture`] call builder returned by [`Client::compact_checkpoint`] and
     /// `ai::compact_checkpoint`.
-    pub struct CompactCheckpointCall<'a>(Request) -> CompactionCheckpointResponse {
+    pub struct CompactCheckpointCall<'a>(TextRequest) -> CompactionCheckpointResponse {
         run = run_compact_checkpoint;
         websocket = true;
     }
@@ -932,7 +936,7 @@ impl<'a> MediaClient<'a> {
 #[must_use = "call builders do nothing unless you `.await` them or call `.collect().await`"]
 pub struct LoopCall<'a> {
     client: &'a Client,
-    request: Request,
+    request: TextRequest,
     options: LoopOptions,
 }
 
@@ -1006,7 +1010,7 @@ impl<'a> std::future::IntoFuture for LoopCall<'a> {
         Box::pin(self.client.run_agent_loop(self.request, self.options))
     }
 }
-pub(crate) fn compile_request_standalone(request: &Request) -> Result<CompiledRequest> {
+pub(crate) fn compile_request_standalone(request: &TextRequest) -> Result<CompiledRequest> {
     let protocol = match &request.model.api().implementation {
         ApiImpl::Language(protocol) => protocol.as_ref(),
         ApiImpl::CustomLanguage(_) => {
@@ -1036,7 +1040,7 @@ pub(crate) fn compile_request_standalone(request: &Request) -> Result<CompiledRe
     Ok(compiled)
 }
 
-fn unsupported_compaction(request: &Request, mechanism: CompactionMechanism) -> AiError {
+fn unsupported_compaction(request: &TextRequest, mechanism: CompactionMechanism) -> AiError {
     let (op, label) = match mechanism {
         CompactionMechanism::Endpoint => ("compact", "explicit"),
         CompactionMechanism::Trigger => ("compact.trigger", "trigger"),
@@ -1170,7 +1174,7 @@ impl ClientBuilder {
 
 /// Resolve and apply async auth headers onto `http_request`, letting explicit `http.headers` win.
 pub(crate) async fn apply_request_auth(
-    request: &Request,
+    request: &TextRequest,
     merged_http: &HttpOptions,
     http_request: &mut HttpRequest,
 ) -> Result<()> {
@@ -1191,7 +1195,7 @@ pub(crate) async fn apply_request_auth(
     Ok(())
 }
 
-fn validate_request(request: &Request) -> Result<()> {
+fn validate_request(request: &TextRequest) -> Result<()> {
     for msg in &request.messages {
         match msg {
             Message::User(u) => {
@@ -1261,7 +1265,7 @@ fn check_tool_result_uris(result: &ToolResultValue) -> Result<()> {
     }
     Ok(())
 }
-fn is_forceable_name(request: &Request, target: &str) -> bool {
+fn is_forceable_name(request: &TextRequest, target: &str) -> bool {
     fn matches_joined(path: &[&str], leaf: &str, sep: u8, target: &str) -> bool {
         let mut rest = target.as_bytes();
         for seg in path {
@@ -1318,7 +1322,7 @@ fn is_forceable_name(request: &Request, target: &str) -> bool {
     present
 }
 
-fn prepare_request(request: &Request, protocol: Option<&dyn LanguageProtocol>) -> Request {
+fn prepare_request(request: &TextRequest, protocol: Option<&dyn LanguageProtocol>) -> TextRequest {
     let mut resolved = apply_async_tools(
         request,
         protocol.is_some_and(LanguageProtocol::supports_async_tools),
@@ -1387,11 +1391,11 @@ enum BodyEncoding {
 }
 
 fn compile_language_request(
-    request: &Request,
+    request: &TextRequest,
     protocol: &dyn LanguageProtocol,
     auth_mode: AuthResolution,
     encoding_mode: BodyEncoding,
-) -> Result<(Request, CompiledRequest, Option<RequestEncoding>)> {
+) -> Result<(TextRequest, CompiledRequest, Option<RequestEncoding>)> {
     let base_url = request.model.require_base_url()?;
 
     validate_request(request)?;
@@ -1491,7 +1495,7 @@ enum TerminalGuardPhase {
     Done,
 }
 
-fn validate_plain_text_request(request: &Request) -> Result<()> {
+fn validate_plain_text_request(request: &TextRequest) -> Result<()> {
     let detail = if !request.tools.is_empty() {
         Some("takes plain input without `tools`")
     } else if request.tool_choice.is_some() {
@@ -1565,7 +1569,7 @@ struct PricingContext {
 
 impl PricingContext {
     fn from_request(
-        request: &Request,
+        request: &TextRequest,
         body: Option<&serde_json::Map<String, serde_json::Value>>,
     ) -> Option<Self> {
         request.model.cost()?;
@@ -1669,7 +1673,7 @@ mod tests {
             }),
         ]);
         let err = client
-            .generate(Request::prompt(bad_model, "hello"))
+            .generate(TextRequest::prompt(bad_model, "hello"))
             .await
             .expect_err("expected post-finish event to fail");
         assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
@@ -1690,7 +1694,7 @@ mod tests {
             }),
         ]);
         let resp = client
-            .generate(Request::prompt(raw_model, "hello"))
+            .generate(TextRequest::prompt(raw_model, "hello"))
             .await
             .expect("trailing raw event should succeed");
         assert_eq!(resp.message.text(), "hi");
@@ -1717,13 +1721,13 @@ mod tests {
             }
             fn encode_request(
                 &self,
-                _: &Request,
+                _: &TextRequest,
             ) -> Result<serde_json::Map<String, serde_json::Value>> {
                 Ok(serde_json::Map::new())
             }
             fn decode_stream(
                 &self,
-                _: &Request,
+                _: &TextRequest,
                 _: crate::transport::ExecutedResponse,
             ) -> EventStream {
                 unreachable!()
@@ -1763,7 +1767,7 @@ mod tests {
             ToolNamespace::new("a", [tool("x", "x1"), tool("y", "y1"), tool("x", "x2")])
                 .description("ns-v2"),
         );
-        let mut req = Request::messages(
+        let mut req = TextRequest::messages(
             model,
             vec![
                 Message::user("hi"),
@@ -1878,7 +1882,7 @@ mod tests {
 
         for (name, proto, payload) in cases {
             let model = custom_model(Vec::new());
-            let mut req = Request::prompt(model, "hi");
+            let mut req = TextRequest::prompt(model, "hi");
             req.include_raw = true;
             let mut stream = proto.decode_stream(&req, make_resp(payload));
             let first = stream.next().await;
@@ -1925,11 +1929,11 @@ mod tests {
             .model("gpt-5.4");
 
         let _ = client
-            .stream(Request::prompt(model.clone(), "hi"))
+            .stream(TextRequest::prompt(model.clone(), "hi"))
             .websocket(WebSocketOptions::session("s1"))
             .await;
 
-        let mut explicit = Request::prompt(model.clone(), "hi");
+        let mut explicit = TextRequest::prompt(model.clone(), "hi");
         explicit
             .http
             .headers
@@ -1940,7 +1944,7 @@ mod tests {
             .await;
 
         let _ = client
-            .compact_checkpoint(Request::prompt(model, "hi"))
+            .compact_checkpoint(TextRequest::prompt(model, "hi"))
             .websocket(WebSocketOptions::session("s3"))
             .await;
         let _ = client
@@ -2008,10 +2012,17 @@ mod tests {
             fn compaction(&self) -> Option<Arc<dyn CompactionProtocol>> {
                 OpenAiResponsesProtocol.compaction()
             }
-            fn encode_request(&self, request: &Request) -> Result<serde_json::Map<String, Value>> {
+            fn encode_request(
+                &self,
+                request: &TextRequest,
+            ) -> Result<serde_json::Map<String, Value>> {
                 OpenAiResponsesProtocol.encode_request(request)
             }
-            fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+            fn decode_stream(
+                &self,
+                request: &TextRequest,
+                response: ExecutedResponse,
+            ) -> EventStream {
                 OpenAiResponsesProtocol.decode_stream(request, response)
             }
         }
@@ -2071,21 +2082,21 @@ mod tests {
 
         let enabled_model = make_model(true);
         let _ = client
-            .stream(Request::prompt(enabled_model.clone(), "hi"))
+            .stream(TextRequest::prompt(enabled_model.clone(), "hi"))
             .websocket(WebSocketOptions::session("s1"))
             .await;
         let _ = client
-            .compact_checkpoint(Request::prompt(enabled_model, "hi"))
+            .compact_checkpoint(TextRequest::prompt(enabled_model, "hi"))
             .websocket(WebSocketOptions::session("s2"))
             .await;
 
         let disabled_model = make_model(false);
         let _ = client
-            .stream(Request::prompt(disabled_model.clone(), "hi"))
+            .stream(TextRequest::prompt(disabled_model.clone(), "hi"))
             .websocket(WebSocketOptions::session("s3"))
             .await;
         let _ = client
-            .compact_checkpoint(Request::prompt(disabled_model, "hi"))
+            .compact_checkpoint(TextRequest::prompt(disabled_model, "hi"))
             .websocket(WebSocketOptions::session("s4"))
             .await;
 
@@ -2199,7 +2210,7 @@ mod tests {
         let provider = crate::providers::openai::OpenAi::from_env()
             .api_key("test")
             .base_url("https://example.test/v1");
-        let mut req = Request::prompt(provider.model("gpt-5.4"), "hello websocket");
+        let mut req = TextRequest::prompt(provider.model("gpt-5.4"), "hello websocket");
         req.http = HttpOptions::default().encoding(RequestEncoding::Gzip);
 
         // Deferred compilation leaves the HTTP body uncompressed for non-custom auth.
@@ -2248,7 +2259,7 @@ mod tests {
             .await
             .unwrap();
 
-        let mut chat_req = Request::prompt(provider.chat("gpt-4.1-mini"), "hello chat");
+        let mut chat_req = TextRequest::prompt(provider.chat("gpt-4.1-mini"), "hello chat");
         chat_req.http = HttpOptions::default().encoding(RequestEncoding::Gzip);
         let _ = client
             .stream(chat_req)
@@ -2278,7 +2289,7 @@ mod tests {
                     Some((r.headers.get("content-encoding").cloned(), r.body.clone()));
                 Ok(())
             }));
-        let mut signed_req = Request::prompt(signed_provider.model("gpt-5.4"), "hello signed");
+        let mut signed_req = TextRequest::prompt(signed_provider.model("gpt-5.4"), "hello signed");
         signed_req.http = HttpOptions::default().encoding(RequestEncoding::Gzip);
         let _ = client
             .stream(signed_req)
@@ -2301,7 +2312,7 @@ mod tests {
         #[cfg(not(feature = "zstd"))]
         {
             let connects_before = ws.0.load(Ordering::SeqCst);
-            let mut zstd_req = Request::prompt(provider.model("gpt-5.4"), "hello zstd");
+            let mut zstd_req = TextRequest::prompt(provider.model("gpt-5.4"), "hello zstd");
             zstd_req.http = HttpOptions::default().encoding(RequestEncoding::Zstd);
             let err = client
                 .stream(zstd_req)
@@ -2379,7 +2390,7 @@ mod tests {
             ],
             Some(sample_model_cost()),
         );
-        let req = Request::prompt(model, "hi").cache(CachePolicy::Custom(CachePolicyObject {
+        let req = TextRequest::prompt(model, "hi").cache(CachePolicy::Custom(CachePolicyObject {
             ttl: Some(Duration::from_secs(3600)),
             ..CachePolicyObject::default()
         }));
@@ -2422,7 +2433,7 @@ mod tests {
             Some(sample_model_cost()),
         );
         let zero_resp = client
-            .generate(Request::prompt(zero_model, "hi"))
+            .generate(TextRequest::prompt(zero_model, "hi"))
             .await
             .unwrap();
         assert_eq!(
@@ -2446,7 +2457,7 @@ mod tests {
             None,
         );
         let unpriced_resp = client
-            .generate(Request::prompt(unpriced_model, "hi"))
+            .generate(TextRequest::prompt(unpriced_model, "hi"))
             .await
             .unwrap();
         assert_eq!(unpriced_resp.usage.unwrap().cost, None);
@@ -2471,7 +2482,7 @@ mod tests {
             }
             fn encode_request(
                 &self,
-                _: &Request,
+                _: &TextRequest,
             ) -> Result<serde_json::Map<String, serde_json::Value>> {
                 let mut body = serde_json::Map::new();
                 body.insert("service_tier".into(), "priority".into());
@@ -2479,7 +2490,7 @@ mod tests {
             }
             fn decode_stream(
                 &self,
-                _: &Request,
+                _: &TextRequest,
                 _: crate::transport::ExecutedResponse,
             ) -> EventStream {
                 EventStream::new(futures_util::stream::iter([Ok(StreamEvent::Finish(
@@ -2529,7 +2540,10 @@ mod tests {
             .transport(Arc::new(OkTransport))
             .build()
             .unwrap();
-        let resp = client.generate(Request::prompt(model, "hi")).await.unwrap();
+        let resp = client
+            .generate(TextRequest::prompt(model, "hi"))
+            .await
+            .unwrap();
         let cost = resp.usage.unwrap().cost.unwrap();
         assert_eq!(cost.source, UsageCostSource::Estimate);
         assert!((cost.usd - 6.0).abs() < 1e-9, "got {}", cost.usd);
@@ -2550,13 +2564,13 @@ mod tests {
             }
             fn encode_request(
                 &self,
-                _request: &Request,
+                _request: &TextRequest,
             ) -> Result<serde_json::Map<String, serde_json::Value>> {
                 Ok(serde_json::Map::new())
             }
             fn decode_stream(
                 &self,
-                _request: &Request,
+                _request: &TextRequest,
                 _response: crate::transport::ExecutedResponse,
             ) -> EventStream {
                 unreachable!()
@@ -2601,7 +2615,7 @@ mod tests {
         assert_eq!(model.default_top_p(), Some(0.95));
 
         let from_defaults =
-            prepare_request(&Request::prompt(model.clone(), "hi"), Some(&NoopProto));
+            prepare_request(&TextRequest::prompt(model.clone(), "hi"), Some(&NoopProto));
         assert_eq!(from_defaults.max_tokens, Some(200));
         assert_eq!(from_defaults.temperature, Some(0.5));
         assert_eq!(from_defaults.top_p, Some(0.95));
@@ -2620,7 +2634,7 @@ mod tests {
             .unwrap();
         assert_eq!(model_top_p.default_top_p(), Some(0.7));
 
-        let req = Request::prompt(model_top_p, "hi")
+        let req = TextRequest::prompt(model_top_p, "hi")
             .max_tokens(300)
             .temperature(0.2)
             .top_p(0.6)
@@ -2659,7 +2673,7 @@ mod tests {
                     ),
             )
             .unwrap();
-        let stripped = prepare_request(&Request::prompt(restricted, "hi"), Some(&NoopProto));
+        let stripped = prepare_request(&TextRequest::prompt(restricted, "hi"), Some(&NoopProto));
         assert_eq!(stripped.temperature, None);
         assert_eq!(stripped.top_p, None);
         assert_eq!(stripped.top_k, None);
@@ -2691,7 +2705,7 @@ mod tests {
         use crate::schema::options::{Capabilities, GenerationOptions};
         use crate::schema::tools::ToolDefinition;
 
-        let seen: Arc<Mutex<Option<Request>>> = Arc::new(Mutex::new(None));
+        let seen: Arc<Mutex<Option<TextRequest>>> = Arc::new(Mutex::new(None));
         let seen_clone = seen.clone();
         let api = Api::custom_language("capture", move |req| {
             *seen_clone.lock().unwrap() = Some(req);
@@ -2739,7 +2753,7 @@ mod tests {
         req_http.headers.insert("x-shared".into(), "req".into());
         req_http.query.insert("r".into(), "2".into());
 
-        let req = Request::prompt(model, "hi")
+        let req = TextRequest::prompt(model, "hi")
             .tools([
                 ToolDefinition::new("plain", "empty root", serde_json::json!({})),
                 ToolDefinition::new("rich", "unsanitized", raw_enum_schema.clone()),
@@ -2792,7 +2806,7 @@ mod tests {
         })]);
         let mut raw = client
             .raw_stream_with(
-                &Request::prompt(unfinished.clone(), "hello"),
+                &TextRequest::prompt(unfinished.clone(), "hello"),
                 RunOptions::default(),
             )
             .await
@@ -2817,7 +2831,7 @@ mod tests {
 
         // `client.stream` also surfaces `IncompleteStream`.
         let mut stream = client
-            .stream(Request::prompt(unfinished, "hello"))
+            .stream(TextRequest::prompt(unfinished, "hello"))
             .await
             .unwrap();
         assert!(matches!(
@@ -2852,7 +2866,7 @@ mod tests {
             }),
         ]);
         let err = client
-            .agent_loop(Request::prompt(trailing, "hello"))
+            .agent_loop(TextRequest::prompt(trailing, "hello"))
             .collect()
             .await
             .expect_err("expected post-finish event to fail in agent_loop");
@@ -2872,7 +2886,7 @@ mod tests {
         ]);
         let mut raw = client
             .raw_stream_with(
-                &Request::prompt(trailing_raw, "hello"),
+                &TextRequest::prompt(trailing_raw, "hello"),
                 RunOptions::default(),
             )
             .await
@@ -2910,12 +2924,12 @@ mod tests {
             fn path(&self) -> &'static str {
                 "/messages"
             }
-            fn encode_request(&self, _request: &Request) -> Result<Map<String, Value>> {
+            fn encode_request(&self, _request: &TextRequest) -> Result<Map<String, Value>> {
                 Ok(Map::new())
             }
             fn decode_stream(
                 &self,
-                _request: &Request,
+                _request: &TextRequest,
                 _response: ExecutedResponse,
             ) -> EventStream {
                 let items: Vec<Result<StreamEvent>> = match self.0 {
@@ -3000,7 +3014,7 @@ mod tests {
         // Truncated raw stream fails with IncompleteStream and carries HttpContext.
         let mut raw = client
             .raw_stream_with(
-                &Request::prompt(make_model(Mode::Truncated), "hi"),
+                &TextRequest::prompt(make_model(Mode::Truncated), "hi"),
                 RunOptions::default(),
             )
             .await
@@ -3028,14 +3042,14 @@ mod tests {
 
         // Trailing non-Raw event fails with InvalidOutput in generate and agent_loop.
         let err = client
-            .generate(Request::prompt(make_model(Mode::TrailingNonRaw), "hi"))
+            .generate(TextRequest::prompt(make_model(Mode::TrailingNonRaw), "hi"))
             .await
             .expect_err("expected InvalidOutput in generate");
         assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
         assert_eq!(err.status(), Some(200));
 
         let err = client
-            .agent_loop(Request::prompt(make_model(Mode::TrailingNonRaw), "hi"))
+            .agent_loop(TextRequest::prompt(make_model(Mode::TrailingNonRaw), "hi"))
             .collect()
             .await
             .expect_err("expected InvalidOutput in agent_loop");
@@ -3043,13 +3057,13 @@ mod tests {
 
         // Trailing Raw event remains allowed.
         client
-            .generate(Request::prompt(make_model(Mode::TrailingRaw), "hi"))
+            .generate(TextRequest::prompt(make_model(Mode::TrailingRaw), "hi"))
             .await
             .expect("trailing raw event should succeed");
 
         // Mid-stream error without HttpContext gets response HttpContext attached.
         let err = client
-            .generate(Request::prompt(
+            .generate(TextRequest::prompt(
                 make_model(Mode::MidStreamErrorNoHttp),
                 "hi",
             ))
@@ -3059,7 +3073,7 @@ mod tests {
 
         // Mid-stream error that already carries HttpContext keeps its own.
         let err = client
-            .generate(Request::prompt(
+            .generate(TextRequest::prompt(
                 make_model(Mode::MidStreamErrorWithHttp),
                 "hi",
             ))
@@ -3092,19 +3106,19 @@ mod tests {
         let def = ToolDefinition::new("ping", "ping", serde_json::json!({"type": "object"}));
 
         let err = client
-            .text(Request::prompt(model.clone(), "hi").tool(def.clone()))
+            .text(TextRequest::prompt(model.clone(), "hi").tool(def.clone()))
             .await
             .expect_err("tools must be rejected");
         assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
 
         let err = client
-            .text(Request::prompt(model.clone(), "hi").tool_choice(ToolChoice::auto()))
+            .text(TextRequest::prompt(model.clone(), "hi").tool_choice(ToolChoice::auto()))
             .await
             .expect_err("tool_choice must be rejected");
         assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
 
         let err = client
-            .text(Request::messages(
+            .text(TextRequest::messages(
                 model.clone(),
                 vec![
                     Message::tools(ToolChanges::new().add([def])),
@@ -3119,7 +3133,7 @@ mod tests {
 
         // Remove-only Message::tools does not declare new tools and is allowed.
         let out = client
-            .text(Request::messages(
+            .text(TextRequest::messages(
                 model,
                 vec![
                     Message::tools(ToolChanges::new().remove(["ping"])),
@@ -3160,7 +3174,7 @@ mod tests {
         apis.push(("open-responses", crate::protocols::open_responses::api()));
 
         let make_req = |model: crate::provider::Model| {
-            Request::messages(
+            TextRequest::messages(
                 model,
                 vec![
                     Message::user("Look up a customer"),
@@ -3252,7 +3266,7 @@ mod tests {
             .unwrap();
         let choose = |name: &str| {
             compile_request_standalone(
-                &Request::prompt(model.clone(), "Hi")
+                &TextRequest::prompt(model.clone(), "Hi")
                     .tools([
                         ToolEntry::from(ToolDefinition::new(
                             "foo_bar",
@@ -3319,7 +3333,7 @@ mod tests {
             .unwrap();
         let def = |name: &str| ToolDefinition::new(name, name, serde_json::json!({}));
         let compiled = compile_request_standalone(
-            &Request::messages(
+            &TextRequest::messages(
                 model,
                 vec![
                     Message::user("Hi"),
@@ -3353,7 +3367,7 @@ mod tests {
         use crate::schema::messages::{AssistantMessage, ToolCallPart, ToolResultPart};
         use crate::schema::tools::{ToolDefinition, ToolNamespace};
 
-        let seen: Arc<Mutex<Option<Request>>> = Arc::new(Mutex::new(None));
+        let seen: Arc<Mutex<Option<TextRequest>>> = Arc::new(Mutex::new(None));
         let seen_clone = seen.clone();
         let model = Provider::builder("custom")
             .api(Api::custom_language("capture", move |req| {
@@ -3367,7 +3381,7 @@ mod tests {
             .try_model("m")
             .unwrap();
 
-        let req = Request::messages(
+        let req = TextRequest::messages(
             model,
             vec![
                 Message::user("hi"),

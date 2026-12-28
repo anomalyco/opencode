@@ -15,7 +15,7 @@ use opencode_ai::providers::alibaba::{
 use opencode_ai::transport::BoxFuture;
 use opencode_ai::{
     AiErrorReason, AuthSource, Client, FinishReason, HttpOptions, HttpRequest, HttpResponse,
-    MediaAsset, MediaPart, Message, ModelDefinition, ReasoningPart, Request, StreamEvent,
+    MediaAsset, MediaPart, Message, ModelDefinition, ReasoningPart, StreamEvent, TextRequest,
     TextResponse, ToolChoice, ToolDefinition, ToolResultPart, ToolResultValue, Transport,
     TransportError, UserContentPart,
 };
@@ -110,7 +110,7 @@ fn restroom_png() -> Vec<u8> {
     std::fs::read(&path).expect("restroom.png fixture exists")
 }
 
-async fn collect_events(client: &Client, req: Request) -> (TextResponse, Vec<StreamEvent>) {
+async fn collect_events(client: &Client, req: TextRequest) -> (TextResponse, Vec<StreamEvent>) {
     let stream = client.stream(req).await.expect("stream opens");
     opencode_ai_replay::collect_stream_events(stream)
         .await
@@ -157,7 +157,7 @@ fn alibaba_owns_regional_shared_and_workspace_endpoints() {
                 .model_with("qwen-plus-us", ModelDefinition::api(api))
                 .unwrap();
             let compiled = client
-                .compile_request(&Request::prompt(model.clone(), "Hello"))
+                .compile_request(&TextRequest::prompt(model.clone(), "Hello"))
                 .unwrap();
             assert_eq!(
                 model.base_url(),
@@ -199,7 +199,7 @@ fn alibaba_owns_regional_shared_and_workspace_endpoints() {
                 .model_with("qwen3.8-max", ModelDefinition::api(api))
                 .unwrap();
             client
-                .compile_request(&Request::prompt(model.clone(), "Hello"))
+                .compile_request(&TextRequest::prompt(model.clone(), "Hello"))
                 .unwrap();
             assert_eq!(
                 model.base_url(),
@@ -264,7 +264,7 @@ fn alibaba_resolves_explicit_auth_and_api_keys() {
             .model_with("qwen3.8-max", ModelDefinition::api(api))
             .unwrap();
         let compiled = client
-            .compile_request(&Request::prompt(explicit, "Hello"))
+            .compile_request(&TextRequest::prompt(explicit, "Hello"))
             .unwrap();
         assert_eq!(
             compiled
@@ -281,7 +281,7 @@ fn alibaba_resolves_explicit_auth_and_api_keys() {
             .model_with("qwen3.8-max", ModelDefinition::api(api))
             .unwrap();
         let compiled = client
-            .compile_request(&Request::prompt(custom_header, "Hello"))
+            .compile_request(&TextRequest::prompt(custom_header, "Hello"))
             .unwrap();
         assert_eq!(
             compiled
@@ -314,20 +314,20 @@ fn alibaba_keeps_native_reasoning_controls_and_future_efforts_on_selected_api() 
     ] {
         let chat = client
             .compile_request(
-                &Request::prompt(provider.chat("qwen3.8-max"), "Hello")
+                &TextRequest::prompt(provider.chat("qwen3.8-max"), "Hello")
                     .native(alibaba::AlibabaChatOptions::new().reasoning_effort(effort)),
             )
             .unwrap();
         let messages = client
             .compile_request(
-                &Request::prompt(provider.messages("qwen3.8-max"), "Hello").native(
+                &TextRequest::prompt(provider.messages("qwen3.8-max"), "Hello").native(
                     opencode_ai::providers::anthropic::AnthropicOptions::new().effort(effort),
                 ),
             )
             .unwrap();
         let responses = client
             .compile_request(
-                &Request::prompt(provider.responses("qwen3.8-max"), "Hello")
+                &TextRequest::prompt(provider.responses("qwen3.8-max"), "Hello")
                     .native(alibaba::AlibabaResponsesOptions::new().reasoning_effort(effort)),
             )
             .unwrap();
@@ -344,7 +344,7 @@ fn alibaba_keeps_native_reasoning_controls_and_future_efforts_on_selected_api() 
     for enable_thinking in [true, false] {
         let chat = client
             .compile_request(
-                &Request::prompt(provider.chat("qwen3.7-plus"), "Hello")
+                &TextRequest::prompt(provider.chat("qwen3.7-plus"), "Hello")
                     .tools([lookup_tool()])
                     .max_tokens(1234)
                     .top_k(20)
@@ -394,7 +394,7 @@ fn alibaba_keeps_native_reasoning_controls_and_future_efforts_on_selected_api() 
 
         let responses = client
             .compile_request(
-                &Request::prompt(provider.responses("qwen3.7-plus"), "Hello").native(
+                &TextRequest::prompt(provider.responses("qwen3.7-plus"), "Hello").native(
                     alibaba::AlibabaResponsesOptions::new()
                         .enable_thinking(enable_thinking)
                         .store(false)
@@ -421,7 +421,7 @@ fn alibaba_keeps_native_reasoning_controls_and_future_efforts_on_selected_api() 
     ] {
         let messages = client
             .compile_request(
-                &Request::prompt(provider.messages("qwen3.7-plus"), "Hello")
+                &TextRequest::prompt(provider.messages("qwen3.7-plus"), "Hello")
                     .native(AnthropicOptions::new().thinking(thinking_in)),
             )
             .unwrap();
@@ -438,7 +438,7 @@ fn alibaba_fits_explicit_thinking_budgets_to_half_output_limit() {
 
     let chat_with_limit = client
         .compile_request(
-            &Request::prompt(provider.chat("qwen3.7-plus"), "hi")
+            &TextRequest::prompt(provider.chat("qwen3.7-plus"), "hi")
                 .max_tokens(32_000)
                 .native(
                     alibaba::AlibabaChatOptions::new()
@@ -451,7 +451,7 @@ fn alibaba_fits_explicit_thinking_budgets_to_half_output_limit() {
 
     let chat_no_limit = client
         .compile_request(
-            &Request::prompt(provider.chat("qwen3.7-plus"), "hi").native(
+            &TextRequest::prompt(provider.chat("qwen3.7-plus"), "hi").native(
                 alibaba::AlibabaChatOptions::new()
                     .enable_thinking(true)
                     .thinking_budget(131_071),
@@ -462,7 +462,7 @@ fn alibaba_fits_explicit_thinking_budgets_to_half_output_limit() {
 
     let messages = client
         .compile_request(
-            &Request::prompt(provider.messages("qwen3.7-plus"), "hi")
+            &TextRequest::prompt(provider.messages("qwen3.7-plus"), "hi")
                 .max_tokens(32_000)
                 .native(
                     opencode_ai::providers::anthropic::AnthropicOptions::new().thinking(
@@ -486,7 +486,7 @@ fn alibaba_rejects_mismatched_native_options_before_execution() {
 
     let err_chat = client
         .compile_request(
-            &Request::prompt(provider.chat("qwen3.8-max"), "Hello")
+            &TextRequest::prompt(provider.chat("qwen3.8-max"), "Hello")
                 .native(alibaba::AlibabaResponsesOptions::new().enable_thinking(false)),
         )
         .unwrap_err();
@@ -497,7 +497,7 @@ fn alibaba_rejects_mismatched_native_options_before_execution() {
 
     let err_responses = client
         .compile_request(
-            &Request::prompt(provider.responses("qwen3.8-max"), "Hello")
+            &TextRequest::prompt(provider.responses("qwen3.8-max"), "Hello")
                 .native(alibaba::AlibabaChatOptions::new().preserve_thinking(false)),
         )
         .unwrap_err();
@@ -508,7 +508,7 @@ fn alibaba_rejects_mismatched_native_options_before_execution() {
 
     let err_messages = client
         .compile_request(
-            &Request::prompt(provider.messages("qwen3.8-max"), "Hello")
+            &TextRequest::prompt(provider.messages("qwen3.8-max"), "Hello")
                 .native(alibaba::AlibabaChatOptions::new().enable_thinking(true)),
         )
         .unwrap_err();
@@ -535,7 +535,7 @@ fn alibaba_preserves_unsigned_and_signed_messages_thinking_without_budget() {
 
     let compiled = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 model,
                 [
                     Message::user("Hello"),
@@ -593,7 +593,7 @@ async fn alibaba_serializes_messages_config_request_controls_and_http_overlay() 
     let model = provider.messages("qwen3.8-max");
     client
         .generate(
-            Request::prompt(model, "Hello")
+            TextRequest::prompt(model, "Hello")
                 .native(
                     opencode_ai::providers::anthropic::AnthropicOptions::new()
                         .thinking(
@@ -647,7 +647,7 @@ async fn alibaba_responses_lowers_hosted_tools_named_choice_and_replays_web_extr
         .unwrap()
         .api_key("fixture");
     let model = provider.responses("qwen3.8-max");
-    let req = Request::prompt(model.clone(), "Hello").tools([
+    let req = TextRequest::prompt(model.clone(), "Hello").tools([
         alibaba::web_search(),
         alibaba::web_extractor(),
         alibaba::code_interpreter(),
@@ -663,7 +663,7 @@ async fn alibaba_responses_lowers_hosted_tools_named_choice_and_replays_web_extr
 
     let named = client
         .compile_request(
-            &Request::prompt(model.clone(), "Hello")
+            &TextRequest::prompt(model.clone(), "Hello")
                 .tools([lookup_tool()])
                 .tool_choice(ToolChoice::tool("lookup")),
         )
@@ -688,7 +688,7 @@ async fn alibaba_responses_lowers_hosted_tools_named_choice_and_replays_web_extr
     );
 
     let replay = client
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             model,
             [
                 Message::user("Hello"),
@@ -786,7 +786,7 @@ async fn replays_all_alibaba_effort_cassettes() {
             let model = provider
                 .model_with("qwen3.8-max", ModelDefinition::api(api))
                 .unwrap();
-            let mut req = Request::prompt(
+            let mut req = TextRequest::prompt(
                 model,
                 "What is 173 multiplied by 219? Reply with only the final integer.",
             )
@@ -846,7 +846,7 @@ async fn replays_all_alibaba_tool_loop_and_follow_up_cassettes() {
         let prompt = "We have a budget of 38000 dollars for 219 trips costing 173 dollars each. Calculate whether that is affordable. If it is, use get_weather to look up the current weather in Paris. After receiving the result, report the weather in one short sentence.";
 
         let make_req = |messages: Vec<Message>| {
-            let mut r = Request::messages(model.clone(), messages)
+            let mut r = TextRequest::messages(model.clone(), messages)
                 .tools([paris_weather_tool()])
                 .max_tokens(4096);
             match api {
@@ -957,7 +957,7 @@ async fn replays_all_alibaba_thinking_toggle_image_and_named_tool_cassettes() {
             let model = provider
                 .model_with("qwen3.7-plus", ModelDefinition::api(api))
                 .unwrap();
-            let mut req = Request::prompt(
+            let mut req = TextRequest::prompt(
                 model,
                 "What is 173 multiplied by 219? Reply with only the final integer.",
             )
@@ -1004,7 +1004,7 @@ async fn replays_all_alibaba_thinking_toggle_image_and_named_tool_cassettes() {
             let model = provider
                 .model_with("qwen3.8-flash", ModelDefinition::api(api))
                 .unwrap();
-            let mut req = Request::prompt_parts(
+            let mut req = TextRequest::prompt_parts(
                 model,
                 [
                     UserContentPart::from(
@@ -1047,7 +1047,7 @@ async fn replays_all_alibaba_thinking_toggle_image_and_named_tool_cassettes() {
             let model = provider
                 .model_with("qwen3.8-max", ModelDefinition::api(api))
                 .unwrap();
-            let mut req = Request::prompt(model, "Find the current weather in Paris.")
+            let mut req = TextRequest::prompt(model, "Find the current weather in Paris.")
                 .tools([named_weather_tool()])
                 .tool_choice(ToolChoice::tool("get_weather"))
                 .max_tokens(4096);
@@ -1095,7 +1095,7 @@ async fn replays_alibaba_structured_output_stored_response_and_hosted_tools() {
     // Chat JSON object
     {
         let (client, transport) = client_for("alibaba-chat/qwen-3-8-max-returns-a-json-object");
-        let req = Request::prompt(
+        let req = TextRequest::prompt(
             provider.chat("qwen3.8-max"),
             "Return a JSON object with one key \"city\" set to the capital city of France.",
         )
@@ -1115,7 +1115,7 @@ async fn replays_alibaba_structured_output_stored_response_and_hosted_tools() {
     // Messages JSON schema
     {
         let (client, transport) = client_for("alibaba-messages/qwen-3-8-max-follows-a-json-schema");
-        let req = Request::prompt(
+        let req = TextRequest::prompt(
             provider.messages("qwen3.8-max"),
             "Return a JSON object with one key \"city\" set to the capital city of France.",
         )
@@ -1149,7 +1149,7 @@ async fn replays_alibaba_structured_output_stored_response_and_hosted_tools() {
         let model = provider.responses("qwen3.8-max");
         let (_, events) = collect_events(
             &client,
-            Request::prompt(
+            TextRequest::prompt(
                 model.clone(),
                 "Remember the password word apricot. Reply OK.",
             )
@@ -1177,7 +1177,7 @@ async fn replays_alibaba_structured_output_stored_response_and_hosted_tools() {
 
         let (second, _) = collect_events(
             &client,
-            Request::prompt(
+            TextRequest::prompt(
                 model,
                 "What word did I ask you to remember? Reply with only the word.",
             )
@@ -1209,7 +1209,7 @@ async fn replays_alibaba_structured_output_stored_response_and_hosted_tools() {
         let prompt = "Use web search to find Alibaba Cloud Model Studio's official documentation, then use web_extractor to read the page. Give a brief summary with the source URL.";
         let (res, events) = collect_events(
             &client,
-            Request::prompt(model.clone(), prompt)
+            TextRequest::prompt(model.clone(), prompt)
                 .tools([alibaba::web_search(), alibaba::web_extractor()])
                 .native(
                     alibaba::AlibabaResponsesOptions::new()
@@ -1239,7 +1239,7 @@ async fn replays_alibaba_structured_output_stored_response_and_hosted_tools() {
 
         let replay = client
             .compile_request(
-                &Request::messages(
+                &TextRequest::messages(
                     model,
                     [
                         Message::user(prompt),
@@ -1269,7 +1269,7 @@ async fn replays_alibaba_structured_output_stored_response_and_hosted_tools() {
         let model = provider.responses("qwen3.8-max");
         let (res, events) = collect_events(
             &client,
-            Request::prompt(
+            TextRequest::prompt(
                 model,
                 "Use the code interpreter to compute the SHA-256 hash of the UTF-8 string hello (no newline). Reply with only the hash.",
             )

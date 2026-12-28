@@ -26,7 +26,7 @@ use crate::schema::options::{
     CacheHint, CacheMessagesPolicy, CachePolicy, CachePolicyObject, CacheTarget,
     ExplicitCacheCapability, ToolUpdateKind,
 };
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::{ToolChanges, ToolEntry, ToolResultContentPart, ToolResultValue};
 
 const EMPTY_TOOL_OUTPUT: &str = "(no tool output)";
@@ -172,7 +172,7 @@ pub fn tools_update(message: &Message) -> Option<&ToolChanges> {
 }
 
 #[cfg(any(test, proto_anthropic_messages, feature = "openai-responses"))]
-pub fn adds_tools(request: &Request) -> bool {
+pub fn adds_tools(request: &TextRequest) -> bool {
     request
         .messages
         .iter()
@@ -227,7 +227,7 @@ pub fn withdrawn_tools(before: &[ToolEntry], after: &[ToolEntry]) -> Vec<String>
 /// Mirrors JS `new Map(tools.map(t => [`${t.type}:${t.name}`, t])).values()`: the last
 /// definition wins while keeping the first-seen position, and a tool and namespace may share
 /// a name. Avoids cloning or reallocating when no sibling duplicates exist.
-pub(crate) fn dedupe_request_tools(request: &mut Request) {
+pub(crate) fn dedupe_request_tools(request: &mut TextRequest) {
     dedupe_tools(&mut request.tools);
     for msg in &mut request.messages {
         if let Message::System(sys) = msg
@@ -280,7 +280,10 @@ pub(super) fn has_duplicate_sibling(tools: &[ToolEntry]) -> bool {
 
 /// Fold tool-update markers up to the last one this route cannot emit in place into top-level
 /// `request.tools`, keeping later markers trimmed to their effective changes.
-pub fn plan_tool_updates(mut request: Request, protocol: Option<&dyn LanguageProtocol>) -> Request {
+pub fn plan_tool_updates(
+    mut request: TextRequest,
+    protocol: Option<&dyn LanguageProtocol>,
+) -> TextRequest {
     let has_markers = request
         .messages
         .iter()
@@ -417,12 +420,15 @@ pub fn effort_update(message: &Message) -> Option<&EffortPart> {
     }
 }
 
-pub fn strip_effort_updates(mut request: Request) -> Request {
+pub fn strip_effort_updates(mut request: TextRequest) -> TextRequest {
     request.messages.retain(|m| effort_update(m).is_none());
     request
 }
 
-pub fn apply_effort_updates(request: Request, protocol: Option<&dyn LanguageProtocol>) -> Request {
+pub fn apply_effort_updates(
+    request: TextRequest,
+    protocol: Option<&dyn LanguageProtocol>,
+) -> TextRequest {
     if protocol.is_some_and(|p| p.supports_effort_updates(&request)) {
         request
     } else {
@@ -438,7 +444,7 @@ pub fn apply_effort_updates(request: Request, protocol: Option<&dyn LanguageProt
     feature = "openai-responses"
 ))]
 pub fn resolve_effort_updates<'a>(
-    request: &'a Request,
+    request: &'a TextRequest,
     current: Option<&str>,
 ) -> (Cow<'a, [Message]>, Option<String>) {
     let updates: Vec<&EffortPart> = request.messages.iter().filter_map(effort_update).collect();
@@ -483,7 +489,7 @@ fn count_tool_hints(tools: &[ToolEntry]) -> usize {
         .sum()
 }
 
-fn count_hints(request: &Request) -> usize {
+fn count_hints(request: &TextRequest) -> usize {
     let tool_count = count_tool_hints(&request.tools);
     let system_count = request.system.iter().filter(|p| p.cache.is_some()).count();
     let msg_count: usize = request
@@ -629,7 +635,7 @@ fn mark_message(message: &mut Message, hint: &CacheHint, budget: &mut usize) {
 
 /// Inject automatic `CacheHint`s onto tools, system boundaries, and message tail when the model
 /// accepts explicit inline cache markers and the request's cache policy allows them.
-pub fn apply_cache_policy(mut request: Request) -> Request {
+pub fn apply_cache_policy(mut request: TextRequest) -> TextRequest {
     let Some(explicit) = request.model.capabilities().explicit_cache() else {
         return request;
     };
@@ -836,7 +842,7 @@ mod parity_tests {
 
     #[test]
     fn plan_tool_updates_keeps_empty_content_system_message_with_effort() {
-        let req = Request::messages(
+        let req = TextRequest::messages(
             model_with_caps(Capabilities::default()),
             vec![
                 Message::System(SystemMessage {
@@ -867,7 +873,7 @@ mod parity_tests {
             cache: Some(CacheCapabilities::Enabled(false)),
             ..Capabilities::default()
         });
-        let req = Request::prompt(disabled, "hello").system("sys");
+        let req = TextRequest::prompt(disabled, "hello").system("sys");
         let applied = apply_cache_policy(req.clone());
         assert!(applied.system[0].cache.is_none());
         assert!(!crate::protocols::shared::places_markers(&req));
@@ -887,7 +893,7 @@ mod parity_tests {
             }),
             ..Capabilities::default()
         });
-        let req = Request::prompt(detailed, "hello")
+        let req = TextRequest::prompt(detailed, "hello")
             .system("sys")
             .tool(ToolDefinition::new(
                 "ping",

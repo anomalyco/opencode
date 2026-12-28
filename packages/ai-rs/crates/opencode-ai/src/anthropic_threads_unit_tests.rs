@@ -9,7 +9,7 @@ use crate::providers::anthropic;
 use crate::transport::MemoryContinuation;
 use crate::{
     AssistantContentPart, AssistantMessage, AuthSource, Capabilities, Client, HttpRequest,
-    HttpResponse, Message, Model, Provider, Request, RunOptions, ToolChoice, ToolDefinition,
+    HttpResponse, Message, Model, Provider, RunOptions, TextRequest, ToolChoice, ToolDefinition,
     ToolResultPart, ToolResultValue, Transport, TransportError,
 };
 use bytes::Bytes;
@@ -203,14 +203,14 @@ fn threaded_model() -> Model {
     test_model("https://api.anthropic.test/v1/", Some(true))
 }
 
-fn first_req(model: Model) -> Request {
-    Request::prompt(model, "What time is it?")
+fn first_req(model: Model) -> TextRequest {
+    TextRequest::prompt(model, "What time is it?")
         .system("You are terse.")
         .tools([time_tool()])
         .max_tokens(100)
 }
 
-fn next_req(prev: &Request, reply: Message) -> Request {
+fn next_req(prev: &TextRequest, reply: Message) -> TextRequest {
     let mut messages = prev.messages.clone();
     messages.push(reply);
     messages.push(Message::tool(ToolResultPart::new(
@@ -218,7 +218,7 @@ fn next_req(prev: &Request, reply: Message) -> Request {
         "get_time",
         ToolResultValue::text("12:00"),
     )));
-    Request::messages(prev.model.clone(), messages)
+    TextRequest::messages(prev.model.clone(), messages)
         .system_parts(prev.system.clone())
         .tools([time_tool()])
         .max_tokens(200)
@@ -361,7 +361,7 @@ async fn uses_threads_on_api_anthropic_com_by_default() {
 async fn starts_a_new_thread_when_a_fixed_field_changes() {
     let other_tool = ToolDefinition::new("other", "Other.", json!({ "type": "object" }));
 
-    let cases: Vec<Box<dyn Fn(Request) -> Request>> = vec![
+    let cases: Vec<Box<dyn Fn(TextRequest) -> TextRequest>> = vec![
         Box::new(|r| r.system("You are verbose.")),
         Box::new(move |r| r.tools([time_tool(), other_tool.clone()])),
         Box::new(|r| {

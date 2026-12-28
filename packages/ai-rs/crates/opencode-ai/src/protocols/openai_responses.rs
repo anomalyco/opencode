@@ -36,7 +36,7 @@ use crate::schema::messages::MediaPart;
 use crate::schema::options::{
     CachePolicy, NativeMap, ReasoningEffort, ToolUpdateKind, format_cache_ttl,
 };
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::{
     ToolChanges, ToolChoice, ToolDefinition, ToolEntry, ToolResultContentPart, ToolResultValue,
 };
@@ -561,7 +561,7 @@ pub(crate) fn channel_support(
 }
 
 pub(crate) fn decode_ws_frame_stream(
-    request: &Request,
+    request: &TextRequest,
     execution: WebSocketChannelExecution,
 ) -> EventStream {
     decode_ws_stream_with_adapter(request, execution, Arc::new(OpenAiAdapter))
@@ -576,7 +576,7 @@ impl LanguageProtocol for OpenAiResponsesProtocol {
         PATH
     }
 
-    fn supports_effort_updates(&self, request: &Request) -> bool {
+    fn supports_effort_updates(&self, request: &TextRequest) -> bool {
         openai_supports_effort_updates(request)
     }
 
@@ -596,7 +596,7 @@ impl LanguageProtocol for OpenAiResponsesProtocol {
         !is_hosted_tool(entry)
     }
 
-    fn tool_update_placeable(&self, request: &Request, _index: usize) -> bool {
+    fn tool_update_placeable(&self, request: &TextRequest, _index: usize) -> bool {
         openai_declares_in_place(request)
     }
 
@@ -615,11 +615,11 @@ impl LanguageProtocol for OpenAiResponsesProtocol {
         Some(Arc::new(OpenAiResponsesCompaction))
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         encode_openai_responses_body(request)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         decode_stream_with_adapter(request, response, Arc::new(OpenAiAdapter))
     }
 }
@@ -643,7 +643,7 @@ impl ProviderAdapter for OpenAiAdapter {
         true
     }
 
-    fn lower_media(&self, part: &MediaPart, request: &Request) -> Option<Value> {
+    fn lower_media(&self, part: &MediaPart, request: &TextRequest) -> Option<Value> {
         // A video uploaded through the Files API goes as a reference the `video_read` tool reads.
         if part.media.kind() == MediaKind::Video
             && let Some(file_id) = part.media.provider_ref_id(request.model.provider())
@@ -874,7 +874,7 @@ pub(crate) fn is_persistent_item(item: &Value) -> bool {
         .is_some_and(|ty| PERSISTENT_ITEMS.contains(&ty))
 }
 
-fn openai_supports_effort_updates(request: &Request) -> bool {
+fn openai_supports_effort_updates(request: &TextRequest) -> bool {
     if request.native_raw.contains_key("contextManagement") {
         return false;
     }
@@ -926,7 +926,7 @@ fn is_hosted_tool(entry: &ToolEntry) -> bool {
     matches!(entry, ToolEntry::Tool(def) if def.native.is_some())
 }
 
-fn openai_declares_in_place(request: &Request) -> bool {
+fn openai_declares_in_place(request: &TextRequest) -> bool {
     !request.native_raw.contains_key("contextManagement")
         && request
             .model
@@ -1148,7 +1148,7 @@ impl ToolChangeLoweringState<'_> {
     }
 }
 
-pub(crate) fn encode_openai_responses_body(request: &Request) -> Result<Map<String, Value>> {
+pub(crate) fn encode_openai_responses_body(request: &TextRequest) -> Result<Map<String, Value>> {
     let management = validate_context_management(&request.native_raw)?;
     let persistent = persistent_reasoning_deadline(&request.native_raw)?;
     let mut options = resolve_options(&request.native_raw);
@@ -1597,11 +1597,11 @@ mod audio_unit_tests {
     use crate::schema::media::{MediaAsset, MediaInfo};
     use crate::schema::messages::MediaPart;
 
-    fn test_request() -> crate::Request {
+    fn test_request() -> crate::TextRequest {
         let model = crate::providers::openai::OpenAi::from_env()
             .api_key("test")
             .model("gpt-5.4");
-        crate::Request::prompt(model, "hi")
+        crate::TextRequest::prompt(model, "hi")
     }
 
     #[test]

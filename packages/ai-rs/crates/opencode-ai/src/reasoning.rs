@@ -1,4 +1,4 @@
-//! Pure, capability-driven lowering of [`crate::Request::reasoning`] into protocol-native options.
+//! Pure, capability-driven lowering of [`crate::TextRequest::reasoning`] into protocol-native options.
 //!
 //! Mirrors `packages/ai/src/reasoning.ts`.
 
@@ -427,7 +427,7 @@ mod tests {
         use crate::provider::ModelDefinition;
         use crate::providers::openai::{OpenAi, OpenAiResponsesOptions};
         use crate::providers::openrouter::{OpenRouter, OpenRouterOptions};
-        use crate::schema::request::Request;
+        use crate::schema::request::TextRequest;
 
         let client = Client::default();
         let model = OpenAi::from_env()
@@ -440,13 +440,15 @@ mod tests {
             )
             .unwrap();
         let over_default = client
-            .compile_request(&Request::prompt(model.clone(), "hi").reasoning(ReasoningEffort::High))
+            .compile_request(
+                &TextRequest::prompt(model.clone(), "hi").reasoning(ReasoningEffort::High),
+            )
             .unwrap();
         assert_eq!(over_default.body["reasoning"], json!({ "effort": "high" }));
 
         let over_reasoning = client
             .compile_request(
-                &Request::prompt(model, "hi")
+                &TextRequest::prompt(model, "hi")
                     .reasoning(ReasoningEffort::High)
                     .native(
                         OpenAiResponsesOptions::default().reasoning_effort(ReasoningEffort::Medium),
@@ -461,7 +463,7 @@ mod tests {
         let or_model = OpenRouter::from_env().api_key("test").model("custom/model");
         let composed = client
             .compile_request(
-                &Request::prompt(or_model, "hi")
+                &TextRequest::prompt(or_model, "hi")
                     .reasoning(ReasoningEffort::High)
                     .native(OpenRouterOptions::new().reasoning(json!({ "exclude": true }))),
             )
@@ -478,7 +480,7 @@ mod tests {
         use crate::client::Client;
         use crate::provider::{ModelDefinition, Provider};
         use crate::providers::*;
-        use crate::schema::request::Request;
+        use crate::schema::request::TextRequest;
 
         let providers: [(&str, Provider, &catalog::Catalog); 33] = [
             (
@@ -699,7 +701,8 @@ mod tests {
                         .try_model_with(model_id, ModelDefinition::api(api_name.as_str()))
                         .unwrap_or_else(|e| panic!("{name}/{api_name}/{model_id}: {e}"));
                     for level in &levels {
-                        let req = Request::prompt(model.clone(), "Hello").reasoning(level.clone());
+                        let req =
+                            TextRequest::prompt(model.clone(), "Hello").reasoning(level.clone());
                         client.compile_request(&req).unwrap_or_else(|e| {
                             panic!("{name}/{api_name}/{model_id} reasoning={level:?}: {e}")
                         });

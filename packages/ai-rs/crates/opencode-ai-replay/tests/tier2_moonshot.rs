@@ -12,7 +12,7 @@ use opencode_ai::providers::moonshot;
 use opencode_ai::transport::BoxFuture;
 use opencode_ai::{
     AiErrorReason, AuthSource, Client, FinishReason, HttpOptions, HttpRequest, HttpResponse,
-    MediaAsset, MediaPart, Message, ModelDefinition, ReasoningPart, Request, StreamEvent,
+    MediaAsset, MediaPart, Message, ModelDefinition, ReasoningPart, StreamEvent, TextRequest,
     TextResponse, ToolChoice, ToolDefinition, ToolResultPart, ToolResultValue, Transport,
     TransportError, UserContentPart,
 };
@@ -88,7 +88,7 @@ fn restroom_png() -> Vec<u8> {
     std::fs::read(&path).expect("restroom.png fixture exists")
 }
 
-async fn collect_events(client: &Client, req: Request) -> (TextResponse, Vec<StreamEvent>) {
+async fn collect_events(client: &Client, req: TextRequest) -> (TextResponse, Vec<StreamEvent>) {
     let stream = client.stream(req).await.expect("stream opens");
     opencode_ai_replay::collect_stream_events(stream)
         .await
@@ -128,7 +128,7 @@ fn moonshot_composes_shared_protocols_with_explicit_endpoints_and_bearer_auth() 
         assert_eq!(model.provider(), "moonshotai");
         assert_eq!(model.metadata_key(), "moonshot");
         let compiled = client
-            .compile_request(&Request::prompt(model, "Hello"))
+            .compile_request(&TextRequest::prompt(model, "Hello"))
             .unwrap();
         assert_eq!(compiled.http_request.url, expected_url);
         assert_eq!(
@@ -165,7 +165,7 @@ fn moonshot_preserves_default_reasoning_across_model_ids_on_custom_endpoints() {
     ] {
         let model = provider.model(id);
         let compiled = client
-            .compile_request(&Request::prompt(model.clone(), "Hello").max_tokens(100))
+            .compile_request(&TextRequest::prompt(model.clone(), "Hello").max_tokens(100))
             .unwrap();
         assert_eq!(compiled.body["model"], id);
         assert_eq!(compiled.body["max_tokens"], 100);
@@ -212,7 +212,7 @@ async fn moonshot_honors_overlays_and_http_responses_execution() {
         .unwrap();
     client
         .generate(
-            Request::prompt(model, "Hello")
+            TextRequest::prompt(model, "Hello")
                 .reasoning(opencode_ai::ReasoningEffort::Low)
                 .http(HttpOptions::default().body(json!({
                     "reasoning": { "effort": "max" },
@@ -246,7 +246,7 @@ fn moonshot_lowers_api_specific_reasoning_options() {
     ] {
         let compiled = client
             .compile_request(
-                &Request::prompt(provider.model("kimi-k2.6"), "Hello")
+                &TextRequest::prompt(provider.model("kimi-k2.6"), "Hello")
                     .native(moonshot::MoonshotChatOptions::new().thinking(thinking.clone())),
             )
             .unwrap();
@@ -256,16 +256,18 @@ fn moonshot_lowers_api_specific_reasoning_options() {
 
     for effort in ["low", "high", "max", "future-effort"] {
         let chat = client
-            .compile_request(&Request::prompt(provider.model("kimi-k3"), "Hello").reasoning(effort))
+            .compile_request(
+                &TextRequest::prompt(provider.model("kimi-k3"), "Hello").reasoning(effort),
+            )
             .unwrap();
         let messages = client
             .compile_request(
-                &Request::prompt(provider.messages("kimi-k3"), "Hello").reasoning(effort),
+                &TextRequest::prompt(provider.messages("kimi-k3"), "Hello").reasoning(effort),
             )
             .unwrap();
         let responses = client
             .compile_request(
-                &Request::prompt(provider.responses("kimi-k3"), "Hello").reasoning(effort),
+                &TextRequest::prompt(provider.responses("kimi-k3"), "Hello").reasoning(effort),
             )
             .unwrap();
         assert_eq!(chat.body["reasoning_effort"], effort);
@@ -293,7 +295,7 @@ fn moonshot_validates_native_chat_thinking_options() {
         )
         .unwrap();
     let err = client
-        .compile_request(&Request::prompt(model, "Hello"))
+        .compile_request(&TextRequest::prompt(model, "Hello"))
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
     assert!(err.message().contains("keep"));
@@ -321,7 +323,7 @@ fn moonshot_retains_unsigned_and_signed_messages_reasoning_and_projects_tool_sch
     .unwrap();
     let compiled = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 model,
                 [
                     Message::user("Hello"),
@@ -434,7 +436,7 @@ async fn replays_all_moonshot_k3_effort_cassettes() {
             let model = provider
                 .model_with("kimi-k3", ModelDefinition::api(api))
                 .unwrap();
-            let mut req = Request::prompt(
+            let mut req = TextRequest::prompt(
                 model,
                 "What is 173 multiplied by 219? Reply with only the final integer.",
             )
@@ -505,7 +507,7 @@ async fn replays_all_moonshot_k2_chat_thinking_cassettes() {
         let model = provider.model_with(*model_id, def).unwrap();
         let (res, _) = collect_events(
             &client,
-            Request::prompt(
+            TextRequest::prompt(
                 model,
                 "What is 173 multiplied by 219? Reply with only the final integer.",
             )
@@ -605,7 +607,7 @@ async fn replays_all_moonshot_tool_loop_and_follow_up_cassettes() {
         }
         let model = provider.model_with(*model_id, def).unwrap();
         let make_req = |messages: Vec<Message>| {
-            Request::messages(model.clone(), messages)
+            TextRequest::messages(model.clone(), messages)
                 .tools([paris_weather_tool()])
                 .max_tokens(4096)
         };
@@ -709,7 +711,7 @@ async fn replays_all_moonshot_k3_capability_cassettes() {
             ("none", ToolChoice::None, none_slug),
         ] {
             let (client, transport) = client_for(slug);
-            let req = Request::prompt(
+            let req = TextRequest::prompt(
                 model.clone(),
                 "Use get_weather to look up the current weather in Paris.",
             )
@@ -751,7 +753,7 @@ async fn replays_all_moonshot_k3_capability_cassettes() {
         {
             let slug = img_slug;
             let (client, transport) = client_for(slug);
-            let req = Request::prompt_parts(
+            let req = TextRequest::prompt_parts(
                 model.clone(),
                 [
                     UserContentPart::from(
@@ -813,7 +815,7 @@ async fn replays_all_moonshot_k3_capability_cassettes() {
                     );
                 }
             }
-            let req = Request::prompt(
+            let req = TextRequest::prompt(
                 model.clone(),
                 "Return a JSON object containing the capital city of France.",
             )

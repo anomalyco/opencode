@@ -4,7 +4,7 @@
 //!   constant or request-dependent fallbacks, arrival waits, and scoped concurrency gates.
 //! - [`TestClient`]: partial `Client` stub that serves only the operations a test provides and fails
 //!   every other operation with [`AiErrorReason::Unsupported`](crate::AiErrorReason::Unsupported).
-//! - [`compile_request`]: compile a language [`Request`] through its route into the exact wire
+//! - [`compile_request`]: compile a language [`TextRequest`] through its route into the exact wire
 //!   [`CompiledRequest`] without sending it.
 
 use std::collections::VecDeque;
@@ -45,13 +45,13 @@ use crate::schema::events::{
 };
 use crate::schema::finish::{FinishDetails, FinishReason};
 use crate::schema::options::NativeMetadata;
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::transport::BoxFuture;
 
-/// Compile a language [`Request`] into its exact wire [`CompiledRequest`] without sending it.
+/// Compile a language [`TextRequest`] into its exact wire [`CompiledRequest`] without sending it.
 ///
 /// Mirrors `compileRequest` from `@opencode/ai/testing`.
-pub fn compile_request(request: &Request) -> Result<CompiledRequest> {
+pub fn compile_request(request: &TextRequest) -> Result<CompiledRequest> {
     crate::client::compile_request_standalone(request)
 }
 
@@ -59,12 +59,14 @@ pub fn compile_request(request: &Request) -> Result<CompiledRequest> {
 // TestClient — partial Client stub
 // =============================================================================
 
-type StreamFn = Arc<dyn Fn(Request) -> BoxFuture<'static, Result<EventStream>> + Send + Sync>;
-type GenerateFn = Arc<dyn Fn(Request) -> BoxFuture<'static, Result<TextResponse>> + Send + Sync>;
+type StreamFn = Arc<dyn Fn(TextRequest) -> BoxFuture<'static, Result<EventStream>> + Send + Sync>;
+type GenerateFn =
+    Arc<dyn Fn(TextRequest) -> BoxFuture<'static, Result<TextResponse>> + Send + Sync>;
 type CompactFn =
-    Arc<dyn Fn(Request) -> BoxFuture<'static, Result<CompactionResponse>> + Send + Sync>;
-type CompactCheckpointFn =
-    Arc<dyn Fn(Request) -> BoxFuture<'static, Result<CompactionCheckpointResponse>> + Send + Sync>;
+    Arc<dyn Fn(TextRequest) -> BoxFuture<'static, Result<CompactionResponse>> + Send + Sync>;
+type CompactCheckpointFn = Arc<
+    dyn Fn(TextRequest) -> BoxFuture<'static, Result<CompactionCheckpointResponse>> + Send + Sync,
+>;
 
 #[cfg(feature = "image")]
 type ImageGenerateFn =
@@ -466,7 +468,7 @@ impl TestClientBuilder {
     /// Stub `stream` (automatically backs `generate`, `text`, and `agent_loop` unless `generate` is also set).
     pub fn stream<F, Fut>(mut self, f: F) -> Self
     where
-        F: Fn(Request) -> Fut + Send + Sync + 'static,
+        F: Fn(TextRequest) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<EventStream>> + Send + 'static,
     {
         self.backend.stream = Some(Arc::new(move |req| Box::pin(f(req))));
@@ -476,7 +478,7 @@ impl TestClientBuilder {
     /// Stub `generate` explicitly (overrides the default fold over `stream`).
     pub fn generate<F, Fut>(mut self, f: F) -> Self
     where
-        F: Fn(Request) -> Fut + Send + Sync + 'static,
+        F: Fn(TextRequest) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<TextResponse>> + Send + 'static,
     {
         self.backend.generate = Some(Arc::new(move |req| Box::pin(f(req))));
@@ -486,7 +488,7 @@ impl TestClientBuilder {
     /// Stub explicit endpoint compaction (`Client::compact`).
     pub fn compact<F, Fut>(mut self, f: F) -> Self
     where
-        F: Fn(Request) -> Fut + Send + Sync + 'static,
+        F: Fn(TextRequest) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<CompactionResponse>> + Send + 'static,
     {
         self.backend.compact = Some(Arc::new(move |req| Box::pin(f(req))));
@@ -496,7 +498,7 @@ impl TestClientBuilder {
     /// Stub trigger checkpoint compaction (`Client::compact_checkpoint`).
     pub fn compact_checkpoint<F, Fut>(mut self, f: F) -> Self
     where
-        F: Fn(Request) -> Fut + Send + Sync + 'static,
+        F: Fn(TextRequest) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<CompactionCheckpointResponse>> + Send + 'static,
     {
         self.backend.compact_checkpoint = Some(Arc::new(move |req| Box::pin(f(req))));
@@ -706,8 +708,8 @@ fn clone_ai_error(err: &AiError) -> AiError {
         .with_code(err.code().map(str::to_owned))
         .with_partial(err.partial().cloned())
 }
-type TransformRequestFn = Arc<dyn Fn(Request) -> Request + Send + Sync>;
-type ResponderFn = Arc<dyn Fn(&Request) -> TestResponse + Send + Sync>;
+type TransformRequestFn = Arc<dyn Fn(TextRequest) -> TextRequest + Send + Sync>;
+type ResponderFn = Arc<dyn Fn(&TextRequest) -> TestResponse + Send + Sync>;
 
 /// Fluent builder returned by [`TestLlm::builder`].
 #[derive(Default)]
@@ -725,7 +727,7 @@ impl TestLlmBuilder {
     /// Register a request transform invoked before recording or serving each request.
     pub fn transform_request(
         mut self,
-        transform: impl Fn(Request) -> Request + Send + Sync + 'static,
+        transform: impl Fn(TextRequest) -> TextRequest + Send + Sync + 'static,
     ) -> Self {
         self.options = self.options.transform_request(transform);
         self
@@ -754,7 +756,7 @@ impl TestLlmOptions {
     /// a [`TestLlm::serve`] responder.
     pub fn transform_request(
         mut self,
-        f: impl Fn(Request) -> Request + Send + Sync + 'static,
+        f: impl Fn(TextRequest) -> TextRequest + Send + Sync + 'static,
     ) -> Self {
         self.transform_request = Some(Arc::new(f));
         self
@@ -849,7 +851,7 @@ impl Drop for TestGate {
 }
 
 struct TestLlmState {
-    requests: Vec<Request>,
+    requests: Vec<TextRequest>,
     responses: VecDeque<TestResponse>,
     fallback: Option<ResponderFn>,
     active_gate: Option<Arc<GateInner>>,
@@ -862,7 +864,7 @@ struct TestLlmInner {
 }
 
 impl TestLlmInner {
-    async fn take(&self, request: Request) -> Result<TestResponse> {
+    async fn take(&self, request: TextRequest) -> Result<TestResponse> {
         let (count, queued, fallback, gate) = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             let observed = match &self.transform_request {
@@ -932,7 +934,7 @@ impl TestLlm {
     pub fn with_options(options: TestLlmOptions) -> Self {
         let fallback: Option<ResponderFn> = options.fallback.map(|resp| {
             let shared = Arc::new(resp);
-            Arc::new(move |_: &Request| shared.clone_repeatable()) as ResponderFn
+            Arc::new(move |_: &TextRequest| shared.clone_repeatable()) as ResponderFn
         });
         Self {
             inner: Arc::new(TestLlmInner {
@@ -971,7 +973,7 @@ impl TestLlm {
     }
 
     /// Return a snapshot of all requests observed so far.
-    pub fn requests(&self) -> Vec<Request> {
+    pub fn requests(&self) -> Vec<TextRequest> {
         self.inner
             .state
             .lock()
@@ -1007,11 +1009,11 @@ impl TestLlm {
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .fallback = Some(Arc::new(move |_: &Request| shared.clone_repeatable()));
+            .fallback = Some(Arc::new(move |_: &TextRequest| shared.clone_repeatable()));
     }
 
     /// Replace the fallback with a request-dependent responder invoked after the queue empties.
-    pub fn serve(&self, responder: impl Fn(&Request) -> TestResponse + Send + Sync + 'static) {
+    pub fn serve(&self, responder: impl Fn(&TextRequest) -> TestResponse + Send + Sync + 'static) {
         self.inner
             .state
             .lock()
@@ -1054,24 +1056,24 @@ impl TestLlm {
     }
 
     /// Stream events directly through this [`TestLlm`].
-    pub async fn stream(&self, request: Request) -> Result<EventStream> {
+    pub async fn stream(&self, request: TextRequest) -> Result<EventStream> {
         self.client().stream(request).await
     }
 
     /// Generate a folded [`TextResponse`] directly through this [`TestLlm`].
-    pub async fn generate(&self, request: Request) -> Result<TextResponse> {
+    pub async fn generate(&self, request: TextRequest) -> Result<TextResponse> {
         self.client().generate(request).await
     }
 
     /// Run explicit endpoint compaction directly through this [`TestLlm`].
-    pub async fn compact(&self, request: Request) -> Result<CompactionResponse> {
+    pub async fn compact(&self, request: TextRequest) -> Result<CompactionResponse> {
         self.client().compact(request).await
     }
 
     /// Run trigger checkpoint compaction directly through this [`TestLlm`].
     pub async fn compact_checkpoint(
         &self,
-        request: Request,
+        request: TextRequest,
     ) -> Result<CompactionCheckpointResponse> {
         self.client().compact_checkpoint(request).await
     }

@@ -15,7 +15,7 @@ use crate::protocols::openai_chat::{self, LoweringHooks};
 use crate::provider::{AuthSource, Provider};
 use crate::schema::events::EventStream;
 use crate::schema::options::{Capabilities, Compatibility, MaxTokensField, NativeMap};
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::transport::ExecutedResponse;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://api.groq.com/openai/v1";
@@ -122,7 +122,7 @@ impl LanguageProtocol for GroqChatProtocol {
         "/chat/completions"
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         let include_reasoning = match request.native_raw.get("includeReasoning") {
             None => None,
             Some(v) => Some(v.as_bool().ok_or_else(|| {
@@ -164,7 +164,7 @@ impl LanguageProtocol for GroqChatProtocol {
         Ok(body)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         openai_chat::decode_chat_stream(request, response)
     }
 }
