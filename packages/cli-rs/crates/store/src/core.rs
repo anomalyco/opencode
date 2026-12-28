@@ -25,6 +25,8 @@ pub(crate) struct Ticket {
 pub(crate) enum Completion {
     /// A failure of the session's own read (`evicts`), not its children's, may find it missing.
     Session(Info, Result<(SessionInfo, Vec<SessionInfo>), Error>, bool),
+    /// A forked session's `/btw` side-thread parent lookup (`None` for an ordinary fork or unrouted `404`).
+    Side(SideRead, Result<Option<SessionID>, Error>),
     /// This client's creation of session `id`, which admitted it when `fresh`.
     Created {
         id: SessionID,
@@ -125,6 +127,13 @@ pub(crate) struct Info {
     pub(crate) ticket: Ticket,
     pub(crate) id: SessionID,
     pub(crate) children: bool,
+    pub(crate) started: u64,
+}
+
+/// A read of a forked session's `/btw` side-thread metadata.
+pub(crate) struct SideRead {
+    pub(crate) ticket: Ticket,
+    pub(crate) id: SessionID,
     pub(crate) started: u64,
 }
 
@@ -296,6 +305,7 @@ impl Completion {
     fn ticket(&self) -> Option<Ticket> {
         Some(match self {
             Self::Session(read, ..) => read.ticket,
+            Self::Side(read, _) => read.ticket,
             Self::Messages(read, _) => read.ticket,
             Self::Pending(read, _) => read.ticket,
             Self::Permissions(read, _) => read.ticket,
@@ -313,6 +323,7 @@ impl Completion {
     pub(crate) fn error(&self) -> Option<&Error> {
         match self {
             Self::Session(_, result, _) => result.as_ref().err(),
+            Self::Side(_, result) => result.as_ref().err(),
             Self::Created { result, .. } => result.as_ref().err(),
             Self::Active(_, result) => result.as_ref().err(),
             Self::Messages(_, result) => result.as_ref().err(),
@@ -348,6 +359,7 @@ impl State {
         let settles = completion.ticket().map(|ticket| (ticket, completion.error().is_none()));
         match completion {
             Completion::Session(read, result, evicts) => self.complete_session_read(read, result, evicts, effects),
+            Completion::Side(read, Ok(parent)) => self.complete_side_read(read, parent),
             Completion::Created { id, token, fresh, result } => self.complete_creation(&id, token, fresh, result),
             Completion::Renamed { session, title } => self.rename(&session, title),
             Completion::Active(token, result) => self.complete_active(token, result, effects),
@@ -394,6 +406,7 @@ impl State {
             | Completion::Shells(..)
             | Completion::Location(..)
             | Completion::Websearch(_)
+            | Completion::Side(..)
             | Completion::Projects(..) => {}
         }
         if let Some((ticket, ok)) = settles {
@@ -443,6 +456,15 @@ impl State {
                 self.reconnect_assets(effects);
             }
             V2Event::SessionCreated(event) => self.on_session_created(&event.data, effects),
+            V2Event::SessionForked(event) => {
+                let side = event
+                    .metadata
+                    .as_ref()
+                    .and_then(|metadata| metadata.get("sideThread"))
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true);
+                self.set_side_parent(&event.data.session_id, side.then(|| event.data.parent_id.clone()));
+            }
             V2Event::SessionDeleted(event) => self.mark_deleted(&event.data.session_id),
             V2Event::SessionUsageUpdated(event) => self.on_usage_updated(&event.data),
             V2Event::SessionAgentSelected(event) => self.on_agent_selected(event),
