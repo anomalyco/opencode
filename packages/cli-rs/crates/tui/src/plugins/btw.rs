@@ -67,6 +67,7 @@ fn setup(setup: &mut abi::Setup) -> Result<(), String> {
         .group("Session")
         .palette()
         .slash("btw")
+        .aliases(["side".to_owned()])
         .arguments();
     setup.command(command, move |host, input| {
         let abi::Route::Session { id } = host.route() else {

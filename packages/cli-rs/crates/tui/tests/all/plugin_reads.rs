@@ -562,7 +562,6 @@ fn keymap_reads_have_every_field() {
     };
     assert!(active.contains(&editor), "{active:?}");
     let command = |id: &str| commands.iter().find(|command| command.id == id).cloned();
-    let slash = |name: &str, arguments| Some(abi::KeymapSlash { name: name.into(), aliases: Vec::new(), arguments });
     let aside = abi::KeymapCommand {
         id: "session.aside".into(),
         title: Some("Ask a side question".into()),
@@ -570,7 +569,7 @@ fn keymap_reads_have_every_field() {
         group: Some("Session".into()),
         enabled: true,
         palette: true,
-        slash: slash("btw", true),
+        slash: Some(abi::KeymapSlash { name: "btw".into(), aliases: vec!["side".into()], arguments: true }),
         suggested: false,
     };
     assert_eq!(command("session.aside"), Some(aside));
