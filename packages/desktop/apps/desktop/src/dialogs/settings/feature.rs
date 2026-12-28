@@ -3,7 +3,8 @@
 
 use super::{SETTINGS_PAGES, SETTINGS_SCREEN};
 use opencode_feature_settings::{
-    ABOUT_NOTICES_OVERLAY_ID, DEVICE_PAIR_OVERLAY_ID, GO_USAGE_OVERLAY_ID, OVERLAY_ID, PROVIDER_REMOVAL_OVERLAY_ID, Scheme, Settings,
+    ABOUT_NOTICES_OVERLAY_ID, DEVICE_PAIR_OVERLAY_ID, FONT_PICKER_OVERLAY_ID, GO_USAGE_OVERLAY_ID, OVERLAY_ID,
+    PROVIDER_REMOVAL_OVERLAY_ID, Scheme, Settings,
     THEME_PICKER_OVERLAY_ID, WORKTREE_DELETE_OVERLAY_ID, change_settings, pages, set_fold_user, set_scheme,
     set_show_agent,
 };
@@ -326,6 +327,14 @@ impl Feature<App> for SettingsFeature {
                     split::key_overlay(s, ev, tx, SettingsOverlay::ThemePicker)
                 })
                 .with_dismiss(|s, tx| split::dismiss_overlay(s, tx, SettingsOverlay::ThemePicker)),
+        );
+        builder.register_overlay(
+            OverlayRegistration::<App>::new(FONT_PICKER_OVERLAY_ID)
+                // Rendered inline from `pages::font_picker::field` via `El::portal(POPOVERS, ...)`.
+                .with_key_in(crate::overlays::key_band::POPUP, |s, ev, tx| {
+                    split::key_overlay(s, ev, tx, SettingsOverlay::FontPicker)
+                })
+                .with_dismiss(|s, tx| split::dismiss_overlay(s, tx, SettingsOverlay::FontPicker)),
         );
         builder.register_overlay(
             OverlayRegistration::<App>::new(PROVIDER_REMOVAL_OVERLAY_ID)

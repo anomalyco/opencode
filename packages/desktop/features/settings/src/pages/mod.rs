@@ -9,6 +9,7 @@ pub mod console_link;
 pub mod devices;
 pub mod experimental;
 pub mod extensions;
+pub mod font_picker;
 pub mod general;
 pub mod go_usage;
 pub mod models;
@@ -72,6 +73,8 @@ pub struct State {
     pub find: crate::search::Find,
     /// Appearance's three font fields, as typed.
     pub fonts: appearance::Fields,
+    /// Appearance's searchable font combo dropdown state.
+    pub font_picker: font_picker::State,
     /// Appearance's theme picker popover with swatches and live preview (`opencode#67752`).
     pub theme_picker: theme_picker::State,
     /// About's wordmark, which scrambles each time the page shows.
@@ -139,9 +142,6 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
     } else {
         page
     };
-    if matches!(host.settings_pages().page, Page::Appearance | Page::Terminal) {
-        appearance::commit_terminal_font_on_leave(host);
-    }
     let was_confirm = matches!(host.settings_pages().accounts, providers::Accounts::Confirm(_));
     let _ = host.settings_pages_mut().accounts.step(providers::Event::Close);
     if was_confirm {
@@ -180,6 +180,7 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
             opencode_ui::themes::retry_load();
         }
         Page::Terminal => {
+            font_picker::dispose(host);
             let fields = appearance::Fields::from(host.settings());
             host.settings_pages_mut().fonts = fields;
             servers::load(host);
@@ -203,6 +204,9 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
     }
     if host.settings_pages().page == Page::Devices && page != Page::Devices {
         devices::leave(host);
+    }
+    if matches!(host.settings_pages().page, Page::Appearance | Page::Terminal) && host.settings_pages().page != page {
+        font_picker::dispose(host);
     }
     if host.settings_pages().page == Page::Appearance && page != Page::Appearance {
         theme_picker::dispose(host);

@@ -48,6 +48,7 @@ pub const PROVIDER_REMOVAL_OVERLAY_ID: &str = "dialog.settings.provider_removal"
 pub const WORKTREE_DELETE_OVERLAY_ID: &str = "dialog.settings.worktree_delete";
 pub const ABOUT_NOTICES_OVERLAY_ID: &str = "dialog.settings.about_notices";
 pub const DEVICE_PAIR_OVERLAY_ID: &str = "dialog.settings.device_pair";
+pub use pages::font_picker::OVERLAY_ID as FONT_PICKER_OVERLAY_ID;
 pub use pages::go_usage::OVERLAY_ID as GO_USAGE_OVERLAY_ID;
 pub use pages::theme_picker::OVERLAY_ID as THEME_PICKER_OVERLAY_ID;
 
@@ -662,7 +663,7 @@ pub fn close_settings(host: &mut dyn SettingsHost) {
     }
     pages::go_usage::close(host);
     if was_open && matches!(host.settings_pages().page, pages::Page::Appearance | pages::Page::Terminal) {
-        pages::appearance::commit_terminal_font_on_leave(host);
+        pages::font_picker::dispose(host);
     }
     pages::theme_picker::dispose(host);
     host.settings_pages_mut().blur_fields();

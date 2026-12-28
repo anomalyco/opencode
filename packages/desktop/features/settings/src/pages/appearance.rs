@@ -1,18 +1,17 @@
 //! Settings › Appearance (`settings/appearance/appearance.tsx`): Color scheme, Theme (with Learn
-//! more), the UI, Code and Terminal fonts as 220 pt fields in their own faces, Zoom, Reduce
-//! motion, Smooth timeline, Text rendering, and Renderer.
+//! more), the UI, Code and Terminal fonts as searchable 220 pt combo pickers in their own faces,
+//! Zoom, Reduce motion, Smooth timeline, Text rendering, and Renderer.
 
 use std::rc::Rc;
 
 use opencode_i18n::{key, t};
 use opencode_ui::palette::Pal;
 use opencode_ui::popup::PopupHost;
-use opencode_ui::terminal_font::{
-    ResolveMode, TERMINAL_FALLBACK, is_live_resolvable, resolve_custom,
-};
+use opencode_ui::terminal_font::{ResolveMode, TERMINAL_FALLBACK, resolve_custom};
 use rune::{ColorSpan, El, Family, Link, LinkPaint, TextEdit, TextStyle, Tx, col, el, text};
 
-use super::{BODY, header, page_with, select, select_some, text_field, text_field_with_commit};
+use super::font_picker::FontKind;
+use super::{BODY, header, page_with, select, select_some};
 use crate::host::SettingsHost;
 use crate::preferences::{self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription, map_options};
 use crate::types::{
@@ -20,10 +19,6 @@ use crate::types::{
 };
 use crate::{Settings, TitlebarPosition, list, setting, setting_with};
 
-/// Desktop's defaults, shown as each field's placeholder (`sansDefault`, `monoDefault`,
-/// `terminalDefault`, `packages/app/src/settings/model.tsx:41-45`, `opencode#64797`).
-const UI_DEFAULT: &str = "Inter";
-const CODE_DEFAULT: &str = "OpenMono";
 const TERMINAL_DEFAULT: &str = "OpenMono";
 
 fn terminal_preview_family(st: &Settings) -> Family {
@@ -41,59 +36,12 @@ fn terminal_preview_family(st: &Settings) -> Family {
     }
 }
 
-/// Edit synchronization state for the custom terminal font field.
-///
-/// Intermediate keystrokes that do not match a built-in preset or an installed system family stay
-/// in [`Self::Pending`] until the user either completes a live-resolvable name or commits the
-/// field (Enter, blur, leaving Appearance, or closing Settings), avoiding per-keystroke leaks,
-/// redundant registry probes, settings disk churn, and terminal flicker.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum TerminalFontEdit {
-    #[default]
-    Synced,
-    Pending,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TerminalFontEvent {
-    Changed { live_ready: bool },
-    Commit,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TerminalFontEffect {
-    None,
-    Apply,
-}
-
-fn step_terminal_edit(
-    state: &mut TerminalFontEdit,
-    event: TerminalFontEvent,
-) -> TerminalFontEffect {
-    match (*state, event) {
-        (_, TerminalFontEvent::Changed { live_ready: true }) => {
-            *state = TerminalFontEdit::Synced;
-            TerminalFontEffect::Apply
-        }
-        (_, TerminalFontEvent::Changed { live_ready: false }) => {
-            *state = TerminalFontEdit::Pending;
-            TerminalFontEffect::None
-        }
-        (TerminalFontEdit::Pending, TerminalFontEvent::Commit) => {
-            *state = TerminalFontEdit::Synced;
-            TerminalFontEffect::Apply
-        }
-        (TerminalFontEdit::Synced, TerminalFontEvent::Commit) => TerminalFontEffect::None,
-    }
-}
-
 /// The three font fields as typed.
 #[derive(Default)]
 pub struct Fields {
     pub ui: TextEdit,
     pub code: TextEdit,
     pub terminal: TextEdit,
-    terminal_edit: TerminalFontEdit,
 }
 
 impl Fields {
@@ -104,7 +52,6 @@ impl Fields {
             ui: named(&s.ui_font_name, UI_FONTS[s.ui_font.min(UI_FONTS.len() - 1)].name, s.ui_font == 0),
             code: named(&s.code_font_name, CODE_FONTS[s.code_font.min(CODE_FONTS.len() - 1)].name, s.code_font == 0),
             terminal: named(&s.terminal_font_name, TERMINAL_FONTS[s.terminal_font.min(TERMINAL_FONTS.len() - 1)], s.terminal_font == 3),
-            terminal_edit: TerminalFontEdit::Synced,
         }
     }
 
@@ -124,16 +71,6 @@ fn resolve_bundled_font(fonts: &[Font], typed: &str) -> (usize, String) {
     (font_index(fonts, Some(typed)), custom_name(fonts, Some(typed)))
 }
 
-fn ui_changed(s: &mut dyn SettingsHost, tx: &mut Tx) {
-    let (index, custom) = resolve_bundled_font(&UI_FONTS, s.settings_pages().fonts.ui.text.trim());
-    s.set_ui_font(index, &custom, tx);
-}
-
-fn code_changed(s: &mut dyn SettingsHost, tx: &mut Tx) {
-    let (index, custom) = resolve_bundled_font(&CODE_FONTS, s.settings_pages().fonts.code.text.trim());
-    s.set_code_font(index, &custom, tx);
-}
-
 fn terminal_target(typed: &str) -> (usize, &str) {
     let found = if typed.is_empty() {
         Some(3)
@@ -147,46 +84,21 @@ fn terminal_target(typed: &str) -> (usize, &str) {
     }
 }
 
-fn terminal_matches_saved(st: &Settings, index: usize, custom: &str) -> bool {
-    st.terminal_font == index && st.terminal_font_name == custom
-}
-
-fn terminal_changed(s: &mut dyn SettingsHost, tx: &mut Tx) {
-    let typed = s.settings_pages().fonts.terminal.text.trim().to_owned();
-    let (index, custom) = terminal_target(&typed);
-    let live_ready = custom.is_empty() || is_live_resolvable(custom);
-    let effect = step_terminal_edit(
-        &mut s.settings_pages_mut().fonts.terminal_edit,
-        TerminalFontEvent::Changed { live_ready },
-    );
-    if effect == TerminalFontEffect::Apply && !terminal_matches_saved(s.settings(), index, custom) {
-        s.set_terminal_font(index, custom, tx);
-    }
-}
-
-fn take_pending_terminal_font(s: &mut dyn SettingsHost) -> Option<(usize, String)> {
-    let effect = step_terminal_edit(
-        &mut s.settings_pages_mut().fonts.terminal_edit,
-        TerminalFontEvent::Commit,
-    );
-    if effect != TerminalFontEffect::Apply {
-        return None;
-    }
-    let typed = s.settings_pages().fonts.terminal.text.trim().to_owned();
-    let (index, custom) = terminal_target(&typed);
-    (!terminal_matches_saved(s.settings(), index, custom)).then(|| (index, custom.to_owned()))
-}
-
-fn terminal_commit(s: &mut dyn SettingsHost, tx: &mut Tx) {
-    if let Some((index, custom)) = take_pending_terminal_font(s) {
-        s.set_terminal_font(index, &custom, tx);
-    }
-}
-
-/// Flushes an un-committed custom terminal font edit when leaving Appearance or closing Settings.
-pub(crate) fn commit_terminal_font_on_leave(s: &mut dyn SettingsHost) {
-    if let Some((index, custom)) = take_pending_terminal_font(s) {
-        s.apply_terminal_font(index, &custom);
+pub(crate) fn apply_font_choice(s: &mut dyn SettingsHost, kind: FontKind, name: &str, tx: &mut Tx) {
+    let typed = name.trim();
+    match kind {
+        FontKind::Ui => {
+            let (index, custom) = resolve_bundled_font(&UI_FONTS, typed);
+            s.set_ui_font(index, &custom, tx);
+        }
+        FontKind::Code => {
+            let (index, custom) = resolve_bundled_font(&CODE_FONTS, typed);
+            s.set_code_font(index, &custom, tx);
+        }
+        FontKind::Terminal => {
+            let (index, custom) = terminal_target(typed);
+            s.set_terminal_font(index, custom, tx);
+        }
     }
 }
 
@@ -274,18 +186,7 @@ pub(crate) const PREFERENCES: &[PreferenceRow] = &[
 pub(crate) fn terminal_font_row<H: SettingsHost + 'static>(s: &H, p: &Pal) -> (&'static str, El) {
     let mut style = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
     style.family = terminal_preview_family(s.settings());
-    let edit = &s.settings_pages().fonts.terminal;
-    let field = text_field_with_commit::<H>(
-        p,
-        "settings-terminal-font-input",
-        t!("settings.general.row.terminalFont.title"),
-        TERMINAL_DEFAULT,
-        edit,
-        style,
-        |st| &mut st.fonts.terminal,
-        terminal_changed,
-        terminal_commit,
-    );
+    let field = super::font_picker::field(s, p, FontKind::Terminal, style);
     (
         "settings-terminal-font",
         setting(p, "settings-terminal-font", t!("rune.settings.terminal.row.font"), t!("settings.general.row.terminalFont.description"), field),
@@ -305,17 +206,6 @@ fn restart_to_apply(s: &mut dyn SettingsHost, tx: &mut Tx) {
     s.relaunch(tx);
 }
 
-struct FontFieldSpec<'a> {
-    key: &'a str,
-    label: &'a str,
-    placeholder: &'a str,
-    edit: &'a TextEdit,
-    style: TextStyle,
-    field: fn(&mut super::State) -> &mut TextEdit,
-    change: fn(&mut dyn SettingsHost, &mut Tx),
-    commit: Option<fn(&mut dyn SettingsHost, &mut Tx)>,
-}
-
 struct SelectArgs<'a, O> {
     key: &'a str,
     label: &'a str,
@@ -328,7 +218,7 @@ trait AppearanceOps {
     fn wire_theme_link(&self, node: El) -> El;
     fn pref_row(&self, p: &Pal, row: &PreferenceRow) -> (&'static str, El);
     fn theme_trigger(&self, p: &Pal, current_id: &str, current_name: &str) -> El;
-    fn font_field(&self, p: &Pal, spec: FontFieldSpec<'_>) -> El;
+    fn font_picker(&self, p: &Pal, kind: FontKind, style: TextStyle) -> El;
     fn select_row(&self, p: &Pal, args: SelectArgs<'_, (String, String)>) -> El;
     fn select_some_row(&self, p: &Pal, args: SelectArgs<'_, (String, String, bool)>) -> El;
     fn renderer_about_el(&self, p: &Pal) -> El;
@@ -348,11 +238,8 @@ impl<H: SettingsHost + PopupHost + 'static> AppearanceOps for H {
         super::theme_picker::trigger(self, p, current_id, current_name)
     }
 
-    fn font_field(&self, p: &Pal, spec: FontFieldSpec<'_>) -> El {
-        match spec.commit {
-            Some(commit) => text_field_with_commit::<H>(p, spec.key, spec.label, spec.placeholder, spec.edit, spec.style, spec.field, spec.change, commit),
-            None => text_field::<H>(p, spec.key, spec.label, spec.placeholder, spec.edit, spec.style, spec.field, spec.change),
-        }
+    fn font_picker(&self, p: &Pal, kind: FontKind, style: TextStyle) -> El {
+        super::font_picker::field(self, p, kind, style)
     }
 
     fn select_row(&self, p: &Pal, args: SelectArgs<'_, (String, String)>) -> El {
@@ -379,7 +266,6 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
 #[inline(never)]
 fn view_inner(s: &dyn SettingsHost, ops: &dyn AppearanceOps, p: &Pal) -> El {
     let st = s.settings();
-    let f = &s.settings_pages().fonts;
     let themes = opencode_ui::themes::all();
     let desc = t!("settings.general.row.theme.description");
     let more = t!("common.learnMore");
@@ -436,16 +322,7 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn AppearanceOps, p: &Pal) -> El {
                 "settings-ui-font",
                 t!("settings.general.row.uiFont.title"),
                 t!("settings.general.row.uiFont.description"),
-                ops.font_field(p, FontFieldSpec {
-                    key: "settings-ui-font-input",
-                    label: t!("settings.general.row.uiFont.title"),
-                    placeholder: UI_DEFAULT,
-                    edit: &f.ui,
-                    style: face(Family::Sans),
-                    field: |st| &mut st.fonts.ui,
-                    change: ui_changed,
-                    commit: None,
-                }),
+                ops.font_picker(p, FontKind::Ui, face(Family::Sans)),
             ),
         ),
         (
@@ -455,16 +332,7 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn AppearanceOps, p: &Pal) -> El {
                 "settings-code-font",
                 t!("settings.general.row.font.title"),
                 t!("settings.general.row.font.description"),
-                ops.font_field(p, FontFieldSpec {
-                    key: "settings-code-font-input",
-                    label: t!("settings.general.row.font.title"),
-                    placeholder: CODE_DEFAULT,
-                    edit: &f.code,
-                    style: face(Family::Mono),
-                    field: |st| &mut st.fonts.code,
-                    change: code_changed,
-                    commit: None,
-                }),
+                ops.font_picker(p, FontKind::Code, face(Family::Mono)),
             ),
         ),
     ];
