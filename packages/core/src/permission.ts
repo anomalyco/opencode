@@ -297,6 +297,7 @@ const layer = Layer.effect(
       assertOptions?: AssertOptions,
       resolved?: PermissionPolicy.EvaluateOptions["aliases"],
     ) {
+      const readyBefore = hooks.ready()
       const aliases = resolved ?? (yield* resolveAliases(input, assertOptions))
       const evaluationOptions = aliases === undefined ? options : { ...options, aliases }
       const statements = ManagedPolicy.statements(yield* config.entries())
@@ -317,6 +318,9 @@ const layer = Layer.effect(
         source: row(input.source),
         effect,
       })
+      // Plugins load asynchronously and server handlers must not block on activation, so fail closed on allow
+      // whenever activation or reload was in flight before or during evaluation.
+      const activating = !readyBefore || !hooks.ready()
       const unattended = yield* Unattended
       if (event.effect !== "deny" && policy?.effect === "ask") {
         if (unattended === undefined)
@@ -328,8 +332,11 @@ const layer = Layer.effect(
         }
       }
       const save = saveDenied ? undefined : input.save
-      if (event.effect !== "ask" || unattended === undefined)
+      if (event.effect !== "ask" || unattended === undefined) {
+        if (event.effect === "allow" && activating)
+          return { effect: "deny" as const, message: "Permissions are still loading", policy: effective }
         return { effect: event.effect, message: event.message, policy: effective, save, aliases }
+      }
       // When an evaluate hook downgraded `allow` to `ask`, unattended rules must explicitly allow the request
       // rather than inheriting the pre-hook `allow` from `effective`.
       const settled =
@@ -337,8 +344,10 @@ const layer = Layer.effect(
       if (
         (effect === "ask" || input.resources.length > 0) &&
         PermissionPolicy.evaluateAll(settled, input.action, input.resources, evaluationOptions) === "allow"
-      )
+      ) {
+        if (activating) return { effect: "deny" as const, message: "Permissions are still loading", policy: effective }
         return { effect: "allow" as const, policy: effective }
+      }
       return {
         effect: "deny" as const,
         message: `Permission ${input.action} needs approval, and nobody is present to give it`,

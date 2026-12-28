@@ -9,6 +9,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import type { PersistentPty } from "./persistent-pty.js"
 import { Cause, Context, Effect, Exit, Latch, Layer, Logger, Queue, References, Scope, Semaphore, Tracer } from "effect"
 import { Bus } from "./bus.js"
+import { PluginHooks } from "./plugin/hooks.js"
 import { PluginHost } from "./plugin/host.js"
 import { type Failure, type Generation, Service } from "./plugin/service.js"
 import { State } from "./state.js"
@@ -19,6 +20,7 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const bus = yield* Bus.Service
+    const hooks = yield* PluginHooks.Service
     const scope = yield* Scope.make()
     // One slot per requested definition in activation order, including ones whose setup failed, so
     // the prefix diff below stays index-aligned and a failed revision is not retried until it changes.
@@ -27,13 +29,18 @@ const layer = Layer.effect(
     const ready = yield* Latch.make(true)
     const pending = new Set<object>()
     let closed = false
+    let aborted = false
     const holdUnsafe = () => {
       if (closed) return Effect.void
       const token = {}
       pending.add(token)
       ready.closeUnsafe()
+      hooks.setReady(false)
       return Effect.sync(() => {
-        if (pending.delete(token) && pending.size === 0) ready.openUnsafe()
+        if (pending.delete(token) && pending.size === 0) {
+          if (!aborted) hooks.setReady(true)
+          ready.openUnsafe()
+        }
       })
     }
     const hold = () => Effect.sync(holdUnsafe)
@@ -269,6 +276,7 @@ const layer = Layer.effect(
       lock.withPermit(
         Effect.gen(function* () {
           closed = true
+          if (pending.size > 0) aborted = true
           pending.clear()
           ready.openUnsafe()
           active.clear()
