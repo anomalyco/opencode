@@ -276,6 +276,15 @@ describe("WarmingPlugin cache miss", () => {
 })
 
 describe("WarmingPlugin timing", () => {
+  it.effect("honors an explicit interval of five minutes without a configured cache lifetime", () =>
+    Effect.gen(function* () {
+      const warming = yield* run({ interval: "5 minutes", duration: "15 minutes" })
+      yield* warming.turn
+      for (const minutes of [5, 10, 15]) yield* warming.at(minutes)
+      expect(warming.warms).toEqual([5, 10])
+    }),
+  )
+
   it.effect("counts the interval from when the request was sent, not when its response ended", () =>
     Effect.gen(function* () {
       const warming = yield* run(true, { ttl: "5m" })
@@ -334,6 +343,16 @@ describe("WarmingPlugin timing", () => {
       yield* warming.turn
       yield* warming.at(19.5)
       expect(warming.warms).toEqual([19.5])
+    }),
+  )
+
+  it.effect("does not ping when a request outlasts the warming window", () =>
+    Effect.gen(function* () {
+      const warming = yield* run({ interval: "4 minutes", duration: "15 minutes" }, { ttl: "1h" })
+      yield* warming.send
+      for (const minutes of [4, 16]) yield* warming.at(minutes)
+      yield* warming.end
+      expect(warming.warms).toEqual([])
     }),
   )
 })
