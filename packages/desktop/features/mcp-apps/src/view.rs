@@ -8,7 +8,7 @@ use opencode_i18n::t;
 use opencode_kit::model::ToolStatus;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
-use opencode_ui::style::{UI, UI_MED};
+use opencode_ui::style::{UI, UI_MED, hover_reveal};
 use opencode_ui::widgets::button;
 use rune::{Align, El, Icon, Tx, col, icon, row, text};
 #[allow(deprecated)]
@@ -315,15 +315,16 @@ fn render_card_inner(
                 } else {
                     frame
                 };
-                wrap.child(
-                    row()
-                        .key(["mcp-app-bar-", key.tab_id.as_str()].concat())
-                        .w_full()
-                        .justify_end()
-                        .mb(4.0)
-                        .child(move_btn),
-                )
-                .child(card)
+                wrap.hover_group_focus()
+                    .child(hover_reveal(
+                        row()
+                            .key(["mcp-app-bar-", key.tab_id.as_str()].concat())
+                            .w_full()
+                            .justify_end()
+                            .mb(4.0)
+                            .child(move_btn),
+                    ))
+                    .child(card)
             }
         }
     }
