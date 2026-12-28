@@ -38,7 +38,7 @@ use crate::schema::messages::{
     AssistantContentPart, Message, SystemMessage, ToolResultPart, UserContentPart,
 };
 use crate::schema::options::{
-    NativeMetadata, NativeOptions, TimeoutConfig, ToolSchemaSanitizer, ToolUpdateKind,
+    NativeMap, NativeMetadata, TimeoutConfig, ToolSchemaSanitizer, ToolUpdateKind,
 };
 use crate::schema::request::Request;
 use crate::schema::tools::{
@@ -117,7 +117,7 @@ impl GoogleInteractionsOptions {
     }
 }
 
-impl From<GoogleInteractionsOptions> for NativeOptions {
+impl From<GoogleInteractionsOptions> for NativeMap {
     fn from(options: GoogleInteractionsOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -1035,7 +1035,7 @@ pub(crate) fn encode_interactions_body(request: &Request) -> Result<Map<String, 
         ));
     }
 
-    let native = &request.native;
+    let native = &request.native_raw;
     let store = native
         .get("store")
         .and_then(Value::as_bool)
@@ -2323,7 +2323,7 @@ mod tests {
             .api_key("test")
             .interactions("gemini-2.5-flash");
         let req = Request::prompt(model, "hi")
-            .provider_options(super::GoogleInteractionsOptions::default().store(true));
+            .native(super::GoogleInteractionsOptions::default().store(true));
         let mut stream = client.stream(req).await.unwrap();
         while let Some(item) = stream.next().await {
             item.unwrap();

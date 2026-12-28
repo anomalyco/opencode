@@ -16,7 +16,7 @@ use crate::schema::events::{
     CompactionCheckpointResponse, CompactionMechanism, CompactionResponse, EventStream,
 };
 use crate::schema::options::{
-    Capabilities, Compatibility, HttpOptions, NativeOptions, TimeoutConfig, ToolSchemaSanitizer,
+    Capabilities, Compatibility, HttpOptions, NativeMap, TimeoutConfig, ToolSchemaSanitizer,
     ToolUpdateKind,
 };
 use crate::schema::request::Request;
@@ -443,7 +443,7 @@ pub(crate) enum ApiImpl {
 }
 
 /// Dynamic per-model native defaults resolver attached to an [`Api`] (e.g. GPT-5 defaults on Azure/Mantle).
-pub(crate) type NativeDefaultsResolver = Arc<dyn Fn(&str) -> NativeOptions + Send + Sync>;
+pub(crate) type NativeDefaultsResolver = Arc<dyn Fn(&str) -> NativeMap + Send + Sync>;
 
 /// Per-model capability resolver attached to an [`Api`].
 pub type ModelCapabilitiesFn = Arc<dyn Fn(&str) -> Capabilities + Send + Sync>;
@@ -487,7 +487,7 @@ pub struct ApiOverrides {
     pub model_compatibility: Option<ModelCompatibilityFn>,
     /// Request headers.
     pub request_headers: Option<RequestHeadersFn>,
-    pub(crate) native_defaults: NativeOptions,
+    pub(crate) native_defaults: NativeMap,
     pub(crate) native_defaults_fn: Option<NativeDefaultsResolver>,
     /// Default top p.
     pub default_top_p: Option<f64>,

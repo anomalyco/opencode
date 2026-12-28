@@ -61,7 +61,7 @@ impl LanguageProtocol for VeniceChatProtocol {
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
-        let opts = parse_options(&request.native)?;
+        let opts = parse_options(&request.native_raw)?;
         let assistant_transform = |source: &AssistantMessage, mut message: Map<String, Value>| {
             if message.get("role").and_then(Value::as_str) != Some("assistant") {
                 return message;
@@ -745,8 +745,8 @@ fn parse_options(native: &Map<String, Value>) -> Result<VeniceOptions> {
 mod tests {
     use super::*;
     use crate::providers::Venice;
+    use crate::schema::native_options::VeniceOptions as PublicVeniceOptions;
     use crate::schema::options::CachePolicy;
-    use crate::schema::provider_options::VeniceOptions as PublicVeniceOptions;
 
     #[test]
     fn forwards_typed_prompt_cache_key_unless_cache_disabled() {
@@ -754,7 +754,7 @@ mod tests {
 
         let req = Request::prompt(model.clone(), "Hello")
             .affinity("session-123")
-            .provider_options(PublicVeniceOptions::new().prompt_cache_key("explicit-key"));
+            .native(PublicVeniceOptions::new().prompt_cache_key("explicit-key"));
         let body = crate::client::compile_request_standalone(&req)
             .expect("compiled")
             .body;
@@ -765,7 +765,7 @@ mod tests {
 
         let disabled = Request::prompt(model, "Hello")
             .cache(CachePolicy::None)
-            .provider_options(PublicVeniceOptions::new().prompt_cache_key("explicit-key"));
+            .native(PublicVeniceOptions::new().prompt_cache_key("explicit-key"));
         let body = crate::client::compile_request_standalone(&disabled)
             .expect("compiled")
             .body;

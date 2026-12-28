@@ -14,7 +14,7 @@ use crate::error::{AiError, Result};
 use crate::protocols::openai_chat::{self, LoweringHooks};
 use crate::provider::{AuthSource, Provider};
 use crate::schema::events::EventStream;
-use crate::schema::options::{Capabilities, Compatibility, MaxTokensField, NativeOptions};
+use crate::schema::options::{Capabilities, Compatibility, MaxTokensField, NativeMap};
 use crate::schema::request::Request;
 use crate::transport::ExecutedResponse;
 
@@ -89,9 +89,9 @@ impl GroqOptions {
     }
 }
 
-impl From<GroqOptions> for NativeOptions {
+impl From<GroqOptions> for NativeMap {
     fn from(opts: GroqOptions) -> Self {
-        let mut map = NativeOptions::new();
+        let mut map = NativeMap::new();
         if let Some(v) = opts.include_reasoning {
             map.insert("includeReasoning".into(), Value::Bool(v));
         }
@@ -123,13 +123,13 @@ impl LanguageProtocol for GroqChatProtocol {
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
-        let include_reasoning = match request.native.get("includeReasoning") {
+        let include_reasoning = match request.native_raw.get("includeReasoning") {
             None => None,
             Some(v) => Some(v.as_bool().ok_or_else(|| {
                 AiError::invalid_request("Groq option `includeReasoning` must be a boolean")
             })?),
         };
-        let user = match request.native.get("user") {
+        let user = match request.native_raw.get("user") {
             None => None,
             Some(v) => Some(
                 v.as_str()

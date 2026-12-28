@@ -664,7 +664,7 @@ let response = client
         )
         .aspect("1:1")
         .resolution("1K")
-        .provider_options(
+        .native(
             OpenAiImageOptions::default()
                 .quality("low")
                 .output_format("jpeg")
@@ -689,7 +689,7 @@ let mut stream = client
             provider.image("gpt-image-2"),
             "A paper boat on a pond, flat illustration",
         )
-        .provider_options(
+        .native(
             OpenAiImageOptions::default()
                 .quality("low")
                 .partial_images(1)
@@ -751,7 +751,7 @@ let first = client
         )
         .aspect("1:1")
         .resolution("1K")
-        .provider_options(GoogleInteractionsImageOptions {
+        .native(GoogleInteractionsImageOptions {
             response_format: Some(json!({ "mime_type": "image/jpeg" })),
             generation_config: Some(json!({ "thinking_level": "minimal" })),
             ..Default::default()
@@ -776,7 +776,7 @@ let edited = client
         ImageRequest::new(model, "Add a bright yellow sun in the top right corner.")
             .aspect("1:1")
             .resolution("1K")
-            .provider_options(GoogleInteractionsImageOptions {
+            .native(GoogleInteractionsImageOptions {
                 previous_interaction_id: Some(interaction_id),
                 response_format: Some(json!({ "mime_type": "image/jpeg" })),
                 generation_config: Some(json!({ "thinking_level": "minimal" })),
@@ -1219,7 +1219,7 @@ let answers = vec![
 
 ## Provider options & HTTP overlays
 
-Closed, protocol-validated typed provider options attach via `.provider_options(...)` (with `Request::reasoning(...)` for portable reasoning), and `HttpOptions::body(serde_json::Value)` is the single raw JSON escape hatch deep-merged last:
+Closed, protocol-validated typed provider options attach via `.native(...)` (with `Request::reasoning(...)` for portable reasoning), and `HttpOptions::body(serde_json::Value)` is the single raw JSON escape hatch deep-merged last:
 
 <!-- example: http_overlays#native -->
 ```rust
@@ -1229,9 +1229,7 @@ let model = provider.model("gpt-4.1-mini");
 let answer = client
     .text(
         Request::prompt(model.clone(), "Say ok.")
-            .provider_options(
-                OpenAiResponsesOptions::default().service_tier(ServiceTier::Default),
-            )
+            .native(OpenAiResponsesOptions::default().service_tier(ServiceTier::Default))
             .http(
                 HttpOptions::default().body(json!({ "prompt_cache_retention": "in_memory" })),
             ),
@@ -1244,7 +1242,7 @@ let answer = client
 let overlaid = client
     .text(
         Request::prompt(model, "Say ok.")
-            .provider_options(
+            .native(
                 OpenAiResponsesOptions::default()
                     .service_tier(ServiceTier::Default)
                     .text_verbosity(TextVerbosity::Medium),

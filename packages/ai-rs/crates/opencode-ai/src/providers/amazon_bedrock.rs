@@ -19,8 +19,7 @@ use crate::protocols::shared::{openai_default_options, openai_responses_default_
 use crate::provider::{AuthSource, Provider};
 use crate::schema::events::EventStream;
 use crate::schema::options::{
-    ExplicitCacheCapability, HttpOptions, NativeOptions, TimeoutConfig, ToolUpdateKind,
-    deep_merge_json,
+    ExplicitCacheCapability, HttpOptions, NativeMap, TimeoutConfig, ToolUpdateKind, deep_merge_json,
 };
 use crate::schema::request::Request;
 use crate::secret::Secret;
@@ -167,7 +166,7 @@ pub struct AmazonBedrockBuilder {
     top_p: Option<f64>,
     headers: BTreeMap<String, String>,
     http: HttpOptions,
-    native_defaults: NativeOptions,
+    native_defaults: NativeMap,
 }
 
 /// Credential configuration of an `AmazonBedrockBuilder`.

@@ -21,8 +21,8 @@ use crate::protocols::gateway::{GatewayProtocol, PreparedGatewayRequest};
 use crate::protocols::shared::gateway_cache;
 use crate::protocols::{anthropic_messages, open_responses, openai_chat};
 use crate::provider::{AuthSource, Model, ModelDefinition, Provider};
+pub use crate::schema::native_options::VercelAiGatewayOptions;
 use crate::schema::options::{Capabilities, Compatibility};
-pub use crate::schema::provider_options::VercelAiGatewayOptions;
 use crate::schema::request::Request;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://ai-gateway.vercel.sh/v1";
@@ -35,7 +35,7 @@ enum GatewayApiKind {
 }
 
 fn prepare_gateway(kind: GatewayApiKind, request: &Request) -> Result<PreparedGatewayRequest> {
-    let native = &request.native;
+    let native = &request.native_raw;
 
     let gateway = match native.get("gateway") {
         None => None,
@@ -130,17 +130,18 @@ fn prepare_gateway(kind: GatewayApiKind, request: &Request) -> Result<PreparedGa
             if let Some(effort) = reasoning_effort {
                 let enabled = effort != "none";
                 if enabled {
-                    next.native.insert("effort".into(), Value::String(effort));
+                    next.native_raw
+                        .insert("effort".into(), Value::String(effort));
                 } else {
-                    next.native.remove("effort");
+                    next.native_raw.remove("effort");
                 }
-                if !next.native.contains_key("thinking") {
+                if !next.native_raw.contains_key("thinking") {
                     let mut th = Map::new();
                     th.insert(
                         "type".into(),
                         Value::String(if enabled { "adaptive" } else { "disabled" }.into()),
                     );
-                    next.native.insert("thinking".into(), Value::Object(th));
+                    next.native_raw.insert("thinking".into(), Value::Object(th));
                 }
             }
             Ok(PreparedGatewayRequest {

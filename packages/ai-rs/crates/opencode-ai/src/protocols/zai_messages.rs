@@ -72,11 +72,11 @@ impl LanguageProtocol for ZaiMessagesProtocol {
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
-        let opts = ZaiMessagesOptions::parse(&request.native)?;
+        let opts = ZaiMessagesOptions::parse(&request.native_raw)?;
 
         // Z.AI accepts enabled thinking without Anthropic's mandatory token budget.
         let mut stripped = request.clone();
-        stripped.native.remove("thinking");
+        stripped.native_raw.remove("thinking");
         let mut body = anthropic_messages::encode_request(&stripped)?;
 
         if let Some(ty) = opts.thinking_type {

@@ -344,7 +344,7 @@ async fn text_rejects_non_stop_finish_with_incomplete_and_partial_and_runs_middl
 }
 
 #[tokio::test]
-async fn merges_typed_chat_options_and_rejects_mismatched_provider_options() {
+async fn merges_typed_chat_options_and_rejects_mismatched_native_options() {
     let client = Client::builder().build().unwrap();
     let model = opencode::OpenCode::from_env()
         .api_key("fixture")
@@ -354,7 +354,7 @@ async fn merges_typed_chat_options_and_rejects_mismatched_provider_options() {
         .compile_request(
             &Request::prompt(model.clone(), "hi")
                 .reasoning(opencode_ai::ReasoningEffort::Low)
-                .provider_options(
+                .native(
                     opencode_ai::providers::openai::OpenAiChatOptions::new()
                         .service_tier("priority"),
                 )
@@ -370,7 +370,7 @@ async fn merges_typed_chat_options_and_rejects_mismatched_provider_options() {
     let mismatch = client
         .compile_request(
             &Request::prompt(model.clone(), "hi")
-                .provider_options(opencode_ai::providers::anthropic::AnthropicOptions::new()),
+                .native(opencode_ai::providers::anthropic::AnthropicOptions::new()),
         )
         .unwrap_err();
     assert!(matches!(

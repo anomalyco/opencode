@@ -21,15 +21,15 @@ use crate::schema::media::MediaAsset;
 use crate::schema::messages::{AssistantContentPart, Message};
 #[cfg(any(test, any_language_protocol))]
 use crate::schema::messages::{SystemPart, ToolResultPart};
-#[cfg(any(test, any_language_protocol))]
-use crate::schema::options::NativeMetadata;
 #[cfg(any(
     feature = "openai",
     feature = "azure",
     feature = "amazon-bedrock",
     feature = "opencode"
 ))]
-use crate::schema::options::NativeOptions;
+use crate::schema::options::NativeMap;
+#[cfg(any(test, any_language_protocol))]
+use crate::schema::options::NativeMetadata;
 use crate::schema::options::ToolSchemaSanitizer;
 #[cfg(any(
     feature = "decision",
@@ -1182,10 +1182,7 @@ pub fn sanitize_tool_name(
     feature = "amazon-bedrock",
     feature = "opencode"
 ))]
-pub fn openai_default_options_for(
-    model_id: &str,
-    reasoning_supported: Option<bool>,
-) -> NativeOptions {
+pub fn openai_default_options_for(model_id: &str, reasoning_supported: Option<bool>) -> NativeMap {
     let mut map = Map::new();
     map.insert("store".into(), Value::Bool(false));
     if reasoning_supported == Some(false) {
@@ -1201,7 +1198,7 @@ pub fn openai_default_options_for(
 
 /// Default OpenAI native options per model ID without catalog capability metadata.
 #[cfg(any(feature = "azure", feature = "amazon-bedrock"))]
-pub fn openai_default_options(model_id: &str) -> NativeOptions {
+pub fn openai_default_options(model_id: &str) -> NativeMap {
     openai_default_options_for(model_id, None)
 }
 
@@ -1358,7 +1355,7 @@ pub(crate) fn generate_tool_call_id() -> String {
 pub fn openai_responses_default_options_for(
     model_id: &str,
     reasoning_supported: Option<bool>,
-) -> NativeOptions {
+) -> NativeMap {
     let mut map = Map::new();
     map.insert("store".into(), Value::Bool(false));
     map.insert(
@@ -1374,7 +1371,7 @@ pub fn openai_responses_default_options_for(
 
 /// Default OpenAI Responses native options per model ID (`statelessResponses` + `openai_default_options`).
 #[cfg(any(feature = "azure", feature = "amazon-bedrock", feature = "opencode"))]
-pub fn openai_responses_default_options(model_id: &str) -> NativeOptions {
+pub fn openai_responses_default_options(model_id: &str) -> NativeMap {
     openai_responses_default_options_for(model_id, None)
 }
 

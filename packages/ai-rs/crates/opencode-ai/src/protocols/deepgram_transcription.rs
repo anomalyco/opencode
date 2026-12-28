@@ -16,7 +16,7 @@ use crate::media::transcription::{
 use crate::media::{MediaBody, MediaMode, query_from_map};
 use crate::protocols::speaker_turns::group_by_speaker;
 use crate::schema::events::{AudioMeter, Usage, UsageFlow};
-use crate::schema::options::{NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub const PATH: &str = "/v1/listen";
@@ -67,7 +67,7 @@ impl DeepgramTranscriptionOptions {
     }
 }
 
-impl From<DeepgramTranscriptionOptions> for NativeOptions {
+impl From<DeepgramTranscriptionOptions> for NativeMap {
     fn from(options: DeepgramTranscriptionOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -199,8 +199,8 @@ impl TranscriptionProtocol for DeepgramTranscriptionProtocol {
         {
             query_map.insert("utterances".into(), Value::Bool(true));
         }
-        if !request.native.is_empty() {
-            deep_merge_json(&mut query_map, request.native.clone());
+        if !request.native_raw.is_empty() {
+            deep_merge_json(&mut query_map, request.native_raw.clone());
         }
         let query = query_from_map(self.id(), &query_map)?;
 

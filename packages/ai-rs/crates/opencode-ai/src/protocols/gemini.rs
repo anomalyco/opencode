@@ -31,7 +31,7 @@ use crate::schema::events::{
 use crate::schema::finish::{FinishDetails, FinishReason};
 use crate::schema::media::{MediaAsset, MediaSource};
 use crate::schema::messages::{AssistantContentPart, Message, ToolCallPart, UserContentPart};
-use crate::schema::options::{NativeMetadata, NativeOptions, TimeoutConfig, ToolSchemaSanitizer};
+use crate::schema::options::{NativeMap, NativeMetadata, TimeoutConfig, ToolSchemaSanitizer};
 use crate::schema::request::Request;
 use crate::schema::tools::{ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue};
 use crate::transport::sse::{SseOptions, SseStream};
@@ -196,7 +196,7 @@ impl GeminiOptions {
     }
 }
 
-impl From<GeminiOptions> for NativeOptions {
+impl From<GeminiOptions> for NativeMap {
     fn from(options: GeminiOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -678,7 +678,7 @@ fn decode_thinking_config(value: &Value, max_tokens: Option<u64>) -> Option<Map<
 pub(crate) fn encode_gemini_body(request: &Request) -> Result<Map<String, Value>> {
     let definitions = flatten_tools(&request.tools);
     let has_tools = !definitions.is_empty();
-    let native = &request.native;
+    let native = &request.native_raw;
 
     let cached_content = native
         .get("cachedContent")

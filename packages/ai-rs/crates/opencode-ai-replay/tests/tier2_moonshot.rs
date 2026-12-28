@@ -204,7 +204,7 @@ async fn moonshot_honors_overlays_and_http_responses_execution() {
         .api_key("fallback")
         .model_with(
             "kimi-k3",
-            ModelDefinition::api("responses").provider_options(
+            ModelDefinition::api("responses").native(
                 opencode_ai::providers::openai::OpenAiResponsesOptions::default()
                     .reasoning_effort(opencode_ai::ReasoningEffort::High),
             ),
@@ -246,9 +246,8 @@ fn moonshot_lowers_api_specific_reasoning_options() {
     ] {
         let compiled = client
             .compile_request(
-                &Request::prompt(provider.model("kimi-k2.6"), "Hello").provider_options(
-                    moonshot::MoonshotChatOptions::new().thinking(thinking.clone()),
-                ),
+                &Request::prompt(provider.model("kimi-k2.6"), "Hello")
+                    .native(moonshot::MoonshotChatOptions::new().thinking(thinking.clone())),
             )
             .unwrap();
         assert_eq!(compiled.body["thinking"], thinking);
@@ -287,7 +286,7 @@ fn moonshot_validates_native_chat_thinking_options() {
         .api_key("fixture")
         .model_with(
             "kimi-k2.6",
-            ModelDefinition::default().provider_options(
+            ModelDefinition::default().native(
                 moonshot::MoonshotChatOptions::new()
                     .thinking(json!({ "type": "enabled", "keep": 42 })),
             ),
@@ -501,7 +500,7 @@ async fn replays_all_moonshot_k2_chat_thinking_cassettes() {
         let provider = moonshot::Moonshot::from_env().api_key("fixture");
         let mut def = ModelDefinition::api("chat-completions");
         if let Some(t) = thinking {
-            def = def.provider_options(moonshot::MoonshotChatOptions::new().thinking(t.clone()));
+            def = def.native(moonshot::MoonshotChatOptions::new().thinking(t.clone()));
         }
         let model = provider.model_with(*model_id, def).unwrap();
         let (res, _) = collect_events(
@@ -579,17 +578,16 @@ async fn replays_all_moonshot_tool_loop_and_follow_up_cassettes() {
         if let Some((k, v)) = opt {
             match *k {
                 "thinking" => {
-                    def = def
-                        .provider_options(moonshot::MoonshotChatOptions::new().thinking(v.clone()));
+                    def = def.native(moonshot::MoonshotChatOptions::new().thinking(v.clone()));
                 }
                 "effort" => {
-                    def = def.provider_options(
+                    def = def.native(
                         opencode_ai::providers::anthropic::AnthropicOptions::new()
                             .effort(v.as_str().unwrap()),
                     );
                 }
                 "reasoningEffort" if *api == "responses" => {
-                    def = def.provider_options(
+                    def = def.native(
                         opencode_ai::providers::openai::OpenAiResponsesOptions::default()
                             .reasoning_effort(opencode_ai::ReasoningEffort::from(
                                 v.as_str().unwrap(),
@@ -597,11 +595,10 @@ async fn replays_all_moonshot_tool_loop_and_follow_up_cassettes() {
                     );
                 }
                 "reasoningEffort" => {
-                    def = def.provider_options(
-                        moonshot::MoonshotChatOptions::new().reasoning_effort(
+                    def =
+                        def.native(moonshot::MoonshotChatOptions::new().reasoning_effort(
                             opencode_ai::ReasoningEffort::from(v.as_str().unwrap()),
-                        ),
-                    );
+                        ));
                 }
                 other => panic!("unexpected key {other}"),
             }
@@ -691,16 +688,15 @@ async fn replays_all_moonshot_k3_capability_cassettes() {
     for (api, req_slug, none_slug, img_slug, struct_slug) in apis {
         let provider = moonshot::Moonshot::from_env().api_key("fixture");
         let def = if api == "messages" {
-            ModelDefinition::api(api).provider_options(
-                opencode_ai::providers::anthropic::AnthropicOptions::new().effort("low"),
-            )
+            ModelDefinition::api(api)
+                .native(opencode_ai::providers::anthropic::AnthropicOptions::new().effort("low"))
         } else if api == "responses" {
-            ModelDefinition::api(api).provider_options(
+            ModelDefinition::api(api).native(
                 opencode_ai::providers::openai::OpenAiResponsesOptions::default()
                     .reasoning_effort(opencode_ai::ReasoningEffort::Low),
             )
         } else {
-            ModelDefinition::api(api).provider_options(
+            ModelDefinition::api(api).native(
                 moonshot::MoonshotChatOptions::new()
                     .reasoning_effort(opencode_ai::ReasoningEffort::Low),
             )

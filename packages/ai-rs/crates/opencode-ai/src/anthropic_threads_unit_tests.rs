@@ -365,7 +365,7 @@ async fn starts_a_new_thread_when_a_fixed_field_changes() {
         Box::new(|r| r.system("You are verbose.")),
         Box::new(move |r| r.tools([time_tool(), other_tool.clone()])),
         Box::new(|r| {
-            r.provider_options(
+            r.native(
                 crate::providers::anthropic::AnthropicOptions::new().thinking(
                     crate::providers::anthropic::AnthropicThinking::enabled(1024),
                 ),
@@ -651,7 +651,7 @@ async fn skips_threads_when_context_management_is_present() {
         .build()
         .unwrap();
 
-    let req = first_req(threaded_model()).provider_options(
+    let req = first_req(threaded_model()).native(
         crate::providers::anthropic::AnthropicOptions::new().context_management(
             crate::providers::anthropic::ContextManagement {
                 edits: vec![crate::providers::anthropic::ContextManagementEdit::compact_20260112()],

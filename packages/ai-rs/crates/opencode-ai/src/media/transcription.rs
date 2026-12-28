@@ -21,8 +21,8 @@ use crate::media::{
 use crate::provider::Model;
 use crate::schema::events::Usage;
 use crate::schema::media::MediaAsset;
-use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
-use crate::schema::provider_options::TranscriptionProviderOptions;
+use crate::schema::native_options::TranscriptionNativeOptions;
+use crate::schema::options::{HttpOptions, NativeMap, NativeMetadata, deep_merge_json};
 use crate::secret::Secret;
 use crate::transport::{BoxFuture, ExecutedResponse};
 
@@ -150,12 +150,12 @@ pub struct TranscriptionRequest {
     /// Expected or maximum speaker count for diarization.
     pub speakers: Option<SpeakerCount>,
     /// Typed, protocol-validated per-provider transcription options.
-    pub provider_options: Option<TranscriptionProviderOptions>,
+    pub native: Option<TranscriptionNativeOptions>,
     /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
     /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
-    pub(crate) native: NativeOptions,
+    pub(crate) native_raw: NativeMap,
 }
 
 impl TranscriptionRequest {
@@ -169,10 +169,10 @@ impl TranscriptionRequest {
             timestamps: None,
             diarize: None,
             speakers: None,
-            provider_options: None,
+            native: None,
             http: HttpOptions::default(),
             api_key: None,
-            native: NativeOptions::new(),
+            native_raw: NativeMap::new(),
         }
     }
 
@@ -207,8 +207,8 @@ impl TranscriptionRequest {
     }
 
     /// Attach typed, protocol-checked per-provider transcription options.
-    pub fn provider_options(mut self, options: impl Into<TranscriptionProviderOptions>) -> Self {
-        self.provider_options = Some(options.into());
+    pub fn native(mut self, options: impl Into<TranscriptionNativeOptions>) -> Self {
+        self.native = Some(options.into());
         self
     }
 
@@ -1056,11 +1056,11 @@ fn prepare_request(
     mut request: TranscriptionRequest,
     protocol_id: &str,
 ) -> Result<TranscriptionRequest> {
-    if let Some(opts) = &request.provider_options {
+    if let Some(opts) = &request.native {
         opts.validate_for(protocol_id)?;
-        deep_merge_json(&mut request.native, opts.to_wire_map());
+        deep_merge_json(&mut request.native_raw, opts.to_wire_map());
     }
-    request.native = merge_native_defaults(&request.model, &request.native);
+    request.native_raw = merge_native_defaults(&request.model, &request.native_raw);
     request.http = request.model.http().merge(&request.http);
     Ok(request)
 }

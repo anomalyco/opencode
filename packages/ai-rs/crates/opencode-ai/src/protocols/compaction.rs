@@ -50,7 +50,7 @@ use crate::transport::sse::{SseOptions, SseStream};
 use crate::transport::websocket::{FrameStream, WebSocketChannelExchange, WebSocketSource};
 use crate::transport::{BoxFuture, HttpMiddleware, HttpRequest, RequestExecutor};
 
-/// Allowed top-level wire keys on `POST /responses/compact` before lowered `ProviderOptions` keys.
+/// Allowed top-level wire keys on `POST /responses/compact` before lowered `NativeOptions` keys.
 const COMPACT_ALLOWED_KEYS: &[&str] = &[
     "model",
     "input",
@@ -172,7 +172,7 @@ fn build_endpoint_compaction_body(
     // Standalone `/compact` rejects effort updates and keeps every tool in top-level `tools`.
     let folded = plan_tool_updates(strip_effort_updates(request.clone()), None);
     let input = open_responses::lower_conversation_with_adapter(&folded, adapter)?;
-    let options = open_responses::resolve_options(&request.native);
+    let options = open_responses::resolve_options(&request.native_raw);
     let lowered_tools = if folded.tools.is_empty() {
         Vec::new()
     } else {
@@ -266,7 +266,7 @@ async fn execute_endpoint_compaction(
     middlewares: &[Arc<dyn HttpMiddleware>],
 ) -> Result<CompactionResponse> {
     let base_url = require_base_url(request)?;
-    let persistent = persistent_reasoning_deadline(&request.native)?;
+    let persistent = persistent_reasoning_deadline(&request.native_raw)?;
     let mut candidate = build_endpoint_compaction_body(&OpenAiAdapter, request, |folded| {
         let custom = openai_freeform::tools(folded);
         folded

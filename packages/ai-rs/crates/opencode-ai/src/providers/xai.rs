@@ -20,7 +20,7 @@ pub use crate::protocols::xai_images::XaiImageOptions;
 pub use crate::protocols::xai_speech::XaiSpeechOptions;
 #[cfg(feature = "video")]
 pub use crate::protocols::xai_video::XaiVideoOptions;
-pub use crate::schema::provider_options::XaiResponsesOptions;
+pub use crate::schema::native_options::XaiResponsesOptions;
 
 /// Build the xAI provider reading `XAI_API_KEY` lazily on each request.
 static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {

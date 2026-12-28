@@ -85,7 +85,7 @@ async fn replays_openai_responses_gpt_5_5_reasoning() {
         .system("Show concise reasoning when the provider supports visible reasoning summaries.")
         .cache(CachePolicy::None)
         .max_tokens(120)
-        .provider_options(
+        .native(
             opencode_ai::providers::openai::OpenAiResponsesOptions::default()
                 .reasoning_effort(opencode_ai::ReasoningEffort::Low)
                 .reasoning_summary("auto"),
@@ -123,7 +123,7 @@ async fn replays_openai_responses_gpt_5_5_reasoning_continuation() {
     .system("Show concise reasoning when the provider supports visible reasoning summaries.")
     .cache(CachePolicy::None)
     .max_tokens(120)
-    .provider_options(
+    .native(
         opencode_ai::providers::openai::OpenAiResponsesOptions::default()
             .store(false)
             .include(["reasoning.encrypted_content"])
@@ -179,7 +179,7 @@ async fn replays_openai_responses_gpt_5_5_reasoning_continuation() {
     )
     .cache(CachePolicy::None)
     .max_tokens(40)
-    .provider_options(
+    .native(
         opencode_ai::providers::openai::OpenAiResponsesOptions::default()
             .store(false)
             .include(["reasoning.encrypted_content"])

@@ -118,7 +118,7 @@ async fn google_interactions_images_start_masks_annotations_and_upscale() {
             ImageRequest::new(model.clone(), "A transparent studio sticker of a red panda")
                 .aspect("4:5")
                 .resolution("2k")
-                .provider_options(opencode_ai::providers::google::GoogleInteractionsImageOptions {
+                .native(opencode_ai::providers::google::GoogleInteractionsImageOptions {
                     previous_interaction_id: Some("v1_prev".into()),
                     store: Some(true),
                     response_format: Some(json!({ "mime_type": "image/png", "background": "transparent", "delivery": "inline" })),
@@ -151,7 +151,7 @@ async fn google_interactions_images_start_masks_annotations_and_upscale() {
             ImageRequest::new(model.clone(), "An illustrated story")
                 .aspect("16:9")
                 .resolution("2K")
-                .provider_options(opencode_ai::providers::google::GoogleInteractionsImageOptions {
+                .native(opencode_ai::providers::google::GoogleInteractionsImageOptions {
                     response_format: Some(json!([{ "type": "text" }, { "type": "image", "mime_type": "image/jpeg", "image_size": "4K" }])),
                     ..Default::default()
                 }),
@@ -172,7 +172,7 @@ async fn google_interactions_images_start_masks_annotations_and_upscale() {
             ImageRequest::new(model.clone(), "Replace mug")
                 .image(img.clone())
                 .image(style)
-                .provider_options(
+                .native(
                     opencode_ai::providers::google::GoogleInteractionsImageOptions {
                         mask: Some(img.clone()),
                         ..Default::default()
@@ -189,7 +189,7 @@ async fn google_interactions_images_start_masks_annotations_and_upscale() {
             ImageRequest::new(model.clone(), "Edit second")
                 .image(img.clone())
                 .image(img.clone())
-                .provider_options(
+                .native(
                     opencode_ai::providers::google::GoogleInteractionsImageOptions {
                         mask: Some(img.clone()),
                         image_annotations: Some(vec![
@@ -211,7 +211,7 @@ async fn google_interactions_images_start_masks_annotations_and_upscale() {
     // Empty prompt for chained upscale omits input
     client
         .image()
-        .start(ImageRequest::new(model.clone(), "").provider_options(
+        .start(ImageRequest::new(model.clone(), "").native(
             opencode_ai::providers::google::GoogleInteractionsImageOptions {
                 previous_interaction_id: Some("v1_turn1".into()),
                 generation_config: Some(json!({ "image_config": { "task": "upscale" } })),
@@ -292,7 +292,7 @@ async fn google_interactions_images_start_masks_annotations_and_upscale() {
     ));
     let e_mask = client
         .image()
-        .start(ImageRequest::new(model, "x").provider_options(
+        .start(ImageRequest::new(model, "x").native(
             opencode_ai::providers::google::GoogleInteractionsImageOptions {
                 mask: Some(img),
                 ..Default::default()

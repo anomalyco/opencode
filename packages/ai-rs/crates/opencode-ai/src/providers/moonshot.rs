@@ -12,10 +12,10 @@ use crate::protocols::regional_shared::{parse_opt_obj, parse_opt_str};
 use crate::protocols::{anthropic_messages, open_responses, openai_chat};
 use crate::provider::{AuthSource, Provider};
 use crate::schema::events::EventStream;
+pub use crate::schema::native_options::MoonshotChatOptions;
 use crate::schema::options::{
     Capabilities, Compatibility, ExplicitCacheCapability, MaxTokensField, ToolSchemaSanitizer,
 };
-pub use crate::schema::provider_options::MoonshotChatOptions;
 use crate::schema::request::Request;
 use crate::transport::ExecutedResponse;
 
@@ -74,7 +74,7 @@ impl LanguageProtocol for MoonshotChatProtocol {
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
-        let opts = ParsedMoonshotChatOptions::parse(&request.native)?;
+        let opts = ParsedMoonshotChatOptions::parse(&request.native_raw)?;
         let mut body = openai_chat::encode_request(request)?;
         if let Some(t) = opts.thinking {
             let keep_entry = match t.keep {

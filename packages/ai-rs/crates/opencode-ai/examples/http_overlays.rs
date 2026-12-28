@@ -10,9 +10,7 @@ async fn run(client: &Client, provider: openai::OpenAi) -> Result<(String, Strin
     let answer = client
         .text(
             Request::prompt(model.clone(), "Say ok.")
-                .provider_options(
-                    OpenAiResponsesOptions::default().service_tier(ServiceTier::Default),
-                )
+                .native(OpenAiResponsesOptions::default().service_tier(ServiceTier::Default))
                 .http(
                     HttpOptions::default().body(json!({ "prompt_cache_retention": "in_memory" })),
                 ),
@@ -24,7 +22,7 @@ async fn run(client: &Client, provider: openai::OpenAi) -> Result<(String, Strin
     let overlaid = client
         .text(
             Request::prompt(model, "Say ok.")
-                .provider_options(
+                .native(
                     OpenAiResponsesOptions::default()
                         .service_tier(ServiceTier::Default)
                         .text_verbosity(TextVerbosity::Medium),

@@ -109,7 +109,8 @@ impl LanguageProtocol for CohereChatProtocol {
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
-        let thinking = parse_thinking_option(request.native.get("thinking"), request.max_tokens)?;
+        let thinking =
+            parse_thinking_option(request.native_raw.get("thinking"), request.max_tokens)?;
         let definitions = flatten_tools(&request.tools);
 
         let mut messages: Vec<Value> = Vec::new();

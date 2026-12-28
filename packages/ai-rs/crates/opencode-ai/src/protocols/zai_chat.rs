@@ -147,7 +147,7 @@ impl LanguageProtocol for ZaiChatProtocol {
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
-        let opts = ZaiChatOptions::parse(&request.native)?;
+        let opts = ZaiChatOptions::parse(&request.native_raw)?;
         let mut body = openai_chat::encode_request(request)?;
 
         if let Some(t) = opts.thinking {

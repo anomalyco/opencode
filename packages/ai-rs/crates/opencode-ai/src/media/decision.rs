@@ -17,8 +17,8 @@ use crate::protocols::shared::join_url;
 use crate::provider::Model;
 use crate::schema::events::Usage;
 use crate::schema::media::{MediaAsset, MediaSource};
-use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
-use crate::schema::provider_options::DecisionProviderOptions;
+use crate::schema::native_options::DecisionNativeOptions;
+use crate::schema::options::{HttpOptions, NativeMap, NativeMetadata, deep_merge_json};
 use crate::secret::Secret;
 use crate::transport::{HttpRequest, RequestExecutor};
 
@@ -389,12 +389,12 @@ pub struct DecisionRequest {
     /// Ordered decision questions to evaluate.
     pub questions: Vec<DecisionQuestion>,
     /// Typed, protocol-validated per-provider decision options.
-    pub provider_options: Option<DecisionProviderOptions>,
+    pub native: Option<DecisionNativeOptions>,
     /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
     /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
-    pub(crate) native: NativeOptions,
+    pub(crate) native_raw: NativeMap,
 }
 
 impl DecisionRequest {
@@ -408,10 +408,10 @@ impl DecisionRequest {
             model,
             input: input.into_iter().collect(),
             questions: questions.into_iter().collect(),
-            provider_options: None,
+            native: None,
             http: HttpOptions::default(),
             api_key: None,
-            native: NativeOptions::new(),
+            native_raw: NativeMap::new(),
         }
     }
 
@@ -434,8 +434,8 @@ impl DecisionRequest {
     }
 
     /// Attach typed, protocol-checked per-provider decision options.
-    pub fn provider_options(mut self, options: impl Into<DecisionProviderOptions>) -> Self {
-        self.provider_options = Some(options.into());
+    pub fn native(mut self, options: impl Into<DecisionNativeOptions>) -> Self {
+        self.native = Some(options.into());
         self
     }
 
@@ -496,9 +496,9 @@ pub(crate) async fn execute_decision(
     let timeouts = merged_http.timeout.unwrap_or_default();
 
     let mut resolved = request.clone();
-    if let Some(opts) = &resolved.provider_options {
+    if let Some(opts) = &resolved.native {
         opts.validate_for(protocol.id())?;
-        deep_merge_json(&mut resolved.native, opts.to_wire_map());
+        deep_merge_json(&mut resolved.native_raw, opts.to_wire_map());
     }
     if protocol.inline_media() {
         let mut materialized = Vec::with_capacity(resolved.input.len());
@@ -521,7 +521,7 @@ pub(crate) async fn execute_decision(
     );
     let url = join_url(base_url, &path, &query)?;
 
-    resolved.native = merge_native_defaults(&resolved.model, &resolved.native);
+    resolved.native_raw = merge_native_defaults(&resolved.model, &resolved.native_raw);
     resolved.http = merged_http.clone();
 
     let body = protocol.encode_request(&resolved)?;

@@ -192,7 +192,7 @@ fn groq_lowers_options_for_custom_endpoint_and_overrides() {
             "qwen/qwen3.6-27b",
             ModelDefinition::default()
                 .http(HttpOptions::default().body(overlay))
-                .provider_options(
+                .native(
                     groq::GroqOptions::default()
                         .reasoning_effort("default")
                         .parallel_tool_calls(true)
@@ -205,7 +205,7 @@ fn groq_lowers_options_for_custom_endpoint_and_overrides() {
         .compile_request(
             &Request::prompt(custom, "Hello")
                 .tools([weather_tool()])
-                .provider_options(
+                .native(
                     groq::GroqOptions::default()
                         .parallel_tool_calls(false)
                         .include_reasoning(false),
@@ -263,7 +263,7 @@ fn groq_sends_parallel_tool_calls_only_with_tools() {
     let without_tools = compiler()
         .compile_request(
             &Request::prompt(oss, "Hello")
-                .provider_options(groq::GroqOptions::default().parallel_tool_calls(true)),
+                .native(groq::GroqOptions::default().parallel_tool_calls(true)),
         )
         .unwrap();
     assert!(!without_tools.body.contains_key("parallel_tool_calls"));
@@ -290,7 +290,7 @@ fn groq_replays_reasoning_only_when_present_and_omits_format_for_gpt_oss() {
                 ],
             )
             .reasoning(opencode_ai::ReasoningEffort::Low)
-            .provider_options(groq::GroqOptions::default().include_reasoning(false)),
+            .native(groq::GroqOptions::default().include_reasoning(false)),
         )
         .unwrap();
     assert_eq!(replayed.body.get("include_reasoning"), Some(&json!(false)));
@@ -388,7 +388,7 @@ fn groq_rejects_invalid_option_types() {
                 groq::Groq::from_env().api_key("fixture").model("qwen"),
                 "Hello",
             )
-            .provider_options(opencode_ai::providers::anthropic::AnthropicOptions::new()),
+            .native(opencode_ai::providers::anthropic::AnthropicOptions::new()),
         )
         .unwrap_err();
     assert!(matches!(bad.reason(), AiErrorReason::InvalidRequest { .. }));
@@ -445,7 +445,7 @@ fn cohere_lowers_native_history_thinking_tools_and_sampling() {
             ])
             .tools([lookup_tool()])
             .tool_choice(ToolChoice::required())
-            .provider_options(
+            .native(
                 cohere::CohereOptions::new().thinking(cohere::CohereThinking::enabled(Some(128))),
             )
             .max_tokens(2048)
@@ -713,7 +713,7 @@ fn cohere_validates_media_and_thinking_budget() {
 
     let bad_budget = compiler()
         .compile_request(
-            &Request::prompt(prov.model("command-a-reasoning-08-2025"), "Hi").provider_options(
+            &Request::prompt(prov.model("command-a-reasoning-08-2025"), "Hi").native(
                 cohere::CohereOptions::new().thinking(cohere::CohereThinking::enabled(Some(0))),
             ),
         )
@@ -726,7 +726,7 @@ fn cohere_validates_media_and_thinking_budget() {
     let fitted = compiler()
         .compile_request(
             &Request::prompt(prov.model("command-a-reasoning-08-2025"), "Hi")
-                .provider_options(
+                .native(
                     cohere::CohereOptions::new()
                         .thinking(cohere::CohereThinking::enabled(Some(31_999))),
                 )
@@ -1642,7 +1642,7 @@ fn openrouter_fits_reasoning_budget_filters_invalid_options_and_omits_scalar_rea
         .compile_request(
             &Request::prompt(prov.model("anthropic/claude-sonnet-4.6"), "Hi")
                 .max_tokens(4000)
-                .provider_options(
+                .native(
                     openrouter::OpenRouterOptions::new()
                         .usage(json!(false))
                         .reasoning(json!({ "max_tokens": 3500 })),
@@ -1663,7 +1663,7 @@ fn openrouter_fits_reasoning_budget_filters_invalid_options_and_omits_scalar_rea
                     .unwrap(),
                 "Hi",
             )
-            .provider_options(
+            .native(
                 openrouter::OpenRouterOptions::new()
                     .provider(json!({ "order": ["openai"], "zdr": true }))
                     .models(["openai/gpt-5.4", "openai/gpt-5.4-mini"])
@@ -1930,7 +1930,7 @@ fn vercel_gateway_lowers_options_effort_and_preserves_explicit_affinity_header()
                 SystemPart::new("Project"),
             ])
             .cache(CachePolicy::None)
-            .provider_options(
+            .native(
                 vercel_ai_gateway::VercelAiGatewayOptions::new()
                     .gateway(json!({ "only": ["anthropic", "bedrock"], "order": ["bedrock"], "zeroDataRetention": true }))
                     .upstream(json!({
@@ -1953,7 +1953,7 @@ fn vercel_gateway_lowers_options_effort_and_preserves_explicit_affinity_header()
         .compile_request(&Request::prompt(
             gw.model_with(
                 "anthropic/claude-sonnet-5.5",
-                ModelDefinition::api("messages").provider_options(
+                ModelDefinition::api("messages").native(
                     vercel_ai_gateway::VercelAiGatewayOptions::new()
                         .reasoning_effort(opencode_ai::ReasoningEffort::High),
                 ),
@@ -1970,7 +1970,7 @@ fn vercel_gateway_lowers_options_effort_and_preserves_explicit_affinity_header()
             &Request::prompt(
                 gw.model_with(
                     "openai/gpt-6-luna",
-                    ModelDefinition::api("responses").provider_options(
+                    ModelDefinition::api("responses").native(
                         vercel_ai_gateway::VercelAiGatewayOptions::new()
                             .reasoning_effort(opencode_ai::ReasoningEffort::High),
                     ),
@@ -1979,7 +1979,7 @@ fn vercel_gateway_lowers_options_effort_and_preserves_explicit_affinity_header()
                 "Hello",
             )
             .affinity("opaque-session")
-            .provider_options(
+            .native(
                 vercel_ai_gateway::VercelAiGatewayOptions::new()
                     .cache_ttl("1h")
                     .cache_anchor_items(1),
@@ -2028,7 +2028,7 @@ fn vercel_gateway_lowers_options_effort_and_preserves_explicit_affinity_header()
         .compile_request(&Request::prompt(
             gw.model_with(
                 "google/gemini-3.8-flash",
-                ModelDefinition::api("chat-completions").provider_options(
+                ModelDefinition::api("chat-completions").native(
                     vercel_ai_gateway::VercelAiGatewayOptions::new()
                         .reasoning_effort(opencode_ai::ReasoningEffort::High),
                 ),
@@ -2175,7 +2175,7 @@ fn venice_lowers_defaults_query_params_and_typed_options() {
             &Request::prompt(model, "Hello")
                 .max_tokens(200)
                 .top_k(20)
-                .provider_options(
+                .native(
                     venice::VeniceOptions::new()
                         .reasoning_effort(opencode_ai::ReasoningEffort::from("future-effort"))
                         .reasoning(
@@ -2373,12 +2373,12 @@ fn xai_responses_options_sampling_compaction_and_chat_affinity() {
     assert_eq!(comp.body["store"], json!(false));
     assert_eq!(comp.body["include"], json!(["reasoning.encrypted_content"]));
 
-    let opt_out =
-        client
-            .compile_request(&Request::prompt(model.clone(), "Hello").provider_options(
-                xai::XaiResponsesOptions::new().include(std::iter::empty::<&str>()),
-            ))
-            .unwrap();
+    let opt_out = client
+        .compile_request(
+            &Request::prompt(model.clone(), "Hello")
+                .native(xai::XaiResponsesOptions::new().include(std::iter::empty::<&str>())),
+        )
+        .unwrap();
     assert!(!opt_out.body.contains_key("include"));
 
     let sampling = client
@@ -2387,7 +2387,7 @@ fn xai_responses_options_sampling_compaction_and_chat_affinity() {
                 .top_k(20)
                 .presence_penalty(0.5)
                 .frequency_penalty(0.5)
-                .provider_options(xai::XaiResponsesOptions::new().min_p(0.1)),
+                .native(xai::XaiResponsesOptions::new().min_p(0.1)),
         )
         .unwrap();
     assert_eq!(sampling.body["top_k"], json!(20));
@@ -2396,7 +2396,7 @@ fn xai_responses_options_sampling_compaction_and_chat_affinity() {
     assert!(!sampling.body.contains_key("frequency_penalty"));
 
     let cm_err = client
-        .compile_request(&Request::prompt(model, "Hello").provider_options(
+        .compile_request(&Request::prompt(model, "Hello").native(
             opencode_ai::providers::openai::OpenAiResponsesOptions::default().context_management(
                 vec![
                     opencode_ai::providers::openai::ContextManagementEntry::compaction(Some(
@@ -2726,7 +2726,7 @@ async fn xai_responses_endpoint_compaction_parity() {
     )
     .system("Keep the context")
     // Unrelated generation-only option is rejected by `generate` but ignored by `/compact`.
-    .provider_options(
+    .native(
         opencode_ai::providers::openai::OpenAiResponsesOptions::default().context_management(vec![
             opencode_ai::providers::openai::ContextManagementEntry::compaction(Some(50_000)),
         ]),
@@ -2814,7 +2814,7 @@ fn mistral_tool_ids_prefix_media_and_mutually_exclusive_options() {
 
     let conflict = client
         .compile_request(
-            &Request::prompt(model.clone(), "Hi").provider_options(
+            &Request::prompt(model.clone(), "Hi").native(
                 mistral::MistralOptions::new()
                     .reasoning_effort(opencode_ai::ReasoningEffort::High)
                     .prompt_mode("reasoning"),

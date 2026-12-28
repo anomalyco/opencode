@@ -315,21 +315,20 @@ fn alibaba_keeps_native_reasoning_controls_and_future_efforts_on_selected_api() 
         let chat = client
             .compile_request(
                 &Request::prompt(provider.chat("qwen3.8-max"), "Hello")
-                    .provider_options(alibaba::AlibabaChatOptions::new().reasoning_effort(effort)),
+                    .native(alibaba::AlibabaChatOptions::new().reasoning_effort(effort)),
             )
             .unwrap();
         let messages = client
             .compile_request(
-                &Request::prompt(provider.messages("qwen3.8-max"), "Hello").provider_options(
+                &Request::prompt(provider.messages("qwen3.8-max"), "Hello").native(
                     opencode_ai::providers::anthropic::AnthropicOptions::new().effort(effort),
                 ),
             )
             .unwrap();
         let responses = client
             .compile_request(
-                &Request::prompt(provider.responses("qwen3.8-max"), "Hello").provider_options(
-                    alibaba::AlibabaResponsesOptions::new().reasoning_effort(effort),
-                ),
+                &Request::prompt(provider.responses("qwen3.8-max"), "Hello")
+                    .native(alibaba::AlibabaResponsesOptions::new().reasoning_effort(effort)),
             )
             .unwrap();
 
@@ -349,7 +348,7 @@ fn alibaba_keeps_native_reasoning_controls_and_future_efforts_on_selected_api() 
                     .tools([lookup_tool()])
                     .max_tokens(1234)
                     .top_k(20)
-                    .provider_options(
+                    .native(
                         alibaba::AlibabaChatOptions::new()
                             .enable_thinking(enable_thinking)
                             .thinking_budget(512)
@@ -395,7 +394,7 @@ fn alibaba_keeps_native_reasoning_controls_and_future_efforts_on_selected_api() 
 
         let responses = client
             .compile_request(
-                &Request::prompt(provider.responses("qwen3.7-plus"), "Hello").provider_options(
+                &Request::prompt(provider.responses("qwen3.7-plus"), "Hello").native(
                     alibaba::AlibabaResponsesOptions::new()
                         .enable_thinking(enable_thinking)
                         .store(false)
@@ -423,7 +422,7 @@ fn alibaba_keeps_native_reasoning_controls_and_future_efforts_on_selected_api() 
         let messages = client
             .compile_request(
                 &Request::prompt(provider.messages("qwen3.7-plus"), "Hello")
-                    .provider_options(AnthropicOptions::new().thinking(thinking_in)),
+                    .native(AnthropicOptions::new().thinking(thinking_in)),
             )
             .unwrap();
         assert_eq!(messages.body["thinking"], expected_out);
@@ -441,7 +440,7 @@ fn alibaba_fits_explicit_thinking_budgets_to_half_output_limit() {
         .compile_request(
             &Request::prompt(provider.chat("qwen3.7-plus"), "hi")
                 .max_tokens(32_000)
-                .provider_options(
+                .native(
                     alibaba::AlibabaChatOptions::new()
                         .enable_thinking(true)
                         .thinking_budget(131_071),
@@ -452,7 +451,7 @@ fn alibaba_fits_explicit_thinking_budgets_to_half_output_limit() {
 
     let chat_no_limit = client
         .compile_request(
-            &Request::prompt(provider.chat("qwen3.7-plus"), "hi").provider_options(
+            &Request::prompt(provider.chat("qwen3.7-plus"), "hi").native(
                 alibaba::AlibabaChatOptions::new()
                     .enable_thinking(true)
                     .thinking_budget(131_071),
@@ -465,7 +464,7 @@ fn alibaba_fits_explicit_thinking_budgets_to_half_output_limit() {
         .compile_request(
             &Request::prompt(provider.messages("qwen3.7-plus"), "hi")
                 .max_tokens(32_000)
-                .provider_options(
+                .native(
                     opencode_ai::providers::anthropic::AnthropicOptions::new().thinking(
                         opencode_ai::providers::anthropic::AnthropicThinking::enabled(131_071),
                     ),
@@ -479,7 +478,7 @@ fn alibaba_fits_explicit_thinking_budgets_to_half_output_limit() {
 }
 
 #[test]
-fn alibaba_rejects_mismatched_provider_options_before_execution() {
+fn alibaba_rejects_mismatched_native_options_before_execution() {
     let client = offline_client();
     let provider = alibaba::Alibaba::region(REGION_AP_SOUTHEAST_1)
         .unwrap()
@@ -488,7 +487,7 @@ fn alibaba_rejects_mismatched_provider_options_before_execution() {
     let err_chat = client
         .compile_request(
             &Request::prompt(provider.chat("qwen3.8-max"), "Hello")
-                .provider_options(alibaba::AlibabaResponsesOptions::new().enable_thinking(false)),
+                .native(alibaba::AlibabaResponsesOptions::new().enable_thinking(false)),
         )
         .unwrap_err();
     assert!(matches!(
@@ -499,7 +498,7 @@ fn alibaba_rejects_mismatched_provider_options_before_execution() {
     let err_responses = client
         .compile_request(
             &Request::prompt(provider.responses("qwen3.8-max"), "Hello")
-                .provider_options(alibaba::AlibabaChatOptions::new().preserve_thinking(false)),
+                .native(alibaba::AlibabaChatOptions::new().preserve_thinking(false)),
         )
         .unwrap_err();
     assert!(matches!(
@@ -510,7 +509,7 @@ fn alibaba_rejects_mismatched_provider_options_before_execution() {
     let err_messages = client
         .compile_request(
             &Request::prompt(provider.messages("qwen3.8-max"), "Hello")
-                .provider_options(alibaba::AlibabaChatOptions::new().enable_thinking(true)),
+                .native(alibaba::AlibabaChatOptions::new().enable_thinking(true)),
         )
         .unwrap_err();
     assert!(matches!(
@@ -548,7 +547,7 @@ fn alibaba_preserves_unsigned_and_signed_messages_thinking_without_budget() {
                     ])),
                 ],
             )
-            .provider_options(
+            .native(
                 opencode_ai::providers::anthropic::AnthropicOptions::new()
                     .thinking(opencode_ai::providers::anthropic::AnthropicThinking::enabled_without_budget())
                     .effort("low"),
@@ -595,7 +594,7 @@ async fn alibaba_serializes_messages_config_request_controls_and_http_overlay() 
     client
         .generate(
             Request::prompt(model, "Hello")
-                .provider_options(
+                .native(
                     opencode_ai::providers::anthropic::AnthropicOptions::new()
                         .thinking(
                             opencode_ai::providers::anthropic::AnthropicThinking::enabled(512),
@@ -794,15 +793,13 @@ async fn replays_all_alibaba_effort_cassettes() {
             .max_tokens(4096);
             if let Some(e) = effort {
                 req = match api {
-                    "messages" => req.provider_options(
+                    "messages" => req.native(
                         opencode_ai::providers::anthropic::AnthropicOptions::new().effort(e),
                     ),
                     "chat-completions" => {
-                        req.provider_options(alibaba::AlibabaChatOptions::new().reasoning_effort(e))
+                        req.native(alibaba::AlibabaChatOptions::new().reasoning_effort(e))
                     }
-                    _ => req.provider_options(
-                        alibaba::AlibabaResponsesOptions::new().reasoning_effort(e),
-                    ),
+                    _ => req.native(alibaba::AlibabaResponsesOptions::new().reasoning_effort(e)),
                 };
             }
             let (res, _) = collect_events(&client, req).await;
@@ -855,7 +852,7 @@ async fn replays_all_alibaba_tool_loop_and_follow_up_cassettes() {
             match api {
                 "messages" => r = r.reasoning(opencode_ai::ReasoningEffort::Medium),
                 "chat-completions" => {
-                    r = r.provider_options(
+                    r = r.native(
                         alibaba::AlibabaChatOptions::new()
                             .reasoning_effort(opencode_ai::ReasoningEffort::Medium)
                             .preserve_thinking(true)
@@ -863,7 +860,7 @@ async fn replays_all_alibaba_tool_loop_and_follow_up_cassettes() {
                     );
                 }
                 _ => {
-                    r = r.provider_options(
+                    r = r.native(
                         alibaba::AlibabaResponsesOptions::new()
                             .reasoning_effort(opencode_ai::ReasoningEffort::Medium)
                             .store(false),
@@ -972,7 +969,7 @@ async fn replays_all_alibaba_thinking_toggle_image_and_named_tool_cassettes() {
                     } else {
                         opencode_ai::providers::anthropic::AnthropicThinking::disabled()
                     };
-                    req = req.provider_options(
+                    req = req.native(
                         opencode_ai::providers::anthropic::AnthropicOptions::new()
                             .thinking(thinking),
                     );
@@ -982,12 +979,11 @@ async fn replays_all_alibaba_thinking_toggle_image_and_named_tool_cassettes() {
                     if enabled {
                         opts = opts.thinking_budget(1024);
                     }
-                    req = req.provider_options(opts);
+                    req = req.native(opts);
                 }
                 _ => {
-                    req = req.provider_options(
-                        alibaba::AlibabaResponsesOptions::new().enable_thinking(enabled),
-                    );
+                    req = req
+                        .native(alibaba::AlibabaResponsesOptions::new().enable_thinking(enabled));
                 }
             }
             let (res, _) = collect_events(&client, req).await;
@@ -1022,17 +1018,14 @@ async fn replays_all_alibaba_thinking_toggle_image_and_named_tool_cassettes() {
             )
             .max_tokens(4096);
             if api == "messages" {
-                req = req.provider_options(
+                req = req.native(
                     opencode_ai::providers::anthropic::AnthropicOptions::new()
                         .thinking(opencode_ai::providers::anthropic::AnthropicThinking::disabled()),
                 );
             } else if api == "chat-completions" {
-                req =
-                    req.provider_options(alibaba::AlibabaChatOptions::new().enable_thinking(false));
+                req = req.native(alibaba::AlibabaChatOptions::new().enable_thinking(false));
             } else {
-                req = req.provider_options(
-                    alibaba::AlibabaResponsesOptions::new().enable_thinking(false),
-                );
+                req = req.native(alibaba::AlibabaResponsesOptions::new().enable_thinking(false));
             }
             let (res, _) = collect_events(&client, req).await;
             assert!(
@@ -1059,17 +1052,17 @@ async fn replays_all_alibaba_thinking_toggle_image_and_named_tool_cassettes() {
                 .tool_choice(ToolChoice::tool("get_weather"))
                 .max_tokens(4096);
             if api == "messages" {
-                req = req.provider_options(
+                req = req.native(
                     opencode_ai::providers::anthropic::AnthropicOptions::new()
                         .thinking(opencode_ai::providers::anthropic::AnthropicThinking::disabled()),
                 );
             } else if api == "chat-completions" {
-                req = req.provider_options(
+                req = req.native(
                     alibaba::AlibabaChatOptions::new()
                         .reasoning_effort(opencode_ai::ReasoningEffort::None),
                 );
             } else {
-                req = req.provider_options(
+                req = req.native(
                     alibaba::AlibabaResponsesOptions::new()
                         .reasoning_effort(opencode_ai::ReasoningEffort::None),
                 );
@@ -1106,7 +1099,7 @@ async fn replays_alibaba_structured_output_stored_response_and_hosted_tools() {
             provider.chat("qwen3.8-max"),
             "Return a JSON object with one key \"city\" set to the capital city of France.",
         )
-        .provider_options(
+        .native(
             alibaba::AlibabaChatOptions::new()
                 .reasoning_effort(opencode_ai::ReasoningEffort::None)
                 .response_format(json!({ "type": "json_object" })),
@@ -1126,7 +1119,7 @@ async fn replays_alibaba_structured_output_stored_response_and_hosted_tools() {
             provider.messages("qwen3.8-max"),
             "Return a JSON object with one key \"city\" set to the capital city of France.",
         )
-        .provider_options(
+        .native(
             opencode_ai::providers::anthropic::AnthropicOptions::new()
                 .thinking(opencode_ai::providers::anthropic::AnthropicThinking::disabled())
                 .output_config(opencode_ai::providers::anthropic::OutputConfig {
@@ -1160,7 +1153,7 @@ async fn replays_alibaba_structured_output_stored_response_and_hosted_tools() {
                 model.clone(),
                 "Remember the password word apricot. Reply OK.",
             )
-            .provider_options(
+            .native(
                 alibaba::AlibabaResponsesOptions::new()
                     .store(true)
                     .reasoning_effort(opencode_ai::ReasoningEffort::None),
@@ -1188,7 +1181,7 @@ async fn replays_alibaba_structured_output_stored_response_and_hosted_tools() {
                 model,
                 "What word did I ask you to remember? Reply with only the word.",
             )
-            .provider_options(
+            .native(
                 alibaba::AlibabaResponsesOptions::new()
                     .previous_response_id(response_id)
                     .store(true)
@@ -1218,7 +1211,7 @@ async fn replays_alibaba_structured_output_stored_response_and_hosted_tools() {
             &client,
             Request::prompt(model.clone(), prompt)
                 .tools([alibaba::web_search(), alibaba::web_extractor()])
-                .provider_options(
+                .native(
                     alibaba::AlibabaResponsesOptions::new()
                         .reasoning_effort(opencode_ai::ReasoningEffort::Low)
                         .store(false),
@@ -1255,7 +1248,7 @@ async fn replays_alibaba_structured_output_stored_response_and_hosted_tools() {
                     ],
                 )
                 .tools([alibaba::web_search(), alibaba::web_extractor()])
-                .provider_options(
+                .native(
                     alibaba::AlibabaResponsesOptions::new()
                         .reasoning_effort(opencode_ai::ReasoningEffort::Low)
                         .store(false),

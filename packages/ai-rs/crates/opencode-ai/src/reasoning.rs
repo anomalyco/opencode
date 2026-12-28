@@ -422,7 +422,7 @@ mod tests {
 
     #[cfg(all(feature = "openai", feature = "openrouter"))]
     #[test]
-    fn merges_defaults_then_reasoning_then_provider_options() {
+    fn merges_defaults_then_reasoning_then_native() {
         use crate::client::Client;
         use crate::provider::ModelDefinition;
         use crate::providers::openai::{OpenAi, OpenAiResponsesOptions};
@@ -434,7 +434,7 @@ mod tests {
             .api_key("test")
             .model_with(
                 "custom-model",
-                ModelDefinition::default().provider_options(
+                ModelDefinition::default().native(
                     OpenAiResponsesOptions::default().reasoning_effort(ReasoningEffort::Low),
                 ),
             )
@@ -448,7 +448,7 @@ mod tests {
             .compile_request(
                 &Request::prompt(model, "hi")
                     .reasoning(ReasoningEffort::High)
-                    .provider_options(
+                    .native(
                         OpenAiResponsesOptions::default().reasoning_effort(ReasoningEffort::Medium),
                     ),
             )
@@ -463,9 +463,7 @@ mod tests {
             .compile_request(
                 &Request::prompt(or_model, "hi")
                     .reasoning(ReasoningEffort::High)
-                    .provider_options(
-                        OpenRouterOptions::new().reasoning(json!({ "exclude": true })),
-                    ),
+                    .native(OpenRouterOptions::new().reasoning(json!({ "exclude": true }))),
             )
             .unwrap();
         assert_eq!(
@@ -638,7 +636,7 @@ mod tests {
             ),
             (
                 "typesafe-ai",
-                TypeSafeAi::from_env().api_key("test").into_provider(),
+                TypesafeAi::from_env().api_key("test").into_provider(),
                 catalog::typesafe_ai(),
             ),
             (

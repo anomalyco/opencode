@@ -30,7 +30,7 @@ pub use crate::protocols::openai_responses::{
 pub use crate::protocols::openai_speech::OpenAiSpeechOptions;
 #[cfg(feature = "transcription")]
 pub use crate::protocols::openai_transcription::OpenAiTranscriptionOptions;
-pub use crate::schema::provider_options::OpenAiChatOptions;
+pub use crate::schema::native_options::OpenAiChatOptions;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 

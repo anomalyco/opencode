@@ -214,7 +214,7 @@ async fn replays_google_interactions_streams_reasoning_and_retains_thought_signa
     )
     .max_tokens(4096)
     .reasoning(opencode_ai::ReasoningEffort::High)
-    .provider_options(
+    .native(
         opencode_ai::providers::google::GoogleInteractionsOptions::default()
             .thinking_summaries("auto"),
     );
@@ -270,7 +270,7 @@ async fn replays_google_interactions_stateless_tool_results_and_signatures() {
         .tool_choice(ToolChoice::tool("get_weather"))
         .max_tokens(2048)
         .reasoning(opencode_ai::ReasoningEffort::Low)
-        .provider_options(
+        .native(
             opencode_ai::providers::google::GoogleInteractionsOptions::default()
                 .thinking_summaries("auto"),
         );
@@ -308,7 +308,7 @@ async fn replays_google_interactions_stateless_tool_results_and_signatures() {
     .tool_choice(ToolChoice::none())
     .max_tokens(2048)
     .reasoning(opencode_ai::ReasoningEffort::Low)
-    .provider_options(
+    .native(
         opencode_ai::providers::google::GoogleInteractionsOptions::default()
             .thinking_summaries("auto"),
     );
@@ -339,9 +339,7 @@ async fn replays_google_interactions_continues_with_previous_interaction_id() {
         .tool_choice(ToolChoice::required())
         .max_tokens(2048)
         .reasoning(opencode_ai::ReasoningEffort::Low)
-        .provider_options(
-            opencode_ai::providers::google::GoogleInteractionsOptions::default().store(true),
-        );
+        .native(opencode_ai::providers::google::GoogleInteractionsOptions::default().store(true));
 
     let stream = client.stream(first_req).await.unwrap();
     let (first, first_events) = opencode_ai_replay::collect_stream_events(stream)
@@ -374,7 +372,7 @@ async fn replays_google_interactions_continues_with_previous_interaction_id() {
     .tool_choice(ToolChoice::none())
     .max_tokens(2048)
     .reasoning(opencode_ai::ReasoningEffort::Low)
-    .provider_options(
+    .native(
         opencode_ai::providers::google::GoogleInteractionsOptions::default()
             .previous_interaction_id(interaction_id.clone())
             .store(false),

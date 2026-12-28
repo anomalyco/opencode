@@ -549,7 +549,7 @@ impl Client {
                 CompactionMechanism::Endpoint,
             ));
         };
-        if let Some(opts) = &request.provider_options {
+        if let Some(opts) = &request.native {
             opts.validate_for(protocol.id(), request.model.provider().as_str())?;
         }
         let prepared = prepare_request(&request, Some(protocol.as_ref()));
@@ -615,7 +615,7 @@ impl Client {
             }
             None => None,
         };
-        if let Some(opts) = &request.provider_options {
+        if let Some(opts) = &request.native {
             opts.validate_for(protocol.id(), request.model.provider().as_str())?;
         }
         let prepared = prepare_request(&request, Some(protocol.as_ref()));
@@ -1344,13 +1344,13 @@ fn prepare_request(request: &Request, protocol: Option<&dyn LanguageProtocol>) -
     {
         deep_merge_json(&mut effective_native, lowered);
     }
-    if let Some(opts) = &request.provider_options {
+    if let Some(opts) = &request.native {
         deep_merge_json(&mut effective_native, opts.to_wire_map());
     }
-    if !resolved.native.is_empty() {
-        deep_merge_json(&mut effective_native, resolved.native);
+    if !resolved.native_raw.is_empty() {
+        deep_merge_json(&mut effective_native, resolved.native_raw);
     }
-    resolved.native = effective_native;
+    resolved.native_raw = effective_native;
     if resolved.model.capabilities().temperature == Some(false) {
         resolved.temperature = None;
     }
@@ -1395,7 +1395,7 @@ fn compile_language_request(
     let base_url = request.model.require_base_url()?;
 
     validate_request(request)?;
-    if let Some(opts) = &request.provider_options {
+    if let Some(opts) = &request.native {
         opts.validate_for(protocol.id(), request.model.provider().as_str())?;
     }
     let resolved = prepare_request(request, Some(protocol));

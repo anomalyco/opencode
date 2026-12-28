@@ -243,7 +243,7 @@ async fn in_band_compaction_survives_generation_serialization_and_replay() {
         .context_management(vec![ContextManagementEntry::compaction(Some(100_000))]);
 
     let first = client
-        .generate(Request::prompt(model.clone(), "hello").provider_options(opts.clone()))
+        .generate(Request::prompt(model.clone(), "hello").native(opts.clone()))
         .await
         .unwrap();
     // Round-trip message through JSON serialization.
@@ -260,7 +260,7 @@ async fn in_band_compaction_survives_generation_serialization_and_replay() {
                     Message::user("continue"),
                 ],
             )
-            .provider_options(opts),
+            .native(opts),
         )
         .await
         .unwrap();
@@ -744,7 +744,7 @@ async fn trigger_compaction_keeps_controls_correlates_idless_and_rejects_bad_inp
         .max_tokens(20_000)
         .tools([ToolDefinition::new("lookup", "Lookup", schema)])
         .tool_choice(ToolChoice::tool("lookup"))
-        .provider_options(
+        .native(
             OpenAiResponsesOptions::default()
                 .store(true)
                 .text_verbosity(opencode_ai::providers::openai::TextVerbosity::Low),
@@ -980,7 +980,7 @@ async fn websocket_preserves_compaction_options_and_trigger_clears_continuation_
         .context_management(vec![ContextManagementEntry::compaction(Some(100_000))]);
 
     let first = client
-        .generate(Request::prompt(model.clone(), "hello").provider_options(opts.clone()))
+        .generate(Request::prompt(model.clone(), "hello").native(opts.clone()))
         .run_options(ws.clone())
         .await
         .unwrap();
@@ -999,7 +999,7 @@ async fn websocket_preserves_compaction_options_and_trigger_clears_continuation_
                     Message::user("continue"),
                 ],
             )
-            .provider_options(opts.clone()),
+            .native(opts.clone()),
         )
         .run_options(ws.clone())
         .await
@@ -1017,7 +1017,7 @@ async fn websocket_preserves_compaction_options_and_trigger_clears_continuation_
                     Message::user("after"),
                 ],
             )
-            .provider_options(opts),
+            .native(opts),
         )
         .run_options(ws)
         .await
@@ -1121,7 +1121,7 @@ async fn endpoint_compaction_forwards_persistent_reasoning_and_drops_timing_item
 
     client
         .compact(
-            Request::messages(model.clone(), history.clone()).provider_options(
+            Request::messages(model.clone(), history.clone()).native(
                 OpenAiResponsesOptions::default()
                     .reasoning_effort(ReasoningEffort::High)
                     .reasoning_summary("auto")
@@ -1132,7 +1132,7 @@ async fn endpoint_compaction_forwards_persistent_reasoning_and_drops_timing_item
         .unwrap();
     client
         .compact(
-            Request::messages(model, history).provider_options(
+            Request::messages(model, history).native(
                 OpenAiResponsesOptions::default()
                     .reasoning_effort(ReasoningEffort::High)
                     .reasoning_summary("auto"),

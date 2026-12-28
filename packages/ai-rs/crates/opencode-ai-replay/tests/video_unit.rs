@@ -197,28 +197,24 @@ async fn xai_video_start_modes_validation_and_no_submit_retry() {
     let vid = json!({ "url": "https://example.test/in.mp4" });
     client
         .video()
-        .start(
-            VideoRequest::new(model.clone(), "brighter").provider_options(
-                opencode_ai::providers::xai::XaiVideoOptions {
-                    mode: Some("edit".into()),
-                    video: Some(vid.clone()),
-                    ..Default::default()
-                },
-            ),
-        )
+        .start(VideoRequest::new(model.clone(), "brighter").native(
+            opencode_ai::providers::xai::XaiVideoOptions {
+                mode: Some("edit".into()),
+                video: Some(vid.clone()),
+                ..Default::default()
+            },
+        ))
         .await
         .unwrap();
     client
         .video()
-        .start(
-            VideoRequest::new(model.clone(), "keep going").provider_options(
-                opencode_ai::providers::xai::XaiVideoOptions {
-                    mode: Some("extend".into()),
-                    video: Some(vid.clone()),
-                    ..Default::default()
-                },
-            ),
-        )
+        .start(VideoRequest::new(model.clone(), "keep going").native(
+            opencode_ai::providers::xai::XaiVideoOptions {
+                mode: Some("extend".into()),
+                video: Some(vid.clone()),
+                ..Default::default()
+            },
+        ))
         .await
         .unwrap();
     let calls = t.calls();
@@ -978,7 +974,7 @@ async fn google_interactions_video_full_lifecycle_and_errors() {
                 .aspect("9:16")
                 .resolution("4K")
                 .sound(true)
-                .provider_options(opencode_ai::providers::google::GoogleVideoOptions {
+                .native(opencode_ai::providers::google::GoogleVideoOptions {
                     service_tier: Some("flex".into()),
                     response_format: Some(json!({ "delivery": "uri" })),
                     ..Default::default()
@@ -1271,7 +1267,7 @@ async fn minimax_video_start_base_url_stripping_flat_format_cancel_and_errors() 
                 .aspect("16:9")
                 .resolution("768p")
                 .sound(true)
-                .provider_options(opencode_ai::providers::minimax::MiniMaxVideoOptions {
+                .native(opencode_ai::providers::minimax::MiniMaxVideoOptions {
                     extra_config: Some(json!({ "prompt_expansion_mode": "disabled" })),
                     ..Default::default()
                 }),
@@ -1413,7 +1409,7 @@ async fn openrouter_video_frames_refs_origin_credentials_and_scoped_middleware()
                 .aspect("16:9")
                 .resolution("4k")
                 .sound(false)
-                .provider_options(opencode_ai::providers::openrouter::OpenRouterVideoOptions {
+                .native(opencode_ai::providers::openrouter::OpenRouterVideoOptions {
                     provider: Some(json!({ "only": ["seed"] })),
                     seed: Some(7),
                     ..Default::default()
@@ -1609,7 +1605,7 @@ async fn seedance_video_volcengine_byteplus_draft_task_frames_cancel_and_errors(
         .start(
             VideoRequest::new(volc.clone(), "")
                 .resolution("720p")
-                .provider_options(opencode_ai::providers::volcengine::SeedanceVideoOptions {
+                .native(opencode_ai::providers::volcengine::SeedanceVideoOptions {
                     draft_task: Some(json!({ "id": "cgt-draft" })),
                     ..Default::default()
                 }),
@@ -1765,7 +1761,7 @@ async fn meta_video_references_gateway_billing_and_failures() {
                 .duration(Duration::from_secs(6))
                 .aspect("9:16")
                 .resolution("720p")
-                .provider_options(meta::MetaVideoOptions {
+                .native(meta::MetaVideoOptions {
                     previous_video: Some(json!({ "video_id": "video_before" })),
                     safety_identifier: Some("user-1".into()),
                     ..Default::default()

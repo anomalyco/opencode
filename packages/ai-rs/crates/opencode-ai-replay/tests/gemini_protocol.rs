@@ -225,7 +225,7 @@ fn prepares_gemini_target_and_unknown_native_passthrough() {
     let passthrough = client
         .compile_request(
             &Request::prompt(model, "Hi")
-                .provider_options(GeminiOptions::default().service_tier("priority"))
+                .native(GeminiOptions::default().service_tier("priority"))
                 .http(HttpOptions::default().body(json!({
                     "generationConfig": { "futureKnob": { "enabled": true } }
                 }))),
@@ -248,7 +248,7 @@ fn normalizes_gemini_thinking_options_and_fits_budget() {
         .compile_request(
             &Request::prompt(model.clone(), "Say hello.")
                 .max_tokens(20)
-                .provider_options(
+                .native(
                     GeminiOptions::default()
                         .cached_content("cachedContents/example")
                         .safety_settings([SafetySetting::new(
@@ -273,7 +273,7 @@ fn normalizes_gemini_thinking_options_and_fits_budget() {
     assert_eq!(prepared.body["serviceTier"], "priority");
 
     let defaulted = client
-        .compile_request(&Request::prompt(model.clone(), "Hi").provider_options(
+        .compile_request(&Request::prompt(model.clone(), "Hi").native(
             GeminiOptions::default().thinking_config(GeminiThinkingConfig::default().level("high")),
         ))
         .unwrap();
@@ -287,7 +287,7 @@ fn normalizes_gemini_thinking_options_and_fits_budget() {
             .compile_request(
                 &Request::prompt(model.clone(), "Hi")
                     .max_tokens(max_tokens)
-                    .provider_options(
+                    .native(
                         GeminiOptions::default()
                             .thinking_config(GeminiThinkingConfig::default().budget(budget)),
                     ),

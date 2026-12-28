@@ -52,7 +52,7 @@ impl LanguageProtocol for MistralChatProtocol {
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
-        let options = parse_options(&request.native)?;
+        let options = parse_options(&request.native_raw)?;
         if options.reasoning_effort.is_some() && options.prompt_mode.is_some() {
             return Err(AiError::invalid_request(
                 "Mistral Chat reasoningEffort and promptMode provider options are mutually exclusive",

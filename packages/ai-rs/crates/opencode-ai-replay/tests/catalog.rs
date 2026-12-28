@@ -262,7 +262,7 @@ fn bundled_catalog_apis_are_registered_on_rust_providers() {
         ),
         (
             "typesafe-ai",
-            typesafe_ai::TypeSafeAi::from_env()
+            typesafe_ai::TypesafeAi::from_env()
                 .api_key("test")
                 .into_provider(),
         ),

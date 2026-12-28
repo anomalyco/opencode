@@ -40,7 +40,7 @@ mod example {
                 Request::prompt(model.clone(), prompt)
                     .tools([meta::web_search(WebSearchOptions::default())])
                     .reasoning(opencode_ai::ReasoningEffort::Low)
-                    .provider_options(
+                    .native(
                         OpenAiResponsesOptions::default()
                             .include(["reasoning.encrypted_content", "web_search_call.results"]),
                     )
@@ -61,7 +61,7 @@ mod example {
                     ],
                 )
                 .reasoning(opencode_ai::ReasoningEffort::Low)
-                .provider_options(OpenAiResponsesOptions::default().include([
+                .native(OpenAiResponsesOptions::default().include([
                     "reasoning.encrypted_content",
                     "web_search_call.results",
                 ]))
