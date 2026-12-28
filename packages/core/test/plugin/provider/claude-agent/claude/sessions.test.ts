@@ -38,6 +38,7 @@ describe("Claude sessions", () => {
         cacheWrite: usage.cache_creation_input_tokens,
       })
       expect(finish.usage.outputTokens.total).toBe(usage.output_tokens)
+      expect(finish.usage.raw).toHaveProperty("cache_creation", usage.cache_creation)
       expect(claude.runs).toHaveLength(1)
       const users = claude.runs[0]!.received.filter((message) => message.type === "user")
       expect(users).toHaveLength(2)

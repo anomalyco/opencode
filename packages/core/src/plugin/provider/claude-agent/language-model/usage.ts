@@ -6,12 +6,23 @@ interface Usage {
   readonly input_tokens?: number | null
   readonly cache_read_input_tokens?: number | null
   readonly cache_creation_input_tokens?: number | null
+  readonly cache_creation?: { ephemeral_5m_input_tokens: number; ephemeral_1h_input_tokens: number } | null
   readonly output_tokens?: number
   readonly output_tokens_details?: { readonly thinking_tokens?: number } | null
 }
 
 export function make() {
-  const messages = new Map<string, { input: number; read: number; write: number; output: number; reasoning: number }>()
+  const messages = new Map<
+    string,
+    {
+      input: number
+      read: number
+      write: number
+      output: number
+      reasoning: number
+      creation?: Usage["cache_creation"]
+    }
+  >()
   let last: string | undefined
 
   function update(id: string, usage: Usage) {
@@ -24,6 +35,7 @@ export function make() {
     counts.input = Math.max(counts.input, usage.input_tokens ?? 0)
     counts.read = Math.max(counts.read, usage.cache_read_input_tokens ?? 0)
     counts.write = Math.max(counts.write, usage.cache_creation_input_tokens ?? 0)
+    if (usage.cache_creation) counts.creation = usage.cache_creation
     counts.output = Math.max(counts.output, usage.output_tokens ?? 0)
     counts.reasoning = Math.max(counts.reasoning, usage.output_tokens_details?.thinking_tokens ?? 0)
   }
@@ -52,6 +64,7 @@ export function make() {
           cacheWrite: lastCall?.write,
         },
         outputTokens: { total: output, reasoning, text: output - reasoning },
+        ...(lastCall?.creation && { raw: { cache_creation: lastCall.creation } }),
       }
     },
   }
