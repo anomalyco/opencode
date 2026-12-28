@@ -192,32 +192,8 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         .api(responses_api);
     #[cfg(feature = "image")]
     {
-        const OPENROUTER_IMAGE_RESOLUTIONS: &[&str] = &["512", "768", "1K", "1.5K", "2K", "4K"];
-        let sizing = Arc::new(
-            |request: &crate::media::image::ImageRequest| -> Option<Map<String, Value>> {
-                let mut map = Map::new();
-                if let Some(aspect) = &request.aspect {
-                    map.insert(
-                        "aspect_ratio".into(),
-                        Value::String(aspect.as_str().to_owned()),
-                    );
-                }
-                if let Some(res) = &request.resolution {
-                    let upper = res.as_str().to_ascii_uppercase();
-                    let mapped = match upper.as_str() {
-                        "0.5K" => "512",
-                        "0.75K" => "768",
-                        other => other,
-                    };
-                    if OPENROUTER_IMAGE_RESOLUTIONS.contains(&mapped) {
-                        map.insert("resolution".into(), Value::String(mapped.to_owned()));
-                    }
-                }
-                (!map.is_empty()).then_some(map)
-            },
-        );
         pb = pb.api(crate::protocols::openai_images::variant(
-            Some(sizing),
+            Some(Arc::new(crate::protocols::openai_images::openrouter_sizing)),
             crate::protocols::openai_images::OpenAiImageInput::References,
             crate::protocols::openai_images::OpenAiImageField::ImageArray,
         ));
@@ -235,6 +211,10 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         pb = pb.api(crate::protocols::system_one::api().with(|o| {
             o.compatibility.media_input = Some(crate::schema::options::MediaInput::State);
         }));
+    }
+    #[cfg(feature = "catalog")]
+    {
+        pb = pb.catalog(crate::catalog::openrouter());
     }
     pb.build_builtin()
 });

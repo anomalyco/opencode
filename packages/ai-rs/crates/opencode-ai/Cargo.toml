@@ -87,6 +87,7 @@ full = [
 
 # Opt-in capabilities
 testing = []
+zstd = ["dep:zstd"]
 
 # Transport & TLS
 reqwest-transport = ["dep:reqwest"]
@@ -154,6 +155,7 @@ zai-coding-plan = ["zai"]
 [dependencies]
 base64.workspace = true
 bytes.workspace = true
+flate2.workspace = true
 futures-core.workspace = true
 futures-util.workspace = true
 indexmap.workspace = true
@@ -169,6 +171,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-tungstenite = { workspace = true, optional = true }
 url.workspace = true
+zstd = { workspace = true, optional = true }
 
 [dev-dependencies]
 opencode-ai-replay = { path = "../opencode-ai-replay", default-features = false }

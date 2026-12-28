@@ -41,6 +41,10 @@ impl Zai {
                 o.base_url = Some(DEFAULT_BASE_URL.to_owned());
             }));
         }
+        #[cfg(feature = "catalog")]
+        {
+            pb = pb.catalog(crate::catalog::zai());
+        }
         Self::from_provider(pb.build_builtin())
     }
 }

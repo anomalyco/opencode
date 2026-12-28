@@ -509,15 +509,15 @@ pub(crate) async fn execute_media_http(
     for (k, v) in model.headers() {
         http_request.set_header(k.clone(), v.clone());
     }
-    for (k, v) in &merged_http.headers {
-        http_request.set_header(k.clone(), v.clone());
-    }
     for (auth_header, auth_value) in model
         .auth()
         .resolve_async(model.provider(), api_key)
         .await?
     {
         http_request.set_header(auth_header, auth_value);
+    }
+    for (k, v) in &merged_http.headers {
+        http_request.set_header(k.clone(), v.clone());
     }
 
     match body {
@@ -526,8 +526,11 @@ pub(crate) async fn execute_media_http(
             let bytes = serde_json::to_vec(&value).map_err(|err| {
                 AiError::invalid_request(format!("Failed to serialize request body: {err}"))
             })?;
-            http_request.set_header("content-type", "application/json");
+            if !http_request.headers.contains_key("content-type") {
+                http_request.set_header("content-type", "application/json");
+            }
             http_request.body = Some(Bytes::from(bytes));
+            http_request.apply_encoding(merged_http.encoding)?;
         }
         Some(MediaBody::Binary {
             data, content_type, ..

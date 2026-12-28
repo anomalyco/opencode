@@ -493,6 +493,14 @@ impl ComposerHost for App {
         self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_cache();
         true
     }
+    #[cfg(target_arch = "wasm32")]
+    fn composer_paste_web_files(&mut self, files: &[rune::WebFile]) -> bool {
+        if files.is_empty() || !crate::dropzone::accepts_attachments(self) {
+            return false;
+        }
+        crate::attachments::attach_web_files(self, files.to_vec());
+        true
+    }
     #[cfg(not(target_arch = "wasm32"))]
     fn composer_request_paste(&mut self, tx: &mut Tx) {
         crate::type_to_compose::request_paste_menu(self, tx);

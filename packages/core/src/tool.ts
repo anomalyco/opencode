@@ -103,7 +103,7 @@ export interface SnapshotOptions {
   readonly mode?: CodeModeTool.Mode
   /** The session's Location and file services, which full Code Mode's `Bun` global acts through. */
   readonly services?: Context.Context<CodeModeTool.Services>
-  /** What `opencode://` fetch sends requests through; see the `opencode_api` flag. */
+  /** What `opencode://` fetch sends requests through; gated by the `opencode_api` permission. */
   readonly api?: Context.Context<CodeModeTool.Api>
   /** What runs Code Mode's agent() and llm() with `mode.agents`. */
   readonly agents?: CodeModeAgents.Interface
@@ -648,7 +648,8 @@ const layer = Layer.effect(
           const codemode = !codeModeEnabled
             ? undefined
             : (() => {
-                const key = `${mode.full ? "1" : "0"}${mode.repl ? "1" : "0"}\0${codemodeEntries.map(([name]) => name).join("\0")}`
+                const fetch = !PermissionPolicy.isActionDenied(policy, "webfetch")
+                const key = `${mode.full ? "1" : "0"}${mode.repl ? "1" : "0"}${fetch ? "1" : "0"}\0${codemodeEntries.map(([name]) => name).join("\0")}`
                 // Discovery is immutable for a registry revision and visible tool set. Keep executors
                 // fresh, but share the inventory, whose prepared runtime and much larger rendered catalog
                 // are cached by identity, and the execute tool's definition across steps.
@@ -676,6 +677,7 @@ const layer = Layer.effect(
                   db: database?.db,
                   repl,
                   offers: (id) => direct.has(id),
+                  fetch,
                 })
                 const entry = cached ?? {
                   inventory,

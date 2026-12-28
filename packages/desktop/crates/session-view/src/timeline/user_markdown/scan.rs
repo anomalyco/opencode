@@ -159,6 +159,11 @@ impl UserMarkdownScan {
     }
 
     #[inline]
+    pub(crate) fn has_pipe(self) -> bool {
+        self.has(HAS_PIPE)
+    }
+
+    #[inline]
     pub(crate) fn needs_block_width(self) -> bool {
         self.is_active()
             && self.has(HAS_BLOCK)

@@ -175,6 +175,48 @@ test("same-model agent switches clear drafts without a model acknowledgment", as
   expect(setup.local.model.current()?.modelID).toBe("second")
 })
 
+test("focused side thread isolates model and variant changes and keeps its agent fixed", async () => {
+  const main = session("ses_main", { providerID: "provider", id: "first", variant: "low" }, "build")
+  const side = session("ses_side", { providerID: "provider", id: "first", variant: "low" }, "build")
+  await using setup = await renderLocal({
+    agents: [agent("build"), agent("plan")],
+    models: [model("first", ["low", "high"]), model("second", ["low", "high"])],
+    sessions: [main, side],
+    preferences: { recent: [{ providerID: "provider", modelID: "first" }], variant: {} },
+  })
+  await setup.data.session.sync("ses_main")
+  setup.data.session.rememberSide("ses_main", side)
+  setup.route.navigate({ type: "session", sessionID: "ses_main" })
+  setup.local.session.focus("ses_side")
+
+  setup.local.agent.set("plan")
+  expect(setup.local.agent.current("ses_side")?.id).toBe("build")
+  expect(setup.local.agent.current("ses_main")?.id).toBe("build")
+
+  setup.local.model.set({ providerID: "provider", modelID: "second" }, { recent: true })
+  setup.local.model.variant.set("high")
+  expect(setup.local.model.current("ses_side")?.modelID).toBe("second")
+  expect(setup.local.model.variant.current("ses_side")).toBe("high")
+  expect(setup.local.model.current("ses_main")?.modelID).toBe("first")
+  expect(setup.local.model.variant.current("ses_main")).toBe("low")
+  expect(setup.local.model.recent()).toEqual([{ providerID: "provider", modelID: "first" }])
+
+  // Unfocusing returns commands to the main session without losing the side thread's draft.
+  setup.local.session.focus(undefined)
+  expect(setup.local.model.current()?.modelID).toBe("first")
+  expect(setup.local.model.variant.current()).toBe("low")
+  expect(setup.local.model.parsed("ses_side").model).toBe("second")
+
+  // Navigating to another route clears any focused embedded session.
+  setup.local.session.focus("ses_side")
+  setup.route.navigate({ type: "home" })
+  await setup.renderOnce()
+  expect(setup.local.session.focused()).toBeUndefined()
+  // Global variant preference was not overwritten by the side thread.
+  setup.local.model.set({ providerID: "provider", modelID: "second" })
+  expect(setup.local.model.variant.current()).toBeUndefined()
+})
+
 async function publishSelection(
   setup: Awaited<ReturnType<typeof renderLocal>>,
   agent: string,

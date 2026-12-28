@@ -7,9 +7,10 @@ import { Document } from "@opencode/schema/config"
 import { Effect } from "effect"
 import { AbsolutePath } from "../schema.js"
 import { Skill } from "../skill.js"
+import { CodeModeApi } from "../codemode/api.js"
 import { Config } from "../config.js"
 import { Environment } from "../environment/index.js"
-import { Flag } from "../flag.js"
+import { PermissionPolicy } from "../permission/policy.js"
 import { Global } from "@opencode/util/global"
 import os from "os"
 import opencodeContent from "./skill/opencode.md" with { type: "text" }
@@ -30,8 +31,19 @@ export const Plugin = define({
   effect: Effect.fn(function* (ctx) {
     const reportContent = yield* reportContentWithDiagnostics(ctx.app)
     const environment = yield* Environment.Service
-    // The API section and its files describe `opencode://` fetch, which only a local environment has.
-    const api = environment.id === Environment.localID && (yield* Flag.enabled("opencode_api"))
+    const codeModeApi = yield* CodeModeApi.Service
+    const config = yield* Config.Service
+    const policy = PermissionPolicy.fromRules(
+      (yield* config.entries())
+        .filter((entry): entry is Document => entry.type === "document")
+        .flatMap((entry) => entry.info.permissions ?? []),
+    )
+    // The API section and its files describe `opencode://` fetch, which only a local server environment provides.
+    const api =
+      environment.id === Environment.localID &&
+      CodeModeApi.isAvailable(codeModeApi) &&
+      !PermissionPolicy.isActionDenied(policy, "execute") &&
+      !PermissionPolicy.isActionDenied(policy, "opencode_api")
     const skills = yield* Skill.Service
     // Skill.Service rather than ctx.skill, whose editor can't add a skill's files.
     yield* skills.transform((editor) => {
@@ -41,10 +53,7 @@ export const Plugin = define({
           name: Skill.Name.make("OpenCode"),
           description: OpencodeDescription,
           path: AbsolutePath.make("skill://opencode/SKILL.md"),
-          // With opencode:// fetch, its API section points there instead of the `opencode api` command.
-          content: api
-            ? OpencodeContent.replace(/## \[API\][^]*?(?=## \[Client\])/, `${apiContent}\n`)
-            : OpencodeContent,
+          content: api ? OpencodeContent.replace("## [Client]", `${apiContent}\n## [Client]`) : OpencodeContent,
         }),
         api ? files : undefined,
       )

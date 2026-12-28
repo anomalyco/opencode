@@ -39,13 +39,13 @@ impl_provider_decision!(Baseten);
 impl Baseten {
     /// Build the Baseten provider reading `BASETEN_API_KEY` lazily on each request.
     pub fn from_env() -> Self {
-        Self::from_provider(
-            Provider::builder("baseten")
-                .base_url(DEFAULT_BASE_URL)
-                .auth(AuthSource::bearer_env(["BASETEN_API_KEY"]))
-                .api(openai_chat::api())
-                .api(system_one::baseten_api())
-                .build_builtin(),
-        )
+        let pb = Provider::builder("baseten")
+            .base_url(DEFAULT_BASE_URL)
+            .auth(AuthSource::bearer_env(["BASETEN_API_KEY"]))
+            .api(openai_chat::api())
+            .api(system_one::baseten_api());
+        #[cfg(feature = "catalog")]
+        let pb = pb.catalog(crate::catalog::baseten());
+        Self::from_provider(pb.build_builtin())
     }
 }

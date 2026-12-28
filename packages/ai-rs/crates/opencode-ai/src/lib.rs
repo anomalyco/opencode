@@ -33,6 +33,7 @@ pub mod media;
 pub(crate) mod protocols;
 pub mod provider;
 pub mod providers;
+pub(crate) mod reasoning;
 pub(crate) mod response;
 /// Canonical plain-data schema types for messages, content parts, tools, requests, events, usage, media, and options.
 pub mod schema;
@@ -288,8 +289,8 @@ pub use schema::messages::{
 pub use schema::options::{
     AnthropicSpeed, AspectRatio, CacheCapabilities, CacheHint, CacheHintKind, CacheMessagesPolicy,
     CachePolicy, CachePolicyObject, CachePrice, CacheTarget, CacheTierConfig, CacheWritePrice,
-    Capabilities, ClientTls, Compatibility, CostBound, CostCondition, CostFactor, CostMultiplier,
-    CostValue, CostWhen, DEFAULT_CHUNK_TIMEOUT, DEFAULT_HEADERS_TIMEOUT, ExplicitCacheCapability,
+    Capabilities, Compatibility, CostBound, CostCondition, CostFactor, CostMultiplier, CostValue,
+    CostWhen, DEFAULT_CHUNK_TIMEOUT, DEFAULT_HEADERS_TIMEOUT, ExplicitCacheCapability,
     FreeformFormat, GenerationOptions, HttpOptions, MaxTokensField, MediaInput, ModelCost,
     ModelLimits, ModelModalities, NativeMetadata, ReasoningBudget, ReasoningCapabilities,
     ReasoningDefault, ReasoningEffort, RequestEncoding, Resolution, ServiceTier, SpeechFormat,
