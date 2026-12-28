@@ -521,7 +521,7 @@ async fn execute_connect(
                         client.executor()?,
                         format!("{base_url}/realtime/calls{query}"),
                         input.api_key.as_ref(),
-                        content_type,
+                        PostContentType::Multipart(content_type),
                         bytes,
                         post_opts,
                     )
@@ -738,7 +738,7 @@ async fn post_json<T: DeserializeOwned>(
         executor,
         url,
         api_key,
-        "application/json".to_owned(),
+        PostContentType::Default("application/json"),
         Bytes::from(bytes),
         options,
     )
@@ -754,17 +754,22 @@ async fn post_json<T: DeserializeOwned>(
     })
 }
 
+enum PostContentType {
+    Default(&'static str),
+    Multipart(String),
+}
+
 async fn post_raw(
     executor: &RequestExecutor,
     url: String,
     api_key: Option<&Secret>,
-    content_type: String,
+    content_type: PostContentType,
     body: Bytes,
     options: PostOptions<'_>,
 ) -> Result<(String, HttpContext)> {
     let mut request = HttpRequest::new("POST", url);
-    for (name, value) in options.headers {
-        request.set_header(name.clone(), value.clone());
+    if let PostContentType::Default(default_ct) = &content_type {
+        request.set_header("content-type", *default_ct);
     }
     if let Some(auth_value) = api_key.map(Secret::expose).filter(|v| !v.is_empty()) {
         match options.auth_header {
@@ -772,7 +777,13 @@ async fn post_raw(
             None => request.set_header("authorization", format!("Bearer {auth_value}")),
         }
     }
-    request.set_header("content-type", content_type);
+    for (name, value) in options.headers {
+        request.set_header(name.clone(), value.clone());
+    }
+    if let PostContentType::Multipart(multipart_ct) = content_type {
+        // Multipart owns content-type with its generated boundary.
+        request.set_header("content-type", multipart_ct);
+    }
     request.body = Some(body);
 
     let executed = executor
@@ -1274,7 +1285,7 @@ mod tests {
             "https://litellm.example.com/v1/realtime/client_secrets" => {
                 assert_eq!(
                     req.headers.get("authorization").map(String::as_str),
-                    Some("Bearer sk-litellm")
+                    Some("Bearer overridden")
                 );
                 assert_eq!(
                     req.headers.get("x-tenant").map(String::as_str),
@@ -1742,5 +1753,91 @@ mod tests {
         assert!(!transport_dbg.contains("qs-secret"));
         assert!(transport_dbg.contains("gpt-realtime"));
         assert!(transport_dbg.contains(REDACTED));
+    }
+
+    #[cfg(any_queued_media)]
+    #[tokio::test]
+    async fn caller_headers_override_auth_and_json_content_type_but_keep_multipart_boundary() {
+        let client = test_client(|req| {
+            if req.url.ends_with("/realtime/client_secrets") {
+                assert_eq!(
+                    req.headers.get("authorization").map(String::as_str),
+                    Some("Bearer caller-rt")
+                );
+                assert_eq!(
+                    req.headers.get("content-type").map(String::as_str),
+                    Some("application/json; charset=utf-8")
+                );
+                respond(
+                    200,
+                    json!({ "value": "ek_1", "expires_at": 1_760_000_060 }).to_string(),
+                    &[],
+                )
+            } else if req.url.ends_with("/auth_tokens") {
+                assert_eq!(
+                    req.headers.get("x-goog-api-key").map(String::as_str),
+                    Some("caller-gemini")
+                );
+                respond(200, json!({ "name": "auth_tokens/ek_2" }).to_string(), &[])
+            } else if req.url.ends_with("/realtime/calls") {
+                assert_eq!(
+                    req.headers.get("authorization").map(String::as_str),
+                    Some("Bearer caller-rtc")
+                );
+                let ct = req.headers.get("content-type").expect("content-type");
+                assert!(
+                    ct.starts_with("multipart/form-data; boundary="),
+                    "expected multipart boundary, got {ct}"
+                );
+                respond(
+                    200,
+                    "v=0\r\no=answer\r\n",
+                    &[("content-type", "application/sdp")],
+                )
+            } else {
+                panic!("unexpected URL: {}", req.url);
+            }
+        });
+
+        client
+            .realtime_connect(
+                RealtimeConnectInput::new(
+                    RealtimeEngine::OpenAiRealtime,
+                    "gpt-realtime",
+                    RealtimeTransportInput::websocket(),
+                )
+                .api_key("sk-openai")
+                .header("Authorization", "Bearer caller-rt")
+                .header("Content-Type", "application/json; charset=utf-8"),
+            )
+            .await
+            .unwrap();
+
+        client
+            .realtime_connect(
+                RealtimeConnectInput::new(
+                    RealtimeEngine::GeminiLive,
+                    "gemini-3.8-live",
+                    RealtimeTransportInput::websocket(),
+                )
+                .api_key("gemini-key")
+                .header("X-Goog-Api-Key", "caller-gemini"),
+            )
+            .await
+            .unwrap();
+
+        client
+            .realtime_connect(
+                RealtimeConnectInput::new(
+                    RealtimeEngine::OpenAiRealtime,
+                    "gpt-realtime",
+                    RealtimeTransportInput::webrtc("v=0\r\no=offer\r\n"),
+                )
+                .api_key("sk-openai")
+                .header("Authorization", "Bearer caller-rtc")
+                .header("Content-Type", "application/json"),
+            )
+            .await
+            .unwrap();
     }
 }

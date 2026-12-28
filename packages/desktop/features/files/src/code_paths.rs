@@ -17,7 +17,7 @@ use std::time::Duration;
 use rune::Tx;
 
 use super::links::{
-    Link, classify, is_workspace_root, link_directory, open_link, open_workspace_directory,
+    Link, classify, is_workspace_root, link_directory, open_link_from, open_workspace_directory,
     reveal_outside_file,
 };
 use crate::{FilesHost, FilesJob, ResolvedCodeLink};
@@ -316,6 +316,15 @@ pub fn reply_code_links(host: &dyn FilesHost, session: &str, body: &str, live: b
 /// gitignored files included); only outside home/root directories does it fall back to
 /// `/api/fs/find`. A path neither finds still opens as written.
 pub fn open_code_path(host: &mut dyn FilesHost, code: &str, tx: &mut Tx) {
+    open_code_path_from(host, code, crate::ops::OpenOrigin::Timeline, tx);
+}
+
+pub(crate) fn open_code_path_from(
+    host: &mut dyn FilesHost,
+    code: &str,
+    origin: crate::ops::OpenOrigin,
+    tx: &mut Tx,
+) {
     if browser_policy::is_raw_unc_href(code) {
         host.toast_say(opencode_i18n::t!("rune.files.link.outside").to_owned(), code.trim().to_owned());
         return;
@@ -333,7 +342,7 @@ pub fn open_code_path(host: &mut dyn FilesHost, code: &str, tx: &mut Tx) {
         || path.starts_with('~')
         || path.starts_with("//")
     {
-        return open_link(host, &sid, None, code, tx);
+        return open_link_from(host, &sid, None, code, origin, tx);
     }
     let Some(server_base) = host.live_server().map(|s| s.base.clone()).filter(|b| !b.is_empty()) else {
         return;
@@ -348,6 +357,7 @@ pub fn open_code_path(host: &mut dyn FilesHost, code: &str, tx: &mut Tx) {
         path,
         code: code.to_owned(),
         lines,
+        origin,
     });
 }
 
@@ -359,6 +369,7 @@ pub(crate) fn apply_code_link_resolved(
     directory: &str,
     code: &str,
     lines: Option<(u32, u32)>,
+    origin: crate::ops::OpenOrigin,
     target: Option<ResolvedCodeLink>,
     tx: &mut Tx,
 ) {
@@ -383,9 +394,9 @@ pub(crate) fn apply_code_link_resolved(
                 Some((a, b)) => format!("{file}:{a}-{b}"),
                 None => file,
             };
-            open_link(host, sid, None, &href, tx);
+            open_link_from(host, sid, None, &href, origin, tx);
         }
-        None => open_link(host, sid, None, code, tx),
+        None => open_link_from(host, sid, None, code, origin, tx),
     }
 }
 

@@ -62,6 +62,9 @@ const payloadPatterns = [
   /\brequest exceeds the maximum (?:size|number of bytes)\b/i,
   // GitHub Copilot answers a body it can't read in time with HTTP 408 user_request_timeout and this hint.
   /\buse a smaller request size\b/i,
+  // Bedrock's OpenAI Responses endpoint rejects a body over its byte cap with HTTP 400 `validation_error` and
+  // exactly this message, even below the token limit. Anchored so other "too long" validation errors don't match.
+  /^input is too long\.?$/im,
 ]
 
 const MEDIA_LIMIT_CODES = new Set(["too_many_images", "too_many_videos", "too_many_pdfs", "too_many_audios"])
@@ -220,6 +223,54 @@ const decodeMessage = Schema.decodeUnknownOption(
 
 export const providerErrorMessage = (body: string) => Option.getOrUndefined(decodeMessage(body))
 
+// Google words per-minute and per-second throttles as "Quota exceeded" with the wait in
+// `google.rpc.RetryInfo` instead of a `Retry-After` header.
+const GoogleDetailsEnvelope = Schema.Struct({
+  error: Schema.Struct({
+    details: Schema.Array(
+      Schema.Struct({
+        "@type": Schema.optional(Schema.String),
+        retryDelay: Schema.optional(Schema.String),
+        violations: Schema.optional(
+          Schema.Array(
+            Schema.Struct({
+              quotaId: Schema.optional(Schema.String),
+              quotaValue: Schema.optional(Schema.Union([Schema.String, Schema.Number])),
+            }),
+          ),
+        ),
+      }),
+    ),
+  }),
+})
+const decodeGoogleDetails = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Union([GoogleDetailsEnvelope, Schema.Tuple([GoogleDetailsEnvelope])])),
+)
+
+function googleErrorDetails(body: string) {
+  if (!body.includes("google.rpc.")) return { shortQuota: false, retryAfterMs: undefined }
+  const decoded = Option.getOrUndefined(decodeGoogleDetails(body))
+  if (!decoded) return { shortQuota: false, retryAfterMs: undefined }
+  const details = "error" in decoded ? decoded.error.details : decoded[0].error.details
+  const violations = details.flatMap((detail) =>
+    detail["@type"]?.endsWith("google.rpc.QuotaFailure") ? (detail.violations ?? []) : [],
+  )
+  const shortQuota =
+    violations.length > 0 &&
+    !/\blimit:\s*0(?:[^\d.]|$)/i.test(body) &&
+    violations.every(
+      (v) =>
+        v.quotaValue !== 0 && v.quotaValue !== "0" && v.quotaId !== undefined && /Per(?:Minute|Second)/.test(v.quotaId),
+    )
+  const delay = details.find((detail) => detail["@type"]?.endsWith("google.rpc.RetryInfo"))?.retryDelay
+  const match = delay === undefined ? null : /^(\d+(?:\.\d+)?)(ms|s)$/.exec(delay.trim())
+  const millis = match ? Number(match[1]) * (match[2] === "ms" ? 1 : 1000) : Number.NaN
+  const retryAfterMs = Number.isFinite(millis)
+    ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.ceil(millis)))
+    : undefined
+  return { shortQuota, retryAfterMs }
+}
+
 export interface ProviderFailure {
   readonly message: string
   readonly status?: number | undefined
@@ -259,6 +310,8 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
   // Scan the raw payload too so signals missing from the summary message
   // (e.g. overflow phrases nested in a JSON error body) still classify.
   const text = [input.message, body].filter((value) => value.length > 0).join("\n")
+  const google = googleErrorDetails(body)
+  const retryAfterMs = input.retryAfterMs ?? google.retryAfterMs
   const clientScoped = input.status === undefined || (input.status >= 400 && input.status < 500)
 
   const mediaStatus = input.status === undefined || input.status === 400 || input.status === 413 || input.status === 422
@@ -295,9 +348,9 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
   if (
     input.status === 402 ||
     codes.some((code) => QUOTA_CODES.has(code)) ||
-    (input.status === 429 && QUOTA_TEXT.test(text))
+    (input.status === 429 && QUOTA_TEXT.test(text) && !google.shortQuota)
   )
-    return new AIError.QuotaExceeded({ ...details, retryAfterMs: input.retryAfterMs })
+    return new AIError.QuotaExceeded({ ...details, retryAfterMs })
   if (
     input.status === 401 ||
     input.status === 403 ||
@@ -314,7 +367,7 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
   )
     return new AIError.RateLimit({
       ...details,
-      retryAfterMs: input.retryAfterMs,
+      retryAfterMs,
       rateLimit: input.rateLimit,
     })
   if (
@@ -328,7 +381,7 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
       ((!codes.some((code) => INVALID_REQUEST_CODES.has(code)) && SERVER_ERROR_TEXT.test(text)) ||
         codes.some((code) => SERVER_CODES.has(code) || code.includes("exhausted") || code.includes("unavailable"))))
   )
-    return new AIError.Provider({ ...details, problem: "internal", retryAfterMs: input.retryAfterMs })
+    return new AIError.Provider({ ...details, problem: "internal", retryAfterMs })
   if (codes.some((code) => INVALID_REQUEST_CODES.has(code))) return new AIError.InvalidRequest(details)
   // Any remaining 4xx is a deterministic rejection of this request.
   if (input.status !== undefined && input.status >= 400 && input.status < 500)

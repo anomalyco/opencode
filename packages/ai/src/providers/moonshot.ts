@@ -6,6 +6,7 @@ import { ProviderShared } from "../protocols/shared.js"
 import { Provider } from "../provider.js"
 import { Protocol } from "../route/protocol.js"
 import type { LLMRequest } from "../schema/index.js"
+import catalog from "./catalog/moonshot.json" with { type: "json" }
 
 export type ReasoningEffort = "low" | "high" | "max" | (string & {})
 
@@ -47,6 +48,7 @@ export const moonshot = Provider.make({
   metadataKey: "moonshot",
   baseURL: "https://api.moonshot.ai/v1",
   auth: Provider.apiKey(["MOONSHOT_API_KEY", "MOONSHOTAI_API_KEY"]),
+  catalog,
   apis: {
     language: [
       { ...OpenAIChat.api, protocol: chatProtocol }.with<ChatOptionsInput>({

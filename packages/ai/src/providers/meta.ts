@@ -6,6 +6,7 @@ import { MetaVideo } from "../protocols/meta-video.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
 import { Provider } from "../provider.js"
 import { ToolDefinition, type OpenString } from "../schema/index.js"
+import catalog from "./catalog/meta.json" with { type: "json" }
 import { statelessResponses, type OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 
 export type NativeOptionsInput = OpenResponsesNativeOptionsInput &
@@ -73,6 +74,7 @@ export const meta = Provider.make({
   id: "meta",
   baseURL: "https://api.meta.ai/v1",
   auth: Provider.apiKey("META_API_KEY"),
+  catalog,
   apis: {
     language: [
       MetaResponses.api.with<OpenResponsesNativeOptionsInput>({ options: statelessResponses }),

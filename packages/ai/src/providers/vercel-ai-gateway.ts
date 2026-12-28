@@ -15,6 +15,7 @@ import { Provider } from "../provider.js"
 import { Framing } from "../route/framing.js"
 import type { Protocol } from "../route/protocol.js"
 import { type LLMRequest, NativeMetadata, ReasoningEffort } from "../schema/index.js"
+import catalog from "./catalog/vercel-ai-gateway.json" with { type: "json" }
 import { statelessResponses, type OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 
 export interface GatewayOptions {
@@ -183,6 +184,7 @@ export const vercelAIGateway = Provider.make({
   id: "vercel-ai-gateway",
   baseURL: "https://ai-gateway.vercel.sh/v1",
   auth: Provider.apiKey(["AI_GATEWAY_API_KEY", "VERCEL_OIDC_TOKEN"]),
+  catalog,
   apis: {
     language: [
       api({

@@ -256,28 +256,32 @@ export const formatTimeout = (ms: number) =>
   ms % 60_000 === 0 ? `${ms / 60_000} minute${ms === 60_000 ? "" : "s"}` : `${ms / 1000} seconds`
 
 // Invariant model-facing guidance; the changing tool catalog is delivered through Instructions. With `full_codemode`,
-// the runtime also has Bun's file APIs.
-const description = (full: boolean, repl: boolean) =>
+// the runtime also has Bun's file APIs. Without `fetch`, the policy denies every `webfetch`, so HTTP isn't offered.
+const description = (full: boolean, repl: boolean, fetch: boolean) =>
   [
     full
-      ? "Run JavaScript in a confined Code Mode runtime to work with files and data, script tool calls and HTTP requests, and compose results."
-      : "Run JavaScript in a confined Code Mode runtime to script tool calls and HTTP requests and compose their results.",
+      ? `Run JavaScript in a confined Code Mode runtime to work with files and data, script tool calls${fetch ? " and HTTP requests" : ""}, and compose results.`
+      : `Run JavaScript in a confined Code Mode runtime to script tool calls${fetch ? " and HTTP requests" : ""} and compose their results.`,
     "Send plain JavaScript exactly as written: no code fence, JSON or other wrapper.",
     "The `sessionID` global is the calling session's ID.",
     repl
       ? "Persistent REPL: top-level variables, functions and classes persist across calls (redeclarable, no `globalThis` needed).\nReturned values and logs enter conversation context; variables stay in the REPL. Keep intermediate results in variables, process them programmatically, and return only what you need for the next decision. Inspect stored results in subsequent calls instead of repeating work."
       : "Each call is a fresh program; nothing carries over from earlier calls.",
     full
-      ? "Use `fetch` for HTTP requests, and `Bun.file`, `Bun.write`, and `Bun.Glob` instead of Node's `fs`. Imports and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`."
-      : "Use `fetch` for HTTP requests. Imports, direct filesystem access, and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`.",
+      ? fetch
+        ? "Use `fetch` for HTTP requests, and `Bun.file`, `Bun.write`, and `Bun.Glob` instead of Node's `fs`. Imports and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`."
+        : "HTTP `fetch` is denied by permission policy. Use `Bun.file`, `Bun.write`, and `Bun.Glob` instead of Node's `fs`. Imports and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`."
+      : fetch
+        ? "Use `fetch` for HTTP requests. Imports, direct filesystem access, and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`."
+        : "HTTP `fetch` is denied by permission policy. Imports, direct filesystem access, and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`.",
     'Inside `execute`, call only tools listed in the Code Mode catalog instructions or returned by `search`, via `tools` with their exact paths and signatures; ignore tools shown outside that catalog, which this runtime lacks. Don\'t infer or normalize names; keep bracket notation like `tools.<namespace>["tool-name"](input)`.',
     "Prefer an explicit `return`; if omitted, the final top-level expression becomes the result.",
     "Await every call whose completion matters; pending calls are interrupted when the script ends. Do as much as you can in one script: independent calls together with `Promise.allSettled`, dependent steps in order.",
     ...(full
       ? [
           `If a script is still running after its timeout (${formatTimeout(DEFAULT_TIMEOUT_MS)} by default), it moves to the background and keeps going; \`background: true\` starts it there. You will be notified when it finishes. Don't poll, sleep, or run it again.`,
-          // Only described with full Code Mode, where scripts can call write, edit and shell.
-          "Put multi-line text in an input block and read it as `inputs.<name>`; nothing in it needs escaping. Pick a tag absent from the text and close with a line of just that tag, not a comment; for a trailing newline, leave an empty line before it.",
+          // Only described with full Code Mode, where scripts pass multi-line text to calls.
+          `Put any multi-line text (a file body, patch, replacement, or command) in an input block at the top of \`code\` and read it as \`inputs.<name>\`. Nothing inside needs escaping. Pick a tag absent from the text and close with a line of just that tag, not a comment; for a trailing newline, leave an empty line before it.${repl ? " Input blocks only exist for the call that defines them and do not carry over." : ""}`,
           "// @input: readme <<'END'",
           "Run `npm run ${task}` from C:\\work\\app",
           "END",
@@ -695,6 +699,8 @@ export const create = (options: {
   /** Scoped REPL service when `mode.repl` is enabled. */
   readonly repl?: CodeModeRepl.Interface
   readonly offers?: (id: string) => boolean
+  /** Whether the description offers HTTP `fetch`; false when the policy denies every `webfetch`. Defaults to true. */
+  readonly fetch?: boolean
 }) => {
   const locationInfo =
     (options.services && Option.getOrUndefined(Context.getOption(options.services, Location.Service))) ??
@@ -709,7 +715,13 @@ export const create = (options: {
     cancelWork({ state, context, tools: cancelTools, durable: options.durable })
 
   // Runs a program, or a saved one resumed with its rows, in a fiber of its own that outlives the call that started it.
-  const launch = <E>(runID: string, context: ToolContext, run: CodeMode.Program<RunServices, E>, restored?: RunState) =>
+  const launch = <E>(
+    runID: string,
+    context: ToolContext,
+    run: CodeMode.Program<RunServices, E>,
+    restored?: RunState,
+    hasInputs = true,
+  ) =>
     Effect.gen(function* () {
       const offers = (yield* DirectOffers) ?? options.offers ?? (() => false)
       const callIndex = yield* Ref.make(restored?.callIndex ?? 0)
@@ -906,7 +918,7 @@ export const create = (options: {
           .toSorted((left, right) => left.index - right.index)
           .flatMap((item) => item.files)
         const value: typeof ExecuteOutput.Type = {
-          output: formatResult(executed, toolCalls),
+          output: formatResult(executed, toolCalls, hasInputs),
           // A call's metadata is for the app, which reads it from the execute call's metadata.
           toolCalls: toolCalls.map(({ metadata: _, ...call }) => call),
           files: collected,
@@ -1074,6 +1086,8 @@ export const create = (options: {
               bindings: bindings(context.sessionID, blocks.inputs),
               onParseError: (error) => CodeModeInputBlocks.explain(blocks, error),
             }),
+            undefined,
+            blocks.inputs !== undefined,
           )
           return { runID }
         }
@@ -1087,6 +1101,8 @@ export const create = (options: {
             extensions: runExtensions(options.mode),
             runId: runID,
           }),
+          undefined,
+          program.inputs !== undefined,
         )
         return { runID }
       }),
@@ -1096,7 +1112,7 @@ export const create = (options: {
 
   const created = {
     name: "execute",
-    description: description(options.mode.full, options.mode.full && options.mode.repl === true),
+    description: description(options.mode.full, options.mode.full && options.mode.repl === true, options.fetch ?? true),
     input: options.mode.full ? FullInput : CodeMode.Input,
     freeform: { type: "text", field: "code" },
     output: ExecuteOutput,
@@ -1541,12 +1557,24 @@ function capInput(input: Record<string, typeof Schema.Json.Type>, shown: { chars
   return Object.fromEntries(Object.entries(input).map(([key, value]) => [key, cap(value)]))
 }
 
-function formatResult(result: CodeMode.Result, calls: ReadonlyArray<ExecuteCall>) {
+const MISSING_INPUTS_HINT = [
+  "No // @input: block was defined in this call; input blocks do not carry over between calls. Define it at the top of `code`:",
+  "// @input: name <<'END'",
+  "...",
+  "END",
+].join("\n")
+
+function formatResult(result: CodeMode.Result, calls: ReadonlyArray<ExecuteCall>, hasInputs = true) {
   const output = result.ok
     ? formatValue(result.value)
     : [
         result.error.message,
         ...(result.error.suggestions ?? []).filter((hint) => !result.error.message.includes(hint)),
+        ...(!hasInputs &&
+        result.error.kind === "ExecutionFailure" &&
+        result.error.message.split("\n", 1)[0] === "ReferenceError: Unknown identifier 'inputs'."
+          ? [MISSING_INPUTS_HINT]
+          : []),
         ...(result.error.kind === "ToolFailure" ? failedCall(calls) : []),
         ...ranCalls(calls),
       ]

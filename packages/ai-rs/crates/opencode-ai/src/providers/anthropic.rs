@@ -36,7 +36,7 @@ impl Anthropic {
             .api(anthropic_messages::api());
         #[cfg(feature = "catalog")]
         {
-            pb = pb.catalog(crate::catalog::anthropic().clone());
+            pb = pb.catalog(crate::catalog::anthropic());
         }
         Self::from_provider(pb.build_builtin())
     }
