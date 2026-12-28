@@ -8,9 +8,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::LazyLock;
 
+use serde_json::{Map, Value, json};
+
 use crate::protocols::{open_responses, openai_chat, xai_responses};
 use crate::provider::{AuthSource, Provider};
 use crate::schema::request::Request;
+use crate::schema::tools::ToolDefinition;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://api.x.ai/v1";
 
@@ -21,6 +24,125 @@ pub use crate::protocols::xai_speech::XaiSpeechOptions;
 #[cfg(feature = "video")]
 pub use crate::protocols::xai_video::XaiVideoOptions;
 pub use crate::schema::provider_options::XaiResponsesOptions;
+
+/// Options for xAI's hosted `web_search` tool.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WebSearchOptions {
+    /// Website domains to allow in search results (cannot be set with `excluded_domains`).
+    pub allowed_domains: Option<Vec<String>>,
+    /// Website domains to exclude from search results (cannot be set with `allowed_domains`).
+    pub excluded_domains: Option<Vec<String>>,
+    /// Enable image search alongside standard web search.
+    pub enable_image_search: Option<bool>,
+    /// Enable image understanding during web search.
+    pub enable_image_understanding: Option<bool>,
+}
+
+/// xAI's hosted `web_search` tool for Responses.
+pub fn web_search(options: WebSearchOptions) -> ToolDefinition {
+    let mut xai = Map::new();
+    xai.insert("type".into(), Value::String("web_search".into()));
+    if let Some(v) = options.allowed_domains {
+        xai.insert("allowed_domains".into(), json!(v));
+    }
+    if let Some(v) = options.excluded_domains {
+        xai.insert("excluded_domains".into(), json!(v));
+    }
+    if let Some(v) = options.enable_image_search {
+        xai.insert("enable_image_search".into(), Value::Bool(v));
+    }
+    if let Some(v) = options.enable_image_understanding {
+        xai.insert("enable_image_understanding".into(), Value::Bool(v));
+    }
+    ToolDefinition::hosted(
+        "web_search",
+        "Search the web with xAI's hosted search tool.",
+        "xai",
+        Value::Object(xai),
+    )
+}
+
+/// Options for xAI's hosted `x_search` tool.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct XSearchOptions {
+    /// X handles to include (cannot be set with `excluded_x_handles`).
+    pub allowed_x_handles: Option<Vec<String>>,
+    /// X handles to exclude (cannot be set with `allowed_x_handles`).
+    pub excluded_x_handles: Option<Vec<String>>,
+    /// Start date in ISO-8601 `YYYY-MM-DD` format.
+    pub from_date: Option<String>,
+    /// End date in ISO-8601 `YYYY-MM-DD` format.
+    pub to_date: Option<String>,
+    /// Enable image understanding during X search.
+    pub enable_image_understanding: Option<bool>,
+    /// Enable video understanding during X search.
+    pub enable_video_understanding: Option<bool>,
+}
+
+/// xAI's hosted `x_search` tool for Responses.
+pub fn x_search(options: XSearchOptions) -> ToolDefinition {
+    let mut xai = Map::new();
+    xai.insert("type".into(), Value::String("x_search".into()));
+    if let Some(v) = options.allowed_x_handles {
+        xai.insert("allowed_x_handles".into(), json!(v));
+    }
+    if let Some(v) = options.excluded_x_handles {
+        xai.insert("excluded_x_handles".into(), json!(v));
+    }
+    if let Some(v) = options.from_date {
+        xai.insert("from_date".into(), Value::String(v));
+    }
+    if let Some(v) = options.to_date {
+        xai.insert("to_date".into(), Value::String(v));
+    }
+    if let Some(v) = options.enable_image_understanding {
+        xai.insert("enable_image_understanding".into(), Value::Bool(v));
+    }
+    if let Some(v) = options.enable_video_understanding {
+        xai.insert("enable_video_understanding".into(), Value::Bool(v));
+    }
+    ToolDefinition::hosted(
+        "x_search",
+        "Search X with xAI's hosted search tool.",
+        "xai",
+        Value::Object(xai),
+    )
+}
+
+/// xAI's hosted code execution (`code_interpreter`) tool for Responses.
+pub fn code_execution() -> ToolDefinition {
+    ToolDefinition::hosted(
+        "code_interpreter",
+        "Execute code with xAI's hosted code execution tool.",
+        "xai",
+        json!({ "type": "code_interpreter" }),
+    )
+}
+
+/// Options for xAI's hosted `file_search` tool.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileSearchOptions {
+    /// Vector store (collection) IDs to search within.
+    pub vector_store_ids: Vec<String>,
+    /// Maximum number of search results to return (must be at least 1).
+    pub max_num_results: Option<u32>,
+}
+
+/// xAI's hosted `file_search` tool for Responses.
+pub fn file_search(options: FileSearchOptions) -> ToolDefinition {
+    let mut xai = Map::new();
+    xai.insert("type".into(), Value::String("file_search".into()));
+    xai.insert("vector_store_ids".into(), json!(options.vector_store_ids));
+    if let Some(v) = options.max_num_results {
+        xai.insert("max_num_results".into(), Value::Number(v.into()));
+    }
+    ToolDefinition::hosted(
+        "file_search",
+        "Search collections with xAI's hosted file search tool.",
+        "xai",
+        Value::Object(xai),
+    )
+}
 
 /// Build the xAI provider reading `XAI_API_KEY` lazily on each request.
 static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
