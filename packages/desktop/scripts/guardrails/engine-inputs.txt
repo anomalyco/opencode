@@ -1,6 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
-revision 77
+revision 78
 8687a88fbeedbb2fae93fb890b478664013e66db apps/browser-engine/Cargo.lock
 6807d7f3da36e142150f684017743d59682c5682 apps/browser-engine/Cargo.toml
 528bfc2bc7bfcd5183505505f91f9750e57e325b apps/browser-engine/build.rs
@@ -112,9 +112,9 @@ d5c00d956fe83dd35b5aba554eac7cacb5ff725a apps/browser-engine/src/passkeys.rs
 099eec0b52ac352426f9ff8e684931836bf49b26 apps/browser-engine/src/popup_paint.rs
 0cebdcf546aa45f2054616253815d5b5ba9f232e apps/browser-engine/src/preview/context.rs
 227b655e8950063edff287779e2c2ce8b5101a93 apps/browser-engine/src/preview/handle_path.rs
-37271dfc19056184812949597c21bba74b2d3841 apps/browser-engine/src/preview/handler.rs
+5d036642fdd2d1c25e5139226374a719b39c839f apps/browser-engine/src/preview/handler.rs
 18c00599a7bd64ed01b57205d4bffcb6f79346fb apps/browser-engine/src/preview/io_pool.rs
-c496fa1634754782ef646fbbeb9e1af79e97e518 apps/browser-engine/src/preview/mod.rs
+7737c1357e9869c85802041e3452e397a60a13d0 apps/browser-engine/src/preview/mod.rs
 490023d34d47fc073b4c3cac7cfed45c6e21923c apps/browser-engine/src/preview/proxy.rs
 d70dc28e9dda7c5760247976664746bec58ee6e5 apps/browser-engine/src/preview/scheme.rs
 22bbf947174b9a06c22390d9b0a1f28c249bf0e9 apps/browser-engine/src/profile.rs
@@ -125,7 +125,7 @@ daf59942f8704f3ec2b2524bf3e94d8ea24a97e1 apps/browser-engine/src/startup/mod.rs
 1bbbff66d43ca03abc42a035b01605645e18d2a4 apps/browser-engine/src/startup/temp.rs
 7102e33d4ff61237ed14bbac399059855b718999 apps/browser-engine/src/tab_client.rs
 25469715741635caafe31c050a5a7bfee4a774ff apps/browser-engine/src/wire/host.rs
-488fc109d21dfa176feec8b8870fbc4648c161e7 apps/browser-engine/src/wire/mod.rs
+4c7b5c84e5269ab740a86eed32119b4b94b81c1b apps/browser-engine/src/wire/mod.rs
 f0cb82e3006dcb62bb551bfbc309612c27570a3d apps/browser-engine/src/wire/types.rs
 895c3e81fa9b2bb3d89ec8e0566987aa87883279 apps/browser-engine/win/engine.exe.manifest
 d1ab0cd5dd13349d293cd5277df1d9f2324f8348 crates/browser-extensions/src/icon.rs

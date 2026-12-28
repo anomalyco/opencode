@@ -626,9 +626,18 @@ fn deliver(send: &Sender<Answer>, has_answers: &AtomicBool, wake: Option<&rune::
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 fn infer_home_dir(dir: Option<&str>, project_dir: Option<&str>) -> String {
-    dir.map(opencode_kit::path::infer_home)
-        .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| opencode_kit::path::infer_home(project_dir.unwrap_or_default()))
+    // /api/location reports directories, not HOME. Only infer /usr homes in known layouts.
+    [dir, project_dir].into_iter().flatten().map(|path| {
+        for prefix in ["/usr/home/", "/usr/local/home/"] {
+            if let Some(rest) = path.strip_prefix(prefix) {
+                let user = rest.split('/').next().unwrap_or_default();
+                if !matches!(user, "" | "." | "..") && !user.contains('\\') && user.trim() == user {
+                    return format!("{prefix}{user}");
+                }
+            }
+        }
+        opencode_kit::path::infer_home(path)
+    }).find(|home| !home.is_empty()).unwrap_or_default()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -694,15 +703,6 @@ fn deliver_probe(
     healthy
 }
 
-#[cfg(target_arch = "wasm32")]
-#[cfg_attr(target_arch = "wasm32", inline(never))]
-fn deliver_home(
-    send: &Sender<Answer>, has_answers: &AtomicBool, wake: Option<&rune::Waker>,
-    key: ServerKey, dir: Option<String>, project_dir: Option<String>,
-) {
-    deliver(send, has_answers, wake, Answer::Home { key, home: infer_home_dir(dir.as_deref(), project_dir.as_deref()) });
-}
-
 /// On `wasm32`, runs `/api/info` through `opencode_kit::client::web::probe_info_cached` (shared
 /// single-flight + 750 ms cache with `client::web::lifecycle` resume probes, using zero JSPI
 /// fibers) and fetches `/api/location` once on first healthy answer to infer the home folder.
@@ -725,7 +725,8 @@ fn probe(host: &dyn ServerRuntimeHost, key: &ServerKey, attempt: Attempt) -> Opt
         if ask_home && healthy
             && let Ok((dir, project_dir)) = server.get_json_with("/api/location", opencode_kit::project::parse_location_dirs_bytes).await
         {
-            deliver_home(&send, &has_answers, wake.as_ref(), key, dir, project_dir);
+            let home = infer_home_dir(dir.as_deref(), project_dir.as_deref());
+            deliver(&send, &has_answers, wake.as_ref(), Answer::Home { key, home });
         }
     }));
     None

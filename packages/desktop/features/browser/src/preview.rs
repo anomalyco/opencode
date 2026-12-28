@@ -163,7 +163,7 @@ pub fn browser_offers_workspace_for(
             !session_server_is_local_for(app, owner, Some(id))
                 && browser_pane::policy::is_safe_workspace_root(
                     &browser_session_directory_for(app, owner, id, fallback_dir),
-                    None,
+                    app.remote_preview_home(owner, Some(id)).as_deref(),
                 )
         })
 }
@@ -316,10 +316,11 @@ fn resolve_remote_workspace_target(
         return PreviewTarget::Refused(broad.code());
     }
     let dir = browser_session_directory_for(app, owner, sid, fallback_dir);
+    let home = app.remote_preview_home(owner, Some(sid));
     let is_win = root_is_windows(&dir);
     if dir.is_empty()
         || !preview_path_valid(rel, is_win)
-        || !preview_allowed(&dir, rel, rel, allow_hidden_entry, None)
+        || !preview_allowed(&dir, rel, rel, allow_hidden_entry, home.as_deref())
     {
         return PreviewTarget::Refused("browser.address.workspace");
     }
@@ -329,6 +330,7 @@ fn resolve_remote_workspace_target(
         display_url,
         spec: PreviewSpec::Remote {
             root: dir,
+            home,
             session_prefix: prefix,
             document: rel.to_owned(),
             scope: RemoteScope::Workspace,
@@ -340,6 +342,7 @@ fn resolve_remote_workspace_target(
 /// (features/files/src/data.rs), even on the local sidecar. Never add their parent
 /// to the browser's roots or let a pasted URL or a tool request mint this grant.
 pub fn outside_html_preview(app: &dyn BrowserSurfaceHost, sid: &str, path: &str) -> Option<(String, PreviewSpec)> {
+    let home = app.remote_preview_home(None, Some(sid));
     let root = opencode_kit::path::parent(path);
     let document = opencode_kit::path::basename(path);
     let windows = root_is_windows(root);
@@ -347,7 +350,7 @@ pub fn outside_html_preview(app: &dyn BrowserSurfaceHost, sid: &str, path: &str)
         || !opencode_kit::path::is_absolute(path)
         || browser_pane::policy::is_unc_or_device_path_for(path, windows)
         || !preview_path_valid(document, windows)
-        || !preview_allowed(root, document, document, true, None)
+        || !preview_allowed(root, document, document, true, home.as_deref())
         || (!app.use_mock_browser() && preview_server_for(app, Some(sid)).is_none())
     {
         return None;
@@ -358,6 +361,7 @@ pub fn outside_html_preview(app: &dyn BrowserSurfaceHost, sid: &str, path: &str)
     let display_url = format!("{session_prefix}{}", encode_rel_path(document));
     let spec = PreviewSpec::Remote {
         root: root.to_owned(),
+        home,
         session_prefix,
         document: document.to_owned(),
         scope: RemoteScope::Document,

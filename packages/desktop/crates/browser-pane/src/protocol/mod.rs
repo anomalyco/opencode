@@ -291,6 +291,7 @@ pub enum PreviewSpec {
     Local { root: String, document: String },
     Remote {
         root: String,
+        home: Option<String>,
         session_prefix: String,
         document: String,
         #[serde(skip)]

@@ -362,6 +362,7 @@ pub trait BrowserSurfaceHost: BrowserLinksHost {
     fn browser_panel_shows(&self, server: &ServerKey, sid: &str) -> bool;
     fn is_browser_tab_selected_in_open_pane(&self, browser: &BrowserPane, tab_id: u64) -> bool;
     fn browser_server_for_session(&self, sid: Option<&str>) -> ServerKey;
+    fn remote_preview_home(&self, owner: Option<&ServerKey>, sid: Option<&str>) -> Option<String>;
     fn session_server_is_local_for(&self, owner: Option<&ServerKey>, sid: Option<&str>) -> bool;
     fn browser_context_for_session_for(
         &self,

@@ -112,7 +112,7 @@ pub enum PreviewKindTag {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PreviewSpec {
     Local { root: String, document: String },
-    Remote { root: String, session_prefix: String, document: String },
+    Remote { root: String, home: Option<String>, session_prefix: String, document: String },
     Artifact { artifact_id: String, path: String },
 }
 
@@ -129,6 +129,7 @@ impl<'de> Deserialize<'de> for PreviewSpec {
         struct Raw {
             kind: Tag,
             root: Option<String>,
+            home: Option<String>,
             session_prefix: Option<String>,
             document: Option<String>,
             artifact_id: Option<String>,
@@ -141,6 +142,7 @@ impl<'de> Deserialize<'de> for PreviewSpec {
                 document: raw.document.ok_or_else(|| serde::de::Error::missing_field("document"))?,
             }),
             Tag::Remote => Ok(Self::Remote {
+                home: raw.home,
                 root: raw.root.ok_or_else(|| serde::de::Error::missing_field("root"))?,
                 session_prefix: raw
                     .session_prefix

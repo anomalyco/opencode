@@ -83,7 +83,7 @@ fn resolve_workspace_rel(
 ) -> Option<(String, bool)> {
     let (root, document, home, is_windows) = match &grant.kind {
         PreviewKind::Local { root, document, home, .. } => (root.as_str(), document.as_str(), home.as_deref(), cfg!(windows)),
-        PreviewKind::Remote { root, document, .. } => (root.as_str(), document.as_str(), None, root_is_windows(root)),
+        PreviewKind::Remote { root, document, home, .. } => (root.as_str(), document.as_str(), home.as_deref(), root_is_windows(root)),
         PreviewKind::Artifact { .. } => return None,
     };
     let Some((rel, _)) = parse_preview_url(url, &grant.grant_host, is_windows) else {
