@@ -195,7 +195,7 @@ if ($Payload) {
     }
     $i18nDst = Join-Path $stage 'i18n'
     Copy-Item -LiteralPath $i18nSrc -Destination $i18nDst -Recurse
-    $localeManifest = Get-Content -LiteralPath (Join-Path $root 'crates/opencode-i18n/locales/locales.json') -Raw | ConvertFrom-Json
+    $localeManifest = [System.IO.File]::ReadAllText((Join-Path $root 'crates/opencode-i18n/locales/locales.json'), [System.Text.Encoding]::UTF8) | ConvertFrom-Json
     $expectedIds = @($localeManifest.locales | ForEach-Object { $_.id } | Where-Object { $_ -ne 'en' })
     if ($expectedIds.Count -eq 0) {
         throw 'crates/opencode-i18n/locales/locales.json lists no non-English locales'
