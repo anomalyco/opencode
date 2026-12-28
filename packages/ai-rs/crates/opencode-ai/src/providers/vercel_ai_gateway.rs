@@ -23,7 +23,7 @@ use crate::protocols::{anthropic_messages, open_responses, openai_chat};
 use crate::provider::{AuthSource, Model, ModelDefinition, Provider};
 pub use crate::schema::native_options::VercelAiGatewayOptions;
 use crate::schema::options::{Capabilities, Compatibility};
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://ai-gateway.vercel.sh/v1";
 
@@ -34,7 +34,7 @@ enum GatewayApiKind {
     Chat,
 }
 
-fn prepare_gateway(kind: GatewayApiKind, request: &Request) -> Result<PreparedGatewayRequest> {
+fn prepare_gateway(kind: GatewayApiKind, request: &TextRequest) -> Result<PreparedGatewayRequest> {
     let native = &request.native_raw;
 
     let gateway = match native.get("gateway") {
@@ -184,7 +184,7 @@ fn prepare_gateway(kind: GatewayApiKind, request: &Request) -> Result<PreparedGa
 }
 
 fn affinity_header() -> RequestHeadersFn {
-    Arc::new(|request: &Request| {
+    Arc::new(|request: &TextRequest| {
         let mut map = BTreeMap::new();
         if let Some(affinity) = request.affinity.as_deref().filter(|s| !s.is_empty()) {
             map.insert("x-session-affinity".into(), affinity.to_owned());
@@ -393,7 +393,7 @@ mod tests {
         let model = VercelAiGateway::from_env().model("anthropic/claude-sonnet-4");
         let header_fn = affinity_header();
 
-        let mut req = Request::prompt(model.clone(), "hi");
+        let mut req = TextRequest::prompt(model.clone(), "hi");
         req.affinity = Some(String::new());
         assert!(header_fn(&req).is_empty());
 

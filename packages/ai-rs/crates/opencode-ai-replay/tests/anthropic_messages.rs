@@ -24,7 +24,7 @@ use opencode_ai::{
     CacheMessagesPolicy, CachePolicy, CachePolicyObject, Capabilities, Client, CompactionPart,
     Compatibility, FinishReason, HttpOptions, HttpRequest, HttpResponse, MediaAsset, MediaPart,
     Message, Model, ModelDefinition, NativeMetadata, Provider, ProviderProblem, ReasoningEffort,
-    ReasoningPart, Request, StreamEvent, SystemPart, TextPart, Timeout, TimeoutConfig,
+    ReasoningPart, StreamEvent, SystemPart, TextPart, TextRequest, Timeout, TimeoutConfig,
     TimeoutScope, ToolCallPart, ToolChanges, ToolChoice, ToolDefinition, ToolResultContentPart,
     ToolResultPart, ToolResultValue, ToolUpdateKind, Transport, TransportError, UsageCostSource,
 };
@@ -143,8 +143,8 @@ fn anthropic_model(id: &str) -> Model {
         .unwrap()
 }
 
-fn base_request() -> Request {
-    Request::prompt(anthropic_model("claude-sonnet-4-5"), "Say hello.")
+fn base_request() -> TextRequest {
+    TextRequest::prompt(anthropic_model("claude-sonnet-4-5"), "Say hello.")
         .system_parts([SystemPart::new("You are concise.").cache(CacheHint::ephemeral())])
         .cache(CachePolicy::None)
         .max_tokens(20)
@@ -228,7 +228,7 @@ fn omits_empty_system_text_while_preserving_whitespace() {
 #[test]
 fn filters_whitespace_only_text_and_removes_empty_messages() {
     let client = compile_client();
-    let req = Request::messages(
+    let req = TextRequest::messages(
         anthropic_model("claude-sonnet-4-5"),
         [
             Message::user(" \n\t"),
@@ -451,7 +451,7 @@ fn chronological_system_updates_native_vs_wrapped_and_holding() {
     // Native on Opus 4.8 with cache hint
     let native = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 opus48.clone(),
                 [
                     Message::user("Before."),
@@ -487,7 +487,7 @@ fn chronological_system_updates_native_vs_wrapped_and_holding() {
     ] {
         let c = client
             .compile_request(
-                &Request::messages(
+                &TextRequest::messages(
                     anthropic_model(id),
                     [
                         Message::user("Before."),
@@ -511,7 +511,7 @@ fn chronological_system_updates_native_vs_wrapped_and_holding() {
     ] {
         let c = client
             .compile_request(
-                &Request::messages(
+                &TextRequest::messages(
                     anthropic_model(id),
                     [
                         Message::user("Before."),
@@ -534,7 +534,7 @@ fn chronological_system_updates_native_vs_wrapped_and_holding() {
 
     let wrapped = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 sonnet45.clone(),
                 [
                     Message::user("Before."),
@@ -553,7 +553,7 @@ fn chronological_system_updates_native_vs_wrapped_and_holding() {
     // Fallback placement on Opus 4.8 when not after a user turn
     let first_sys = client
         .compile_request(
-            &Request::messages(opus48.clone(), [Message::system("First.")])
+            &TextRequest::messages(opus48.clone(), [Message::system("First.")])
                 .cache(CachePolicy::None),
         )
         .unwrap();
@@ -565,7 +565,7 @@ fn chronological_system_updates_native_vs_wrapped_and_holding() {
     // Held updates move after subsequent user turn before next assistant
     let held = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 opus48.clone(),
                 [
                     Message::user("Fix it."),
@@ -593,7 +593,7 @@ fn chronological_system_updates_native_vs_wrapped_and_holding() {
     // System update between local tool call and result is moved after result
     let tool_split = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 opus48,
                 [
                     Message::user("Use the tool."),
@@ -631,7 +631,7 @@ fn lowers_tools_scrubs_ids_batches_parallel_results_and_handles_tool_choice() {
     let expected_id = format!("functions_lookup_1_{}", "x".repeat(64));
     let scrubbed = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 model.clone(),
                 [
                     Message::assistant(AssistantMessage::new(vec![
@@ -663,7 +663,7 @@ fn lowers_tools_scrubs_ids_batches_parallel_results_and_handles_tool_choice() {
     // Parallel tool results batch into a single Anthropic user message
     let batched = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 model.clone(),
                 [
                     Message::user("Check both cities."),
@@ -710,7 +710,7 @@ fn lowers_tools_scrubs_ids_batches_parallel_results_and_handles_tool_choice() {
     // tool_choice omitted when no tools declared
     let no_tools = client
         .compile_request(
-            &Request::prompt(model, "Hi")
+            &TextRequest::prompt(model, "Hi")
                 .tool_choice(ToolChoice::auto())
                 .cache(CachePolicy::None),
         )
@@ -723,7 +723,7 @@ fn lowers_media_options_documents_videos_and_rejects_invalid_media() {
     let client = compile_client();
     let model = anthropic_model("claude-sonnet-4-5");
 
-    let req = Request::prompt_parts(
+    let req = TextRequest::prompt_parts(
         model.clone(),
         [
             MediaPart::new(MediaAsset::from_base64("AQID", "image/png"))
@@ -773,7 +773,7 @@ fn lowers_media_options_documents_videos_and_rejects_invalid_media() {
 
     // Invalid oversized_image rejected
     let bad_opt = client
-        .compile_request(&Request::prompt_parts(
+        .compile_request(&TextRequest::prompt_parts(
             model.clone(),
             [MediaPart::new(MediaAsset::from_base64("AQID", "image/png"))
                 .native(meta_entry(
@@ -788,7 +788,7 @@ fn lowers_media_options_documents_videos_and_rejects_invalid_media() {
     // Unsupported audio in tool result rejected
     let bad_audio = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 model.clone(),
                 [
                     Message::assistant(AssistantMessage::new(vec![
@@ -828,7 +828,7 @@ fn lowers_media_options_documents_videos_and_rejects_invalid_media() {
     )
     .api_key("test")
     .model("video-model");
-    let vid_req = Request::prompt_parts(
+    let vid_req = TextRequest::prompt_parts(
         custom_model,
         [
             MediaPart::new(MediaAsset::from_base64("AAECAw==", "video/mp4"))
@@ -859,7 +859,7 @@ fn lowers_media_options_documents_videos_and_rejects_invalid_media() {
 
     let foreign_err = client
         .compile_request(
-            &Request::prompt_parts(
+            &TextRequest::prompt_parts(
                 model,
                 [MediaPart::new(
                     MediaAsset::from_provider_ref("custom", "file_clip").media_type("video/mp4"),
@@ -888,7 +888,7 @@ fn thinking_signature_compatibility_inference_and_overrides() {
     // Anthropic drops unsigned reasoning
     let dropped = client
         .compile_request(
-            &Request::messages(anthropic_model("claude-sonnet-4-5"), [unsigned_msg()])
+            &TextRequest::messages(anthropic_model("claude-sonnet-4-5"), [unsigned_msg()])
                 .cache(CachePolicy::None),
         )
         .unwrap();
@@ -923,7 +923,7 @@ fn thinking_signature_compatibility_inference_and_overrides() {
     ];
     for m in compatible_cases {
         let c = client
-            .compile_request(&Request::messages(m, [unsigned_msg()]).cache(CachePolicy::None))
+            .compile_request(&TextRequest::messages(m, [unsigned_msg()]).cache(CachePolicy::None))
             .unwrap();
         assert_eq!(
             c.body["messages"],
@@ -946,7 +946,9 @@ fn thinking_signature_compatibility_inference_and_overrides() {
     )
     .unwrap();
     let c = client
-        .compile_request(&Request::messages(forced_sig, [unsigned_msg()]).cache(CachePolicy::None))
+        .compile_request(
+            &TextRequest::messages(forced_sig, [unsigned_msg()]).cache(CachePolicy::None),
+        )
         .unwrap();
     assert_eq!(c.body["messages"], json!([]));
 }
@@ -973,12 +975,12 @@ async fn streams_and_replays_empty_and_non_empty_thinking_signatures_and_redacte
     ]);
     let (client, _) = client_with_sse(body);
     let resp = client
-        .generate(Request::prompt(glm.clone(), "Think."))
+        .generate(TextRequest::prompt(glm.clone(), "Think."))
         .await
         .unwrap();
     let replayed = client
         .compile_request(
-            &Request::messages(glm.clone(), [Message::assistant(resp.message)])
+            &TextRequest::messages(glm.clone(), [Message::assistant(resp.message)])
                 .cache(CachePolicy::None),
         )
         .unwrap();
@@ -998,12 +1000,12 @@ async fn streams_and_replays_empty_and_non_empty_thinking_signatures_and_redacte
     ]);
     let (client, _) = client_with_sse(empty_sig_body);
     let resp = client
-        .generate(Request::prompt(glm.clone(), "Think."))
+        .generate(TextRequest::prompt(glm.clone(), "Think."))
         .await
         .unwrap();
     let replayed = client
         .compile_request(
-            &Request::messages(glm.clone(), [Message::assistant(resp.message)])
+            &TextRequest::messages(glm.clone(), [Message::assistant(resp.message)])
                 .cache(CachePolicy::None),
         )
         .unwrap();
@@ -1023,12 +1025,13 @@ async fn streams_and_replays_empty_and_non_empty_thinking_signatures_and_redacte
     ]);
     let (client, _) = client_with_sse(no_stop_block);
     let resp = client
-        .generate(Request::prompt(glm.clone(), "Think."))
+        .generate(TextRequest::prompt(glm.clone(), "Think."))
         .await
         .unwrap();
     let replayed = client
         .compile_request(
-            &Request::messages(glm, [Message::assistant(resp.message)]).cache(CachePolicy::None),
+            &TextRequest::messages(glm, [Message::assistant(resp.message)])
+                .cache(CachePolicy::None),
         )
         .unwrap();
     assert_eq!(
@@ -1068,7 +1071,7 @@ async fn round_trips_redacted_thinking_and_server_tool_results_with_custom_names
 
     let (client, _) = client_with_sse(body);
     let mut stream = client
-        .stream(Request::prompt(compatible.clone(), "Search."))
+        .stream(TextRequest::prompt(compatible.clone(), "Search."))
         .await
         .unwrap();
     let mut events = Vec::new();
@@ -1106,12 +1109,12 @@ async fn round_trips_redacted_thinking_and_server_tool_results_with_custom_names
         json!({ "type": "message_stop" }),
     ]));
     let resp = client2
-        .generate(Request::prompt(compatible.clone(), "Search."))
+        .generate(TextRequest::prompt(compatible.clone(), "Search."))
         .await
         .unwrap();
     let compiled = client2
         .compile_request(
-            &Request::messages(compatible, [Message::assistant(resp.message)])
+            &TextRequest::messages(compatible, [Message::assistant(resp.message)])
                 .cache(CachePolicy::None),
         )
         .unwrap();
@@ -1131,7 +1134,7 @@ async fn round_trips_redacted_thinking_and_server_tool_results_with_custom_names
     // Unknown server tool name fails on round-trip
     let err = client2
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 anthropic_model("claude-sonnet-4-5"),
                 [Message::assistant(AssistantMessage::new(vec![
                     AssistantContentPart::ToolResult(
@@ -1896,7 +1899,7 @@ async fn compaction_iterations_usage_and_replay_and_malformed_lifecycle() {
     ]);
     let (client, _) = client_with_sse(fallback_body);
     let r = client
-        .generate(Request::prompt(model.clone(), "hello"))
+        .generate(TextRequest::prompt(model.clone(), "hello"))
         .await
         .unwrap();
     let u = r.usage.unwrap();
@@ -1925,7 +1928,7 @@ async fn compaction_iterations_usage_and_replay_and_malformed_lifecycle() {
     ]);
     let (client, _) = client_with_sse(compaction_only);
     let u = client
-        .generate(Request::prompt(model.clone(), "hello"))
+        .generate(TextRequest::prompt(model.clone(), "hello"))
         .await
         .unwrap()
         .usage
@@ -1942,7 +1945,7 @@ async fn compaction_iterations_usage_and_replay_and_malformed_lifecycle() {
     ]);
     let (client, _) = client_with_sse(missing_counters);
     let u = client
-        .generate(Request::prompt(model.clone(), "hello"))
+        .generate(TextRequest::prompt(model.clone(), "hello"))
         .await
         .unwrap()
         .usage
@@ -1962,7 +1965,7 @@ async fn compaction_iterations_usage_and_replay_and_malformed_lifecycle() {
     ]);
     let (client, _) = client_with_sse(null_iterations);
     let u = client
-        .generate(Request::prompt(model.clone(), "hello"))
+        .generate(TextRequest::prompt(model.clone(), "hello"))
         .await
         .unwrap()
         .usage
@@ -1993,7 +1996,7 @@ async fn compaction_iterations_usage_and_replay_and_malformed_lifecycle() {
     ]);
     let (client, _) = client_with_sse(top_level_details);
     let u = client
-        .generate(Request::prompt(model.clone(), "hello"))
+        .generate(TextRequest::prompt(model.clone(), "hello"))
         .await
         .unwrap()
         .usage
@@ -2027,7 +2030,7 @@ async fn compaction_iterations_usage_and_replay_and_malformed_lifecycle() {
             json!({ "type": "message_stop" }),
         ]);
         let (client, captured) = client_with_sse(stream_body);
-        let req = Request::prompt(model.clone(), "hello")
+        let req = TextRequest::prompt(model.clone(), "hello")
             .http(HttpOptions::default().header("anthropic-beta", "existing-beta"))
             .native(AnthropicOptions::new().context_management(
                 opencode_ai::providers::anthropic::ContextManagement {
@@ -2060,7 +2063,7 @@ async fn compaction_iterations_usage_and_replay_and_malformed_lifecycle() {
 
         let replay = client
             .compile_request(
-                &Request::messages(
+                &TextRequest::messages(
                     model.clone(),
                     [Message::user("hello"), decoded, Message::user("continue")],
                 )
@@ -2092,7 +2095,7 @@ async fn compaction_iterations_usage_and_replay_and_malformed_lifecycle() {
     ] {
         let (client, _) = client_with_sse(sse_events(&events));
         let err = client
-            .generate(Request::prompt(model.clone(), "hello"))
+            .generate(TextRequest::prompt(model.clone(), "hello"))
             .await
             .unwrap_err();
         assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
@@ -2110,7 +2113,7 @@ async fn compaction_iterations_usage_and_replay_and_malformed_lifecycle() {
     ]));
     assert!(
         client
-            .compile_request(&Request::messages(model, [foreign_compaction]))
+            .compile_request(&TextRequest::messages(model, [foreign_compaction]))
             .is_err()
     );
 }
@@ -2142,7 +2145,7 @@ fn thinking_block_binding_defaults_and_explicit_overrides() {
     ];
 
     for (id, enabled) in cases {
-        let req = Request::prompt(anthropic_model(id), "Hello")
+        let req = TextRequest::prompt(anthropic_model(id), "Hello")
             .http(HttpOptions::default().header("anthropic-beta", "existing-beta"));
         let compiled = client.compile_request(&req).unwrap();
         if enabled {
@@ -2180,7 +2183,7 @@ fn thinking_block_binding_defaults_and_explicit_overrides() {
     ] {
         let compiled = client
             .compile_request(
-                &Request::prompt(fable.clone(), "Hello")
+                &TextRequest::prompt(fable.clone(), "Hello")
                     .native(
                         AnthropicOptions::new()
                             .thinking(thinking.clone())
@@ -2238,7 +2241,7 @@ fn thinking_block_binding_defaults_and_explicit_overrides() {
         ),
     ] {
         let compiled = client
-            .compile_request(&Request::prompt(anthropic_model(id), "Hello").native(
+            .compile_request(&TextRequest::prompt(anthropic_model(id), "Hello").native(
                 AnthropicOptions::new().thinking(AnthropicThinking::adaptive().display(display)),
             ))
             .unwrap();
@@ -2258,7 +2261,7 @@ fn cache_policy_breakpoints_ttl_cap_and_priority() {
     // TTL on manual cache hint
     let with_ttl = client
         .compile_request(
-            &Request::prompt(model.clone(), "hi")
+            &TextRequest::prompt(model.clone(), "hi")
                 .system_parts([SystemPart::new("system")
                     .cache(CacheHint::ephemeral().ttl(std::time::Duration::from_secs(3600)))])
                 .cache(CachePolicy::None),
@@ -2273,7 +2276,7 @@ fn cache_policy_breakpoints_ttl_cap_and_priority() {
     let hint = CacheHint::ephemeral();
     let capped = client
         .compile_request(
-            &Request::prompt(model.clone(), "hi")
+            &TextRequest::prompt(model.clone(), "hi")
                 .system_parts(
                     ["a", "b", "c", "d", "e", "f"].map(|t| SystemPart::new(t).cache(hint.clone())),
                 )
@@ -2293,7 +2296,7 @@ fn cache_policy_breakpoints_ttl_cap_and_priority() {
     // Top-level cache_control counts against the 4-breakpoint cap (3 inline + 1 top-level)
     let with_top_level = client
         .compile_request(
-            &Request::prompt(model.clone(), "hi")
+            &TextRequest::prompt(model.clone(), "hi")
                 .system_parts(["a", "b", "c", "d"].map(|t| SystemPart::new(t).cache(hint.clone())))
                 .native(
                     AnthropicOptions::new()
@@ -2319,7 +2322,7 @@ fn cache_policy_breakpoints_ttl_cap_and_priority() {
     // Priority order: tools -> system -> messages
     let priority = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 model.clone(),
                 [Message::user_parts([TextPart::new("message-tail")
                     .cache(hint.clone())
@@ -2347,7 +2350,7 @@ fn cache_policy_breakpoints_ttl_cap_and_priority() {
     // Custom CachePolicyObject: tools=false, messages=Tail(2), ttl="1h"
     let custom = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 model,
                 [
                     Message::user("m1"),
@@ -2398,7 +2401,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
     // Freezes top-level effort and lowers marker to per-turn system message
     let compiled = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 opus5.clone(),
                 [
                     Message::user("Before."),
@@ -2433,7 +2436,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
     ] {
         let reset = client
             .compile_request(
-                &Request::messages(
+                &TextRequest::messages(
                     anthropic_model(id),
                     [
                         Message::user("One."),
@@ -2477,7 +2480,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
         .unwrap();
     let overridden = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 overridden_model,
                 [
                     Message::user("One."),
@@ -2498,7 +2501,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
     // Walks cache tail breakpoint back past trailing effort marker
     let tail_walk = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 opus5.clone(),
                 [
                     Message::user("first"),
@@ -2520,7 +2523,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
     // Drift fallback: last marker != current effort -> strips markers, sends current top-level
     let drifted = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 opus5.clone(),
                 [
                     Message::user("Before."),
@@ -2539,7 +2542,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
     let sonnet55 = anthropic_model("claude-sonnet-5-5");
     let bt = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 sonnet55,
                 [
                     Message::user("Before."),
@@ -2571,7 +2574,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
     ] {
         let c = client
             .compile_request(
-                &Request::messages(
+                &TextRequest::messages(
                     anthropic_model(id),
                     [
                         Message::user("Before."),
@@ -2604,7 +2607,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
         .unwrap();
     let c = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 forced_off,
                 [
                     Message::user("Before."),
@@ -2642,7 +2645,7 @@ fn anthropic_mid_conversation_tool_updates_in_place_vs_folded() {
         .unwrap();
     let in_place = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 opus48.clone(),
                 [
                     Message::user("Start"),
@@ -2677,7 +2680,7 @@ fn anthropic_mid_conversation_tool_updates_in_place_vs_folded() {
     // A whitespace-only user message lowers to nothing, so the following marker folds
     let after_empty = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 opus48,
                 [
                     Message::user("hi"),
@@ -2706,7 +2709,7 @@ fn anthropic_mid_conversation_tool_updates_in_place_vs_folded() {
     // Without capabilities.tool_updates, folds into top-level tools and omits beta header
     let folded = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 anthropic_model("claude-opus-4-8"),
                 [
                     Message::user("Start"),
@@ -2736,7 +2739,7 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
     let client = compile_client();
 
     let a_key = client
-        .compile_request(&Request::prompt(
+        .compile_request(&TextRequest::prompt(
             anthropic::Anthropic::from_env()
                 .api_key("sk-ant-1")
                 .model("claude-haiku-4-5"),
@@ -2747,7 +2750,7 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
     assert!(!a_key.http_request.headers.contains_key("authorization"));
 
     let a_tok = client
-        .compile_request(&Request::prompt(
+        .compile_request(&TextRequest::prompt(
             anthropic::Anthropic::from_env()
                 .auth(opencode_ai::AuthSource::bearer("tok-1"))
                 .model("claude-haiku-4-5"),
@@ -2758,7 +2761,7 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
     assert!(!a_tok.http_request.headers.contains_key("x-api-key"));
 
     let compat_key = client
-        .compile_request(&Request::prompt(
+        .compile_request(&TextRequest::prompt(
             anthropic_compatible::AnthropicCompatible::new("https://compat.test/v1")
                 .api_key("c-key")
                 .model("m"),
@@ -2772,7 +2775,7 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
     );
 
     let compat_none = client
-        .compile_request(&Request::prompt(
+        .compile_request(&TextRequest::prompt(
             anthropic_compatible::AnthropicCompatible::new("https://compat.test/v1")
                 .no_auth()
                 .model("m"),
@@ -2788,7 +2791,7 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
     );
 
     let compat_missing = client
-        .compile_request(&Request::prompt(
+        .compile_request(&TextRequest::prompt(
             anthropic_compatible::AnthropicCompatible::new("https://compat.test/v1").model("m"),
             "hi",
         ))
@@ -2801,7 +2804,7 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
     // OpenCode: Bearer on chat-completions, x-api-key on messages
     let oc = opencode::OpenCode::from_env().api_key("oc-key");
     let oc_chat = client
-        .compile_request(&Request::prompt(oc.model("deepseek-v4.1-flash"), "hi"))
+        .compile_request(&TextRequest::prompt(oc.model("deepseek-v4.1-flash"), "hi"))
         .unwrap();
     assert_eq!(
         oc_chat.http_request.headers["authorization"],
@@ -2809,7 +2812,7 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
     );
 
     let oc_msg = client
-        .compile_request(&Request::prompt(
+        .compile_request(&TextRequest::prompt(
             oc.model_with("claude-haiku-5-5", ModelDefinition::api("messages"))
                 .unwrap(),
             "hi",
@@ -2842,7 +2845,7 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
         } if env_vars == &[custom_env] && header == "x-api-key"
     ));
     let missing_msg = client
-        .compile_request(&Request::prompt(custom_env_msg, "hi"))
+        .compile_request(&TextRequest::prompt(custom_env_msg, "hi"))
         .unwrap_err();
     assert!(matches!(
         missing_msg.reason(),

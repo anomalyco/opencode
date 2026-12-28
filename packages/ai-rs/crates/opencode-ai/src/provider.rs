@@ -689,7 +689,7 @@ impl Provider {
     pub fn auth(mut self, auth: AuthSource) -> Self {
         if matches!(auth, AuthSource::None) {
             // Keep `self.auth` and per-API overrides intact so a later `.api_key(...)` or
-            // per-request `Request::api_key(...)` still formats the key with the API's header.
+            // per-request `TextRequest::api_key(...)` still formats the key with the API's header.
             self.auth_disabled = true;
             return self;
         }
@@ -1697,13 +1697,13 @@ mod tests {
             azure::Azure, cloudflare_ai_gateway::CloudflareAiGateway, typesafe_ai::TypesafeAi,
             vercel_ai_gateway::VercelAiGateway,
         };
-        use crate::{Client, Request};
+        use crate::{Client, TextRequest};
 
         let client = Client::default();
 
         // Vercel AI Gateway: `anthropic-version` default vs caller `.header(...)`.
         let vg_default = client
-            .compile_request(&Request::prompt(
+            .compile_request(&TextRequest::prompt(
                 VercelAiGateway::from_env()
                     .api_key("k")
                     .messages("anthropic/claude-sonnet-4-6"),
@@ -1719,7 +1719,7 @@ mod tests {
             Some("2023-06-01")
         );
         let vg_custom = client
-            .compile_request(&Request::prompt(
+            .compile_request(&TextRequest::prompt(
                 VercelAiGateway::from_env()
                     .api_key("k")
                     .header("anthropic-version", "2024-01-01")
@@ -1738,7 +1738,7 @@ mod tests {
 
         // Cloudflare AI Gateway: `cf-aig-gateway-id` default vs caller `.header(...)`.
         let cf_default = client
-            .compile_request(&Request::prompt(
+            .compile_request(&TextRequest::prompt(
                 CloudflareAiGateway::account("acct")
                     .gateway_id("gw")
                     .build()
@@ -1756,7 +1756,7 @@ mod tests {
             Some("gw")
         );
         let cf_custom = client
-            .compile_request(&Request::prompt(
+            .compile_request(&TextRequest::prompt(
                 CloudflareAiGateway::account("acct")
                     .gateway_id("gw")
                     .build()

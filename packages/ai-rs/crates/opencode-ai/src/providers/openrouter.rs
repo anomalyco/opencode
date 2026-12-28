@@ -24,7 +24,7 @@ use crate::provider::{AuthSource, Provider};
 use crate::schema::events::EventStream;
 use crate::schema::messages::{AssistantContentPart, AssistantMessage};
 use crate::schema::options::Capabilities;
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::transport::ExecutedResponse;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
@@ -66,7 +66,7 @@ impl LanguageProtocol for OpenRouterChatProtocol {
         "/chat/completions"
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         let assistant_transform = |source: &AssistantMessage, mut message: Map<String, Value>| {
             if message.get("role").and_then(Value::as_str) != Some("assistant") {
                 return message;
@@ -145,7 +145,7 @@ impl LanguageProtocol for OpenRouterChatProtocol {
         Ok(body)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         openai_chat::decode_chat_stream(request, response)
     }
 }
@@ -161,17 +161,17 @@ impl LanguageProtocol for OpenRouterResponsesProtocol {
         open_responses::PATH
     }
 
-    fn supports_effort_updates(&self, request: &Request) -> bool {
+    fn supports_effort_updates(&self, request: &TextRequest) -> bool {
         open_responses::OpenResponsesProtocol.supports_effort_updates(request)
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         let mut body = encode_request_with_adapter(request, &BaseAdapter)?;
         apply_shared_options(&request.native_raw, &mut body);
         Ok(body)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         decode_stream_with_adapter(request, response, Arc::new(BaseAdapter))
     }
 }
@@ -267,7 +267,7 @@ mod tests {
         let model = OpenRouter::from_env()
             .api_key("k")
             .chat("anthropic/claude-sonnet-4-6");
-        let req = Request::prompt(model, "hi")
+        let req = TextRequest::prompt(model, "hi")
             .max_tokens(4_096)
             .native(OpenRouterOptions::new().reasoning(json!({ "max_tokens": u64::MAX })));
         let compiled = Client::default().compile_request(&req).unwrap();

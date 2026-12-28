@@ -1200,7 +1200,7 @@ mod tests {
                 Ok(())
             }),
         );
-        let mut req = crate::Request::prompt(provider.model("gpt-4.1-mini"), "hello");
+        let mut req = crate::TextRequest::prompt(provider.model("gpt-4.1-mini"), "hello");
         req.http = crate::HttpOptions::default().encoding(RequestEncoding::Gzip);
 
         let compiled = crate::client::compile_request_standalone(&req).unwrap();

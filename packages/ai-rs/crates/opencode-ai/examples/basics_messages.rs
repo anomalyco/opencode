@@ -3,12 +3,12 @@
 use opencode_ai::providers::openai;
 use opencode_ai::{
     AssistantContentPart, CacheHint, CacheMessagesPolicy, CachePolicy, CachePolicyObject,
-    CompactionPart, Message, ReasoningEffort, ReasoningPart, Request, Result, SystemPart, TextPart,
-    ToolCallPart, ToolDefinition, ToolResultPart, ToolResultValue, UserContentPart,
+    CompactionPart, Message, ReasoningEffort, ReasoningPart, Result, SystemPart, TextPart,
+    TextRequest, ToolCallPart, ToolDefinition, ToolResultPart, ToolResultValue, UserContentPart,
 };
 use serde_json::json;
 
-fn build_request() -> Request {
+fn build_request() -> TextRequest {
     // #region messages
     let call = ToolCallPart::new("call_1", "weather", json!({ "city": "Paris" }));
     let messages = vec![
@@ -34,7 +34,7 @@ fn build_request() -> Request {
         ))]),
     ];
 
-    let request = Request::messages(openai::OpenAi::from_env().model("gpt-5.4-mini"), messages)
+    let request = TextRequest::messages(openai::OpenAi::from_env().model("gpt-5.4-mini"), messages)
         .system_parts([SystemPart::new("You are concise.").cache(CacheHint::ephemeral())])
         .tool(ToolDefinition::new(
             "weather",

@@ -22,7 +22,7 @@ use crate::schema::finish::{FinishDetails, FinishReason};
 use crate::schema::messages::{
     AssistantContentPart, AssistantMessage, Message, ToolCallPart, ToolResultPart,
 };
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::{ToolChoice, ToolEntry};
 use crate::tool::{DispatchResult, PendingCall, Tool, ToolRuntime};
 use crate::transport::HttpMiddleware;
@@ -200,20 +200,20 @@ pub(crate) fn step_messages(
 /// `disable_parallel_tool_use`) after the first step.
 #[cfg(test)]
 pub(crate) fn next_request(
-    request: &Request,
+    request: &TextRequest,
     response: &TextResponse,
     calls: &[PendingCall],
     results: &[DispatchResult],
-) -> Request {
+) -> TextRequest {
     advance_request(request.clone(), response, calls, results)
 }
 
 fn advance_request(
-    mut request: Request,
+    mut request: TextRequest,
     response: &TextResponse,
     calls: &[PendingCall],
     results: &[DispatchResult],
-) -> Request {
+) -> TextRequest {
     request.tool_choice = match request.tool_choice {
         Some(ToolChoice::Required {
             disable_parallel_tool_use,
@@ -365,7 +365,7 @@ fn add_cost(left: Option<&UsageCost>, right: Option<&UsageCost>) -> Option<Usage
 /// Resolve the active executable tools for a loop, folding `request.tools` and any
 /// `Message::tools` markers in message order so tools removed mid-conversation aren't dispatched
 /// and tools added mid-conversation are available when registered on `options`.
-pub(crate) fn runnable_tools(request: &Request, extra: &[Tool]) -> Vec<Tool> {
+pub(crate) fn runnable_tools(request: &TextRequest, extra: &[Tool]) -> Vec<Tool> {
     let active_entries = request
         .messages
         .iter()
@@ -738,21 +738,21 @@ enum StepStreamPhase {
 
 /// Explicit lifecycle state machine for `Client::agent_loop`.
 struct ActiveStep {
-    request: Request,
+    request: TextRequest,
     stream: EventStream,
     fold: ResponseFold,
     phase: StepStreamPhase,
 }
 
 struct RunToolsStep {
-    request: Request,
+    request: TextRequest,
     response: TextResponse,
     calls: Vec<PendingCall>,
 }
 
 enum LoopPhase {
     /// Start the next model call for `request`.
-    StartStep(Box<Request>),
+    StartStep(Box<TextRequest>),
     /// Actively reading events from a step's model stream.
     StreamingStep(Box<ActiveStep>),
     /// Execute the completed step's pending tool calls after `StepFinish` has been emitted.
@@ -776,7 +776,7 @@ struct LoopDriver {
 /// and a single terminal `Finish` event carrying summed usage.
 pub(crate) fn drive_loop(
     client: Client,
-    initial_request: Request,
+    initial_request: TextRequest,
     options: LoopOptions,
 ) -> EventStream {
     let tools = runnable_tools(&initial_request, &options.extra_tools);

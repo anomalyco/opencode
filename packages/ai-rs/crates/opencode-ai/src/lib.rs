@@ -111,7 +111,7 @@ pub mod ai {
     use crate::error::Result;
     use crate::schema::events::CompactionMechanism;
     use crate::schema::media::MediaAsset;
-    use crate::schema::request::Request;
+    use crate::schema::request::TextRequest;
 
     static DEFAULT_CLIENT: LazyLock<Client> = LazyLock::new(Client::default_http);
 
@@ -121,22 +121,22 @@ pub mod ai {
     }
 
     /// Run one model call and return its answer text; fails with `Incomplete` unless finish is `stop`.
-    pub fn text(request: Request) -> TextCall<'static> {
+    pub fn text(request: TextRequest) -> TextCall<'static> {
         DEFAULT_CLIENT.text(request)
     }
 
     /// Run one model call and fold its events into a [`crate::TextResponse`].
-    pub fn generate(request: Request) -> GenerateCall<'static> {
+    pub fn generate(request: TextRequest) -> GenerateCall<'static> {
         DEFAULT_CLIENT.generate(request)
     }
 
     /// Stream provider-neutral [`StreamEvent`](crate::StreamEvent)s for one model call.
-    pub fn stream(request: Request) -> StreamCall<'static> {
+    pub fn stream(request: TextRequest) -> StreamCall<'static> {
         DEFAULT_CLIENT.stream(request)
     }
 
     /// Run a multi-step agent tool loop returning a fluent [`LoopCall`].
-    pub fn agent_loop(request: Request) -> LoopCall<'static> {
+    pub fn agent_loop(request: TextRequest) -> LoopCall<'static> {
         DEFAULT_CLIENT.agent_loop(request)
     }
 
@@ -201,17 +201,17 @@ pub mod ai {
     }
 
     /// Whether `request`'s model API supports compaction through `mechanism`.
-    pub fn can_compact(request: &Request, mechanism: CompactionMechanism) -> bool {
+    pub fn can_compact(request: &TextRequest, mechanism: CompactionMechanism) -> bool {
         DEFAULT_CLIENT.can_compact(request, mechanism)
     }
 
     /// Run explicit endpoint compaction (`POST /responses/compact`).
-    pub fn compact(request: Request) -> CompactCall<'static> {
+    pub fn compact(request: TextRequest) -> CompactCall<'static> {
         DEFAULT_CLIENT.compact(request)
     }
 
     /// Run trigger compaction (`compaction_trigger`), returning one encrypted checkpoint.
-    pub fn compact_checkpoint(request: Request) -> CompactCheckpointCall<'static> {
+    pub fn compact_checkpoint(request: TextRequest) -> CompactCheckpointCall<'static> {
         DEFAULT_CLIENT.compact_checkpoint(request)
     }
 }
@@ -310,7 +310,7 @@ pub use schema::options::{
     TextCost, Timeout, TimeoutConfig, TokenPrice, TokenPriceOverride, ToolCapabilities,
     ToolChoiceCapability, ToolSchemaSanitizer, ToolUpdateKind, UnitCost, UnitCostOverride,
 };
-pub use schema::request::Request;
+pub use schema::request::TextRequest;
 pub use schema::tools::{
     Freeform, ToolChanges, ToolChoice, ToolDefinition, ToolEntry, ToolNamespace,
     ToolResultContentPart, ToolResultValue,

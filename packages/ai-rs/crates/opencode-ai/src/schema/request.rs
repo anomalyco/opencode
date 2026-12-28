@@ -8,19 +8,19 @@ use crate::schema::tools::{ToolChoice, ToolEntry};
 use crate::secret::Secret;
 use crate::tool::{IntoRequestTool, Tool};
 
-/// A language-model request built via [`Request::prompt`] or [`Request::messages`].
+/// A language-model request built via [`TextRequest::prompt`] or [`TextRequest::messages`].
 ///
 /// Invalid states (neither `prompt` nor `messages`, or both) are unrepresentable at compile time.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct Request {
+pub struct TextRequest {
     /// Target model selected from a configured provider.
     pub model: Model,
     /// System instructions sent alongside the conversation.
     pub system: Vec<SystemPart>,
     /// Ordered conversation history.
     pub messages: Vec<Message>,
-    /// Wire tool declarations sent to the model. Prefer [`Request::tools`] / [`Request::tool`]
+    /// Wire tool declarations sent to the model. Prefer [`TextRequest::tools`] / [`TextRequest::tool`]
     /// when passing executable [`Tool`]s so their handlers stay attached for [`crate::Client::agent_loop`].
     pub tools: Vec<ToolEntry>,
     /// Constraint controlling how the model may invoke tools.
@@ -62,7 +62,7 @@ pub struct Request {
     pub(crate) tool_handlers: Vec<Tool>,
 }
 
-impl Request {
+impl TextRequest {
     /// Start a request with a single user prompt.
     pub fn prompt(model: Model, prompt: impl Into<String>) -> Self {
         Self::messages(model, vec![Message::user(prompt)])

@@ -20,7 +20,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 <!-- quickstart: text -->
 ```rust
 use opencode_ai::providers::openai::OpenAi;
-use opencode_ai::{Client, Request, Result};
+use opencode_ai::{Client, Result, TextRequest};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -29,7 +29,7 @@ async fn main() -> Result<()> {
     let model = provider.model("gpt-4.1-mini");
 
     let answer = client
-        .text(Request::prompt(
+        .text(TextRequest::prompt(
             model,
             "Name the largest planet in one word.",
         ))
@@ -44,7 +44,7 @@ async fn main() -> Result<()> {
 <!-- quickstart: generate -->
 ```rust
 use opencode_ai::providers::openai::OpenAi;
-use opencode_ai::{Client, Request, Result};
+use opencode_ai::{Client, Result, TextRequest};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -53,7 +53,7 @@ async fn main() -> Result<()> {
 
     let response = client
         .generate(
-            Request::prompt(
+            TextRequest::prompt(
                 provider.model("gpt-4.1-mini"),
                 "Say hello in one short sentence.",
             )
@@ -76,16 +76,16 @@ async fn main() -> Result<()> {
 <!-- quickstart: stream -->
 ```rust
 use opencode_ai::providers::openai::OpenAi;
-use opencode_ai::{Client, Request, Result, StreamEvent};
+use opencode_ai::{Client, Result, StreamEvent, TextRequest};
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let client = Client::default_http();
     let provider = OpenAi::from_env();
 
-    // A Request is plain, provider-neutral data you can keep, clone, edit and send again.
-    let request =
-        Request::prompt(provider.model("gpt-4.1-mini"), "Count from 1 to 5.").temperature(0.0);
+    // A TextRequest is plain, provider-neutral data you can keep, clone, edit and send again.
+    let request = TextRequest::prompt(provider.model("gpt-4.1-mini"), "Count from 1 to 5.")
+        .temperature(0.0);
 
     let mut text = String::new();
     let mut stream = client.stream(request).await?;
@@ -111,12 +111,12 @@ Or fold the stream directly into a `TextResponse` with `collect_response`:
 <!-- quickstart: collect -->
 ```rust
 use opencode_ai::providers::openai::OpenAi;
-use opencode_ai::{Client, Request, Result};
+use opencode_ai::{Client, Result, TextRequest};
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let client = Client::default_http();
-    let request = Request::prompt(
+    let request = TextRequest::prompt(
         OpenAi::from_env().model("gpt-4.1-mini"),
         "Count from 1 to 5.",
     )
@@ -134,14 +134,14 @@ async fn main() -> Result<()> {
 <!-- quickstart: conversation -->
 ```rust
 use opencode_ai::providers::openai::OpenAi;
-use opencode_ai::{Client, Message, Request, Result};
+use opencode_ai::{Client, Message, Result, TextRequest};
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let client = Client::default_http();
     let model = OpenAi::from_env().model("gpt-4.1-mini");
 
-    let first = Request::messages(
+    let first = TextRequest::messages(
         model,
         [Message::user("My favorite color is teal. Remember it.")],
     )
@@ -168,7 +168,7 @@ Build structured canonical messages with typed parts (add `serde_json = "1"` to 
 use opencode_ai::providers::openai::OpenAi;
 use opencode_ai::{
     AssistantContentPart, CacheHint, CacheMessagesPolicy, CachePolicy, CachePolicyObject,
-    CompactionPart, Message, ReasoningEffort, ReasoningPart, Request, SystemPart, TextPart,
+    CompactionPart, Message, ReasoningEffort, ReasoningPart, SystemPart, TextPart, TextRequest,
     ToolCallPart, ToolDefinition, ToolResultPart, ToolResultValue, UserContentPart,
 };
 use serde_json::json;
@@ -199,7 +199,7 @@ fn main() {
             )]),
         ];
 
-    let request = Request::messages(OpenAi::from_env().model("gpt-5.4-mini"), messages)
+    let request = TextRequest::messages(OpenAi::from_env().model("gpt-5.4-mini"), messages)
         .system_parts([SystemPart::new("You are concise.").cache(CacheHint::ephemeral())])
         .tool(ToolDefinition::new(
             "weather",
@@ -245,7 +245,7 @@ let client = builder.build()?;
 let statuses = Arc::new(Mutex::new(Vec::new()));
 let statuses_hook = Arc::clone(&statuses);
 let answer = client
-    .text(Request::prompt(model, "Say ok."))
+    .text(TextRequest::prompt(model, "Say ok."))
     .middleware(middleware_fn(move |req, next| {
         let statuses = Arc::clone(&statuses_hook);
         async move {
@@ -257,7 +257,7 @@ let answer = client
     .await?;
 ```
 
-Per-phase timeouts default to `headers = 300s`, `chunk = 900s`, and unbounded `total`. Override them on a `ModelDefinition` or per `Request`:
+Per-phase timeouts default to `headers = 300s`, `chunk = 900s`, and unbounded `total`. Override them on a `ModelDefinition` or per `TextRequest`:
 
 <!-- example: http_timeouts#timeouts -->
 ```rust
@@ -273,13 +273,13 @@ let model = provider.model_with(
 // A request's own limit: the whole call, or per phase. `Timeout::Disabled` turns a limit off.
 let quick =
     client
-        .text(Request::prompt(model.clone(), "Say one.").http(
+        .text(TextRequest::prompt(model.clone(), "Say one.").http(
             HttpOptions::default().timeout(TimeoutConfig::total(Duration::from_secs(30))),
         ))
         .await?;
 let phased = client
     .text(
-        Request::prompt(model, "Say two.").http(HttpOptions::default().timeout(
+        TextRequest::prompt(model, "Say two.").http(HttpOptions::default().timeout(
             TimeoutConfig {
                 total: Some(Timeout::Duration(Duration::from_secs(60))),
                 headers: Some(Timeout::Duration(Duration::from_secs(15))),
@@ -308,7 +308,7 @@ let weather = Tool::typed::<WeatherInput>("weather", "Get the current temperatur
 
 let mut events = client
     .agent_loop(
-        Request::prompt(
+        TextRequest::prompt(
             model.clone(),
             "Is it warmer in Paris or in Lisbon right now?",
         )
@@ -328,7 +328,7 @@ while let Some(event) = events.next().await {
 <!-- example: tools_loop#loop-collect -->
 ```rust
 let result = client
-    .agent_loop(Request::prompt(model, "How warm is Paris?").tools([weather]))
+    .agent_loop(TextRequest::prompt(model, "How warm is Paris?").tools([weather]))
     .collect()
     .await?;
 let _history = &result.messages; // each step's assistant message and tool results
@@ -366,7 +366,7 @@ let holidays = Tool::raw(
 
 let answer = client
     .agent_loop(
-        Request::prompt(model, "Convert 100 USD to EUR.").tools([convert, rate, holidays]),
+        TextRequest::prompt(model, "Convert 100 USD to EUR.").tools([convert, rate, holidays]),
     )
     .collect()
     .await?;
@@ -386,7 +386,7 @@ let mut messages = vec![Message::user("Where is order A-17?")];
 // Force the tool on the first call.
 let first = client
     .generate(
-        Request::messages(model.clone(), messages.clone())
+        TextRequest::messages(model.clone(), messages.clone())
             .tools([lookup.clone()])
             .tool_choice(ToolChoice::tool("lookup_order")),
     )
@@ -402,7 +402,7 @@ for call in first.message.tool_calls() {
 }
 
 let second = client
-    .generate(Request::messages(model, messages).tools([lookup]))
+    .generate(TextRequest::messages(model, messages).tools([lookup]))
     .await?;
 let answer = second.message.text();
 ```
@@ -423,7 +423,7 @@ let calculate = Tool::typed::<ExpressionInput>(
 
 let response = client
     .generate(
-        Request::prompt(model, "What is 12 times 7? Use the calculator.")
+        TextRequest::prompt(model, "What is 12 times 7? Use the calculator.")
             .tools([calculate])
             .tool_choice(ToolChoice::required())
             .reasoning(opencode_ai::ReasoningEffort::Low),
@@ -453,7 +453,7 @@ let weather = Tool::typed::<WeatherInput>(
 let system =
     "Start the weather lookup, then answer the rest without waiting. Never invent the weather.";
 let build_req = |messages: Vec<Message>| {
-    Request::messages(model.clone(), messages)
+    TextRequest::messages(model.clone(), messages)
         .system(system)
         .tools([weather.clone()])
         .reasoning(opencode_ai::ReasoningEffort::Low)
@@ -493,7 +493,7 @@ let answer = client.generate(build_req(messages)).await?.message.text();
 // This answer runs out of tokens.
 let response = client
     .generate(
-        Request::prompt(
+        TextRequest::prompt(
             provider.model("gpt-4.1-mini"),
             "Write a long poem about the sea.",
         )
@@ -514,7 +514,7 @@ if response.finish.reason == FinishReason::Length {
 // whose `finish` says why, and `error.partial()` holds what arrived.
 let partial = match client
     .text(
-        Request::prompt(
+        TextRequest::prompt(
             provider.model("gpt-4.1-mini"),
             "Write a long poem about the sea.",
         )
@@ -554,14 +554,17 @@ let describe = |err: &AiError| match err.reason() {
 };
 
 let unknown_model = match client
-    .text(Request::prompt(provider.model("gpt-does-not-exist"), "Hi"))
+    .text(TextRequest::prompt(
+        provider.model("gpt-does-not-exist"),
+        "Hi",
+    ))
     .await
 {
     Ok(text) => text,
     Err(err) => describe(&err),
 };
 let bad_key = match client
-    .text(Request::prompt(
+    .text(TextRequest::prompt(
         openai::OpenAi::from_env()
             .api_key("sk-invalid")
             .model("gpt-4.1-mini"),
@@ -582,14 +585,17 @@ let bad_key = match client
 ```rust
 // Retry what the provider says may succeed when sent again, after the delay it asked for.
 let answer = with_retries(3, || {
-    client.text(Request::prompt(provider.model("gpt-4.1-mini"), "Say ok."))
+    client.text(TextRequest::prompt(
+        provider.model("gpt-4.1-mini"),
+        "Say ok.",
+    ))
 })
 .await?;
 ```
 
 ## Raw provider events
 
-Set `.include_raw(true)` on a `Request` to receive every provider JSON frame as `StreamEvent::Raw` before the normalized events parsed from it:
+Set `.include_raw(true)` on a `TextRequest` to receive every provider JSON frame as `StreamEvent::Raw` before the normalized events parsed from it:
 
 <!-- example: basics_raw_events#raw-events -->
 ```rust
@@ -597,7 +603,7 @@ Set `.include_raw(true)` on a `Request` to receive every provider JSON frame as 
 // before the events parsed from it.
 let mut frames: Vec<Value> = Vec::new();
 let mut stream = client
-    .stream(Request::prompt(provider.model("gpt-4.1-mini"), "Say hi.").include_raw(true))
+    .stream(TextRequest::prompt(provider.model("gpt-4.1-mini"), "Say hi.").include_raw(true))
     .await?;
 while let Some(event) = stream.next().await {
     if let StreamEvent::Raw(raw) = event? {
@@ -639,7 +645,7 @@ owned.write(client, copy_path).await?;
 ```rust
 // Message media parts take a `MediaAsset` directly.
 let description = client
-    .text(Request::prompt_parts(
+    .text(TextRequest::prompt_parts(
         provider.model("gpt-4.1-mini"),
         [
             UserContentPart::Text(TextPart::new("Describe this image in five words.")),
@@ -1035,13 +1041,13 @@ let client = Client::builder().websocket_pool_arc(pool.clone()).build()?;
 let model = provider.model("gpt-4.1-mini");
 let mut messages = vec![Message::user("Remember the number 7. Reply with ok.")];
 let first = client
-    .generate(Request::messages(model.clone(), messages.clone()))
+    .generate(TextRequest::messages(model.clone(), messages.clone()))
     .websocket(WebSocketOptions::session("chat-123"))
     .await?;
 messages.push(Message::assistant(first.message));
 messages.push(Message::user("Which number did I ask you to remember?"));
 let second = client
-    .generate(Request::messages(model, messages))
+    .generate(TextRequest::messages(model, messages))
     .websocket(WebSocketOptions::session("chat-123").idle_timeout(Duration::from_secs(60)))
     .await?;
 
@@ -1056,7 +1062,7 @@ Check support with `client.can_compact(&request, mechanism)` (or `ai::can_compac
 
 <!-- example: compaction_endpoint#endpoint -->
 ```rust
-let request = Request::messages(
+let request = TextRequest::messages(
     provider.model("gpt-5.4-mini"),
     [
         Message::user("My name is Ada and I am planning a trip to Lisbon in May."),
@@ -1085,7 +1091,7 @@ let messages = vec![
     Message::assistant_text("Great choice! Lisbon in May is warm and sunny."),
     Message::user("I like seafood and old trams."),
 ];
-let request = Request::messages(provider.model("gpt-5.4-mini"), messages.clone())
+let request = TextRequest::messages(provider.model("gpt-5.4-mini"), messages.clone())
     .reasoning(opencode_ai::ReasoningEffort::Low);
 
 assert!(client.can_compact(&request, CompactionMechanism::Trigger));
@@ -1110,7 +1116,7 @@ let model = anthropic::Anthropic::from_env()
     .api_key("fixture")
     .model("claude-haiku-4-5-20251001");
 
-let req = Request::prompt(model, "Say hi.")
+let req = TextRequest::prompt(model, "Say hi.")
     .system_parts([SystemPart::new(SENTENCE.repeat(250)).cache(CacheHint::ephemeral())])
     .cache(CachePolicy::None)
     .max_tokens(16)
@@ -1194,10 +1200,13 @@ if let Some(key) = api_key {
 
 let answers = vec![
     client
-        .text(Request::prompt(model, "Reply with the single word: one."))
+        .text(TextRequest::prompt(
+            model,
+            "Reply with the single word: one.",
+        ))
         .await?,
     client
-        .text(Request::prompt(
+        .text(TextRequest::prompt(
             proxied.try_model("gpt-4.1-mini")?,
             "Reply with the single word: two.",
         ))
@@ -1219,7 +1228,7 @@ let answers = vec![
 
 ## Provider options & HTTP overlays
 
-Closed, protocol-validated typed provider options attach via `.native(...)` (with `Request::reasoning(...)` for portable reasoning), and `HttpOptions::body(serde_json::Value)` is the single raw JSON escape hatch deep-merged last:
+Closed, protocol-validated typed provider options attach via `.native(...)` (with `TextRequest::reasoning(...)` for portable reasoning), and `HttpOptions::body(serde_json::Value)` is the single raw JSON escape hatch deep-merged last:
 
 <!-- example: http_overlays#native -->
 ```rust
@@ -1228,7 +1237,7 @@ let model = provider.model("gpt-4.1-mini");
 // Typed provider options cover stable provider knobs; raw unmapped wire fields go through `http.body`.
 let answer = client
     .text(
-        Request::prompt(model.clone(), "Say ok.")
+        TextRequest::prompt(model.clone(), "Say ok.")
             .native(OpenAiResponsesOptions::default().service_tier(ServiceTier::Default))
             .http(
                 HttpOptions::default().body(json!({ "prompt_cache_retention": "in_memory" })),
@@ -1241,7 +1250,7 @@ let answer = client
 ```rust
 let overlaid = client
     .text(
-        Request::prompt(model, "Say ok.")
+        TextRequest::prompt(model, "Say ok.")
             .native(
                 OpenAiResponsesOptions::default()
                     .service_tier(ServiceTier::Default)
@@ -1316,7 +1325,7 @@ let client = Client::builder()
     .transport(Arc::new(FakeTransport(Arc::clone(&sent))))
     .build()?;
 let answer = client
-    .text(Request::prompt(
+    .text(TextRequest::prompt(
         openai::OpenAi::from_env()
             .api_key("test")
             .model("gpt-4.1-mini"),

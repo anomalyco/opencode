@@ -14,7 +14,7 @@ use crate::protocols::regional_shared::{
 };
 use crate::schema::events::EventStream;
 use crate::schema::options::{Capabilities, ExplicitCacheCapability, ToolUpdateKind};
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::transport::ExecutedResponse;
 
 const ADAPTER: &str = "alibaba-messages";
@@ -72,7 +72,7 @@ impl LanguageProtocol for AlibabaMessagesProtocol {
         &[("anthropic-version", "2023-06-01")]
     }
 
-    fn supports_effort_updates(&self, request: &Request) -> bool {
+    fn supports_effort_updates(&self, request: &TextRequest) -> bool {
         anthropic_messages::AnthropicMessagesProtocol.supports_effort_updates(request)
     }
 
@@ -80,11 +80,11 @@ impl LanguageProtocol for AlibabaMessagesProtocol {
         anthropic_messages::AnthropicMessagesProtocol.tool_update_kinds()
     }
 
-    fn tool_update_placeable(&self, request: &Request, index: usize) -> bool {
+    fn tool_update_placeable(&self, request: &TextRequest, index: usize) -> bool {
         anthropic_messages::AnthropicMessagesProtocol.tool_update_placeable(request, index)
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         let opts = AlibabaMessagesOptions::parse(&request.native_raw)?;
 
         // Model Studio accepts enabled thinking without Anthropic's mandatory token budget.
@@ -111,7 +111,7 @@ impl LanguageProtocol for AlibabaMessagesProtocol {
         Ok(body)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         anthropic_messages::decode_stream(request, response)
     }
 }
@@ -140,7 +140,7 @@ mod tests {
             )
             .unwrap();
         let body = AlibabaMessagesProtocol
-            .encode_request(&Request::prompt(model, "hi"))
+            .encode_request(&TextRequest::prompt(model, "hi"))
             .unwrap();
         assert!(
             !body.contains_key("thinking"),

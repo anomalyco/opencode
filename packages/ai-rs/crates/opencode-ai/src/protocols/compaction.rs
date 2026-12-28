@@ -41,7 +41,7 @@ use crate::schema::messages::{
     ReasoningPart, TextPart, UserContentPart, UserMessage,
 };
 use crate::schema::options::{CachePolicy, deep_merge_json, format_cache_ttl};
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 #[cfg(feature = "openai-responses")]
 use crate::transport::WebSocketOptions;
 #[cfg(feature = "openai-responses")]
@@ -83,7 +83,7 @@ impl CompactionProtocol for OpenAiResponsesCompaction {
 
     fn compact_endpoint<'a>(
         &'a self,
-        request: &'a Request,
+        request: &'a TextRequest,
         executor: &'a RequestExecutor,
         middlewares: &'a [Arc<dyn HttpMiddleware>],
     ) -> BoxFuture<'a, Result<CompactionResponse>> {
@@ -92,7 +92,7 @@ impl CompactionProtocol for OpenAiResponsesCompaction {
 
     fn compact_trigger<'a>(
         &'a self,
-        request: &'a Request,
+        request: &'a TextRequest,
         executor: &'a RequestExecutor,
         middlewares: &'a [Arc<dyn HttpMiddleware>],
         websocket: Option<(&'a WebSocketSource, &'a WebSocketOptions)>,
@@ -118,7 +118,7 @@ impl CompactionProtocol for OpenAiResponsesEndpointCompaction {
 
     fn compact_endpoint<'a>(
         &'a self,
-        request: &'a Request,
+        request: &'a TextRequest,
         executor: &'a RequestExecutor,
         middlewares: &'a [Arc<dyn HttpMiddleware>],
     ) -> BoxFuture<'a, Result<CompactionResponse>> {
@@ -147,7 +147,7 @@ impl CompactionProtocol for OpenResponsesEndpointCompaction {
 
     fn compact_endpoint<'a>(
         &'a self,
-        request: &'a Request,
+        request: &'a TextRequest,
         executor: &'a RequestExecutor,
         middlewares: &'a [Arc<dyn HttpMiddleware>],
     ) -> BoxFuture<'a, Result<CompactionResponse>> {
@@ -166,8 +166,8 @@ impl CompactionProtocol for OpenResponsesEndpointCompaction {
 
 fn build_endpoint_compaction_body(
     adapter: &dyn ProviderAdapter,
-    request: &Request,
-    lower_tools: impl FnOnce(&Request) -> Result<Vec<Value>>,
+    request: &TextRequest,
+    lower_tools: impl FnOnce(&TextRequest) -> Result<Vec<Value>>,
 ) -> Result<Map<String, Value>> {
     // Standalone `/compact` rejects effort updates and keeps every tool in top-level `tools`.
     let folded = plan_tool_updates(strip_effort_updates(request.clone()), None);
@@ -235,7 +235,7 @@ fn build_endpoint_compaction_body(
 #[cfg(feature = "xai")]
 async fn execute_open_responses_endpoint_compaction(
     adapter: &dyn ProviderAdapter,
-    request: &Request,
+    request: &TextRequest,
     executor: &RequestExecutor,
     middlewares: &[Arc<dyn HttpMiddleware>],
 ) -> Result<CompactionResponse> {
@@ -249,7 +249,7 @@ async fn execute_open_responses_endpoint_compaction(
     send_endpoint_compaction(&flat, base_url, candidate, executor, middlewares).await
 }
 
-fn require_base_url(request: &Request) -> Result<&str> {
+fn require_base_url(request: &TextRequest) -> Result<&str> {
     request.model.base_url().ok_or_else(|| {
         AiError::invalid_request(format!(
             "{}/{} needs a base_url",
@@ -261,7 +261,7 @@ fn require_base_url(request: &Request) -> Result<&str> {
 
 #[cfg(feature = "openai-responses")]
 async fn execute_endpoint_compaction(
-    request: &Request,
+    request: &TextRequest,
     executor: &RequestExecutor,
     middlewares: &[Arc<dyn HttpMiddleware>],
 ) -> Result<CompactionResponse> {
@@ -299,7 +299,7 @@ async fn execute_endpoint_compaction(
 }
 
 async fn send_endpoint_compaction(
-    request: &Request,
+    request: &TextRequest,
     base_url: &str,
     mut candidate: Map<String, Value>,
     executor: &RequestExecutor,
@@ -696,7 +696,7 @@ fn replay_media(value: &str, fallback_type: &str) -> MediaAsset {
 
 #[cfg(feature = "openai-responses")]
 async fn execute_trigger_compaction(
-    request: &Request,
+    request: &TextRequest,
     executor: &RequestExecutor,
     middlewares: &[Arc<dyn HttpMiddleware>],
     websocket: Option<(&WebSocketSource, &WebSocketOptions)>,
@@ -860,7 +860,7 @@ struct CheckpointCollector {
 
 #[cfg(feature = "openai-responses")]
 impl CheckpointCollector {
-    fn new(request: &Request) -> Self {
+    fn new(request: &TextRequest) -> Self {
         Self {
             route: request.model.api().name().to_owned(),
             provider: request.model.provider().to_owned(),

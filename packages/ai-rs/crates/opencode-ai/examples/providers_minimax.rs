@@ -4,7 +4,7 @@
 mod example {
     use opencode_ai::providers::anthropic::{AnthropicOptions, AnthropicThinking};
     use opencode_ai::providers::minimax;
-    use opencode_ai::{Client, Request, Result, Secret};
+    use opencode_ai::{Client, Result, Secret, TextRequest};
 
     pub async fn run(client: &Client) -> Result<String> {
         // #region minimax
@@ -17,7 +17,7 @@ mod example {
 
         let answer = client
             .text(
-                Request::prompt(
+                TextRequest::prompt(
                     messages,
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )

@@ -23,7 +23,7 @@ use crate::protocols::open_responses_channel::{
 use crate::protocols::shared::json_number_f64;
 use crate::schema::events::EventStream;
 use crate::schema::messages::MediaPart;
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::transport::ExecutedResponse;
 
 const ADAPTER: &str = "xai-responses";
@@ -58,7 +58,7 @@ impl ProviderAdapter for XaiAdapter {
         NAME
     }
 
-    fn lower_media(&self, part: &MediaPart, _request: &Request) -> Option<Value> {
+    fn lower_media(&self, part: &MediaPart, _request: &TextRequest) -> Option<Value> {
         if part.media.kind() != crate::schema::media::MediaKind::Video {
             return None;
         }
@@ -129,7 +129,7 @@ impl LanguageProtocol for XaiResponsesProtocol {
         open_responses::PATH
     }
 
-    fn supports_effort_updates(&self, request: &Request) -> bool {
+    fn supports_effort_updates(&self, request: &TextRequest) -> bool {
         open_responses::OpenResponsesProtocol.supports_effort_updates(request)
     }
 
@@ -158,7 +158,7 @@ impl LanguageProtocol for XaiResponsesProtocol {
         ))))
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         if request.native_raw.contains_key("contextManagement") {
             return Err(AiError::new(
                 AiErrorReason::Unsupported {
@@ -194,7 +194,7 @@ impl LanguageProtocol for XaiResponsesProtocol {
         Ok(body)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         decode_stream_with_adapter(request, response, Arc::new(XaiAdapter))
     }
 }

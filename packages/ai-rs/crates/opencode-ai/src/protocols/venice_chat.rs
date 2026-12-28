@@ -20,7 +20,7 @@ use crate::protocols::shared::{json_number_f64, sends_prompt_cache_key};
 use crate::schema::events::{EventStream, RawEvent, ReasoningDeltaEvent, StreamEvent};
 use crate::schema::messages::{AssistantContentPart, AssistantMessage};
 use crate::schema::options::{Capabilities, Compatibility, MaxTokensField, NativeMetadata};
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::transport::ExecutedResponse;
 use crate::transport::sse::{SseOptions, SseStream};
 
@@ -60,7 +60,7 @@ impl LanguageProtocol for VeniceChatProtocol {
         "/chat/completions"
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         let opts = parse_options(&request.native_raw)?;
         let assistant_transform = |source: &AssistantMessage, mut message: Map<String, Value>| {
             if message.get("role").and_then(Value::as_str) != Some("assistant") {
@@ -223,7 +223,7 @@ impl LanguageProtocol for VeniceChatProtocol {
         Ok(body)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         let include_raw = request.include_raw;
         let state = VeniceParserState {
             shared: openai_chat::ParserState::from_request(request),
@@ -752,7 +752,7 @@ mod tests {
     fn forwards_typed_prompt_cache_key_unless_cache_disabled() {
         let model = Venice::from_env().api_key("fixture").model("qwen3-6-27b");
 
-        let req = Request::prompt(model.clone(), "Hello")
+        let req = TextRequest::prompt(model.clone(), "Hello")
             .affinity("session-123")
             .native(PublicVeniceOptions::new().prompt_cache_key("explicit-key"));
         let body = crate::client::compile_request_standalone(&req)
@@ -763,7 +763,7 @@ mod tests {
             Some("explicit-key")
         );
 
-        let disabled = Request::prompt(model, "Hello")
+        let disabled = TextRequest::prompt(model, "Hello")
             .cache(CachePolicy::None)
             .native(PublicVeniceOptions::new().prompt_cache_key("explicit-key"));
         let body = crate::client::compile_request_standalone(&disabled)
@@ -775,7 +775,7 @@ mod tests {
     #[test]
     fn encrypted_marker_replaces_null_reasoning_details_with_empty_array() {
         let model = Venice::from_env().api_key("fixture").model("qwen3-6-27b");
-        let req = Request::prompt(model, "Hello");
+        let req = TextRequest::prompt(model, "Hello");
         let mut state = VeniceParserState {
             shared: openai_chat::ParserState::from_request(&req),
             pending: String::new(),
