@@ -263,6 +263,13 @@ impl session_view::dock::DockHost for App {
     fn dock_submit_form(&mut self, id: &str) {
         self.submit_form(id);
     }
+    fn dock_submit_secret(&mut self, id: &str, value: std::sync::Arc<rune::SecretString>) -> bool {
+        if self.dock_busy(id) || !self.pending.iter().any(|p| p.id() == id) {
+            return false;
+        }
+        self.send_form(id, crate::question::reply::Action::Secret(value));
+        self.dock_busy(id)
+    }
     fn dock_dismiss_form(&mut self, id: &str) {
         self.dismiss_form(id);
     }

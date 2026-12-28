@@ -93,6 +93,8 @@ pub enum FieldKind {
     Boolean,
     /// Any number of `options`.
     Multi,
+    /// Write-only secret input; submitted to the secret endpoint, never `form.reply`.
+    Secret,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -134,7 +136,7 @@ pub fn parse_form(v: &Value) -> Option<Pending> {
             .filter(|d| !d.is_empty())
             .map(str::to_owned)
     });
-    let fields = v["fields"]
+    let fields: Vec<Field> = v["fields"]
         .as_array()
         .into_iter()
         .flatten()
@@ -147,6 +149,7 @@ pub fn parse_form(v: &Value) -> Option<Pending> {
                 "boolean" => FieldKind::Boolean,
                 "number" | "integer" => FieldKind::Number,
                 "multiselect" => FieldKind::Multi,
+                "secret" => FieldKind::Secret,
                 _ => FieldKind::Text,
             },
             options: f["options"]
@@ -165,6 +168,9 @@ pub fn parse_form(v: &Value) -> Option<Pending> {
                 .flatten(),
         })
         .collect();
+    if fields.iter().any(|field| field.kind == FieldKind::Secret) && fields.len() != 1 {
+        return None;
+    }
     let kind = v["metadata"]["kind"].as_str().filter(|k| !k.is_empty()).map(str::to_owned);
     Some(Pending::Form { id, session: s(&v["sessionID"]), directory, title: s(&v["title"]), fields, kind })
 }

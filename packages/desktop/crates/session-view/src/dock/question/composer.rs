@@ -329,6 +329,22 @@ fn key_for_ops(
     tx: &mut Tx,
 ) -> bool {
     let Some(f) = asking_for_ops(s, bound) else { return false };
+    if f.is_secret() {
+        if s.dock_busy(&f.id) {
+            return ev.key == Key::Escape;
+        }
+        let plain = !ev.mods.alt && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.shift;
+        if ev.key == Key::Escape && plain {
+            secret::ops_dismiss(s, &f, tx);
+            return true;
+        }
+        if ev.key == Key::Enter && plain {
+            secret::ops_submit(s, &f);
+            tx.instant();
+            return true;
+        }
+        return false;
+    }
     key_with_ops(s, bound, f, ev, tx)
 }
 

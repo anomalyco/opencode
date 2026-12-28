@@ -222,6 +222,9 @@ pub(super) fn problem_in(d: &Dock, f: &Form, tab: usize) -> Option<Problem> {
 pub(super) fn initial_focus_for(d: &Dock, form_id: &str, fields: &[Field]) -> String {
     let (tab, _) = place_for(d, form_id, fields);
     let field = &fields[tab];
+    if field.kind == FieldKind::Secret {
+        return "q-secret-input".to_owned();
+    }
     let n = row_count(field);
     if n == 0 && !has_custom(field) {
         "q-dismiss".to_owned()

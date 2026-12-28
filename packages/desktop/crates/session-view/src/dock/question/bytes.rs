@@ -39,6 +39,11 @@ impl Dock {
                 ArrivalGuard::Guarding { form: cur, .. } | ArrivalGuard::Ready { form: cur } if cur == form
             )
             || self.confirm.is_for(form)
+            || matches!(
+                &self.secret.borrow().state,
+                super::secret::State::Editing { form: current, .. } | super::secret::State::Submitting { form: current }
+                    if current == form
+            )
             || self.rendered.borrow().as_ref().is_some_and(|r| r.bound.id == form)
     }
 

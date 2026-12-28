@@ -500,6 +500,15 @@ pub fn session_form_reply(input: &SessionFormReplyInput) -> Call<()> {
     call
 }
 
+/// `POST /api/session/:sessionID/form/:formID/secret` (`form.secret`)
+pub fn session_form_secret(input: &SessionFormSecretInput) -> Call<SessionFormSecretOutput> {
+    let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 404, 409]);
+    call.path = format!("/api/session/{}/form/{}/secret", call.param(&input.session_id), call.param(&input.form_id));
+    call.object();
+    call.field("value", &input.value);
+    call
+}
+
 /// `DELETE /api/session/:sessionID/form/:formID` (`form.cancel`)
 pub fn session_form_cancel(input: &SessionFormCancelInput) -> Call<()> {
     let mut call = Call::new("DELETE", String::new(), Reply::Empty, 204, &[400, 401, 404, 409]);
@@ -2825,6 +2834,14 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 session_id: field(input, "sessionID")?,
                 form_id: field(input, "formID")?,
                 answer: field(input, "answer")?,
+            })
+            .cast())
+        })()),
+        "session.form.secret" => Some((|| {
+            Ok(session_form_secret(&SessionFormSecretInput {
+                session_id: field(input, "sessionID")?,
+                form_id: field(input, "formID")?,
+                value: field(input, "value")?,
             })
             .cast())
         })()),

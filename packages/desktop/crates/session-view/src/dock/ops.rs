@@ -28,6 +28,7 @@ pub(super) trait DockOps: 'static {
     fn dock_auto_accept(&self, session: &str) -> bool;
     fn dock_reply_permission(&mut self, id: &str, decision: &str);
     fn dock_submit_form(&mut self, id: &str);
+    fn dock_submit_secret(&mut self, id: &str, value: std::sync::Arc<rune::SecretString>) -> bool;
     fn dock_dismiss_form(&mut self, id: &str);
     fn dock_waiting(&self, id: &str) -> bool;
     fn dock_busy(&self, id: &str) -> bool;
@@ -72,6 +73,9 @@ impl<S: DockHost> DockOps for S {
     }
     fn dock_submit_form(&mut self, id: &str) {
         <S as DockHost>::dock_submit_form(self, id);
+    }
+    fn dock_submit_secret(&mut self, id: &str, value: std::sync::Arc<rune::SecretString>) -> bool {
+        <S as DockHost>::dock_submit_secret(self, id, value)
     }
     fn dock_dismiss_form(&mut self, id: &str) {
         <S as DockHost>::dock_dismiss_form(self, id);
@@ -560,6 +564,18 @@ fn focus_active_dock(s: &mut dyn DockOps, blur_when_busy: bool, tx: &mut Tx) {
         s.composer_edit_mut().focused = false;
     }
     if let Some(f) = question::asking_ops(s) {
+        if f.is_secret() {
+            if !s.dock_busy(&f.id) {
+                let visible = tx.focus_visible();
+                if let Some(input) = s.dock_mut().secret.get_mut().editing_input_mut() {
+                    input.set_focused(true);
+                }
+                tx.focus_when_shown("q-secret-input", visible);
+            } else if blur_when_busy && tx.focused().is_some() {
+                tx.blur();
+            }
+            return;
+        }
         if !s.dock_busy(&f.id) {
             let target = question::initial_focus_ops(s);
             let (tab, _) = question::place_dock(s.dock(), &f);

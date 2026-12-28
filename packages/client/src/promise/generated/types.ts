@@ -140,9 +140,9 @@ export type FormWhen = {
 
 export type FormOption = { value: string; label: string; description?: string }
 
-export type FormExternalField = { key: string; type: "external"; url: string; title?: string; description?: string }
+export type IntegrationID = string
 
-export type FormValue = string | number | "Infinity" | "-Infinity" | "NaN" | boolean | Array<string>
+export type FormExternalField = { key: string; type: "external"; url: string; title?: string; description?: string }
 
 export type SessionStatsToolTotals = { calls: number; succeeded: number; failed: number; unfinished: number }
 
@@ -296,8 +296,6 @@ export type VoiceWebRTCTransport = { type: "webrtc"; sdp: string }
 
 export type VoiceWebSocketTransport = { type: "websocket"; url: string; token: string; expiresAt: number }
 
-export type IntegrationID = string
-
 export type IntegrationMethodID = string
 
 export type IntegrationEnvMethod = { type: "env"; names: Array<string> }
@@ -405,8 +403,6 @@ export type JobProgress = {
 export type FormMetadata1 = { [x: string]: any }
 
 export type FormWhen1 = { key: string; op: "eq" | "neq"; value: string | number | boolean }
-
-export type FormValue1 = string | number | boolean | Array<string>
 
 export type SessionStatus =
   | { type: "idle" }
@@ -828,7 +824,21 @@ export type FormMultiselectField = {
   default?: Array<string>
 }
 
-export type FormAnswer = { [x: string]: FormValue }
+export type FormSecretField = {
+  key: string
+  title?: string
+  description?: string
+  required?: boolean
+  hidden?: boolean
+  when?: Array<FormWhen>
+  type: "secret"
+  minLength?: number
+  maxLength?: number
+  placeholder?: string
+  store: { integrationID: IntegrationID; label?: string }
+}
+
+export type FormCredentialRef = { type: "credential"; id: CredentialID; label: string; integrationID: IntegrationID }
 
 export type SessionStatsTools =
   | { mode: "none" }
@@ -1243,6 +1253,20 @@ export type FormStringField1 = {
   custom?: boolean
 }
 
+export type FormSecretField1 = {
+  key: string
+  title?: string
+  description?: string
+  required?: boolean
+  hidden?: boolean
+  when?: Array<FormWhen1>
+  type: "secret"
+  minLength?: number
+  maxLength?: number
+  placeholder?: string
+  store: { integrationID: IntegrationID; label?: string }
+}
+
 export type FormNumberField1 = {
   key: string
   title?: string
@@ -1294,8 +1318,6 @@ export type FormMultiselectField1 = {
   custom?: boolean
   default?: Array<string>
 }
-
-export type FormAnswer1 = { [x: string]: FormValue1 }
 
 export type SpaceEntry = { key: SpaceKey; value: SpaceValue }
 
@@ -1541,16 +1563,16 @@ export type SessionMessageToolStateError = {
 
 export type FormField =
   | FormStringField
+  | FormSecretField
   | FormNumberField
   | FormIntegerField
   | FormBooleanField
   | FormMultiselectField
   | FormExternalField
 
-export type FormState =
-  | { status: "pending" }
-  | { status: "answered"; answer: FormAnswer }
-  | { status: "cancelled"; message?: string }
+export type FormValue = string | number | "Infinity" | "-Infinity" | "NaN" | boolean | Array<string> | FormCredentialRef
+
+export type FormValue1 = string | number | boolean | Array<string> | FormCredentialRef
 
 export type SessionContextUsageBucketItem = {
   id: string
@@ -2743,20 +2765,12 @@ export type JobInfo = JobShell | JobSubagent | JobImage | JobVideo | JobCodeMode
 
 export type FormField1 =
   | FormStringField1
+  | FormSecretField1
   | FormNumberField1
   | FormIntegerField1
   | FormBooleanField1
   | FormMultiselectField1
   | FormExternalField
-
-export type FormReplied = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "form.replied"
-  location?: LocationRef
-  data: { id: FormID; sessionID: string; answer: FormAnswer1 }
-}
 
 export type SpaceSnapshot = {
   type: "snapshot"
@@ -3236,6 +3250,10 @@ export type SessionMessageAssistantTool = {
 
 export type FormFields = [FormField, ...Array<FormField>]
 
+export type FormAnswer = { [x: string]: FormValue }
+
+export type FormAnswer1 = { [x: string]: FormValue1 }
+
 export type SessionContextUsageBucket = {
   id: SessionContextUsageBucketID
   tokens: number
@@ -3376,20 +3394,25 @@ export type SessionMessageAssistant = {
 
 export type FormInfo = { id: FormID; sessionID: string; title: string; metadata?: FormMetadata; fields: FormFields }
 
-export type FormDetail = {
-  id: FormID
-  sessionID: string
-  title: string
-  metadata?: FormMetadata
-  fields: FormFields
-  state: FormState
-}
-
 export type IntegrationOAuthMethod = { id: IntegrationMethodID; type: "oauth"; label: string; form?: FormFields }
 
 export type IntegrationKeyMethod = { type: "key"; label?: string; form?: FormFields }
 
 export type IntegrationExternalMethod = { id: IntegrationMethodID; type: "external"; label: string; form?: FormFields }
+
+export type FormState =
+  | { status: "pending" }
+  | { status: "answered"; answer: FormAnswer }
+  | { status: "cancelled"; message?: string }
+
+export type FormReplied = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "form.replied"
+  location?: LocationRef
+  data: { id: FormID; sessionID: string; answer: FormAnswer1 }
+}
 
 export type SessionContextUsageInfo = {
   sessionID: SessionID
@@ -3445,6 +3468,15 @@ export type IntegrationMethod =
   | IntegrationKeyMethod
   | IntegrationExternalMethod
   | IntegrationEnvMethod
+
+export type FormDetail = {
+  id: FormID
+  sessionID: string
+  title: string
+  metadata?: FormMetadata
+  fields: FormFields
+  state: FormState
+}
 
 export type SessionMessageContentUpdated = {
   id: EventID
@@ -4342,6 +4374,23 @@ export type SessionFormCreateInput = {
             readonly op: "eq" | "neq"
             readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
           }>
+          readonly type: "secret"
+          readonly minLength?: number
+          readonly maxLength?: number
+          readonly placeholder?: string
+          readonly store: { readonly integrationID: string; readonly label?: string }
+        }
+      | {
+          readonly key: string
+          readonly title?: string
+          readonly description?: string
+          readonly required?: boolean
+          readonly hidden?: boolean
+          readonly when?: ReadonlyArray<{
+            readonly key: string
+            readonly op: "eq" | "neq"
+            readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+          }>
           readonly type: "number"
           readonly minimum?: number | "Infinity" | "-Infinity" | "NaN"
           readonly maximum?: number | "Infinity" | "-Infinity" | "NaN"
@@ -4444,6 +4493,23 @@ export type SessionFormCreateInput = {
             readonly op: "eq" | "neq"
             readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
           }>
+          readonly type: "secret"
+          readonly minLength?: number
+          readonly maxLength?: number
+          readonly placeholder?: string
+          readonly store: { readonly integrationID: string; readonly label?: string }
+        }
+      | {
+          readonly key: string
+          readonly title?: string
+          readonly description?: string
+          readonly required?: boolean
+          readonly hidden?: boolean
+          readonly when?: ReadonlyArray<{
+            readonly key: string
+            readonly op: "eq" | "neq"
+            readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
+          }>
           readonly type: "number"
           readonly minimum?: number | "Infinity" | "-Infinity" | "NaN"
           readonly maximum?: number | "Infinity" | "-Infinity" | "NaN"
@@ -4521,10 +4587,21 @@ export type SessionFormGetOutput = { data: FormDetail }["data"]
 export type SessionFormReplyInput = {
   readonly sessionID: string
   readonly formID: string
-  readonly answer: { readonly [x: string]: string | number | boolean | ReadonlyArray<string> }
+  readonly answer: {
+    readonly [x: string]:
+      | string
+      | number
+      | boolean
+      | ReadonlyArray<string>
+      | { readonly type: "credential"; readonly id: string; readonly label: string; readonly integrationID: string }
+  }
 }
 
 export type SessionFormReplyOutput = void
+
+export type SessionFormSecretInput = { readonly sessionID: string; readonly formID: string; readonly value: string }
+
+export type SessionFormSecretOutput = { data: FormCredentialRef }["data"]
 
 export type SessionFormCancelInput = {
   readonly sessionID: string
@@ -4849,7 +4926,16 @@ export type IntegrationConnectKeyInput = {
   readonly integrationID: string
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly key: string
-  readonly answer?: { readonly [x: string]: string | number | boolean | ReadonlyArray<string> } | undefined
+  readonly answer?:
+    | {
+        readonly [x: string]:
+          | string
+          | number
+          | boolean
+          | ReadonlyArray<string>
+          | { readonly type: "credential"; readonly id: string; readonly label: string; readonly integrationID: string }
+      }
+    | undefined
   readonly label?: string | undefined
 }
 
@@ -4859,7 +4945,16 @@ export type IntegrationConnectExternalInput = {
   readonly integrationID: string
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly methodID: string
-  readonly answer?: { readonly [x: string]: string | number | boolean | ReadonlyArray<string> } | undefined
+  readonly answer?:
+    | {
+        readonly [x: string]:
+          | string
+          | number
+          | boolean
+          | ReadonlyArray<string>
+          | { readonly type: "credential"; readonly id: string; readonly label: string; readonly integrationID: string }
+      }
+    | undefined
   readonly label?: string | undefined
 }
 
@@ -4869,7 +4964,16 @@ export type IntegrationOauthConnectInput = {
   readonly integrationID: string
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly methodID: string
-  readonly answer?: { readonly [x: string]: string | number | boolean | ReadonlyArray<string> } | undefined
+  readonly answer?:
+    | {
+        readonly [x: string]:
+          | string
+          | number
+          | boolean
+          | ReadonlyArray<string>
+          | { readonly type: "credential"; readonly id: string; readonly label: string; readonly integrationID: string }
+      }
+    | undefined
   readonly label?: string | undefined
 }
 

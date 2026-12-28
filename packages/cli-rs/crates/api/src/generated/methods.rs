@@ -62,6 +62,7 @@ impl Client {
     endpoint!(" `POST /api/session/:sessionID/form` (`form.create`)", session_form_create, session_form_create_call, data, SessionFormCreateOutput, input: SessionFormCreateInput);
     endpoint!(" `GET /api/session/:sessionID/form/:formID` (`form.get`)", session_form_get, session_form_get_call, data, SessionFormGetOutput, input: SessionFormGetInput);
     endpoint!(" `POST /api/session/:sessionID/form/:formID/reply` (`form.reply`)", session_form_reply, session_form_reply_call, empty, (), input: SessionFormReplyInput);
+    endpoint!(" `POST /api/session/:sessionID/form/:formID/secret` (`form.secret`)", session_form_secret, session_form_secret_call, data, SessionFormSecretOutput, input: SessionFormSecretInput);
     endpoint!(" `DELETE /api/session/:sessionID/form/:formID` (`form.cancel`)", session_form_cancel, session_form_cancel_call, empty, (), input: SessionFormCancelInput);
     endpoint!(" `PUT /api/session/:sessionID/environment` (`environment`)", session_environment, session_environment_call, empty, (), input: SessionEnvironmentInput);
     endpoint!(" `POST /api/session/:sessionID/view` (`view`)", session_view, session_view_call, empty, (), input: SessionViewInput);

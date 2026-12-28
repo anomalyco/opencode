@@ -14,6 +14,7 @@ import type { ACPConnection } from "./connection"
 
 export type AskedForm = Omit<Form.Info, "id"> & { readonly id: string }
 type InputField = Exclude<Form.Field, Form.ExternalField>
+type RenderField = Exclude<InputField, Form.SecretField>
 type SelectField = Form.StringField | Form.MultiselectField
 
 const QuestionKind = "question"
@@ -50,9 +51,10 @@ function cancel(client: OpenCodeClient, form: Form.Info, message?: string) {
 export function requestedSchema(form: AskedForm, capabilities: Capabilities): ElicitationSchema | undefined {
   if (!capabilities.formElicitation) return undefined
   if (Option.isNone(Schema.decodeUnknownOption(ElicitedKind)(form.metadata))) return undefined
+  if (form.fields.some((field) => field.type === "secret")) return undefined
   const elicitedFields = form.fields.map(elicited)
   if (elicitedFields.some(collectsSecret)) return undefined
-  const fields = elicitedFields.filter((field): field is InputField => field.type !== "external")
+  const fields = elicitedFields.filter((field): field is RenderField => field.type !== "external" && field.type !== "secret")
   if (fields.length !== form.fields.length || fields.some((field) => field.when?.length)) return undefined
   if (fields.some((field) => field.hidden && field.required && field.default === undefined)) return undefined
   const keys = new Set(fields.map((field) => field.key))
@@ -116,6 +118,7 @@ function elicited(field: Form.Field): Form.Field {
 }
 
 function collectsSecret(field: Form.Field) {
+  if (field.type === "secret") return true
   if (field.type === "boolean") return false
   if (isSelect(field) && !field.custom) return false
   return credentialLike(field)
@@ -133,7 +136,7 @@ function credentialLike(field: Form.Field) {
   )
 }
 
-function representable(field: InputField, keys: ReadonlySet<string>) {
+function representable(field: RenderField, keys: ReadonlySet<string>) {
   if (field.type !== "string" && field.type !== "multiselect") return true
   if (!hasOptions(field)) return true
   const values = new Set(field.options?.map((option) => option.value))
@@ -145,7 +148,7 @@ function representable(field: InputField, keys: ReadonlySet<string>) {
   return field.type === "string" || (field.minItems === undefined && field.maxItems === undefined)
 }
 
-function properties(field: InputField): Array<[string, ElicitationPropertySchema]> {
+function properties(field: RenderField): Array<[string, ElicitationPropertySchema]> {
   const base = { title: field.title, description: field.description }
   switch (field.type) {
     case "string": {
@@ -214,6 +217,7 @@ function options(field: SelectField): EnumOption[] {
 }
 
 function fieldAnswer(field: Form.Field, content: Form.Answer) {
+  if (field.type === "secret") return undefined
   if (field.type !== "external" && field.hidden) return field.default
   const value = content[field.key]
   if ((field.type !== "string" && field.type !== "multiselect") || !field.custom || !hasOptions(field)) return value

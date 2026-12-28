@@ -386,6 +386,7 @@ strict_map!('de, WireField, WireField(Some(empty_field())), |map| {
         "boolean" => FieldKind::Boolean,
         "number" | "integer" => FieldKind::Number,
         "multiselect" => FieldKind::Multi,
+        "secret" => FieldKind::Secret,
         _ => FieldKind::Text,
     };
     Ok(WireField(Some(Field {
@@ -421,6 +422,9 @@ impl FormBody {
                 .as_deref()
                 .is_some_and(|st| st != "pending")
         {
+            return None;
+        }
+        if self.fields.iter().any(|field| field.kind == FieldKind::Secret) && self.fields.len() != 1 {
             return None;
         }
         let directory = event_dir.or_else(|| {

@@ -883,8 +883,14 @@ export const layer = (options?: Options) =>
                     action: "accept",
                     content: Object.fromEntries(
                       Object.entries(state.answer).map(
-                        ([key, value]): [string, NonNullable<McpClient.ElicitationResult["content"]>[string]] =>
-                          typeof value === "object" ? [key, Array.from(value)] : [key, value],
+                        ([key, value]): [string, NonNullable<McpClient.ElicitationResult["content"]>[string]] => {
+                          if (Array.isArray(value)) return [key, Array.from(value)]
+                          if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+                            return [key, value]
+                          }
+                          if ("type" in value) return [key, value.id]
+                          return [key, Array.from(value)]
+                        },
                       ),
                     ),
                   }

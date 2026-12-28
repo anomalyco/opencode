@@ -85,6 +85,8 @@ import type {
   SessionFormGetOutput,
   SessionFormReplyInput,
   SessionFormReplyOutput,
+  SessionFormSecretInput,
+  SessionFormSecretOutput,
   SessionFormCancelInput,
   SessionFormCancelOutput,
   SessionEnvironmentInput,
@@ -806,6 +808,17 @@ const EndpointSessionFormReply = (raw: RawClient["server.session"]) => (input: S
     }).pipe(Effect.mapError(mapClientError)),
   )
 
+const EndpointSessionFormSecret = (raw: RawClient["server.session"]) => (input: SessionFormSecretInput) =>
+  preserveEffect<SessionFormSecretOutput>()(
+    raw["session.form.secret"]({
+      params: { sessionID: input["sessionID"], formID: input["formID"] },
+      payload: { value: input["value"] },
+    }).pipe(
+      Effect.mapError(mapClientError),
+      Effect.map((value) => value.data),
+    ),
+  )
+
 const EndpointSessionFormCancel = (raw: RawClient["server.session"]) => (input: SessionFormCancelInput) =>
   preserveEffect<SessionFormCancelOutput>()(
     raw["session.form.cancel"]({
@@ -866,6 +879,7 @@ const adaptGroupSession = (raw: RawClient["server.session"]) => ({
     create: EndpointSessionFormCreate(raw),
     get: EndpointSessionFormGet(raw),
     reply: EndpointSessionFormReply(raw),
+    secret: EndpointSessionFormSecret(raw),
     cancel: EndpointSessionFormCancel(raw),
   },
   environment: EndpointSessionEnvironment(raw),

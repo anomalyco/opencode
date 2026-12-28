@@ -359,13 +359,18 @@ async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake
     };
     let request_id = match &w {
         Write::Permission { request, .. } => Some(request.clone()),
-        Write::Form { form, .. } | Write::CancelForm { form, .. } => Some(form.clone()),
+        Write::Form { form, .. } | Write::SecretForm { form, .. } | Write::CancelForm { form, .. } => Some(form.clone()),
         _ => None,
     };
     let result = match w {
         Write::Prompt { session, text } => server.send_prompt(&session, &text).await,
         Write::Permission { session, request, decision } => server.reply_permission(&session, &request, &decision).await,
         Write::Form { session, form, answer, directory } => server.reply_form_in(&session, &form, answer, directory.as_deref()).await,
+        Write::SecretForm { session, form, mut value, directory } => {
+            let result = server.secret_form_in(&session, &form, &value, directory.as_deref()).await;
+            value.clear();
+            result
+        }
         Write::CancelForm { session, form, directory } => server.cancel_form_in(&session, &form, directory.as_deref()).await,
         Write::Interrupt(session) => server.stop(&session).await.map(|interrupted| {
             if let (Some(interrupted), Some(ticket)) = (interrupted, &ticket) {

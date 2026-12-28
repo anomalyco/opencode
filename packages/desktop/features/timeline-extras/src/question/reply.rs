@@ -5,6 +5,9 @@
 //! 30 s timeout gives the dock back as it was, with a toast. The answers themselves stay in
 //! `session_view::dock::question::Dock`, which outlives the dock as Desktop's `questionCache` does.
 
+use std::sync::Arc;
+
+use rune::SecretString;
 use rune::machine::{Attempt, Effects};
 use serde_json::Value;
 
@@ -12,10 +15,21 @@ use serde_json::Value;
 pub const TIMEOUT_S: f64 = 30.0;
 
 /// `QuestionSendAction`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Action {
     Reply(Value),
+    Secret(Arc<SecretString>),
     Dismiss,
+}
+
+impl std::fmt::Debug for Action {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Action::Reply(value) => f.debug_tuple("Reply").field(value).finish(),
+            Action::Secret(_) => f.write_str("Secret([REDACTED])"),
+            Action::Dismiss => f.write_str("Dismiss"),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

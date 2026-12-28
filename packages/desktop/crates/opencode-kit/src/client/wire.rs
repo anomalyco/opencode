@@ -265,6 +265,8 @@ pub enum Write {
     /// `CancelForm`, with the form's id); a failure reports `Incoming::Status`.
     Permission { session: String, request: String, decision: String },
     Form { session: String, form: String, answer: Value, directory: Option<String> },
+    /// Submits a secret form value to the write-only secret endpoint. Never logged or echoed.
+    SecretForm { session: String, form: String, value: String, directory: Option<String> },
     CancelForm { session: String, form: String, directory: Option<String> },
     /// Stop: interrupts the session's run, which goes on with the steers waiting
     /// (`Server::stop`). `Incoming::InterruptAcknowledged` follows.
@@ -364,6 +366,7 @@ impl Write {
             | Self::Background { session, .. }
             | Self::Permission { session, .. }
             | Self::Form { session, .. }
+            | Self::SecretForm { session, .. }
             | Self::CancelForm { session, .. } => WriteLane::Control(session.clone()),
             Self::Tracked { write, .. } => write.lane(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -375,7 +378,7 @@ impl Write {
     fn session(&self) -> Option<&str> {
         match self {
             Self::Prompt { session, .. } | Self::Permission { session, .. }
-            | Self::Form { session, .. } | Self::CancelForm { session, .. }
+            | Self::Form { session, .. } | Self::SecretForm { session, .. } | Self::CancelForm { session, .. }
             | Self::Send { session, .. }
             | Self::StartAs { session, .. } | Self::Cancel { session, .. }
             | Self::Unqueue { session, .. }

@@ -80,6 +80,13 @@ export interface CancelOptions {
   readonly message?: string
 }
 
+export interface SubmitSecretInput<E> {
+  readonly id: ID
+  readonly value: string
+  /** Stores the secret and returns its safe reference. Runs only while the form is still pending. */
+  readonly store: (field: Form.SecretField) => Effect.Effect<Form.CredentialRef, E>
+}
+
 export interface ListInput {
   readonly sessionID?: Form.Info["sessionID"]
 }
@@ -92,6 +99,13 @@ export interface Interface {
   readonly list: (input?: ListInput) => Effect.Effect<ReadonlyArray<Info>>
   readonly state: (id: ID) => Effect.Effect<State, NotFoundError>
   readonly reply: (input: ReplyInput) => Effect.Effect<void, AlreadySettledError | InvalidAnswerError | NotFoundError>
+  /**
+   * Answers a secret field without ever putting its value in the form answer. The store callback receives the
+   * field definition (not its value) and returns only a credential reference, which becomes the answer.
+   */
+  readonly submitSecret: <E>(
+    input: SubmitSecretInput<E>,
+  ) => Effect.Effect<Form.CredentialRef, E | AlreadySettledError | InvalidAnswerError | NotFoundError>
   readonly cancel: (id: ID, options?: CancelOptions) => Effect.Effect<void, AlreadySettledError | NotFoundError>
 }
 
@@ -198,6 +212,41 @@ export const layer = Layer.effect(
       ),
     )
 
+    const submitSecret: Interface["submitSecret"] = (input) =>
+      Effect.uninterruptible(
+        Effect.gen(function* () {
+          const entry = yield* requireEntry(input.id)
+          if (entry.state.status !== "pending") return yield* new AlreadySettledError({ id: input.id })
+          const field = entry.form.fields.find((candidate) => candidate.type === "secret")
+          if (!field || field.type !== "secret") {
+            return yield* new InvalidAnswerError({ id: input.id, message: "Form has no secret field" })
+          }
+          const length = input.value.length
+          if (length === 0) {
+            return yield* new InvalidAnswerError({ id: input.id, message: `Missing required form field: ${field.key}` })
+          }
+          if (field.minLength !== undefined && length < field.minLength) {
+            return yield* new InvalidAnswerError({ id: input.id, message: `Form field is too short: ${field.key}` })
+          }
+          if (field.maxLength !== undefined && length > field.maxLength) {
+            return yield* new InvalidAnswerError({ id: input.id, message: `Form field is too long: ${field.key}` })
+          }
+          const ref = yield* input.store(field)
+          if (ref.integrationID !== field.store.integrationID) {
+            return yield* Effect.die(new Error(`Secret store returned a credential for another integration: ${input.id}`))
+          }
+          const next: TerminalState = { status: "answered", answer: { [field.key]: ref } }
+          yield* bus.publish(Form.Event.Replied, {
+            id: input.id,
+            sessionID: entry.form.sessionID,
+            answer: next.answer,
+          })
+          yield* Cache.set(forms, input.id, { ...entry, state: next })
+          yield* Deferred.succeed(entry.deferred, next)
+          return ref
+        }),
+      )
+
     const cancel = Effect.fn("Form.cancel")((id: ID, options?: CancelOptions) =>
       Effect.uninterruptible(
         Effect.gen(function* () {
@@ -235,7 +284,7 @@ export const layer = Layer.effect(
       Effect.forkScoped({ startImmediately: true }),
     )
 
-    return Service.of({ create, ask, get, list, state, reply, cancel, close })
+    return Service.of({ create, ask, get, list, state, reply, submitSecret, cancel, close })
   }),
 )
 
@@ -251,6 +300,10 @@ export function validateAnswer(form: ReadonlyArray<Form.Field>, answer: Answer) 
     if (field.type === "external") {
       if (value !== true) return `External form field must be acknowledged: ${field.key}`
       continue
+    }
+    if (field.type === "secret") {
+      if (value !== undefined) return `Secret form field cannot be answered through form reply: ${field.key}`
+      return `Missing required form field: ${field.key}`
     }
     const active = isActive(field, answer)
     if (value === undefined) {
@@ -274,7 +327,11 @@ function isActive(field: InputField, answer: Answer) {
 // fields being unanswerable, this cascades: hiding a field falsifies every condition referencing it.
 function matches(when: Form.When, value: Form.Value | undefined) {
   if (value === undefined) return false
-  const hit = Array.isArray(value) ? value.some((item) => item === when.value) : value === when.value
+  const hit = Array.isArray(value)
+    ? value.some((item) => item === when.value)
+    : typeof value === "string" || typeof value === "number" || typeof value === "boolean"
+      ? value === when.value
+      : false
   return when.op === "eq" ? hit : !hit
 }
 
@@ -284,6 +341,13 @@ function matches(when: Form.When, value: Form.Value | undefined) {
 // silently never matching.
 export function validateFields(fields: ReadonlyArray<Form.Field>) {
   if (fields.length === 0) return "Form must have at least one field"
+  const secrets = fields.filter((field) => field.type === "secret")
+  if (secrets.length > 1) return "Form must contain at most one secret field"
+  if (secrets.length === 1) {
+    if (fields.length !== 1) return "Secret form must contain only the secret field"
+    if (secrets[0].hidden) return "Secret form field cannot be hidden"
+    if (secrets[0].when?.length) return "Secret form field cannot have conditions"
+  }
   const earlier = new Map<string, InputField>()
   const keys = new Set<string>()
   for (const field of fields) {
@@ -301,6 +365,7 @@ export function validateFields(fields: ReadonlyArray<Form.Field>) {
 }
 
 function validateWhen(when: Form.When, target: InputField) {
+  if (target.type === "secret") return "Form field condition cannot reference a secret field"
   if (target.type === "boolean") {
     if (typeof when.value !== "boolean") return "Form field condition value must be a boolean"
     return
@@ -318,6 +383,7 @@ function validateWhen(when: Form.When, target: InputField) {
 }
 
 function validateField(field: InputField, value: Form.Value): string | undefined {
+  if (field.type === "secret") return `Secret form field cannot be answered through form reply: ${field.key}`
   if (field.type === "string") {
     if (typeof value !== "string") return `Expected string for form field: ${field.key}`
     if (field.required && value.length === 0) return `Missing required form field: ${field.key}`

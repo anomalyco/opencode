@@ -397,6 +397,12 @@ export type SessionFormReplyOperation<E = never> = (
   input: SessionFormReplyInput,
 ) => Effect.Effect<SessionFormReplyOutput, E>
 
+export type SessionFormSecretInput = { readonly sessionID: string; readonly formID: Form.ID; readonly value: string }
+export type SessionFormSecretOutput = Form.CredentialRef
+export type SessionFormSecretOperation<E = never> = (
+  input: SessionFormSecretInput,
+) => Effect.Effect<SessionFormSecretOutput, E>
+
 export type SessionFormCancelInput = {
   readonly sessionID: string
   readonly formID: Form.ID
@@ -457,6 +463,7 @@ export interface SessionApi<E = never> {
     readonly create: SessionFormCreateOperation<E>
     readonly get: SessionFormGetOperation<E>
     readonly reply: SessionFormReplyOperation<E>
+    readonly secret: SessionFormSecretOperation<E>
     readonly cancel: SessionFormCancelOperation<E>
   }
   readonly environment: SessionEnvironmentOperation<E>

@@ -127,6 +127,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
     const value = store.answers[item.key]
     if (value === undefined) return false
     if (item.type === "external") return value === true
+    if (item.type === "secret") return false
     return formValidateValue(item, value) === undefined
   }
   const answered = createMemo(() => fields().filter(completed).length)
@@ -1096,10 +1097,11 @@ export function FormPrompt(props: { form: FormWithLocation }) {
                       </box>
                     )
                   }
-                  const value = () => formDisplayValue(item, store.answers[item.key], "(none)")
+                  const secret = item.type === "secret"
+                  const value = () => (secret ? "" : formDisplayValue(item, store.answers[item.key], "(none)"))
                   const answered = () => store.answers[item.key] !== undefined
                   const missing = () => !answered() && item.required === true
-                  const invalid = () => formValidateValue(item, store.answers[item.key])
+                  const invalid = () => (secret ? "Not supported in the terminal" : formValidateValue(item, store.answers[item.key]))
                   return (
                     <box paddingLeft={1}>
                       <text>

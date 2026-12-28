@@ -100,7 +100,9 @@ export const Plugin = {
                       const value = state.answer[`q${index}`]
                       if (value === undefined) return []
                       if (Array.isArray(value)) return Array.from(value)
-                      return [String(value)]
+                      if (typeof value === "string" || typeof value === "number" || typeof value === "boolean")
+                        return [String(value)]
+                      return []
                     }),
                   }
                   return Effect.succeed({

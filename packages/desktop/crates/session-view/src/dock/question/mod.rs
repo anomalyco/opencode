@@ -18,6 +18,7 @@ pub(super) mod confirm;
 mod shared;
 mod composer;
 mod composer_fold;
+pub(super) mod secret;
 
 pub use confirm::CONFIRM_BEAT_SECS;
 
@@ -106,6 +107,9 @@ pub fn face<S: DockHost>(s: &S, p: &crate::palette::Pal) -> Option<Vec<rune::El>
         });
     let bound = BoundRequest::capture(s, &f.id, &f.session);
     s.dock().set_rendered(Some(RenderedDock { kind: DockKind::Question, bound: std::rc::Rc::clone(&bound) }));
+    if f.is_secret() {
+        return Some(secret::face(s, p, &f, bound));
+    }
     Some(composer::face(s, p, &f, bound))
 }
 
@@ -121,6 +125,7 @@ pub struct Dock {
     pub permission: super::permission::QueueState,
     pub(super) permission_sync: RefCell<Option<super::permission::SettledSync>>,
     pub(super) confirm: confirm::ConfirmState,
+    pub(super) secret: RefCell<secret::Prompt>,
     arrival_guard: RefCell<ArrivalGuard>,
     rendered: RefCell<Option<RenderedDock>>,
     rendered_region: Cell<Option<u64>>,
@@ -208,6 +213,7 @@ impl Dock {
         self.custom.retain(|k| !k.starts_with(&prefix));
         step(&mut self.state, Event::Forget(form));
         confirm::step(&mut self.confirm, confirm::ConfirmEvent::Forget(form));
+        self.secret.get_mut().forget(form);
         self.arrival_guard.get_mut().step(ArrivalEvent::Forget(form));
         if self.rendered.get_mut().as_ref().is_some_and(|r| r.bound.id == form) {
             *self.rendered.get_mut() = None;
@@ -251,6 +257,7 @@ impl Dock {
                 FieldKind::Boolean => picks.first().map(|v| Value::Bool(v == "true")),
                 FieldKind::Number => typed.and_then(|t| t.parse::<f64>().ok()).map(Value::from),
                 FieldKind::Text => typed.or_else(|| picks.first().cloned()).map(Value::from),
+                FieldKind::Secret => None,
             };
             match v {
                 Some(v) => {
@@ -338,7 +345,7 @@ pub(super) fn row_count(f: &Field) -> usize {
 }
 
 pub fn has_custom(f: &Field) -> bool {
-    f.kind != FieldKind::Boolean && (f.custom || f.options.is_empty())
+    f.kind != FieldKind::Boolean && f.kind != FieldKind::Secret && (f.custom || f.options.is_empty())
 }
 
 pub(super) fn field_prompt(f: &Field) -> &str {
@@ -370,6 +377,9 @@ impl Form {
     }
     pub(super) fn last(&self, tab: usize) -> bool {
         tab + 1 >= self.fields.len()
+    }
+    pub fn is_secret(&self) -> bool {
+        secret::is_secret(self)
     }
 }
 
