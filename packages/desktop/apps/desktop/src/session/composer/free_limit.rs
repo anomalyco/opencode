@@ -9,11 +9,16 @@
 use opencode_ui::focus::FocusExt;
 
 use opencode_i18n::t;
-use opencode_kernel::{Feature, KernelBuilder, Slot};
+use opencode_kernel::{AppOverlays, Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::servers::ServerKey;
-use opencode_ui::palette::{Elevate as _, Pal};
+use opencode_ui::dialog::{TITLE, dialog_close_button};
+use opencode_ui::palette::{Elevate as _, Pal, kit};
 use opencode_ui::style::{UI, UI_MED, dock_w};
-use rune::{El, Tx, col, icon, row, text};
+use opencode_ui::widgets::{
+    BODY, DialogKind, DialogSize, Fit, OPENCODE_LOGO, button, dialog_card, dialog_window, sized_modal,
+};
+use rune::{Cx, El, Key, KeyEvent, TextStyle, Tx, col, el, hairline, icon, row, spacer, text};
+use rune_kit::ButtonVariant;
 use rune_theme_opencode::icons as ic;
 use serde_json::Value;
 use session_view::composer::{RADIUS, composer_fill, submit_surface};
@@ -22,15 +27,60 @@ use crate::servers::runtime::same_peer_key;
 use crate::{App, Route};
 
 const GO_URL: &str = "https://opencode.ai/go?utm_source=opencode-desktop&utm_medium=app&utm_campaign=free-limit";
+const GO_DIALOG_OVERLAY_ID: &str = "free_limit.go_dialog";
+const NOTE: TextStyle = TextStyle::new(12.0, 440.0).lh(18.0);
 /// `MAX_RETRY_AFTER_MS` (`usage-exceeded-dialogs.tsx:21`): 45 days.
 const MAX_RETRY_AFTER_MS: i64 = 45 * 86_400_000;
 
 pub(crate) static FREE_LIMIT: Slot<FreeLimit> = Slot::new();
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum GoDialog {
+    #[default]
+    Closed,
+    Open,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GoDialogEvent {
+    Open,
+    Close,
+    Continue { connected: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GoDialogEffect {
+    None,
+    Opened,
+    Closed,
+    OpenCheckout { sign_in: bool },
+}
+
+fn step_go_dialog(state: &mut GoDialog, event: GoDialogEvent) -> GoDialogEffect {
+    match (*state, event) {
+        (GoDialog::Closed, GoDialogEvent::Open) => {
+            *state = GoDialog::Open;
+            GoDialogEffect::Opened
+        }
+        (GoDialog::Open, GoDialogEvent::Close) => {
+            *state = GoDialog::Closed;
+            GoDialogEffect::Closed
+        }
+        (GoDialog::Open, GoDialogEvent::Continue { connected }) => {
+            *state = GoDialog::Closed;
+            GoDialogEffect::OpenCheckout { sign_in: !connected }
+        }
+        (GoDialog::Open, GoDialogEvent::Open)
+        | (GoDialog::Closed, GoDialogEvent::Close | GoDialogEvent::Continue { .. }) => GoDialogEffect::None,
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct FreeLimit {
     /// Servers where a `provider.free-limit` refusal is currently shown.
     hit: Vec<ServerKey>,
+    /// OpenCode Go explanation dialog shown before opening checkout.
+    dialog: GoDialog,
 }
 
 impl FreeLimit {
@@ -152,10 +202,7 @@ pub(crate) fn panel_ready(p: &Pal) -> El {
         p,
         true,
     )
-    .on_press(|s: &mut App, tx: &mut Tx| {
-        crate::open_in::open_external(tx, GO_URL);
-        s.open_connect(Some("opencode"), false, tx);
-    })
+    .on_press(|s: &mut App, tx: &mut Tx| dispatch_go_dialog(s, GoDialogEvent::Open, tx))
     .child(text(subscribe_label).font(UI_MED.features("\"tnum\"")).color(p.q.submit_text));
 
     let dismiss = row()
@@ -214,7 +261,146 @@ pub(crate) fn panel_ready(p: &Pal) -> El {
     row().w_full().max_w(dock_w()).justify_end().child(card)
 }
 
-/// Kernel feature registration for the Free Limit Reached panel.
+fn dialog_open(s: &App) -> bool {
+    s.kernel.slots.get(&FREE_LIMIT).dialog == GoDialog::Open
+}
+
+fn opencode_connected(s: &App) -> bool {
+    let dir = match &*s.route {
+        Route::Session { id, .. } => {
+            s.session_untracked(id).map(|sess| sess.directory.as_str()).filter(|d| !d.is_empty())
+        }
+        _ => Some(s.draft_dir()).filter(|d| !d.is_empty()),
+    };
+    s.integrations(dir)
+        .and_then(|list| list.iter().find(|i| i.id == "opencode"))
+        .and_then(|i| i.accounts().first().copied())
+        .is_some_and(|c| c.status.is_none())
+}
+
+fn dispatch_go_dialog(s: &mut App, event: GoDialogEvent, tx: &mut Tx) {
+    let effect = step_go_dialog(&mut s.kernel.slots.get_mut(&FREE_LIMIT).dialog, event);
+    match effect {
+        GoDialogEffect::None => {}
+        GoDialogEffect::Opened => {
+            let return_focus = tx.focused().map(str::to_owned);
+            AppOverlays::on_overlay_opened(s, GO_DIALOG_OVERLAY_ID, return_focus);
+            tx.animated();
+        }
+        GoDialogEffect::Closed => {
+            AppOverlays::on_overlay_closed(s, GO_DIALOG_OVERLAY_ID);
+            tx.animated();
+        }
+        GoDialogEffect::OpenCheckout { sign_in } => {
+            AppOverlays::on_overlay_closed(s, GO_DIALOG_OVERLAY_ID);
+            crate::open_in::open_external(tx, GO_URL);
+            if sign_in {
+                s.open_connect(Some("opencode"), false, tx);
+            }
+            tx.animated();
+        }
+    }
+}
+
+fn go_dialog_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key == Key::Escape && dialog_open(s) {
+        dispatch_go_dialog(s, GoDialogEvent::Close, tx);
+        return true;
+    }
+    false
+}
+
+fn go_dialog_point(p: &Pal, line: &'static str) -> El {
+    row()
+        .w_full()
+        .gap(10.0)
+        .child(el().size(16.0, 20.0).center().child(icon(&ic::CHECK, 14.0).color(p.icon_muted)))
+        .child(text(line).font(BODY).color(p.text).wrap().grow(1.0).shrink().min_w(0.0))
+}
+
+/// Concise OpenCode Go explanation shown before sending the user to `opencode.ai/go`.
+fn go_dialog(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
+    if !dialog_open(s) {
+        return Vec::new();
+    }
+    let connected = opencode_connected(s);
+    let title = t!("usage.section.go");
+    let account_line = if connected {
+        t!("rune.session.freeLimit.dialog.accountConnected")
+    } else {
+        t!("rune.session.freeLimit.dialog.accountSignedOut")
+    };
+    let k = &kit(p);
+    let close = dialog_close_button(p, "go-dialog-close")
+        .on_press(|s: &mut App, tx: &mut Tx| dispatch_go_dialog(s, GoDialogEvent::Close, tx));
+    let cancel = button(t!("common.cancel"), ButtonVariant::Ghost)
+        .on_press(|s: &mut App, tx: &mut Tx| dispatch_go_dialog(s, GoDialogEvent::Close, tx))
+        .build(k)
+        .key("go-dialog-cancel");
+    let continue_btn = button(t!("rune.session.freeLimit.dialog.continue"), ButtonVariant::Submit)
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            let connected = opencode_connected(s);
+            dispatch_go_dialog(s, GoDialogEvent::Continue { connected }, tx);
+        })
+        .build(k)
+        .key("go-dialog-continue")
+        .autofocus();
+
+    let header = row()
+        .key("go-dialog-header")
+        .w_full()
+        .px(20.0)
+        .pt(18.0)
+        .pb(12.0)
+        .gap(8.0)
+        .center_y()
+        .child(icon(&OPENCODE_LOGO, 16.0).color(p.text))
+        .child(text(title).font(TITLE).color(p.text).grow(1.0).shrink().min_w(0.0))
+        .child(close);
+
+    let points = col()
+        .key("go-dialog-points")
+        .w_full()
+        .gap(8.0)
+        .child(go_dialog_point(p, t!("rune.session.freeLimit.dialog.limits")))
+        .child(go_dialog_point(p, t!("rune.session.freeLimit.dialog.browser")))
+        .child(go_dialog_point(p, account_line));
+
+    let body = col()
+        .key("go-dialog-body")
+        .w_full()
+        .px(20.0)
+        .pb(20.0)
+        .gap(14.0)
+        .child(text(t!("rune.session.freeLimit.dialog.lead")).font(BODY).color(p.muted).wrap().w_full())
+        .child(points)
+        .child(text(t!("rune.session.freeLimit.dialog.otherProvider")).font(NOTE).color(p.faint).wrap().w_full());
+
+    let footer = row()
+        .key("go-dialog-footer")
+        .w_full()
+        .px(20.0)
+        .py(12.0)
+        .gap(8.0)
+        .center_y()
+        .child(spacer())
+        .child(cancel)
+        .child(continue_btn);
+
+    let card = dialog_card(p, DialogKind::Form)
+        .key("go-dialog-card")
+        .label_static(title)
+        .clip_soft(0.0)
+        .modal_tx(true, |s: &mut App, tx: &mut Tx| dispatch_go_dialog(s, GoDialogEvent::Close, tx))
+        .child(header)
+        .child(body)
+        .child(hairline(p.border).w_full())
+        .child(footer);
+
+    sized_modal("go-dialog", p, DialogSize::Normal, Fit::Content, dialog_window(cx, s.effective_zoom()), card)
+}
+
+/// Kernel feature registration for the Free Limit Reached panel and OpenCode Go dialog.
 pub struct FreeLimitFeature;
 
 impl Feature<App> for FreeLimitFeature {
@@ -224,6 +410,16 @@ impl Feature<App> for FreeLimitFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&FREE_LIMIT);
+        builder.register_overlay(
+            OverlayRegistration::<App>::new(GO_DIALOG_OVERLAY_ID)
+                .with_is_open(dialog_open)
+                .with_render(crate::overlays::layer::DIALOG, |s, cx| {
+                    let p = &crate::palette::pal(s.dark(cx));
+                    go_dialog(s, p, cx)
+                })
+                .with_key(go_dialog_key)
+                .with_dismiss(|s, tx| dispatch_go_dialog(s, GoDialogEvent::Close, tx)),
+        );
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         {
             builder.add_setup("composer_undo.waker", super::undo::split::setup_waker);
@@ -233,20 +429,30 @@ impl Feature<App> for FreeLimitFeature {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn seed_free_limit_scene(s: &mut App) {
+    crate::scenes::open_scene(s);
+    // Keep only a free OpenCode model so `has_paid_provider()` stays false in the scene.
+    s.composer_ext.pickers.catalog.set_provider_order(vec!["opencode".into()]);
+    s.composer_ext.pickers.catalog.set_models(vec![
+        crate::pickers::Model::new("opencode", "big-pickle", "OpenCode", "Big Pickle")
+            .with_free(true)
+            .with_tools(true),
+    ]);
+    let server = s.checkout.active_untracked().clone();
+    let slot = s.kernel.slots.get_mut(&FREE_LIMIT);
+    if !slot.has(&server) {
+        slot.hit.push(server);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
-    ("free-limit", |s| {
-        crate::scenes::open_scene(s);
-        // Keep only a free OpenCode model so `has_paid_provider()` stays false in the scene.
-        s.composer_ext.pickers.catalog.set_provider_order(vec!["opencode".into()]);
-        s.composer_ext.pickers.catalog.set_models(vec![
-            crate::pickers::Model::new("opencode", "big-pickle", "OpenCode", "Big Pickle")
-                .with_free(true)
-                .with_tools(true),
-        ]);
-        let server = s.checkout.active_untracked().clone();
-        let slot = s.kernel.slots.get_mut(&FREE_LIMIT);
-        if !slot.has(&server) {
-            slot.hit.push(server);
+    ("free-limit", seed_free_limit_scene),
+    ("free-limit-go-dialog", |s| {
+        seed_free_limit_scene(s);
+        let effect = step_go_dialog(&mut s.kernel.slots.get_mut(&FREE_LIMIT).dialog, GoDialogEvent::Open);
+        if effect == GoDialogEffect::Opened {
+            AppOverlays::on_overlay_opened(s, GO_DIALOG_OVERLAY_ID, None);
         }
     }),
 ]);
