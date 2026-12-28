@@ -33,9 +33,11 @@ import { addsTools, toolsUpdate, type ToolUpdateEncoding } from "../tool-updates
 import * as Cache from "./utils/cache.js"
 import {
   claudeVersion,
+  defaultClaudeEffort,
   supportsThinkingBlockBinding,
   THINKING_BINDING_BETA,
   THINKING_TITLES_BETA,
+  THINKING_UPDATES_BETA,
 } from "./utils/claude-model.js"
 import { Lifecycle } from "./utils/lifecycle.js"
 import { ToolStream } from "./utils/tool-stream.js"
@@ -45,7 +47,6 @@ export const DEFAULT_BASE_URL = "https://api.anthropic.com/v1"
 export const PATH = "/messages"
 export const DEFAULT_MAX_TOKENS = 32_000
 const MIN_THINKING_BUDGET = 1_024
-const DEFAULT_EFFORT = "high"
 
 const SSE_EVENTS = new Set([
   "message",
@@ -370,7 +371,7 @@ const AnthropicIterationUsage = Schema.StructWithRest(
 const AnthropicUsage = Schema.StructWithRest(
   Schema.Struct({
     ...AnthropicIterationUsage.schema.fields,
-    iterations: Schema.optional(Schema.Array(AnthropicIterationUsage)),
+    iterations: optionalNull(Schema.Array(AnthropicIterationUsage)),
   }),
   [JsonObject],
 )
@@ -532,7 +533,7 @@ const lowerToolCall = (part: ToolCallPart, breakpoints: Cache.Breakpoints): Anth
   type: "tool_use",
   id: scrubToolCallID(part.id),
   name: part.name,
-  input: part.input,
+  input: part.input === undefined ? {} : part.input,
   cache_control: cacheControl(breakpoints, part.cache),
 })
 
@@ -540,7 +541,7 @@ const lowerServerToolCall = (part: ToolCallPart): AnthropicServerToolUseBlock =>
   type: "server_tool_use",
   id: scrubToolCallID(part.id),
   name: part.name,
-  input: part.input,
+  input: part.input === undefined ? {} : part.input,
 })
 
 // Server tool result blocks are typed by name. Anthropic ships three today;
@@ -793,7 +794,11 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
       const update = effortUpdate(message)
       if (update) {
         // Accepted at any position, so the text-update placement rules do not apply.
-        messages.push({ role: "system", content: [], output_config: { effort: update.effort ?? DEFAULT_EFFORT } })
+        messages.push({
+          role: "system",
+          content: [],
+          output_config: { effort: update.effort ?? defaultClaudeEffort(request.model) },
+        })
         continue
       }
       // Held like text updates, so one between a tool call and its result lands after the result. Planning keeps a
@@ -911,6 +916,24 @@ const supportsEffortUpdates = (request: LLMRequest) => {
   return version.major > 5 || (version.major === 5 && version.minor >= 1)
 }
 
+const emitsMessage = (request: LLMRequest, message: LLMRequest["messages"][number]) => {
+  if (message.role === "system") return false
+  if (message.role === "user")
+    return message.content.some(
+      (part) => (part.type === "text" && part.text.trim().length > 0) || part.type === "media",
+    )
+  if (message.role === "tool") return message.content.length > 0
+  const metadataKey = request.model.api.metadataKey ?? request.model.provider
+  return message.content.some((part) => {
+    if (part.type === "text") return part.text.trim().length > 0
+    if (part.type !== "reasoning") return true
+    const signature = part.encrypted ?? signatureFromMetadata(part.native, metadataKey)
+    if (signature === undefined && redactedDataFromMetadata(part.native, metadataKey) !== undefined) return true
+    if (signature && signature.trim().length > 0) return true
+    return part.text.trim().length > 0 && !requireThinkingSignature(request, signature)
+  })
+}
+
 // `tool_addition` adds a tool, or redefines one with the same name; `tool_removal` removes one. A held marker is
 // released just before the next assistant message, where Anthropic only accepts a native system message after a
 // user message or tool result; a marker that would land elsewhere folds.
@@ -918,10 +941,12 @@ const toolUpdates = {
   kinds: ["add", "remove", "replace"],
   placeable: (request, index) => {
     if (!supportsNativeSystemUpdates(request)) return false
-    const end = request.messages.findIndex((next, at) => at > index && next.role === "assistant")
+    const end = request.messages.findIndex(
+      (next, at) => at > index && next.role === "assistant" && emitsMessage(request, next),
+    )
     const role = request.messages
       .slice(0, end === -1 ? undefined : end)
-      .findLast((next) => next.role !== "system")?.role
+      .findLast((next) => emitsMessage(request, next))?.role
     return role === "user" || role === "tool"
   },
 } satisfies ToolUpdateEncoding
@@ -955,10 +980,14 @@ const fromRequest = Effect.fn("AnthropicMessages.fromRequest")(function* (
   const outputConfig = options.output_config ?? options.outputConfig
   const format = outputConfig?.format ?? undefined
   const updates = resolveEffortUpdates(request, options.effort ?? outputConfig?.effort ?? undefined)
+  const topLevelCacheControl = options.cache_control ?? options.cacheControl
   // Allocate the 4-breakpoint budget in invalidation order: tools → system →
   // messages. Tools live highest in the cache hierarchy, so when callers
   // over-mark we keep their tool hints and shed the message-tail ones first.
-  const breakpoints = Cache.newBreakpoints(ANTHROPIC_BREAKPOINT_CAP)
+  // Top-level cache_control counts against the same 4-breakpoint limit.
+  const breakpoints = Cache.newBreakpoints(
+    topLevelCacheControl === undefined ? ANTHROPIC_BREAKPOINT_CAP : ANTHROPIC_BREAKPOINT_CAP - 1,
+  )
   const definitions = ProviderShared.flattenTools(updates.request.tools)
   const tools = definitions.length === 0 ? undefined : definitions.map((tool) => lowerTool(breakpoints, tool))
   // Anthropic rejects tool_choice when no tool is declared; "none" is only meaningful with tools present.
@@ -993,7 +1022,7 @@ const fromRequest = Effect.fn("AnthropicMessages.fromRequest")(function* (
     thinking: applyThinkingBindingDefault(request.model, fitThinking(options.thinking, maxTokens)),
     output_config,
     // top-level passthrough per SDK MessageCreateParamsBase:4638,4643,4649,4654,4670
-    cache_control: options.cache_control ?? options.cacheControl,
+    cache_control: topLevelCacheControl,
     container: options.container,
     inference_geo: options.inference_geo ?? options.inferenceGeo ?? undefined,
     metadata: options.metadata,
@@ -1064,8 +1093,13 @@ const mapUsage = (
     nonCachedInputTokens: nonCached,
     cacheReadInputTokens: cacheRead,
     cacheWriteInputTokens: cacheWrite,
-    reasoningTokens: ProviderShared.sumTokens(...iterations.map((item) => item.output_tokens_details?.thinking_tokens)),
+    reasoningTokens:
+      ProviderShared.sumTokens(...iterations.map((item) => item.output_tokens_details?.thinking_tokens)) ??
+      usage.output_tokens_details?.thinking_tokens,
     totalTokens: ProviderShared.totalTokens(inputTokens, outputTokens, undefined),
+    webSearches:
+      ProviderShared.sumTokens(...iterations.map((item) => item.server_tool_use?.web_search_requests)) ??
+      usage.server_tool_use?.web_search_requests,
     ...ProviderShared.reportedBilling(usage, frame),
     native: { [metadataKey]: usage },
   })
@@ -1094,6 +1128,7 @@ const mergeUsage = (left: Usage | undefined, right: Usage | undefined, metadataK
     cacheWriteInputTokens,
     reasoningTokens,
     totalTokens: ProviderShared.totalTokens(inputTokens, outputTokens, undefined),
+    webSearches: right.webSearches ?? left.webSearches,
     cost: right.cost ?? left.cost,
     native: {
       [metadataKey]: mergeJsonRecords(left.native?.[metadataKey], right.native?.[metadataKey]) ?? {},
@@ -1116,17 +1151,17 @@ const isServerToolResultType = (type: string): type is AnthropicServerToolResult
 
 const serverToolResultEvent = (block: AnthropicStreamBlock, metadataKey: string): StreamEvent | undefined => {
   if (!block.type || !isServerToolResultType(block.type)) return undefined
-  const errorPayload =
-    ProviderShared.isRecord(block.content) && "type" in block.content ? String(block.content.type) : ""
+  const content = block.content ?? null
+  const errorPayload = ProviderShared.isRecord(content) && "type" in content ? String(content.type) : ""
   const isError = errorPayload.endsWith("_tool_result_error")
   return StreamEvent.toolResult({
     id: block.tool_use_id ?? "",
     name: SERVER_TOOL_RESULT_NAMES[block.type],
-    result: isError ? { type: "error", value: block.content } : { type: "json", value: block.content },
+    result: isError ? { type: "error", value: content } : { type: "json", value: content },
     providerExecuted: true,
     // The complete payload is irreducible provider replay state: subsequent
     // stateless requests must round-trip the typed result block verbatim.
-    native: nativeMetadata(metadataKey, { blockType: block.type, result: block.content }),
+    native: nativeMetadata(metadataKey, { blockType: block.type, result: content }),
   })
 }
 
@@ -1646,6 +1681,7 @@ function requiredBetaHeaders(
   if (thinking && !isThinkingOff(thinking)) {
     if (thinking.block_binding) betas.push(THINKING_BINDING_BETA)
     if (thinking.display === "titles") betas.push(THINKING_TITLES_BETA)
+    if (thinking.display === "updates") betas.push(THINKING_UPDATES_BETA)
   }
   return betas
 }

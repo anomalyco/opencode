@@ -8,7 +8,7 @@ use opencode_mini::stdin::{self, INTERACTIVE_INPUT_ERROR};
 use opencode_mini::{Input, InputError, signals::Trace};
 use opencode_service::delegate;
 use opencode_store::target::{self, TargetInput};
-use opencode_util::{bail, error};
+use opencode_util::{bail, error, retained};
 
 use super::Context;
 use super::client::connect_following;
@@ -43,6 +43,7 @@ pub fn run(context: &Context, args: &MiniArgs) -> error::Result<()> {
         return fail("--model must use the format provider/model[#variant]");
     };
     let paths = Paths::from_env()?;
+    let _retained = retained::retain(&paths.cache, &paths.home, retained::Role::Client);
     let config = CliConfig::new(&paths).get().unwrap_or_else(|error| {
         log::warn!("failed to read cli.json: {error}");
         Default::default()

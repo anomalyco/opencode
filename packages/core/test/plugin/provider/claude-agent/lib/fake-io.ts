@@ -4,6 +4,7 @@ import type { ClaudeIO } from "@opencode/core/plugin/provider/claude-agent/claud
 import type { FakeClaude } from "./fake-claude"
 
 export const EXECUTABLE = "/fake/bin/claude"
+export const STAMP = `${EXECUTABLE}:1`
 
 export function make(input: {
   readonly claude: FakeClaude.Fake
@@ -13,7 +14,9 @@ export function make(input: {
   return {
     spawn: input.claude.spawn,
     which: () => EXECUTABLE,
+    stamp: async () => STAMP,
     env: () => input.env ?? {},
+    directoryExists: async () => true,
     sessionExists: async () => true,
     fork: input.claude.fork,
     remove: input.claude.remove,

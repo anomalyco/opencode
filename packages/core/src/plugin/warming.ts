@@ -136,6 +136,10 @@ export const Plugin = define({
       Effect.gen(function* () {
         const session = yield* ctx.session.get({ sessionID: event.sessionID }).pipe(Effect.orDie)
         if (session.parentID) return
+        if (session.time.archived) {
+          outlived.delete(event.sessionID)
+          return yield* FiberMap.remove(loops, event.sessionID)
+        }
         if (tracked && !running.has(event.sessionID)) running.set(event.sessionID, yield* Deferred.make<void>())
         const stop = FiberMap.remove(loops, event.sessionID)
         yield* Decision.$match(yield* decide(event), {
@@ -191,6 +195,7 @@ export const Plugin = define({
           "session.execution.succeeded",
           "session.execution.failed",
           "session.execution.interrupted",
+          "session.archived",
           "session.deleted",
           "session.moved",
         ],
@@ -207,12 +212,15 @@ export const Plugin = define({
               const self = LocationServiceMap.canonical(ctx.location)
               if (destination.directory === self.directory && destination.workspaceID === self.workspaceID) return
             }
+            if (event.type === "session.execution.failed") yield* FiberMap.remove(loops, sessionID)
+            if (event.type === "session.archived" || event.type === "session.deleted" || event.type === "session.moved") {
+              outlived.delete(sessionID)
+              yield* FiberMap.remove(loops, sessionID)
+              if (event.type === "session.archived") return
+            }
             const request = running.get(sessionID)
             running.delete(sessionID)
             if (request) yield* Deferred.succeed(request, undefined)
-            if (event.type !== "session.deleted" && event.type !== "session.moved") return
-            outlived.delete(sessionID)
-            yield* FiberMap.remove(loops, sessionID)
           }),
         ),
         Effect.forkScoped({ startImmediately: true }),

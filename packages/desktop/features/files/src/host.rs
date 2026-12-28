@@ -74,14 +74,18 @@ pub enum FilesJob {
         directory: String,
         target: String,
     },
-    /// Resolves a clicked relative inline-code path against `/api/fs/find` in `directory`.
+    /// Resolves a clicked relative inline-code path against `directory` (exact folder listing first,
+    /// plus `/api/fs/find` fallback when the entry is missing and the directory is not a home/root
+    /// directory).
     ResolveCodeLink {
         session_id: String,
         server_base: String,
         directory: String,
+        home: String,
         path: String,
         code: String,
         lines: Option<(u32, u32)>,
+        origin: crate::ops::OpenOrigin,
     },
 }
 
@@ -110,6 +114,7 @@ pub enum FilesReply {
         directory: String,
         code: String,
         lines: Option<(u32, u32)>,
+        origin: crate::ops::OpenOrigin,
         target: Option<ResolvedCodeLink>,
     },
 }
@@ -384,7 +389,8 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         Vec::new()
     }
     /// A file tab is about to open in `sid` from `origin`, before the Open file launcher (if
-    /// it shows) gives way to it.
+    /// it shows) gives way to it. Picking from the sidebar or launcher keeps its tree shown,
+    /// opening directly from the timeline shuts it, and opening elsewhere leaves it alone.
     fn file_tab_opening(&mut self, sid: &str, origin: crate::ops::OpenOrigin) {
         let _ = (sid, origin);
     }

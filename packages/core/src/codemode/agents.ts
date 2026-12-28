@@ -17,7 +17,7 @@ import {
   Scope,
 } from "effect"
 import { Instructions } from "../instructions/index.js"
-import { CodeModeExecution } from "./execution.js"
+import { CodeModeExecution, later } from "./execution.js"
 
 /** Key stored in a child session's metadata when started by Code Mode's `agent()` or `agent.start()`. */
 export const METADATA_KEY = "codemodeAgent"
@@ -195,6 +195,7 @@ export interface LlmInput {
 export class CallError extends Schema.TaggedError<CallError>()("CodeModeAgents.CallError", {
   message: Schema.String,
   limit: Schema.Boolean,
+  retryable: Schema.optional(Schema.Boolean),
 }) {}
 
 type Execution = CodeModeExecution.Service["Service"]
@@ -538,18 +539,14 @@ const gateCall = <A>(run: RunState, kind: "agent" | "llm", retries: number, call
         ? call
         : Effect.fail(new CallError({ message: `an earlier call hit a limit (${run.stopped})`, limit: true })),
     )
-    return yield* attempt.pipe(Effect.retry({ times: retries, while: (error) => !error.limit }), recordLimit(run))
+    return yield* attempt.pipe(
+      Effect.retry({ times: retries, while: (error) => !error.limit && error.retryable !== false }),
+      recordLimit(run),
+    )
   })
 
 const runCall = (run: RunState, kind: "agent" | "llm", retries: number, call: Effect.Effect<unknown, CallError>) =>
   gateCall(run, kind, retries, call).pipe(toError)
-
-// A handle's own asynchronous method: returning an Effect inside Effect.succeed hands the script a Promise rather
-// than blocking the VM synchronously (matching CodeModeBun's BunFile methods).
-const later =
-  <Args extends ReadonlyArray<unknown>, A, E, R>(run: (...args: Args) => Effect.Effect<A, E, R>) =>
-  (...args: Args) =>
-    Effect.succeed(run(...args))
 
 const makeHandle = (run: RunState, worker: Worker) => ({
   id: worker.id,

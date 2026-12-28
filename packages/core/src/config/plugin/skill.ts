@@ -167,7 +167,7 @@ export const Plugin = define({
           add(Skill.UrlSource.make({ type: "url", url: item }))
           continue
         }
-        const expanded = item.startsWith("~/") ? path.join(global.home, item.slice(2)) : item
+        const expanded = FSUtil.expandHome(item, global.home)
         add(
           Skill.DirectorySource.make({
             type: "directory",
@@ -250,7 +250,7 @@ export const Plugin = define({
         }
         return true
       },
-      (effect, ..._args: [file?: string]) => sources.serialized(effect),
+      (effect, _file?: string) => sources.serialized(effect),
     )
 
     // Editor saves arrive as bursts of watcher events; settle before rescanning once.

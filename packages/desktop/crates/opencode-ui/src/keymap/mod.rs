@@ -54,7 +54,7 @@ pub enum Bind {
     Sidebar,
     SideToggle,
     OpenProject,
-    NoProject,
+    HomeFolder,
     SelectProject,
     ZoomIn,
     ZoomOut,
@@ -274,7 +274,7 @@ fn table() -> Vec<Binding> {
         // ⌘O opens Quick Open; Open project keeps it inside the project dialog and picker, where
         // Desktop registers `project.open` while its location dialog is mounted.
         scoped(OpenProject, "project.open", key!("command.project.open"), General, view(base::Bind::OpenProject)),
-        hidden(NoProject, "project.none", key!("navigation.section.noProject"), General, on("mod+alt+n")),
+        hidden(HomeFolder, "project.home", key!("rune.location.home"), General, on("mod+alt+n")),
         row(SelectProject, "project.select", key!("session.new.project.search"), General, on("mod+shift+o")),
         // The app menu's View items: Desktop's Settings has no row for them.
         unlisted(ZoomIn, "view.zoomIn", key!("desktop.menu.zoomIn"), General, view(base::Bind::ZoomIn)),
@@ -333,11 +333,11 @@ fn table() -> Vec<Binding> {
         hidden(Tab9, "tab.9", key!("rune.command.tab.goTo"), Navigation, on("mod+9")),
         row(GoBack, "common.goBack", key!("common.goBack"), General, on("mod+[")),
         row(GoForward, "common.goForward", key!("common.goForward"), General, on("mod+]")),
-        // The timeline's search (`timeline/search-controller.ts:189-196`); its next and previous
-        // match are the bar's buttons in Desktop, not commands.
+        // The timeline's search (`timeline/search-controller.ts:189-196`); list next and previous
+        // match so Settings › Shortcuts lets users see, unbind, or replace them.
         row(Find, "session.search", key!("session.search.placeholder"), Session, on("mod+f")),
-        unlisted(FindNext, "session.find.next", key!("ui.fileSearch.nextMatch"), Session, on("mod+g")),
-        unlisted(FindPrev, "session.find.previous", key!("ui.fileSearch.previousMatch"), Session, on("mod+shift+g")),
+        row(FindNext, "session.find.next", key!("ui.fileSearch.nextMatch"), Session, on("mod+g")),
+        row(FindPrev, "session.find.previous", key!("ui.fileSearch.previousMatch"), Session, on("mod+shift+g")),
         scoped(Background, "session.background", key!("command.session.background"), Session, on("ctrl+b")),
         scoped(Rename, "session.rename", key!("command.session.rename"), Session, on("ctrl+r")),
         // `use-session-commands.tsx` `session.archive` (opencode#65428), which hides until reply here.
@@ -583,7 +583,7 @@ impl Bind {
             | Self::SettingsWindow
             | Self::Home
             | Self::Sidebar
-            | Self::NoProject
+            | Self::HomeFolder
             | Self::SelectProject
             | Self::ZoomIn
             | Self::ZoomOut

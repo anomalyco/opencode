@@ -8,7 +8,6 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
-use bytes::Bytes;
 use serde_json::{Map, Value, json};
 
 use crate::api::CompiledRequest;
@@ -171,7 +170,8 @@ pub async fn execute(
         let mut next_betas = betas.clone();
         next_betas.push(BETA.to_owned());
         http_req.set_header("anthropic-beta", next_betas.join(","));
-        http_req.body = Some(Bytes::from(bytes));
+        let merged_http = request.model.http().merge(&request.http);
+        http_req.replace_json_body(bytes, merged_http.encoding)?;
 
         match executor
             .execute(http_req, timeouts, &options.middlewares)

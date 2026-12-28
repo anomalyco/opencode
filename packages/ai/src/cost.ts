@@ -170,9 +170,18 @@ const factorAt = (factor: CostFactor, path: ReadonlyArray<string>): number => {
 }
 
 /** The facts a finished call ran with: its context size and date, and the service tier its body asked for. */
-export const costFacts = (usage: Usage, body: unknown, now = new Date(), cacheTTL?: string): Facts => {
-  const sent = isRecord(body) ? body : {}
-  const tier = typeof sent.service_tier === "string" ? sent.service_tier : sent.speed === "fast" ? "fast" : undefined
+export const costFacts = (
+  usage: Usage,
+  body: unknown,
+  now = new Date(),
+  cacheTTL?: string,
+  overlay?: Readonly<Record<string, unknown>>,
+): Facts => {
+  const sent = isRecord(body) ? body : undefined
+  // Match mergeJsonRecords in Send.jsonParts without copying the body: undefined keeps the compiled field, null replaces it.
+  const serviceTier = sent && (overlay?.service_tier !== undefined ? overlay.service_tier : sent.service_tier)
+  const speed = sent && (overlay?.speed !== undefined ? overlay.speed : sent.speed)
+  const tier = typeof serviceTier === "string" ? serviceTier : speed === "fast" ? "fast" : undefined
   return {
     context: usage.contextTokens ?? usage.inputTokens,
     serviceTier: tier,

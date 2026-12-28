@@ -8,7 +8,7 @@ import { Provider } from "@opencode/schema/provider"
 import type { SessionContextUsage as SCU } from "@opencode/schema/session-context-usage"
 import { Global } from "@opencode/util/global"
 import { isRecord } from "@opencode/util/record"
-import { and, asc, desc, eq, gte, inArray, lt, lte, sql } from "drizzle-orm"
+import { and, asc, desc, eq, gte, inArray, lte, sql } from "drizzle-orm"
 import { Effect, Option, Schema } from "effect"
 import { CodeModeCatalog } from "../codemode/catalog.js"
 import { CodeModeInstructions } from "../codemode/instructions.js"
@@ -36,7 +36,6 @@ import { SessionContext } from "./context.js"
 import { SessionErrors } from "./error.js"
 import { SessionHistory } from "./history.js"
 import { SessionMessage } from "./message.js"
-import { SessionRecentText } from "./recent-text.js"
 import { toLLMMessages } from "./runner/to-llm-message.js"
 import type { SessionSchema } from "./schema.js"
 import type { BlobStore } from "../blob-store.js"
@@ -158,11 +157,11 @@ const resolvePrompt = Effect.fnUntraced(function* (
 ): Effect.fn.Return<ResolvedPrompt> {
   const sc = Option.getOrUndefined(yield* Effect.serviceOption(SessionContext.Service))
   const loc = Option.getOrUndefined(yield* Effect.serviceOption(Location.Service))
-  const mounted = Boolean(sc && loc && loc.directory === directory && loc.workspaceID === workspaceID)
+  const mounted = loc && loc.directory === directory && loc.workspaceID === workspaceID ? sc : undefined
   const catalog = Option.getOrUndefined(yield* Effect.serviceOption(Model.Service))
   const info = model && catalog ? yield* catalog.get(model.providerID, model.id) : undefined
   const modelName = info?.name ?? model?.id
-  const sel = mounted ? yield* sc!.select(sessionID).pipe(Effect.orElseSucceed(() => undefined)) : undefined
+  const sel = mounted ? yield* mounted.select(sessionID).pipe(Effect.orElseSucceed(() => undefined)) : undefined
 
   let values = rawValues
   if (sel && Object.keys(values).length === 0) {
@@ -298,27 +297,10 @@ const hydrateRecentText = Effect.fnUntraced(function* (
 ) {
   const keepID = cmp.metadata?.keepID
   if (!isMessageID(keepID)) return cmp
-  const byS = eq(SessionMessageTable.session_id, sessionID)
-  const start = yield* db
-    .select({ seq: SessionMessageTable.seq })
-    .from(SessionMessageTable)
-    .where(and(byS, eq(SessionMessageTable.id, keepID)))
-    .get()
-    .pipe(Effect.orDie)
-  if (!start) return cmp
-  const where = and(byS, gte(SessionMessageTable.seq, start.seq), lt(SessionMessageTable.seq, firstSeq))
-  const rows = yield* db
-    .select()
-    .from(SessionMessageTable)
-    .where(where)
-    .orderBy(asc(SessionMessageTable.seq))
-    .all()
-    .pipe(Effect.orDie)
-  const kept = yield* SessionHistory.decodeMessageRowsWithRefs(db, rows)
-  const recent = kept
-    .map((m) => SessionRecentText.messageToText(stubMsg(m)))
-    .filter(Boolean)
-    .join("\n\n")
+  const recent = yield* SessionHistory.recentText(db, sessionID, keepID, firstSeq, (db, rows) =>
+    SessionHistory.decodeMessageRowsWithRefs(db, rows).pipe(Effect.map((messages) => messages.map(stubMsg))),
+  )
+  if (recent === undefined) return cmp
   return { ...cmp, metadata: { ...cmp.metadata, recent } }
 })
 

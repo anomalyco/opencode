@@ -525,24 +525,33 @@ pub enum Activity<'a> {
 }
 
 impl Activity<'_> {
-    fn active(&self, closed: bool) -> bool {
+    fn active(&self, closed: bool, running: impl Fn(&str) -> bool) -> bool {
         match self {
             Self::Thought(message, part) => {
                 !closed
                     && part.time.as_ref().and_then(|time| time.completed).is_none()
                     && message.time.completed.is_none()
             }
-            Self::Tool(tool) => matches!(
-                tool.state,
-                SessionMessageAssistantToolState::Streaming(_) | SessionMessageAssistantToolState::Running(_)
-            ),
+            Self::Tool(tool) => match &tool.state {
+                SessionMessageAssistantToolState::Streaming(_) | SessionMessageAssistantToolState::Running(_) => true,
+                // A subagent's call completes once the child starts; it stays active while the child session runs.
+                SessionMessageAssistantToolState::Completed(_) if ToolKind::of(&tool.name) == ToolKind::Subagent => {
+                    tool_metadata(&tool.state).get("sessionID").and_then(Value::as_str).is_some_and(running)
+                }
+                _ => false,
+            },
         }
     }
 }
 
 /// `summarizeActivity`: Low's summary, e.g. `3 commands, 1 edit, 2 thoughts, 4 reads`. Until something
 /// finishes, the label is the first running item's status. Returns the label and whether any item runs.
-pub fn activity_summary(items: &[Activity<'_>], instructions: usize, closed: bool) -> (String, bool) {
+pub fn activity_summary(
+    items: &[Activity<'_>],
+    instructions: usize,
+    closed: bool,
+    running: impl Fn(&str) -> bool,
+) -> (String, bool) {
     let mut counts =
         [("command", 0), ("edit", 0), ("thought", 0), ("read", 0), ("tool", 0), ("instruction", instructions)];
     let mut add = |name: &str| {
@@ -551,7 +560,7 @@ pub fn activity_summary(items: &[Activity<'_>], instructions: usize, closed: boo
         }
     };
     for item in items {
-        let active = item.active(closed);
+        let active = item.active(closed, &running);
         match item {
             Activity::Thought(_, part) => {
                 if !active && !reasoning::content(part).is_empty() {
@@ -588,11 +597,11 @@ pub fn activity_summary(items: &[Activity<'_>], instructions: usize, closed: boo
         .map(|(name, count)| format!("{count} {name}{}", if *count == 1 { "" } else { "s" }))
         .collect::<Vec<_>>()
         .join(", ");
-    let active = items.iter().any(|item| item.active(closed));
+    let active = items.iter().any(|item| item.active(closed, &running));
     if !label.is_empty() {
         return (label, active);
     }
-    let busy = items.iter().find(|item| item.active(closed)).map(busy_label).unwrap_or_default();
+    let busy = items.iter().find(|item| item.active(closed, &running)).map(busy_label).unwrap_or_default();
     (busy, active)
 }
 
@@ -942,7 +951,9 @@ impl GroupView {
                 }
             })
             .collect();
-        let (label, active) = activity_summary(&items, instruction_files(cx, &entries), completed);
+        let (label, active) = activity_summary(&items, instruction_files(cx, &entries), completed, |id| {
+            cx.state.status(id) == opencode_store::SessionStatus::Running
+        });
         if label.is_empty() {
             return (None, None);
         }
@@ -1586,7 +1597,19 @@ mod tests {
         assert_eq!(exploration_label(&refs, true), "Explored: 2 reads, 2 searches, 1 fetch");
         assert_eq!(exploration_label(&refs[..1], false), "Exploring: 1 read");
         let items: Vec<_> = tools.iter().map(Activity::Tool).collect();
-        assert_eq!(activity_summary(&items, 1, true), ("2 reads, 3 tools, 1 instruction".to_owned(), false));
+        assert_eq!(activity_summary(&items, 1, true, |_| false), ("2 reads, 3 tools, 1 instruction".to_owned(), false));
+    }
+
+    #[test]
+    fn background_subagent_stays_active_while_child_runs() {
+        let mut call = tool("c1", "subagent");
+        call["state"]["metadata"] = json!({ "sessionID": "ses_child" });
+        let call: SessionMessageAssistantTool = serde_json::from_value(call).unwrap();
+        assert_eq!(
+            activity_summary(&[Activity::Tool(&call)], 0, true, |id| id == "ses_child"),
+            ("Running subagent…".into(), true)
+        );
+        assert_eq!(activity_summary(&[Activity::Tool(&call)], 0, true, |_| false), ("1 tool".into(), false));
     }
 
     #[test]

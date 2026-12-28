@@ -32,7 +32,7 @@ pub(super) trait Host {
     fn timeline_tiles(&self) -> bool;
     fn is_session_executing(&self, session: &str) -> bool;
     fn width_for(&self, session: Option<&str>) -> f32;
-    fn block_width_for(&self, session: Option<&str>) -> f32;
+    fn table_width_for(&self, session: Option<&str>) -> f32;
     fn diagram_width_for(&self, session: Option<&str>) -> f32;
     fn tool_row_action_version(&self, id: &str) -> u64;
     fn job_stamp(&self, name: &str, payload: &ToolPayload) -> Option<u64>;
@@ -80,8 +80,8 @@ impl<S: TimelineHost> Host for S {
     fn width_for(&self, session: Option<&str>) -> f32 {
         crate::genui::width_for(self, session)
     }
-    fn block_width_for(&self, session: Option<&str>) -> f32 {
-        crate::genui::block_width_for(self, session)
+    fn table_width_for(&self, session: Option<&str>) -> f32 {
+        crate::genui::table_width_for(self, session)
     }
     fn diagram_width_for(&self, session: Option<&str>) -> f32 {
         crate::genui::diagram_width_for(self, session)
@@ -453,10 +453,10 @@ fn message_hash(m: &Message, trailing_from: Option<usize>) -> u64 {
 #[inline(never)]
 pub(super) fn markdown_width_for(s: &dyn Host, session: Option<&str>, body: &str) -> (f32, bool) {
     let has_fence = body.contains("```") || body.contains("~~~");
-    if may_display_math(body, has_fence) || (has_fence && has_indented_fence(body)) {
+    if may_have_table(body) {
+        (s.table_width_for(session), false)
+    } else if may_display_math(body, has_fence) || (has_fence && has_indented_fence(body)) {
         (s.width_for(session), false)
-    } else if may_have_table(body) {
-        (s.block_width_for(session), false)
     } else if has_fence && has_mermaid_fence(body) {
         (s.diagram_width_for(session), false)
     } else {

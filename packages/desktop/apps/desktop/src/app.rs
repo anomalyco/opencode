@@ -213,8 +213,6 @@ pub(crate) fn auto_focus_composer(tx: &Tx) -> bool {
 
 fn clamp_zoom(z: f32) -> f32 { z.clamp(shortcuts::ZOOM_MIN, shortcuts::ZOOM_MAX) }
 
-fn inbox_active(i: &Inbox) -> bool { stop::resuming(i) }
-
 /// As in Desktop: the server's image for a project or its letter, never a file found in its
 /// folder (a repo may hold another app's icon, `~/code` every app's).
 fn desktop_icons() -> project_icon::Icons {
@@ -643,12 +641,6 @@ impl App {
 
     pub fn project(&self, id: &str) -> Option<&Project> { self.projects.iter().find(|p| p.id == id) }
 
-    /// Whether `id`'s inbox has steered prompts or a pending compaction waiting to run.
-    /// Parked `Delivery::Queue` items sit in the queue tray without keeping the session or
-    /// timeline busy (`packages/app/src/session/composer/adapter.ts:38`,
-    /// `packages/app/src/session/timeline/controller.tsx:217`).
-    pub(crate) fn inbox_busy(&self, id: &str) -> bool { self.inboxes.get(id).is_some_and(inbox_active) }
-
     fn active_unsynced(&self) -> bool { !self.live() || !self.stops.active_sync.synced() }
 
     pub(crate) fn last_settled_for(&self, id: &str) -> Option<&Message> {
@@ -689,25 +681,27 @@ impl App {
         }
     }
 
-    /// Whether session `id` itself is busy: running on the server, waiting on steered
-    /// prompts or pending compaction in its inbox, starting a fresh session, or — before
-    /// `/api/session/active` has synced on a cold open/reconnect (or in fixture mode) — holding
-    /// an unsettled turn in its transcript.
+    /// Whether session `id` itself is busy: running on the server, starting a fresh session,
+    /// sending a prompt in flight, or — before `/api/session/active` has synced on a cold
+    /// open/reconnect (or in fixture mode) — holding an unsettled turn in its transcript.
     pub fn session_busy(&self, id: &str) -> bool {
         if self.stops.pending(id) { return false; }
-        if self.running.contains(id) || self.inbox_busy(id) || self.queue.starts.has(id) { return true; }
+        if self.running.contains(id) || self.queue.starts.has(id) { return true; }
         if self.stops.confirmed(id) { return false; }
+        if self.stops.idle_send(id).is_some_and(|pid| stop::is_pending_promotion(&self.unsent, pid)) {
+            return true;
+        }
         if self.active_unsynced() {
             return Tracked::untracked(&self.transcripts).get(id).is_some_and(|t| self.transcript_unsettled(t));
         }
-        self.prompt_in_flight(id)
+        matches!(self.last_settled_for(id), Some(Message::User { id, .. }) if stop::is_pending_promotion(&self.unsent, id))
     }
 
     /// Keep optimistic busy for a freshly submitted prompt before `session.execution.started`
     /// arrives, while never treating an idle server session's uncompleted assistant turn as busy.
     fn prompt_in_flight(&self, id: &str) -> bool {
-        matches!(self.last_settled_for(id), Some(Message::User { id, .. })
-            if matches!(self.unsent.state(id), Some(send_failed::State::Sending | send_failed::State::Accepted)))
+        self.stops.idle_send(id).is_some_and(|pid| stop::is_pending_promotion(&self.unsent, pid))
+            || matches!(self.last_settled_for(id), Some(Message::User { id, .. }) if stop::is_pending_promotion(&self.unsent, id))
     }
 
     /// Whether `id` is about to run though the server hasn't said so yet: a new session still
@@ -718,16 +712,13 @@ impl App {
         self.queue.starts.has_rollback(id) || (!self.stops.confirmed(id) && self.prompt_in_flight(id))
     }
 
-    /// Whether `id` or any descendant sub-agent is busy (running, waiting on inbox/compaction
-    /// work, or waiting on a permission request). Used by the timeline so a parent with a running
-    /// or approval-waiting sub-agent never drops to idle/Copy (`session-request-tree.ts`,
-    /// `project-avatar-state.ts:98-114`).
+    /// Whether `id` or any descendant sub-agent is busy (running or waiting on a permission
+    /// request). Used by the timeline so a parent with a running or approval-waiting sub-agent
+    /// never drops to idle/Copy (`session-request-tree.ts`, `project-avatar-state.ts:98-114`).
     pub fn subtree_busy(&self, id: &str) -> bool {
         if self.session_busy(id) { return true; }
         if self.stops.pending(id) { return false; }
-        if self.running.iter().any(|x| x != id && self.descends(x, id))
-            || self.inboxes.iter().any(|(x, inbox)| x != id && inbox_active(inbox) && self.descends(x, id))
-        {
+        if self.running.iter().any(|x| x != id && self.descends(x, id)) {
             return true;
         }
         let is_perm = |p: &Pending| matches!(p, Pending::Permission { .. });
@@ -757,20 +748,17 @@ impl App {
 
     /// `+`, ⌘T and New session: a new "New session" draft tab, as Desktop's `openDraft`, where
     /// Settings › New sessions start in says (`start_location`): the server's default directory,
-    /// or the open session's or draft's project. On Home and in Settings that's Home's project,
-    /// else a fresh scratch folder when enabled, or the last used or first listed project.
+    /// or the open session's, draft's or Home page's project. Without one it's the home folder
+    /// (`App::home_folder`), else on Home and in Settings the last used or first listed project.
     pub fn new_session(&mut self, tx: &mut Tx) {
         let home = self.settings_open() || self.route == Route::Home;
         if home && crate::projects::home::is_verifying(self) {
             return;
         }
-        let scratch = start_location::scratch_default(self);
         let here = if home && let Some(dir) = crate::projects::home::selected_directory(self) {
             Some(start_location::Here::Selected(dir))
-        } else if home && scratch {
-            self.home_selected().map(|p| start_location::Here::Page(p.directory.clone()))
         } else if home {
-            self.home_selected().or_else(|| self.last_used_project()).or_else(|| self.projects.first()).map(|p| start_location::Here::Page(p.directory.clone()))
+            self.home_selected().map(|p| start_location::Here::Page(p.directory.clone()))
         } else {
             match &*self.route {
                 Route::Session { id, .. } => self.session(id).map(|s| start_location::Here::Page(self.session_draft_dir(s))),
@@ -778,10 +766,13 @@ impl App {
                 Route::Home | Route::Automations => None,
             }
         };
-        let here = here.filter(|h| !opencode_kit::path::is_scratch(h.as_str()));
-        if here.is_none() && scratch {
-            return self.start_scratch(start_location::Scratch::New, tx);
-        }
+        let here = here
+            .filter(|h| !opencode_kit::path::is_scratch(h.as_str()))
+            .or_else(|| self.home_folder().map(|dir| start_location::Here::Selected(dir.into_owned())))
+            .or_else(|| {
+                let last = self.last_used_project().or_else(|| self.projects.first()).filter(|_| home)?;
+                Some(start_location::Here::Page(last.directory.clone()))
+            });
         let dir = start_location::resolve_for_new_session(self, here, home);
         if home && dir.is_none() { return; }
         self.close_settings();

@@ -18,7 +18,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use bytes::Bytes;
 use serde::Deserialize;
 use serde_json::json;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 use crate::error::{AiError, AiErrorReason, Result};
 use crate::provider::AuthResolver;
@@ -31,6 +31,7 @@ const METADATA_PROBE_URL: &str = "http://metadata.google.internal/computeMetadat
 const METADATA_TOKEN_URL: &str =
     "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token";
 const METADATA_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
+const TOKEN_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const TOKEN_REFRESH_SKEW: Duration = Duration::from_secs(60);
 const MISSING_ADC_MESSAGE: &str = "Could not load the default credentials. Set GOOGLE_APPLICATION_CREDENTIALS or run `gcloud auth application-default login`.";
 
@@ -112,8 +113,8 @@ pub fn discover_credentials(
 
     // 1. Explicit GOOGLE_APPLICATION_CREDENTIALS (uppercase or lowercase).
     if let Some(path) = env("GOOGLE_APPLICATION_CREDENTIALS")
-        .or_else(|| env("google_application_credentials"))
         .filter(|s| !s.trim().is_empty())
+        .or_else(|| env("google_application_credentials").filter(|s| !s.trim().is_empty()))
     {
         return load_credentials_from_path(Path::new(&path), env_quota);
     }
@@ -268,6 +269,7 @@ pub struct GoogleAdcAuth {
     env: EnvReader,
     transport: Option<Arc<dyn Transport>>,
     state: RwLock<AdcState>,
+    refresh_lock: Mutex<()>,
 }
 
 impl GoogleAdcAuth {
@@ -277,6 +279,7 @@ impl GoogleAdcAuth {
             env: system_env_reader(),
             transport: None,
             state: RwLock::new(AdcState::default()),
+            refresh_lock: Mutex::new(()),
         }
     }
 
@@ -287,13 +290,15 @@ impl GoogleAdcAuth {
             env,
             transport: Some(transport),
             state: RwLock::new(AdcState::default()),
+            refresh_lock: Mutex::new(()),
         }
     }
 
     /// Fetch or return a cached OAuth2 bearer access token.
     ///
     /// Uses a read lock on the hot cached-token fast path so concurrent callers do not serialize
-    /// behind a mutex; upgrades to a write lock only when refreshing an expired/missing token.
+    /// behind a mutex; serializes refreshes with a separate single-flight mutex so the `RwLock`
+    /// is never held across network I/O.
     pub async fn access_token(&self) -> Result<Secret> {
         {
             let guard = self.state.read().await;
@@ -304,21 +309,25 @@ impl GoogleAdcAuth {
             }
         }
 
-        let mut guard = self.state.write().await;
-        if let Some(cached) = &guard.token
-            && cached.expires_at.saturating_duration_since(Instant::now()) > TOKEN_REFRESH_SKEW
-        {
-            return Ok(cached.access_token.clone());
-        }
+        let _refresh = self.refresh_lock.lock().await;
+        let cached_creds = {
+            let guard = self.state.read().await;
+            if let Some(cached) = &guard.token
+                && cached.expires_at.saturating_duration_since(Instant::now()) > TOKEN_REFRESH_SKEW
+            {
+                return Ok(cached.access_token.clone());
+            }
+            guard.credentials.clone()
+        };
 
         let transport = self.resolve_transport()?;
-        let creds = match &guard.credentials {
-            Some(c) => c.clone(),
+        let creds = match cached_creds {
+            Some(c) => c,
             None => {
                 let loaded = discover_credentials_async(self.env.as_ref(), transport.as_ref())
                     .await
                     .map_err(adc_error)?;
-                guard.credentials = Some(loaded.clone());
+                self.state.write().await.credentials = Some(loaded.clone());
                 loaded
             }
         };
@@ -326,13 +335,14 @@ impl GoogleAdcAuth {
             Ok(tok) => tok,
             Err(detail) => {
                 // Drop cached credentials on failure so the next request retries cleanly.
+                let mut guard = self.state.write().await;
                 guard.credentials = None;
                 guard.token = None;
                 return Err(adc_error(detail));
             }
         };
         let secret = fetched.access_token.clone();
-        guard.token = Some(fetched);
+        self.state.write().await.token = Some(fetched);
         Ok(secret)
     }
 
@@ -489,15 +499,25 @@ async fn fetch_token(
         }
     };
 
-    let response = transport
-        .send(request)
-        .await
-        .map_err(|err| format!("Token request failed: {err}"))?;
-    let status = response.status;
-    let text = response
-        .text()
-        .await
-        .map_err(|err| format!("Failed reading token response: {err}"))?;
+    let (status, text) = tokio::time::timeout(TOKEN_REQUEST_TIMEOUT, async {
+        let response = transport
+            .send(request)
+            .await
+            .map_err(|err| format!("Token request failed: {err}"))?;
+        let status = response.status;
+        let text = response
+            .text()
+            .await
+            .map_err(|err| format!("Failed reading token response: {err}"))?;
+        Ok::<_, String>((status, text))
+    })
+    .await
+    .map_err(|_| {
+        format!(
+            "Token request timed out after {}s",
+            TOKEN_REQUEST_TIMEOUT.as_secs()
+        )
+    })??;
     if status >= 400 {
         return Err(format!("Token endpoint returned HTTP {status}: {text}"));
     }
@@ -530,7 +550,6 @@ fn decode_pem_pkcs8(pem: &str) -> std::result::Result<Vec<u8>, String> {
         .map_err(|err| format!("Invalid base64 in service account private_key PEM: {err}"))
 }
 
-#[cfg(feature = "rustls-ring")]
 fn sign_service_account_jwt(
     client_email: &str,
     private_key_pem: &str,
@@ -570,25 +589,6 @@ fn sign_service_account_jwt(
         .map_err(|err| format!("Failed to sign service account JWT: {err}"))?;
     let sig_b64 = URL_SAFE_NO_PAD.encode(signature);
     Ok(format!("{signing_input}.{sig_b64}"))
-}
-
-#[cfg(not(feature = "rustls-ring"))]
-fn sign_service_account_jwt(
-    _client_email: &str,
-    private_key_pem: &str,
-    _token_uri: &str,
-    _scope: &str,
-) -> std::result::Result<String, String> {
-    let _ = (
-        decode_pem_pkcs8(private_key_pem)?,
-        SystemTime::now().duration_since(UNIX_EPOCH),
-        URL_SAFE_NO_PAD.encode(b""),
-        json!({}),
-    );
-    Err(
-        "Service account JWT signing requires the `rustls-ring` feature (for `ring` RSA signing)"
-            .to_owned(),
-    )
 }
 
 #[cfg(test)]
@@ -818,5 +818,169 @@ mod tests {
         let token = adc.access_token().await.unwrap();
         assert_eq!(token.expose(), "tok");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn empty_uppercase_credentials_env_does_not_shadow_lowercase() {
+        let dir = std::env::temp_dir().join(format!("vertex-adc-env-case-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let adc_path = dir.join("adc.json");
+        std::fs::write(
+            &adc_path,
+            r#"{"type":"authorized_user","client_id":"cid","client_secret":"csec","refresh_token":"lower-rtok"}"#,
+        )
+        .unwrap();
+
+        let mut env_map = BTreeMap::new();
+        env_map.insert("GOOGLE_APPLICATION_CREDENTIALS".into(), String::new());
+        env_map.insert(
+            "google_application_credentials".into(),
+            adc_path.to_string_lossy().into_owned(),
+        );
+        let env = map_env_reader(env_map);
+        let creds = discover_credentials(env.as_ref()).unwrap();
+        match creds {
+            AdcCredentials::AuthorizedUser { refresh_token, .. } => {
+                assert_eq!(refresh_token.expose(), "lower-rtok");
+            }
+            other => panic!("expected AuthorizedUser, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fetch_token_times_out_on_stalled_send_and_body() {
+        struct StalledTransport {
+            stall_body: bool,
+        }
+        impl Transport for StalledTransport {
+            fn send(
+                &self,
+                _request: HttpRequest,
+            ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+                let stall_body = self.stall_body;
+                Box::pin(async move {
+                    if !stall_body {
+                        return std::future::pending().await;
+                    }
+                    Ok(HttpResponse {
+                        status: 200,
+                        headers: BTreeMap::new(),
+                        body: Box::pin(futures_util::stream::pending()),
+                    })
+                })
+            }
+        }
+
+        let creds = AdcCredentials::MetadataServer {
+            url: METADATA_TOKEN_URL.to_owned(),
+            quota_project_id: None,
+        };
+        for stall_body in [false, true] {
+            let transport = StalledTransport { stall_body };
+            let res =
+                tokio::time::timeout(Duration::from_secs(60), fetch_token(&creds, &transport))
+                    .await
+                    .expect("fetch_token should enforce its own bounded timeout");
+            let err = res.unwrap_err();
+            assert!(
+                err.contains("timed out"),
+                "expected timeout error, got: {err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn refresh_does_not_hold_state_write_lock_across_network_io() {
+        struct GatedTransport {
+            started: Arc<tokio::sync::Notify>,
+            release: Arc<tokio::sync::Notify>,
+            hits: AtomicUsize,
+        }
+        impl Transport for GatedTransport {
+            fn send(
+                &self,
+                _request: HttpRequest,
+            ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+                self.hits.fetch_add(1, Ordering::SeqCst);
+                let started = self.started.clone();
+                let release = self.release.clone();
+                Box::pin(async move {
+                    started.notify_waiters();
+                    release.notified().await;
+                    Ok(HttpResponse {
+                        status: 200,
+                        headers: BTreeMap::new(),
+                        body: Box::pin(futures_util::stream::once(async {
+                            Ok(Bytes::from_static(
+                                br#"{"access_token":"single-flight","expires_in":3600}"#,
+                            ))
+                        })),
+                    })
+                })
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("vertex-adc-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let adc_path = dir.join("adc.json");
+        std::fs::write(
+            &adc_path,
+            r#"{"type":"authorized_user","client_id":"cid","client_secret":"csec","refresh_token":"rtok"}"#,
+        )
+        .unwrap();
+        let mut env_map = BTreeMap::new();
+        env_map.insert(
+            "GOOGLE_APPLICATION_CREDENTIALS".into(),
+            adc_path.to_string_lossy().into_owned(),
+        );
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let transport = Arc::new(GatedTransport {
+            started: started.clone(),
+            release: release.clone(),
+            hits: AtomicUsize::new(0),
+        });
+        let adc = Arc::new(GoogleAdcAuth::with_env_and_transport(
+            map_env_reader(env_map),
+            transport.clone(),
+        ));
+
+        let started_fut = started.notified();
+        let adc1 = adc.clone();
+        let t1 = tokio::spawn(async move { adc1.access_token().await });
+        started_fut.await;
+
+        assert!(
+            adc.state.try_read().is_ok(),
+            "state RwLock write guard must not be held across network I/O"
+        );
+
+        let adc2 = adc.clone();
+        let t2 = tokio::spawn(async move { adc2.access_token().await });
+        tokio::task::yield_now().await;
+        release.notify_waiters();
+
+        assert_eq!(t1.await.unwrap().unwrap().expose(), "single-flight");
+        assert_eq!(t2.await.unwrap().unwrap().expose(), "single-flight");
+        assert_eq!(transport.hits.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn service_account_jwt_signing_reaches_ring_without_rustls_ring() {
+        let err = sign_service_account_jwt(
+            "svc@example.iam.gserviceaccount.com",
+            "AAAA",
+            DEFAULT_TOKEN_URI,
+            CLOUD_PLATFORM_SCOPE,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("Invalid service account PKCS#8 RSA private key"),
+            "expected ring PKCS#8 parse error, got: {err}"
+        );
     }
 }

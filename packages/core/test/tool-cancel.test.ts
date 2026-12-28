@@ -15,9 +15,7 @@ import type { Context as PluginContext } from "@opencode/plugin/effect/plugin"
 import { host } from "./plugin/host"
 import { testEffect } from "./lib/effect"
 
-const it = testEffect(
-  AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, Job.node])),
-)
+const it = testEffect(AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, Job.node])))
 
 type SessionID = SessionSchema.ID
 const sessionID = (value: string) => SessionSchema.ID.make(value)
@@ -94,14 +92,14 @@ const runCancel = (
     yield* register(captured).pipe(
       Effect.provideService(Job.Service, jobs),
       Effect.provideService(Session.Service, sessions),
-      Effect.provide(Flag.testLayer([], { overrides: "full_codemode,subagent_join" })),
+      Effect.provide(Flag.testLayer([], { overrides: "full_codemode" })),
     )
     if (!captured.tool) return yield* Effect.die("cancel tool was not registered")
     const result = (yield* captured.tool.execute({ ids: [...ids] }, { sessionID: parent })) as { output: string }
     return result.output
   })
 
-describe("CancelTool under subagent_join", () => {
+describe("CancelTool", () => {
   it.effect("cancels an idle held subagent through stopTree even without active execution", () =>
     Effect.gen(function* () {
       const jobs = yield* Job.Service

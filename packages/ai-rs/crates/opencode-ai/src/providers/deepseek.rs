@@ -9,7 +9,7 @@ use crate::schema::options::{Compatibility, MaxTokensField};
 pub(crate) const DEFAULT_BASE_URL: &str = "https://api.deepseek.com/v1";
 
 static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
-    Provider::builder("deepseek")
+    let pb = Provider::builder("deepseek")
         .base_url(DEFAULT_BASE_URL)
         .auth(AuthSource::bearer_env(["DEEPSEEK_API_KEY"]))
         .api(openai_chat::api().with(|o| {
@@ -17,8 +17,10 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
                 max_tokens_field: Some(MaxTokensField::MaxTokens),
                 ..Compatibility::default()
             };
-        }))
-        .build_builtin()
+        }));
+    #[cfg(feature = "catalog")]
+    let pb = pb.catalog(crate::catalog::deepseek());
+    pb.build_builtin()
 });
 
 define_provider_handle! {

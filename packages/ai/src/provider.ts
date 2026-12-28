@@ -72,6 +72,11 @@ type BundleOf<C extends Catalog> = {
   }[keyof C]
 }
 
+// Bundled model IDs whose catalog maps them to an API of kind `K`.
+type BundledID<A extends Apis, B extends Bundle, K extends Api.Kind> = {
+  [ID in keyof B & string]: [Extract<B[ID], KindName<A, K>>] extends [never] ? never : ID
+}[keyof B & string]
+
 // The API a bundled model defaults to for kind `K`; the provider's first API of that kind for any other ID.
 type Bundled<A extends Apis, B extends Bundle, K extends Api.Kind, ID> = NamedOfKind<
   A,
@@ -123,7 +128,7 @@ type KindAccessor<A extends Apis, B extends Bundle, K extends Api.Kind> = K exte
   ? {
       /** A bundled model as models.dev defines it, on the API it recommends; any other ID on the first language API. */
       <
-        const ID extends (keyof B & string) | (string & {}),
+        const ID extends BundledID<A, B, "language"> | (string & {}),
         Options extends NativeOptions = OptionsOf<Bundled<A, B, "language", ID>>,
       >(
         modelID: ID,
@@ -139,7 +144,7 @@ type KindAccessor<A extends Apis, B extends Bundle, K extends Api.Kind> = K exte
     }
   : {
       /** A bundled model on the API its catalog recommends; any other ID on this kind's first API. */
-      <const ID extends (keyof B & string) | (string & {})>(modelID: ID): ModelOf<Bundled<A, B, K, ID>>
+      <const ID extends BundledID<A, B, K> | (string & {})>(modelID: ID): ModelOf<Bundled<A, B, K, ID>>
       <const Name extends KindName<A, K> = never>(
         modelID: string,
         options: { readonly api?: Name },
@@ -265,6 +270,7 @@ export const make = <const A extends Apis, const C extends Catalog = {}>(declare
       })
     seen.add(api.name)
   }
+  let models: ReadonlyArray<string> | undefined
   return (options?: Settings<OptionsOf<DefaultApi<A>>>): Provider<PublicApis<A>, BundleOf<C>> => {
     const { input, settings } = identify(declared, options ?? {})
     const auth = credential(input, settings)
@@ -280,7 +286,9 @@ export const make = <const A extends Apis, const C extends Catalog = {}>(declare
       ),
       id: ProviderID.make(input.id),
       apis: input.apis,
-      models: [...new Set(Object.values(input.catalog ?? {}).flatMap((models) => Object.keys(models)))],
+      get models() {
+        return (models ??= [...new Set(Object.values(declared.catalog ?? {}).flatMap((group) => Object.keys(group)))])
+      },
     }
     // Each accessor's types narrow `api` to its kind's names and the model to its API's; the runtime is one `bind`.
     return provider as unknown as Provider<PublicApis<A>, BundleOf<C>>

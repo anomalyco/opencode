@@ -980,6 +980,20 @@ it.effect("compaction keeps the output limit for a request that fits its target"
   }),
 )
 
+it.effect("a buffer under the minimum reserve does not become the summary output limit", () =>
+  Effect.gen(function* () {
+    requests = []
+    const compaction = yield* SessionCompaction.Service
+    // Legacy `reserved: 2000` is read as this buffer.
+    yield* compaction.transform((editor) => editor.configure({ buffer: 2_000 }))
+    const session = yield* insertSession(Session.ID.make("ses_small_buffer_compaction"))
+
+    expect(yield* compactManually(session, [textUser("Short conversation")])).toEqual({ status: "completed" })
+    expect(requests).toHaveLength(1)
+    expect(requests[0]?.maxTokens).toBe(16_000)
+  }),
+)
+
 it.effect("compaction hooks can supply the summary instead of the model", () =>
   Effect.gen(function* () {
     requests = []
@@ -1460,6 +1474,32 @@ it.effect("automatic compaction waits for a background summary still being writt
 
     expect(yield* Fiber.join(compacting)).toEqual({ status: "completed" })
     expect(requests).toHaveLength(1)
+  }).pipe(Effect.ensuring(Effect.sync(() => (beforeResponse = Effect.void)))),
+)
+
+it.effect("cancelling stops a background summary still being written", () =>
+  Effect.gen(function* () {
+    requests = []
+    const never = yield* Deferred.make<void>()
+    const started = yield* Deferred.make<void>()
+    let calls = 0
+    // Only the background summary hangs, as on a slow provider; the compaction after it answers at once.
+    beforeResponse = Effect.suspend(() =>
+      calls++ === 0 ? Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(never))) : Effect.void,
+    )
+    const compaction = yield* SessionCompaction.Service
+    const session = yield* insertSession(Session.ID.make("ses_precompute_cancel"))
+    const history = precomputeHistory()
+
+    yield* compaction.precompute(Effect.succeed(loaded(session, history.near)))
+    yield* Deferred.await(started)
+    yield* compaction.cancel(session.id)
+
+    // Compaction no longer waits for the stopped summary and writes its own.
+    expect(yield* compaction.compact({ reason: "auto", context: loaded(session, history.due) })).toEqual({
+      status: "completed",
+    })
+    expect(calls).toBe(2)
   }).pipe(Effect.ensuring(Effect.sync(() => (beforeResponse = Effect.void)))),
 )
 

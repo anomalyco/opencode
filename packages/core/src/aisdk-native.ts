@@ -4,7 +4,7 @@ import { Effect, Option, Schema, Struct } from "effect"
 import { isRecord } from "@opencode/util/record"
 import type { Provider } from "./provider.js"
 
-export const AISDK_PREFIX = "aisdk:"
+const AISDK_PREFIX = "aisdk:"
 export const SAP_AI_CORE_PACKAGES: readonly string[] = [
   "@jerome-benoit/sap-ai-provider-v2",
   "@jerome-benoit/sap-ai-provider",

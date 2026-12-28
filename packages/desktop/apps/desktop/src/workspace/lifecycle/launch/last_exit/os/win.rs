@@ -216,8 +216,8 @@ unsafe extern "system" fn unhandled_filter(info: *const ExceptionPointers) -> i3
     const EXCEPTION_EXECUTE_HANDLER: i32 = 1;
     if !info.is_null() {
         // SAFETY: Windows SEH passes a valid `EXCEPTION_POINTERS` (checked non-null above) whose
-        // first field is `ExceptionRecord`.
-        let rec = unsafe { (*info).record };
+        // fields are `ExceptionRecord` and `ContextRecord`.
+        let (rec, ctx) = unsafe { ((*info).record, (*info).context) };
         if !rec.is_null() {
             // SAFETY: `rec` is a non-null `EXCEPTION_RECORD` whose first field is `DWORD ExceptionCode`.
             let code = unsafe { (*rec).code };
@@ -230,8 +230,9 @@ unsafe extern "system" fn unhandled_filter(info: *const ExceptionPointers) -> i3
             };
             record_fault(tag, FLAG_OS_EXCEPTION, code, 0, avail, true);
             // Where it happened, as `library+offset` (`place`): the record above holds the code only.
-            // SAFETY: `rec` is the non-null `EXCEPTION_RECORD` Windows passed this filter.
-            unsafe { super::super::place::write(rec.cast()) };
+            // SAFETY: `rec` is the non-null `EXCEPTION_RECORD` and `ctx` is the accompanying
+            // `CONTEXT` (possibly null) Windows passed this filter.
+            unsafe { super::super::place::write(rec.cast(), ctx) };
             let prev = PREV_FILTER.load(Ordering::Acquire);
             if prev.is_null() {
                 // End at once with `code` rather than unwinding/detaching DLLs or spawning WerFault

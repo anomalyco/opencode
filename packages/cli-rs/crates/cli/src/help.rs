@@ -13,6 +13,21 @@ pub const VERSION: &str = match option_env!("OPENCODE_VERSION") {
     None => "local",
 };
 
+// Matches `packages/cli/src/version.ts`: local and unset builds stay "local" so preview builds omit the update API.
+pub const CHANNEL: &str = if matches!(VERSION.as_bytes(), b"local") {
+    "local"
+} else {
+    match option_env!("OPENCODE_CHANNEL") {
+        Some(channel) if !channel.is_empty() => channel,
+        _ => "local",
+    }
+};
+
+pub const ARTIFACT: &str = match option_env!("OPENCODE_ARTIFACT") {
+    Some(artifact) if !artifact.is_empty() => artifact,
+    _ => "cli",
+};
+
 /// The source commit CI stamps into a release build; only the log shows it, so `--version` matches TypeScript.
 pub const COMMIT: &str = match option_env!("OPENCODE_NATIVE_COMMIT") {
     Some(commit) => commit,

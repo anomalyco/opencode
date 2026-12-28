@@ -250,6 +250,8 @@ export type ModelMaxTokensField = "max_completion_tokens" | "max_tokens"
 
 export type ModelCacheFormat = "anthropic" | "alibaba"
 
+export type ModelToolUpdate = "add" | "remove" | "replace"
+
 export type ModelMediaInput = "assets" | "state" | "root"
 
 export type ModelRealtimeAuth = "ephemeral" | "none" | "direct"
@@ -925,6 +927,7 @@ export type ModelCompatibility = {
   supportsThinkingBlockBinding?: boolean
   supportsEffortUpdates?: boolean
   supportsSystemUpdates?: boolean
+  supportsToolUpdates?: Array<ModelToolUpdate>
   mediaInput?: ModelMediaInput
 }
 
@@ -3157,22 +3160,19 @@ export type ConfigEntry =
           console_watches?: boolean
           model_promotions?: boolean
           model_speeds?: boolean
+          tool_updates?: boolean
           full_codemode?: boolean
-          subagent_join?: boolean
           codemode_repl?: boolean
-          codemode_shell_timeout?: boolean
           codemode_agents?: boolean
           machines?: boolean
           home_memory?: boolean
           project_overlay?: boolean
-          opencode_api?: boolean
           sqlite_fts?: boolean
           portkey?: boolean
           bifrost?: boolean
           browser_stream_tunnel?: boolean
           rich_media?: boolean
           mcp_apps?: boolean
-          no_project?: boolean
           sidebar_multi_select?: boolean
           video_generate?:
             | boolean
@@ -5740,8 +5740,6 @@ export type ExperimentalSpaceUnsubscribeInput = { readonly stream: string; reado
 export type ExperimentalSpaceUnsubscribeOutput = void
 
 export type ExperimentalSpaceResetOutput = void
-
-export type ExperimentalLocationScratchOutput = LocationPublicRef
 
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

@@ -813,11 +813,19 @@ pub fn status(state: &State, session: &(impl AsRef<str> + ?Sized), prompt_pulse:
     } else {
         None
     };
+    // Parked synthetic context stays pending without execution. An input admitted before the latest idle was left
+    // behind by a run that settled without it (e.g. failed before promotion), so nothing is working on it.
     let busy = members().any(|id| {
-        state.status(id) == SessionStatus::Running
-            || state.pending(id).iter().any(|item| !matches!(item, SessionInboxInfo::Synthetic(_)))
+        state.status(id) == SessionStatus::Running || {
+            let idle = state.session(id).and_then(|info| info.time.idle);
+            state.pending(id).iter().any(|item| pending_busy(item, idle))
+        }
     });
     Status { unread, prompt_pulse, attention, busy }
+}
+
+fn pending_busy(item: &SessionInboxInfo, idle: Option<f64>) -> bool {
+    !matches!(item, SessionInboxInfo::Synthetic(_)) && idle.is_none_or(|idle| item.time_created() > idle)
 }
 
 /// Posts `session.view` for the open root session once per idle watermark, while the terminal has focus.
@@ -872,4 +880,14 @@ fn acknowledge(tui: &Tui) {
             )));
         }),
     );
+}
+
+#[cfg(test)]
+#[test]
+fn pending_before_idle_is_not_busy() {
+    let item = |kind| {
+        serde_json::from_value(json!({ "type": kind, "id": "m", "sessionID": "s", "delivery": "steer", "time": { "created": 10 }, "payload": { "text": "" } })).unwrap()
+    };
+    assert!(pending_busy(&item("user"), None) && pending_busy(&item("user"), Some(9.0)));
+    assert!(!pending_busy(&item("user"), Some(10.0)) && !pending_busy(&item("synthetic"), None));
 }

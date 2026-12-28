@@ -44,7 +44,12 @@ pub struct Launch {
     pub plugins: Option<crate::plugins::host::External>,
     /// The terminal's OSC 7577 token ([`crate::features::program_resume`]).
     pub resume_token: Option<String>,
+    /// Optional update source wired once the TUI is mounted ([`crate::features::update_notification::set_source`]).
+    pub updater: Option<UpdaterFactory>,
 }
+
+/// Builds the TUI's update source once [`Tui`] exists.
+pub type UpdaterFactory = Box<dyn FnOnce(&Rc<Tui>) -> Rc<dyn crate::features::update_notification::Source>>;
 
 /// The shared context. Held as `Rc<Tui>`; widget callbacks keep a [`Weak`].
 pub struct Tui {
@@ -124,6 +129,7 @@ type Follower = Rc<dyn Fn(&Tui, &Changes) -> bool>;
 struct Files {
     config: CliConfig,
     storage: Option<Storage>,
+    home: std::path::PathBuf,
     state: std::path::PathBuf,
     cache: std::path::PathBuf,
 }
@@ -195,6 +201,10 @@ impl Tui {
 
     pub fn cache_dir(&self) -> Option<std::path::PathBuf> {
         self.files.as_ref().map(|files| files.cache.clone())
+    }
+
+    pub fn home_dir(&self) -> Option<std::path::PathBuf> {
+        self.files.as_ref().map(|files| files.home.clone())
     }
 
     /// The event connection's state while it is open.
@@ -593,6 +603,7 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
             .inspect_err(|error| log::warn!("TUI storage is unavailable: {error}"))
             .ok()
             .map(|storage| storage.with_server(args.storage_key.clone())),
+        home: roots.paths.home.clone(),
         state: roots.paths.state.clone(),
         cache: roots.paths.cache.clone(),
     });
@@ -802,6 +813,9 @@ pub fn run_on(app: App, launch: Launch, started: impl FnOnce(&Rc<Tui>) -> opentu
     let tui = mount_with(&app, launch.deps, launch.args);
     if let Some(external) = launch.plugins {
         crate::plugins::host::external(&tui, external);
+    }
+    if let Some(updater) = launch.updater {
+        crate::features::update_notification::set_source(&tui, updater(&tui));
     }
     started(&tui)?;
     crate::prompt::editor_context::start(&tui, crate::prompt::editor_context::Source::from_env());
