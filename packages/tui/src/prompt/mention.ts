@@ -121,12 +121,13 @@ export function typedSkillMentions(
     ...(prompt.skills ?? []).map((skill) => skill.mention),
   ].flatMap((mention) => (mention ? [{ start: mention.start, end: mention.end }] : []))
   // Fenced code blocks hold quoted material (logs, examples, transcripts), not invocations. Ranges are string offsets;
-  // an unclosed fence runs to the end of the text, as in Markdown.
+  // an unclosed fence runs to the end of the text, as in Markdown. A backtick fence's info string cannot contain
+  // backticks, so a line starting with inline code like ```ts``` is not a fence.
   const fenced: TextRange[] = []
   let open: { start: number; fence: string } | undefined
   let offset = 0
   for (const line of prompt.text.split("\n")) {
-    const fence = line.match(/^ {0,3}(`{3,}|~{3,})/)?.[1]
+    const fence = line.match(/^ {0,3}(`{3,}(?!.*`)|~{3,})/)?.[1]
     if (fence && !open) open = { start: offset, fence }
     else if (
       fence &&

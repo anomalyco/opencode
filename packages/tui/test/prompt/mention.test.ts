@@ -148,4 +148,7 @@ test("finds skills typed as @skill-id without the popup", () => {
   expect(typed("```\n@audit\n```\nuse @triage")).toEqual([
     { id: "triage", mention: { start: 19, end: 26, text: "@triage" } },
   ])
+  expect(typed("```ts``` is inline\nuse @triage")).toEqual([
+    { id: "triage", mention: { start: 23, end: 30, text: "@triage" } },
+  ])
 })
