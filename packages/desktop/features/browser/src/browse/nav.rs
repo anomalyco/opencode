@@ -564,9 +564,17 @@ impl BeyondViewportShot {
                         Err(_) => self.finish_with_reply(rpc_id),
                     }
                 } else {
+                    // Nudge height by 1 px so Blink re-lays out the vertical scrollbar on an idle
+                    // page before `clearDeviceMetricsOverride` restores the real view rect.
+                    let (nudge_w, nudge_h) = self
+                        .pre
+                        .filter(|p| p.css_w.is_finite() && p.css_h.is_finite() && p.css_w >= 1.0 && p.css_h >= 2.0)
+                        .map_or((0u32, 0u32), |p| {
+                            (p.css_w.round().clamp(1.0, 10_000.0) as u32, (p.css_h.round() - 1.0).clamp(1.0, 10_000.0) as u32)
+                        });
                     let reset = json!({
-                        "width": 0,
-                        "height": 0,
+                        "width": nudge_w,
+                        "height": nudge_h,
                         "deviceScaleFactor": 0,
                         "mobile": false,
                         "scale": 1,
