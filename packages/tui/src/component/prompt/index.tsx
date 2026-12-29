@@ -28,6 +28,7 @@ import { editorSelectionKey, useEditorContext, type EditorSelection } from "../.
 import { normalizePromptContent, openEditor } from "../../editor"
 import { useExit } from "../../context/exit"
 import { expandPromptInputPastedText, realignPromptInputMentions, typedSkillMentions } from "../../prompt/mention"
+import { modelTagRanges, modelTags } from "../../prompt/model-tag"
 import { parseSlashHead } from "../../prompt/parse"
 import { createStore, produce, unwrap } from "solid-js/store"
 import {
@@ -374,6 +375,37 @@ export function Prompt(props: PromptProps) {
   const skillStyleId = syntax().getStyleId("extmark.skill")!
   const pasteStyleId = syntax().getStyleId("extmark.paste")!
   let promptPartTypeId = 0
+  let modelTagTypeId = 0
+  const tags = createMemo(() =>
+    config.prompt?.mentions === "models" ? modelTags(data.location.model.list(currentLocation.ref) ?? []) : undefined,
+  )
+
+  function findModelTags(text: string) {
+    const known = tags()
+    return known ? modelTagRanges(text, known, renderer.widthMethod) : []
+  }
+
+  // Tags stay plain text until the prompt is sent; the color shows which ones name a model.
+  function highlightModelTags() {
+    input.extmarks.getAllForTypeId(modelTagTypeId).forEach((mark) => input.extmarks.delete(mark.id))
+    findModelTags(input.plainText).forEach((tag) =>
+      input.extmarks.create({
+        start: tag.start,
+        end: tag.end,
+        styleId: agentStyleId,
+        typeId: modelTagTypeId,
+      }),
+    )
+  }
+  createEffect(
+    on(
+      tags,
+      () => {
+        if (input && !input.isDestroyed) highlightModelTags()
+      },
+      { defer: true },
+    ),
+  )
   const event = useEvent()
 
   event.on("tui.prompt.append", (evt, { directory }) => {
@@ -1303,17 +1335,14 @@ export function Prompt(props: PromptProps) {
     if (!trimmed && (!props.sessionID || store.mode === "shell" || delivery === "queue"))
       return delivery === "steer" ? (await props.onEmptySubmit?.()) === true : false
     const exitWord = trimmed === "exit" || trimmed === "quit" || trimmed === ":q"
-    const inputText = expandTrackedPastedText(
-      store.prompt.text,
-      input.extmarks.getAllForTypeId(promptPartTypeId).flatMap((extmark) => {
-        const ref = store.extmarkToPart.get(extmark.id)
-        if (ref?.type !== "pasted") return []
-        const part = store.prompt.pasted[ref.index]
-        if (!part) return []
-        return [{ start: extmark.start, end: extmark.end, text: part.text }]
-      }),
-      renderer.widthMethod,
-    )
+    const pasted = input.extmarks.getAllForTypeId(promptPartTypeId).flatMap((extmark) => {
+      const ref = store.extmarkToPart.get(extmark.id)
+      if (ref?.type !== "pasted") return []
+      const part = store.prompt.pasted[ref.index]
+      if (!part) return []
+      return [{ start: extmark.start, end: extmark.end, text: part.text }]
+    })
+    const inputText = expandTrackedPastedText(store.prompt.text, pasted, renderer.widthMethod)
     const slash = argumentSlash(inputText, keymapCommands())
     if (delivery === "queue" && (store.mode === "shell" || exitWord || slash)) {
       toast.show({ message: "This prompt cannot be queued", variant: "warning" })
@@ -1328,6 +1357,11 @@ export function Prompt(props: PromptProps) {
       await slash.command.run(slash.input)
       return true
     }
+    // Shell commands and the TUI's own slash commands take tags as typed; only what the main model reads expands them.
+    const expansions = [...pasted, ...findModelTags(store.prompt.text)].map((part) => ({
+      text: part.text,
+      source: { start: part.start, end: part.end },
+    }))
     const slashHead = parseSlashHead(inputText, /\s/)
     const isCommand =
       slashHead !== undefined &&
@@ -1514,6 +1548,16 @@ export function Prompt(props: PromptProps) {
         message: `Could not read ${kept.unreadable.join(", ")} again, so the prompt was sent without ${kept.unreadable.length === 1 ? "it" : "them"}`,
         variant: "warning",
       })
+    const sent = expandPromptInputPastedText(
+      {
+        text: entry.text,
+        files: promptFilesForServer(kept?.files ?? entry.files, localServer, promptMediaDirectory(paths.state)),
+        agents: entry.agents,
+        skills: entry.skills?.length ? entry.skills : undefined,
+      },
+      expansions,
+      renderer.widthMethod,
+    )
     if (currentMode === "shell") {
       move.startSubmit()
       const send = () => client.api.session.shell({ sessionID: target, command: inputText })
@@ -1528,11 +1572,9 @@ export function Prompt(props: PromptProps) {
         await commitSelection()
         return client.api.session.command({
           sessionID: target,
+          ...sent,
           name: slashHead.name,
-          text: slashHead.arguments,
-          files: promptFilesForServer(kept?.files ?? entry.files, localServer, promptMediaDirectory(paths.state)),
-          agents: entry.agents,
-          skills: entry.skills?.length ? entry.skills : undefined,
+          text: sent.text.slice(slashHead.end + 1),
           delivery,
         })
       }
@@ -1569,11 +1611,8 @@ export function Prompt(props: PromptProps) {
       // the composer unless the user has started typing something new.
       data.session
         .prompt({
+          ...sent,
           sessionID: target,
-          text: inputText,
-          files: promptFilesForServer(kept?.files ?? entry.files, localServer, promptMediaDirectory(paths.state)),
-          agents: entry.agents,
-          skills: entry.skills?.length ? entry.skills : undefined,
           delivery,
           gate: newSession?.gate,
           // Commit the captured selection after earlier admissions, including
@@ -2011,6 +2050,7 @@ export function Prompt(props: PromptProps) {
                 setStore("prompt", "text", value)
                 auto()?.onInput(value)
                 syncExtmarksWithPromptParts()
+                highlightModelTags()
                 setCursorVersion((value) => value + 1)
               }}
               onCursorChange={() => setCursorVersion((value) => value + 1)}
@@ -2069,6 +2109,7 @@ export function Prompt(props: PromptProps) {
                 setInputTarget(r)
                 if (promptPartTypeId === 0) {
                   promptPartTypeId = input.extmarks.registerType("prompt-part")
+                  modelTagTypeId = input.extmarks.registerType("model-tag")
                 }
                 props.ref?.(ref)
               }}
@@ -2267,6 +2308,7 @@ export function Prompt(props: PromptProps) {
         skillStyleId={skillStyleId}
         hasSkill={(id) => store.prompt.skills?.some((skill) => skill.id === id) ?? false}
         promptPartTypeId={() => promptPartTypeId}
+        modelTags={tags()}
       />
     </>
   )
