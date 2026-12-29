@@ -1,4 +1,5 @@
 import type { PluginInfo } from "@opencode/client"
+import { isRelativeSource } from "@opencode/plugin/source"
 import { Plugin } from "@opencode/plugin/tui"
 import path from "path"
 import { createEffect, createMemo, createResource, createSignal, onCleanup, onMount, Show } from "solid-js"
@@ -291,7 +292,7 @@ function source(plugin: PluginInfo, context: Plugin.Context) {
 function isLocal(entry: Entry) {
   if (entry.runtime === "server") return entry.plugin.source.type === "local"
   const target = entry.target
-  return target.startsWith("file://") || target.startsWith("./") || target.startsWith("../") || path.isAbsolute(target)
+  return target.startsWith("file://") || isRelativeSource(target) || path.isAbsolute(target)
 }
 
 function status(entry: Entry) {
