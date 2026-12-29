@@ -1,7 +1,9 @@
 import { describe, expect } from "bun:test"
-import { Cause, Effect, Exit, Fiber, Layer } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { Bus } from "@opencode/core/bus"
+import { Flag } from "@opencode/core/flag"
 import { Form } from "@opencode/core/form"
 import { Permission } from "@opencode/core/permission"
 import { Session } from "@opencode/core/session"
@@ -66,9 +68,67 @@ const it = testEffect(
   AppNodeBuilder.build(LayerNode.group([Tool.node, questionToolNode]), [
     ...toolNodeReplacements(permission),
     Form.node.replace(form),
+    Flag.node.replace(Flag.testLayer([], { overrides: "-question_images" })),
   ]),
 )
 
+const liveQuestions = testEffect(
+  AppNodeBuilder.build(LayerNode.group([Tool.node, Form.node, Bus.node, questionToolNode]), [
+    ...toolNodeReplacements(permissionLayer({ assert: () => Effect.void })),
+    Flag.node.replace(Flag.testLayer([], { overrides: "question_images" })),
+  ]),
+)
+
+liveQuestions.effect("returns question images in field order, including an image-only answer", () =>
+  Effect.gen(function* () {
+    const registry = yield* Tool.Service
+    const service = yield* Form.Service
+    const bus = yield* Bus.Service
+    const created = yield* Deferred.make<Form.Info>()
+    const unsubscribe = yield* bus.listen((event) =>
+      event.type === Form.Event.Created.type
+        ? Deferred.succeed(created, (event.data as { readonly form: Form.Info }).form).pipe(Effect.asVoid)
+        : Effect.void,
+    )
+    yield* Effect.addFinalizer(() => unsubscribe)
+    const call = yield* executeTool(registry, {
+      sessionID,
+      ...toolIdentity,
+      call: {
+        type: "tool-call",
+        id: "call-images",
+        name: "question",
+        input: {
+          questions: [...questionInput.questions, { question: "Example?", header: "Example", options: [] }],
+        },
+      },
+    }).pipe(Effect.forkScoped)
+    const question = yield* Deferred.await(created)
+    expect(question.experimental?.images).toBe(true)
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    const gif = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
+    yield* service.reply({
+      id: question.id,
+      answer: { q0: "yes" },
+      experimental: {
+        images: [
+          { key: "q1", mime: "image/gif", data: gif },
+          { key: "q0", mime: "image/png", data: png },
+        ],
+      },
+    })
+    const result = yield* Fiber.join(call)
+    expect(result.content).toEqual([
+      {
+        type: "text",
+        text: expect.stringContaining('"Continue?"="yes [1 image attached]", "Example?"="[1 image attached]"'),
+      },
+      { type: "file", name: "Question 1, image 1", mime: "image/png", uri: `data:image/png;base64,${png}` },
+      { type: "file", name: "Question 2, image 1", mime: "image/gif", uri: `data:image/gif;base64,${gif}` },
+    ])
+    expect(JSON.stringify([result.output, result.metadata])).not.toContain(gif)
+  }),
+)
 describe("QuestionTool", () => {
   it.effect("emits one item schema for the nonempty questions array", () =>
     Effect.gen(function* () {

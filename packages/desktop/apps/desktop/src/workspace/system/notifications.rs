@@ -349,7 +349,7 @@ impl NotificationsHost for App {
         match reply {
             NotificationReply::Permission(decision) => self.reply_permission(request_id, decision),
             NotificationReply::Question(answers) => {
-                self.send_form(request_id, crate::question::reply::Action::Reply(answers));
+                self.send_form(request_id, crate::question::reply::Action::Reply(opencode_kit::model::FormReply { answer: answers, images: Vec::new() }));
             }
         }
     }

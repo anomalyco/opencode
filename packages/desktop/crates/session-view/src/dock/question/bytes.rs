@@ -32,6 +32,8 @@ impl Dock {
                 permission::QueueState::Showing { request_id, .. } if request_id == form
             )
             || self.picks.keys().any(has_key)
+            || self.reading_images(form)
+            || self.images.keys().any(has_key)
             || self.typed.keys().any(has_key)
             || self.custom.iter().any(has_key)
             || matches!(
@@ -57,6 +59,12 @@ impl Dock {
                 .saturating_add(vals.capacity().saturating_mul(size_of::<String>()));
             for v in vals {
                 total = total.saturating_add(v.capacity());
+            }
+        }
+        for (k, files) in &self.images {
+            total = total.saturating_add(k.capacity());
+            for f in files {
+                total = total.saturating_add(f.bytes.len()).saturating_add(f.name.capacity()).saturating_add(f.mime.capacity());
             }
         }
         for (k, edit) in &self.typed {

@@ -97,13 +97,13 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
 #[inline]
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
-    chips_inner(s, p)
+    prompt_chips(s, p)
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 #[inline(never)]
 fn chips_impl<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
-    chips_inner(s, p)
+    prompt_chips(s, p)
 }
 
 #[inline]
@@ -112,18 +112,34 @@ fn reset_fades() {
     FADE_RIGHT.with(|o| o.set(0.0));
 }
 
+pub(crate) fn answer_chips<S: crate::dock::DockHost>(
+    s: &S, p: &Pal, files: &[opencode_kit::model::Attachment], target: Option<crate::dock::question::Target>,
+) -> Option<El> {
+    chips_inner(s, p, Some(files), &|name, w, id| {
+        let Some(target) = target.clone() else { return el() };
+        remove_button(p, name, w, move |s: &mut S| target.remove(s, &id))
+    })
+}
+
+fn prompt_chips(s: &dyn ops::ChipsOps, p: &Pal) -> Option<El> {
+    chips_inner(s, p, None, &|name, w, id| s.remove_btn(p, name, w, ops::RemoveKind::Attachment(id)))
+}
+
 #[inline(never)]
-fn chips_inner(s: &dyn ops::ChipsOps, p: &Pal) -> Option<El> {
-    let quotes = s.quote_chips(p);
-    let files = s.attachments();
-    let paths = s.path_attachments();
-    let uploading = s.uploading();
+fn chips_inner(
+    s: &dyn ops::ChipsOps, p: &Pal, answer: Option<&[opencode_kit::model::Attachment]>,
+    remove_file: &dyn Fn(&str, f32, String) -> El,
+) -> Option<El> {
+    let (quotes, files, paths, uploading) = match answer {
+        Some(files) => (Vec::new(), files, &[][..], Vec::new()),
+        None => (s.quote_chips(p), s.attachments(), s.path_attachments(), s.uploading()),
+    };
     if quotes.is_empty() && files.is_empty() && paths.is_empty() && uploading.is_empty() {
         reset_fades();
         return None;
     }
-    let active_att = s.active_attachment();
-    let alt_held = s.alt_held();
+    let active_att = answer.is_none().then(|| s.active_attachment()).flatten();
+    let alt_held = answer.is_none() && s.alt_held();
     let att_epoch = s.attachment_epoch();
     let queue_card = |card: El, file: &str| match s.queue_card_key(file) {
         Some(key) => card.matched(key),
@@ -168,7 +184,7 @@ fn chips_inner(s: &dyn ops::ChipsOps, p: &Pal) -> Option<El> {
                 (160.0, s.with_alt_mention(face, alt_held, &att_key, None))
             }
         };
-        let remove = s.remove_btn(p, &f.name, w, ops::RemoveKind::Attachment(id.clone()));
+        let remove = remove_file(&f.name, w, id.clone());
         r = r.child(with_prefixed_key("chip-", &id, |k| attachment_chip(k, active, active_att.is_some() && !active, chip_fade, focus_ring, body, remove)));
     }
     for f in paths {
@@ -192,13 +208,14 @@ fn chips_inner(s: &dyn ops::ChipsOps, p: &Pal) -> Option<El> {
     }
     // One row that scrolls sideways with no bar (`editor.tsx:758-910`), and a 24 pt bg-base
     // fade on each side that shows while chips hide under it (`attachments.css`).
+    let background = if answer.is_some() && p.dark { p.layer1 } else { p.bg_base };
     let fade = |key: &'static str, side: &'static rune::tls::LocalKey<Live<f32>>, angle: f32| {
         let (left, right) = if angle > 0.0 { (Some(0.0), None) } else { (None, Some(0.0)) };
         side.with(|o| {
             el().key(key)
                 .pin(left, Some(0.0), right, Some(0.0))
                 .w(24.0)
-                .linear_gradient(angle, [(0.0, p.bg_base), (1.0, p.bg_base.alpha(0.0))])
+                .linear_gradient(angle, [(0.0, background), (1.0, background.alpha(0.0))])
                 .live_opacity(o)
                 .inert()
         })

@@ -321,10 +321,11 @@ fn active_dock_stamp(s: &App, pending_stamp: u64) -> Option<ActiveDockStamp> {
     let _paused = rune::tracked::Paused::new();
     let req = s.dock_request()?;
     let (kind, req_id, req_session, q_step) = match req {
-        opencode_kit::model::Pending::Form { id, session, .. } => {
+        opencode_kit::model::Pending::Form { id, session, images, .. } => {
             let q = s.kernel.slots.untracked(&crate::question::QUESTION);
             let step = q.state.for_form(id).map(|a| (q.tab, a.checked, q.is_minimized(id)));
             let wrap = (
+                images.then(|| rune::Tracked::untracked(&s.composer_ext.attach.store).media.version()), // Question thumbnails decode separately.
                 rune::Tracked::untracked(&s.settings).wrap_code_blocks,
                 with_prefixed_key("q-", id, |k| session_view::TimelineHost::code_wrap_row_info(s, k)),
                 session_view::copied::stamp(s),

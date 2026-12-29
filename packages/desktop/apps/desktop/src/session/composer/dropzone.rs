@@ -17,6 +17,7 @@ use opencode_kernel::AppEnv;
 use opencode_pickers::PickerHost as _;
 use rune::{El, Tx};
 use session_view::composer::ComposerHost as _;
+use session_view::dock::DockHost as _;
 use session_view::palette::Pal;
 
 use crate::{App, Route};
@@ -53,9 +54,9 @@ pub(crate) fn accepts_attachments(s: &App) -> bool {
 /// Rune checks this on hover and again at release. Keyboard focus may belong to a
 /// side pane or a popover; the destination is always the visible prompt on this route.
 fn accepts_drop(s: &App) -> bool {
-    accepts_attachments(s)
-        && s.composer_mounted()
-        && !s.dock_shown()
+    let question = session_view::dock::question::Target::current(s).is_some();
+    ((question && !s.settings_open() && !crate::plugin_host::services::ui::any_dialog_open(s))
+        || (accepts_attachments(s) && s.composer_mounted() && !s.dock_shown()))
         && match &*s.route {
             Route::Session { id, .. } => {
                 (!s.narrow() || s.narrow_view() == crate::narrow::CONVERSATION)
@@ -96,6 +97,11 @@ pub(crate) fn screen(el: El, covered: bool) -> El {
 #[cfg(target_arch = "wasm32")]
 fn drop_handles(s: &mut App, handles: &[rune::FileHandle], tx: &mut Tx, covered: bool) {
     if covered || !accepts_drop(s) {
+        return;
+    }
+    if let Some(target) = session_view::dock::question::Target::current(s) {
+        hover(s, false, tx);
+        s.dock_read_images(target, handles.to_vec());
         return;
     }
     self::drop(s, &[], tx);
@@ -146,7 +152,7 @@ pub fn hover(s: &mut App, over: bool, tx: &mut Tx) {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn page(el: El) -> El {
     el.on_drop_files(mention)
-        .accepts_drag(|s: &App, paths| tree_drag(s, paths) && accepts_drop(s))
+        .accepts_drag(|s: &App, paths| !s.dock_shown() && tree_drag(s, paths) && accepts_drop(s))
         .on_drop_hover(hover)
 }
 
@@ -169,6 +175,14 @@ fn mention(s: &mut App, paths: &[PathBuf], tx: &mut Tx) {
 pub fn drop(s: &mut App, paths: &[PathBuf], tx: &mut Tx) {
     #[cfg(not(target_arch = "wasm32"))]
     if crate::diag_viewer::try_open_dropped_paths(s, paths, tx) {
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if s.dock_shown() {
+        hover(s, false, tx);
+        if let Some(target) = session_view::dock::question::Target::current(s) {
+            s.dock_read_images(target, paths.iter().map(rune::FileHandle::from_path).collect());
+        }
         return;
     }
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]

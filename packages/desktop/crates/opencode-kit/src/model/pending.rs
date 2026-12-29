@@ -5,6 +5,12 @@ mod wire;
 use super::*;
 pub use wire::parse_permission;
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct FormReply {
+    pub answer: Value,
+    pub images: Vec<(String, Attachment)>,
+}
+
 /// Shell command, script, or prompt authorized up front to run unattended
 /// (`packages/core/src/automation/{shell,code}.ts`).
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +57,7 @@ pub enum Pending {
         fields: Vec<Field>,
         /// `metadata.kind` (`"question"`, `"mcp-elicitation"`, `"websearch.provider"`, ...).
         kind: Option<String>,
+        images: bool,
     },
 }
 
@@ -166,5 +173,6 @@ pub fn parse_form(v: &Value) -> Option<Pending> {
         })
         .collect();
     let kind = v["metadata"]["kind"].as_str().filter(|k| !k.is_empty()).map(str::to_owned);
-    Some(Pending::Form { id, session: s(&v["sessionID"]), directory, title: s(&v["title"]), fields, kind })
+    let images = kind.as_deref() == Some("question") && v["experimental"]["images"] == true;
+    Some(Pending::Form { id, images, session: s(&v["sessionID"]), directory, title: s(&v["title"]), fields, kind })
 }

@@ -272,6 +272,20 @@ impl session_view::dock::DockHost for App {
     fn dock_reply_permission(&mut self, id: &str, decision: &str) {
         self.reply_permission(id, decision);
     }
+    fn dock_images(&self, id: &str) -> bool {
+        matches!(self.dock_request(), Some(opencode_kit::model::Pending::Form { id: form, images: true, .. }) if form == id)
+    }
+    fn dock_accepts_images(&self, session: &str) -> bool {
+        let pickers = &self.composer_ext.pickers;
+        if !pickers.models_loaded() {
+            return true;
+        }
+        let model = self.session_untracked(session).and_then(|i| i.model.as_deref()).filter(|m| !m.id.is_empty());
+        model.map_or_else(|| self.attachment_input().image, |m| pickers.attachment_input(m).image)
+    }
+    fn dock_read_images(&mut self, target: session_view::dock::question::Target, handles: Vec<rune::FileHandle>) {
+        crate::question::read_images(self, target, handles);
+    }
     fn dock_submit_form(&mut self, id: &str) {
         self.submit_form(id);
     }

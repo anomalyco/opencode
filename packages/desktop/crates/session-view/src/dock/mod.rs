@@ -90,6 +90,9 @@ pub trait DockHost: ComposerHost {
     fn dock_automation_schedule(&self, trigger: &opencode_kit::model::AutomationTrigger) -> String;
     /// Answers permission `id` with `decision` (`once`, `always`, `reject`).
     fn dock_reply_permission(&mut self, id: &str, decision: &str);
+    fn dock_images(&self, _id: &str) -> bool { false }
+    fn dock_accepts_images(&self, _session: &str) -> bool { self.composer_accepts_images() }
+    fn dock_read_images(&mut self, _target: question::Target, _files: Vec<rune::FileHandle>) {}
     /// Sends form `id`'s answer (`Dock::answer`).
     fn dock_submit_form(&mut self, id: &str);
     fn dock_dismiss_form(&mut self, id: &str);

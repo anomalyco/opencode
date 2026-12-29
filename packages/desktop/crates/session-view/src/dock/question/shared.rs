@@ -185,10 +185,10 @@ pub(super) fn editing_key(d: &Dock, form_id: &str, field_key: &str) -> bool {
 }
 
 fn has_typed_text_for(d: &Dock, form_id: &str, field_key: &str, trimmed: bool) -> bool {
-    !d.typed.is_empty()
-        && d.typed.get(&format!("{form_id}/{field_key}")).is_some_and(|t| {
-            if trimmed { !t.text.trim().is_empty() } else { !t.text.is_empty() }
-        })
+    let key = format!("{form_id}/{field_key}");
+    d.images.contains_key(&key) || d.typed.get(&key).is_some_and(|t| {
+        if trimmed { !t.text.trim().is_empty() } else { !t.text.is_empty() }
+    })
 }
 
 #[inline(never)]
@@ -334,6 +334,9 @@ pub(super) fn build_custom_input<S: DockHost>(s: &S, p: &Pal, f: &Form, bound: &
             std::rc::Rc::clone(bound),
             std::rc::Rc::clone(bound),
         );
+        if s.dock_images(&f.id) {
+            input = input.on_input_paste(super::images::paste::<S>);
+        }
         input = input
             .on_edit_opt(move |s: &mut S| {
                 if !asking_matches(s, &b_edit) {

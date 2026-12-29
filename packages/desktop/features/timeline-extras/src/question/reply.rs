@@ -6,7 +6,7 @@
 //! `session_view::dock::question::Dock`, which outlives the dock as Desktop's `questionCache` does.
 
 use rune::machine::{Attempt, Effects};
-use serde_json::Value;
+use opencode_kit::model::FormReply;
 
 /// `QUESTION_REQUEST_TIMEOUT_MS`.
 pub const TIMEOUT_S: f64 = 30.0;
@@ -14,7 +14,7 @@ pub const TIMEOUT_S: f64 = 30.0;
 /// `QuestionSendAction`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    Reply(Value),
+    Reply(FormReply),
     Dismiss,
 }
 

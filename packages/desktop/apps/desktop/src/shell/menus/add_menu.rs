@@ -343,9 +343,9 @@ impl App {
         }
         if !crate::keys::is_bare_escape(ev, tx)
             && crate::keymap::Bind::Attach.matches_tx(ev, tx)
-            && self.has_composer()
+            && (self.has_composer() || session_view::dock::question::Target::current(self).is_some())
         {
-            if !self.kernel.slots.get(&ADD_MENU).shell() {
+            if self.dock_shown() || !self.kernel.slots.get(&ADD_MENU).shell() {
                 self.pick_attachment(tx);
             }
             return true;

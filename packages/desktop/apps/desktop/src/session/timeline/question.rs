@@ -325,3 +325,36 @@ mod story {
         }
     }
 }
+
+pub(crate) fn read_images(s: &mut App, target: session_view::dock::question::Target, handles: Vec<rune::FileHandle>) {
+    use session_view::composer::attachments;
+    if handles.is_empty() { return; }
+    let Some(index) = target.begin(s) else { return };
+    let deliver = s.deliverer();
+    let ticket = target.clone();
+    if let Err(err) = opencode_kit::async_task::spawn_async("question-images", async move {
+        let result = async {
+            let mut files = Vec::new();
+            let mut budget = attachments::MAX_BYTES;
+            for handle in handles {
+                let name = handle.name().to_owned();
+                let mime = attachments::native_mime(std::path::Path::new(&name))
+                    .filter(|mime| mime.starts_with("image/"))
+                    .ok_or_else(|| format!("Unsupported image: {name}. No files added."))?;
+                let bytes = handle.read_range(0, budget + 1).await.map_err(|err| err.to_string())?;
+                if bytes.len() > budget {
+                    return Err(opencode_i18n::t!("desktop.picker.error.sizeLimit", limit = attachments::MAX_BYTES >> 20));
+                }
+                if !attachments::valid_image_bytes(mime, &bytes) {
+                    return Err(format!("Invalid image: {name}. No files added."));
+                }
+                budget -= bytes.len();
+                files.push(opencode_kit::model::Attachment { mime: mime.into(), name, bytes: bytes.into(), media: None });
+            }
+            Ok(files)
+        }.await;
+        deliver(Box::new(move |s, tx| ticket.finish(s, index, result, tx)));
+    }) {
+        s.deliverer()(Box::new(move |s, tx| target.finish(s, index, Err(err.to_string()), tx)));
+    }
+}

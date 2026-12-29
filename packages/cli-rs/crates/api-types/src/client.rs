@@ -497,6 +497,9 @@ pub fn session_form_reply(input: &SessionFormReplyInput) -> Call<()> {
     call.path = format!("/api/session/{}/form/{}/reply", call.param(&input.session_id), call.param(&input.form_id));
     call.object();
     call.field("answer", &input.answer);
+    if let Some(value) = &input.experimental {
+        call.field("experimental", value);
+    }
     call
 }
 
@@ -2854,6 +2857,7 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 session_id: field(input, "sessionID")?,
                 form_id: field(input, "formID")?,
                 answer: field(input, "answer")?,
+                experimental: field(input, "experimental")?,
             })
             .cast())
         })()),

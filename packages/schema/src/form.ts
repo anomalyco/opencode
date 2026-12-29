@@ -135,6 +135,7 @@ const InfoBase = {
 
 export const Info = Schema.Struct({
   ...InfoBase,
+  experimental: Schema.Struct({ images: Schema.Boolean.pipe(optional) }).pipe(optional),
   fields: Fields,
 }).annotate({ identifier: "Form.Info" })
 export interface Info extends Schema.Schema.Type<typeof Info> {}
@@ -165,8 +166,16 @@ export const Detail = Schema.Struct({
 }).annotate({ identifier: "Form.Detail" })
 export interface Detail extends Schema.Schema.Type<typeof Detail> {}
 
+export const AnswerImage = Schema.Struct({
+  key: Schema.String,
+  mime: Schema.Literals(["image/png", "image/jpeg", "image/webp", "image/gif"]),
+  data: Schema.String.annotate({ description: "Base64-encoded image bytes" }),
+}).annotate({ identifier: "Form.AnswerImage" })
+export interface AnswerImage extends Schema.Schema.Type<typeof AnswerImage> {}
+
 export const Reply = Schema.Struct({
   answer: Answer,
+  experimental: Schema.Struct({ images: Schema.Array(AnswerImage).pipe(optional) }).pipe(optional),
 }).annotate({ identifier: "Form.Reply" })
 export interface Reply extends Schema.Schema.Type<typeof Reply> {}
 

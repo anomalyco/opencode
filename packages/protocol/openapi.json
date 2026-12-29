@@ -21873,6 +21873,9 @@
               "all_flags": {
                 "type": "boolean"
               },
+              "question_images": {
+                "type": "boolean"
+              },
               "todo": {
                 "type": "boolean"
               },
@@ -23070,6 +23073,24 @@
           "$ref": "#/components/schemas/Form.Value"
         }
       },
+      "Form.AnswerImage": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "mime": {
+            "type": "string",
+            "enum": ["image/png", "image/jpeg", "image/webp", "image/gif"]
+          },
+          "data": {
+            "type": "string",
+            "description": "Base64-encoded image bytes"
+          }
+        },
+        "required": ["key", "mime", "data"],
+        "additionalProperties": false
+      },
       "Form.Answer_1": {
         "type": "object",
         "additionalProperties": {
@@ -23186,6 +23207,15 @@
           },
           "metadata": {
             "$ref": "#/components/schemas/Form.Metadata"
+          },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "images": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
           },
           "fields": {
             "$ref": "#/components/schemas/Form.Fields"
@@ -23307,6 +23337,15 @@
           "metadata": {
             "$ref": "#/components/schemas/Form.Metadata"
           },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "images": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
           "fields": {
             "$ref": "#/components/schemas/Form.Fields"
           }
@@ -23328,6 +23367,15 @@
           },
           "metadata": {
             "$ref": "#/components/schemas/Form.Metadata"
+          },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "images": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
           },
           "fields": {
             "$ref": "#/components/schemas/Form.Fields_1"
@@ -23734,6 +23782,18 @@
         "properties": {
           "answer": {
             "$ref": "#/components/schemas/Form.Answer"
+          },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "images": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Form.AnswerImage"
+                }
+              }
+            },
+            "additionalProperties": false
           }
         },
         "required": ["answer"],

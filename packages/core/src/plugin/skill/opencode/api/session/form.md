@@ -18,17 +18,19 @@ Submit an answer to a pending form.
 
 Body:
 - `answer: Record<string, Form.Value>`
+- `experimental?: { images?: Form.AnswerImage[] }`
 
 Returns: nothing
 
 ## Types
 
+- `Form.AnswerImage`: `{ key: string; mime: "image/png" | "image/jpeg" | "image/webp" | "image/gif"; data: string }`
 - `Form.BooleanField`: `{ key: string; title?: string; description?: string; required?: boolean; hidden?: boolean; when?: Form.When[]; type: "boolean"; default?: boolean }`
-- `Form.Detail`: `{ id: string; sessionID: string; title: string; metadata?: Record<string, unknown>; fields: Form.Fields; state: Form.State }`
+- `Form.Detail`: `{ id: string; sessionID: string; title: string; metadata?: Record<string, unknown>; experimental?: { images }; fields: Form.Fields; state: Form.State }`
 - `Form.ExternalField`: `{ key: string; type: "external"; url: string; title?: string; description?: string }`
 - `Form.Field`: `Form.StringField | Form.NumberField | Form.IntegerField | Form.BooleanField | Form.MultiselectField | Form.ExternalField`
 - `Form.Fields`: `Form.Field[]`
-- `Form.Info`: `{ id: string; sessionID: string; title: string; metadata?: Record<string, unknown>; fields: Form.Fields }`
+- `Form.Info`: `{ id: string; sessionID: string; title: string; metadata?: Record<string, unknown>; experimental?: { images }; fields: Form.Fields }`
 - `Form.IntegerField`: `{ key: string; title?: string; description?: string; required?: boolean; hidden?: boolean; when?: Form.When[]; type: "integer"; minimum?: number; maximum?: number; default?: number }`
 - `Form.MultiselectField`: `{ key: string; title?: string; description?: string; required?: boolean; hidden?: boolean; when?: Form.When[]; type: "multiselect"; options: Form.Option[]; minItems?: number; maxItems?: number; custom?: boolean; default?: string[] }`
 - `Form.NumberField`: `{ key: string; title?: string; description?: string; required?: boolean; hidden?: boolean; when?: Form.When[]; type: "number"; minimum?: number; maximum?: number; default?: number }`

@@ -229,8 +229,10 @@ pub(super) fn input_wrap_el(input: El, has_custom_mark: bool, mark_shown: bool, 
 }
 
 #[inline(never)]
-pub(super) fn advance_button_face(p: &Pal, last: bool, live: bool) -> El {
-    let advance_label = if last {
+pub(super) fn advance_button_face(p: &Pal, last: bool, live: bool, reading: bool) -> El {
+    let advance_label = if reading {
+        opencode_i18n::t!("common.loading")
+    } else if last {
         opencode_i18n::t!("ui.promptInput.send")
     } else {
         opencode_i18n::t!("ui.common.next")
@@ -263,25 +265,30 @@ pub(super) fn composer_footer_frame(
     allow_custom: bool,
     custom_mark: Option<El>,
     input_wrap: El,
-    advance_btn: El,
+    actions_el: El,
+    chips: Option<El>,
 ) -> El {
-    let actions_el = row().key("q-actions").child(advance_btn);
-    let base_footer = row()
+    let base_footer = if allow_custom { col() } else { row() };
+    let base_footer = base_footer
         .key("question-footer")
         .w_full()
         .mt(8.0)
         .transition(fade);
     if allow_custom {
-        base_footer
+        let editor = row()
+            .w_full()
             .padding(8.0)
             .gap(4.0)
             .items_end()
+            .children(custom_mark)
+            .child(input_wrap)
+            .child(actions_el);
+        base_footer
             .radius(crate::composer::RADIUS)
             .fill(if p.dark { p.layer1 } else { p.bg_base })
             .elevate(p.raised)
-            .children(custom_mark)
-            .child(input_wrap)
-            .child(actions_el)
+            .children(chips)
+            .child(editor)
     } else {
         base_footer.justify_end().child(actions_el)
     }

@@ -14,6 +14,8 @@ use serde_json::Value;
 use super::{BoundRequest, DockHost, DockKind, RenderedDock, ops};
 
 mod bytes;
+mod images;
+pub use images::Target;
 pub(super) mod confirm;
 mod shared;
 mod composer;
@@ -118,6 +120,8 @@ pub struct Dock {
     pub picks: HashMap<String, Vec<String>>,
     pub typed: HashMap<String, TextEdit>,
     custom: HashSet<String>,
+    reading: HashMap<String, images::Reads>,
+    images: HashMap<String, Vec<opencode_kit::model::Attachment>>,
     pub permission: super::permission::QueueState,
     pub(super) permission_sync: RefCell<Option<super::permission::SettledSync>>,
     pub(super) confirm: confirm::ConfirmState,
@@ -204,6 +208,8 @@ impl Dock {
     pub fn forget(&mut self, form: &str) {
         let prefix = format!("{form}/");
         self.picks.retain(|k, _| !k.starts_with(&prefix));
+        self.reading.retain(|k, _| !k.starts_with(&prefix));
+        self.images.retain(|k, _| !k.starts_with(&prefix));
         self.typed.retain(|k, _| !k.starts_with(&prefix));
         self.custom.retain(|k| !k.starts_with(&prefix));
         step(&mut self.state, Event::Forget(form));
@@ -236,10 +242,16 @@ impl Dock {
         self.typed.entry(format!("{form}/{key}")).or_insert_with(|| TextEdit::new(""))
     }
 
-    pub fn answer(&self, id: &str, fields: &[Field]) -> Option<Value> {
+    pub fn answer(&self, id: &str, fields: &[Field]) -> Option<opencode_kit::model::FormReply> {
+        if self.reading_images(id) { return None; }
+        let mut images = Vec::new();
         let mut answer = serde_json::Map::new();
         for f in fields {
             let k = format!("{id}/{}", f.key);
+            let attached = self.images.get(&k).filter(|_| self.custom_on(&k));
+            if let Some(files) = attached {
+                images.extend(files.iter().map(|file| (f.key.clone(), file.clone())));
+            }
             let typed = self.typed.get(&k).filter(|_| self.custom_on(&k)).map(|t| t.text.trim().to_owned()).filter(|t| !t.is_empty());
             let picks = self.picks.get(&k).cloned().unwrap_or_default();
             let v = match f.kind {
@@ -256,11 +268,12 @@ impl Dock {
                 Some(v) => {
                     answer.insert(f.key.clone(), v);
                 }
+                None if attached.is_some() => {}
                 None if f.required || fields.len() == 1 => return None,
                 None => {}
             }
         }
-        Some(Value::Object(answer))
+        Some(opencode_kit::model::FormReply { answer: Value::Object(answer), images })
     }
 }
 
@@ -649,7 +662,8 @@ pub(super) fn select_in(d: &mut Dock, f: &Form, tab: usize, value: String, clear
         let d = ensure_dock(d, f);
         d.picks.insert(k.clone(), vec![value]);
         d.custom.remove(&k);
-        if clear_typed { d.typed.remove(&k); }
+        if let Some(reads) = d.reading.get_mut(&k) { reads.activate = false; }
+        if clear_typed && !d.images.contains_key(&k) { d.typed.remove(&k); }
     }
 }
 
@@ -668,6 +682,7 @@ pub(super) enum NextStep {
 
 #[inline(never)]
 pub(super) fn decide_next_in(d: &mut Dock, f: &Form) -> NextStep {
+    if d.reading_images(&f.id) { return NextStep::Done { instant: true }; }
     let (tab, _) = place_in(d, f);
     commit_typing_in(d, f, tab);
     if problem_in(d, f, tab).is_some() {
