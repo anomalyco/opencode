@@ -176,7 +176,6 @@ export const Plugin = {
                   input: {
                     sessionID: input.sessionID,
                     text: input.text,
-                    ...(input.queue ? { queue: true } : {}),
                   },
                 },
                 ...Permission.invocation(context),
