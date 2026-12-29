@@ -7,10 +7,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::wire::{
     Hook, PromptCall, Wire, WireOptions, assert_matches, child_created, command_events, delivered, durable_event,
-    enqueued_event, ephemeral_event, events, failed, file_diff, interrupted, json_response, lock, make_session,
-    reasoning_delta, report_item, review_command, shell_notice, start_session, start_wire, step_ended, succeeded,
-    text_delta, tokens, tool_called, tool_failed, tool_progress, tool_started, tool_succeeded, trimmed, turn, usage,
-    user_item,
+    enqueued_event, ephemeral_event, events, failed, file_diff, goal_item, interrupted, json_response, lock,
+    make_session, reasoning_delta, report_item, review_command, shell_notice, start_session, start_wire, step_ended,
+    succeeded, text_delta, tokens, tool_called, tool_failed, tool_progress, tool_started, tool_succeeded, trimmed,
+    turn, usage, user_item,
 };
 
 fn lost() -> Value {
@@ -476,6 +476,37 @@ async fn a_subagent_commands_own_child_report_starts_its_turn() {
     assert_eq!(chunks, vec!["reaction"]);
     acp.server.send(&[succeeded(&acp.session_id)]);
     assert_eq!(prompt.await.unwrap().unwrap()["stopReason"], "end_turn");
+}
+
+#[tokio::test]
+async fn a_synthetic_goal_kickoff_starts_the_command_turn() {
+    let mut acp = start_wire(WireOptions {
+        on_command: Some(command_events(|call| {
+            let session = call.session_id.as_str();
+            vec![
+                // /goal without attachments admits its kickoff as a synthetic item, not a user prompt.
+                enqueued_event(session, "msg_goal_kickoff", goal_item("keep going")),
+                delivered(session, "msg_goal_kickoff"),
+                text_delta(session, "msg_goal", "on it", 0),
+            ]
+        })),
+        ..WireOptions::default()
+    })
+    .await;
+    acp.server.state().commands = vec![json!({ "name": "goal", "description": "Set a goal" })];
+    acp.initialize(json!({})).await;
+    let session = acp.new_session("/workspace", json!([])).await.unwrap();
+    acp.session_id = session["sessionId"].as_str().unwrap().to_owned();
+
+    let prompt = tokio::spawn(acp.begin_prompt("/goal keep going"));
+    acp.wait_for_update("agent_message_chunk", |item| item["update"]["content"]["text"] == "on it").await;
+    acp.server.send(&[succeeded(&acp.session_id)]);
+    let response = tokio::time::timeout(Duration::from_secs(5), prompt)
+        .await
+        .expect("the goal kickoff's delivery did not start the command turn")
+        .unwrap()
+        .unwrap();
+    assert_eq!(response["stopReason"], "end_turn");
 }
 
 fn file_url(path: &std::path::Path) -> String {

@@ -380,6 +380,7 @@ fn shell_noticed(state: &mut TurnState, data: &SessionInboxEnqueuedData) {
 }
 
 /// Records the item type behind an inbox id, so its delivery can be told apart from the turn's own prompt.
+/// Compaction, move and unknown items are not prompt admissions and stay unrecorded, so they fail closed.
 fn classify_inbox(state: &mut TurnState, data: &SessionInboxEnqueuedData) {
     let kind = match &data.item {
         SessionInboxItem::User(_) => InboxKind::User,
@@ -391,15 +392,16 @@ fn classify_inbox(state: &mut TurnState, data: &SessionInboxEnqueuedData) {
                 _ => InboxKind::Other,
             }
         }
-        _ => InboxKind::Other,
+        _ => return,
     };
     state.inbox.insert(data.inbox_id.0.clone(), kind);
 }
 
 /// Whether a delivery to the session starts this turn. A plain prompt waits for its own inbox item; a command's
-/// expanded prompt arrives under a server-generated id, so the enqueued item's type decides: a user item may
-/// start it — another client's prompt is indistinguishable from it — a shell notice or a subagent's report may
-/// not, except the report of a child this command created. Unknown items fail closed.
+/// expanded prompt arrives under a server-generated id, so the enqueued item's type decides: a user item or a
+/// synthetic admission (a `/goal` kickoff, a handoff) may start it — another client's prompt is indistinguishable
+/// from it — a shell notice or a subagent's report may not, except the report of a child this command created.
+/// Unrecorded items fail closed.
 pub fn delivery_starts(state: &TurnState, ctx: &TurnContext, inbox: &str) -> bool {
     let Some(start) = ctx.start.as_ref() else { return true };
     if inbox == start.id {
@@ -409,7 +411,7 @@ pub fn delivery_starts(state: &TurnState, ctx: &TurnContext, inbox: &str) -> boo
         return false;
     }
     match state.inbox.get(inbox) {
-        Some(InboxKind::User) => true,
+        Some(InboxKind::User | InboxKind::Other) => true,
         Some(InboxKind::Report(child)) => state.command_children.contains(child),
         _ => false,
     }

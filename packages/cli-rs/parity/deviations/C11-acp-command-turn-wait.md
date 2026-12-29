@@ -8,14 +8,16 @@
 `execute` waits on the fold's terminal event (`crates/acp/src/turn.rs`). `session_command` carries no
 client-chosen inbox id, so the command turn starts on a `session.inbox.delivered` whose enqueued item is a
 user item — the command's expanded prompt runs as one under a server-generated id
-(`crates/acp/src/translate.rs`). A tracked background shell's notice and another subagent's report neither
-start nor resolve the turn; the report of a child the command itself created does (a config command with
-`subagent: true` prompts only its child). Events before the command's own delivery stay on the background
-turn, and a terminal that arrives before it does not resolve the turn. Once `session.command` is
-acknowledged, a command that started no work — no delivery or child seen, no inbox item that was not
-already pending at submission, no active run on the server — resolves immediately instead of hanging until
-cancelled; the server is asked because the turn's events can still be in flight over the event stream, and
-a status check that fails reads as work rather than cutting off a slow command.
+(`crates/acp/src/translate.rs`) — or a synthetic admission such as a `/goal` kickoff without attachments,
+which `session.synthetic` enqueues with `metadata.source: "goal"` instead of a user prompt. A tracked
+background shell's notice and another subagent's report neither start nor resolve the turn; the report of
+a child the command itself created does (a config command with `subagent: true` prompts only its child).
+Events before the command's own delivery stay on the background turn, and a terminal that arrives before
+it does not resolve the turn. Once `session.command` is acknowledged, a command that started no work — no
+delivery or child seen, no inbox item that was not already pending at submission, no active run on the
+server — resolves immediately instead of hanging until cancelled; the server is asked because the turn's
+events can still be in flight over the event stream, and a status check that fails reads as work rather
+than cutting off a slow command.
 
 **Reason.** The admission response answers the submission, not the work: a client that closes its turn state
 on the response drops every update the turn streams after it, so the command's reply never renders. The Rust
@@ -23,7 +25,8 @@ client waits so the streamed turn arrives inside the client's turn state; the Ty
 early, so its command turns stream to a client that has already moved on.
 
 **Limits.** Another client's user prompt is indistinguishable from the command's expanded prompt and can
-start the turn. A command whose whole turn completes within the acknowledgement round-trip resolves at the
+start the turn. So can a synthetic notice admitted during an open command turn, such as a `/goal`
+continuation or a handoff: delivery mode does not discriminate, both clients send `steer`. A command whose whole turn completes within the acknowledgement round-trip resolves at the
 acknowledgement check before its last events arrive, and one whose turn failed there resolves as succeeded.
 A plugin command that schedules work only after returning looks like no work and resolves early. An active
 run already running at submission (a background wake) is indistinguishable from the command's own — the

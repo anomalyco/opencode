@@ -175,6 +175,15 @@ pub fn report_item(child_id: &str) -> Value {
     })
 }
 
+/// The synthetic item a `/goal` kickoff without attachments runs as.
+pub fn goal_item(text: &str) -> Value {
+    json!({
+        "type": "synthetic",
+        "payload": { "text": text, "metadata": { "source": "goal", "goalID": "goal_1" } },
+        "delivery": "steer",
+    })
+}
+
 pub fn tool_failed(session_id: &str, id: &str, input: Value) -> Value {
     let mut data = json!({ "sessionID": session_id, "assistantMessageID": "msg_tools", "id": id, "executed": true });
     if let (Some(data), Value::Object(input)) = (data.as_object_mut(), input) {
