@@ -140,7 +140,16 @@ describe("Media", () => {
       const lateMkv = Buffer.alloc(72)
       lateMkv.set([0x1a, 0x45, 0xdf, 0xa3], 0)
       lateMkv.set(Buffer.from("4282886d6174726f736b61", "hex"), 53)
-      expect(Media.make(lateMkv.toString("base64")).mediaType).toBe("video/x-matroska")
+      const lateMkvBase64 = lateMkv.toString("base64")
+      expect(Media.make(lateMkvBase64).mediaType).toBe("video/x-matroska")
+      const longPng = Buffer.concat([PNG, Buffer.alloc(64)]).toString("base64")
+      for (const width of [64, 76]) {
+        for (const eol of ["\n", "\r\n"]) {
+          const wrap = (value: string) => value.match(new RegExp(`.{1,${width}}`, "g"))!.join(eol)
+          expect(Media.make(wrap(longPng)).mediaType).toBe("image/png")
+          expect(Media.make(wrap(lateMkvBase64)).mediaType).toBe("video/x-matroska")
+        }
+      }
     }),
   )
 
