@@ -3,7 +3,8 @@ import { InMemoryTransport, type JSONRPCMessage, type Transport } from "@modelco
 import { McpEvent } from "@opencode/schema/mcp-event"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
 import { Mcp } from "@opencode/core/mcp/index"
-import { Effect, Exit, Layer, Scope } from "effect"
+import { Effect, Exit, Layer, Scope, Stream } from "effect"
+import { TestClock } from "effect/testing"
 import { testEffect } from "../lib/effect"
 import { INSTRUCTIONS, make } from "./fixture/server"
 import { serve } from "./fixture/http"
@@ -31,7 +32,7 @@ const changes = (place: Place) =>
   place.published(McpEvent.ToolsChanged).filter((event) => event.data.server === "client").length
 
 describe("MCP attached clients", () => {
-  it.live("stack under one name: the newest serves, and the one below takes over when it goes", () =>
+  it.effect("stack under one name: the newest serves, and the one below takes over when it goes", () =>
     Effect.gen(function* () {
       const place = yield* (yield* world).open({})
       const first = yield* attach(place, ["first"])
@@ -57,6 +58,16 @@ describe("MCP attached clients", () => {
       yield* until("the change", names(place), (list) => list.includes("added_3"))
 
       yield* first.disconnect
+      yield* until(
+        "the disconnect",
+        place.mcp.callTool({ server: "client", name: "echo" }).pipe(Effect.flip, Effect.option),
+        (error) =>
+          error._tag === "Some" &&
+          error.value instanceof Mcp.ToolCallError &&
+          error.value.message.includes("temporarily disconnected"),
+      )
+      expect(yield* names(place)).toContain("added_3")
+      yield* TestClock.adjust("30 seconds")
       yield* until("the last to go", names(place), (list) => list.length === 0)
       expect(yield* place.mcp.callTool({ server: "client", name: "echo" }).pipe(Effect.flip)).toBeInstanceOf(
         Mcp.NotFoundError,
@@ -64,7 +75,7 @@ describe("MCP attached clients", () => {
     }),
   )
 
-  it.live("give their instructions for the model while attached", () =>
+  it.effect("give their instructions for the model while attached and through the grace window", () =>
     Effect.gen(function* () {
       const place = yield* (yield* world).open({})
       const client = yield* attach(place, ["first"])
@@ -72,6 +83,18 @@ describe("MCP attached clients", () => {
         { server: Mcp.ServerName.make("client"), instructions: INSTRUCTIONS },
       ])
       yield* client.disconnect
+      yield* until(
+        "the disconnect",
+        place.mcp.callTool({ server: "client", name: "first" }).pipe(Effect.flip, Effect.option),
+        (error) =>
+          error._tag === "Some" &&
+          error.value instanceof Mcp.ToolCallError &&
+          error.value.message.includes("temporarily disconnected"),
+      )
+      expect(yield* place.mcp.instructions()).toEqual([
+        { server: Mcp.ServerName.make("client"), instructions: INSTRUCTIONS },
+      ])
+      yield* TestClock.adjust("30 seconds")
       yield* until("the detach", place.mcp.instructions(), (list) => list.length === 0)
     }),
   )
@@ -101,20 +124,134 @@ describe("MCP attached clients", () => {
       yield* attach(place, ["same"])
       yield* attach(place, ["same"], top)
       yield* until(
-        "the attaches announced",
+        "the first attach announced",
         Effect.sync(() => changes(place)),
-        (count) => count === 3,
+        (count) => count === 1,
       )
       yield* Scope.close(below, Exit.void)
       yield* Scope.close(top, Exit.void)
-      // Events arrive in order, so once a later attach shows, any change the closes caused would have too.
+      // Events arrive in order, so once a later attach shows, any change the duplicates or closes caused would have too.
       yield* attach(place, ["marker"])
       yield* until(
         "the marker",
         Effect.sync(() => changes(place)),
-        (count) => count >= 4,
+        (count) => count >= 2,
       )
-      expect(changes(place)).toBe(4)
+      expect(changes(place)).toBe(2)
+    }),
+  )
+
+  it.effect("holds tools across a brief reconnect and suppresses unchanged ToolsChanged events", () =>
+    Effect.gen(function* () {
+      const place = yield* (yield* world).open({})
+      const firstScope = yield* Scope.make()
+      yield* attach(place, ["same"], firstScope)
+      yield* until(
+        "the initial attach",
+        Effect.sync(() => changes(place)),
+        (count) => count === 1,
+      )
+
+      yield* Scope.close(firstScope, Exit.void)
+      expect(yield* names(place)).toContain("same")
+      expect(yield* place.mcp.instructions()).toEqual([
+        { server: Mcp.ServerName.make("client"), instructions: INSTRUCTIONS },
+      ])
+      const disconnected = yield* place.mcp.callTool({ server: "client", name: "same" }).pipe(Effect.flip)
+      expect(disconnected).toBeInstanceOf(Mcp.ToolCallError)
+      expect(disconnected.message).toContain("temporarily disconnected")
+
+      yield* TestClock.adjust("29 seconds")
+      expect(yield* names(place)).toContain("same")
+      expect(changes(place)).toBe(1)
+
+      const second = yield* attach(place, ["same"])
+      expect((yield* place.mcp.callTool({ server: "client", name: "same" })).content).toEqual([
+        { type: "text", text: "same" },
+      ])
+      // The cancelled grace timer must not evict the reconnected client.
+      yield* TestClock.adjust("30 seconds")
+      expect(yield* names(place)).toContain("same")
+
+      // An unchanged tool-list notification and the reconnect itself stay silent; only the marker publishes.
+      yield* Effect.promise(() => second.server.sendToolListChanged())
+      yield* attach(place, ["marker"])
+      yield* until(
+        "the marker",
+        Effect.sync(() => changes(place)),
+        (count) => count >= 2,
+      )
+      expect(changes(place)).toBe(2)
+    }),
+  )
+
+  it.effect("publishes ToolsChanged when a reconnect changes tools or when the grace window expires", () =>
+    Effect.gen(function* () {
+      const place = yield* (yield* world).open({})
+      const firstScope = yield* Scope.make()
+      yield* attach(place, ["one"], firstScope)
+      yield* until(
+        "the initial attach",
+        Effect.sync(() => changes(place)),
+        (count) => count === 1,
+      )
+
+      yield* Scope.close(firstScope, Exit.void)
+      const secondScope = yield* Scope.make()
+      yield* attach(place, ["two"], secondScope)
+      yield* until(
+        "the changed reconnect",
+        Effect.sync(() => changes(place)),
+        (count) => count === 2,
+      )
+      expect(yield* names(place)).toContain("two")
+      expect(yield* names(place)).not.toContain("one")
+
+      yield* Scope.close(secondScope, Exit.void)
+      yield* TestClock.adjust("29999 millis")
+      expect(yield* names(place)).toContain("two")
+      expect(changes(place)).toBe(2)
+
+      yield* TestClock.adjust("1 millis")
+      yield* until("grace expiry", names(place), (list) => list.length === 0)
+      yield* until(
+        "the eviction event",
+        Effect.sync(() => changes(place)),
+        (count) => count === 3,
+      )
+      expect(yield* place.mcp.callTool({ server: "client", name: "two" }).pipe(Effect.flip)).toBeInstanceOf(
+        Mcp.NotFoundError,
+      )
+    }),
+  )
+
+  it.effect("cancels pending grace eviction without publishing when the Location closes", () =>
+    Effect.gen(function* () {
+      const places = yield* world
+      const place = yield* places.open({})
+      const seen: string[] = []
+      yield* places.bus.subscribe(McpEvent.ToolsChanged).pipe(
+        Stream.runForEach((event) => Effect.sync(() => seen.push(event.data.server))),
+        place.run,
+        Effect.forkScoped({ startImmediately: true }),
+      )
+
+      const scope = yield* Scope.make()
+      yield* attach(place, ["one"], scope)
+      yield* until(
+        "the initial attach",
+        Effect.sync(() => seen.length),
+        (count) => count === 1,
+      )
+
+      yield* Scope.close(scope, Exit.void)
+      expect(yield* names(place)).toContain("one")
+
+      yield* place.close
+      yield* TestClock.adjust("30 seconds")
+      yield* Effect.yieldNow
+      expect(seen).toEqual(["client"])
+      expect(yield* names(place)).toEqual([])
     }),
   )
 
