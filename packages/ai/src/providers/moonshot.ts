@@ -5,7 +5,7 @@ import { OpenResponses } from "../protocols/open-responses.js"
 import { ProviderShared } from "../protocols/shared.js"
 import { Provider } from "../provider.js"
 import { Protocol } from "../route/protocol.js"
-import type { LLMRequest } from "../schema/index.js"
+import type { TextRequest } from "../schema/index.js"
 import catalog from "./catalog/moonshot.json" with { type: "json" }
 
 export type ReasoningEffort = "low" | "high" | "max" | (string & {})
@@ -37,7 +37,7 @@ export type ChatOptionsInput = typeof ChatOptions.Encoded
 const chatProtocol = Protocol.extend(OpenAIChat.protocol, {
   id: "moonshot-chat",
   nativeKeys: Object.keys(ChatOptions.fields),
-  from: Effect.fn("Moonshot.chatFromRequest")(function* (request: LLMRequest, base) {
+  from: Effect.fn("Moonshot.chatFromRequest")(function* (request: TextRequest, base) {
     const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(ChatOptions))(request.native ?? {})
     return { ...(yield* base(request)), thinking: options.thinking }
   }),

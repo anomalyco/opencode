@@ -2,7 +2,6 @@ import { internal } from "./api-internal.js"
 import { Context, Effect, Option } from "effect"
 import type {
   DecisionAnswer,
-  DecisionModel,
   DecisionOptions,
   DecisionPart,
   DecisionQuestion,
@@ -13,6 +12,7 @@ import type {
 } from "./decision.js"
 import { MediaIO } from "./media-io.js"
 import { inlineRouteOf } from "./media-model.js"
+import type { Model } from "./model.js"
 import { RequestExecutor } from "./route/executor.js"
 import { AIError, mergeTransport, parseTimeouts, type Timeouts } from "./schema/index.js"
 
@@ -20,7 +20,7 @@ export type Execute = RequestExecutor.Interface["execute"]
 
 export interface Interface {
   readonly generate: <Options extends DecisionOptions, const Questions extends DecisionQuestions>(
-    request: DecisionRequest<DecisionModel<Options>, Questions>,
+    request: DecisionRequest<Model<"decision", Options>, Questions>,
   ) => Effect.Effect<DecisionResponseFor<Questions>, AIError>
 }
 

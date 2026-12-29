@@ -1,12 +1,14 @@
-import { ReasoningEfforts, type Capabilities, type NativeOptions, type ReasoningLevel } from "./schema/options.js"
+import { ReasoningEfforts, type Capabilities, type NativeOptions, type ReasoningEffort } from "./schema/options.js"
+
+type KnownReasoningEffort = (typeof ReasoningEfforts)[number]
 
 type ResolvedReasoning =
   | { readonly type: "disabled" }
   | { readonly type: "enabled" }
-  | { readonly type: "effort"; readonly value: ReasoningLevel }
+  | { readonly type: "effort"; readonly value: ReasoningEffort }
   | { readonly type: "budget"; readonly tokens: number }
 
-const DEFAULT_BUDGETS: Record<Exclude<ReasoningLevel, "none">, number> = {
+const DEFAULT_BUDGETS: Record<Exclude<KnownReasoningEffort, "none">, number> = {
   minimal: 1024,
   low: 2048,
   medium: 8192,
@@ -21,7 +23,7 @@ const DEFAULT_BUDGETS: Record<Exclude<ReasoningLevel, "none">, number> = {
  * (non-reasoning models or unsupported control shapes).
  */
 export const lowerReasoning = (
-  requested: ReasoningLevel,
+  requested: ReasoningEffort,
   capabilities: Capabilities["reasoning"],
   protocolID: string,
 ): NativeOptions | undefined => {
@@ -30,10 +32,11 @@ export const lowerReasoning = (
 }
 
 const resolveReasoning = (
-  requested: ReasoningLevel,
+  requested: ReasoningEffort,
   capabilities: Capabilities["reasoning"],
 ): ResolvedReasoning | undefined => {
   if (capabilities?.supported === false) return undefined
+  if (!isKnownReasoningEffort(requested)) return { type: "effort", value: requested }
   const toggle = capabilities?.toggle === true
   const efforts = capabilities?.effort
   if (efforts !== undefined && efforts.length > 0) {
@@ -53,8 +56,14 @@ const resolveReasoning = (
   return requested === "none" ? { type: "disabled" } : { type: "effort", value: requested }
 }
 
+const isKnownReasoningEffort = (value: ReasoningEffort): value is KnownReasoningEffort =>
+  ReasoningEfforts.some((level) => level === value)
+
 // `available` is filtered from `ReasoningEfforts`, so it is already sorted ascending: search up first, then down.
-const clampLevel = (requested: ReasoningLevel, available: ReadonlyArray<ReasoningLevel>): ReasoningLevel => {
+const clampLevel = (
+  requested: KnownReasoningEffort,
+  available: ReadonlyArray<KnownReasoningEffort>,
+): KnownReasoningEffort => {
   if (available.includes(requested)) return requested
   const index = ReasoningEfforts.indexOf(requested)
   return available.find((level) => ReasoningEfforts.indexOf(level) > index) ?? available[available.length - 1]

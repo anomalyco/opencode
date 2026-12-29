@@ -1,9 +1,10 @@
 import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
+import type { Model } from "../model.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords } from "../schema/index.js"
-import { type VideoModel, VideoResponse, type VideoRequest } from "../video.js"
+import { VideoResponse, type VideoRequest } from "../video.js"
 import { JsonObject, ProviderShared, lenient, optionalNull } from "./shared.js"
 
 const route = MediaProtocol.identity({ id: "xai-video", name: "xAI Video", provider: "xai" })
@@ -28,7 +29,7 @@ export type XAIVideoOptions = {
   readonly reference_audios?: ReadonlyArray<{ readonly voice_id: string }>
 } & Record<string, unknown>
 
-export type Request = VideoRequest<VideoModel<XAIVideoOptions>>
+export type Request = VideoRequest<Model<"video", XAIVideoOptions>>
 
 // ---------------------------------------------------------------------------
 // 2. Token and response schemas

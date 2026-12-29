@@ -559,7 +559,7 @@ const READABLE_PROSE_W: f32 = 560.0;
 
 /// Maximum trailing-gutter breakout allowed before `TableBleed::EndFirst` centers a table.
 const AUTO_END_BLEED_CAP: f32 = 424.0;
-/// Maximum rescue width for dense wide tables under `TableWidth::Auto`.
+/// Maximum rescue width for dense wide tables under `TableColumns::Optimal`.
 const AUTO_RESCUE_MAX_W: f32 = 1440.0;
 
 /// Whether top-level reply tables may break out of `col_w` under `tw`.
@@ -580,7 +580,8 @@ pub(super) fn bleed_style_for(
         return None;
     }
     let measure = if p.readable { col_w.min(READABLE_PROSE_W) } else { col_w };
-    let centered = |bleed_w: f32, bleed: rune_kit::TableBleed| {
+    let centered = |cap: f32, bleed: rune_kit::TableBleed| {
+        let bleed_w = avail_w.min(cap);
         let mut style = markdown_style(p, p.text, bleed_w)
             .prose_width(col_w)
             .prose_center(true)
@@ -589,7 +590,9 @@ pub(super) fn bleed_style_for(
         if measure < col_w {
             style = style.prose_text_width(measure);
         }
-        (style, false, bleed_w, 0.0)
+        // Return `cap` as `row_max_w` so `col().w_full().max_w(cap)` tracks exact `pane_w - sides`
+        // continuously during live resize while the solver still receives 4 pt bucketed `bleed_w`.
+        (style, false, cap, 0.0)
     };
     match tw {
         TableWidth::BleedRight => {
@@ -600,9 +603,12 @@ pub(super) fn bleed_style_for(
             Some((style, false, avail_w, gutter))
         }
         TableWidth::BleedSymmetric => {
-            // Cap breakout width so wide tables stay scannable on ultrawide monitors while never
-            // shrinking below the user's configured reading column.
-            Some(centered(avail_w.min(col_w.max(1120.0)), rune_kit::TableBleed::Symmetric))
+            // Normal tables stay capped at 1120 pt (via Rune's `STD_BLEED_MAX` under Optimal),
+            // while dense wide tables keep the 1440 pt centered rescue on ultrawide panes.
+            let is_opt = opencode_ui::readability::table_columns()
+                == opencode_ui::readability::TableColumns::Optimal;
+            let cap = if is_opt { col_w.max(AUTO_RESCUE_MAX_W) } else { col_w.max(1120.0) };
+            Some(centered(cap, rune_kit::TableBleed::Symmetric))
         }
         TableWidth::Auto => {
             // Give the centered row enough symmetric gutter for a full 424 pt start-anchored
@@ -615,7 +621,7 @@ pub(super) fn bleed_style_for(
             } else {
                 col_w.max(1120.0)
             };
-            Some(centered(avail_w.min(cap), rune_kit::TableBleed::EndFirst))
+            Some(centered(cap, rune_kit::TableBleed::EndFirst))
         }
         TableWidth::Column => None,
     }

@@ -166,7 +166,7 @@ impl Usage {
     #[cfg(feature = "embedding")]
     pub(crate) fn add(left: Option<Self>, right: Option<Self>) -> Option<Self> {
         match (left.as_ref(), right.as_ref()) {
-            (Some(_), Some(_)) => crate::loop_runner::add_usage(left.as_ref(), right.as_ref()),
+            (Some(_), Some(_)) => crate::agent_loop::add_usage(left.as_ref(), right.as_ref()),
             _ => left.or(right),
         }
     }
@@ -550,7 +550,7 @@ impl EventStream {
     /// model finishes with any reason other than [`crate::FinishReason::Stop`].
     pub async fn collect_text(self) -> Result<String> {
         let response = self.collect_response().await?;
-        if let Some(err) = crate::loop_runner::incomplete_answer_error(&response) {
+        if let Some(err) = crate::agent_loop::incomplete_answer_error(&response) {
             return Err(err);
         }
         Ok(response.message.text())
@@ -594,9 +594,9 @@ impl EventStream {
         })
     }
 
-    /// Consume a `stream` or `agent_loop` and fold all steps and tool results into [`crate::Collected`].
-    pub async fn collect_loop(self) -> Result<crate::loop_runner::Collected> {
-        crate::loop_runner::collect_stream(self).await
+    /// Consume a `stream` or `agent_loop` and fold all steps and tool results into [`crate::LoopResponse`].
+    pub async fn collect_loop(self) -> Result<crate::agent_loop::LoopResponse> {
+        crate::agent_loop::collect_stream(self).await
     }
 }
 

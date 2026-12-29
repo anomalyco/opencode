@@ -1,17 +1,7 @@
 export * as ModelResolver from "./model-resolver.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import {
-  ai,
-  type LanguageModel,
-  type DecisionModel,
-  type ImageModel,
-  type TranscriptionModel,
-  type SpeechModel,
-  type VideoModel,
-  AIError,
-  ProviderID,
-} from "@opencode/ai/effect"
+import { ai, type Model as AIModel, AIError, ProviderID } from "@opencode/ai/effect"
 import { Context, Effect, Layer, Option, Schema, Struct } from "effect"
 import { AISDK } from "./aisdk.js"
 import { AISDKNative } from "./aisdk-native.js"
@@ -125,7 +115,7 @@ export type Error =
 
 export interface Resolved {
   /** Route-level model for provider requests; its id is the provider API model id, which may differ from the catalog id. */
-  readonly model: LanguageModel
+  readonly model: AIModel
   /** Selected catalog identity. Durable records and displays must use this, never the API model id. */
   readonly ref: Ref
   /** The stored credential the route authenticates with. Unset for an environment key or an identity token. */
@@ -162,15 +152,15 @@ export interface Interface {
   readonly fallback: () => Effect.Effect<Info | undefined>
   readonly resolveModel: (model: Info, variant?: VariantID) => Effect.Effect<Resolved, Error>
   /** An enabled image model by ref, or undefined when no image model has that ref. */
-  readonly resolveImage: (ref: Ref) => Effect.Effect<ImageModel | undefined, MediaError>
+  readonly resolveImage: (ref: Ref) => Effect.Effect<AIModel<"image"> | undefined, MediaError>
   /** An enabled video model by ref, or undefined when no video model has that ref. */
-  readonly resolveVideo: (ref: Ref) => Effect.Effect<VideoModel | undefined, MediaError>
+  readonly resolveVideo: (ref: Ref) => Effect.Effect<AIModel<"video"> | undefined, MediaError>
   /** An enabled decision model by ref, or undefined when no decision model has that ref. */
-  readonly resolveDecision: (ref: Ref) => Effect.Effect<DecisionModel | undefined, MediaError>
+  readonly resolveDecision: (ref: Ref) => Effect.Effect<AIModel<"decision"> | undefined, MediaError>
   /** An enabled transcription model by ref, or undefined when no transcription model has that ref. */
-  readonly resolveTranscription: (ref: Ref) => Effect.Effect<TranscriptionModel | undefined, MediaError>
+  readonly resolveTranscription: (ref: Ref) => Effect.Effect<AIModel<"transcription"> | undefined, MediaError>
   /** An enabled speech model by ref, or undefined when no speech model has that ref. */
-  readonly resolveSpeech: (ref: Ref) => Effect.Effect<SpeechModel | undefined, MediaError>
+  readonly resolveSpeech: (ref: Ref) => Effect.Effect<AIModel<"speech"> | undefined, MediaError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/ModelResolver") {}
@@ -208,7 +198,7 @@ export const withVariant = (
 
 export interface Dependencies {
   readonly loadPackage?: (specifier: string) => Effect.Effect<Provider.Package, Provider.LoadError>
-  readonly loadAISDK?: (model: RuntimeInfo) => Effect.Effect<LanguageModel, AISDK.InitError>
+  readonly loadAISDK?: (model: RuntimeInfo) => Effect.Effect<AIModel, AISDK.InitError>
 }
 
 export const fromCatalogModel = (
@@ -216,7 +206,7 @@ export const fromCatalogModel = (
   credential?: Credential.Value,
   dependencies?: Dependencies,
 ): Effect.Effect<
-  LanguageModel,
+  AIModel,
   | UnsupportedPackageError
   | ModelConfigurationError
   | ModelInitializationError
@@ -313,7 +303,7 @@ const CAPABILITY_KEYS = [
   "cacheFormat",
 ] as const
 
-const capabilities = (base: LanguageModel["capabilities"], compatibility: Compatibility) => {
+const capabilities = (base: AIModel["capabilities"], compatibility: Compatibility) => {
   // A cache format declares the endpoint takes inline markers: Anthropic's on tools, system and messages, Alibaba's
   // without tools. It wins over the API's own placement.
   const explicit =
@@ -345,7 +335,7 @@ const capabilities = (base: LanguageModel["capabilities"], compatibility: Compat
 }
 
 /** Strips in-place tool update capability so protocols keep declaring tools at the top level when the flag is off. */
-export const withoutToolUpdates = (model: LanguageModel): LanguageModel => {
+export const withoutToolUpdates = (model: AIModel): AIModel => {
   if (model.capabilities?.tools?.updates === undefined) return model
   const { updates: _, ...tools } = model.capabilities.tools
   return { ...model, capabilities: { ...model.capabilities, tools } }
@@ -409,7 +399,7 @@ const loadCatalogPackage = Effect.fn("ModelResolver.loadCatalogPackage")(functio
   return { resolved: { ...resolved, compatibility }, configured, module, settings }
 })
 
-type MediaModel = ImageModel | VideoModel | DecisionModel | TranscriptionModel | SpeechModel
+type MediaModel = AIModel<"image" | "video" | "decision" | "transcription" | "speech">
 type PackageModel = ReturnType<Provider.Package["model"]>
 
 const isPackageModel = (value: unknown): value is PackageModel => isRecord(value) && typeof value.kind === "string"
@@ -495,8 +485,8 @@ function prepareRuntimeModel(model: RuntimeInfo) {
 
 function validateProviderVariables(
   model: RuntimeInfo,
-  resolved: LanguageModel,
-): Effect.Effect<LanguageModel, UnresolvedProviderVariablesError> {
+  resolved: AIModel,
+): Effect.Effect<AIModel, UnresolvedProviderVariablesError> {
   const baseURL = resolved.api.baseURL
   if (typeof baseURL !== "string") return Effect.succeed(resolved)
   const failure = unresolvedProviderVariables(model, baseURL)
@@ -587,7 +577,15 @@ export const resolveModel = (
   variant: VariantID | undefined,
   credential?: Credential.Value,
   dependencies?: Dependencies,
-) => withVariant(model, variant).pipe(Effect.flatMap((model) => fromCatalogModel(model, credential, dependencies)))
+): Effect.Effect<
+  AIModel,
+  | VariantUnavailableError
+  | UnsupportedPackageError
+  | ModelConfigurationError
+  | ModelInitializationError
+  | UnresolvedProviderVariablesError
+  | UnsupportedCompactionError
+> => withVariant(model, variant).pipe(Effect.flatMap((model) => fromCatalogModel(model, credential, dependencies)))
 
 export const hasPackage = (model: Info) => Boolean(model.package)
 

@@ -67,7 +67,7 @@ describe("Speech", () => {
       expect(response.audio.mediaType).toBe("audio/wav")
       expect(response.audio.info?.format).toBe("wav")
       expect(response.audio.info?.encoding).toBeUndefined()
-      expect(yield* ai.bytes(response.audio)).toEqual(bytes)
+      expect(yield* ai.media.bytes(response.audio)).toEqual(bytes)
     }),
   )
 
@@ -169,7 +169,7 @@ describe("Speech", () => {
           Effect.provide(respond(new Blob([bytes]).stream(), "audio/mpeg")),
         ),
       ])
-      for (const response of responses) expect(yield* ai.bytes(response.audio)).toEqual(bytes)
+      for (const response of responses) expect(yield* ai.media.bytes(response.audio)).toEqual(bytes)
 
       const errors = yield* Effect.all(
         [openai, google, deepgram].map((model) =>
@@ -272,7 +272,7 @@ describe("Speech", () => {
         { text: "i", startSeconds: 0.1, endSeconds: 0.2 },
       ])
       const finish = events.find((event) => event.type === "finish")
-      expect(yield* ai.bytes(finish!.audio)).toEqual(Uint8Array.from([1, 2, 3]))
+      expect(yield* ai.media.bytes(finish!.audio)).toEqual(Uint8Array.from([1, 2, 3]))
     }),
   )
 
@@ -317,7 +317,9 @@ describe("Speech", () => {
       const valid = yield* Speech.generate({ model: deepgram, text: "Hi" }).pipe(
         Effect.provide(
           layer((input) =>
-            Effect.succeed(input.respond(audio, { headers: { "content-type": "audio/mpeg", "dg-char-count": " 12 " } })),
+            Effect.succeed(
+              input.respond(audio, { headers: { "content-type": "audio/mpeg", "dg-char-count": " 12 " } }),
+            ),
           ),
         ),
       )

@@ -1,4 +1,4 @@
-//! Pure, capability-driven lowering of [`crate::Request::reasoning`] into protocol-native options.
+//! Pure, capability-driven lowering of [`crate::TextRequest::reasoning`] into protocol-native options.
 //!
 //! Mirrors `packages/ai/src/reasoning.ts`.
 
@@ -422,33 +422,35 @@ mod tests {
 
     #[cfg(all(feature = "openai", feature = "openrouter"))]
     #[test]
-    fn merges_defaults_then_reasoning_then_provider_options() {
+    fn merges_defaults_then_reasoning_then_native() {
         use crate::client::Client;
         use crate::provider::ModelDefinition;
         use crate::providers::openai::{OpenAi, OpenAiResponsesOptions};
         use crate::providers::openrouter::{OpenRouter, OpenRouterOptions};
-        use crate::schema::request::Request;
+        use crate::schema::request::TextRequest;
 
         let client = Client::default();
         let model = OpenAi::from_env()
             .api_key("test")
             .model_with(
                 "custom-model",
-                ModelDefinition::default().provider_options(
+                ModelDefinition::default().native(
                     OpenAiResponsesOptions::default().reasoning_effort(ReasoningEffort::Low),
                 ),
             )
             .unwrap();
         let over_default = client
-            .compile_request(&Request::prompt(model.clone(), "hi").reasoning(ReasoningEffort::High))
+            .compile_request(
+                &TextRequest::prompt(model.clone(), "hi").reasoning(ReasoningEffort::High),
+            )
             .unwrap();
         assert_eq!(over_default.body["reasoning"], json!({ "effort": "high" }));
 
         let over_reasoning = client
             .compile_request(
-                &Request::prompt(model, "hi")
+                &TextRequest::prompt(model, "hi")
                     .reasoning(ReasoningEffort::High)
-                    .provider_options(
+                    .native(
                         OpenAiResponsesOptions::default().reasoning_effort(ReasoningEffort::Medium),
                     ),
             )
@@ -461,11 +463,9 @@ mod tests {
         let or_model = OpenRouter::from_env().api_key("test").model("custom/model");
         let composed = client
             .compile_request(
-                &Request::prompt(or_model, "hi")
+                &TextRequest::prompt(or_model, "hi")
                     .reasoning(ReasoningEffort::High)
-                    .provider_options(
-                        OpenRouterOptions::new().reasoning(json!({ "exclude": true })),
-                    ),
+                    .native(OpenRouterOptions::new().reasoning(json!({ "exclude": true }))),
             )
             .unwrap();
         assert_eq!(
@@ -480,7 +480,7 @@ mod tests {
         use crate::client::Client;
         use crate::provider::{ModelDefinition, Provider};
         use crate::providers::*;
-        use crate::schema::request::Request;
+        use crate::schema::request::TextRequest;
 
         let providers: [(&str, Provider, &catalog::Catalog); 33] = [
             (
@@ -638,7 +638,7 @@ mod tests {
             ),
             (
                 "typesafe-ai",
-                TypeSafeAi::from_env().api_key("test").into_provider(),
+                TypesafeAi::from_env().api_key("test").into_provider(),
                 catalog::typesafe_ai(),
             ),
             (
@@ -701,7 +701,8 @@ mod tests {
                         .try_model_with(model_id, ModelDefinition::api(api_name.as_str()))
                         .unwrap_or_else(|e| panic!("{name}/{api_name}/{model_id}: {e}"));
                     for level in &levels {
-                        let req = Request::prompt(model.clone(), "Hello").reasoning(level.clone());
+                        let req =
+                            TextRequest::prompt(model.clone(), "Hello").reasoning(level.clone());
                         client.compile_request(&req).unwrap_or_else(|e| {
                             panic!("{name}/{api_name}/{model_id} reasoning={level:?}: {e}")
                         });

@@ -22,7 +22,6 @@
     ".": "./src/index.ts",
     "./effect": "./src/effect.ts",
     "./apis": "./src/apis.ts",
-    "./testing": "./src/testing.ts",
     "./experimental": "./src/experimental.ts",
     "./providers": "./src/providers.ts",
     "./providers/alibaba": "./src/providers/alibaba.ts",

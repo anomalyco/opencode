@@ -739,4 +739,67 @@ describe("Code Mode file(path)", () => {
     expect(enabled.text).not.toMatch(/Bun\.(file|write|Glob)|file\.glob|ArrayBuffer/)
     expect((await Effect.runPromise(readInitial(CodeModeFile.instructions(false)))).text).toBe("")
   })
+
+  test("caps in-memory file() and Bun.file() reads at 50 MiB without reading oversized files", async () => {
+    await using tmp = await tmpdir()
+    const over = CodeModeFile.MAX_READ_BYTES + 1
+    expect(CodeModeFile.MAX_READ_BYTES).toBe(50 * 1024 * 1024)
+    const huge = path.join(tmp.path, "huge.bin")
+    await Bun.write(huge, "0123456789abcdef")
+    await fs.truncate(huge, over)
+    await Bun.write(path.join(tmp.path, "empty.txt"), "")
+
+    const reads: Array<string> = []
+    const streamed: Array<string> = []
+    const services = codeModeServices(tmp.path, undefined, undefined, (files) => ({
+      read: (target, range) => {
+        reads.push(`${path.basename(target)}:${range ? `${range.offset}+${range.length}` : "ALL"}`)
+        return files.read(target, range)
+      },
+      stream: (target) => {
+        streamed.push(path.basename(target))
+        return Stream.make(Buffer.from("ok"))
+      },
+    }))
+
+    const result = await run(
+      tmp.path,
+      `${failure}
+      const f = file("huge.bin")
+      const b = Bun.file("huge.bin")
+      return {
+        stat: await f.stat(),
+        head: await f.slice(0, 16).text(),
+        bunHead: await b.slice(0, 16).text(),
+        empty: await file("empty.txt").text(),
+        copied: await file("copy.bin").write(f),
+        appended: await file("copy.bin").append(f),
+        errors: await Promise.all([
+          failure(() => f.text()),
+          failure(() => f.bytes()),
+          failure(() => f.json()),
+          failure(() => f.slice(0, ${over}).text()),
+          failure(() => b.text()),
+          failure(() => b.bytes()),
+          failure(() => b.json()),
+          failure(() => b.arrayBuffer()),
+          failure(() => b.slice(0, ${over}).text()),
+        ]),
+      }`,
+      allowAll,
+      services,
+    )
+
+    expect(result.stat).toMatchObject({ type: "file", size: over })
+    expect(result.head).toBe("0123456789abcdef")
+    expect(result.bunHead).toBe("0123456789abcdef")
+    expect(result.empty).toBe("")
+    expect([result.copied, result.appended, streamed]).toEqual([2, 2, ["huge.bin", "huge.bin"]])
+    const expected = `Cannot read ${over} bytes from "huge.bin" into memory (limit is 50 MiB). Use file(path).slice(startByte, endByte) to read a smaller range, or stream it with file(dest).write(file(src)).`
+    for (const err of result.errors) {
+      expect(err.name).toBe("RangeError")
+      expect(err.message).toBe(expected)
+    }
+    expect(reads).toEqual(["huge.bin:0+16", "huge.bin:0+16", `empty.txt:0+${over}`])
+  })
 })

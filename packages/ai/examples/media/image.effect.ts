@@ -12,7 +12,7 @@ export const program = Effect.gen(function* () {
     native: { quality: "low", outputFormat: "jpeg", outputCompression: 30 },
   })
   const image = response.images[0]
-  const bytes = yield* ai.bytes(image)
+  const bytes = yield* ai.media.bytes(image)
   return { mediaType: image.mediaType, size: bytes.byteLength }
 })
 // #endregion

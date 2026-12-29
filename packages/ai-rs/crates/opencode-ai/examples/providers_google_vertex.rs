@@ -5,9 +5,11 @@
 #[cfg(feature = "google-vertex")]
 use opencode_ai::apis;
 #[cfg(feature = "google-vertex")]
+use opencode_ai::provider::ModelDefinition;
+#[cfg(feature = "google-vertex")]
 use opencode_ai::providers::google_vertex;
 #[cfg(feature = "google-vertex")]
-use opencode_ai::{AuthSource, Client, ModelDefinition, Provider, Request, Result};
+use opencode_ai::{AuthSource, Client, Provider, Result, TextRequest};
 
 #[cfg(feature = "google-vertex")]
 pub async fn run_vertex(client: &Client) -> Result<(String, Vec<String>)> {
@@ -29,7 +31,7 @@ pub async fn run_vertex(client: &Client) -> Result<(String, Vec<String>)> {
         .base_url("https://llm.example.com/v1")
         .auth(AuthSource::bearer_env(["MY_HOST_API_KEY"]))
         .api(apis::gemini())
-        .api(apis::google_interactions())
+        .api(apis::interactions())
         .build()?;
     let served = [
         custom_host.try_model("gemini-3.5-flash")?,
@@ -47,7 +49,7 @@ pub async fn run_vertex(client: &Client) -> Result<(String, Vec<String>)> {
         .build()
         .gemini("gemini-3.5-flash")?;
     let text = client
-        .text(Request::prompt(
+        .text(TextRequest::prompt(
             express,
             "Reply with exactly one word: hello",
         ))
@@ -65,7 +67,10 @@ async fn main() -> Result<()> {
         .build()
         .model("gemini-3.5-flash")?;
     let answer = client
-        .text(Request::prompt(model, "Reply with the single word: ready."))
+        .text(TextRequest::prompt(
+            model,
+            "Reply with the single word: ready.",
+        ))
         .await?;
     println!("{answer}");
     Ok(())
