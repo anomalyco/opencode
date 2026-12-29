@@ -52,16 +52,16 @@ test("leaves out deprecated models", () => {
 
 test("replaces every tag in a message, typed in any case and next to punctuation", () => {
   expect(expand("Distribute work between @GPT-6-Astra-xhigh and @fable5.1-xhigh, then @fable5.1.", catalog)).toBe(
-    "Distribute work between [subagent model: openai/gpt-6-astra#xhigh] and " +
-      "[subagent model: cli-proxy/claude-fable-5-1#xhigh], then [subagent model: cli-proxy/claude-fable-5-1].",
+    "Distribute work between @subagent(model: openai/gpt-6-astra#xhigh) and " +
+      "@subagent(model: cli-proxy/claude-fable-5-1#xhigh), then @subagent(model: cli-proxy/claude-fable-5-1).",
   )
 })
 
 test("replaces tags after wide characters and on later lines", () => {
-  expect(expand("日本語 👩‍💻\n@fable5.1 go", catalog)).toBe("日本語 👩‍💻\n[subagent model: cli-proxy/claude-fable-5-1] go")
+  expect(expand("日本語 👩‍💻\n@fable5.1 go", catalog)).toBe("日本語 👩‍💻\n@subagent(model: cli-proxy/claude-fable-5-1) go")
 })
 
 test("leaves unknown names, emails and an already expanded message alone", () => {
-  const text = "@fable5.2-xhigh me@fable5.1 @src/index.ts [subagent model: cli-proxy/claude-fable-5-1#xhigh]"
+  const text = "@fable5.2-xhigh me@fable5.1 @src/index.ts @subagent(model: cli-proxy/claude-fable-5-1#xhigh)"
   expect(expand(text, catalog)).toBe(text)
 })

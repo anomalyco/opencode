@@ -104,7 +104,7 @@ test("@ offers models instead of files and sends each picked model to the subage
 
   setup.mockInput.pressEnter()
   expect((await setup.submitted).text).toBe(
-    "Split work between [subagent model: demo/astra-6] and [subagent model: demo/claude-fable-5-1#xhigh] ",
+    "Split work between @subagent(model: demo/astra-6) and @subagent(model: demo/claude-fable-5-1#xhigh) ",
   )
   expect(setup.searches).toEqual([])
 })
@@ -125,7 +125,7 @@ test("a tag typed in full works in a command's arguments", async () => {
 
   await setup.mockInput.typeText("/review with @fable5.1-xhigh now")
   setup.mockInput.pressEnter()
-  expect((await setup.command).text).toBe("with [subagent model: demo/claude-fable-5-1#xhigh] now")
+  expect((await setup.command).text).toBe("with @subagent(model: demo/claude-fable-5-1#xhigh) now")
 })
 
 test("an agent tag after a model tag keeps its place in the sent text", async () => {
@@ -140,7 +140,7 @@ test("an agent tag after a model tag keeps its place in the sent text", async ()
 
   const body = await setup.submitted
   const mention = (body.agents as Array<{ mention: { start: number; end: number; text: string } }>)[0]!.mention
-  expect(body.text).toBe("[subagent model: demo/claude-fable-5-1#xhigh] then @oracle ")
+  expect(body.text).toBe("@subagent(model: demo/claude-fable-5-1#xhigh) then @oracle ")
   expect(String(body.text).slice(mention.start, mention.end)).toBe("@oracle")
 })
 
@@ -156,7 +156,7 @@ test("picking a tag in the middle of a sentence closes the list", async () => {
   await setup.waitFor(() => editor.plainText === "ask @fable5.1-xhigh please")
   await setup.waitForFrame((frame) => !frame.includes("demo/claude-fable-5-1#xhigh"))
   setup.mockInput.pressEnter()
-  expect((await setup.submitted).text).toBe("ask [subagent model: demo/claude-fable-5-1#xhigh] please")
+  expect((await setup.submitted).text).toBe("ask @subagent(model: demo/claude-fable-5-1#xhigh) please")
 })
 
 test("a message ending in @text that names no model still sends", async () => {

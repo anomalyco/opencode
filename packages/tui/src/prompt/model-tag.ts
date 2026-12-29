@@ -45,12 +45,13 @@ export function modelTags(
 
 /**
  * The model tags in `text` with the text each one is sent as. The main model reads that text and passes the ref to the
- * subagent tool. It holds no `@`, so a sent message put back in the composer is not expanded again. Ranges are in cells.
+ * subagent tool; less explicit wording made it answer a bare `@tag do this` itself. The sent text is not itself a tag, so
+ * a message put back in the composer is not expanded again. Ranges are in cells.
  */
 export function modelTagRanges(text: string, tags: ModelTags, widthMethod: WidthMethod) {
   return typedMentions(text, (name) => tags.has(name.toLowerCase()), widthMethod).flatMap(({ name, mention }) => {
     const tag = tags.get(name.toLowerCase())
-    return tag ? [{ start: mention.start, end: mention.end, text: `[subagent model: ${tag.ref}]` }] : []
+    return tag ? [{ start: mention.start, end: mention.end, text: `@subagent(model: ${tag.ref})` }] : []
   })
 }
 
