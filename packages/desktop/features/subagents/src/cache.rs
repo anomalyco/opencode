@@ -470,7 +470,10 @@ pub(crate) fn running_subagents_rc(host: &dyn SubagentsHost, id: &str) -> Rc<[Ru
                 .unwrap_or_else(|| r.to_owned());
             let call_ran = call.and_then(|c| c.ran);
             let started = if info.is_some_and(|i| i.created > 0) { host.run_started(r, call_ran) } else { 0 };
-            (Running { session: r.to_owned(), agent: agent.to_owned(), label, started }, call_ran)
+            let depth = ancestors(host, r)
+                .position(|a| a == id)
+                .map_or(0, |steps| steps.saturating_sub(1).min(u8::MAX as usize) as u8);
+            (Running { session: r.to_owned(), agent: agent.to_owned(), label, started, depth }, call_ran)
         })
         .collect();
     pairs.sort_by(|(a, _), (b, _)| (a.started, &a.session).cmp(&(b.started, &b.session)));
