@@ -1,16 +1,17 @@
-import { withEnsureTiming } from "../../src/service-timing"
+import { type EnsureTiming, withEnsureTiming } from "../../src/service-timing"
 
-const timing = {
+const timing: Partial<EnsureTiming> = {
   pollInterval: 20,
   requestTimeout: 100,
   spawnDelay: 200,
   maxSpawnDelay: 1_200,
-  promiseTimeout: 3_000,
   stopPollInterval: 5,
+  stopPollAttempts: 30,
 }
 
-export function accelerate<A extends object, B>(ensure: (options?: A) => B) {
-  return (options: A) => ensure(withEnsureTiming(options, timing))
+export function accelerate<A extends object, B>(fn: (options?: A) => B) {
+  return (options: A, overrides?: Partial<EnsureTiming>) =>
+    fn(withEnsureTiming(options, overrides === undefined ? timing : { ...timing, ...overrides }))
 }
 
 export async function waitForExit(pid: number) {

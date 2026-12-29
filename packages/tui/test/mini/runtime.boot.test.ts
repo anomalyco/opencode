@@ -14,7 +14,7 @@ describe("run runtime boot", () => {
 
     expect(result.keybinds.get("leader")?.[0]?.key).toBe("ctrl+x")
     expect(result.leader.timeout).toBe(2000)
-    expect(result.keybinds.get("command.palette.show")?.[0]?.key).toBe("ctrl+p")
+    expect(result.keybinds.get("command.palette.show")?.[0]?.key).toBe("ctrl+p,ctrl+shift+p,super+k")
     expect(result.keybinds.get("variant.cycle")?.[0]?.key).toBe("ctrl+t")
     expect(result.keybinds.get("session.interrupt")?.[0]?.key).toBe("escape")
     expect(result.keybinds.get("prompt.history.previous")?.[0]?.key).toBe("up")
@@ -35,7 +35,7 @@ describe("run runtime boot", () => {
       }),
     )
 
-    expect(result.theme).toEqual({ mode: "light" })
+    expect(result.theme).toEqual({ mode: "light", name: "opencode-classic" })
     expect(result.leader.timeout).toBe(450)
     expect(result.cursor).toEqual({ style: "underline", blinking: false })
     expect(resolveMiniSettings(result)).toEqual({

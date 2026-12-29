@@ -14,18 +14,19 @@ export function promptContentToParts(content: readonly ContentBlock[]): PromptPa
 }
 
 function contentBlockToParts(block: ContentBlock): PromptPart[] {
+  const audience = block.annotations?.audience
+  const userOnly = audience?.length === 1 && audience[0] === "user"
   switch (block.type) {
     case "text": {
-      const audience = block.annotations?.audience
       if (audience?.length === 1 && audience[0] === "assistant") {
         return [{ type: "text", text: block.text, synthetic: true }]
       }
-      if (audience?.length === 1 && audience[0] === "user") {
-        return [{ type: "text", text: block.text, ignored: true }]
-      }
+      if (userOnly) return [{ type: "text", text: block.text, ignored: true }]
       return [{ type: "text", text: block.text }]
     }
     case "image": {
+      // Blocks meant only for the user never reach the model, as with user-only text.
+      if (userOnly) return []
       const url = block.data ? `data:${block.mimeType};base64,${block.data}` : block.uri
       if (!url) return []
       const filename = filenameFromUri(block.uri ?? undefined) ?? "image"
@@ -33,8 +34,10 @@ function contentBlockToParts(block: ContentBlock): PromptPart[] {
       return [resourceLinkToPart({ uri: url, name: filename, mimeType: block.mimeType })]
     }
     case "resource_link":
+      if (userOnly) return []
       return [resourceLinkToPart(block)]
-    case "resource":
+    case "resource": {
+      if (userOnly) return []
       if ("text" in block.resource) {
         const parsed = URL.canParse(block.resource.uri) ? new URL(block.resource.uri) : undefined
         const decoded =
@@ -50,17 +53,20 @@ function contentBlockToParts(block: ContentBlock): PromptPart[] {
         const filepath = path.sep === "\\" ? decoded.replace(/\\/g, "/") : decoded
         return [{ type: "text", text: `[${filepath}${line ? `:${line}` : ""}]\n${block.resource.text}` }]
       }
-      if (!block.resource.mimeType) return []
+      const filename = filenameFromUri(block.resource.uri) ?? "file"
+      // ACP makes `mimeType` optional, so infer it from the name rather than dropping the bytes.
+      const mime = block.resource.mimeType || Bun.file(filename).type.split(";")[0] || "application/octet-stream"
       return [
         {
           type: "file",
           url: block.resource.uri.startsWith("data:")
             ? block.resource.uri
-            : `data:${block.resource.mimeType};base64,${block.resource.blob}`,
-          filename: filenameFromUri(block.resource.uri) ?? "file",
-          mime: block.resource.mimeType,
+            : `data:${mime};base64,${block.resource.blob}`,
+          filename,
+          mime,
         },
       ]
+    }
     default:
       return []
   }
@@ -136,16 +142,18 @@ export function partsToContentChunks(parts: readonly ReplayPart[]): ContentChunk
 }
 
 function resourceLinkToPart(link: ResourceLink): PromptPart {
-  if (link.uri.startsWith("file://")) {
+  const parsed = URL.canParse(link.uri) ? new URL(link.uri) : undefined
+  // `file:/path` and `file:///path` name the same file; the parsed URL spells both as the latter.
+  if (parsed?.protocol === "file:") {
     return {
       type: "file",
-      url: link.uri,
+      url: parsed.href,
       filename: link.name || filenameFromUri(link.uri) || "file",
       mime: link.mimeType ?? "text/plain",
     }
   }
-  if (link.uri.startsWith("zed://") && URL.canParse(link.uri)) {
-    const pathname = new URL(link.uri).searchParams.get("path")
+  if (parsed?.protocol === "zed:") {
+    const pathname = parsed.searchParams.get("path")
     if (pathname)
       return {
         type: "file",
@@ -165,7 +173,14 @@ function filenameFromUri(uri: string | undefined): string | undefined {
   if (!uri || uri.startsWith("data:")) return undefined
   if (URL.canParse(uri)) {
     const url = new URL(uri)
-    return path.basename((url.protocol === "zed:" && url.searchParams.get("path")) || url.pathname) || undefined
+    // Zed's `path` query is already decoded; a URL path is not.
+    const zedPath = url.protocol === "zed:" ? url.searchParams.get("path") : null
+    if (zedPath) return path.basename(zedPath) || undefined
+    return decodeComponent(path.basename(url.pathname)) || undefined
   }
   return path.basename(uri) || undefined
+}
+
+function decodeComponent(value: string) {
+  return Result.try(() => decodeURIComponent(value)).pipe(Result.getOrElse(() => value))
 }

@@ -1,50 +1,68 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import { CacheHint, CompactionPart, LLM, Message, ProviderID, ToolCallPart } from "../src/effect.js"
-import { Auth } from "../src/route.js"
-import { compileRequest } from "../src/route/client.js"
 import {
-  Alibaba,
-  AmazonBedrock,
-  AnthropicCompatible,
-  CloudflareAIGateway,
-  DigitalOcean,
-  GoogleVertexMessages,
-  Meta,
-  MiniMax,
-  Moonshot,
-  ZAICodingPlan,
-} from "../src/providers.js"
+  ai,
+  CacheHint,
+  CompactionPart,
+  type Model,
+  Message,
+  ProviderID,
+  ToolCallPart,
+  ToolDefinition,
+} from "../src/effect.js"
+import { Auth } from "../src/route/auth.js"
+import { compileRequest } from "../src/route/client.js"
+import { Alibaba } from "../src/providers/alibaba.js"
+import { AmazonBedrock } from "../src/providers/amazon-bedrock.js"
+import { AnthropicCompatible } from "../src/providers/anthropic-compatible.js"
+import { Azure } from "../src/providers/azure.js"
+import { CloudflareAIGateway } from "../src/providers/cloudflare-ai-gateway.js"
+import { DigitalOcean } from "../src/providers/digitalocean.js"
+import { GoogleVertex } from "../src/providers/google-vertex.js"
+import { Meta } from "../src/providers/meta.js"
+import { MiniMax } from "../src/providers/minimax.js"
+import { Moonshot } from "../src/providers/moonshot.js"
+import { ZAICodingPlan } from "../src/providers/zai-coding-plan.js"
 import * as AnthropicMessages from "../src/protocols/anthropic-messages.js"
 import * as Gemini from "../src/protocols/gemini.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import { applyCachePolicy } from "../src/cache-policy.js"
 import { it } from "./lib/effect.js"
+import { languageModel } from "./lib/model.js"
 
-const anthropicModel = AnthropicMessages.route
-  .with({ endpoint: { baseURL: "https://api.anthropic.test/v1/" }, auth: Auth.header("x-api-key", "test") })
-  .model({ id: "claude-sonnet-4-5" })
+const anthropicModel = languageModel({
+  id: "claude-sonnet-4-5",
+  provider: "anthropic",
+  api: AnthropicMessages.api.with({
+    baseURL: "https://api.anthropic.test/v1/",
+    auth: Auth.header("x-api-key", "test"),
+  }),
+})
 
-const bedrockModel = AmazonBedrock.configure({
+const bedrockModel = AmazonBedrock.amazonBedrock({
   credentials: { region: "us-east-1", accessKeyId: "fixture", secretAccessKey: "fixture" },
 }).model("anthropic.claude-3-5-sonnet-20241022-v2:0")
 
-const openaiModel = OpenAIChat.route
-  .with({ endpoint: { baseURL: "https://api.openai.test/v1/" }, auth: Auth.bearer("test") })
-  .model({ id: "gpt-4o-mini" })
+const openaiModel = languageModel({
+  id: "gpt-4o-mini",
+  provider: "openai",
+  api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") }),
+})
 
-const geminiModel = Gemini.route
-  .with({
-    endpoint: { baseURL: "https://generativelanguage.test/v1beta/" },
+const geminiModel = languageModel({
+  id: "gemini-2.5-flash",
+  provider: "google",
+  api: Gemini.api.with({
+    baseURL: "https://generativelanguage.test/v1beta/",
     auth: Auth.header("x-goog-api-key", "test"),
-  })
-  .model({ id: "gemini-2.5-flash" })
+  }),
+})
 
 describe("applyCachePolicy", () => {
   it.effect("undefined cache resolves to 'auto' (the recommended default)", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model: anthropicModel,
           system: "You are concise.",
           prompt: "hi",
@@ -63,7 +81,7 @@ describe("applyCachePolicy", () => {
   it.effect("'auto' marks the last tool, first and last system parts, and final message boundary on Anthropic", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model: anthropicModel,
           system: [
             { type: "text", text: "Base agent" },
@@ -100,9 +118,10 @@ describe("applyCachePolicy", () => {
   it.effect("'auto' emits Anthropic cache markers on Vertex", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
-          model: GoogleVertexMessages.configure({ accessToken: "test", location: "global", project: "test" }).model(
+        ai.request({
+          model: GoogleVertex.googleVertex({ accessToken: "test", location: "global", project: "test" }).model(
             "claude-opus-4-8",
+            { api: "messages" },
           ),
           system: "You are concise.",
           tools: [{ name: "lookup", description: "Look up a value", inputSchema: { type: "object", properties: {} } }],
@@ -121,8 +140,8 @@ describe("applyCachePolicy", () => {
   it.effect("'auto' emits cache_control markers on DigitalOcean", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
-          model: DigitalOcean.configure({ apiKey: "test" }).model("anthropic-claude-fable-5.1"),
+        ai.request({
+          model: DigitalOcean.digitalocean({ apiKey: "test" }).model("anthropic-claude-fable-5.1"),
           system: "You are concise.",
           tools: [{ name: "lookup", description: "Look up a value", inputSchema: { type: "object", properties: {} } }],
           prompt: "hi",
@@ -148,8 +167,8 @@ describe("applyCachePolicy", () => {
   it.effect("Alibaba chat caches the system and conversation tail without marking tools", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
-          model: Alibaba.configure({ region: "ap-southeast-1", apiKey: "test" }).chat("qwen3.8-max"),
+        ai.request({
+          model: Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "test" }).model("qwen3.8-max"),
           system: "You are concise.",
           tools: [{ name: "lookup", description: "Look up a value", inputSchema: { type: "object", properties: {} } }],
           prompt: "hi",
@@ -173,8 +192,8 @@ describe("applyCachePolicy", () => {
   it.effect("Alibaba chat omits automatic cache markers when cache is none", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
-          model: Alibaba.configure({ region: "ap-southeast-1", apiKey: "test" }).chat("qwen3.8-max"),
+        ai.request({
+          model: Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "test" }).model("qwen3.8-max"),
           system: "You are concise.",
           prompt: "hi",
           cache: "none",
@@ -187,10 +206,10 @@ describe("applyCachePolicy", () => {
 
   it.effect("Alibaba chat does not assume non-Qwen models support cache markers", () =>
     Effect.gen(function* () {
-      const alibaba = Alibaba.configure({ region: "ap-southeast-1", apiKey: "test" })
+      const alibaba = Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "test" })
       for (const modelID of ["kimi-k3", "glm-5.2", "deepseek-v4-flash-0731", "MiniMax-M2.5"]) {
         const prepared = yield* compileRequest(
-          LLM.request({ model: alibaba.chat(modelID), system: "You are concise.", prompt: "hi" }),
+          ai.request({ model: alibaba.model(modelID, {}), system: "You are concise.", prompt: "hi" }),
         )
 
         expect(JSON.stringify(prepared.body)).not.toContain("cache_control")
@@ -201,16 +220,17 @@ describe("applyCachePolicy", () => {
   it.effect("'auto' emits Anthropic cache markers on Anthropic-compatible routes", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
-          model: AnthropicCompatible.configure({ apiKey: "test", baseURL: "https://messages.example.test/v1" }).model(
-            "compatible",
-          ),
+        ai.request({
+          model: AnthropicCompatible.anthropicCompatible({
+            apiKey: "test",
+            baseURL: "https://messages.example.test/v1",
+          }).model("compatible"),
           system: "You are concise.",
           prompt: "hi",
         }),
       )
 
-      expect(prepared.route).toBe("anthropic-compatible-messages")
+      expect(prepared.api).toBe("messages")
       expect(prepared.body).toMatchObject({
         system: [{ type: "text", text: "You are concise.", cache_control: { type: "ephemeral" } }],
         messages: [{ role: "user", content: [{ type: "text", text: "hi", cache_control: { type: "ephemeral" } }] }],
@@ -219,25 +239,34 @@ describe("applyCachePolicy", () => {
   )
 
   const messagesModels = [
-    ["alibaba-messages", Alibaba.configure({ region: "ap-southeast-1", apiKey: "test" }).messages("qwen3.8-max")],
+    [
+      "alibaba-messages",
+      Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "test" }).model("qwen3.8-max", { api: "messages" }),
+    ],
+    [
+      "azure-messages",
+      Azure.azure({ resourceName: "fixture", apiKey: "test" }).model("claude-haiku-4-5", { api: "messages" }),
+    ],
     [
       "cloudflare-ai-gateway-messages",
-      CloudflareAIGateway.configure({ accountId: "test", gatewayId: "test", apiKey: "test" }).model(
-        "anthropic/claude-sonnet-4-6",
-      ),
+      CloudflareAIGateway.model("anthropic/claude-sonnet-4-6", {
+        accountId: "test",
+        gatewayId: "test",
+        apiKey: "test",
+      }),
     ],
-    ["meta-messages", Meta.configure({ apiKey: "test" }).messages("muse-spark-1.3")],
-    ["minimax-messages", MiniMax.configure({ apiKey: "test" }).model("MiniMax-M3")],
-    ["moonshot-messages", Moonshot.configure({ apiKey: "test" }).messages("kimi-k3")],
-    ["zai-coding-messages", ZAICodingPlan.configure({ apiKey: "test" }).messages("glm-5.3")],
+    ["meta-messages", Meta.meta({ apiKey: "test" }).model("muse-spark-1.3", { api: "messages" })],
+    ["minimax-messages", MiniMax.minimax({ apiKey: "test" }).model("MiniMax-M3")],
+    ["moonshot-messages", Moonshot.moonshot({ apiKey: "test" }).model("kimi-k3", { api: "messages" })],
+    ["zai-coding-messages", ZAICodingPlan.zaiCodingPlan({ apiKey: "test" }).model("glm-5.3", { api: "messages" })],
   ] as const
 
-  messagesModels.forEach(([route, model]) =>
-    it.effect(`'auto' emits cache markers on ${route}`, () =>
+  messagesModels.forEach(([name, model]) =>
+    it.effect(`'auto' emits cache markers on ${name}`, () =>
       Effect.gen(function* () {
-        const prepared = yield* compileRequest(LLM.request({ model, system: "Sys", prompt: "hi" }))
+        const prepared = yield* compileRequest(ai.request({ model, system: "Sys", prompt: "hi" }))
 
-        expect(prepared.route).toBe(route)
+        expect(prepared.api).toBe("messages")
         expect(prepared.body).toMatchObject({
           system: [{ type: "text", text: "Sys", cache_control: { type: "ephemeral" } }],
           messages: [{ role: "user", content: [{ type: "text", text: "hi", cache_control: { type: "ephemeral" } }] }],
@@ -249,7 +278,7 @@ describe("applyCachePolicy", () => {
   it.effect("'auto' is a no-op on OpenAI (implicit caching protocol)", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model: openaiModel,
           system: "Sys",
           prompt: "hi",
@@ -268,7 +297,7 @@ describe("applyCachePolicy", () => {
   it.effect("'auto' is a no-op on Gemini (out-of-band caching protocol)", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model: geminiModel,
           system: "Sys",
           prompt: "hi",
@@ -285,7 +314,7 @@ describe("applyCachePolicy", () => {
   it.effect("'auto' on Bedrock emits cachePoint markers in the right places", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model: bedrockModel,
           system: [
             { type: "text", text: "Base agent" },
@@ -319,7 +348,7 @@ describe("applyCachePolicy", () => {
   it.effect("'none' disables auto placement even when manual hints exist", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model: anthropicModel,
           system: "Sys",
           tools: [{ name: "t1", description: "t1", inputSchema: { type: "object", properties: {} } }],
@@ -338,12 +367,12 @@ describe("applyCachePolicy", () => {
   it.effect("granular object form: tools-only marks just tools", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model: anthropicModel,
           system: "Sys",
           tools: [{ name: "t1", description: "t1", inputSchema: { type: "object", properties: {} } }],
           prompt: "hi",
-          cache: { tools: true },
+          cache: { tools: true, system: false, messages: false },
         }),
       )
 
@@ -354,6 +383,77 @@ describe("applyCachePolicy", () => {
     }),
   )
 
+  const placementCases = [
+    ["undefined", undefined, { tools: true, system: 2, messages: [2] }],
+    ["'auto'", "auto", { tools: true, system: 2, messages: [2] }],
+    ["'none'", "none", { tools: false, system: 0, messages: [] }],
+    ["{ ttl }", { ttl: "1h" }, { tools: true, system: 2, messages: [2] }],
+    ["{ tools: false }", { tools: false }, { tools: false, system: 2, messages: [2] }],
+    ["{ system: false }", { system: false }, { tools: true, system: 0, messages: [2] }],
+    ["{ messages: false }", { messages: false }, { tools: true, system: 2, messages: [] }],
+    ["{ tools: false, system: false }", { tools: false, system: false }, { tools: false, system: 0, messages: [2] }],
+    [
+      "a full explicit object",
+      { tools: false, system: true, messages: "latest-assistant", ttl: "1h" },
+      { tools: false, system: 2, messages: [1] },
+    ],
+  ] as const
+
+  const placementRequest = (model: Model, cache: (typeof placementCases)[number][1]) =>
+    ai.request({
+      model,
+      system: [
+        { type: "text", text: "Base agent" },
+        { type: "text", text: "Project instructions" },
+      ],
+      tools: [{ name: "t1", description: "t1", inputSchema: { type: "object", properties: {} } }],
+      messages: [Message.user("first user"), Message.assistant("reply"), Message.user("latest user")],
+      cache,
+    })
+
+  const markedIndexes = <Item>(items: ReadonlyArray<Item>, marked: (item: Item) => boolean) =>
+    items.flatMap((item, index) => (marked(item) ? [index] : []))
+
+  placementCases.forEach(([name, cache, expected]) => {
+    it.effect(`${name} on Anthropic keeps automatic placements for omitted keys`, () =>
+      Effect.gen(function* () {
+        const prepared = yield* compileRequest(placementRequest(anthropicModel, cache))
+        const body = prepared.body as {
+          tools: Array<{ cache_control?: unknown }>
+          system: Array<{ cache_control?: unknown }>
+          messages: Array<{ content: Array<{ cache_control?: unknown }> }>
+        }
+
+        expect({
+          tools: body.tools[0]?.cache_control !== undefined,
+          system: body.system.filter((part) => part.cache_control !== undefined).length,
+          messages: markedIndexes(body.messages, (message) =>
+            message.content.some((part) => part.cache_control !== undefined),
+          ),
+        }).toEqual(expected)
+      }),
+    )
+
+    it.effect(`${name} on Bedrock keeps automatic placements for omitted keys`, () =>
+      Effect.gen(function* () {
+        const prepared = yield* compileRequest(placementRequest(bedrockModel, cache))
+        const body = prepared.body as {
+          toolConfig: { tools: Array<{ cachePoint?: unknown }> }
+          system: Array<{ cachePoint?: unknown }>
+          messages: Array<{ content: Array<{ cachePoint?: unknown }> }>
+        }
+
+        expect({
+          tools: body.toolConfig.tools.some((tool) => tool.cachePoint !== undefined),
+          system: body.system.filter((part) => part.cachePoint !== undefined).length,
+          messages: markedIndexes(body.messages, (message) =>
+            message.content.some((part) => part.cachePoint !== undefined),
+          ),
+        }).toEqual(expected)
+      }),
+    )
+  })
+
   it.effect("deduplicates tools before counting cache hints", () =>
     Effect.gen(function* () {
       const manual = new CacheHint({ type: "ephemeral" })
@@ -363,19 +463,21 @@ describe("applyCachePolicy", () => {
         inputSchema: { type: "object" },
         cache: manual,
       })
-      const prepared = yield* compileRequest(
-        LLM.request({
-          model: anthropicModel,
-          tools: [
-            duplicate("first"),
-            duplicate("second"),
-            duplicate("third"),
-            duplicate("fourth"),
-            { name: "lookup", description: "final", inputSchema: { type: "object" } },
-          ],
-          cache: { tools: true },
-        }),
-      )
+      const request = ai.request({
+        model: anthropicModel,
+        prompt: "Hello",
+        cache: { tools: true },
+      })
+      const prepared = yield* compileRequest({
+        ...request,
+        tools: [
+          ToolDefinition.make(duplicate("first")),
+          ToolDefinition.make(duplicate("second")),
+          ToolDefinition.make(duplicate("third")),
+          ToolDefinition.make(duplicate("fourth")),
+          ToolDefinition.make({ name: "lookup", description: "final", inputSchema: { type: "object" } }),
+        ],
+      })
 
       expect(prepared.body.tools).toEqual([
         expect.objectContaining({ name: "lookup", description: "final", cache_control: { type: "ephemeral" } }),
@@ -386,7 +488,7 @@ describe("applyCachePolicy", () => {
   it.effect("auto policy preserves manual CacheHints on other parts", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model: anthropicModel,
           system: [
             { type: "text", text: "first system", cache: new CacheHint({ type: "ephemeral", ttl: "1h" }) },
@@ -409,7 +511,7 @@ describe("applyCachePolicy", () => {
 
   it.effect("auto policy stays within the four-breakpoint cap when preserving manual hints", () =>
     Effect.gen(function* () {
-      const request = LLM.request({
+      const request = ai.request({
         model: anthropicModel,
         system: [
           { type: "text", text: "Base agent" },
@@ -450,8 +552,9 @@ describe("applyCachePolicy", () => {
   )
 
   test("marks the final leaf inside a tool namespace", () => {
-    const request = LLM.request({
+    const request = ai.request({
       model: anthropicModel,
+      prompt: "Hello",
       tools: [
         {
           type: "namespace",
@@ -476,12 +579,14 @@ describe("applyCachePolicy", () => {
   it.effect("a ttl-only policy keeps automatic placement", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({ model: anthropicModel, system: "Sys", prompt: "hi", cache: { ttl: "1h" } }),
+        ai.request({ model: anthropicModel, system: "Sys", prompt: "hi", cache: { ttl: "1h" } }),
       )
 
       expect(prepared.body).toMatchObject({
         system: [{ type: "text", text: "Sys", cache_control: { type: "ephemeral", ttl: "1h" } }],
-        messages: [{ role: "user", content: [{ type: "text", text: "hi", cache_control: { type: "ephemeral", ttl: "1h" } }] }],
+        messages: [
+          { role: "user", content: [{ type: "text", text: "hi", cache_control: { type: "ephemeral", ttl: "1h" } }] },
+        ],
       })
     }),
   )
@@ -489,7 +594,7 @@ describe("applyCachePolicy", () => {
   it.effect("ttl in the policy flows through to wire markers", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model: anthropicModel,
           system: "Sys",
           prompt: "hi",
@@ -506,7 +611,7 @@ describe("applyCachePolicy", () => {
   it.effect("messages: { tail: 2 } marks the last 2 message boundaries", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model: anthropicModel,
           messages: [Message.user("u1"), Message.assistant("a1"), Message.user("u2"), Message.assistant("a2")],
           cache: { messages: { tail: 2 } },
@@ -524,7 +629,7 @@ describe("applyCachePolicy", () => {
   it.effect("'latest-assistant' marks the last assistant message", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model: anthropicModel,
           messages: [Message.user("u1"), Message.assistant("a1"), Message.user("u2")],
           cache: { messages: "latest-assistant" },
@@ -542,7 +647,7 @@ describe("applyCachePolicy", () => {
     const compaction = CompactionPart.make({ provider: ProviderID.make("anthropic"), text: "summary" })
     const toolCall = ToolCallPart.make({ id: "tc_1", name: "lookup", input: {} })
 
-    const mixed = LLM.request({
+    const mixed = ai.request({
       model: anthropicModel,
       messages: [Message.assistant([toolCall, compaction])],
       cache: { messages: "latest-assistant" },
@@ -555,7 +660,7 @@ describe("applyCachePolicy", () => {
     })
     expect(appliedMixed.messages[0]?.content[1]).toEqual(compaction)
 
-    const compactionOnly = LLM.request({
+    const compactionOnly = ai.request({
       model: anthropicModel,
       messages: [Message.assistant([compaction])],
       cache: { messages: "latest-assistant" },
@@ -564,7 +669,7 @@ describe("applyCachePolicy", () => {
   })
 
   test("returns the same request reference when policy is a no-op (pure function)", () => {
-    const request = LLM.request({
+    const request = ai.request({
       model: anthropicModel,
       prompt: "hi",
       cache: "none",

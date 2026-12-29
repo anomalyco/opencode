@@ -1,0 +1,193 @@
+---
+title: "Console web search"
+description: "Hosted web search for OpenCode and your own code through Console."
+---
+
+Console provides hosted web search, **OpenCode Web Search**, to connected OpenCode users and to your own code over
+[HTTP](#http-api). Members don't need a separate search provider key.
+
+Each successful search costs **$0.01** and counts toward the workspace balance and spending limits.
+
+## Enable
+
+OpenCode Web Search is on by default. A workspace that has or once had a [Go](/console/go) subscription starts with it
+off instead.
+
+Workspace owners and admins can turn it on or off at any time:
+
+1. Sign in to the [Console](https://opencode.ai/console) as a workspace owner or admin.
+2. Open **Settings › Workspace** and switch **OpenCode Web Search** on or off under **General**.
+
+Each member then connects OpenCode to the workspace with `/connect`.
+
+```text
+/connect
+```
+
+The workspace configuration selects **OpenCode Web Search** as the default provider. Members do not need to set
+`websearch.provider` or add a provider API key. A member who sets their own `websearch.provider` keeps that choice
+instead.
+
+## Search
+
+Ask OpenCode for current information in a prompt. Searches run from OpenCode rather than from an interactive page in
+Console.
+
+```text
+Find the latest Bun release and summarize the changes with source links.
+```
+
+The hosted provider searches the public web and returns up to eight results. OpenCode uses the results to answer the
+prompt and cite sources.
+
+See the [web search guide](/websearch) to configure permissions or disable the tool.
+
+## HTTP API
+
+`POST https://opencode.ai/console/api/websearch` runs one search from your own code, with the same provider, price, and
+limits as OpenCode.
+
+```bash
+curl --fail-with-body "https://opencode.ai/console/api/websearch" \
+  --header "Authorization: Bearer oc_sk_..." \
+  --header "Content-Type: application/json" \
+  --data '{"query": "latest Bun release notes"}'
+```
+
+The API only searches. There is no endpoint to fetch a page, so download a result's `url` yourself when you need more
+than the returned passages.
+
+### Authentication
+
+Send a [personal API key](/console/api#personal-api-keys) or [service account key](/console/api#service-accounts) as a
+bearer token. Searches bill the workspace the key was created in and count toward the
+[budget](/console/budgets) of the member or service account it acts as.
+
+```text
+Authorization: Bearer oc_sk_...
+```
+
+The key needs **Models › Request**. Keys with **Models only** or **Full access** have it. A **Read only** key can't
+search and returns `403`. A **Custom** key needs:
+
+```text
+Permissions: Custom
+Models:      Request
+```
+
+### Request
+
+Send a JSON body with the query.
+
+```json
+{ "query": "latest Bun release notes" }
+```
+
+| Field        | Required | Value                                                         |
+| ------------ | -------- | ------------------------------------------------------------- |
+| `query`      | Yes      | 1 to 500 characters, with no leading or trailing whitespace.  |
+| `providerID` | No       | `opencode`, the only provider. Any other value returns `400`. |
+
+- Other fields, a body over 4 KB, or a query that breaks these rules return `400`.
+- Queries go to a public web search, so leave out secrets and private code.
+
+### Response
+
+A successful search returns `200` with up to eight results. The list can be empty.
+
+```json
+{
+  "providerID": "opencode",
+  "results": [
+    {
+      "url": "https://bun.sh/blog/bun-v1.3",
+      "title": "Bun v1.3",
+      "content": "Bun v1.3 adds ...",
+      "time": { "published": 1760054400000 }
+    }
+  ]
+}
+```
+
+| Field                      | Meaning                                                                                    |
+| -------------------------- | ------------------------------------------------------------------------------------------ |
+| `providerID`               | Always `opencode`.                                                                         |
+| `results[].url`            | The page's HTTPS URL.                                                                      |
+| `results[].title`          | The page title. Can be missing.                                                            |
+| `results[].content`        | Passages from the page that best match the query, up to 16,000 characters. Can be missing. |
+| `results[].time.published` | When the page was published, in milliseconds since the Unix epoch. Missing when unknown.   |
+
+### Check availability
+
+`GET https://opencode.ai/console/api/websearch/provider` lists the provider without running a search or charging
+anything. It returns `404` when web search is off for the workspace. A **Read only** key can call it.
+
+```bash
+curl --fail-with-body "https://opencode.ai/console/api/websearch/provider" \
+  --header "Authorization: Bearer oc_sk_..."
+```
+
+```json
+[{ "id": "opencode", "name": "OpenCode Web Search" }]
+```
+
+### Use it as a tool
+
+To give any model web search, define a regular function tool named `web_search` that takes a `query`. When the model
+calls it, send the query to this endpoint and return the results as the tool result.
+
+```json
+{
+  "name": "web_search",
+  "description": "Search the public web. Returns up to 8 results, each with a URL, title, and matching passages.",
+  "parameters": {
+    "type": "object",
+    "properties": { "query": { "type": "string", "minLength": 1, "maxLength": 500 } },
+    "required": ["query"]
+  }
+}
+```
+
+```ts
+async function webSearch(query: string) {
+  const response = await fetch("https://opencode.ai/console/api/websearch", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${process.env.OPENCODE_API_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ query: query.trim() }),
+  })
+  if (!response.ok) return { error: `Web search failed with status ${response.status}` }
+  return (await response.json()).results
+}
+```
+
+### Limits
+
+- Each workspace can run up to 5 searches per second, shared by all its members and keys.
+- Over the limit, or when the service is busy, a search returns `429` with a `Retry-After` header in seconds.
+- Console never retries a search for you. Each request you retry is a new search.
+
+### Errors
+
+| Status | Meaning                                                                                                                                                                           |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `400`  | The body isn't valid. See [Request](#request).                                                                                                                                    |
+| `401`  | No credentials, or an expired or revoked key.                                                                                                                                     |
+| `402`  | The workspace can't pay for the search. It may be out of funds or credit, over a budget, or have an overdue invoice. The response doesn't say which, so check billing in Console. |
+| `403`  | The key doesn't have **Models › Request**.                                                                                                                                        |
+| `404`  | Web search is off for the workspace, or a workspace rule doesn't allow it for the key's member or service account.                                                                |
+| `429`  | Over the rate limit. Retry after the number of seconds in the `Retry-After` header.                                                                                               |
+| `451`  | Web search isn't available in your region.                                                                                                                                        |
+| `503`  | The search provider is temporarily unavailable. Retry later, after the `Retry-After` header's seconds when it is present.                                                         |
+
+## Billing
+
+Console charges **$0.01** after a search returns a valid result set. Failed and rate-limited searches are not charged.
+Over HTTP, only a `200` response is charged, and every retry you send is billed as a new search.
+
+Open **Usage › My usage** (or **Usage** if it appears alone) to see web search charges separately from model usage.
+All-spend budgets include web search. The [usage export API](/console/api/usage-export) only includes model usage.
+
+## Privacy
+
+Hosted web search has zero data retention. Console and its hosted search provider process each query and its results
+without storing their contents.

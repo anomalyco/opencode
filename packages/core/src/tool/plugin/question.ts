@@ -3,6 +3,7 @@ export * as QuestionTool from "./question.js"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
+import { CodeModeTool } from "../../codemode/tool.js"
 import { Form } from "../../form.js"
 import { Permission } from "../../permission.js"
 import { Question } from "@opencode/schema/question"
@@ -64,20 +65,19 @@ export const Plugin = {
               .assert({
                 action: "question",
                 resources: ["*"],
-                sessionID: context.sessionID,
-                agent: context.agent,
-                source: { type: "tool", messageID: context.messageID, id: context.id },
+                ...Permission.invocation(context),
               })
               .pipe(
                 Effect.mapError((error) => new ToolFailure({ message: "Permission denied: question", error })),
-                Effect.andThen(
+                Effect.andThen(CodeModeTool.Parent),
+                Effect.andThen((parent) =>
                   forms
                     .ask({
                       sessionID: context.sessionID,
                       title: "Questions",
                       metadata: {
                         kind: "question",
-                        tool: { messageID: context.messageID, id: context.id },
+                        tool: { messageID: context.messageID, id: parent ?? context.id },
                       },
                       fields: [
                         toField(input.questions[0], 0),

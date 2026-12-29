@@ -1,0 +1,28 @@
+[workspace]
+members = [".", "rune-shim"]
+
+[package]
+name = "terminal-wasm"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Standalone zero-import wasm32-unknown-unknown Ghostty VT terminal engine for opencode-web"
+build = "build.rs"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+memchr = "2"
+rune-core = { path = "rune-shim", package = "terminal-rune-shim" }
+
+[build-dependencies]
+sha2 = "0.10"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

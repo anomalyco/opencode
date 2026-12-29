@@ -1,12 +1,12 @@
-import { LLM } from "../../src/effect.js"
-import { AmazonBedrock } from "../../src/providers.js"
+import { ai } from "../../src/effect.js"
+import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
 
-const model = AmazonBedrock.provider.model("us.anthropic.claude-sonnet-4-6")
+const model = AmazonBedrock.amazonBedrock().model("us.anthropic.claude-sonnet-4-6")
 
-LLM.request({
+ai.request({
   model,
   prompt: "Hello",
-  providerOptions: {
+  native: {
     effort: "future-effort",
     serviceTier: "future-tier",
     thinking: { type: "adaptive", display: "future-display" },
@@ -18,16 +18,16 @@ LLM.request({
 
 AmazonBedrock.model("us.amazon.nova-2-lite-v1:0", { effort: "low", serviceTier: "flex" })
 
-LLM.request({
+ai.request({
   model,
   prompt: "Hello",
   // @ts-expect-error Bedrock thinking modes are a fixed union.
-  providerOptions: { thinking: { type: "automatic" } },
+  native: { thinking: { type: "automatic" } },
 })
 
-LLM.request({
+ai.request({
   model,
   prompt: "Hello",
   // @ts-expect-error Converse request metadata values are strings.
-  providerOptions: { requestMetadata: { attempt: 1 } },
+  native: { requestMetadata: { attempt: 1 } },
 })

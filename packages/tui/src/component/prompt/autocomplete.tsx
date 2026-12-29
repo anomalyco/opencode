@@ -1,23 +1,40 @@
-import { measureEditText, type BoxRenderable, type TextareaRenderable, type ScrollBoxRenderable } from "@opentui/core"
-import { pathToFileURL } from "node:url"
+import {
+  measureEditText,
+  type RGBA,
+  type BoxRenderable,
+  type TextareaRenderable,
+  type ScrollBoxRenderable,
+} from "@opentui/core"
 import fuzzysort from "fuzzysort"
 import path from "path"
 import { firstBy } from "remeda"
-import { createMemo, createResource, createEffect, onMount, onCleanup, Index, Show, createSignal } from "solid-js"
+import {
+  createMemo,
+  createResource,
+  createEffect,
+  onMount,
+  onCleanup,
+  Index,
+  Show,
+  createSignal,
+  type JSX,
+} from "solid-js"
 import { createStore } from "solid-js/store"
 import { useEditorContext } from "../../context/editor"
 import { useClient } from "../../context/client"
 import { useData } from "../../context/data"
 import { getScrollAcceleration } from "../../util/scroll"
 import { useTuiPaths } from "../../context/runtime"
-import { useConfig } from "../../config"
+import { useConfig, useNewDesigns } from "../../config"
 import { useLocation } from "../../context/location"
 import { useTheme } from "../../context/theme"
 import { SplitBorder } from "../../ui/border"
-import { useRenderer, useTerminalDimensions } from "@opentui/solid"
+import { useRenderer } from "@opentui/solid"
+import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import { Locale } from "../../util/locale"
-import type { PromptInfo, PromptPartRef } from "../../prompt/history"
+import type { ChipData, PromptInfo, PromptPartRef } from "../../prompt/history"
 import { useFrecency } from "../../prompt/frecency"
+import { deleteCells } from "../../prompt/content"
 import { Keymap, type KeymapCommand } from "../../context/keymap"
 import { mentionTriggerIndex, slashTriggerIndex } from "../../prompt/display"
 import type { FileSystemEntry } from "@opencode/client"
@@ -26,6 +43,14 @@ import { stringWidth } from "../../util/string-width"
 import { parseFileLineRange, stripFileLineRange } from "../../prompt/parse"
 import { moveSelection, reconcileSelectionWindow, revealSelectionOffset } from "../../ui/select-controller"
 import { directoryAutocomplete, slashArgumentAutocomplete } from "../../prompt/directory-completion"
+import {
+  joinServerPath,
+  listReferenceEntries,
+  matchReferenceQuery,
+  mentionSearchBase,
+  resolveReferenceFile,
+  serverFileURL,
+} from "../../prompt/reference-completion"
 
 export type AutocompleteRef = {
   onInput: (value: string) => void
@@ -48,12 +73,20 @@ export type AutocompleteOption = {
   queueable?: boolean
 }
 
+type FileOptionEntry = {
+  entry: FileSystemEntry
+  serverPath: string
+  displayPath: string
+}
+
 type AutocompleteResults = {
   options: AutocompleteOption[]
+  entries: FileOptionEntry[]
   failed: boolean
   mode: AutocompleteRef["visible"]
   query: string
   resolved: boolean
+  scope?: string
 }
 
 export function Autocomplete(props: {
@@ -82,6 +115,7 @@ export function Autocomplete(props: {
   const dimensions = useTerminalDimensions()
   const frecency = useFrecency()
   const config = useConfig().data
+  const newDesigns = useNewDesigns()
   const paths = useTuiPaths()
   const location = useLocation()
   const [store, setStore] = createStore({
@@ -166,12 +200,7 @@ export function Autocomplete(props: {
     const prefix = "@"
     const append = prefix + text + (needsSpace ? " " : "")
 
-    input.cursorOffset = store.index
-    const startCursor = input.logicalCursor
-    input.cursorOffset = currentCursorOffset
-    const endCursor = input.logicalCursor
-
-    input.deleteRange(startCursor.row, startCursor.col, endCursor.row, endCursor.col)
+    deleteCells(input, store.index, currentCursorOffset)
     input.insertText(append)
 
     const virtualText = prefix + text
@@ -187,6 +216,7 @@ export function Autocomplete(props: {
       virtual: true,
       styleId,
       typeId: props.promptPartTypeId(),
+      data: { [part.type]: part.value } satisfies ChipData,
     })
 
     props.setPrompt((draft) => {
@@ -245,12 +275,13 @@ export function Autocomplete(props: {
     item: FileSystemEntry,
     filePath: string,
     lineRange?: { startLine: number; endLine?: number },
+    displayPath = item.path,
   ) {
-    const urlObj = pathToFileURL(filePath)
+    const urlObj = serverFileURL(filePath)
     const filename =
       lineRange && item.type !== "directory"
-        ? `${item.path}#${lineRange.startLine}${lineRange.endLine ? `-${lineRange.endLine}` : ""}`
-        : item.path
+        ? `${displayPath}#${lineRange.startLine}${lineRange.endLine === undefined ? "-" : lineRange.endLine !== lineRange.startLine ? `-${lineRange.endLine}` : ""}`
+        : displayPath
 
     if (lineRange && item.type !== "directory") {
       urlObj.searchParams.set("start", String(lineRange.startLine))
@@ -263,7 +294,7 @@ export function Autocomplete(props: {
       filename,
       part: {
         type: "file" as const,
-        path: item.path,
+        path: displayPath,
         value: {
           uri: urlObj.href,
           name: filename,
@@ -273,14 +304,17 @@ export function Autocomplete(props: {
     }
   }
 
-  const references = createMemo(() => data.location.reference.list() ?? [])
+  const references = createMemo(() => data.location.reference.list(location.current) ?? [])
 
   const referenceMatch = createMemo(() => {
     if (store.visible !== "reference") return
-    const base = parseFileLineRange(search()).base
-    const slash = base.indexOf("/")
-    const alias = slash === -1 ? base : base.slice(0, slash)
-    return references().find((item) => !item.hidden && item.name === alias)
+    return matchReferenceQuery(search(), references())
+  })
+
+  const activeReferenceScope = createMemo(() => {
+    const match = referenceMatch()
+    if (!match?.nested) return undefined
+    return `${match.reference.name}\0${match.reference.path}`
   })
 
   function normalizeMentionPath(filePath: string) {
@@ -299,7 +333,7 @@ export function Autocomplete(props: {
     const item = normalizeMentionPath(input.filePath)
     const lineRange = {
       startLine: input.lineStart,
-      endLine: input.lineEnd > input.lineStart ? input.lineEnd : undefined,
+      endLine: input.lineEnd,
     }
     const { filename, part } = createFilePart({ path: item, type: "file" }, input.filePath, lineRange)
     const index = store.visible === "reference" ? store.index : props.input().cursorOffset
@@ -311,38 +345,75 @@ export function Autocomplete(props: {
 
   function insertDirectory(directory: string) {
     const input = props.input()
-    const cursorOffset = input.cursorOffset
-    input.cursorOffset = store.index
-    const start = input.logicalCursor
-    input.cursorOffset = cursorOffset
-    const end = input.logicalCursor
-    input.deleteRange(start.row, start.col, end.row, end.col)
+    deleteCells(input, store.index, input.cursorOffset)
     input.insertText(directory)
   }
 
-  const [files] = createResource(
-    () => ({ query: search(), location: location.current, visible: store.visible }),
-    async (input, info): Promise<AutocompleteResults> => {
-      if (!input.visible || input.visible === "command")
-        return { options: [], failed: false, mode: input.visible, query: input.query, resolved: true }
-      if (referenceMatch())
-        return { options: [], failed: false, mode: input.visible, query: input.query, resolved: true }
-      const { lineRange, base } = parseFileLineRange(input.query ?? "")
-      const requestLocation = {
-        directory: input.location?.directory,
+  const fileSearchKey = createMemo(
+    () => {
+      if (!store.visible || store.visible === "command") return
+      const match = referenceMatch()
+      if (match && !match.nested) return
+      const base = mentionSearchBase(search())
+      if (store.visible === "directory") {
+        return {
+          mode: "directory" as const,
+          directory: location.current?.directory ?? paths.cwd,
+          query: base,
+          alias: undefined,
+          referencePath: undefined,
+          scope: undefined,
+        }
       }
+      if (match?.nested) {
+        return {
+          mode: "reference" as const,
+          directory: location.current?.directory,
+          query: match.subquery,
+          alias: match.reference.name,
+          referencePath: match.reference.path,
+          scope: `${match.reference.name}\0${match.reference.path}`,
+        }
+      }
+      return {
+        mode: "reference" as const,
+        directory: location.current?.directory,
+        query: base,
+        alias: undefined,
+        referencePath: undefined,
+        scope: undefined,
+      }
+    },
+    undefined,
+    {
+      equals: (left, right) =>
+        left === right ||
+        (left !== undefined &&
+          right !== undefined &&
+          left.mode === right.mode &&
+          left.directory === right.directory &&
+          left.query === right.query &&
+          left.alias === right.alias &&
+          left.referencePath === right.referencePath &&
+          left.scope === right.scope),
+    },
+  )
+
+  const [files] = createResource(
+    fileSearchKey,
+    async (input, info): Promise<AutocompleteResults> => {
       const width = props.anchor().width - 4
-      if (input.visible === "directory") {
+      if (input.mode === "directory") {
         const result = await directoryAutocomplete(
           client.api.file,
-          { ...requestLocation, directory: requestLocation.directory ?? paths.cwd },
-          base,
+          { directory: input.directory },
+          input.query,
           paths.home,
         ).catch(() => undefined)
         if (!result)
-          return info.value?.mode === input.visible
+          return info.value?.mode === input.mode && info.value.scope === undefined && info.value.query === input.query
             ? { ...info.value, failed: true }
-            : { options: [], failed: true, mode: input.visible, query: input.query, resolved: false }
+            : { options: [], entries: [], failed: true, mode: input.mode, query: input.query, resolved: false }
         return {
           options: result.map((item) => ({
             display: Locale.truncateMiddle(item.value, width),
@@ -352,56 +423,127 @@ export function Autocomplete(props: {
             absolute: item.absolute,
             onSelect: () => insertDirectory(item.value),
           })),
+          entries: [],
           failed: false,
-          mode: input.visible,
+          mode: input.mode,
           query: input.query,
           resolved: true,
         }
       }
-      const result = await client.api.file.find({ query: base, limit: 20, location: requestLocation }).then(
-        (result) => result,
-        () => undefined,
-      )
+
+      if (input.alias !== undefined && input.referencePath !== undefined) {
+        const data = await listReferenceEntries(
+          client.api.file,
+          { directory: input.directory },
+          input.referencePath,
+          input.query,
+          20,
+        )
+        if (!data)
+          return {
+            options: [],
+            entries: [],
+            failed: true,
+            mode: input.mode,
+            query: input.query,
+            resolved: false,
+            scope: input.scope,
+          }
+        const alias = input.alias
+        const referencePath = input.referencePath
+        const entries: FileOptionEntry[] = data.flatMap((entry): FileOptionEntry[] => {
+          const resolved = resolveReferenceFile(referencePath, alias, entry)
+          return resolved ? [{ entry, serverPath: resolved.serverPath, displayPath: resolved.displayPath }] : []
+        })
+        return {
+          options: [],
+          entries,
+          failed: false,
+          mode: input.mode,
+          query: input.query,
+          resolved: true,
+          scope: input.scope,
+        }
+      }
+
+      const result = await client.api.file
+        .find({ query: input.query, limit: 20, location: { directory: input.directory } })
+        .then(
+          (result) => result,
+          () => undefined,
+        )
 
       if (!result)
-        return info.value?.mode === input.visible
-          ? { ...info.value, failed: true }
-          : { options: [], failed: true, mode: input.visible, query: input.query, resolved: false }
+        return {
+          options: [],
+          entries: [],
+          failed: true,
+          mode: input.mode,
+          query: input.query,
+          resolved: false,
+          scope: input.scope,
+        }
 
-      const options: AutocompleteOption[] = []
+      const rootDir = result.location.directory || input.directory || ""
+      const entries: FileOptionEntry[] = result.data.map((entry) => ({
+        entry,
+        serverPath: joinServerPath(rootDir, entry.path),
+        displayPath: entry.path,
+      }))
 
-      options.push(
-        ...result.data.map((item): AutocompleteOption => {
-          const { filename, part } = createFilePart(item, path.join(result.location.directory, item.path), lineRange)
-          return {
-            display: Locale.truncateMiddle(filename, width),
-            value: filename,
-            isDirectory: item.type === "directory",
-            path: item.path,
-            onSelect: () => {
-              insertPart(filename, part)
-            },
-          }
-        }),
-      )
-
-      return { options, failed: false, mode: input.visible, query: input.query, resolved: true }
+      return {
+        options: [],
+        entries,
+        failed: false,
+        mode: input.mode,
+        query: input.query,
+        resolved: true,
+        scope: input.scope,
+      }
     },
     {
       initialValue: {
         options: [],
+        entries: [],
         failed: false,
         mode: false as AutocompleteRef["visible"],
         query: "",
         resolved: false,
-      },
+        scope: undefined,
+      } satisfies AutocompleteResults,
     },
   )
 
   const visibleFiles = createMemo(() => {
     const value = files.loading ? files.latest : files()
-    if (value?.mode === store.visible) return value
-    return { options: [], failed: false, query: "", resolved: false }
+    const scope = activeReferenceScope()
+    const expectedQuery = fileSearchKey()?.query
+    if (
+      value?.mode === store.visible &&
+      value.scope === scope &&
+      (scope === undefined || value.query === expectedQuery)
+    )
+      return value
+    return { options: [], entries: [], failed: false, query: "", resolved: false, scope }
+  })
+
+  const visibleFileOptions = createMemo((): AutocompleteOption[] => {
+    const value = visibleFiles()
+    if (store.visible !== "reference") return value.options
+    const lineRange = parseFileLineRange(search()).lineRange
+    const width = props.anchor().width - 4
+    return value.entries.map((item): AutocompleteOption => {
+      const filePart = createFilePart(item.entry, item.serverPath, lineRange, item.displayPath)
+      return {
+        display: Locale.truncateMiddle(filePart.filename, width),
+        value: filePart.filename,
+        isDirectory: item.entry.type === "directory",
+        path: item.displayPath,
+        onSelect: () => {
+          insertPart(filePart.filename, filePart.part)
+        },
+      }
+    })
   })
 
   const agents = createMemo(() => {
@@ -447,13 +589,14 @@ export function Autocomplete(props: {
         (reference): AutocompleteOption => ({
           display: "@" + reference.name,
           kind: "reference",
+          isDirectory: true,
           description: ` ${reference.source.type === "git" ? reference.source.repository : reference.source.path}`,
           onSelect: () => {
             insertPart(reference.name, {
               type: "file",
               path: reference.name,
               value: {
-                uri: pathToFileURL(reference.path).href,
+                uri: serverFileURL(reference.path).href,
                 name: reference.name,
                 mention: { start: 0, end: 0, text: "" },
               },
@@ -475,11 +618,14 @@ export function Autocomplete(props: {
     const results: AutocompleteOption[] = keymapCommands().flatMap((command) => {
       const slash = command.slash
       if (!slash) return []
-      return [slash.name, ...(slash.aliases ?? [])].map((name) => ({
-        display: `/${name}`,
-        description: command.description ?? command.title,
-        onSelect: slash.arguments ? () => insertSlash(name) : command.run,
-      }))
+      return [
+        {
+          display: `/${slash.name}`,
+          aliases: slash.aliases,
+          description: command.description ?? command.title,
+          onSelect: slash.arguments ? () => insertSlash(slash.name) : command.run,
+        },
+      ]
     })
     const commandNames = new Set<string>()
 
@@ -495,7 +641,11 @@ export function Autocomplete(props: {
 
     results.sort((a, b) => a.display.localeCompare(b.display))
 
-    const max = firstBy(results, [(x) => x.display.length, "desc"])?.display.length
+    // Pad for aliases too, since a row shows the alias the search matched.
+    const max = firstBy(
+      results.flatMap((x) => [x.display, ...(x.aliases ?? []).map((alias) => `/${alias}`)]),
+      [(x) => x.length, "desc"],
+    )?.length
     if (!max) return results
     return results.map((item) => ({
       ...item,
@@ -519,6 +669,7 @@ export function Autocomplete(props: {
 
   const options = createMemo(() => {
     const fileSearch = visibleFiles()
+    const fileSearchOptions = visibleFileOptions()
     const referenceMatchValue = referenceMatch()
     const agentsValue = agents()
     const referenceAliasesValue = referenceAliases()
@@ -532,12 +683,13 @@ export function Autocomplete(props: {
     }
 
     if (store.visible === "reference" && referenceMatchValue) {
-      return referenceAliasesValue.filter((item) => item.display === `@${referenceMatchValue.name}`)
+      if (referenceMatchValue.nested) return fileSearchOptions
+      return referenceAliasesValue.filter((item) => item.display === `@${referenceMatchValue.reference.name}`)
     }
 
     // Files come from fff already fuzzy ranked and filtered
     // it shouldn't be additionally sorted by fuzzysort as it will loose the results
-    const fileOptions: AutocompleteOption[] = store.visible === "reference" ? fileSearch.options : []
+    const fileOptions: AutocompleteOption[] = store.visible === "reference" ? fileSearchOptions : []
     const nonFileOptions: AutocompleteOption[] =
       store.visible === "reference"
         ? [...skillOptions(), ...referenceAliasesValue, ...agentsValue]
@@ -563,14 +715,20 @@ export function Autocomplete(props: {
           const displayResult = objResults[0]
           let score = objResults.score
           const prefix = store.visible === "reference" ? "@" : store.visible === "command" ? "/" : ""
-          if (displayResult && displayResult.target.startsWith(prefix + searchValue)) {
+          if (
+            (displayResult && displayResult.target.startsWith(prefix + searchValue)) ||
+            matchedAlias(objResults.obj, searchValue)
+          ) {
             score *= 2
           }
           const frecencyScore = objResults.obj.path ? frecency.getFrecency(objResults.obj.path) : 0
           return score * (1 + frecencyScore)
         },
       })
-      .map((arr) => arr.obj)
+      .map((arr) => {
+        const alias = matchedAlias(arr.obj, searchValue)
+        return alias ? { ...arr.obj, display: `/${alias}`.padEnd(arr.obj.display.length) } : arr.obj
+      })
 
     return [...fuzziedNonFiles, ...fileOptions].slice(0, 10)
   })
@@ -653,13 +811,13 @@ export function Autocomplete(props: {
       return
     }
 
-    input.cursorOffset = store.index
-    const startCursor = input.logicalCursor
-    input.cursorOffset = currentCursorOffset
-    const endCursor = input.logicalCursor
-
-    input.deleteRange(startCursor.row, startCursor.col, endCursor.row, endCursor.col)
-    input.insertText("@" + selectedPath + "/")
+    deleteCells(input, store.index, currentCursorOffset)
+    const nextPath = selectedPath.endsWith("/")
+      ? selectedPath
+      : selectedPath.endsWith("\\")
+        ? `${selectedPath.slice(0, -1)}/`
+        : `${selectedPath}/`
+    input.insertText("@" + nextPath)
 
     setStore("selected", 0)
   }
@@ -744,12 +902,7 @@ export function Autocomplete(props: {
   function hide(removeToken = false) {
     if (removeToken && store.visible === "command") {
       const input = props.input()
-      const cursorOffset = input.cursorOffset
-      input.cursorOffset = store.index
-      const start = input.logicalCursor
-      input.cursorOffset = cursorOffset
-      const end = input.logicalCursor
-      input.deleteRange(start.row, start.col, end.row, end.col)
+      deleteCells(input, store.index, input.cursorOffset)
       // Sync the prompt store immediately since onContentChange is async
       props.setPrompt((draft) => {
         draft.text = input.plainText
@@ -849,6 +1002,8 @@ export function Autocomplete(props: {
     return "No matching files, agents, or references"
   })
   const emptyError = createMemo(() => store.visible === "reference" && !files.loading && visibleFiles().failed)
+  // The scrollbox paints this under the classic design; new designs paint it per row.
+  const rowBackground = () => (newDesigns() ? theme.background.raised.high : undefined)
   const labels = {
     skill: "skill",
     agent: "agent",
@@ -864,6 +1019,8 @@ export function Autocomplete(props: {
       width={position().width}
       zIndex={100}
       {...SplitBorder}
+      // Under new designs each row draws its own left rail so the selected row can show the selection bar.
+      border={newDesigns() ? ["right"] : SplitBorder.border}
       borderColor={theme.border.base}
     >
       <scrollbox
@@ -872,17 +1029,31 @@ export function Autocomplete(props: {
           scroll = r
           scroll.verticalScrollBar.on("change", syncSelectionWindow)
         }}
-        backgroundColor={theme.background.raised.high}
+        // Under new designs rows paint the background themselves so the rail cell stays transparent like the border.
+        backgroundColor={newDesigns() ? undefined : theme.background.raised.high}
         height={height()}
         scrollbarOptions={{ visible: false }}
         scrollAcceleration={scrollAcceleration()}
       >
         <Index
-          each={options()}
+          each={store.visible ? options() : []}
           fallback={
-            <box paddingLeft={1} paddingRight={1}>
-              <text fg={emptyError() ? theme.text.feedback.error.base : theme.text.muted}>{emptyMessage()}</text>
-            </box>
+            <AutocompleteRail enabled={newDesigns()}>
+              <box
+                paddingLeft={1}
+                paddingRight={1}
+                flexGrow={newDesigns() ? 1 : undefined}
+                backgroundColor={rowBackground()}
+              >
+                {/* Under new designs the 1-row popup keeps the message on one line, so it never scrolls past the rail. */}
+                <text
+                  fg={emptyError() ? theme.text.feedback.error.base : theme.text.muted}
+                  wrapMode={newDesigns() ? "none" : undefined}
+                >
+                  {newDesigns() ? Locale.truncate(emptyMessage(), Math.max(1, position().width - 4)) : emptyMessage()}
+                </text>
+              </box>
+            </AutocompleteRail>
           }
         >
           {(option, index) => {
@@ -900,61 +1071,96 @@ export function Autocomplete(props: {
               return action !== undefined && action.id === confirming()
             }
             return (
-              <box
-                paddingLeft={1}
-                paddingRight={1}
-                backgroundColor={
+              <AutocompleteRail
+                enabled={newDesigns()}
+                color={
                   confirmingAction()
-                    ? theme.background.action.destructive.focused
+                    ? theme.text.feedback.error.base
                     : index === store.selected
-                      ? theme.background.action.primary.focused
+                      ? theme.text.formfield.focused
                       : undefined
                 }
-                flexDirection="row"
-                onMouseMove={() => moveTo(index)}
-                onMouseDown={() => moveTo(index)}
-                onMouseUp={() => select()}
               >
-                <text
-                  fg={
+                <box
+                  paddingLeft={1}
+                  paddingRight={1}
+                  flexGrow={newDesigns() ? 1 : undefined}
+                  backgroundColor={
                     confirmingAction()
-                      ? theme.text.action.destructive.focused
+                      ? theme.background.action.destructive.focused
                       : index === store.selected
-                        ? theme.text.action.primary.focused
-                        : theme.text.base
+                        ? theme.background.action.primary.focused
+                        : rowBackground()
                   }
-                  flexShrink={0}
-                  wrapMode="none"
+                  flexDirection="row"
+                  onMouseMove={() => moveTo(index)}
+                  onMouseDown={() => moveTo(index)}
+                  onMouseUp={() => select()}
                 >
-                  {Locale.truncateMiddle(
-                    confirmingAction() ? (destructive()?.confirm ?? "") : option().display,
-                    contentWidth(),
-                  )}
-                </text>
-                <Show when={!confirmingAction() && option().description}>
                   <text
-                    fg={index === store.selected ? theme.text.action.primary.focused : theme.text.muted}
-                    wrapMode="none"
-                    flexShrink={1}
-                    minWidth={0}
-                  >
-                    {" " + option().description?.replace(/\s+/g, " ").trim()}
-                  </text>
-                </Show>
-                <Show when={!confirmingAction() && label()}>
-                  <box flexGrow={1} minWidth={2} />
-                  <text
+                    fg={
+                      confirmingAction()
+                        ? theme.text.action.destructive.focused
+                        : index === store.selected
+                          ? theme.text.action.primary.focused
+                          : theme.text.base
+                    }
                     flexShrink={0}
-                    fg={index === store.selected ? theme.text.action.primary.focused : theme.text.muted}
+                    wrapMode="none"
                   >
-                    {label()}
+                    {Locale.truncateMiddle(
+                      confirmingAction() ? (destructive()?.confirm ?? "") : option().display,
+                      contentWidth(),
+                    )}
                   </text>
-                </Show>
-              </box>
+                  <Show when={!confirmingAction() && option().description}>
+                    <text
+                      fg={index === store.selected ? theme.text.action.primary.focused : theme.text.muted}
+                      wrapMode="none"
+                      flexShrink={1}
+                      minWidth={0}
+                    >
+                      {" " + option().description?.replace(/\s+/g, " ").trim()}
+                    </text>
+                  </Show>
+                  <Show when={!confirmingAction() && label()}>
+                    <box flexGrow={1} minWidth={2} />
+                    <text
+                      flexShrink={0}
+                      fg={index === store.selected ? theme.text.action.primary.focused : theme.text.muted}
+                    >
+                      {label()}
+                    </text>
+                  </Show>
+                </box>
+              </AutocompleteRail>
             )
           }}
         </Index>
       </scrollbox>
     </box>
   )
+}
+
+// Under new designs the popup's left border is drawn per row, so the selected row's segment
+// becomes the selection bar, matching dialog rows. `color` overrides the border color.
+function AutocompleteRail(props: { enabled: boolean; color?: RGBA; children: JSX.Element }) {
+  const theme = useTheme()
+  return (
+    <Show when={props.enabled} fallback={props.children}>
+      <box flexDirection="row">
+        <text width={1} flexShrink={0} fg={props.color ?? theme.border.base}>
+          ┃
+        </text>
+        {props.children}
+      </box>
+    </Show>
+  )
+}
+
+// Slash commands list one row per command. When the search names an alias rather than the command,
+// the row shows that alias so typing /quit lists /quit, not /exit.
+function matchedAlias(option: AutocompleteOption, search: string) {
+  if (!option.aliases || option.display.startsWith(`/${search}`)) return
+  return option.aliases.find((alias) => alias === search) ?? option.aliases.find((alias) => alias.startsWith(search))
 }

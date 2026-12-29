@@ -1,4 +1,4 @@
-// Apply an `LLMRequest.cache` policy by injecting `CacheHint`s onto the parts
+// Apply a `TextRequest.cache` policy by injecting `CacheHint`s onto the parts
 // the policy designates. Runs once at compile time, before the per-protocol
 // body builder, so the existing inline-hint lowering path handles the rest.
 //
@@ -9,74 +9,64 @@
 // reusable during long agent runs.
 //
 // Manual `cache: CacheHint` placements on individual parts are preserved and
-// count against the four-breakpoint budget; auto only fills remaining slots.
-import { CacheHint, type CachePolicy, type CachePolicyObject, type CacheTTL } from "./schema/options.js"
-import { LLMRequest, Message, ToolDefinition, type ContentPart, type ToolEntry } from "./schema/messages.js"
+// count against the model's breakpoint budget; auto only fills remaining slots.
+import { CacheHint, type CachePolicy, type CacheOptions, type CacheTTL, type Capabilities } from "./schema/options.js"
+import {
+  AssistantMessage,
+  type TextRequest,
+  type Message,
+  SystemMessage,
+  ToolDefinition,
+  ToolMessage,
+  UserMessage,
+  type ContentPart,
+  type ToolEntry,
+} from "./schema/messages.js"
 import { effortUpdate } from "./effort-updates.js"
+import { toolsUpdate } from "./tool-updates.js"
 
-const AUTO: CachePolicyObject = {
+const AUTO: CacheOptions = {
   tools: true,
   system: true,
   messages: { tail: 1 },
 }
 
-const NONE: CachePolicyObject = {}
-const BREAKPOINT_CAP = 4
+const NONE: CacheOptions = {}
 
-// Resolution rules:
+// Resolution rules, given the route's automatic placements:
 //   - undefined   → "auto" — caching is on by default.
-//   - "auto"      → tools + first/last system + final message boundary.
+//   - "auto"      → the automatic placements.
 //   - "none"      → no auto placement; manual `CacheHint`s still flow.
-//   - `{ ttl }`   → "auto" with that lifetime.
-//   - object form → exactly what the caller asked for.
-const resolve = (policy: CachePolicy | undefined): CachePolicyObject => {
+//   - object form → each key that is set replaces that placement; omitted keys keep the automatic one.
+const resolve = (auto: CacheOptions, policy: CachePolicy | undefined): CacheOptions => {
   if (policy === "none") return NONE
-  if (typeof policy === "object" && !isAuto(policy)) return policy
-  return AUTO
+  if (typeof policy !== "object") return auto
+  return {
+    tools: policy.tools ?? auto.tools,
+    system: policy.system ?? auto.system,
+    messages: policy.messages ?? auto.messages,
+  }
 }
 
-const isAuto = (policy: CachePolicy | undefined) =>
-  policy === undefined ||
-  policy === "auto" ||
-  (typeof policy === "object" &&
-    policy.tools === undefined &&
-    policy.system === undefined &&
-    policy.messages === undefined)
-
 /** The requested cache lifetime, for routes that send it as a request-level option instead of on markers. */
-export const requestTTL = (request: LLMRequest) => (typeof request.cache === "object" ? request.cache.ttl : undefined)
+export const requestTTL = (request: TextRequest) => (typeof request.cache === "object" ? request.cache.ttl : undefined)
 
-// Protocols whose wire format ignores inline cache markers (OpenAI's implicit
-// prefix caching, Gemini's implicit + out-of-band CachedContent). Skip the
-// whole policy pass for these — emitting hints would be harmless but pointless.
-const RESPECTS_INLINE_HINTS = new Set([
-  "alibaba-chat",
-  "alibaba-messages",
-  "anthropic-messages",
-  "anthropic-compatible-messages",
-  "bedrock-mantle-messages",
-  "cloudflare-ai-gateway-messages",
-  "google-vertex-messages",
-  "meta-messages",
-  "minimax-messages",
-  "moonshot-messages",
-  "vercel-ai-gateway-messages",
-  "zai-coding-messages",
-  "bedrock-converse",
-  "openrouter",
-  "digitalocean",
-])
+type Explicit = Exclude<Capabilities["cache"], false | undefined>["explicit"]
 
-// OpenRouter and Vercel AI Gateway upstreams other than Anthropic and Alibaba Qwen cache without breakpoints.
-// Gemini uses only the last breakpoint, so a conversation-tail breakpoint writes a new cache every step and costs
-// more than none. Qwen ignores breakpoints on tool definitions and caches tools with the system prompt.
-const QWEN: CachePolicyObject = { system: true, messages: { tail: 1 } }
-const gatewayPolicy = (modelID: string): CachePolicyObject => {
+/** Qwen ignores breakpoints on tool definitions and caches tools with the system prompt. */
+export const QWEN: Explicit = { targets: ["system", "messages"] }
+
+/**
+ * The inline markers a gateway model takes, by the upstream its ID names. Upstreams other than Anthropic and Alibaba
+ * Qwen cache without breakpoints. Gemini uses only the last breakpoint, so a conversation-tail breakpoint writes a new
+ * cache every step and costs more than none.
+ */
+export const gatewayCache = (modelID: string): Explicit => {
   // `~anthropic/claude-sonnet-latest` style IDs are OpenRouter aliases for the latest model in a family.
   const id = modelID.replace(/^~/, "")
-  if (id.startsWith("anthropic/")) return AUTO
+  if (id.startsWith("anthropic/")) return true
   if (id.startsWith("qwen/") || id.startsWith("alibaba/qwen")) return QWEN
-  return NONE
+  return undefined
 }
 
 const makeHint = (ttl: CacheTTL | undefined): CacheHint =>
@@ -104,7 +94,11 @@ const countToolHints = (tools: ReadonlyArray<ToolEntry>): number =>
     0,
   )
 
-const markSystemBoundaries = (system: LLMRequest["system"], hint: CacheHint, budget: Budget): LLMRequest["system"] => {
+const markSystemBoundaries = (
+  system: TextRequest["system"],
+  hint: CacheHint,
+  budget: Budget,
+): TextRequest["system"] => {
   if (system.length === 0) return system
   let changed = false
   const next = system.map((part, index) => {
@@ -133,16 +127,14 @@ const markMessageAt = (
   hint: CacheHint,
   budget: Budget,
 ): ReadonlyArray<Message> => {
-  if (index < 0 || index >= messages.length) return messages
-  const target = messages[index]!
-  if (target.content.length === 0) return messages
+  const target = messages[index]
+  if (target === undefined || target.content.length === 0) return messages
   const lastTextIndex = target.content.findLastIndex((part) => part.type === "text")
   const markAt = lastTextIndex >= 0 ? lastTextIndex : target.content.findLastIndex(isCacheablePart)
   const existing = target.content[markAt]
   if (!existing || !isCacheablePart(existing) || existing.cache || budget.remaining === 0) return messages
   budget.remaining -= 1
-  const nextContent = target.content.map((part, i) => (i === markAt ? { ...existing, cache: hint } : part))
-  const next = new Message({ ...target, content: nextContent })
+  const next = cachePartAt(target, markAt, hint)
   // Single pass over `messages`, substituting the one updated entry. Long
   // conversations call this on every request, so avoid `.map()` here — its
   // closure dispatch and identity copies show up in profiling.
@@ -151,9 +143,25 @@ const markMessageAt = (
   return result
 }
 
+const cachePartAt = (message: Message, index: number, hint: CacheHint): Message => {
+  switch (message.role) {
+    case "system":
+      return new SystemMessage({ ...message, content: cacheContentAt(message.content, index, hint) })
+    case "user":
+      return new UserMessage({ ...message, content: cacheContentAt(message.content, index, hint) })
+    case "assistant":
+      return new AssistantMessage({ ...message, content: cacheContentAt(message.content, index, hint) })
+    case "tool":
+      return new ToolMessage({ ...message, content: cacheContentAt(message.content, index, hint) })
+  }
+}
+
+const cacheContentAt = <Part extends ContentPart>(content: ReadonlyArray<Part>, index: number, hint: CacheHint) =>
+  content.map((part, i) => (i === index ? { ...part, cache: hint } : part))
+
 const markMessages = (
   messages: ReadonlyArray<Message>,
-  strategy: NonNullable<CachePolicyObject["messages"]>,
+  strategy: Exclude<CacheOptions["messages"], false | undefined>,
   hint: CacheHint,
   budget: Budget,
 ): ReadonlyArray<Message> => {
@@ -166,15 +174,18 @@ const markMessages = (
   let remaining = strategy.tail
   while (remaining > 0 && start > 0) {
     start -= 1
-    if (effortUpdate(messages[start]!) === undefined) remaining -= 1
+    const message = messages[start]
+    if (message !== undefined && !isMarker(message)) remaining -= 1
   }
   let next = messages
-  for (let i = start; i < messages.length; i++)
-    if (effortUpdate(messages[i]!) === undefined) next = markMessageAt(next, i, hint, budget)
+  for (const [i, message] of messages.entries())
+    if (i >= start && !isMarker(message)) next = markMessageAt(next, i, hint, budget)
   return next
 }
 
-const countHints = (request: LLMRequest) =>
+const isMarker = (message: Message) => effortUpdate(message) !== undefined || toolsUpdate(message) !== undefined
+
+const countHints = (request: TextRequest) =>
   countToolHints(request.tools) +
   request.system.reduce((count, part) => count + (part.cache === undefined ? 0 : 1), 0) +
   request.messages.reduce(
@@ -187,36 +198,45 @@ const countHints = (request: LLMRequest) =>
     0,
   )
 
-export const applyCachePolicy = (request: LLMRequest): LLMRequest => {
-  const policy = selectPolicy(request)
+export const applyCachePolicy = (request: TextRequest): TextRequest => {
+  const explicit = explicitCache(request)
+  const policy = selectPolicy(explicit, request.cache)
   if (!policy.tools && !policy.system && !policy.messages) return request
 
   const hint = makeHint(requestTTL(request))
-  const budget = { remaining: Math.max(0, BREAKPOINT_CAP - countHints(request)) }
+  const cap = (explicit === true ? undefined : explicit?.maxBreakpoints) ?? 4
+  const budget = { remaining: Math.max(0, cap - countHints(request)) }
   const tools = policy.tools ? markLastTool(request.tools, hint, budget) : request.tools
   const system = policy.system ? markSystemBoundaries(request.system, hint, budget) : request.system
   const messages = policy.messages ? markMessages(request.messages, policy.messages, hint, budget) : request.messages
 
   if (tools === request.tools && system === request.system && messages === request.messages) return request
-  return LLMRequest.update(request, { tools, system, messages })
+  return { ...request, tools, system, messages }
 }
 
 /** Whether the cache policy places inline markers, which then carry the requested lifetime. */
-export const placesMarkers = (request: LLMRequest) => {
-  const policy = selectPolicy(request)
+export const placesMarkers = (request: TextRequest) => {
+  const policy = selectPolicy(explicitCache(request), request.cache)
   return Boolean(policy.tools || policy.system || policy.messages)
 }
 
-// A declared cache format overrides the route allowlist and its model-ID heuristics.
-const selectPolicy = (request: LLMRequest): CachePolicyObject => {
-  const format = request.model.compatibility?.cacheFormat
-  const route = request.model.route.id
-  const auto = isAuto(request.cache)
-  if (format === "alibaba") return auto ? QWEN : { ...resolve(request.cache), tools: false }
-  if (format === "anthropic") return resolve(request.cache)
-  if (!RESPECTS_INLINE_HINTS.has(route)) return NONE
-  if (!auto) return resolve(request.cache)
-  if (route === "openrouter" || route === "vercel-ai-gateway-messages") return gatewayPolicy(request.model.id)
-  if (route === "alibaba-chat") return request.model.id.toLowerCase().startsWith("qwen") ? QWEN : NONE
-  return AUTO
+/** Whether the model takes inline cache markers, and where. */
+export const explicitCache = (request: TextRequest): Explicit => {
+  const cache = request.model.capabilities?.cache
+  return cache === false ? undefined : cache?.explicit
+}
+
+// Models whose endpoint ignores inline markers (OpenAI's implicit prefix caching, Gemini's implicit and out-of-band
+// CachedContent) take no explicit cache, so the whole pass is skipped for them. A request policy only places markers
+// on the targets the model takes.
+const selectPolicy = (explicit: Explicit, policy: CachePolicy | undefined): CacheOptions => {
+  if (explicit === undefined) return NONE
+  const placed = resolve(AUTO, policy)
+  const targets = explicit === true ? undefined : explicit.targets
+  if (targets === undefined) return placed
+  return {
+    tools: targets.includes("tools") && placed.tools,
+    system: targets.includes("system") && placed.system,
+    messages: targets.includes("messages") ? placed.messages : undefined,
+  }
 }

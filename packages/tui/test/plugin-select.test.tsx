@@ -41,7 +41,7 @@ async function mount(root: string) {
         </ConfigProvider>
       </TestTuiContexts>
     ),
-    { width: 80, height: 24, kittyKeyboard: true },
+    { width: 80, height: 24, kittyKeyboard: true, targetFps: 60 },
   )
   app.renderer.start()
   return { app, dialog: await dialog.promise }
@@ -50,6 +50,8 @@ async function mount(root: string) {
 async function opened(app: Awaited<ReturnType<typeof mount>>["app"], title: string) {
   await app.waitForFrame((frame) => frame.includes(title))
   await app.waitFor(() => app.renderer.currentFocusedEditor instanceof InputRenderable)
+  // Focus re-renders the footer actions, so wait for a frame that presents their hits.
+  await app.renderOnce()
 }
 
 function rows(frame: string, titles: string[]) {

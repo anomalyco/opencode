@@ -1,19 +1,20 @@
 import { describe, expect } from "bun:test"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
-import { ConfigWebSearchPlugin } from "@opencode/core/config/plugin/websearch"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { WebSearch } from "@opencode/core/websearch"
+import { ConfigObservers } from "@opencode/core/config/plugin/observers"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { ConfigWebSearch } from "@opencode/schema/config/websearch"
 import { Effect } from "effect"
+import { waitUntil } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "../plugin/fixture"
 
 const it = testEffect(PluginTestLayer)
 
-describe("ConfigWebSearchPlugin.Plugin", () => {
+describe("ConfigObservers.websearch", () => {
   it.live("reloads changed default selection", () =>
     Effect.gen(function* () {
       const websearch = yield* WebSearch.Service
@@ -23,7 +24,7 @@ describe("ConfigWebSearchPlugin.Plugin", () => {
       yield* websearch.transform((editor) =>
         editor.add({ id: WebSearch.ID.make("test"), name: "Test", execute: () => Effect.succeed([]) }),
       )
-      yield* ConfigWebSearchPlugin.Plugin.effect(yield* PluginHost.make(plugins))
+      yield* ConfigObservers.websearch.effect(yield* PluginHost.make(plugins, "test"))
 
       expect((yield* websearch.default().pipe(Effect.flip))._tag).toBe("WebSearch.Disabled")
 
@@ -42,11 +43,3 @@ describe("ConfigWebSearchPlugin.Plugin", () => {
 function configured(websearch: ConfigWebSearch.Selection): Document {
   return new Document({ type: "document", info: new Info({ websearch }) })
 }
-
-const waitUntil = Effect.fnUntraced(function* (condition: Effect.Effect<boolean>) {
-  for (let attempt = 0; attempt < 200; attempt++) {
-    if (yield* condition) return
-    yield* Effect.sleep("10 millis")
-  }
-  yield* Effect.die(new Error("Timed out waiting for websearch config reload"))
-})

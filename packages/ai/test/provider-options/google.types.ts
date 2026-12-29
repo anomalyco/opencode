@@ -1,27 +1,27 @@
-import { LLM } from "../../src/effect.js"
-import { Google } from "../../src/providers.js"
+import { ai } from "../../src/effect.js"
+import { Google } from "../../src/providers/google.js"
 
-const model = Google.provider.model("gemini-2.5-pro")
+const model = Google.model("gemini-2.5-pro")
 
-LLM.request({
+ai.request({
   model,
   prompt: "Hello",
-  providerOptions: { thinkingConfig: { thinkingBudget: 1024 } },
+  native: { thinkingConfig: { thinkingBudget: 1024 } },
 })
 
-LLM.request({
+ai.request({
   model,
   prompt: "Hello",
-  providerOptions: {
+  native: {
     // @ts-expect-error Gemini safety settings require a threshold for every category.
     safetySettings: [{ category: "HARM_CATEGORY_HATE_SPEECH" }],
   },
 })
 
-LLM.request({
+ai.request({
   model,
   prompt: "Hello",
-  providerOptions: {
+  native: {
     cachedContent: "cachedContents/example",
     safetySettings: [{ category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_ONLY_HIGH" }],
     serviceTier: "future-tier",
@@ -29,15 +29,15 @@ LLM.request({
   },
 })
 
-LLM.request({
+ai.request({
   model,
   prompt: "Hello",
   // @ts-expect-error Gemini thinking budgets must be numeric.
-  providerOptions: { thinkingConfig: { thinkingBudget: "large" } },
+  native: { thinkingConfig: { thinkingBudget: "large" } },
 })
 
-LLM.request({
+ai.request({
   model,
   prompt: "Hello",
-  providerOptions: { thinkingConfig: { thinkingLevel: "maximum" } },
+  native: { thinkingConfig: { thinkingLevel: "maximum" } },
 })

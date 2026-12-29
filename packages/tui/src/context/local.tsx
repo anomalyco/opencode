@@ -1,7 +1,7 @@
 import { createStore } from "solid-js/store"
 import { dedupeWith } from "effect/Array"
 import { createSimpleContext } from "./helper"
-import { batch, createMemo, onCleanup } from "solid-js"
+import { batch, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import { useEvent } from "./event"
 import path from "path"
 import { useTuiPaths } from "./runtime"
@@ -19,9 +19,10 @@ import {
   type ModelPreferenceModel,
 } from "../model-preference"
 import { useTheme } from "./theme"
-import { useNewDesigns } from "../config"
+import { useConfig, useNewDesigns } from "../config"
 import { useToast } from "../ui/toast"
 import { useRoute } from "./route"
+import { useClient } from "./client"
 import { useData } from "./data"
 import { usePermission } from "./permission"
 import { useLocation } from "./location"
@@ -30,6 +31,8 @@ import { parse } from "../util/model"
 export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
   name: "Local",
   init: () => {
+    const client = useClient()
+    const config = useConfig().data
     const data = useData()
     const toast = useToast()
     const theme = useTheme()
@@ -40,12 +43,37 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     const event = useEvent()
     const permission = usePermission()
     const location = useLocation()
+    // A focused embedded session (such as a /btw side panel) receives model and variant changes instead of the route.
+    const [focusedSession, setFocusedSession] = createSignal<string>()
+    const routedSessionID = () => (route.data.type === "session" ? route.data.sessionID : undefined)
+    const activeSessionID = () => focusedSession() ?? routedSessionID()
+    const isSide = (sessionID: string | undefined) =>
+      sessionID !== undefined && data.session.sideParent(sessionID) !== undefined
+    createEffect(
+      on(
+        routedSessionID,
+        () => setFocusedSession(undefined),
+        { defer: true },
+      ),
+    )
 
     const models = () => data.location.model.list(location.ref)
     const providers = () => data.location.provider.list(location.ref)
 
+    // Indexed because the model picker looks up every model, and catalogs such as OpenRouter's hold thousands.
+    const modelIndex = createMemo(
+      () =>
+        new Map(
+          (models() ?? []).map((item) => [modelPreferenceKey({ providerID: item.providerID, modelID: item.id }), item]),
+        ),
+    )
+
+    function findModel(model: ModelPreferenceModel) {
+      return modelIndex().get(modelPreferenceKey(model))
+    }
+
     function isModelValid(model: ModelPreferenceModel) {
-      return !!models()?.some((item) => item.providerID === model.providerID && item.id === model.modelID)
+      return !!findModel(model)
     }
 
     function getFirstValidModel(...modelFns: (() => ModelPreferenceModel | undefined)[]) {
@@ -56,9 +84,10 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     }
 
     function createAgent() {
-      const agents = createMemo(() =>
-        (data.location.agent.list(location.ref) ?? []).filter((agent) => agent.mode !== "subagent" && !agent.hidden),
+      const primaryAgents = createMemo(() =>
+        (data.location.agent.list(location.ref) ?? []).filter((agent) => agent.mode !== "subagent"),
       )
+      const agents = createMemo(() => primaryAgents().filter((agent) => !agent.hidden))
       const visibleAgents = createMemo(() =>
         (data.location.agent.list(location.ref) ?? []).filter((agent) => !agent.hidden),
       )
@@ -86,18 +115,21 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         list() {
           return agents()
         },
-        current() {
-          const draft = route.data.type === "session" ? agentStore.draftBySession[route.data.sessionID] : undefined
-          const selected =
-            route.data.type === "session"
-              ? (draft?.agent ??
-                (draft ? undefined : args.agent) ??
-                data.session.get(route.data.sessionID)?.agent ??
-                agentStore.current)
-              : agentStore.current
-          return agents().find((agent) => agent.id === selected) ?? agents().at(0)
+        current(sessionID = activeSessionID()) {
+          const draft = sessionID ? agentStore.draftBySession[sessionID] : undefined
+          const selected = sessionID
+            ? (draft?.agent ??
+              (draft ? undefined : args.agent) ??
+              data.session.get(sessionID)?.agent ??
+              agentStore.current)
+            : agentStore.current
+          // A command can switch the session to a hidden agent, which stays out of the list but is still in use.
+          return primaryAgents().find((agent) => agent.id === selected) ?? agents().at(0)
         },
         set(id: string) {
+          const sessionID = activeSessionID()
+          // A /btw side thread keeps the agent it inherited from its main session.
+          if (isSide(sessionID)) return
           if (!agents().some((agent) => agent.id === id))
             return toast.show({
               variant: "warning",
@@ -108,9 +140,9 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             const changed = this.current()?.id !== id
             if (changed) model.remember()
             setAgentStore("current", id)
-            if (route.data.type === "session") setAgentStore("draftBySession", route.data.sessionID, { agent: id })
+            if (sessionID) setAgentStore("draftBySession", sessionID, { agent: id })
             // Retain both selections while agent and model commits arrive separately.
-            const selected = changed && route.data.type === "session" ? model.current() : undefined
+            const selected = changed && sessionID ? model.current() : undefined
             if (selected) model.set(selected)
           })
         },
@@ -219,7 +251,8 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       })
 
       const currentSelection = createMemo<ModelSelection | undefined>(() => {
-        if (route.data.type === "session") return sessionSelection(route.data.sessionID)
+        const sessionID = activeSessionID()
+        if (sessionID) return sessionSelection(sessionID)
         const model = newSessionModel()
         if (!model) return
         return preferredSelection(model)
@@ -249,7 +282,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
               ? fallback.variant
               : undefined),
         )
-        const info = models()?.find((item) => item.providerID === model.providerID && item.id === model.modelID)
+        const info = findModel(model)
         return { ...model, variant: info?.variants.some((item) => item.id === variant) ? variant : undefined }
       }
 
@@ -264,7 +297,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       }
 
       function sessionSelection(sessionID: string) {
-        const current = agent.current()
+        const current = agent.current(sessionID)
         if (!current) return
         const session = data.session.get(sessionID)
         const selected =
@@ -290,7 +323,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       }
 
       function setSessionDraft(sessionID: string, selection: ModelSelection) {
-        const current = agent.current()
+        const current = agent.current(sessionID)
         if (!current) return
         const durable = durableSelection(sessionID)
         const session = data.session.get(sessionID)
@@ -306,8 +339,8 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       }
 
       function selectModel(model: ModelPreferenceModel) {
-        if (route.data.type === "session") {
-          const sessionID = route.data.sessionID
+        const sessionID = activeSessionID()
+        if (sessionID) {
           const current = sessionSelection(sessionID)
           setSessionDraft(
             sessionID,
@@ -330,12 +363,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         if (selectionKey(durable) !== expected.selection) return
         pendingSelectionCommits.delete(sessionID)
         // Inactive agents keep their remembered choices after another agent commits.
-        if (
-          route.data.type !== "session" ||
-          route.data.sessionID !== sessionID ||
-          agent.current()?.id !== expected.agentID
-        )
-          return
+        if (agent.current(sessionID)?.id !== expected.agentID) return
         const draft = selectionState.selectionBySessionAgent[sessionID]?.[expected.agentID]
         if (draft && selectionKey(draft) === expected.selection)
           setSessionSelection(sessionID, expected.agentID, undefined)
@@ -351,14 +379,40 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         }),
       )
 
+      function parseSelection(value: ModelSelection | undefined) {
+        if (!value) {
+          return {
+            provider: "Connect a provider",
+            model: "No provider selected",
+            reasoning: false,
+          }
+        }
+        const provider = providers()?.find((item) => item.id === value.providerID)
+        const info = findModel(value)
+        return {
+          provider: provider?.name ?? value.providerID,
+          model: info?.name ?? `${value.modelID} (unavailable)`,
+          reasoning: (info?.variants?.length ?? 0) !== 0,
+        }
+      }
+      const parsedCurrent = createMemo(() => parseSelection(currentSelection()))
+
       return {
-        current: currentModel,
-        selection: currentSelection,
+        current(sessionID?: string) {
+          if (!sessionID) return currentModel()
+          const selection = sessionSelection(sessionID)
+          if (!selection) return
+          return { providerID: selection.providerID, modelID: selection.modelID }
+        },
+        selection(sessionID?: string) {
+          return sessionID ? sessionSelection(sessionID) : currentSelection()
+        },
         remember() {
+          const sessionID = activeSessionID()
           const current = agent.current()
           const selection = currentSelection()
-          if (route.data.type !== "session" || !current || !selection) return
-          setSessionSelection(route.data.sessionID, current.id, { ...selection })
+          if (!sessionID || !current || !selection) return
+          setSessionSelection(sessionID, current.id, { ...selection })
         },
         available(model = currentModel()) {
           return model ? isModelValid(model) : false
@@ -395,23 +449,9 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         favorite() {
           return preferences.favorite
         },
-        parsed: createMemo(() => {
-          const value = currentSelection()
-          if (!value) {
-            return {
-              provider: "Connect a provider",
-              model: "No provider selected",
-              reasoning: false,
-            }
-          }
-          const provider = providers()?.find((item) => item.id === value.providerID)
-          const info = models()?.find((item) => item.providerID === value.providerID && item.id === value.modelID)
-          return {
-            provider: provider?.name ?? value.providerID,
-            model: info?.name ?? `${value.modelID} (unavailable)`,
-            reasoning: (info?.variants?.length ?? 0) !== 0,
-          }
-        }),
+        parsed(sessionID?: string) {
+          return sessionID ? parseSelection(sessionSelection(sessionID)) : parsedCurrent()
+        },
         cycle(direction: 1 | -1) {
           const current = currentSelection()
           if (!current) return
@@ -449,6 +489,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           const next = favorites[index]
           if (!next) return
           if (!selectModel({ ...next })) return
+          if (isSide(activeSessionID())) return
           setPreferences("recent", recentModels(next, preferences.recent))
           void repository.addRecent(next).catch(() => undefined)
         },
@@ -456,7 +497,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           batch(() => {
             if (!isModelValid(model)) return
             if (!selectModel(model)) return
-            if (options?.recent) {
+            if (options?.recent && !isSide(activeSessionID())) {
               setPreferences("recent", recentModels(model, preferences.recent))
               void repository.addRecent(model).catch(() => undefined)
             }
@@ -473,24 +514,25 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           })
         },
         variant: {
-          selected() {
-            return currentSelection()?.variant
+          selected(sessionID?: string) {
+            return (sessionID ? sessionSelection(sessionID) : currentSelection())?.variant
           },
-          current() {
-            return this.selected()
+          current(sessionID?: string) {
+            return this.selected(sessionID)
           },
           list() {
             const m = currentSelection()
             if (!m) return []
-            const info = models()?.find((item) => item.providerID === m.providerID && item.id === m.modelID)
-            return info?.variants?.map((variant) => variant.id) ?? []
+            return findModel(m)?.variants?.map((variant) => variant.id) ?? []
           },
           set(value: string | undefined) {
             const m = currentSelection()
             if (!m) return
-            if (route.data.type === "session") {
-              setSessionDraft(route.data.sessionID, { ...m, variant: normalizeModelVariant(value) })
+            const sessionID = activeSessionID()
+            if (sessionID) {
+              setSessionDraft(sessionID, { ...m, variant: normalizeModelVariant(value) })
             }
+            if (isSide(sessionID)) return
             setPreferences("variant", modelPreferenceKey(m), value ?? "default")
             void repository.saveVariant(m, value).catch(() => undefined)
           },
@@ -546,15 +588,22 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           if (state.pending) save()
         })
 
-      const slots = createMemo(() => {
-        const existing = new Set(
-          data.session
-            .list()
-            .filter((x) => x.parentID === undefined)
-            .map((x) => x.id),
-        )
-        return sessionStore.pinned.filter((id) => existing.has(id)).slice(0, 9)
+      createEffect(() => {
+        if (config.tabs.enabled || client.connection.status() !== "connected") return
+        for (const id of sessionStore.pinned) {
+          if (data.session.get(id) || data.session.missing(id)) continue
+          void data.session.sync(id).catch(() => undefined)
+        }
       })
+
+      const slots = createMemo(() =>
+        sessionStore.pinned
+          .filter((id) => {
+            const session = data.session.get(id)
+            return session && !session.parentID && !data.session.sideParent(id) && session.time.archived === undefined
+          })
+          .slice(0, 9),
+      )
 
       function prune(sessionID: string) {
         batch(() => {
@@ -575,6 +624,10 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       return {
         get ready() {
           return sessionStore.ready
+        },
+        focused: focusedSession,
+        focus(sessionID: string | undefined) {
+          setFocusedSession(sessionID)
         },
         pinned() {
           return sessionStore.pinned

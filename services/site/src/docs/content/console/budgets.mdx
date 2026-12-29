@@ -1,0 +1,88 @@
+---
+title: "Budgets"
+description: "Cap monthly spend for a workspace, its members, and its service accounts."
+---
+
+Owners and admins set a monthly workspace budget in **Billing**. Use **Rules** to set spend limits for
+people, groups, and service accounts.
+
+## Budget levels
+
+| Scope                | What the limit covers                                |
+| -------------------- | ---------------------------------------------------- |
+| Entire workspace     | Combined spend of all members and service accounts   |
+| All members          | Each member, or one shared allowance for all members |
+| Groups               | Members of the selected groups                       |
+| Selected members     | Only the people you choose                           |
+| All service accounts | Each service account, or one shared allowance        |
+| Selected accounts    | All keys belonging to the chosen service accounts    |
+
+A request must fit under every applicable budget.
+
+## Workspace budget
+
+The workspace budget blocks requests for everyone once the workspace reaches it.
+
+1. Open **Billing** and click **Add spend limit**.
+2. Enter the monthly limit in USD and click **Save**.
+
+## Member budgets
+
+In **Rules**, click **Add rule**, choose **Spend limit**, and click **Continue**. Choose who the limit covers
+and whether each person gets a separate allowance or everyone shares one.
+
+To set a limit for one person, start from their member page.
+
+1. Open **Team › Members** and select the member.
+2. Click **Add rule**, choose **Spend limit**, and click **Continue**.
+3. Enter the amount and click **Create rule**.
+
+The member's page lists the rules that apply to them.
+
+## Service account budgets
+
+In **Rules**, click **Add rule** and choose **Spend limit**. Select all service accounts or specific ones,
+then set an individual or shared monthly allowance. The limit covers every key belonging to those accounts.
+
+## Amounts and resets
+
+- Amounts are in US dollars with up to two decimal places.
+- Budgets reset on the 1st of each month at 00:00 UTC.
+- A `$0` budget blocks all spend that counts toward budgets.
+- Adding or changing a budget includes spend already recorded that month; it does not reset the allowance.
+
+## What counts
+
+By default, a budget covers **All spend**. You can narrow it to selected models; then only those models count,
+with either one allowance for the set or a separate allowance for each model.
+
+| Spend                                                               | Counts toward budgets        |
+| ------------------------------------------------------------------- | ---------------------------- |
+| Paid Console models                                                 | Yes                          |
+| Models on [your own providers](/console/providers) with a price set | Yes, at the configured price |
+| [Web search](/console/websearch)                                    | Yes, for all-spend budgets   |
+| Free models                                                         | No                           |
+| [Go](/console/go) usage within the plan                             | No                           |
+| Go extra usage paid from credits                                    | Yes                          |
+
+## When a budget is reached
+
+New requests fail with HTTP `429` until the budget resets or an owner or admin raises it. The response identifies
+a policy budget failure but does not name the budget. Open the request in **Logs › Requests** to see the policy
+that blocked it.
+
+```text
+Upstream request failed: Policy budget exceeded
+```
+
+Budgets are checked when a request starts. Requests already in progress finish, so spend can end slightly above the
+limit.
+
+## Track spend
+
+Open **Usage › My usage** to check your spending and limits. If the sidebar shows **Usage** without a submenu,
+open it directly.
+
+Owners and admins can select a member in **Team › Members** or a service account in **API › Service accounts**
+and click **Export usage** to download a CSV. For daily totals across the workspace, use the
+[Usage export API](/console/api/usage-export).

@@ -1,6 +1,5 @@
 import { describe, expect } from "bun:test"
 import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
-import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionRunCoordinator } from "@opencode/core/session/run-coordinator"
 import { testEffect } from "./lib/effect"
 
@@ -260,23 +259,51 @@ describe("SessionRunCoordinator", () => {
     }),
   )
 
-  it.effect("a settlement-window wake starts a fresh execution with its own scope", () =>
+  it.effect("a settlement-window wake starts a fresh execution", () =>
     Effect.gen(function* () {
       const settling = yield* Deferred.make<void>()
       const release = yield* Deferred.make<void>()
-      const scopes: SessionInbox.Promotable[] = []
+      const forces: boolean[] = []
       const coordinator = yield* SessionRunCoordinator.make({
-        drain: (_key, _force, scope) => Effect.sync(() => scopes.push(scope)),
+        drain: (_key, force) => Effect.sync(() => void forces.push(force)),
         settled: () => Deferred.succeed(settling, undefined).pipe(Effect.andThen(Deferred.await(release))),
       })
 
-      yield* coordinator.wake("session", "steer")
+      yield* coordinator.wake("session")
       yield* Deferred.await(settling)
-      yield* coordinator.wake("session", "input")
+      yield* coordinator.wake("session")
       yield* Deferred.succeed(release, undefined)
       yield* coordinator.awaitIdle("session")
 
-      expect(scopes).toEqual(["steer", "input"])
+      expect(forces).toEqual([false, false])
+    }),
+  )
+
+  it.effect("a resume during terminal settlement runs fresh instead of joining the settled execution", () =>
+    Effect.gen(function* () {
+      const settling = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const forces: boolean[] = []
+      let settled = 0
+      const coordinator = yield* SessionRunCoordinator.make<string, never>({
+        drain: (_key, force) => Effect.sync(() => forces.push(force)),
+        settled: () =>
+          Effect.suspend(() =>
+            ++settled === 1
+              ? Deferred.succeed(settling, undefined).pipe(Effect.andThen(Deferred.await(release)))
+              : Effect.void,
+          ),
+      })
+
+      yield* coordinator.wake("session")
+      yield* Deferred.await(settling)
+      const resumed = yield* coordinator.run("session").pipe(Effect.forkChild)
+      yield* Effect.yieldNow
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(resumed)
+
+      expect(forces).toEqual([false, true])
+      expect(settled).toBe(2)
     }),
   )
 
@@ -311,6 +338,31 @@ describe("SessionRunCoordinator", () => {
       expect(Array.from(yield* coordinator.active)).toEqual([])
       expect(runs).toBe(1)
       expect(reasons).toEqual(["user"])
+    }),
+  )
+
+  it.effect("tells why an execution is being stopped while it cleans up", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>()
+      const seen: Array<string | undefined> = []
+      const coordinator: SessionRunCoordinator.Coordinator<string, never, "user"> = yield* SessionRunCoordinator.make<
+        string,
+        never,
+        "user"
+      >({
+        drain: (key) =>
+          Effect.sync(() => void seen.push(coordinator.interruption(key))).pipe(
+            Effect.andThen(Deferred.succeed(started, undefined)),
+            Effect.andThen(Effect.never),
+            Effect.ensuring(Effect.sync(() => void seen.push(coordinator.interruption(key)))),
+          ),
+      })
+      const run = yield* coordinator.run("session").pipe(Effect.forkChild)
+      yield* Deferred.await(started)
+      expect(yield* coordinator.interrupt("session", "user")).toBeTrue()
+      yield* Fiber.await(run)
+      expect(seen).toEqual([undefined, "user"])
+      expect(coordinator.interruption("session")).toBeUndefined()
     }),
   )
 
@@ -353,68 +405,43 @@ describe("SessionRunCoordinator", () => {
     }),
   )
 
-  it.effect("coalesces drain scopes with input taking precedence", () =>
+  it.effect("coalesces wakes during a drain into one follow-up", () =>
     Effect.gen(function* () {
       const firstStarted = yield* Deferred.make<void>()
       const release = yield* Deferred.make<void>()
-      const scopes: SessionInbox.Promotable[] = []
+      const drains: boolean[] = []
       const coordinator = yield* SessionRunCoordinator.make({
-        drain: (_key, _force, scope) =>
+        drain: (_key, force) =>
           Effect.gen(function* () {
-            scopes.push(scope)
-            if (scopes.length !== 1) return
+            drains.push(force)
+            if (drains.length !== 1) return
             yield* Deferred.succeed(firstStarted, undefined)
             yield* Deferred.await(release)
           }),
       })
 
-      yield* coordinator.wake("session", "steer")
+      yield* coordinator.wake("session")
       yield* Deferred.await(firstStarted)
-      yield* coordinator.wake("session", "steer")
-      yield* coordinator.wake("session", "input")
+      yield* coordinator.wake("session")
+      yield* coordinator.wake("session")
       yield* Deferred.succeed(release, undefined)
       yield* coordinator.awaitIdle("session")
 
-      expect(scopes).toEqual(["steer", "input"])
+      expect(drains).toEqual([false, false])
     }),
   )
 
-  it.effect("does not carry a completed input scope into a steer drain", () =>
-    Effect.gen(function* () {
-      const firstStarted = yield* Deferred.make<void>()
-      const release = yield* Deferred.make<void>()
-      const scopes: SessionInbox.Promotable[] = []
-      const coordinator = yield* SessionRunCoordinator.make({
-        drain: (_key, _force, scope) =>
-          Effect.gen(function* () {
-            scopes.push(scope)
-            if (scopes.length !== 1) return
-            yield* Deferred.succeed(firstStarted, undefined)
-            yield* Deferred.await(release)
-          }),
-      })
-
-      yield* coordinator.wake("session", "input")
-      yield* Deferred.await(firstStarted)
-      yield* coordinator.wake("session", "steer")
-      yield* Deferred.succeed(release, undefined)
-      yield* coordinator.awaitIdle("session")
-
-      expect(scopes).toEqual(["input", "steer"])
-    }),
-  )
-
-  it.effect("a cleanup-era wake starts a successor with its own scope", () =>
+  it.effect("a cleanup-era wake starts a successor", () =>
     Effect.gen(function* () {
       const firstStarted = yield* Deferred.make<void>()
       const cleanupStarted = yield* Deferred.make<void>()
       const cleanupGate = yield* Deferred.make<void>()
-      const scopes: SessionInbox.Promotable[] = []
+      let drains = 0
       const coordinator = yield* SessionRunCoordinator.make({
-        drain: (_key, _force, scope) =>
+        drain: () =>
           Effect.gen(function* () {
-            scopes.push(scope)
-            if (scopes.length !== 1) return
+            drains++
+            if (drains !== 1) return
             yield* Deferred.succeed(firstStarted, undefined)
             yield* Effect.never.pipe(
               Effect.onInterrupt(() =>
@@ -424,18 +451,18 @@ describe("SessionRunCoordinator", () => {
           }),
       })
 
-      yield* coordinator.wake("session", "input")
+      yield* coordinator.wake("session")
       yield* Deferred.await(firstStarted)
       const interrupt = yield* coordinator.interrupt("session").pipe(Effect.forkChild)
       yield* Deferred.await(cleanupStarted)
       // A new admission during cancellation restarts normally: interruption only
       // claims the wakes recorded before it.
-      yield* coordinator.wake("session", "input")
+      yield* coordinator.wake("session")
       yield* Deferred.succeed(cleanupGate, undefined)
       yield* Fiber.join(interrupt)
       yield* coordinator.awaitIdle("session")
 
-      expect(scopes).toEqual(["input", "input"])
+      expect(drains).toBe(2)
     }),
   )
 

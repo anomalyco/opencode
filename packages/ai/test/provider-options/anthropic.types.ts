@@ -1,30 +1,30 @@
-import { LLM } from "../../src/effect.js"
-import { Anthropic } from "../../src/providers.js"
+import { ai } from "../../src/effect.js"
+import { Anthropic } from "../../src/providers/anthropic.js"
 
-const model = Anthropic.provider.model("claude-sonnet-4-5")
+const model = Anthropic.anthropic().model("claude-sonnet-4-5")
 
-LLM.request({ model, prompt: "Hello", providerOptions: { thinking: { type: "adaptive" } } })
-LLM.request({
+ai.request({ model, prompt: "Hello", native: { thinking: { type: "adaptive" } } })
+ai.request({
   model,
   prompt: "Hello",
-  providerOptions: {
+  native: {
     serviceTier: "future-tier",
     thinking: { type: "adaptive", display: "future-display" },
     cacheControl: { type: "ephemeral", ttl: "30m" },
   },
 })
-LLM.request({
+ai.request({
   model,
   prompt: "Hello",
-  providerOptions: {
+  native: {
     // @ts-expect-error Cache TTLs are durations such as "5m" or "1h".
     cacheControl: { type: "ephemeral", ttl: "future-ttl" },
   },
 })
 
-LLM.request({
+ai.request({
   model,
   prompt: "Hello",
   // @ts-expect-error Anthropic thinking modes are a fixed union.
-  providerOptions: { thinking: { type: "automatic" } },
+  native: { thinking: { type: "automatic" } },
 })

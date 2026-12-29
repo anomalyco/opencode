@@ -1,141 +1,132 @@
 export * as CodeModeInstructions from "./instructions.js"
 
-import { searchSignature, toolExpression } from "@opencode/codemode"
+import { toolExpression } from "@opencode/codemode"
 import { Effect, Schema } from "effect"
 import { Instructions } from "../instructions/index.js"
 import { CodeModeCatalog } from "./catalog.js"
 
-// prettier-ignore
-const prompt = (hasMoreTools: boolean) => `# Code Mode
+const empty =
+  "No Code Mode tools are currently available. Later Code Mode catalog updates may add or remove tools. Do not call `execute` unless there is at least one available Code Mode tool."
 
-Use the \`execute\` tool to call the tools listed below. They cannot be called directly${hasMoreTools ? ", and neither can \`search\`. Both" : ". They"} only work inside code you pass to \`execute\`.
-
-${hasMoreTools ? `The catalog is partial. Inside \`execute\`, use \`search(...)\` to find a tool, then call it by the \`path\` in the result. \`search\` is synchronous. Call it without \`await\`; it does not return a Promise. Do not guess tool names.
-
-- ${searchSignature}` : "The catalog is complete. Do not guess tool names."}
-
-## Available tools`
-
-export function render(catalog: CodeModeCatalog.Summary) {
-  if (catalog.total === 0)
-    return "No Code Mode tools are currently available. Later Code Mode catalog updates may add or remove tools. Do not call `execute` unless there is at least one available Code Mode tool."
-
-  const tools = catalog.namespaces.flatMap((namespace) => {
-    return [CodeModeCatalog.namespaceLine(namespace), ...namespace.entries.map((entry) => entry.line)]
-  })
-
-  return `${prompt(catalog.shown < catalog.total)}
-
-${tools.join("\n")}`
+export function render(catalog: CodeModeCatalog.Catalog) {
+  if (catalog.blocks.length === 0) return empty
+  const text = (blocks: ReadonlyArray<CodeModeCatalog.Block>) => blocks.map((block) => block.text).join("\n")
+  return [
+    catalog.header,
+    ...section("## Runtime API\n", text(catalog.blocks.filter(standalone))),
+    ...section(
+      "## Namespaces\n\nA namespace is not a tool. Call `search({ namespace })` to find its tools.",
+      text(catalog.blocks.filter((block) => !standalone(block))),
+    ),
+  ].join("\n\n")
 }
 
-export function update(previous: CodeModeCatalog.Summary, current: CodeModeCatalog.Summary) {
-  const replacement = `The Code Mode tool catalog has changed. This catalog supersedes the previous Code Mode tool catalog.
+const standalone = (block: CodeModeCatalog.Block) =>
+  block._tag === "other" ||
+  block._tag === "unlisted" ||
+  block._tag === "more" ||
+  (block._tag === "tool" && block.path.length === 1)
 
-${render(current)}`
-  if (current.total === 0) return replacement
-  const previousComplete = previous.shown === previous.total
-  const currentComplete = current.shown === current.total
-  if (previousComplete !== currentComplete) return replacement
-
-  const descriptions = Instructions.diffByKey(
-    previous.namespaces.filter((namespace) => namespace.description !== undefined),
-    current.namespaces.filter((namespace) => namespace.description !== undefined),
-    (namespace) => namespace.name,
-    (before, after) => before.description !== after.description,
-  )
-  if (descriptions.added.length > 0 || descriptions.removed.length > 0 || descriptions.changed.length > 0)
+// Changed and new blocks are sent as they are and removed ones by name, so the model ends up with exactly the blocks
+// a fresh catalog shows. A changed header or an empty side restates the whole catalog instead.
+export function update(previous: CodeModeCatalog.Catalog, current: CodeModeCatalog.Catalog) {
+  if (previous.blocks.length === 0 && current.blocks.length === 0) return undefined
+  const replacement = `Code Mode catalog updated. This catalog replaces the previous one:\n\n${render(current)}`
+  if (previous.blocks.length === 0 || current.blocks.length === 0 || previous.header !== current.header)
     return replacement
-
-  const diff = Instructions.diffByKey(
-    previous.namespaces.flatMap((namespace) => namespace.entries),
-    current.namespaces.flatMap((namespace) => namespace.entries),
-    (entry) => entry.path,
-    (before, after) => before.line !== after.line,
+  const before = new Map(previous.blocks.map((block) => [CodeModeCatalog.key(block), block.text]))
+  const after = new Set(current.blocks.map(CodeModeCatalog.key))
+  const upserted = current.blocks.filter((block) => before.get(CodeModeCatalog.key(block)) !== block.text)
+  const removed = previous.blocks.filter((block) => !after.has(CodeModeCatalog.key(block)))
+  // A namespace is gone, taking the blocks under it along, only when its top-level namespace is. A nested one whose line
+  // went under a listed top-level namespace may have been removed or may only have lost its description: the blocks
+  // can't tell, so the model is told to search instead of not to call.
+  const listedTop = new Set(
+    current.blocks.flatMap((block) => (block._tag === "namespace" && block.path.length === 1 ? block.path : [])),
   )
-  const entriesChanged = diff.added.length > 0 || diff.removed.length > 0 || diff.changed.length > 0
-
-  if (!currentComplete) {
-    if (entriesChanged) return replacement
-    const namespaces = Instructions.diffByKey(
-      previous.namespaces,
-      current.namespaces,
-      (namespace) => namespace.name,
-      (before, after) => before.count !== after.count,
+  const dropped = removed.flatMap((block) => (block._tag === "namespace" ? [block.path] : []))
+  const gone = dropped.filter((path) => !listedTop.has(path[0]!)).map((path) => path.join("."))
+  const unlistedEntries = dropped.filter((path) => listedTop.has(path[0]!)).map((path) => path.join("."))
+  // Named once: a gone namespace's nested ones go with it.
+  const outer = gone.filter((name) => !gone.some((parent) => name.startsWith(`${parent}.`)))
+  const kept = removed.filter(
+    (block) =>
+      block._tag === "other" ||
+      block._tag === "more" ||
+      !gone.some((name) => block.path.join(".").startsWith(`${name}.`)),
+  )
+  // Sent on their own, outside the namespace they sit under.
+  const listed = (tag: "tool" | "namespace") =>
+    upserted.flatMap((block) =>
+      block._tag === tag ? [block.path.length === 1 ? block.text : block.text.replace(/^ {2}/gm, "")] : [],
     )
-    const changed = namespaces.added.length > 0 || namespaces.removed.length > 0 || namespaces.changed.length > 0
-    if (!changed) return replacement
-
-    const parts = ["The Code Mode tool catalog has changed."]
-    if (namespaces.added.length > 0) {
-      parts.push(
-        `New tool namespaces are available: ${namespaces.added
-          .map((namespace) => `\`${namespace.name}\` (${namespace.count} tools)`)
-          .join(", ")}.`,
-      )
-    }
-    if (namespaces.changed.length > 0) {
-      parts.push(
-        `The following namespace inventories changed; search them again before relying on previous results: ${namespaces.changed
-          .map((change) => `\`${change.current.name}\` now has ${change.current.count} tools`)
-          .join(", ")}.`,
-      )
-    }
-    if (namespaces.removed.length > 0) {
-      parts.push(
-        `The following tool namespaces are no longer available and must not be used: ${namespaces.removed
-          .map((namespace) => `\`${namespace.name}\``)
-          .join(", ")}.`,
-      )
-    }
-    const delta = parts.join("\n\n")
-    if (delta.length < replacement.length) return delta
-    return replacement
-  }
-
-  if (!entriesChanged) return replacement
-  const parts = ["The Code Mode tool catalog has changed."]
-  if (diff.added.length > 0) {
-    parts.push(
-      [
-        "New tools are available in addition to those previously listed:",
-        ...diff.added.map((entry) => entry.line),
-      ].join("\n"),
-    )
-  }
-  if (diff.changed.length > 0) {
-    parts.push(
-      [
-        "Changed tool listings supersede the previously listed ones:",
-        ...diff.changed.map((change) => change.current.line),
-      ].join("\n"),
-    )
-  }
-  if (diff.removed.length > 0) {
-    parts.push(
-      `The following tools are no longer available and must not be called: ${diff.removed
-        .map((entry) => toolExpression(entry.path))
-        .join(", ")}.`,
-    )
-  }
-  const delta = parts.join("\n\n")
-  if (delta.length < replacement.length) return delta
-  return replacement
+  const names = (tag: "tool" | "unlisted", show: (path: string) => string) =>
+    kept.flatMap((block) => (block._tag === tag ? [show(block.path.join("."))] : [])).join(", ")
+  const heading = current.blocks.find((block) => block._tag === "other")
+  // Other tools are restated under their heading; with the heading gone, every line under it went too.
+  const others = upserted.filter(
+    (block) => block._tag === "unlisted" || block._tag === "other" || block._tag === "more",
+  )
+  const unlisted = heading === undefined ? "" : names("unlisted", toolExpression)
+  const parts = [
+    "Code Mode catalog updated.",
+    ...section("Added or updated tools (replaces any earlier signature):", listed("tool").join("\n")),
+    ...section("Added or updated namespaces (replaces any earlier entry):", listed("namespace").join("\n")),
+    ...(heading === undefined || others.length === 0
+      ? []
+      : [
+          [
+            heading.text,
+            ...others.flatMap((block) => (block._tag === "unlisted" ? [block.text] : [])),
+            ...others.flatMap((block) => (block._tag === "more" ? [block.text] : [])),
+          ].join("\n"),
+        ]),
+    ...(heading !== undefined && kept.some((block) => block._tag === "more")
+      ? ["Every other tool is listed now."]
+      : []),
+    ...(heading === undefined && kept.some((block) => block._tag === "other")
+      ? ["No other tools are listed now."]
+      : []),
+    ...section("No longer listed (search before calling; the tool may be gone):", unlisted, " ", "."),
+    ...section(
+      "Signatures removed (search before calling; the tool may be gone):",
+      names("tool", toolExpression),
+      " ",
+      ".",
+    ),
+    ...section(
+      "Namespaces no longer available (do not call):",
+      outer.map((name) => `\`${name}\``).join(", "),
+      " ",
+      ".",
+    ),
+    ...section(
+      "Namespace entries removed (search before calling):",
+      unlistedEntries.map((name) => `\`${name}\``).join(", "),
+      " ",
+      ".",
+    ),
+  ]
+  if (parts.length === 1) return undefined
+  const text = parts.join("\n\n")
+  return text.length < replacement.length ? text : replacement
 }
+
+const section = (title: string, body: string, separator = "\n", end = "") =>
+  body === "" ? [] : [`${title}${separator}${body}${end}`]
 
 const key = Instructions.Key.make("core/codemode")
-const codec = Schema.toCodecJson(CodeModeCatalog.Summary)
+const codec = Schema.toCodecJson(CodeModeCatalog.Catalog)
 
-export const make = (inventory?: CodeModeCatalog.Inventory): Instructions.List => {
-  const catalog = inventory === undefined ? Instructions.removed : CodeModeCatalog.summarize(inventory)
-  return Instructions.make({
+export const make = (inventory?: CodeModeCatalog.Inventory): Instructions.List =>
+  Instructions.make({
     key,
     codec,
-    read: Effect.succeed(catalog),
+    read: Effect.succeed(inventory === undefined ? Instructions.removed : CodeModeCatalog.build(inventory)),
     render: {
       initial: render,
       changed: update,
-      removed: () => "Code Mode tools are no longer available. Do not use any previously listed Code Mode tools.",
+      removed: () =>
+        "The `execute` tool is no longer available. Permitted tools are now available as direct tool calls.",
     },
   })
-}

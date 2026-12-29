@@ -2,18 +2,21 @@ import type { PromptInput } from "@opencode/schema"
 
 type PromptFile = PromptInput.FileAttachment
 type PromptFileIdentity = Pick<PromptFile, "uri" | "name" | "description">
-type ProjectedFile = Readonly<{
-  data: string
-  mime: string
-  source: { type: string }
-  name?: string
-  description?: string
-  mention?: { text: string }
-}>
+type ProjectedFile = Readonly<
+  {
+    mime: string
+    source: { type: string }
+    name?: string
+    description?: string
+    mention?: { text: string }
+  } & ({ data: string } | { uri: string })
+>
 
 function attachmentKind(uri: string) {
   if (uri.startsWith("data:image/")) return "Image"
   if (uri.startsWith("data:application/pdf;")) return "PDF"
+  // A pasted local video stays a file until the prompt is sent.
+  if (uri.startsWith("data:video/") || /^file:.*\.(mp4|mov|m4v)$/i.test(uri)) return "Video"
   return undefined
 }
 
@@ -37,7 +40,7 @@ function deduplicateByIdentity<T>(
   })
 }
 
-export function deduplicatePromptImages(files: readonly PromptFile[] | undefined) {
+export function deduplicatePromptImages<T extends PromptFile>(files: readonly T[] | undefined) {
   if (!files || files.length < 2) return files
   return deduplicateByIdentity(files, (file) =>
     file.uri.startsWith("data:image/") && file.mention?.text
@@ -67,7 +70,7 @@ export function deduplicateVisibleImages<T extends ProjectedFile>(files: readonl
     file.mime.startsWith("image/") && file.source.type === "inline" && file.mention?.text
       ? {
           metadata: JSON.stringify([file.mime, file.name ?? null, file.description ?? null, file.mention.text]),
-          payload: file.data,
+          payload: "uri" in file ? file.uri : file.data,
         }
       : undefined,
   )

@@ -3,7 +3,7 @@ export * as SessionTransfer from "./transfer.js"
 import { SessionTransfer } from "@opencode/schema/session-transfer"
 import { Tool } from "@opencode/schema/tool"
 import { Skill } from "@opencode/schema/skill"
-import { eq } from "drizzle-orm"
+import { eq, inArray } from "drizzle-orm"
 import { Clock, Context, DateTime, Effect, Layer, Schema } from "effect"
 import { map } from "effect/Array"
 import path from "path"
@@ -11,12 +11,15 @@ import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { App } from "../app.js"
 import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
+import { DatabaseBatch } from "../database/batch.js"
+import { Instance } from "../instance/service.js"
 import { Location } from "../location.js"
 import { Project } from "../project.js"
 import { upsertProject } from "../project/sql.js"
 import { AbsolutePath, RelativePath } from "../schema.js"
 import { Session } from "../session.js"
 import { Slug } from "../util/slug.js"
+import { SessionBlob } from "./blob.js"
 import { SessionEvent } from "./event.js"
 import { SessionMessage } from "./message.js"
 import { SessionProjector } from "./projector.js"
@@ -30,6 +33,12 @@ export class ImportConflictError extends Schema.TaggedError<ImportConflictError>
   { sessionID: Session.ID },
 ) {}
 
+/** Some imported message IDs are already taken or repeat in the payload; the destination session row was never created. */
+export class MessageConflictError extends Schema.TaggedError<MessageConflictError>()(
+  "SessionTransfer.MessageConflictError",
+  { sessionID: Session.ID },
+) {}
+
 export interface Interface {
   readonly export: (input: {
     sessionID: Session.ID
@@ -38,7 +47,7 @@ export interface Interface {
   readonly import: (input: {
     data: Data
     location: Location.Ref
-  }) => Effect.Effect<Session.Info, ImportConflictError | Session.NotFoundError>
+  }) => Effect.Effect<Session.Info, ImportConflictError | MessageConflictError | Session.NotFoundError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionTransfer") {}
@@ -46,9 +55,10 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Se
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const app = yield* App.Metadata
+    const app = yield* App.Service
     const bus = yield* Bus.Service
     const { db } = yield* Database.Service
+    const instances = yield* Instance.Service
     const projects = yield* Project.Service
     const sessions = yield* Session.Service
     const encodeMessage = Schema.encodeSync(SessionMessage.Info)
@@ -70,11 +80,30 @@ const layer = Layer.effect(
           .get()
           .pipe(Effect.orDie)
         if (recorded) return yield* new ImportConflictError({ sessionID })
+        const settled = input.data.messages.filter(isSettled)
+        const messageIDs = settled.map((message) => message.id)
+        if (new Set(messageIDs).size !== messageIDs.length)
+          return yield* new MessageConflictError({ sessionID })
+        for (const batch of batches(messageIDs)) {
+          const taken = yield* db
+            .select({ id: SessionMessageTable.id })
+            .from(SessionMessageTable)
+            .where(inArray(SessionMessageTable.id, batch))
+            .get()
+            .pipe(Effect.orDie)
+          if (taken) return yield* new MessageConflictError({ sessionID })
+        }
         if (input.data.info.parentID) yield* sessions.get(input.data.info.parentID)
-        const project = yield* projects.resolve(input.location.directory)
-        yield* upsertProject(db, project).pipe(Effect.orDie)
+        const project = yield* projects.resolve(input.location.directory, {
+          local: input.location.workspaceID === undefined,
+          workspaceID: input.location.workspaceID,
+        })
+        yield* upsertProject(db, project, input.location.workspaceID === undefined).pipe(Effect.orDie)
         const importedAt = yield* Clock.currentTimeMillis
-        const messages = input.data.messages.filter(isSettled).map((message, index) => {
+        const subpath = RelativePath.make(
+          path.relative(project.directory, input.location.directory).replaceAll("\\", "/"),
+        )
+        const messages = settled.map((message, index) => {
           const encoded = encodeMessage(message)
           const { id: _, type, ...data } = encoded
           return {
@@ -86,6 +115,19 @@ const layer = Layer.effect(
             data,
           }
         })
+        // Only inline media the import carries becomes blobs, and only its blobs get refs: refs it carried in
+        // could otherwise keep or expose blobs it never held. The destination's config is loaded only when needed.
+        const split = messages.map((message) => SessionBlob.split(message.data))
+        const media =
+          split.some((row) => row.moved) &&
+          (yield* SessionBlob.enabledFor(instances, {
+            ...input.data.info,
+            projectID: project.id,
+            location: input.location,
+            subpath,
+          }))
+        // Staged before the transaction, so its write lock isn't held while every file is written.
+        if (media) yield* Effect.forEach(split, (row) => SessionBlob.save(row.blobs), { discard: true })
         yield* bus
           .publish(
             SessionEvent.Created,
@@ -96,9 +138,7 @@ const layer = Layer.effect(
               version: app.version,
               projectID: project.id,
               location: input.location,
-              subpath: RelativePath.make(
-                path.relative(project.directory, input.location.directory).replaceAll("\\", "/"),
-              ),
+              subpath,
               title: input.data.info.title,
               agent: input.data.info.agent,
               model: input.data.info.model,
@@ -110,12 +150,31 @@ const layer = Layer.effect(
               commit: (seq) =>
                 Effect.gen(function* () {
                   if (messages.length > 0) {
-                    yield* db.insert(SessionMessageTable).values(messages).run().pipe(Effect.orDie)
+                    if (media) yield* Effect.forEach(split, (row) => SessionBlob.save(row.blobs), { discard: true })
+                    const stored = media
+                      ? messages.map((message, i) => ({ ...message, data: split[i]!.data }))
+                      : messages
+                    for (const batch of DatabaseBatch.insertBatches(SessionMessageTable, stored))
+                      yield* db.insert(SessionMessageTable).values(batch).run().pipe(Effect.orDie)
+                    if (media)
+                      yield* Effect.forEach(
+                        stored,
+                        (message, i) =>
+                          SessionBlob.recordRefs(
+                            db,
+                            { sessionID, messageID: message.id, seq: message.seq },
+                            message.data,
+                            new Set(split[i]!.blobs.map((blob) => blob.hash)),
+                          ),
+                        { discard: true },
+                      )
                     yield* Bus.reserveSequence(db, sessionID, seq + messages.length)
                   }
                   yield* db
                     .update(SessionTable)
                     .set({
+                      fork_session_id: input.data.info.fork?.sessionID ?? null,
+                      fork_boundary: input.data.info.fork?.boundary ?? null,
                       cost: input.data.info.cost,
                       tokens_input: input.data.info.tokens.input,
                       tokens_output: input.data.info.tokens.output,
@@ -124,6 +183,13 @@ const layer = Layer.effect(
                       tokens_cache_write: input.data.info.tokens.cache.write,
                       time_created: DateTime.toEpochMillis(input.data.info.time.created),
                       time_updated: importedAt,
+                      time_busy:
+                        input.data.info.time.idle && input.data.info.time.busy
+                          ? Math.min(
+                              DateTime.toEpochMillis(input.data.info.time.idle),
+                              DateTime.toEpochMillis(input.data.info.time.busy),
+                            )
+                          : null,
                       time_idle: input.data.info.time.idle ? DateTime.toEpochMillis(input.data.info.time.idle) : null,
                       time_viewed:
                         input.data.info.time.idle && input.data.info.time.viewed
@@ -159,13 +225,17 @@ const layer = Layer.effect(
 export const node = makeGlobalNode({
   service: Service,
   layer,
-  deps: [App.node, Bus.node, Database.node, Project.node, Session.node],
+  deps: [App.node, Bus.node, Database.node, Instance.node, Project.node, Session.node],
 })
 
 function isSettled(message: SessionMessage.Info) {
   if (message.type === "assistant") return message.time.completed !== undefined
   if (message.type === "shell" || message.type === "compaction") return message.status !== "running"
   return true
+}
+
+function batches<T>(items: T[]) {
+  return Array.from({ length: Math.ceil(items.length / 500) }, (_, index) => items.slice(index * 500, (index + 1) * 500))
 }
 
 function redact(kind: string, id: string, value: string) {

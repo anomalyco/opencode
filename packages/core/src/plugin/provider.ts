@@ -1,52 +1,60 @@
 import { AmazonBedrockPlugin } from "./provider/amazon-bedrock.js"
+import {
+  CerebrasPlugin,
+  KiloPlugin,
+  LLMGatewayPlugin,
+  NvidiaPlugin,
+  ZenmuxPlugin,
+} from "./provider/attribution.js"
 import { AzurePlugin } from "./provider/azure.js"
-import { CerebrasPlugin } from "./provider/cerebras.js"
+import { BifrostPlugin } from "./provider/bifrost.js"
 import { ChatGPTPlugin } from "./provider/chatgpt.js"
+import { ClaudeAgentPlugin } from "./provider/claude-agent/index.js"
+import { ClaudeContextCapsPlugin } from "./provider/claude-context-caps.js"
 import { CloudflareAIGatewayPlugin } from "./provider/cloudflare-ai-gateway.js"
 import { CloudflareWorkersAIPlugin } from "./provider/cloudflare-workers-ai.js"
-import { CoherePlugin } from "./provider/cohere.js"
 import { DatabricksPlugin } from "./provider/databricks.js"
 import { DigitalOceanPlugin } from "./provider/digitalocean.js"
-import { DynamicProviderPlugin } from "./provider/dynamic.js"
 import { GithubCopilotPlugin } from "./provider/github-copilot.js"
 import { GitLabPlugin } from "./provider/gitlab.js"
+import { GoogleAIPlanPlugin } from "./provider/google-ai-plan.js"
 import { GoogleVertexPlugin } from "./provider/google-vertex.js"
-import { KiloPlugin } from "./provider/kilo.js"
-import { LLMGatewayPlugin } from "./provider/llmgateway.js"
+import { KongPlugin } from "./provider/kong.js"
+import { LiteLLMPlugin } from "./provider/litellm.js"
 import { LMStudioPlugin } from "./provider/lmstudio.js"
 import { ModalPlugin } from "./provider/modal.js"
 import { NeonPlugin } from "./provider/neon.js"
-import { NvidiaPlugin } from "./provider/nvidia.js"
 import { OllamaPlugin } from "./provider/ollama.js"
+import { PersistentPlugin } from "./persistent.js"
 import { OpenAIPlugin } from "./provider/openai.js"
 import { OpenAIContextCapsPlugin } from "./provider/openai-context-caps.js"
+import { OpenRouterPlugin } from "./provider/openrouter.js"
 import { SnowflakeCortexPlugin } from "./provider/snowflake-cortex.js"
 import { OpencodePlugin } from "./provider/opencode.js"
-import { OpenRouterPlugin } from "./provider/openrouter.js"
-import { PerplexityPlugin } from "./provider/perplexity.js"
 import { PoePlugin } from "./provider/poe.js"
+import { PortkeyPlugin } from "./provider/portkey.js"
 import { PromptCacheKeyPlugin } from "./provider/prompt-cache-key.js"
 import { SapAICorePlugin } from "./provider/sap-ai-core.js"
-import { VercelPlugin } from "./provider/vercel.js"
 import { VLLMPlugin } from "./provider/vllm.js"
 import { XAIPlugin } from "./provider/xai.js"
-import { ZenmuxPlugin } from "./provider/zenmux.js"
 import type { PluginInternal } from "./internal.js"
 
 export const ProviderPlugins: PluginInternal.InternalPlugin[] = [
   AmazonBedrockPlugin,
   AzurePlugin,
+  BifrostPlugin,
   CerebrasPlugin,
-  ChatGPTPlugin,
   CloudflareAIGatewayPlugin,
   CloudflareWorkersAIPlugin,
-  CoherePlugin,
   DatabricksPlugin,
   DigitalOceanPlugin,
   GithubCopilotPlugin,
   GitLabPlugin,
+  GoogleAIPlanPlugin,
   GoogleVertexPlugin,
   KiloPlugin,
+  KongPlugin,
+  LiteLLMPlugin,
   LLMGatewayPlugin,
   LMStudioPlugin,
   ModalPlugin,
@@ -56,15 +64,18 @@ export const ProviderPlugins: PluginInternal.InternalPlugin[] = [
   OpencodePlugin,
   SnowflakeCortexPlugin,
   OpenAIPlugin,
+  // After OpenAIPlugin, so Sign in with ChatGPT is listed below the Codex sign-ins.
+  ChatGPTPlugin,
+  PersistentPlugin,
   OpenAIContextCapsPlugin,
   OpenRouterPlugin,
-  PerplexityPlugin,
   PoePlugin,
+  PortkeyPlugin,
   PromptCacheKeyPlugin,
   SapAICorePlugin,
-  VercelPlugin,
   VLLMPlugin,
   XAIPlugin,
   ZenmuxPlugin,
-  DynamicProviderPlugin,
+  ClaudeContextCapsPlugin,
+  ClaudeAgentPlugin,
 ]

@@ -122,7 +122,8 @@ it.live(
       expect(full.headers.get("content-length")).toBe("10")
       expect(full.headers.get("content-type")).toBe("video/mp4")
       expect(full.headers.get("content-encoding")).toBeNull()
-      expect(full.headers.get("cache-control")).toBe("no-cache, no-transform")
+      expect(full.headers.get("cache-control")).toBe("private, no-cache, no-transform")
+      expect(full.headers.get("referrer-policy")).toBe("no-referrer")
       const etag = full.headers.get("etag")
       const lastModified = full.headers.get("last-modified")
       expect(etag).toMatch(/^W\/"[0-9a-f]+-[0-9a-f]+"$/)
@@ -158,7 +159,8 @@ it.live(
             expect(partial.headers.get("content-range")).toBe(expectedContentRange)
             expect(partial.headers.get("content-length")).toBe(String(expectedBody.length))
             expect(partial.headers.get("content-type")).toBe("video/mp4")
-            expect(partial.headers.get("cache-control")).toBe("no-cache, no-transform")
+            expect(partial.headers.get("cache-control")).toBe("private, no-cache, no-transform")
+            expect(partial.headers.get("referrer-policy")).toBe("no-referrer")
             expect(partial.headers.get("etag")).toBe(etag)
             expect(partial.headers.get("last-modified")).toBe(lastModified)
             expect(yield* Effect.promise(() => partial.text())).toBe(expectedBody)
@@ -179,6 +181,7 @@ it.live(
             const unsatisfiable = yield* request(file, { headers: { Range: range } })
             expect({ file, range, status: unsatisfiable.status }).toEqual({ file, range, status: 416 })
             expect(unsatisfiable.headers.get("content-range")).toBe(`bytes */${total}`)
+            expect(unsatisfiable.headers.get("cache-control")).toBe("private, no-store")
             expect(yield* Effect.promise(() => unsatisfiable.text())).toBe("")
           }),
       )
@@ -213,7 +216,8 @@ it.live(
             expect(notModified.status).toBe(304)
             expect(notModified.headers.get("etag")).toBe(etag)
             expect(notModified.headers.get("last-modified")).toBe(lastModified)
-            expect(notModified.headers.get("cache-control")).toBe("no-cache, no-transform")
+            expect(notModified.headers.get("cache-control")).toBe("private, no-cache, no-transform")
+            expect(notModified.headers.get("referrer-policy")).toBe("no-referrer")
             expect(yield* Effect.promise(() => notModified.text())).toBe("")
           }),
       )
@@ -293,6 +297,79 @@ it.live(
       expect(Buffer.compare(partialLargeReceived, largeBytes.subarray(sliceStart, sliceEnd + 1))).toBe(0)
     }),
   15_000,
+)
+
+it.live("serves file reads as downloads with explicit content headers", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    yield* Effect.promise(async () => {
+      await fs.writeFile(path.join(tmp.path, "page.html"), "<!doctype html><script>document.title = 'x'</script>")
+      await fs.writeFile(path.join(tmp.path, "logo.svg"), '<svg xmlns="http://www.w3.org/2000/svg"/>')
+      await fs.writeFile(path.join(tmp.path, "feed.xml"), "<feed/>")
+      await fs.writeFile(path.join(tmp.path, "app.js"), "export {}")
+      await fs.writeFile(path.join(tmp.path, "photo.png"), "png")
+      await fs.writeFile(path.join(tmp.path, "clip.mp4"), "0123456789")
+      await fs.writeFile(path.join(tmp.path, "naïve 100% (1).txt"), "text")
+    })
+    const server = yield* startServer(path.join(tmp.path, "config"))
+    const request = (file: string, init?: BunFetchRequestInit) =>
+      Effect.promise(() => {
+        const url = new URL(`/api/fs/read/${encodeURIComponent(file)}`, server.base)
+        url.searchParams.set("location[directory]", tmp.path)
+        return fetch(url, { ...init, headers: { ...server.headers, ...init?.headers } })
+      })
+    const expectDownload = (response: Response, filename: string) => {
+      expect(response.headers.get("content-disposition")).toBe(
+        `attachment; filename="${filename}"; filename*=UTF-8''${filename}`,
+      )
+      expect(response.headers.get("content-security-policy")).toBe(
+        "default-src 'none'; img-src 'self'; media-src 'self'; sandbox",
+      )
+      expect(response.headers.get("x-content-type-options")).toBe("nosniff")
+    }
+
+    yield* Effect.forEach(
+      [
+        ["page.html", "text/plain; charset=utf-8"],
+        ["logo.svg", "text/plain; charset=utf-8"],
+        ["feed.xml", "text/plain; charset=utf-8"],
+        ["app.js", "text/plain; charset=utf-8"],
+        ["photo.png", "image/png"],
+        ["clip.mp4", "video/mp4"],
+      ] as const,
+      ([file, type]) =>
+        Effect.gen(function* () {
+          const full = yield* request(file)
+          expect({ file, status: full.status, type: full.headers.get("content-type") }).toEqual({
+            file,
+            status: 200,
+            type,
+          })
+          expectDownload(full, file)
+          const head = yield* request(file, { method: "HEAD" })
+          expect(head.headers.get("content-type")).toBe(type)
+          expectDownload(head, file)
+        }),
+    )
+
+    const html = yield* request("page.html")
+    expect(yield* Effect.promise(() => html.text())).toBe("<!doctype html><script>document.title = 'x'</script>")
+
+    const partial = yield* request("clip.mp4", { headers: { Range: "bytes=2-5" } })
+    expect(partial.status).toBe(206)
+    expect(partial.headers.get("content-type")).toBe("video/mp4")
+    expectDownload(partial, "clip.mp4")
+    expect(yield* Effect.promise(() => partial.text())).toBe("2345")
+
+    const cached = yield* request("clip.mp4", { headers: { "If-None-Match": "*" } })
+    expect(cached.status).toBe(304)
+    expectDownload(cached, "clip.mp4")
+
+    const named = yield* request("naïve 100% (1).txt")
+    expect(named.headers.get("content-disposition")).toBe(
+      `attachment; filename="na_ve 100_ (1).txt"; filename*=UTF-8''na%C3%AFve%20100%25%20%281%29.txt`,
+    )
+  }),
 )
 
 it.live("opens no file for HEAD and closes it when a download is aborted", () =>

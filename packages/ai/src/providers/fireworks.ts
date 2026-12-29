@@ -1,64 +1,22 @@
-import type { ProviderPackage } from "../provider-package.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
-import { AuthOptions, type ProviderAuthOption } from "../route/auth-options.js"
-import { Route, type RouteDefaultsInput } from "../route/client.js"
-import { Endpoint } from "../route/endpoint.js"
-import { ProviderID, type ModelID } from "../schema/index.js"
-import type { OpenAIProviderOptionsInput } from "./openai-options.js"
+import { OpenAIEmbeddings } from "../protocols/openai-embeddings.js"
+import { Provider } from "../provider.js"
+import catalog from "./catalog/fireworks.json" with { type: "json" }
+import type { OpenAINativeOptionsInput } from "./openai-options.js"
 
-export const id = ProviderID.make("fireworks")
-const baseURL = "https://api.fireworks.ai/inference/v1"
-
-export type LanguageModelOptions = Omit<RouteDefaultsInput, "providerOptions"> &
-  ProviderAuthOption<"optional"> & {
-    readonly baseURL?: string
-    readonly providerOptions?: OpenAIProviderOptionsInput
-  }
-
-export type Settings = ProviderPackage.Settings &
-  OpenAIProviderOptionsInput & {
-    readonly apiKey?: string
-    readonly baseURL?: string
-  }
-
-export const route = Route.make({
-  id: "fireworks-chat",
-  provider: id,
-  providerMetadataKey: "fireworks",
-  protocol: OpenAIChat.protocol,
-  endpoint: Endpoint.path("/chat/completions", { baseURL }),
-  framing: OpenAIChat.framing,
+export const fireworks = Provider.make({
+  id: "fireworks",
+  baseURL: "https://api.fireworks.ai/inference/v1",
+  auth: Provider.apiKey("FIREWORKS_API_KEY"),
+  catalog,
+  apis: {
+    language: OpenAIChat.api.with<OpenAINativeOptionsInput>({ capabilities: { cache: { affinity: true } } }),
+    embedding: OpenAIEmbeddings.api,
+  },
 })
 
-export const routes = [route]
+export type Settings = Provider.SettingsOf<typeof fireworks>
 
-export const configure = (input: LanguageModelOptions = {}) => {
-  const { apiKey: _apiKey, auth: _auth, baseURL: endpoint, ...defaults } = input
-  const configured = route.with({
-    ...defaults,
-    endpoint: { baseURL: endpoint ?? baseURL },
-    auth: AuthOptions.bearer(input, "FIREWORKS_API_KEY"),
-  })
-  return {
-    id,
-    model: (modelID: string | ModelID) =>
-      configured.model<OpenAIProviderOptionsInput>({ id: modelID, compatibility: { supportsPromptCacheKey: true } }),
-    configure,
-  }
-}
-
-export const provider = configure()
-
-export const model: ProviderPackage.Definition<Settings, OpenAIProviderOptionsInput>["model"] = (
-  modelID,
-  { apiKey, baseURL, body, headers, ...providerOptions },
-) =>
-  configure({
-    apiKey,
-    baseURL,
-    headers,
-    http: body === undefined ? undefined : { body },
-    providerOptions,
-  }).model(modelID)
+export const model = Provider.entrypoint(fireworks)
 
 export * as Fireworks from "./fireworks.js"

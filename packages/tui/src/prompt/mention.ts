@@ -82,6 +82,60 @@ export function realignPromptInputMentions(
   }
 }
 
+/**
+ * The web composer stores mention ranges as string indexes and the TUI as cells; the two differ after a tab or a wide
+ * character. A range that does not cover its text in cells but does as string indexes is converted to cells.
+ */
+export function promptMentionsToCells<T extends PromptInput.Prompt>(prompt: T, widthMethod: WidthMethod): T {
+  const cells = (index: number) => measureEditText(prompt.text.slice(0, index), { widthMethod })
+  const convert = <M extends { mention?: PromptMention }>(item: M): M => {
+    const mention = item.mention
+    if (!mention?.text || prompt.text.slice(mention.start, mention.end) !== mention.text) return item
+    for (let at = prompt.text.indexOf(mention.text); at !== -1; at = prompt.text.indexOf(mention.text, at + 1))
+      if (cells(at) === mention.start) return item
+    return { ...item, mention: { ...mention, start: cells(mention.start), end: cells(mention.end) } }
+  }
+  return {
+    ...prompt,
+    files: prompt.files?.map(convert),
+    agents: prompt.agents?.map(convert),
+    skills: prompt.skills?.map(convert),
+  }
+}
+
+/**
+ * Finds skill mentions typed as plain `@skill-id` text instead of picked from the `@` popup. A token counts when it is
+ * whitespace-delimited, names a known skill (ignoring trailing punctuation), and does not overlap an existing mention.
+ * Ranges are in cells.
+ */
+export function typedSkillMentions(
+  prompt: PromptInput.Prompt,
+  skillIDs: readonly string[],
+  widthMethod: WidthMethod,
+): Array<{ id: string; mention: PromptMention }> {
+  const known = new Set(skillIDs)
+  const attached = new Set(prompt.skills?.map((skill) => skill.id as string))
+  const taken: TextRange[] = [
+    ...(prompt.files ?? []).map((file) => file.mention),
+    ...(prompt.agents ?? []).map((agent) => agent.mention),
+    ...(prompt.skills ?? []).map((skill) => skill.mention),
+  ].flatMap((mention) => (mention ? [{ start: mention.start, end: mention.end }] : []))
+  const result: Array<{ id: string; mention: PromptMention }> = []
+  for (const match of prompt.text.matchAll(/(?<=^|\s)@(\S+)/g)) {
+    // Prose punctuation after the name (`@triage,` or `use @triage.`) is not part of the ID unless a skill is named so.
+    const token = match[1]!
+    const id = known.has(token) ? token : token.replace(/[.,;:!?)\]}'"]+$/u, "")
+    if (!known.has(id) || attached.has(id)) continue
+    const text = "@" + id
+    const start = measureEditText(prompt.text.slice(0, match.index), { widthMethod })
+    const end = start + measureEditText(text, { widthMethod })
+    if (taken.some((range) => overlaps(range, { start, end }))) continue
+    attached.add(id)
+    result.push({ id, mention: { start, end, text } })
+  }
+  return result
+}
+
 export function expandPromptInputPastedText(
   input: PromptInput.Prompt,
   pasted: readonly { text: string; source: { start: number; end: number } }[],

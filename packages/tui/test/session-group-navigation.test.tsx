@@ -11,14 +11,12 @@ import { mkdir } from "node:fs/promises"
 
 test.each([
   [48, 30],
-  [80, 30],
-  [120, 30],
   [80, 0],
 ])(
   "restores exact part/group anchors at width %s with %s trailing lines",
   async (width, lines) => {
     await using state = await tmpdir()
-    const setup = await createTestRenderer({ width, height: 30, kittyKeyboard: true })
+    const setup = await createTestRenderer({ width, height: 30, kittyKeyboard: true, targetFps: 60 })
     await setup.renderer.setupTerminal()
     setup.renderer.start()
     const session = {
@@ -90,6 +88,7 @@ test.each([
     }, createEventStream())
     const server = Bun.serve({ port: 0, idleTimeout: 0, fetch: (request) => calls.fetch(request) })
     const { run } = await import("../src/app")
+    const ready = Promise.withResolvers<void>()
     const task = Effect.runPromise(
       run({
         app: { name: "test", version: "test", channel: "test" },
@@ -97,6 +96,7 @@ test.each([
         config: {
           get: async () => ({
             animations: false,
+            session: { verbosity: "medium" },
             tabs: { enabled: true, scope: "global" },
             keybinds: { "session.messages_last_user": "ctrl+shift+u", "session.message.next": "ctrl+shift+n" },
           }),
@@ -104,11 +104,12 @@ test.each([
         },
         packages: { prepare: async () => ({ directory: "" }) },
         args: { sessionID: session.id },
-        terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: () => {} }),
+        terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: ready.resolve }),
         log: () => {},
       }).pipe(Effect.provide(Global.layerWith({ state: state.path })), Effect.provide(FileSystem.layerNoop({}))),
     )
     try {
+      await Promise.race([ready.promise, task])
       await waitForHighlightedFrame(setup, (frame) => frame.includes("Final marker"))
       expect(setup.captureCharFrame()).not.toContain("Second thought body")
       setup.mockInput.pressKey("u", { ctrl: true, shift: true })

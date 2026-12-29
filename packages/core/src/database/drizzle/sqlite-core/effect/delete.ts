@@ -11,8 +11,6 @@ import type { SQLiteDeleteConfig } from "drizzle-orm/sqlite-core/query-builders/
 import type { SelectedFieldsFlat } from "drizzle-orm/sqlite-core/query-builders/select.types"
 import type { PreparedQueryConfig } from "drizzle-orm/sqlite-core/session"
 import { SQLiteTable } from "drizzle-orm/sqlite-core/table"
-import { extractUsedTable } from "drizzle-orm/sqlite-core/utils"
-import type { Subquery } from "drizzle-orm/subquery"
 import { type DrizzleTypeError, type ValueOrArray } from "drizzle-orm/utils"
 import type { SQLiteColumn } from "drizzle-orm/sqlite-core/columns/common"
 import { getTableColumnsRuntime, orderSelectedFields } from "../../internal/drizzle-utils.js"
@@ -153,11 +151,10 @@ export class SQLiteEffectDeleteBase<
 
   constructor(
     private table: TTable,
-    private effectSession: SQLiteEffectSession<TEffectHKT, TRunResult, any>,
+    private effectSession: SQLiteEffectSession<TEffectHKT, TRunResult>,
     private effectDialect: SQLiteDialect,
-    withList?: Subquery[],
   ) {
-    this.config = { table, withList }
+    this.config = { table }
   }
 
   where(where: SQL | undefined): SQLiteEffectDeleteWithout<this, TDynamic, "where"> {
@@ -216,21 +213,16 @@ export class SQLiteEffectDeleteBase<
   }
 
   /** @internal */
-  _prepare(isOneTimeQuery = true): SQLiteEffectDeletePrepare<this, TEffectHKT> {
-    return this.effectSession[isOneTimeQuery ? "prepareOneTimeQuery" : "prepareQuery"](
+  _prepare(): SQLiteEffectDeletePrepare<this, TEffectHKT> {
+    return this.effectSession.prepareQuery(
       this.effectDialect.sqlToQuery(this.getSQL()),
       this.config.returning,
       this.config.returning ? "all" : "run",
-      undefined,
-      {
-        type: "delete",
-        tables: extractUsedTable(this.config.table),
-      },
     ) as SQLiteEffectDeletePrepare<this, TEffectHKT>
   }
 
   prepare(): SQLiteEffectDeletePrepare<this, TEffectHKT> {
-    return this._prepare(false)
+    return this._prepare()
   }
 
   run: ReturnType<this["prepare"]>["run"] = (placeholderValues) => {

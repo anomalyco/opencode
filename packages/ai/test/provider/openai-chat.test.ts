@@ -2,18 +2,16 @@ import { describe, expect } from "bun:test"
 import { Effect, Ref, Schema, Stream } from "effect"
 import { HttpClientRequest } from "effect/http"
 import {
-  Media,
-  HttpOptions,
-  LLM,
+  ai,
   AIError,
-  LLMEvent,
-  LLMRequest,
-  LLMResponse,
+  type Model,
+  StreamEvent,
+  Media,
   Message,
-  LanguageModel,
   ToolCallPart,
   ToolDefinition,
   Usage,
+  MediaPart,
 } from "../../src/effect.js"
 import * as Azure from "../../src/providers/azure.js"
 import * as OpenAI from "../../src/providers/openai.js"
@@ -21,27 +19,35 @@ import * as OpenAICompatible from "../../src/providers/openai-compatible.js"
 import * as XAI from "../../src/providers/xai.js"
 import * as OpenAIChat from "../../src/protocols/openai-chat.js"
 import { ProviderShared } from "../../src/protocols/shared.js"
-import { Auth, LLMClient } from "../../src/route.js"
+import { Auth } from "../../src/route/auth.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse, systemError, truncatedStream } from "../lib/http.js"
 import { deltaChunk, usageChunk } from "../lib/openai-chunks.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse, responseOf } from "../lib/response.js"
+import { languageModel } from "../lib/model.js"
 
 const TargetJson = Schema.fromJsonString(Schema.Unknown)
 const encodeJson = Schema.encodeSync(TargetJson)
 const decodeJson = Schema.decodeUnknownSync(TargetJson)
 
-const model = OpenAIChat.route
-  .with({ endpoint: { baseURL: "https://api.openai.test/v1/" }, auth: Auth.bearer("test") })
-  .model({ id: "gpt-4o-mini" })
+const model = languageModel({
+  id: "gpt-4o-mini",
+  provider: "openai",
+  api: OpenAIChat.api.with({
+    baseURL: "https://api.openai.test/v1/",
+    auth: Auth.bearer("test"),
+    metadataKey: "openai",
+  }),
+})
 
-const request = LLM.request({
-  id: "req_1",
+const request = ai.request({
   model,
   system: "You are concise.",
   prompt: "Say hello.",
-  generation: { maxTokens: 20, temperature: 0 },
+  maxTokens: 20,
+  temperature: 0,
 })
 
 describe("OpenAI Chat route", () => {
@@ -64,10 +70,42 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
+  it.effect("replaces characters providers reject in replayed names of undeclared tool calls", () =>
+    Effect.gen(function* () {
+      const invented = ToolCallPart.make({ id: "call_1", name: "opencode.session.search", input: {} })
+      const declared = ToolCallPart.make({ id: "call_2", name: "weather.get", input: {} })
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          tools: [
+            ToolDefinition.make({ name: "weather.get", description: "Weather", inputSchema: { type: "object" } }),
+          ],
+          messages: [
+            Message.assistant([invented, declared]),
+            Message.tool({ id: invented.id, name: invented.name, result: "unknown tool", resultType: "error" }),
+            Message.tool({ id: declared.id, name: declared.name, result: "sunny", resultType: "text" }),
+          ],
+        }),
+      )
+
+      // A declared name stays as declared, for providers that accept it.
+      expect(prepared.body.messages[0]).toMatchObject({
+        role: "assistant",
+        tool_calls: [
+          { id: "call_1", function: { name: "opencode_session_search" } },
+          { id: "call_2", function: { name: "weather.get" } },
+        ],
+      })
+    }),
+  )
+
   it.effect("omits stream usage options when compatibility disables them", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({ model: LanguageModel.update(model, { compatibility: { streamUsage: false } }), prompt: "Hello" }),
+        ai.request({
+          model: languageModel({ ...model, capabilities: { streamUsage: false } }),
+          prompt: "Hello",
+        }),
       )
 
       expect(prepared.body).not.toHaveProperty("stream_options")
@@ -76,30 +114,36 @@ describe("OpenAI Chat route", () => {
 
   it.effect("sends store only to OpenAI and Azure unless compatibility opts in", () =>
     Effect.gen(function* () {
-      const compatible = OpenAICompatible.configure({ baseURL: "https://api.compatible.test/v1", apiKey: "test" })
+      const compatible = OpenAICompatible.openaiCompatible({
+        baseURL: "https://api.compatible.test/v1",
+        apiKey: "test",
+      })
       const omitted = yield* compileRequest(
-        LLM.request({ model: compatible.model("compatible-model"), prompt: "Hello", providerOptions: { store: true } }),
+        ai.request({
+          model: compatible.model("compatible-model"),
+          prompt: "Hello",
+          native: { store: true },
+        }),
       )
       const optedIn = yield* compileRequest(
-        LLM.request({
-          model: LanguageModel.update(compatible.model("compatible-model"), {
-            compatibility: { supportsStore: true },
-          }),
+        ai.request({
+          model: languageModel({ ...compatible.model("compatible-model"), capabilities: { store: true } }),
           prompt: "Hello",
         }),
       )
       const openaiHost = yield* compileRequest(
-        LLM.request({
-          model: OpenAICompatible.configure({ baseURL: "https://api.openai.com/v1", apiKey: "test" }).model(
+        ai.request({
+          model: OpenAICompatible.openaiCompatible({ baseURL: "https://api.openai.com/v1", apiKey: "test" }).model(
             "gpt-4o-mini",
           ),
           prompt: "Hello",
         }),
       )
       const azure = yield* compileRequest(
-        LLM.request({
-          model: Azure.configure({ baseURL: "https://opencode-test.openai.azure.com/openai/", apiKey: "test" }).chat(
+        ai.request({
+          model: Azure.azure({ baseURL: "https://opencode-test.openai.azure.com/openai/", apiKey: "test" }).model(
             "gpt-4o-mini",
+            { api: "chat-completions" },
           ),
           prompt: "Hello",
         }),
@@ -115,7 +159,7 @@ describe("OpenAI Chat route", () => {
   it.effect("lowers chronological system updates to escaped user wrappers in order", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model,
           messages: [
             Message.user("Before."),
@@ -138,7 +182,7 @@ describe("OpenAI Chat route", () => {
   it.effect("omits empty and whitespace-only assistant messages", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model,
           messages: [
             Message.user("Before."),
@@ -160,7 +204,7 @@ describe("OpenAI Chat route", () => {
   it.effect("replays canonical reasoning as OpenAI-compatible reasoning_content", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model,
           messages: [
             Message.assistant([
@@ -178,7 +222,7 @@ describe("OpenAI Chat route", () => {
   it.effect("concatenates assistant text parts without adding separators", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model,
           messages: [
             Message.assistant([
@@ -196,14 +240,14 @@ describe("OpenAI Chat route", () => {
   it.effect("writes reasoning to a configured custom field on every assistant message", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
-          model: LanguageModel.update(model, { compatibility: { reasoningField: "vendor_reasoning" } }),
+        ai.request({
+          model: languageModel({ ...model, compatibility: { reasoningField: "vendor_reasoning" } }),
           messages: [
             Message.assistant([
               {
                 type: "reasoning",
                 text: "thinking",
-                providerMetadata: { openai: { reasoningField: "reasoning" } },
+                native: { openai: { reasoningField: "reasoning" } },
               },
               { type: "text", text: "Hello" },
             ]),
@@ -222,14 +266,14 @@ describe("OpenAI Chat route", () => {
   it.effect("preserves observed reasoning fields when reasoning is required", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
-          model: LanguageModel.update(model, { compatibility: { requireReasoning: true } }),
+        ai.request({
+          model: languageModel({ ...model, compatibility: { requireReasoning: true } }),
           messages: [
             Message.assistant([
               {
                 type: "reasoning",
                 text: "thinking",
-                providerMetadata: { openai: { reasoningField: "reasoning_text" } },
+                native: { openai: { reasoningField: "reasoning_text" } },
               },
               { type: "text", text: "Hello" },
             ]),
@@ -248,8 +292,9 @@ describe("OpenAI Chat route", () => {
   it.effect("omits empty configured reasoning fields when reasoning is explicitly optional", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
-          model: LanguageModel.update(model, {
+        ai.request({
+          model: languageModel({
+            ...model,
             compatibility: { reasoningField: "reasoning_text", requireReasoning: false },
           }),
           messages: [
@@ -272,8 +317,8 @@ describe("OpenAI Chat route", () => {
   it.effect("rejects reasoning fields that conflict with assistant message fields", () =>
     Effect.gen(function* () {
       const error = yield* compileRequest(
-        LLM.request({
-          model: LanguageModel.update(model, { compatibility: { reasoningField: "content" } }),
+        ai.request({
+          model: languageModel({ ...model, compatibility: { reasoningField: "content" } }),
           messages: [Message.assistant([{ type: "reasoning", text: "thinking" }])],
         }),
       ).pipe(Effect.flip)
@@ -285,10 +330,12 @@ describe("OpenAI Chat route", () => {
   it.effect("maps OpenAI provider options to Chat options", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
-          model: OpenAI.configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).chat("gpt-4o-mini"),
+        ai.request({
+          model: OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4o-mini", {
+            api: "chat-completions",
+          }),
           prompt: "think",
-          providerOptions: { reasoningEffort: "max" },
+          native: { reasoningEffort: "max" },
         }),
       )
 
@@ -300,10 +347,12 @@ describe("OpenAI Chat route", () => {
   it.effect("keeps valid Chat options when a sibling option is malformed", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
-          model: OpenAI.configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).chat("gpt-4o-mini"),
+        ai.request({
+          model: OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4o-mini", {
+            api: "chat-completions",
+          }),
           prompt: "think",
-          providerOptions: { store: true, reasoningEffort: "max", topLogprobs: 25 },
+          native: { store: true, reasoningEffort: "max", topLogprobs: 25 },
         }),
       )
 
@@ -315,11 +364,13 @@ describe("OpenAI Chat route", () => {
   it.effect("maps shared OpenAI options to Chat fields", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
-          model: OpenAI.configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).chat("gpt-5-nano"),
+        ai.request({
+          model: OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-5-nano", {
+            api: "chat-completions",
+          }),
           prompt: "Hello",
           tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
-          providerOptions: {
+          native: {
             store: true,
             serviceTier: "flex",
             textVerbosity: "low",
@@ -345,13 +396,16 @@ describe("OpenAI Chat route", () => {
   it.effect("maps disableParallelToolUse to parallel_tool_calls only when tools are present", () =>
     Effect.gen(function* () {
       const tool = ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })
-      const withTools = yield* compileRequest(
-        LLMRequest.update(request, { tools: [tool], toolChoice: { type: "auto", disableParallelToolUse: true } }),
-      )
-      const withoutTools = yield* compileRequest(
-        LLMRequest.update(request, { toolChoice: { type: "auto", disableParallelToolUse: true } }),
-      )
-      const unset = yield* compileRequest(LLMRequest.update(request, { tools: [tool] }))
+      const withTools = yield* compileRequest({
+        ...request,
+        tools: [tool],
+        toolChoice: { type: "auto", disableParallelToolUse: true },
+      })
+      const withoutTools = yield* compileRequest({
+        ...request,
+        toolChoice: { type: "auto", disableParallelToolUse: true },
+      })
+      const unset = yield* compileRequest({ ...request, tools: [tool] })
 
       expect(withTools.body.parallel_tool_calls).toBe(false)
       expect(withoutTools.body).not.toHaveProperty("parallel_tool_calls")
@@ -366,12 +420,15 @@ describe("OpenAI Chat route", () => {
   it.effect("maps the request prompt cache key when the compatibility flag is set", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
-          model: OpenAIChat.route
-            .with({ endpoint: { baseURL: "https://api.compatible.test/v1" }, auth: Auth.bearer("test") })
-            .model({ id: "compatible-model", compatibility: { supportsPromptCacheKey: true } }),
+        ai.request({
+          model: languageModel({
+            id: "compatible-model",
+            provider: "openai",
+            api: OpenAIChat.api.with({ baseURL: "https://api.compatible.test/v1", auth: Auth.bearer("test") }),
+            capabilities: { cache: { affinity: true } },
+          }),
           prompt: "Hello",
-          promptCacheKey: "session_123",
+          affinity: "session_123",
         }),
       )
 
@@ -382,8 +439,8 @@ describe("OpenAI Chat route", () => {
   it.effect("sends the cache TTL as a request option when no markers carry it", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
-          model: OpenAICompatible.configure({ baseURL: "https://api.compatible.test/v1", apiKey: "test" }).model(
+        ai.request({
+          model: OpenAICompatible.openaiCompatible({ baseURL: "https://api.compatible.test/v1", apiKey: "test" }).model(
             "compatible-model",
           ),
           prompt: "Hello",
@@ -398,13 +455,13 @@ describe("OpenAI Chat route", () => {
   it.effect("omits the prompt cache key without the compatibility flag", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
-          model: OpenAICompatible.configure({
+        ai.request({
+          model: OpenAICompatible.openaiCompatible({
             baseURL: "https://api.compatible.test/v1",
             apiKey: "test",
           }).model("compatible-model"),
           prompt: "Hello",
-          promptCacheKey: "session_123",
+          affinity: "session_123",
         }),
       )
 
@@ -415,10 +472,10 @@ describe("OpenAI Chat route", () => {
   it.effect("omits the prompt cache key when caching is disabled", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model,
           prompt: "Hello",
-          promptCacheKey: "session_123",
+          affinity: "session_123",
           cache: "none",
         }),
       )
@@ -428,37 +485,41 @@ describe("OpenAI Chat route", () => {
   )
 
   it.effect("maps the xAI Chat prompt cache key to conversation affinity header only", () =>
-    LLMClient.generate(
-      LLM.request({
-        model: XAI.configure({ apiKey: "test", baseURL: "https://api.x.ai/v1" }).chat("grok-4.5"),
-        prompt: "Hello",
-        promptCacheKey: "session_123",
-      }),
-    ).pipe(
-      Effect.provide(
-        dynamicResponse((input) =>
-          Effect.gen(function* () {
-            const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
-            expect(web.headers.get("x-grok-conv-id")).toBe("session_123")
-            const body = decodeJson(yield* Effect.promise(() => web.text()))
-            // Chat uses the header; prompt_cache_key is Responses-only.
-            expect(ProviderShared.isRecord(body) ? body.prompt_cache_key : undefined).toBeUndefined()
-            return input.respond(sseEvents(deltaChunk({}, "stop")), {
-              headers: { "content-type": "text/event-stream" },
-            })
+    ai
+      .generate(
+        ai.request({
+          model: XAI.xai({ apiKey: "test", baseURL: "https://api.x.ai/v1" }).model("grok-4.5", {
+            api: "chat-completions",
           }),
+          prompt: "Hello",
+          affinity: "session_123",
+        }),
+      )
+      .pipe(
+        Effect.provide(
+          dynamicResponse((input) =>
+            Effect.gen(function* () {
+              const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
+              expect(web.headers.get("x-grok-conv-id")).toBe("session_123")
+              const body = decodeJson(yield* Effect.promise(() => web.text()))
+              // Chat uses the header; prompt_cache_key is Responses-only.
+              expect(ProviderShared.isRecord(body) ? body.prompt_cache_key : undefined).toBeUndefined()
+              return input.respond(sseEvents(deltaChunk({}, "stop")), {
+                headers: { "content-type": "text/event-stream" },
+              })
+            }),
+          ),
         ),
       ),
-    ),
   )
 
   it.effect("passes through custom OpenAI-compatible reasoning effort strings", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model,
           prompt: "think",
-          providerOptions: { reasoningEffort: "experimental" },
+          native: { reasoningEffort: "experimental" },
         }),
       )
 
@@ -467,92 +528,95 @@ describe("OpenAI Chat route", () => {
   )
 
   it.effect("adds native query params to the Chat Completions URL", () =>
-    LLMClient.generate(
-      LLMRequest.update(request, {
-        model: LanguageModel.update(model, {
-          route: model.route.with({ endpoint: { query: { "api-version": "v1" } } }),
-        }),
-      }),
-    ).pipe(
-      Effect.provide(
-        dynamicResponse((input) =>
-          Effect.gen(function* () {
-            const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
-            expect(web.url).toBe("https://api.openai.test/v1/chat/completions?api-version=v1")
-            return input.respond(sseEvents(deltaChunk({}, "stop")), {
-              headers: { "content-type": "text/event-stream" },
-            })
-          }),
+    ai
+      .generate({
+        ...request,
+        model: languageModel({ ...model, api: model.api.with({ query: { "api-version": "v1" } }) }),
+      })
+      .pipe(
+        Effect.provide(
+          dynamicResponse((input) =>
+            Effect.gen(function* () {
+              const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
+              expect(web.url).toBe("https://api.openai.test/v1/chat/completions?api-version=v1")
+              return input.respond(sseEvents(deltaChunk({}, "stop")), {
+                headers: { "content-type": "text/event-stream" },
+              })
+            }),
+          ),
         ),
       ),
-    ),
   )
 
   it.effect("uses Azure api-key header for static OpenAI Chat keys", () =>
-    LLMClient.generate(
-      LLMRequest.update(request, {
-        model: Azure.configure({
+    ai
+      .generate({
+        ...request,
+        model: Azure.azure({
           baseURL: "https://opencode-test.openai.azure.com/openai/",
           apiKey: "azure-key",
           headers: { authorization: "Bearer stale" },
-        }).chat("gpt-4o-mini"),
-      }),
-    ).pipe(
-      Effect.provide(
-        dynamicResponse((input) =>
-          Effect.gen(function* () {
-            const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
-            expect(web.url).toBe("https://opencode-test.openai.azure.com/openai/v1/chat/completions?api-version=v1")
-            expect(web.headers.get("api-key")).toBe("azure-key")
-            expect(web.headers.get("authorization")).toBeNull()
-            return input.respond(sseEvents(deltaChunk({}, "stop")), {
-              headers: { "content-type": "text/event-stream" },
-            })
-          }),
+        }).model("gpt-4o-mini", { api: "chat-completions" }),
+      })
+      .pipe(
+        Effect.provide(
+          dynamicResponse((input) =>
+            Effect.gen(function* () {
+              const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
+              expect(web.url).toBe("https://opencode-test.openai.azure.com/openai/v1/chat/completions?api-version=v1")
+              expect(web.headers.get("api-key")).toBe("azure-key")
+              expect(web.headers.get("authorization")).toBeNull()
+              return input.respond(sseEvents(deltaChunk({}, "stop")), {
+                headers: { "content-type": "text/event-stream" },
+              })
+            }),
+          ),
         ),
       ),
-    ),
   )
 
   it.effect("applies serializable HTTP overlays after payload lowering", () =>
-    LLMClient.generate(
-      LLMRequest.update(request, {
-        model: model.route
-          .with({ auth: Auth.bearer("fresh-key"), headers: { authorization: "Bearer stale" } })
-          .model({ id: model.id }),
-        http: HttpOptions.make({
-          body: { metadata: { source: "test" } },
-          headers: { authorization: "Bearer request", "x-custom": "yes" },
-          query: { debug: "1" },
+    ai
+      .generate({
+        ...request,
+        model: languageModel({
+          ...model,
+          auth: undefined,
+          api: model.api.with({ auth: Auth.bearer("fresh-key") }),
+          options: { http: { headers: { authorization: "Bearer stale" } } },
         }),
-      }),
-    ).pipe(
-      Effect.provide(
-        dynamicResponse((input) =>
-          Effect.gen(function* () {
-            const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
-            expect(web.url).toBe("https://api.openai.test/v1/chat/completions?debug=1")
-            expect(web.headers.get("authorization")).toBe("Bearer fresh-key")
-            expect(web.headers.get("x-custom")).toBe("yes")
-            expect(decodeJson(input.text)).toMatchObject({
-              stream: true,
-              stream_options: { include_usage: true },
-              metadata: { source: "test" },
-            })
-            return input.respond(sseEvents(deltaChunk({}, "stop")), {
-              headers: { "content-type": "text/event-stream" },
-            })
-          }),
+        http: {
+          headers: { authorization: "Bearer request", "x-custom": "yes" },
+          body: { metadata: { source: "test" } },
+          query: { debug: "1" },
+        },
+      })
+      .pipe(
+        Effect.provide(
+          dynamicResponse((input) =>
+            Effect.gen(function* () {
+              const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
+              expect(web.url).toBe("https://api.openai.test/v1/chat/completions?debug=1")
+              expect(web.headers.get("authorization")).toBe("Bearer request")
+              expect(web.headers.get("x-custom")).toBe("yes")
+              expect(decodeJson(input.text)).toMatchObject({
+                stream: true,
+                stream_options: { include_usage: true },
+                metadata: { source: "test" },
+              })
+              return input.respond(sseEvents(deltaChunk({}, "stop")), {
+                headers: { "content-type": "text/event-stream" },
+              })
+            }),
+          ),
         ),
       ),
-    ),
   )
 
   it.effect("prepares assistant tool-call and tool-result messages", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
-          id: "req_tool_result",
+        ai.request({
           model,
           messages: [
             Message.user("What is the weather?"),
@@ -590,7 +654,7 @@ describe("OpenAI Chat route", () => {
   it.effect("replays Gemini thought signatures as tool call extra content", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model,
           messages: [
             Message.user("Weather in Paris and Tokyo?"),
@@ -599,7 +663,7 @@ describe("OpenAI Chat route", () => {
                 id: "call_1",
                 name: "lookup",
                 input: { city: "Paris" },
-                providerMetadata: { openai: { extraContent: { google: { thought_signature: "sig_1" } } } },
+                native: { openai: { extraContent: { google: { thought_signature: "sig_1" } } } },
               }),
               ToolCallPart.make({ id: "call_2", name: "lookup", input: { city: "Tokyo" } }),
             ]),
@@ -631,13 +695,15 @@ describe("OpenAI Chat route", () => {
       const id = `call_${"a".repeat(48)}`
       const models = [
         model,
-        Azure.configure({ baseURL: "https://opencode-test.openai.azure.com/openai/", apiKey: "test" }).chat("gpt-4o"),
+        Azure.azure({ baseURL: "https://opencode-test.openai.azure.com/openai/", apiKey: "test" }).model("gpt-4o", {
+          api: "chat-completions",
+        }),
       ]
 
       yield* Effect.forEach(models, (selected) =>
         Effect.gen(function* () {
           const prepared = yield* compileRequest(
-            LLM.request({
+            ai.request({
               model: selected,
               messages: [
                 Message.assistant([ToolCallPart.make({ id, name: "lookup", input: {} })]),
@@ -659,7 +725,7 @@ describe("OpenAI Chat route", () => {
     Effect.gen(function* () {
       const error = { error: { type: "unknown", message: "Tool execution interrupted" } }
       const prepared = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model,
           messages: [
             Message.assistant([ToolCallPart.make({ id: "call_1", name: "bash", input: {} })]),
@@ -679,7 +745,7 @@ describe("OpenAI Chat route", () => {
   it.effect("continues image tool results as vision input without base64 text", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model,
           messages: [
             Message.assistant([ToolCallPart.make({ id: "call_image", name: "read", input: { path: "pixel.png" } })]),
@@ -713,7 +779,10 @@ describe("OpenAI Chat route", () => {
         { role: "tool", tool_call_id: "call_image", content: "Image read successfully" },
         {
           role: "user",
-          content: [{ type: "image_url", image_url: { url: "data:image/png;base64,AAECAw==" } }],
+          content: [
+            { type: "text", text: "pixel.png" },
+            { type: "image_url", image_url: { url: "data:image/png;base64,AAECAw==" } },
+          ],
         },
       ])
       expect(JSON.stringify(prepared.body.messages)).not.toContain('"content":"AAECAw=="')
@@ -723,8 +792,8 @@ describe("OpenAI Chat route", () => {
   it.effect("bridges image tool results before their synthetic user message when required", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
-          model: LanguageModel.update(model, { compatibility: { requireAssistantAfterTool: true } }),
+        ai.request({
+          model: languageModel({ ...model, compatibility: { requireAssistantAfterTool: true } }),
           messages: [
             Message.assistant([ToolCallPart.make({ id: "call_image", name: "read", input: {} })]),
             Message.tool({
@@ -744,10 +813,68 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
+  it.effect("bridges a system update sent as a user message after a tool result when required (#64820)", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: languageModel({ ...model, compatibility: { requireAssistantAfterTool: true } }),
+          messages: [
+            Message.user("Edit AGENTS.md."),
+            Message.assistant([ToolCallPart.make({ id: "call_edit", name: "edit", input: {} })]),
+            Message.tool({ id: "call_edit", name: "edit", result: { type: "text", value: "ok" } }),
+            Message.system("Instructions updated."),
+          ],
+        }),
+      )
+
+      expect(prepared.body.messages.map((message) => message.role)).toEqual([
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "user",
+      ])
+      expect(prepared.body.messages[3]).toEqual({ role: "assistant", content: "Done." })
+    }),
+  )
+
+  it.effect("merges consecutive user messages when the template needs alternating roles (#73194)", () =>
+    Effect.gen(function* () {
+      const strict = languageModel({ ...model, compatibility: { requireAssistantAfterTool: true } })
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: strict,
+          messages: [
+            Message.user("Before."),
+            Message.assistant([{ type: "reasoning", text: "hidden" }]),
+            Message.user("Retry."),
+            Message.assistant("Done."),
+            Message.system("Instructions updated."),
+            Message.user([
+              { type: "text", text: "Look:" },
+              { type: "media", media: Media.base64("AAEC", "image/png") },
+            ]),
+          ],
+        }),
+      )
+
+      expect(prepared.body.messages.map((message) => message.role)).toEqual(["user", "assistant", "user"])
+      expect(prepared.body.messages[0]).toEqual({ role: "user", content: "Before.\nRetry." })
+      expect(prepared.body.messages[2]).toMatchObject({
+        role: "user",
+        content: [
+          { type: "text", text: expect.stringContaining("Instructions updated.") },
+          { type: "text", text: "Look:" },
+          { type: "image_url" },
+        ],
+      })
+    }),
+  )
+
   it.effect("orders parallel tool responses before one aggregated vision message", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model,
           messages: [
             Message.assistant([
@@ -794,10 +921,125 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
+  it.effect("labels named hoisted tool media while skipping unnamed, empty-named, and PDF attachments", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          messages: [
+            Message.assistant([
+              ToolCallPart.make({ id: "call_1", name: "read", input: { path: "first.png" } }),
+              ToolCallPart.make({ id: "call_2", name: "read", input: { path: "second.jpg" } }),
+              ToolCallPart.make({ id: "call_3", name: "read", input: { path: "clip.mp3" } }),
+              ToolCallPart.make({ id: "call_4", name: "read", input: { path: "clip.mp4" } }),
+              ToolCallPart.make({ id: "call_5", name: "read", input: { path: "report.pdf" } }),
+            ]),
+            Message.make({
+              role: "tool",
+              content: [
+                {
+                  type: "tool-result",
+                  id: "call_1",
+                  name: "read",
+                  result: {
+                    type: "content",
+                    value: [
+                      { type: "text", text: "Image read successfully: first.png [image/png]" },
+                      { type: "file", uri: "data:image/png;base64,AAEC", mime: "image/png", name: "first.png" },
+                      { type: "file", uri: "data:image/png;base64,AQID", mime: "image/png", name: "" },
+                    ],
+                  },
+                },
+                {
+                  type: "tool-result",
+                  id: "call_2",
+                  name: "read",
+                  result: {
+                    type: "content",
+                    value: [
+                      { type: "text", text: "Image read successfully: second.jpg [image/jpeg]" },
+                      { type: "file", uri: "data:image/jpeg;base64,/9j/", mime: "image/jpeg", name: "second.jpg" },
+                      { type: "file", uri: "data:image/webp;base64,UklG", mime: "image/webp" },
+                    ],
+                  },
+                },
+                {
+                  type: "tool-result",
+                  id: "call_3",
+                  name: "read",
+                  result: {
+                    type: "content",
+                    value: [{ type: "file", uri: "data:audio/mpeg;base64,SUQz", mime: "audio/mpeg", name: "clip.mp3" }],
+                  },
+                },
+                {
+                  type: "tool-result",
+                  id: "call_4",
+                  name: "read",
+                  result: {
+                    type: "content",
+                    value: [
+                      {
+                        type: "file",
+                        uri: "https://example.com/clip.mp4",
+                        mime: "video/mp4",
+                        name: "clip.mp4",
+                      },
+                    ],
+                  },
+                },
+                {
+                  type: "tool-result",
+                  id: "call_5",
+                  name: "read",
+                  result: {
+                    type: "content",
+                    value: [
+                      {
+                        type: "file",
+                        uri: "data:application/pdf;base64,JVBERi0=",
+                        mime: "application/pdf",
+                        name: "report.pdf",
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+          ],
+        }),
+      )
+
+      expect(prepared.body.messages.slice(1)).toEqual([
+        { role: "tool", tool_call_id: "call_1", content: "Image read successfully: first.png [image/png]" },
+        { role: "tool", tool_call_id: "call_2", content: "Image read successfully: second.jpg [image/jpeg]" },
+        { role: "tool", tool_call_id: "call_3", content: "" },
+        { role: "tool", tool_call_id: "call_4", content: "" },
+        { role: "tool", tool_call_id: "call_5", content: "" },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "first.png" },
+            { type: "image_url", image_url: { url: "data:image/png;base64,AAEC" } },
+            { type: "image_url", image_url: { url: "data:image/png;base64,AQID" } },
+            { type: "text", text: "second.jpg" },
+            { type: "image_url", image_url: { url: "data:image/jpeg;base64,/9j/" } },
+            { type: "image_url", image_url: { url: "data:image/webp;base64,UklG" } },
+            { type: "text", text: "clip.mp3" },
+            { type: "input_audio", input_audio: { data: "SUQz", format: "mp3" } },
+            { type: "text", text: "clip.mp4" },
+            { type: "video_url", video_url: { url: "https://example.com/clip.mp4" } },
+            { type: "file", file: { filename: "report.pdf", file_data: "data:application/pdf;base64,JVBERi0=" } },
+          ],
+        },
+      ])
+    }),
+  )
+
   it.effect("aggregates consecutive tool images with a following system update", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model,
           messages: [
             Message.tool({
@@ -838,7 +1080,7 @@ describe("OpenAI Chat route", () => {
   it.effect("appends system updates without replacing multipart user content", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model,
           messages: [
             Message.user({ type: "media", media: Media.base64("AAEC", "image/png") }),
@@ -861,7 +1103,7 @@ describe("OpenAI Chat route", () => {
   it.effect("passes encoded image media through without local validation", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model,
           messages: [
             Message.user([
@@ -889,9 +1131,9 @@ describe("OpenAI Chat route", () => {
     Effect.gen(function* () {
       const urls = ["https://example.com/image.png?size=64#preview", "http://example.com/image.jpg"]
       const prepared = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model,
-          prompt: urls.map((url) => Message.media(Media.url(url, { mediaType: "image/png" }))),
+          prompt: urls.map((url) => MediaPart.make(Media.url(url, { mediaType: "image/png" }))),
         }),
       )
       expect(prepared.body.messages).toEqual([
@@ -904,7 +1146,7 @@ describe("OpenAI Chat route", () => {
     Effect.gen(function* () {
       const url = "https://example.com/tool-image.png?version=2"
       const prepared = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model,
           messages: [
             Message.user("Describe the image."),
@@ -933,22 +1175,53 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
-  it.effect("rejects non-image media that cannot be lowered", () =>
+  it.effect("sends inline user and tool audio as raw base64 with Chat format names", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          messages: [
+            Message.user(MediaPart.make(Media.bytes(new Uint8Array([82, 73, 70, 70]), "audio/x-wav"))),
+            Message.assistant(ToolCallPart.make({ id: "call_audio", name: "read", input: {} })),
+            Message.tool({
+              id: "call_audio",
+              name: "read",
+              resultType: "content",
+              result: [
+                { type: "text", text: "clip.mp3" },
+                { type: "file", mime: "audio/mpeg", uri: "data:audio/mpeg;base64,SUQz" },
+              ],
+            }),
+          ],
+        }),
+      )
+      expect(prepared.body.messages[0]).toEqual({
+        role: "user",
+        content: [{ type: "input_audio", input_audio: { data: "UklGRg==", format: "wav" } }],
+      })
+      expect(prepared.body.messages.slice(-2)).toEqual([
+        { role: "tool", tool_call_id: "call_audio", content: "clip.mp3" },
+        { role: "user", content: [{ type: "input_audio", input_audio: { data: "SUQz", format: "mp3" } }] },
+      ])
+    }),
+  )
+
+  it.effect("rejects unsupported documents", () =>
     Effect.gen(function* () {
       const error = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model,
-          messages: [Message.user({ type: "media", media: Media.base64("AAECAw==", "audio/mpeg") })],
+          messages: [Message.user({ type: "media", media: Media.base64("AAECAw==", "application/zip") })],
         }),
       ).pipe(Effect.flip)
-      expect(error.message).toContain("OpenAI Chat does not support media type audio/mpeg")
+      expect(error.message).toContain("OpenAI Chat does not support media type application/zip")
     }),
   )
 
   it.effect("lowers inline PDFs as file parts", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model,
           messages: [
             Message.user([
@@ -975,7 +1248,7 @@ describe("OpenAI Chat route", () => {
   it.effect("moves PDFs from tool results into a follow-up user message", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model,
           messages: [
             Message.user("Read the report."),
@@ -1011,28 +1284,22 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
-  it.effect("requires inline data for PDF files", () =>
+  it.effect("requires inline data for PDF and audio files", () =>
     Effect.gen(function* () {
-      const error = yield* compileRequest(
-        LLM.request({
-          model,
-          messages: [
-            Message.user({
-              type: "media",
-              media: Media.url("https://example.com/report.pdf", { mediaType: "application/pdf" }),
-            }),
-          ],
-        }),
-      ).pipe(Effect.flip)
-      expect(error.message).toContain("OpenAI Chat requires inline media")
+      for (const mediaType of ["application/pdf", "audio/wav"]) {
+        const media = Media.url("https://example.com/file", { mediaType })
+        const error = yield* compileRequest(
+          ai.request({ model, messages: [Message.user(MediaPart.make(media))] }),
+        ).pipe(Effect.flip)
+        expect(error.message).toContain("OpenAI Chat requires inline media")
+      }
     }),
   )
 
   it.effect("prepares raw and data URL image media as vision input", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
-          id: "req_media",
+        ai.request({
           model,
           messages: [
             Message.user([
@@ -1055,17 +1322,68 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
-  it.effect("lowers reasoning-only assistant history", () =>
+  it.effect("omits reasoning-only and reasoning-plus-whitespace assistant messages", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
-        LLM.request({
-          id: "req_reasoning",
+        ai.request({
           model,
-          messages: [Message.assistant({ type: "reasoning", text: "hidden" })],
+          messages: [
+            Message.user("Before."),
+            Message.assistant([{ type: "reasoning", text: "hidden" }]),
+            Message.assistant([
+              { type: "reasoning", text: "still thinking" },
+              { type: "text", text: " \n\t " },
+            ]),
+            Message.user("Retry."),
+          ],
         }),
       )
 
-      expect(prepared.body.messages).toEqual([{ role: "assistant", content: "", reasoning_content: "hidden" }])
+      expect(prepared.body.messages).toEqual([
+        { role: "user", content: "Before." },
+        { role: "user", content: "Retry." },
+      ])
+    }),
+  )
+
+  it.effect("preserves normal assistant messages with reasoning alongside text or tool calls", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          messages: [
+            Message.user("Start."),
+            Message.assistant([
+              { type: "reasoning", text: "plan" },
+              { type: "text", text: "Hello" },
+            ]),
+            Message.assistant([
+              { type: "reasoning", text: "check tool" },
+              ToolCallPart.make({ id: "call_1", name: "lookup", input: { query: "status" } }),
+            ]),
+            Message.tool({ id: "call_1", name: "lookup", result: { ok: true } }),
+          ],
+        }),
+      )
+
+      expect(prepared.body.messages).toEqual([
+        { role: "user", content: "Start." },
+        { role: "assistant", content: "Hello", reasoning_content: "plan" },
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            {
+              id: "call_1",
+              type: "function",
+              function: { name: "lookup", arguments: '{"query":"status"}' },
+              extra_content: undefined,
+            },
+          ],
+          reasoning_content: "check tool",
+        },
+        { role: "tool", tool_call_id: "call_1", content: '{"ok":true}' },
+      ])
     }),
   )
 
@@ -1083,7 +1401,7 @@ describe("OpenAI Chat route", () => {
           completion_tokens_details: { reasoning_tokens: 0 },
         }),
       )
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
       const usage = new Usage({
         inputTokens: 5,
         outputTokens: 2,
@@ -1092,7 +1410,7 @@ describe("OpenAI Chat route", () => {
         cacheWriteInputTokens: 2,
         reasoningTokens: 0,
         totalTokens: 7,
-        providerMetadata: {
+        native: {
           openai: {
             prompt_tokens: 5,
             completion_tokens: 2,
@@ -1105,23 +1423,40 @@ describe("OpenAI Chat route", () => {
 
       expect(response.text).toBe("Hello!")
       expect(response.events).toEqual([
-        { type: "step-start", index: 0 },
         { type: "text-start", id: "text-0" },
         { type: "text-delta", id: "text-0", text: "Hello" },
         { type: "text-delta", id: "text-0", text: "!" },
         { type: "text-end", id: "text-0" },
         {
-          type: "step-finish",
-          index: 0,
-          reason: { normalized: "stop", raw: "stop" },
-          usage,
-          providerMetadata: undefined,
-        },
-        {
           type: "finish",
-          reason: { normalized: "stop", raw: "stop" },
+          reason: "stop",
+          raw: "stop",
           usage,
         },
+      ])
+    }),
+  )
+
+  it.effect("closes open text before flushing tool calls at stream end", () =>
+    Effect.gen(function* () {
+      const body = sseEvents(
+        deltaChunk({ role: "assistant", content: "Checking" }),
+        deltaChunk({
+          tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "lookup", arguments: "{}" } }],
+        }),
+        deltaChunk({}, "tool_calls"),
+      )
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
+
+      expect(response.events.map((event) => event.type)).toEqual([
+        "text-start",
+        "text-delta",
+        "tool-input-start",
+        "tool-input-delta",
+        "text-end",
+        "tool-input-end",
+        "tool-call",
+        "finish",
       ])
     }),
   )
@@ -1135,7 +1470,7 @@ describe("OpenAI Chat route", () => {
           )
         },
       })
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(stream, {
             headers: { "content-type": "text/event-stream" },
@@ -1148,9 +1483,9 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
-  it.effect("preserves streamed refusals as ordinary assistant text", () =>
+  it.effect("keeps a streamed refusal as assistant text and finishes it as content-filter", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1163,17 +1498,18 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.text).toBe("I can't help with that.")
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "stop" })
+      // A structured refusal is not a complete answer, whatever finish_reason says.
+      expect(response.finish).toEqual({ reason: "content-filter", raw: "refusal" })
       expect(response.message.content).toEqual([{ type: "text", text: "I can't help with that." }])
 
-      const replay = yield* compileRequest(LLM.request({ model, messages: [response.message] }))
+      const replay = yield* compileRequest(ai.request({ model, messages: [response.message] }))
       expect(replay.body.messages).toEqual([{ role: "assistant", content: "I can't help with that." }])
     }),
   )
 
   it.effect("orders metadata-only reasoning before refusal output", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1186,7 +1522,7 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.message.content).toEqual([
-        { type: "reasoning", text: "", providerMetadata: { openai: { reasoningDetails: [] } } },
+        { type: "reasoning", text: "", native: { openai: { reasoningDetails: [] } } },
         {
           type: "text",
           text: "I can't help with that.",
@@ -1197,7 +1533,7 @@ describe("OpenAI Chat route", () => {
 
   it.effect("joins content and refusal deltas into ordinary assistant text", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1211,8 +1547,10 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.text).toBe("No. Alternative. Still no.")
-      expect(response.events.filter(LLMEvent.is.textStart).map((event) => event.id)).toEqual(["text-0"])
-      expect(response.events.filter(LLMEvent.is.textEnd).map((event) => event.id)).toEqual(["text-0"])
+      expect(response.events.filter((event) => event.type === "text-start").map((event) => event.id)).toEqual([
+        "text-0",
+      ])
+      expect(response.events.filter((event) => event.type === "text-end").map((event) => event.id)).toEqual(["text-0"])
     }),
   )
 
@@ -1220,7 +1558,7 @@ describe("OpenAI Chat route", () => {
     Effect.gen(function* () {
       const fields = ["reasoning_content", "reasoning", "reasoning_text"] as const
       for (const field of fields) {
-        const response = yield* LLMClient.generate(request).pipe(
+        const response = yield* generateResponse(request).pipe(
           Effect.provide(
             fixedResponse(
               sseEvents(
@@ -1234,36 +1572,162 @@ describe("OpenAI Chat route", () => {
 
         expect(response.reasoning).toBe("thinking")
         expect(response.text).toBe("Hello")
-        expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+        expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
           openai: { reasoningField: field },
         })
 
-        const replay = yield* compileRequest(LLM.request({ model, messages: [response.message] }))
+        const replay = yield* compileRequest(ai.request({ model, messages: [response.message] }))
         expect(replay.body.messages).toEqual([{ role: "assistant", content: "Hello", [field]: "thinking" }])
       }
     }),
   )
 
-  it.effect("reports the cost the endpoint billed", () =>
+  // A mid-session model switch can keep the same provider metadata key while the new model reads reasoning from a
+  // declared field of its own; details replayed from the earlier model are refused by some endpoints.
+  it.effect("does not replay reasoning details when the model declares another reasoning field", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const details = [
+        { type: "reasoning.text", text: "thinking", signature: "signed", format: "anthropic-claude-v1", index: 0 },
+      ]
+      const replay = yield* compileRequest(
+        ai.request({
+          model: languageModel({ ...model, compatibility: { reasoningField: "reasoning_content" } }),
+          messages: [
+            Message.assistant([
+              {
+                type: "reasoning",
+                text: "thinking",
+                native: { openai: { reasoningField: "reasoning", reasoningDetails: details } },
+              },
+              { type: "text", text: "Hello" },
+            ]),
+          ],
+        }),
+      )
+
+      expect(replay.body.messages).toEqual([{ role: "assistant", content: "Hello", reasoning_content: "thinking" }])
+    }),
+  )
+
+  it.effect("keeps replayed reasoning details when the model declares reasoning_details", () =>
+    Effect.gen(function* () {
+      const details = [
+        { type: "reasoning.text", text: "thinking", signature: "signed", format: "anthropic-claude-v1", index: 0 },
+      ]
+      const replay = yield* compileRequest(
+        ai.request({
+          model: languageModel({ ...model, compatibility: { reasoningField: "reasoning_details" } }),
+          messages: [
+            Message.assistant([
+              {
+                type: "reasoning",
+                text: "thinking",
+                native: { openai: { reasoningField: "reasoning", reasoningDetails: details } },
+              },
+              { type: "text", text: "Hello" },
+            ]),
+          ],
+        }),
+      )
+
+      expect(replay.body.messages).toEqual([{ role: "assistant", content: "Hello", reasoning_details: details }])
+    }),
+  )
+
+  it.effect("keeps replayed reasoning details when the model declares no reasoning field", () =>
+    Effect.gen(function* () {
+      const details = [
+        { type: "reasoning.text", text: "thinking", signature: "signed", format: "anthropic-claude-v1", index: 0 },
+      ]
+      const replay = yield* compileRequest(
+        ai.request({
+          model,
+          messages: [
+            Message.assistant([
+              {
+                type: "reasoning",
+                text: "thinking",
+                native: { openai: { reasoningField: "reasoning", reasoningDetails: details } },
+              },
+              { type: "text", text: "Hello" },
+            ]),
+          ],
+        }),
+      )
+
+      expect(replay.body.messages).toEqual([
+        { role: "assistant", content: "Hello", reasoning: "thinking", reasoning_details: details },
+      ])
+    }),
+  )
+
+  it.effect("reports the cost the endpoint billed, which wins over the model's estimate", () =>
+    Effect.gen(function* () {
+      const priced = {
+        ...request,
+        model: languageModel({ ...model, cost: { text: { input: { price: 1 }, output: { price: 2 } } } }),
+      }
+      const cost = (billed: object) =>
+        ai.generate(priced).pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                deltaChunk({ content: "Hello" }, "stop"),
+                usageChunk({ prompt_tokens: 5, completion_tokens: 2, ...billed }),
+              ),
+            ),
+          ),
+          Effect.map((response) => response.usage?.cost),
+        )
+
+      expect(yield* cost({ cost: 0, opencode: { allowance: 0.0042 } })).toEqual({ usd: 0, source: "provider" })
+      expect(yield* cost({})).toEqual({ usd: 9 / 1_000_000, source: "estimate" })
+    }),
+  )
+
+  it.effect("reads top-level reasoning tokens whether or not completion tokens include them", () =>
+    Effect.gen(function* () {
+      const generate = (usage: object) =>
+        ai.generate(request).pipe(
+          Effect.provide(fixedResponse(sseEvents(deltaChunk({ content: "Hi" }, "stop"), usageChunk(usage)))),
+          Effect.map((response) => response.usage),
+        )
+
+      // Copilot's Gemini: total = prompt + completion + reasoning.
+      expect(
+        yield* generate({ prompt_tokens: 7, completion_tokens: 2, total_tokens: 62, reasoning_tokens: 53 }),
+      ).toMatchObject({ outputTokens: 55, reasoningTokens: 53, totalTokens: 62 })
+      // Copilot's Kimi: total = prompt + completion, which already includes reasoning.
+      expect(
+        yield* generate({ prompt_tokens: 96, completion_tokens: 50, total_tokens: 146, reasoning_tokens: 35 }),
+      ).toMatchObject({ outputTokens: 50, reasoningTokens: 35, totalTokens: 146 })
+    }),
+  )
+
+  it.effect("converts the GitHub Copilot billing beside usage to USD", () =>
+    Effect.gen(function* () {
+      const response = yield* ai.generate(request).pipe(
         Effect.provide(
           fixedResponse(
-            sseEvents(
-              deltaChunk({ content: "Hello" }, "stop"),
-              usageChunk({ prompt_tokens: 5, completion_tokens: 2, cost: 0, opencode: { allowance: 0.0042 } }),
-            ),
+            sseEvents(deltaChunk({ content: "Hello" }, "stop"), {
+              ...usageChunk({ prompt_tokens: 5, completion_tokens: 2 }),
+              copilot_usage: { total_nano_aiu: 4_473_525_000, token_details: [] },
+            }),
           ),
         ),
       )
 
-      expect(response.usage).toMatchObject({ inputTokens: 5, outputTokens: 2, cost: 0 })
+      expect(response.usage).toMatchObject({
+        inputTokens: 5,
+        outputTokens: 2,
+        cost: { usd: 0.04473525, source: "provider" },
+      })
     }),
   )
 
   it.effect("drops a malformed billed cost without failing the stream", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1282,11 +1746,9 @@ describe("OpenAI Chat route", () => {
 
   it.effect("uses the configured provider metadata namespace for reasoning and usage", () =>
     Effect.gen(function* () {
-      const selected = LanguageModel.update(model, {
-        route: { ...model.route, providerMetadataKey: "vendor" },
-      })
+      const selected = languageModel({ ...model, api: model.api.with({ metadataKey: "vendor" }) })
       const details = [{ type: "reasoning.text", text: "thinking", signature: "signed" }]
-      const response = yield* LLMClient.generate(LLMRequest.update(request, { model: selected })).pipe(
+      const response = yield* generateResponse({ ...request, model: selected }).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1299,14 +1761,14 @@ describe("OpenAI Chat route", () => {
         ),
       )
 
-      expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
         vendor: { reasoningField: "reasoning", reasoningDetails: details },
       })
-      expect(response.usage?.providerMetadata).toEqual({
+      expect(response.usage?.native).toEqual({
         vendor: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
       })
 
-      const replay = yield* compileRequest(LLM.request({ model: selected, messages: [response.message] }))
+      const replay = yield* compileRequest(ai.request({ model: selected, messages: [response.message] }))
       expect(replay.body.messages).toEqual([
         { role: "assistant", content: "Hello", reasoning: "thinking", reasoning_details: details },
       ])
@@ -1315,11 +1777,12 @@ describe("OpenAI Chat route", () => {
 
   it.effect("falls back to the selected provider for the metadata namespace", () =>
     Effect.gen(function* () {
-      const compatible = model.route.with({ provider: "deepseek" }).model({ id: "deepseek-chat" })
-      const selected = LanguageModel.update(compatible, {
-        route: { ...compatible.route, providerMetadataKey: undefined },
+      const selected = languageModel({
+        id: "deepseek-chat",
+        provider: "deepseek",
+        api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") }),
       })
-      const response = yield* LLMClient.generate(LLMRequest.update(request, { model: selected })).pipe(
+      const response = yield* generateResponse({ ...request, model: selected }).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1332,22 +1795,22 @@ describe("OpenAI Chat route", () => {
         ),
       )
 
-      expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
         deepseek: { reasoningField: "reasoning_content" },
       })
-      expect(response.usage?.providerMetadata).toEqual({
+      expect(response.usage?.native).toEqual({
         deepseek: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
       })
 
-      const replay = yield* compileRequest(LLM.request({ model: selected, messages: [response.message] }))
+      const replay = yield* compileRequest(ai.request({ model: selected, messages: [response.message] }))
       expect(replay.body.messages).toEqual([{ role: "assistant", content: "Hello", reasoning_content: "thinking" }])
     }),
   )
 
   it.effect("parses and replays a configured custom reasoning field", () =>
     Effect.gen(function* () {
-      const custom = LanguageModel.update(model, { compatibility: { reasoningField: "vendor_reasoning" } })
-      const response = yield* LLMClient.generate(LLMRequest.update(request, { model: custom })).pipe(
+      const custom = languageModel({ ...model, compatibility: { reasoningField: "vendor_reasoning" } })
+      const response = yield* generateResponse({ ...request, model: custom }).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1360,11 +1823,11 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.reasoning).toBe("thinking")
-      expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
         openai: { reasoningField: "vendor_reasoning" },
       })
 
-      const replay = yield* compileRequest(LLM.request({ model: custom, messages: [response.message] }))
+      const replay = yield* compileRequest(ai.request({ model: custom, messages: [response.message] }))
       expect(replay.body.messages).toEqual([{ role: "assistant", content: "Hello", vendor_reasoning: "thinking" }])
     }),
   )
@@ -1375,11 +1838,10 @@ describe("OpenAI Chat route", () => {
         { type: "reasoning.text", text: "thinking", format: "anthropic-claude-v1", index: 0 },
         { type: "reasoning.encrypted", data: "opaque", format: "anthropic-claude-v1", index: 1 },
       ]
-      const response = yield* LLMClient.generate(
-        LLMRequest.update(request, {
-          tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
-        }),
-      ).pipe(
+      const response = yield* generateResponse({
+        ...request,
+        tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
+      }).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1403,11 +1865,11 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.reasoning).toBe("thinking")
-      expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
         openai: { reasoningField: "reasoning", reasoningDetails: details },
       })
 
-      const replay = yield* compileRequest(LLM.request({ model, messages: [response.message] }))
+      const replay = yield* compileRequest(ai.request({ model, messages: [response.message] }))
       expect(replay.body.messages[0]).toEqual({
         role: "assistant",
         content: null,
@@ -1430,7 +1892,7 @@ describe("OpenAI Chat route", () => {
         { type: "reasoning.summary", summary: "thinking", format: "openai-responses-v1", index: 0 },
         { type: "reasoning.encrypted", data: "opaque", format: "openai-responses-v1", index: 1 },
       ]
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1444,11 +1906,11 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.reasoning).toBe("thinking")
-      expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
         openai: { reasoningDetails: details },
       })
 
-      const replay = yield* compileRequest(LLM.request({ model, messages: [response.message] }))
+      const replay = yield* compileRequest(ai.request({ model, messages: [response.message] }))
       expect(replay.body.messages).toEqual([{ role: "assistant", content: "Hello", reasoning_details: details }])
     }),
   )
@@ -1458,7 +1920,7 @@ describe("OpenAI Chat route", () => {
   it.effect("drops unknown reasoning details while using scalar display text", () =>
     Effect.gen(function* () {
       const details = [{ type: "reasoning.future", format: "provider-v2", state: { opaque: true } }]
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1471,11 +1933,11 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.reasoning).toBe("thinking")
-      expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
         openai: { reasoningField: "reasoning", reasoningDetails: [] },
       })
 
-      const replay = yield* compileRequest(LLM.request({ model, messages: [response.message] }))
+      const replay = yield* compileRequest(ai.request({ model, messages: [response.message] }))
       expect(replay.body.messages).toEqual([
         { role: "assistant", content: "Hello", reasoning: "thinking", reasoning_details: [] },
       ])
@@ -1487,7 +1949,7 @@ describe("OpenAI Chat route", () => {
   // dialect. The stream-only `index` must not be echoed back.
   it.effect("merges Kimi summary deltas by index and replays details without the streaming index", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1518,11 +1980,11 @@ describe("OpenAI Chat route", () => {
         { index: 1, type: "encrypted", encrypted: "opaque" },
       ]
       expect(response.reasoning).toBe("Let me think")
-      expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
         openai: { reasoningField: "reasoning_content", reasoningDetails: stored },
       })
 
-      const replay = yield* compileRequest(LLM.request({ model, messages: [response.message] }))
+      const replay = yield* compileRequest(ai.request({ model, messages: [response.message] }))
       expect(replay.body.messages[0]).toEqual({
         role: "assistant",
         content: null,
@@ -1538,7 +2000,7 @@ describe("OpenAI Chat route", () => {
 
   it.effect("displays Kimi summaries and replays reasoning_content when no scalar reasoning streams", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1554,7 +2016,7 @@ describe("OpenAI Chat route", () => {
 
       expect(response.reasoning).toBe("Plan tools")
 
-      const replay = yield* compileRequest(LLM.request({ model, messages: [response.message] }))
+      const replay = yield* compileRequest(ai.request({ model, messages: [response.message] }))
       expect(replay.body.messages).toEqual([
         {
           role: "assistant",
@@ -1573,14 +2035,14 @@ describe("OpenAI Chat route", () => {
   it.effect("strips the streaming index from previously stored Kimi details", () =>
     Effect.gen(function* () {
       const replay = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model,
           messages: [
             Message.assistant([
               {
                 type: "reasoning",
                 text: "thinking",
-                providerMetadata: {
+                native: {
                   openai: {
                     reasoningField: "reasoning_content",
                     reasoningDetails: [
@@ -1590,6 +2052,7 @@ describe("OpenAI Chat route", () => {
                   },
                 },
               },
+              { type: "text", text: "Hello" },
             ]),
           ],
         }),
@@ -1598,7 +2061,7 @@ describe("OpenAI Chat route", () => {
       expect(replay.body.messages).toEqual([
         {
           role: "assistant",
-          content: "",
+          content: "Hello",
           reasoning_content: "thinking",
           reasoning_details: [
             { type: "summary", summary: "thinking" },
@@ -1615,7 +2078,7 @@ describe("OpenAI Chat route", () => {
         { type: "reasoning.summary", summary: "Plan tools", format: "openai-responses-v1", index: 0 },
         { type: "reasoning.encrypted", data: "opaque", format: "openai-responses-v1", index: 0 },
       ]
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1650,11 +2113,11 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.reasoning).toBe("Plan tools")
-      expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
         openai: { reasoningDetails: merged },
       })
 
-      const replay = yield* compileRequest(LLM.request({ model, messages: [response.message] }))
+      const replay = yield* compileRequest(ai.request({ model, messages: [response.message] }))
       expect(replay.body.messages).toEqual([{ role: "assistant", content: "Hello", reasoning_details: merged }])
     }),
   )
@@ -1662,7 +2125,7 @@ describe("OpenAI Chat route", () => {
   it.effect("uses scalar display text for signature-only reasoning details", () =>
     Effect.gen(function* () {
       const details = [{ type: "reasoning.text", signature: "signed", format: "provider-v2", index: 0 }]
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1675,7 +2138,7 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.reasoning).toBe("thinking")
-      expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
         openai: { reasoningField: "reasoning", reasoningDetails: details },
       })
     }),
@@ -1684,7 +2147,7 @@ describe("OpenAI Chat route", () => {
   it.effect("preserves scalar reasoning after content starts in one lifecycle", () =>
     Effect.gen(function* () {
       const details = [{ type: "reasoning.text", text: "detail", format: "unknown", index: 0 }]
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1698,10 +2161,10 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.reasoning).toBe("detailscalar")
-      expect(response.events.filter(LLMEvent.is.reasoningStart)).toHaveLength(1)
-      expect(response.events.filter(LLMEvent.is.reasoningEnd)).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "reasoning-start")).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "reasoning-end")).toHaveLength(1)
       expect(response.message.content.filter((part) => part.type === "reasoning")).toHaveLength(1)
-      expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
         openai: { reasoningField: "reasoning", reasoningDetails: details },
       })
     }),
@@ -1710,7 +2173,7 @@ describe("OpenAI Chat route", () => {
   it.effect("keeps one reasoning lifecycle across many content chunks", () =>
     Effect.gen(function* () {
       const details = [{ type: "reasoning.text", text: "thinking", format: "anthropic-claude-v1", index: 0 }]
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1724,10 +2187,10 @@ describe("OpenAI Chat route", () => {
 
       expect(response.reasoning).toBe("thinking")
       expect(response.text).toBe(Array.from({ length: 25 }, (_, index) => `chunk-${index} `).join(""))
-      expect(response.events.filter(LLMEvent.is.reasoningStart)).toHaveLength(1)
-      expect(response.events.filter(LLMEvent.is.reasoningEnd)).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "reasoning-start")).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "reasoning-end")).toHaveLength(1)
       expect(response.message.content.filter((part) => part.type === "reasoning")).toHaveLength(1)
-      expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
         openai: { reasoningField: "reasoning", reasoningDetails: details },
       })
     }),
@@ -1735,7 +2198,7 @@ describe("OpenAI Chat route", () => {
 
   it.effect("preserves an explicitly empty reasoning details array", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1748,11 +2211,11 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.reasoning).toBe("")
-      expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
         openai: { reasoningDetails: [] },
       })
 
-      const replay = yield* compileRequest(LLM.request({ model, messages: [response.message] }))
+      const replay = yield* compileRequest(ai.request({ model, messages: [response.message] }))
       expect(replay.body.messages).toEqual([{ role: "assistant", content: "Hello", reasoning_details: [] }])
     }),
   )
@@ -1775,15 +2238,14 @@ describe("OpenAI Chat route", () => {
       // Snapshot reasoning-end metadata as each event is published so the
       // assertion cannot pass through later mutation of a shared array.
       const publishedEndMetadata: unknown[] = []
-      const response = yield* LLMClient.stream(request).pipe(
+      const response = yield* ai.stream(request).pipe(
         Stream.tap((event) =>
           Effect.sync(() => {
-            if (LLMEvent.is.reasoningEnd(event))
-              publishedEndMetadata.push(decodeJson(encodeJson(event.providerMetadata)))
+            if (event.type === "reasoning-end") publishedEndMetadata.push(decodeJson(encodeJson(event.native)))
           }),
         ),
-        Stream.runFold(LLMResponse.empty, LLMResponse.reduce),
-        Effect.map((state) => LLMResponse.complete(state)!),
+        Stream.runCollect,
+        Effect.map((events) => responseOf(events)!),
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1798,22 +2260,22 @@ describe("OpenAI Chat route", () => {
 
       expect(response.reasoning).toBe("thinking")
       expect(response.message.content.filter((part) => part.type === "reasoning")).toHaveLength(1)
-      expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
         openai: { reasoningField: "reasoning", reasoningDetails: merged },
       })
-      expect(response.events.filter(LLMEvent.is.reasoningStart)).toHaveLength(1)
-      expect(response.events.filter(LLMEvent.is.reasoningDelta)).toHaveLength(1)
-      expect(response.events.filter(LLMEvent.is.reasoningEnd)).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "reasoning-start")).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "reasoning-delta")).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "reasoning-end")).toHaveLength(1)
       expect(publishedEndMetadata).toEqual([{ openai: { reasoningField: "reasoning", reasoningDetails: merged } }])
-      expect(response.events.findIndex(LLMEvent.is.reasoningStart)).toBeLessThan(
-        response.events.findIndex(LLMEvent.is.textStart),
+      expect(response.events.findIndex((event) => event.type === "reasoning-start")).toBeLessThan(
+        response.events.findIndex((event) => event.type === "text-start"),
       )
       // Reasoning stays open alongside text and closes once during finalization.
-      expect(response.events.findIndex(LLMEvent.is.reasoningEnd)).toBeGreaterThan(
-        response.events.findIndex(LLMEvent.is.textStart),
+      expect(response.events.findIndex((event) => event.type === "reasoning-end")).toBeGreaterThan(
+        response.events.findIndex((event) => event.type === "text-start"),
       )
 
-      const replay = yield* compileRequest(LLM.request({ model, messages: [response.message] }))
+      const replay = yield* compileRequest(ai.request({ model, messages: [response.message] }))
       expect(replay.body.messages).toEqual([
         { role: "assistant", content: "Hello", reasoning: "thinking", reasoning_details: merged },
       ])
@@ -1823,10 +2285,11 @@ describe("OpenAI Chat route", () => {
   it.effect("preserves metadata-only reasoning arriving after the finish reason", () =>
     Effect.gen(function* () {
       const details = [{ type: "reasoning.encrypted", data: "opaque", format: "openai-responses-v1", index: 0 }]
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
+              { choices: [{ delta: { content: "Hello" } }] },
               { choices: [{ delta: {}, finish_reason: "stop" }] },
               { choices: [{ delta: { reasoning_details: details } }] },
             ),
@@ -1835,20 +2298,21 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.message.content).toEqual([
-        { type: "reasoning", text: "", providerMetadata: { openai: { reasoningDetails: details } } },
+        { type: "text", text: "Hello" },
+        { type: "reasoning", text: "", native: { openai: { reasoningDetails: details } } },
       ])
-      expect(response.events.filter(LLMEvent.is.reasoningStart)).toHaveLength(1)
-      expect(response.events.filter(LLMEvent.is.reasoningEnd)).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "reasoning-start")).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "reasoning-end")).toHaveLength(1)
 
-      const replay = yield* compileRequest(LLM.request({ model, messages: [response.message] }))
-      expect(replay.body.messages).toEqual([{ role: "assistant", content: "", reasoning_details: details }])
+      const replay = yield* compileRequest(ai.request({ model, messages: [response.message] }))
+      expect(replay.body.messages).toEqual([{ role: "assistant", content: "Hello", reasoning_details: details }])
     }),
   )
 
   it.effect("flushes details-only display reasoning when the stream ends", () =>
     Effect.gen(function* () {
       const details = [{ type: "reasoning.summary", summary: "summary", format: "openai-responses-v1", index: 0 }]
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1861,7 +2325,7 @@ describe("OpenAI Chat route", () => {
 
       expect(response.reasoning).toBe("summary")
       expect(response.message.content).toEqual([
-        { type: "reasoning", text: "summary", providerMetadata: { openai: { reasoningDetails: details } } },
+        { type: "reasoning", text: "summary", native: { openai: { reasoningDetails: details } } },
       ])
     }),
   )
@@ -1871,27 +2335,28 @@ describe("OpenAI Chat route", () => {
       const first = { type: "reasoning.text", text: "first", signature: "signed-0", index: 0 }
       const second = { type: "reasoning.text", text: "second", signature: "signed-1", index: 1 }
       const replay = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model,
           messages: [
             Message.assistant([
               {
                 type: "reasoning",
                 text: "first",
-                providerMetadata: { openai: { reasoningDetails: [first] } },
+                native: { openai: { reasoningDetails: [first] } },
               },
               {
                 type: "reasoning",
                 text: "second",
-                providerMetadata: { openai: { reasoningField: "reasoning", reasoningDetails: [second] } },
+                native: { openai: { reasoningField: "reasoning", reasoningDetails: [second] } },
               },
+              { type: "text", text: "Hello" },
             ]),
           ],
         }),
       )
 
       expect(replay.body.messages).toEqual([
-        { role: "assistant", content: "", reasoning: "firstsecond", reasoning_details: [first, second] },
+        { role: "assistant", content: "Hello", reasoning: "firstsecond", reasoning_details: [first, second] },
       ])
     }),
   )
@@ -1900,45 +2365,24 @@ describe("OpenAI Chat route", () => {
     Effect.gen(function* () {
       const detail = { type: "reasoning.encrypted", data: "opaque", index: 0 }
       const replay = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model,
           messages: [
             Message.assistant([
               {
                 type: "reasoning",
                 text: "A",
-                providerMetadata: { openai: { reasoningDetails: [detail] } },
+                native: { openai: { reasoningDetails: [detail] } },
               },
               { type: "reasoning", text: "B" },
+              { type: "text", text: "Hello" },
             ]),
           ],
         }),
       )
 
       expect(replay.body.messages).toEqual([
-        { role: "assistant", content: "", reasoning_content: "AB", reasoning_details: [detail] },
-      ])
-    }),
-  )
-
-  it.effect("replays native scalar reasoning alongside native details", () =>
-    Effect.gen(function* () {
-      const details = [{ type: "reasoning.encrypted", data: "opaque", index: 0 }]
-      const replay = yield* compileRequest(
-        LLM.request({
-          model,
-          messages: [
-            Message.make({
-              role: "assistant",
-              content: [{ type: "reasoning", text: "thinking" }],
-              native: { openaiCompatible: { reasoning_content: "thinking", reasoning_details: details } },
-            }),
-          ],
-        }),
-      )
-
-      expect(replay.body.messages).toEqual([
-        { role: "assistant", content: "", reasoning_content: "thinking", reasoning_details: details },
+        { role: "assistant", content: "Hello", reasoning_content: "AB", reasoning_details: [detail] },
       ])
     }),
   )
@@ -1953,40 +2397,30 @@ describe("OpenAI Chat route", () => {
         deltaChunk({ tool_calls: [{ index: 0, function: { arguments: ':"weather"}' } }] }),
         deltaChunk({}, "tool_calls"),
       )
-      const response = yield* LLMClient.generate(
-        LLMRequest.update(request, {
-          tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
-        }),
-      ).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse({
+        ...request,
+        tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
+      }).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.events).toEqual([
-        { type: "step-start", index: 0 },
-        { type: "tool-input-start", id: "call_1", name: "lookup", providerMetadata: undefined },
-        { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"', input: {} },
+        { type: "tool-input-start", id: "call_1", name: "lookup", native: undefined },
+        { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"' },
         {
           type: "tool-input-delta",
           id: "call_1",
           name: "lookup",
           text: ':"weather"}',
-          input: { query: "weather" },
         },
-        { type: "tool-input-end", id: "call_1", name: "lookup", providerMetadata: undefined },
+        { type: "tool-input-end", id: "call_1", name: "lookup", native: undefined },
         {
           type: "tool-call",
           id: "call_1",
           name: "lookup",
           input: { query: "weather" },
           providerExecuted: undefined,
-          providerMetadata: undefined,
+          native: undefined,
         },
-        {
-          type: "step-finish",
-          index: 0,
-          reason: { normalized: "tool-calls", raw: "tool_calls" },
-          usage: undefined,
-          providerMetadata: undefined,
-        },
-        { type: "finish", reason: { normalized: "tool-calls", raw: "tool_calls" }, usage: undefined },
+        { type: "finish", reason: "tool-calls", raw: "tool_calls", usage: undefined },
       ])
     }),
   )
@@ -2013,20 +2447,19 @@ describe("OpenAI Chat route", () => {
         }),
         deltaChunk({}, "stop"),
       )
-      const response = yield* LLMClient.generate(
-        LLMRequest.update(request, {
-          tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
-        }),
-      ).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse({
+        ...request,
+        tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
+      }).pipe(Effect.provide(fixedResponse(body)))
 
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(response.events.filter((event) => event.type === "tool-call")).toEqual([
         {
           type: "tool-call",
           id: "call_1",
           name: "lookup",
           input: { city: "Paris" },
           providerExecuted: undefined,
-          providerMetadata: { openai: { extraContent: { google: { thought_signature: "sig_1" } } } },
+          native: { openai: { extraContent: { google: { thought_signature: "sig_1" } } } },
         },
         {
           type: "tool-call",
@@ -2034,9 +2467,36 @@ describe("OpenAI Chat route", () => {
           name: "lookup",
           input: { city: "Tokyo" },
           providerExecuted: undefined,
-          providerMetadata: undefined,
+          native: undefined,
         },
       ])
+    }),
+  )
+
+  it.effect("keeps parallel calls apart when each new id reuses index 0 (#71658)", () =>
+    Effect.gen(function* () {
+      // Ollama streams every parallel call at index 0 with its own id; chunks without an id continue the newest.
+      const body = sseEvents(
+        deltaChunk({
+          tool_calls: [{ index: 0, id: "call_paris", function: { name: "lookup", arguments: '{"city":"Paris"}' } }],
+        }),
+        deltaChunk({
+          tool_calls: [{ index: 0, id: "call_london", function: { name: "lookup", arguments: '{"city":"' } }],
+        }),
+        deltaChunk({ tool_calls: [{ index: 0, function: { arguments: 'London"}' } }] }),
+        deltaChunk({}, "tool_calls"),
+      )
+      const response = yield* generateResponse({
+        ...request,
+        tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
+      }).pipe(Effect.provide(fixedResponse(body)))
+
+      expect(response.events.flatMap((event) => (event.type === "tool-call" ? [[event.id, event.input]] : []))).toEqual(
+        [
+          ["call_paris", { city: "Paris" }],
+          ["call_london", { city: "London" }],
+        ],
+      )
     }),
   )
 
@@ -2051,13 +2511,12 @@ describe("OpenAI Chat route", () => {
         deltaChunk({ tool_calls: [{ index: 0, id: "call_1", function: { name: "lookup", arguments: "}" } }] }),
         deltaChunk({}, "tool_calls"),
       )
-      const response = yield* LLMClient.generate(
-        LLMRequest.update(request, {
-          tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
-        }),
-      ).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse({
+        ...request,
+        tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
+      }).pipe(Effect.provide(fixedResponse(body)))
 
-      expect(response.events.filter(LLMEvent.is.toolCall).map((event) => event.providerMetadata)).toEqual([
+      expect(response.events.filter((event) => event.type === "tool-call").map((event) => event.native)).toEqual([
         { openai: { extraContent: { google: { thought_signature: "sig_1" } } } },
       ])
     }),
@@ -2071,40 +2530,30 @@ describe("OpenAI Chat route", () => {
         }),
         deltaChunk({}, "content_filter"),
       )
-      const response = yield* LLMClient.generate(
-        LLMRequest.update(request, {
-          tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
-        }),
-      ).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse({
+        ...request,
+        tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
+      }).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.events).toEqual([
-        { type: "step-start", index: 0 },
         {
           type: "tool-input-start",
           id: "call_1",
           name: "lookup",
           providerExecuted: undefined,
-          providerMetadata: undefined,
+          native: undefined,
         },
         {
           type: "tool-input-delta",
           id: "call_1",
           name: "lookup",
           text: '{"query":"weather"',
-          input: { query: "weather" },
         },
-        {
-          type: "step-finish",
-          index: 0,
-          reason: { normalized: "content-filter", raw: "content_filter" },
-          usage: undefined,
-          providerMetadata: undefined,
-        },
-        { type: "finish", reason: { normalized: "content-filter", raw: "content_filter" }, usage: undefined },
+        { type: "finish", reason: "content-filter", raw: "content_filter", usage: undefined },
       ])
       expect(response.toolCalls).toEqual([])
 
-      const missingIdentity = yield* LLMClient.generate(request).pipe(
+      const missingIdentity = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -2114,7 +2563,7 @@ describe("OpenAI Chat route", () => {
           ),
         ),
       )
-      expect(missingIdentity.finishReason).toEqual({ normalized: "content-filter", raw: "content_filter" })
+      expect(missingIdentity.finish).toEqual({ reason: "content-filter", raw: "content_filter" })
       expect(missingIdentity.toolCalls).toEqual([])
     }),
   )
@@ -2127,40 +2576,30 @@ describe("OpenAI Chat route", () => {
         }),
         deltaChunk({}, "length"),
       )
-      const response = yield* LLMClient.generate(
-        LLMRequest.update(request, {
-          tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
-        }),
-      ).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse({
+        ...request,
+        tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
+      }).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.events).toEqual([
-        { type: "step-start", index: 0 },
         {
           type: "tool-input-start",
           id: "call_1",
           name: "lookup",
           providerExecuted: undefined,
-          providerMetadata: undefined,
+          native: undefined,
         },
         {
           type: "tool-input-delta",
           id: "call_1",
           name: "lookup",
           text: '{"query":"weather"}',
-          input: { query: "weather" },
         },
-        {
-          type: "step-finish",
-          index: 0,
-          reason: { normalized: "length", raw: "length" },
-          usage: undefined,
-          providerMetadata: undefined,
-        },
-        { type: "finish", reason: { normalized: "length", raw: "length" }, usage: undefined },
+        { type: "finish", reason: "length", raw: "length", usage: undefined },
       ])
       expect(response.toolCalls).toEqual([])
 
-      const missingIdentity = yield* LLMClient.generate(request).pipe(
+      const missingIdentity = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -2170,19 +2609,19 @@ describe("OpenAI Chat route", () => {
           ),
         ),
       )
-      expect(missingIdentity.finishReason).toEqual({ normalized: "length", raw: "length" })
+      expect(missingIdentity.finish).toEqual({ reason: "length", raw: "length" })
       expect(missingIdentity.toolCalls).toEqual([])
     }),
   )
 
   it.effect("maps unknown finish reasons to unknown and keeps the raw value", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(fixedResponse(sseEvents(deltaChunk({ content: "Hello" }), deltaChunk({}, "future_reason")))),
       )
 
       expect(response.text).toBe("Hello")
-      expect(response.finishReason).toEqual({ normalized: "unknown", raw: "future_reason" })
+      expect(response.finish).toEqual({ reason: "unknown", raw: "future_reason" })
     }),
   )
 
@@ -2197,11 +2636,10 @@ describe("OpenAI Chat route", () => {
         }),
         deltaChunk({}, "tool_calls"),
       )
-      const response = yield* LLMClient.generate(
-        LLMRequest.update(request, {
-          tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
-        }),
-      ).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse({
+        ...request,
+        tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
+      }).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.toolCalls).toMatchObject([{ id: "call_1", name: "lookup", input: { query: "weather" } }])
     }),
@@ -2219,11 +2657,10 @@ describe("OpenAI Chat route", () => {
         deltaChunk({ tool_calls: [{ index: 0, function: { arguments: '\"weather\"}' } }] }),
         deltaChunk({}, "tool_calls"),
       )
-      const response = yield* LLMClient.generate(
-        LLMRequest.update(request, {
-          tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
-        }),
-      ).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse({
+        ...request,
+        tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
+      }).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.toolCalls).toMatchObject([{ id: "call_1", name: "lookup", input: { query: "weather" } }])
     }),
@@ -2237,15 +2674,16 @@ describe("OpenAI Chat route", () => {
         }),
         deltaChunk({}, "tool_calls"),
       )
-      const error = yield* LLMClient.generate(
-        LLMRequest.update(request, {
+      const error = yield* ai
+        .generate({
+          ...request,
           tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
-        }),
-      ).pipe(Effect.provide(fixedResponse(body)), Effect.flip)
+        })
+        .pipe(Effect.provide(fixedResponse(body)), Effect.flip)
 
       expect(error.message).toContain("OpenAI Chat tool call delta is missing id or name")
-      expect(error.reason._tag).toBe("InvalidProviderOutput")
-      if (error.reason._tag !== "InvalidProviderOutput") return
+      expect(error.reason._tag).toBe("InvalidOutput")
+      if (error.reason._tag !== "InvalidOutput") return
       expect(decodeJson(error.reason.body ?? "")).toMatchObject({
         choices: [{ finish_reason: "tool_calls" }],
       })
@@ -2261,40 +2699,32 @@ describe("OpenAI Chat route", () => {
         }),
         deltaChunk({ tool_calls: [{ index: 0, function: { arguments: ':"weather"}' } }] }),
       )
-      const input = LLMRequest.update(request, {
-        model: LanguageModel.update(model, { compatibility: { requireFinishReason: false } }),
+      const input = {
+        ...request,
+        model: languageModel({ ...model, compatibility: { requireFinishReason: false } }),
         tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
-      })
-      const response = yield* LLMClient.generate(input).pipe(Effect.provide(fixedResponse(body)))
+      }
+      const response = yield* generateResponse(input).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.events).toEqual([
-        { type: "step-start", index: 0 },
-        { type: "tool-input-start", id: "call_1", name: "lookup", providerMetadata: undefined },
-        { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"', input: {} },
+        { type: "tool-input-start", id: "call_1", name: "lookup", native: undefined },
+        { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"' },
         {
           type: "tool-input-delta",
           id: "call_1",
           name: "lookup",
           text: ':"weather"}',
-          input: { query: "weather" },
         },
-        { type: "tool-input-end", id: "call_1", name: "lookup", providerMetadata: undefined },
+        { type: "tool-input-end", id: "call_1", name: "lookup", native: undefined },
         {
           type: "tool-call",
           id: "call_1",
           name: "lookup",
           input: { query: "weather" },
           providerExecuted: undefined,
-          providerMetadata: undefined,
+          native: undefined,
         },
-        {
-          type: "step-finish",
-          index: 0,
-          reason: { normalized: "tool-calls" },
-          usage: undefined,
-          providerMetadata: undefined,
-        },
-        { type: "finish", reason: { normalized: "tool-calls" }, usage: undefined },
+        { type: "finish", reason: "tool-calls", usage: undefined },
       ])
     }),
   )
@@ -2302,9 +2732,9 @@ describe("OpenAI Chat route", () => {
   it.effect("fails on malformed stream events", () =>
     Effect.gen(function* () {
       const body = sseEvents(deltaChunk({ content: 123 }))
-      const error = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)), Effect.flip)
+      const error = yield* ai.generate(request).pipe(Effect.provide(fixedResponse(body)), Effect.flip)
 
-      expect(error.message).toContain("Invalid openai/openai-chat stream event")
+      expect(error.message).toContain("Invalid openai/chat-completions stream event")
     }),
   )
 
@@ -2314,8 +2744,8 @@ describe("OpenAI Chat route", () => {
         [`data: ${JSON.stringify(deltaChunk({ role: "assistant", content: "Hello" }))}\n\n`],
         systemError("ECONNRESET", "socket closed unexpectedly"),
       )
-      const events = yield* Ref.make<ReadonlyArray<LLMEvent>>([])
-      const error = yield* LLMClient.stream(request).pipe(
+      const events = yield* Ref.make<ReadonlyArray<StreamEvent>>([])
+      const error = yield* ai.stream(request).pipe(
         Stream.tap((event) => Ref.update(events, (current) => [...current, event])),
         Stream.runDrain,
         Effect.provide(layer),
@@ -2325,7 +2755,7 @@ describe("OpenAI Chat route", () => {
       expect((yield* Ref.get(events)).some((event) => event.type === "text-delta")).toBeTrue()
       expect(error.message).toBe("Connection lost while reading the response: ECONNRESET: socket closed unexpectedly")
       expect(error.reason).toMatchObject({
-        _tag: "Transport",
+        _tag: "Network",
         transport: "http",
         operation: "read",
         code: "ECONNRESET",
@@ -2336,14 +2766,16 @@ describe("OpenAI Chat route", () => {
 
   it.effect("surfaces transport errors before the first stream frame", () =>
     Effect.gen(function* () {
-      const error = yield* LLMClient.generate(request).pipe(
-        Effect.provide(truncatedStream([], systemError("ECONNRESET", "socket closed before output"))),
-        Effect.flip,
-      )
+      const error = yield* ai
+        .generate(request)
+        .pipe(
+          Effect.provide(truncatedStream([], systemError("ECONNRESET", "socket closed before output"))),
+          Effect.flip,
+        )
 
       expect(error.message).toBe("Connection lost while reading the response: ECONNRESET: socket closed before output")
       expect(error.reason).toMatchObject({
-        _tag: "Transport",
+        _tag: "Network",
         transport: "http",
         operation: "read",
         code: "ECONNRESET",
@@ -2353,7 +2785,7 @@ describe("OpenAI Chat route", () => {
 
   it.effect("fails HTTP provider errors before stream parsing", () =>
     Effect.gen(function* () {
-      const error = yield* LLMClient.generate(request).pipe(
+      const error = yield* ai.generate(request).pipe(
         Effect.provide(
           fixedResponse('{"error":{"message":"Bad request","type":"invalid_request_error"}}', {
             status: 400,
@@ -2365,6 +2797,15 @@ describe("OpenAI Chat route", () => {
 
       expect(error).toBeInstanceOf(AIError)
       expect(error).toMatchObject({ reason: { _tag: "InvalidRequest" }, message: "Bad request" })
+    }),
+  )
+
+  it.effect("sends no default reasoning_effort to a bundled model whose catalog marks reasoning unsupported", () =>
+    Effect.gen(function* () {
+      const model = OpenAI.openai({ apiKey: "test" }).model("gpt-5-search-api")
+      expect(model.capabilities?.reasoning?.supported).toBe(false)
+      const prepared = yield* compileRequest(ai.request({ model, prompt: "Latest news?" }))
+      expect(prepared.body).not.toHaveProperty("reasoning_effort")
     }),
   )
 
@@ -2380,9 +2821,94 @@ describe("OpenAI Chat route", () => {
       )
 
       const events = Array.from(
-        yield* LLMClient.stream(request).pipe(Stream.take(1), Stream.runCollect, Effect.provide(fixedResponse(body))),
+        yield* ai.stream(request).pipe(Stream.take(1), Stream.runCollect, Effect.provide(fixedResponse(body))),
       )
-      expect(events.map((event) => event.type)).toEqual(["step-start"])
+      expect(events.map((event) => event.type)).toEqual(["text-start"])
+    }),
+  )
+
+  it.effect(
+    "emits standalone system messages when capabilities.systemUpdates is true to preserve prompt-cache prefix",
+    () =>
+      Effect.gen(function* () {
+        const deepseekModel = {
+          ...model,
+          capabilities: { ...model.capabilities, systemUpdates: true },
+        }
+        const step1 = yield* compileRequest(
+          ai.request({
+            model: deepseekModel,
+            messages: [Message.user("Before.")],
+          }),
+        )
+        const step2 = yield* compileRequest(
+          ai.request({
+            model: deepseekModel,
+            messages: [Message.user("Before."), Message.system("New instructions."), Message.assistant("After.")],
+          }),
+        )
+
+        // Message 0 stays byte-for-byte identical across steps instead of merging the update backwards into it.
+        expect(step2.body.messages[0]).toEqual(step1.body.messages[0])
+        expect(step2.body.messages).toEqual([
+          { role: "user", content: "Before." },
+          { role: "system", content: "New instructions." },
+          { role: "assistant", content: "After." },
+        ])
+      }),
+  )
+
+  it.effect("defers mid-conversation system updates across pending tool calls", () =>
+    Effect.gen(function* () {
+      const deepseekModel: Model = {
+        ...model,
+        id: "deepseek-v4.1-flash",
+        capabilities: { ...model.capabilities, systemUpdates: true },
+      }
+      const toolSeq = yield* compileRequest(
+        ai.request({
+          model: deepseekModel,
+          messages: [
+            Message.user("Check file"),
+            Message.assistant([ToolCallPart.make({ id: "call_1", name: "read", input: { path: "a.ts" } })]),
+            Message.system("Background reminder."),
+            Message.tool([{ id: "call_1", name: "read", result: { type: "text", value: "ok" } }]),
+          ],
+        }),
+      )
+      expect(toolSeq.body.messages.map((m) => m.role)).toEqual(["user", "assistant", "tool", "system"])
+    }),
+  )
+
+  it.effect("does not finalize pending tool calls when finish_reason is unrecognized", () =>
+    Effect.gen(function* () {
+      const response = yield* generateResponse(request).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              deltaChunk({
+                tool_calls: [{ index: 0, id: "call_1", function: { name: "lookup", arguments: '{"q":"a"}' } }],
+              }),
+              deltaChunk({}, "paused"),
+            ),
+          ),
+        ),
+      )
+      expect(response.toolCalls).toEqual([])
+      expect(response.finish).toEqual({ reason: "unknown", raw: "paused" })
+
+      const missingIdentity = yield* generateResponse(request).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              deltaChunk({ tool_calls: [{ index: 0, id: "call_2", function: { arguments: "{}" } }] }),
+              deltaChunk({}, "paused"),
+            ),
+          ),
+        ),
+      )
+      expect(missingIdentity.toolCalls).toEqual([])
+      expect(missingIdentity.finish).toEqual({ reason: "unknown", raw: "paused" })
     }),
   )
 })

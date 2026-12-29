@@ -1,10 +1,11 @@
 import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
-import { ImageModel, ImageResponse, type ImageRequestFor } from "../image.js"
+import { Api } from "../api.js"
+import type { Model } from "../model.js"
+import { ImageResponse, type ImageRequest } from "../image.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
-import { mergeJsonRecords, type OpenString } from "../schema/index.js"
+import { mergeJsonRecords, Usage, type OpenString } from "../schema/index.js"
 import { JsonObject, ProviderShared, optionalNull } from "./shared.js"
 import { ImageSizing } from "./utils/image-sizing.js"
 import { MediaInput } from "./utils/media-input.js"
@@ -18,7 +19,7 @@ export const DEFAULT_BASE_URL = "https://api.meta.ai/v1"
 
 /**
  * Provider-native options. Common fields (`n`, `aspect`, `images`) live on the request; Meta picks its own output
- * resolution (about 2.5 megapixels), so `resolution` is ignored with a notice.
+ * resolution (about 2.5 megapixels), so `resolution` is ignored.
  */
 export type ImageOptions = {
   /** `WIDTHxHEIGHT` aspect ratio hint; it replaces `aspect`, so setting both fails. */
@@ -34,7 +35,7 @@ export type ImageOptions = {
   readonly [key: string]: unknown
 }
 
-export type Request = ImageRequestFor<ImageOptions>
+export type Request = ImageRequest<Model<"image", ImageOptions>>
 
 // ---------------------------------------------------------------------------
 // 2. Request body and response schemas
@@ -80,9 +81,9 @@ const reference = (asset: Media.Asset) =>
 
 const fromRequest = Effect.fn("MetaImages.fromRequest")(function* (request: Request) {
   const images = yield* Effect.forEach(request.images ?? [], reference)
-  const { outputFormat, responseFormat, reasoningStrength, toolEnablement, ...native } = request.providerOptions ?? {}
+  const { outputFormat, responseFormat, reasoningStrength, toolEnablement, ...native } = request.native ?? {}
   if (native.size !== undefined && request.aspect !== undefined)
-    return yield* ProviderShared.invalidRequest("Meta providerOptions.size replaces aspect; set one or the other")
+    return yield* ProviderShared.invalidRequest("Meta native.size replaces aspect; set one or the other")
   const hint = request.aspect === undefined ? undefined : ImageSizing.fit({ aspect: request.aspect }, { multiple: 16 })
   const payload = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Body))(
     mergeJsonRecords(
@@ -127,26 +128,16 @@ const decodeResponse = Effect.fn("MetaImages.decodeResponse")(function* (
   if (images.length === 0) return yield* output.invalid(`${route.name} returned no images`)
   return new ImageResponse({
     images,
-    notices:
-      context.request.resolution === undefined
-        ? undefined
-        : [
-            {
-              type: "other",
-              message: `${route.name} picks its own output resolution; ignored ${context.request.resolution}`,
-            },
-          ],
     usage:
       decoded.usage === undefined
         ? undefined
-        : {
-            type: "tokens",
-            input: decoded.usage.input_tokens,
-            output: decoded.usage.output_tokens,
-            total: decoded.usage.total_tokens,
-            details: { meta: decoded.usage },
-          },
-    providerMetadata: { meta: { outputFormat: format } },
+        : new Usage({
+            inputTokens: decoded.usage.input_tokens,
+            outputTokens: decoded.usage.output_tokens,
+            totalTokens: decoded.usage.total_tokens,
+            native: { meta: decoded.usage },
+          }),
+    native: { meta: { outputFormat: format } },
   })
 })
 
@@ -159,14 +150,12 @@ export const protocol = MediaProtocol.inline<Request, ImageResponse>(route, {
   response: { decode: decodeResponse },
 })
 
-export const model = (input: MediaRoute.ModelInput) =>
-  ImageModel.fromRoute<ImageOptions>(
-    {
-      protocol,
-      baseURL: DEFAULT_BASE_URL,
-      path: ({ request }) => `/images/${isEdit(request) ? "edits" : "generations"}`,
-    },
-    input,
-  )
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "meta-images",
+  kind: "image",
+  protocol,
+  path: ({ request }) => `/images/${isEdit(request) ? "edits" : "generations"}`,
+})
 
 export * as MetaImages from "./meta-images.js"

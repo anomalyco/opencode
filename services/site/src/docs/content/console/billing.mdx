@@ -1,0 +1,103 @@
+---
+title: "Billing"
+description: "Add credits, set up auto-recharge, manage payment methods, and download invoices in OpenCode Console."
+---
+
+Console is free for any team size, with no seat fees. You pay only for usage, from prepaid credits that cover the
+whole workspace. Owners and admins can open **Billing** from the sidebar.
+
+Usage through [your own providers](/console/providers) is billed by the provider, not by Console.
+
+## Add a payment method
+
+1. Open **Billing**.
+2. Under **Payment methods**, click **Add**.
+3. Choose a method and finish the Stripe setup.
+
+Supported payment methods:
+
+- Card
+- Link
+- Alipay
+- UPI
+- WeChat Pay
+
+Use **⋯ › Make default** to choose the method for automatic charges. Removing a method can stop auto-recharge and Go
+renewals that use it.
+
+## Add credits
+
+1. Open **Billing** and find **Top up balance**.
+2. Enter the amount and choose a payment method.
+3. Click **Top up** and confirm if prompted.
+
+A processing fee of 4.6% + $0.31 is added on top, so a $50 purchase costs $52.61 and the full $50 is added to the
+balance.
+
+## Auto-recharge
+
+**Auto top-up** buys credits when your balance runs low.
+
+1. Open **Billing** and turn on **Auto top-up**.
+2. Set the balance that triggers a charge and the amount to add.
+3. Review the amounts and save your changes.
+
+Console charges the default payment method, including the processing fee. If a charge fails, automatic top-ups
+stop until you set them up again.
+
+## Check your balance
+
+Owners and admins can check the workspace balance under **Billing › Balance**. To check your own spending,
+open **Usage › My usage** or **Usage** if it appears alone.
+
+## When credits run out
+
+Paid requests fail with HTTP `402` once the balance reaches zero. The balance never goes negative.
+
+```text
+Upstream request failed: Insufficient account funds
+```
+
+## Invoices
+
+Open **Billing › Invoices** to see each payment's status and **Download invoice** or **View receipt**.
+To update the name, address, or tax ID on future invoices, open **Billing › Company details**.
+
+| Entry            | Created by                               |
+| ---------------- | ---------------------------------------- |
+| Balance top-up   | Adding credits                           |
+| Automatic top-up | Auto-recharge                            |
+| Go subscription  | Subscribing to Go, Go Plus, or Go Teams  |
+| Go gift          | Sending a gift of Go                     |
+| Go renewal       | Renewing Go, Go Plus, or Go Teams        |
+| Go Plus upgrade  | Upgrading Go to Go Plus                  |
+| Go Teams upgrade | Upgrading Go or Go Plus to Go Teams      |
+| Go Teams member  | A member joining a workspace on Go Teams |
+| Monthly Usage    | Invoiced billing                         |
+
+## Tax forms
+
+US customers can download [Anomaly Innovations Inc.'s W-9](/assets/anomaly-w9.pdf).
+
+## Invoiced billing
+
+Workspaces with a credit agreement can be invoiced monthly instead of buying credits. Contact support to set it up.
+
+- Usage draws on a credit limit instead of a prepaid balance.
+- The invoice for each month is issued on the 1st (UTC) and is due 14 days later.
+- Open invoices have a **Pay now** button.
+- Requests fail with HTTP `402` when the credit limit is reached or an invoice is overdue.
+
+## Go
+
+[OpenCode Go](/console/go) subscriptions use the same payment methods and appear in the same invoice list. You can
+also [pay for Go with your balance](/console/go#pay-with-credit). Turn on **Use balance** on the **Go subscription** page to pay
+from your balance once a Go limit is reached.
+
+### Gift Go
+
+You can send someone 1, 3, 6, or 12 months of Go as a one-off gift from the **Go subscription** page or **Billing › Gifts**. Gifts
+are paid once in Checkout, not from workspace balance, and appear in the invoice list as **Go gift**.
+
+Manage sent gifts under **Billing › Gifts** (resend the email, cancel an unclaimed gift, or withdraw within 14 days in
+some jurisdictions). See [Gift Go](/console/go#gift-go) for prices and how claiming works.

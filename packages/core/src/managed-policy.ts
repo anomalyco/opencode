@@ -1,83 +1,144 @@
 export * as ManagedPolicy from "./managed-policy.js"
 
 import { Document, type Entry } from "@opencode/schema/config"
-import { isDeepStrictEqual } from "node:util"
 import { ConfigIntegration } from "./config/integration.js"
 import { Wildcard } from "./util/wildcard.js"
 import { ConfigPolicy } from "@opencode/schema/config/policy"
-import { Context, Effect, Layer, PubSub, Stream } from "effect"
-import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import type { Credential } from "./credential.js"
+import { type EvaluateOptions, candidates, ignoresCase } from "./permission/policy.js"
 
-/** Policy statements the connected OpenCode Console compiled for whoever it authenticated. */
-export interface State {
-  readonly statements: ReadonlyArray<ConfigPolicy.Info>
-  /** Organization name for denial messages, when the connection knows it. */
-  readonly organization?: string
-}
-
-export interface Interface {
-  readonly changes: () => Stream.Stream<void>
-  /** Synchronous so catalog transforms can consult the statements while they run. */
-  readonly current: () => State
-  /** Replaces the whole state; statements never merge across connections. */
-  readonly set: (state: State) => Effect.Effect<void>
-}
-
-export class Service extends Context.Service<Service, Interface>()("@opencode/ManagedPolicy") {}
-
-export const layer = Layer.effect(
-  Service,
-  Effect.gen(function* () {
-    const changes = yield* PubSub.unbounded<void>()
-    const state: { current: State } = { current: { statements: [] } }
-    return Service.of({
-      changes: () => Stream.fromPubSub(changes),
-      current: () => state.current,
-      set: (next) =>
-        Effect.gen(function* () {
-          const changed =
-            state.current.organization !== next.organization ||
-            !isDeepStrictEqual(state.current.statements, next.statements)
-          state.current = next
-          if (!changed) return
-          yield* PubSub.publish(changes, undefined)
-        }),
-    })
-  }),
-)
-
-export const node = makeGlobalNode({ service: Service, layer, deps: [] })
-
-export function statements(entries: readonly Entry[], organization: State) {
-  return [
-    ...entries
-      .filter((entry): entry is Document => entry.type === "document")
-      .toReversed()
-      .flatMap((entry) =>
-        (entry.info.policies ?? []).map((policy) => ({
-          ...policy,
-          // An integration document's policies are those of the organization behind its connection.
-          message:
-            entry instanceof ConfigIntegration.Document
-              ? blocked(entry.organization)
-              : "Blocked by configuration policy",
-        })),
-      ),
-    ...organization.statements.map((policy) => ({ ...policy, message: blocked(organization.organization) })),
-  ]
+/** Every policy statement in config, earliest-loaded first so it wins, each with the message a denial shows. */
+export function statements(entries: readonly Entry[]) {
+  return entries
+    .filter((entry): entry is Document => entry.type === "document")
+    .toReversed()
+    .flatMap((entry) =>
+      (entry.info.policies ?? []).map((policy) => ({
+        ...policy,
+        // An integration document's policies are those of the organization behind its connection.
+        message:
+          entry instanceof ConfigIntegration.Document ? blocked(entry.organization) : "Blocked by configuration policy",
+      })),
+    )
 }
 
 function blocked(organization: string | undefined) {
   return organization ? `Blocked by ${organization}'s policy` : "Blocked by your organization's policy"
 }
 
-export function decision(
-  policies: readonly ConfigPolicy.Info[],
-  action: ConfigPolicy.Info["action"],
+/** The statement deciding `action` on `resource`: the last match, since statements are earliest-loaded last. */
+export function match<Policy extends ConfigPolicy.Info>(
+  policies: readonly Policy[],
+  action: ConfigPolicy.Action,
   resource: string,
+  options?: { readonly ignoreCase?: boolean },
 ) {
+  return policies.findLast(
+    (policy) => policy.action === action && Wildcard.match(resource, policy.resource, options?.ignoreCase),
+  )
+}
+
+export function decision(policies: readonly ConfigPolicy.Info[], action: ConfigPolicy.Action, resource: string) {
+  return match(policies, action, resource)?.effect ?? "allow"
+}
+
+export interface ToolRequest {
+  readonly action: string
+  readonly resources: readonly string[]
+  readonly save?: readonly string[]
+  readonly metadata?: Readonly<Record<string, unknown>>
+}
+
+function matchTool<Policy extends ConfigPolicy.Info>(
+  policies: readonly Policy[],
+  action: "tool.use" | "experimental.tool.auto" | "experimental.permission.save",
+  tool: string,
+  resource: string,
+  options?: EvaluateOptions,
+) {
+  const values = candidates(tool, resource, options).map((candidate) => ({
+    value: `${tool}:${candidate.value}`,
+    ignoreCase: candidate.ignoreCase,
+  }))
+  return policies.findLast(
+    (policy) =>
+      policy.action === action &&
+      values.some((candidate) => Wildcard.match(candidate.value, policy.resource, candidate.ignoreCase)),
+  )
+}
+
+/** Deciding tool policy for a permission request (`tool.use` deny outranks `experimental.tool.auto` deny). */
+export function toolPolicy<Policy extends ConfigPolicy.Info>(
+  policies: readonly Policy[],
+  request: ToolRequest,
+  options?: EvaluateOptions,
+) {
+  const denied = request.resources
+    .map((resource) => matchTool(policies, "tool.use", request.action, resource, options))
+    .find((policy) => policy?.effect === "deny")
+  if (denied) return denied
+  const autoDenied = request.resources.some(
+    (resource) => matchTool(policies, "experimental.tool.auto", request.action, resource, options)?.effect === "deny",
+  )
+  if (autoDenied) return { effect: "ask" as const, message: undefined }
+  // A shell command the scanner could not analyze requires approval unless a later broad allow lifts earlier shell denies.
+  if (request.action === "shell" && typeof request.metadata?.reason === "string") {
+    if (opaqueShellDenied(policies, "tool.use") || opaqueShellDenied(policies, "experimental.tool.auto"))
+      return { effect: "ask" as const, message: undefined }
+  }
+  return undefined
+}
+
+function opaqueShellDenied(policies: readonly ConfigPolicy.Info[], action: "tool.use" | "experimental.tool.auto") {
+  const matched = policies.findLast(
+    (policy) =>
+      policy.action === action &&
+      (policy.effect === "allow"
+        ? policy.resource === "*" || policy.resource === "shell:*"
+        : policy.resource === "*" || policy.resource.startsWith("shell:")),
+  )
+  return matched?.effect === "deny"
+}
+
+/** True when `experimental.permission.save` denies saving or replaying approvals for the request. */
+export function saveDenied(policies: readonly ConfigPolicy.Info[], request: ToolRequest, options?: EvaluateOptions) {
+  // `request.save` carries wildcard patterns rather than resolved resources, so only `request.resources` uses aliases.
   return (
-    policies.findLast((policy) => policy.action === action && Wildcard.match(resource, policy.resource))?.effect ??
-    "allow"
+    request.resources.some(
+      (resource) =>
+        matchTool(policies, "experimental.permission.save", request.action, resource, options)?.effect === "deny",
+    ) ||
+    (request.save ?? []).some(
+      (resource) =>
+        match(policies, "experimental.permission.save", `${request.action}:${resource}`, {
+          ignoreCase: ignoresCase(request.action, resource, options),
+        })?.effect === "deny",
+    )
+  )
+}
+
+/**
+ * The `integration.use` resource for what an integration supplies: `<integration>#<account>` when a connection with
+ * a known account backs it, otherwise the bare integration ID (env keys, local config, the signed-out free tier).
+ * A bare-ID pattern such as `opencode` therefore matches only connectionless use, never an org account. `#`
+ * separates the two because integration IDs can be URLs.
+ */
+export function integrationResource(integrationID: string, account?: string) {
+  return account ? `${integrationID}#${account}` : integrationID
+}
+
+/** The organization, or failing that the account, a stored credential belongs to. */
+export function account(value: Credential.Value) {
+  const metadata = value.metadata
+  if (typeof metadata?.orgID === "string" && metadata.orgID) return metadata.orgID
+  if (typeof metadata?.accountID === "string" && metadata.accountID) return metadata.accountID
+  return undefined
+}
+
+/** The account behind each integration's active stored credential. */
+export function accounts(credentials: readonly Credential.Info[]) {
+  // Credentials list each integration's active credential last.
+  return new Map<string, string | undefined>(
+    credentials.map((credential) => [credential.integrationID, account(credential.value)]),
   )
 }

@@ -2,7 +2,7 @@ import type { SessionStatsInfo } from "@opencode/client"
 import { Plugin } from "@opencode/plugin/tui"
 import { activityCalendar } from "@opencode/util/activity-calendar"
 import { TextAttributes } from "@opentui/core"
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import { createMemo, createResource, createSignal, For, Show } from "solid-js"
 import { Logo } from "../../component/logo"
 import { useTheme } from "../../context/theme"
@@ -140,7 +140,7 @@ export function StatsPoster(props: { stats: SessionStatsInfo }) {
 function StatsPage(props: { context: Plugin.Context; onClose: () => void }) {
   const [result] = createResource(() => {
     const now = new Date()
-    return props.context.client.session.stats({
+    return props.context.client.experimental.session.stats({
       from: new Date(now.getFullYear(), 0, 1).getTime(),
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
       tools: "none",

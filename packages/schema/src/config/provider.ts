@@ -1,8 +1,8 @@
 export * as ConfigProvider from "./provider.js"
 
-import { Schema } from "effect"
+import { Schema, Struct } from "effect"
 import { Money } from "../money.js"
-import { Capabilities, Compatibility, Family, ID, Model, Type, VariantID } from "../model.js"
+import { Capabilities, Compatibility, Family, ID, Model, Realtime, Type, VariantID } from "../model.js"
 import { ProviderCompatibility } from "../model-compatibility.js"
 import { Provider } from "../provider.js"
 import { optional } from "../schema.js"
@@ -72,6 +72,22 @@ export const Reasoning = Schema.Union([
 ]).annotate({ identifier: "Config.Model.Reasoning" })
 export type Reasoning = typeof Reasoning.Type
 
+export const DiscoveryFormat = Schema.Literals(["openai", "openrouter", "litellm"]).annotate({
+  identifier: "Config.Provider.DiscoveryFormat",
+  description:
+    "How to read the gateway's model list: `openai` reads model IDs, `openrouter` also limits, modalities, tool and reasoning support and prices, `litellm` reads LiteLLM's `/v1/model/info`.",
+})
+
+export class Discovery extends Schema.Class<Discovery>("Config.Provider.Discovery")({
+  format: DiscoveryFormat,
+  path: Schema.String.check(Schema.isPattern(/^\/(?![/\\])[^\\\s]*$/u))
+    .annotate({
+      description:
+        "The model list's URL path on the host of `settings.baseURL`, such as `/v1/models`. It isn't appended to the base URL's path. Defaults to the base URL's path plus `/models`, or for `litellm` that path without a trailing `/v1` plus `/v1/model/info`.",
+    })
+    .pipe(optional),
+}) {}
+
 class ModelConfig extends Schema.Class<ModelConfig>("Config.Model")({
   modelID: ID.pipe(optional),
   type: Type.pipe(optional),
@@ -82,10 +98,12 @@ class ModelConfig extends Schema.Class<ModelConfig>("Config.Model")({
     .pipe(optional),
   compatibility: Compatibility.pipe(optional),
   package: Schema.String.pipe(optional),
+  realtime: Realtime.pipe(optional),
   ...ModelOverlays,
   // Partial: unset fields fall back to the base model's capabilities, then the defaults.
   capabilities: Capabilities.mapFields((fields) => ({
     tools: optional(fields.tools),
+    freeform: fields.freeform,
     input: optional(fields.input),
     output: optional(fields.output),
     temperature: fields.temperature,
@@ -96,6 +114,13 @@ class ModelConfig extends Schema.Class<ModelConfig>("Config.Model")({
   variants: Schema.Struct({
     id: VariantID,
     ...ModelOverlays,
+    // The prompt cache belongs to the model, so a variant can't change it.
+    settings: Schema.StructWithRest(
+      Schema.Struct(Struct.omit(ModelSettings.schema.fields, ["cache"])),
+      ModelSettings.records,
+    )
+      .annotate({ identifier: "Config.Model.VariantSettings" })
+      .pipe(optional),
   }).pipe(Schema.Array, optional),
   cost: Schema.Union([Cost, Cost.pipe(Schema.Array)]).pipe(optional),
   disabled: Schema.Boolean.pipe(optional),
@@ -110,5 +135,11 @@ export class Info extends Schema.Class<Info>("Config.Provider")({
   // Defaults for every model of this provider; model compatibility overrides individual fields.
   compatibility: ProviderCompatibility.pipe(optional),
   ...Overlays,
+  identity: Schema.String.pipe(optional).annotate({
+    description: "ID of an entry in `identities` whose token is sent as `Authorization: Bearer <token>`.",
+  }),
+  discovery: Discovery.pipe(optional).annotate({
+    description: "Discover the provider's models from its gateway's model list.",
+  }),
   models: Schema.Record(Schema.String, ModelConfig).pipe(optional),
 }) {}

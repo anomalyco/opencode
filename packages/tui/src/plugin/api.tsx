@@ -1,9 +1,23 @@
 import { PluginContextProvider } from "@opencode/plugin/tui"
-import { createRoot, createUniqueId, getOwner, onCleanup, runWithOwner, untrack, type JSX } from "solid-js"
+import {
+  children,
+  createMemo,
+  createRoot,
+  createUniqueId,
+  ErrorBoundary,
+  getOwner,
+  onCleanup,
+  onMount,
+  runWithOwner,
+  untrack,
+  type JSX,
+  type ParentProps,
+} from "solid-js"
 import type {
   Context,
   Dialog,
   DialogSelectOptions,
+  InlineMathRenderer,
   Page,
   SlotClaim,
   SlotMap,
@@ -31,6 +45,7 @@ import { useStorage } from "../context/storage"
 import { useSessionTabs } from "../context/session-tabs"
 import { useOptionalPanel } from "../context/panel"
 import { useLocal } from "../context/local"
+import { errorMessage } from "../util/error"
 import { abbreviateHome } from "../util/path-format"
 
 export type Dispose = () => Promise<void>
@@ -47,15 +62,21 @@ export type RegisteredSlot = {
 
 const placements = ["prepend", "append", "before", "after", "replace"] as const satisfies readonly PlacementKind[]
 
+export type RegistryKind = "routes" | "slots" | "markdown" | "inlineMath"
+
+/** The one name a plugin's inline math renderer registers under. */
+export const INLINE_MATH = "math"
+
 // The provider's registration store, narrowed to what a plugin context needs:
 // route/slot registration lands there, but ordering and lifecycle stay owned
 // by the provider.
 export type Registry = {
-  has(kind: "routes" | "slots" | "markdown", name: string): boolean
+  has(kind: RegistryKind, name: string): boolean
   set(kind: "routes", name: string, page: Page): void
   set(kind: "slots", name: string, claim: RegisteredSlot): void
   set(kind: "markdown", name: string, render: MarkdownCodeBlockRenderer): void
-  remove(kind: "routes" | "slots" | "markdown", name: string): void
+  set(kind: "inlineMath", name: typeof INLINE_MATH, render: InlineMathRenderer): void
+  remove(kind: RegistryKind, name: string): void
   active(): boolean
 }
 
@@ -104,7 +125,11 @@ export function createPluginContext(input: {
   const provide = (render: () => JSX.Element) => (
     <PluginContextProvider value={context}>{render()}</PluginContextProvider>
   )
-  const dialogApi = createDialogApi(host.dialog, provide)
+  const dialogApi = createDialogApi(host.dialog, (render) => (
+    <PluginBoundary id={input.id} where="dialog" onCrash={() => host.dialog.clear()}>
+      {provide(render)}
+    </PluginBoundary>
+  ))
   const toastApi: Toast = {
     show(options) {
       const toast = {
@@ -132,7 +157,7 @@ export function createPluginContext(input: {
   }
   // Unregistering after deactivation is a no-op: deactivate already resets
   // the registration's routes and slots wholesale.
-  const registration = (kind: "routes" | "slots" | "markdown", name: string) => {
+  const registration = (kind: RegistryKind, name: string) => {
     let registered = true
     const unregister = () => {
       if (!registered) return
@@ -160,7 +185,7 @@ export function createPluginContext(input: {
     data: host.data,
     attention: host.attention,
     get theme() {
-      return host.themes.currentTokens()
+      return host.themes.current
     },
     get themeMode() {
       return host.themes.mode()
@@ -174,6 +199,11 @@ export function createPluginContext(input: {
         }
         input.registry.set("markdown", name, render)
         return registration("markdown", name)
+      },
+      registerInlineMathRenderer(render) {
+        if (input.registry.has("inlineMath", INLINE_MATH)) throw new Error("Inline math renderer already registered")
+        input.registry.set("inlineMath", INLINE_MATH, render)
+        return registration("inlineMath", INLINE_MATH)
       },
     },
     keymap: {
@@ -427,4 +457,42 @@ export function createDialogApi(
     },
   }
   return api
+}
+
+// Contain render-time plugin crashes: a throwing slot, route or dialog must not
+// take down the app or the other plugins. The crash surfaces as one error toast.
+export function PluginBoundary(props: ParentProps<{ id: string; where: string; onCrash?: () => void }>) {
+  const toast = useToast()
+  return (
+    <ErrorBoundary
+      fallback={(error) => {
+        // One toast per crash: onMount is untracked, so prop updates while
+        // the boundary is latched cannot re-toast.
+        onMount(() => {
+          toast.show({
+            variant: "error",
+            title: "Plugin",
+            message: `${props.id} crashed in ${props.where}: ${errorMessage(error)}`,
+          })
+          props.onCrash?.()
+        })
+        return null
+      }}
+    >
+      <PluginOutput>{props.children}</PluginOutput>
+    </ErrorBoundary>
+  )
+}
+
+// Bare text is only valid under <text>. Left to the host's insert, it would
+// throw outside the boundary and crash the app, so reject it here instead.
+function PluginOutput(props: ParentProps) {
+  const output = children(() => props.children)
+  const nodes = createMemo(() => {
+    const resolved = output.toArray()
+    if (resolved.some((node) => typeof node === "string" || typeof node === "number"))
+      throw new Error("rendered bare text; wrap it in <text>")
+    return resolved
+  })
+  return <>{nodes()}</>
 }

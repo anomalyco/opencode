@@ -1,12 +1,12 @@
 import { expect } from "bun:test"
-import { Effect, Schema } from "effect"
-import { LLM, Message, ToolCallPart } from "../../src/effect.js"
-import { AmazonBedrock } from "../../src/providers.js"
+import { Effect } from "effect"
+import { ai, Message, ToolCallPart } from "../../src/effect.js"
+import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
 import { BedrockConverse } from "../../src/protocols/bedrock-converse.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 
-const bedrock = AmazonBedrock.configure({ baseURL: "https://bedrock.test", apiKey: "test-key" })
+const bedrock = AmazonBedrock.amazonBedrock({ baseURL: "https://bedrock.test", apiKey: "test-key" })
 const history = (ids: string[]) => [
   Message.user("Read every label"),
   Message.assistant(ids.map((id, index) => ToolCallPart.make({ id, name: "lookup", input: { label: index } }))),
@@ -20,10 +20,8 @@ for (const model of [
 ]) {
   it.effect(`preserves distinct call/result pairs and history for ${model}`, () =>
     Effect.gen(function* () {
-      const request = LLM.request({ model: bedrock.model(model), messages: history(["a"]), cache: "none" })
-      const first = Schema.decodeUnknownSync(BedrockConverse.protocol.body.schema)(
-        (yield* compileRequest(request)).body,
-      )
+      const request = ai.request({ model: bedrock.model(model), messages: history(["a"]), cache: "none" })
+      const first = (yield* compileRequest(request)).body as BedrockConverse.BedrockConverseBody
       const reserved = first.messages.flatMap((message) =>
         message.content.flatMap((part) => ("toolUse" in part ? [part.toolUse.toolUseId] : [])),
       )[0]
@@ -40,9 +38,9 @@ for (const model of [
       ]
       const messages = history(ids)
       const before = structuredClone(messages)
-      const input = LLM.request({ model: bedrock.model(model), messages, cache: "none" })
+      const input = ai.request({ model: bedrock.model(model), messages, cache: "none" })
       const prepared = yield* compileRequest(input)
-      const body = Schema.decodeUnknownSync(BedrockConverse.protocol.body.schema)(prepared.body)
+      const body = prepared.body as BedrockConverse.BedrockConverseBody
       const calls = body.messages.flatMap((message) =>
         message.content.flatMap((part) => ("toolUse" in part ? [part.toolUse.toolUseId] : [])),
       )
@@ -65,13 +63,13 @@ it.effect("leaves non-Mistral Bedrock IDs unchanged", () =>
   Effect.gen(function* () {
     const ids = ["a", "tooluse_abcdefghi111111111", "tooluse_abcdefghi222222222", "Ab12Cd34E"]
     const prepared = yield* compileRequest(
-      LLM.request({
+      ai.request({
         model: bedrock.model("global.anthropic.claude-haiku-4-5-20251001-v1:0"),
         messages: history(ids),
         cache: "none",
       }),
     )
-    const body = Schema.decodeUnknownSync(BedrockConverse.protocol.body.schema)(prepared.body)
+    const body = prepared.body as BedrockConverse.BedrockConverseBody
     expect(
       body.messages.flatMap((message) =>
         message.content.flatMap((part) => ("toolUse" in part ? [part.toolUse.toolUseId] : [])),

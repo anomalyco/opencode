@@ -1,7 +1,22 @@
 import { isArrayNonEmpty } from "effect/Array"
-import * as NodeSink from "@effect/platform-node/NodeSink"
-import * as NodeStream from "@effect/platform-node/NodeStream"
-import { Deferred, Effect, Exit, FileSystem, Layer, Path, PlatformError, Predicate, Sink, Stream } from "effect"
+import { fromWritable } from "@effect/platform-node/NodeSink"
+import { fromReadable } from "@effect/platform-node/NodeStream"
+import {
+  Context,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  FileSystem,
+  Layer,
+  Path,
+  PlatformError,
+  Predicate,
+  Redacted,
+  Result,
+  Sink,
+  Stream,
+} from "effect"
 import type { Scope } from "effect"
 import { ChildProcess } from "effect/process"
 import {
@@ -35,6 +50,31 @@ const killGroups = () =>
       // Already gone.
     }
   })
+
+const unwrap = (value: string | Redacted.Redacted<string>): string =>
+  Redacted.isRedacted(value) ? Redacted.value(value) : value
+
+// Node's own NUL check throws an error that includes the value, so NUL is rejected here to keep Redacted values
+// out of errors.
+const findNulCharacter = (command: ChildProcess.StandardCommand): string | undefined => {
+  if (command.command.includes("\0")) return "The command contains a NUL character"
+  const index = command.args.findIndex((arg) => unwrap(arg).includes("\0"))
+  if (index !== -1) return `Argument ${index + 1} contains a NUL character`
+  for (const [name, value] of Object.entries(command.options.env ?? {})) {
+    if (value !== undefined && unwrap(value).includes("\0")) {
+      return `The environment variable ${name} contains a NUL character`
+    }
+  }
+  return undefined
+}
+
+// Buffered writes can fail after the sink has been interrupted and removed its error listener. Keep a fallback until
+// close, without replacing the sink listener that propagates errors while it is active.
+const handleInputErrors = (writable: NodeJS.WritableStream) => {
+  const onError = () => {}
+  writable.on("error", onError)
+  writable.once("close", () => writable.off("error", onError))
+}
 
 const toError = (err: unknown): Error => (err instanceof globalThis.Error ? err : new globalThis.Error(String(err)))
 
@@ -129,8 +169,20 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
     return path.resolve(opts.cwd)
   })
 
-  const env = (opts: ChildProcess.CommandOptions) =>
-    opts.extendEnv ? { ...globalThis.process.env, ...opts.env } : opts.env
+  const env = (opts: ChildProcess.CommandOptions) => {
+    if (opts.env === undefined) return opts.extendEnv ? globalThis.process.env : undefined
+    const result: Record<string, string | undefined> = opts.extendEnv ? { ...globalThis.process.env } : {}
+    // Windows ignores case in variable names. A child given two spellings keeps only one, which could be the host's.
+    if (globalThis.process.platform === "win32") {
+      const names = new Set(Object.keys(opts.env).map((name) => name.toUpperCase()))
+      for (const name of Object.keys(result)) if (names.has(name.toUpperCase())) delete result[name]
+    }
+    for (const [key, value] of Object.entries(opts.env)) {
+      if (value === undefined) delete result[key]
+      else result[key] = unwrap(value)
+    }
+    return result
+  }
 
   const input = (x: ChildProcess.CommandInput | undefined): NodeChildProcess.IOType | undefined =>
     Stream.isStream(x) ? "pipe" : x
@@ -203,37 +255,64 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
     const ins = new Map<number, Sink.Sink<void, Uint8Array, never, PlatformError.PlatformError>>()
     const outs = new Map<number, Stream.Stream<Uint8Array, PlatformError.PlatformError>>()
 
+    const setupInput = Effect.fnUntraced(function* (
+      fd: number,
+      node: NodeChildProcess.ChildProcess["stdio"][number],
+      source: Stream.Stream<Uint8Array, PlatformError.PlatformError> | undefined,
+    ) {
+      let sink: Sink.Sink<void, Uint8Array, never, PlatformError.PlatformError> = Sink.drain
+      if (node && "write" in node) {
+        handleInputErrors(node)
+        sink = fromWritable({
+          evaluate: () => node,
+          onError: (err) => toPlatformError(`fromWritable(fd${fd})`, toError(err), command),
+          endOnDone: true,
+        })
+      }
+      if (source) yield* Effect.forkScoped(Stream.run(source, sink))
+      ins.set(fd, sink)
+    })
+
+    const setupOutput = (
+      fd: number,
+      node: NodeChildProcess.ChildProcess["stdio"][number],
+      sink: Sink.Sink<Uint8Array, Uint8Array, never, PlatformError.PlatformError> | undefined,
+    ) => {
+      let stream: Stream.Stream<Uint8Array, PlatformError.PlatformError> = Stream.empty
+      if (node && "read" in node) {
+        const tap = new PassThrough()
+        // Retain errors raised before anyone reads, e.g. a failed write on a duplex fd, so they neither go uncaught
+        // nor leave later readers hanging.
+        let error: unknown = undefined
+        tap.on("error", (cause) => {
+          error ??= cause
+        })
+        node.on("error", (err) => tap.destroy(toError(err)))
+        node.pipe(tap)
+        const onError = (err: unknown) => toPlatformError(`fromReadable(fd${fd})`, toError(err), command)
+        stream = Stream.suspend(() =>
+          error === undefined ? fromReadable({ evaluate: () => tap, onError }) : Stream.fail(onError(error)),
+        )
+      }
+      if (sink) stream = Stream.transduce(stream, sink)
+      outs.set(fd, stream)
+    }
+
     for (const x of extra) {
       const node = proc.stdio[x.fd]
       switch (x.config.type) {
-        case "input": {
-          let sink: Sink.Sink<void, Uint8Array, never, PlatformError.PlatformError> = Sink.drain
-          if (node && "write" in node) {
-            sink = NodeSink.fromWritable({
-              evaluate: () => node,
-              onError: (err) => toPlatformError(`fromWritable(fd${x.fd})`, toError(err), command),
-              endOnDone: true,
-            })
-          }
-          if (x.config.stream) yield* Effect.forkScoped(Stream.run(x.config.stream, sink))
-          ins.set(x.fd, sink)
+        case "input":
+          yield* setupInput(x.fd, node, x.config.stream)
           break
-        }
-        case "output": {
-          let stream: Stream.Stream<Uint8Array, PlatformError.PlatformError> = Stream.empty
-          if (node && "read" in node) {
-            const tap = new PassThrough()
-            node.on("error", (err) => tap.destroy(toError(err)))
-            node.pipe(tap)
-            stream = NodeStream.fromReadable({
-              evaluate: () => tap,
-              onError: (err) => toPlatformError(`fromReadable(fd${x.fd})`, toError(err), command),
-            })
-          }
-          if (x.config.sink) stream = Stream.transduce(stream, x.config.sink)
-          outs.set(x.fd, stream)
+        case "output":
+          setupOutput(x.fd, node, x.config.sink)
           break
-        }
+        case "duplex":
+          // Keep writing possible after the child closes its write side.
+          if (node && "allowHalfOpen" in node) node.allowHalfOpen = true
+          setupOutput(x.fd, node, x.config.sink)
+          yield* setupInput(x.fd, node, x.config.stream)
+          break
       }
     }
 
@@ -251,7 +330,8 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
     Effect.suspend(() => {
       let sink: Sink.Sink<void, unknown, never, PlatformError.PlatformError> = Sink.drain
       if (Predicate.isNotNull(proc.stdin)) {
-        sink = NodeSink.fromWritable({
+        handleInputErrors(proc.stdin)
+        sink = fromWritable({
           evaluate: () => proc.stdin!,
           onError: (err) => toPlatformError("fromWritable(stdin)", toError(err), command),
           endOnDone: cfg.endOnDone,
@@ -275,7 +355,7 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
       const buffer = new PassThrough()
       readable.on("error", (cause) => buffer.destroy(toError(cause)))
       readable.pipe(buffer)
-      return NodeStream.fromReadable({
+      return fromReadable({
         evaluate: () => buffer,
         onError: (cause) => toPlatformError(`fromReadable(${name})`, toError(cause), command),
       }).pipe(
@@ -298,15 +378,40 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
     return { stdout, stderr, all: Stream.merge(stdout, stderr) }
   }
 
-  const launchProcess = (command: ChildProcess.StandardCommand, opts: NodeChildProcess.SpawnOptions) =>
+  // A Microsoft Store app execution alias, such as Store PowerShell 7 in %LOCALAPPDATA%\Microsoft\WindowsApps, is a
+  // reparse point that stat rejects with EACCES. cross-spawn then cannot find it and runs it through
+  // `cmd.exe /d /s /c`, which drops everything after the first newline of the command line. Launch the target of
+  // the link instead, read on every spawn because a Store update moves it.
+  const executable = (file: string) => {
+    if (globalThis.process.platform !== "win32" || !path.isAbsolute(file)) return Effect.succeed(file)
+    return fs.readLink(file).pipe(
+      Effect.map((target) => path.resolve(path.dirname(file), target)),
+      Effect.orElseSucceed(() => file),
+    )
+  }
+
+  const launchProcess = (command: ChildProcess.StandardCommand, file: string, opts: NodeChildProcess.SpawnOptions) =>
     Effect.callback<Spawned, PlatformError.PlatformError>((resume) => {
       const closed = Deferred.makeUnsafe<readonly [code: number | null, signal: NodeJS.Signals | null]>()
       const exited = Deferred.makeUnsafe<readonly [code: number | null, signal: NodeJS.Signals | null]>()
-      const proc = launch(command.command, command.args, opts)
+      // cross-spawn throws instead of spawning when a line break would reach cmd.exe (for a .cmd or .bat on Windows),
+      // which can't pass it on.
+      const launched = Result.try(() => launch(file, command.args.map(unwrap), opts))
+      if (Result.isFailure(launched)) {
+        resume(Effect.fail(toPlatformError("spawn", launched.failure as NodeJS.ErrnoException, command)))
+        return
+      }
+      const proc = launched.success
       let settle = () => {}
       let end = false
       let exit: readonly [code: number | null, signal: NodeJS.Signals | null] | undefined
       proc.on("error", (err) => {
+        // Node copies the arguments into `spawnargs`.
+        if (command.args.some(Redacted.isRedacted)) {
+          Object.assign(err, {
+            spawnargs: [command.command, ...command.args.map((arg) => (Redacted.isRedacted(arg) ? "<redacted>" : arg))],
+          })
+        }
         resume(Effect.fail(toPlatformError("spawn", err, command)))
       })
       proc.on("exit", (...args) => {
@@ -341,8 +446,8 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
     command: ChildProcess.StandardCommand,
     opts: NodeChildProcess.SpawnOptions,
   ) {
-    yield* Effect.logInfo("spawning process", { command: command.command, args: command.args, cwd: opts.cwd })
-    const [proc, closed, exited, settle] = yield* launchProcess(command, opts)
+    yield* Effect.logDebug("spawning process", { command: command.command, args: command.args, cwd: opts.cwd })
+    const [proc, closed, exited, settle] = yield* launchProcess(command, yield* executable(command.command), opts)
     const stopOutput = yield* Deferred.make<void>()
     // Register before process release so the deadline remains active during termination.
     yield* Effect.forkScoped(
@@ -352,7 +457,8 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
         // Almost every ecosystem has tried to fix this; there's no single "good" answer here.
         // Calls that trigger this are e.g. dotnet build with warmed MSBuild processes, agent-browser, etc.
         // One shared deadline covers stdout and stderr, then the output pump finishes its file.
-        if ((yield* Effect.timeoutOption(Deferred.await(closed), "1 second"))._tag === "Some") return
+        const captureDeadline = yield* CaptureDeadline
+        if ((yield* Effect.timeoutOption(Deferred.await(closed), captureDeadline))._tag === "Some") return
         yield* Deferred.succeed(stopOutput, undefined)
         discard(proc.stdout)
         discard(proc.stderr)
@@ -452,6 +558,12 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
     function* (command) {
       switch (command._tag) {
         case "StandardCommand": {
+          const nul = findNulCharacter(command)
+          if (nul !== undefined) {
+            return yield* Effect.fail(
+              PlatformError.badArgument({ module: "ChildProcess", method: "spawn", description: nul }),
+            )
+          }
           const sin = stdin(command.options)
           const sout = stdio(command.options, "stdout")
           const serr = stdio(command.options, "stderr")
@@ -567,12 +679,14 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
               )
               continue
             }
+            const name = ChildProcess.fdName(fd) as `fd${number}`
+            const existing = next.options.additionalFds?.[name]
             handle = spawnCommand(
               ChildProcess.make(next.command, next.args, {
                 ...next.options,
                 additionalFds: {
                   ...next.options.additionalFds,
-                  [ChildProcess.fdName(fd) as `fd${number}`]: { type: "input", stream },
+                  [name]: existing?.type === "duplex" ? { ...existing, stream } : { type: "input", stream },
                 },
               }),
             )
@@ -590,6 +704,19 @@ const layer: Layer.Layer<ChildProcessSpawner, never, FileSystem.FileSystem | Pat
   ChildProcessSpawner,
   makeCrossSpawnSpawner,
 )
+
+export const CaptureDeadline = Context.Reference<Duration.Input>("@opencode/CrossSpawnSpawner/CaptureDeadline", {
+  defaultValue: () => "1 second",
+})
+
+/** Spawns a process through `cross-spawn` for callers that need a raw `ChildProcess` (such as Windows `.cmd`/`.bat` launchers). */
+export function spawn(
+  command: string,
+  args: readonly string[],
+  options: NodeChildProcess.SpawnOptions,
+): NodeChildProcess.ChildProcess {
+  return launch(command, args, options)
+}
 
 export const node = makeGlobalNode({ service: ChildProcessSpawner, layer, deps: [filesystem, path] })
 

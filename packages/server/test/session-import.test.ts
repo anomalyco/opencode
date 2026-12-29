@@ -112,6 +112,51 @@ it.live("upgrades native data in transcripts exported before v2.1", () =>
   }).pipe(Effect.scoped),
 )
 
+it.live("rejects an exported session imported under a new ID whose messages already exist", () =>
+  Effect.gen(function* () {
+    const request = yield* setup
+    const template = Schema.decodeUnknownSync(SessionResponse)(yield* request("/api/session", {}))
+    const source = Session.ID.create()
+    yield* request("/api/experimental/session/import", {
+      info: { ...template.data, id: source, title: "Source" },
+      messages: [{ id: "msg_clone_source", type: "user", text: "Clone me", time: { created: 1 } }],
+    })
+    const exported = (yield* request(`/api/experimental/session/${source}/export`)) as {
+      data: { info: Record<string, unknown>; messages: unknown[] }
+    }
+    const clone = Session.ID.create()
+    const error = yield* request(
+      "/api/experimental/session/import",
+      { info: { ...exported.data.info, id: clone, title: "Clone" }, messages: exported.data.messages },
+      409,
+    )
+    expect(error).toMatchObject({ _tag: "ConflictError", resource: clone })
+    expect(yield* request(`/api/session/${clone}`, undefined, 404)).toMatchObject({
+      _tag: "SessionNotFoundError",
+      sessionID: clone,
+    })
+  }).pipe(Effect.scoped),
+)
+
+it.live("rejects an import whose message IDs repeat without creating the session", () =>
+  Effect.gen(function* () {
+    const request = yield* setup
+    const template = Schema.decodeUnknownSync(SessionResponse)(yield* request("/api/session", {}))
+    const id = Session.ID.create()
+    const message = { id: "msg_duplicate", type: "user", text: "Twice", time: { created: 1 } }
+    const error = yield* request(
+      "/api/experimental/session/import",
+      { info: { ...template.data, id }, messages: [message, message] },
+      409,
+    )
+    expect(error).toMatchObject({ _tag: "ConflictError", resource: id })
+    expect(yield* request(`/api/session/${id}`, undefined, 404)).toMatchObject({
+      _tag: "SessionNotFoundError",
+      sessionID: id,
+    })
+  }).pipe(Effect.scoped),
+)
+
 it.live("rejects an invalid imported message without creating the session", () =>
   Effect.gen(function* () {
     const request = yield* setup

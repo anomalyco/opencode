@@ -1,8 +1,9 @@
 import { Duration, Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
-import { ImageModel, ImageResponse, type ImageRequestFor } from "../image.js"
+import { Api } from "../api.js"
+import type { Model } from "../model.js"
+import { ImageResponse, type ImageRequest } from "../image.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
 import { mergeJsonRecords, type OpenString } from "../schema/index.js"
 import { ImageSizing } from "./utils/image-sizing.js"
 
@@ -23,7 +24,7 @@ export type ZAIImageOptions = {
   readonly userID?: string
 } & Record<string, unknown>
 
-export type Request = ImageRequestFor<ZAIImageOptions>
+export type Request = ImageRequest<Model<"image", ZAIImageOptions>>
 
 // ---------------------------------------------------------------------------
 // 2. Response schema
@@ -61,6 +62,12 @@ const limits = (model: string) =>
     : { multiple: 16, minEdge: 512, maxEdge: 2048, maxPixels: 2 ** 21 }
 
 const fromRequest = Effect.fn("ZAIImages.fromRequest")(function* (request: Request) {
+  // Z.ai has no n on the wire and returns one image, so n=1 asks for exactly what the route already does.
+  if (request.n !== undefined && request.n !== 1)
+    return yield* route.unsupported(
+      "media.n",
+      `${route.name} returns one image per request; call it once per image instead of n=${request.n}`,
+    )
   const size = yield* ImageSizing.exact(route, request, limits(request.model.id))
   return MediaProtocol.json(
     mergeJsonRecords(
@@ -69,7 +76,7 @@ const fromRequest = Effect.fn("ZAIImages.fromRequest")(function* (request: Reque
         prompt: request.prompt,
         size: size === undefined ? undefined : `${size.width}x${size.height}`,
       },
-      nativeOptions(request.providerOptions),
+      nativeOptions(request.native),
       request.http?.body,
     ) ?? {},
   )
@@ -87,22 +94,10 @@ const decodeResponse = Effect.fn("ZAIImages.decodeResponse")(function* (
   const output = yield* decodeDocument(response)
   const decoded = output.value
   if (decoded.data.length === 0) return yield* output.invalid(`${route.name} returned no images`)
-  const filters = decoded.content_filter ?? []
   return new ImageResponse({
     // Z.ai returns only URLs and no content type; the media type resolves when the asset is materialized.
     images: yield* Effect.forEach(decoded.data, (item) => MediaProtocol.expiringUrl(item.url, OUTPUT_RETENTION)),
-    // Z.ai reports applied content filters alongside a successful result; surface them instead of dropping them.
-    notices:
-      filters.length === 0
-        ? undefined
-        : filters.map((filter) => ({
-            type: "moderated" as const,
-            message: `${route.name} applied a content filter${filter.role === undefined ? "" : ` for ${filter.role}`}${
-              filter.level === undefined ? "" : ` at level ${filter.level}`
-            }`,
-            providerMetadata: { zai: filter },
-          })),
-    providerMetadata: {
+    native: {
       zai: {
         created: decoded.created,
         id: decoded.id,
@@ -118,15 +113,20 @@ const decodeResponse = Effect.fn("ZAIImages.decodeResponse")(function* (
 // ---------------------------------------------------------------------------
 
 export const protocol = MediaProtocol.inline<Request, ImageResponse>(route, {
-  unsupported: ["images", "n"],
+  unsupported: ["images"],
   body: { from: fromRequest },
   response: { decode: decodeResponse },
 })
 
-export const model = (input: MediaRoute.ModelInput) =>
-  ImageModel.fromRoute<ZAIImageOptions>({ protocol, baseURL: DEFAULT_BASE_URL, path: PATH }, input)
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "zai-images",
+  kind: "image",
+  protocol,
+  path: PATH,
+})
 
 export const ZAIImages = {
   protocol,
-  model,
+  api,
 } as const

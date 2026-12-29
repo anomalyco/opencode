@@ -1,12 +1,13 @@
 import {
-  LLM,
+  ai,
+  type AssistantMessage,
+  type Model,
   Media,
   Message,
   ToolCallPart,
   ToolDefinition,
   ToolResultPart,
-  type ContentPart,
-  type LanguageModel,
+  type UserMessage,
 } from "../src/effect.js"
 
 export const basicContinuation = ["system", "user-text", "assistant-text", "user-follow-up"] as const
@@ -48,15 +49,14 @@ export const continuationTool = ToolDefinition.make({
 })
 
 export function continuationRequest(input: {
-  readonly id: string
-  readonly model: LanguageModel
+  readonly model: Model
   readonly features: ReadonlyArray<ContinuationFeature>
   readonly image?: string
 }) {
   const features = new Set(input.features)
   const messages = []
-  const firstUser: ContentPart[] = []
-  const firstAssistant: ContentPart[] = []
+  const firstUser: Array<UserMessage["content"][number]> = []
+  const firstAssistant: Array<AssistantMessage["content"][number]> = []
 
   if (features.has("user-text")) firstUser.push({ type: "text", text: "What is shown here?" })
   if (features.has("user-image"))
@@ -67,13 +67,13 @@ export function continuationRequest(input: {
     firstAssistant.push({
       type: "reasoning",
       text: "I inspected the previous turn.",
-      providerMetadata: { anthropic: { signature: "sig_continuation_1" } },
+      native: { anthropic: { signature: "sig_continuation_1" } },
     })
   if (features.has("encrypted-reasoning"))
     firstAssistant.push({
       type: "reasoning",
       text: "I inspected the previous turn.",
-      providerMetadata: {
+      native: {
         openai: {
           itemId: "rs_continuation_1",
           reasoningEncryptedContent: "encrypted-continuation-state",
@@ -98,16 +98,16 @@ export function continuationRequest(input: {
   if (features.has("user-follow-up"))
     messages.push(Message.user("Continue from this conversation in one short sentence."))
 
-  return LLM.request({
-    id: input.id,
+  return ai.request({
     model: input.model,
     system: features.has("system") ? "You are concise. Continue from the provided history." : undefined,
     messages,
     tools: features.has("tool-call") ? [continuationTool] : [],
     cache: "none",
-    providerOptions: features.has("encrypted-reasoning")
+    native: features.has("encrypted-reasoning")
       ? { store: false, include: ["reasoning.encrypted_content"], reasoningSummary: "auto" }
       : undefined,
-    generation: { maxTokens: 80, temperature: 0 },
+    maxTokens: 80,
+    temperature: 0,
   })
 }

@@ -1,9 +1,10 @@
 import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
-import { ImageModel, ImageResponse, type ImageRequestFor } from "../image.js"
+import { Api } from "../api.js"
+import type { Model } from "../model.js"
+import { ImageResponse, type ImageRequest } from "../image.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
-import { mergeJsonRecords, type OpenString } from "../schema/index.js"
+import { mergeJsonRecords, Usage, type OpenString } from "../schema/index.js"
 import { ProviderShared } from "./shared.js"
 import { GeminiGenerateContent } from "./utils/gemini-generate-content.js"
 import { MediaInput } from "./utils/media-input.js"
@@ -22,7 +23,7 @@ export type GoogleImageOptions = {
   readonly includeThoughts?: boolean
 } & Record<string, unknown>
 
-export type Request = ImageRequestFor<GoogleImageOptions>
+export type Request = ImageRequest<Model<"image", GoogleImageOptions>>
 
 // ---------------------------------------------------------------------------
 // 2. Response schema
@@ -35,8 +36,8 @@ const GoogleUsage = Schema.StructWithRest(
     promptTokenCount: Schema.optional(Schema.Number),
     candidatesTokenCount: Schema.optional(Schema.Number),
     totalTokenCount: Schema.optional(Schema.Number),
-    promptTokensDetails: Schema.optional(Schema.Unknown),
-    candidatesTokensDetails: Schema.optional(Schema.Unknown),
+    promptTokensDetails: GeminiGenerateContent.ModalityTokenCounts,
+    candidatesTokensDetails: GeminiGenerateContent.ModalityTokenCounts,
   }),
   [Schema.Record(Schema.String, Schema.Unknown)],
 )
@@ -74,7 +75,15 @@ const GoogleImageResponse = Schema.Struct({
   usageMetadata: Schema.optional(GoogleUsage),
   modelVersion: Schema.optional(Schema.String),
   responseId: Schema.optional(Schema.String),
-  promptFeedback: Schema.optional(Schema.Unknown),
+  promptFeedback: Schema.optional(
+    Schema.StructWithRest(
+      Schema.Struct({
+        blockReason: Schema.optional(Schema.String),
+        blockReasonMessage: Schema.optional(Schema.String),
+      }),
+      [Schema.Record(Schema.String, Schema.Unknown)],
+    ),
+  ),
 })
 
 // ---------------------------------------------------------------------------
@@ -82,8 +91,10 @@ const GoogleImageResponse = Schema.Struct({
 // ---------------------------------------------------------------------------
 
 const generationConfig = (request: Request) => {
-  const { thinkingLevel, includeThoughts, ...native } = request.providerOptions ?? {}
-  const imageConfig = { aspectRatio: request.aspect, imageSize: request.resolution }
+  const { thinkingLevel, includeThoughts, ...native } = request.native ?? {}
+  // Google names the half tier `512` and rejects `0.5K`.
+  const imageSize = request.resolution?.toUpperCase() === "0.5K" ? "512" : request.resolution?.toUpperCase()
+  const imageConfig = { aspectRatio: request.aspect, imageSize }
   const thinkingConfig = { thinkingLevel, includeThoughts }
   return (
     mergeJsonRecords(
@@ -170,7 +181,7 @@ const decodeResponse = Effect.fn("GoogleImages.decodeResponse")(function* (
       item.inlineData.data,
       item.inlineData.mimeType,
       {
-        providerMetadata: {
+        native: {
           google: {
             candidateIndex: item.candidate.index ?? item.candidateIndex,
             partIndex: item.partIndex,
@@ -188,65 +199,42 @@ const decodeResponse = Effect.fn("GoogleImages.decodeResponse")(function* (
     const finishReasons = candidates.flatMap((candidate) =>
       candidate.finishReason === undefined ? [] : [candidate.finishReason],
     )
+    // Safety and recitation stops are Google refusing the prompt, not a malformed response.
+    if (finishReasons.some(GeminiGenerateContent.contentFiltered))
+      return yield* output.contentPolicy(
+        `${route.name} withheld its images (finish reasons: ${finishReasons.join(", ")})`,
+      )
+    const blocked = GeminiGenerateContent.blocked(route.name, decoded, output.body)
+    if (blocked !== undefined) return yield* blocked
+    // A text-only answer is usually the model explaining why it made no image.
+    const reply = candidates
+      .flatMap((candidate) => candidate.content?.parts ?? [])
+      .find((part) => part.thought !== true && part.text !== undefined && part.text.trim() !== "")?.text
     return yield* output.invalid(
       `${route.name} returned no final images${
         finishReasons.length === 0 ? "" : ` (finish reasons: ${finishReasons.join(", ")})`
-      }; inspect body for prompt feedback and candidate details`,
+      }${reply === undefined ? "; inspect body for prompt feedback and candidate details" : `: ${reply.trim()}`}`,
     )
   }
-  // Candidates that stopped for a safety or policy reason are partial results, not a silent drop.
-  const notices = [
-    ...(decoded.promptFeedback === undefined
-      ? []
-      : [
-          {
-            type: "filtered" as const,
-            message: `${route.name} reported prompt feedback`,
-            providerMetadata: { google: { promptFeedback: decoded.promptFeedback } },
-          },
-        ]),
-    ...candidates.flatMap((candidate, index) =>
-      candidate.finishReason === undefined || candidate.finishReason === "STOP"
-        ? []
-        : [
-            {
-              type: "filtered" as const,
-              message: `${route.name} candidate ${candidate.index ?? index} finished with ${candidate.finishReason}${
-                candidate.finishMessage === undefined ? "" : `: ${candidate.finishMessage}`
-              }`,
-              providerMetadata: {
-                google: {
-                  candidateIndex: candidate.index ?? index,
-                  finishReason: candidate.finishReason,
-                  finishMessage: candidate.finishMessage,
-                  safetyRatings: candidate.safetyRatings,
-                },
-              },
-            },
-          ],
-    ),
-  ]
   const usage = decoded.usageMetadata
   const outputTokens =
     usage?.candidatesTokenCount === undefined ? undefined : usage.candidatesTokenCount + (usage.thoughtsTokenCount ?? 0)
   return new ImageResponse({
     images,
-    notices: notices.length === 0 ? undefined : notices,
     usage:
       usage === undefined
         ? undefined
-        : {
-            type: "tokens",
-            input: usage.promptTokenCount,
-            output: outputTokens,
-            total: ProviderShared.totalTokens(usage.promptTokenCount, outputTokens, usage.totalTokenCount),
-            details: {
-              reasoningTokens: usage.thoughtsTokenCount,
-              cacheReadInputTokens: usage.cachedContentTokenCount,
-              google: usage,
-            },
-          },
-    providerMetadata: {
+        : new Usage({
+            inputTokens: usage.promptTokenCount,
+            nonCachedInputTokens: ProviderShared.subtractTokens(usage.promptTokenCount, usage.cachedContentTokenCount),
+            cacheReadInputTokens: usage.cachedContentTokenCount,
+            outputTokens,
+            reasoningTokens: usage.thoughtsTokenCount,
+            totalTokens: ProviderShared.totalTokens(usage.promptTokenCount, outputTokens, usage.totalTokenCount),
+            ...GeminiGenerateContent.modalityUsage(usage.promptTokensDetails, usage.candidatesTokensDetails),
+            native: { google: usage },
+          }),
+    native: {
       google: {
         modelVersion: decoded.modelVersion,
         responseId: decoded.responseId,
@@ -266,17 +254,15 @@ export const protocol = MediaProtocol.inline<Request, ImageResponse>(route, {
   response: { decode: decodeResponse },
 })
 
-export const model = (input: MediaRoute.ModelInput) =>
-  ImageModel.fromRoute<GoogleImageOptions>(
-    {
-      protocol,
-      baseURL: DEFAULT_BASE_URL,
-      path: ({ request }) => `/models/${request.model.id}:generateContent`,
-    },
-    input,
-  )
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "google-images",
+  kind: "image",
+  protocol,
+  path: ({ request }) => `/models/${request.model.id}:generateContent`,
+})
 
 export const GoogleImages = {
   protocol,
-  model,
+  api,
 } as const

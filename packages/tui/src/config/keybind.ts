@@ -54,7 +54,7 @@ export const Definitions = {
   "app.toggle.file_context": keybind("none", "Toggle file context"),
   "app.toggle.diffwrap": keybind("none", "Toggle diff wrapping"),
   "app.toggle.paste_summary": keybind("none", "Toggle paste summary"),
-  "command.palette.show": keybind("ctrl+p", "List available commands"),
+  "command.palette.show": keybind("ctrl+p,ctrl+shift+p,super+k", "List available commands"),
   "help.show": keybind("none", "Open help dialog"),
   "docs.open": keybind("none", "Open documentation"),
   "opencode.settings": keybind("none", "Open settings"),
@@ -119,6 +119,8 @@ export const Definitions = {
   "session.tab.close": keybind("<leader>w", "Close current session tab"),
   "session.tab.reopen": keybind("ctrl+shift+t", "Reopen last closed session tab"),
   "session.timeline": keybind("<leader>g", "Show session timeline"),
+  "session.find": keybind("<leader>f,super+f", "Find in session"),
+  "session.media.view": keybind("<leader>i", "View session media"),
   "session.fork": keybind("none", "Fork session from message"),
   "session.rename": keybind("ctrl+r", "Rename session"),
   "session.delete": keybind("ctrl+d", "Delete session"),
@@ -139,6 +141,7 @@ export const Definitions = {
   "session.child.next": keybind("right", "Go to next child session"),
   "session.child.previous": keybind("left", "Go to previous child session"),
   "session.parent": keybind("up", "Go to parent session"),
+  "session.side.back": keybind("escape", "Go back to the main session from a /btw side thread"),
   "session.pin.toggle": keybind("ctrl+f", "Pin or unpin session in the session list"),
   "session.quick_switch.1": keybind("<leader>1", "Switch to session in quick slot 1"),
   "session.quick_switch.2": keybind("<leader>2", "Switch to session in quick slot 2"),
@@ -163,7 +166,8 @@ export const Definitions = {
   "stash.delete": keybind("ctrl+d", "Delete stash entry"),
   "model.dialog.provider": keybind("ctrl+a", "Open provider list from model dialog"),
   "model.dialog.favorite": keybind("ctrl+f", "Toggle model favorite status"),
-  "model.dialog.usage": keybind("ctrl+u", "Open usage limits from model dialog"),
+  // Retain the shipped configuration name; usage moved from the model dialog to /usage.
+  "model.dialog.usage": keybind("none", "Deprecated: usage moved to /usage"),
   "model.list": keybind("<leader>m", "List available models"),
   "model.cycle_recent": keybind("f2", "Next recently used model"),
   "model.cycle_recent_reverse": keybind("shift+f2", "Previous recently used model"),
@@ -178,18 +182,18 @@ export const Definitions = {
   "variant.cycle": keybind("ctrl+t", "Cycle model variants"),
   "variant.list": keybind("none", "List model variants"),
 
-  "session.page.up": keybind("pageup,ctrl+alt+b", "Scroll messages up by one page"),
-  "session.page.down": keybind("pagedown,ctrl+alt+f", "Scroll messages down by one page"),
+  "session.page.up": keybind("pageup,ctrl+alt+b,kppageup", "Scroll messages up by one page"),
+  "session.page.down": keybind("pagedown,ctrl+alt+f,kppagedown", "Scroll messages down by one page"),
   "session.line.up": keybind("ctrl+alt+y", "Scroll messages up by one line"),
   "session.line.down": keybind("ctrl+alt+e", "Scroll messages down by one line"),
   "session.half.page.up": keybind("ctrl+alt+u", "Scroll messages up by half page"),
   "session.half.page.down": keybind("ctrl+alt+d", "Scroll messages down by half page"),
-  "session.first": keybind("ctrl+g,home,alt+home", "Navigate to first message"),
-  "session.last": keybind("ctrl+alt+g,end", "Navigate to last message"),
+  "session.first": keybind("ctrl+g,home,alt+home,kphome", "Navigate to first message"),
+  "session.last": keybind("ctrl+alt+g,end,kpend", "Navigate to last message"),
   "session.message.next": keybind("none", "Navigate to next message"),
   "session.message.previous": keybind("none", "Navigate to previous message"),
-  "session.message.user.next": keybind("none", "Navigate to next user message"),
-  "session.message.user.previous": keybind("none", "Navigate to previous user message"),
+  "session.message.user.next": keybind("super+alt+]", "Navigate to next user message"),
+  "session.message.user.previous": keybind("super+alt+[", "Navigate to previous user message"),
   "session.messages_last_user": keybind("alt+end", "Navigate to last user message"),
   "messages.copy": keybind("<leader>y", "Copy message"),
   "session.undo": keybind("<leader>u", "Undo message"),
@@ -254,6 +258,9 @@ export const Definitions = {
   "composer.shell.down": keybind("down", "Next shell"),
   "composer.shell.select": keybind("return", "View shell output"),
   "composer.shell.kill": keybind("ctrl+d", "Kill shell command"),
+  "composer.script.up": keybind("up", "Previous script"),
+  "composer.script.down": keybind("down", "Next script"),
+  "composer.script.cancel": keybind("ctrl+d", "Cancel script"),
   "composer.terminal.up": keybind("up,k", "Previous terminal"),
   "composer.terminal.down": keybind("down,j", "Next terminal"),
   "composer.terminal.select": keybind("return", "Select terminal"),
@@ -268,6 +275,7 @@ export const Definitions = {
   "dialog.prompt.submit": keybind("return", "Submit dialog prompt"),
   "dialog.integration.rename": keybind("ctrl+r", "Rename integration account"),
   "dialog.integration.delete": keybind("ctrl+d", "Delete integration account"),
+  "dialog.integration.copy": keybind("tab", "Copy authorization link"),
   "dialog.worktree.generate": keybind("tab", "Generate worktree name"),
   "dialog.move_session.new": keybind("ctrl+a", "New worktree"),
   "dialog.move_session.move": keybind("ctrl+m", "Move session to worktree"),
@@ -300,6 +308,10 @@ export const Definitions = {
   "which-key.page.down": keybind("ctrl+alt+pagedown", "Page which-key down"),
   "which-key.home": keybind("ctrl+alt+home", "Jump to first which-key binding"),
   "which-key.end": keybind("ctrl+alt+end", "Jump to last which-key binding"),
+
+  "media.pip.toggle": keybind("<leader>p", "Play or pause the picture-in-picture video"),
+  "media.pip.expand": keybind("<leader>o", "Open the picture-in-picture video in the media viewer"),
+  "media.pip.close": keybind("none", "Close the picture-in-picture video"),
 } satisfies Record<string, Definition>
 
 type KeybindName = keyof typeof Definitions
@@ -342,10 +354,11 @@ export function parse(keybinds: KeybindOverrides): Keybinds {
   const invalid = unknownKeys(keybinds)
   if (invalid.length) throw new Error(`Unrecognized keybind${invalid.length === 1 ? "" : "s"}: ${invalid.join(", ")}`)
   return Object.fromEntries(
-    Object.entries(Definitions).map(([name, item]) => [
-      name,
-      decodeBindingValue(keybinds[name as KeybindName] ?? item.default),
-    ]),
+    Object.entries(Definitions).map(([name, item]) => {
+      const value = decodeBindingValue(keybinds[name as KeybindName] ?? item.default)
+      // "none" inside an array disables that entry instead of becoming the key sequence n-o-n-e.
+      return [name, Array.isArray(value) ? value.filter((entry) => entry !== "none") : value]
+    }),
   ) as Keybinds
 }
 

@@ -1,14 +1,14 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 
-import { LLM, Message, ToolDefinition, ToolCallPart } from "../../src/effect.js"
-import { GoogleVertex } from "../../src/providers.js"
-import { LLMClient } from "../../src/route.js"
+import { ai, Message, ToolCallPart, ToolDefinition } from "../../src/effect.js"
+import { GoogleVertex } from "../../src/providers/google-vertex.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
-const model = GoogleVertex.configure({
+const model = GoogleVertex.googleVertex({
   apiKey: process.env.GOOGLE_VERTEX_API_KEY ?? "fixture",
-}).model("gemini-3.5-flash")
+}).model("gemini-3.5-flash", { api: "generate-content" })
 
 const lookupWeather = ToolDefinition.make({
   name: "lookup_weather",
@@ -26,7 +26,7 @@ const recorded = recordedTests({
 describe("Google Vertex Gemini recorded", () => {
   recorded.effect("streams text", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(LLM.request({ model, prompt: "Reply with exactly one word: hello" }))
+      const response = yield* generateResponse(ai.request({ model, prompt: "Reply with exactly one word: hello" }))
 
       expect(response.text.toLowerCase()).toContain("hello")
     }),
@@ -34,8 +34,8 @@ describe("Google Vertex Gemini recorded", () => {
 
   recorded.effect("calls a tool", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
-        LLM.request({
+      const response = yield* generateResponse(
+        ai.request({
           model,
           prompt: "What is the weather in Paris? Use the lookup_weather tool.",
           tools: [lookupWeather],
@@ -50,8 +50,8 @@ describe("Google Vertex Gemini recorded", () => {
 
   recorded.effect("continues after a tool result", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
-        LLM.request({
+      const response = yield* generateResponse(
+        ai.request({
           model,
           messages: [
             Message.user("What is the weather in Paris?"),

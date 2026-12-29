@@ -1,26 +1,24 @@
 export * as Plugin from "./plugin.js"
-export { Event, GuiBundle, ID, Info, Source, State } from "@opencode/schema/plugin"
+export { Event, GuiBundle, GuiFile, ID, Info, Source, State } from "@opencode/schema/plugin"
 
-import { readFile } from "node:fs/promises"
-import { fileURLToPath } from "node:url"
 import { Plugin } from "@opencode/schema/plugin"
+import { Hash } from "@opencode/util/hash"
+import { readGuiFiles } from "./plugin/gui.js"
 import { Node } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import type { PersistentPty } from "./persistent-pty.js"
-import { Cause, Context, Effect, Exit, Latch, Layer, Logger, Queue, References, Scope, Semaphore } from "effect"
+import { Cause, Context, Effect, Exit, Latch, Layer, Logger, Queue, References, Scope, Semaphore, Tracer } from "effect"
 import { Bus } from "./bus.js"
-import { KV } from "./kv.js"
 import { PluginHost } from "./plugin/host.js"
 import { type Failure, type Generation, Service } from "./plugin/service.js"
 import { State } from "./state.js"
 
-export { awaitActivation, type Generation, type Interface, Service } from "./plugin/service.js"
+export { awaitActivation, type Failure, type Generation, type Interface, Service } from "./plugin/service.js"
 
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const bus = yield* Bus.Service
-    const kv = yield* KV.Service
     const scope = yield* Scope.make()
     // One slot per requested definition in activation order, including ones whose setup failed, so
     // the prefix diff below stays index-aligned and a failed revision is not retried until it changes.
@@ -42,6 +40,7 @@ const layer = Layer.effect(
     const pendingFailures = yield* Queue.unbounded<PendingFailure>()
     let discovered: readonly Failure[] = []
     let inventory: Plugin.Info[] = []
+    const snapshot = () => [...Array.from(active.values()).map(slotInfo), ...discovered]
     // A changed `./gui-experimental` bundle alone restarts nothing; its revision is part of what changes, so the event
     // tells the app to reload it.
     const publish = State.changes(
@@ -51,15 +50,26 @@ const layer = Layer.effect(
     const list = Effect.fn("Plugin.list")(function* () {
       return inventory
     })
-    const gui = Effect.fn("Plugin.gui")(function* (id: Plugin.ID) {
+    const gui = Effect.fn("Plugin.gui")(function* (
+      id: Plugin.ID,
+      options?: { readonly includeFiles?: boolean; readonly revision?: string },
+    ) {
       const gui = active.get(id)?.plugin.gui
       if (!gui) return undefined
-      // A plugin that resolved a `./gui-experimental` file but cannot read it now is a server fault, not a missing
-      // bundle.
-      const code = yield* Effect.promise(() => readFile(fileURLToPath(gui.file), "utf8"))
-      return { code, revision: gui.revision, options: gui.options } satisfies Plugin.GuiBundle
+      const base = {
+        directory: gui.directory,
+        manifest: gui.manifest,
+        revision: gui.revision,
+        options: gui.options,
+      }
+      if (!options?.includeFiles) return base satisfies Plugin.GuiBundle
+      const read = yield* Effect.promise(() => readGuiFiles(gui.directory))
+      if ("error" in read) return { ...base, filesError: read.error } satisfies Plugin.GuiBundle
+      const revision = Hash.sha256(JSON.stringify([gui.revision, read.files]))
+      if (options.revision && options.revision === revision) return { ...base, revision } satisfies Plugin.GuiBundle
+      return { ...base, revision, files: read.files } satisfies Plugin.GuiBundle
     })
-    const host = yield* PluginHost.make({ list })
+    const makeHost = yield* PluginHost.makeFactory({ list })
     const load = Effect.fnUntraced(function* (plugin: Generation) {
       const activation: Activation = { plugin, scope: yield* Scope.fork(scope) }
       const inherit = yield* State.inherit()
@@ -77,15 +87,15 @@ const layer = Layer.effect(
           release: holdUnsafe(),
         })
       })
-      const exit = yield* Effect.suspend(() =>
-        plugin.effect({ ...host, storage: PluginHost.storage(kv, plugin.id) }),
-      ).pipe(
+      const host = makeHost(plugin.id)
+      const exit = yield* Effect.suspend(() => plugin.effect(host)).pipe(
         grouped,
         inherit,
         Effect.updateContext((context: Context.Context<never>) =>
           Context.make(Scope.Scope, activation.scope).pipe(
             Context.add(Logger.CurrentLoggers, Context.get(context, Logger.CurrentLoggers)),
             Context.add(References.MinimumLogLevel, Context.get(context, References.MinimumLogLevel)),
+            Context.add(Tracer.Tracer, Context.get(context, Tracer.Tracer)),
           ),
         ),
         Effect.withSpan("Plugin.load", { attributes: { "plugin.id": plugin.id } }),
@@ -131,7 +141,7 @@ const layer = Layer.effect(
                 if (entry) active.set(definition.id, { ...entry, plugin: definition })
               }
               if (prefix === definitions.length && active.size === definitions.length) {
-                inventory = [...Array.from(active.values()).map(slotInfo), ...failures]
+                inventory = snapshot()
                 yield* publish(inventory)
                 return
               }
@@ -145,8 +155,14 @@ const layer = Layer.effect(
                     ([id, slot]) =>
                       Effect.gen(function* () {
                         active.delete(id)
-                        if (slot.activation && !slot.activation.failure)
-                          yield* Scope.close(slot.activation.scope, Exit.void)
+                        if (!slot.activation || slot.activation.failure) return
+                        // Later plugins, including the config agents and commands, are already closed. A failing
+                        // finalizer must not abort the swap, or they stay unregistered until the next reload.
+                        yield* Scope.close(slot.activation.scope, Exit.void).pipe(
+                          Effect.catchCause((cause) =>
+                            Effect.logError("failed to clean up plugin", { "plugin.id": id, cause }),
+                          ),
+                        )
                       }),
                     { discard: true },
                   )
@@ -183,7 +199,7 @@ const layer = Layer.effect(
                     })
                   }
 
-                  inventory = [...Array.from(active.values()).map(slotInfo), ...failures]
+                  inventory = snapshot()
                 }),
               )
               yield* publish(inventory)
@@ -207,7 +223,7 @@ const layer = Layer.effect(
               if (closed) return
               // Failure is already recorded on its exact activation, so an old queued item
               // cannot disable a replacement and teardown need not wait for this worker.
-              inventory = [...Array.from(active.values()).map(slotInfo), ...discovered]
+              inventory = snapshot()
               const refreshed = yield* State.batch(item.refresh).pipe(Effect.exit)
               yield* publish(inventory)
               if (Exit.isFailure(refreshed))

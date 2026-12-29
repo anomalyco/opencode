@@ -1,4 +1,4 @@
-export * as V1Migration from "./v1-migration.js"
+export * as V1Migration from "./v1-migration.bun.js"
 
 import { Cause, Effect, Fiber, Layer, Option, Schema, Semaphore } from "effect"
 import { Database } from "./database.js"
@@ -573,6 +573,9 @@ export function run(
             }),
           )
           .pipe(Effect.orDie)
+      const apiMessages = yield* db.get(
+        sql`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'migration_v1_api_message'`,
+      )
       const sourceTotal = yield* countNextSessions(nextPath(options, global.data))
       const legacyTotal = (yield* db.get<{ value: number }>(sql`SELECT COUNT(*) AS value FROM session`))?.value ?? 0
       const cursor = state?.phase === "sessions" ? state.cursor : undefined
@@ -691,6 +694,30 @@ export function run(
                 .where(eq(SessionTable.id, SessionSchema.ID.make(nextID.id)))
                 .get()
               if (!next) return yield* Effect.die(new Error(`Failed to copy V1 session ${nextID.id}`))
+              // Restore the API's already-ordered messages in the same transaction as the import cursor.
+              if (apiMessages) {
+                const last = yield* tx.get<{ seq: number }>(sql`
+                  SELECT seq FROM migration_v1_api_message WHERE session_id = ${next.id} ORDER BY seq DESC LIMIT 1
+                `)
+                if (last) {
+                  // importNextDatabase runs first. Keep rows it already supplied for this ID or sequence.
+                  yield* tx.run(sql`
+                    INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data)
+                    SELECT id, session_id, type, seq, time_created, time_updated, data
+                    FROM migration_v1_api_message WHERE session_id = ${next.id}
+                    ON CONFLICT DO NOTHING
+                  `)
+                  yield* tx
+                    .insert(EventSequenceTable)
+                    .values({ aggregate_id: next.id, seq: last.seq })
+                    .onConflictDoUpdate({
+                      target: EventSequenceTable.aggregate_id,
+                      set: { seq: sql`max(${EventSequenceTable.seq}, ${last.seq})`, owner_id: null },
+                    })
+                    .run()
+                  return
+                }
+              }
               const sourceMessages = yield* tx.all<SourceMessage>(
                 sql`SELECT id, session_id, time_created, time_updated, data FROM message WHERE session_id = ${next.id}`,
               )
@@ -747,6 +774,7 @@ export function run(
       yield* db
         .transaction((tx) =>
           Effect.gen(function* () {
+            if (apiMessages) yield* tx.run(sql`DROP TABLE migration_v1_api_message`)
             yield* tx
               .insert(KVTable)
               .values({ key: MIGRATION_STATE_KEY, value: { phase: "completed" } })

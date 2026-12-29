@@ -1,23 +1,23 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { Image, ImageClient } from "../../src/effect.js"
-import { ZAI } from "../../src/providers.js"
+import { AI, ai } from "../../src/effect.js"
+import { ZAI } from "../../src/providers/zai.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 
 describe("Z.ai Images", () => {
   it.effect("generates through the Z.ai Images API", () =>
     Effect.gen(function* () {
-      const response = yield* Image.generate({
-        model: ZAI.configure({
+      const response = yield* ai.image.generate({
+        model: ZAI.zai({
           apiKey: "test",
           baseURL: "https://api.z.ai.test/api/paas/v4",
           headers: { "x-default": "yes" },
-          http: { body: { configured: true, quality: "configured" }, query: { trace: "default" } },
-        }).image("glm-image"),
+          body: { configured: true, quality: "configured" },
+        }).image("glm-image", { api: "zai-images" }),
         prompt: "A red circle on a white background",
-        providerOptions: {
+        native: {
           quality: "hd",
           userID: "alias-user",
           user_id: "raw-user",
@@ -31,21 +31,14 @@ describe("Z.ai Images", () => {
       })
 
       expect(response.images).toHaveLength(1)
-      expect(response.image.mediaType).toBe("application/octet-stream")
+      expect(response.images[0].mediaType).toBe("application/octet-stream")
       // Z.ai documents that output URLs expire 30 days after generation; the test clock starts at 0.
-      expect(response.image.source).toEqual({
+      expect(response.images[0].source).toEqual({
         type: "url",
         url: "https://cdn.z.ai/generated.png",
         expiresAt: 30 * 24 * 60 * 60 * 1000,
       })
-      expect(response.notices).toEqual([
-        {
-          type: "moderated",
-          message: "Z.ai Images applied a content filter for future-role at level 4.5",
-          providerMetadata: { zai: { role: "future-role", level: 4.5 } },
-        },
-      ])
-      expect(response.providerMetadata).toEqual({
+      expect(response.native).toEqual({
         zai: {
           created: 1_760_335_349,
           id: "generation-1",
@@ -55,7 +48,7 @@ describe("Z.ai Images", () => {
       })
     }).pipe(
       Effect.provide(
-        ImageClient.layer.pipe(
+        AI.layer.pipe(
           Layer.provide(
             dynamicResponse((input) =>
               Effect.gen(function* () {
@@ -91,58 +84,62 @@ describe("Z.ai Images", () => {
   )
 
   it.effect("sanitizes unpaired surrogates in outbound image requests", () =>
-    Image.generate({
-      model: ZAI.configure({ apiKey: "test", http: { body: { metadata: { source: "default\uDC00" } } } }).image(
-        "model",
-      ),
-      prompt: "A red circle \uD800 on a white background \u{1F600}",
-    }).pipe(
-      Effect.provide(
-        ImageClient.layer.pipe(
-          Layer.provide(
-            dynamicResponse((input) => {
-              expect(JSON.parse(input.text)).toMatchObject({
-                prompt: "A red circle \uFFFD on a white background \u{1F600}",
-                metadata: { source: "default\uFFFD" },
-              })
-              return Effect.succeed(
-                input.respond(JSON.stringify({ data: [{ url: "https://example.test/image.jpg" }] }), {
-                  headers: { "content-type": "application/json" },
-                }),
-              )
-            }),
+    ai.image
+      .generate({
+        model: ZAI.zai({ apiKey: "test", body: { metadata: { source: "default\uDC00" } } }).image("model", {
+          api: "zai-images",
+        }),
+        prompt: "A red circle \uD800 on a white background \u{1F600}",
+      })
+      .pipe(
+        Effect.provide(
+          AI.layer.pipe(
+            Layer.provide(
+              dynamicResponse((input) => {
+                expect(JSON.parse(input.text)).toMatchObject({
+                  prompt: "A red circle \uFFFD on a white background \u{1F600}",
+                  metadata: { source: "default\uFFFD" },
+                })
+                return Effect.succeed(
+                  input.respond(JSON.stringify({ data: [{ url: "https://example.test/image.jpg" }] }), {
+                    headers: { "content-type": "application/json" },
+                  }),
+                )
+              }),
+            ),
           ),
         ),
       ),
-    ),
   )
 
   it.effect("lets raw native options override aliases", () =>
-    Image.generate({
-      model: ZAI.configure({ apiKey: "test" }).image("model"),
-      prompt: "test",
-      providerOptions: { quality: "future-quality", userID: "x", user_id: "raw-user" },
-    }).pipe(
-      Effect.provide(
-        ImageClient.layer.pipe(
-          Layer.provide(
-            dynamicResponse((input) => {
-              expect(JSON.parse(input.text)).toMatchObject({ quality: "future-quality", user_id: "raw-user" })
-              return Effect.succeed(
-                input.respond(JSON.stringify({ data: [{ url: "https://example.test/image.jpg" }] }), {
-                  headers: { "content-type": "application/json" },
-                }),
-              )
-            }),
+    ai.image
+      .generate({
+        model: ZAI.zai({ apiKey: "test" }).image("model", { api: "zai-images" }),
+        prompt: "test",
+        native: { quality: "future-quality", userID: "x", user_id: "raw-user" },
+      })
+      .pipe(
+        Effect.provide(
+          AI.layer.pipe(
+            Layer.provide(
+              dynamicResponse((input) => {
+                expect(JSON.parse(input.text)).toMatchObject({ quality: "future-quality", user_id: "raw-user" })
+                return Effect.succeed(
+                  input.respond(JSON.stringify({ data: [{ url: "https://example.test/image.jpg" }] }), {
+                    headers: { "content-type": "application/json" },
+                  }),
+                )
+              }),
+            ),
           ),
         ),
       ),
-    ),
   )
 
   it.effect("rejects invalid response structures", () =>
     Effect.gen(function* () {
-      const model = ZAI.configure({ apiKey: "test" }).image("model")
+      const model = ZAI.zai({ apiKey: "test" }).image("model", { api: "zai-images" })
       const payloads = [
         {},
         { data: [] },
@@ -152,16 +149,16 @@ describe("Z.ai Images", () => {
       ]
 
       yield* Effect.forEach(payloads, (payload) =>
-        Image.generate({ model, prompt: "test" }).pipe(
+        ai.image.generate({ model, prompt: "test" }).pipe(
           Effect.provide(
-            ImageClient.layer.pipe(
+            AI.layer.pipe(
               Layer.provide(
                 fixedResponse(JSON.stringify(payload), { headers: { "content-type": "application/json" } }),
               ),
             ),
           ),
           Effect.flip,
-          Effect.tap((error) => Effect.sync(() => expect(error.reason._tag).toBe("InvalidProviderOutput"))),
+          Effect.tap((error) => Effect.sync(() => expect(error.reason._tag).toBe("InvalidOutput"))),
         ),
       )
     }),

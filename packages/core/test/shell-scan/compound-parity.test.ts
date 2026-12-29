@@ -26,11 +26,10 @@ describe("compound function acceptance", () => {
           const name = head.includes("probe-name") ? "probe-name" : "probe"
           const source = context(`${head} ${body}; ${name}`)
           test(`${shell}: ${source}`, async () => {
-            // Braces preserve the function's behavior, but avoid Tree-sitter's recovery artifacts.
-            const legacy = await Effect.runPromise(
+            const braced = await Effect.runPromise(
               ShellParse.scan(context(`${head} { ${body}; }; ${name}`), shell, "/workspace"),
             )
-            expect(await Effect.runPromise(ShellParse.scanPortable(source, shell, "/workspace"))).toEqual(legacy)
+            expect(await Effect.runPromise(ShellParse.scan(source, shell, "/workspace"))).toEqual(braced)
           })
         }
   }
@@ -79,8 +78,8 @@ describe("Zsh parenthesized loop acceptance", () => {
     for (const context of contexts) {
       const source = context(fixture.source)
       test(source, async () => {
-        const legacy = await Effect.runPromise(ShellParse.scan(context(fixture.equivalent), "zsh", "/workspace"))
-        expect(await Effect.runPromise(ShellParse.scanPortable(source, "zsh", "/workspace"))).toEqual(legacy)
+        const equivalent = await Effect.runPromise(ShellParse.scan(context(fixture.equivalent), "zsh", "/workspace"))
+        expect(await Effect.runPromise(ShellParse.scan(source, "zsh", "/workspace"))).toEqual(equivalent)
       })
     }
 
@@ -105,11 +104,16 @@ describe("Zsh parenthesized loop acceptance", () => {
 describe("real-shell compound syntax", () => {
   for (const shell of ["bash", "zsh"]) {
     const executable = Bun.which(shell)
+    // Bash before 4.0, such as macOS's /bin/bash 3.2, cannot parse a case body inside a command substitution.
+    const substituted =
+      shell === "bash" && executable && bashMajor(executable) < 4
+        ? bodies.filter((body) => !body.startsWith("case "))
+        : bodies
     test
       .skipIf(!executable)
       .each([
         ...bodies.map((body) => `probe() ${body}; probe`),
-        ...bodies.map((body) => `printf '%s' "$(probe() ${body}; probe)"`),
+        ...substituted.map((body) => `printf '%s' "$(probe() ${body}; probe)"`),
         ...(shell === "zsh" ? loops.map((fixture) => fixture.source) : []),
       ])(`${shell}: %s`, (source) => {
       if (!executable) throw new Error(`${shell} is unavailable`)
@@ -130,3 +134,7 @@ describe("real-shell compound syntax", () => {
     })
   }
 })
+
+function bashMajor(executable: string) {
+  return Number(Bun.spawnSync([executable, "-c", "echo ${BASH_VERSINFO[0]}"]).stdout.toString())
+}

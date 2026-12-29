@@ -1,13 +1,15 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { LLM, LLMEvent, LLMRequest, Message, ToolDefinition, type LLMResponse } from "../../src/effect.js"
-import { Moonshot } from "../../src/providers.js"
-import { LLMClient } from "../../src/route.js"
+import { ai, StreamEvent, Message } from "../../src/effect.js"
+import { Moonshot } from "../../src/providers/moonshot.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
+import { expectUsage, generateResponse } from "../lib/response.js"
+import { parisWeatherTool } from "../recorded-scenarios.js"
 
 const apiKey = process.env.MOONSHOT_API_KEY ?? process.env.MOONSHOTAI_API_KEY ?? "fixture"
 const requires = [process.env.MOONSHOT_API_KEY ? "MOONSHOT_API_KEY" : "MOONSHOTAI_API_KEY"]
+const apiNames = { chat: "chat-completions", messages: "messages", responses: "responses" } as const
 
 for (const api of ["chat", "messages", "responses"] as const) {
   const recorded = recordedTests({ prefix: `moonshot-${api}`, provider: "moonshot", protocol: api, requires })
@@ -18,13 +20,13 @@ for (const api of ["chat", "messages", "responses"] as const) {
       { tags: ["text", "reasoning", "usage"], metadata: { model: "kimi-k3" } },
       () =>
         Effect.gen(function* () {
-          const request = LLM.request({
-            model: Moonshot.configure({
+          const request = ai.request({
+            model: Moonshot.moonshot({
               apiKey,
-              providerOptions: api === "messages" ? { effort } : { reasoningEffort: effort },
-            })[api]("kimi-k3"),
+              ...(api === "messages" ? { effort } : { reasoningEffort: effort }),
+            }).model("kimi-k3", { api: apiNames[api] }),
             prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
-            generation: { maxTokens: 4096 },
+            maxTokens: 4096,
           })
           const compiled = yield* compileRequest(request)
           expect(compiled.body.thinking).toBeUndefined()
@@ -37,11 +39,11 @@ for (const api of ["chat", "messages", "responses"] as const) {
                   : { reasoning: { effort } },
             )
           }
-          const response = yield* LLMClient.generate(request)
+          const response = yield* generateResponse(request)
           expect(response.text.replaceAll(",", "")).toContain("37887")
           expect(response.reasoning.length).toBeGreaterThan(0)
-          expect(response.finishReason.normalized).toBe("stop")
-          expect(response.events.some(LLMEvent.is.reasoningDelta)).toBe(true)
+          expect(response.finish.reason).toBe("stop")
+          expect(response.events.some((event) => event.type === "reasoning-delta")).toBe(true)
           expectUsage(response)
         }),
       120_000,
@@ -65,32 +67,23 @@ for (const item of [
     },
     () =>
       Effect.gen(function* () {
-        const response = yield* LLMClient.generate(
-          LLM.request({
-            model: Moonshot.configure({ apiKey, providerOptions: { thinking: item.thinking } }).chat(item.model),
+        const response = yield* generateResponse(
+          ai.request({
+            model: Moonshot.moonshot({ apiKey, thinking: item.thinking }).model(item.model, {
+              api: "chat-completions",
+            }),
             prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
-            generation: { maxTokens: 4096 },
+            maxTokens: 4096,
           }),
         )
         expect(response.text.replaceAll(",", "")).toContain("37887")
         expect(response.reasoning.length > 0).toBe(item.thinking?.type !== "disabled")
-        expect(response.finishReason.normalized).toBe("stop")
+        expect(response.finish.reason).toBe("stop")
         expectUsage(response)
       }),
     120_000,
   )
 }
-
-const weather = ToolDefinition.make({
-  name: "get_weather",
-  description: "Get the current weather in a city",
-  inputSchema: {
-    type: "object",
-    properties: { city: { type: "string", enum: ["Paris"] } },
-    required: ["city"],
-    additionalProperties: false,
-  },
-})
 
 for (const item of [
   { api: "chat", model: "kimi-k3", options: { reasoningEffort: "low" } },
@@ -106,19 +99,20 @@ for (const item of [
     { tags: ["tool", "tool-loop", "reasoning", "continuation", "usage"], metadata: { model: item.model } },
     () =>
       Effect.gen(function* () {
-        const request = LLM.request({
-          model: Moonshot.configure({ apiKey, providerOptions: item.options })[item.api](item.model),
+        const request = ai.request({
+          model: Moonshot.moonshot({ apiKey, ...item.options }).model(item.model, { api: apiNames[item.api] }),
           prompt:
             "Use get_weather to look up the current weather in Paris. After receiving the result, report the weather in one short sentence.",
-          tools: [weather],
-          generation: { maxTokens: 4096 },
+          tools: [parisWeatherTool],
+          maxTokens: 4096,
         })
-        const first = yield* LLMClient.generate(request)
-        expect(first.finishReason.normalized).toBe("tool-calls")
+        const first = yield* generateResponse(request)
+        expect(first.finish.reason).toBe("tool-calls")
         expect(first.toolCalls).toMatchObject([{ name: "get_weather", input: { city: "Paris" } }])
         expect(first.reasoning.length).toBeGreaterThan(0)
         expectUsage(first)
-        const continuation = LLMRequest.update(request, {
+        const continuation = {
+          ...request,
           messages: [
             ...request.messages,
             first.message,
@@ -126,7 +120,7 @@ for (const item of [
               Message.tool({ id: call.id, name: call.name, result: { condition: "sunny", temperature: "18C" } }),
             ),
           ],
-        })
+        }
         const compiled = yield* compileRequest(continuation)
         if (item.api === "chat")
           expect(compiled.body.messages).toEqual(
@@ -145,7 +139,7 @@ for (const item of [
                     .map((part) => ({
                       type: "thinking",
                       thinking: part.text,
-                      signature: part.providerMetadata?.moonshot?.signature ?? "",
+                      signature: part.native?.moonshot?.signature ?? "",
                     })),
                 ),
               }),
@@ -160,32 +154,25 @@ for (const item of [
               }),
             ]),
           )
-        const second = yield* LLMClient.generate(continuation)
+        const second = yield* generateResponse(continuation)
         expect(second.text).toContain("Paris")
         expect(second.text.toLowerCase()).toContain("sunny")
         expect(second.toolCalls).toHaveLength(0)
-        expect(second.finishReason.normalized).toBe("stop")
+        expect(second.finish.reason).toBe("stop")
         expectUsage(second)
-        const third = yield* LLMClient.generate(
-          LLMRequest.update(continuation, {
-            messages: [
-              ...continuation.messages,
-              second.message,
-              Message.user("What temperature did the tool report? Reply with only the temperature."),
-            ],
-          }),
-        )
+        const third = yield* generateResponse({
+          ...continuation,
+          messages: [
+            ...continuation.messages,
+            second.message,
+            Message.user("What temperature did the tool report? Reply with only the temperature."),
+          ],
+        })
         expect(third.text).toContain("18")
         expect(third.toolCalls).toHaveLength(0)
-        expect(third.finishReason.normalized).toBe("stop")
+        expect(third.finish.reason).toBe("stop")
         expectUsage(third)
       }),
     180_000,
   )
-}
-
-function expectUsage(response: LLMResponse) {
-  expect(response.usage?.inputTokens).toBeGreaterThan(0)
-  expect(response.usage?.outputTokens).toBeGreaterThan(0)
-  expect(response.events.filter(LLMEvent.is.finish)).toHaveLength(1)
 }

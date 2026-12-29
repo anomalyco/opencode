@@ -16,10 +16,12 @@ import path from "node:path"
 import { EOL, tmpdir } from "node:os"
 import { mkdir, writeFile } from "node:fs/promises"
 import { useRoute, useRouteData } from "../../context/route"
-import { createStore } from "solid-js/store"
+import { createStore, reconcile } from "solid-js/store"
 import { useData } from "../../context/data"
 import { SplitBorder } from "../../ui/border"
-import { useTuiTerminalEnvironment } from "../../context/runtime"
+import { useSessionLinks } from "../../ui/session-link"
+import { useInlineMath } from "../../ui/inline-math"
+import { useTuiPaths, useTuiTerminalEnvironment } from "../../context/runtime"
 import { Spinner, SPINNER_FRAMES } from "../../component/spinner"
 import { PatchDiff } from "../../component/patch-diff"
 import { useTheme, useThemes } from "../../context/theme"
@@ -33,15 +35,18 @@ import {
   type Renderable,
 } from "@opentui/core"
 import { Prompt, type PromptRef } from "../../component/prompt"
-import type {
-  SessionMessageInfo,
-  SessionMessageAssistant,
-  SessionMessageAssistantReasoning,
-  SessionMessageAssistantText,
-  SessionMessageAssistantTool,
-  SessionMessageUser,
-  SessionInfo,
-  ModelInfo,
+import {
+  mediaHashFromUri,
+  type PromptAttachment,
+  type SessionMessageInfo,
+  type SessionMessageAssistant,
+  type SessionMessageAssistantReasoning,
+  type SessionMessageAssistantText,
+  type SessionMessageAssistantTool,
+  type SessionMessageUser,
+  type SessionInfo,
+  type ModelInfo,
+  type PermissionRequest,
 } from "@opencode/client"
 import { useLocal } from "../../context/local"
 import { Locale } from "../../util/locale"
@@ -50,6 +55,7 @@ import {
   canonicalToolName,
   executeCalls,
   executeCallSummary,
+  fitExecuteCallSummary,
   finiteNumber,
   primitiveInputSummary,
   toolDisplayContent,
@@ -58,14 +64,17 @@ import {
 } from "../../util/tool-display"
 import { DialogExecute } from "./dialog-execute"
 import { RetryProvider } from "../../component/retry-provider"
-import { useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid"
+import { useRenderer, type JSX } from "@opentui/solid"
+import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import { useClient } from "../../context/client"
 import { useEditorContext } from "../../context/editor"
 import { useDialog } from "../../ui/dialog"
+import { clickedLink, plainClick } from "../../ui/link"
 import { DialogSelect } from "../../ui/dialog-select"
 import { DialogSessionRename } from "../../component/dialog-session-rename"
 import { TodoItem } from "../../component/todo-item"
 import { DialogImagePreview } from "../../component/dialog-image-preview"
+import { createMediaSource } from "../../component/media-source"
 import { statusLabel } from "../../component/dialog-workspace-file-changes"
 import { DialogMessage } from "./dialog-message"
 import { DialogFork } from "./dialog-fork"
@@ -74,14 +83,16 @@ import { DialogGoUpsell } from "../../component/dialog-go-upsell"
 import { UsageLimitNotice, useLimitNotice, useUsageAlerts } from "../../component/usage"
 import { useStorage } from "../../context/storage"
 import { Composer } from "./composer"
+import { busyCounts, busyTab } from "./composer/tabs"
 import { filetype } from "../../util/filetype"
 import parsers from "../../parsers-config"
 import { errorMessage } from "../../util/error"
 import { useToast } from "../../ui/toast"
 import stripAnsi from "strip-ansi"
 import { usePromptRef } from "../../context/prompt"
-import { projectedPromptInput } from "../../prompt/codec"
-import { appendPrompt } from "../../prompt/history"
+import { usePromptRestore } from "../../prompt/restore"
+import { appendToSessionPrompt, clearRestoredSessionPrompt } from "../../component/prompt/draft-stash"
+import type { ProjectedPrompt } from "../../prompt/codec"
 import { deduplicateVisibleImages } from "../../prompt/attachment"
 import { useEpilogue } from "../../context/epilogue"
 import { normalizePath } from "../../util/path"
@@ -89,7 +100,12 @@ import { PermissionPrompt } from "./permission"
 import { FormPrompt } from "./form"
 import { DialogExportOptions } from "../../ui/dialog-export-options"
 import { DialogExportResult } from "../../ui/dialog-export-result"
-import { useConfig, useNewDesigns } from "../../config"
+import { useCompactionFoldExperiment, useConfig, useNewDesigns, useSessionFindExperiment } from "../../config"
+import { useRichMedia } from "../../config/flag"
+import { useMedia } from "../../context/media"
+import { serverFileExists } from "../../component/media/file"
+import { viewerMedia } from "../../component/media/model"
+import { useMediaSources } from "../../component/media/source"
 import { useClipboard } from "../../context/clipboard"
 import { nextThinkingMode, type ThinkingMode } from "../../context/thinking"
 import { getScrollAcceleration } from "../../util/scroll"
@@ -103,6 +119,7 @@ import {
   cacheReuseDrop,
   completeGroupBoundary,
   createSessionRows,
+  sideThreadNoticeIndex,
   messageBoundaryIDs,
   resolvePart,
   sessionRowID,
@@ -116,6 +133,7 @@ import { stringWidth } from "../../util/string-width"
 import { useArgs } from "../../context/args"
 import { withTimestampedFallback } from "@opencode/util/session-title-fallback"
 import { SessionTurn } from "@opencode/util/session-turn"
+import { TextBoundary } from "@opencode/util/text-boundary"
 import { useSessionTabs, type ScrollAnchor } from "../../context/session-tabs"
 import { createSingleFlight } from "../../util/single-flight"
 import { createDelayedPresence } from "../../util/delayed-presence"
@@ -124,12 +142,22 @@ import { isRecord } from "../../util/record"
 import { parseTodos } from "../../util/todo"
 import { createHistoryPrepend } from "./history"
 import { context, use, type PendingAction } from "./render-context"
-import { INLINE_TOOL_ICON_WIDTH, InlineToolRow, ReasoningPart, TextPart, toolDisplay } from "./message-parts"
+import {
+  INLINE_TOOL_ICON_WIDTH,
+  InlineToolRow,
+  ReasoningPart,
+  SessionMedia,
+  TextPart,
+  toolDisplay,
+} from "./message-parts"
 import { defaultVerbosity, type GroupKind, type SessionEntry } from "./grouping/session"
-import { SessionGroupView } from "./group-view"
+import { SessionGroupView, type ToolRef } from "./group-view"
+import { createSessionGallery, galleryMessages, inPart } from "./gallery"
 import { useEntryAnchor } from "./anchor-view"
 import { containsAnchor, createTimelineAnchors, groupID } from "./anchors"
 import { rowsAfter, rowsBefore, rowWeight } from "./mount-budget"
+import { findMatches, findParts, findPattern, sameFindMatch, type FindMatch } from "./find"
+import { FindBar, FindText, useFindHighlight } from "./find-view"
 export { InlineToolRow } from "./message-parts"
 export { toolDisplay } from "./message-parts"
 
@@ -145,6 +173,12 @@ const TRANSCRIPT_TAIL_ROWS = 40
 const TRANSCRIPT_BACKFILL_CHUNK = 60
 
 export function Session(props: {
+  /** Renders this session embedded inside a panel instead of owning the routed page. */
+  sessionID?: string
+  presentation?: "panel" | "fullscreen"
+  onClose?: () => void
+  onToggleFullscreen?: () => void
+  onOpenThreads?: () => void
   scrollRef?: (scroll: ScrollBoxRenderable | undefined) => void
   verticalTabsWidth: number
   promptMuted?: boolean
@@ -157,12 +191,19 @@ export function Session(props: {
 }) {
   const epilogue = useEpilogue()
   const clipboard = useClipboard()
+  const paths = useTuiPaths()
   const writeExport = async (file: string, content: string) => {
     await mkdir(path.dirname(file), { recursive: true })
     await writeFile(file, content)
   }
   const route = useRouteData("session")
-  const sessionID = route.sessionID
+  const embedded = () => props.sessionID !== undefined
+  const docked = () => embedded() && props.presentation === "panel"
+  const currentSessionID = () => props.sessionID ?? route.sessionID
+  const sessionID = currentSessionID()
+  const slackID = embedded() ? `${NAVIGATION_SLACK_ID}-${sessionID}` : NAVIGATION_SLACK_ID
+  const jumpID = embedded() ? `session-jump-to-latest-${sessionID}` : "session-jump-to-latest"
+  const newDesigns = useNewDesigns()
   const { navigate } = useRoute()
   const data = useData()
   const local = useLocal()
@@ -171,8 +212,8 @@ export function Session(props: {
   const config = configState.data
   const theme = useTheme()
   const promptRef = usePromptRef()
-  const session = createMemo(() => data.session.get(route.sessionID))
-  const messages = () => data.session.message.list(route.sessionID)
+  const session = createMemo(() => data.session.get(currentSessionID()))
+  const messages = () => data.session.message.list(currentSessionID())
   const messageIndexes = createMemo(() => new Map(messages().map((message, index) => [message.id, index])))
   const legacy = createMemo(() => SessionTurn.legacy(messages()))
   const messagesBeforeRevert = () => {
@@ -189,34 +230,53 @@ export function Session(props: {
   }
   const currentLocation = useLocation()
   const location = createMemo(() => session()?.location ?? currentLocation.ref)
-
-  createEffect(() => currentLocation.set(location()))
+  const richMedia = useRichMedia()
+  const media = useMedia()
 
   createEffect(() => {
-    const title = Locale.truncate(session()?.title ?? "", 50)
-    epilogue.session({ title, sessionID: session()?.id })
+    if (!embedded()) currentLocation.set(location())
   })
-  onCleanup(() => epilogue.session())
+
+  if (!embedded()) {
+    createEffect(() => {
+      const title = Locale.truncate(session()?.title ?? "", 50)
+      epilogue.session({ title, sessionID: session()?.id })
+    })
+    onCleanup(() => epilogue.session())
+  }
+  // A /btw side thread's main session, which the thread returns to.
+  const mainSessionID = createMemo(() => data.session.sideParent(currentSessionID()))
   const descendantSessionIDs = createMemo(() => {
     if (session()?.parentID) return []
-    return data.session.family(route.sessionID).filter((id) => id !== route.sessionID)
+    const own = data.session.family(currentSessionID()).filter((id) => id !== currentSessionID())
+    const main = mainSessionID()
+    // When docked, the main session is visible beside this pane and shows its own prompts.
+    if (!main || docked()) return own
+    // When fullscreen or routed directly, surface the main session's prompts so they can be answered in place.
+    return [...own, main, ...data.session.family(main).filter((id) => id !== main)]
   })
   const permissions = createMemo(() => {
-    if (session()?.parentID) return []
-    return [route.sessionID, ...descendantSessionIDs()].flatMap(
+    return [currentSessionID(), ...descendantSessionIDs()].flatMap(
       (sessionID) => data.session.permission.list(sessionID) ?? [],
     )
   })
-  const promptedPermissions = createMemo(() => (local.permission.mode === "autoaccept" ? [] : permissions()))
+  const promptedPermissions = createMemo(() =>
+    local.permission.mode === "autoaccept" ? permissions().filter((request) => request.metadata?.required === true) : permissions(),
+  )
+  // The shown request stays until it is answered, so a newer one can't take its place under the cursor.
+  const promptedPermission = createMemo((previous?: PermissionRequest) => {
+    const requests = promptedPermissions()
+    return requests.find((request) => request.id === previous?.id) ?? requests[0]
+  })
   const forms = createMemo(() => {
-    const global = data.session.form.list("global", location()) ?? []
+    const global = docked() ? [] : (data.session.form.list("global", location()) ?? [])
     if (session()?.parentID) return global
-    return [route.sessionID, ...descendantSessionIDs()]
+    return [currentSessionID(), ...descendantSessionIDs()]
       .flatMap((sessionID) => data.session.form.list(sessionID) ?? [])
       .concat(global)
   })
   const pendingUsers = createMemo(() =>
-    data.session.pending.list(route.sessionID).flatMap((item) => (item.type === "user" ? [item] : [])),
+    data.session.pending.list(currentSessionID()).flatMap((item) => (item.type === "user" ? [item] : [])),
   )
   const pendingDeliveries = createMemo(() => new Map(pendingUsers().map((item) => [item.id, item.delivery])))
   const queuedPrompts = createMemo(() =>
@@ -224,10 +284,25 @@ export function Session(props: {
       item.delivery === "queue" ? [{ id: item.id, text: item.payload.text, payload: item.payload }] : [],
     ),
   )
+  const openingTab = () => busyTab(busyCounts({ data, sessionID: currentSessionID(), location: location() }))
+  const mediaSources = useMediaSources()
+  const client = useClient()
+  const visible = createMemo(() =>
+    galleryMessages(messages(), richMedia(), session()?.revert?.messageID, queuedPrompts()),
+  )
+  const gallery = createSessionGallery(visible, () => session()?.location, {
+    localServer: mediaSources.localServer,
+    home: mediaSources.localServer ? paths.home : undefined,
+    exists: (file, location) => serverFileExists(file, location, mediaSources),
+    connected: () => client.connection.status() === "connected",
+  })
   const [composer, setComposer] = createStore({
     open: false,
     tab: undefined as string | undefined,
   })
+  const composerVisible = createMemo(
+    () => promptedPermissions().length === 0 && (composer.open || (!!session()?.parentID && forms().length === 0)),
+  )
   props.onTerminalPicker?.(() => setComposer({ open: true, tab: "terminals" }))
   onCleanup(() => props.onTerminalPicker?.(undefined))
   createEffect(() => {
@@ -236,6 +311,9 @@ export function Session(props: {
   const disabled = createMemo(() => promptedPermissions().length > 0 || forms().length > 0)
 
   const renderer = useRenderer()
+  // Prepended so off-screen rows unmount before the shared terminal dimensions, and anything reading them, update.
+  renderer.prependListener("resize", windowTranscript)
+  onCleanup(() => renderer.off("resize", windowTranscript))
   const dimensions = useTerminalDimensions()
   const thinkingMode = createMemo<ThinkingMode>(() => config.session?.thinking ?? "hide")
   const showScrollbar = createMemo(() => config.session?.scrollbar ?? false)
@@ -243,29 +321,73 @@ export function Session(props: {
   const diffWrapMode = createMemo(() => config.diffs?.wrap ?? "word")
   const groupExploration = createMemo(() => config.session?.grouping !== "none")
   const verbosity = createMemo(() => config.session?.verbosity ?? defaultVerbosity)
-  // High opens exploration and instruction summaries by default; everything else starts collapsed.
-  const groupExpanded = (groupID: string, kind: GroupKind) =>
-    sessionTabs.groupExpanded(sessionID, groupID) ??
-    (verbosity() === "high" && (kind === "exploration" || kind === "instructions"))
+  const foldCompactions = useCompactionFoldExperiment()
+  // The message with Find's current match. A compaction shows its summary for it.
+  const [foundMessage, setFoundMessage] = createSignal<string>()
+  // High opens exploration, instruction and compaction summaries by default; everything else starts collapsed.
+  const groupExpanded = (groupID: string, kind: GroupKind | "compaction") =>
+    (kind === "compaction" && foundMessage() === groupID) ||
+    (sessionTabs.groupExpanded(sessionID, groupID) ??
+      (verbosity() === "high" && (kind === "exploration" || kind === "instructions" || kind === "compaction")))
+  const compactionFolds = (messageID: string) => {
+    const message = data.session.message.get(sessionID, messageID)
+    return foldCompactions() && message?.type === "compaction" && canFold(message)
+  }
+  const compactionFolded = (messageID: string) => compactionFolds(messageID) && !groupExpanded(messageID, "compaction")
   const groupedKind = (kind: GroupKind) =>
     kind === "reasoning" ? thinkingMode() === "hide" : kind === "exploration" ? groupExploration() : true
 
+  const backShortcut = Keymap.useShortcut("session.side.back")
+  const focusLeftShortcut = Keymap.useShortcut("pane.focus.left")
+  const sideRunning = createMemo(() => !!mainSessionID() && data.session.status(currentSessionID()) === "running")
+  // Matches agent/shell mode identity colors: first categorical is the default agent, second is shell.
+  const sideColor = createMemo(() => (theme.categorical[2] ?? theme.categorical[0])[newDesigns() ? 400 : 200])
+  const sideNotice = createMemo(() => (mainSessionID() ? sideThreadNoticeIndex(messages()) : -1))
+  const copiedCount = createMemo(() => {
+    const index = sideNotice()
+    if (index <= 0) return 0
+    return messages()
+      .slice(0, index)
+      .filter((message) => message.type === "user" || message.type === "assistant").length
+  })
+  const hasMoreHistory = (id: string) => sideNotice() === -1 && data.session.message.more(id)
+  const backToMain = () => {
+    if (props.onClose) {
+      props.onClose()
+      return
+    }
+    const main = mainSessionID()
+    if (main) navigate({ type: "session", sessionID: main })
+  }
+  const leaveMissing = (id: string) => {
+    if (embedded()) {
+      props.onClose?.()
+      return
+    }
+    if (sessionTabs.enabled()) {
+      sessionTabs.close(id)
+      return
+    }
+    navigate({ type: "home" })
+  }
   Keymap.createLayer(() => ({
     priority: 10,
     enabled: () => props.sidebarVisible && dimensions().width - props.verticalTabsWidth <= 120 && !disabled(),
     commands: [{ bind: "escape,ctrl+c", title: "Close sidebar", group: "Session", run: props.onToggleSidebar }],
   }))
-  const contentWidth = createMemo(() => (props.width ?? dimensions().width - props.verticalTabsWidth) - 4)
+  const paneWidth = createMemo(() => props.width ?? dimensions().width - props.verticalTabsWidth)
+  const paddingX = createMemo(() => (paneWidth() < 44 ? 1 : 2))
+  const contentWidth = createMemo(() => paneWidth() - paddingX() * 2)
   const models = createMemo(() => data.location.model.list(location()) ?? [])
 
   const scrollAcceleration = createMemo(() => getScrollAcceleration(config))
   const toast = useToast()
-  const client = useClient()
+  const restorePrompt = usePromptRestore()
   const autoApproved = new Set<string>()
   createEffect(() => {
     if (local.permission.mode !== "autoaccept") return
     permissions().forEach((request) => {
-      if (autoApproved.has(request.id)) return
+      if (request.metadata?.required === true || autoApproved.has(request.id)) return
       autoApproved.add(request.id)
       void data.session.permission
         .reply({
@@ -281,10 +403,23 @@ export function Session(props: {
   })
   const editor = useEditorContext()
   const [rowsSynced, setRowsSynced] = createSignal(false)
+  let pendingWindow: { oldest?: string; first?: SessionRow; start: number; end?: number } | undefined
   const rows = createSessionRows(
-    () => route.sessionID,
+    () => currentSessionID(),
     (id) => {
       if (id === sessionID) setRowsSynced(true)
+    },
+    // A scroll-triggered history load joins this boundary load instead of publishing its own page.
+    () => pinAbove(),
+    (delta) => {
+      const window = pendingWindow
+      if (!window || messages()[0]?.id === window.oldest) return
+      pendingWindow = undefined
+      const index = window.first ? rows.indexOf(window.first) : -1
+      const shift = index >= 0 ? index - window.start : delta
+      if (shift <= 0) return
+      setHiddenRows(window.start + shift)
+      if (window.end !== undefined) setVisibleRowsEnd(window.end + shift)
     },
   )
   const boundaries = createMemo(() => messageBoundaryIDs(rows, messages()))
@@ -294,6 +429,7 @@ export function Session(props: {
   const [firstJump, setFirstJump] = createSignal<() => void>()
   const [synced, setSynced] = createSignal(false)
   const sessionTabs = useSessionTabs()
+  if (embedded()) onCleanup(sessionTabs.retain(sessionID))
   const [awayFromBottom, setAwayFromBottom] = createSignal(false)
   const [latestHovered, setLatestHovered] = createSignal(false)
   let ensureAllRowsPending: (() => void)[] | undefined
@@ -312,13 +448,20 @@ export function Session(props: {
 
   createEffect(
     on(
-      () => [dimensions().width, dimensions().height, props.verticalTabsWidth] as const,
+      () => [dimensions().width, dimensions().height, props.verticalTabsWidth, embedded() ? props.width : undefined] as const,
       (_, previous) => {
         if (!previous) return
         clearMessageNavigation()
         if (scroll && !scroll.isDestroyed) updateAwayFromBottom()
       },
     ),
+  )
+
+  createEffect(
+    on([mainSessionID, () => client.connection.status()], ([main, status]) => {
+      if (status !== "connected" || !main || data.session.get(main)) return
+      void data.session.sync(main).catch(() => undefined)
+    }),
   )
 
   createEffect(
@@ -333,7 +476,7 @@ export function Session(props: {
   createEffect(() => {
     if (client.connection.status() !== "connected") return
     setSynced(false)
-    const sessionID = route.sessionID
+    const sessionID = currentSessionID()
     void (async () => {
       await Promise.all([
         data.session.sync(sessionID, { children: true }),
@@ -347,19 +490,20 @@ export function Session(props: {
           variant: "error",
           duration: 5000,
         })
-        sessionTabs.enabled() ? sessionTabs.close(sessionID) : navigate({ type: "home" })
+        leaveMissing(sessionID)
         return
       }
-      editor.reconnect(info.location.directory)
+      if (!embedded()) editor.reconnect(info.location.directory)
+      void data.job.sync(data.session.root(sessionID)).catch(() => undefined)
       setSynced(true)
     })().catch((error) => {
-      if (route.sessionID !== sessionID) return
+      if (currentSessionID() !== sessionID) return
       toast.show({
         message: errorMessage(error),
         variant: "error",
         duration: 5000,
       })
-      sessionTabs.enabled() ? sessionTabs.close(sessionID) : navigate({ type: "home" })
+      leaveMissing(sessionID)
     })
   })
 
@@ -381,36 +525,34 @@ export function Session(props: {
     firstJump()?.()
     if (!scroll || scroll.isDestroyed) return
     scroll.verticalScrollBar.off("change", updateAwayFromBottom)
-    scroll.content.off("resize", holdAnchor)
+    scroll.content.off("resize", contentResized)
     saveScrollAnchor(true)
   })
   const [prompt, setPrompt] = createSignal<PromptRef>()
   const bind = (r: PromptRef | undefined) => {
     setPrompt(r)
+    if (embedded()) return
     promptRef.set(r)
     if (seeded || !route.prompt || !r) return
     seeded = true
     r.set(route.prompt)
   }
 
-  /** Runs after layout has settled (two frames), unless the transcript was torn down. */
+  /** Runs after the next frame's layout and before it paints, unless the transcript was torn down. */
   const afterLayout = (continuation: () => void) => {
-    renderer.requestAnimationFrame(() => {
-      renderer.requestAnimationFrame(() => {
-        if (!scroll || scroll.isDestroyed) return
-        continuation()
-      })
+    if (!scroll || scroll.isDestroyed) return
+    scroll.afterLayout(() => {
+      if (!scroll.isDestroyed) continuation()
     })
   }
 
-  // Keeps a toggled disclosure's header on its viewport row. The content resize fires inside the
-  // layout pass, before rows take their screen positions, so the correction lands in the same frame.
-  // Renderable positions are still stale at that point; read the computed layout instead.
-  let held: { node: Renderable; top: number } | undefined
-  const layoutTop = (node: Renderable): number =>
-    node === scroll.content || !node.parent ? 0 : node.getComputedLayout().top + layoutTop(node.parent)
-  const holdAnchor = () => {
-    if (held && !held.node.isDestroyed) scroll.scrollTo(layoutTop(held.node) - held.top)
+  // Pin an existing row before publication. Total height also counts streamed output below the
+  // reader, which must not move their viewport when it arrives alongside the older rows.
+  const pinAbove = () => {
+    if (!scroll || scroll.isDestroyed) return
+    if (scroll.stickyScroll && scroll.scrollTop >= scroll.scrollHeight - scroll.viewport.height) return
+    const node = scroll.getChildren().find((node) => node.height > 0 && node.y + node.height > scroll.viewport.y)
+    if (node) afterLayout(scroll.anchor(node))
   }
 
   // Tail-first transcript mounting: only the newest rows mount when the session opens. Older rows
@@ -432,21 +574,23 @@ export function Session(props: {
   const visibleEnd = createMemo(() => Math.max(hidden(), Math.min(visibleRowsEnd() ?? rows.length, rows.length)))
   const visibleRows = createMemo(() => rows.slice(hidden(), visibleEnd()))
   const prependHistory = createHistoryPrepend({
-    sessionID: () => route.sessionID,
-    more: (id) => data.session.message.more(id),
+    sessionID: () => currentSessionID(),
+    more: hasMoreHistory,
     loadMore: async (id) => {
-      await data.session.message.loadMore(id)
+      const beforePublish = () => {
+        if (currentSessionID() === id) pinAbove()
+      }
+      await data.session.message.loadMore(id, { beforePublish })
       await completeGroupBoundary({
         rows,
         messages: () => data.session.message.list(id).length,
-        more: () => data.session.message.more(id),
-        loadMore: () => data.session.message.loadMore(id),
-        active: () => route.sessionID === id,
+        more: () => hasMoreHistory(id),
+        loadMore: () => data.session.message.loadMore(id, { beforePublish }),
+        active: () => currentSessionID() === id,
       })
     },
-    height: () => scroll.scrollHeight,
     afterLayout,
-    active: (id) => route.sessionID === id && Boolean(scroll && !scroll.isDestroyed),
+    active: (id) => currentSessionID() === id && Boolean(scroll && !scroll.isDestroyed),
     scrollBy: (amount) => {
       scroll.scrollBy(amount)
       updateAwayFromBottom()
@@ -458,11 +602,11 @@ export function Session(props: {
     if (revealingOlderRows || !scroll || scroll.isDestroyed || scroll.scrollTop > scroll.viewport.height) return false
     if (current === 0) return prependHistory(scrollBy)
     revealingOlderRows = true
-    const before = scroll.scrollHeight
     scroll.stickyScroll = false
+    pinAbove()
     setHiddenRows(rowsBefore(weights(), current, TRANSCRIPT_BACKFILL_CHUNK))
     afterLayout(() => {
-      scroll.scrollBy(scroll.scrollHeight - before + scrollBy)
+      scroll.scrollBy(scrollBy)
       scroll.stickyScroll = !navigationMessage()
       revealingOlderRows = false
     })
@@ -508,6 +652,33 @@ export function Session(props: {
     })
   }
 
+  /**
+   * A resize re-wraps and re-lays out every mounted row. Backfill and message navigation can leave the
+   * whole transcript mounted, so a reader away from the bottom keeps only the rows around the viewport,
+   * the same window a restored scroll position mounts. At the bottom only the tail is mounted already.
+   */
+  function windowTranscript() {
+    if (!scroll || scroll.isDestroyed || !isAwayFromBottom()) return
+    if (revealingOlderRows || revealingNewerRows || ensureAllRowsPending || firstJump()) return
+    // Find counts matches in every mounted part, and unmounting a selected row would drop the selection.
+    if (findActivePattern() || renderer.getSelection()) return
+    const offset = scroll.getChildren().findIndex((node) => node.height > 0 && node.y + node.height > scroll.viewport.y)
+    if (offset === -1 || offset >= visibleRows().length) return
+    const index = hidden() + offset
+    const start = Math.max(hidden(), rowsBefore(weights(), index, TRANSCRIPT_BACKFILL_CHUNK))
+    // Every entry is at least a line tall, so the rows below fill the viewport at any new height.
+    const end = Math.min(
+      visibleEnd(),
+      rowsAfter(weights(), index, TRANSCRIPT_BACKFILL_CHUNK + Math.max(renderer.height, scroll.viewport.height)),
+    )
+    if (start === hidden() && end === visibleEnd()) return
+    pinAbove()
+    batch(() => {
+      setHiddenRows(start)
+      setVisibleRowsEnd(end === rows.length ? undefined : end)
+    })
+  }
+
   function isAwayFromBottom() {
     if (
       revealingOlderRows ||
@@ -520,6 +691,11 @@ export function Session(props: {
       return true
     if (visibleEnd() < rows.length) return true
     return scroll.scrollTop < Math.max(0, scroll.scrollHeight - scroll.viewport.height)
+  }
+  // Content that shrinks under a reader at the top, like a collapsed group, scrolls nothing, so no scroll event
+  // clears "Jump to latest".
+  function contentResized() {
+    if (awayFromBottom()) updateAwayFromBottom()
   }
   function updateAwayFromBottom() {
     const preserveWindow = revealingOlderRows || revealingNewerRows || !!ensureAllRowsPending || !!firstJump()
@@ -554,6 +730,7 @@ export function Session(props: {
       const item = {
         target: child.target,
         screenY: child.node.y - scroll.viewport.y,
+        slack: navigationSlack() > 0,
       }
       first ??= item
       const inset =
@@ -579,6 +756,11 @@ export function Session(props: {
     const end = rowsAfter(weights(), index, TRANSCRIPT_BACKFILL_CHUNK)
     setVisibleRowsEnd(end === rows.length ? undefined : end)
     scroll.stickyScroll = false
+    const folds = (row: SessionRow) => row.type === "message" && compactionFolded(row.messageID)
+    // Only the gap follows a folded summary's line, so a place further on was in the summary, and goes back to the line.
+    const offset = anchor.screenY < -1 && folds(rows[index]!) ? 0 : anchor.screenY
+    // Blank rows must not stand in for a summary that folded from here on.
+    const shrunk = !anchor.slack && rows.slice(index).some(folds)
     const restore = () =>
       afterLayout(() => {
         const boundary = anchors.get(anchor.target)
@@ -590,7 +772,7 @@ export function Session(props: {
           return
         }
         const contentY = scroll.scrollTop + boundary.node.y - scroll.viewport.y
-        const target = contentY - anchor.screenY
+        const target = contentY - offset
         const maximum = Math.max(0, scroll.scrollHeight - scroll.viewport.height)
         if (target > maximum && visibleEnd() < rows.length) {
           const next = rowsAfter(weights(), visibleEnd(), TRANSCRIPT_BACKFILL_CHUNK)
@@ -598,13 +780,13 @@ export function Session(props: {
           restore()
           return
         }
-        if (target > maximum) {
+        if (target > maximum && !shrunk) {
           setNavigationSlack(
             messageNavigationSlack({
               top: target,
               viewportHeight: scroll.viewport.height,
               scrollHeight: scroll.scrollHeight,
-              currentSlack: scroll.getRenderable(NAVIGATION_SLACK_ID)?.height ?? 0,
+              currentSlack: scroll.getRenderable(slackID)?.height ?? 0,
             }),
           )
           restore()
@@ -618,7 +800,7 @@ export function Session(props: {
 
   createEffect(() => {
     const current = prompt()
-    if (sent || !current || !synced() || !local.model.ready || !local.model.catalogReady) return
+    if (embedded() || sent || !current || !synced() || !local.model.ready || !local.model.catalogReady) return
     if (!local.agent.current() || !local.model.current()) return
     if (!args.prompt || route.prompt?.text !== args.prompt || current.current.text !== args.prompt) return
     sent = true
@@ -633,39 +815,49 @@ export function Session(props: {
     "go-upsell",
     { initial: {} },
   )
-  const handledFreeLimits = new Set<string>()
-  useUsageAlerts(() => route.sessionID)
+  const handledLimits = new Set<string>()
+  if (!embedded()) useUsageAlerts(currentSessionID)
   let sessionDisposed = false
   onCleanup(() => {
     sessionDisposed = true
   })
-  // Restore the prompt when the free allowance stops it, and offer OpenCode Go on the first hit in a day.
+  // Restore the prompt when the free allowance, an OpenCode Go limit or Go's standing stops it, and offer OpenCode Go on
+  // the first free allowance hit in a day.
   onCleanup(
-    data.on("session.step.failed", (event) => {
-      if (event.data.sessionID !== route.sessionID || event.data.error.type !== "provider.free-limit") return
-      if (handledFreeLimits.has(event.data.assistantMessageID)) return
-      handledFreeLimits.add(event.data.assistantMessageID)
-      const current = prompt()
-      const wasEmpty = Boolean(
-        current &&
-          !current.current.text.trim() &&
-          !current.current.files?.length &&
-          !current.current.agents?.length &&
-          !current.current.skills?.length &&
-          !current.current.pasted.length,
-      )
-      if (!wasEmpty || !current) return
+    data.on("session.step.failed", async (event) => {
+      const type = event.data.error.type
+      if (event.data.sessionID !== currentSessionID()) return
+      if (type !== "provider.free-limit" && type !== "provider.go-limit" && type !== "provider.go-access") return
+      if (handledLimits.has(event.data.assistantMessageID)) return
+      handledLimits.add(event.data.assistantMessageID)
+      const empty = (ref: PromptRef | undefined): ref is PromptRef =>
+        !!ref &&
+        !ref.current.text.trim() &&
+        !ref.current.files?.length &&
+        !ref.current.agents?.length &&
+        !ref.current.skills?.length &&
+        !ref.current.pasted.length
+      if (!empty(prompt())) return
       const list = messages()
       const end = list.findIndex((item) => item.id === event.data.assistantMessageID)
-      for (let i = end - 1; i >= 0; i--) {
+      let recalled: SessionMessageUser | undefined
+      for (let i = end - 1; i >= 0 && !recalled; i--) {
         const item = list[i]
         if (!item || item.type === "shell" || item.type === "idle") break
-        if (item.type === "user" && !data.session.input.has(route.sessionID, item.id)) {
-          current.set({ ...projectedPromptInput(item), pasted: [] })
-          break
-        }
+        if (item.type === "user" && !data.session.input.has(currentSessionID(), item.id)) recalled = item
       }
-      if (dialog.stack.length > 0) return
+      const restored = recalled
+        ? await restorePrompt(recalled).catch((error) => {
+            toast.show({ message: errorMessage(error), variant: "error", duration: 5000 })
+            return null
+          })
+        : undefined
+      // Media refs load before the prompt comes back; typing or a shell command meanwhile keeps it and skips the offer.
+      if (restored === null || sessionDisposed || currentSessionID() !== event.data.sessionID) return
+      const current = prompt()
+      if (!empty(current) || current.mode !== "normal") return
+      if (restored) current.set(restored)
+      if (type !== "provider.free-limit" || dialog.stack.length > 0) return
       if (goUpsell.dontShow || goUpsellMemory.dontShow) return
       const now = Date.now()
       const seen = Math.max(goUpsell.lastSeenAt ?? 0, goUpsellMemory.lastSeenAt ?? 0)
@@ -679,7 +871,7 @@ export function Session(props: {
         const active = prompt()
         return Boolean(
           !sessionDisposed &&
-            route.sessionID === event.data.sessionID &&
+            currentSessionID() === event.data.sessionID &&
             active &&
             active.current.text === expectedText &&
             (active.current.files?.length ?? 0) === expectedFiles &&
@@ -725,7 +917,6 @@ export function Session(props: {
           if (!claimed || !canOpen()) return
           dialog.replace(() => (
             <DialogGoUpsell
-              reset={freeLimitReset(event.data.error.retryAfterMs, event.created)}
               canContinue={hasRecalledPrompt}
               onDontShowAgain={() => {
                 updateGoUpsellMemory((draft) => {
@@ -744,25 +935,33 @@ export function Session(props: {
     }),
   )
   const runPendingAction = createSingleFlight<string>()
-  const mutatePending = async (action: PendingAction, inboxID: string, failureLabel?: string) => {
-    const result = await runPendingAction(inboxID, async () => {
-      const request =
-        action === "steer"
-          ? client.api.session.inbox.update({ sessionID: route.sessionID, inboxID, delivery: "steer" })
-          : action === "queue"
-            ? client.api.session.inbox.update({ sessionID: route.sessionID, inboxID, delivery: "queue" })
-            : client.api.session.inbox.cancel({ sessionID: route.sessionID, inboxID })
-      const error = await request.then(
-        () => undefined,
-        (error) => error,
-      )
-      if (!error) return true
-      const label = failureLabel ?? (action === "cancel" ? "delete" : action)
-      toast.show({ title: `Failed to ${label} pending prompt`, message: errorMessage(error), variant: "error" })
-      return false
-    })
-    return result ?? false
+  // Uses the captured sessionID: after an await, route.sessionID may already name another tab, or none.
+  const requestPending = async (action: PendingAction, inboxID: string, failureLabel?: string) => {
+    const request =
+      action === "steer"
+        ? client.api.session.inbox.update({ sessionID, inboxID, delivery: "steer" })
+        : action === "queue"
+          ? client.api.session.inbox.update({ sessionID, inboxID, delivery: "queue" })
+          : client.api.session.inbox.cancel({ sessionID, inboxID })
+    const error = await request.then(
+      () => undefined,
+      (error) => error,
+    )
+    if (!error) return true
+    const label = failureLabel ?? (action === "cancel" ? "delete" : action)
+    toast.show({ title: `Failed to ${label} pending prompt`, message: errorMessage(error), variant: "error" })
+    return false
   }
+  const mutatePending = async (action: PendingAction, inboxID: string) =>
+    (await runPendingAction(inboxID, () => requestPending(action, inboxID))) ?? false
+  // The cancel releases blobs nothing else references, so media refs load into the draft first. Resolves with the
+  // composer it wrote to, if any, once the prompt is back; undefined if the cancel failed or was already running.
+  const undoPending = (inboxID: string, message: ProjectedPrompt, failureLabel?: string) =>
+    runPendingAction(inboxID, async () => {
+      const restored = await restorePrompt(message)
+      if (!(await requestPending("cancel", inboxID, failureLabel))) return
+      return { composer: appendToSessionPrompt(sessionID, restored, renderer.widthMethod, { redoable: false }) }
+    })
   const openQueuedPrompts = () =>
     dialog.replace(() => (
       <DialogSelect
@@ -801,19 +1000,19 @@ export function Session(props: {
                 toast.show({ message: "Leave shell mode before undoing a queued prompt", variant: "error" })
                 return
               }
-              void mutatePending("cancel", queued.id, "undo").then((undone) => {
-                if (!undone) return
-                target.setMode("normal")
-                target.set(
-                  appendPrompt(
-                    target.current,
-                    { ...projectedPromptInput(queued.payload), pasted: [] },
-                    renderer.widthMethod,
-                  ),
+              void undoPending(queued.id, queued.payload, "undo")
+                .then((undone) => {
+                  if (!undone || sessionDisposed) return
+                  dialog.clear()
+                  undone.composer?.focus()
+                })
+                .catch((error) =>
+                  toast.show({
+                    title: "Failed to undo pending prompt",
+                    message: errorMessage(error),
+                    variant: "error",
+                  }),
                 )
-                dialog.clear()
-                target.focus()
-              })
             },
           },
         ]}
@@ -829,7 +1028,7 @@ export function Session(props: {
         top,
         viewportHeight: scroll.viewport.height,
         scrollHeight: scroll.scrollHeight,
-        currentSlack: scroll.getRenderable(NAVIGATION_SLACK_ID)?.height ?? 0,
+        currentSlack: scroll.getRenderable(slackID)?.height ?? 0,
       }),
     )
     afterLayout(() => {
@@ -855,7 +1054,7 @@ export function Session(props: {
         dialog.clear()
         return
       }
-      if (direction === "prev" && data.session.message.more(route.sessionID)) {
+      if (direction === "prev" && hasMoreHistory(currentSessionID())) {
         prependHistory(0, () => scrollToMessage(direction, dialog, userOnly))
         return
       }
@@ -867,9 +1066,168 @@ export function Session(props: {
       const child = anchors.forMessage(messageID)
       if (!child) return
       const y = scroll.scrollTop + child.node.y - scroll.viewport.y
-      const message = data.session.message.get(route.sessionID, messageID)
+      const message = data.session.message.get(currentSessionID(), messageID)
       alignMessage(messageID, Math.max(0, y - (message?.type === "assistant" ? 1 : 0)))
     })
+
+  // Find, like the web app's: plain case-insensitive text over the loaded prompts and assistant
+  // text. A new query selects the first match; a selected match that goes away falls back to it.
+  const findEnabled = useSessionFindExperiment()
+  const [findOpen, setFindOpen] = createSignal(false)
+  const [findFocus, setFindFocus] = createSignal(0)
+  const [findQuery, setFindQuery] = createSignal("")
+  const [findSelected, setFindSelected] = createSignal<FindMatch>()
+  const findActivePattern = createMemo(() => (findOpen() ? findPattern(findQuery()) : undefined), undefined, {
+    equals: (previous, next) => previous?.source === next?.source,
+  })
+  // How many matches each rendered part shows, which can differ from its source.
+  const [findShown, setFindShown] = createStore<Record<string, { source: string; text: string; count: number }>>({})
+  const findList = createMemo(() => {
+    const pattern = findActivePattern()
+    if (!pattern) return []
+    return findMatches(
+      findParts(rows, (messageID) => data.session.message.get(currentSessionID(), messageID)),
+      pattern,
+      (part) => {
+        const shown = findShown[`${part.messageID}:${part.partID}`]
+        return shown?.source === pattern.source && shown.text === part.text ? shown.count : undefined
+      },
+    )
+  })
+  const findIndex = createMemo(() => Math.max(0, findList().findIndex((match) => sameFindMatch(match, findSelected()))))
+  const findCurrent = () => findList()[findIndex()]
+  // The match a reveal is waiting for, and where a part last rendered the current match.
+  let findSeek: FindMatch | undefined
+  let findSpot: { match: FindMatch; pattern: RegExp; row: () => number | undefined } | undefined
+
+  // Every row mounts, so each part counts what it shows, even when no source has a match.
+  const revealFind = (match: FindMatch | undefined) => {
+    findSeek = match
+    setFoundMessage(match?.messageID)
+    // A summary that unfolds for its match has rows only after the next layout.
+    if (findActivePattern()) ensureAllRows(() => match && afterLayout(() => locateFind(match)))
+  }
+  const locateFind = (match: FindMatch) => {
+    if (findSeek !== match || !scroll || scroll.isDestroyed) return
+    const spot = findSpot
+    const row =
+      spot && sameFindMatch(spot.match, match) && spot.pattern === findActivePattern() ? spot.row() : undefined
+    if (row !== undefined) {
+      findSeek = undefined
+      centerFind(match.messageID, row)
+      return
+    }
+    // Until the match's block paints and reports its row, bring the part on screen.
+    const anchor = anchors.get({ type: "part", ref: { messageID: match.messageID, partID: match.partID } })
+    if (!anchor) return
+    const viewport = scroll.viewport
+    if (anchor.node.y + anchor.node.height > viewport.y && anchor.node.y < viewport.y + viewport.height) return
+    centerFind(match.messageID, anchor.node.y)
+  }
+  const centerFind = (messageID: string, y: number) => {
+    const slack = scroll.getRenderable(slackID)?.height ?? 0
+    const top = scroll.scrollTop + y - scroll.viewport.y - Math.floor(scroll.viewport.height / 2)
+    alignMessage(messageID, Math.max(0, Math.min(top, scroll.scrollHeight - slack - scroll.viewport.height)))
+  }
+  const searchFind = (value: string) => {
+    const previous = findActivePattern()
+    batch(() => {
+      setFindQuery(value)
+      // Whitespace or case changes keep the current match.
+      if (findActivePattern() === previous) return
+      setFindSelected(undefined)
+      revealFind(findCurrent())
+    })
+  }
+  const moveFind = (delta: 1 | -1) => {
+    const list = findList()
+    if (list.length === 0) return
+    const next = list[(findIndex() + delta + list.length) % list.length]
+    batch(() => {
+      setFindSelected(next)
+      revealFind(next)
+    })
+  }
+  // Parts recount once they render, which can change the current match without a key press.
+  createEffect(
+    on(
+      findCurrent,
+      (match, previous) => {
+        if (!sameFindMatch(match, previous) && !sameFindMatch(match, findSeek)) revealFind(match)
+      },
+      { defer: true },
+    ),
+  )
+  // The prompt refocuses itself once it is visible again.
+  const closeFind = () => {
+    findSeek = undefined
+    const found = foundMessage()
+    batch(() => {
+      setFoundMessage(undefined)
+      // A summary that only Find held open stays open, so its match stays on screen.
+      if (found && compactionFolded(found)) sessionTabs.setGroupExpanded(sessionID, found, true)
+      setFindOpen(false)
+      setFindQuery("")
+      setFindSelected(undefined)
+      setFindShown(reconcile({}))
+    })
+  }
+  // Find lives in the prompt's place, so a permission, form or composer that replaces the prompt closes it.
+  createEffect(
+    on(prompt, (ref) => {
+      if (!ref && findOpen()) closeFind()
+    }),
+  )
+
+  const setGroupExpanded = (id: string, expanded: boolean, anchor?: Renderable | null) => {
+    // The reader's choice wins over Find's until it comes to another match.
+    if (foundMessage() === id) setFoundMessage(undefined)
+    const last = rows.findLast((row) => row.type !== "assistant-footer" && row.type !== "turn-usage")
+    const compaction = last?.type === "message" && last.messageID === id
+    // Find and message jumps keep their message at the bottom too, where the toggle ends them as a scroll does.
+    if (compaction && !navigationSlack()) setNavigationMessage(undefined)
+    // A group that ends the transcript would open off screen while the reader follows the bottom.
+    const following = (compaction || (last?.type === "group" && groupID(last, 0) === id)) && !isAwayFromBottom()
+    // A compaction that opens there reads from its start, and one closed from inside goes back to its line.
+    const top = !!anchor && (anchor.y < scroll.viewport.y || (following && compaction && expanded))
+    if (top) scroll.scrollChildIntoView(anchor, { align: "start" })
+    // Keeps the toggled disclosure's header on its viewport row through the next layout.
+    if (anchor && !top && !following) afterLayout(scroll.anchor(anchor))
+    sessionTabs.setGroupExpanded(sessionID, id, expanded)
+    // The body can leave the bottom below the view without a scroll event.
+    afterLayout(updateAwayFromBottom)
+  }
+  // A summary also folds when it completes or verbosity drops. Its line is what is left of the place of a reader inside
+  // it, and one below it keeps their own.
+  createEffect(
+    on(
+      () => messages().flatMap((item) => (item.type === "compaction" && compactionFolded(item.id) ? [item.id] : [])),
+      (folded, before) => {
+        const closed = folded.filter((id) => before && !before.includes(id))
+        // Find is on its way to another match, and a reader who follows the end stays there.
+        if (!closed.length || findSeek || !scroll || scroll.isDestroyed || !isAwayFromBottom()) return
+        // The last layout still has the summary open.
+        const top = scroll.viewport.y
+        const node = scroll.getChildren().find((node) => node.y < top && node.y + node.height > top)
+        if (node && closed.some((id) => anchors.forMessage(id)?.node === node))
+          return scroll.scrollChildIntoView(node, { align: "start" })
+        pinAbove()
+      },
+    ),
+  )
+  /** The lowest compaction on screen with a summary to fold. */
+  const shownCompaction = () => {
+    if (!scroll || scroll.isDestroyed) return
+    const nodes = scroll.getChildren()
+    return visibleRows()
+      .flatMap((row, index) => {
+        const node = nodes[index]
+        if (row.type !== "message" || !node || !compactionFolds(row.messageID)) return []
+        if (node.y + node.height <= scroll.viewport.y || node.y >= scroll.viewport.y + scroll.viewport.height) return []
+        return [{ id: row.messageID, node }]
+      })
+      .at(-1)
+  }
 
   function toBottom() {
     clearMessageNavigation()
@@ -877,7 +1235,7 @@ export function Session(props: {
     if (awayTimer) clearTimeout(awayTimer)
     awayTimer = undefined
     setAwayFromBottom(false)
-    sessionTabs.setScrollAnchor(route.sessionID, undefined)
+    sessionTabs.setScrollAnchor(currentSessionID(), undefined)
     setHiddenRows(undefined)
     setVisibleRowsEnd(undefined)
     setTimeout(() => {
@@ -908,14 +1266,14 @@ export function Session(props: {
       title: "Page up",
       group: "Session",
       palette: undefined,
-      run: () => moveTranscript(-scroll.height / 2),
+      run: () => moveTranscript(-scroll.height),
     },
     {
       id: "session.page.down",
       title: "Page down",
       group: "Session",
       palette: undefined,
-      run: () => moveTranscript(scroll.height / 2),
+      run: () => moveTranscript(scroll.height),
     },
     {
       id: "session.line.up",
@@ -936,14 +1294,14 @@ export function Session(props: {
       title: "Half page up",
       group: "Session",
       palette: undefined,
-      run: () => moveTranscript(-scroll.height / 4),
+      run: () => moveTranscript(-scroll.height / 2),
     },
     {
       id: "session.half.page.down",
       title: "Half page down",
       group: "Session",
       palette: undefined,
-      run: () => moveTranscript(scroll.height / 4),
+      run: () => moveTranscript(scroll.height / 2),
     },
   ]
 
@@ -986,7 +1344,7 @@ export function Session(props: {
             setVisibleRowsEnd(visibleEnd())
           })
           void data.session.message
-            .loadMore(route.sessionID, {
+            .loadMore(currentSessionID(), {
               all: true,
               signal: request.signal,
               beforePublish: commit,
@@ -1035,12 +1393,12 @@ export function Session(props: {
       group: "Session",
       slash: { name: "rename", arguments: true as const },
       run: (input?: string) => {
-        if (input === undefined) return DialogSessionRename.show(dialog, route.sessionID, session()?.title)
+        if (input === undefined) return DialogSessionRename.show(dialog, currentSessionID(), session()?.title)
         const title = input.trim()
         void (
           title
-            ? client.api.session.update({ sessionID: route.sessionID, title })
-            : data.session.title.generate(route.sessionID)
+            ? client.api.session.update({ sessionID: currentSessionID(), title })
+            : data.session.title.generate(currentSessionID())
         ).catch((error) => toast.error(error))
       },
     },
@@ -1050,13 +1408,38 @@ export function Session(props: {
       group: "Session",
       slash: { name: "timeline" },
       run: () => {
+        const id = currentSessionID()
         dialog.replace(() => (
           <DialogTimeline
-            sessionID={route.sessionID}
+            sessionID={id}
             onMove={jumpToMessage}
-            setPrompt={(value) => promptRef.current?.set(value)}
+            beforePublish={() => {
+              if (currentSessionID() !== id) return
+              pinAbove()
+              if (hiddenRows() === undefined) return
+              const start = hidden()
+              const window = { oldest: messages()[0]?.id, first: rows[start], start, end: visibleRowsEnd() }
+              pendingWindow = window
+              queueMicrotask(() => {
+                if (pendingWindow === window) pendingWindow = undefined
+              })
+            }}
           />
         ))
+      },
+    },
+    {
+      title: "Find in session",
+      id: "session.find",
+      group: "Session",
+      enabled: findEnabled() && !!prompt(),
+      slash: { name: "find" },
+      run: () => {
+        dialog.clear()
+        batch(() => {
+          setFindOpen(true)
+          setFindFocus((count) => count + 1)
+        })
       },
     },
     {
@@ -1067,7 +1450,7 @@ export function Session(props: {
       run: () => {
         dialog.replace(() => (
           <DialogFork
-            sessionID={route.sessionID}
+            sessionID={currentSessionID()}
             onMove={(messageID) => {
               if (!messageID) return
               jumpToMessage(messageID)
@@ -1087,7 +1470,7 @@ export function Session(props: {
         const selection = local.model.current()
         void data.session
           .compact({
-            sessionID: route.sessionID,
+            sessionID: currentSessionID(),
             model: selection
               ? {
                   providerID: selection.providerID,
@@ -1114,21 +1497,16 @@ export function Session(props: {
           dialog.clear()
           return
         }
-        const sessionID = route.sessionID
-        const target = prompt()
-        void (async () => {
-          if (pendingDeliveries().has(message.id)) {
-            if (!(await mutatePending("cancel", message.id))) return
-          } else {
-            await client.api.session.interrupt({ sessionID })
-            await client.api.session.wait({ sessionID })
-            await client.api.session.revert.stage({ sessionID, messageID: message.id })
-          }
-          target?.set({
-            ...projectedPromptInput(message),
-            pasted: [],
-          })
-        })().catch((error) => toast.show({ message: errorMessage(error), variant: "error", duration: 5000 }))
+        const undo = pendingDeliveries().has(message.id)
+          ? undoPending(message.id, message)
+          : (async () => {
+              const restored = await restorePrompt(message)
+              await client.api.session.interrupt({ sessionID })
+              await client.api.experimental.session.wait({ sessionID })
+              await client.api.session.revert.stage({ sessionID, messageID: message.id })
+              appendToSessionPrompt(sessionID, restored, renderer.widthMethod)
+            })()
+        void undo.catch((error) => toast.show({ message: errorMessage(error), variant: "error", duration: 5000 }))
         dialog.clear()
       },
     },
@@ -1140,11 +1518,12 @@ export function Session(props: {
       slash: { name: "redo" },
       run: () => {
         void (async () => {
-          const error = await client.api.session.revert.clear({ sessionID: route.sessionID }).then(
+          const error = await client.api.session.revert.clear({ sessionID }).then(
             () => undefined,
             (error) => error,
           )
           if (error) toast.show({ message: errorMessage(error), variant: "error", duration: 5000 })
+          if (!error) clearRestoredSessionPrompt(sessionID, renderer.widthMethod)
           dialog.clear()
         })()
       },
@@ -1211,12 +1590,23 @@ export function Session(props: {
       },
     },
     {
+      title: "Toggle compaction summary",
+      id: "session.compaction.toggle",
+      group: "Session",
+      enabled: () => shownCompaction() !== undefined,
+      run: () => {
+        const shown = shownCompaction()
+        if (shown) setGroupExpanded(shown.id, !groupExpanded(shown.id, "compaction"), shown.node)
+        dialog.clear()
+      },
+    },
+    {
       title: "Jump to last user message",
       id: "session.messages_last_user",
       group: "Session",
       palette: undefined,
       run: () => {
-        const messages = data.session.message.list(route.sessionID)
+        const messages = data.session.message.list(currentSessionID())
         if (!messages || !messages.length) return
 
         // Find the most recent user message with non-ignored, non-synthetic text parts
@@ -1307,7 +1697,7 @@ export function Session(props: {
       group: "Session",
       run: () => {
         clipboard
-          .write(route.sessionID)
+          .write(currentSessionID())
           .then(() => toast.show({ message: "Session ID copied to clipboard!", variant: "success" }))
           .catch(() => toast.show({ message: "Failed to copy session ID", variant: "error" }))
         dialog.clear()
@@ -1321,7 +1711,7 @@ export function Session(props: {
         try {
           const sessionData = session()
           if (!sessionData) return
-          const transcript = await client.api.session.export({ sessionID: sessionData.id })
+          const transcript = await client.api.experimental.session.export({ sessionID: sessionData.id })
           const content = formatSessionTranscript(transcript.info, transcript.messages, true)
           await clipboard.write(content)
           toast.show({ message: "Session transcript copied to clipboard!", variant: "success" })
@@ -1347,7 +1737,7 @@ export function Session(props: {
 
           if (options === null) return
 
-          const transcript = await client.api.session.export({
+          const transcript = await client.api.experimental.session.export({
             sessionID: sessionData.id,
             sanitize: options.format === "json" ? options.sanitize : undefined,
           })
@@ -1364,7 +1754,7 @@ export function Session(props: {
           }
 
           const filepath = path.join(
-            tmpdir(),
+            options.location === "temp" ? tmpdir() : paths.cwd,
             `session-${crypto.randomUUID()}.${options.format === "markdown" ? "md" : "json"}`,
           )
           await writeExport(filepath, content)
@@ -1381,7 +1771,7 @@ export function Session(props: {
       group: "Session",
       palette: undefined,
       run: () => {
-        void client.api.session.background({ sessionID: route.sessionID })
+        void client.api.session.background({ sessionID: currentSessionID() })
         dialog.clear()
       },
     },
@@ -1389,10 +1779,22 @@ export function Session(props: {
       title: "Toggle subagent picker",
       id: "session.child.first",
       group: "Session",
-      run: () => {
-        if (composer.open || session()?.parentID) setComposer("open", false)
-        else setComposer({ open: true, tab: "subagents" })
+      run: (tab?: string) => {
+        if (tab === "shell" || tab === "subagents" || tab === "jobs") setComposer({ open: true, tab })
+        else if (composer.open || session()?.parentID) setComposer("open", false)
+        else setComposer({ open: true, tab: openingTab() })
         dialog.clear()
+      },
+    },
+    {
+      title: "View media",
+      id: "session.media.view",
+      group: "Session",
+      enabled: gallery().length > 0,
+      run: () => {
+        dialog.clear()
+        const view = viewerMedia(gallery())
+        media.openViewer(view.items, view.index)
       },
     },
     {
@@ -1435,12 +1837,25 @@ export function Session(props: {
   Keymap.createLayer(() => ({
     mode: "global",
     commands: commands(),
+  }))
+
+  // Scrolling stays off while the media viewer covers the transcript.
+  Keymap.createLayer(() => ({
+    mode: "global",
+    enabled: () => !media.viewer(),
     bindings: globalCommands.map((command) => command.id),
   }))
 
   Keymap.createLayer(() => ({
+    mode: "composer",
     enabled: () => renderer.currentFocusedEditor === null,
     bindings: baseAndUnfocusedCommands.map((command) => command.id),
+  }))
+
+  // Esc interrupts a running thread, so it only goes back once the thread is idle and Find is closed.
+  Keymap.createLayer(() => ({
+    enabled: () => !!mainSessionID() && !sideRunning() && !disabled() && !findOpen(),
+    commands: [{ id: "session.side.back", title: "Back to main session", group: "Session", run: backToMain }],
   }))
 
   Keymap.createLayer(() => ({
@@ -1449,7 +1864,7 @@ export function Session(props: {
 
   createEffect(
     on(
-      () => route.sessionID,
+      () => currentSessionID(),
       () => {
         setComposer("open", false)
         clearMessageNavigation()
@@ -1467,20 +1882,7 @@ export function Session(props: {
       value={{
         anchors,
         groupExpanded,
-        setGroupExpanded: (id, expanded, anchor) => {
-          // A group that ends the transcript would open off screen while the reader follows the bottom.
-          const last = rows.findLast((row) => row.type !== "assistant-footer" && row.type !== "turn-usage")
-          const ending = last?.type === "group" && groupID(last, 0) === id
-          if (anchor && !(ending && !isAwayFromBottom())) {
-            const hold = { node: anchor, top: layoutTop(anchor) - scroll.scrollTop }
-            held = hold
-            afterLayout(() => {
-              if (held === hold) held = undefined
-            })
-          }
-          sessionTabs.setGroupExpanded(sessionID, id, expanded)
-          afterLayout(saveScrollAnchor)
-        },
+        setGroupExpanded,
         get width() {
           return contentWidth()
         },
@@ -1492,7 +1894,8 @@ export function Session(props: {
             return terminalHeight()
           },
         },
-        sessionID: route.sessionID,
+        sessionID: currentSessionID(),
+        raised: docked,
         thinkingMode,
         markdownMode,
         groupExploration,
@@ -1503,24 +1906,192 @@ export function Session(props: {
         config,
         mutatePending,
         pendingDelivery: (inboxID) => pendingDeliveries().get(inboxID),
+        find: {
+          pattern: findActivePattern,
+          current: findCurrent,
+          matches: (messageID) => findList().filter((match) => match.messageID === messageID).length,
+          counted: (part, pattern, count) => {
+            const key = `${part.messageID}:${part.partID}`
+            const shown = findShown[key]
+            if (shown?.source === pattern.source && shown.text === part.text && shown.count === count) return
+            setFindShown(key, { source: pattern.source, text: part.text, count })
+          },
+          located: (match, row) => {
+            const pattern = findActivePattern()
+            if (!pattern) return
+            findSpot = { match, pattern, row }
+            const seek = findSeek
+            if (seek && sameFindMatch(seek, match)) afterLayout(() => locateFind(seek))
+          },
+        },
+        media: gallery,
       }}
     >
       <box flexDirection="row" flexGrow={1} minHeight={0}>
         <box
           flexGrow={1}
+          minWidth={0}
           minHeight={0}
           paddingBottom={1}
-          paddingLeft={dimensions().width < 44 ? 1 : 2}
-          paddingRight={dimensions().width < 44 ? 1 : 2}
+          paddingLeft={paddingX()}
+          paddingRight={paddingX()}
         >
           <Show when={session()}>
+            <Show when={mainSessionID()}>
+              {(main) => {
+                const hintColor = () => (props.promptMuted ? theme.text.action.primary.disabled : theme.text.muted)
+                const hintAttrs = () => (props.promptMuted ? TextAttributes.DIM : 0)
+                const mainTitle = () => data.session.get(main())?.title ?? "main session"
+                const subtitle = () => (docked() ? ` · ${session()?.title ?? "Side thread"}` : ` from ${mainTitle()}`)
+                const onCloseClick = (event: MouseEvent) => {
+                  if (event.button !== 0) return
+                  event.stopPropagation()
+                  backToMain()
+                }
+                return (
+                  <box flexShrink={0} flexDirection="column" paddingTop={docked() ? 1 : 0} paddingBottom={1}>
+                    <box
+                      id={embedded() ? "btw-panel-header" : "btw-header"}
+                      flexShrink={0}
+                      flexDirection="row"
+                      gap={1}
+                      backgroundColor={docked() ? undefined : theme.background.raised.base}
+                      border={docked() ? undefined : ["left"]}
+                      borderColor={docked() ? undefined : sideColor()}
+                      customBorderChars={docked() ? undefined : SplitBorder.customBorderChars}
+                      paddingLeft={docked() ? 0 : 1}
+                      paddingRight={docked() ? 0 : 1}
+                    >
+                      <box
+                        flexDirection="row"
+                        flexGrow={1}
+                        minWidth={0}
+                        onMouseUp={(event) => {
+                          if (event.button !== 0 || !props.onOpenThreads) return
+                          event.stopPropagation()
+                          props.onOpenThreads()
+                        }}
+                      >
+                        <text
+                          fg={props.promptMuted ? theme.text.muted : sideColor()}
+                          attributes={TextAttributes.BOLD}
+                          flexShrink={0}
+                          wrapMode="none"
+                          selectable={false}
+                        >
+                          /btw
+                        </text>
+                        <text
+                          fg={theme.text.muted}
+                          wrapMode="none"
+                          flexGrow={1}
+                          minWidth={0}
+                          truncate
+                          selectable={false}
+                        >
+                          {subtitle()}
+                        </text>
+                      </box>
+                      <Show when={props.onToggleFullscreen}>
+                        {(toggle) => (
+                          <text
+                            fg={hintColor()}
+                            attributes={hintAttrs()}
+                            flexShrink={0}
+                            wrapMode="none"
+                            selectable={false}
+                            onMouseUp={(event) => {
+                              if (event.button !== 0) return
+                              event.stopPropagation()
+                              toggle()()
+                            }}
+                          >
+                            {docked() ? "⤢" : "⤡"}
+                          </text>
+                        )}
+                      </Show>
+                      <Show
+                        when={sideRunning()}
+                        fallback={
+                          <text
+                            fg={props.promptMuted ? theme.text.action.primary.disabled : theme.text.base}
+                            attributes={hintAttrs()}
+                            flexShrink={0}
+                            wrapMode="none"
+                            selectable={false}
+                            onMouseUp={onCloseClick}
+                          >
+                            <Show when={backShortcut()} fallback="×">
+                              {(shortcut) => (
+                                <>
+                                  {shortcut() === "escape" ? "esc" : shortcut()}
+                                  <span style={props.promptMuted ? {} : { fg: theme.text.muted }}>
+                                    {` ${embedded() ? "close" : "back"}`}
+                                  </span>
+                                </>
+                              )}
+                            </Show>
+                          </text>
+                        }
+                      >
+                        <Show when={embedded() && focusLeftShortcut()}>
+                          {(shortcut) => (
+                            <text
+                              fg={props.promptMuted ? theme.text.action.primary.disabled : theme.text.base}
+                              attributes={hintAttrs()}
+                              flexShrink={0}
+                              wrapMode="none"
+                              selectable={false}
+                              onMouseUp={docked() ? undefined : onCloseClick}
+                            >
+                              {shortcut()}
+                              <span style={props.promptMuted ? {} : { fg: theme.text.muted }}> main</span>
+                            </text>
+                          )}
+                        </Show>
+                        <text
+                          fg={hintColor()}
+                          attributes={hintAttrs()}
+                          flexShrink={0}
+                          wrapMode="none"
+                          selectable={false}
+                          onMouseUp={onCloseClick}
+                        >
+                          {embedded() ? "×" : "× back"}
+                        </text>
+                      </Show>
+                    </box>
+                  </box>
+                )
+              }}
+            </Show>
+            {/* Kept outside <scrollbox>: scroll.getChildren() is indexed 1:1 with visibleRows(), and a leading <Show> inserts an anchor node. */}
+            <Show when={sideNotice() !== -1 && (copiedCount() > 0 || data.session.message.more(currentSessionID()))}>
+              {(() => {
+                const divider = createMemo(() => {
+                  const raw = "context from main"
+                  const width = Math.max(8, contentWidth())
+                  const label = ` ${Locale.truncate(raw, Math.max(4, width - 6))} `
+                  const rule = Math.max(1, Math.floor((width - label.length) / 2))
+                  const right = Math.max(1, width - label.length - rule)
+                  return `${"─".repeat(rule)}${label}${"─".repeat(right)}`
+                })
+                return (
+                  <box flexShrink={0}>
+                    <text fg={theme.text.muted} wrapMode="none" truncate>
+                      {divider()}
+                    </text>
+                  </box>
+                )
+              })()}
+            </Show>
             <box flexGrow={1} minHeight={0} position="relative">
               <scrollbox
                 ref={(r) => {
                   scroll = r
                   props.scrollRef?.(r)
                   scroll.verticalScrollBar.on("change", updateAwayFromBottom)
-                  scroll.content.on("resize", holdAnchor)
+                  scroll.content.on("resize", contentResized)
                 }}
                 viewportOptions={{
                   paddingRight: showScrollbar() ? 1 : 0,
@@ -1535,6 +2106,8 @@ export function Session(props: {
                 }}
                 stickyScroll={!navigationMessage() && !navigationSlack()}
                 stickyStart="bottom"
+                // Rows never grow or shrink, so a change to one row lays out only that row.
+                contentOptions={{ layoutMode: "list" }}
                 flexGrow={1}
                 scrollAcceleration={scrollAcceleration()}
                 onMouseScroll={(event) => {
@@ -1548,7 +2121,7 @@ export function Session(props: {
                   {(row, index) => (
                     <SessionRowView
                       row={row}
-                      message={(messageID) => data.session.message.get(route.sessionID, messageID)}
+                      message={(messageID) => data.session.message.get(currentSessionID(), messageID)}
                       boundaryID={boundaries()[index() + hidden()]}
                     />
                   )}
@@ -1561,7 +2134,7 @@ export function Session(props: {
                   />
                 </Show>
                 <Show when={navigationSlack()}>
-                  {(height) => <box id={NAVIGATION_SLACK_ID} height={height()} flexShrink={0} />}
+                  {(height) => <box id={slackID} height={height()} flexShrink={0} />}
                 </Show>
               </scrollbox>
             </box>
@@ -1571,7 +2144,7 @@ export function Session(props: {
               </Show>
               <Show when={!firstJump() && awayFromBottom()}>
                 <box
-                  id="session-jump-to-latest"
+                  id={jumpID}
                   paddingLeft={1}
                   onMouseOver={() => setLatestHovered(true)}
                   onMouseOut={() => setLatestHovered(false)}
@@ -1589,10 +2162,10 @@ export function Session(props: {
               <Show when={!composer.open && !disabled() && queuedPrompts().length > 0}>
                 <QueuedPromptDock prompts={queuedPrompts()} onOpen={openQueuedPrompts} />
               </Show>
-              <Slot path="session.composer.top" input={{ sessionID: route.sessionID }} />
+              <Slot path="session.composer.top" input={{ sessionID: currentSessionID() }} />
               <Composer
-                sessionID={route.sessionID}
-                open={composer.open || (!!session()?.parentID && forms().length === 0)}
+                sessionID={currentSessionID()}
+                open={composerVisible()}
                 defaultTab={composer.tab ?? (session()?.parentID ? "subagents" : undefined)}
                 onClose={() => {
                   const parent = session()?.parentID
@@ -1606,13 +2179,22 @@ export function Session(props: {
                 visibleTerminalID={props.visibleTerminalID}
               />
               <Switch>
-                <Match when={composer.open || (!!session()?.parentID && forms().length === 0)}>{null}</Match>
+                <Match when={composerVisible()}>{null}</Match>
                 <Match when={promptedPermissions().length > 0}>
-                  <Show when={promptedPermissions()[0]?.id} keyed>
+                  <Show when={promptedPermission()?.id} keyed>
                     {(_) => {
-                      const request = promptedPermissions()[0]
+                      const request = promptedPermission()
                       return request ? (
-                        <PermissionPrompt request={request} directory={session()?.location.directory} />
+                        <PermissionPrompt
+                          request={request}
+                          directory={session()?.location.directory}
+                          width={paneWidth()}
+                          origin={
+                            mainSessionID() && request.sessionID !== currentSessionID()
+                              ? (data.session.get(request.sessionID)?.title ?? "main session")
+                              : undefined
+                          }
+                        />
                       ) : null
                     }}
                   </Show>
@@ -1634,23 +2216,46 @@ export function Session(props: {
                   <SessionLocationMissing
                     directory={session()!.location.directory}
                     projectID={session()!.projectID}
-                    sessionID={route.sessionID}
+                    sessionID={currentSessionID()}
                   />
                 </Match>
                 <Match when={!disabled()}>
+                  <Show when={findOpen()}>
+                    <FindBar
+                      query={findQuery()}
+                      index={findIndex()}
+                      count={findList().length}
+                      focus={findFocus()}
+                      onInput={searchFind}
+                      onMove={moveFind}
+                      onClose={closeFind}
+                    />
+                  </Show>
+                  {/* Hidden rather than unmounted, so the draft, cursor and undo history survive Find. */}
                   <Prompt
-                    visible={true}
+                    visible={!findOpen()}
                     ref={bind}
                     muted={props.promptMuted}
                     onSubmit={() => {
-                      toBottom()
+                      if (config.session?.submit_scroll !== "keep") toBottom()
                     }}
                     onEmptySubmit={async () => {
                       const next = queuedPrompts()[0]
                       if (!next) return false
                       return mutatePending("steer", next.id)
                     }}
-                    sessionID={route.sessionID}
+                    sessionID={currentSessionID()}
+                    width={paneWidth()}
+                    compact={docked()}
+                    accent={mainSessionID() ? sideColor() : undefined}
+                    agentLabel={mainSessionID() ? "/btw" : undefined}
+                    placeholder={
+                      mainSessionID()
+                        ? paneWidth() >= 54
+                          ? 'Ask a follow-up… "Tell the main agent to…"'
+                          : "Ask a follow-up…"
+                        : undefined
+                    }
                   />
                 </Match>
               </Switch>
@@ -1669,6 +2274,7 @@ type SessionRowViewProps = {
 }
 
 function SessionRowView(props: SessionRowViewProps) {
+  const data = useData()
   const [target, setTarget] = createSignal<BoxRenderable>()
   useEntryAnchor({
     entry: () => (props.row.type === "group" ? undefined : props.row),
@@ -1683,7 +2289,8 @@ function SessionRowView(props: SessionRowViewProps) {
               row={row()}
               message={props.message}
               entry={(entry, images) => <SessionEntryView row={entry} message={props.message} images={images} />}
-              images={(parts) => <ToolImages parts={parts} />}
+              images={(tools) => <ToolImages tools={tools()} />}
+              running={(sessionID) => data.session.status(sessionID) === "running"}
             />
           )}
         </Match>
@@ -1755,6 +2362,7 @@ function TurnTokenUsage(props: {
         message.tokens.cache.write
       if (total === 0) return []
       const newTokens = total - message.tokens.cache.read
+      const cacheHit = SessionTurn.cacheHitPercent(message.tokens)
       const currentCache = { read: message.tokens.cache.read, model: message.model }
       const reuseDrop = cacheReuseDrop(previousCache, currentCache)
       previousCache = currentCache
@@ -1764,6 +2372,7 @@ function TurnTokenUsage(props: {
           tools: verbose() ? message.content.filter((part) => part.type === "tool") : [],
           newTokens,
           cached: message.tokens.cache.read,
+          cacheHit: cacheHit === undefined ? "—" : `${cacheHit}%`,
           total,
           reuseDrop,
         },
@@ -1774,6 +2383,7 @@ function TurnTokenUsage(props: {
     step: Math.max("Step".length, ...steps().map((item) => item.finish.length)),
     newTokens: Math.max("New".length, ...steps().map((item) => item.newTokens.toLocaleString().length)),
     cached: Math.max("Cached".length, ...steps().map((item) => item.cached.toLocaleString().length)),
+    cacheHit: Math.max("Hit".length, ...steps().map((item) => item.cacheHit.length)),
     total: Math.max("Total".length, ...steps().map((item) => item.total.toLocaleString().length)),
   }))
   const summary = createMemo(() => {
@@ -1783,6 +2393,7 @@ function TurnTokenUsage(props: {
       count: items.length,
       latestNewTokens: latest?.newTokens ?? 0,
       latestCached: latest?.cached ?? 0,
+      latestCacheHit: latest?.cacheHit,
       latestTotal: latest?.total ?? 0,
       reuseDrops: items.filter((item) => item.reuseDrop !== undefined).length,
     }
@@ -1804,7 +2415,8 @@ function TurnTokenUsage(props: {
             <span style={{ attributes: TextAttributes.BOLD }}>Tokens</span>
             <span>
               : {summary().count} {summary().count === 1 ? "step" : "steps"} · latest:{" "}
-              {summary().latestNewTokens.toLocaleString()} new · {summary().latestCached.toLocaleString()} cached ·{" "}
+              {summary().latestNewTokens.toLocaleString()} new · {summary().latestCached.toLocaleString()} cached
+              {summary().latestCacheHit && summary().latestCacheHit !== "—" ? ` (${summary().latestCacheHit})` : ""} ·{" "}
               {summary().latestTotal.toLocaleString()} total
             </span>
             <Show when={summary().reuseDrops > 0}>
@@ -1823,6 +2435,8 @@ function TurnTokenUsage(props: {
               {"  "}
               {"Cached".padStart(columns().cached)}
               {"  "}
+              {"Hit".padStart(columns().cacheHit)}
+              {"  "}
               {"Total".padStart(columns().total)}
             </text>
           </box>
@@ -1836,6 +2450,8 @@ function TurnTokenUsage(props: {
                   </span>
                   {"  "}
                   {item.cached.toLocaleString().padStart(columns().cached)}
+                  {"  "}
+                  {item.cacheHit.padStart(columns().cacheHit)}
                   {"  "}
                   {item.total.toLocaleString().padStart(columns().total)}
                 </text>
@@ -1891,6 +2507,8 @@ function turnTokenToolSummary(tool: SessionMessageAssistantTool) {
 
 function BackgroundToolHint(props: { messages: SessionMessageInfo[] }) {
   const theme = useTheme()
+  const renderer = useRenderer()
+  const keymap = Keymap.use()
   const shortcut = Keymap.useShortcut("session.background")
   const running = createMemo(() => {
     if (!shortcut()) return
@@ -1900,7 +2518,8 @@ function BackgroundToolHint(props: { messages: SessionMessageInfo[] }) {
     const part = current?.content.find((part): part is SessionMessageAssistantTool => {
       if (part.type !== "tool" || part.state.status !== "running") return false
       const name = canonicalToolName(part.name)
-      return name === "shell" || name === "subagent"
+      // Only a script running as a job can move to the background.
+      return name === "shell" || (name === "execute" && part.state.metadata.background === true)
     })
     if (!current || !part) return
     return { key: `${current.id}:${part.id}`, started: part.time.ran ?? part.time.created }
@@ -1914,7 +2533,17 @@ function BackgroundToolHint(props: { messages: SessionMessageInfo[] }) {
     <Show when={visible() && shortcut()}>
       {(value) => (
         <box marginTop={1} paddingLeft={3} flexShrink={0}>
-          <text fg={theme.text.muted}>
+          <text
+            alignSelf="flex-start"
+            fg={theme.text.muted}
+            onMouseUp={(event) => {
+              if (event.button !== 0 || !plainClick(renderer, event)) return
+              const anchor = renderer.getSelection()?.anchor
+              if (!anchor || anchor.x !== event.x || anchor.y !== event.y) return
+              event.stopPropagation()
+              keymap.dispatch("session.background")
+            }}
+          >
             Press <span style={{ fg: theme.text.base }}>{value()}</span> to move running work to the background
           </text>
         </box>
@@ -1947,6 +2576,7 @@ function SessionMessageView(props: { message: SessionMessageInfo }) {
         <Show when={props.message.type === "skill"} fallback={<SessionNoticeMessageV2 message={props.message} />}>
           <SessionSkillMessage message={props.message as Extract<SessionMessageInfo, { type: "skill" }>} />
         </Show>
+        <SessionMedia match={(item) => item.id === `${props.message.id}:generated`} />
       </Match>
       <Match when={props.message.type === "compaction"}>
         <CompactionMessage message={props.message as Extract<SessionMessageInfo, { type: "compaction" }>} />
@@ -1985,6 +2615,7 @@ function SessionPartView(props: {
           <Match when={item().type === "text"}>
             <TextPart
               part={item() as SessionMessageAssistantText}
+              partID={props.partRef.partID}
               message={message() as SessionMessageAssistant}
               last={false}
             />
@@ -1997,7 +2628,11 @@ function SessionPartView(props: {
             />
           </Match>
           <Match when={item().type === "tool"}>
-            <ToolPart part={item() as SessionMessageAssistantTool} images={props.images} />
+            <ToolPart
+              part={item() as SessionMessageAssistantTool}
+              messageID={props.partRef.messageID}
+              images={props.images}
+            />
           </Match>
         </Switch>
       )}
@@ -2036,7 +2671,7 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
           }
         >
           <Match when={freeLimit()}>
-            <FreeLimitNotice message={props.message} />
+            <FreeLimitNotice />
           </Match>
           <Match when={limitNotice()}>{(notice) => <UsageLimitNotice notice={notice()} />}</Match>
         </Switch>
@@ -2103,16 +2738,23 @@ function SessionNoticeMessageV2(props: { message: SessionMessageInfo }) {
   const [hover, setHover] = createSignal(false)
   const metadata = () => (props.message.type === "synthetic" ? props.message.metadata : undefined)
   const source = () => stringValue(metadata()?.source)
-  const completion = () => source() === "subagent" || source() === "shell"
+  const completion = () => source() === "subagent" || source() === "shell" || source() === "codemode"
   const childID = () => (source() === "subagent" ? stringValue(metadata()?.childID) : undefined)
   const state = () => stringValue(metadata()?.state)
-  const actor = () => (source() === "shell" ? "Shell" : Locale.titlecase(stringValue(metadata()?.agent) ?? "Subagent"))
+  const actor = () => {
+    if (source() === "shell") return "Shell"
+    if (source() === "codemode") return "Script"
+    return Locale.titlecase(stringValue(metadata()?.agent) ?? "Subagent")
+  }
   const text = () => {
     if (props.message.type === "system") return props.message.description ?? "Instructions updated"
     if (props.message.type === "synthetic") return props.message.description ?? ""
     return ""
   }
-  const description = () => (source() === "shell" ? text().replace(/\s+/g, " ").trim() : text())
+  const description = () => {
+    if (source() === "codemode") return stringValue(metadata()?.jobID) ?? ""
+    return source() === "shell" ? text().replace(/\s+/g, " ").trim() : text()
+  }
   const status = () => {
     if (state() === "completed") return "finished"
     if (state() === "error") return "failed"
@@ -2130,7 +2772,7 @@ function SessionNoticeMessageV2(props: { message: SessionMessageInfo }) {
     <Show
       when={completion()}
       fallback={
-        <InlineToolRow icon="◈" color={theme.text.muted} pending="Notice" complete={true}>
+        <InlineToolRow icon={source() === "goal" ? "◎" : "◈"} color={theme.text.muted} pending="Notice" complete={true}>
           {text()}
         </InlineToolRow>
       }
@@ -2163,17 +2805,26 @@ function SessionSkillMessage(props: { message: Extract<SessionMessageInfo, { typ
   )
 }
 
+/** Only a finished summary folds: a running one streams, and a failure shows its error. */
+const canFold = (message: Extract<SessionMessageInfo, { type: "compaction" }>) =>
+  message.status === "completed" && message.summary.trim() !== ""
+
 function CompactionMessage(props: { message: Extract<SessionMessageInfo, { type: "compaction" }> }) {
   const ctx = use()
   const theme = useTheme()
-  const { currentSyntax: syntax } = useThemes()
-  const plugins = usePlugin()
+  const renderer = useRenderer()
+  const folds = useCompactionFoldExperiment()
+  const [hover, setHover] = createSignal(false)
   const status = () => props.message.status
   const cancelled = () => props.message.status === "failed" && props.message.error.type === "aborted"
   const text = () =>
     props.message.status === "failed" ? (cancelled() ? "" : props.message.error.message) : props.message.summary
   const content = createMemo(() => text().trim())
+  const foldable = () => folds() && canFold(props.message)
+  const expanded = () => !foldable() || ctx.groupExpanded(props.message.id, "compaction")
+  const matches = () => (expanded() ? 0 : ctx.find.matches?.(props.message.id))
   const color = () => (status() === "failed" && !cancelled() ? theme.text.feedback.error.base : theme.text.muted)
+  const labelColor = () => (foldable() && hover() ? theme.text.base : color())
   // Usage of the compaction request itself; the resulting context size only shows on the next assistant step.
   const usage = () => {
     if (props.message.status === "running" || !props.message.tokens) return
@@ -2185,10 +2836,22 @@ function CompactionMessage(props: { message: Extract<SessionMessageInfo, { type:
   }
   return (
     <box>
-      <box flexDirection="row" alignItems="center">
+      <box
+        flexDirection="row"
+        alignItems="center"
+        onMouseOver={() => setHover(true)}
+        onMouseOut={() => setHover(false)}
+        onMouseUp={(event) => {
+          if (!foldable() || renderer.getSelection()?.getSelectedText()) return
+          ctx.setGroupExpanded(props.message.id, !expanded(), event.currentTarget)
+        }}
+      >
         <box border={["top"]} borderColor={color()} flexGrow={1} />
         <box flexDirection="row" gap={1} paddingLeft={1} paddingRight={1}>
           <Switch>
+            <Match when={foldable()}>
+              <text fg={labelColor()}>{expanded() ? "−" : "+"}</text>
+            </Match>
             <Match when={status() === "running"}>
               <Show when={ctx.config.animations ?? true} fallback={<text fg={color()}>⋯</text>}>
                 <spinner frames={SPINNER_FRAMES} interval={80} color={color()} />
@@ -2198,7 +2861,7 @@ function CompactionMessage(props: { message: Extract<SessionMessageInfo, { type:
               <text fg={color()}>✗</text>
             </Match>
           </Switch>
-          <text fg={color()}>
+          <text fg={labelColor()}>
             {props.message.status === "completed" && props.message.native?.messages
               ? "Provider compaction"
               : "Compaction"}
@@ -2207,26 +2870,58 @@ function CompactionMessage(props: { message: Extract<SessionMessageInfo, { type:
             <text fg={color()}>· cancelled</text>
           </Show>
           <Show when={usage()}>
-            <text fg={color()}>· {usage()}</text>
+            <text fg={labelColor()}>· {usage()}</text>
+          </Show>
+          <Show when={matches()}>
+            <text fg={labelColor()}>
+              ·{" "}
+              <span style={{ bg: theme.find.background.match }}>
+                {matches()} {matches() === 1 ? "match" : "matches"}
+              </span>
+            </text>
           </Show>
         </box>
         <box border={["top"]} borderColor={color()} flexGrow={1} />
       </box>
-      <Show when={content()}>
-        <box paddingTop={1} paddingLeft={3}>
-          <markdown
-            syntaxStyle={syntax()}
-            renderNode={plugins.markdown()}
-            streaming={true}
-            internalBlockMode="top-level"
-            content={content()}
-            tableOptions={{ style: "grid", cellPaddingX: 1 }}
-            conceal={ctx.markdownMode() === "rendered"}
-            fg={theme.markdown.text}
-            bg={theme.background.base}
-          />
-        </box>
+      {/* Find counts what markdown shows, so it needs a folded summary mounted too. */}
+      <Show when={content() && (expanded() || ctx.find.pattern())}>
+        <CompactionBody
+          messageID={props.message.id}
+          content={content()}
+          streaming={status() === "running"}
+          visible={expanded()}
+        />
       </Show>
+    </box>
+  )
+}
+
+// Links, math and Find paint the markdown they mount with, so they mount again when a summary opens.
+function CompactionBody(props: { messageID: string; content: string; streaming: boolean; visible: boolean }) {
+  const ctx = use()
+  const theme = useTheme()
+  const { currentSyntax: syntax } = useThemes()
+  const plugins = usePlugin()
+  const links = useSessionLinks()
+  const math = useInlineMath()
+  const find = useFindHighlight(() => ({ messageID: props.messageID, partID: "message", text: props.content }))
+  return (
+    <box visible={props.visible} paddingTop={1} paddingLeft={3}>
+      <markdown
+        ref={(renderable) => {
+          links(renderable)
+          math(renderable)
+          find(renderable)
+        }}
+        syntaxStyle={syntax()}
+        renderBlock={plugins.markdown()}
+        streaming={props.streaming}
+        content={props.content}
+        tableOptions={{ style: "grid", cellPaddingX: 1, borderColor: theme.border.base }}
+        conceal={ctx.markdownMode() === "rendered"}
+        fg={theme.markdown.text}
+        bg={theme.background.base}
+      />
     </box>
   )
 }
@@ -2256,7 +2951,6 @@ function RevertMessage(props: {
 }) {
   const ctx = use()
   const theme = useTheme()
-  const route = useRouteData("session")
   const client = useClient()
   const toast = useToast()
   const renderer = useRenderer()
@@ -2269,11 +2963,12 @@ function RevertMessage(props: {
       onMouseUp={() => {
         if (renderer.getSelection()?.getSelectedText()) return
         void (async () => {
-          const error = await client.api.session.revert.clear({ sessionID: route.sessionID }).then(
+          const error = await client.api.session.revert.clear({ sessionID: ctx.sessionID }).then(
             () => undefined,
             (error) => error,
           )
           if (error) toast.show({ message: errorMessage(error), variant: "error", duration: 5000 })
+          if (!error) clearRestoredSessionPrompt(ctx.sessionID, renderer.widthMethod)
         })()
       }}
       flexShrink={0}
@@ -2286,6 +2981,7 @@ function RevertMessage(props: {
         paddingTop={1}
         paddingBottom={1}
         paddingLeft={2}
+        paddingRight={2}
         backgroundColor={hover() ? theme.decrease(theme.background.raised.base) : theme.background.raised.base}
       >
         <text fg={theme.text.muted}>
@@ -2302,7 +2998,7 @@ function RevertMessage(props: {
                     maxWidth={Math.max(
                       2,
                       ctx.width -
-                        5 -
+                        7 -
                         (file.additions > 0 ? stringWidth(`+${file.additions}`) + 1 : 0) -
                         (file.deletions > 0 ? stringWidth(`-${file.deletions}`) + 1 : 0),
                     )}
@@ -2349,13 +3045,17 @@ function ShellMessage(props: { message: Extract<SessionMessageInfo, { type: "she
 function UserMessage(props: { message: SessionMessageUser }) {
   const ctx = use()
   const newDesigns = useNewDesigns()
+  const richMedia = useRichMedia()
   const data = useData()
   const local = useLocal()
-  const files = createMemo(() => deduplicateVisibleImages(props.message.files ?? []))
+  // Opted-in reads leave stored files as `media:` refs, a PromptAttachment variant the generated message type omits.
+  const files = createMemo(() => deduplicateVisibleImages<PromptAttachment>(props.message.files ?? []))
   const skills = createMemo(() => props.message.skills ?? [])
   const images = createMemo(() =>
     files().flatMap((file) =>
-      file.mime.startsWith("image/") ? [{ uri: `data:${file.mime};base64,${file.data}` }] : [],
+      file.mime.startsWith("image/")
+        ? [{ uri: "uri" in file ? file.uri : `data:${file.mime};base64,${file.data}` }]
+        : [],
     ),
   )
   const themes = useThemes()
@@ -2366,7 +3066,6 @@ function UserMessage(props: { message: SessionMessageUser }) {
   const delivery = createMemo(() => ctx.pendingDelivery(props.message.id))
   const dialog = useDialog()
   const renderer = useRenderer()
-  const promptRef = usePromptRef()
 
   const updatePendingSteer = async (action: "queue" | "cancel") => {
     if (await ctx.mutatePending(action, props.message.id)) dialog.clear()
@@ -2378,9 +3077,11 @@ function UserMessage(props: { message: SessionMessageUser }) {
         border={["left"]}
         borderColor={delivery() ? theme.border.base : color()}
         customBorderChars={SplitBorder.customBorderChars}
-        backgroundColor={theme.background.raised.base}
+        backgroundColor={ctx.raised?.() ? theme.decrease(theme.background.raised.base) : theme.background.raised.base}
       >
-        <SessionImages images={images()} paddingLeft={2} />
+        <Show when={richMedia()} fallback={<SessionImages images={images()} paddingLeft={2} />}>
+          <SessionMedia match={inPart(props.message.id, "file")} paddingLeft={2} />
+        </Show>
         <box
           onMouseOver={() => {
             setHover(true)
@@ -2388,8 +3089,10 @@ function UserMessage(props: { message: SessionMessageUser }) {
           onMouseOut={() => {
             setHover(false)
           }}
-          onMouseUp={() => {
+          onMouseUp={(event) => {
             if (renderer.getSelection()?.getSelectedText()) return
+            // The app opens the clicked link.
+            if (clickedLink(renderer, event)) return
             if (delivery() === "steer") {
               dialog.replace(() => (
                 <DialogSelect
@@ -2408,21 +3111,27 @@ function UserMessage(props: { message: SessionMessageUser }) {
             }
             // The dialog outlives this row, whose props go stale when a resync drops the message.
             const messageID = props.message.id
-            dialog.replace(() => (
-              <DialogMessage
-                messageID={messageID}
-                sessionID={ctx.sessionID}
-                setPrompt={(value) => promptRef.current?.set(value)}
-              />
-            ))
+            dialog.replace(() => <DialogMessage messageID={messageID} sessionID={ctx.sessionID} />)
           }}
           paddingTop={1}
           paddingBottom={1}
           paddingLeft={2}
-          backgroundColor={hover() ? theme.decrease(theme.background.raised.base) : theme.background.raised.base}
+          paddingRight={2}
+          backgroundColor={
+            ctx.raised?.()
+              ? hover()
+                ? theme.decrease(theme.background.raised.base, 2)
+                : theme.decrease(theme.background.raised.base)
+              : hover()
+                ? theme.decrease(theme.background.raised.base)
+                : theme.background.raised.base
+          }
           flexShrink={0}
         >
-          <text fg={theme.text.base}>{props.message.text}</text>
+          <FindText
+            part={{ messageID: props.message.id, partID: "message", text: props.message.text }}
+            fg={theme.text.base}
+          />
           <Show when={skills().length}>
             <box flexDirection="row" paddingTop={1} gap={1} flexWrap="wrap">
               <For each={skills()}>
@@ -2497,7 +3206,7 @@ function QueuedPromptDock(props: { prompts: { id: string; text: string }[]; onOp
         paddingTop={1}
         paddingBottom={1}
         paddingLeft={2}
-        paddingRight={1}
+        paddingRight={2}
         backgroundColor={hover() ? theme.decrease(theme.background.raised.base) : theme.background.raised.base}
         flexDirection="row"
       >
@@ -2510,25 +3219,12 @@ function QueuedPromptDock(props: { prompts: { id: string; text: string }[]; onOp
   )
 }
 
-function freeLimitReset(delay: number | undefined, base: number) {
-  if (delay === undefined || !Number.isFinite(delay) || delay < 0 || delay > 7 * 86_400_000 || !Number.isFinite(base))
-    return
-  const at = base + delay
-  if (Number.isNaN(new Date(at).getTime())) return
-  const now = Date.now()
-  return new Date(at).toDateString() === new Date(now).toDateString() && at - now < 86_400_000
-    ? Locale.time(at)
-    : Locale.datetime(at)
-}
-
-function FreeLimitNotice(props: { message: Pick<SessionMessageAssistant, "error" | "time"> }) {
+// OpenCode Console jitters a free-tier refusal's retry-after on purpose, so it is not a reset time to show.
+function FreeLimitNotice() {
   const theme = useTheme()
-  const reset = createMemo(() =>
-    freeLimitReset(props.message.error?.retryAfterMs, props.message.time.completed ?? props.message.time.created),
-  )
   return (
     <box paddingLeft={3} flexDirection="column">
-      <text fg={theme.text.muted}>You've used today's free messages.{reset() ? ` They reset at ${reset()}.` : ""}</text>
+      <text fg={theme.text.muted}>You've used today's free messages.</text>
       <text fg={theme.text.muted}>
         Upgrade to OpenCode Go → <span style={{ fg: theme.text.base }}>/connect</span> · Switch model →{" "}
         <span style={{ fg: theme.text.base }}>/models</span>
@@ -2566,7 +3262,7 @@ function AssistantRetry(props: { retry: SessionMessageAssistant["retry"] }) {
 
 // Pending messages moved to individual tool pending functions
 
-function ToolPart(props: { part: SessionMessageAssistantTool; images?: boolean }) {
+function ToolPart(props: { part: SessionMessageAssistantTool; messageID: string; images?: boolean }) {
   const display = createMemo(() => toolDisplay(props.part.name))
 
   const toolprops = {
@@ -2642,14 +3338,21 @@ function ToolPart(props: { part: SessionMessageAssistantTool; images?: boolean }
   return [
     content,
     <Show when={props.images !== false}>
-      <ToolImages parts={[props.part]} />
+      <ToolImages tools={[{ messageID: props.messageID, part: props.part }]} />
     </Show>,
   ]
 }
 
-function ToolImages(props: { parts: readonly SessionMessageAssistantTool[] }) {
-  const images = createMemo(() => props.parts.flatMap(inlineToolImages))
-  return <SessionImages images={images()} />
+function ToolImages(props: { tools: readonly ToolRef[] }) {
+  const richMedia = useRichMedia()
+  const images = createMemo(() => props.tools.flatMap((tool) => inlineToolImages(tool.part)))
+  return (
+    <Show when={richMedia()} fallback={<SessionImages images={images()} />}>
+      <SessionMedia
+        match={(item) => props.tools.some((tool) => inPart(tool.messageID, `tool:${tool.part.id}`)(item))}
+      />
+    </Show>
+  )
 }
 
 function SessionImages(props: { images: readonly { uri: string }[]; paddingLeft?: number }) {
@@ -2672,7 +3375,7 @@ function SessionImages(props: { images: readonly { uri: string }[]; paddingLeft?
       >
         <For each={visible()}>
           {(image, index) => {
-            const [failed, setFailed] = createSignal(false)
+            const media = createMediaSource(() => image.uri)
             return (
               <box
                 width={height() * 2}
@@ -2687,14 +3390,14 @@ function SessionImages(props: { images: readonly { uri: string }[]; paddingLeft?
                   dialog.replace(() => <DialogImagePreview images={images()} initial={index()} />)
                 }}
               >
-                <Show when={!failed()} fallback={<text>No preview</text>}>
+                <Show when={!media.failed()} fallback={<text>No preview</text>}>
                   <image
-                    source={image.uri}
+                    source={media.source()}
                     fit="cover"
                     protocol="auto"
                     width="100%"
                     height="100%"
-                    onError={() => setFailed(true)}
+                    onError={media.onError}
                   />
                 </Show>
               </box>
@@ -2715,7 +3418,10 @@ function SessionImages(props: { images: readonly { uri: string }[]; paddingLeft?
 
 function inlineToolImages(part: SessionMessageAssistantTool) {
   return toolDisplayContent(part.state).flatMap((content) =>
-    content.type === "file" && content.mime.startsWith("image/") && content.uri.startsWith("data:image/")
+    content.type === "file" &&
+    content.mime.startsWith("image/") &&
+    // An emptied `data:` URI is a payload the store dropped while previews were off.
+    ((content.uri.startsWith("data:image/") && !content.uri.endsWith(",")) || mediaHashFromUri(content.uri))
       ? [{ uri: content.uri }]
       : [],
   )
@@ -2790,8 +3496,9 @@ function useToolPermission(part: () => SessionMessageAssistantTool | undefined) 
   const data = useData()
   const local = useLocal()
   return createMemo(() => {
-    if (local.permission.mode === "autoaccept") return false
-    const request = data.session.permission.list(ctx.sessionID)?.[0]
+    const request = data.session.permission
+      .list(ctx.sessionID)
+      ?.find((item) => local.permission.mode !== "autoaccept" || item.metadata?.required === true)
     return request?.source?.type === "tool" && request.source.id === part()?.id
   })
 }
@@ -2907,6 +3614,7 @@ function BlockTool(props: BlockToolProps) {
       paddingTop={1}
       paddingBottom={1}
       paddingLeft={2}
+      paddingRight={2}
       gap={1}
       backgroundColor={hover() ? theme.decrease(background()) : background()}
       customBorderChars={SplitBorder.customBorderChars}
@@ -2960,7 +3668,7 @@ function BlockTool(props: BlockToolProps) {
             </Show>
             <FilePath
               value={path().value}
-              maxWidth={Math.max(2, ctx.width - 4 - stringWidth(path().label) - (props.spinner ? 2 : 0))}
+              maxWidth={Math.max(2, ctx.width - 6 - stringWidth(path().label) - (props.spinner ? 2 : 0))}
               fg={permission() ? theme.text.feedback.warning.base : (props.headerColor ?? theme.text.muted)}
             />
           </box>
@@ -2977,6 +3685,7 @@ function BlockTool(props: BlockToolProps) {
 const SHELL_DISPLAY_LIMIT = 1024 * 1024
 
 function Shell(props: ToolProps) {
+  const stopped = createMemo(() => stoppedShell(props.part, props.metadata))
   return (
     <ShellDisplay
       part={props.part}
@@ -2985,9 +3694,20 @@ function Shell(props: ToolProps) {
       workdir={stringValue(props.input.workdir)}
       status={props.part.state.status}
       background={props.part.state.status === "completed" && props.metadata.status === "running"}
-      output={stringValue(props.metadata.shellID) ? undefined : props.output}
+      output={stopped()?.output ?? (stringValue(props.metadata.shellID) ? undefined : props.output)}
+      error={stopped()?.notice}
     />
   )
+}
+
+// A call the user stopped fails with its output followed by a notice, which its metadata names. Its output shows like
+// a finished call's and only the notice as the error. A plugin that rewrote the error gets it shown as is.
+function stoppedShell(part: SessionMessageAssistantTool, metadata: Record<string, unknown>) {
+  if (part.state.status !== "error" || metadata.interrupted !== true) return
+  const notice = stringValue(metadata.notice)
+  const message = part.state.error.message
+  if (!notice || !message.endsWith(notice)) return
+  return { output: message.slice(0, -notice.length).replace(/\n+$/, ""), notice }
 }
 
 function ShellDisplay(props: {
@@ -3046,7 +3766,7 @@ function ShellDisplay(props: {
           const next = stripAnsi(output + response.data.output)
           if (next.length <= SHELL_DISPLAY_LIMIT) return next
           setOutputTruncated(true)
-          return next.slice(-SHELL_DISPLAY_LIMIT)
+          return TextBoundary.tail(next, SHELL_DISPLAY_LIMIT)
         })
       if (response.data.cursor <= cursor) break
       cursor = response.data.cursor
@@ -3087,7 +3807,7 @@ function ShellDisplay(props: {
     return stripAnsi(props.output?.trim() ?? "")
   })
   const maxLines = 10
-  const maxChars = createMemo(() => maxLines * Math.max(20, ctx.width - 6 - (isRunning() ? 2 : 0)))
+  const maxChars = createMemo(() => maxLines * Math.max(20, ctx.width - 8 - (isRunning() ? 2 : 0)))
   const prefix = createMemo(() => (workdir() && workdir() !== "." ? `cd ${workdir()} && ` : ""))
   const input = createMemo(() => (props.command ? `${isRunning() ? "" : "$ "}${prefix()}${props.command}` : ""))
   const collapsed = createMemo(() => collapseShellOutput(input(), output(), maxLines, maxChars()))
@@ -3227,7 +3947,7 @@ function Read(props: ToolProps) {
       <For each={loaded()}>
         {(filepath) => (
           <box paddingLeft={3}>
-            <text paddingLeft={3} fg={theme.text.muted}>
+            <text fg={theme.text.muted}>
               ↳ Loaded {pathFormatter.format(filepath)}
             </text>
           </box>
@@ -3283,10 +4003,21 @@ function WebSearch(props: ToolProps) {
   )
 }
 
+const subagentMoney = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+})
+
 function Subagent(props: ToolProps) {
   const { navigate } = useRoute()
   const data = useData()
-  const sessionID = createMemo(() => stringValue(props.metadata.sessionID) ?? stringValue(props.metadata.sessionId))
+  const sessionID = createMemo(
+    () =>
+      stringValue(props.metadata.sessionID) ??
+      stringValue(props.metadata.sessionId) ??
+      // A failed continuation may name an unrelated session, such as the parent itself.
+      (props.part.state.status === "error" ? undefined : stringValue(props.input.sessionID)),
+  )
   const description = createMemo(() => stringValue(props.input.description))
   const continuation = createMemo(() => Boolean(stringValue(props.input.sessionID)))
   const model = createMemo(() => subagentModelLabel(stringValue(props.input.model), data.location.model.list()))
@@ -3295,10 +4026,17 @@ function Subagent(props: ToolProps) {
     return props.part.state.status === "running" || Boolean(id && data.session.status(id) === "running")
   })
 
+  const cost = createMemo(() => {
+    const id = sessionID()
+    if (!id) return 0
+    return data.session.cost(id)
+  })
+  const costLabel = createMemo(() => (cost() > 0 ? subagentMoney.format(cost()) : undefined))
+
   return (
     <InlineTool
-      icon={continuation() ? "↳" : isRunning() ? "│" : props.part.state.status === "completed" ? "✓" : "│"}
-      spinner={!continuation() && isRunning()}
+      icon={isRunning() ? "│" : continuation() ? "↳" : props.part.state.status === "completed" ? "✓" : "│"}
+      spinner={isRunning()}
       running={isRunning()}
       complete={description()}
       pending="Delegating…"
@@ -3307,13 +4045,8 @@ function Subagent(props: ToolProps) {
         const id = sessionID()
         if (id) navigate({ type: "session", sessionID: id })
       }}
-      status={
-        isBackgroundSubagent(props.metadata, props.part.state.status) ? (
-          <StatusBadge>Background</StatusBadge>
-        ) : undefined
-      }
     >
-      {`${continuation() ? "Continue subagent" : `${Locale.titlecase(stringValue(props.input.agent) ?? stringValue(props.input.subagent_type) ?? "General")} Subagent`} — ${description() ?? "Subagent"}${model() ? ` · ${model()}` : ""}`}
+      {`${continuation() ? "Continue subagent" : `${Locale.titlecase(stringValue(props.input.agent) ?? stringValue(props.input.subagent_type) ?? "General")} Subagent`} — ${description() ?? "Subagent"}${model() ? ` · ${model()}` : ""}${costLabel() ? ` · ${costLabel()}` : ""}`}
     </InlineTool>
   )
 }
@@ -3331,14 +4064,37 @@ export function subagentModelLabel(
   return `${name ?? reference}${variant ? ` (${variant})` : ""}`
 }
 
-export function isBackgroundSubagent(
-  metadata: Record<string, unknown>,
-  status: SessionMessageAssistantTool["state"]["status"],
-) {
-  return status === "completed" && metadata.status === "running"
-}
-
 export { executeCallSummary }
+
+export function ExecuteCallSummaryRow(props: { call: ExecuteCall; expanded?: boolean; color?: RGBA }) {
+  let measured: number | undefined
+  const [width, setWidth] = createSignal<number>()
+  const hasUrl = () =>
+    Object.values(props.call.input ?? {}).some((value) => typeof value === "string" && /^\s*https?:\/\//i.test(value))
+  const summary = () => {
+    if (props.expanded) return props.call.tool
+    if (!hasUrl()) return executeCallSummary(props.call)
+    const limit = width() ?? measured
+    return limit === undefined ? executeCallSummary(props.call) : fitExecuteCallSummary(props.call, limit)
+  }
+
+  return (
+    <box
+      flexDirection="row"
+      onSizeChange={function () {
+        measured = Math.max(0, this.width - INLINE_TOOL_ICON_WIDTH)
+        if (hasUrl() || width() !== undefined) setWidth(measured)
+      }}
+    >
+      <box width={INLINE_TOOL_ICON_WIDTH} flexShrink={0}>
+        <text fg={props.color}>{props.call.status === "error" ? "✗" : "›"}</text>
+      </box>
+      <text flexGrow={1} wrapMode="none" truncate fg={props.color}>
+        {summary()}
+      </text>
+    </box>
+  )
+}
 
 function ExecuteCallView(props: { call: Accessor<ExecuteCall> }) {
   const theme = useTheme()
@@ -3351,7 +4107,7 @@ function ExecuteCallView(props: { call: Accessor<ExecuteCall> }) {
   const color = createMemo(() => {
     if (props.call().status === "error") return theme.text.feedback.error.base
     if (hover()) return theme.text.base
-    return expanded() ? expandedColor() : theme.text.muted
+    return expanded() || props.call().status === "interrupted" ? expandedColor() : theme.text.muted
   })
 
   return (
@@ -3364,14 +4120,7 @@ function ExecuteCallView(props: { call: Accessor<ExecuteCall> }) {
         setExpanded((value) => !value)
       }}
     >
-      <box flexDirection="row">
-        <box width={INLINE_TOOL_ICON_WIDTH} flexShrink={0}>
-          <text fg={color()}>{props.call().status === "error" ? "✗" : "›"}</text>
-        </box>
-        <text flexGrow={1} wrapMode="none" truncate fg={color()}>
-          {expanded() ? props.call().tool : executeCallSummary(props.call())}
-        </text>
-      </box>
+      <ExecuteCallSummaryRow call={props.call()} expanded={expanded()} color={color()} />
       <Show when={expanded()}>
         <box paddingLeft={1} border={["left"]} borderColor={expandedColor()}>
           <For each={input()}>
@@ -3399,6 +4148,8 @@ function Execute(props: ToolProps) {
   const dialog = useDialog()
   const isLoading = createMemo(() => props.part.state.status === "streaming" || props.part.state.status === "running")
   const calls = createMemo(() => executeCalls(props.metadata.toolCalls))
+  // One block per change a script made, in order; a change past the size cap or to a binary file has no patch.
+  const files = createMemo(() => parseScriptChanges(props.metadata.files))
   const output = createMemo(() => stripAnsi(props.output?.trim() ?? ""))
   const hasRuntimeError = createMemo(() => props.metadata.error === true || props.part.state.status === "error")
   const outputPreview = createMemo(() => collapseToolOutput(output(), 4, 4 * Math.max(20, ctx.width - 6)).output)
@@ -3428,12 +4179,17 @@ function Execute(props: ToolProps) {
         <box paddingLeft={3}>
           <For each={outputPreview().split("\n")}>
             {(line, index) => (
-              <text paddingLeft={3} fg={theme.text.feedback.error.base}>
+              <text fg={theme.text.feedback.error.base}>
                 {index() === 0 ? "↳ " : "  "}
                 {line}
               </text>
             )}
           </For>
+        </box>
+      </Show>
+      <Show when={files().length > 0}>
+        <box marginTop={1}>
+          <PatchedFiles files={files()} />
         </box>
       </Show>
     </>
@@ -3462,7 +4218,7 @@ function Edit(props: ToolProps) {
       <Match when={file()}>
         {(item) => (
           <BlockTool path={{ label: "← Edit", value: pathFormatter.format(path()) }} part={props.part}>
-            <box paddingLeft={1}>
+            <box paddingLeft={1} paddingRight={1}>
               <PatchDiff
                 diff={item().patch}
                 hunkFg={theme.diff.text.hunkHeader}
@@ -3507,7 +4263,6 @@ function Edit(props: ToolProps) {
 function ApplyPatch(props: ToolProps) {
   const ctx = use()
   const theme = useTheme()
-  const { currentSyntax: syntax } = useThemes()
   const pathFormatter = usePathFormatter()
   const files = createMemo(() => parseApplyPatchFiles(props.metadata.files))
   const targets = createMemo(() => {
@@ -3525,60 +4280,10 @@ function ApplyPatch(props: ToolProps) {
       return type && resource ? [{ type, resource }] : []
     })
   })
-  const view = createMemo(() => {
-    if (ctx.config.diffs?.view === "unified") return "unified"
-    if (ctx.config.diffs?.view === "split") return "split"
-    return ctx.width > 120 ? "split" : "unified"
-  })
-
   return (
     <Switch>
       <Match when={files().length > 0}>
-        <box flexDirection="column" gap={1}>
-          <For each={files()}>
-            {(file) => (
-              <BlockTool
-                path={{
-                  label: file.type === "add" ? "# Created" : file.type === "delete" ? "# Deleted" : "← Patched",
-                  value: pathFormatter.format(file.relativePath),
-                }}
-                part={props.part}
-              >
-                <Show
-                  when={file.type !== "delete"}
-                  fallback={
-                    <text fg={theme.diff.text.removed}>
-                      -{file.deletions} line{file.deletions !== 1 ? "s" : ""}
-                    </text>
-                  }
-                >
-                  <box paddingLeft={1}>
-                    <PatchDiff
-                      diff={file.patch}
-                      hunkFg={theme.diff.text.hunkHeader}
-                      view={view()}
-                      filetype={filetype(file.relativePath)}
-                      syntaxStyle={syntax()}
-                      showLineNumbers={true}
-                      width="100%"
-                      wrapMode={ctx.diffWrapMode()}
-                      fg={theme.text.base}
-                      addedBg={theme.diff.background.added}
-                      removedBg={theme.diff.background.removed}
-                      contextBg={theme.diff.background.context}
-                      addedSignColor={theme.diff.highlight.added}
-                      removedSignColor={theme.diff.highlight.removed}
-                      lineNumberFg={theme.diff.lineNumber.text}
-                      lineNumberBg={theme.diff.background.context}
-                      addedLineNumberBg={theme.diff.lineNumber.background.added}
-                      removedLineNumberBg={theme.diff.lineNumber.background.removed}
-                    />
-                  </box>
-                </Show>
-              </BlockTool>
-            )}
-          </For>
-        </box>
+        <PatchedFiles files={files()} part={props.part} />
       </Match>
       <Match when={applied().length > 0}>
         <box flexDirection="column" gap={1}>
@@ -3593,7 +4298,7 @@ function ApplyPatch(props: ToolProps) {
               >
                 <FilePath
                   value={file.resource}
-                  maxWidth={Math.max(2, ctx.width - 3)}
+                  maxWidth={Math.max(2, ctx.width - 5)}
                   fg={file.type === "delete" ? theme.diff.text.removed : theme.text.muted}
                 />
               </BlockTool>
@@ -3759,6 +4464,121 @@ function formatSessionTranscript(
     return [`## Assistant\n\n${content.join("\n\n")}`]
   })
   return `# ${withTimestampedFallback(session)}\n\n**Session ID:** ${session.id}\n**Created:** ${new Date(session.time.created).toLocaleString()}\n**Updated:** ${new Date(session.time.updated).toLocaleString()}\n\n---\n\n${body.join("\n\n---\n\n")}\n`
+}
+
+// Files a patch, or a Code Mode script, changed: one block per change with its diff, or its counts when the diff is
+// missing (a deleted file, or a script's change past the size cap). A change without counts shows only its path.
+// Blocks are kept by position, so a running script's stay put as its changes arrive.
+// A script's error and permission request stay on its own row, so its changes take no part.
+function PatchedFiles(props: { files: ReturnType<typeof parseScriptChanges>; part?: ToolProps["part"] }) {
+  const ctx = use()
+  const theme = useTheme()
+  const { currentSyntax: syntax } = useThemes()
+  const pathFormatter = usePathFormatter()
+  const view = createMemo(() => {
+    if (ctx.config.diffs?.view === "unified") return "unified"
+    if (ctx.config.diffs?.view === "split") return "split"
+    return ctx.width > 120 ? "split" : "unified"
+  })
+
+  return (
+    <box flexDirection="column" gap={1}>
+      <Index each={props.files}>
+        {(file) => (
+          <BlockTool
+            path={{
+              label: file().type === "add" ? "# Created" : file().type === "delete" ? "# Deleted" : "← Patched",
+              value: pathFormatter.format(file().relativePath),
+            }}
+            part={props.part}
+          >
+            <Show
+              when={file().type !== "delete" && file().patch.includes("@@")}
+              fallback={
+                <Show when={changeCounts(file())}>
+                  {(counts) => (
+                    <text>
+                      <Show when={counts().additions}>
+                        {(text) => <span style={{ fg: theme.diff.text.added }}>{text()}</span>}
+                      </Show>
+                      <Show when={counts().additions && counts().deletions}> </Show>
+                      <Show when={counts().deletions}>
+                        {(text) => <span style={{ fg: theme.diff.text.removed }}>{text()}</span>}
+                      </Show>
+                      {counts().unit}
+                    </text>
+                  )}
+                </Show>
+              }
+            >
+              <box paddingLeft={1} paddingRight={1}>
+                <PatchDiff
+                  diff={file().patch}
+                  hunkFg={theme.diff.text.hunkHeader}
+                  view={view()}
+                  filetype={filetype(file().relativePath)}
+                  syntaxStyle={syntax()}
+                  showLineNumbers={true}
+                  width="100%"
+                  wrapMode={ctx.diffWrapMode()}
+                  fg={theme.text.base}
+                  addedBg={theme.diff.background.added}
+                  removedBg={theme.diff.background.removed}
+                  contextBg={theme.diff.background.context}
+                  addedSignColor={theme.diff.highlight.added}
+                  removedSignColor={theme.diff.highlight.removed}
+                  lineNumberFg={theme.diff.lineNumber.text}
+                  lineNumberBg={theme.diff.background.context}
+                  addedLineNumberBg={theme.diff.lineNumber.background.added}
+                  removedLineNumberBg={theme.diff.lineNumber.background.removed}
+                />
+              </box>
+            </Show>
+          </BlockTool>
+        )}
+      </Index>
+    </box>
+  )
+}
+
+/**
+ * The line counts a change shows without its diff: "+2 lines", "-40 lines", "+5 -1 lines". Nothing where they are
+ * unknown or zero, so a change without counts shows only its path.
+ */
+export function changeCounts(file: { additions?: number; deletions?: number }) {
+  const additions = file.additions ?? 0
+  const deletions = file.deletions ?? 0
+  if (additions === 0 && deletions === 0) return undefined
+  return {
+    additions: additions > 0 ? `+${additions}` : "",
+    deletions: deletions > 0 ? `-${deletions}` : "",
+    unit: additions + deletions === 1 ? " line" : " lines",
+  }
+}
+
+// A script's changes, like a patch's files, but a change may have no patch and, where nothing could be derived
+// without reading the file, no counts.
+export function parseScriptChanges(value: unknown) {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((item) => {
+    const file = recordValue(item)
+    const status = stringValue(file?.status)
+    const type =
+      status === "added" ? "add" : status === "deleted" ? "delete" : status === "modified" ? "update" : undefined
+    const relativePath = stringValue(file?.file)
+    if (!file || !type || !relativePath) return []
+    return [
+      {
+        type,
+        relativePath,
+        filePath: relativePath,
+        patch: stringValue(file.patch) ?? "",
+        additions: finiteNumber(file.additions),
+        deletions: finiteNumber(file.deletions),
+        movePath: undefined as string | undefined,
+      },
+    ]
+  })
 }
 
 export function parseApplyPatchFiles(value: unknown) {

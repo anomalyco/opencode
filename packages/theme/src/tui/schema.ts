@@ -11,7 +11,7 @@ export const ActionState = Schema.Literals(["disabled", "pressed", "focused", "s
 export type ActionState = Schema.Schema.Type<typeof ActionState>
 export type ActionStateKey = `$${ActionState}`
 
-export const SurfaceName = Schema.Literal("dialog")
+export const SurfaceName = Schema.Literals(["dialog", "dialog.footer"])
 export type SurfaceName = Schema.Schema.Type<typeof SurfaceName>
 
 export const FormfieldState = ActionState
@@ -24,7 +24,8 @@ export type FeedbackKind = Schema.Schema.Type<typeof FeedbackKind>
 const Mode = Schema.Literals(["light", "dark"])
 export type Mode = Schema.Schema.Type<typeof Mode>
 
-const HexColor = Schema.String.check(Schema.isPattern(/^#(?:[\da-f]{3}|[\da-f]{4}|[\da-f]{6}|[\da-f]{8})$/i))
+// Patterns carry only the `u` flag: the published JSON Schema (script/schema.ts) keeps a pattern only then.
+const HexColor = Schema.String.check(Schema.isPattern(/^#(?:[\da-fA-F]{3}|[\da-fA-F]{4}|[\da-fA-F]{6}|[\da-fA-F]{8})$/u))
 
 const ColorValue = Schema.Union([
   HexColor,
@@ -38,12 +39,16 @@ export const CategoricalDefinition = Schema.Array(HueName).check(Schema.isMinLen
 export type CategoricalDefinition = Schema.Schema.Type<typeof CategoricalDefinition>
 const HueColorValue = Schema.Union([
   HexColor,
-  Schema.String.check(Schema.isPattern(/^\$hue\..+\.(?:100|200|300|400|500|600|700|800|900)$/)),
+  Schema.String.check(Schema.isPattern(/^\$hue\..+\.(?:100|200|300|400|500|600|700|800|900)$/u)),
 ])
 
-const HueScaleDefinition = Schema.Record(HueStep, HexColor)
+// Keyed by the steps as strings, as JSON object keys are: JSON Schema output rejects numeric property names.
+const HueScaleDefinition = Schema.Record(
+  Schema.Literals(["100", "200", "300", "400", "500", "600", "700", "800", "900"]),
+  HexColor,
+)
 const HueValueDefinition = Schema.Union([
-  Schema.String.check(Schema.isPattern(/^\$hue\..+$/)),
+  Schema.String.check(Schema.isPattern(/^\$hue\..+$/u)),
   HueScaleDefinition,
 ])
 type HueValueDefinition = Schema.Schema.Type<typeof HueValueDefinition>
@@ -90,6 +95,7 @@ const TextDefinition = Schema.Struct({
   base: Schema.optional(ColorValue),
   muted: Schema.optional(ColorValue),
   faint: Schema.optional(ColorValue),
+  selection: Schema.optional(ColorValue),
   action: Schema.optional(ActionColorDefinition),
   formfield: Schema.optional(StatefulColorDefinition),
   feedback: Schema.optional(
@@ -105,6 +111,7 @@ export type TextDefinition = Schema.Schema.Type<typeof TextDefinition>
 
 const BackgroundDefinition = Schema.Struct({
   base: Schema.optional(ColorValue),
+  selection: Schema.optional(ColorValue),
   raised: Schema.optional(
     Schema.Struct({
       base: Schema.optional(ColorValue),
@@ -190,16 +197,32 @@ const DiffDefinition = Schema.Struct({
 })
 export type DiffDefinition = Schema.Schema.Type<typeof DiffDefinition>
 
+// Find-in-session matches. Optional in every theme: unset colors fall back to raised and focused tokens.
+const FindDefinition = Schema.Struct({
+  text: Schema.optional(Schema.Struct({ current: Schema.optional(ColorValue) })),
+  background: Schema.optional(
+    Schema.Struct({ match: Schema.optional(ColorValue), current: Schema.optional(ColorValue) }),
+  ),
+})
+export type FindDefinition = Schema.Schema.Type<typeof FindDefinition>
+
 const ThemeTokensDefinition = Schema.Struct({
   text: Schema.optional(TextDefinition),
   background: Schema.optional(BackgroundDefinition),
   border: Schema.optional(Schema.Struct({ base: Schema.optional(ColorValue) })),
   scrollbar: Schema.optional(Schema.Struct({ base: Schema.optional(ColorValue) })),
   diff: Schema.optional(DiffDefinition),
+  find: Schema.optional(FindDefinition),
   syntax: Schema.optional(SyntaxDefinition),
   markdown: Schema.optional(MarkdownDefinition),
 })
 export type ThemeTokensDefinition = Schema.Schema.Type<typeof ThemeTokensDefinition>
+
+const DialogTokensDefinition = Schema.Struct({
+  ...ThemeTokensDefinition.fields,
+  "@footer": Schema.optional(ThemeTokensDefinition),
+})
+export type DialogTokensDefinition = Schema.Schema.Type<typeof DialogTokensDefinition>
 
 const CompleteStatefulColorDefinition = Schema.Struct({
   base: ColorValue,
@@ -224,6 +247,7 @@ const CompleteThemeTokensDefinition = Schema.Struct({
     base: ColorValue,
     muted: ColorValue,
     faint: Schema.optional(ColorValue),
+    selection: Schema.optional(ColorValue),
     action: CompleteActionColorDefinition,
     formfield: CompleteStatefulColorDefinition,
     feedback: Schema.Struct({
@@ -235,6 +259,7 @@ const CompleteThemeTokensDefinition = Schema.Struct({
   }),
   background: Schema.Struct({
     base: ColorValue,
+    selection: Schema.optional(ColorValue),
     raised: Schema.Struct({ base: ColorValue, high: ColorValue, max: ColorValue }),
     action: CompleteActionColorDefinition,
     formfield: CompleteStatefulColorDefinition,
@@ -256,6 +281,7 @@ const CompleteThemeTokensDefinition = Schema.Struct({
       background: Schema.Struct({ added: ColorValue, removed: ColorValue }),
     }),
   }),
+  find: Schema.optional(FindDefinition),
   syntax: Schema.Record(SyntaxToken, HueColorValue),
   markdown: Schema.Record(MarkdownToken, HueColorValue),
 })
@@ -264,7 +290,7 @@ const ThemeDefinitionFields = Schema.Struct({
   hue: HueDefinition,
   categorical: CategoricalDefinition,
   ...CompleteThemeTokensDefinition.fields,
-  "@dialog": Schema.optional(ThemeTokensDefinition),
+  "@dialog": Schema.optional(DialogTokensDefinition),
 })
 export const ThemeDefinition = ThemeDefinitionFields
 export type ThemeDefinition = Schema.Schema.Type<typeof ThemeDefinition>
@@ -272,7 +298,7 @@ export type ThemeDefinition = Schema.Schema.Type<typeof ThemeDefinition>
 export const BaseThemeDefinition = Schema.Struct({
   categorical: CategoricalDefinition,
   ...CompleteThemeTokensDefinition.fields,
-  "@dialog": Schema.optional(ThemeTokensDefinition),
+  "@dialog": Schema.optional(DialogTokensDefinition),
 })
 export type BaseThemeDefinition = Schema.Schema.Type<typeof BaseThemeDefinition>
 
@@ -280,9 +306,11 @@ export const ModeDefinition = Schema.Struct({
   hue: HueDefinition,
   categorical: Schema.optional(CategoricalDefinition),
   ...ThemeTokensDefinition.fields,
-  "@dialog": Schema.optional(ThemeTokensDefinition),
+  "@dialog": Schema.optional(DialogTokensDefinition),
 })
 export type ModeDefinition = Schema.Schema.Type<typeof ModeDefinition>
+
+export const SchemaURL = "https://opencode.ai/theme.json"
 
 const FileMetadata = {
   $schema: Schema.optional(Schema.String),

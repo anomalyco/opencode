@@ -3,7 +3,7 @@ import { createStore } from "solid-js/store"
 import { TextAttributes, ScrollBoxRenderable } from "@opentui/core"
 import { useRenderer } from "@opentui/solid"
 import type { SessionInfo } from "@opencode/client"
-import { useRoute, useRouteData } from "../../../context/route"
+import { useRoute } from "../../../context/route"
 import { useData } from "../../../context/data"
 import { useClient } from "../../../context/client"
 import { useTheme } from "../../../context/theme"
@@ -12,20 +12,23 @@ import { Locale } from "../../../util/locale"
 import { Keymap } from "../../../context/keymap"
 import { useComposerTab } from "./context"
 import { withTimestampedFallback } from "@opencode/util/session-title-fallback"
-import { sessionFamily } from "../../../util/session"
+import { ownedJobs, sessionFamily } from "../../../util/session"
 
 interface SubagentEntry {
   sessionID: string
   agent: string
   title: string
   status: string
+  // Running jobs in its tree. A subagent stays active while any of them runs.
+  jobs: string[]
   current: boolean
   prefix: string
 }
 
+const subagentTabMoney = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" })
+
 export function SubagentsTab(props: { sessionID: string }) {
   const renderer = useRenderer()
-  const route = useRouteData("session")
   const data = useData()
   const client = useClient()
   const theme = useTheme()
@@ -39,9 +42,11 @@ export function SubagentsTab(props: { sessionID: string }) {
   const [filter, updateFilter] = useStorage().memory("subagents-filter", { initial: { active: true } })
 
   const entries = createMemo<SubagentEntry[]>(() => {
+    if (!composer.active("subagents")) return []
     const current = session()
     if (!current) return []
 
+    const jobs = data.job.list(data.session.root(current.id))
     const result = sessionFamily<SessionInfo>(data.session.list(), current.id).map(
       ({ session, prefix }): SubagentEntry => {
         const title = withTimestampedFallback(session)
@@ -55,13 +60,14 @@ export function SubagentsTab(props: { sessionID: string }) {
               : "Subagent",
           title: agentMatch ? title.replace(agentMatch[0], "").trim() || title : title,
           status: data.session.status(session.id),
-          current: session.id === route.sessionID,
+          jobs: ownedJobs(jobs, session.id, (id) => data.session.get(id)?.parentID).map((job) => job.id),
+          current: session.id === props.sessionID,
           prefix,
         }
       },
     )
 
-    return result.filter((entry) => (filter.active ? entry.status === "running" : entry.status !== "running"))
+    return result.filter((entry) => filter.active === (entry.status === "running" || entry.jobs.length > 0))
   })
 
   let selectedSessionID = ""
@@ -81,10 +87,10 @@ export function SubagentsTab(props: { sessionID: string }) {
       return
     }
     const list = entries()
-    if (selectedSessionID !== route.sessionID && list.length > 0) {
+    if (selectedSessionID !== props.sessionID && list.length > 0) {
       const currentIdx = list.findIndex((e) => e.current)
       const next = currentIdx >= 0 ? currentIdx : 0
-      selectedSessionID = route.sessionID
+      selectedSessionID = props.sessionID
       setStore("selected", next)
       const scrollCurrentIntoView = () => scrollToIndex(next, true)
       scrollCurrentIntoView()
@@ -122,7 +128,7 @@ export function SubagentsTab(props: { sessionID: string }) {
       hints: () => {
         const entry = selectedEntry()
         return [
-          ...(entry?.status === "running"
+          ...(entry && (entry.status === "running" || entry.jobs.length > 0)
             ? [{ label: "interrupt", shortcut: shortcuts.get("composer.subagent.interrupt") ?? "" }]
             : []),
           {
@@ -188,8 +194,9 @@ export function SubagentsTab(props: { sessionID: string }) {
         group: "Composer",
         run() {
           const entry = selectedEntry()
-          if (!entry || entry.status !== "running") return
-          void client.api.session.interrupt({ sessionID: entry.sessionID })
+          if (!entry) return
+          if (entry.status === "running") void client.api.session.interrupt({ sessionID: entry.sessionID })
+          entry.jobs.forEach((id) => void client.api.experimental.job.cancel({ id }))
         },
       },
     ],
@@ -205,9 +212,12 @@ export function SubagentsTab(props: { sessionID: string }) {
           <For each={entries()}>
             {(entry, index) => {
               const active = createMemo(() => index() === store.selected)
+              const cost = createMemo(() => data.session.cost(entry.sessionID))
               const status = createMemo(() => {
-                if (entry.status === "running") return "Running"
-                return ""
+                const parts: string[] = []
+                if (cost() > 0) parts.push(subagentTabMoney.format(cost()))
+                if (entry.status === "running") parts.push("Running")
+                return parts.join(" · ")
               })
               return (
                 <box

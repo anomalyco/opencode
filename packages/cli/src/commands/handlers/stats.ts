@@ -12,7 +12,7 @@ import { errorMessage } from "../../util/error"
 const handler = Effect.fn("cli.stats")(function* (input: Runtime.Input<typeof Commands.commands.stats>) {
   const days = Option.getOrUndefined(input.days)
   const year = Option.getOrUndefined(input.year)
-  const project = Option.getOrUndefined(input.project)
+  const project = Option.getOrUndefined(input.project) || undefined
   if ([days !== undefined, year !== undefined, input.all].filter(Boolean).length > 1)
     yield* Effect.fail(new Error("--days, --year, and --all cannot be combined"))
 
@@ -29,7 +29,7 @@ const handler = Effect.fn("cli.stats")(function* (input: Runtime.Input<typeof Co
       : project
   const details = input.models || input.tools || input.cost || input.full
   const stats = yield* request(server.endpoint.url, (signal) =>
-    client.session.stats(
+    client.experimental.session.stats(
       {
         from: range.from,
         to: range.to,
@@ -289,11 +289,15 @@ function truncate(value: string, width: number) {
   return value.length <= width ? value : value.slice(0, width - 1) + "…"
 }
 
+const units = ["k", "m", "b"]
+
 function formatNumber(value: number) {
-  if (value >= 1_000_000_000) return `${trimDecimal(value / 1_000_000_000)}b`
-  if (value >= 1_000_000) return `${trimDecimal(value / 1_000_000)}m`
-  if (value >= 1_000) return `${trimDecimal(value / 1_000)}k`
-  return Math.round(value).toLocaleString("en-US")
+  if (value < 1_000) return Math.round(value).toLocaleString("en-US")
+  // Pick the unit after rounding, so 999,960 is 1m rather than 1000k.
+  const index = units.findIndex(
+    (_, index) => index === units.length - 1 || Number((value / 1_000 ** (index + 1)).toFixed(1)) < 1_000,
+  )
+  return `${trimDecimal(value / 1_000 ** (index + 1))}${units[index]}`
 }
 
 function trimDecimal(value: number) {

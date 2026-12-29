@@ -1,0 +1,125 @@
+[package]
+name = "opencode-ai-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+base64 = "0.23"
+libfuzzer-sys = "0.4"
+opencode-ai = { path = "../crates/opencode-ai", features = ["full"] }
+serde_json = "1"
+
+[[example]]
+name = "seed-corpus"
+path = "examples/seed_corpus.rs"
+
+[[bin]]
+name = "sse_decoder"
+path = "fuzz_targets/sse_decoder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "aws_eventstream"
+path = "fuzz_targets/aws_eventstream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "protocol_openai_chat"
+path = "fuzz_targets/protocol_openai_chat.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "protocol_openai_responses"
+path = "fuzz_targets/protocol_openai_responses.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "protocol_open_responses"
+path = "fuzz_targets/protocol_open_responses.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "protocol_anthropic_messages"
+path = "fuzz_targets/protocol_anthropic_messages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "protocol_bedrock_converse"
+path = "fuzz_targets/protocol_bedrock_converse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "protocol_gemini"
+path = "fuzz_targets/protocol_gemini.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "protocol_google_interactions"
+path = "fuzz_targets/protocol_google_interactions.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "protocol_cohere_chat"
+path = "fuzz_targets/protocol_cohere_chat.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "protocol_mistral_chat"
+path = "fuzz_targets/protocol_mistral_chat.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "protocol_venice_chat"
+path = "fuzz_targets/protocol_venice_chat.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "protocol_gateway"
+path = "fuzz_targets/protocol_gateway.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "websocket_frames"
+path = "fuzz_targets/websocket_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "data_url"
+path = "fuzz_targets/data_url.rs"
+test = false
+doc = false
+bench = false

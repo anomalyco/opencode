@@ -40,9 +40,10 @@ export async function pack(
     Object.entries(pkg.exports).map(([key, value]) => {
       if (value === null || options.workspaceOnly?.includes(key)) return [key, null]
 
-      if (!/\.tsx?$/.test(value)) return [key, value]
+      if (!/\.tsx?$/.test(value) || value.endsWith(".d.ts")) return [key, value]
 
-      return [key, { import: options.source ? value : output(value), types: declaration(value) }]
+      // TypeScript takes the first condition it matches, so `types` goes first or it type-checks the `import` target.
+      return [key, { types: declaration(value), import: options.source ? value : output(value) }]
     }),
   )
   const imports = pkg.imports

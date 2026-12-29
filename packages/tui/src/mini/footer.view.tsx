@@ -8,8 +8,9 @@
 // All state comes from the parent RunFooter through SolidJS signals.
 // The view itself is stateless except for derived memos.
 /** @jsxImportSource @opentui/solid */
-import { useRenderer, useTerminalDimensions } from "@opentui/solid"
-import { TextBuffer, TextBufferView } from "@opentui/core"
+import { useRenderer } from "@opentui/solid"
+import { useTerminalDimensions } from "../util/terminal-dimensions"
+import { RGBA, TextBuffer, TextBufferView } from "@opentui/core"
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { OneCellSpinner } from "../component/one-cell-spinner"
 import { WORK_SPINNERS, SEED_LAUNCH, SEED_MONO } from "../ui/one-cell-motion"
@@ -108,7 +109,6 @@ type RunFooterViewProps = {
   onFormCancel: (input: FormCancel) => void | Promise<void>
   onCycle: () => void
   onInterrupt: () => boolean
-  onBackground?: () => void
   onQueuedPromptAction?: (action: QueuedPromptAction, inboxID: string) => Promise<void>
   onEditorOpen: (input: { value: string }) => Promise<string | undefined>
   onInputClear: () => void
@@ -185,7 +185,6 @@ export function RunFooterView(props: RunFooterViewProps) {
 
     return tabs().findIndex((item) => item.sessionID === sessionID) + 1
   })
-  const foregroundSubagents = createMemo(() => activeTabs().some((item) => !item.background))
   const model = createMemo(() => {
     const current = props.currentModel()
     return current ? modelInfo(props.providers(), current) : undefined
@@ -199,7 +198,6 @@ export function RunFooterView(props: RunFooterViewProps) {
   const command = () => shortcut("command.palette.show")
   const subagentShortcut = () => shortcut("session.child.first")
   const queuedShortcut = () => shortcut("session.queued_prompts")
-  const backgroundShortcut = () => shortcut("session.background")
   const subagentInterruptShortcut = () => shortcut("composer.subagent.interrupt")
   const interrupt = () => shortcut("session.interrupt")
   const variantCycle = () => monoShortcut(shortcuts.all("variant.cycle") ?? "", props.mono)
@@ -214,6 +212,9 @@ export function RunFooterView(props: RunFooterViewProps) {
     const current = usage()
     return current && current.tokens > 0 ? formatContextUsage(current.tokens, current.percent) : ""
   })
+  const cacheHit = createMemo(() =>
+    usage()?.cacheHitPercent !== undefined ? `${usage()!.cacheHitPercent}% cache` : "",
+  )
   const cost = createMemo(() => (usage()?.cost ? money.format(usage()!.cost!) : ""))
   const takeover = createMemo(() => exiting() || (busy() && armed()) || !!props.state().notice.trim())
   const footerDetails = createMemo(() => props.miniSettings().footer === "show" && !takeover())
@@ -228,10 +229,10 @@ export function RunFooterView(props: RunFooterViewProps) {
   const theme = createMemo(() => runTheme().footer)
   const agentColor = createMemo(() => {
     const colors = theme().categorical
-    const index = props
-      .agents()
-      .filter((agent) => !agent.hidden)
-      .findIndex((agent) => agent.id === props.currentAgentID())
+    const agents = props.agents().filter((agent) => !agent.hidden)
+    const index = agents.findIndex((agent) => agent.id === props.currentAgentID())
+    const color = agents[index]?.color
+    if (!props.mono && color) return RGBA.fromHex(color)
     return colors[Math.max(0, index) % colors.length]!
   })
   const block = createMemo(() => runTheme().block)
@@ -241,6 +242,7 @@ export function RunFooterView(props: RunFooterViewProps) {
     const details = [busy() ? "running" : "idle", `agent ${props.currentAgent()}`]
     if (current) details.push(variant ? `${current} ${variant}` : current)
     if (contextUsage()) details.push(contextUsage())
+    if (cacheHit()) details.push(cacheHit())
     if (cost()) details.push(cost())
     if (queuedPrompts().length > 0) details.push(`${queuedPrompts().length} pending`)
     if (activeTabs().length > 0) details.push(`${activeTabs().length} subagent${activeTabs().length === 1 ? "" : "s"}`)
@@ -452,8 +454,7 @@ export function RunFooterView(props: RunFooterViewProps) {
       return []
     }
 
-    const items: Array<{ id: "queued" | "subagents" | "background"; key: string; label: string; expanded?: string }> =
-      []
+    const items: Array<{ id: "queued" | "subagents"; key: string; label: string; expanded?: string }> = []
     if (queuedPrompts().length > 0 && queuedShortcut()) {
       items.push({ id: "queued", key: queuedShortcut(), label: `${queuedPrompts().length} pending` })
     }
@@ -464,9 +465,6 @@ export function RunFooterView(props: RunFooterViewProps) {
         label: `${activeTabs().length} sub`,
         expanded: `${activeTabs().length} subagent${activeTabs().length === 1 ? "" : "s"}`,
       })
-    }
-    if (foregroundSubagents() && backgroundShortcut()) {
-      items.push({ id: "background", key: backgroundShortcut(), label: "bg", expanded: "background" })
     }
     return items
   })
@@ -493,7 +491,7 @@ export function RunFooterView(props: RunFooterViewProps) {
         footerDetails() && contextUsage()
           ? {
               compact: usage()?.percent === undefined ? contextUsage() : `${usage()!.percent}% ctx`,
-              full: contextUsage(),
+              full: cacheHit() ? `${contextUsage()} · ${cacheHit()}` : contextUsage(),
             }
           : undefined,
       cost: footerDetails() ? cost() : undefined,
@@ -571,19 +569,6 @@ export function RunFooterView(props: RunFooterViewProps) {
         title: "Cycle model variant",
         group: "Model",
         run: props.onCycle,
-      },
-    ],
-  }))
-
-  Keymap.createLayer(() => ({
-    enabled: active().type === "prompt" && route().type === "composer" && foregroundSubagents() && !!props.onBackground,
-    priority: 1,
-    commands: [
-      {
-        id: "session.background",
-        title: "Background subagents",
-        group: "Session",
-        run: () => props.onBackground?.(),
       },
     ],
   }))
@@ -1033,6 +1018,7 @@ export function RunFooterView(props: RunFooterViewProps) {
             interrupt={() => subagentInterruptShortcut() || undefined}
             shellOutput={() => props.miniSettings().shell_output === "show"}
             mono={props.mono}
+            markdown={props.tuiConfig.session?.markdown}
           />
         </box>
       </Show>

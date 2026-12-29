@@ -1,5 +1,5 @@
 import { Schema } from "effect"
-import { ReasoningEffort, ReasoningEfforts, type LLMRequest } from "../../schema/index.js"
+import { ReasoningEffort, ReasoningEfforts, type TextRequest } from "../../schema/index.js"
 import { lenient, ProviderShared } from "../shared.js"
 
 export { ReasoningEffort, ReasoningEfforts }
@@ -25,7 +25,6 @@ export type ServiceTier = (typeof ServiceTiers)[number] | (string & {})
 export const ServiceTier = ProviderShared.knownString<(typeof ServiceTiers)[number]>()
 
 export const Truncations = ["auto", "disabled"] as const
-export type Truncation = (typeof Truncations)[number]
 
 export const TextVerbositySchema = TextVerbosity
 export const ResponseIncludableSchema = ProviderShared.knownString<(typeof ResponseIncludables)[number]>()
@@ -67,8 +66,8 @@ export type Resolved = Omit<Options, "allowedTools"> & {
 
 const decodeOptions = Schema.decodeUnknownSync(Options)
 
-export const resolve = (request: LLMRequest): Resolved => {
-  const input = decodeOptions(request.providerOptions ?? {})
+export const resolve = (request: TextRequest): Resolved => {
+  const input = decodeOptions(request.native ?? {})
   return {
     ...input,
     include: input.include?.length ? input.include : undefined,

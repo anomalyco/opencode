@@ -1,7 +1,6 @@
 import { Effect, Schema, Stream } from "effect"
 import { HttpClientResponse } from "effect/http"
 import { HttpClientError, TransportError } from "effect/http/HttpClientError"
-import { OpenAIChatEvent, DEFAULT_BASE_URL, PATH } from "@opencode/ai/protocols/openai-chat"
 import { SimulationNetwork } from "./network"
 import { SimulatedProvider } from "./simulated-provider"
 
@@ -15,7 +14,24 @@ import { SimulatedProvider } from "./simulated-provider"
  * event schema, the protocol state machine, and Lifecycle grammar.
  */
 
-const encodeChunk = Schema.encodeUnknownSync(OpenAIChatEvent)
+export const DEFAULT_BASE_URL = "https://api.openai.com/v1"
+export const PATH = "/chat/completions"
+
+// The OpenAI Chat stream chunks this route writes.
+interface OpenAIChatEvent {
+  readonly choices: ReadonlyArray<{
+    readonly delta: {
+      readonly content?: string
+      readonly reasoning_content?: string
+      readonly tool_calls?: ReadonlyArray<{
+        readonly index: number
+        readonly id?: string
+        readonly function: { readonly name?: string; readonly arguments: string }
+      }>
+    }
+    readonly finish_reason?: string
+  }>
+}
 
 const encoder = new TextEncoder()
 const decodeBody = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))
@@ -91,9 +107,11 @@ function sseBody(
   return events.pipe(
     Stream.map((event) => {
       if (event.type === "finish")
-        return frame(encodeChunk({ choices: [{ delta: {}, finish_reason: finishReasonWire[event.reason] }] }))
+        return frame({
+          choices: [{ delta: {}, finish_reason: finishReasonWire[event.reason] }],
+        } satisfies OpenAIChatEvent)
       if (event.type === "raw") return frame(event.chunk)
-      return frame(encodeChunk(chunkOf(event)))
+      return frame(chunkOf(event))
     }),
     Stream.concat(Stream.make(encoder.encode("data: [DONE]\n\n"))),
   )

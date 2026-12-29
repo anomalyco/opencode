@@ -26,6 +26,7 @@ export const { use: useSessionTerminals, provider: SessionTerminalsProvider } = 
     let check = initial.promise
     const storage = useStorage()
     const [store, update] = storage.store<SessionTerminalsState>("session-terminal-selection", {
+      perServer: true,
       initial: { sessions: {} },
     })
     const [terminals, updateTerminals] = storage.memory<Record<string, PersistentPtyInfo[]>>("session-terminals", {
@@ -53,7 +54,7 @@ export const { use: useSessionTerminals, provider: SessionTerminalsProvider } = 
       })
     }
 
-    for (const type of ["persistent-pty.added", "persistent-pty.removed"] as const) {
+    for (const type of ["persistent-pty.added", "persistent-pty.removed", "persistent-pty.updated"] as const) {
       onCleanup(
         event.on(type, (evt) => {
           if (!available() || !terminals[evt.data.sessionID]) return

@@ -58,10 +58,13 @@ describe("prompt attachments", () => {
     expect(promptAttachmentLabel([{ uri: first }], { uri: first })).toBe("[Image 1]")
   })
 
-  test("numbers PDFs independently from images", () => {
+  test("numbers PDFs and videos independently from images", () => {
     const files = [{ uri: "data:image/png;base64,AAA" }]
 
     expect(promptAttachmentLabel(files, { uri: "data:application/pdf;base64,BBB" })).toBe("[PDF 1]")
+    expect(promptAttachmentLabel(files, { uri: "data:video/mp4;base64,BBB" })).toBe("[Video 1]")
+    // A pasted local video stays a file until the prompt is sent.
+    expect(promptAttachmentLabel(files, { uri: "file:///tmp/clip.MOV" })).toBe("[Video 1]")
   })
 
   test("does not reuse a label when attachment metadata differs", () => {
@@ -121,5 +124,18 @@ describe("prompt attachments", () => {
       { ...file, mention: undefined },
     ]
     expect(deduplicateVisibleImages([file, ...distinct])).toEqual([file, ...distinct])
+  })
+
+  test("deduplicates visible image cards the server sent as media refs by their ref", () => {
+    const file = {
+      uri: `media:${"a".repeat(64)}`,
+      mime: "image/png",
+      source: { type: "inline" },
+      name: "clipboard",
+      mention: { text: "[Image 1]" },
+    }
+    const other = { ...file, uri: `media:${"b".repeat(64)}` }
+
+    expect(deduplicateVisibleImages([file, { ...file }, other])).toEqual([file, other])
   })
 })

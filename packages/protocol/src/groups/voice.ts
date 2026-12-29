@@ -8,6 +8,8 @@ export const VoiceTransportType = Schema.Literals(["webrtc", "websocket"]).annot
 
 export const VoiceModel = Schema.Struct({
   model: Schema.String,
+  name: Schema.String,
+  engine: Schema.String,
   provider: Schema.String,
   transports: Schema.Array(VoiceTransportType),
   available: Schema.Boolean,
@@ -37,7 +39,7 @@ export const VoiceWebSocketTransport = Schema.Struct({
   type: Schema.Literal("websocket"),
   url: Schema.String,
   token: Schema.String,
-  expiresAt: Schema.Number,
+  expiresAt: Schema.Finite.annotate({ description: "When the token expires, in Unix seconds." }),
 }).annotate({ identifier: "VoiceWebSocketTransport" })
 
 export const VoiceTransport = Schema.Union([

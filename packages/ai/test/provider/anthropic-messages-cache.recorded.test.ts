@@ -1,27 +1,26 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { CacheHint, LLM, LLMRequest, Message, ToolCallPart, ToolDefinition } from "../../src/effect.js"
-import { LLMClient } from "../../src/route.js"
+import { ai, CacheHint, Message, ToolCallPart, ToolDefinition } from "../../src/effect.js"
 import * as Anthropic from "../../src/providers/anthropic.js"
 import { LARGE_CACHEABLE_SYSTEM } from "../recorded-scenarios.js"
 import { recordedTests } from "../recorded-test.js"
 
-const model = Anthropic.configure({
+const model = Anthropic.anthropic({
   apiKey: process.env.ANTHROPIC_API_KEY ?? "fixture",
 }).model("claude-haiku-4-5-20251001")
 
 // Two identical generations in a row. The first call writes the prefix into
 // Anthropic's cache; the second should report a cache read against the same
 // prefix. Cassette captures both interactions in order.
-const cacheRequest = LLM.request({
-  id: "recorded_anthropic_cache",
+const cacheRequest = ai.request({
   model,
   system: [{ type: "text", text: LARGE_CACHEABLE_SYSTEM, cache: new CacheHint({ type: "ephemeral" }) }],
   prompt: "Say hi.",
   // Manual hint on the system part is the only marker we want here — skip the
   // auto-policy's latest-user-message breakpoint so the cassette body matches.
   cache: "none",
-  generation: { maxTokens: 16, temperature: 0 },
+  maxTokens: 16,
+  temperature: 0,
 })
 
 const lookup = ToolDefinition.make({
@@ -48,13 +47,13 @@ const longToolTurn = [
     ]
   }).flat(),
 ]
-const longToolTurnRequest = LLM.request({
-  id: "recorded_anthropic_cache_long_tool_turn",
+const longToolTurnRequest = ai.request({
   model,
   system: LARGE_CACHEABLE_SYSTEM,
   messages: longToolTurn,
   tools: [lookup],
-  generation: { maxTokens: 16, temperature: 0 },
+  maxTokens: 16,
+  temperature: 0,
 })
 
 const recorded = recordedTests({
@@ -72,21 +71,21 @@ const recorded = recordedTests({
 describe("Anthropic Messages cache recorded", () => {
   recorded.effect.with("writes then reads cache_control on identical second call", { tags: ["cache"] }, () =>
     Effect.gen(function* () {
-      const first = yield* LLMClient.generate(cacheRequest)
+      const first = yield* ai.generate(cacheRequest)
       // The first call may write the cache (cacheWriteInputTokens > 0) or it
       // may be a fresh miss (both fields 0) depending on whether the prefix is
       // already warm on Anthropic's side. The assertion that matters is that
       // the SECOND call reports a non-zero cache read.
       expect(first.usage?.cacheReadInputTokens ?? 0).toBeGreaterThanOrEqual(0)
 
-      const second = yield* LLMClient.generate(cacheRequest)
+      const second = yield* ai.generate(cacheRequest)
       expect(second.usage?.cacheReadInputTokens ?? 0).toBeGreaterThan(0)
     }),
   )
 
   recorded.effect.with("keeps a long tool turn inside the cache lookback", { tags: ["cache", "tool"] }, () =>
     Effect.gen(function* () {
-      const first = yield* LLMClient.generate(longToolTurnRequest)
+      const first = yield* ai.generate(longToolTurnRequest)
       const firstRead = first.usage?.cacheReadInputTokens ?? 0
       const firstWrite = first.usage?.cacheWriteInputTokens ?? 0
       const firstCached = firstRead + firstWrite
@@ -94,15 +93,14 @@ describe("Anthropic Messages cache recorded", () => {
       // write establishes that Anthropic recognized the cache boundary.
       expect(firstCached).toBeGreaterThan(0)
 
-      const second = yield* LLMClient.generate(
-        LLMRequest.update(longToolTurnRequest, {
-          messages: [
-            ...longToolTurn,
-            Message.assistant("The fixture lookups are complete."),
-            Message.user("Reply exactly: OK"),
-          ],
-        }),
-      )
+      const second = yield* ai.generate({
+        ...longToolTurnRequest,
+        messages: [
+          ...longToolTurn,
+          Message.assistant("The fixture lookups are complete."),
+          Message.user("Reply exactly: OK"),
+        ],
+      })
       expect(second.usage?.cacheReadInputTokens ?? 0).toBeGreaterThanOrEqual(firstCached)
       expect(second.usage?.cacheWriteInputTokens ?? 0).toBeLessThan(firstCached)
     }),

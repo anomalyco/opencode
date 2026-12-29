@@ -1,4 +1,4 @@
-import type { SessionConfigOption } from "@agentclientprotocol/sdk"
+import type { SessionConfigOption, SessionModeState } from "@agentclientprotocol/sdk"
 import type { Agent } from "@opencode/schema/agent"
 import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
@@ -31,7 +31,10 @@ export function configOptions(catalog: Catalog, selection: Selection): SessionCo
       currentValue: advertisedModel(model),
       options: catalog.models
         .toSorted((a, b) => Order.String(a.providerID, b.providerID) || a.name.localeCompare(b.name))
-        .map((item) => ({ value: advertisedModel(item), name: `${item.providerID}/${item.name}` })),
+        .map((item) => ({
+          value: advertisedModel(item),
+          name: `${catalog.providerNames.get(item.providerID) ?? item.providerID} / ${item.name}`,
+        })),
     },
     ...(variants.length > 0
       ? [
@@ -67,10 +70,27 @@ export function configOptions(catalog: Catalog, selection: Selection): SessionCo
   ]
 }
 
+export function currentMode(catalog: Catalog, selection: Selection) {
+  return selection.modeID ?? catalog.defaultModeID
+}
+
+/** The legacy ACP modes view of the `mode` config option, kept in sync with it. */
+export function modeState(catalog: Catalog, selection: Selection): SessionModeState {
+  return {
+    currentModeId: currentMode(catalog, selection),
+    availableModes: catalog.modes.map((mode) => ({
+      id: mode.id,
+      name: mode.name,
+      ...(mode.description ? { description: mode.description } : {}),
+    })),
+  }
+}
+
 export function availableCommands(catalog: Catalog) {
   return [
     ...catalog.commands.map((command) => ({ name: command.name, description: command.description ?? "" })),
     ...Array.from(builtinCommands, ([name, command]) => ({ name, description: command.description })),
+    ...catalog.skills.map((skill) => ({ name: skill.id, description: skill.description ?? "" })),
   ]
 }
 

@@ -10,10 +10,9 @@ test("exposes every standard HTTP API group", () => {
     "agent",
     "plugin",
     "session",
+    "experimental",
     "message",
     "model",
-    "generate",
-    "voice",
     "provider",
     "integration",
     "mcp",
@@ -27,35 +26,171 @@ test("exposes every standard HTTP API group", () => {
     "rpc",
     "event",
     "pty",
-    "experimental",
     "shell",
     "reference",
     "worktree",
     "vcs",
     "debug",
-    "migration",
     "websearch",
-    "usage",
     "config",
+    "generate",
+    "voice",
+    "migration",
+    "usage",
   ])
   expect(Object.keys(client.debug)).toEqual(["heapDump", "location"])
   expect(Object.keys(client.debug.location)).toEqual(["list", "evict"])
   expect(Object.keys(client.message)).toEqual(["list"])
-  expect(Object.keys(client.integration)).toEqual(["list", "get", "wellknown", "connect", "oauth", "command"])
-  expect(Object.keys(client.integration.wellknown)).toEqual(["add"])
+  expect(Object.keys(client.integration)).toEqual(["list", "get", "connect", "oauth", "command", "wellknown"])
   expect(Object.keys(client.integration.connect)).toEqual(["key", "external"])
   expect(Object.keys(client.integration.oauth)).toEqual(["connect", "status", "complete", "cancel"])
   expect(Object.keys(client.integration.command)).toEqual(["connect", "status", "cancel"])
   expect(Object.keys(client.websearch)).toEqual(["providers", "query"])
-  expect(Object.keys(client.voice)).toEqual(["models", "session"])
-  expect(Object.keys(client.usage)).toEqual(["limits"])
   expect(Object.keys(client.file)).toEqual(["read", "list", "find", "write", "watch", "unwatch"])
+  expect(Object.keys(client.mcp)).toEqual(["list", "resource", "add", "remove", "connect", "disconnect", "client"])
+  expect(Object.keys(client.config)).toEqual(["get", "shells", "update"])
   expect(Object.keys(client.vcs)).toEqual(["init", "get", "base", "status", "branch", "diff"])
   expect(Object.keys(client.pty)).toEqual(["list", "create", "get", "update", "remove", "connect"])
   expect(Object.keys(client.pty.connect)).toEqual(["token"])
-  expect(Object.keys(client.experimental).sort()).toEqual(["media", "persistentPty"])
+  expect(Object.keys(client.experimental)).toEqual([
+    "session",
+    "generate",
+    "voice",
+    "integration",
+    "mcp",
+    "file",
+    "skill",
+    "persistentPty",
+    "media",
+    "blob",
+    "browser",
+    "automation",
+    "artifacts",
+    "job",
+    "machine",
+    "push",
+    "space",
+    "migration",
+    "usage",
+    "flag",
+    "config",
+  ])
+  expect(Object.keys(client.experimental.job)).toEqual(["list", "cancel"])
+  expect(Object.keys(client.experimental.machine)).toEqual(["list", "add", "remove", "update", "file"])
+  expect(Object.keys(client.experimental.session)).toEqual([
+    "stats",
+    "import",
+    "export",
+    "side",
+    "skill",
+    "wait",
+    "contextUsage",
+    "contextRaw",
+    "asset",
+    "instructions",
+    "log",
+  ])
+  expect(Object.keys(client.experimental.voice)).toEqual(["models", "session"])
+  expect(Object.keys(client.experimental.usage)).toEqual(["limits"])
+  expect(Object.keys(client.experimental.mcp)).toEqual(["add", "remove", "connect", "disconnect", "app", "client"])
+  expect(Object.keys(client.experimental.integration.wellknown)).toEqual(["add"])
+  expect(Object.keys(client.experimental.file)).toEqual(["write", "watch", "unwatch"])
   expect(Object.keys(client.experimental.media)).toEqual(["get"])
+  expect(Object.keys(client.experimental.browser)).toEqual(["tunnel"])
+  expect(Object.keys(client.experimental.automation)).toEqual([
+    "create",
+    "list",
+    "get",
+    "update",
+    "pause",
+    "resume",
+    "run",
+    "delete",
+  ])
   expect(client.experimental.persistentPty.read).toBeFunction()
+})
+
+test("nests a method under client.experimental exactly when its route is experimental", async () => {
+  let url: URL | undefined
+  const client = OpenCode.make({
+    baseUrl: "http://localhost:3000",
+    fetch: async (input) => {
+      url = new URL(input instanceof Request ? input.url : String(input))
+      throw new Error("captured")
+    },
+  })
+  // Every field reads as "x" so path params resolve; request options stay unset.
+  const input = new Proxy(
+    {},
+    { get: (_target, key) => (key === "signal" || key === "headers" || key === "onActivity" ? undefined : "x") },
+  )
+  const routes: Array<{ readonly method: string; readonly experimentalRoute: boolean }> = []
+  const deprecated: Array<string> = []
+  const visit = async (node: object, path: ReadonlyArray<string>): Promise<void> => {
+    for (const [name, value] of Object.entries(node)) {
+      // `rpc` is a callable that also carries its generated routes.
+      if (typeof value !== "function" || Object.keys(value).length > 0) {
+        await visit(value, [...path, name])
+        continue
+      }
+      const target = [...path, name].reduce<unknown>(
+        (parent, key) => (parent as Record<string, unknown> | undefined)?.[key],
+        client.experimental,
+      )
+      if (path[0] !== "experimental" && target === value) {
+        deprecated.push([...path, name].join("."))
+        continue
+      }
+      url = undefined
+      const result: unknown = value(input)
+      if (typeof result === "object" && result !== null && Symbol.asyncIterator in result) {
+        await (result as AsyncIterable<unknown>)
+          [Symbol.asyncIterator]()
+          .next()
+          .catch(() => undefined)
+      } else await Promise.resolve(result).catch(() => undefined)
+      const method = [...path, name].join(".")
+      if (url === undefined) throw new Error(`${method} did not send a request`)
+      routes.push({ method, experimentalRoute: url.pathname.startsWith("/api/experimental/") })
+    }
+  }
+  await visit(client, [])
+
+  expect(routes.filter((route) => route.experimentalRoute).length).toBeGreaterThan(20)
+  expect(
+    routes
+      .filter((route) => route.experimentalRoute !== route.method.startsWith("experimental."))
+      .map((route) => route.method),
+  ).toEqual([])
+  // Pre-experimental paths kept as deprecated aliases until the next minor.
+  expect(deprecated.toSorted()).toEqual([
+    "config.update",
+    "file.unwatch",
+    "file.watch",
+    "file.write",
+    "generate.decisions",
+    "generate.image",
+    "generate.text",
+    "integration.wellknown.add",
+    "mcp.add",
+    "mcp.client.token",
+    "mcp.connect",
+    "mcp.disconnect",
+    "mcp.remove",
+    "migration.v1.status",
+    "session.export",
+    "session.import",
+    "session.instructions.entry.list",
+    "session.instructions.entry.put",
+    "session.instructions.entry.remove",
+    "session.log",
+    "session.skill",
+    "session.stats",
+    "session.wait",
+    "usage.limits",
+    "voice.models",
+    "voice.session",
+  ])
   expect(Object.keys(client.shell)).toEqual(["list", "create", "get", "output", "remove"])
   expect(Object.keys(client.project)).toEqual(["list", "update"])
   expect(Object.keys(client.worktree)).toEqual(["list", "create", "remove", "refresh"])
@@ -254,8 +389,8 @@ test("generate.text uses the locationless public contract", async () => {
     },
   })
 
-  expect(await client.generate.text({ prompt: "ping" })).toEqual({ text: "pong" })
-  expect(request?.url).toBe("http://localhost:3000/api/experimental/generate")
+  expect(await client.experimental.generate.text({ prompt: "ping" })).toEqual({ text: "pong" })
+  expect(request?.url).toBe("http://localhost:3000/api/experimental/generate/text")
   expect(await request?.json()).toEqual({ prompt: "ping" })
 })
 
@@ -325,7 +460,7 @@ test("experimental wellknown integration add uses the public HTTP contract", asy
     },
   })
 
-  await client.integration.wellknown.add({
+  await client.experimental.integration.wellknown.add({
     url: "https://example.com",
     location: { directory: "/tmp/project" },
   })
@@ -587,13 +722,13 @@ test("session instructions methods use the public HTTP contract", async () => {
     },
   })
 
-  const result = await client.session.instructions.entry.list({ sessionID: "ses_test" })
-  await client.session.instructions.entry.put({
+  const result = await client.experimental.session.instructions.entry.list({ sessionID: "ses_test" })
+  await client.experimental.session.instructions.entry.put({
     sessionID: "ses_test",
     key: "review-notes",
     value: instructions[0].value,
   })
-  await client.session.instructions.entry.remove({ sessionID: "ses_test", key: "review-notes" })
+  await client.experimental.session.instructions.entry.remove({ sessionID: "ses_test", key: "review-notes" })
 
   expect(result).toEqual(instructions)
   expect(requests).toEqual([
@@ -882,6 +1017,36 @@ test("native pre-aborted event signals do not open a transport", async () => {
   expect(requests).toBe(0)
 })
 
+test("rpc event subscriptions do not queue unrelated events", async () => {
+  const stream = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>()
+  const client = OpenCode.make({
+    baseUrl: "http://localhost:3000",
+    fetch: async () =>
+      new Response(new ReadableStream<Uint8Array>({ start: (controller) => stream.resolve(controller) }), {
+        headers: { "content-type": "text/event-stream" },
+      }),
+  })
+  const send = (controller: ReadableStreamDefaultController<Uint8Array>, event: unknown) =>
+    controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`))
+  const tick = (value: number) => ({ id: `evt_${value}`, created: value, type: "rpc.example.tick", data: { value } })
+  const rpc = client.rpc({ id: "example", methods: {}, events: { tick: { schema: { type: "object" } } } })
+  const events = rpc.events.subscribe("tick")[Symbol.asyncIterator]()
+  const control = client.event.subscribe({ types: ["rpc.example.tick"] })[Symbol.asyncIterator]()
+  const first = events.next()
+  const controlled = control.next()
+  const controller = await stream.promise
+  send(controller, tick(1))
+  expect((await first).value).toEqual(tick(1))
+  expect((await controlled).value).toEqual(tick(1))
+  for (let index = 0; index < 4_097; index++)
+    send(controller, { id: `evt_other_${index}`, created: index, type: "session.updated", data: {} })
+  send(controller, tick(2))
+  expect((await control.next()).value).toEqual(tick(2))
+  expect((await events.next()).value).toEqual(tick(2))
+  await events.return?.()
+  await control.return?.()
+})
+
 test("event.subscribe accepts a fragmented SSE event below the size limit", async () => {
   const event = { id: "evt_large", type: "test.large", data: { output: "x".repeat(12 * 1024 * 1024) } }
   const encoded = new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`)
@@ -937,7 +1102,14 @@ test("session methods use the public HTTP contract", async () => {
         })
       }
       if (url.includes("/prompt")) return Response.json(admission)
-      if (url.includes("/generate")) return Response.json({ data: { text: "A transient answer" } })
+      if (url.includes("/generate"))
+        return Response.json({
+          data: {
+            text: "A transient answer",
+            tokens: { input: 12, output: 3, reasoning: 0, cache: { read: 40, write: 0 } },
+            cost: 0.0001,
+          },
+        })
       if (url.includes("/synthetic")) return Response.json(syntheticAdmission)
       if (url.endsWith("/compact")) return Response.json(compactionAdmission)
       if (url.includes("/context")) return Response.json({ data: [] })
@@ -972,10 +1144,10 @@ test("session methods use the public HTTP contract", async () => {
     resume: false,
   })
   await client.session.compact({ sessionID: "ses_test" })
-  await client.session.wait({ sessionID: "ses_test" })
+  await client.experimental.session.wait({ sessionID: "ses_test" })
   const context = await client.session.context({ sessionID: "ses_test" })
   const log = []
-  for await (const item of client.session.log({ sessionID: "ses_test", after: 0 })) log.push(item)
+  for await (const item of client.experimental.session.log({ sessionID: "ses_test", after: 0 })) log.push(item)
   const interrupted = await client.session.interrupt({ sessionID: "ses_test", resume: true })
   const message = await client.session.message.get({ sessionID: "ses_test", messageID: "msg_model" })
 
@@ -985,6 +1157,7 @@ test("session methods use the public HTTP contract", async () => {
   expect(created.id).toBe("ses_test")
   expect(admitted.id).toBe("msg_test")
   expect(generated.text).toBe("A transient answer")
+  expect(generated.tokens.cache.read).toBe(40)
   expect(interrupted).toEqual({ interrupted: true })
   expect(synthetic).toMatchObject({ type: "synthetic", data: { text: "Completed" }, delivery: "queue" })
   expect(context).toEqual([])
@@ -1051,7 +1224,7 @@ test("session.log decodes SessionNotFoundError", async () => {
   })
 
   try {
-    await client.session.log({ sessionID: "ses_missing" })[Symbol.asyncIterator]().next()
+    await client.experimental.session.log({ sessionID: "ses_missing" })[Symbol.asyncIterator]().next()
     throw new Error("Expected request to fail")
   } catch (error) {
     expect(isSessionNotFoundError(error)).toBe(true)

@@ -1,20 +1,31 @@
 import { TextAttributes, type ScrollBoxRenderable } from "@opentui/core"
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../util/terminal-dimensions"
 import { isShellNotFoundError, type LocationRef, type ShellInfo } from "@opencode/client"
-import { createEffect, createMemo, createSignal, onCleanup, Show, untrack } from "solid-js"
+import { createContext, createEffect, createMemo, createSignal, onCleanup, Show, untrack, useContext } from "solid-js"
 import stripAnsi from "strip-ansi"
+import { TextBoundary } from "@opencode/util/text-boundary"
+import { useNewDesigns } from "../config"
 import { useClient } from "../context/client"
+import { useClipboard } from "../context/clipboard"
 import { Keymap } from "../context/keymap"
 import { useTheme } from "../context/theme"
 import { DialogFooter, DialogHeader, DialogLayout, useDialog } from "../ui/dialog"
+import { useToast } from "../ui/toast"
 
 const PAGE_BYTES = 64 * 1024
 
+export const ShellOutputPollInterval = createContext(1_000)
+
 export function DialogShellOutput(props: { shell: ShellInfo; location: LocationRef }) {
+  const pollInterval = useContext(ShellOutputPollInterval)
   const client = useClient()
   const dialog = useDialog()
   const theme = useTheme().surface("dialog")
   const dimensions = useTerminalDimensions()
+  const clipboard = useClipboard()
+  const toast = useToast()
+  const newDesigns = useNewDesigns()
+  const [copied, setCopied] = createSignal<"command" | "output">()
   const [info, setInfo] = createSignal(props.shell)
   const [output, setOutput] = createSignal<string>()
   const [omitted, setOmitted] = createSignal(false)
@@ -50,14 +61,15 @@ export function DialogShellOutput(props: { shell: ShellInfo; location: LocationR
       }
       const page = await client.api.shell.output({ id, location, cursor, limit: PAGE_BYTES })
       if (disposed) return false
+      const advanced = page.data.cursor > cursor
       cursor = page.data.cursor
       setOutput((previous) => {
         const next = (previous ?? "") + page.data.output
         if (next.length > PAGE_BYTES) setOmitted(true)
-        return next.slice(-PAGE_BYTES)
+        return TextBoundary.tail(next, PAGE_BYTES)
       })
       setError("")
-      return cursor < page.data.size
+      return advanced && cursor < page.data.size
     }
 
     const poll = () => {
@@ -70,7 +82,7 @@ export function DialogShellOutput(props: { shell: ShellInfo; location: LocationR
         .then((more) => {
           // Poll only while the viewer is open, including after exit so the final
           // file flush is observed. Never overlap reads or reload earlier pages.
-          if (!disposed && !missing) timer = setTimeout(poll, more ? 0 : 1_000)
+          if (!disposed && !missing) timer = setTimeout(poll, more ? 0 : pollInterval)
         })
     }
     poll()
@@ -87,9 +99,29 @@ export function DialogShellOutput(props: { shell: ShellInfo; location: LocationR
     return info().exit === undefined ? "Exited" : `Exited · code ${info().exit}`
   }
 
+  const copy = (kind: "command" | "output") => {
+    const value = kind === "command" ? props.shell.command : text()
+    if (!value) return
+    void clipboard
+      .write(value)
+      .then(() => setCopied(kind))
+      .catch(toast.error)
+  }
+
+  const copyAction = (kind: "command" | "output", key: string) =>
+    copied() === kind
+      ? { title: "✓ copied", color: theme.text.feedback.success.base, onTrigger: () => copy(kind) }
+      : { title: `copy ${kind}`, key, onTrigger: () => copy(kind) }
+
   Keymap.createLayer(() => ({
     mode: "modal",
     commands: [
+      ...(newDesigns()
+        ? [
+            { bind: "c", title: "Copy command", group: "Shell", run: () => copy("command") },
+            { bind: "o", title: "Copy output", group: "Shell", run: () => copy("output") },
+          ]
+        : []),
       { bind: "up", title: "Scroll output up", group: "Shell", run: () => scroll?.scrollBy(-1) },
       { bind: "down", title: "Scroll output down", group: "Shell", run: () => scroll?.scrollBy(1) },
       { bind: "pageup", title: "Previous output page", group: "Shell", run: () => scroll?.scrollBy(-height()) },
@@ -113,6 +145,15 @@ export function DialogShellOutput(props: { shell: ShellInfo; location: LocationR
           <text fg={theme.text.muted}>{status()}</text>
         </DialogHeader>
       }
+      footer={{
+        actions: {
+          primary: [
+            { title: "follow", key: "end", onTrigger: () => scroll?.scrollTo(Infinity) },
+            copyAction("command", "c"),
+            copyAction("output", "o"),
+          ],
+        },
+      }}
       legacyFooter={
         <DialogFooter
           actions={{

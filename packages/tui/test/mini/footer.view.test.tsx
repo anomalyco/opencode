@@ -6,9 +6,10 @@ import {
   RGBA,
   TextareaRenderable,
   type CliRenderer,
+  type Clock,
   type RootRenderable,
 } from "@opentui/core"
-import { createTestRenderer } from "@opentui/core/testing"
+import { createTestRenderer, ManualClock } from "@opentui/core/testing"
 import { testRender } from "@opentui/solid"
 import { createSignal } from "solid-js"
 import type { FormInfo } from "@opencode/client/promise"
@@ -44,6 +45,7 @@ import type {
   RunCommand,
   RunInput,
   RunPrompt,
+  RunPromptPart,
   RunProvider,
   RunTuiConfig,
   StreamCommit,
@@ -170,10 +172,12 @@ async function renderFooter(
     onFormReply?: (input: unknown) => void
     miniSettings?: MiniSettings
     mono?: boolean
+    clock?: Clock
     onStatus?: (status: string) => void
     onMiniSettingChange?: (change: MiniSettingChange) => void
     queuedPrompts?: FooterQueuedPrompt[]
     onQueuedPromptAction?: (action: QueuedPromptAction, inboxID: string) => Promise<void>
+    findFiles?: (query: string) => Promise<string[]>
   } = {},
 ) {
   const [view, setView] = createSignal<FooterView>(input.view ?? { type: "prompt" })
@@ -189,7 +193,7 @@ async function renderFooter(
       <Keymap.Provider config={config}>
         <RunFooterView
           directory={() => "/tmp"}
-          findFiles={async () => []}
+          findFiles={input.findFiles ?? (async () => [])}
           agents={() => input.agents ?? []}
           references={() => []}
           commands={() => input.commands ?? []}
@@ -237,7 +241,13 @@ async function renderFooter(
         <Harness />
       </box>
     ),
-    { width: input.width ?? 100, height: input.height ?? 8, kittyKeyboard: true, exitOnCtrlC: false },
+    {
+      width: input.width ?? 100,
+      height: input.height ?? 8,
+      kittyKeyboard: true,
+      exitOnCtrlC: false,
+      clock: input.clock,
+    },
   )
 
   return {
@@ -868,8 +878,8 @@ test("run entry content eagerly renders final monochrome markdown", async () => 
   try {
     await app.renderOnce()
     const frame = app.captureCharFrame()
-    expect(frame).toContain("# Caf? ->")
-    expect(frame).toContain("Caf? ->")
+    // The heading (its marker concealed) and the fence's code.
+    expect(frame.match(/^Caf\? ->/gm)).toHaveLength(2)
     expect(frame).not.toMatch(/[^\x00-\x7f]/)
   } finally {
     app.renderer.destroy()
@@ -1413,6 +1423,26 @@ test("undo leaves the queue and input alone when cancellation fails", async () =
   }
 })
 
+test("mini applies the current line range to a file suggestion while a lookup is pending", async () => {
+  let pending = false
+  const app = await renderFooter({
+    // Once `pending` is set, lookups never resolve.
+    findFiles: () => (pending ? new Promise<string[]>(() => {}) : Promise.resolve(["notes.txt"])),
+  })
+  try {
+    await app.renderOnce()
+    await app.mockInput.typeText("explain @notes.txt#1")
+    await app.waitForFrame((frame) => frame.includes("@notes.txt#1"))
+    pending = true
+    app.mockInput.pressKey("2")
+    app.mockInput.pressTab()
+    await app.renderOnce()
+    expect(app.renderer.currentFocusedEditor?.plainText).toBe("explain @notes.txt#12 ")
+  } finally {
+    app.cleanup()
+  }
+})
+
 test("undo retains mentioned files when the prompt is sent again", async () => {
   const submitted: RunPrompt[] = []
   const app = await renderFooter({
@@ -1467,6 +1497,47 @@ test("undo retains mentioned files when the prompt is sent again", async () => {
       { text: "\t👨‍👩‍👧நி\f\n\ninspect @src/main.ts please!", parts: [{ type: "file", url: "file:///src/main.ts" }] },
     ])
     expect(submitted[0].messageID).toBeUndefined()
+  } finally {
+    app.cleanup()
+  }
+})
+
+test("an undone chip deletion keeps the chip's file", async () => {
+  const submitted: RunPrompt[] = []
+  const file: RunPromptPart = {
+    type: "file",
+    url: "file:///src/main.ts",
+    filename: "main.ts",
+    source: { type: "file", path: "src/main.ts", text: { start: 8, end: 20, value: "@src/main.ts" } },
+  }
+  const app = await renderFooter({
+    queuedPrompts: [
+      { messageID: "m-1", delivery: "queue", prompt: { text: "inspect @src/main.ts please", parts: [file] } },
+    ],
+    onQueuedPromptAction: async () => {
+      app.setQueuedPrompts([])
+    },
+    onSubmit: (prompt) => {
+      submitted.push(prompt)
+      return true
+    },
+  })
+  try {
+    await app.renderOnce()
+    app.mockInput.pressKey("x", { ctrl: true })
+    app.mockInput.pressKey("q")
+    await app.renderOnce()
+    app.mockInput.pressKey("u", { ctrl: true })
+    await Bun.sleep(0)
+    const text = () => (app.renderer.currentFocusedEditor as TextareaRenderable | null)?.plainText
+    await app.waitFor(() => text() === "inspect @src/main.ts please")
+    app.mockInput.pressKey("u", { ctrl: true })
+    await app.waitFor(() => text() === "")
+    app.mockInput.pressKey("z", { super: true })
+    await app.waitFor(() => text() === "inspect @src/main.ts please")
+    app.mockInput.pressEnter()
+    await Bun.sleep(0)
+    expect(submitted).toMatchObject([{ text: "inspect @src/main.ts please", parts: [file] }])
   } finally {
     app.cleanup()
   }
@@ -1760,7 +1831,7 @@ test("direct footer counts queued and steering work while running", async () => 
     const frame = app.captureCharFrame()
     const transparent = RGBA.fromValues(0, 0, 0, 0).toInts()
     const statusline = footerStatusline(app.renderer.root)
-    expect(frame).toContain("esc stop · ctrl+x q 2 pending · ↓ 1 subagent · ctrl+b background · Build")
+    expect(frame).toContain("ctrl+x q 2 pending · ↓ 1 subagent · Build")
     expect(frame).toMatch(/opencode · ctrl\+p menu *$/m)
     expect(frame).not.toContain("1 agent")
     expect(statusline.backgroundColor.toInts()).toEqual(transparent)
@@ -1990,7 +2061,6 @@ test.each(["ctrl+g", "none"])("context actions use only configured bindings (%s)
         "session.interrupt": "ctrl+i",
         "session.queued_prompts": queued,
         "session.child.first": "ctrl+j",
-        "session.background": "none",
         "command.palette.show": "ctrl+y",
       },
     }),
@@ -2034,7 +2104,7 @@ test("identity and context precede the provider and a non-fitting provider block
   }
 })
 
-test("direct footer keeps compact work, model detail, and context ahead of cost and rich labels", async () => {
+test("direct footer keeps work, model detail, context, and cost in priority order", async () => {
   const app = await renderFooter({
     currentAgent: "Plan",
     subagents: {
@@ -2055,7 +2125,7 @@ test("direct footer keeps compact work, model detail, and context ahead of cost 
     await app.renderOnce()
     const statusline = footerStatusline(app.renderer.root)
     expect(app.captureCharFrame().split("\n")[statusline.y].trimEnd()).toBe(
-      "\u25aa esc stop · ↓ 1 sub · ctrl+b bg · Plan · a-model-name-long-enough… · 16% ctx",
+      "\u25aa esc stop · ↓ 1 sub · Plan · a-model-name-long-enough… · 159.6K (16%) · $4.23",
     )
   } finally {
     app.cleanup()
@@ -2125,12 +2195,31 @@ test.each(["Build", "Plan"])("working marker matches the %s label and prompt rai
   }
 })
 
-test("spinner repaints keep the prompt instance, cursor state, and footer height stable", async () => {
+test("configured agent color paints the label, prompt rail, and working marker", async () => {
   const app = await renderFooter({
-    tuiConfig: createTuiResolvedConfig({ animations: true }),
+    agents: [{ id: "build", name: "Build", mode: "primary", hidden: false, color: "#ff79c6" }],
     state: { phase: "running" },
   })
   try {
+    await app.renderOnce()
+    const spans = app.captureSpans().lines.flatMap((line) => line.spans)
+    for (const text of ["Build", "\u2503", "\u25aa"]) {
+      expect(spans.find((span) => span.text.includes(text))?.fg.toInts()).toEqual([255, 121, 198, 255])
+    }
+  } finally {
+    app.cleanup()
+  }
+})
+
+test("spinner repaints keep the prompt instance, cursor state, and footer height stable", async () => {
+  const clock = new ManualClock()
+  const app = await renderFooter({
+    tuiConfig: createTuiResolvedConfig({ animations: true }),
+    state: { phase: "running" },
+    clock,
+  })
+  try {
+    app.renderer.pause()
     await app.renderOnce()
     await app.mockInput.typeText("draft")
     await app.renderOnce()
@@ -2139,7 +2228,7 @@ test("spinner repaints keep the prompt instance, cursor state, and footer height
     const height = app.renderer.footerHeight
     const frames = new Set<string>()
     for (let index = 0; index < 8; index++) {
-      await Bun.sleep(40)
+      clock.advance(40)
       await app.renderOnce()
       expect(app.renderer.currentFocusedEditor).toBe(editor)
       expect(editor?.plainText).toBe("draft")
@@ -2170,7 +2259,7 @@ test("direct footer reserves the working indicator beside complete status text",
   }
 })
 
-test("direct footer always offers backgrounding for a foreground subagent", async () => {
+test("direct footer never offers backgrounding for a subagent", async () => {
   const app = await renderFooter({
     subagents: {
       tabs: [subagent({ sessionID: "s-1", label: "Explore", description: "Inspect auth flow" })],
@@ -2185,7 +2274,8 @@ test("direct footer always offers backgrounding for a foreground subagent", asyn
     await app.renderOnce()
     const frame = app.captureCharFrame()
 
-    expect(frame).toContain("↓ 1 subagent · ctrl+b background · Build · gpt-5 · ctrl+p menu")
+    expect(frame).toContain("↓ 1 subagent · Build · gpt-5 · ctrl+p menu")
+    expect(frame).not.toContain("ctrl+b")
     expect(frame).not.toContain("queued")
   } finally {
     app.cleanup()

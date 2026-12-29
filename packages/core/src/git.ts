@@ -2,7 +2,7 @@ export * as Git from "./git.js"
 
 import os from "os"
 import path from "path"
-import { Cause, Context, Effect, Exit, Layer, Option, Schedule, Schema } from "effect"
+import { Cause, Context, Deferred, Effect, Exit, Layer, Option, PlatformError, Schedule, Schema } from "effect"
 import { ChildProcess } from "effect/process"
 import { AbsolutePath, RelativePath } from "./schema.js"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -113,7 +113,6 @@ export interface Interface {
       remote: string
       directory: AbsolutePath
       branch?: string
-      depth?: number
     }) => Effect.Effect<Repository, OperationError>
     readonly create: (input: {
       worktree: AbsolutePath
@@ -133,14 +132,14 @@ export interface Interface {
     readonly rootCommits: (repository: Repository) => Effect.Effect<readonly string[], CommandError>
   }
   readonly sync: {
-    readonly fetchRemotes: (repository: Repository, input?: { prune?: boolean }) => Effect.Effect<void, OperationError>
+    readonly fetchRemotes: (repository: Repository) => Effect.Effect<void, OperationError>
     readonly fetchBranch: (
       repository: Repository,
-      input: { remote?: string; branch: string; force?: boolean },
+      input: { remote?: string; branch: string },
     ) => Effect.Effect<void, OperationError>
     readonly checkoutRemoteBranch: (
       repository: Repository,
-      input: { remote?: string; branch: string; reset?: boolean },
+      input: { remote?: string; branch: string },
     ) => Effect.Effect<void, OperationError>
     readonly resetHard: (repository: Repository, revision: string) => Effect.Effect<void, OperationError>
   }
@@ -158,13 +157,6 @@ export interface Interface {
     readonly list: (repository: Repository) => Effect.Effect<readonly Worktree[], WorktreeError>
   }
   readonly index: {
-    /** Refresh only the requested project-relative scope, preserving all other entries. */
-    readonly refresh: (input: {
-      repository: Repository
-      scope: RelativePath
-      ignores?: Repository
-      maximumUntrackedFileBytes?: number
-    }) => Effect.Effect<{ readonly skipped: readonly RelativePath[] }, OperationError>
     readonly ignored: (input: {
       repository: Repository
       paths: readonly RelativePath[]
@@ -172,7 +164,6 @@ export interface Interface {
   }
   readonly tree: {
     readonly capture: (input: CaptureInput) => Effect.Effect<TreeID, OperationError>
-    readonly write: (repository: Repository) => Effect.Effect<TreeID, OperationError>
     readonly files: (input: {
       repository: Repository
       from: TreeID
@@ -184,6 +175,7 @@ export interface Interface {
       to: TreeID
       context?: number
       paths?: readonly RelativePath[]
+      maxTotalPatchBytes?: number
     }) => Effect.Effect<readonly FileDiff.Info[], OperationError>
     readonly restore: (input: {
       repository: Repository
@@ -196,7 +188,10 @@ export interface Interface {
      * reachable or not. Returns without work below the thresholds; safe to run
      * concurrently with captures and with other processes.
      */
-    readonly pack: (repository: Repository) => Effect.Effect<void, OperationError>
+    readonly pack: (
+      repository: Repository,
+      options?: { readonly looseObjectLimit?: number; readonly packCountLimit?: number },
+    ) => Effect.Effect<void, OperationError>
   }
 }
 
@@ -329,27 +324,20 @@ const layer = Layer.effect(
       directory: AbsolutePath,
       args: string[],
     ) {
-      const result = yield* execute(directory, proc, args).pipe(
-        Effect.mapError((cause) => new OperationError({ operation, directory, message: cause.message, cause })),
-      )
+      const result = yield* execute(directory, proc, args).pipe(Effect.mapError(spawnFailure(operation, directory)))
       if (result.exitCode === 0) return
-      return yield* new OperationError({
-        operation,
-        directory,
-        message: result.stderr.trim() || result.text.trim() || `Git ${operation} failed`,
-      })
+      return yield* commandFailure(operation, directory, result)
     })
 
     const clone = Effect.fn("Git.repo.clone")(function* (input: {
       remote: string
       directory: AbsolutePath
       branch?: string
-      depth?: number
     }) {
       yield* operation("clone", AbsolutePath.make(path.dirname(input.directory)), [
         "clone",
         "--depth",
-        String(input.depth ?? 100),
+        "100",
         ...(input.branch ? ["--branch", input.branch] : []),
         "--",
         input.remote,
@@ -364,30 +352,32 @@ const layer = Layer.effect(
       })
     })
 
-    const fetch = Effect.fn("Git.sync.fetchRemotes")(function* (
-      repository: Repository,
-      input: { prune?: boolean } = {},
-    ) {
-      yield* operation("fetch", repository.worktree, ["fetch", "--all", ...(input.prune === false ? [] : ["--prune"])])
+    const fetch = Effect.fn("Git.sync.fetchRemotes")(function* (repository: Repository) {
+      yield* operation("fetch", repository.worktree, ["fetch", "--all", "--prune"])
     })
 
     const fetchBranch = Effect.fn("Git.sync.fetchBranch")(function* (
       repository: Repository,
-      input: { remote?: string; branch: string; force?: boolean },
+      input: { remote?: string; branch: string },
     ) {
       const remoteName = input.remote ?? "origin"
-      const spec = `refs/heads/${input.branch}:refs/remotes/${remoteName}/${input.branch}`
-      yield* operation("fetch", repository.worktree, ["fetch", remoteName, input.force === false ? spec : `+${spec}`])
+      yield* operation("fetch", repository.worktree, [
+        "fetch",
+        remoteName,
+        `+refs/heads/${input.branch}:refs/remotes/${remoteName}/${input.branch}`,
+      ])
     })
 
     const checkout = Effect.fn("Git.sync.checkoutRemoteBranch")(function* (
       repository: Repository,
-      input: { remote?: string; branch: string; reset?: boolean },
+      input: { remote?: string; branch: string },
     ) {
       const remoteName = input.remote ?? "origin"
       yield* operation("checkout", repository.worktree, [
         "checkout",
-        ...(input.reset === false ? [input.branch] : ["-B", input.branch, `${remoteName}/${input.branch}`]),
+        "-B",
+        input.branch,
+        `${remoteName}/${input.branch}`,
       ])
     })
 
@@ -403,40 +393,32 @@ const layer = Layer.effect(
       ...args,
     ]
 
+    const repositoryRun = (
+      operationName: OperationError["operation"],
+      repository: Repository,
+      args: string[],
+      options?: RepositoryOptions,
+    ) =>
+      proc
+        .run(
+          spawnGit(repository.worktree, repositoryArgs(repository, args), {
+            env: options?.index ? { ...options.env, GIT_INDEX_FILE: options.index } : options?.env,
+          }),
+          { stdin: options?.stdin, maxOutputBytes: options?.maxOutputBytes },
+        )
+        .pipe(Effect.mapError(spawnFailure(operationName, repository.worktree)))
+
     const repositoryOperation = Effect.fnUntraced(function* (
       operationName: OperationError["operation"],
       repository: Repository,
       args: string[],
-      options?: { stdin?: string | Uint8Array; env?: Record<string, string>; maxOutputBytes?: number; index?: string },
+      options?: RepositoryOptions,
     ) {
-      const result = yield* proc
-        .run(
-          ChildProcess.make(gitExecutable(), repositoryArgs(repository, args), {
-            cwd: repository.worktree,
-            env: options?.index ? { ...options.env, GIT_INDEX_FILE: options.index } : options?.env,
-            extendEnv: true,
-          }),
-          { stdin: options?.stdin, maxOutputBytes: options?.maxOutputBytes },
-        )
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new OperationError({
-                operation: operationName,
-                directory: repository.worktree,
-                message: cause.message,
-                cause,
-              }),
-          ),
-        )
+      const result = yield* repositoryRun(operationName, repository, args, options)
       const text = result.stdout.toString("utf8")
-      if (result.exitCode === 0)
-        return { text, stderr: result.stderr.toString("utf8"), truncated: result.stdoutTruncated }
-      return yield* new OperationError({
-        operation: operationName,
-        directory: repository.worktree,
-        message: result.stderr.toString("utf8").trim() || text.trim() || `Git ${operationName} failed`,
-      })
+      const stderr = result.stderr.toString("utf8")
+      if (result.exitCode === 0) return { text, stderr, truncated: result.stdoutTruncated }
+      return yield* commandFailure(operationName, repository.worktree, { text, stderr })
     })
 
     /**
@@ -522,16 +504,27 @@ const layer = Layer.effect(
           path.join(input.seed.commonDirectory, "objects") + "\n",
         )
         .pipe(Effect.mapError(operationError("Failed to configure shared Git objects")))
-      yield* fs
-        .copyFile(path.join(input.seed.gitDirectory, "index"), path.join(input.directory, "index"))
-        .pipe(Effect.ignore)
+      const index = path.join(input.directory, "index")
+      yield* seedIndex(
+        new Repository({ worktree: input.worktree, gitDirectory: input.directory, commonDirectory: input.directory }),
+        input.seed,
+        index,
+      ).pipe(
+        Effect.catch(() => fs.remove(index, { force: true })),
+        Effect.ignore,
+      )
     })
 
     /**
      * Both commands only read the index, so they never take `index.lock`. Two parallel processes beat one combined
      * `ls-files -m -o`, whose lstat pass is not threaded like diff-files'.
      */
-    const listChanges = Effect.fnUntraced(function* (repository: Repository, scope: RelativePath, index?: string) {
+    const listChanges = Effect.fnUntraced(function* (
+      repository: Repository,
+      scope: RelativePath,
+      index?: string,
+      excludeFrom?: string,
+    ) {
       const list = (args: string[]) =>
         repositoryOperation("refresh", repository, args, { index }).pipe(
           // Embedded repositories are listed as `dir/`; update-index records them as gitlinks.
@@ -540,7 +533,15 @@ const layer = Layer.effect(
       const [tracked, untracked] = yield* Effect.all(
         [
           list(["diff-files", "--name-only", "-z", "--", literalPathspec(scope)]),
-          list(["ls-files", "--others", "--exclude-standard", "-z", "--", literalPathspec(scope)]),
+          list([
+            "ls-files",
+            "--others",
+            ...(excludeFrom ? [`--exclude-from=${excludeFrom}`] : []),
+            "--exclude-standard",
+            "-z",
+            "--",
+            literalPathspec(scope),
+          ]),
         ],
         { concurrency: 2 },
       )
@@ -604,43 +605,18 @@ const layer = Layer.effect(
       return { skipped }
     })
 
-    const refresh = Effect.fn("Git.index.refresh")(function* (input: {
-      repository: Repository
-      scope: RelativePath
-      ignores?: Repository
-      maximumUntrackedFileBytes?: number
-    }) {
-      return yield* updateIndex({ ...input, changes: yield* listChanges(input.repository, input.scope) })
-    })
-
     const ignored = Effect.fn("Git.index.ignored")(function* (input: {
       repository: Repository
       paths: readonly RelativePath[]
     }) {
       if (!input.paths.length) return new Set<RelativePath>()
-      const result = yield* proc
-        .run(
-          ChildProcess.make(
-            gitExecutable(),
-            repositoryArgs(input.repository, ["check-ignore", "--no-index", "--stdin", "-z"]),
-            {
-              cwd: input.repository.worktree,
-              extendEnv: true,
-            },
-          ),
-          { stdin: input.paths.join("\0") + "\0" },
-        )
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new OperationError({
-                operation: "list_files",
-                directory: input.repository.worktree,
-                message: cause.message,
-                cause,
-              }),
-          ),
-        )
+      const result = yield* repositoryRun(
+        "list_files",
+        input.repository,
+        ["check-ignore", "--no-index", "--stdin", "-z"],
+        { stdin: input.paths.join("\0") + "\0" },
+      )
+      // Exit 1: none of the paths are ignored.
       if (result.exitCode !== 0 && result.exitCode !== 1)
         return yield* new OperationError({
           operation: "list_files",
@@ -650,7 +626,7 @@ const layer = Layer.effect(
       return new Set(nuls(result.stdout.toString("utf8")).map((file) => RelativePath.make(file)))
     })
 
-    const writeTree = Effect.fn("Git.tree.write")(function* (repository: Repository, index?: string) {
+    const writeTree = Effect.fn("Git.tree.write")(function* (repository: Repository, index: string) {
       const tree = (yield* retryConcurrentObjectWrite(
         repositoryOperation("write_tree", repository, ["write-tree"], { index }),
       )).text.trim()
@@ -685,6 +661,29 @@ const layer = Layer.effect(
             mtime,
           )
           .pipe(Effect.ignore)
+    })
+
+    /**
+     * Copy the source index into the store. A split index names a shared index file in
+     * its own Git directory, so those files are linked in just long enough to rewrite the
+     * copy as a complete index.
+     */
+    const seedIndex = Effect.fnUntraced(function* (store: Repository, source: Repository, target: string) {
+      yield* copyIndex(path.join(source.gitDirectory, "index"), target)
+      const shared = (yield* fs.readDirectory(source.gitDirectory)).filter((entry) => entry.startsWith("sharedindex."))
+      if (shared.length === 0) return
+      yield* Effect.forEach(shared, (entry) => {
+        const from = path.join(source.gitDirectory, entry)
+        const to = path.join(store.gitDirectory, entry)
+        return fs.link(from, to).pipe(Effect.catch(() => fs.copyFile(from, to)))
+      }).pipe(
+        Effect.andThen(repositoryOperation("refresh", store, ["update-index", "--no-split-index"], { index: target })),
+        Effect.ensuring(
+          Effect.forEach(shared, (entry) =>
+            fs.remove(path.join(store.gitDirectory, entry), { force: true }).pipe(Effect.ignore),
+          ),
+        ),
+      )
     })
 
     /**
@@ -745,6 +744,9 @@ const layer = Layer.effect(
     // A clean capture returns the tree last written from the exact index it scanned.
     const lastCaptures = new Map<string, { readonly fingerprint: string; readonly tree: TreeID }>()
     const preparedStores = new Set<string>()
+    const pendingCaptures = new Map<string, Deferred.Deferred<TreeID, OperationError>>()
+    // Untracked files skipped for size, by path, with the stamp they had when skipped.
+    const oversizedFiles = new Map<string, Map<RelativePath, string>>()
 
     /**
      * Changes are listed against the temporary index they are written to, never the
@@ -752,25 +754,56 @@ const layer = Layer.effect(
      * therefore exactly its own index plus the worktree changes against it.
      */
     const attemptCapture = Effect.fnUntraced(function* (input: CaptureInput) {
+      const sourceExclude = input.ignores ? path.join(input.ignores.commonDirectory, "info", "exclude") : undefined
+      const excludeFrom = sourceExclude && (yield* fs.existsSafe(sourceExclude)) ? sourceExclude : undefined
       const result = yield* withTemporaryIndex(input.repository, (index) =>
         Effect.gen(function* () {
           const scanned = yield* indexFingerprint(index)
-          const changes = yield* Effect.forEach(input.scopes, (scope) => listChanges(input.repository, scope, index), {
-            concurrency: "unbounded",
-          })
+          const changes = yield* Effect.forEach(
+            input.scopes,
+            (scope) => listChanges(input.repository, scope, index, excludeFrom),
+            { concurrency: "unbounded" },
+          )
           const last = lastCaptures.get(input.repository.gitDirectory)
           const untracked = changes.flatMap((change) => change.untracked)
+          const oversized = oversizedFiles.get(input.repository.gitDirectory)
+          const stillOversized = new Set(
+            oversized
+              ? (yield* Effect.forEach(
+                  untracked.filter((file) => oversized.has(file)),
+                  (file) =>
+                    oversizedStamp(input, file).pipe(
+                      Effect.map((current) => (current && current === oversized.get(file) ? file : undefined)),
+                    ),
+                  { concurrency: 8 },
+                )).filter((file): file is RelativePath => file !== undefined)
+              : [],
+          )
           // Paths the source ignores are listed as untracked on every scan; they leave the index unchanged.
           const excluded =
             scanned && last?.fingerprint === scanned && changes.every((change) => !change.tracked.length)
               ? input.ignores
-                ? yield* ignored({ repository: input.ignores, paths: untracked })
+                ? yield* ignored({
+                    repository: input.ignores,
+                    paths: untracked.filter((file) => !stillOversized.has(file)),
+                  })
                 : new Set<RelativePath>()
               : undefined
-          if (last && excluded && untracked.every((file) => excluded.has(file))) return last.tree
-          yield* Effect.forEach(changes, (change) => updateIndex({ ...input, changes: change, index, excluded }), {
-            discard: true,
-          })
+          if (last && excluded && untracked.every((file) => excluded.has(file) || stillOversized.has(file)))
+            return last.tree
+          const skipped = (yield* Effect.forEach(changes, (change) =>
+            updateIndex({ ...input, changes: change, index, excluded }),
+          )).flatMap((update) => update.skipped)
+          oversizedFiles.set(
+            input.repository.gitDirectory,
+            new Map(
+              (yield* Effect.forEach(
+                skipped,
+                (file) => oversizedStamp(input, file).pipe(Effect.map((value) => [file, value] as const)),
+                { concurrency: 8 },
+              )).filter((entry): entry is readonly [RelativePath, string] => entry[1] !== undefined),
+            ),
+          )
           return yield* writeTree(input.repository, index)
         }),
       )
@@ -780,10 +813,53 @@ const layer = Layer.effect(
       return result.value
     })
 
-    const captureTree = Effect.fn("Git.tree.capture")((input: CaptureInput) =>
+    const oversizedStamp = (input: CaptureInput, file: RelativePath) =>
+      fs.stat(path.join(input.repository.worktree, file)).pipe(
+        Effect.map((info) =>
+          input.maximumUntrackedFileBytes && info.type === "File" && Number(info.size) > input.maximumUntrackedFileBytes
+            ? `${info.size}:${Option.getOrUndefined(info.mtime)?.getTime()}`
+            : undefined,
+        ),
+        Effect.orElseSucceed(() => undefined),
+      )
+
+    /**
+     * Callers queued behind a running capture share the next one, which starts after they all asked, so it still
+     * sees every change made before each call.
+     */
+    const captureTree = Effect.fn("Git.tree.capture")(function* (input: CaptureInput) {
+      const key = JSON.stringify([
+        input.repository.gitDirectory,
+        input.repository.worktree,
+        input.scopes,
+        input.ignores?.gitDirectory,
+        input.maximumUntrackedFileBytes,
+      ])
+      const pending = pendingCaptures.get(key)
+      if (pending) {
+        const exit = yield* Effect.exit(Deferred.await(pending))
+        if (Exit.isSuccess(exit) || !Cause.hasInterruptsOnly(exit.cause)) return yield* exit
+      }
+      const deferred = Deferred.makeUnsafe<TreeID, OperationError>()
+      const release = () => {
+        if (pendingCaptures.get(key) === deferred) pendingCaptures.delete(key)
+      }
+      return yield* Effect.uninterruptibleMask((restore) => {
+        pendingCaptures.set(key, deferred)
+        return restore(captureLocked(input, release)).pipe(
+          Effect.onExit((exit) => {
+            release()
+            return Deferred.done(deferred, exit)
+          }),
+        )
+      })
+    })
+
+    const captureLocked = (input: CaptureInput, onStart: () => void) =>
       locked(
         input.repository,
         Effect.gen(function* () {
+          onStart()
           if (!preparedStores.has(input.repository.gitDirectory)) {
             preparedStores.add(input.repository.gitDirectory)
             yield* sweepTemporaryIndexes(input.repository)
@@ -803,8 +879,7 @@ const layer = Layer.effect(
             ),
           )
         }),
-      ),
-    )
+      )
 
     /**
      * Only an index Git itself cannot read is rebuilt, decided by exit status rather
@@ -826,7 +901,7 @@ const layer = Layer.effect(
       const temporary = temporaryIndex(repository)
       // The source's stat cache and cache-tree spare recovery from rehashing every tracked file.
       const copied = source
-        ? yield* copyIndex(path.join(source.gitDirectory, "index"), temporary).pipe(
+        ? yield* seedIndex(repository, source, temporary).pipe(
             Effect.as(true),
             Effect.orElseSucceed(() => false),
           )
@@ -898,11 +973,12 @@ const layer = Layer.effect(
       to: TreeID
       context?: number
       paths?: readonly RelativePath[]
+      maxTotalPatchBytes?: number
     }) {
       if (input.paths?.length === 0) return []
       const groups = input.paths ? pathGroups(input.paths) : [undefined]
       const diffs: FileDiff.Info[] = []
-      let patchBudget = VcsPatch.MAX_TOTAL_PATCH_BYTES
+      let patchBudget = input.maxTotalPatchBytes ?? VcsPatch.MAX_TOTAL_PATCH_BYTES
       for (const paths of groups) {
         const group = yield* diffGroup({ ...input, paths }, patchBudget)
         diffs.push(...group.diffs)
@@ -1007,6 +1083,9 @@ const layer = Layer.effect(
 
     const removePath = (repository: Repository, file: RelativePath) =>
       fs.remove(path.join(repository.worktree, file), { recursive: true, force: true }).pipe(
+        // `force` only ignores ENOENT. ENOTDIR means an ancestor is now a file (a restored file that had become a
+        // directory), so the path is already gone.
+        Effect.catchIf(isNotDirectory, () => Effect.void),
         Effect.mapError(
           (cause) =>
             new OperationError({
@@ -1115,13 +1194,16 @@ const layer = Layer.effect(
      * the combined packs. Nothing is pruned, and objects are never delegated to the
      * source repository through alternates.
      */
-    const packObjects = Effect.fn("Git.objects.pack")(function* (repository: Repository) {
+    const packObjects = Effect.fn("Git.objects.pack")(function* (
+      repository: Repository,
+      options?: { readonly looseObjectLimit?: number; readonly packCountLimit?: number },
+    ) {
       const objects = path.join(repository.gitDirectory, "objects")
       const packDirectory = path.join(objects, "pack")
       const loose = yield* looseObjects(objects)
       const packs = yield* localPacks(packDirectory)
-      const combinePacks = packs.length >= packCountLimit
-      if (loose.length < looseObjectLimit && !combinePacks) return
+      const combinePacks = packs.length >= (options?.packCountLimit ?? packCountLimit)
+      if (loose.length < (options?.looseObjectLimit ?? looseObjectLimit) && !combinePacks) return
       yield* withPackLock(
         repository,
         Effect.gen(function* () {
@@ -1216,12 +1298,13 @@ const layer = Layer.effect(
     // Packs with a .keep marker or a promisor file belong to someone else's policy and are left alone.
     const localPacks = Effect.fnUntraced(function* (directory: string) {
       const entries = new Set(yield* fs.readDirectory(directory).pipe(Effect.orElseSucceed(() => [])))
-      return [...entries]
-        .filter((entry) => entry.startsWith("pack-") && entry.endsWith(".pack"))
-        .map((entry) => entry.slice(0, -".pack".length))
-        .filter(
-          (pack) => entries.has(`${pack}.idx`) && !entries.has(`${pack}.keep`) && !entries.has(`${pack}.promisor`),
-        )
+      return [...entries].flatMap((entry) => {
+        if (!entry.startsWith("pack-") || !entry.endsWith(".pack")) return []
+        const pack = entry.slice(0, -".pack".length)
+        return entries.has(`${pack}.idx`) && !entries.has(`${pack}.keep`) && !entries.has(`${pack}.promisor`)
+          ? [pack]
+          : []
+      })
     })
 
     const packIndex = Effect.fnUntraced(function* (repository: Repository, file: string) {
@@ -1299,7 +1382,7 @@ const layer = Layer.effect(
       cwd = repository.worktree,
     ) {
       const result = yield* proc
-        .run(ChildProcess.make(gitExecutable(), args, { cwd, extendEnv: true, stdin: "ignore" }))
+        .run(spawnGit(cwd, args, { stdin: "ignore" }))
         .pipe(
           Effect.mapError(
             (cause) => new WorktreeError({ operation, directory: worktreeDirectory, message: cause.message, cause }),
@@ -1368,14 +1451,8 @@ const layer = Layer.effect(
       history: { head, branch, defaultRemoteBranch: remoteHead, rootCommits: roots },
       sync: { fetchRemotes: fetch, fetchBranch, checkoutRemoteBranch: checkout, resetHard: reset },
       worktree: { create: worktreeCreate, remove: worktreeRemove, list: worktreeList },
-      index: { refresh, ignored },
-      tree: {
-        capture: captureTree,
-        write: (repository) => writeTree(repository),
-        files: treeFiles,
-        diff: treeDiff,
-        restore,
-      },
+      index: { ignored },
+      tree: { capture: captureTree, files: treeFiles, diff: treeDiff, restore },
       objects: { pack: packObjects },
     })
   }),
@@ -1389,19 +1466,50 @@ interface Result {
   readonly stderr: string
 }
 
+interface RepositoryOptions {
+  readonly stdin?: string | Uint8Array
+  readonly env?: Record<string, string>
+  readonly maxOutputBytes?: number
+  readonly index?: string
+}
+
+function spawnFailure(operation: OperationError["operation"], directory: AbsolutePath) {
+  return (cause: { readonly message: string }) =>
+    new OperationError({ operation, directory, message: cause.message, cause })
+}
+
+function commandFailure(
+  operation: OperationError["operation"],
+  directory: AbsolutePath,
+  result: { readonly text: string; readonly stderr: string },
+) {
+  return new OperationError({
+    operation,
+    directory,
+    message: result.stderr.trim() || result.text.trim() || `Git ${operation} failed`,
+  })
+}
+
 function run(cwd: string, proc: AppProcess.Interface, args: string[]) {
   return execute(cwd, proc, args).pipe(Effect.orElseSucceed(() => ({ exitCode: 1, text: "", stderr: "" })))
 }
 
+function spawnGit(
+  cwd: string,
+  args: string[],
+  options?: { readonly env?: Record<string, string>; readonly stdin?: "ignore" },
+) {
+  return ChildProcess.make(gitExecutable(), args, {
+    cwd,
+    ...(options?.env === undefined ? {} : { env: options.env }),
+    extendEnv: true,
+    ...(options?.stdin === undefined ? {} : { stdin: options.stdin }),
+  })
+}
+
 function execute(cwd: string, proc: AppProcess.Interface, args: string[]) {
   return proc
-    .run(
-      ChildProcess.make(gitExecutable(), args, {
-        cwd,
-        extendEnv: true,
-        stdin: "ignore",
-      }),
-    )
+    .run(spawnGit(cwd, args, { stdin: "ignore" }))
     .pipe(
       Effect.map(
         (result) =>
@@ -1412,6 +1520,11 @@ function execute(cwd: string, proc: AppProcess.Interface, args: string[]) {
           }) satisfies Result,
       ),
     )
+}
+
+function isNotDirectory(error: PlatformError.PlatformError) {
+  const cause = error.reason.cause
+  return cause !== null && typeof cause === "object" && "code" in cause && cause.code === "ENOTDIR"
 }
 
 /** Split NUL-terminated git output into its records. */

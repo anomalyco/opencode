@@ -13,7 +13,7 @@ it.live("Effect plugins can remove sessions and their children", () =>
   Effect.gen(function* () {
     const plugins = yield* Plugin.Service
     const sessions = yield* Session.Service
-    const context = yield* PluginHost.make(plugins)
+    const context = yield* PluginHost.make(plugins, "test")
     const parent = yield* context.session.create({ title: "Temporary worker" })
     const child = yield* sessions.create({ parentID: parent.id })
     const unrelated = yield* context.session.create({ title: "Unrelated session" })
@@ -40,7 +40,7 @@ it.live("Promise plugins can remove sessions and their children", () =>
   Effect.gen(function* () {
     const plugins = yield* Plugin.Service
     const sessions = yield* Session.Service
-    const context = yield* PluginHost.make(plugins)
+    const context = yield* PluginHost.make(plugins, "test")
     const parent = yield* context.session.create({ title: "Temporary worker" })
     const child = yield* sessions.create({ parentID: parent.id })
     const unrelated = yield* context.session.create({ title: "Unrelated session" })
@@ -49,10 +49,17 @@ it.live("Promise plugins can remove sessions and their children", () =>
       id: "test.session-remove",
       async setup(ctx) {
         expect(await ctx.session.remove({ sessionID: parent.id })).toBeUndefined()
-        await expect(ctx.session.get({ sessionID: parent.id })).rejects.toThrow()
+        const missing = {
+          _tag: "SessionNotFoundError",
+          sessionID: parent.id,
+          message: `Session not found: ${parent.id}`,
+        }
+        await expect(ctx.session.get({ sessionID: parent.id })).rejects.toMatchObject(missing)
+        await expect(ctx.session.update({ sessionID: parent.id, title: "Gone" })).rejects.toMatchObject(missing)
+        await expect(ctx.session.context({ sessionID: parent.id })).rejects.toMatchObject(missing)
         await expect(ctx.session.get({ sessionID: child.id })).rejects.toThrow()
         expect(await ctx.session.get({ sessionID: unrelated.id })).toMatchObject({ id: unrelated.id })
-        await expect(ctx.session.remove({ sessionID: parent.id })).rejects.toThrow()
+        await expect(ctx.session.remove({ sessionID: parent.id })).rejects.toMatchObject(missing)
       },
     }).effect(context)
 

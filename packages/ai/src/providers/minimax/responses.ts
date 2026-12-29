@@ -1,16 +1,4 @@
-import type { ProviderPackage } from "../../provider-package.js"
-import { MiniMax } from "../minimax.js"
-
-export type Settings = MiniMax.Settings<MiniMax.ResponsesOptionsInput>
-
-export const model: ProviderPackage.Definition<Settings, MiniMax.ResponsesOptionsInput>["model"] = (
-  modelID,
-  { apiKey, baseURL, body, headers, ...providerOptions },
-) =>
-  MiniMax.configure({
-    apiKey,
-    baseURL,
-    headers,
-    http: body === undefined ? undefined : { body },
-    providerOptions,
-  }).responses(modelID)
+import { Provider } from "../../provider.js"
+import { minimax } from "../minimax.js"
+export type Settings = Provider.SettingsOf<typeof minimax, "responses">
+export const model = Provider.entrypoint(minimax, { api: "responses" })

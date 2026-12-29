@@ -1,5 +1,5 @@
 import type { SessionInboxEnqueued, SessionMessageAssistant, SessionMessageInfo } from "@opencode/client"
-import { createEffect, on, onCleanup, type Accessor } from "solid-js"
+import { batch, createEffect, on, onCleanup, type Accessor } from "solid-js"
 import { createStore, produce, reconcile } from "solid-js/store"
 import { useConfig } from "../../config"
 import { useData } from "../../context/data"
@@ -24,6 +24,15 @@ import {
 import { groupID } from "./anchors"
 export type { CacheUsage, PartRef, SessionRow } from "./grouping/session"
 
+/** The synthetic marker separating a /btw side thread's copied context from its own messages. */
+export function isSideThreadNotice(message: SessionMessageInfo) {
+  return message.type === "synthetic" && message.metadata?.notice === "side-thread"
+}
+
+export function sideThreadNoticeIndex(messages: readonly SessionMessageInfo[]) {
+  return messages.findIndex(isSideThreadNotice)
+}
+
 /**
  * A page boundary can cut a group in half, which would show a partial summary and
  * give the group a provisional ID (derived from its first part). While the oldest
@@ -44,7 +53,12 @@ export async function completeGroupBoundary(input: {
   }
 }
 
-export function createSessionRows(sessionID: Accessor<string>, onSynced?: (sessionID: string) => void) {
+export function createSessionRows(
+  sessionID: Accessor<string>,
+  onSynced?: (sessionID: string) => void,
+  beforePublish?: () => void,
+  onRebuilt?: (delta: number) => void,
+) {
   const data = useData()
   const client = useClient()
   const config = useConfig()
@@ -54,7 +68,10 @@ export function createSessionRows(sessionID: Accessor<string>, onSynced?: (sessi
   const verbosity = () => config.data.session?.verbosity ?? defaultVerbosity
 
   function reduce() {
-    const messages = data.session.message.list(sessionID())
+    const all = data.session.message.list(sessionID())
+    const notice = sideThreadNoticeIndex(all)
+    // A /btw side thread copies its parent's history for the model; only its own messages belong on screen.
+    const messages = notice === -1 ? all : all.slice(notice + 1)
     const inputs = new Set(data.session.input.list(sessionID()))
     const pending = data.session.pending.list(sessionID())
     const queued = new Set(
@@ -62,8 +79,11 @@ export function createSessionRows(sessionID: Accessor<string>, onSynced?: (sessi
     )
     const visible = queued.size === 0 ? messages : messages.filter((message) => !queued.has(message.id))
     const boundary = revertBoundary()
+    // IDs don't follow the transcript: a queued or steered prompt keeps the ID it was admitted with and moves to the end
+    // on delivery, so hide from the boundary's place. Only a boundary that isn't loaded falls back to IDs.
+    const cut = boundary ? visible.findIndex((message) => message.id === boundary) : -1
     const rows = reduceSessionRows(
-      boundary ? visible.filter((message) => message.id < boundary) : visible,
+      !boundary ? visible : cut === -1 ? visible.filter((message) => message.id < boundary) : visible.slice(0, cut),
       inputs,
       turnTokens(),
       verbosity(),
@@ -84,19 +104,23 @@ export function createSessionRows(sessionID: Accessor<string>, onSynced?: (sessi
   // row into another store object whenever older history is prepended, remounting the whole transcript.
   // Rows inserted live carry no key, so key the current rows too before matching.
   function rebuild() {
-    setRows(
-      produce((draft) => {
-        draft.forEach((row) => {
-          row.key = rowKey(row)
-        })
-      }),
-    )
-    setRows(
-      reconcile(
-        reduce().map((row) => ({ ...row, key: rowKey(row) })),
-        { key: "key" },
-      ),
-    )
+    const before = rows.length
+    batch(() => {
+      setRows(
+        produce((draft) => {
+          draft.forEach((row) => {
+            row.key = rowKey(row)
+          })
+        }),
+      )
+      setRows(
+        reconcile(
+          reduce().map((row) => ({ ...row, key: rowKey(row) })),
+          { key: "key" },
+        ),
+      )
+      onRebuilt?.(rows.length - before)
+    })
   }
 
   function pendingPermissions() {
@@ -130,8 +154,8 @@ export function createSessionRows(sessionID: Accessor<string>, onSynced?: (sessi
           await completeGroupBoundary({
             rows,
             messages: () => data.session.message.list(id).length,
-            more: () => data.session.message.more(id),
-            loadMore: () => data.session.message.loadMore(id),
+            more: () => sideThreadNoticeIndex(data.session.message.list(id)) === -1 && data.session.message.more(id),
+            loadMore: () => data.session.message.loadMore(id, { beforePublish }),
             active: () => sessionID() === id,
           }).catch(() => undefined)
           if (sessionID() === id) onSynced?.(id)
@@ -254,7 +278,9 @@ export function createSessionRows(sessionID: Accessor<string>, onSynced?: (sessi
     if (
       event.data.sessionID === sessionID() &&
       (event.data.item.type === "user" ||
-        (event.data.item.type === "synthetic" && event.data.item.payload.description?.trim()))
+        (event.data.item.type === "synthetic" &&
+          event.data.item.payload.metadata?.notice !== "side-thread" &&
+          event.data.item.payload.description?.trim()))
     )
       appendMessage(event.data.inboxID)
   }
@@ -370,6 +396,8 @@ export function reduceSessionRows(
     })
     usage.previousTurnCache = { read: last.tokens.cache.read, model: last.model }
   }
+  // An execution failure that repeats the error of the turn's last step or compaction is already on screen.
+  let shownError: SessionMessageAssistant["error"]
   const entries = [
     ...messages.filter((message) => !pending.has(message.id)),
     ...pendingCompactions,
@@ -377,10 +405,15 @@ export function reduceSessionRows(
   ].reduce<ProjectionEntry[]>((rows, message) => {
     if (message.type !== "assistant") {
       if (message.type === "idle") {
+        if (message.error && (message.error.type !== shownError?.type || message.error.message !== shownError.message))
+          rows.push({ entry: { type: "message", messageID: message.id }, path: [], closesPrevious: true })
+        shownError = undefined
         flushTurn(rows)
         return rows
       }
       if (message.type === "synthetic" && !message.description?.trim()) return rows
+      if (message.type === "compaction" && message.status !== "running")
+        shownError = message.status === "failed" ? message.error : undefined
       if (message.type === "compaction" && message.status === "completed" && usage) usage.previousTurnCache = undefined
       rows.push({
         entry: { type: "message", messageID: message.id },
@@ -390,6 +423,7 @@ export function reduceSessionRows(
       return rows
     }
     usage?.steps.push(message)
+    shownError = message.error
     const ordinals = { text: 0, reasoning: 0 }
     message.content.forEach((part) => {
       const partID = part.type === "tool" ? part.id : `${part.type}:${ordinals[part.type]++}`

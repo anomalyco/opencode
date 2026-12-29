@@ -7,6 +7,7 @@ import { Integration } from "@opencode/core/integration"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
+import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
 import { ModelsDev } from "@opencode/core/models-dev"
@@ -29,7 +30,7 @@ const locationLayer = Layer.succeed(
 const layer = AppNodeBuilder.build(LayerNode.group([Provider.node, Model.node, Integration.node, Bus.node]), [
   Location.node.replace(locationLayer),
 ])
-const it = testEffect(layer)
+const it = testEffect(Layer.merge(layer, Flag.testLayer()))
 const real = testEffect(PluginTestLayer)
 const isolated = testEffect(Layer.empty)
 const models = (file: string) =>
@@ -53,7 +54,7 @@ function activate(providers: Provider.Interface) {
 // two Locations that share a single models.dev snapshot instance.
 const owner = Effect.gen(function* () {
   const context = yield* Layer.build(PluginTestLayer)
-  const host = yield* PluginHost.make(Context.get(context, Plugin.Service)).pipe(Effect.provideContext(context))
+  const host = yield* PluginHost.make(Context.get(context, Plugin.Service), "test").pipe(Effect.provideContext(context))
   return {
     context,
     host,
@@ -124,6 +125,27 @@ const richSnapshot = (name = "Acme") => {
 }
 
 describe("ModelsDevPlugin", () => {
+  isolated.effect("uses the recommended API and its variants", () =>
+    Effect.gen(function* () {
+      const providerID = Provider.ID.make("acme")
+      const modelID = Model.ID.make("acme-1")
+      const source = yield* ModelsDev.Service
+      const location = yield* owner
+      yield* ModelsDevPlugin.effect(location.host).pipe(
+        Effect.provideService(ModelsDev.Service, source),
+        Effect.provideContext(location.context),
+      )
+      yield* activate(location.providers)
+      const model = required(yield* location.models.get(providerID, modelID))
+      expect(model.package).toBe("@opencode/ai/providers/google/interactions")
+      expect(model.settings?.baseURL).toBe("https://api.acme.test/v1beta")
+      expect(model.variants.find((variant) => variant.id === "low")?.settings).toEqual({
+        thinkingLevel: "low",
+        thinkingSummaries: "auto",
+      })
+    }).pipe(Effect.provide(models(path.join(import.meta.dir, "fixtures", "models-dev.json")))),
+  )
+
   isolated.effect("shares definitions between Locations while provider and model edits own their copies", () =>
     Effect.gen(function* () {
       const { providerID, modelID, snapshot } = richSnapshot()
@@ -358,7 +380,7 @@ describe("ModelsDevPlugin", () => {
           ] satisfies readonly ModelsDev.Snapshot[]),
         refresh: () => Effect.void,
       })
-      const pluginHost = yield* PluginHost.make(plugins)
+      const pluginHost = yield* PluginHost.make(plugins, "test")
       yield* ModelsDevPlugin.effect(pluginHost).pipe(Effect.provideService(ModelsDev.Service, modelsDev))
       yield* activate(providers)
 

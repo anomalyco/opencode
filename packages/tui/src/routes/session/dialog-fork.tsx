@@ -8,7 +8,7 @@ import { DIALOG_LIST_INSET, DialogHeader, DialogLayout, useDialog } from "../../
 import { useToast } from "../../ui/toast"
 import { errorMessage } from "../../util/error"
 import { Locale } from "../../util/locale"
-import { projectedPromptInput } from "../../prompt/codec"
+import { usePromptRestore } from "../../prompt/restore"
 
 export function DialogFork(props: { sessionID: string; messageID?: string; onMove?: (messageID?: string) => void }) {
   const data = useData()
@@ -16,10 +16,20 @@ export function DialogFork(props: { sessionID: string; messageID?: string; onMov
   const client = useClient()
   const route = useRoute()
   const toast = useToast()
+  const restorePrompt = usePromptRestore()
   const [pending, setPending] = createSignal(!!props.messageID)
 
   const fork = async (messageID?: string) => {
     setPending(true)
+    const message = messageID ? data.session.message.get(props.sessionID, messageID) : undefined
+    const prompt =
+      message?.type === "user"
+        ? await restorePrompt(message, { allowMissing: false }).catch((error) => {
+            toast.show({ message: errorMessage(error), variant: "error", duration: 5000 })
+            return null
+          })
+        : undefined
+    if (prompt === null) return dialog.clear()
     const result = await client.api.session
       .fork({
         sessionID: props.sessionID,
@@ -30,18 +40,10 @@ export function DialogFork(props: { sessionID: string; messageID?: string; onMov
         return undefined
       })
     if (!result) return dialog.clear()
-    const message = messageID ? data.session.message.get(props.sessionID, messageID) : undefined
-    const prompt = message?.type === "user" ? projectedPromptInput(message) : undefined
     route.navigate({
       sessionID: result.id,
       type: "session",
-      prompt: prompt
-        ? {
-            ...prompt,
-            agents: prompt.agents ?? [],
-            pasted: [],
-          }
-        : undefined,
+      prompt: prompt && { ...prompt, agents: prompt.agents ?? [] },
     })
     dialog.clear()
     toast.show({ message: "Forked session", variant: "success", duration: 4000 })
@@ -52,14 +54,21 @@ export function DialogFork(props: { sessionID: string; messageID?: string; onMov
     if (props.messageID) void fork(props.messageID)
   })
 
+  // Messages from a staged revert on are hidden in the session, so they are not fork points either.
+  const visibleMessages = () => {
+    const messages = data.session.message.list(props.sessionID)
+    const revertID = data.session.get(props.sessionID)?.revert?.messageID
+    const index = revertID ? messages.findIndex((message) => message.id === revertID) : -1
+    return index === -1 ? messages : messages.slice(0, index)
+  }
+
   const options = createMemo((): DialogSelectOption<string | undefined>[] => [
     {
       title: "Full session",
       value: undefined,
       onSelect: () => fork(),
     },
-    ...data.session.message
-      .list(props.sessionID)
+    ...visibleMessages()
       .filter((message) => message.type === "user")
       .toReversed()
       .map((message) => ({

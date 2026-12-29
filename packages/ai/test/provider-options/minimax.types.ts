@@ -1,26 +1,45 @@
-import { LLM } from "../../src/effect.js"
-import { MiniMax } from "../../src/providers.js"
+import { ai } from "../../src/effect.js"
+import { MiniMax } from "../../src/providers/minimax.js"
 
-const minimax = MiniMax.configure()
+const minimax = MiniMax.minimax()
 
-LLM.request({ model: minimax.model("MiniMax-M3"), providerOptions: { thinking: { type: "adaptive" } } })
-LLM.request({ model: minimax.chat("MiniMax-M3"), providerOptions: { thinking: { type: "disabled" } } })
-LLM.request({ model: minimax.chat("MiniMax-M3"), providerOptions: { reasoningSplit: false } })
-LLM.request({ model: minimax.responses("MiniMax-M3"), providerOptions: { reasoningEffort: "minimal" } })
-LLM.request({ model: minimax.responses("MiniMax-M3"), providerOptions: { reasoningEffort: "future-effort" } })
+ai.request({ model: minimax.model("MiniMax-M3"), prompt: "Hello", native: { thinking: { type: "adaptive" } } })
+ai.request({
+  model: minimax.model("MiniMax-M3", { api: "chat-completions" }),
+  prompt: "Hello",
+  native: { thinking: { type: "disabled" } },
+})
+ai.request({
+  model: minimax.model("MiniMax-M3", { api: "chat-completions" }),
+  prompt: "Hello",
+  native: { reasoningSplit: false },
+})
+ai.request({
+  model: minimax.model("MiniMax-M3", { api: "responses" }),
+  prompt: "Hello",
+  native: { reasoningEffort: "minimal" },
+})
+ai.request({
+  model: minimax.model("MiniMax-M3", { api: "responses" }),
+  prompt: "Hello",
+  native: { reasoningEffort: "future-effort" },
+})
 
-LLM.request({
+ai.request({
   model: minimax.model("MiniMax-M3"),
+  prompt: "Hello",
   // @ts-expect-error MiniMax Messages has no documented effort setting.
-  providerOptions: { effort: "high" },
+  native: { effort: "high" },
 })
-LLM.request({
-  model: minimax.chat("MiniMax-M3"),
+ai.request({
+  model: minimax.model("MiniMax-M3", { api: "chat-completions" }),
+  prompt: "Hello",
   // @ts-expect-error Chat reasoning_split is a boolean.
-  providerOptions: { reasoningSplit: "true" },
+  native: { reasoningSplit: "true" },
 })
-LLM.request({
-  model: minimax.responses("MiniMax-M3"),
+ai.request({
+  model: minimax.model("MiniMax-M3", { api: "responses" }),
+  prompt: "Hello",
   // @ts-expect-error MiniMax Responses uses reasoning effort rather than Messages thinking.
-  providerOptions: { thinking: { type: "adaptive" } },
+  native: { thinking: { type: "adaptive" } },
 })

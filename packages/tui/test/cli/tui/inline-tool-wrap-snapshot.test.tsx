@@ -2,10 +2,10 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { For } from "solid-js"
 import { testRender, type JSX } from "@opentui/solid"
 import {
+  ExecuteCallSummaryRow,
   InlineToolRow,
   executeCallSummary,
   genericToolSummary,
-  isBackgroundSubagent,
   parseApplyPatchFiles,
   parseDiagnostics,
   parseQuestionAnswers,
@@ -201,6 +201,33 @@ describe("TUI inline tool wrapping", () => {
     ).toBe("session.prompt [text=first line second line]")
   })
 
+  test("renders collapsed execute URL summaries with hostname priority across widths", async () => {
+    const call = {
+      tool: "fetch",
+      status: "completed" as const,
+      input: {
+        method: "GET",
+        url: "https://raw.githubusercontent.com/opencode-ai/opencode/v1.0.0/code/lib/cli/src/generate.ts",
+      },
+    }
+    const row = (expanded = false) => (
+      <box paddingLeft={3} width="100%">
+        <ExecuteCallSummaryRow call={call} expanded={expanded} />
+      </box>
+    )
+
+    expect(await renderFrame(() => row(), { width: 76, height: 2 })).toBe(
+      "   › fetch [method=GET, url=https://raw.githubusercontent.com/…/generate.ts]",
+    )
+    testSetup!.resize(120, 2)
+    await testSetup!.renderOnce()
+    await testSetup!.renderOnce()
+    expect(testSetup!.captureCharFrame().split("\n")[0]!.trimEnd()).toBe(
+      "   › fetch [method=GET, url=https://raw.githubusercontent.com/opencode-ai/opencode/v1.0.0/code/lib/cli/src/generate.ts]",
+    )
+    expect(await renderFrame(() => row(true), { width: 76, height: 2 })).toBe("   › fetch")
+  })
+
   test("summarizes generic tool arguments on one line", () => {
     expect(
       genericToolSummary("demo_search_catalog", {
@@ -229,13 +256,6 @@ describe("TUI inline tool wrapping", () => {
         "a.ts",
       ),
     ).toEqual([{ message: "valid", range: { start: { line: 2, character: 3 } } }])
-  })
-
-  test("labels only detached or async subagents as background", () => {
-    expect(isBackgroundSubagent({ status: "running" }, "running")).toBeFalse()
-    expect(isBackgroundSubagent({ status: "running" }, "completed")).toBeTrue()
-    expect(isBackgroundSubagent({ status: "running" }, "error")).toBeFalse()
-    expect(isBackgroundSubagent({ status: "completed" }, "completed")).toBeFalse()
   })
 
   test("labels only explicit subagent model overrides", () => {

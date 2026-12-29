@@ -6,13 +6,15 @@ import { Clock, Context, Deferred, Duration, Effect, Layer, Scope } from "effect
 import { Fff } from "#fff"
 import fuzzysort from "fuzzysort"
 import { FileSystem } from "@opencode/schema/filesystem"
+import { Environment } from "../environment/index.js"
 import { Location } from "../location.js"
 import { Ripgrep } from "../ripgrep.js"
 import { RelativePath } from "../schema.js"
+import { UnavailableError } from "./error.js"
 import { Protected } from "./protected.js"
 
 export interface Interface {
-  readonly find: (input: FileSystem.FindInput) => Effect.Effect<FileSystem.Entry[]>
+  readonly find: (input: FileSystem.FindInput) => Effect.Effect<FileSystem.Entry[], UnavailableError>
 }
 
 export interface Options {
@@ -28,20 +30,21 @@ function emptyIndex() {
   return { files: new Map<string, Prepared>(), directories: new Map<string, Prepared>() }
 }
 
-function search(index: ReturnType<typeof emptyIndex>, input: FileSystem.FindInput) {
+function search(index: ReturnType<typeof emptyIndex>, input: FileSystem.FindInput, sep: string) {
   const items =
     input.type === "file"
       ? Array.from(index.files.values())
       : input.type === "directory"
         ? Array.from(index.directories.values())
         : [...index.files.values(), ...index.directories.values()]
-  const result = fuzzysort.go(input.query, items, { limit: input.limit ?? 50 })
+  // `all` lists entries for an empty query (e.g. a bare `@`), as the fff backend does.
+  const result = fuzzysort.go(input.query, items, { limit: input.limit ?? 50, all: true })
   // Targets are owned by the current location index. The only global fuzzysort
   // state left is its query cache, which must not retain every query forever.
   fuzzysort.cleanup()
   return result.map((item) => {
     const relative = item.target
-    const type = relative.endsWith(path.sep) ? ("directory" as const) : ("file" as const)
+    const type = relative.endsWith(sep) ? ("directory" as const) : ("file" as const)
     return FileSystem.Entry.make({
       path: RelativePath.make(relative),
       type,
@@ -53,10 +56,12 @@ const ripgrepLayer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const location = yield* Location.Service
+    const environment = yield* Environment.Service
     const ripgrep = yield* Ripgrep.Service
     const scope = yield* Scope.Scope
     const clock = yield* Clock.Clock
-    const home = Protected.isHome(location.directory)
+    const sep = environment.path.sep
+    const home = environment.local && Protected.isHome(location.directory)
     let index = emptyIndex()
     let initialized = false
     let settledAt = Number.NEGATIVE_INFINITY
@@ -66,8 +71,10 @@ const ripgrepLayer = Layer.effect(
       const previous = index
       if (!initialized) index = next
       yield* ripgrep.find({
+        environment,
         cwd: location.directory,
         pattern: "*",
+        hidden: true,
         limit: location.vcs && !home ? Number.MAX_SAFE_INTEGER : 100_000,
         exclude: home ? [...Protected.names()].map((name) => `${name}/**`) : undefined,
         onEntry: (entry) =>
@@ -75,7 +82,7 @@ const ripgrepLayer = Layer.effect(
             next.files.set(entry.path, previous.files.get(entry.path) ?? fuzzysort.prepare(entry.path))
             const parts = entry.path.split("/")
             parts.slice(0, -1).forEach((_, offset) => {
-              const directory = parts.slice(0, offset + 1).join("/") + path.sep
+              const directory = parts.slice(0, offset + 1).join("/") + sep
               if (!next.directories.has(directory))
                 next.directories.set(directory, previous.directories.get(directory) ?? fuzzysort.prepare(directory))
             })
@@ -104,10 +111,12 @@ const ripgrepLayer = Layer.effect(
     })
     return Service.of({
       find: (input) =>
-        Effect.gen(function* () {
-          yield* refresh
-          return search(index, input)
-        }),
+        environment.rg
+          ? Effect.gen(function* () {
+              yield* refresh
+              return search(index, input, sep)
+            })
+          : Effect.fail(new UnavailableError({ message: "Search is not available in this environment" })),
     })
   }),
 )
@@ -207,7 +216,7 @@ export const makeFffLayer = (create: CreatePicker) =>
             return items
               .sort((a, b) => b.score - a.score || a.path.length - b.path.length)
               .map((item) => {
-                const relative = item.path.replaceAll("\\", "/").replace(/\/$/, "")
+                const relative = (path.sep === "\\" ? item.path.replaceAll("\\", "/") : item.path).replace(/\/$/, "")
                 return FileSystem.Entry.make({
                   path: RelativePath.make(relative + (item.type === "directory" ? path.sep : "")),
                   type: item.type,
@@ -224,9 +233,10 @@ const layer = (options?: Options) =>
   Layer.unwrap(
     Effect.gen(function* () {
       const location = yield* Location.Service
-      // Workspace-backed Locations resolve in a remote sandbox; fff would index the local server directory
-      // in-process and serve wrong results. Ripgrep routes through the Location environment spawner.
-      if (location.workspaceID) return ripgrepLayer
+      const environment = yield* Environment.Service
+      // fff indexes a directory on the server's own disk in-process, so only the server's own environment can use it.
+      // Ripgrep routes through the Location environment spawner.
+      if (!environment.local) return ripgrepLayer
       if (options?.fff === false || (options?.fff === undefined && process.platform === "win32") || !Fff.available())
         return ripgrepLayer
       // Non-VCS locations can contain many repositories, so avoid eagerly content-indexing the entire aggregate tree.
@@ -235,7 +245,11 @@ const layer = (options?: Options) =>
   )
 
 export function configured(options?: Options) {
-  return makeLocationNode({ service: Service, layer: layer(options), deps: [Location.node, Ripgrep.node] })
+  return makeLocationNode({
+    service: Service,
+    layer: layer(options),
+    deps: [Location.node, Environment.node, Ripgrep.node],
+  })
 }
 
 export const node = configured()

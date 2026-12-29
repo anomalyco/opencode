@@ -7,7 +7,8 @@ import {
   inputTypeScript,
   jsonSchemaToTypeScript,
   outputTypeScript,
-} from "../src/tool-schema.js"
+} from "../src/codemode/tool-schema.js"
+import type { JsonSchema } from "../src/codemode/tool.js"
 
 // A raw JSON Schema tool in the shape an MCP adapter produces: render-only input schema
 // whose property descriptions and constraints must surface as JSDoc in pretty signatures.
@@ -121,6 +122,46 @@ describe("pretty signature rendering", () => {
     expect(pretty).toContain('  /** @default ["a","b"] @minItems 2 @maxItems 5 */\n  tags?: Array<string>')
   })
 
+  test("nullable fields documented on their non-null anyOf or oneOf member get that JSDoc", () => {
+    const schema: JsonSchema = {
+      type: "object",
+      properties: {
+        timeoutMs: {
+          anyOf: [{ type: "number", description: "Maximum wait time", minimum: 0 }, { type: "null" }],
+          default: 30000,
+        },
+        cursor: { oneOf: [{ type: "null" }, { type: "string", description: "Page cursor" }] },
+        label: { anyOf: [{ type: "string", description: "Inner" }, { type: "null" }], description: "Outer" },
+        either: {
+          anyOf: [
+            { type: "string", description: "Text" },
+            { type: "number", description: "Count" },
+          ],
+        },
+      },
+    }
+    expect(jsonSchemaToTypeScript(schema, true)).toBe(
+      [
+        "{",
+        "  /** Maximum wait time. @default 30000 @minimum 0 */",
+        "  timeoutMs?: number | null,",
+        "  /** Page cursor */",
+        "  cursor?: null | string,",
+        "  /** Outer */",
+        "  label?: string | null,",
+        "  either?: string | number,",
+        "}",
+      ].join("\n"),
+    )
+    const tool = Tool.make({ description: "Wait", input: schema, output: {}, execute: () => Effect.succeed("") })
+    expect(inputProperties(tool).map((property) => property.description)).toEqual([
+      "Maximum wait time",
+      "Page cursor",
+      "Outer",
+      undefined,
+    ])
+  })
+
   test("skips an unserializable default rather than emitting a broken summary", () => {
     const pretty = jsonSchemaToTypeScript(
       { type: "object", properties: { size: { type: "number", default: 1n } } },
@@ -166,6 +207,13 @@ describe("pretty signature rendering", () => {
     expect(jsonSchemaToTypeScript(schema)).toBe(
       "{ recipients?: Array<string>; scores?: { [key: string]: number }; names?: Array<string>; plain?: { [key: string]: string } }",
     )
+  })
+
+  test("keeps properties beside an anyOf or oneOf of required-only members", () => {
+    const properties = { id: { type: "string" }, name: { type: "string" } } satisfies JsonSchema["properties"]
+    const members = [{ required: ["id"] }, { required: ["name"] }]
+    expect(jsonSchemaToTypeScript({ type: "object", properties, anyOf: members })).toBe("{ id?: string; name?: string }")
+    expect(jsonSchemaToTypeScript({ type: "object", properties, oneOf: members })).toBe("{ id?: string; name?: string }")
   })
 
   test("does not apply additional property metadata to named properties", () => {
@@ -725,6 +773,17 @@ describe("union schemas render every alternative", () => {
     ).toBe("number")
   })
 
+  test("renders an empty enum as never", () => {
+    expect(jsonSchemaToTypeScript({ enum: [] })).toBe("never")
+    expect(
+      jsonSchemaToTypeScript({
+        type: "object",
+        properties: { x: { enum: [] }, label: { type: "string" } },
+        required: ["x", "label"],
+      }),
+    ).toBe("{ x: never; label: string }")
+  })
+
   test("keeps string enums with other values alongside numbers", () => {
     expect(
       jsonSchemaToTypeScript({
@@ -803,6 +862,39 @@ describe("union schemas render every alternative", () => {
         pretty,
       ),
     ).toBe("string")
+  })
+
+  test("allOf checks refs shared across branches", () => {
+    const diamond = (leaf: JsonSchema) => ({
+      allOf: [{ $ref: "#/$defs/D0" }],
+      $defs: {
+        ...Object.fromEntries(
+          Array.from({ length: 30 }, (_, index) => [
+            `D${index}`,
+            { allOf: [{ $ref: `#/$defs/D${index + 1}` }, { $ref: `#/$defs/D${index + 1}` }] },
+          ]),
+        ),
+        D30: leaf,
+      },
+    })
+    expect(jsonSchemaToTypeScript(diamond({ properties: { id: { $ref: "#/$defs/Missing" } } }))).toBe("unknown")
+    expect(jsonSchemaToTypeScript(diamond({ properties: { next: { $ref: "#/$defs/D0" } } }))).toBe("unknown")
+    expect(
+      jsonSchemaToTypeScript({
+        allOf: [{ $ref: "#/$defs/A" }, { $ref: "#/$defs/B" }],
+        $defs: {
+          A: { properties: { shared: { $ref: "#/$defs/Shared" } } },
+          B: { properties: { shared: { $ref: "#/$defs/Shared" } } },
+          Shared: { properties: { a: { $ref: "#/$defs/A" } } },
+        },
+      }),
+    ).toBe("unknown")
+    expect(
+      jsonSchemaToTypeScript({
+        allOf: [{ $ref: "#/$defs/Shared" }, { properties: { again: { $ref: "#/$defs/Shared" } } }],
+        $defs: { Shared: { type: "object", properties: { count: { type: "number" } } } },
+      }),
+    ).toBe("{ count?: number } & { again?: { count?: number } }")
   })
 })
 

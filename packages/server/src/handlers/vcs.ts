@@ -2,9 +2,8 @@ import { Vcs } from "@opencode/core/vcs"
 import { Project } from "@opencode/core/project"
 import { Worktree } from "@opencode/core/worktree"
 import { Bus } from "@opencode/core/bus"
-import { Plugin } from "@opencode/core/plugin"
 import { Location } from "@opencode/core/location"
-import { LocationServiceMap } from "@opencode/core/location-services"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { ConflictError, InvalidRequestError, ServiceUnavailableError } from "@opencode/protocol/errors"
 import { VcsInitNotSupportedError } from "@opencode/protocol/groups/vcs"
 import { Effect } from "effect"
@@ -23,7 +22,6 @@ export const VcsHandler = HttpApiBuilder.group(Api, "server.vcs", (handlers) =>
           const location = yield* Location.Service
           const directory = location.project.directory
           const providerID = ctx.query.provider ?? "git"
-          yield* Plugin.awaitActivation
           const vcs = yield* Vcs.Service
           yield* vcs.initialize(providerID).pipe(
             Effect.mapError((error) => {
@@ -44,7 +42,10 @@ export const VcsHandler = HttpApiBuilder.group(Api, "server.vcs", (handlers) =>
               return new ServiceUnavailableError({ service: providerID, message: "VCS initialization failed" })
             }),
           )
-          const resolved = yield* project.resolve(directory)
+          const resolved = yield* project.resolve(directory, {
+            local: location.workspaceID === undefined,
+            workspaceID: location.workspaceID,
+          })
           if (!resolved.vcs)
             return yield* new ServiceUnavailableError({ service: providerID, message: "VCS initialization failed" })
           yield* locations.invalidate(

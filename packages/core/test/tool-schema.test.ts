@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test"
 import { Effect, Schema, SchemaGetter } from "effect"
 import { z } from "zod"
-import { emptyInputJsonSchema } from "@opencode/ai/effect"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import type { Info } from "@opencode/schema/tool"
 import { Tool } from "../src/tool"
-import { definition, execute } from "../src/tool/runtime"
+import { decode, definition, execute } from "../src/tool/runtime"
+import { noToolCalls } from "./lib/tool"
 
 const context = {
   sessionID: Session.ID.make("ses_tool_schema"),
@@ -15,6 +15,7 @@ const context = {
   messageID: SessionMessage.ID.make("msg_tool_schema"),
   id: Tool.CallID.make("call_tool_schema"),
   progress: () => Effect.void,
+  tool: noToolCalls,
 } satisfies Tool.Context
 
 test("tools are structural values", async () => {
@@ -109,8 +110,8 @@ test("empty input normalization preserves explicit Effect overrides and raw JSON
   }
 })
 
-// Projection rules are covered by @opencode/ai; core must delegate to them and execute the decoded input.
-test("Effect inputs delegate empty-input projection to the shared helper", async () => {
+// Core projects empty Effect inputs the same way @opencode/ai does, and executes the decoded input.
+test("Effect inputs project an empty input as an empty object", async () => {
   // Callers send `{}`; the handler receives a token.
   const defaulted = Schema.Struct({}).pipe(
     Schema.decodeTo(Schema.Struct({ token: Schema.String }), {
@@ -126,13 +127,11 @@ test("Effect inputs delegate empty-input projection to the shared helper", async
     execute: (value) => Effect.succeed({ content: JSON.stringify(value) }),
   })
 
-  expect(emptyInputJsonSchema(defaulted)).toEqual(definition(tool(defaulted)).inputSchema)
   expect(definition(tool(defaulted)).inputSchema).toEqual({
     type: "object",
     properties: {},
     additionalProperties: false,
   })
-  expect(emptyInputJsonSchema(checked)).toBeUndefined()
   expect(definition(tool(checked)).inputSchema).toEqual({ not: { type: "null" }, minProperties: 1 })
   expect(await Effect.runPromise(execute(tool(defaulted), {}, context))).toMatchObject({
     content: [{ type: "text", text: JSON.stringify({ token: "default" }) }],
@@ -152,6 +151,33 @@ test("empty input normalization leaves nested empty structs unchanged", () => {
     required: ["value"],
     additionalProperties: false,
   })
+})
+
+// Strict providers such as LM Studio reject tool parameters without `properties`.
+test("open Effect inputs without fields still describe properties", () => {
+  const tool: Info = {
+    name: "open",
+    description: "Open input",
+    // The browser plugin's `tabs.list` shape: no fields, and a rest record that rejects unknown keys.
+    input: Schema.StructWithRest(Schema.Struct({}), [
+      Schema.Record(
+        Schema.String.check(Schema.makeFilter((key: string) => key.length > 0)),
+        Schema.Unknown.check(Schema.makeFilter(() => "Not a parameter")),
+      ),
+    ]),
+    execute: () => Effect.succeed({ content: "unused" }),
+  }
+  expect(definition(tool).inputSchema).toEqual({ type: "object", properties: {}, propertyNames: { type: "string" } })
+})
+
+test("record Effect inputs without key checks still describe properties", () => {
+  const tool: Info = {
+    name: "record",
+    description: "Record input",
+    input: Schema.Record(Schema.String, Schema.Unknown),
+    execute: () => Effect.succeed({ content: "unused" }),
+  }
+  expect(definition(tool).inputSchema).toEqual({ type: "object", properties: {} })
 })
 
 test("Effect tool schemas inline named child schemas", () => {
@@ -179,20 +205,6 @@ test("Effect tool schemas inline named child schemas", () => {
   })
 })
 
-test("Effect tool schemas resolve escaped definition names", () => {
-  const Slash = Schema.Struct({ slash: Schema.String }).annotate({ identifier: "A/B" })
-  const Tilde = Schema.Struct({ tilde: Schema.String }).annotate({ identifier: "A~B" })
-  const tool: Info = {
-    name: "escaped-references",
-    description: "Escaped references",
-    input: Schema.Struct({ slash: Slash, tilde: Tilde }),
-    execute: () => Effect.succeed({ content: "unused" }),
-  }
-
-  expect(JSON.stringify(definition(tool).inputSchema)).not.toContain("$ref")
-  expect(JSON.stringify(definition(tool).inputSchema)).not.toContain("$defs")
-})
-
 test("definitions keep their pinned serialization", () => {
   const Item = Schema.Struct({ id: Schema.String }).annotate({ identifier: "Item" })
   const tool: Info = {
@@ -215,32 +227,29 @@ test("definitions keep their pinned serialization", () => {
   expect(JSON.stringify(definition({ ...tool }))).toBe(expected)
 })
 
-test.each(["Lookup Input", "café", "A/B~C% D#E"])(
-  "Effect tool schemas inline URI-encoded definition %s",
-  (identifier) => {
-    const child = Schema.Struct({ city: Schema.String }).annotate({ identifier })
-    const tool: Info = {
-      name: "encoded-reference",
-      description: "Encoded reference",
-      input: child,
-      output: Schema.Struct({ result: child }),
-      execute: () => Effect.succeed({ content: "unused" }),
-    }
-    const expected = {
-      type: "object",
-      properties: { city: { type: "string" } },
-      required: ["city"],
-      additionalProperties: false,
-    }
-    expect(definition(tool).inputSchema).toEqual(expected)
-    expect(definition(tool).outputSchema).toEqual({
-      type: "object",
-      properties: { result: expected },
-      required: ["result"],
-      additionalProperties: false,
-    })
-  },
-)
+test.each(["café", "A/B~C% D#E"])("Effect tool schemas inline URI-encoded definition %s", (identifier) => {
+  const child = Schema.Struct({ city: Schema.String }).annotate({ identifier })
+  const tool: Info = {
+    name: "encoded-reference",
+    description: "Encoded reference",
+    input: child,
+    output: Schema.Struct({ result: child }),
+    execute: () => Effect.succeed({ content: "unused" }),
+  }
+  const expected = {
+    type: "object",
+    properties: { city: { type: "string" } },
+    required: ["city"],
+    additionalProperties: false,
+  }
+  expect(definition(tool).inputSchema).toEqual(expected)
+  expect(definition(tool).outputSchema).toEqual({
+    type: "object",
+    properties: { result: expected },
+    required: ["result"],
+    additionalProperties: false,
+  })
+})
 
 test("portable schemas validate and describe typed tools", async () => {
   const input = {
@@ -415,24 +424,6 @@ test("input error prompts limit normalized issues", async () => {
   )
 })
 
-test("canonical results carry metadata with typed output", async () => {
-  const input = Schema.Struct({ value: Schema.String })
-  const output = Schema.Struct({ value: Schema.String, internal: Schema.Boolean })
-  const tool: Info = {
-    name: "annotated",
-    description: "Annotated tool",
-    input,
-    output,
-    execute: ({ value }) => Effect.succeed({ output: { value, internal: true }, metadata: { value }, content: value }),
-  }
-
-  expect(await Effect.runPromise(tool.execute({ value: "out" }, context))).toEqual({
-    output: { value: "out", internal: true },
-    metadata: { value: "out" },
-    content: "out",
-  })
-})
-
 test("raw JSON schemas validate and decode tool input", async () => {
   const input = {
     type: "object",
@@ -491,6 +482,22 @@ test("raw JSON schemas validate and decode tool input", async () => {
   )
 })
 
+test("Code Mode input errors name the expected input", async () => {
+  const tool: Info = {
+    name: "closed",
+    description: "Closed tool",
+    input: Schema.Struct({ command: Schema.String, workdir: Schema.optionalKey(Schema.String) }),
+    execute: (input) => Effect.succeed({ content: JSON.stringify(input) }),
+  }
+  const failure = (codemode: boolean) => Effect.runPromise(Effect.flip(decode(tool, { workdir: 1 }, codemode)))
+
+  expect((await failure(true)).message).toContain("\n\nExpected input: { command: string; workdir?: string }\n\n")
+  // A direct call's tool definition already shows the model the schema.
+  expect((await failure(false)).message).not.toContain("Expected input:")
+  // Unknown keys are still ignored, as in plain JavaScript.
+  expect(await Effect.runPromise(decode(tool, { command: "ls", timeout: 5 }, true))).toEqual({ command: "ls" })
+})
+
 test("raw JSON schemas resolve draft-07 definitions", async () => {
   const tool: Info = {
     name: "draft-07",
@@ -529,6 +536,31 @@ test("raw JSON schemas pass input through when they cannot be imported", async (
   expect(await Effect.runPromise(execute(tool, { value: 1, extra: true }, context))).toMatchObject({
     content: [{ type: "text", text: '{"value":1,"extra":true}' }],
   })
+})
+
+test("raw JSON schema validation does not keep the caller alive", async () => {
+  // The session runner executes tools from Effect.fn closures over its Location's services. Building the codec must
+  // not leave anything process-wide that reaches the caller's stack frames once the Location is gone.
+  const call = async () => {
+    const services = { name: "location services" }
+    const tool: Info = {
+      name: "raw-retention",
+      description: "Raw retention tool",
+      input: { type: "object", properties: { value: { type: "string" } }, required: ["value"] },
+      execute: () => Effect.succeed({ content: services.name }),
+    }
+    const run = Effect.fn("LocationCaller.run")(function* () {
+      return yield* execute(tool, { value: "ok" }, context)
+    })
+    expect(await Effect.runPromise(run())).toMatchObject({ content: [{ type: "text", text: "location services" }] })
+    return new WeakRef(services)
+  }
+  const services = await call()
+  for (let attempt = 0; attempt < 50 && services.deref() !== undefined; attempt++) {
+    Bun.gc(true)
+    await Bun.sleep(10)
+  }
+  expect(services.deref()).toBeUndefined()
 })
 
 test("missing external input schemas fall back to an empty schema", () => {

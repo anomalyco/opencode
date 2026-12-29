@@ -2,20 +2,38 @@ import { expect } from "bun:test"
 import { Generate } from "@opencode/core/generate"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Effect, Layer } from "effect"
+import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { ServerFetch } from "../src/fetch"
 
 // The success schema declares `text` as a string, so a number fails response encoding.
 const generate = makeLocationNode({
   service: Generate.Service,
-  layer: Layer.succeed(Generate.Service, Generate.Service.of({ text: () => Effect.succeed(42 as unknown as string) })),
+  layer: Layer.succeed(
+    Generate.Service,
+    Generate.Service.of({
+      text: () => Effect.succeed(42 as unknown as string),
+      image: () => Effect.die("unused"),
+      decisions: () => Effect.die("unused"),
+      transcription: () => Effect.die("unused"),
+      speech: () => Effect.die("unused"),
+      video: {
+        start: () => Effect.die("unused"),
+        status: () => Effect.die("unused"),
+        result: () => Effect.die("unused"),
+        cancel: () => Effect.die("unused"),
+      },
+    }),
+  ),
   deps: [],
 })
 
 it.live("reports response encoding failures as server errors and request decoding failures as bad requests", () =>
   Effect.gen(function* () {
+    const config = yield* tmpdirScoped()
     const handler = yield* ServerFetch.make(
       {
+        config: { directory: config.path, project: false },
         database: { path: ":memory:" },
         fs: { filewatcher: false },
         models: { fetch: false },

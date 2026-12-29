@@ -7,12 +7,10 @@ import { Permission } from "@opencode/core/permission"
 import { Session } from "@opencode/core/session"
 import { Tool } from "@opencode/core/tool"
 import { QuestionTool } from "@opencode/core/tool/plugin/question"
-import { Image } from "@opencode/core/image"
 import { testEffect } from "./lib/effect"
-import { imagePassthrough } from "./lib/image"
 import { permissionLayer } from "./lib/permission"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { toolIdentity, executeTool, registerToolPlugin, toolDefinitions } from "./lib/tool"
+import { toolIdentity, executeTool, registerToolPlugin, toolDefinitions, toolNodeReplacements } from "./lib/tool"
 
 const sessionID = Session.ID.make("ses_question_tool_test")
 const assertions: Permission.AssertInput[] = []
@@ -66,9 +64,8 @@ const questionToolNode = makeLocationNode({
 
 const it = testEffect(
   AppNodeBuilder.build(LayerNode.group([Tool.node, questionToolNode]), [
-    Permission.node.replace(permission),
+    ...toolNodeReplacements(permission),
     Form.node.replace(form),
-    Image.node.replace(imagePassthrough),
   ]),
 )
 
@@ -258,6 +255,25 @@ describe("QuestionTool", () => {
         expect(error).toBeInstanceOf(QuestionTool.CancelledError)
         expect(error).toHaveProperty("message", "The user dismissed this question")
       }
+    }),
+  )
+
+  it.effect("anchors question form metadata to the execute call ID inside Code Mode", () =>
+    Effect.gen(function* () {
+      captured = undefined
+      reject = false
+      deny = false
+      const code = `return await tools.question(${JSON.stringify(questionInput)})`
+      const result = yield* executeTool(yield* Tool.Service, {
+        sessionID,
+        ...toolIdentity,
+        call: { type: "tool-call", id: "call-ex-q", name: "execute", input: { code } },
+      })
+      expect(capturedInput()?.metadata).toEqual({
+        kind: "question",
+        tool: { messageID: toolIdentity.messageID, id: "call-ex-q" },
+      })
+      expect(result).toMatchObject({ output: { output: '{"answers":[["Build"]]}' } })
     }),
   )
 })

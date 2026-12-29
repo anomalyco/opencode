@@ -1,14 +1,16 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
-import { LLM, Media, Message } from "../../src/effect.js"
-import { OpenAI, Azure, XAI } from "../../src/providers.js"
+import { ai, Media, Message } from "../../src/effect.js"
+import { OpenAI } from "../../src/providers/openai.js"
+import { Azure } from "../../src/providers/azure.js"
+import { XAI } from "../../src/providers/xai.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 
 for (const model of [
-  OpenAI.configure({ apiKey: "test" }).responses("fixture"),
-  Azure.configure({ apiKey: "test", resourceName: "test" }).responses("fixture"),
-  XAI.configure({ apiKey: "test" }).responses("fixture"),
+  OpenAI.openai({ apiKey: "test" }).model("fixture"),
+  Azure.azure({ apiKey: "test", resourceName: "test" }).model("fixture"),
+  XAI.xai({ apiKey: "test" }).model("fixture"),
 ]) {
   it.effect(`${model.provider} preserves image detail through message serialization and lowering`, () =>
     Effect.gen(function* () {
@@ -17,13 +19,12 @@ for (const model of [
         details.map((detail) => ({
           type: "media",
           media: Media.url("https://example.com/image.png", { mediaType: "image/png" }),
-          providerMetadata:
-            detail === undefined ? undefined : { [model.route.providerMetadataKey ?? model.provider]: { detail } },
+          native: detail === undefined ? undefined : { [model.api.metadataKey ?? model.provider]: { detail } },
         })),
       )
       const codec = Schema.fromJsonString(Message)
       const prepared = yield* compileRequest(
-        LLM.request({
+        ai.request({
           model,
           messages: [Schema.decodeSync(codec)(Schema.encodeSync(codec)(message))],
         }),
@@ -32,7 +33,7 @@ for (const model of [
         details.map((detail) => ({
           type: "input_image",
           image_url: "https://example.com/image.png",
-          detail,
+          detail: detail ?? "auto",
         })),
       )
     }),
@@ -42,13 +43,13 @@ for (const model of [
 it.effect("rejects malformed image detail instead of silently discarding it", () =>
   Effect.gen(function* () {
     const error = yield* compileRequest(
-      LLM.request({
-        model: OpenAI.configure({ apiKey: "test" }).responses("fixture"),
+      ai.request({
+        model: OpenAI.openai({ apiKey: "test" }).model("fixture"),
         messages: [
           Message.user({
             type: "media",
             media: Media.url("https://example.com/image.png", { mediaType: "image/png" }),
-            providerMetadata: { openai: { detail: 42 } },
+            native: { openai: { detail: 42 } },
           }),
         ],
       }),

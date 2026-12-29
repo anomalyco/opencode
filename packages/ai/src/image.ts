@@ -1,50 +1,27 @@
+import { incompleteStreamError } from "./route/executor-service.js"
 import { Effect, Schema, Stream } from "effect"
-import { Generation, ProgressEvent, QueuedEvent, type AwaitOptions } from "./generation.js"
+import { ProgressEvent, type AwaitOptions, type Job, type JobOptions, type Status } from "./generation.js"
 import { Media } from "./media.js"
-import { MediaModel, composeRoute, tryRequest } from "./media-model.js"
-import { MediaRoute } from "./route/media.js"
-import { AIError, HttpOptions, MediaUsage, ProviderMetadata, ProviderOptions, type OpenString } from "./schema/index.js"
-import { ImageClient, Service } from "./image-client.js"
+import { requestParser } from "./media-model.js"
+import { isModel, type Model } from "./model.js"
+import {
+  AIError,
+  NativeMetadata,
+  NativeOptions,
+  Usage,
+  type OpenString,
+  type BaseRequest,
+  type NativeOptionsOf,
+} from "./schema/index.js"
+import { AIService } from "./ai-service.js"
 
 // ---------------------------------------------------------------------------
 // Model
 // ---------------------------------------------------------------------------
 
-export type ImageOptions = MediaModel.Options
+export type ImageOptions = NativeOptions
 
-export type ImageRoute = MediaRoute.AnyRoute<ImageRequestFor, ImageEvent, ImageResponse>
-
-export class ImageModel<Options extends ImageOptions = ImageOptions> extends MediaModel<ImageRoute, Options> {
-  declare protected readonly _ImageModel: void
-
-  /** The number of type arguments selects the kind: `<Options>`, `<Options, Frame, State>`, or `<Options, Token>`. */
-  static fromRoute<Options extends ImageOptions>(
-    route: MediaModel.InlineRouteInput<ImageRequestFor<Options>, ImageResponse>,
-    input: MediaRoute.ModelInput,
-  ): ImageModel<Options>
-  static fromRoute<Options extends ImageOptions, Frame, State>(
-    route: MediaModel.StreamRouteInput<ImageRequestFor<Options>, ImageEvent, Frame, State>,
-    input: MediaRoute.ModelInput,
-  ): ImageModel<Options>
-  static fromRoute<Options extends ImageOptions, Token>(
-    route: MediaModel.QueuedRouteInput<ImageRequestFor<Options>, ImageResponse, Token>,
-    input: MediaRoute.ModelInput,
-  ): ImageModel<Options>
-  static fromRoute<Options extends ImageOptions, Frame, State, Token>(
-    route: MediaModel.AnyRouteInput<ImageRequestFor<Options>, ImageEvent, ImageResponse, Frame, State, Token>,
-    input: MediaRoute.ModelInput,
-  ) {
-    return new ImageModel<Options>({
-      id: input.id,
-      provider: route.protocol.provider,
-      http: input.http,
-      providerOptions: input.providerOptions,
-      route: composeRoute(route, input, collectResponse) as ImageRoute,
-    })
-  }
-}
-
-export const ImageModelSchema = Schema.declare((value): value is ImageModel => value instanceof ImageModel, {
+export const ImageModelSchema = Schema.declare((value): value is Model<"image"> => isModel(value, "image"), {
   expected: "Image.Model",
 })
 
@@ -58,54 +35,51 @@ export const ImageAspectRatio = Media.AspectRatio
 /** Size tier: `1K` is about as many pixels as 1024×1024 at the requested aspect, `2K` as 2048×2048. */
 export type ImageResolution = OpenString<"1K" | "2K" | "4K">
 
-export class ImageRequest extends Schema.Class<ImageRequest>("Image.Request")({
+const ImageRequestSchema = Schema.Struct({
   model: ImageModelSchema,
   prompt: Schema.String,
-  /** Edit sources or style/subject references, in order. */
   images: Schema.optional(Schema.Array(Media.AssetSchema)),
-  n: Schema.optional(Schema.Int),
+  n: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
   aspect: Schema.optional(ImageAspectRatio),
   resolution: Schema.optional(Schema.String),
-  providerOptions: Schema.optional(ProviderOptions),
-  http: Schema.optional(HttpOptions),
-}) {
-  declare protected readonly _ImageRequest: void
-}
+  native: Schema.optional(NativeOptions),
+})
 
-export type ImageRequestFor<Options extends ImageOptions = ImageOptions> = Omit<
-  ImageRequest,
-  "model" | "providerOptions"
-> & {
-  readonly model: ImageModel<Options>
-  readonly providerOptions?: Options
-}
-
-export type ImageModelOptions<Model> = Model extends ImageModel<infer Options> ? Options : never
-
-export type ImageRequestInput<Model extends ImageModel = ImageModel> = Omit<
-  ConstructorParameters<typeof ImageRequest>[0],
-  "model" | "providerOptions" | "http" | "resolution"
-> & {
-  readonly model: Model
+/** A normalized image request, the plain object `ai.image.request(...)` returns. */
+export interface ImageRequest<M extends Model<"image"> = Model<"image">> extends BaseRequest<M, NativeOptionsOf<M>> {
+  readonly prompt: string
+  /** Edit sources or style/subject references, in order. */
+  readonly images?: ReadonlyArray<Media.Asset>
+  readonly n?: number
+  readonly aspect?: ImageAspectRatio
   readonly resolution?: ImageResolution
-  readonly providerOptions?: NoInfer<ImageModelOptions<Model>>
-  readonly http?: HttpOptions.Input
+}
+
+/** Input accepted by `ai.image.request`, `generate`, `stream` and `start`. An `ImageRequest` is also a valid input. */
+export type ImageRequestInput<M extends Model<"image"> = Model<"image">> = Omit<
+  ImageRequest<M>,
+  "images" | "native"
+> & {
+  /** Edit sources or style/subject references, in order: assets or plain data with a detectable type. */
+  readonly images?: ReadonlyArray<Media.Input>
+  /** Provider options. Keys the API types map to its own fields; any other key is sent as written. */
+  readonly native?: NoInfer<NativeOptionsOf<M>>
 }
 
 // ---------------------------------------------------------------------------
-// Response and events
+// Job, status, response and events
 // ---------------------------------------------------------------------------
+
+/** A submitted generation on a queued route. Store `id` with the model to read the job later, from any process. */
+export type ImageJob = Job
 
 export class ImageResponse extends Schema.Class<ImageResponse>("Image.Response")({
   images: Schema.Array(Media.AssetSchema),
-  usage: Schema.optional(MediaUsage),
-  notices: Schema.optional(Schema.Array(Media.Notice)),
-  providerMetadata: Schema.optional(ProviderMetadata),
-}) {
-  get image() {
-    return this.images[0]
-  }
-}
+  usage: Schema.optional(Usage),
+  native: Schema.optional(NativeMetadata),
+  /** What the caller should know about the result, such as images the provider withheld from a batch. */
+  warnings: Schema.optional(Schema.Array(Schema.String)),
+}) {}
 
 /** The `index`-th lower-fidelity preview of an image still generating; the `image` event supersedes it. */
 export const ImagePartialEvent = Schema.Struct({
@@ -122,39 +96,27 @@ export const ImageOutputEvent = Schema.Struct({
 
 export const ImageFinishEvent = Schema.Struct({
   type: Schema.tag("finish"),
-  usage: Schema.optional(MediaUsage),
-  notices: Schema.optional(Schema.Array(Media.Notice)),
-  providerMetadata: Schema.optional(ProviderMetadata),
+  usage: Schema.optional(Usage),
+  native: Schema.optional(NativeMetadata),
+  warnings: Schema.optional(Schema.Array(Schema.String)),
 }).annotate({ identifier: "Image.Event.Finish" })
 
-const imageEventTagged = Schema.Union([
-  QueuedEvent,
-  ProgressEvent,
-  ImagePartialEvent,
-  ImageOutputEvent,
-  ImageFinishEvent,
-]).pipe(Schema.toTaggedUnion("type"))
-export const ImageEvent = Object.assign(imageEventTagged, {
-  is: {
-    generationQueued: imageEventTagged.guards["generation-queued"],
-    generationProgress: imageEventTagged.guards["generation-progress"],
-    imagePartial: imageEventTagged.guards["image-partial"],
-    image: imageEventTagged.guards.image,
-    finish: imageEventTagged.guards.finish,
-  },
-})
-export type ImageEvent = Schema.Schema.Type<typeof imageEventTagged>
+export const ImageEvent = Schema.Union([ProgressEvent, ImagePartialEvent, ImageOutputEvent, ImageFinishEvent]).pipe(
+  Schema.toTaggedUnion("type"),
+)
+export type ImageEvent = Schema.Schema.Type<typeof ImageEvent>
 
-const collectResponse = (events: ReadonlyArray<ImageEvent>): Effect.Effect<ImageResponse> => {
-  const finish = events.find(ImageEvent.is.finish)
-  // Every image protocol's `finish` emits the terminal event or fails, so a completed stream always has one.
-  if (finish === undefined) return Effect.die(new Error("The image stream completed without a finish event"))
+/** Folds a finished image stream into its response. */
+export const collectImageResponse = (events: ReadonlyArray<ImageEvent>): Effect.Effect<ImageResponse, AIError> => {
+  const finish = events.find((event) => event.type === "finish")
+  if (finish === undefined)
+    return Effect.fail(incompleteStreamError("The image stream completed without a finish event"))
   return Effect.succeed(
     new ImageResponse({
-      images: events.filter(ImageEvent.is.image).map((event) => event.image),
+      images: events.filter((event) => event.type === "image").map((event) => event.image),
       usage: finish.usage,
-      notices: finish.notices,
-      providerMetadata: finish.providerMetadata,
+      native: finish.native,
+      warnings: finish.warnings,
     }),
   )
 }
@@ -163,51 +125,73 @@ const collectResponse = (events: ReadonlyArray<ImageEvent>): Effect.Effect<Image
 // Request-shaped call API
 // ---------------------------------------------------------------------------
 
-export function request<const Model extends ImageModel>(
-  input: ImageRequestInput<Model>,
-): ImageRequestFor<ImageModelOptions<Model>>
-export function request(input: ImageRequest): ImageRequest
-export function request(input: ImageRequest | ImageRequestInput) {
-  if (input instanceof ImageRequest) return input
-  return new ImageRequest({
-    ...input,
-    http: HttpOptions.make(input.http),
-  })
-}
+/** Normalize image request input into a plain `ImageRequest`. */
+export const request = <const M extends Model<"image">>(input: ImageRequestInput<M>): ImageRequest<M> => ({
+  ...input,
+  images: input.images?.map((image) => Media.make(image)),
+})
 
-const requestEffect = (input: ImageRequest | ImageRequestInput) => tryRequest(() => request(input))
+const parseRequest = requestParser(ImageRequestSchema)
 
-export function generate<const Model extends ImageModel>(
-  input: ImageRequest | ImageRequestInput<Model>,
+const requestEffect = (input: ImageRequestInput) => parseRequest(() => request(input))
+
+export function generate<const M extends Model<"image">>(
+  input: ImageRequestInput<M>,
   options?: AwaitOptions,
-): Effect.Effect<ImageResponse, AIError, Service>
-export function generate(input: ImageRequest | ImageRequestInput, options?: AwaitOptions) {
-  return requestEffect(input).pipe(Effect.flatMap((request) => ImageClient.generate(request, options)))
+): Effect.Effect<ImageResponse, AIError, AIService>
+export function generate(input: ImageRequestInput, options?: AwaitOptions) {
+  return requestEffect(input).pipe(
+    Effect.flatMap((request) => AIService.use((ai) => ai.image.generate(request, options))),
+  )
 }
 
-export function stream<const Model extends ImageModel>(
-  input: ImageRequest | ImageRequestInput<Model>,
+export function stream<const M extends Model<"image">>(
+  input: ImageRequestInput<M>,
   options?: AwaitOptions,
-): Stream.Stream<ImageEvent, AIError, Service>
-export function stream(input: ImageRequest | ImageRequestInput, options?: AwaitOptions) {
-  return Stream.unwrap(requestEffect(input).pipe(Effect.map((request) => ImageClient.stream(request, options))))
+): Stream.Stream<ImageEvent, AIError, AIService>
+export function stream(input: ImageRequestInput, options?: AwaitOptions) {
+  return Stream.unwrap(
+    requestEffect(input).pipe(
+      Effect.flatMap((request) => AIService.useSync((ai) => ai.image.stream(request, options))),
+    ),
+  )
 }
 
-/** Inline and streaming routes fail with `UnsupportedOperation`. */
-export function start<const Model extends ImageModel>(
-  input: ImageRequest | ImageRequestInput<Model>,
-): Effect.Effect<Generation<ImageResponse>, AIError, Service>
-export function start(input: ImageRequest | ImageRequestInput) {
-  return requestEffect(input).pipe(Effect.flatMap((request) => ImageClient.start(request)))
+/** Submit a generation and return at once; nothing polls. Inline and stream routes fail with `Unsupported`. */
+export function start<const M extends Model<"image">>(
+  input: ImageRequestInput<M>,
+): Effect.Effect<ImageJob, AIError, AIService>
+export function start(input: ImageRequestInput) {
+  return requestEffect(input).pipe(Effect.flatMap((request) => AIService.use((ai) => ai.image.start(request))))
 }
 
-export const resume = (model: ImageModel, token: unknown): Effect.Effect<Generation<ImageResponse>, AIError, Service> =>
-  ImageClient.resume(model, token)
+/** One status read for a job ID. */
+export const status = (
+  model: Model<"image">,
+  id: string,
+  options?: JobOptions,
+): Effect.Effect<Status, AIError, AIService> => AIService.use((ai) => ai.image.status(model, id, options))
+
+/** The finished result; fails while the job is still running, or with the provider's reason when it failed. */
+export const result = (
+  model: Model<"image">,
+  id: string,
+  options?: JobOptions,
+): Effect.Effect<ImageResponse, AIError, AIService> => AIService.use((ai) => ai.image.result(model, id, options))
+
+/** Ask the provider to stop the job; fails with `Unsupported` when the provider has no cancel call. */
+export const cancel = (
+  model: Model<"image">,
+  id: string,
+  options?: JobOptions,
+): Effect.Effect<void, AIError, AIService> => AIService.use((ai) => ai.image.cancel(model, id, options))
 
 export const Image = {
   request,
   generate,
   stream,
   start,
-  resume,
+  status,
+  result,
+  cancel,
 } as const

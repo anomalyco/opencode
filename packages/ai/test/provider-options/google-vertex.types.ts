@@ -1,17 +1,17 @@
-import { LLM } from "../../src/effect.js"
-import { GoogleVertex } from "../../src/providers.js"
+import { ai } from "../../src/effect.js"
+import { GoogleVertex } from "../../src/providers/google-vertex.js"
 
-const model = GoogleVertex.provider.configure({ apiKey: "test" }).model("gemini-2.5-pro")
+const model = GoogleVertex.model("gemini-2.5-pro", { apiKey: "test" })
 
-LLM.request({
+ai.request({
   model,
   prompt: "Hello",
-  providerOptions: { thinkingConfig: { includeThoughts: true } },
+  native: { thinkingConfig: { includeThoughts: true } },
 })
 
-LLM.request({
+ai.request({
   model,
   prompt: "Hello",
   // @ts-expect-error Vertex Gemini includeThoughts must be boolean.
-  providerOptions: { thinkingConfig: { includeThoughts: "yes" } },
+  native: { thinkingConfig: { includeThoughts: "yes" } },
 })
