@@ -152,6 +152,16 @@ pub(crate) const MAIN_PREFERENCES: &[PreferenceRow] = &[
     // Moved below Follow-up behavior (`packages/app/src/settings/general/general.tsx:327-337`, `opencode#67951`).
     gen_switch("settings-shared-side-panel", "shared-side-panel-switch", key!("settings.general.row.sharedSidePanel.title"), key!("settings.general.row.sharedSidePanel.description"), |s| s.shared_side_panel, |x, on| x.shared_side_panel = on)
         .keywords("right side panel review sidebar persist keep open sessions switch"),
+    gen_switch(
+        "settings-keep-dictation-unfocused",
+        "keep-dictation-unfocused-switch",
+        key!("rune.settings.general.row.keepDictationUnfocused.title"),
+        key!("rune.settings.general.row.keepDictationUnfocused.description"),
+        |s| s.dictation_keep_unfocused,
+        |x, on| x.dictation_keep_unfocused = on,
+    )
+        .keywords("dictation microphone voice hex focus unfocused blur background window")
+        .omit_search_description(),
     PreferenceRow::switch_host_tx(
         PreferencePage::General,
         PreferenceKey::new("settings-pinch-zoom", "pinch-zoom-switch"),
