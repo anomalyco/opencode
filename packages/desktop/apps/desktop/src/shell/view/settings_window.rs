@@ -64,7 +64,7 @@ pub(super) fn shell(s: &App, cx: &mut Cx<App>) -> El {
         titlebar_height(zoom) / zoom
     };
     let top_inset = if custom_titlebar { 0.0 } else { 8.0 };
-    let (bottom, right) = super::resolve_window_slots(s, p, cx, false, top_inset, 0.0, bar_h);
+    let (left, bottom, right) = super::resolve_window_slots(s, p, cx, false, top_inset, 0.0, bar_h);
     let settings_sz = cx.layout_size("panel").map_or((0.0, 0.0), |[w, h]| (w, h));
     let panel = col()
         .key("panel")
@@ -78,15 +78,16 @@ pub(super) fn shell(s: &App, cx: &mut Cx<App>) -> El {
         .elevate(p.raised)
         .clip_soft(0.0)
         .child(super::settings_region(s, p, settings_sz));
-    // Same unconditional tree shape as `shell()`: toggling `window.right` or `window.bottom`
-    // never moves `window-main` under a new element path or resets scroll positions.
-    // `window-main` MUST omit `.w_full()` inside the flex row so `plugin-window-right` fits.
+    // Same unconditional tree shape as `shell()`: toggling `window.left`, `window.right` or
+    // `window.bottom` never moves `window-main` under a new element path or resets scroll positions.
+    // `window-main` MUST omit `.w_full()` inside the flex row so the edge slots fit.
     let body = row()
         .key("window-body")
         .w_full()
         .grow(1.0)
         .shrink()
         .min_h(0.0)
+        .children(left.elements)
         .child(
             col()
                 .key("window-main")

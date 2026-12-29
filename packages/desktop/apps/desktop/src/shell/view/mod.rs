@@ -447,12 +447,13 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
         && !sidebar_dragging
         && !covered
         && s.kernel.slots.get(&crate::panels::SIDE).chat_resize.dragging()
-        && !window_slots::has_right_edge(s))
+        && !window_slots::has_right_edge(s)
+        && !window_slots::has_left_edge(s))
     .then(|| s.kernel.slots.untracked(&crate::panels::SIDE).laid_w.get())
     .filter(|cached| cached.is_finite() && *cached > 0.0);
     let measured_w = if let Some(cached) = chat_drag_cached {
         cached
-    } else if side_mounted || bottom_needs_w || covered || sidebar_dragging || window_slots::has_right_edge(s) {
+    } else if side_mounted || bottom_needs_w || covered || sidebar_dragging || window_slots::has_right_edge(s) || window_slots::has_left_edge(s) {
         let measured = cx
             .layout_with("window-main", |r| r[2])
             .or_else(|| cx.layout_with("zoom", |r| r[2]))
@@ -488,7 +489,7 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
         cfg!(target_os = "macos") && rtl && chrome().sidebar_header() && chrome().lights_end > 0.0;
     let win_bottom_caption = chrome().bottom && chrome().caption_w > 0.0 && !rtl;
     let right_top = if mac_rtl_lights { TITLEBAR_H + chrome().top_slot_h } else if win_bottom_caption { chrome().row_h + 1.0 + chrome().top_slot_h } else { chrome().top() };
-    let (bottom, right) = resolve_window_slots(s, p, cx, true, right_top, chrome().foot(), 0.0);
+    let (left, bottom, right) = resolve_window_slots(s, p, cx, true, right_top, chrome().foot(), 0.0);
     // On a phone the shell's surfaces run under the side and bottom insets to the screen's edge
     // and keep their content clear of them, as the window's colour does under the status bar.
     // With a sidebar, a side region, a bottom pane, or a window edge slot out, the shell stays inside them.
@@ -663,9 +664,10 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
         root = root.child(sidebar_toggle(s, p, *s.sidebar_open, w));
     }
     let foot_clear = safe_area::shell_foot_clear(sb.foot_clear, kb, chrome(), cx);
-    // Full-width row hosting `window-main` + optional `window.right` below the pinned titlebar band.
+    // Full-width row hosting optional `window.left`, `window-main` and optional `window.right`
+    // below the pinned titlebar band.
     // `window-main` MUST omit `.w_full()`: in Taffy an explicit `width: 100%` inside a flex row
-    // pushes `plugin-window-right` off-screen.
+    // pushes the edge slots off-screen.
     let mut body = sidebar::track_peek(s, row().key("window-body").w_full().grow(1.0).min_h(0.0));
     // Desktop keeps its route history in memory (`titlebar.tsx:206-213`, UP-116 #65129); mouse
     // Back/Forward side buttons step it on button-down via `on_button` (Rune exposes no release
@@ -680,6 +682,7 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
         });
     }
     body = body
+        .children(left.elements)
         .children(band_below)
         // The empty inset above the panels moves the window, as the titlebar does; on Windows
         // it's the titlebar row itself. Keep it `.unmirrored()` and reserve both physical chrome
@@ -715,8 +718,9 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
                 .children(top_slot.elements),
         );
     }
-    // One unconditional shape whether `window.right` / `window.bottom` hold anything or not: a
-    // plugin filling its slot mustn't move `window-main` under a new path and reset scroll views.
+    // One unconditional shape whether `window.left` / `window.right` / `window.bottom` hold
+    // anything or not: a plugin filling its slot mustn't move `window-main` under a new path and
+    // reset scroll views.
     let window = col().key("window-column").w_full().h_full().child(body).children(bottom.elements).children(touch_bar).pb(foot_clear);
     // The subagent activity list and its full-window dismiss layer mount on this column,
     // outside the page. It also owns the side and bottom panes, so drops there reach the prompt.

@@ -240,7 +240,7 @@ OpenCode Desktop compiles `.ts`, `.jsx`, and `.tsx` entry files (`entry` / `app`
 
 ### Slots (19 `SlotName` targets)
 
-`window.top`, `window.bottom`, `window.right`, `window.overlay`, `titlebar.end`, `sidebar.header`, `sidebar.section`, `sidebar.footer`, `home.main`, `new-session.composer.after`, `session.header`, `session.location.menu`, `session.panel.end`, `session.panel.new`, `session.panel.new.list`, `session.message.footer`, `session.message.menu`, `composer.before`, and `composer.toolbar`.
+`window.top`, `window.bottom`, `window.left`, `window.right`, `window.overlay`, `titlebar.end`, `sidebar.header`, `sidebar.section`, `sidebar.footer`, `home.main`, `new-session.composer.after`, `session.header`, `session.location.menu`, `session.panel.end`, `session.panel.new`, `session.panel.new.list`, `session.message.footer`, `session.message.menu`, `composer.before`, and `composer.toolbar`.
 
 Set `alwaysInTitlebar: true` on `TitlebarItemSpec` to keep a titlebar button in the top bar across both Top-Tabs and Side-Tabs layouts (otherwise it moves into the sidebar footer in Side-Tabs).
 

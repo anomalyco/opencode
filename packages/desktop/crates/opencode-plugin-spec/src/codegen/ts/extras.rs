@@ -113,7 +113,7 @@ pub(super) fn emit_slot_props_map(o: &mut Out, c: &Contract) {
     if let Some(slots) = c.enum_def("SlotName") {
         for v in &slots.values {
             let mapped = match v.value.as_str() {
-                "window.bottom" | "window.right" | "window.top" => "WindowEdgeSlotProps",
+                "window.bottom" | "window.left" | "window.right" | "window.top" => "WindowEdgeSlotProps",
                 "window.overlay" => "WindowOverlaySlotProps",
                 "session.header" => "SessionHeaderSlotProps",
                 "session.location.menu" => "SessionLocationMenuSlotProps",
