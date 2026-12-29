@@ -567,15 +567,6 @@ impl<'a> TranscriptionClient<'a> {
         options: AwaitOptions,
     ) -> Result<TranscriptionResponse> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.transcription.generate else {
-                return Err(crate::testing::TestBackend::not_implemented(
-                    "transcription.generate",
-                ));
-            };
-            return handler(request).await;
-        }
         let protocol = extract_protocol(&request.model)?;
         match protocol.kind() {
             TranscriptionKind::Inline => {
@@ -695,15 +686,6 @@ impl<'a> TranscriptionClient<'a> {
         options: AwaitOptions,
     ) -> Result<TranscriptionEventStream> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.transcription.stream else {
-                return Err(crate::testing::TestBackend::not_implemented(
-                    "transcription.stream",
-                ));
-            };
-            return handler(request).await;
-        }
         let protocol = extract_protocol(&request.model)?;
         match protocol.kind() {
             TranscriptionKind::Inline => {
@@ -809,15 +791,6 @@ impl<'a> TranscriptionClient<'a> {
 
     async fn run_start(&self, request: TranscriptionRequest, options: RunOptions) -> Result<Job> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.transcription.start else {
-                return Err(crate::testing::TestBackend::not_implemented(
-                    "transcription.start",
-                ));
-            };
-            return handler(request).await;
-        }
         let protocol = extract_protocol(&request.model)?;
         if protocol.kind() != TranscriptionKind::Queued {
             return Err(not_queued(&request.model, "start"));
@@ -838,15 +811,6 @@ impl<'a> TranscriptionClient<'a> {
 
     async fn run_status(&self, model: &Model, id: &str, options: JobOptions) -> Result<JobStatus> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.transcription.status else {
-                return Err(crate::testing::TestBackend::not_implemented(
-                    "transcription.status",
-                ));
-            };
-            return handler(model.clone(), id.to_owned()).await;
-        }
         let protocol = extract_protocol(model)?;
         if protocol.kind() != TranscriptionKind::Queued {
             return Err(not_queued(model, "status"));
@@ -881,15 +845,6 @@ impl<'a> TranscriptionClient<'a> {
         options: JobOptions,
     ) -> Result<TranscriptionResponse> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.transcription.result else {
-                return Err(crate::testing::TestBackend::not_implemented(
-                    "transcription.result",
-                ));
-            };
-            return handler(model.clone(), id.to_owned()).await;
-        }
         let protocol = extract_protocol(model)?;
         if protocol.kind() != TranscriptionKind::Queued {
             return Err(not_queued(model, "result"));
@@ -919,15 +874,6 @@ impl<'a> TranscriptionClient<'a> {
 
     async fn run_cancel(&self, model: &Model, id: &str, options: JobOptions) -> Result<()> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.transcription.cancel else {
-                return Err(crate::testing::TestBackend::not_implemented(
-                    "transcription.cancel",
-                ));
-            };
-            return handler(model.clone(), id.to_owned()).await;
-        }
         let protocol = extract_protocol(model)?;
         if protocol.kind() != TranscriptionKind::Queued {
             return Err(not_queued(model, "cancel"));

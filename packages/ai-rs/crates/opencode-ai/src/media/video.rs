@@ -347,15 +347,6 @@ impl<'a> VideoClient<'a> {
     ) -> Result<VideoResponse> {
         let run_options = await_options.run.clone();
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.video.generate else {
-                return Err(crate::testing::TestBackend::not_implemented(
-                    "video.generate",
-                ));
-            };
-            return handler(request).await;
-        }
         let protocol = video_protocol(&request.model)?;
         validate_video_request(&request)?;
         let poll = await_options.resolved_poll();
@@ -379,13 +370,6 @@ impl<'a> VideoClient<'a> {
     ) -> Result<VideoEventStream> {
         let run_options = await_options.run.clone();
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.video.stream else {
-                return Err(crate::testing::TestBackend::not_implemented("video.stream"));
-            };
-            return handler(request).await;
-        }
         let protocol = video_protocol(&request.model)?;
         validate_video_request(&request)?;
         let poll = await_options.resolved_poll();
@@ -415,13 +399,6 @@ impl<'a> VideoClient<'a> {
         run_options: RunOptions,
     ) -> Result<GenerationJob> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.video.start else {
-                return Err(crate::testing::TestBackend::not_implemented("video.start"));
-            };
-            return handler(request).await;
-        }
         let protocol = video_protocol(&request.model)?;
         validate_video_request(&request)?;
         if protocol.kind() != MediaProtocolKind::Queued {
@@ -448,13 +425,6 @@ impl<'a> VideoClient<'a> {
         job_options: JobOptions,
     ) -> Result<GenerationStatus> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.video.status else {
-                return Err(crate::testing::TestBackend::not_implemented("video.status"));
-            };
-            return handler(model.clone(), id.to_owned()).await;
-        }
         let run_options = job_options.run.clone();
         let route = self.attach(model, id, "status", job_options, run_options)?;
         route.status().await
@@ -477,13 +447,6 @@ impl<'a> VideoClient<'a> {
         job_options: JobOptions,
     ) -> Result<VideoResponse> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.video.result else {
-                return Err(crate::testing::TestBackend::not_implemented("video.result"));
-            };
-            return handler(model.clone(), id.to_owned()).await;
-        }
         let run_options = job_options.run.clone();
         let route = self.attach(model, id, "result", job_options, run_options)?;
         route.result().await
@@ -501,13 +464,6 @@ impl<'a> VideoClient<'a> {
 
     async fn run_cancel(&self, model: &Model, id: &str, job_options: JobOptions) -> Result<()> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.video.cancel else {
-                return Err(crate::testing::TestBackend::not_implemented("video.cancel"));
-            };
-            return handler(model.clone(), id.to_owned()).await;
-        }
         let run_options = job_options.run.clone();
         let route = self.attach(model, id, "cancel", job_options, run_options)?;
         match route.cancel() {

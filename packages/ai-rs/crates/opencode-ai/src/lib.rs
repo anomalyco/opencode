@@ -39,9 +39,6 @@ pub(crate) mod response;
 pub mod schema;
 /// Redacted credential wrapper (`Secret`) that masks values in `Debug`, `Display`, and `Serialize`.
 pub mod secret;
-#[cfg(feature = "testing")]
-#[cfg_attr(docsrs, doc(cfg(feature = "testing")))]
-pub mod testing;
 pub mod tool;
 pub mod transport;
 
