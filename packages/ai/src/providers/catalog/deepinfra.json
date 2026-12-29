@@ -115,6 +115,7 @@
 "thenlper/gte-large":{}
 },
 "openai-images":{
+"ByteDance/Seedream-4":{},
 "ByteDance/Seedream-5.5":{},
 "PrunaAI/p-image-Edit":{}
 }
