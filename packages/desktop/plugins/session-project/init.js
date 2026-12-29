@@ -83,7 +83,6 @@ module.exports = plugin.defineWindow((ctx) => {
     menu: "session.row",
     id: "change-project",
     title: "Change Project…",
-    icon: "folder",
     order: -80,
     run: (sessionId) => {
       if (!sessionId) return

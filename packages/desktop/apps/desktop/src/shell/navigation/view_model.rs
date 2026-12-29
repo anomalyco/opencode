@@ -197,7 +197,6 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
             None => input.show_closed.contains(NO_PROJECT),
         }
     };
-
     let mut zones: Vec<Option<Zone>> = Vec::with_capacity(n);
     let mut base_count = 0usize;
     for (idx, s) in input.sessions.iter().enumerate() {
@@ -272,7 +271,6 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
         list.sort_unstable_by(sort);
         flatten.flatten_roots(list)
     };
-
     let mut placed: Vec<usize> = Vec::new();
     let mut hidden_list: Vec<usize> = Vec::new();
     let mut closed_list: Vec<usize> = Vec::new();
@@ -299,7 +297,6 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
             _ => {}
         }
     }
-
     let mut pinned_roots: Vec<usize> = Vec::new();
     let mut hidden_pins = Vec::new();
     for k in &input.pins {

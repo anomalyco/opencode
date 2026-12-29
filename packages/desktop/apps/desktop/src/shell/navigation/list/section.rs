@@ -86,7 +86,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             opencode_i18n::locale().id(),
             opencode_ui::scroller::device_scale().to_bits(),
             icons_ver,
-            (sec.id.as_str(), sec.collapsible, sec.collapsed, sec.running, sec.hidden_mark.map(|m| m as u8)),
+            (sec.id.as_str(), sec.collapsible, sec.collapsed, sec.running, sec.hidden_mark.map(|m| m as u8), sec.closed_start.is_some()),
             (sec.hidden_sessions.len(), sec.rows.len()),
             menu_server.map(ServerKey::as_str),
             s.settings.new_navigation.show_count,
