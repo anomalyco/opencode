@@ -13,6 +13,30 @@ import {
 } from "../../src/prompt/directory-completion"
 
 describe("directoryAutocomplete", () => {
+  test("suggests siblings when the session directory has disappeared", async () => {
+    const location = { directory: path.resolve("/project/old") }
+    const file = {
+      list: async ({ path: target }: { path: string }) => {
+        if (target !== path.dirname(location.directory)) throw { _tag: "FileNotFoundError", path: target }
+        return {
+          location,
+          data: [
+            { path: "../moved/", type: "directory" },
+            { path: "../other/", type: "directory" },
+          ],
+        }
+      },
+    } as Parameters<typeof directoryAutocomplete>[0]
+    expect(await directoryAutocomplete(file, location, "", "/home/user")).toEqual([
+      { value: "../moved/", absolute: path.resolve("/project/moved") },
+      { value: "../other/", absolute: path.resolve("/project/other") },
+    ])
+    expect(await directoryAutocomplete(file, location, "mov", "/home/user")).toEqual([
+      { value: "../moved/", absolute: path.resolve("/project/moved") },
+    ])
+    await expect(directoryAutocomplete(file, location, "old/missing/", "/home/user")).rejects.toBeDefined()
+  })
+
   test("lists parents and siblings without changing location", async () => {
     const location = { directory: "/project/current" }
     const calls: unknown[] = []
