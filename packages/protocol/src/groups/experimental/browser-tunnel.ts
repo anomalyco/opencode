@@ -74,7 +74,7 @@ export const BrowserTunnelTokenEndpoint = HttpApiEndpoint.post("browser.tunnelTo
     identifier: "experimental.browser.tunnel.token",
     summary: "Create browser tunnel WebSocket token",
     description:
-      "Create a short-lived, single-use, connection-bound ticket for opening a remote desktop browser binary stream tunnel WebSocket. Requires the browser_stream_tunnel flag and the x-opencode-ticket header. Experimental: may change without compatibility guarantees.",
+      "Create a short-lived, single-use, connection-bound ticket for opening a remote desktop browser binary stream tunnel WebSocket. Requires the x-opencode-ticket header. Experimental: may change without compatibility guarantees.",
     transform: (operation) => ({ ...operation, tags: ["experimental"] }),
   }),
 )
@@ -99,7 +99,7 @@ export const BrowserTunnelGrantEndpoint = HttpApiEndpoint.post("browser.tunnelGr
     identifier: "experimental.browser.tunnel.grant",
     summary: "Grant browser tunnel egress target",
     description:
-      "Authorize an explicit private or custom-loopback preview host and port (plus optional extra ports) on one active or pending browser tunnel connection. Metadata hosts, reserved addresses, management ports, and the server's own port remain refused. Requires the browser_stream_tunnel flag. Experimental: may change without compatibility guarantees.",
+      "Authorize an explicit private or custom-loopback preview host and port (plus optional extra ports) on one active or pending browser tunnel connection. Metadata hosts, reserved addresses, management ports, and the server's own port remain refused. Experimental: may change without compatibility guarantees.",
     transform: (operation) => ({ ...operation, tags: ["experimental"] }),
   }),
 )

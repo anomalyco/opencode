@@ -5,9 +5,6 @@
 import { NodeHttpServerRequest } from "@effect/platform-node"
 import { type WebSocket, WebSocketServer } from "@effect/platform-node-shared/NodeWS"
 import { BrowserTunnelGateway } from "@opencode/core/experimental/browser-tunnel/index"
-import { Flag } from "@opencode/core/flag"
-import { Location } from "@opencode/core/location"
-import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { ForbiddenError, ServiceUnavailableError } from "@opencode/protocol/errors"
 import {
   BROWSER_TUNNEL_CONNECTION_HEADER,
@@ -17,8 +14,6 @@ import {
 } from "@opencode/protocol/groups/experimental/browser-tunnel"
 import { isWebSocketUpgrade } from "@opencode/protocol/groups/machine"
 import { PTY_CONNECT_TOKEN_HEADER, PTY_CONNECT_TOKEN_HEADER_VALUE } from "@opencode/protocol/groups/pty"
-import { AbsolutePath } from "@opencode/schema/schema"
-import { Global } from "@opencode/util/global"
 import { Effect, Option, Scope } from "effect"
 import { HttpMiddleware, type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { IncomingMessage } from "node:http"
@@ -129,23 +124,8 @@ const upgradeSocket = (sockets: WebSocketServer, incoming: IncomingMessage) =>
  */
 export const makeBrowserTunnel = Effect.gen(function* () {
   const gateway = yield* BrowserTunnelGateway.Service
-  const global = yield* Global.Service
-  const locations = yield* LocationServiceMap.Service
   const cors = yield* CorsConfig
   const scope = yield* Effect.scope
-
-  // The route has no Location of its own, so read the flag from the server's base configuration.
-  const enabled = Flag.enabled("browser_stream_tunnel").pipe(
-    Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(global.config) }))),
-    Effect.orElseSucceed(() => false),
-  )
-
-  const requireEnabled = Effect.gen(function* () {
-    if (yield* enabled) return
-    return yield* new ForbiddenError({
-      message: "Browser stream tunnel is disabled; enable experimental.browser_stream_tunnel",
-    })
-  })
 
   const server = yield* Effect.cached(
     Effect.acquireRelease(
@@ -180,7 +160,6 @@ export const makeBrowserTunnel = Effect.gen(function* () {
     ) {
       return yield* new ForbiddenError({ message: "Invalid browser tunnel token request" })
     }
-    yield* requireEnabled
     return yield* gateway
       .issueTicket({ connectionID: payload.connectionID, protocol: payload.protocol })
       .pipe(
@@ -201,7 +180,6 @@ export const makeBrowserTunnel = Effect.gen(function* () {
     if (!isAllowedRequestOrigin(request.headers.origin, request.headers.host, cors)) {
       return yield* new ForbiddenError({ message: "Invalid browser tunnel grant request" })
     }
-    yield* requireEnabled
     yield* gateway
       .grant({
         connectionID: payload.connectionID,

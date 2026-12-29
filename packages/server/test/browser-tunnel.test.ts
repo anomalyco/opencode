@@ -64,21 +64,20 @@ const echoServer = Effect.acquireRelease(
   (listener) => Effect.sync(() => listener.stop(true)),
 )
 
-const bootServer = (enabled = true) =>
+const bootServer = () =>
   Effect.gen(function* () {
     const directory = (yield* tmpdirScoped("opencode-browser-tunnel-")).path
     const server = yield* ServerProcess.start<never, never>({
       hostname: "127.0.0.1",
       port: 0,
       password: "secret",
-      app: { version: "test-version" },
+      app: { version: "test-version", channel: "latest" },
       database: { path: ":memory:" },
       models: { fetch: false },
       fs: { filewatcher: false },
       config: {
         directory,
         project: false,
-        content: JSON.stringify({ experimental: { browser_stream_tunnel: enabled } }),
       },
     })
     return { base: HttpServer.formatAddress(server.address) }
@@ -332,32 +331,6 @@ it.live(
         }),
       )
       expect(statusAfterClose).toBe(403)
-    }),
-  20_000,
-)
-
-it.live(
-  "refuses ticket and grant requests when browser_stream_tunnel is disabled",
-  () =>
-    Effect.gen(function* () {
-      const env = yield* bootServer(false)
-      const tokenRes = yield* postJson(
-        env.base,
-        BROWSER_TUNNEL_TOKEN_PATH,
-        { connectionID: "conn_disabled", protocol: 1 },
-        { authorization: authHeader, [PTY_CONNECT_TOKEN_HEADER]: PTY_CONNECT_TOKEN_HEADER_VALUE },
-      )
-      expect(tokenRes.status).toBe(403)
-      yield* Effect.promise(() => tokenRes.text())
-
-      const grantRes = yield* postJson(
-        env.base,
-        BROWSER_TUNNEL_GRANT_PATH,
-        { connectionID: "conn_disabled", target: { host: "10.0.0.5", port: 4000 } },
-        { authorization: authHeader },
-      )
-      expect(grantRes.status).toBe(403)
-      yield* Effect.promise(() => grantRes.text())
     }),
   20_000,
 )
