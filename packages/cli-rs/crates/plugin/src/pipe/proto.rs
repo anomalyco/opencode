@@ -178,6 +178,12 @@ pub enum Down {
     Cancelled { activation: u64, request: opencode_plugin_abi::RequestId },
     /// Answered with [`Up::Pong`] once everything before it was handled.
     Ping { seq: u64 },
+    /// The result of an [`Up::Transform`] request from the JS host's module loader.
+    Transformed {
+        key: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+    },
     /// The message of `seq` was over the queue and is not sent; its sequence goes, so the stream has no gap.
     Skipped { seq: u64 },
 }
@@ -206,7 +212,8 @@ impl Down {
             | Down::Answered { .. }
             | Down::AnsweredPart { .. }
             | Down::Part { .. }
-            | Down::Cancelled { .. } => None,
+            | Down::Cancelled { .. }
+            | Down::Transformed { .. } => None,
         }
     }
 }
@@ -371,6 +378,8 @@ pub enum Up {
         #[serde(default)]
         retiring: bool,
     },
+    /// Request from the JS host's module loader to rewrite Solid component JSX in `source`.
+    Transform { key: u64, source: String, tsx: bool },
     Log {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,

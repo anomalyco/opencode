@@ -34,7 +34,13 @@ oxc_span = { workspace = true, optional = true }
 [features]
 # Disable the JS host at runtime with `OPENCODE_PLUGIN_JS=0`.
 default = ["ts", "script"]
-ts = []
+ts = [
+    "dep:oxc_allocator",
+    "dep:oxc_ast",
+    "dep:oxc_ast_visit",
+    "dep:oxc_parser",
+    "dep:oxc_span",
+]
 # Disable script plugins at runtime with `OPENCODE_PLUGIN_SCRIPT=0`.
 script = [
     "dep:psychoscript",
