@@ -69,6 +69,7 @@ const OpenRouterPage = Schema.Struct({
 })
 const OpenRouterModel = Schema.Struct({
   id: Schema.NonEmptyString,
+  name: Schema.optional(Schema.NullOr(Schema.String)),
   context_length: Count,
   max_input_tokens: Count,
   max_output_tokens: Count,
@@ -464,8 +465,10 @@ function openrouter(item: typeof OpenRouterModel.Type): Listed {
   const outputs = item.architecture?.output_modalities
   const parameters = item.supported_parameters
   const cost = pricing(item.pricing)
+  const name = item.name?.trim()
   return {
     id: item.id,
+    ...(name ? { name } : {}),
     ...(outputs ? { chat: outputs.includes("text") } : {}),
     ...limit("context", item.context_length ?? item.max_input_tokens),
     ...limit("input", item.max_input_tokens),

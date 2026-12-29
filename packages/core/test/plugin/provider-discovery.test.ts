@@ -374,6 +374,7 @@ describe("GatewayDiscoveryPlugin", () => {
           data: [
             {
               id: "acme/vision-coder",
+              name: "Acme Vision Coder",
               context_length: 200_000,
               max_output_tokens: 32_000,
               architecture: { input_modalities: ["text", "image", "file"], output_modalities: ["text"] },
@@ -381,7 +382,7 @@ describe("GatewayDiscoveryPlugin", () => {
               reasoning: { supported_efforts: null },
               pricing: { prompt: "0.000002", completion: "0.000008", input_cache_read: "0.0000005" },
             },
-            { id: "acme/plain", supported_parameters: ["temperature"] },
+            { id: "acme/plain", name: "   ", supported_parameters: ["temperature"] },
             { id: "openai/gpt-6-astra", reasoning: { supported_efforts: ["xhigh"] } },
             { id: "acme/painter", architecture: { output_modalities: ["image"] } },
           ],
@@ -392,12 +393,16 @@ describe("GatewayDiscoveryPlugin", () => {
       yield* install()
 
       expect(yield* discovered("acme/vision-coder")).toMatchObject({
+        name: "Acme Vision Coder",
         capabilities: { tools: true, input: ["text", "image", "pdf"], output: ["text"] },
         limit: { context: 200_000, output: 32_000 },
         cost: [{ input: 2, output: 8, cache: { read: 0.5, write: 2 } }],
       })
       expect((yield* discovered("acme/vision-coder"))?.variants.length).toBeGreaterThan(0)
-      expect(yield* discovered("acme/plain")).toMatchObject({ capabilities: { tools: false, input: ["text"] } })
+      expect(yield* discovered("acme/plain")).toMatchObject({
+        name: "acme/plain",
+        capabilities: { tools: false, input: ["text"] },
+      })
       expect((yield* discovered("openai/gpt-6-astra"))?.variants).toEqual([
         { id: Model.VariantID.make("xhigh"), settings: { reasoningEffort: "xhigh" } },
       ])
