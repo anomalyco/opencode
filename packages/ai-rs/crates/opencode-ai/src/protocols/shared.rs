@@ -1326,6 +1326,8 @@ pub(crate) fn is_gemini_content_filtered(reason: &str) -> bool {
             | "IMAGE_PROHIBITED_CONTENT"
             | "IMAGE_RECITATION"
             | "LANGUAGE"
+            | "ESCALATION"
+            | "PUP_LIMITED_DISABLED"
     )
 }
 
