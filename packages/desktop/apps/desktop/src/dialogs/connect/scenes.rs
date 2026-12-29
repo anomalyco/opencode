@@ -167,6 +167,23 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
         let auth = browser_auth("con_parity", "https://poe.com/oauth/authorize?response_type=code&scope=apikey%3Acreate", "Complete authorization in your browser. This window will close automatically.", false, None);
         super::preview_step(s, "poe", connect(State::Waiting(sel(method.clone()), Signin::Browser { method, auth, failed: false, paste: Paste::Unsupported })));
     }),
+    ("connect-browser-device", |s| {
+        use opencode_feature_connect::seed_catalogs;
+        use opencode_kit::integration::Integration;
+        let method = oauth("device", "Login with GitHub Copilot");
+        seed_catalogs(s, vec![Integration { id: "github-copilot".into(), name: "GitHub Copilot".into(), methods: vec![method.clone()], ..Default::default() }], vec![]);
+        let auth = browser_auth("con_copilot", "https://github.com/login/device", "Enter code: ABCD-1234", false, None);
+        super::preview_step(s, "github-copilot", connect(State::Waiting(sel(method.clone()), Signin::Browser { method, auth, failed: false, paste: Paste::Unsupported })));
+    }),
+    ("connect-browser-paste", |s| {
+        use opencode_feature_connect::ConnectHost;
+        let method = oauth("google", "Sign in with Google (AI Ultra)");
+        let auth = browser_auth("con_paste", "https://accounts.google.com/o/oauth2/v2/auth", "Complete Google sign-in in your browser.", true, None);
+        super::preview_step(s, "google-ai-plan", connect(State::Waiting(sel(method.clone()), Signin::Browser { method, auth, failed: false, paste: Paste::Editing { open: Some(true), error: None } })));
+        if let Some(open) = s.connect_mut().dialog_mut() {
+            open.entry.text = "http://127.0.0.1:8080/callback?code=4/0AbCdEf".into();
+        }
+    }),
     ("connect-signin-notice", |s| {
         let method = oauth("google", "Sign in with Google (AI Ultra)");
         let auth = browser_auth(

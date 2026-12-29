@@ -8,11 +8,14 @@ use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::{Pal, kit};
 
 use super::{current, input, open_url, provider_id, step_text};
+use crate::dialog::{CopiedKind, Event};
 use crate::machine::{self as conn, Event as Input, State as Conn};
 use crate::ui::{self, BODY, BODY_MED, LABEL};
 use crate::{AuthHost, ConnectHost};
 
 const MONO: TextStyle = TextStyle::new(12.0, 440.0).mono().lh(18.0);
+/// Device code digit, sized for the 50 pt tiles inside `DialogSize::Tall` (480 pt).
+const CODE_DIGIT: TextStyle = TextStyle::new(22.0, 530.0).mono().lh(28.0);
 /// The older field's value in code type, and its label (`text-field.css`).
 const FIELD: TextStyle = TextStyle::new(14.0, 440.0).mono().lh(21.0);
 const FIELD_LABEL: TextStyle = TextStyle::new(13.0, 530.0).lh(18.0);
@@ -53,19 +56,31 @@ fn toggle_paste(host: &mut dyn ConnectHost, locked: bool, shown: bool, tx: &mut 
     }
 }
 
-/// The code to check against the browser: the URL's `user_code`, or the device code after a colon
-/// (`providers/connect/dialog.tsx:518-525`: prose instructions without `:` are not a code).
-pub(super) fn confirmation_code(c: &Conn) -> Option<String> {
+/// The code to check or enter in the browser, plus whether `auth.url` already prefills it via
+/// `user_code=`. Falls back to the single token after the last `:` in `instructions`, ignoring
+/// URLs (`//...`) and prose containing whitespace.
+fn confirmation_code(c: &Conn) -> Option<(String, bool)> {
     let auth = conn::authorization(c)?;
-    let user = auth
+    let prefilled = auth
         .url
-        .split(['?', '&'])
-        .find_map(|kv| kv.strip_prefix("user_code="))
-        .map(|v| v.replace("%2D", "-").replace('+', " "));
-    user.or_else(|| {
-        let i = auth.instructions.as_str();
-        i.contains(':').then(|| i.rsplit(':').next().unwrap_or_default().trim().to_owned()).filter(|s| !s.is_empty())
-    })
+        .split_once('?')
+        .and_then(|(_, q)| q.split('#').next())
+        .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("user_code=")))
+        .map(|v| v.replace("%2D", "-").replace('+', " "))
+        .filter(|v| !v.trim().is_empty());
+    if let Some(code) = prefilled {
+        return Some((code, true));
+    }
+    let (_, tail) = auth.instructions.rsplit_once(':')?;
+    let code = tail.trim();
+    if code.is_empty() || code.starts_with("//") || code.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some((code.to_owned(), false))
+}
+
+fn is_tile_code(code: &str) -> bool {
+    (1..=12).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 /// `WaitingButton` (`step-actions.tsx`): the loading button with a 16 pt Soft Radar in
@@ -368,11 +383,11 @@ fn paste_toggle_face(p: &Pal, shown: bool) -> El {
 
 #[inline(never)]
 fn paste_block_frame(p: &Pal, toggle: El, expanded: Option<(El, Option<&str>)>) -> El {
-    // `border-y border-v2-border-border-muted` (`dialog.tsx:1068`, `#63829`).
-    let mut block = col().w_full().child(el().w_full().h(0.5).fill(p.border_muted)).child(toggle);
+    // Top hairline only; the footer directly below draws the closing hairline.
+    let mut block = col().w_full().child(rune::hairline(p.border).w_full()).child(toggle);
     if let Some((field, message)) = expanded {
         let label = opencode_i18n::t!("ui.redirectPaste.label");
-        let mut expanded_body = col().w_full().gap(16.0).pb(20.0)
+        let mut expanded_body = col().w_full().gap(16.0).pb(16.0)
             .child(step_text(p, opencode_i18n::t!("provider.connect.oauth.paste.description").into()).mt(-8.0))
             .child(col().w_full().gap(8.0).child(text(label).font(LABEL).color(p.text)).child(field.key("connect-redirect")));
         if let Some(msg) = message {
@@ -387,37 +402,104 @@ fn paste_block_frame(p: &Pal, toggle: El, expanded: Option<(El, Option<&str>)>) 
         }
         block = block.child(expanded_body);
     }
-    block.child(el().w_full().h(0.5).fill(p.border_muted))
-}
-
-struct BrowserStepSlots {
-    notice: Option<El>,
-    confirmation: Option<El>,
-    failed: bool,
-    paste_block: Option<El>,
-    open_btn: El,
-    trailing_btn: El,
+    block
 }
 
 #[inline(never)]
-fn browser_step_frame(p: &Pal, name: &str, slots: BrowserStepSlots) -> El {
-    let mut e = col().key("connect-browser").px(8.0).gap(20.0)
-        .child(step_text(p, opencode_i18n::t!("provider.connect.oauth.auto.description", provider = name)))
+fn copy_code_button_face(p: &Pal, copied: bool) -> El {
+    let label = if copied { opencode_i18n::t!("common.copied") } else { opencode_i18n::t!("ui.tool.execute.copyCode") };
+    let (glyph, color) = if copied { (&ic::CHECK, p.success) } else { (&ic::COPY, p.icon_muted) };
+    el().key("connect-copy-code").role("button").label_static(label).help(label)
+        .size(24.0, 24.0).mr(-4.0).radius(6.0).center().hover(p.hover).press(p.pressed).focus_inset(p)
+        .child(icon(glyph, 14.0).color(color))
+}
+
+#[inline(never)]
+fn device_code_tiles(p: &Pal, code: &str, copy_btn: El) -> El {
+    let mut digits = row().dir(rune::Direction::Ltr).role("group").w_full().gap(6.0);
+    for ch in code.chars() {
+        digits = digits.child(if ch == '-' {
+            row().h(50.0).mx(2.0).center_y().child(text("-").font(CODE_DIGIT).color(p.faint))
+        } else {
+            row().h(50.0).grow(1.0).shrink().min_w(0.0).center().radius(6.0)
+                .border(1.0, p.border).fill(p.layer2)
+                .child(text(ch.to_string()).font(CODE_DIGIT).color(p.text))
+        });
+    }
+    let header = row().w_full().center_y()
+        .child(text(opencode_i18n::t!("provider.connect.console.deviceCode")).font(LABEL).color(p.text))
+        .child(spacer())
+        .child(copy_btn);
+    col().w_full().gap(6.0).child(header)
+        .child(digits.label(opencode_i18n::t!("provider.connect.console.deviceCode.label", code = code)))
+}
+
+fn copy_link(host: &mut dyn ConnectHost, tx: &mut Tx) {
+    let Some((session, auth)) = host.connect().dialog().and_then(|o| {
+        let auth = o.dialog.provider.as_ref().and_then(|p| p.step.connect()).and_then(conn::authorization).cloned()?;
+        (!auth.url.trim().is_empty()).then_some((o.dialog.session, auth))
+    }) else {
+        return;
+    };
+    tx.copy(auth.url);
+    tx.instant();
+    crate::connect_event(host, Event::Copied { session, attempt_id: auth.attempt, kind: CopiedKind::Link }, tx);
+}
+
+fn copy_code(host: &mut dyn ConnectHost, code: &str, tx: &mut Tx) {
+    let Some((session, attempt_id)) = host.connect().dialog().and_then(|o| {
+        let auth = o.dialog.provider.as_ref().and_then(|p| p.step.connect()).and_then(conn::authorization)?;
+        Some((o.dialog.session, auth.attempt.clone()))
+    }) else {
+        return;
+    };
+    tx.copy(code.to_owned());
+    tx.instant();
+    crate::connect_event(host, Event::Copied { session, attempt_id, kind: CopiedKind::Code }, tx);
+}
+
+struct BrowserStepSlots {
+    lead: &'static str,
+    waiting: &'static str,
+    notice: Option<El>,
+    confirmation: Option<El>,
+    copy_failed: bool,
+    paste_block: Option<El>,
+    copy_btn: Option<El>,
+    open_btn: Option<El>,
+    submit_btn: Option<El>,
+}
+
+#[inline(never)]
+fn browser_step_frame(p: &Pal, slots: BrowserStepSlots) -> El {
+    let status = ui::status_row(p, "connect-waiting", slots.waiting).busy(true).shrink().min_w(0.0);
+    let actions = row().key("connect-browser-actions").w_full().gap(6.0).center_y()
+        .child(status).child(spacer())
+        .children(slots.copy_btn).children(slots.open_btn).children(slots.submit_btn);
+    let footer = col().w_full().gap(12.0).child(rune::hairline(p.border).w_full()).child(actions);
+    let bottom = match slots.paste_block {
+        Some(paste) => col().w_full().child(paste).child(footer),
+        None => footer,
+    };
+    let mut e = col().key("connect-browser").px(8.0).pt(2.0).gap(18.0)
+        .child(step_text(p, slots.lead.into()))
         .children(slots.notice)
         .children(slots.confirmation);
-    if slots.failed {
-        e = e.child(text(opencode_i18n::t!("provider.connect.oauth.browserFailed")).role("alert").font(BODY).color(p.danger).wrap());
+    if slots.copy_failed {
+        e = e.child(text(opencode_i18n::t!("provider.connect.console.copyFailed")).role("alert").font(BODY).color(p.muted));
     }
-    e.children(slots.paste_block).child(ui::step_actions().child(slots.open_btn).child(slots.trailing_btn))
+    e.child(bottom)
 }
 
 trait BrowserStepOps {
     fn auth_notice(&self, c: &Conn, p: &Pal) -> Option<El>;
     fn confirmation_field(&self, p: &Pal, code: String) -> El;
+    fn wire_copy_code(&self, el: El, code: String) -> El;
+    fn wire_copy_link(&self, btn: Button) -> Button;
+    fn wire_open_browser(&self, btn: Button) -> Button;
     fn wire_paste_toggle(&self, el: El, locked: bool, shown: bool) -> El;
     fn wire_paste_input(&self, field: TextInput) -> TextInput;
     fn wire_submit_btn(&self, btn: Button) -> Button;
-    fn open_browser(&self, p: &Pal) -> El;
 }
 
 const _: Option<&dyn BrowserStepOps> = None;
@@ -429,6 +511,18 @@ impl<H: ConnectHost + 'static> BrowserStepOps for H {
 
     fn confirmation_field(&self, p: &Pal, code: String) -> El {
         copy_field::<H>(p, "connect-confirmation", Some(opencode_i18n::t!("provider.connect.oauth.auto.confirmationCode")), None, None, code)
+    }
+
+    fn wire_copy_code(&self, el: El, code: String) -> El {
+        el.on_press(move |s: &mut H, tx: &mut Tx| copy_code(s, &code, tx))
+    }
+
+    fn wire_copy_link(&self, btn: Button) -> Button {
+        btn.on_press(|s: &mut H, tx: &mut Tx| copy_link(s, tx))
+    }
+
+    fn wire_open_browser(&self, btn: Button) -> Button {
+        btn.on_press(|s: &mut H, tx: &mut Tx| input(s, Input::BrowserOpen, tx))
     }
 
     fn wire_paste_toggle(&self, el: El, locked: bool, shown: bool) -> El {
@@ -445,23 +539,28 @@ impl<H: ConnectHost + 'static> BrowserStepOps for H {
     fn wire_submit_btn(&self, btn: Button) -> Button {
         btn.on_press(|s: &mut H, tx: &mut Tx| submit_redirect(s, tx))
     }
-
-    fn open_browser(&self, p: &Pal) -> El {
-        open_browser::<H>(p)
-    }
 }
 
-pub(super) fn browser<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
-    browser_inner(s, p, s)
+pub(super) fn browser<H: ConnectHost + 'static>(s: &H, p: &Pal, copied: Option<CopiedKind>) -> El {
+    browser_inner(s, p, copied, s)
 }
 
 #[inline(never)]
-fn browser_inner(s: &dyn ConnectHost, p: &Pal, ops: &dyn BrowserStepOps) -> El {
+fn browser_inner(s: &dyn ConnectHost, p: &Pal, copied: Option<CopiedKind>, ops: &dyn BrowserStepOps) -> El {
     let Some(open) = s.connect().dialog() else { return col() };
     let c = current(s);
-    let name = crate::provider_name(s, &provider_id(s));
+    let has_url = conn::authorization(c).is_some_and(|a| !a.url.trim().is_empty());
     let notice = ops.auth_notice(c, p);
-    let confirmation = confirmation_code(c).map(|code| ops.confirmation_field(p, code));
+    let code = confirmation_code(c);
+    let code_kind = code.as_ref().map(|(_, prefilled)| *prefilled);
+    let confirmation = code.map(|(value, _)| {
+        if is_tile_code(&value) {
+            let btn = ops.wire_copy_code(copy_code_button_face(p, copied == Some(CopiedKind::Code)), value.clone());
+            device_code_tiles(p, &value, btn)
+        } else {
+            ops.confirmation_field(p, value)
+        }
+    });
     let mut failed_flag = false;
     let mut paste_block = None;
     let mut submit_btn = None;
@@ -502,8 +601,39 @@ fn browser_inner(s: &dyn ConnectHost, p: &Pal, ops: &dyn BrowserStepOps) -> El {
             }
         }
     }
-    let trailing_btn = submit_btn.unwrap_or_else(|| wait_button(p, opencode_i18n::t!("provider.connect.status.waiting")));
-    browser_step_frame(p, &name, BrowserStepSlots { notice, confirmation, failed: failed_flag, paste_block, open_btn: ops.open_browser(p), trailing_btn })
+    let has_submit = submit_btn.is_some();
+    let copy_btn = (has_url && !has_submit).then(|| {
+        let label = if copied == Some(CopiedKind::Link) { opencode_i18n::t!("common.copied") } else { opencode_i18n::t!("ui.textField.copyLink") };
+        let variant = if failed_flag { ButtonVariant::Ghost } else { ButtonVariant::GhostMuted };
+        ops.wire_copy_link(ui::button(label, variant)).build(&kit(p)).key("connect-copy-link")
+    });
+    let open_btn = has_url.then(|| {
+        let (label, variant) = if has_submit {
+            (opencode_i18n::t!("provider.connect.oauth.openBrowser"), ButtonVariant::Ghost)
+        } else if failed_flag {
+            (opencode_i18n::t!("provider.connect.oauth.openBrowser"), ButtonVariant::Submit)
+        } else {
+            (opencode_i18n::t!("provider.connect.console.openBrowserAgain"), ButtonVariant::Neutral)
+        };
+        ops.wire_open_browser(ui::button(label, variant)).build(&kit(p)).key("connect-open-browser")
+    });
+    let lead = match (code_kind, failed_flag) {
+        (Some(true), false) => opencode_i18n::t!("rune.connect.browser.confirm"),
+        (Some(true), true) => opencode_i18n::t!("rune.connect.browser.confirmManual"),
+        (Some(false), false) => opencode_i18n::t!("rune.connect.browser.enter"),
+        (Some(false), true) => opencode_i18n::t!("rune.connect.browser.enterManual"),
+        (None, false) => opencode_i18n::t!("rune.connect.browser.finish"),
+        (None, true) => opencode_i18n::t!("rune.connect.browser.finishManual"),
+    };
+    let waiting = if has_url || code_kind.is_some() {
+        opencode_i18n::t!("provider.connect.console.waiting")
+    } else {
+        opencode_i18n::t!("provider.connect.console.openingBrowser")
+    };
+    browser_step_frame(p, BrowserStepSlots {
+        lead, waiting, notice, confirmation, copy_failed: copied == Some(CopiedKind::LinkFailed),
+        paste_block, copy_btn, open_btn, submit_btn,
+    })
 }
 
 #[inline(never)]

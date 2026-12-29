@@ -302,11 +302,11 @@ pub fn dialog<H: ConnectHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El
     }
     // A stray press beside it mustn't drop a sign-in the user is finishing in the browser.
     .modal_tx(true, move |s: &mut H, tx| close_on_backdrop(s, authorizing, tx));
-    // Console's sign-in and API-key steps use `DialogSize::Tall`: 480 pt wide while sharing
-    // `DialogSize::Large`'s fixed top edge so the dialog doesn't jump vertically between steps.
-    // The picker and remaining provider steps stay `DialogSize::Large` (`#64882`).
+    // Console's start/API-key steps and all browser sign-in steps use `DialogSize::Tall`: 480 pt
+    // wide while sharing `DialogSize::Large`'s fixed top edge so the dialog doesn't jump vertically
+    // between steps. The picker and remaining provider steps stay `DialogSize::Large` (`#64882`).
     let size = match dialog::body(&open.dialog) {
-        dialog::Body::ConsoleStart { .. } | dialog::Body::ConsoleSignIn { .. } | dialog::Body::ConsoleKey { .. } => DialogSize::Tall,
+        dialog::Body::ConsoleStart { .. } | dialog::Body::Browser { .. } | dialog::Body::ConsoleKey { .. } => DialogSize::Tall,
         _ => DialogSize::Large,
     };
     ui::sized_modal("connect", p, size, Fit::Content, win, surface)

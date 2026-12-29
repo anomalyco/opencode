@@ -31,7 +31,7 @@ pub enum Body {
     Accounts { can_add: bool, identity: Option<String> },
     Claude { checking: bool, can_check: bool, timed_out: bool },
     NoModels { pending: bool, refreshing: bool },
-    ConsoleSignIn { copied: Option<CopiedKind> },
+    Browser { copied: Option<CopiedKind> },
     /// OpenCode's first screen: the account sign-in, with its API key as the way out (`dialog-machine.ts`, `opencode#66850`).
     ConsoleStart { sign_in: usize, api_key: Option<usize> },
     /// OpenCode's API key screen, with a link back to account sign-in (`dialog-machine.ts`, `opencode#66850`).
@@ -70,12 +70,12 @@ pub fn body(d: &Dialog) -> Body {
                     return Body::ConsoleStart { sign_in, api_key };
                 }
             }
-            if p.id == CONSOLE && screen == Screen::Browser {
+            if screen == Screen::Browser {
                 let copied = copied
                     .as_ref()
                     .filter(|(a, _)| conn::authorization(connect).is_some_and(|auth| auth.attempt == *a))
                     .map(|(_, c)| *c);
-                return Body::ConsoleSignIn { copied };
+                return Body::Browser { copied };
             }
             Body::Screen(screen)
         }
