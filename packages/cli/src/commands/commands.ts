@@ -1,4 +1,4 @@
-import { Argument, Flag, GlobalFlag } from "effect/cli"
+import { Argument, Flag, GlobalFlag, Param, Primitive } from "effect/cli"
 import { Schema } from "effect"
 import { CliFlag } from "../framework/flag"
 import { Spec } from "../framework/spec"
@@ -453,7 +453,13 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
           Flag.withDescription("Output format"),
           Flag.withDefault("default"),
         ),
-        file: Flag.File("file").pipe(
+        // Complete file paths, but let prepareFile validate attachments and report errors in the requested format.
+        file: Param.makeSingle({
+          kind: Param.flagKind,
+          name: "file",
+          typeName: "file",
+          primitiveType: Object.assign(Primitive.Path("file"), { parse: Primitive.String.parse }),
+        }).pipe(
           Flag.withAlias("f"),
           Flag.withDescription("File to attach to the message"),
           Flag.atMost(100),
