@@ -114,6 +114,14 @@ pub trait FulltextHost: opencode_kernel::AppEnv {
         let _ = server;
         self.tab_title_and_dir(session_id)
     }
+    /// Loaded archived root session matching `id` on the scoped server, if outside `search_session`.
+    fn archived_session(&self, _id: &str) -> Option<&SessionInfo> {
+        None
+    }
+    /// Whether an unloaded, non-tab cached session on `server` may appear via stored metadata.
+    fn allow_fallback_session(&self, _server: &str, _session_id: &str, _archived: bool) -> bool {
+        true
+    }
 
     /// Runs `op` against the process's [`Storage`] instance (immediately if open, else queued).
     fn with_storage(&self, op: Box<dyn FnOnce(&Storage) + Send>);
@@ -430,6 +438,9 @@ fn fulltext_ask(host: &dyn FulltextHost, which: Surface, query: String, scope: Q
                                 session: h.session,
                                 entity: h.entity,
                                 kind: h.kind,
+                                project_dir: h.project_dir,
+                                parent_id: h.parent_id,
+                                archived: h.archived,
                                 title: h.title,
                                 body: plain::plain(&h.body),
                                 updated_ms: h.updated_ms,

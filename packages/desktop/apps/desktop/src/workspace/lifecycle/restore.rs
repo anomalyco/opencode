@@ -45,6 +45,16 @@ use serde_json::{Map, Value};
 
 use crate::{App, Route};
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn session_meta_of(info: &opencode_kit::model::SessionInfo) -> opencode_storage::native::search::SessionMeta {
+    opencode_storage::native::search::SessionMeta {
+        title: info.title.to_string(),
+        project_dir: info.directory.to_string(),
+        parent_id: info.parent.as_deref().map(str::to_owned),
+        archived: info.is_archived(),
+    }
+}
+
 pub(crate) static RESTORE: Slot<Restore> = Slot::new_untracked_mut();
 static KEPT_PLACES: Slot<places::Kept> = Slot::new();
 pub(super) static SIDE_PERSIST: Slot<SidePersistCache> = Slot::new();
@@ -447,6 +457,26 @@ impl RestoreHost for App {
     fn has_session(&self, id: &str) -> bool { self.sessions.iter().any(|s| s.id == id) }
     fn session_title(&self, id: &str) -> Option<&str> { self.sessions.iter().find(|s| s.id == id).map(|s| &*s.title) }
     fn session_updated(&self, id: &str) -> Option<i64> { self.session(id).map(|s| s.updated) }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn copy_session_meta(&self, server: &ServerKey, id: &str) -> Option<opencode_storage::native::search::SessionMeta> {
+        use crate::servers::runtime::same_peer_key;
+        if same_peer_key(server, self.checkout.active_untracked()) {
+            if let Some(info) = self.session_untracked(id) { return Some(session_meta_of(info)); }
+        } else {
+            let mut keys = self.checkout.keys_untracked_ref().skip(1);
+            let mut found = None;
+            self.checkout.for_each_parked(|link, _, _, _| {
+                if let Some(key) = keys.next() && found.is_none() && same_peer_key(key, server) {
+                    found = link.with_home_data(|_, sessions, _, _, _| sessions.iter().find(|s| s.id == id).map(session_meta_of)).flatten();
+                }
+            });
+            if found.is_some() { return found; }
+        }
+        self.sidebar_inbox.state_untracked().archives.iter()
+            .find(|(k, _)| same_peer_key(k, server))
+            .and_then(|(_, a)| a.list.iter().find(|s| s.id == id))
+            .map(session_meta_of)
+    }
     fn transcript_version(&self, id: &str) -> Option<u64> { self.has_transcript(id).then(|| self.own_transcript_version(id)) }
     fn has_transcript_on(&self, server: &ServerKey, id: &str) -> bool {
         use crate::servers::runtime::same_peer_key;
