@@ -25,7 +25,7 @@ use crate::machine::{self as conn, Event as Input, Screen, State as Conn};
 use crate::ui::{self, BODY, BODY_MED, LABEL};
 use crate::ConnectHost;
 
-/// Console device code digit, sized for the 50 pt tiles inside `DialogSize::Normal`.
+/// Console device code digit, sized for the 50 pt tiles inside `DialogSize::Tall` (480 pt).
 const CODE_DIGIT: TextStyle = TextStyle::new(22.0, 530.0).mono().lh(28.0);
 /// `ConsoleStart` heading (`providers/connect/dialog.tsx:1000`, `opencode#66850`): `text-[15px] font-[530] leading-5 tracking-[-0.13px]`.
 const START_TITLE: TextStyle = TextStyle::new(15.0, 530.0).lh(20.0).tracking(-0.13);
