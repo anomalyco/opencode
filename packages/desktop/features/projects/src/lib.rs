@@ -200,7 +200,7 @@ pub(crate) fn load_persisted_used_projects(host: &dyn ProjectsHost, server_base:
 
 /// Marks project `id` as used most recently by this client and saves the list in live mode.
 pub fn touch_project(host: &mut dyn ProjectsHost, id: &str) {
-    if id.is_empty() {
+    if id.is_empty() || host.project(id).is_some_and(is_global_sentinel) {
         return;
     }
     let now = host.now_ms();
@@ -359,10 +359,19 @@ pub fn preserve_project_activity(existing: &[Project], incoming: &mut [Project])
     }
 }
 
+/// Whether `p` is the server's internal `"global"` pseudo-project rooted at the filesystem root
+/// (a legacy row with `worktree = "/"`). It is not a folder the user opened, so project lists
+/// never show it and touching it is a no-op (`opencode#77180`); its sessions still resolve to
+/// their real project by directory.
+pub fn is_global_sentinel(p: &Project) -> bool {
+    p.id == "global" && p.directory.trim_end_matches(['/', '\\']).is_empty()
+}
+
 /// All projects on the server, most recently active first, one per directory
-/// (`projects.unique()` in `packages/app/src/runtime/server/runtime.tsx`).
+/// (`projects.unique()` in `packages/app/src/runtime/server/runtime.tsx`), without the
+/// [`is_global_sentinel`] row.
 pub fn unique_projects(host: &dyn ProjectsHost) -> Vec<&Project> {
-    let mut by_activity: Vec<&Project> = host.projects().iter().collect();
+    let mut by_activity: Vec<&Project> = host.projects().iter().filter(|p| !is_global_sentinel(p)).collect();
     by_activity.sort_by(|a, b| cmp_projects(a, b));
     let mut seen_dirs = HashSet::new();
     by_activity
@@ -393,7 +402,7 @@ pub fn used_projects(host: &dyn ProjectsHost) -> Vec<&Project> {
 /// whatever the server's activity order says since.
 pub fn last_used_project(host: &dyn ProjectsHost) -> Option<&Project> {
     let projects = host.projects();
-    host.project_state().used.iter().find_map(|id| projects.iter().find(|p| &p.id == id))
+    host.project_state().used.iter().find_map(|id| projects.iter().find(|p| &p.id == id && !is_global_sentinel(p)))
 }
 
 /// Server projects this client hasn't added or has hidden from its used list.
@@ -403,6 +412,9 @@ pub fn other_projects(host: &dyn ProjectsHost) -> Vec<&Project> {
     host.projects()
         .iter()
         .filter(|p| {
+            if is_global_sentinel(p) {
+                return false;
+            }
             let d = opencode_servers::home::same_directory_key(&p.directory);
             !used_dirs.contains(&d) && seen.insert(d)
         })
