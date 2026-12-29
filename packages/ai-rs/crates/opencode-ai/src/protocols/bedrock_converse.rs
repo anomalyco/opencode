@@ -36,7 +36,8 @@ use crate::schema::messages::{
     ToolResultPart, UserContentPart,
 };
 use crate::schema::options::{
-    CacheHint, CacheTarget, ExplicitCacheCapability, NativeMap, NativeMetadata, ReasoningEffort,
+    CacheCapabilities, CacheHint, CacheTarget, Capabilities, ExplicitCacheCapability, NativeMap,
+    NativeMetadata, ReasoningEffort,
 };
 use crate::schema::request::TextRequest;
 use crate::schema::tools::{ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue};
@@ -73,6 +74,12 @@ const CLAUDE_5M: &[&str] = &[
     "anthropic.claude-opus-4-20250514-v1:0",
     "anthropic.claude-opus-4-1-20250805-v1:0",
 ];
+
+fn is_supported_claude(model_id: &str) -> bool {
+    model_id.contains("anthropic.claude-")
+        && (CLAUDE_5M.iter().any(|id| model_id.contains(id))
+            || !LEGACY_CLAUDE.iter().any(|id| model_id.contains(id)))
+}
 
 use crate::protocols::shared::MistralIdNormalizer;
 
@@ -292,7 +299,10 @@ pub struct BedrockConverseProtocol;
 /// Construct the canonical `converse` [`Api`] handle.
 pub fn api() -> Api {
     Api::language("converse", Arc::new(BedrockConverseProtocol)).with(|o| {
-        o.capabilities.explicit_cache = Some(ExplicitCacheCapability::All);
+        o.model_capabilities = Some(Arc::new(|model_id: &str| Capabilities {
+            explicit_cache: is_supported_claude(model_id).then_some(ExplicitCacheCapability::All),
+            ..Capabilities::default()
+        }));
     })
 }
 
@@ -477,14 +487,14 @@ impl BedrockBreakpoints {
     fn for_request(request: &TextRequest) -> Self {
         let model_id = request.model.id();
         let short = CLAUDE_5M.iter().any(|id| model_id.contains(id));
+        let caps = request.model.capabilities();
         let declared_tools = matches!(
-            request.model.capabilities().explicit_cache(),
+            caps.explicit_cache(),
             Some(ExplicitCacheCapability::Configured { targets: Some(targets), .. })
                 if targets.contains(&CacheTarget::Tools)
         );
-        let supported = declared_tools
-            || (model_id.contains("anthropic.claude-")
-                && (short || !LEGACY_CLAUDE.iter().any(|id| model_id.contains(id))));
+        let supported = !matches!(caps.cache, Some(CacheCapabilities::Enabled(false)))
+            && (declared_tools || is_supported_claude(model_id));
         Self {
             remaining: BEDROCK_BREAKPOINT_CAP,
             supported,
@@ -1893,6 +1903,74 @@ mod tests {
     }
 
     #[test]
+    fn advertises_explicit_cache_only_for_supported_claude_models() {
+        use crate::provider::ModelDefinition;
+        use crate::providers::AmazonBedrock;
+        use crate::schema::options::{CacheCapabilities, Capabilities};
+
+        let provider = AmazonBedrock::builder()
+            .api_key("k")
+            .region("us-east-1")
+            .build()
+            .expect("bedrock");
+        assert!(
+            provider
+                .model("us.anthropic.claude-sonnet-4-5-20250929-v1:0")
+                .capabilities()
+                .explicit_cache
+                .is_some()
+        );
+        for id in [
+            "meta.llama3-3-70b-instruct-v1:0",
+            "amazon.nova-lite-v1:0",
+            "anthropic.claude-3-haiku-20240307-v1:0",
+        ] {
+            assert!(provider.model(id).capabilities().explicit_cache.is_none());
+        }
+
+        let request = |model| {
+            TextRequest::prompt(model, "Question").tools(vec![
+                ToolDefinition::new("lookup", "Lookup", json!({"type": "object"}))
+                    .cache(CacheHint::ephemeral()),
+            ])
+        };
+        let arn = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123";
+        let opaque = provider
+            .model_with(
+                arn,
+                ModelDefinition::default().capabilities(Capabilities {
+                    explicit_cache: Some(ExplicitCacheCapability::Configured {
+                        max_breakpoints: None,
+                        targets: Some(vec![CacheTarget::Tools]),
+                    }),
+                    ..Capabilities::default()
+                }),
+            )
+            .expect("opaque model");
+        let body = encode_converse_request(&request(opaque)).expect("body");
+        assert!(
+            serde_json::to_string(&body)
+                .expect("json")
+                .contains("cachePoint")
+        );
+
+        let disabled = provider.model_with(
+            "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            ModelDefinition::default().capabilities(Capabilities {
+                cache: Some(CacheCapabilities::Enabled(false)),
+                ..Capabilities::default()
+            }),
+        );
+        let body =
+            encode_converse_request(&request(disabled.expect("disabled model"))).expect("body");
+        assert!(
+            !serde_json::to_string(&body)
+                .expect("json")
+                .contains("cachePoint")
+        );
+    }
+
+    #[test]
     fn hashes_mistral_ids_deterministically_to_9_alphanumeric_chars() {
         use crate::protocols::shared::{hash_mistral_tool_id, is_valid_mistral_tool_id};
         let h1 = hash_mistral_tool_id("a");
@@ -2025,7 +2103,7 @@ mod tests {
             !BedrockBreakpoints::for_request(&TextRequest::prompt(arn_disabled, "hi")).supported
         );
 
-        // Recognized Claude IDs retain manual hint support even when cache: false (matching TS).
+        // cache: false disables cache points even for recognized Claude IDs (matching TS).
         let claude_disabled = provider
             .try_model_with(
                 "us.anthropic.claude-sonnet-4-6",
@@ -2036,7 +2114,7 @@ mod tests {
             )
             .unwrap();
         assert!(
-            BedrockBreakpoints::for_request(&TextRequest::prompt(claude_disabled, "hi")).supported
+            !BedrockBreakpoints::for_request(&TextRequest::prompt(claude_disabled, "hi")).supported
         );
     }
 
