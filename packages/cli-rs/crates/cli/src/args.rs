@@ -56,6 +56,7 @@ pub struct Arg {
 pub enum Kind {
     Boolean,
     String,
+    File,
     Int,
     Choice(&'static [&'static str]),
     KeyValue,
@@ -165,6 +166,7 @@ impl Kind {
         match self {
             Kind::Boolean => "boolean",
             Kind::String => "string",
+            Kind::File => "file",
             Kind::Int => "integer",
             Kind::Choice(_) => "choice",
             Kind::KeyValue => "key=value",
@@ -460,7 +462,11 @@ pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
             Param::Flag(string("model", "Model to use in the format provider/model#variant").alias(&["m"])),
             AGENT,
             FORMAT,
-            Param::Flag(string("file", "File to attach to the message").alias(&["f"]).count(AT_MOST_100)),
+            Param::Flag(
+                Flag::new("file", "File to attach to the message", Kind::File, Count::Optional)
+                    .alias(&["f"])
+                    .count(AT_MOST_100),
+            ),
             Param::Flag(string("title", "Session title")),
             Param::Flag(boolean(
                 "archived",

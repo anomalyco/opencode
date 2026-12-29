@@ -55,6 +55,7 @@ fn tag(kind: Kind) -> &'static str {
     match kind {
         Kind::Boolean => "Boolean",
         Kind::String => "String",
+        Kind::File => "file",
         Kind::Int => "Int",
         Kind::Choice(_) => "Choice",
         Kind::KeyValue => "KeyValuePair",

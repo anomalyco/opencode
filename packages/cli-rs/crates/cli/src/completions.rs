@@ -72,7 +72,6 @@ fn escape_choice(text: &str) -> String {
 fn bash(program: &str, root: &Command) -> String {
     let escape = |text: &str| text.replace('\'', "'\\''");
     let safe = sanitize(program);
-    let choices = format!("_{safe}--choices");
     let mut lines: Vec<String> = [
         format!("###-begin-{}-completions-###", escape(program)),
         "#".into(),
@@ -85,17 +84,18 @@ fn bash(program: &str, root: &Command) -> String {
     ]
     .into();
     lines.extend(include_str!("completions/bash.sh").replace("@NAME@", &safe).split('\n').map(String::from));
-    bash_function(root, &[], &mut lines, &choices, &escape);
+    bash_function(root, &[], &mut lines, &safe, &escape);
     lines.push(format!("complete -F _{safe} {}", escape(program)));
     lines.push(format!("###-end-{}-completions-###", escape(program)));
     lines.join("\n")
 }
 
-fn bash_completion(kind: Kind, choices: &str, escape: &dyn Fn(&str) -> String) -> Option<String> {
+fn bash_completion(kind: Kind, safe: &str, escape: &dyn Fn(&str) -> String) -> Option<String> {
     match kind {
+        Kind::File => Some(format!("_{safe}--paths -f \"$cur\" \"$_comp_word\"")),
         Kind::Choice(values) => {
             let values: Vec<String> = values.iter().map(|value| format!("'{}'", escape(value))).collect();
-            Some(format!("{choices} \"$cur\" \"$_comp_word\" {}", values.join(" ")))
+            Some(format!("_{safe}--choices \"$cur\" \"$_comp_word\" {}", values.join(" ")))
         }
         _ => None,
     }
@@ -105,7 +105,7 @@ fn bash_function(
     command: &Command,
     parent: &[String],
     lines: &mut Vec<String>,
-    choices: &str,
+    safe: &str,
     escape: &dyn Fn(&str) -> String,
 ) {
     let path: Vec<String> = parent.iter().cloned().chain([command.name.clone()]).collect();
@@ -129,7 +129,7 @@ fn bash_function(
         lines.push("  # Flag value completions".into());
         lines.push("  case \"$prev\" in".into());
         for flag in &valued {
-            if let Some(completion) = bash_completion(flag.kind, choices, escape) {
+            if let Some(completion) = bash_completion(flag.kind, safe, escape) {
                 let names: Vec<String> = std::iter::once(format!("--{}", flag.name))
                     .chain(flag.aliases.iter().map(|alias| dash(alias)))
                     .collect();
@@ -204,9 +204,7 @@ fn bash_function(
         .arguments
         .iter()
         .enumerate()
-        .filter_map(|(index, arg)| {
-            bash_completion(arg.kind, choices, escape).map(|completion| (index, *arg, completion))
-        })
+        .filter_map(|(index, arg)| bash_completion(arg.kind, safe, escape).map(|completion| (index, *arg, completion)))
         .collect();
     if !completed.is_empty() {
         lines.extend(
@@ -264,7 +262,7 @@ fn bash_function(
     lines.push("}".into());
     lines.push(String::new());
     for sub in &command.subcommands {
-        bash_function(sub, &path, lines, choices, escape);
+        bash_function(sub, &path, lines, safe, escape);
     }
 }
 
@@ -313,6 +311,7 @@ fn zsh_flag_specs(flag: &Flag) -> Vec<String> {
         Kind::Boolean => String::new(),
         Kind::Choice(values) => format!(":value:({})", zsh_choices(values)),
         Kind::Int => ":integer:".into(),
+        Kind::File => ":file:_files".into(),
         _ => ":value:".into(),
     };
     let optional = flag.optional_value.is_some() && !flag.is_boolean();
@@ -513,6 +512,7 @@ fn fish_completions(program: &str, command: &Command, parent: &[String], lines: 
         if takes_separate_value(flag) {
             parts.push(match flag.kind {
                 Kind::Choice(values) => format!("-r -f -a '{}'", fish_choices(values)),
+                Kind::File => "-r -F".into(),
                 _ => "-r -f".into(),
             });
         }
@@ -638,7 +638,8 @@ fn ps_values(kind: Kind) -> String {
         Kind::Choice(values) => values.iter().map(|value| value.to_string()).collect(),
         _ => Vec::new(),
     };
-    format!("values = {}; pathType = $null", ps_array(&values))
+    let path = if kind == Kind::File { "'file'" } else { "$null" };
+    format!("values = {}; pathType = {path}", ps_array(&values))
 }
 
 fn ps_list(lines: &mut Vec<String>, field: &str, entries: Vec<String>) {

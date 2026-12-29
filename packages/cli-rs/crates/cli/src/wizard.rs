@@ -208,7 +208,7 @@ fn prompt_single(param: &Prompted, label: &str) -> Result<String, Stop> {
             choices[index].to_string()
         }
         Kind::Int => Int { message, default: None, min: None, max: None }.prompt()?.to_string(),
-        Kind::String | Kind::KeyValue => Text { message }.prompt()?,
+        Kind::String | Kind::File | Kind::KeyValue => Text { message }.prompt()?,
     })
 }
 

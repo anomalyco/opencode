@@ -453,7 +453,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
           Flag.withDescription("Output format"),
           Flag.withDefault("default"),
         ),
-        file: Flag.String("file").pipe(
+        file: Flag.File("file").pipe(
           Flag.withAlias("f"),
           Flag.withDescription("File to attach to the message"),
           Flag.atMost(100),
