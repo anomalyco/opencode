@@ -119,6 +119,8 @@ const CONTENT_FILTER_REASONS = new Set([
   "IMAGE_PROHIBITED_CONTENT",
   "IMAGE_RECITATION",
   "LANGUAGE",
+  "ESCALATION",
+  "PUP_LIMITED_DISABLED",
 ])
 
 /** Finish reasons for which Gemini stops output on safety or policy grounds. */
