@@ -319,7 +319,15 @@ pub(in crate::model) fn write_notice_core(w: &mut W, Notice { id, kind }: &Notic
             }
         }
         NoticeKind::Text(t) => { w.push(6); w.s(t); }
-        NoticeKind::External(input) => { w.push(15); w.s(&input.description); w.s(&input.message.to_string()); }
+        NoticeKind::External(input) if lossless_cold => {
+            w.push(15); w.s(&input.description); w.s(&input.message.to_string());
+        }
+        // The first-screen preview uses the existing text notice format. Only
+        // server history and lossless chunks carry the payload and inline images.
+        NoticeKind::External(input) => {
+            let text = &input.description;
+            w.push(6); w.s(&text[..text.floor_char_boundary(text.len().min(INLINE_MAX))]);
+        }
         NoticeKind::Idle(None) => w.push(7),
         NoticeKind::Idle(Some(pair)) => { w.push(13); write_step_error(w, &pair.0); w.i(pair.1); }
         NoticeKind::Job { id, description, script, required, body } if lossless_cold => {
@@ -374,7 +382,7 @@ pub(in crate::model) fn read_notice_core(r: &mut R<'_>, lossless_cold: bool) -> 
             NoticeKind::Finished(Finished { agent, subagent, outcome, data, required, shell, child, shell_result })
         }
         6 => NoticeKind::Text(r.s()?),
-        15 => NoticeKind::External(crate::model::ExternalInput::new(r.s()?, serde_json::from_str(r.str_slice()?).ok()?).into()),
+        15 if lossless_cold => NoticeKind::External(crate::model::ExternalInput::new(r.s()?, serde_json::from_str(r.str_slice()?).ok()?).into()),
         7 => NoticeKind::Idle(None),
         13 => NoticeKind::Idle(Some(Box::new((read_step_error(r, !lossless_cold)?, r.i()?)))),
         8 if lossless_cold => {
