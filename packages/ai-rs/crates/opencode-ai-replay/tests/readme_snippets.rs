@@ -325,7 +325,7 @@ mod quickstart_messages {
     use opencode_ai::providers::openai::OpenAi;
     use opencode_ai::schema::options::CacheMessagesPolicy;
     use opencode_ai::{
-        AssistantContentPart, CacheHint, CachePolicy, CachePolicyObject, CompactionPart, Message,
+        AssistantContentPart, CacheHint, CacheOptions, CachePolicy, CompactionPart, Message,
         ReasoningEffort, ReasoningPart, SystemPart, TextPart, TextRequest, ToolCallPart,
         ToolDefinition, ToolResultPart, ToolResultValue, UserContentPart,
     };
@@ -364,7 +364,7 @@ mod quickstart_messages {
                 "Get the weather.",
                 json!({ "type": "object" }),
             ))
-            .cache(CachePolicy::Custom(CachePolicyObject {
+            .cache(CachePolicy::Custom(CacheOptions {
                 tools: Some(false),
                 messages: Some(CacheMessagesPolicy::Tail(2)),
                 ttl: Some(std::time::Duration::from_secs(3600)),

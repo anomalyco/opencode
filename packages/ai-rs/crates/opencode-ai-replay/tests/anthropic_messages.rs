@@ -25,11 +25,11 @@ use opencode_ai::schema::events::UsageCostSource;
 use opencode_ai::schema::options::{CacheMessagesPolicy, ToolUpdateKind};
 use opencode_ai::transport::{HttpRequest, HttpResponse, TransportError};
 use opencode_ai::{
-    AiErrorReason, AssistantContentPart, AssistantMessage, AuthSource, CacheHint, CachePolicy,
-    CachePolicyObject, Capabilities, Client, CompactionPart, Compatibility, FinishReason,
-    HttpOptions, MediaAsset, MediaPart, Message, Model, NativeMetadata, Provider, ProviderProblem,
+    AiErrorReason, AssistantContentPart, AssistantMessage, AuthSource, CacheHint, CacheOptions,
+    CachePolicy, Capabilities, Client, CompactionPart, Compatibility, FinishReason, HttpOptions,
+    MediaAsset, MediaPart, Message, Model, NativeMetadata, Provider, ProviderProblem,
     ReasoningEffort, ReasoningPart, StreamEvent, SystemPart, TextPart, TextRequest, Timeout,
-    TimeoutConfig, ToolCallPart, ToolChanges, ToolChoice, ToolDefinition, ToolResultContentPart,
+    TimeoutOptions, ToolCallPart, ToolChanges, ToolChoice, ToolDefinition, ToolResultContentPart,
     ToolResultPart, ToolResultValue, Transport,
 };
 use serde_json::{Value, json};
@@ -2351,7 +2351,7 @@ fn cache_policy_breakpoints_ttl_cap_and_priority() {
             .is_none()
     );
 
-    // Custom CachePolicyObject: tools=false, messages=Tail(2), ttl="1h"
+    // Custom CacheOptions: tools=false, messages=Tail(2), ttl="1h"
     let custom = client
         .compile_request(
             &TextRequest::messages(
@@ -2364,7 +2364,7 @@ fn cache_policy_breakpoints_ttl_cap_and_priority() {
             )
             .tools([simple_tool("t1", "t1")])
             .system("sys")
-            .cache(CachePolicy::Custom(CachePolicyObject {
+            .cache(CachePolicy::Custom(CacheOptions {
                 tools: Some(false),
                 system: Some(true),
                 messages: Some(CacheMessagesPolicy::Tail(2)),
@@ -2933,9 +2933,9 @@ async fn enforces_headers_and_chunk_timeouts_with_fake_clock_and_supports_abort(
         }))
         .build()
         .unwrap();
-    let req = base_request().http(HttpOptions::default().timeout(TimeoutConfig {
+    let req = base_request().http(HttpOptions::default().timeout(TimeoutOptions {
         headers: Some(Timeout::Duration(Duration::from_secs(5))),
-        ..TimeoutConfig::default()
+        ..TimeoutOptions::default()
     }));
     let err = client.generate(req).await.unwrap_err();
     assert!(matches!(
@@ -2955,9 +2955,9 @@ async fn enforces_headers_and_chunk_timeouts_with_fake_clock_and_supports_abort(
         }))
         .build()
         .unwrap();
-    let req = base_request().http(HttpOptions::default().timeout(TimeoutConfig {
+    let req = base_request().http(HttpOptions::default().timeout(TimeoutOptions {
         chunk: Some(Timeout::Duration(Duration::from_secs(5))),
-        ..TimeoutConfig::default()
+        ..TimeoutOptions::default()
     }));
     let err = client.generate(req).await.unwrap_err();
     assert!(matches!(

@@ -16,7 +16,7 @@ use crate::schema::events::{
     CompactionCheckpointResponse, CompactionMechanism, CompactionResponse, EventStream,
 };
 use crate::schema::options::{
-    Capabilities, Compatibility, HttpOptions, NativeMap, TimeoutConfig, ToolSchemaSanitizer,
+    Capabilities, Compatibility, HttpOptions, NativeMap, TimeoutOptions, ToolSchemaSanitizer,
     ToolUpdateKind,
 };
 use crate::schema::request::TextRequest;
@@ -274,7 +274,7 @@ pub(crate) trait LanguageProtocol: Send + Sync + 'static {
         request: &'a TextRequest,
         compiled: CompiledRequest,
         executor: &'a RequestExecutor,
-        timeouts: TimeoutConfig,
+        timeouts: TimeoutOptions,
         options: &'a RunOptions,
     ) -> BoxFuture<'a, Result<EventStream>> {
         Box::pin(async move {

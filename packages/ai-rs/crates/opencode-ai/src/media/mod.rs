@@ -20,7 +20,7 @@ macro_rules! define_media_await_call {
 
         impl<'a> $Name<'a> {
             /// Configure queued-job polling interval and deadline.
-            pub fn poll(mut self, poll: crate::media::job::PollConfig) -> Self {
+            pub fn poll(mut self, poll: crate::media::job::PollOptions) -> Self {
                 self.options.poll = poll;
                 self
             }

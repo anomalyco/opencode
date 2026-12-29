@@ -14,6 +14,7 @@
 #![deny(missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+pub mod agent_loop;
 pub mod api;
 pub(crate) mod async_tools;
 pub mod auth;
@@ -28,7 +29,6 @@ pub mod error;
 pub mod experimental;
 #[cfg(any(feature = "image", feature = "video"))]
 pub(crate) mod generation;
-pub mod loop_runner;
 pub mod media;
 pub(crate) mod protocols;
 pub mod provider;
@@ -78,7 +78,7 @@ pub mod apis {
     #[cfg(feature = "google")]
     pub use crate::protocols::gemini::api as gemini;
     #[cfg(feature = "google")]
-    pub use crate::protocols::google_interactions::api as google_interactions;
+    pub use crate::protocols::google_interactions::api as interactions;
     #[cfg(any(feature = "mistral", feature = "google-vertex"))]
     pub use crate::protocols::mistral_chat::api as mistral_chat;
     #[cfg(proto_open_responses)]
@@ -208,10 +208,10 @@ pub mod ai {
     }
 }
 
+pub use agent_loop::{LoopOptions, LoopResponse};
 pub use api::{Api, ApiKind};
 pub use client::{Client, ClientBuilder, MediaClient, RunOptions};
 pub use error::{AiError, AiErrorReason, HttpContext, ProviderProblem, Result};
-pub use loop_runner::{Collected, LoopOptions};
 #[cfg(feature = "decision")]
 pub use media::decision::{
     ChoiceOption, ChoiceProbability, ChoiceValue, DecisionAnswer, DecisionErrorReason,
@@ -227,7 +227,7 @@ pub use media::image::{
     ImageClient, ImageEvent, ImageEventStream, ImageFinishEvent, ImageRequest, ImageResponse,
 };
 pub use media::job::{
-    AwaitOptions, Job, JobOptions, JobProgress, JobStatus, PollConfig, ProgressEvent,
+    AwaitOptions, Job, JobOptions, JobProgress, JobStatus, PollOptions, ProgressEvent,
 };
 #[cfg(feature = "speech")]
 pub use media::speech::{
@@ -274,9 +274,9 @@ pub use schema::native_options::TranscriptionNativeOptions;
 #[cfg(feature = "video")]
 pub use schema::native_options::VideoNativeOptions;
 pub use schema::options::{
-    AspectRatio, CacheHint, CachePolicy, CachePolicyObject, Capabilities, Compatibility,
+    AspectRatio, CacheHint, CacheOptions, CachePolicy, Capabilities, Compatibility,
     GenerationOptions, HttpOptions, NativeMetadata, ReasoningEffort, RequestEncoding, Resolution,
-    ServiceTier, SpeechFormat, Timeout, TimeoutConfig,
+    ServiceTier, SpeechFormat, Timeout, TimeoutOptions,
 };
 pub use schema::request::TextRequest;
 pub use schema::tools::{

@@ -11,7 +11,7 @@ use bytes::Bytes;
 use opencode_ai::media::job::Clock;
 use opencode_ai::providers::AssemblyAi;
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
-use opencode_ai::{Client, MediaAsset, PollConfig, TranscriptionRequest};
+use opencode_ai::{Client, MediaAsset, PollOptions, TranscriptionRequest};
 
 #[tokio::test(start_paused = true)]
 async fn transcription_read_retry_uses_the_injected_clock() {
@@ -117,7 +117,7 @@ async fn transcription_queued_poll_uses_the_injected_clock() {
     let resp = client
         .transcription()
         .generate(TranscriptionRequest::new(model, audio))
-        .poll(PollConfig::default().interval(Duration::from_secs(5)))
+        .poll(PollOptions::default().interval(Duration::from_secs(5)))
         .await
         .unwrap();
     assert_eq!(resp.text, "hello");

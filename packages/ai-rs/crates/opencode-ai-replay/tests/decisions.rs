@@ -26,7 +26,7 @@ use opencode_ai::{
     AiErrorReason, ChoiceOption, ChoiceProbability, ChoiceValue, Client, DecisionAnswer,
     DecisionErrorReason, DecisionPart, DecisionQuestion, DecisionRequest, DecisionResponse,
     HttpOptions, MediaAsset, Model, PredicateCriteria, ScoreLevel, ScoreProbability, Timeout,
-    TimeoutConfig, Usage,
+    TimeoutOptions, Usage,
 };
 use opencode_ai_replay::{CassetteTransport, RedactOptions, ReplayOptions};
 use regex::Regex;
@@ -1955,7 +1955,7 @@ async fn enforces_fake_clock_headers_timeout_on_decide() {
                 "hi",
                 [DecisionQuestion::predicate("ok", "OK?")],
             )
-            .http(HttpOptions::default().timeout(TimeoutConfig {
+            .http(HttpOptions::default().timeout(TimeoutOptions {
                 headers: Some(Timeout::Duration(Duration::from_millis(25))),
                 ..Default::default()
             })),

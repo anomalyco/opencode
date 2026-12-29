@@ -17,7 +17,7 @@ use opencode_ai::providers::{byteplus, google, meta, minimax, openrouter, volcen
 use opencode_ai::schema::events::UsageCostSource;
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
-    AiErrorReason, Client, HttpOptions, MediaAsset, MediaSource, PollConfig, VideoEvent,
+    AiErrorReason, Client, HttpOptions, MediaAsset, MediaSource, PollOptions, VideoEvent,
     VideoRequest, middleware_fn,
 };
 use opencode_ai_replay::ManualClock;
@@ -501,7 +501,7 @@ async fn xai_video_parses_rich_progress_telemetry_and_streams_progress_event() {
     let mut stream = c_stream
         .video()
         .stream(VideoRequest::new(model, "x"))
-        .poll(PollConfig::new().interval(Duration::from_secs(1)))
+        .poll(PollOptions::new().interval(Duration::from_secs(1)))
         .await
         .unwrap();
     let handle = tokio::spawn(async move {
@@ -782,7 +782,7 @@ async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
         c_gen
             .video()
             .generate(VideoRequest::new(m_gen, "x"))
-            .poll(PollConfig::new().interval(Duration::from_secs(1)))
+            .poll(PollOptions::new().interval(Duration::from_secs(1)))
             .await
     });
     let gen_res = clock_gen
@@ -813,7 +813,7 @@ async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
     let mut stream = c_st
         .video()
         .stream(VideoRequest::new(model.clone(), "x"))
-        .poll(PollConfig::new().interval(Duration::from_secs(1)))
+        .poll(PollOptions::new().interval(Duration::from_secs(1)))
         .await
         .unwrap();
     let h_st = tokio::spawn(async move {

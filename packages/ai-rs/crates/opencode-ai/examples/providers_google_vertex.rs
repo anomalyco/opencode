@@ -31,7 +31,7 @@ pub async fn run_vertex(client: &Client) -> Result<(String, Vec<String>)> {
         .base_url("https://llm.example.com/v1")
         .auth(AuthSource::bearer_env(["MY_HOST_API_KEY"]))
         .api(apis::gemini())
-        .api(apis::google_interactions())
+        .api(apis::interactions())
         .build()?;
     let served = [
         custom_host.try_model("gemini-3.5-flash")?,

@@ -17,7 +17,7 @@ use opencode_ai::transport::{HttpRequest, HttpResponse, TransportError};
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, AuthSource, Client, FinishReason,
     HttpOptions, MediaAsset, MediaPart, Message, StreamEvent, TextPart, TextRequest, Timeout,
-    TimeoutConfig, ToolCallPart, ToolDefinition, ToolResultContentPart, ToolResultPart,
+    TimeoutOptions, ToolCallPart, ToolDefinition, ToolResultContentPart, ToolResultPart,
     ToolResultValue, Transport,
 };
 use opencode_ai_replay::{CassetteTransport, ReplayOptions};
@@ -316,7 +316,7 @@ async fn enforces_headers_and_chunk_timeouts_with_fake_clock() {
         .unwrap();
     let model = zai::Zai::from_env().api_key("fixture").model("glm-5.3");
     let req =
-        TextRequest::prompt(model, "hi").http(HttpOptions::default().timeout(TimeoutConfig {
+        TextRequest::prompt(model, "hi").http(HttpOptions::default().timeout(TimeoutOptions {
             headers: Some(Timeout::Duration(Duration::from_secs(2))),
             chunk: None,
             total: None,
@@ -364,7 +364,7 @@ async fn enforces_headers_and_chunk_timeouts_with_fake_clock() {
         .api_key("fixture")
         .model("MiniMax-M3");
     let req =
-        TextRequest::prompt(model, "hi").http(HttpOptions::default().timeout(TimeoutConfig {
+        TextRequest::prompt(model, "hi").http(HttpOptions::default().timeout(TimeoutOptions {
             headers: Some(Timeout::Duration(Duration::from_secs(5))),
             chunk: Some(Timeout::Duration(Duration::from_secs(3))),
             total: None,

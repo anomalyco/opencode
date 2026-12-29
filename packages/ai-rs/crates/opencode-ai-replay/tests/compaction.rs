@@ -19,11 +19,11 @@ use opencode_ai::transport::{
     WebSocketPool, WebSocketPoolSettings,
 };
 use opencode_ai::{
-    AiErrorReason, Api, AssistantContentPart, AssistantMessage, CachePolicy, CachePolicyObject,
-    Client, CompactionMechanism, CompactionPart, CompactionResponse, HttpOptions, MediaAsset,
-    MediaPart, Message, MessagePhase, NativeMetadata, ReasoningEffort, RunOptions, StreamEvent,
-    TextPart, TextRequest, ToolCallPart, ToolChoice, ToolDefinition, ToolResultPart,
-    ToolResultValue, UserContentPart, WebSocketOptions, middleware_fn,
+    AiErrorReason, Api, AssistantContentPart, AssistantMessage, CacheOptions, CachePolicy, Client,
+    CompactionMechanism, CompactionPart, CompactionResponse, HttpOptions, MediaAsset, MediaPart,
+    Message, MessagePhase, NativeMetadata, ReasoningEffort, RunOptions, StreamEvent, TextPart,
+    TextRequest, ToolCallPart, ToolChoice, ToolDefinition, ToolResultPart, ToolResultValue,
+    UserContentPart, WebSocketOptions, middleware_fn,
 };
 use serde_json::{Map, Value, json};
 
@@ -489,12 +489,11 @@ async fn explicit_compaction_lowers_cache_ttl() {
         .model("gpt-5.4-mini");
 
     for secs in [24 * 3600, 3600] {
-        let req = TextRequest::prompt(model.clone(), "hello").cache(CachePolicy::Custom(
-            CachePolicyObject {
+        let req =
+            TextRequest::prompt(model.clone(), "hello").cache(CachePolicy::Custom(CacheOptions {
                 ttl: Some(std::time::Duration::from_secs(secs)),
                 ..Default::default()
-            },
-        ));
+            }));
         client.compact(req).await.unwrap();
     }
 

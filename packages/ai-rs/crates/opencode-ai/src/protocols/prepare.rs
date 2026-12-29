@@ -23,7 +23,7 @@ use crate::schema::messages::{
     ToolMessage, ToolResultPart, UserContentPart, UserMessage,
 };
 use crate::schema::options::{
-    CacheHint, CacheMessagesPolicy, CachePolicy, CachePolicyObject, CacheTarget,
+    CacheHint, CacheMessagesPolicy, CacheOptions, CachePolicy, CacheTarget,
     ExplicitCacheCapability, ToolUpdateKind,
 };
 use crate::schema::request::TextRequest;
@@ -644,7 +644,7 @@ pub fn apply_cache_policy(mut request: TextRequest) -> TextRequest {
         Some(CachePolicy::None) => return request,
         None | Some(CachePolicy::Auto) => (true, true, Some(CacheMessagesPolicy::Tail(1)), None),
 
-        Some(CachePolicy::Custom(CachePolicyObject {
+        Some(CachePolicy::Custom(CacheOptions {
             tools,
             system,
             messages,

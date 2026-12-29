@@ -14,7 +14,7 @@ use crate::api::CompiledRequest;
 use crate::client::RunOptions;
 use crate::error::{AiError, Result};
 use crate::protocols::prepare::canonical_json;
-use crate::schema::options::TimeoutConfig;
+use crate::schema::options::TimeoutOptions;
 use crate::schema::request::TextRequest;
 use crate::transport::{ChannelCheckpoint, ContinuationAttempt, ExecutedResponse, RequestExecutor};
 
@@ -75,7 +75,7 @@ pub async fn execute(
     request: &TextRequest,
     compiled: CompiledRequest,
     executor: &RequestExecutor,
-    timeouts: TimeoutConfig,
+    timeouts: TimeoutOptions,
     options: &RunOptions,
 ) -> Result<(ExecutedResponse, Option<ThreadObserver>)> {
     let Some(continuation) = options.continuation.as_ref() else {

@@ -60,12 +60,11 @@ use opencode_ai::provider::ModelDefinition;
 use opencode_ai::schema::options::{CacheTarget, ExplicitCacheCapability};
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
-    AiErrorReason, AssistantContentPart, AssistantMessage, CacheHint, CachePolicy,
-    CachePolicyObject, Capabilities, Client, FinishDetails, FinishReason, HttpOptions, MediaAsset,
-    MediaPart, Message, NativeMetadata, ProviderProblem, ReasoningEffort, ReasoningPart,
-    StreamEvent, SystemPart, TextPart, TextRequest, Timeout, TimeoutConfig, ToolCallPart,
-    ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultPart, ToolResultValue,
-    UserContentPart,
+    AiErrorReason, AssistantContentPart, AssistantMessage, CacheHint, CacheOptions, CachePolicy,
+    Capabilities, Client, FinishDetails, FinishReason, HttpOptions, MediaAsset, MediaPart, Message,
+    NativeMetadata, ProviderProblem, ReasoningEffort, ReasoningPart, StreamEvent, SystemPart,
+    TextPart, TextRequest, Timeout, TimeoutOptions, ToolCallPart, ToolChoice, ToolDefinition,
+    ToolResultContentPart, ToolResultPart, ToolResultValue, UserContentPart,
 };
 use opencode_ai_replay::{CassetteTransport, RedactOptions, ReplayOptions};
 use serde_json::{Map, Value, json};
@@ -1253,9 +1252,9 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
                 &TextRequest::prompt(test_model(id), "Question")
                     .system("System")
                     .tools([weather_tool()])
-                    .cache(CachePolicy::Custom(CachePolicyObject {
+                    .cache(CachePolicy::Custom(CacheOptions {
                         ttl: Some(std::time::Duration::from_secs(3600)),
-                        ..CachePolicyObject::default()
+                        ..CacheOptions::default()
                     })),
             )
             .unwrap()
@@ -1274,9 +1273,9 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
                 "Question",
             )
             .system("System")
-            .cache(CachePolicy::Custom(CachePolicyObject {
+            .cache(CachePolicy::Custom(CacheOptions {
                 ttl: Some(std::time::Duration::from_secs(3600)),
-                ..CachePolicyObject::default()
+                ..CacheOptions::default()
             })),
         )
         .unwrap()
@@ -1294,9 +1293,9 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
             )
             .system_parts([SystemPart::new("Agent"), SystemPart::new("Project")])
             .tools([weather_tool()])
-            .cache(CachePolicy::Custom(CachePolicyObject {
+            .cache(CachePolicy::Custom(CacheOptions {
                 ttl: Some(std::time::Duration::from_secs(3600)),
-                ..CachePolicyObject::default()
+                ..CacheOptions::default()
             })),
         )
         .unwrap()
@@ -2437,9 +2436,9 @@ async fn enforces_bedrock_chunk_timeout_deterministically() {
         .build()
         .unwrap();
     let req = TextRequest::prompt(test_model("us.amazon.nova-micro-v1:0"), "Hi").http(
-        HttpOptions::default().timeout(TimeoutConfig {
+        HttpOptions::default().timeout(TimeoutOptions {
             chunk: Some(Timeout::Duration(Duration::from_millis(1))),
-            ..TimeoutConfig::default()
+            ..TimeoutOptions::default()
         }),
     );
     let err = client.generate(req).await.unwrap_err();

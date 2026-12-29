@@ -39,7 +39,7 @@ use crate::schema::messages::{
     ToolResultPart, UserContentPart,
 };
 use crate::schema::options::{
-    CacheHint, CacheHintKind, ExplicitCacheCapability, NativeMap, NativeMetadata, TimeoutConfig,
+    CacheHint, CacheHintKind, ExplicitCacheCapability, NativeMap, NativeMetadata, TimeoutOptions,
     ToolUpdateKind, deep_merge_json, is_valid_cache_ttl,
 };
 use crate::schema::request::TextRequest;
@@ -778,7 +778,7 @@ impl LanguageProtocol for AnthropicMessagesProtocol {
         request: &'a TextRequest,
         compiled: CompiledRequest,
         executor: &'a RequestExecutor,
-        timeouts: TimeoutConfig,
+        timeouts: TimeoutOptions,
         options: &'a RunOptions,
     ) -> BoxFuture<'a, Result<EventStream>> {
         Box::pin(async move {

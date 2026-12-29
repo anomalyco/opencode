@@ -4,14 +4,14 @@ use std::time::Duration;
 
 use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::openai;
-use opencode_ai::{Client, HttpOptions, Result, TextRequest, Timeout, TimeoutConfig};
+use opencode_ai::{Client, HttpOptions, Result, TextRequest, Timeout, TimeoutOptions};
 
 async fn run(client: &Client, provider: openai::OpenAi) -> Result<[String; 2]> {
     // #region timeouts
     // A model default: no more than 10 seconds to the response headers.
     let model = provider.model_with(
         "gpt-4.1-mini",
-        ModelDefinition::default().http(HttpOptions::default().timeout(TimeoutConfig {
+        ModelDefinition::default().http(HttpOptions::default().timeout(TimeoutOptions {
             headers: Some(Timeout::Duration(Duration::from_secs(10))),
             ..Default::default()
         })),
@@ -21,13 +21,13 @@ async fn run(client: &Client, provider: openai::OpenAi) -> Result<[String; 2]> {
     let quick =
         client
             .text(TextRequest::prompt(model.clone(), "Say one.").http(
-                HttpOptions::default().timeout(TimeoutConfig::total(Duration::from_secs(30))),
+                HttpOptions::default().timeout(TimeoutOptions::total(Duration::from_secs(30))),
             ))
             .await?;
     let phased = client
         .text(
             TextRequest::prompt(model, "Say two.").http(HttpOptions::default().timeout(
-                TimeoutConfig {
+                TimeoutOptions {
                     total: Some(Timeout::Duration(Duration::from_secs(60))),
                     headers: Some(Timeout::Duration(Duration::from_secs(15))),
                     chunk: Some(Timeout::Duration(Duration::from_secs(5))),

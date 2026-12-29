@@ -31,7 +31,7 @@ use crate::schema::events::{
 use crate::schema::finish::{FinishDetails, FinishReason};
 use crate::schema::media::{MediaAsset, MediaSource};
 use crate::schema::messages::{AssistantContentPart, Message, ToolCallPart, UserContentPart};
-use crate::schema::options::{NativeMap, NativeMetadata, TimeoutConfig, ToolSchemaSanitizer};
+use crate::schema::options::{NativeMap, NativeMetadata, TimeoutOptions, ToolSchemaSanitizer};
 use crate::schema::request::TextRequest;
 use crate::schema::tools::{ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue};
 use crate::transport::sse::{SseOptions, SseStream};
@@ -324,7 +324,7 @@ impl LanguageProtocol for GeminiProtocol {
         request: &'a TextRequest,
         compiled: CompiledRequest,
         executor: &'a RequestExecutor,
-        timeouts: TimeoutConfig,
+        timeouts: TimeoutOptions,
         options: &'a RunOptions,
     ) -> BoxFuture<'a, Result<EventStream>> {
         execute_gemini_stream(
@@ -344,7 +344,7 @@ pub(crate) fn execute_gemini_stream(
     request: TextRequest,
     compiled: CompiledRequest,
     executor: RequestExecutor,
-    timeouts: TimeoutConfig,
+    timeouts: TimeoutOptions,
     call_middlewares: Vec<Arc<dyn HttpMiddleware>>,
 ) -> BoxFuture<'static, Result<EventStream>> {
     Box::pin(async move {
@@ -379,7 +379,7 @@ pub(crate) fn execute_gemini_stream(
             request: TextRequest,
             compiled: CompiledRequest,
             executor: RequestExecutor,
-            timeouts: TimeoutConfig,
+            timeouts: TimeoutOptions,
             call_middlewares: Vec<Arc<dyn HttpMiddleware>>,
             sse: SseStream<crate::transport::TimedBodyStream>,
             parser: ParserState,

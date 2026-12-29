@@ -87,7 +87,7 @@ impl LoopOptions {
 /// Folded result of [`crate::EventStream::collect_loop`] / [`crate::client::LoopCall::collect`]: every step
 /// of a `stream` or `agent_loop` folded into one plain value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Collected {
+pub struct LoopResponse {
     /// The final step's assistant message (same one the terminal `finish` carries).
     pub message: AssistantMessage,
     /// One response per model call, in order.
@@ -426,8 +426,8 @@ enum CollectPhase {
     },
 }
 
-/// Fold a stream from `stream` or `agent_loop` into [`Collected`].
-pub(crate) async fn collect_stream(mut stream: EventStream) -> Result<Collected> {
+/// Fold a stream from `stream` or `agent_loop` into [`LoopResponse`].
+pub(crate) async fn collect_stream(mut stream: EventStream) -> Result<LoopResponse> {
     let mut steps: Vec<TextResponse> = Vec::new();
     let mut messages: Vec<Message> = Vec::new();
     let mut phase = CollectPhase::InStep(Box::new(ResponseFold::new()));
@@ -540,7 +540,7 @@ pub(crate) async fn collect_stream(mut stream: EventStream) -> Result<Collected>
         .map(|s| s.message.clone())
         .or(finish.message)
         .unwrap_or_default();
-    Ok(Collected {
+    Ok(LoopResponse {
         message: final_message,
         steps,
         messages,

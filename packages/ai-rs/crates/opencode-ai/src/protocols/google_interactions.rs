@@ -38,7 +38,7 @@ use crate::schema::messages::{
     AssistantContentPart, Message, SystemMessage, ToolResultPart, UserContentPart,
 };
 use crate::schema::options::{
-    NativeMap, NativeMetadata, TimeoutConfig, ToolSchemaSanitizer, ToolUpdateKind,
+    NativeMap, NativeMetadata, TimeoutOptions, ToolSchemaSanitizer, ToolUpdateKind,
 };
 use crate::schema::request::TextRequest;
 use crate::schema::tools::{
@@ -271,7 +271,7 @@ impl LanguageProtocol for GoogleInteractionsProtocol {
         request: &'a TextRequest,
         compiled: CompiledRequest,
         executor: &'a RequestExecutor,
-        timeouts: TimeoutConfig,
+        timeouts: TimeoutOptions,
         options: &'a RunOptions,
     ) -> BoxFuture<'a, Result<EventStream>> {
         execute_interactions_stream(
@@ -290,7 +290,7 @@ pub(crate) fn execute_interactions_stream(
     request: TextRequest,
     compiled: CompiledRequest,
     executor: RequestExecutor,
-    timeouts: TimeoutConfig,
+    timeouts: TimeoutOptions,
     call_middlewares: Vec<Arc<dyn HttpMiddleware>>,
 ) -> BoxFuture<'static, Result<EventStream>> {
     Box::pin(async move {
@@ -357,7 +357,7 @@ pub(crate) fn execute_interactions_stream(
             request: TextRequest,
             compiled: CompiledRequest,
             executor: RequestExecutor,
-            timeouts: TimeoutConfig,
+            timeouts: TimeoutOptions,
             call_middlewares: Vec<Arc<dyn HttpMiddleware>>,
             sse: SseStream<crate::transport::TimedBodyStream>,
             parser: ParserState,

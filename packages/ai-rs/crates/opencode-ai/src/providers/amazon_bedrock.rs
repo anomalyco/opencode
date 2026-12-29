@@ -19,7 +19,8 @@ use crate::protocols::shared::{openai_default_options, openai_responses_default_
 use crate::provider::{AuthSource, Provider};
 use crate::schema::events::EventStream;
 use crate::schema::options::{
-    ExplicitCacheCapability, HttpOptions, NativeMap, TimeoutConfig, ToolUpdateKind, deep_merge_json,
+    ExplicitCacheCapability, HttpOptions, NativeMap, TimeoutOptions, ToolUpdateKind,
+    deep_merge_json,
 };
 use crate::schema::request::TextRequest;
 use crate::secret::Secret;
@@ -87,7 +88,7 @@ impl LanguageProtocol for MantleMessagesProtocol {
         request: &'a TextRequest,
         compiled: CompiledRequest,
         executor: &'a RequestExecutor,
-        timeouts: TimeoutConfig,
+        timeouts: TimeoutOptions,
         options: &'a RunOptions,
     ) -> BoxFuture<'a, Result<EventStream>> {
         AnthropicMessagesProtocol.execute_stream(request, compiled, executor, timeouts, options)
