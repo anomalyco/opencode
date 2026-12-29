@@ -343,6 +343,9 @@ impl WindowsHost for App {
     }
 
     fn tab_close_state(&self) -> (Option<String>, bool) {
+        if self.session_list_surface() {
+            return (None, false);
+        }
         let has_tabs = self.tabs.iter().any(|t| !crate::tabs::strip_motion::closing(self, t));
         (self.current_tab(), has_tabs)
     }
