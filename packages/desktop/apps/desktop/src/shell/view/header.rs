@@ -1,5 +1,6 @@
 pub(super) mod plugins;
 
+use crate::panels::PanelsHost as _;
 use crate::popup::MenuButton as _;
 use std::cell::Cell;
 
@@ -306,9 +307,7 @@ struct HeaderContext {
 /// Whether a pane divider or the sidebar is being dragged live: the header's trailing items
 /// must stay glued to the pane edge instead of springing behind the pointer on `SIDE_SPRING`.
 fn header_resizing(s: &App) -> bool {
-    let _ = &*s.gestures.sidebar_drag;
-    matches!(*s.gestures.sidebar_drag, crate::view::sidebar::Resize::Dragging(_))
-        || s.kernel.slots.get(&crate::panels::SIDE).is_resizing()
+    s.sidebar_resizing() || s.kernel.slots.get(&crate::panels::SIDE).is_resizing()
 }
 
 fn header_in_with_toggle(
