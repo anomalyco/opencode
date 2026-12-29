@@ -499,9 +499,12 @@ const layer = Layer.effect(
             const declined = () =>
               input.message ? new CorrectedError({ feedback: input.message }) : new DeclinedError()
             yield* Deferred.fail(existing.deferred, declined())
+            // Only requests from the same message form a batch; sourceless requests are unrelated.
+            const messageID = existing.request.source?.messageID
+            if (messageID === undefined) return
             for (const item of pending.values()) {
               if (item.request.sessionID !== existing.request.sessionID) continue
-              if (item.request.source?.messageID !== existing.request.source?.messageID) continue
+              if (item.request.source?.messageID !== messageID) continue
               if (!claim(item)) continue
               yield* announce(item, "reject")
               yield* Deferred.fail(item.deferred, declined())

@@ -99,6 +99,13 @@ describe("ConfigPolicyPlugin.Plugin", () => {
     }),
   )
 
+  it.effect("applies blanket tool.use denies to requests without resources", () =>
+    Effect.sync(() => {
+      expect(evaluate([document(tool("deny", "*"))], "opencode_list_mcp_resources", []).effect).toBe("deny")
+      expect(evaluate([document(tool("deny", "shell:git *"))], "shell", []).effect).toBe("allow")
+    }),
+  )
+
   it.effect("matches tool.use file policies without case where file systems ignore it by default", () =>
     Effect.sync(() => {
       const entries = [organizationPolicy([tool("deny", "read:*.env"), tool("deny", "shell:git push*")], "Acme")]

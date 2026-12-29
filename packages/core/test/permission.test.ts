@@ -163,6 +163,13 @@ test("grants artifact_publish only through an allow that names it", () => {
   expect(Permission.evaluate("read", "src/index.ts", [all]).effect).toBe("allow")
 })
 
+test("evaluates requests without resources against the action's wildcard rules", () => {
+  const deny = Permission.Policy.fromRules([{ action: "*", resource: "*", effect: "deny" }])
+  expect(Permission.Policy.evaluateAll(deny, "opencode_list_mcp_resources", [])).toBe("deny")
+  const allow = Permission.Policy.fromRules([{ action: "*", resource: "*", effect: "allow" }])
+  expect(Permission.Policy.evaluateAll(allow, "opencode_list_mcp_resources", [])).toBe("allow")
+})
+
 test("leaves artifact_publish out of the rules a blanket allow scopes", () => {
   const policy = Permission.Policy.fromRules([{ action: "*", resource: "console:*", effect: "allow" }])
   expect(Permission.Policy.scopedRules(policy, "artifact_publish")).toEqual([])
@@ -1078,6 +1085,17 @@ describe("Permission", () => {
       const first = yield* ask("first", "msg_one")
       yield* ask("sibling", "msg_one")
       const other = yield* ask("other", "msg_two")
+      yield* service.reply({ requestID: first.id, reply: "reject" })
+      expect((yield* service.list()).map((request) => request.id)).toEqual([other.id])
+    }),
+  )
+
+  it.effect("rejecting a request without a source leaves other sourceless requests pending", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const service = yield* Permission.Service
+      const first = yield* service.ask(assertion({ id: Permission.ID.create("per_first") }))
+      const other = yield* service.ask(assertion({ id: Permission.ID.create("per_other") }))
       yield* service.reply({ requestID: first.id, reply: "reject" })
       expect((yield* service.list()).map((request) => request.id)).toEqual([other.id])
     }),
