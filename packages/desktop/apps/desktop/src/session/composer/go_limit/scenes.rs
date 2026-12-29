@@ -95,7 +95,7 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
         .to_string();
         seed_scene(s, json!({
             "type": "provider.go-active",
-            "message": "OpenCode Go is active. Switch to an OpenCode Go model to keep going.",
+            "message": "Free usage limit reached. Switch to an OpenCode Go model to keep going.",
             "status": 429,
             "response": { "body": body },
         }));
