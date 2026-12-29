@@ -423,7 +423,186 @@ describe("localFiles", () => {
     }),
   )
 
+  it.live("overwrites files in place, truncating only to the new length", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const target = path.join(tmp.path, "nested", "sample.txt")
+      yield* Environment.localFiles.write(target, new TextEncoder().encode("a much longer original"))
+      yield* Environment.localFiles.write(target, new TextEncoder().encode("short"))
+      expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("short")
+      yield* Environment.localFiles.write(target, new TextEncoder().encode("longer than short"))
+      expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("longer than short")
+    }),
+  )
+
   const posixTest = process.platform === "win32" ? it.live.skip : it.live
+
+  type FileHandle = Awaited<ReturnType<typeof fs.open>>
+  const enospc = () => Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" })
+
+  // Patches only the handle localFiles.write opens for `target` while `effect` runs, then restores fs.open.
+  const withPatchedHandle = <A, E, R>(
+    target: string,
+    patch: (handle: FileHandle) => Partial<FileHandle>,
+    effect: Effect.Effect<A, E, R>,
+  ) => {
+    const open = fs.open
+    const patched = async (...args: Parameters<typeof fs.open>) => {
+      const handle = await open(...args)
+      if (args[0] !== target) return handle
+      return Object.assign(handle, patch(handle))
+    }
+    return Effect.acquireUseRelease(
+      Effect.sync(() => {
+        fs.open = patched
+      }),
+      () => effect,
+      () =>
+        Effect.sync(() => {
+          fs.open = open
+        }),
+    )
+  }
+
+  it.live("keeps the original bytes when an overwrite fails partway after growing the file", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const target = path.join(tmp.path, "sample.txt")
+      const original = "original content\n".repeat(10)
+      yield* Effect.promise(() => fs.writeFile(target, original))
+      // The first write extends past the original length, the second runs out of space, and rollback truncates
+      // before restoring the original prefix.
+      const steps: string[] = []
+      let calls = 0
+      const error = yield* withPatchedHandle(
+        target,
+        (handle) => {
+          const write = handle.write.bind(handle) as (...args: unknown[]) => Promise<unknown>
+          const truncate = handle.truncate.bind(handle)
+          return {
+            write: ((buffer: Uint8Array, offset: number, length: number, position: number | null) => {
+              calls++
+              if (calls === 1) return write(buffer, offset, Math.min(length, original.length + 32), position)
+              if (calls === 2) return Promise.reject(enospc())
+              steps.push("restore-write")
+              return write(buffer, offset, length, position)
+            }) as FileHandle["write"],
+            truncate: (len?: number) => {
+              steps.push(`truncate:${len}`)
+              return truncate(len)
+            },
+          }
+        },
+        Environment.localFiles
+          .write(target, new TextEncoder().encode("new content that is longer than the original ".repeat(10)))
+          .pipe(Effect.flip),
+      )
+      expect(error).toBeInstanceOf(Failed)
+      expect(String(error.cause)).toContain("ENOSPC")
+      expect(steps).toEqual([`truncate:${original.length}`, "restore-write"])
+      expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe(original)
+    }),
+  )
+
+  it.live("reports when restoring the original file also fails", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const target = path.join(tmp.path, "sample.txt")
+      yield* Effect.promise(() => fs.writeFile(target, "original content"))
+      let calls = 0
+      const error = yield* withPatchedHandle(
+        target,
+        (handle) => {
+          const write = handle.write.bind(handle) as (...args: unknown[]) => Promise<unknown>
+          return {
+            write: ((buffer: Uint8Array, offset: number, _length: number, position: number | null) => {
+              calls++
+              if (calls === 1) return write(buffer, offset, 4, position)
+              return Promise.reject(enospc())
+            }) as FileHandle["write"],
+          }
+        },
+        Environment.localFiles.write(target, new TextEncoder().encode("replacement content")).pipe(Effect.flip),
+      )
+      expect(error).toBeInstanceOf(Failed)
+      expect(String(error.cause)).toContain("ENOSPC")
+      expect(String(error.cause)).toContain("failed to restore original file")
+      expect((error.cause as { code?: string }).code).toBe("ENOSPC")
+    }),
+  )
+
+  it.live("removes a newly created file when writing it fails", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const target = path.join(tmp.path, "new.txt")
+      const error = yield* withPatchedHandle(
+        target,
+        () => ({ write: (() => Promise.reject(enospc())) as FileHandle["write"] }),
+        Environment.localFiles.write(target, new TextEncoder().encode("hello")).pipe(Effect.flip),
+      )
+      expect(error).toBeInstanceOf(Failed)
+      expect(
+        yield* Effect.promise(() =>
+          fs.stat(target).then(
+            () => true,
+            () => false,
+          ),
+        ),
+      ).toBe(false)
+    }),
+  )
+
+  posixTest("writes to a FIFO without sending an early EOF", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const fifo = path.join(tmp.path, "pipe")
+      const mk = Bun.spawnSync(["mkfifo", fifo])
+      expect(mk.exitCode).toBe(0)
+      const reader = Bun.spawn(["cat", fifo], { stdout: "pipe" })
+      try {
+        yield* Environment.localFiles.write(fifo, new TextEncoder().encode("hello fifo"))
+        const output = yield* Effect.promise(() => new Response(reader.stdout).text())
+        expect(yield* Effect.promise(() => reader.exited)).toBe(0)
+        expect(output).toBe("hello fifo")
+      } finally {
+        reader.kill()
+      }
+    }),
+  )
+
+  posixTest("writes to a character device", () =>
+    Effect.gen(function* () {
+      yield* Environment.localFiles.write("/dev/null", new TextEncoder().encode("discarded"))
+    }),
+  )
+
+  posixTest("overwrites a write-only file", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const target = path.join(tmp.path, "write-only.txt")
+      yield* Effect.promise(async () => {
+        await fs.writeFile(target, "old content")
+        await fs.chmod(target, 0o200)
+      })
+      yield* Environment.localFiles.write(target, new TextEncoder().encode("new"))
+      yield* Effect.promise(() => fs.chmod(target, 0o600))
+      expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("new")
+    }),
+  )
+
+  posixTest("keeps hard links when overwriting a file", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const target = path.join(tmp.path, "target.txt")
+      const link = path.join(tmp.path, "link.txt")
+      yield* Effect.promise(async () => {
+        await fs.writeFile(target, "old")
+        await fs.link(target, link)
+      })
+      yield* Environment.localFiles.write(target, new TextEncoder().encode("new"))
+      expect(yield* Effect.promise(() => fs.readFile(link, "utf8"))).toBe("new")
+    }),
+  )
 
   posixTest("strips setuid, setgid and sticky bits from a replaced file while keeping its permissions", () =>
     Effect.gen(function* () {

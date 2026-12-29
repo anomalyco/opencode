@@ -47,6 +47,7 @@ const makeEditFixture = () => {
     writes: string[]
     reads: number
     denyAction?: string
+    writeError?: (target: string) => Environment.Failed
     readAllowed: boolean
     afterRead: () => Effect.Effect<void>
     onAssert?: (input: Permission.AssertInput) => void
@@ -112,7 +113,9 @@ const withTool = <A, E, R>(
                   Effect.tap(() => Effect.sync(() => fixture.reads++).pipe(Effect.andThen(() => fixture.afterRead()))),
                 ),
             write: (target, content) =>
-              Effect.sync(() => fixture.writes.push(target)).pipe(Effect.andThen(files.write(target, content))),
+              Effect.sync(() => fixture.writes.push(target)).pipe(
+                Effect.andThen(fixture.writeError ? Effect.fail(fixture.writeError(target)) : files.write(target, content)),
+              ),
           })),
         ),
         Location.node.replace(activeLocation),
@@ -966,6 +969,33 @@ describe("EditTool", () => {
             const files = result.metadata?.files as Array<{ patch: string }>
             expect(files[0]?.patch).not.toBe("mutated-by-hook")
             expect(files[0]?.patch).toContain("+after")
+          }),
+        ),
+      )
+    }),
+  )
+
+  it.live("includes the filesystem cause when writing an edit fails", () =>
+    withTempDir((tmp) => {
+      const edit = makeEditFixture()
+      const target = path.join(tmp.path, "full.txt")
+      edit.writeError = (file) =>
+        new Environment.Failed({
+          path: file,
+          cause: Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" }),
+        })
+      return Effect.promise(() => fs.writeFile(target, "before\n")).pipe(
+        Effect.andThen(
+          withTool(tmp.path, edit, (registry) =>
+            executeTool(registry, call({ path: "full.txt", oldString: "before", newString: "after" })),
+          ),
+        ),
+        Effect.andThen((result) =>
+          Effect.sync(() => {
+            expect(result).toMatchObject({
+              status: "error",
+              error: { message: "Unable to edit full.txt: ENOSPC: no space left on device, write" },
+            })
           }),
         ),
       )

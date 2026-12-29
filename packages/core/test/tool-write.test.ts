@@ -38,6 +38,7 @@ const makeWriteFixture = () => {
     reads: Array<{ target: string; length?: number }>
     writes: string[]
     denyAction?: string
+    writeError?: (target: string) => Environment.Failed
     onAssert?: (input: Permission.AssertInput) => void
     formatFile: (target: string) => Effect.Effect<boolean>
   } = {
@@ -96,7 +97,9 @@ const withTool = <A, E, R>(
                 Effect.andThen(files.read(target, options)),
               ),
             write: (target, content) =>
-              Effect.sync(() => fixture.writes.push(target)).pipe(Effect.andThen(files.write(target, content))),
+              Effect.sync(() => fixture.writes.push(target)).pipe(
+                Effect.andThen(fixture.writeError ? Effect.fail(fixture.writeError(target)) : files.write(target, content)),
+              ),
           })),
         ),
         Location.node.replace(activeLocation),
@@ -492,6 +495,32 @@ describe("WriteTool", () => {
               metadata: {
                 files: [{ file: "hook.txt", status: "added", patch: expect.stringContaining("+after") }],
               },
+            })
+          }),
+        ),
+      )
+    }),
+  )
+
+  it.live("includes the filesystem cause when a write fails", () =>
+    withTempDir((tmp) => {
+      const fixture = makeWriteFixture()
+      fixture.writeError = (target) =>
+        new Environment.Failed({
+          path: target,
+          cause: new Environment.Failed({
+            path: target,
+            cause: Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" }),
+          }),
+        })
+      return withTool(tmp.path, fixture, (registry) =>
+        executeTool(registry, call({ path: "full.txt", content: "after" })),
+      ).pipe(
+        Effect.andThen((settled) =>
+          Effect.sync(() => {
+            expect(settled).toMatchObject({
+              status: "error",
+              error: { message: "Unable to write full.txt: ENOSPC: no space left on device, write" },
             })
           }),
         ),

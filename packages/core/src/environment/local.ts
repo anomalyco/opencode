@@ -65,14 +65,7 @@ export const localFiles: Files = {
       const entries = yield* attempt(value, () => fs.readdir(value, { withFileTypes: true }), true)
       return entries.map((entry) => ({ name: entry.name, type: fileType(entry) }))
     }),
-  write: (value, bytes) =>
-    attempt(value, () =>
-      fs.writeFile(value, bytes).catch(async (cause: unknown) => {
-        if (errorCode(cause) !== "ENOENT") throw cause
-        await mkdir(path.dirname(value))
-        await fs.writeFile(value, bytes)
-      }),
-    ),
+  write: (value, bytes) => attempt(value, () => writeLocal(value, bytes)),
   remove: (value) => attempt(value, () => fs.rm(value, { recursive: true, force: true })),
   move: (from, to) =>
     Effect.gen(function* () {
@@ -157,12 +150,104 @@ export const closeStagedFile = (file: Pick<fs.FileHandle, "close">, temporary: s
     ),
   )
 
-const writeAll = async (handle: fs.FileHandle, bytes: Uint8Array) => {
+const writeLocal = async (value: string, bytes: Uint8Array): Promise<void> => {
+  // Stat before opening so FIFOs and devices are never opened O_RDWR and closed, which sends a spurious EOF to a
+  // waiting FIFO reader and can block the subsequent O_WRONLY open.
+  const existing = await fs.stat(value).catch((cause: unknown) => {
+    if (errorCode(cause) === "ENOENT") return undefined
+    throw cause
+  })
+  if (existing === undefined) return writeNew(value, bytes)
+  if (!existing.isFile()) return fs.writeFile(value, bytes)
+
+  // Overwrite in place without O_TRUNC so the inode, links and mode stay put, and truncate only once every byte
+  // is written. A failed write (e.g. ENOSPC) restores the original size and overwritten prefix instead of leaving
+  // a cut-off file.
+  const handle = await fs.open(value, fs.constants.O_RDWR).catch((cause: unknown) => {
+    const code = errorCode(cause)
+    if (code === "ENOENT") return "missing" as const
+    // A write-only file cannot be opened for reading: overwrite it as before, without rollback.
+    if (code === "EACCES" || code === "EPERM") return "denied" as const
+    throw cause
+  })
+  if (handle === "missing") return writeNew(value, bytes)
+  if (handle === "denied") return fs.writeFile(value, bytes)
+
+  let closed = false
+  try {
+    const info = await handle.stat()
+    if (!info.isFile()) {
+      closed = true
+      await handle.close()
+      return fs.writeFile(value, bytes)
+    }
+    const previous = await readRange(handle, 0, Math.min(info.size, bytes.length))
+    let written = 0
+    const restore = async (cause: unknown): Promise<never> => {
+      if (written === 0) throw cause
+      // Truncate first to release any blocks allocated past the original size before rewriting the prefix.
+      const restoreError = await (written > info.size ? handle.truncate(info.size) : Promise.resolve())
+        .then(() => writeAll(handle, previous.subarray(0, Math.min(previous.length, written)), 0))
+        .then(
+          () => undefined,
+          (error: unknown) => error,
+        )
+      if (restoreError === undefined) throw cause
+      const detail = cause instanceof Error ? cause.message : String(cause)
+      const restoreDetail = restoreError instanceof Error ? restoreError.message : String(restoreError)
+      const wrapped = new Error(`${detail} (failed to restore original file: ${restoreDetail})`, { cause })
+      const code = errorCode(cause)
+      if (typeof code === "string") Object.assign(wrapped, { code })
+      throw wrapped
+    }
+    await writeAll(handle, bytes, 0, (count) => {
+      written = count
+    }).catch(restore)
+    if (bytes.length < info.size) await handle.truncate(bytes.length).catch(restore)
+  } finally {
+    if (!closed) await handle.close()
+  }
+}
+
+const writeNew = async (value: string, bytes: Uint8Array): Promise<void> => {
+  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL
+  const openExclusive = () =>
+    fs.open(value, flags).catch((cause: unknown) => {
+      // A dangling symlink or concurrent creator yields EEXIST; fall back to plain writeFile.
+      if (errorCode(cause) === "EEXIST") return undefined
+      throw cause
+    })
+  const handle = await openExclusive().catch(async (cause: unknown) => {
+    if (errorCode(cause) !== "ENOENT") throw cause
+    await mkdir(path.dirname(value))
+    return openExclusive()
+  })
+  if (handle === undefined) return fs.writeFile(value, bytes)
+  await writeAll(handle, bytes).catch(async (cause: unknown) => {
+    await handle.close().catch(() => undefined)
+    await fs.rm(value, { force: true }).catch(() => undefined)
+    throw cause
+  })
+  await handle.close()
+}
+
+const writeAll = async (
+  handle: fs.FileHandle,
+  bytes: Uint8Array,
+  position?: number,
+  onWritten?: (total: number) => void,
+) => {
   let offset = 0
   while (offset < bytes.length) {
-    const written = await handle.write(bytes, offset, bytes.length - offset)
-    if (written.bytesWritten === 0) throw new Error("Short write to temporary file")
+    const written = await handle.write(
+      bytes,
+      offset,
+      bytes.length - offset,
+      position === undefined ? null : position + offset,
+    )
+    if (written.bytesWritten === 0) throw new Error("Short write")
     offset += written.bytesWritten
+    onWritten?.(offset)
   }
 }
 
