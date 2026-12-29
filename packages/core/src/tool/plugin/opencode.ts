@@ -130,18 +130,24 @@ export const Plugin = {
           input: RenameInput,
           output: RenameOutput,
           options: { namespace: "opencode.session", codemode: true },
-          execute: (input, context) => {
-            const sessionID = input.sessionID ?? context.sessionID
-            const title = input.title.trim()
-            if (!title) return Effect.fail(new ToolFailure({ message: "Session title must not be empty" }))
-            return ctx.session.update({ sessionID, title }).pipe(
-              Effect.as({
+          execute: (input, context) =>
+            Effect.gen(function* () {
+              const sessionID = input.sessionID ?? context.sessionID
+              const title = input.title.trim()
+              if (!title) return yield* new ToolFailure({ message: "Session title must not be empty" })
+              yield* permission.assert({
+                action: "opencode_session_rename",
+                resources: [sessionID],
+                save: ["*"],
+                metadata: { input: { sessionID, title } },
+                ...Permission.invocation(context),
+              })
+              yield* ctx.session.update({ sessionID, title })
+              return {
                 output: { sessionID, title },
                 content: `Renamed session ${sessionID} to ${title}.`,
-              }),
-              Effect.mapError((error) => new ToolFailure({ message: `Unable to rename session ${sessionID}`, error })),
-            )
-          },
+              }
+            }).pipe(Effect.mapError(toolFailure(`Unable to rename session ${input.sessionID ?? context.sessionID}`))),
         })
         // Worktrees and directory-based session moves require the server's local host filesystem,
         // so non-local environments (workspace sandboxes and bare runtimes) never register them.
@@ -174,6 +180,13 @@ export const Plugin = {
                   : []
                 if (!worktrees.some((worktree) => FSUtil.contains(worktree.directory, directory)))
                   yield* access.authorizeExternal([target], context)
+                yield* permission.assert({
+                  action: "opencode_session_move",
+                  resources: [directory],
+                  save: ["*"],
+                  metadata: { input: { sessionID, directory } },
+                  ...Permission.invocation(context),
+                })
                 yield* ctx.session.move({
                   sessionID,
                   directory,
