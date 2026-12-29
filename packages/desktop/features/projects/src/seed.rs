@@ -8,7 +8,12 @@ use opencode_kit::model::{Project, SessionInfo};
 use opencode_kit::path;
 use opencode_servers::home::same_directory_key;
 
-use crate::{ProjectsHost, load_closed_projects, project_at, project_for_session, save_used_projects};
+use rune::Tracked;
+
+use crate::{
+    ProjectsHost, load_closed_projects, load_persisted_used_projects, project_at,
+    project_for_session, save_closed_projects, save_used_projects,
+};
 
 /// Saved client-side project membership read from `opencode.global.dat / server` for one server
 /// scope (`usedProjectIDs` and migrated V1 `projects[scope][].worktree`).
@@ -312,4 +317,114 @@ pub fn init_used_projects(host: &mut dyn ProjectsHost, seed: ProjectSeed) {
     if should_persist_live && reconciled.source.should_persist() {
         save_used_projects(host);
     }
+}
+
+/// Whether `project_state.closed` holds any project ID absent from the loaded live project list.
+pub fn has_unresolved_closed_projects(host: &dyn ProjectsHost) -> bool {
+    if host.projects().is_empty() {
+        return false;
+    }
+    let closed = Tracked::untracked(&host.project_state().closed);
+    closed.iter().any(|id| !id.is_empty() && id != "global" && host.project(id).is_none())
+}
+
+/// Carries client-side closed state forward when the server adopts legacy project IDs into
+/// `new_id` (`worktree.resolved`, `opencode#77253`). Leaves `new_id` open if it is already in
+/// `used`, dropping only the superseded IDs.
+pub fn adopt_closed_project_ids(host: &mut dyn ProjectsHost, new_id: &str, old_ids: &[&str]) -> bool {
+    if new_id.is_empty() || new_id == "global" {
+        return false;
+    }
+    let is_old = |id: &str| !id.is_empty() && id != "global" && id != new_id && old_ids.contains(&id);
+    let (matched, already_used) = {
+        let st = host.project_state();
+        let closed = Tracked::untracked(&st.closed);
+        if closed.is_empty() {
+            return false;
+        }
+        let matched = closed.iter().any(|c| is_old(c));
+        let already_used = Tracked::untracked(&st.used).iter().any(|u| u == new_id);
+        (matched, already_used)
+    };
+    if !matched {
+        return false;
+    }
+    {
+        let st = host.project_state_mut();
+        st.closed.retain(|c| !is_old(c));
+        if !already_used && !st.closed.iter().any(|c| c == new_id) {
+            st.closed.push(new_id.to_owned());
+        }
+    }
+    save_closed_projects(host);
+    true
+}
+
+/// Remaps unresolved `closedProjectIDs` (such as legacy Git project IDs archived after server ID
+/// normalization, `opencode#77253`) onto live projects sharing the same normalized directory in
+/// `prior`. Leaves replacement IDs already persisted in `usedProjectIDs` open and writes only
+/// `closedProjectIDs`.
+pub fn migrate_closed_projects_by_dir(host: &mut dyn ProjectsHost, prior: &[(String, String)]) -> bool {
+    if prior.is_empty() || !has_unresolved_closed_projects(host) {
+        return false;
+    }
+    let persisted_used: HashSet<String> = if host.persists() {
+        host.live_server()
+            .map(|s| load_persisted_used_projects(host, &s.base))
+            .unwrap_or_default()
+    } else {
+        Tracked::untracked(&host.project_state().used).iter().cloned().collect()
+    };
+    let (drop_old, add_new) = {
+        let h: &dyn ProjectsHost = host;
+        let closed = Tracked::untracked(&h.project_state().closed);
+        let mut drop_old = HashSet::new();
+        let mut add_new = Vec::new();
+        let mut add_seen = HashSet::new();
+        for cid in closed {
+            if cid.is_empty() || cid == "global" || h.project(cid).is_some() {
+                continue;
+            }
+            let Some((_, old_dir)) = prior.iter().find(|(id, _)| id == cid) else {
+                continue;
+            };
+            let dir_key = same_directory_key(old_dir);
+            if dir_key.is_empty() {
+                continue;
+            }
+            let mut replaced = false;
+            for p in h.projects() {
+                if p.id.is_empty() || p.id == "global" || same_directory_key(&p.directory) != dir_key {
+                    continue;
+                }
+                replaced = true;
+                if !persisted_used.contains(&p.id) && add_seen.insert(p.id.clone()) {
+                    add_new.push(p.id.clone());
+                }
+            }
+            if replaced {
+                drop_old.insert(cid.clone());
+            }
+        }
+        (drop_old, add_new)
+    };
+    if drop_old.is_empty() && add_new.is_empty() {
+        return false;
+    }
+    {
+        let st = host.project_state_mut();
+        st.closed.retain(|c| !drop_old.contains(c));
+        for id in &add_new {
+            if !st.closed.iter().any(|c| c == id) {
+                st.closed.push(id.clone());
+            }
+        }
+        if !add_new.is_empty()
+            && Tracked::untracked(&st.used).iter().any(|u| add_new.iter().any(|a| a == u))
+        {
+            st.used.retain(|u| !add_new.iter().any(|a| a == u));
+        }
+    }
+    save_closed_projects(host);
+    true
 }
