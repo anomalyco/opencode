@@ -69,4 +69,9 @@ describe("Pdf.needsPassword", () => {
     ])
     expect(Pdf.needsPassword(pdf)).toBe(false)
   })
+
+  test.each(["[", "<< /A "])("leaves a PDF nested too deeply with %s to the provider", (open) => {
+    const pdf = `%PDF-1.4\ntrailer << /Encrypt ${open.repeat(200_000)} >>\n%%EOF\n`
+    expect(Pdf.needsPassword(Buffer.from(pdf))).toBe(false)
+  })
 })
