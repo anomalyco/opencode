@@ -1090,15 +1090,17 @@ test("home startup prompt is submitted exactly once", async () => {
   expect(bodies[0]).toMatchObject({ text: "HOME_READY" })
 })
 
-test.each([false, true])("uses the resolved launch directory for new prompts (fallback: %s)", async (fallback) => {
+test.each(["local", "remote", "fallback"])("uses the resolved launch directory for new prompts (%s)", async (mode) => {
   await using state = await tmpdir()
-  const target = fallback ? directory : process.cwd()
+  const target = mode === "fallback" ? directory : process.cwd()
   const location = { directory: target, project: { id: "project", directory: target, canonical: target } }
   const requests: URL[] = []
+  const firstFrame = Promise.withResolvers<void>()
   const created = Promise.withResolvers<unknown>()
   const submitted = Promise.withResolvers<unknown>()
   let session: unknown
   await using setup = await createAppFixture({
+    local: mode === "local",
     state: state.path,
     config: { animations: false, tabs: { mode: "off" }, keybinds: { "session.new": "f6" } },
     fetch: async (url, request) => {
@@ -1106,7 +1108,11 @@ test.each([false, true])("uses the resolved launch directory for new prompts (fa
       if (url.searchParams.has("location[directory]") && url.searchParams.get("location[directory]") !== target)
         return json({ message: "Directory does not exist on the server" }, { status: 500 })
       if (url.pathname === "/api/fs/list") return json({ location, data: [] })
-      if (url.pathname === "/api/location") return json(location)
+      if (url.pathname === "/api/location") {
+        if (mode === "local") await firstFrame.promise
+        return json(location)
+      }
+      if (url.pathname === "/api/experimental/flag") return json({ location, data: {} })
       if (url.pathname === "/api/agent")
         return json({ location, data: [{ id: "build", mode: "primary", hidden: false, permissions: [] }] })
       if (url.pathname === "/api/model")
@@ -1137,6 +1143,7 @@ test.each([false, true])("uses the resolved launch directory for new prompts (fa
   })
 
   await setup.ready
+  firstFrame.resolve()
   await setup.waitForFrame((frame) => frame.includes("Build · Remote Model Provider"))
   setup.mockInput.pressKey("F6")
   await setup.renderOnce()
@@ -1152,15 +1159,16 @@ test.each([false, true])("uses the resolved launch directory for new prompts (fa
     ]),
   ).toMatchObject({ text: "REMOTE_READY" })
   expect(await created.promise).toMatchObject({ location: { directory: target } })
-  expect(requests[0]?.pathname).toBe("/api/fs/list")
-  expect(requests[0]?.searchParams.get("location[directory]")).toBe(process.cwd())
+  const probes = requests.filter((url) => url.pathname === "/api/fs/list")
+  expect(probes.map((url) => url.searchParams.get("location[directory]"))).toEqual(
+    mode === "local" ? [] : [process.cwd()],
+  )
   expect(
     requests.filter((url) => url.pathname === "/api/location" && !url.searchParams.has("location[directory]")),
-  ).toHaveLength(fallback ? 1 : 0)
+  ).toHaveLength(mode === "fallback" ? 1 : 0)
   expect(
     requests
-      .slice(1)
-      .filter((url) => url.searchParams.has("location[directory]"))
+      .filter((url) => url.pathname !== "/api/fs/list" && url.searchParams.has("location[directory]"))
       .every((url) => url.searchParams.get("location[directory]") === target),
   ).toBe(true)
 })

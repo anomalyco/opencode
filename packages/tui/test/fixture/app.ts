@@ -14,6 +14,7 @@ export async function createAppFixture(
     targetFps?: number
     maxFps?: number
     reconnectDelay?: number
+    local?: boolean
     state?: string
     config?: Config.Info
     args?: TuiInput["args"]
@@ -51,7 +52,7 @@ export async function createAppFixture(
   const task = Effect.runPromise(
     run({
       app: { name: "test", version: "test", channel: "test" },
-      server: { endpoint: { url: server.url.toString() } },
+      server: { endpoint: { url: server.url.toString() }, local: input.local },
       config: {
         get: async () => config,
         update: async (mutate) => {

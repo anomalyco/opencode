@@ -230,12 +230,16 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
     fetch: noTimeoutFetch,
   }
   const api = OpenCode.make(options)
-  const location = yield* Effect.tryPromise(() => api.file.list({ location: { directory: process.cwd() } })).pipe(
-    Effect.map((response) => response.location),
-    Effect.catch(() => Effect.tryPromise(() => api.location.get())),
-  )
-  const directory = location.directory
-  const pluginDirectories = yield* Effect.promise(() => localPluginDirectories(process.cwd(), global.config))
+  const cwd = process.cwd()
+  // The CLI already entered the local project. Probing it would block the first frame on server initialization.
+  const directory = input.server.local
+    ? cwd
+    : yield* Effect.tryPromise(() => api.file.list({ location: { directory: cwd } })).pipe(
+        Effect.map((response) => response.location),
+        Effect.catch(() => Effect.tryPromise(() => api.location.get())),
+        Effect.map((location) => location.directory),
+      )
+  const pluginDirectories = yield* Effect.promise(() => localPluginDirectories(cwd, global.config))
   const mediaDirectory = path.join(global.cache, "media")
   const handoff = input.terminalHandoff ? yield* Effect.promise(input.terminalHandoff) : undefined
   const managed = input.server.service
@@ -352,7 +356,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
                     >
                       <TuiPathsProvider
                         value={{
-                          cwd: process.cwd(),
+                          cwd,
                           home: global.home,
                           state: global.state,
                           worktree: global.data + "/worktree",
