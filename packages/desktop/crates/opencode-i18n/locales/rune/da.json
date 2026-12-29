@@ -403,5 +403,6 @@
   "rune.sections.addTo": "Føj til sektion",
   "rune.sidebar.unsentDraft": "Ikke-sendt kladde",
   "rune.settings.appearance.row.screenReader.title": "Skærmlæser",
-  "rune.settings.appearance.row.screenReader.description": "Annoncer chatstatus og aktiver understøttelse af skærmlæser, eller registrer automatisk"
+  "rune.settings.appearance.row.screenReader.description": "Annoncer chatstatus og aktiver understøttelse af skærmlæser, eller registrer automatisk",
+  "rune.settings.timeline.row.width.fill": "Fuld"
 }

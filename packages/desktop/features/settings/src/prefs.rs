@@ -120,7 +120,7 @@ choice! {
 
 choice! {
     /// The timeline's column (`general.timelineWidth`).
-    TimelineWidth { Focused => "focused", "settings.timeline.row.width.focused", Comfortable => "comfortable", "settings.timeline.row.width.comfortable", Wide => "wide", "settings.timeline.row.width.wide" } default Comfortable
+    TimelineWidth { Focused => "focused", "settings.timeline.row.width.focused", Comfortable => "comfortable", "settings.timeline.row.width.comfortable", Wide => "wide", "settings.timeline.row.width.wide", Fill => "fill", "rune.settings.timeline.row.width.fill" } default Comfortable
 }
 
 impl TimelineWidth {
@@ -129,6 +129,7 @@ impl TimelineWidth {
             TimelineWidth::Focused => opencode_ui::style::Width::Focused,
             TimelineWidth::Comfortable => opencode_ui::style::Width::Comfortable,
             TimelineWidth::Wide => opencode_ui::style::Width::Wide,
+            TimelineWidth::Fill => opencode_ui::style::Width::Fill,
         }
     }
 }

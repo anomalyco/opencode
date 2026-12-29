@@ -403,5 +403,6 @@
   "rune.sections.addTo": "افزودن به بخش",
   "rune.sidebar.unsentDraft": "پیش‌نویس فرستاده‌نشده",
   "rune.settings.appearance.row.screenReader.title": "صفحه‌خوان",
-  "rune.settings.appearance.row.screenReader.description": "اعلام وضعیت گفتگو و فعال‌سازی پشتیبانی از صفحه‌خوان، یا تشخیص خودکار"
+  "rune.settings.appearance.row.screenReader.description": "اعلام وضعیت گفتگو و فعال‌سازی پشتیبانی از صفحه‌خوان، یا تشخیص خودکار",
+  "rune.settings.timeline.row.width.fill": "Fill"
 }
