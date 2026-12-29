@@ -67,6 +67,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
     // A project's group, in either sort, has the project's + and menu (`project_head`).
     let project = matches!(heading, SectionHeading::Project { .. });
     let showing_closed = project && state(s).show_closed.contains(&sec.id);
+    let none_hidden = showing_closed && sec.closed_start.is_none();
     let has_context = project || has_marks || hide_all;
     let menu_server: Option<&ServerKey> = has_context.then(|| match heading {
         SectionHeading::Project { server: Some(srv), .. } => srv,
@@ -226,7 +227,11 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             hdr = if tray {
                 hdr.child(title_el).child(section_head::count_badge(p, sec.hidden_sessions.len() + sec.rows.len())).child(spacer())
             } else {
-                hdr.children(leading).child(title_el).children(collapsed_count).child(spacer())
+                hdr.children(leading)
+                    .child(title_el)
+                    .children(none_hidden.then(|| text(t!("rune.navigation.section.noneHidden")).font(crate::view::UI_SMALL).color(p.faint).ml(4.0)))
+                    .children(collapsed_count)
+                    .child(spacer())
             };
             (hdr, hdr_end) = section_head::end(s, p, hdr, end, marked, options && !tray, sec.collapsed);
         }

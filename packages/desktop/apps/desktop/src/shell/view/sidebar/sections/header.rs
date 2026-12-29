@@ -189,9 +189,8 @@ pub(crate) fn project_end_slot(
             .size(actions_w, slot)
             .gap(gap)
             .center_y()
-            .group_opacity(0.0, 1.0)
-            .child(toggle)
-            .child(new),
+            .child(toggle.group_opacity(if showing_closed { 1.0 } else { 0.0 }, 1.0))
+            .child(new.group_opacity(0.0, 1.0)),
     )
 }
 

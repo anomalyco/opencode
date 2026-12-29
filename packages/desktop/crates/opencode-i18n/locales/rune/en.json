@@ -432,6 +432,7 @@
   "rune.navigation.section.hideAll": "Hide all",
   "rune.navigation.section.idle": "Idle",
   "rune.navigation.section.needsYou": "Needs you",
+  "rune.navigation.section.noneHidden": "No hidden sessions",
   "rune.navigation.sort.description": "Recent lists every session; Manual lists your open tabs in your own order",
   "rune.navigation.sort.manual": "Manual",
   "rune.navigation.sort.recent": "Recent",

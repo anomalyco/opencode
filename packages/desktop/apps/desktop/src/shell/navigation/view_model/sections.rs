@@ -74,6 +74,5 @@ pub(super) fn finish(
             (rows, hidden_mark, Rc::from(hidden_sessions), Rc::from(unread), Rc::from(read), running)
         }
     };
-    let closed_start = if collapsed { None } else { item.closed_start };
-    Section { id: item.id, vhdr_key, kind: item.kind, heading: item.heading, collapsible, collapsed, rows, closed_start, hidden_mark, hidden_sessions, unread, read, running }
+    Section { id: item.id, vhdr_key, kind: item.kind, heading: item.heading, collapsible, collapsed, rows, closed_start: item.closed_start, hidden_mark, hidden_sessions, unread, read, running }
 }
