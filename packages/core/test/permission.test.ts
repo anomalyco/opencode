@@ -340,6 +340,70 @@ describe("Permission policy action rules", () => {
     expect(Permission.Policy.evaluate(denied, "artifact_publish", "console:org/private").effect).toBe("deny")
     expect(Permission.Policy.relevant(denied, "artifact_publish")).toHaveLength(2)
   })
+
+  test("copies and freezes rulesets so later input mutation cannot change a policy or its index", () => {
+    const original: { action: string; resource: string; effect: "allow" | "ask" | "deny" } = {
+      action: "read",
+      resource: "*",
+      effect: "deny",
+    }
+    const input = [original]
+    const policy = Permission.Policy.fromRules(input)
+    expect(Permission.Policy.isActionDenied(policy, "read")).toBe(true)
+
+    original.action = "edit"
+    original.resource = "src/**"
+    original.effect = "allow"
+    input.push({ action: "read", resource: "*", effect: "allow" })
+
+    expect(Permission.Policy.isActionDenied(policy, "read")).toBe(true)
+    expect(Permission.Policy.evaluate(policy, "read", "src/index.ts").effect).toBe("deny")
+    expect(Permission.Policy.evaluate(policy, "edit", "src/index.ts").effect).toBe("ask")
+    expect(policy._tag).toBe("rules")
+    if (policy._tag !== "rules") throw new Error("expected rules policy")
+    expect(Object.isFrozen(policy)).toBe(true)
+    expect(Object.isFrozen(policy.rules)).toBe(true)
+    expect(Object.isFrozen(policy.rules[0])).toBe(true)
+    expect(Object.isFrozen(original)).toBe(false)
+    expect(Reflect.set(policy, "rules", [])).toBe(false)
+    expect(Reflect.set(policy.rules, "0", rule("read", "*", "allow"))).toBe(false)
+    expect(Reflect.set(policy.rules[0]!, "effect", "allow")).toBe(false)
+    expect(Reflect.set(policy.rules, "length", 0)).toBe(false)
+    expect(Permission.Policy.isActionDenied(policy, "read")).toBe(true)
+
+    const relevant = Permission.Policy.relevant(policy, "read")
+    expect(Reflect.set(relevant, "length", 0)).toBe(true)
+    expect(Permission.Policy.relevant(policy, "read")).toHaveLength(1)
+  })
+
+  test("snapshots override rules independently from fromRules policies", () => {
+    const base = Permission.Policy.fromRules([rule("read", ".env", "deny")])
+    const extra: Array<{ action: string; resource: string; effect: "allow" | "ask" | "deny" }> = [
+      { action: "read", resource: "*", effect: "allow" },
+    ]
+    const policy = Permission.Policy.override(base, extra)
+    expect(Permission.Policy.evaluate(policy, "read", "src/index.ts").effect).toBe("allow")
+
+    extra[0]!.effect = "deny"
+    extra.push({ action: "read", resource: ".env", effect: "deny" })
+
+    expect(Permission.Policy.evaluate(policy, "read", "src/index.ts").effect).toBe("allow")
+    expect(Permission.Policy.evaluate(policy, "read", ".env").effect).toBe("allow")
+    expect(policy._tag).toBe("rules")
+    if (policy._tag !== "rules") throw new Error("expected rules policy")
+    expect(Object.isFrozen(policy)).toBe(true)
+    expect(Object.isFrozen(policy.rules)).toBe(true)
+    expect(policy.rules.every(Object.isFrozen)).toBe(true)
+  })
+
+  test("keeps the empty policy ruleset frozen", () => {
+    const empty = Permission.Policy.empty
+    expect(empty._tag).toBe("rules")
+    expect(Object.isFrozen(empty)).toBe(true)
+    if (empty._tag !== "rules") throw new Error("expected rules policy")
+    expect(Object.isFrozen(empty.rules)).toBe(true)
+    expect(Reflect.set(empty.rules, "length", 1)).toBe(false)
+  })
 })
 
 describe("Permission", () => {

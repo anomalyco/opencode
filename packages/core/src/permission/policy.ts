@@ -106,7 +106,7 @@ const ASCII = /^[\x00-\x7F]*$/
 const caseInsensitiveAction = process.platform === "win32"
 const normalizeAction = (value: string) => (value.includes("\\") ? value.replaceAll("\\", "/") : value)
 
-// Rule arrays are immutable snapshots, so their action buckets stay valid for the life of the array.
+// Rule arrays are frozen snapshots created by fromRules/override/empty, so their action buckets stay valid for the life of the array.
 function indexFor(rules: Permission.Ruleset) {
   const cached = indexes.get(rules)
   if (cached) return cached
@@ -180,29 +180,45 @@ export type Policy = Data.TaggedEnum<{
 }>
 const Policy = Data.taggedEnum<Policy>()
 
-export const empty: Policy = Policy.rules({ rules: [] })
+export const empty: Policy = freezePolicy(Policy.rules({ rules: freezeRules([]) }))
+
+function freezeRules(rules: Permission.Ruleset): Permission.Ruleset {
+  for (const rule of rules) Object.freeze(rule)
+  Object.freeze(rules)
+  return rules
+}
+
+function freezePolicy(policy: Policy): Policy {
+  Object.freeze(policy)
+  return policy
+}
+
+// Copy caller-owned rules into a frozen snapshot so later config or caller mutation cannot invalidate the index.
+function snapshotRules(...rulesets: ReadonlyArray<Permission.Ruleset>): Permission.Ruleset {
+  return freezeRules(rulesets.flatMap((ruleset) => ruleset.map((rule) => ({ ...rule }))))
+}
 
 function isEmpty(policy: Policy): boolean {
   return policy._tag === "rules" && policy.rules.length === 0
 }
 
 export function fromRules(...rulesets: Permission.Ruleset[]): Policy {
-  return Policy.rules({ rules: rulesets.flat() })
+  return freezePolicy(Policy.rules({ rules: snapshotRules(...rulesets) }))
 }
 
 /** Last-match-wins layer on top of `base`. */
 export function override(base: Policy, ...rulesets: Permission.Ruleset[]): Policy {
-  const next = rulesets.flat()
+  const next = snapshotRules(...rulesets)
   if (next.length === 0) return base
-  if (base._tag === "rules") return Policy.rules({ rules: [...base.rules, ...next] })
-  return Policy.override({ base, next })
+  if (base._tag === "rules") return freezePolicy(Policy.rules({ rules: freezeRules([...base.rules, ...next]) }))
+  return freezePolicy(Policy.override({ base, next }))
 }
 
 /** Settles `ask` results using `secondary`; `deny` and `allow` from `base` are preserved unchanged. */
 export function fallback(base: Policy, secondary: Policy): Policy {
   if (isEmpty(base)) return secondary
   if (isEmpty(secondary)) return base
-  return Policy.fallback({ base, secondary })
+  return freezePolicy(Policy.fallback({ base, secondary }))
 }
 
 function matchLast(
