@@ -22,7 +22,7 @@ use rune_kit::shell::TabItemStatus;
 /// mark, a folded section's, and the button that takes the mark's place under the pointer, all
 /// on one column down the list.
 pub(crate) const SLOT: f32 = 20.0;
-const SLOT_GAP: f32 = 2.0;
+pub(super) const SLOT_GAP: f32 = 2.0;
 pub(super) const SLOT_END: f32 = 4.0;
 const END_CLEAR: f32 = SLOT + SLOT_END;
 const TOUCH_ACTS_END: f32 = SLOT_END + SLOT + SLOT + SLOT_GAP + ACTION_GAP;

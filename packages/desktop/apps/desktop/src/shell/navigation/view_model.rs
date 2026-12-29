@@ -473,7 +473,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
                 let heading = SectionHeading::Project { server: b.server, project_id: b.project_id, name: b.name, shelf: b.shelf };
                 let mut entries = build_entries(b.list, &cmp_recent);
                 let closed_entries = build_entries(b.closed, &cmp_recent);
-                let closed_start = (!closed_entries.is_empty()).then_some(entries.len());
+                let closed_start = (!entries.is_empty() && !closed_entries.is_empty()).then_some(entries.len());
                 entries.extend(closed_entries);
                 let mut spec = Spec::sessions(id, SectionKind::Group, Some(heading), entries);
                 spec.closed_start = closed_start;

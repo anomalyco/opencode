@@ -133,35 +133,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             (SectionHeading::Project { project_id: Some(_), .. }, Some(pr), Some(srv)) => Some((srv.clone(), pr.clone())),
             _ => None,
         };
-        let closed_toggle = owner.as_ref().map(|_| {
-            let toggle_id = sec.id.clone();
-            let label = t!("rune.navigation.section.hidden");
-            row()
-                .key("project-closed-toggle")
-                .role("button")
-                .label_static(label)
-                .help(label)
-                .size(28.0, 28.0)
-                .center()
-                .radius(4.0)
-                .focus_inset(p)
-                .hover(p.hover)
-                .press(p.pressed)
-                .fill(if showing_closed { p.pressed } else { rune::Color::TRANSPARENT })
-                .on_press(move |s: &mut App, _: &mut Tx| {
-                    let set = &mut state_mut(s).show_closed;
-                    if !set.remove(&toggle_id) {
-                        set.insert(toggle_id.clone());
-                    }
-                })
-                .child(
-                    icon(
-                        if showing_closed { &super::super::row_actions::EYE } else { &super::super::row_actions::EYE_OFF },
-                        14.0,
-                    )
-                    .color(if showing_closed { p.text } else { p.icon_muted }),
-                )
-        });
+        let closed_toggle = owner.as_ref().map(|_| (sec.id.clone(), showing_closed));
         let sec_id = sec.id.clone();
         // Match `packages/app/src/shell/navigation/list.tsx` (`SectionView` `leading`): project
         // avatar or server icon, followed by title.
