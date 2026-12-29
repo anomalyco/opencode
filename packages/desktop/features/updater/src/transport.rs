@@ -122,7 +122,14 @@ impl NetTrustTransport {
                 );
                 Self::remaining(deadline)?;
                 let fallback = self.builtin_agent.get_or_init(Self::build_builtin);
-                Self::send_once(fallback, url, headers, deadline).map_err(map_ureq_err)
+                Self::send_once(fallback, url, headers, deadline).map_err(|fallback_err| {
+                    match map_ureq_err(fallback_err) {
+                        TransportError::Tls(msg) => {
+                            TransportError::Tls(format!("{err} (built-in roots: {msg})"))
+                        }
+                        other => other,
+                    }
+                })
             }
             Err(err) => Err(map_ureq_err(err)),
         }

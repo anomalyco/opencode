@@ -6,8 +6,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::error::{JobIncompleteState, TimeoutScope};
 use crate::generation::{
-    Clock, GenerationRoute, GenerationStatus, JobProgress, PollConfig, ProgressEvent,
+    Clock, GenerationRoute, GenerationStatus, JobProgress, PollOptions, ProgressEvent,
     StartedGeneration, result_events, wait,
 };
 use crate::media::image::collect_image_response;
@@ -18,13 +19,13 @@ use crate::media::protocol::{
 use crate::media::video::collect_video_response;
 use crate::protocols::image_sizing::{self, Limits, Shape, Size};
 use crate::providers::google;
+use crate::schema::media::{MediaInfo, detect_media_type};
 use crate::transport::{
     BoxFuture, ExecutedResponse, HttpRequest, HttpResponse, Transport, TransportError,
 };
 use crate::{
-    AiError, AiErrorReason, Api, AuthSource, Client, ImageRequest, ImageResponse,
-    JobIncompleteState, MediaAsset, MediaInfo, MediaKind, MediaPart, MediaSource, Message,
-    Provider, ProviderProblem, TimeoutScope, detect_media_type,
+    AiError, AiErrorReason, Api, AuthSource, Client, ImageRequest, ImageResponse, MediaAsset,
+    MediaKind, MediaPart, MediaSource, Message, Provider, ProviderProblem,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -374,7 +375,7 @@ async fn generation_polls_running_to_completed_and_returns_result() {
                 status: GenerationStatus::running(),
                 route,
             },
-            PollConfig::new().interval(Duration::from_secs(1)),
+            PollOptions::new().interval(Duration::from_secs(1)),
             &clock_arc,
         )
         .await
@@ -401,7 +402,7 @@ async fn generation_reads_result_without_polling_when_submission_already_finishe
             status: GenerationStatus::Completed,
             route,
         },
-        PollConfig::default(),
+        PollOptions::default(),
         &clock,
     )
     .await
@@ -423,7 +424,7 @@ async fn generation_fails_with_poll_timeout_including_sub_millisecond() {
                 status: GenerationStatus::running(),
                 route,
             },
-            PollConfig::new()
+            PollOptions::new()
                 .interval(Duration::from_secs(1))
                 .timeout(Duration::from_secs(5)),
             &clock_arc,
@@ -458,7 +459,7 @@ async fn generation_fails_with_poll_timeout_including_sub_millisecond() {
                 status: GenerationStatus::running(),
                 route: route2,
             },
-            PollConfig::new()
+            PollOptions::new()
                 .interval(Duration::from_secs(1))
                 .timeout(Duration::from_micros(500)),
             &clock2_arc,
@@ -498,7 +499,7 @@ async fn generation_stream_fails_at_deadline_when_status_poll_hangs() {
         },
         |p| format!("progress:{:?}", p.progress),
         |r| vec![r],
-        PollConfig::new()
+        PollOptions::new()
             .interval(Duration::from_secs(1))
             .timeout(Duration::from_secs(5)),
         clock_arc,
@@ -537,7 +538,7 @@ async fn generation_stream_fails_at_deadline_when_interval_exceeds_timeout() {
         },
         |p| format!("progress:{}", p.id),
         |r| vec![r],
-        PollConfig::new()
+        PollOptions::new()
             .interval(Duration::from_secs(30))
             .timeout(Duration::from_secs(10)),
         clock_arc,
@@ -573,7 +574,7 @@ async fn generation_surfaces_route_failure_and_streams_progress_then_result() {
                 status: GenerationStatus::running(),
                 route,
             },
-            PollConfig::new().interval(Duration::from_secs(1)),
+            PollOptions::new().interval(Duration::from_secs(1)),
             &clock_arc,
         )
         .await
@@ -598,7 +599,7 @@ async fn generation_surfaces_route_failure_and_streams_progress_then_result() {
         },
         |p: ProgressEvent| json!({ "type": "generation-progress", "id": p.id, "progress": p.progress }),
         |r| vec![json!(r)],
-        PollConfig::new().interval(Duration::from_secs(1)),
+        PollOptions::new().interval(Duration::from_secs(1)),
         clock2_arc,
     );
     let handle2 = tokio::spawn(async move {
@@ -663,7 +664,7 @@ async fn generation_wait_drop_cancels_upstream_and_bounds_hung_cancel() {
                 status: GenerationStatus::running(),
                 route,
             },
-            PollConfig::new().interval(Duration::from_secs(10)),
+            PollOptions::new().interval(Duration::from_secs(10)),
             &clock_arc,
         )),
         &polled,
@@ -713,7 +714,7 @@ async fn generation_wait_drop_cancels_upstream_and_bounds_hung_cancel() {
                 status: GenerationStatus::running(),
                 route: hang_route,
             },
-            PollConfig::new().interval(Duration::from_secs(10)),
+            PollOptions::new().interval(Duration::from_secs(10)),
             &clock_hang_arc,
         )),
         &polled_h,
@@ -761,7 +762,7 @@ async fn generation_stream_drop_cancels_upstream_even_if_cancel_fails() {
         },
         |p: ProgressEvent| p.id,
         |r| vec![r],
-        PollConfig::new().interval(Duration::from_secs(10)),
+        PollOptions::new().interval(Duration::from_secs(10)),
         clock,
     );
     assert_eq!(stream.next().await.unwrap().unwrap(), "gen_stream_drop");
@@ -802,7 +803,7 @@ async fn generation_drop_after_terminal_status_does_not_cancel() {
                 status: GenerationStatus::running(),
                 route,
             },
-            PollConfig::new().interval(Duration::from_secs(1)),
+            PollOptions::new().interval(Duration::from_secs(1)),
             &clock_arc,
         )),
         &result_started,
@@ -851,7 +852,7 @@ async fn image_generate_drop_cancels_upstream_interactions_job() {
         client
             .image()
             .generate(ImageRequest::new(model, "A lighthouse"))
-            .poll(PollConfig::new().interval(Duration::from_secs(10)))
+            .poll(PollOptions::new().interval(Duration::from_secs(10)))
             .into_future(),
         &polled,
     )
@@ -1359,7 +1360,7 @@ async fn image_jobs_start_status_result_cancel_poll_and_inline_unsupported() {
     let handle = tokio::spawn(async move {
         c5.image()
             .generate(ImageRequest::new(m5, "A lighthouse"))
-            .poll(PollConfig::new().interval(Duration::from_secs(1)))
+            .poll(PollOptions::new().interval(Duration::from_secs(1)))
             .await
     });
     let polled_res = clock
@@ -1938,7 +1939,10 @@ async fn uncredentialed_download_with_empty_creds_follows_redirects() {
         .with_download_middlewares(Vec::new());
     let data = client.media().bytes(&asset).await.unwrap();
     assert_eq!(data, Bytes::from_static(b"ok"));
-    assert_eq!(*seen.lock().unwrap(), vec![crate::RedirectMode::Follow]);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![crate::transport::RedirectMode::Follow]
+    );
 }
 
 #[test]
@@ -2459,4 +2463,159 @@ fn media_protocol_google_images_and_sizing_edge_cases() {
         exact_err.reason(),
         AiErrorReason::Unsupported { .. }
     ));
+}
+
+#[tokio::test]
+async fn media_caller_http_headers_override_auth_and_json_content_type() {
+    use crate::HttpOptions;
+    use crate::client::RunOptions;
+    use crate::media::multipart::MultipartForm;
+    use crate::media::protocol::{
+        call_followup, make_poll_context, resolve_exchange, submit_media_body,
+    };
+    use crate::media::{MediaBody as SharedMediaBody, execute_media_http};
+
+    // HttpOptions::merge replaces matching keys case-insensitively regardless of BTreeMap order.
+    let base = HttpOptions::default().header("authorization", "Bearer model");
+    let overlay = HttpOptions::default().header("Authorization", "Bearer req");
+    let merged = base.merge(&overlay);
+    assert_eq!(merged.headers.len(), 1);
+    assert_eq!(
+        merged.headers.get("Authorization").map(String::as_str),
+        Some("Bearer req")
+    );
+
+    let transport =
+        ScriptedTransport::new(|_, _| json_resp(200, serde_json::json!({ "ok": true })));
+    let client = Client::builder()
+        .transport(Arc::new(transport.clone()))
+        .build()
+        .unwrap();
+    let model = crate::providers::openai::OpenAi::from_env()
+        .api_key("sk-provider")
+        .base_url("https://media.example.test/v1")
+        .image("gpt-image-1");
+
+    let caller_http = HttpOptions::default()
+        .header("Authorization", "Bearer caller-media")
+        .header("Content-Type", "application/vnd.test+json");
+
+    // 1. execute_media_http (JSON + multipart)
+    execute_media_http(
+        client.executor().unwrap(),
+        &model,
+        "POST",
+        "/audio/speech",
+        Some(SharedMediaBody::json(
+            serde_json::json!({ "input": "hi" })
+                .as_object()
+                .unwrap()
+                .clone(),
+        )),
+        &[],
+        &caller_http,
+        None,
+        &RunOptions::default(),
+    )
+    .await
+    .unwrap();
+
+    let mut form = MultipartForm::new();
+    form.add_text("model", "whisper-1");
+    execute_media_http(
+        client.executor().unwrap(),
+        &model,
+        "POST",
+        "/audio/transcriptions",
+        Some(SharedMediaBody::Multipart { form }),
+        &[],
+        &caller_http,
+        None,
+        &RunOptions::default(),
+    )
+    .await
+    .unwrap();
+
+    // 2. media::protocol (submit JSON, submit multipart, follow-up GET, PollContext::credentials)
+    let exchange = resolve_exchange(
+        &model,
+        Some("https://media.example.test/v1".into()),
+        Some(&caller_http),
+        None,
+        &RunOptions::default(),
+    )
+    .unwrap();
+    submit_media_body(
+        &client,
+        &model,
+        &exchange,
+        "/images/generations",
+        &MediaBody::Json(
+            serde_json::json!({ "prompt": "hi" })
+                .as_object()
+                .unwrap()
+                .clone(),
+        ),
+    )
+    .await
+    .unwrap();
+
+    let mut form2 = MultipartForm::new();
+    form2.add_text("prompt", "edit");
+    submit_media_body(
+        &client,
+        &model,
+        &exchange,
+        "/images/edits",
+        &MediaBody::Multipart(form2),
+    )
+    .await
+    .unwrap();
+
+    call_followup(&client, &model, &exchange, "GET", "/jobs/123")
+        .await
+        .unwrap();
+
+    let poll = make_poll_context("123".into(), &model, &exchange, client.clock().clone());
+    let creds = poll
+        .credentials("https://media.example.test/v1/files/1")
+        .await
+        .unwrap();
+    assert_eq!(
+        creds.headers.get("authorization").map(String::as_str),
+        Some("Bearer caller-media")
+    );
+
+    let calls = transport.calls();
+    assert_eq!(calls.len(), 5);
+    for call in &calls {
+        assert_eq!(
+            call.headers.get("authorization").map(String::as_str),
+            Some("Bearer caller-media"),
+            "url={}",
+            call.url
+        );
+    }
+    assert_eq!(
+        calls[0].headers.get("content-type").map(String::as_str),
+        Some("application/vnd.test+json")
+    );
+    assert!(
+        calls[1]
+            .headers
+            .get("content-type")
+            .unwrap()
+            .starts_with("multipart/form-data; boundary=")
+    );
+    assert_eq!(
+        calls[2].headers.get("content-type").map(String::as_str),
+        Some("application/vnd.test+json")
+    );
+    assert!(
+        calls[3]
+            .headers
+            .get("content-type")
+            .unwrap()
+            .starts_with("multipart/form-data; boundary=")
+    );
 }

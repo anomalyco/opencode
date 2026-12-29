@@ -1,15 +1,14 @@
 name: check-ai-rs
 
 # Checks packages/ai-rs, the Rust port of @opencode/ai. Pull requests and dev pushes run it when they change
-# packages/ai-rs, shared TS test fixtures (recordings, media, conformance), the TS provider list, bundled catalogs, the
-# catalog generator, or http-recorder so cross-language drift is caught before merging.
+# packages/ai-rs, packages/ai/src, shared TS test fixtures (recordings, media, conformance), the catalog generator, or
+# http-recorder so cross-language drift is caught before merging.
 on:
   pull_request:
     paths:
       - packages/ai-rs/**
+      - packages/ai/src/**
       - packages/ai/test/fixtures/**
-      - packages/ai/src/providers.ts
-      - packages/ai/src/providers/catalog/**
       - packages/ai/script/catalog.ts
       - packages/http-recorder/src/**
       - .github/workflows/check-ai-rs.yml
@@ -17,9 +16,8 @@ on:
     branches: [dev]
     paths:
       - packages/ai-rs/**
+      - packages/ai/src/**
       - packages/ai/test/fixtures/**
-      - packages/ai/src/providers.ts
-      - packages/ai/src/providers/catalog/**
       - packages/ai/script/catalog.ts
       - packages/http-recorder/src/**
       - .github/workflows/check-ai-rs.yml
@@ -63,6 +61,9 @@ jobs:
           cargo doc --locked -p opencode-ai --no-default-features --no-deps
       - name: Print cassette coverage & verify guards
         run: cargo test --locked -p opencode-ai-replay --test cassette_guards -- --nocapture
+      - uses: ./.github/actions/setup-bun
+      - name: Verify differential cassette parity
+        run: bun script/diff-cassettes.ts
       - name: Verify recordings untouched
         run: git diff --exit-code -- ../ai/test/fixtures/recordings
 

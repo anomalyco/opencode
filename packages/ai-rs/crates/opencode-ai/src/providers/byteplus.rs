@@ -17,12 +17,12 @@ impl BytePlus {
     /// Build the BytePlus ModelArk provider targeting
     /// `https://ark.ap-southeast.bytepluses.com/api/v3` with `BYTEPLUS_API_KEY`.
     pub fn from_env() -> Self {
-        Self::from_provider(
-            Provider::builder("byteplus")
-                .base_url(DEFAULT_BASE_URL)
-                .auth(AuthSource::bearer_env(["BYTEPLUS_API_KEY"]))
-                .api(crate::protocols::seedance_video::api())
-                .build_builtin(),
-        )
+        let pb = Provider::builder("byteplus")
+            .base_url(DEFAULT_BASE_URL)
+            .auth(AuthSource::bearer_env(["BYTEPLUS_API_KEY"]))
+            .api(crate::protocols::seedance_video::api());
+        #[cfg(feature = "catalog")]
+        let pb = pb.catalog(crate::catalog::byteplus());
+        Self::from_provider(pb.build_builtin())
     }
 }

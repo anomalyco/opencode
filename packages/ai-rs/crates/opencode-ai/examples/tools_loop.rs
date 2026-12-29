@@ -2,7 +2,8 @@
 
 // #region docs
 use opencode_ai::providers::openai::OpenAi;
-use opencode_ai::{Client, JsonSchema, Request, Result, Tool};
+use opencode_ai::{Client, Result, TextRequest, Tool};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 // #endregion
 use opencode_ai::{Model, StreamEvent};
@@ -32,7 +33,7 @@ pub async fn run(client: &Client, model: Model) -> Result<String> {
 
     let mut events = client
         .agent_loop(
-            Request::prompt(
+            TextRequest::prompt(
                 model.clone(),
                 "Is it warmer in Paris or in Lisbon right now?",
             )
@@ -51,7 +52,7 @@ pub async fn run(client: &Client, model: Model) -> Result<String> {
 
     // #region loop-collect
     let result = client
-        .agent_loop(Request::prompt(model, "How warm is Paris?").tools([weather]))
+        .agent_loop(TextRequest::prompt(model, "How warm is Paris?").tools([weather]))
         .collect()
         .await?;
     let _history = &result.messages; // each step's assistant message and tool results
@@ -72,7 +73,7 @@ async fn docs_example() -> Result<()> {
         });
 
     let result = client
-        .agent_loop(Request::prompt(model, "How warm is Paris?").tools([weather]))
+        .agent_loop(TextRequest::prompt(model, "How warm is Paris?").tools([weather]))
         .collect()
         .await?;
     println!("{}", result.message.text());

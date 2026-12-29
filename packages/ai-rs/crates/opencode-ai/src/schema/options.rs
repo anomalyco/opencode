@@ -11,8 +11,8 @@ pub const DEFAULT_HEADERS_TIMEOUT: Duration = Duration::from_secs(300);
 /// Applied to `timeout.chunk` when a request leaves it unset (15 minutes).
 pub const DEFAULT_CHUNK_TIMEOUT: Duration = Duration::from_secs(900);
 
-/// Internal map of lowered provider-native option fields (public requests use typed `ProviderOptions` and `HttpOptions::body`).
-pub type NativeOptions = Map<String, Value>;
+/// Internal map of lowered provider-native option fields (public requests use typed `NativeOptions` and `HttpOptions::body`).
+pub(crate) type NativeMap = Map<String, Value>;
 
 /// Provider-keyed native metadata attached to parts, events, and usage (e.g. `{"openai": {...}}`).
 pub type NativeMetadata = BTreeMap<String, Map<String, Value>>;
@@ -407,7 +407,7 @@ pub(crate) fn is_valid_cache_ttl(value: &str) -> bool {
     !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Message-level placement strategy for [`CachePolicyObject`].
+/// Message-level placement strategy for [`CacheOptions`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CacheMessagesPolicy {
@@ -421,9 +421,9 @@ pub enum CacheMessagesPolicy {
     Tail(usize),
 }
 
-/// Fine-grained prompt cache policy object mirroring `CachePolicyObject` in `@opencode/ai`.
+/// Fine-grained prompt cache options.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CachePolicyObject {
+pub struct CacheOptions {
     /// Tool declarations available to the model, sent in the given order.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<bool>,
@@ -451,7 +451,7 @@ pub enum CachePolicy {
     /// None variant.
     None,
     /// Custom variant.
-    Custom(CachePolicyObject),
+    Custom(CacheOptions),
 }
 
 impl CachePolicy {
@@ -521,7 +521,7 @@ pub enum FreeformFormat {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RequestEncoding {
-    /// Zstd variant.
+    /// Zstandard compression (requires the `zstd` Cargo feature; otherwise returns `InvalidRequest`).
     Zstd,
     /// Gzip variant.
     Gzip,
@@ -530,12 +530,27 @@ pub enum RequestEncoding {
 }
 
 /// A single timeout phase setting.
+///
+/// [`Timeout::Duration`] must be non-zero; zero durations are rejected with
+/// [`crate::AiErrorReason::InvalidRequest`]. Use [`Timeout::Disabled`] to turn a timeout off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Timeout {
-    /// Duration variant.
+    /// Positive timeout duration. Zero durations are rejected when executing a request.
     Duration(Duration),
-    /// Disabled variant.
+    /// Disables the timeout (unbounded).
     Disabled,
+}
+
+impl Timeout {
+    /// Reject zero durations; callers must use [`Timeout::Disabled`] to disable a timeout.
+    pub(crate) fn validate(self) -> crate::Result<()> {
+        match self {
+            Self::Duration(d) if d.is_zero() => Err(crate::AiError::invalid_request(
+                "timeout must be greater than zero; use Timeout::Disabled to disable it",
+            )),
+            Self::Duration(_) | Self::Disabled => Ok(()),
+        }
+    }
 }
 
 impl From<Duration> for Timeout {
@@ -545,8 +560,11 @@ impl From<Duration> for Timeout {
 }
 
 /// Per-phase HTTP timeouts (`headers`, `chunk`, `total`).
+///
+/// Every configured [`Timeout::Duration`] must be non-zero; zero durations are rejected with
+/// [`crate::AiErrorReason::InvalidRequest`]. Use [`Timeout::Disabled`] to disable a phase.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct TimeoutConfig {
+pub struct TimeoutOptions {
     /// Whole request from send until the response stream completes. Unbounded when `None`.
     pub total: Option<Timeout>,
     /// Until response headers arrive. Defaults to [`DEFAULT_HEADERS_TIMEOUT`] (300s).
@@ -555,7 +573,7 @@ pub struct TimeoutConfig {
     pub chunk: Option<Timeout>,
 }
 
-impl TimeoutConfig {
+impl TimeoutOptions {
     /// Set a single total timeout across the entire request.
     pub fn total(duration: Duration) -> Self {
         Self {
@@ -600,6 +618,14 @@ impl TimeoutConfig {
         }
     }
 
+    /// Reject zero durations across all configured phases.
+    pub(crate) fn validate(&self) -> crate::Result<()> {
+        for phase in [self.total, self.headers, self.chunk].into_iter().flatten() {
+            phase.validate()?;
+        }
+        Ok(())
+    }
+
     /// Merge `overlay` onto `self`, with explicitly set phases in `overlay` taking precedence.
     pub fn merge(&self, overlay: &Self) -> Self {
         Self {
@@ -610,38 +636,10 @@ impl TimeoutConfig {
     }
 }
 
-/// Client TLS identity (PEM certificate and private key) for mutual TLS.
-///
-/// Private key and passphrase are stored as [`crate::Secret`] so `Debug` never prints credentials.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct ClientTls {
-    /// PEM-encoded client certificate chain.
-    pub cert_pem: String,
-    /// PEM-encoded client private key (redacted in `Debug`).
-    pub key_pem: crate::secret::Secret,
-    /// Optional passphrase decrypting `key_pem` (redacted in `Debug`).
-    pub passphrase: Option<crate::secret::Secret>,
-}
-
-impl ClientTls {
-    /// Construct a client TLS identity from a PEM certificate and private key.
-    pub fn new(cert_pem: impl Into<String>, key_pem: impl Into<crate::secret::Secret>) -> Self {
-        Self {
-            cert_pem: cert_pem.into(),
-            key_pem: key_pem.into(),
-            passphrase: None,
-        }
-    }
-
-    /// Attach an optional private-key passphrase.
-    pub fn passphrase(mut self, passphrase: impl Into<crate::secret::Secret>) -> Self {
-        self.passphrase = Some(passphrase.into());
-        self
-    }
-}
-
 /// HTTP transport overrides shared across providers, models, and requests.
+///
+/// For mutual TLS (mTLS), pass a custom `reqwest::Client` (with redirects disabled via
+/// `reqwest::redirect::Policy::none()`) to `ReqwestTransport::new(client)`.
 #[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct HttpOptions {
@@ -650,7 +648,7 @@ pub struct HttpOptions {
     /// Additional URL query parameters.
     pub query: BTreeMap<String, String>,
     /// Timeout.
-    pub timeout: Option<TimeoutConfig>,
+    pub timeout: Option<TimeoutOptions>,
     /// Final raw JSON object overlay deep-merged over the encoded provider body.
     ///
     /// This is the single raw-JSON escape hatch for bleeding-edge provider parameters not yet
@@ -658,8 +656,6 @@ pub struct HttpOptions {
     pub body: Option<Value>,
     /// Encoding.
     pub encoding: Option<RequestEncoding>,
-    /// TLS.
-    pub tls: Option<ClientTls>,
 }
 
 impl std::fmt::Debug for HttpOptions {
@@ -670,7 +666,6 @@ impl std::fmt::Debug for HttpOptions {
             .field("timeout", &self.timeout)
             .field("body", &self.body)
             .field("encoding", &self.encoding)
-            .field("tls", &self.tls)
             .finish()
     }
 }
@@ -689,7 +684,7 @@ impl HttpOptions {
     }
 
     /// Set timeout.
-    pub fn timeout(mut self, timeout: TimeoutConfig) -> Self {
+    pub fn timeout(mut self, timeout: TimeoutOptions) -> Self {
         self.timeout = Some(timeout);
         self
     }
@@ -741,7 +736,10 @@ impl HttpOptions {
     /// Return merge.
     pub fn merge(&self, overlay: &Self) -> Self {
         let mut headers = self.headers.clone();
-        headers.extend(overlay.headers.iter().map(|(k, v)| (k.clone(), v.clone())));
+        for (k, v) in &overlay.headers {
+            headers.retain(|existing, _| !existing.eq_ignore_ascii_case(k));
+            headers.insert(k.clone(), v.clone());
+        }
         let mut query = self.query.clone();
         query.extend(overlay.query.iter().map(|(k, v)| (k.clone(), v.clone())));
         let timeout = match (&self.timeout, &overlay.timeout) {
@@ -764,7 +762,6 @@ impl HttpOptions {
             timeout,
             body,
             encoding: overlay.encoding.or(self.encoding),
-            tls: overlay.tls.clone().or_else(|| self.tls.clone()),
         }
     }
 }

@@ -177,7 +177,9 @@ pub fn bedrock_auth(
     AuthSource::custom(move |request, override_key| {
         if let Some(token) = resolve_bearer_token(api_key.as_ref(), override_key, mode) {
             let raw = crate::provider::validate_explicit_key("amazon-bedrock", &token)?;
-            request.set_header("authorization", format!("Bearer {raw}"));
+            if !request.headers.contains_key("authorization") {
+                request.set_header("authorization", format!("Bearer {raw}"));
+            }
             return Ok(());
         }
         if mode == AwsAuthMode::Bearer {
@@ -725,5 +727,72 @@ aws_secret_access_key = staging-secret
         let without_token =
             resolve_default_chain_with_env("us-east-1", None, &|k| vars.get(k).cloned()).unwrap();
         assert!(without_token.session_token.is_none());
+    }
+
+    #[test]
+    fn bedrock_bearer_yields_to_caller_authorization_while_sigv4_stays_authoritative() {
+        let bearer = bedrock_auth(
+            Some(Secret::new("bedrock-token")),
+            AwsCredentialSource::DefaultChain {
+                region: "us-east-1".into(),
+                profile: None,
+            },
+            "us-east-1".into(),
+            "bedrock",
+            AwsAuthMode::Bearer,
+        );
+        let mut bearer_req = HttpRequest::new(
+            "POST",
+            "https://bedrock-runtime.us-east-1.amazonaws.com/model/x/converse-stream",
+        );
+        bearer_req.set_header("Authorization", "Bearer caller-token");
+        bearer.apply_custom(&mut bearer_req, None).unwrap();
+        assert_eq!(
+            bearer_req.headers.get("authorization").map(String::as_str),
+            Some("Bearer caller-token")
+        );
+
+        let creds = AwsCredentials::new(
+            "us-east-1",
+            "AKIAIOSFODNN7EXAMPLE",
+            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        )
+        .session_token("real-tok");
+        let sigv4 = bedrock_auth(
+            None,
+            AwsCredentialSource::Static(creds),
+            "us-east-1".into(),
+            "bedrock",
+            AwsAuthMode::SigV4,
+        );
+        let mut signed_req = HttpRequest::new(
+            "POST",
+            "https://bedrock-runtime.us-east-1.amazonaws.com/model/x/converse-stream",
+        );
+        signed_req.set_header("Authorization", "Bearer stale");
+        signed_req.set_header("X-Amz-Date", "20200101T000000Z");
+        signed_req.set_header("X-Amz-Security-Token", "stale-tok");
+        signed_req.set_header("Content-Type", "application/json; charset=utf-8");
+        signed_req.set_header("X-Custom", "1");
+        signed_req.body = Some(bytes::Bytes::from_static(b"{}"));
+        sigv4.apply_custom(&mut signed_req, None).unwrap();
+        let auth = signed_req.headers.get("authorization").unwrap();
+        assert!(auth.starts_with("AWS4-HMAC-SHA256 "));
+        assert!(auth.contains("x-custom"));
+        assert_ne!(
+            signed_req.headers.get("x-amz-date").map(String::as_str),
+            Some("20200101T000000Z")
+        );
+        assert_eq!(
+            signed_req
+                .headers
+                .get("x-amz-security-token")
+                .map(String::as_str),
+            Some("real-tok")
+        );
+        assert_eq!(
+            signed_req.headers.get("content-type").map(String::as_str),
+            Some("application/json; charset=utf-8")
+        );
     }
 }

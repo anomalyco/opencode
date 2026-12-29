@@ -7,7 +7,7 @@ import { HttpClientRequest } from "effect/http"
 import {
   ai,
   CacheHint,
-  type LanguageModel,
+  type Model,
   StreamEvent,
   Media,
   Message,
@@ -115,7 +115,7 @@ const noAmbientAWS = {
   AWS_EC2_METADATA_DISABLED: "true",
 }
 
-const captureRequest = (target: LanguageModel) =>
+const captureRequest = (target: Model) =>
   Effect.gen(function* () {
     const seen: Array<Request> = []
     yield* ai.generate({ ...baseRequest, model: target }).pipe(
@@ -134,7 +134,7 @@ const captureRequest = (target: LanguageModel) =>
     return seen[0]!
   })
 
-const captureHeaders = (target: LanguageModel) => captureRequest(target).pipe(Effect.map((request) => request.headers))
+const captureHeaders = (target: Model) => captureRequest(target).pipe(Effect.map((request) => request.headers))
 
 const model = AmazonBedrock.amazonBedrock({
   baseURL: "https://bedrock-runtime.test",
@@ -1515,7 +1515,20 @@ describe("Bedrock Converse route", () => {
               ],
               ["contentBlockStop", { contentBlockIndex: 1 }],
               ["messageStop", { stopReason: "end_turn" }],
-              ["metadata", { usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } }],
+              [
+                "metadata",
+                {
+                  usage: {
+                    inputTokens: 5,
+                    outputTokens: 2,
+                    totalTokens: 7,
+                    serverToolUsage: {},
+                    cacheReadInputTokenCount: 10,
+                    cacheWriteInputTokenCount: 20,
+                    cacheDetails: [{ inputTokens: 20, ttl: "5m" }],
+                  },
+                },
+              ],
             ),
           ),
         ),
@@ -1530,7 +1543,15 @@ describe("Bedrock Converse route", () => {
         { type: "reasoning", text: "", native: { "custom-bedrock": { redactedData } } },
       ])
       expect(response.usage?.native).toEqual({
-        "custom-bedrock": { inputTokens: 5, outputTokens: 2, totalTokens: 7 },
+        "custom-bedrock": {
+          inputTokens: 5,
+          outputTokens: 2,
+          totalTokens: 7,
+          serverToolUsage: {},
+          cacheReadInputTokenCount: 10,
+          cacheWriteInputTokenCount: 20,
+          cacheDetails: [{ inputTokens: 20, ttl: "5m" }],
+        },
       })
 
       const prepared = yield* compileRequest(

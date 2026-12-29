@@ -181,6 +181,13 @@ pub(super) enum UploadSource {
         /// `None` when the upload worker should sniff the first 4 KB via `mime_for`.
         known_mime: Option<String>,
     },
+    #[cfg(target_arch = "wasm32")]
+    WebFile {
+        file: rune::WebFile,
+        /// `Some` when MIME was already resolved from extension or `file.mime()`;
+        /// `None` when the upload worker should sniff the first 4 KB via `mime_for`.
+        known_mime: Option<String>,
+    },
 }
 
 pub(super) struct PreparedUpload {
@@ -317,6 +324,37 @@ async fn resolve_handle_body(
     })
 }
 
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+async fn resolve_web_file_body(
+    file: &rune::WebFile,
+    name: &str,
+    has_known_mime: bool,
+    stop: &AtomicBool,
+) -> Result<ResolvedHandle, UploadError> {
+    if stop.load(Ordering::Relaxed) {
+        return Err(UploadError::Aborted);
+    }
+    let bytes = file
+        .read(usize::MAX)
+        .await
+        .ok_or_else(|| upload_io_error(name, std::io::Error::other("could not read pasted file")))?;
+    if stop.load(Ordering::Relaxed) {
+        return Err(UploadError::Aborted);
+    }
+    let mime = (!has_known_mime).then(|| {
+        let head_len = bytes.len().min(4096);
+        mime_for(Path::new(name), &bytes[..head_len]).to_owned()
+    });
+    let total = bytes.len() as u64;
+    Ok(ResolvedHandle {
+        body: UploadBody::Owned(std::io::Cursor::new(bytes)),
+        total,
+        mime,
+        announce_total: false,
+    })
+}
+
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 fn finish_upload(name: String, mime: String, copied: Result<String, UploadError>) -> Result<PathAttachment, Option<Failed>> {
     match copied {
@@ -385,6 +423,15 @@ pub(super) async fn execute_upload(
                 if resolved.announce_total {
                     out.send(Copied::Progress(attempt, 0, resolved.total)).ok();
                     notify_waker(wake.as_ref());
+                }
+                (resolved.body, resolved.total)
+            })
+        }
+        #[cfg(target_arch = "wasm32")]
+        UploadSource::WebFile { file, known_mime } => {
+            resolve_web_file_body(file, &name, known_mime.is_some(), &stop).await.map(|resolved| {
+                if let Some(resolved_mime) = resolved.mime {
+                    final_mime = resolved_mime;
                 }
                 (resolved.body, resolved.total)
             })

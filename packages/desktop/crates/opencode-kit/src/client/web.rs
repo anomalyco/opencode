@@ -32,6 +32,7 @@ use self::backoff::{
     wait_until_resumed, with_idle,
 };
 use self::chunks::{ChunkOutcome, process_chunk};
+pub(in crate::client) use self::lifecycle::{is_window_online, note_window_online};
 pub(super) use self::lifecycle::{WebStreamHandle, wake_reconnects};
 use self::lifecycle::{
     PageControl, PageListeners, StreamGuard, apply_page_event, current_retry_generation,

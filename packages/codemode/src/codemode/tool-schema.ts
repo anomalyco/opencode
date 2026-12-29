@@ -182,6 +182,13 @@ const renderSchema = (
     ? listed.filter((item) => !effectNumberSentinel(item))
     : listed
   if (alternatives) {
+    // `anyOf: [{ required: ["id"] }, { required: ["name"] }]` only says which of the sibling properties must be present;
+    // its members are not types of their own, so the signature is the object without the union.
+    if (
+      alternatives.length > 0 &&
+      alternatives.every((item) => Object.keys(item).length > 0 && Object.keys(item).every((key) => key === "required"))
+    )
+      return renderSchema({ ...schema, anyOf: undefined, oneOf: undefined }, nested, depth, seen)
     if (alternatives.some((item) => item.type === "number") && alternatives.every((item) => item.type === "number"))
       return "number"
     // Older Effect releases emitted this pair for an empty struct, and raw schemas from their generators still can.

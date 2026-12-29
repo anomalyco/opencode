@@ -23,7 +23,7 @@ import { SessionUsage } from "@opencode/core/session/usage"
 import { location } from "./fixture/location"
 import { it } from "./lib/effect"
 
-const cacheKey = "models-dev:v10:catalog"
+const cacheKey = "models-dev:v11:catalog"
 const metaKey = `${cacheKey}:meta`
 
 test("normalizes permissive interleaved values to compatibility", () => {
@@ -72,14 +72,6 @@ const fixture = {
   },
 }
 
-const zeroCost = [
-  {
-    input: Money.USDPerMillionTokens.zero,
-    output: Money.USDPerMillionTokens.zero,
-    cache: { read: Money.USDPerMillionTokens.zero, write: Money.USDPerMillionTokens.zero },
-  },
-]
-
 const fixtureSnapshot = [
   {
     info: {
@@ -103,7 +95,7 @@ const fixtureSnapshot = [
         capabilities: { tools: true, input: ["text"], output: ["text"], temperature: true },
         variants: [],
         time: { released: Date.parse("2026-01-01") },
-        cost: zeroCost,
+        cost: [],
         status: "active",
         enabled: true,
         limit: { context: 128000, input: undefined, output: 8192 },
@@ -154,7 +146,7 @@ const fixture2Snapshot = [
         capabilities: { tools: false, input: ["text"], output: ["text"], temperature: false },
         variants: [],
         time: { released: Date.parse("2026-02-01") },
-        cost: zeroCost,
+        cost: [],
         status: "active",
         enabled: true,
         limit: { context: 64000, input: undefined, output: 4096 },
@@ -683,6 +675,19 @@ describe("ModelsDev Service", () => {
                     },
                   },
                 }),
+                "acme-2": sourceModel("acme-2", {
+                  cost: {
+                    text: {
+                      input: { price: 2, overrides: [{ when: { context: { gt: 200_000 } }, price: 4 }] },
+                      output: { price: 10 },
+                    },
+                  },
+                  experimental: {
+                    modes: {
+                      audio: { cost: { text: { input: { unit: "character", price: 3 } } } },
+                    },
+                  },
+                }),
               },
             },
           }),
@@ -690,8 +695,9 @@ describe("ModelsDev Service", () => {
         true,
       )
       const model = (id: string) => acme?.models.find((item) => item.id === id)
-      expect(model("acme-1")?.cost).toEqual(zeroCost)
-      expect(model("acme-1-flex")?.cost).toEqual(zeroCost)
+      expect(model("acme-1")?.cost).toEqual([])
+      expect(model("acme-1-flex")?.cost).toEqual([])
+      expect(model("acme-2-audio")?.cost).toEqual([])
     }),
   )
 
@@ -1844,6 +1850,7 @@ describe("ModelsDev Service", () => {
         "models-dev:v2:catalog",
         "models-dev:v3:catalog",
         "models-dev:v4:catalog",
+        "models-dev:v10:catalog",
       ]) {
         cache.values.set(old, { updatedAt: Date.now(), digest: "old", body: "{}" })
         cache.values.set(`${old}:meta`, { updatedAt: Date.now(), digest: "old" })

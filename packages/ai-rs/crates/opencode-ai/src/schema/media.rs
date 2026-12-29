@@ -639,22 +639,7 @@ impl MediaAsset {
     }
 
     /// Return the remote URL if this asset's source is `MediaSource::Url`.
-    #[cfg(any(
-        feature = "alibaba",
-        feature = "amazon-bedrock",
-        feature = "cloudflare-ai-gateway",
-        feature = "digitalocean",
-        feature = "meta",
-        feature = "minimax",
-        feature = "moonshot",
-        feature = "openai-compatible",
-        feature = "openrouter",
-        feature = "transcription",
-        feature = "venice",
-        feature = "vercel-ai-gateway",
-        feature = "xai",
-        feature = "zai-coding-plan"
-    ))]
+    #[cfg(any(proto_open_responses, feature = "transcription"))]
     pub(crate) fn remote_url(&self) -> Option<&str> {
         match &self.source {
             MediaSource::Url { url } => Some(url.as_str()),

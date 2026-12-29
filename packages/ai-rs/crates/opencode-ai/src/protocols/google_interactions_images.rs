@@ -20,7 +20,7 @@ use crate::protocols::interactions_job::{
     reported_errors, to_usage,
 };
 use crate::schema::media::MediaAsset;
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, NativeMetadata, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub use crate::protocols::interactions_job::PATH;
@@ -106,7 +106,7 @@ pub struct GoogleInteractionsImageOptions {
     pub tools: Option<Vec<Value>>,
 }
 
-impl From<GoogleInteractionsImageOptions> for NativeOptions {
+impl From<GoogleInteractionsImageOptions> for NativeMap {
     fn from(options: GoogleInteractionsImageOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -169,7 +169,7 @@ fn build_response_format(request: &ImageRequest, native_format: Option<&Value>) 
     }
 }
 
-fn extract_mask(native: &NativeOptions) -> Result<Option<MediaAsset>> {
+fn extract_mask(native: &NativeMap) -> Result<Option<MediaAsset>> {
     let Some(val) = native.get("mask") else {
         return Ok(None);
     };
@@ -184,7 +184,7 @@ fn extract_mask(native: &NativeOptions) -> Result<Option<MediaAsset>> {
     Ok(Some(asset))
 }
 
-fn extract_annotations(native: &NativeOptions) -> Vec<Option<Vec<Value>>> {
+fn extract_annotations(native: &NativeMap) -> Vec<Option<Vec<Value>>> {
     native
         .get("imageAnnotations")
         .and_then(Value::as_array)
@@ -277,14 +277,15 @@ impl ImageRouteProtocol for GoogleInteractionsImagesProtocol {
             ));
         }
 
-        let mask = extract_mask(&request.native)?;
-        let annotations = extract_annotations(&request.native);
+        let mask = extract_mask(&request.native_raw)?;
+        let annotations = extract_annotations(&request.native_raw);
         let mut input = build_media_inputs(request, mask.as_ref(), &annotations)?;
         if !request.prompt.is_empty() {
             input.push(json!({ "type": "text", "text": request.prompt }));
         }
 
-        let response_format = build_response_format(request, request.native.get("response_format"));
+        let response_format =
+            build_response_format(request, request.native_raw.get("response_format"));
 
         let mut body = Map::new();
         body.insert(
@@ -299,7 +300,7 @@ impl ImageRouteProtocol for GoogleInteractionsImagesProtocol {
         body.insert("response_format".into(), response_format);
 
         let mut native_out = Map::new();
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             if matches!(k.as_str(), "mask" | "imageAnnotations" | "response_format") {
                 continue;
             }

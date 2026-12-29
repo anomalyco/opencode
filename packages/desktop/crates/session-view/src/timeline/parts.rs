@@ -179,7 +179,7 @@ fn build_plain_bubble_words(
             .filter(|u| {
                 !badges
                     .iter()
-                    .any(|(r, _)| r.start < u.end && u.start < r.end)
+                    .any(|b| b.range.start < u.end && u.start < b.range.end)
             })
             .collect()
     } else {
@@ -189,8 +189,16 @@ fn build_plain_bubble_words(
         .font(crate::style::bubble_font(p.dark))
         .color(ink)
         .wrap_anywhere()
-        .pills(badges)
         .text_highlights(highlights);
+    for badge in badges {
+        if let Some(help) = badge.help {
+            words = words.text_helps([rune::TextHelp::new(badge.range.clone(), help).side(rune::Side::Top)]);
+        }
+        words = match badge.image {
+            Some(image) => words.pill_with_image(badge.range, badge.style, image),
+            None => words.pill(badge.range, badge.style),
+        };
+    }
     if !spans.is_empty() {
         words = words.spans(spans);
     }
@@ -295,10 +303,11 @@ mod ops {
         fn fold_user_messages(&self) -> bool;
         fn resolve_fold_scan(&self, session: &str, fold: Fold, body: &str, scan: UserMarkdownScan) -> Fold;
         fn resolve_fold(&self, session: &str, fold: Fold, shown: &str) -> Fold;
-        fn block_viewport(&self, session: &str) -> f32;
+        fn block_viewport(&self, session: &str, live: bool) -> f32;
         fn view_scanned(&self, p: &Pal, a: MdBubbleArgs<'_>) -> El;
         fn large_user_words(&self, p: &Pal, id: &str, body: &str, pending: bool, ink: Color, find: (u64, Vec<TextHighlight>)) -> El;
         fn bubble_badges(&self, p: &Pal, id: &str, body: &str, ink: Color) -> BubbleBadges;
+        fn plain_url_badges(&self, display: &str, body: &str, ink: Color) -> BubbleBadges;
         fn find_row_version(&self, key: &str) -> u64;
         fn find_text_highlights(&self, p: &Pal, key: &str) -> Vec<TextHighlight>;
         fn attach_link_handlers(&self, words: El, session: &str, id: &str) -> El;
@@ -332,7 +341,7 @@ mod ops {
         fn fold_user_messages(&self) -> bool { <S as TimelineHost>::fold_user_messages(self) }
         fn resolve_fold_scan(&self, session: &str, fold: Fold, body: &str, scan: UserMarkdownScan) -> Fold { resolve_fold_scan(self, session, fold, body, scan) }
         fn resolve_fold(&self, session: &str, fold: Fold, shown: &str) -> Fold { resolve_fold(self, session, fold, shown) }
-        fn block_viewport(&self, session: &str) -> f32 { crate::user_markdown::block_viewport(self, session) }
+        fn block_viewport(&self, session: &str, live: bool) -> f32 { crate::user_markdown::block_viewport(self, session, live) }
         fn view_scanned(&self, p: &Pal, a: MdBubbleArgs<'_>) -> El {
             crate::user_markdown::view_scanned::<S>(self, p, a.session, a.id, a.body, a.pending, a.ink, a.wrap_w, a.scan, a.find_limit)
         }
@@ -340,6 +349,7 @@ mod ops {
             super::super::user_large::view::<S>(p, id, body, pending, ink, find)
         }
         fn bubble_badges(&self, p: &Pal, id: &str, body: &str, ink: Color) -> BubbleBadges { crate::user_parts::bubble_badges(self, p, id, body, ink) }
+        fn plain_url_badges(&self, display: &str, body: &str, ink: Color) -> BubbleBadges { crate::user_parts::plain_url_badges(display, body, ink, <S as TimelineHost>::reply_link_help) }
         fn find_row_version(&self, key: &str) -> u64 { <S as TimelineHost>::find_row_version(self, key) }
         fn find_text_highlights(&self, p: &Pal, key: &str) -> Vec<TextHighlight> { <S as TimelineHost>::find_text_highlights(self, p, key) }
         fn attach_link_handlers(&self, words: El, session: &str, id: &str) -> El {
@@ -409,7 +419,7 @@ fn user_bubble_inner(s: &dyn ops::BubbleOps, p: &Pal, a: UserBubbleArgs<'_>) -> 
     let default_fold = || if fold.viewport != 0.0 { fold } else { Fold { viewport: crate::fold::default_viewport() } };
     let (words, plain_shown, fold) = if scan.is_active() {
         let resolved_fold = if truncated { default_fold() } else { s.resolve_fold_scan(session, fold, body, scan) };
-        let md_vp = if scan.needs_block_width() { s.block_viewport(session) } else { resolved_fold.viewport };
+        let md_vp = if scan.needs_block_width() { s.block_viewport(session, scan.has_pipe()) } else { resolved_fold.viewport };
         let wrap_w = crate::fold::text_width(md_vp, quotes_beside);
         let md = s.view_scanned(p, MdBubbleArgs { session, id, body: display, pending, ink, wrap_w, scan, find_limit: truncated.then_some(display.len()) });
         (md, None, resolved_fold)
@@ -422,7 +432,11 @@ fn user_bubble_inner(s: &dyn ops::BubbleOps, p: &Pal, a: UserBubbleArgs<'_>) -> 
         (s.large_user_words(p, id, body, pending, ink, find), None, default_fold())
     } else {
         let parts = if crate::user_markdown::skips_bubble_badges(body.len(), false) {
-            (display.to_owned(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
+            if truncated {
+                s.plain_url_badges(display, body, ink)
+            } else {
+                (display.to_owned(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
+            }
         } else {
             s.bubble_badges(p, id, display, ink)
         };

@@ -19,7 +19,7 @@ use crate::protocols::interactions_job::{
     self, InteractionDoc, interactions_media_content, is_blocked, job_status, model_outputs,
     reported_errors, to_usage,
 };
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, NativeMetadata, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub use crate::protocols::interactions_job::PATH;
@@ -50,7 +50,7 @@ pub struct GoogleVideoOptions {
     pub webhook_config: Option<Value>,
 }
 
-impl From<GoogleVideoOptions> for NativeOptions {
+impl From<GoogleVideoOptions> for NativeMap {
     fn from(options: GoogleVideoOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -156,7 +156,7 @@ impl VideoRouteProtocol for GoogleInteractionsVideoProtocol {
         }
 
         let mut native_out = Map::new();
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             if !v.is_null() {
                 native_out.insert(k.clone(), v.clone());
             }

@@ -95,7 +95,9 @@ impl RowSpec {
         let landing = s.working_state().settling_owner_for(&t.session, &self.key, message, part)
             .or_else(|| streaming.then(|| s.row_owner(&t.session, &self.key, message, part)).flatten());
         let body_el = col().w_full().pt(if shown_body.trim().is_empty() { 0.0 } else { pt }).child(md_el);
-        let row = s.wrap_text(self, WrapTextArgs { max_w, pl, streaming, landing, el: body_el });
+        let row = s
+            .wrap_text(self, WrapTextArgs { max_w, pl, streaming, landing, el: body_el })
+            .frame_motion(crate::style::INSTANT);
         let row = if streaming && facts.trim > 0.0 && !facts.release_floor
             && !s.reduced_motion() && !s.software_decorative_reduced()
         {

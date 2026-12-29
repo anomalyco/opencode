@@ -130,7 +130,7 @@ mod ops {
         fn line_hold(&self) -> &Hold;
         fn pane_width(&self, session: &str) -> f32;
         fn genui_width(&self, session: &str) -> f32;
-        fn block_width(&self, session: &str) -> f32;
+        fn table_width(&self, session: &str) -> f32;
         fn diagram_width(&self, session: &str) -> f32;
         fn md_width(&self, session: &str, body: &str) -> (f32, bool);
         fn code_wrap_of(&self, scope: &str) -> CodeWrap;
@@ -164,7 +164,7 @@ mod ops {
         fn line_hold(&self) -> &Hold { <S as TimelineHost>::line_hold(self) }
         fn pane_width(&self, session: &str) -> f32 { crate::genui::pane_width_for(self, Some(session)) }
         fn genui_width(&self, session: &str) -> f32 { crate::genui::width_for(self, Some(session)) }
-        fn block_width(&self, session: &str) -> f32 { crate::genui::block_width_for(self, Some(session)) }
+        fn table_width(&self, session: &str) -> f32 { crate::genui::table_width_for(self, Some(session)) }
         fn diagram_width(&self, session: &str) -> f32 { crate::genui::diagram_width_for(self, Some(session)) }
         fn md_width(&self, session: &str, body: &str) -> (f32, bool) { group_hash::markdown_width_for(self, Some(session), body) }
         fn code_wrap_of(&self, scope: &str) -> CodeWrap { CodeWrap::of(self, scope) }
@@ -247,10 +247,11 @@ fn table_bleed_style_inner(
             let has_fence = sc.has(FLAG_FENCE);
             let has_display_math = sc.has(FLAG_DISPLAY_MATH)
                 && (exact_scan || group_hash::may_display_math(body, has_fence));
-            if has_display_math || (has_fence && sc.has(FLAG_INDENT_FENCE)) {
+            // Check tables before held exact-width readers so mixed replies still reflow mid-drag.
+            if has_table() {
+                (s.table_width(session), false)
+            } else if has_display_math || (has_fence && sc.has(FLAG_INDENT_FENCE)) {
                 (s.genui_width(session), false)
-            } else if has_table() {
-                (s.block_width(session), false)
             } else if has_fence && sc.has(FLAG_MERMAID) {
                 (s.diagram_width(session), false)
             } else {

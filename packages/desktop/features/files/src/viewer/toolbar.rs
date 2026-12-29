@@ -6,7 +6,6 @@ use opencode_ui::popup::{Item, Menu, MenuButton as _, PopupHost};
 use opencode_ui::style::{UI_MED, UI_SMALL};
 use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Align, Color, El, Icon, Shadow, TextStyle, Tx, el, icon, row, text};
-use rune_kit::Loader;
 use rune_theme_opencode::icons as ic;
 
 use crate::{FilesHost, markdown, view};
@@ -141,7 +140,7 @@ fn open_in_button_inner(
     let chevron_key = format!("{key}-menu");
     let anchor = chevron_key.clone();
     let mark = match named_app_icon(cur.icon, p.dark) {
-        _ if cur.busy => Loader::new().size(14.0).build(&kit(p)),
+        _ if cur.busy => opencode_ui::widgets::loader().size(14.0).build(&kit(p)),
         Some(glyph) => icon(glyph, 16.0),
         None => ops.host_app_icon(p, cur.icon).unwrap_or_else(|| el().size(16.0, 16.0)),
     };

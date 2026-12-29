@@ -115,7 +115,8 @@ pub(super) fn location() -> error::Result<Option<LocationQueryInput>> {
 pub(super) fn load_integrations(server: &Server) -> error::Result<Vec<IntegrationInfo>> {
     let location = location()?;
     let mut integrations = server.run(async {
-        super::client::wait_for_plugins(server.client(), location.clone()).await;
+        // Auth flows work with the integrations loaded so far rather than failing on a slow plugin.
+        let _ = super::client::wait_for_plugins(server.client(), location.clone()).await;
         let list = server.client().integration_list(&IntegrationListInput { location }).await?;
         Ok::<_, error::Error>(list.data)
     })?;
@@ -424,7 +425,7 @@ fn account(context: &Context, args: &AuthAccountArgs, action: Action) -> error::
         // Credentials are global, so removal runs in the global config Location; its plugins must be loaded for a
         // sign-in method to revoke the credential remotely first.
         let directory = Some(Paths::from_env()?.config.to_string_lossy().into_owned());
-        server.run(super::client::wait_for_plugins(server.client(), Some(LocationQueryInput { directory })));
+        let _ = server.run(super::client::wait_for_plugins(server.client(), Some(LocationQueryInput { directory })));
     }
     let result = server.run(async {
         match action {

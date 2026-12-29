@@ -19,8 +19,9 @@ use crate::machine::write_behind as wb;
 use crate::{Cmd, StorageError};
 
 use super::coalesce::{
-    DocValue, close_idb_buffers, handle_batch_failure, settle_closed_caches, settle_closed_docs,
-    settle_closed_previews, write_caches_batch, write_docs_batch, write_previews_batch,
+    DocValue, close_idb_buffers, fail_queued_caches, fail_queued_docs, fail_queued_previews,
+    handle_batch_failure, settle_closed_caches, settle_closed_docs, settle_closed_previews,
+    write_caches_batch, write_docs_batch, write_previews_batch,
 };
 use super::{Web, gc_event, idb_cmd, lock_cache, now_ms, offline};
 
@@ -44,44 +45,76 @@ pub(crate) enum QueuedIdb {
 
 /// Explicit IndexedDB connection lifecycle state machine.
 pub(crate) enum Idb {
+    /// Initial open at startup; failure is permanent (for example, Private Browsing) so
+    /// write-behind retry timers do not spin.
     Opening(Vec<QueuedIdb>),
+    /// Reopening after a previously open connection closed abnormally or failed with a
+    /// connection-level error (for example, iOS Safari suspending the tab in the background).
+    Reopening(Vec<QueuedIdb>),
     Open(IdbDatabase),
+    /// Previously open connection was dropped; reopened lazily on the next operation so retries
+    /// follow caller backoff instead of spinning while the tab is still suspended.
+    Disconnected,
     /// Another tab requested a version upgrade (`onversionchange`); connection closed cleanly.
     Closing,
-    /// Permanently unavailable (Private Browsing, open error, or unexpected `onclose`).
+    /// Permanently unavailable (initial open error, `VersionError`, or `SecurityError`).
     Failed,
+}
+
+pub(super) enum IdbGate<T> {
+    Ready(T),
+    Queued,
+    Closed(T),
 }
 
 enum IdbEvent {
     Opened(IdbDatabase),
-    OpenFailed,
-    VersionChange,
-    Closed,
+    OpenFailed { permanent: bool },
+    ReopenRequested,
+    VersionChange(IdbDatabase),
+    Closed(IdbDatabase),
+    ConnectionLost(IdbDatabase),
 }
 
 enum IdbEffect {
     None,
+    StartOpen,
     ReplayOpen(Vec<QueuedIdb>),
     DrainOffline(Vec<QueuedIdb>),
+    DrainRetry(Vec<QueuedIdb>),
     CloseDb(IdbDatabase),
+    DropDb(IdbDatabase),
     MarkUnavailable,
 }
 
 fn step_idb(state: &mut Idb, event: IdbEvent) -> IdbEffect {
     match (std::mem::replace(state, Idb::Failed), event) {
-        (Idb::Opening(queued), IdbEvent::Opened(db)) => {
+        (Idb::Opening(queued) | Idb::Reopening(queued), IdbEvent::Opened(db)) => {
             *state = Idb::Open(db);
             IdbEffect::ReplayOpen(queued)
         }
-        (Idb::Opening(queued), IdbEvent::OpenFailed) => {
+        (Idb::Opening(queued), IdbEvent::OpenFailed { .. })
+        | (Idb::Reopening(queued), IdbEvent::OpenFailed { permanent: true }) => {
             *state = Idb::Failed;
             IdbEffect::DrainOffline(queued)
         }
-        (Idb::Open(db), IdbEvent::VersionChange) => {
-            *state = Idb::Closing;
-            IdbEffect::CloseDb(db)
+        (Idb::Reopening(queued), IdbEvent::OpenFailed { permanent: false }) => {
+            *state = Idb::Disconnected;
+            IdbEffect::DrainRetry(queued)
         }
-        (Idb::Open(_), IdbEvent::Closed) | (Idb::Closing, IdbEvent::Closed) => {
+        (Idb::Disconnected, IdbEvent::ReopenRequested) => {
+            *state = Idb::Reopening(Vec::new());
+            IdbEffect::StartOpen
+        }
+        (Idb::Open(cur), IdbEvent::VersionChange(db)) if cur == db => {
+            *state = Idb::Closing;
+            IdbEffect::CloseDb(cur)
+        }
+        (Idb::Open(cur), IdbEvent::Closed(db) | IdbEvent::ConnectionLost(db)) if cur == db => {
+            *state = Idb::Disconnected;
+            IdbEffect::DropDb(cur)
+        }
+        (Idb::Closing, IdbEvent::Closed(_)) => {
             *state = Idb::Failed;
             IdbEffect::MarkUnavailable
         }
@@ -92,14 +125,58 @@ fn step_idb(state: &mut Idb, event: IdbEvent) -> IdbEffect {
     }
 }
 
+/// Checks whether an IndexedDB operation can run now, queueing it while opening or starting a
+/// lazy reopen when a previously open connection was dropped.
+#[inline]
+pub(super) fn gate_op<T>(
+    web: &Rc<RefCell<Web>>,
+    item: T,
+    wrap: impl FnOnce(T) -> QueuedIdb,
+) -> IdbGate<T> {
+    let effect = {
+        let mut w = web.borrow_mut();
+        match &mut w.idb {
+            Idb::Open(_) => return IdbGate::Ready(item),
+            Idb::Opening(q) | Idb::Reopening(q) => {
+                q.push(wrap(item));
+                IdbEffect::None
+            }
+            Idb::Disconnected => {
+                let effect = step_idb(&mut w.idb, IdbEvent::ReopenRequested);
+                if let Idb::Reopening(q) = &mut w.idb {
+                    q.push(wrap(item));
+                }
+                effect
+            }
+            Idb::Failed | Idb::Closing => return IdbGate::Closed(item),
+        }
+    };
+    run_idb_effect(web, effect);
+    IdbGate::Queued
+}
+
 fn dispatch_idb(web: &Rc<RefCell<Web>>, event: IdbEvent) {
     let effect = step_idb(&mut web.borrow_mut().idb, event);
+    run_idb_effect(web, effect);
+}
+
+#[inline(never)]
+fn run_idb_effect(web: &Rc<RefCell<Web>>, effect: IdbEffect) {
     match effect {
         IdbEffect::None => {}
+        IdbEffect::StartOpen => open_idb(web),
         IdbEffect::CloseDb(db) => {
+            wire::detach_db_lifecycle(&db);
             db.close();
             mark_docs_index_ready(web);
             close_idb_buffers(web);
+        }
+        IdbEffect::DropDb(db) => {
+            wire::detach_db_lifecycle(&db);
+            db.close();
+            web_sys::console::warn_1(
+                &"opencode-storage: IndexedDB connection lost; will reopen on next operation".into(),
+            );
         }
         IdbEffect::MarkUnavailable => {
             mark_docs_index_ready(web);
@@ -114,6 +191,17 @@ fn dispatch_idb(web: &Rc<RefCell<Web>>, event: IdbEvent) {
                     QueuedIdb::Docs(attempt, _) => settle_closed_docs(web, attempt),
                     QueuedIdb::Previews(attempt, _) => settle_closed_previews(web, attempt),
                     QueuedIdb::Caches(attempt, _) => settle_closed_caches(web, attempt),
+                }
+            }
+        }
+        IdbEffect::DrainRetry(queued) => {
+            mark_docs_index_ready(web);
+            for item in queued {
+                match item {
+                    QueuedIdb::Cmd(cmd) => offline(cmd),
+                    QueuedIdb::Docs(attempt, _) => fail_queued_docs(web, attempt),
+                    QueuedIdb::Previews(attempt, _) => fail_queued_previews(web, attempt),
+                    QueuedIdb::Caches(attempt, _) => fail_queued_caches(web, attempt),
                 }
             }
         }
@@ -139,8 +227,10 @@ fn mark_docs_index_ready(web: &Rc<RefCell<Web>>) {
     };
     {
         let mut c = lock_cache(&cache);
-        c.docs.retain(|_, v| !matches!(v, Doc::Absent));
-        c.docs_index = DocsIndex::Ready;
+        if c.docs_index != DocsIndex::Ready {
+            c.docs.retain(|_, v| !matches!(v, Doc::Absent));
+            c.docs_index = DocsIndex::Ready;
+        }
     }
     for wake in waiters {
         wake();
@@ -148,15 +238,17 @@ fn mark_docs_index_ready(web: &Rc<RefCell<Web>>) {
 }
 
 /// Wires `oncomplete`, `onerror`, and `onabort` on `tx` without leaking unfired closures.
-/// Captures the first error from `track` or `tx.error` and settles `on_done` exactly once.
+/// Captures the first error from `track` or `tx.error`, drops the cached connection on
+/// connection-level errors, and settles `on_done` exactly once.
 #[inline]
 pub(crate) fn wire_tx(
+    web: &Rc<RefCell<Web>>,
     tx: &IdbTransaction,
     track: TxErrTrack,
     fallback_msg: &'static str,
     on_done: impl FnOnce(Result<(), (String, bool)>) + 'static,
 ) {
-    wire::wire_tx_boxed(tx, track, fallback_msg, Box::new(on_done));
+    wire::wire_tx_boxed(web, tx, track, fallback_msg, Box::new(on_done));
 }
 
 /// Wires a request's `onsuccess` and `onerror` without leaking closures.
@@ -182,37 +274,58 @@ fn attach_db_lifecycle(web: &Rc<RefCell<Web>>) {
         db.clone()
     };
     let end_web = web.clone();
+    let end_db = db.clone();
     wire::attach_db_lifecycle(
         &db,
         Box::new(move |version_change| {
-            let ev = if version_change { IdbEvent::VersionChange } else { IdbEvent::Closed };
+            let ev = if version_change {
+                IdbEvent::VersionChange(end_db)
+            } else {
+                IdbEvent::Closed(end_db)
+            };
             dispatch_idb(&end_web, ev);
         }),
     );
 }
 
+fn is_permanent_open_error(err: &JsValue) -> bool {
+    let name = js_sys::Reflect::get(err, &JsValue::from_str("name"))
+        .ok()
+        .and_then(|v| v.as_string());
+    matches!(name.as_deref(), Some("VersionError" | "SecurityError"))
+}
+
 pub(super) fn open_idb(web: &Rc<RefCell<Web>>) {
-    let opening = web_sys::window()
-        .and_then(|w| w.indexed_db().ok().flatten())
-        .and_then(|factory| factory.open_with_u32(DB, 1).ok());
-    let Some(req) = opening else {
-        dispatch_idb(web, IdbEvent::OpenFailed);
+    let Some(factory) = web_sys::window().and_then(|w| w.indexed_db().ok().flatten()) else {
+        dispatch_idb(web, IdbEvent::OpenFailed { permanent: true });
         return;
+    };
+    let req = match factory.open_with_u32(DB, 1) {
+        Ok(req) => req,
+        Err(e) => {
+            dispatch_idb(web, IdbEvent::OpenFailed { permanent: is_permanent_open_error(&e) });
+            return;
+        }
     };
     let done_web = web.clone();
     wire::attach_open_db(
         &req,
         &STORES,
-        Box::new(move |res| match res.dyn_into::<IdbDatabase>() {
+        Box::new(move |res, permanent| match res.dyn_into::<IdbDatabase>() {
             Ok(db) => dispatch_idb(&done_web, IdbEvent::Opened(db)),
-            Err(_) => dispatch_idb(&done_web, IdbEvent::OpenFailed),
+            Err(_) => dispatch_idb(&done_web, IdbEvent::OpenFailed { permanent }),
         }),
     );
 }
 
 /// The document keys, so a lookup of one that isn't stored answers at once without resurrecting
-/// any `Doc::Absent` deletion tombstones recorded while `DocsIndex::Loading`.
+/// any `Doc::Absent` deletion tombstones recorded while `DocsIndex::Loading`. Skipped on reopen
+/// once `DocsIndex::Ready` so unflushed deletes are never resurrected as `Doc::Stored`.
 fn index_documents(web: &Rc<RefCell<Web>>) {
+    let cache = web.borrow().cache.clone();
+    if lock_cache(&cache).docs_index == DocsIndex::Ready {
+        return;
+    }
     let Some(store) = store(web, "documents", IdbTransactionMode::Readonly) else {
         mark_docs_index_ready(web);
         return;
@@ -229,6 +342,9 @@ fn index_documents(web: &Rc<RefCell<Web>>) {
             let cache = ok_web.borrow().cache.clone();
             {
                 let mut c = lock_cache(&cache);
+                if c.docs_index == DocsIndex::Ready {
+                    return;
+                }
                 for k in js_sys::Array::from(&keys).iter().filter_map(|k| k.as_string()) {
                     c.docs.entry(k).or_insert(Doc::Stored);
                 }
@@ -244,19 +360,52 @@ pub(crate) fn bytes(v: &JsValue) -> Option<Vec<u8>> {
 }
 
 pub(crate) fn transaction(web: &Rc<RefCell<Web>>, stores: &[&str], mode: IdbTransactionMode) -> Option<IdbTransaction> {
-    let w = web.borrow();
-    let Idb::Open(db) = &w.idb else { return None };
-    if let [only] = stores {
-        return db.transaction_with_str_and_mode(only, mode).ok();
+    let (db, reopen) = {
+        let w = web.borrow();
+        match &w.idb {
+            Idb::Open(db) => (Some(db.clone()), false),
+            Idb::Disconnected => (None, true),
+            Idb::Opening(_) | Idb::Reopening(_) | Idb::Closing | Idb::Failed => (None, false),
+        }
+    };
+    let Some(db) = db else {
+        if reopen {
+            dispatch_idb(web, IdbEvent::ReopenRequested);
+        }
+        return None;
+    };
+    let res = if let [only] = stores {
+        db.transaction_with_str_and_mode(only, mode)
+    } else {
+        let names: js_sys::Array = stores.iter().map(|s| JsValue::from_str(s)).collect();
+        db.transaction_with_str_sequence_and_mode(&names, mode)
+    };
+    match res {
+        Ok(tx) => Some(tx),
+        Err(e) => {
+            let (msg, is_quota) = classify_js_error(&e);
+            note_connection_error(web, &db, &msg, is_quota);
+            None
+        }
     }
-    let names: js_sys::Array = stores.iter().map(|s| JsValue::from_str(s)).collect();
-    db.transaction_with_str_sequence_and_mode(&names, mode).ok()
 }
 
 pub(crate) fn store(web: &Rc<RefCell<Web>>, name: &str, mode: IdbTransactionMode) -> Option<IdbObjectStore> {
-    let w = web.borrow();
-    let Idb::Open(db) = &w.idb else { return None };
-    db.transaction_with_str_and_mode(name, mode).ok()?.object_store(name).ok()
+    transaction(web, &[name], mode)?.object_store(name).ok()
+}
+
+/// Drops `db` when a classified IndexedDB error indicates a closed or wedged backing connection
+/// (for example, iOS Safari/WebKit aborting transactions after suspending a backgrounded tab).
+#[cold]
+#[inline(never)]
+pub(crate) fn note_connection_error(web: &Rc<RefCell<Web>>, db: &IdbDatabase, msg: &str, is_quota: bool) {
+    if is_quota {
+        return;
+    }
+    let name = msg.split_once(':').map_or(msg, |(n, _)| n);
+    if matches!(name, "InvalidStateError" | "UnknownError") {
+        dispatch_idb(web, IdbEvent::ConnectionLost(db.clone()));
+    }
 }
 
 /// Inspects a JS error value (such as `localStorage` exception or `IdbTransaction.error`) and
@@ -300,6 +449,7 @@ pub(super) fn put_blob_with_meta(web: &Rc<RefCell<Web>>, id: &str, data: &[u8], 
         (Err(e), _) | (_, Err(e)) => {
             let err = classify_js_error(&e);
             let _ = tx.abort();
+            note_connection_error(web, &tx.db(), &err.0, err.1);
             web_sys::console::warn_1(&format!("opencode-storage: blob {id} enqueue failed: {}", err.0).into());
             crate::note_write(Some(err));
             return;
@@ -309,7 +459,7 @@ pub(super) fn put_blob_with_meta(web: &Rc<RefCell<Web>>, id: &str, data: &[u8], 
     track.watch_req(&r1, "IndexedDB blob write failed");
     track.watch_req(&r2, "IndexedDB blob metadata write failed");
     let blob_id = id.to_owned();
-    wire_tx(&tx, track, "IndexedDB blob write failed", move |res| match res {
+    wire_tx(web, &tx, track, "IndexedDB blob write failed", move |res| match res {
         Ok(()) => crate::note_write(None),
         Err((msg, is_quota)) => {
             web_sys::console::warn_1(&format!("opencode-storage: blob {blob_id} write failed: {msg}").into());
@@ -347,7 +497,7 @@ pub(super) fn write_batch_isolated(
         }
     };
     let done_web = web.clone();
-    wire_tx(&tx, track, "IndexedDB batch write failed", move |res| match res {
+    wire_tx(web, &tx, track, "IndexedDB batch write failed", move |res| match res {
         Ok(()) => {
             crate::note_write(None);
             on_done(BatchOutcome::Committed);
@@ -365,7 +515,7 @@ pub(super) fn put(
     done: impl FnOnce(Result<(), StorageError>) + 'static,
 ) {
     match wire::start_put(web, name, key, value) {
-        Ok((tx, track)) => wire_tx(&tx, track, "IndexedDB write failed", move |res| done(res.map_err(|(msg, _)| StorageError(msg)))),
+        Ok((tx, track)) => wire_tx(web, &tx, track, "IndexedDB write failed", move |res| done(res.map_err(|(msg, _)| StorageError(msg)))),
         Err(err) => done(Err(err)),
     }
 }
@@ -520,7 +670,7 @@ pub(super) fn collect(web: &Rc<RefCell<Web>>, attempt: Attempt, at_ms: i64, befo
     });
 
     let done_web = web.clone();
-    wire_tx(&tx, track, "IndexedDB sweep failed", move |res| match res {
+    wire_tx(web, &tx, track, "IndexedDB sweep failed", move |res| match res {
         Ok(()) => {
             done_web.borrow_mut().touched.retain(|_, t| *t >= now_ms() - BLOB_GRACE_MS);
             gc_event(&done_web, DraftGcEvent::CollectSucceeded { attempt, at_ms, oldest_orphan_ms: result_oldest.get() });

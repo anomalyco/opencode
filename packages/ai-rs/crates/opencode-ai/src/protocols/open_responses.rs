@@ -30,13 +30,13 @@ use crate::schema::events::{
 };
 use crate::schema::finish::{FinishDetails, FinishReason};
 use crate::schema::ids::ProviderId;
-use crate::schema::media::{MediaAsset, MediaSource};
+use crate::schema::media::MediaAsset;
 use crate::schema::messages::{
     AssistantContentPart, CompactionPart, MediaPart, Message, ReasoningPart, TextPart,
     ToolCallPart, ToolResultPart, UserContentPart,
 };
-use crate::schema::options::{NativeMetadata, NativeOptions, ReasoningEffort};
-use crate::schema::request::Request;
+use crate::schema::options::{NativeMap, NativeMetadata, ReasoningEffort};
+use crate::schema::request::TextRequest;
 use crate::schema::tools::{
     ToolChanges, ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue,
 };
@@ -49,8 +49,18 @@ pub const PATH: &str = "/responses";
 const DEFAULT_EFFORT: &str = "medium";
 
 /// Default native options for stateless Responses hosts (`store: false`, `include: ["reasoning.encrypted_content"]`).
-pub fn stateless_responses() -> NativeOptions {
-    let mut map = NativeOptions::new();
+#[cfg(any(
+    feature = "cloudflare-ai-gateway",
+    feature = "digitalocean",
+    feature = "google-vertex",
+    feature = "openai-compatible",
+    feature = "openrouter",
+    feature = "venice",
+    feature = "vercel-ai-gateway",
+    feature = "xai",
+))]
+pub fn stateless_responses() -> NativeMap {
+    let mut map = NativeMap::new();
     map.insert("store".into(), Value::Bool(false));
     map.insert("include".into(), json!(["reasoning.encrypted_content"]));
     map
@@ -125,7 +135,7 @@ pub trait ProviderAdapter: Send + Sync {
         NAME
     }
 
-    fn lower_media(&self, _part: &MediaPart, _request: &Request) -> Option<Value> {
+    fn lower_media(&self, _part: &MediaPart, _request: &TextRequest) -> Option<Value> {
         None
     }
 
@@ -264,15 +274,15 @@ impl LanguageProtocol for OpenResponsesProtocol {
         PATH
     }
 
-    fn supports_effort_updates(&self, request: &Request) -> bool {
+    fn supports_effort_updates(&self, request: &TextRequest) -> bool {
         request.model.capabilities().reasoning_updates() == Some(true)
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         encode_request_with_adapter(request, &BaseAdapter)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         decode_stream_with_adapter(request, response, Arc::new(BaseAdapter))
     }
 }
@@ -299,7 +309,7 @@ pub struct ResolvedOptions {
     pub parallel_tool_calls: Option<bool>,
 }
 
-pub fn resolve_options(native: &NativeOptions) -> ResolvedOptions {
+pub fn resolve_options(native: &NativeMap) -> ResolvedOptions {
     let store = native.get("store").and_then(Value::as_bool);
     let metadata = native
         .get("metadata")
@@ -397,7 +407,7 @@ pub fn resolve_options(native: &NativeOptions) -> ResolvedOptions {
 // =============================================================================
 
 pub fn encode_request_with_adapter(
-    request: &Request,
+    request: &TextRequest,
     adapter: &dyn ProviderAdapter,
 ) -> Result<Map<String, Value>> {
     encode_request_inner(request, adapter, &|_| None)
@@ -405,7 +415,7 @@ pub fn encode_request_with_adapter(
 
 #[cfg(any(feature = "alibaba", feature = "meta"))]
 pub(crate) fn encode_request_with_dialect(
-    request: &Request,
+    request: &TextRequest,
     dialect: &dyn DialectAdapter,
 ) -> Result<Map<String, Value>> {
     encode_request_inner(request, dialect, &|tool| dialect.lower_native_tool(tool))
@@ -414,7 +424,7 @@ pub(crate) fn encode_request_with_dialect(
 /// Lower a request's system prompt and message history into Open Responses `input` items.
 #[cfg(any(feature = "openai-responses", feature = "xai"))]
 pub(crate) fn lower_conversation_with_adapter(
-    request: &Request,
+    request: &TextRequest,
     adapter: &dyn ProviderAdapter,
 ) -> Result<Vec<Value>> {
     let custom = openai_freeform::tools(request);
@@ -427,24 +437,19 @@ type ToolChangeLowerer<'a> = dyn FnMut(&ToolChanges) -> Result<Vec<Value>> + 'a;
 /// tool-change callback (used by OpenAI Responses `additional_tools`).
 #[cfg(feature = "openai-responses")]
 pub(crate) fn lower_conversation_with_tool_changes(
-    request: &Request,
+    request: &TextRequest,
+    messages: &[Message],
     adapter: &dyn ProviderAdapter,
     custom: &BTreeMap<String, CustomToolSpec>,
     lower_tool_changes: &mut ToolChangeLowerer<'_>,
 ) -> Result<Vec<Value>> {
-    lower_conversation_inner(
-        request,
-        &request.messages,
-        adapter,
-        custom,
-        Some(lower_tool_changes),
-    )
+    lower_conversation_inner(request, messages, adapter, custom, Some(lower_tool_changes))
 }
 
 /// Flatten and lower a request's tools using the Open Responses baseline and `adapter`.
 #[cfg(feature = "xai")]
 pub(crate) fn lower_tools_with_adapter(
-    request: &Request,
+    request: &TextRequest,
     adapter: &dyn ProviderAdapter,
 ) -> Result<Vec<Value>> {
     let definitions = flatten_tools(&request.tools);
@@ -456,7 +461,7 @@ pub(crate) fn lower_tools_with_adapter(
 }
 
 fn lower_conversation_inner(
-    request: &Request,
+    request: &TextRequest,
     messages: &[Message],
     adapter: &dyn ProviderAdapter,
     custom: &BTreeMap<String, CustomToolSpec>,
@@ -489,7 +494,7 @@ fn lower_conversation_inner(
 /// Insert shared Open Responses generation fields (including `stream: true`) into `body`.
 pub(crate) fn insert_generation_fields(
     body: &mut Map<String, Value>,
-    request: &Request,
+    request: &TextRequest,
     options: &ResolvedOptions,
 ) {
     body.insert("stream".into(), Value::Bool(true));
@@ -571,7 +576,7 @@ pub(crate) fn insert_generation_fields(
 
 pub(crate) fn lower_choice(
     has_tools: bool,
-    request: &Request,
+    request: &TextRequest,
     options: &ResolvedOptions,
     custom: &BTreeMap<String, CustomToolSpec>,
     lower: impl FnOnce(&ToolChoice) -> Value,
@@ -591,12 +596,12 @@ pub(crate) fn lower_choice(
 }
 
 fn encode_request_inner(
-    request: &Request,
+    request: &TextRequest,
     adapter: &dyn ProviderAdapter,
     lower_native_tool: &dyn Fn(&ToolDefinition) -> Option<Result<Value>>,
 ) -> Result<Map<String, Value>> {
     let definitions = flatten_tools(&request.tools);
-    let mut options = resolve_options(&request.native);
+    let mut options = resolve_options(&request.native_raw);
     let custom = openai_freeform::tools(request);
     let (messages, resolved_effort) =
         resolve_effort_updates(request, options.reasoning_effort.as_deref());
@@ -770,7 +775,7 @@ fn decode_message_metadata<'a>(
 
 pub(crate) fn lower_media(
     part: &MediaPart,
-    request: &Request,
+    request: &TextRequest,
     adapter: &dyn ProviderAdapter,
 ) -> Result<Value> {
     if let Some(custom) = adapter.lower_media(part, request) {
@@ -793,12 +798,9 @@ pub(crate) fn lower_media(
     };
     let mime = part.media.media_type.to_ascii_lowercase();
     let kind = part.media.kind();
-    let remote = match &part.media.source {
-        MediaSource::Url { url } => Some(url.clone()),
-        _ => None,
-    };
-    let location = match &remote {
-        Some(url) => url.clone(),
+    let remote = part.media.remote_url();
+    let location = match remote {
+        Some(url) => url.to_owned(),
         None => part.media.wire_url().ok_or_else(|| {
             AiError::invalid_request(format!(
                 "{} requires inline media (bytes or base64) or a URL",
@@ -812,8 +814,8 @@ pub(crate) fn lower_media(
         }
         let mut obj = Map::new();
         obj.insert("type".into(), Value::String("input_file".into()));
-        if let Some(url) = remote {
-            obj.insert("file_url".into(), Value::String(url));
+        if remote.is_some() {
+            obj.insert("file_url".into(), Value::String(location));
             if let Some(d) = detail {
                 obj.insert("detail".into(), Value::String(d));
             }
@@ -859,7 +861,7 @@ pub(crate) fn tool_file_to_media_part(
 
 fn lower_tool_result_content_item(
     item: &ToolResultContentPart,
-    request: &Request,
+    request: &TextRequest,
     adapter: &dyn ProviderAdapter,
 ) -> Result<Value> {
     match item {
@@ -879,7 +881,7 @@ fn lower_tool_result_content_item(
 
 fn lower_tool_result_output(
     part: &ToolResultPart,
-    request: &Request,
+    request: &TextRequest,
     adapter: &dyn ProviderAdapter,
 ) -> Result<Value> {
     match &part.result {
@@ -972,7 +974,7 @@ fn lower_tool_call_item(
 }
 
 fn lower_messages(
-    request: &Request,
+    request: &TextRequest,
     messages: &[Message],
     adapter: &dyn ProviderAdapter,
     custom: &BTreeMap<String, CustomToolSpec>,
@@ -1336,6 +1338,7 @@ struct ActiveMessage {
 
 pub struct ParserState {
     adapter: Arc<dyn ProviderAdapter>,
+    api_name: String,
     provider: ProviderId,
     metadata_key: String,
     custom_tools: BTreeMap<String, CustomToolSpec>,
@@ -1386,9 +1389,10 @@ fn remove_id(list: &mut Vec<String>, id: &str) -> bool {
 }
 
 impl ParserState {
-    pub(crate) fn new(request: &Request, adapter: Arc<dyn ProviderAdapter>) -> Self {
+    pub(crate) fn new(request: &TextRequest, adapter: Arc<dyn ProviderAdapter>) -> Self {
         Self {
             adapter,
+            api_name: request.model.api().name().to_owned(),
             provider: request.model.provider().to_owned(),
             metadata_key: request.model.metadata_key().to_owned(),
             custom_tools: openai_freeform::tools(request),
@@ -1681,7 +1685,7 @@ impl ParserState {
         }
         let parsed: Value = serde_json::from_str(trimmed).map_err(|err| {
             AiError::invalid_output(
-                self.adapter.id(),
+                self.api_name.as_str(),
                 format!("Invalid {} stream event: {err}", self.adapter.name()),
                 Some(raw_frame.to_owned()),
             )
@@ -1702,7 +1706,7 @@ impl ParserState {
         }
         let Some(obj) = raw.as_object() else {
             return Err(AiError::invalid_output(
-                self.adapter.id(),
+                self.api_name.as_str(),
                 format!(
                     "Invalid {} stream event: expected object",
                     self.adapter.name()
@@ -1723,7 +1727,7 @@ impl ParserState {
             Some(Value::String(s)) => s.as_str(),
             Some(_) => {
                 return Err(AiError::invalid_output(
-                    self.adapter.id(),
+                    self.api_name.as_str(),
                     format!(
                         "Invalid {} stream event: `type` must be a string",
                         self.adapter.name()
@@ -2878,7 +2882,7 @@ enum StreamPhase {
 /// checkpoint only after protocol parsing reaches a terminal finish event.
 #[cfg(any(feature = "openai-responses", feature = "xai"))]
 pub(crate) fn decode_ws_stream_with_adapter(
-    request: &Request,
+    request: &TextRequest,
     mut execution: crate::transport::websocket::WebSocketChannelExecution,
     adapter: Arc<dyn ProviderAdapter>,
 ) -> EventStream {
@@ -2888,13 +2892,14 @@ pub(crate) fn decode_ws_stream_with_adapter(
         execution.frames,
         adapter,
         commit,
+        |_| {},
         #[cfg(any(feature = "alibaba", feature = "meta"))]
         None,
     )
 }
 
 pub fn decode_stream_with_adapter(
-    request: &Request,
+    request: &TextRequest,
     response: ExecutedResponse,
     adapter: Arc<dyn ProviderAdapter>,
 ) -> EventStream {
@@ -2905,6 +2910,7 @@ pub fn decode_stream_with_adapter(
         sse,
         adapter,
         None,
+        |frames| frames.get_mut().drain_in_background(),
         #[cfg(any(feature = "alibaba", feature = "meta"))]
         None,
     )
@@ -2912,14 +2918,21 @@ pub fn decode_stream_with_adapter(
 
 #[cfg(any(feature = "alibaba", feature = "meta"))]
 pub(crate) fn decode_stream_with_dialect(
-    request: &Request,
+    request: &TextRequest,
     response: ExecutedResponse,
     dialect: Arc<dyn DialectAdapter>,
 ) -> EventStream {
     let adapter: Arc<dyn ProviderAdapter> = dialect.clone();
     let sse = SseStream::new(response.body, SseOptions::default())
         .map(|item| item.map(|frame| frame.data));
-    decode_frames(request, sse, adapter, None, Some(dialect))
+    decode_frames(
+        request,
+        sse,
+        adapter,
+        None,
+        |frames| frames.get_mut().drain_in_background(),
+        Some(dialect),
+    )
 }
 
 #[cfg(any(feature = "alibaba", feature = "meta"))]
@@ -2938,7 +2951,7 @@ fn step_frame_with_dialect(
     }
     let raw_json: Value = serde_json::from_str(trimmed).map_err(|err| {
         AiError::invalid_output(
-            parser.adapter.id(),
+            parser.api_name.as_str(),
             format!("Invalid {} stream event: {err}", parser.adapter.name()),
             Some(raw_frame.to_owned()),
         )
@@ -2985,10 +2998,11 @@ fn step_frame_with_dialect(
 }
 
 fn decode_frames<S>(
-    request: &Request,
+    request: &TextRequest,
     frames: S,
     adapter: Arc<dyn ProviderAdapter>,
     commit: Option<Box<dyn FnOnce() + Send>>,
+    on_terminal: fn(&mut S),
     #[cfg(any(feature = "alibaba", feature = "meta"))] dialect: Option<Arc<dyn DialectAdapter>>,
 ) -> EventStream
 where
@@ -3001,6 +3015,7 @@ where
         dialect: Option<Arc<dyn DialectAdapter>>,
         pending: VecDeque<StreamEvent>,
         commit: Option<Box<dyn FnOnce() + Send>>,
+        on_terminal: fn(&mut S),
         phase: StreamPhase,
         include_raw: bool,
     }
@@ -3012,6 +3027,7 @@ where
         dialect,
         pending: VecDeque::new(),
         commit,
+        on_terminal,
         phase: StreamPhase::Reading,
         include_raw: request.include_raw,
     };
@@ -3041,6 +3057,7 @@ where
                         Ok(events) => {
                             st.pending.extend(events);
                             if st.parser.finished {
+                                (st.on_terminal)(&mut st.frames);
                                 st.phase = StreamPhase::Done;
                                 // Commit checkpoint ONLY once protocol parsing reached finish.
                                 if let Some(commit) = st.commit.take() {
@@ -3122,7 +3139,7 @@ mod tests {
 
     fn reasoning(events: &[Value], mut item: Value) -> (Vec<String>, AssistantMessage) {
         let provider = Provider::builder("fixture").api(api()).build().unwrap();
-        let request = Request::prompt(provider.try_model("model").unwrap(), "Hi");
+        let request = TextRequest::prompt(provider.try_model("model").unwrap(), "Hi");
         let mut parser = ParserState::new(&request, Arc::new(BaseAdapter));
         #[cfg(feature = "openai-responses")]
         let mut native = ParserState::new(
@@ -3194,7 +3211,7 @@ mod tests {
         );
         assert_eq!(message.reasoning(), "FirstSecond");
         let provider = Provider::builder("fixture").api(api()).build().unwrap();
-        let replay = Request::messages(
+        let replay = TextRequest::messages(
             provider.try_model("model").unwrap(),
             [Message::Assistant(message)],
         );
@@ -3259,13 +3276,14 @@ mod tests {
             .expect("provider");
         let model = provider.try_model("model").expect("model");
 
-        let req_required = Request::prompt(model.clone(), "Hi").tool_choice(ToolChoice::required());
+        let req_required =
+            TextRequest::prompt(model.clone(), "Hi").tool_choice(ToolChoice::required());
         let body_required =
             encode_request_inner(&req_required, &BaseAdapter, &|_| None).expect("body");
         assert!(body_required.get("tool_choice").is_none());
 
-        let mut req_allowed = Request::prompt(model, "Hi");
-        req_allowed.native.insert(
+        let mut req_allowed = TextRequest::prompt(model, "Hi");
+        req_allowed.native_raw.insert(
             "allowedTools".into(),
             json!({ "mode": "required", "toolNames": ["lookup"] }),
         );
@@ -3278,7 +3296,7 @@ mod tests {
     fn completed_incomplete_details_gates_tool_finalization_in_lockstep() {
         let run = |completed_frame: Value| -> Vec<StreamEvent> {
             let provider = Provider::builder("fixture").api(api()).build().unwrap();
-            let request = Request::prompt(provider.try_model("model").unwrap(), "Hi");
+            let request = TextRequest::prompt(provider.try_model("model").unwrap(), "Hi");
             let mut parser = ParserState::new(&request, Arc::new(BaseAdapter));
             #[cfg(feature = "openai-responses")]
             let mut native = ParserState::new(
@@ -3350,7 +3368,7 @@ mod tests {
     fn refusal_only_rewrites_stop_finish_reason() {
         let run = |extra: &[Value], terminal: Value| -> FinishDetails {
             let provider = Provider::builder("fixture").api(api()).build().unwrap();
-            let request = Request::prompt(provider.try_model("model").unwrap(), "Hi");
+            let request = TextRequest::prompt(provider.try_model("model").unwrap(), "Hi");
             let mut parser = ParserState::new(&request, Arc::new(BaseAdapter));
             let refusal = json!({
                 "type": "response.output_item.done",
@@ -3460,7 +3478,7 @@ mod tests {
         ])
         .native(native(json!({ "itemId": "msg_a1", "phase": "commentary" })));
 
-        let req = Request::messages(
+        let req = TextRequest::messages(
             model.clone(),
             [Message::User(user), Message::Assistant(assistant)],
         );
@@ -3497,7 +3515,7 @@ mod tests {
         let bad_phase = AssistantMessage::new(vec![AssistantContentPart::Text(TextPart::new("x"))])
             .native(native(json!({ "phase": "bogus" })));
         let err = encode_request_inner(
-            &Request::messages(model, [Message::Assistant(bad_phase)]),
+            &TextRequest::messages(model, [Message::Assistant(bad_phase)]),
             &BaseAdapter,
             &|_| None,
         )
@@ -3530,7 +3548,7 @@ mod tests {
             CompactionPart::encrypted("fixture", Some("cmp_1".into()), "enc_1"),
         )]);
         let body = encode_request_inner(
-            &Request::messages(model.clone(), [Message::Assistant(ok_msg)]),
+            &TextRequest::messages(model.clone(), [Message::Assistant(ok_msg)]),
             &BaseAdapter,
             &|_| None,
         )
@@ -3544,7 +3562,7 @@ mod tests {
             CompactionPart::encrypted("other", Some("cmp_1".into()), "enc_1"),
         )]);
         let err = encode_request_inner(
-            &Request::messages(model.clone(), [Message::Assistant(wrong_provider)]),
+            &TextRequest::messages(model.clone(), [Message::Assistant(wrong_provider)]),
             &BaseAdapter,
             &|_| None,
         )
@@ -3555,7 +3573,7 @@ mod tests {
             CompactionPart::summary("fixture", None, Some("sum".into())),
         )]);
         let err = encode_request_inner(
-            &Request::messages(model, [Message::Assistant(summary_only)]),
+            &TextRequest::messages(model, [Message::Assistant(summary_only)]),
             &BaseAdapter,
             &|_| None,
         )
@@ -3568,7 +3586,7 @@ mod tests {
         use crate::schema::messages::CompactionPart;
 
         let provider = Provider::builder("fixture").api(api()).build().unwrap();
-        let req = Request::prompt(provider.try_model("model").unwrap(), "hi");
+        let req = TextRequest::prompt(provider.try_model("model").unwrap(), "hi");
 
         // Streamed compaction emits once and is deduped on repeat and on response.completed.
         let mut parser = ParserState::new(&req, Arc::new(BaseAdapter));
@@ -3699,11 +3717,12 @@ mod tests {
         });
         let model = provider.try_model_with("model", def).unwrap();
         assert!(
-            OpenResponsesProtocol.supports_effort_updates(&Request::prompt(model.clone(), "hi"))
+            OpenResponsesProtocol
+                .supports_effort_updates(&TextRequest::prompt(model.clone(), "hi"))
         );
 
         // Matching final effort keeps markers, collapses consecutive ones, and uses first `previous`.
-        let mut req = Request::messages(
+        let mut req = TextRequest::messages(
             model.clone(),
             [
                 Message::user("one"),
@@ -3712,7 +3731,8 @@ mod tests {
                 Message::user("two"),
             ],
         );
-        req.native.insert("reasoningEffort".into(), json!("high"));
+        req.native_raw
+            .insert("reasoningEffort".into(), json!("high"));
         let body = encode_request_inner(&req, &BaseAdapter, &|_| None).unwrap();
         assert_eq!(body["reasoning"], json!({ "effort": "low" }));
         let items = body["input"].as_array().unwrap();
@@ -3723,7 +3743,7 @@ mod tests {
         );
 
         // `None` effort defaults to "medium" when matching an unset top-level effort.
-        let req_default = Request::messages(
+        let req_default = TextRequest::messages(
             model.clone(),
             [
                 Message::user("one"),
@@ -3738,7 +3758,7 @@ mod tests {
         );
 
         // Mismatching final effort strips markers and preserves the requested top-level effort.
-        let mut req_mismatch = Request::messages(
+        let mut req_mismatch = TextRequest::messages(
             model,
             [
                 Message::user("one"),
@@ -3747,7 +3767,7 @@ mod tests {
             ],
         );
         req_mismatch
-            .native
+            .native_raw
             .insert("reasoningEffort".into(), json!("low"));
         let body_mismatch = encode_request_inner(&req_mismatch, &BaseAdapter, &|_| None).unwrap();
         assert_eq!(body_mismatch["reasoning"], json!({ "effort": "low" }));
@@ -3784,7 +3804,7 @@ mod tests {
     #[test]
     fn untyped_keepalive_emits_raw_when_requested_and_null_is_skipped() {
         let provider = Provider::builder("fixture").api(api()).build().unwrap();
-        let req = Request::prompt(provider.try_model("model").unwrap(), "hi");
+        let req = TextRequest::prompt(provider.try_model("model").unwrap(), "hi");
         let mut parser = ParserState::new(&req, Arc::new(BaseAdapter));
 
         assert!(parser.step_frame("null", true).unwrap().is_empty());
@@ -3821,7 +3841,7 @@ mod tests {
     #[test]
     fn normalize_event_rejects_non_string_item_id() {
         let provider = Provider::builder("fixture").api(api()).build().unwrap();
-        let req = Request::prompt(provider.try_model("model").unwrap(), "hi");
+        let req = TextRequest::prompt(provider.try_model("model").unwrap(), "hi");
         let parser = ParserState::new(&req, Arc::new(BaseAdapter));
         let mut event = json!({
             "type": "response.output_item.done",
@@ -3831,5 +3851,30 @@ mod tests {
         .unwrap()
         .clone();
         assert!(parser.normalize_event(&mut event).is_err());
+    }
+
+    #[test]
+    fn malformed_frame_reports_api_name_as_invalid_output_route() {
+        let provider = Provider::builder("fixture").api(api()).build().unwrap();
+        let req = TextRequest::prompt(provider.try_model("model").unwrap(), "hi");
+        let mut parser = ParserState::new(&req, Arc::new(BaseAdapter));
+        let err = parser.step_frame("{not json", false).unwrap_err();
+        assert!(matches!(
+            err.reason(),
+            AiErrorReason::InvalidOutput { route: Some(route) } if route == "responses"
+        ));
+
+        #[cfg(feature = "openai-responses")]
+        {
+            let mut native = ParserState::new(
+                &req,
+                Arc::new(crate::protocols::openai_responses::OpenAiAdapter),
+            );
+            let err = native.step_frame("{not json", false).unwrap_err();
+            assert!(matches!(
+                err.reason(),
+                AiErrorReason::InvalidOutput { route: Some(route) } if route == "responses"
+            ));
+        }
     }
 }

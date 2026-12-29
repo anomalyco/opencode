@@ -111,7 +111,12 @@ function EditBody(props: { file?: string; diff?: string; patch?: string }) {
   )
 }
 
-export function PermissionPrompt(props: { request: PermissionRequest; directory?: string }) {
+export function PermissionPrompt(props: {
+  request: PermissionRequest
+  directory?: string
+  origin?: string
+  width?: number
+}) {
   const data = useData()
   const toast = useToast()
   const [store, setStore] = createStore({
@@ -186,7 +191,8 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
                       fg={
                         props.request.action === "shell" ||
                         props.request.action === "subagent" ||
-                        props.request.action === "task"
+                        props.request.action === "task" ||
+                        props.request.action === "handoff"
                           ? theme.text.base
                           : theme.text.muted
                       }
@@ -201,8 +207,19 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
           const header = () => (
             <box flexDirection="column" gap={0}>
               <box flexDirection="row" gap={1} flexShrink={0}>
-                <text fg={theme.text.feedback.warning.base}>{"△"}</text>
-                <text fg={theme.text.base}>Permission required</text>
+                <text fg={theme.text.feedback.warning.base} flexShrink={0}>
+                  {"△"}
+                </text>
+                <text fg={theme.text.base} flexShrink={0}>
+                  Permission required
+                </text>
+                <Show when={props.origin}>
+                  {(origin) => (
+                    <text fg={theme.text.muted} wrapMode="none" truncate flexGrow={1}>
+                      {`· from ${origin()}`}
+                    </text>
+                  )}
+                </Show>
               </box>
               <Show when={props.request.action !== "shell" && current.title}>
                 <box flexDirection="row" gap={1} paddingLeft={2} flexShrink={0}>
@@ -220,6 +237,7 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
               title="Permission required"
               semanticLabel={permissionSemanticLabel(props.request.action, current.title)}
               instance={props.request.id}
+              width={props.width}
               header={header()}
               body={(option) => (
                 <Show when={option === "always"} fallback={presentationBody()}>
@@ -411,6 +429,7 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
   instance: string
   id?: string
   group?: string
+  width?: number
   choicesLabel?: string
   header?: JSX.Element
   body: JSX.Element | ((option: keyof T) => JSX.Element)
@@ -426,7 +445,7 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
     selected: keys[0],
     expanded: false,
   })
-  const narrow = createMemo(() => dimensions().width < 80)
+  const narrow = createMemo(() => (store.expanded ? dimensions().width : (props.width ?? dimensions().width)) < 80)
   const shortcuts = Keymap.useShortcuts()
   const id = () => props.id ?? "session.permission"
   const group = () => props.group ?? "Permission"

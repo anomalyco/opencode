@@ -21,7 +21,7 @@ use crate::error::{
     TransportOperation, TransportType,
 };
 use crate::schema::options::Timeout;
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 pub use crate::transport::continuation::ChannelCheckpoint;
 use crate::transport::ws_trait::{
     SplitWebSocketChannel, WebSocketChannel, WebSocketConnector, WebSocketFrame,
@@ -123,7 +123,7 @@ pub struct WebSocketHookContext {
     /// Session.
     pub session: String,
     /// Request.
-    pub request: Option<Request>,
+    pub request: Option<TextRequest>,
 }
 
 pub type HandshakeHook = Arc<
@@ -302,7 +302,7 @@ pub struct WebSocketChannelExchange {
     pub rotate_after: Option<Duration>,
     pub fallback: FallbackFactory,
     pub driver: Box<dyn WebSocketChannelDriver>,
-    pub request: Option<Request>,
+    pub request: Option<TextRequest>,
 }
 
 /// Active WebSocket exchange returned by a pool or direct executor.
@@ -408,6 +408,7 @@ async fn execute_direct(
     options: &WebSocketOptions,
     mut exchange: WebSocketChannelExchange,
 ) -> Result<WebSocketChannelExecution> {
+    let idle_timeout = resolve_idle_timeout(options, exchange.request.as_ref())?;
     let url = exchange.handshake.url.clone();
     let mut channel = connector
         .connect(&options.session, exchange.handshake)
@@ -432,7 +433,6 @@ async fn execute_direct(
         return Err(attach_http_if_missing(err, http_ctx.as_ref()));
     }
 
-    let idle_timeout = resolve_idle_timeout(options, exchange.request.as_ref());
     let frames: FrameStream = Box::pin(DirectWsStream {
         phase: DirectStreamPhase::Ready(DirectWsState {
             channel,
@@ -1836,6 +1836,7 @@ impl WebSocketPool {
         options: &WebSocketOptions,
         mut exchange: WebSocketChannelExchange,
     ) -> Result<WebSocketChannelExecution> {
+        let idle_timeout = resolve_idle_timeout(options, exchange.request.as_ref())?;
         let (owner, user_guard) = self.acquire_session(&options.session);
         let permit = owner.lock.clone().acquire_owned().await.map_err(|_| {
             owner_closed_error("Session WebSocket owner is closed", NetworkPhase::Queue)
@@ -2088,7 +2089,6 @@ impl WebSocketPool {
 
         self.emit(&owner.session, WebSocketEventType::Send, &[]);
 
-        let idle_timeout = resolve_idle_timeout(options, exchange.request.as_ref());
         let token = self.next_id.fetch_add(1, Ordering::Relaxed);
         let http_slot = Arc::new(Mutex::new(socket.http.clone()));
 
@@ -2185,25 +2185,28 @@ fn handshake_affinity(hs: &WebSocketHandshake) -> String {
     format!("{}:{headers_json}", hs.url)
 }
 
-fn resolve_idle_timeout(options: &WebSocketOptions, request: Option<&Request>) -> Option<Duration> {
+fn resolve_idle_timeout(
+    options: &WebSocketOptions,
+    request: Option<&TextRequest>,
+) -> Result<Option<Duration>> {
+    let request_timeout = request.and_then(|req| req.model.http().merge(&req.http).timeout);
+    if let Some(cfg) = request_timeout {
+        cfg.validate()?;
+    }
     if let Some(t) = options.idle_timeout {
-        return match t {
+        t.validate()?;
+        return Ok(match t {
             Timeout::Duration(d) => Some(d),
             Timeout::Disabled => None,
-        };
+        });
     }
-    if let Some(req) = request {
-        let merged = req.model.http().merge(&req.http);
-        if let Some(cfg) = merged.timeout
-            && let Some(chunk) = cfg.chunk
-        {
-            return match chunk {
-                Timeout::Duration(d) => Some(d),
-                Timeout::Disabled => None,
-            };
-        }
+    if let Some(chunk) = request_timeout.and_then(|cfg| cfg.chunk) {
+        return Ok(match chunk {
+            Timeout::Duration(d) => Some(d),
+            Timeout::Disabled => None,
+        });
     }
-    Some(DEFAULT_IDLE_TIMEOUT)
+    Ok(Some(DEFAULT_IDLE_TIMEOUT))
 }
 
 struct PooledExchangeState {
@@ -2219,7 +2222,7 @@ struct PooledExchangeState {
     driver: Box<dyn WebSocketChannelDriver>,
     create: ChannelCreate,
     url: String,
-    request: Option<Request>,
+    request: Option<TextRequest>,
     fallback: Option<FallbackFactory>,
     fallback_stream: Option<FrameStream>,
     idle_timeout: Option<Duration>,
@@ -3109,8 +3112,8 @@ fn attach_body_if_missing(error: AiError, frame: &str) -> AiError {
 #[cfg(feature = "websocket")]
 mod live {
     use std::collections::BTreeMap;
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Once};
 
     use bytes::Bytes;
     use futures_util::stream::{SplitSink, SplitStream};
@@ -3133,8 +3136,6 @@ mod live {
         WebSocketHandshake, WebSocketSink, WebSocketStream, WsBoxFuture,
     };
 
-    static CRYPTO_INIT: Once = Once::new();
-
     /// Live WebSocket connector backed by `tokio-tungstenite` + `rustls` (`ring`).
     #[derive(Debug, Clone, Default)]
     pub struct TungsteniteConnector;
@@ -3146,11 +3147,6 @@ mod live {
             handshake: WebSocketHandshake,
         ) -> WsBoxFuture<'_, Result<Box<dyn WebSocketChannel>>> {
             Box::pin(async move {
-                CRYPTO_INIT.call_once(|| {
-                    #[allow(deprecated)]
-                    let _ = rustls::crypto::ring::default_provider().install_default();
-                });
-
                 let mut req = handshake
                     .url
                     .as_str()
@@ -3185,10 +3181,16 @@ mod live {
                 config.max_message_size = Some(MAX_FRAME_BYTES + 1);
                 config.max_frame_size = Some(MAX_FRAME_BYTES + 1);
 
-                let (ws_stream, response) =
-                    tokio_tungstenite::connect_async_with_config(req, Some(config), false)
-                        .await
-                        .map_err(|err| map_connect_error(err, &handshake.url))?;
+                let connector =
+                    tokio_tungstenite::Connector::Rustls(crate::transport::tls_config());
+                let (ws_stream, response) = tokio_tungstenite::connect_async_tls_with_config(
+                    req,
+                    Some(config),
+                    false,
+                    Some(connector),
+                )
+                .await
+                .map_err(|err| map_connect_error(err, &handshake.url))?;
                 let mut headers = BTreeMap::new();
                 for (k, v) in response.headers() {
                     if let Ok(val) = v.to_str() {

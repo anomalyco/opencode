@@ -1,5 +1,6 @@
 import { describe, expect } from "bun:test"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { CodeModeApi } from "@opencode/core/codemode/api"
 import { Config } from "@opencode/core/config"
 import { Environment } from "@opencode/core/environment/index"
 import { Workspace } from "@opencode/core/workspace"
@@ -21,6 +22,7 @@ const sandboxEnvironment = Layer.succeed(
   Environment.Service,
   Environment.workspace(Workspace.ID.make("wrk_skill"), Environment.makeMemoryDriver()),
 )
+const liveApi = Layer.succeed(CodeModeApi.Service, { fetch: () => Effect.succeed(new Response("ok")) })
 const config = (plugins: Info["plugins"] = []) =>
   Layer.succeed(
     Config.Service,
@@ -43,7 +45,12 @@ describe("SkillPlugin.Plugin", () => {
             reload: skill.reload,
           },
         }),
-      ).pipe(Effect.provide(config()), Effect.provide(Flag.testLayer()), Effect.provide(localEnvironment))
+      ).pipe(
+        Effect.provide(config()),
+        Effect.provide(Flag.testLayer()),
+        Effect.provide(localEnvironment),
+        Effect.provide(liveApi),
+      )
       const skills = yield* skill.list()
       const report = skills.find((item) => item.id === "report")
 
@@ -88,6 +95,7 @@ describe("SkillPlugin.Plugin", () => {
       ),
       Effect.provide(Flag.testLayer()),
       Effect.provide(localEnvironment),
+      Effect.provide(liveApi),
     ),
   )
 
@@ -102,6 +110,7 @@ describe("SkillPlugin.Plugin", () => {
         Effect.provide(config()),
         Effect.provide(Flag.testLayer([], { app: { channel: "local" } })),
         Effect.provide(sandboxEnvironment),
+        Effect.provide(liveApi),
       )
       const opencode = (yield* skill.list()).find((item) => item.id === "opencode")
       expect(opencode?.content).toBe(SkillPlugin.OpencodeContent)
@@ -120,6 +129,7 @@ describe("SkillPlugin.Plugin", () => {
         Effect.provide(config()),
         Effect.provide(Flag.testLayer([], { app: { channel: "local" } })),
         Effect.provide(localEnvironment),
+        Effect.provide(liveApi),
       )
       const opencode = (yield* skill.list()).find((item) => item.id === "opencode")
       expect(opencode?.content).toContain("opencode://")

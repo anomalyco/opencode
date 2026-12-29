@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 
 use crate::protocols::{open_responses, openai_chat, xai_responses};
 use crate::provider::{AuthSource, Provider};
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://api.x.ai/v1";
 
@@ -20,7 +20,7 @@ pub use crate::protocols::xai_images::XaiImageOptions;
 pub use crate::protocols::xai_speech::XaiSpeechOptions;
 #[cfg(feature = "video")]
 pub use crate::protocols::xai_video::XaiVideoOptions;
-pub use crate::schema::provider_options::XaiResponsesOptions;
+pub use crate::schema::native_options::XaiResponsesOptions;
 
 /// Build the xAI provider reading `XAI_API_KEY` lazily on each request.
 static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
@@ -28,7 +28,7 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         o.native_defaults = open_responses::stateless_responses();
     });
     let chat_api = openai_chat::api().with(|o| {
-        o.request_headers = Some(Arc::new(|request: &Request| {
+        o.request_headers = Some(Arc::new(|request: &TextRequest| {
             let mut map = BTreeMap::new();
             if let Some(affinity) = request.affinity.as_deref().filter(|s| !s.is_empty()) {
                 map.insert("x-grok-conv-id".into(), affinity.to_owned());
@@ -52,6 +52,10 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
     #[cfg(feature = "speech")]
     {
         pb = pb.api(crate::protocols::xai_speech::api());
+    }
+    #[cfg(feature = "catalog")]
+    {
+        pb = pb.catalog(crate::catalog::xai());
     }
     pb.build_builtin()
 });
@@ -101,7 +105,7 @@ mod tests {
             .as_ref()
             .expect("xai chat sets request_headers");
 
-        let mut req = Request::prompt(model.clone(), "hi");
+        let mut req = TextRequest::prompt(model.clone(), "hi");
         req.affinity = Some(String::new());
         assert!(header_fn(&req).is_empty());
 
