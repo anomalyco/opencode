@@ -206,6 +206,38 @@ describe("FileSystemSearch", () => {
     }),
   )
 
+  // fff 0.10.5 (neo_frizbee 0.11.0) panicked on these paths with this non-ASCII query and aborted the process.
+  it.live("real fff searches non-ASCII queries without aborting", () =>
+    Effect.gen(function* () {
+      const directory = (yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-fff-unicode-")))).path
+      const files = [
+        "app/docs/gừapp/tmBước.md.tsdocs-đLuồngindexREADME.ts2ak",
+        "lời mờisrc/napp/từr/ă1oLuồng2core/Luồngừpackages-READMEl",
+      ]
+      for (const file of files) yield* Effect.promise(() => Bun.write(path.join(directory, file), "x"))
+      expect(Bun.spawnSync(["git", "init", "-q"], { cwd: directory }).exitCode).toBe(0)
+
+      const ref = Location.Ref.make({ directory: AbsolutePath.make(directory) })
+      const layer = FileSystemSearch.fffLayer.pipe(
+        Layer.provide(
+          Layer.succeed(
+            Location.Service,
+            Location.Service.of(
+              location(ref, { vcs: { type: "git", store: AbsolutePath.make(path.join(directory, ".git")) } }),
+            ),
+          ),
+        ),
+      )
+      yield* Effect.gen(function* () {
+        const search = yield* FileSystemSearch.Service
+        const found = yield* search
+          .find({ query: "nhóm", type: "file" })
+          .pipe(Effect.map((entries) => entries.map((entry) => entry.path)))
+        expect(found).toEqual(expect.arrayContaining(files.map((file) => RelativePath.make(file))))
+      }).pipe(Effect.provide(layer))
+    }),
+  )
+
   it.live("selects the ripgrep layer for workspace-backed locations even when vcs would pick fff", () =>
     Effect.gen(function* () {
       const directory = (yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-search-workspace-"))))
