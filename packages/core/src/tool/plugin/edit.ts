@@ -292,16 +292,26 @@ const matchHint = (source: string, matches: Match[]) => {
   for (let index = source.indexOf("\n"); index !== -1; index = source.indexOf("\n", index + 1)) {
     starts.push(index + 1)
   }
-  const shown = matches.slice(0, maxShownMatches).map((match) => {
-    const lineIndex = countBefore(starts, match.start + 1) - 1
+  const counts = new Map<number, number>()
+  for (const match of matches) {
+    let offset = match.start
+    while (offset < match.end && (source[offset] === "\r" || source[offset] === "\n")) offset++
+    const anchor = offset < match.end ? offset : match.start
+    const lineIndex = countBefore(starts, anchor + 1) - 1
+    counts.set(lineIndex, (counts.get(lineIndex) ?? 0) + 1)
+  }
+  const entries = [...counts]
+  const shown = entries.slice(0, maxShownMatches).map(([lineIndex, count]) => {
     const lineStart = starts[lineIndex]!
     const next = starts[lineIndex + 1]
     const lineEnd = next === undefined ? source.length : next - 1
     const raw = source.slice(lineStart, lineEnd).replace(/\r$/, "").trim()
     const snippet = raw.length > matchSnippetLength ? `${raw.slice(0, matchSnippetLength)}…` : raw
-    return `${lineIndex + 1}: ${snippet}`
+    const suffix = count > 1 ? ` (${count} matches)` : ""
+    return `${lineIndex + 1}: ${snippet}${suffix}`
   })
-  if (matches.length > maxShownMatches) shown.push(`... and ${matches.length - maxShownMatches} more`)
+  const remaining = entries.length - maxShownMatches
+  if (remaining > 0) shown.push(`... and ${remaining} more ${remaining === 1 ? "line" : "lines"}`)
   return ["Matches:", ...shown].join("\n")
 }
 

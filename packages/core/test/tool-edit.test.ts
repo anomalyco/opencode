@@ -429,7 +429,7 @@ describe("EditTool", () => {
                 error: {
                   type: "tool.execution",
                   message:
-                    "Found 2 matches for oldString in matches.txt, but expected exactly one. Add more surrounding context to make oldString unique, or set replaceAll to true to replace every occurrence.\n\nMatches:\n1: same same\n1: same same",
+                    "Found 2 matches for oldString in matches.txt, but expected exactly one. Add more surrounding context to make oldString unique, or set replaceAll to true to replace every occurrence.\n\nMatches:\n1: same same (2 matches)",
                 },
               })
               expect(edit.writes).toEqual([])
@@ -545,7 +545,7 @@ describe("EditTool", () => {
                     "3: const dup = 3 // marker",
                     "4: const dup = 4 // marker",
                     "5: const dup = 5 // marker",
-                    "... and 2 more",
+                    "... and 2 more lines",
                   ].join("\n"),
                 },
               })
@@ -567,6 +567,24 @@ describe("EditTool", () => {
                   ].join("\n"),
                 },
               })
+
+              const leadingNewlineRes = yield* executeTool(
+                registry,
+                call({ path: "crlf.ts", oldString: "\n  const ", newString: "\n  let " }),
+              )
+              expect(leadingNewlineRes.status).toBe("error")
+              expect(leadingNewlineRes.error?.message).toContain(
+                "Matches:\n2: const a = 1 // hit\n4: const b = 2 // hit",
+              )
+
+              const endingsOnlyRes = yield* executeTool(
+                registry,
+                call({ path: "crlf.ts", oldString: "\r\n", newString: "\n" }),
+              )
+              expect(endingsOnlyRes.status).toBe("error")
+              expect(endingsOnlyRes.error?.message).toContain(
+                "Matches:\n1: first\n2: const a = 1 // hit\n3: middle\n4: const b = 2 // hit",
+              )
 
               edit.readAllowed = false
               const hiddenMany = yield* executeTool(
