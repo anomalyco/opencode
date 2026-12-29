@@ -668,3 +668,16 @@ pub(crate) fn desktop_rgba(
     }
     Some(out)
 }
+
+/// `content` centred on `tile`, or `held` (`1..=9`) swapped immediately into its place while Mod is held.
+pub(crate) fn swap(pal: &Palette, tile: El, content: Vec<El>, held: Option<&str>, label_bg: Option<Color>, size_pt: f32) -> El {
+    let Some(num) = held else {
+        return content.into_iter().fold(tile.center(), |t, c| t.child(c)).a11y_hidden();
+    };
+    let font = TextStyle::new(size_pt * 11.0 / 16.0, 600.0).lh(size_pt).features("\"tnum\"");
+    let mut layer = el().key("avatar-label").absolute(0.0, 0.0).size(size_pt, size_pt).center().a11y_hidden();
+    if let Some(bg) = label_bg {
+        layer = layer.fill(bg).radius(size_pt * RADIUS);
+    }
+    tile.child(layer.child(text(num).font(font).color(pal.fg))).a11y_hidden()
+}
