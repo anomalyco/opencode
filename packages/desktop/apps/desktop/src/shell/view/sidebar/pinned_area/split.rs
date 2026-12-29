@@ -642,7 +642,8 @@ fn horizontal_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], show_hin
 }
 
 fn open_pin_menu(s: &mut App, r: &PinRef, vertical: bool, press: rune::PointerPress, tx: &mut Tx) {
-    // `pinned-area.tsx:546-562` (opencode#66576, opencode#67499): Rename, PinMenuItems, Mark read/unread, ---, Copy >, Export…, plugins, Archive, Hide, ---, Close tab.
+    // Shared order with `open_session_menu`: Rename, Copy >, Export…, ---, Pin, Move up/down,
+    // plugins, Mark read/unread, Mute, Archive, Hide, ---, Close tab.
     crate::session_menu::hydrate(s);
     let target = Target::on(&r.server, &r.session_id, Spot::Row);
     let (server, id) = (r.server.clone(), r.session_id.clone());
@@ -663,6 +664,11 @@ fn open_pin_menu(s: &mut App, r: &PinRef, vertical: bool, press: rune::PointerPr
     let mut lines = vec![
         crate::session_menu::Line::Extra(Item::new("rename", t!("common.rename")).enabled(!regenerating)),
     ];
+    if let Some(sub) = copy_sub {
+        lines.push(sub);
+    }
+    lines.push(crate::session_menu::export::submenu(known && !s.exporting(&server, &id)));
+    lines.push(crate::session_menu::Line::Sep);
     let pinned = pins::state(s).doc.is_pinned_on(&server, &id);
     lines.push(crate::session_menu::Line::Extra(Item::new(
         if pinned { "pin:unpin" } else { "pin:pin" },
@@ -672,6 +678,7 @@ fn open_pin_menu(s: &mut App, r: &PinRef, vertical: bool, press: rune::PointerPr
         lines.push(crate::session_menu::Line::Extra(Item::new("pin-up", t!("sidebar.recent.moveUp")).enabled(at > 0)));
         lines.push(crate::session_menu::Line::Extra(Item::new("pin-down", t!("sidebar.recent.moveDown")).enabled(at + 1 < count)));
     }
+    lines.extend(plugins);
     if let Some(read_line) = read {
         lines.push(read_line);
     }
@@ -681,14 +688,6 @@ fn open_pin_menu(s: &mut App, r: &PinRef, vertical: bool, press: rune::PointerPr
             "mute",
             if muted { t!("sidebar.recent.unmute") } else { t!("sidebar.recent.mute") },
         )));
-    }
-    lines.push(crate::session_menu::Line::Sep);
-    if let Some(sub) = copy_sub {
-        lines.push(sub);
-    }
-    lines.push(crate::session_menu::export::submenu(known && !s.exporting(&server, &id)));
-    lines.extend(plugins);
-    if !id.is_empty() {
         lines.push(crate::session_menu::Line::Extra(Item::new(
             if archived { "unarchive" } else { "archive" },
             if archived { t!("sidebar.inbox.unarchive") } else { t!("navigation.rowAction.archive") },

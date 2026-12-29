@@ -1,5 +1,5 @@
-//! Plugin-owned hidden sessions stay out of navigation except inside a project group whose
-//! closed-session toggle is showing hidden and archived rows inline.
+//! Hidden sessions, whether plugin-owned, hidden through preferences, or server-archived,
+//! flow into navigation's Hidden section (or inline in a project group whose closed toggle is on).
 
 use super::super::view_model::{NO_PROJECT, NavSession};
 use crate::App;
@@ -14,11 +14,7 @@ fn project_id(row: &NavSession) -> String {
     }
 }
 
-pub(super) fn sessions(
-    s: &App,
-    sessions: Vec<Rc<NavSession>>,
-    show_closed: &HashSet<String>,
-) -> (Vec<Rc<NavSession>>, HashSet<String>) {
+pub(super) fn sessions(s: &App, sessions: Vec<Rc<NavSession>>) -> (Vec<Rc<NavSession>>, HashSet<String>) {
     let mut visible = Vec::with_capacity(sessions.len());
     let mut closed_projects = HashSet::new();
     for mut row in sessions {
@@ -28,9 +24,6 @@ pub(super) fn sessions(
             closed_projects.insert(project_id(&row));
         }
         if owner_hidden {
-            if !show_closed.contains(&project_id(&row)) {
-                continue;
-            }
             Rc::make_mut(&mut row).hidden = true;
         }
         if let Some(badge) = owners::badge_of(s, &row.id) {

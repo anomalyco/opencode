@@ -764,7 +764,7 @@ pub fn collect_input(s: &App) -> ViewInput {
 
     let selected = resolve_selected_with(s, &here, show_subagents, &server_filter);
 
-    let (sessions, closed_projects) = visibility::sessions(s, sessions, &nav_state.show_closed);
+    let (sessions, closed_projects) = visibility::sessions(s, sessions);
     ViewInput {
         sessions: SharedSlice::from(sessions),
         drafts: SharedSlice::from(drafts),

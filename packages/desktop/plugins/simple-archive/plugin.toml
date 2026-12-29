@@ -3,7 +3,7 @@ id = "simple-archive"
 name = "Simple Archive"
 version = "1.0.0"
 contract = "1.22"
-description = "Archive sessions on the server and show hidden and archived sessions in a collapsible Hidden group."
+description = "Archive sessions on the server and restore hidden sessions."
 entry = "init.js"
 
 [[stores]]
