@@ -131,7 +131,7 @@ describe("PDF recorded", () => {
           yield* generateResponse(
             ai.request({
               model: target.model,
-              cache: "none",
+              cache: target.provider === "google" ? undefined : "none",
               maxTokens: target.maxTokens,
               temperature: 0,
               messages: [
@@ -164,7 +164,6 @@ describe("PDF recorded", () => {
                 system:
                   "Call read_pdf exactly once with path verification.pdf, then reply only with the verification code from its PDF.",
                 prompt: "Use read_pdf with path verification.pdf and return the verification code.",
-                cache: "none",
                 maxTokens: target.maxTokens,
                 temperature: 0,
               }),

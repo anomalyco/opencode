@@ -31,7 +31,9 @@ use crate::schema::events::{
 use crate::schema::finish::{FinishDetails, FinishReason};
 use crate::schema::media::{MediaAsset, MediaSource};
 use crate::schema::messages::{AssistantContentPart, Message, ToolCallPart, UserContentPart};
-use crate::schema::options::{NativeMap, NativeMetadata, TimeoutOptions, ToolSchemaSanitizer};
+use crate::schema::options::{
+    CachePolicy, NativeMap, NativeMetadata, TimeoutOptions, ToolSchemaSanitizer,
+};
 use crate::schema::request::TextRequest;
 use crate::schema::tools::{ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue};
 use crate::transport::sse::{SseOptions, SseStream};
@@ -728,6 +730,10 @@ pub(crate) fn encode_gemini_body(request: &TextRequest) -> Result<Map<String, Va
     }
 
     let mut body = Map::new();
+    // Gemini Developer API only; Vertex AI (and gateways that may route to it) reject cacheControl.
+    if matches!(request.cache, Some(CachePolicy::None)) && request.model.provider() == "google" {
+        body.insert("cacheControl".into(), json!({ "mode": "OFF" }));
+    }
     if let Some(cc) = cached_content {
         body.insert("cachedContent".into(), Value::String(cc));
     }
@@ -1925,5 +1931,46 @@ mod tests {
             panic!("expected finish event");
         };
         assert_eq!(f.finish.detail, None);
+    }
+
+    #[test]
+    fn maps_cache_none_to_top_level_cache_control_on_google_only() {
+        use crate::providers::google::Google;
+
+        let client = Client::default();
+        let model = Google::from_env()
+            .api_key("test")
+            .gemini("gemini-2.5-flash");
+
+        let disabled = client
+            .compile_request(&TextRequest::prompt(model.clone(), "hi").cache(CachePolicy::None))
+            .unwrap();
+        assert_eq!(
+            disabled.body.get("cacheControl"),
+            Some(&json!({ "mode": "OFF" }))
+        );
+        assert!(!disabled.body.contains_key("generationConfig"));
+
+        let auto = client
+            .compile_request(&TextRequest::prompt(model.clone(), "hi").cache(CachePolicy::Auto))
+            .unwrap();
+        assert!(!auto.body.contains_key("cacheControl"));
+
+        let unset = client
+            .compile_request(&TextRequest::prompt(model, "hi"))
+            .unwrap();
+        assert!(!unset.body.contains_key("cacheControl"));
+
+        let other = Provider::builder("opencode")
+            .base_url("https://example.test/v1beta")
+            .api(api())
+            .build()
+            .unwrap()
+            .try_model("gemini-2.5-flash")
+            .unwrap();
+        let other_req = client
+            .compile_request(&TextRequest::prompt(other, "hi").cache(CachePolicy::None))
+            .unwrap();
+        assert!(!other_req.body.contains_key("cacheControl"));
     }
 }

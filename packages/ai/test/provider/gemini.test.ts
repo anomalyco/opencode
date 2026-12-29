@@ -95,6 +95,27 @@ describe("Gemini route", () => {
     }),
   )
 
+  it.effect("maps cache none to top-level cacheControl on google only", () =>
+    Effect.gen(function* () {
+      const disabled = yield* compileRequest(ai.request({ model, prompt: "Hi", cache: "none" }))
+      const auto = yield* compileRequest(ai.request({ model, prompt: "Hi", cache: "auto" }))
+      const unset = yield* compileRequest(ai.request({ model, prompt: "Hi" }))
+      const other = yield* compileRequest(
+        ai.request({
+          model: languageModel({ id: "gemini-2.5-flash", provider: "opencode", api: geminiApi }),
+          prompt: "Hi",
+          cache: "none",
+        }),
+      )
+
+      expect(disabled.body.cacheControl).toEqual({ mode: "OFF" })
+      expect(disabled.body.generationConfig).toBeUndefined()
+      expect(auto.body).not.toHaveProperty("cacheControl")
+      expect(unset.body).not.toHaveProperty("cacheControl")
+      expect(other.body).not.toHaveProperty("cacheControl")
+    }),
+  )
+
   it.effect("fits the thinking budget to half the output limit", () =>
     Effect.gen(function* () {
       const thinkingBudget = (budget: number, maxTokens = 32_000) =>
