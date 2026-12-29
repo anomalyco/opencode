@@ -123,6 +123,7 @@ fn composer_box_shell(p: &Pal, spec: ComposerBoxSpec<'_>) -> El {
         .label_static(opencode_i18n::t!("ui.promptInput.label"))
         .w_full()
         .max_w(crate::style::dock_w())
+        .shrink()
         .min_h(if spec.docked && spec.shell {
             spec.min_editor_h
         } else {
@@ -158,6 +159,7 @@ fn prompt_viewport_face(fade: bool, held: bool) -> El {
     let vp = col()
         .w_full()
         .shrink()
+        .min_h(0.0)
         .scroll_fade(rune::ScrollFade::feather(16.0).end_only())
         .scroll_margin(16.0);
     let vp = if fade {
@@ -295,6 +297,7 @@ fn editor_frame(
         .transition(transition)
         .w_full()
         .shrink()
+        .min_h(0.0)
         .children(editor_anchor)
         .child(scrolled);
     // Only call `.grow(1.0)` while height is held (matching `prompt_viewport_face`): `El::grow(0.0)`
@@ -494,7 +497,35 @@ fn finish_prompt_pad<S: ComposerHost>(s: &S, p: &Pal, prep: PromptPadPrep<'_>) -
             s.composer_send(tx);
         }
     });
+    let prompt = catalog_pills(s, p, prep.edit, prompt);
     prompt_pad_frame(p, prompt, prep.fade, prep.ghost, prep.empty)
+}
+
+fn catalog_pills<S: ComposerHost>(s: &S, p: &Pal, edit: &TextEdit, mut prompt: El) -> El {
+    use opencode_kit::mention::CatalogRef;
+    if !edit.pills().any(|(_, id)| id.starts_with("catalog:")) {
+        return prompt;
+    }
+    let mut images = Vec::new();
+    let mut helps = Vec::new();
+    for (start, end, id) in edit.display_pills() {
+        let Some(target) = CatalogRef::from_key(id) else { continue };
+        helps.push(rune::TextHelp::new(start as usize..end as usize, target.expansion()).side(rune::Side::Top));
+        if let CatalogRef::Project { directory, .. } = target
+            && let Some(image) = s.mention_project_image(&directory, p.dark)
+        {
+            images.push((id.to_owned(), image));
+        }
+    }
+    if !images.is_empty() {
+        prompt = prompt.pill_image(move |key| images.iter().find(|(id, _)| id == key).map(|(_, image)| image.clone()));
+    }
+    // Rune's text_helps builder accepts only static text. Attach ranges to the
+    // field's displayed text after its pills are shaped; keep editing hit targets intact.
+    if let Some(spec) = &mut prompt.text {
+        spec.cold.helps.extend(helps);
+    }
+    prompt
 }
 
 fn build_prompt_pad<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
@@ -588,6 +619,85 @@ pub fn composer_with_region<S: ComposerHost, P: std::ops::Deref<Target = Pal>>(
 /// Renders the shared composer, keyed `{scope}-composer` when `scope` isn't empty.
 pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
     composer_build(s, p, scope, None, build_prompt_pad, build_submit_button)
+}
+
+/// A second composer in the same window. It owns its draft and toolbar, but uses
+/// the same field, scroll, submit control and card as the routed conversation.
+pub struct Embedded<'a, S> {
+    pub edit: &'a rune::TextEdit,
+    pub access: for<'b> fn(&'b mut S, &str) -> Option<&'b mut rune::TextEdit>,
+    pub submit: fn(&mut S, &str, bool, &mut rune::Tx),
+    pub busy: bool,
+    pub submitting: bool,
+    pub placeholder: String,
+    pub toolbar: Vec<El>,
+}
+
+pub fn embedded<S: ComposerHost>(s: &S, p: &Pal, scope: &str, input: Embedded<'_, S>) -> El {
+    let edit = input.edit;
+    let access = input.access;
+    let submit = input.submit;
+    let font = crate::style::bubble_font(p.dark);
+    let min_editor_h = editor_min_h(font);
+    let multiline = prompt_multiline(edit, scope, min_editor_h);
+    let id = scope.to_owned();
+    let target = id.clone();
+    let prompt = prompt_field_face(
+        p,
+        PromptFieldSpec {
+            edit,
+            prompt_font: font,
+            min_editor_h,
+            shell: false,
+            assistive: true,
+            active_popup: None,
+            active_option: None,
+            placeholder: (input.placeholder, p.faint),
+            spellcheck: s.composer_spellcheck(),
+        },
+    )
+    .key(format!("prompt-{scope}"))
+    .field_menu(field_menu::build::<S>, field_menu::pick::<S>)
+    .on_edit_opt(move |s: &mut S| access(s, &id))
+    .on_submit(move |s: &mut S, tx: &mut rune::Tx| {
+        if !tx.key_repeat() {
+            submit(s, &target, false, tx);
+        }
+    });
+    let pad = prompt_pad_frame(p, prompt, multiline, None, edit.text.is_empty());
+    let scrolled = crate::scroller::scroller(format!("editor-scroll-{scope}"))
+        .bar(crate::scroller::Bar::Styled(crate::scroller::native_bar(p)))
+        .build::<S>(p, prompt_viewport_face(multiline, false), pad);
+    let face_tr = s.composer_face_transition();
+    let editor = editor_frame(face_tr, false, None, false, min_editor_h, scrolled);
+    let ready = !edit.text.trim().is_empty();
+    let stop = input.busy && !ready;
+    let live = (ready || stop) && !input.submitting;
+    let b = submit_button_face(p, stop, false, live);
+    let submit_el = if live {
+        let id = scope.to_owned();
+        b.on_press(move |s: &mut S, tx: &mut rune::Tx| submit(s, &id, stop, tx))
+    } else {
+        b
+    };
+    let toolbar = Some(toolbar_frame(face_tr, None, input.toolbar, Vec::new(), Some(submit_el)));
+    let box_el = composer_box_shell(
+        p,
+        ComposerBoxSpec {
+            scope,
+            docked: false,
+            shell: false,
+            min_editor_h,
+            has_face: false,
+            face_bare: s.composer_face_bare(),
+            border_underlay: s.composer_border_underlay(),
+            flight: None,
+            held: None,
+        },
+    );
+    let key = format!("prompt-{scope}");
+    finish_composer_box(box_el, None, None, editor, toolbar)
+        .on_press(move |_: &mut S, tx: &mut rune::Tx| tx.focus(key.clone(), false))
 }
 
 #[inline]

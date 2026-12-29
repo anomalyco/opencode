@@ -169,6 +169,18 @@ pub fn attach_handles(s: &mut App, handles: Vec<rune::FileHandle>) {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+pub fn attach_web_files(s: &mut App, files: Vec<rune::WebFile>) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    (split::eager_module().attach_web_files)(s, files);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(m) = split::ready_module(s) {
+        (m.attach_web_files)(s, files);
+    } else {
+        split::actions::attach_web_files(s, files);
+    }
+}
+
 pub fn upload_clipboard(s: &mut App, name: String, mime: &str, bytes: Vec<u8>) {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     (split::eager_module().upload_clipboard)(s, name, mime, bytes);
@@ -555,10 +567,11 @@ impl Feature<App> for ComposerInputFeature {
         );
         builder.register_overlay(
             OverlayRegistration::<App>::new("overlay.attachments.viewer")
-                .with_render(crate::overlays::layer::MEDIA_LIGHTBOX, |s, cx| {
+                .with_render(crate::overlays::layer::ELEVATED_DIALOG, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     viewer(s, p, cx)
-                }),
+                })
+                .above("plugin.dialog"),
         );
         // Pressing Escape during a file drag clears the dropzone (`attachments.ts:212`).
         builder.register_escape_layer(

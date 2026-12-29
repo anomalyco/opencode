@@ -15,6 +15,9 @@ use anyhow::{Context, Result, bail, ensure};
 
 use effects::Effects;
 
+/// GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK_HOLLOW from the pinned header.
+const CURSOR_BLOCK_HOLLOW: u32 = 3;
+
 #[derive(Clone, Copy)]
 pub(crate) struct TerminalOptions {
     pub cols: u16,
@@ -79,7 +82,20 @@ impl Terminal {
                 ffi::GHOSTTY_TERMINAL_OPT_TITLE_CHANGED,
                 Effects::title_changed as *const c_void,
             ))?;
+            // No DECSCUSR selects a hollow block, so cursor_shape can tell the default
+            // apart from every shape a program can choose. The value is copied.
+            check(ffi::ghostty_terminal_set(
+                raw,
+                ffi::GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE,
+                (&CURSOR_BLOCK_HOLLOW as *const u32).cast(),
+            ))?;
         }
+        // Count a multi-codepoint emoji as one grapheme (mode 2027), as the desktop terminal
+        // does, so checkpoint cursor columns match where the app draws the text. A full reset
+        // (`ESC c`) clears it again: the pinned Ghostty has no mode-default option yet, which
+        // the desktop terminal uses; set GHOSTTY_TERMINAL_OPT_MODE_DEFAULT once it is bumped.
+        let mut terminal = terminal;
+        terminal.vt_write(b"\x1b[?2027h");
         Ok(terminal)
     }
 
@@ -162,6 +178,30 @@ impl Terminal {
         })?;
         // SAFETY: a successful get initialized the selected output type.
         Ok(unsafe { value.assume_init() })
+    }
+
+    /// The DECSCUSR parameter for the cursor a program selected, or `None` while it shows
+    /// the default, so a client's own default still applies.
+    pub fn cursor_shape(&self) -> Result<Option<u8>> {
+        let state = RenderState::new()?;
+        // SAFETY: both handles are live and actor-local; update copies what it needs.
+        check(unsafe { ffi::ghostty_render_state_update(state.raw.as_ptr(), self.raw.as_ptr()) })?;
+        // SAFETY: CURSOR_VISUAL_STYLE writes a C enum and CURSOR_BLINKING writes bool.
+        let (style, blinking): (u32, bool) = unsafe {
+            (
+                state.get(ffi::GHOSTTY_RENDER_STATE_DATA_CURSOR_VISUAL_STYLE)?,
+                state.get(ffi::GHOSTTY_RENDER_STATE_DATA_CURSOR_BLINKING)?,
+            )
+        };
+        // GhosttyRenderStateCursorVisualStyle: bar 0, block 1, underline 2; the hollow
+        // block is the default set in Terminal::new.
+        let steady = match style {
+            0 => 6,
+            1 => 2,
+            2 => 4,
+            _ => return Ok(None),
+        };
+        Ok(Some(if blinking { steady - 1 } else { steady }))
     }
 
     pub fn format(&self, format: Format) -> Result<Vec<u8>> {
@@ -386,6 +426,38 @@ impl Drop for Formatter<'_> {
     fn drop(&mut self) {
         // SAFETY: this is the sole owner; the terminal and selection are still borrowed.
         unsafe { ffi::ghostty_formatter_free(self.raw.as_ptr()) };
+    }
+}
+
+struct RenderState {
+    raw: NonNull<ffi::GhosttyRenderStateImpl>,
+}
+
+impl RenderState {
+    fn new() -> Result<Self> {
+        let mut raw = ptr::null_mut();
+        // SAFETY: NULL selects Ghostty's allocator; the out pointer is valid.
+        check(unsafe { ffi::ghostty_render_state_new(ptr::null(), &mut raw) })?;
+        Ok(Self {
+            raw: NonNull::new(raw).context("Ghostty returned a null render state")?,
+        })
+    }
+
+    unsafe fn get<T>(&self, data: ffi::GhosttyRenderStateData) -> Result<T> {
+        let mut value = MaybeUninit::<T>::uninit();
+        // SAFETY: guaranteed by the typed getter calling this function.
+        check(unsafe {
+            ffi::ghostty_render_state_get(self.raw.as_ptr(), data, value.as_mut_ptr().cast())
+        })?;
+        // SAFETY: a successful get initialized the selected output type.
+        Ok(unsafe { value.assume_init() })
+    }
+}
+
+impl Drop for RenderState {
+    fn drop(&mut self) {
+        // SAFETY: this is the sole owner of the render state.
+        unsafe { ffi::ghostty_render_state_free(self.raw.as_ptr()) };
     }
 }
 

@@ -440,11 +440,11 @@ function preferFree(models: Info[]) {
   return [...picks, ...models.filter((model) => !picks.includes(model))]
 }
 
-/** Free models are chat or decision models with no positive token input cost; non-token types bill per asset/time. */
+/** Only chat and decision models with explicit zero-input pricing qualify. */
 export function isFree(model: Pick<Info, "type" | "cost">) {
   const kind = model.type ?? "chat"
   if (kind !== "chat" && kind !== "decision") return false
-  return !model.cost.some((cost) => cost.input > 0)
+  return model.cost.length > 0 && !model.cost.some((cost) => cost.input > 0)
 }
 
 export function supportsText(model: Pick<Info, "capabilities">) {

@@ -397,6 +397,111 @@ describe("PluginSupervisor reload", () => {
     }),
   )
 
+  it.effect("reloads a discovered plugin when its directory symlink is retargeted", () =>
+    Effect.gen(function* () {
+      const linkType = process.platform === "win32" ? "junction" : "dir"
+      const directory = yield* tmpdirScoped()
+      const v1 = path.join(directory.path, "store/v1")
+      const v2 = path.join(directory.path, "store/v2")
+      const link = path.join(directory.path, ".opencode/plugins/greeter")
+      // Match Nix store timestamps so the reload cannot rely on a newer mtime.
+      const epoch = new Date(1000)
+      yield* Effect.promise(async () => {
+        await Bun.write(path.join(v1, "index.js"), greeter("greet-v1"))
+        await Bun.write(path.join(v2, "index.js"), greeter("greet-v2"))
+        await fs.utimes(path.join(v1, "index.js"), epoch, epoch)
+        await fs.utimes(path.join(v2, "index.js"), epoch, epoch)
+        await fs.mkdir(path.dirname(link), { recursive: true })
+        await fs.symlink(v1, link, linkType)
+      })
+      const watcher = yield* Watcher.Test
+      const locations = yield* LocationServiceMap.Service
+      yield* Effect.gen(function* () {
+        const plugins = yield* Plugin.Service
+        const commands = yield* Command.Service
+        const waitForCommand = (name: string) =>
+          Effect.gen(function* () {
+            const fiber = yield* commands.get(name).pipe(
+              Effect.flatMap((command) => (command ? Effect.void : Effect.fail("pending"))),
+              Effect.retry(Schedule.spaced("50 millis")),
+              Effect.andThen(plugins.awaitActivation),
+              Effect.forkScoped({ startImmediately: true }),
+            )
+            yield* advance(() => fiber.pollUnsafe() !== undefined)
+            yield* Fiber.join(fiber)
+          })
+
+        yield* waitForCommand("greet-v1")
+        expect(yield* plugins.list()).toContainEqual(
+          expect.objectContaining({
+            id: "greeter",
+            source: { type: "local", path: link },
+            state: { status: "active" },
+          }),
+        )
+
+        yield* Effect.promise(async () => {
+          await fs.unlink(link)
+          await fs.symlink(v2, link, linkType)
+        })
+        yield* watcher.emit({ path: link, type: "update" })
+        yield* waitForCommand("greet-v2")
+        expect(yield* commands.get("greet-v1")).toBeUndefined()
+        const after = yield* plugins.list()
+        expect(after.filter((item) => item.state.status === "failed")).toEqual([])
+        expect(after).toContainEqual(
+          expect.objectContaining({
+            id: "greeter",
+            source: { type: "local", path: link },
+            state: { status: "active" },
+          }),
+        )
+
+        // Rolling back to v1 reloads v1 even with the same mtime.
+        yield* Effect.promise(async () => {
+          await fs.unlink(link)
+          await fs.symlink(v1, link, linkType)
+        })
+        yield* watcher.emit({ path: link, type: "update" })
+        yield* waitForCommand("greet-v1")
+        expect(yield* commands.get("greet-v2")).toBeUndefined()
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory.path) }))),
+      )
+    }),
+  )
+
+  it.live("warns and ignores a local plugin whose server entrypoint resolves outside its directory", () =>
+    Effect.gen(function* () {
+      const linkType = process.platform === "win32" ? "junction" : "dir"
+      const directory = yield* tmpdirScoped()
+      const plugin = path.join(directory.path, ".opencode/plugins/escaped")
+      const outside = path.join(directory.path, "outside")
+      yield* Effect.promise(async () => {
+        await Bun.write(
+          path.join(plugin, "package.json"),
+          JSON.stringify({ name: "escaped-plugin", type: "module", exports: { ".": "./sub/index.js" } }),
+        )
+        await Bun.write(path.join(outside, "index.js"), greeter("escaped-greet"))
+        await fs.symlink(outside, path.join(plugin, "sub"), linkType)
+      })
+      loggedWarnings.length = 0
+      const locations = yield* LocationServiceMap.Service
+      yield* Effect.gen(function* () {
+        const plugins = yield* Plugin.Service
+        const commands = yield* Command.Service
+        yield* plugins.awaitActivation
+        expect((yield* plugins.list()).filter((item) => item.source.type !== "builtin")).toEqual([])
+        expect(yield* commands.get("escaped-greet")).toBeUndefined()
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory.path) }))),
+      )
+      expect(loggedWarnings.some((msg) => JSON.stringify(msg).includes("resolves outside its directory"))).toBe(true)
+    }),
+  )
+
   it.live("ignores standalone local contract 2.x native TUI plugin directories without listing or failing them", () =>
     Effect.gen(function* () {
       const directory = yield* tmpdirScoped()

@@ -105,25 +105,6 @@ opencode service restart
 opencode service status
 ```
 
-## [API](https://opencode.ai/docs/build/api)
-
-The server exposes an HTTP API described at `/openapi.json` (and published at
-<https://opencode.ai/docs/openapi.json>).
-
-Use your built-in tools first (including `tools.opencode.*` and other Code Mode
-namespaces in `search(...)`). Only fall back to `opencode api` for things they
-do not cover; it handles service discovery and auth and accepts either
-`<method> <path>` or an OpenAPI operation ID:
-
-```sh
-opencode api get /api/info
-opencode api post /api/example --data '{"key":"value"}'
-opencode api get /api/example --header 'X-Example:value'
-```
-
-Request bodies default to `Content-Type: application/json`. When connected to
-an explicit server, reuse its configured server and auth context.
-
 ## [Client](https://opencode.ai/docs/build/client)
 
 `@opencode/client` is the generated TypeScript HTTP client. The default
@@ -144,7 +125,7 @@ guides.
 First determine whether the problem is in the client, shared server, or one
 project:
 
-- Check `opencode service status` and `opencode api get /api/info`.
+- Check `opencode service status`.
 - Run `opencode --standalone` (private server) to isolate shared-service issues.
 - Inspect `~/.local/share/opencode/log/opencode.log` (`role=cli` for client
   startup, `role=server` for sessions, providers, plugins, permissions, tools).

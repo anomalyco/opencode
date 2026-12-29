@@ -12,7 +12,7 @@ use crate::schema::tools::ToolDefinition;
 
 #[cfg(feature = "image")]
 pub use crate::protocols::alibaba_images::AlibabaImageOptions;
-pub use crate::schema::provider_options::{AlibabaChatOptions, AlibabaResponsesOptions};
+pub use crate::schema::native_options::{AlibabaChatOptions, AlibabaResponsesOptions};
 
 /// Alibaba Cloud region identifier (`ap-southeast-1`).
 pub const REGION_AP_SOUTHEAST_1: &str = "ap-southeast-1";
@@ -38,7 +38,7 @@ fn shared_host(region: &str) -> Option<&'static str> {
 }
 
 /// Endpoint placement configuration for Alibaba Model Studio.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct AlibabaConfig {
     /// Region.
     pub region: Option<String>,
@@ -46,6 +46,19 @@ pub struct AlibabaConfig {
     pub workspace_id: Option<String>,
     /// Replaces every API's complete base URL, including its version prefix.
     pub base_url: Option<String>,
+}
+
+impl std::fmt::Debug for AlibabaConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AlibabaConfig")
+            .field("region", &self.region)
+            .field("workspace_id", &self.workspace_id)
+            .field(
+                "base_url",
+                &crate::secret::RedactedOptUrl(self.base_url.as_deref()),
+            )
+            .finish()
+    }
 }
 
 impl AlibabaConfig {
@@ -165,6 +178,8 @@ fn build_alibaba_provider(urls: AlibabaUrls) -> Provider {
     let pb = pb.api(crate::protocols::openai_embeddings::api().with(|o| {
         o.base_url = Some(urls.compatible);
     }));
+    #[cfg(feature = "catalog")]
+    let pb = pb.catalog(crate::catalog::alibaba());
     pb.build_builtin()
 }
 
@@ -267,4 +282,19 @@ fn hosted_tool(tool_type: &str, description: &str) -> ToolDefinition {
         json!({ "type": "object", "properties": {} }),
     )
     .with_hosted_native(native)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_debug_redacts_base_url_credentials() {
+        let cfg = AlibabaConfig::base_url("https://proxy.example.com/v1?api_key=secret123");
+        let rendered = format!("{cfg:?}");
+        assert!(
+            !rendered.contains("secret123"),
+            "leaked secret in {rendered}"
+        );
+    }
 }

@@ -216,7 +216,7 @@ fn panel(s: &App, p: &Pal, selected: Option<&model::Project>, results: &[&Sessio
 fn empty_body(s: &App, p: &Pal) -> El {
     if s.home_search_loading() {
         // `px-4 py-3`, a 16 pt Loader.
-        row().key("home-search-loading").w_full().px(16.0).py(12.0).center().child(rune_kit::Loader::new().size(16.0).build(&crate::palette::kit(p)))
+        row().key("home-search-loading").w_full().px(16.0).py(12.0).center().child(opencode_ui::widgets::loader().size(16.0).build(&crate::palette::kit(p)))
     } else {
         // `my-1.5 px-4 pb-2`, 13/16 muted.
         row()

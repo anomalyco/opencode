@@ -27,6 +27,7 @@ const description = [
 const lines = {
   cancelled: (id: string) => `Cancelled ${id}.`,
   finished: (id: string) => `${id} had already finished.`,
+  idle: (id: string) => `${id} is already idle.`,
   missing: (id: string) => `No running background work with id ${id}.`,
 }
 
@@ -37,6 +38,13 @@ export const Plugin = {
     const sessions = yield* Session.Service
     const flags = yield* Flag.Service
     const { stopTree } = SessionStopTree.make(sessions, jobs)
+
+    // A report already admitted waits in the caller's inbox while this call runs, and is delivered after it.
+    const hasPendingReport = (callerID: Session.ID, key: "jobID" | "childID", id: string) =>
+      sessions.inbox(callerID).pipe(
+        Effect.orElseSucceed(() => []),
+        Effect.map((inbox) => inbox.some((item) => item.type === "synthetic" && item.payload.metadata?.[key] === id)),
+      )
 
     // Only the caller's own running work; another session's jobs read as missing.
     const cancelJob = Effect.fnUntraced(function* (job: JobList.Item) {
@@ -58,32 +66,24 @@ export const Plugin = {
       if (Automation.isRunSession(child.id) || CodeModeAgents.sessionMarker(child.id, child.metadata) !== undefined)
         return "missing" as const
       const active = yield* sessions.active
-      const join = flags.current().subagent_join.enabled
       const lookup = {
         get: (id: Session.ID) => sessions.get(id).pipe(Effect.option, Effect.map(Option.getOrUndefined)),
       }
       const busy =
         active.has(child.id) ||
-        (join && (yield* jobs.get(child.id))?.status === "running") ||
-        (join &&
-          (yield* SessionBackground.pendingInboxTree(child.id, {
-            inbox: (id) => sessions.inbox(id).pipe(Effect.orElseSucceed(() => [])),
-            children: (id) =>
-              sessions
-                .list({ parentID: id, limit: 1000 })
-                .pipe(Effect.orElseSucceed(() => ({ data: [] })))
-                .pipe(Effect.map((result) => result.data.map((item) => item.id))),
-          })).length > 0) ||
+        (yield* jobs.get(child.id))?.status === "running" ||
+        (yield* SessionBackground.pendingInboxTree(child.id, {
+          inbox: (id) => sessions.inbox(id).pipe(Effect.orElseSucceed(() => [])),
+          children: (id) =>
+            sessions
+              .list({ parentID: id, limit: 1000 })
+              .pipe(Effect.orElseSucceed(() => ({ data: [] })))
+              .pipe(Effect.map((result) => result.data.map((item) => item.id))),
+        })).length > 0 ||
         (yield* SessionBackground.outstanding(jobs, lookup, child.id, active)).length > 0
-      // A report already admitted waits in the caller's inbox while this call runs, and is delivered after it.
-      const reported = sessions.inbox(callerID).pipe(
-        Effect.orElseSucceed(() => []),
-        Effect.map((inbox) =>
-          inbox.some((item) => item.type === "synthetic" && item.payload.metadata?.childID === child.id),
-        ),
-      )
+      const reported = hasPendingReport(callerID, "childID", child.id)
       // Idle: either its report is still on the way, or nothing is coming, as when it was already cancelled.
-      if (!busy) return (yield* reported) ? ("finished" as const) : ("missing" as const)
+      if (!busy) return (yield* reported) ? ("finished" as const) : ("idle" as const)
       // Stopping marks the tree first, so a report not yet admitted is dropped.
       yield* stopTree(child.id)
       return (yield* reported) ? ("finished" as const) : ("cancelled" as const)
@@ -102,10 +102,16 @@ export const Plugin = {
             Effect.gen(function* () {
               // Read per id: an earlier id's stop can take a while, and work finishes meanwhile.
               const outcome = Effect.fnUntraced(function* (id: string) {
-                const job = (yield* jobs.backgroundJobs).find(
-                  (job) => job.id === id && job.sessionID === context.sessionID && job.status === "running",
+                const owned = (yield* jobs.backgroundJobs).filter(
+                  (job) => job.id === id && job.sessionID === context.sessionID && job.kind !== "subagent",
                 )
-                if (job && job.kind !== "subagent") return yield* cancelJob(job)
+                const running = owned.find((job) => job.status === "running")
+                if (running) return yield* cancelJob(running)
+                // Settled jobs stay listed until their notice is admitted, then wait in the caller's inbox.
+                // Skip cancelled rows so a quiet or teardown cancel is never reported as finished.
+                if (owned.some((job) => job.status === "completed" || job.status === "error"))
+                  return "finished" as const
+                if (yield* hasPendingReport(context.sessionID, "jobID", id)) return "finished" as const
                 return yield* stopSubagent(context.sessionID, id)
               })
               const output = yield* Effect.forEach([...new Set(input.ids)], (id) =>

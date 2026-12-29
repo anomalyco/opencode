@@ -6,6 +6,7 @@ import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import type { ApiKeyInput } from "../secret.js"
 import { encodeJson } from "../utils/json.js"
+import catalog from "./catalog/cloudflare-ai-gateway.json" with { type: "json" }
 import { statelessResponses } from "./open-responses-options.js"
 import type { OpenAINativeOptionsInput } from "./openai-options.js"
 import { CloudflareShared } from "./cloudflare-shared.js"
@@ -60,6 +61,7 @@ export const cloudflareAIGateway = ({
     id: ID,
     baseURL: CloudflareShared.baseURL(location, ID, "CloudflareAIGateway"),
     auth: Provider.apiKey(CloudflareShared.gatewayAuthEnvVars),
+    catalog,
     apis: {
       language: [
         OpenAIChat.api.with<OpenAINativeOptionsInput>({

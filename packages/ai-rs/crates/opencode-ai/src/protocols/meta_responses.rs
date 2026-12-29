@@ -20,7 +20,7 @@ use crate::schema::media::{MediaKind, detect_media_type};
 use crate::schema::messages::{
     AssistantContentPart, AssistantMessage, MediaPart, Message, ToolResultPart,
 };
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::{ToolDefinition, ToolResultContentPart, ToolResultValue};
 use crate::transport::ExecutedResponse;
 
@@ -142,7 +142,7 @@ impl ProviderAdapter for MetaResponsesAdapter {
         NAME
     }
 
-    fn lower_media(&self, part: &MediaPart, _request: &Request) -> Option<Value> {
+    fn lower_media(&self, part: &MediaPart, _request: &TextRequest) -> Option<Value> {
         if part.media.kind() != MediaKind::Audio {
             return None;
         }
@@ -225,7 +225,7 @@ impl DialectAdapter for MetaResponsesAdapter {
                 );
                 synth.insert("output_index".into(), Value::Number((index as u64).into()));
                 synth.insert("item".into(), Value::Object(item_obj.clone()));
-                state.normalize_event(&mut synth);
+                state.normalize_event(&mut synth)?;
                 let Some(norm_item) = synth.get("item").and_then(Value::as_object) else {
                     continue;
                 };
@@ -271,7 +271,11 @@ fn handle_hosted_done(
 ) -> Result<Option<Vec<StreamEvent>>> {
     match item.get("type").and_then(Value::as_str) {
         Some("web_search_call") => {
-            let input = item.get("action").cloned().unwrap_or_else(|| json!({}));
+            let input = item
+                .get("action")
+                .filter(|v| !v.is_null())
+                .cloned()
+                .unwrap_or_else(|| json!({}));
             Ok(Some(emit_hosted_tool_done(
                 state,
                 item,
@@ -355,25 +359,24 @@ fn attach_annotations(
     if item.get("type").and_then(Value::as_str) != Some("message") {
         return Ok(events);
     }
-    let Some(content) = item.get("content").and_then(Value::as_array) else {
-        return Ok(events);
+    let invalid = || {
+        AiError::invalid_output(
+            ADAPTER,
+            "Meta returned invalid message annotations",
+            serde_json::to_string(event).ok(),
+        )
     };
+    let content = item
+        .get("content")
+        .and_then(Value::as_array)
+        .ok_or_else(invalid)?;
     let mut annotations: Vec<Value> = Vec::new();
-    for part in content.iter().filter_map(Value::as_object) {
+    for part in content {
+        let part = part.as_object().ok_or_else(invalid)?;
         if let Some(ann) = part.get("annotations") {
-            let arr = ann.as_array().ok_or_else(|| {
-                AiError::invalid_output(
-                    ADAPTER,
-                    "Meta returned invalid message annotations",
-                    serde_json::to_string(event).ok(),
-                )
-            })?;
+            let arr = ann.as_array().ok_or_else(invalid)?;
             if arr.iter().any(|a| !a.is_object()) {
-                return Err(AiError::invalid_output(
-                    ADAPTER,
-                    "Meta returned invalid message annotations",
-                    serde_json::to_string(event).ok(),
-                ));
+                return Err(invalid());
             }
             annotations.extend(arr.iter().cloned());
         }
@@ -413,11 +416,11 @@ impl LanguageProtocol for MetaResponsesProtocol {
         open_responses::PATH
     }
 
-    fn supports_effort_updates(&self, request: &Request) -> bool {
+    fn supports_effort_updates(&self, request: &TextRequest) -> bool {
         open_responses::OpenResponsesProtocol.supports_effort_updates(request)
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         let key = request.model.metadata_key();
         let mut rewritten = request.clone();
         rewritten.messages = request
@@ -458,7 +461,10 @@ impl LanguageProtocol for MetaResponsesProtocol {
                             other => other.clone(),
                         })
                         .collect();
-                    Message::Assistant(AssistantMessage::new(content))
+                    Message::Assistant(AssistantMessage {
+                        content,
+                        native: assistant.native.clone(),
+                    })
                 }
                 other => other.clone(),
             })
@@ -467,7 +473,7 @@ impl LanguageProtocol for MetaResponsesProtocol {
         open_responses::encode_request_with_dialect(&rewritten, &MetaResponsesAdapter)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         open_responses::decode_stream_with_dialect(
             request,
             response,

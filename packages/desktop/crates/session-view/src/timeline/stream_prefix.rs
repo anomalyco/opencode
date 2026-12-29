@@ -745,7 +745,12 @@ fn try_render_split_inner(s: &dyn ops::SplitOps, p: &Pal, a: TrySplitArgs<'_>) -
         }
         if info.settled_fences > 0 {
             (s.copied_stamp(), s.wrap_code_blocks(), s.code_wrap_row_stamp(row_key),
-                rune_kit::syntax::web_ready_generation(), s.code_blocks_version(), (!bool_code_ov).then_some(style)).hash(&mut h);
+                rune_kit::syntax::web_ready_generation(), s.code_blocks_version()).hash(&mut h);
+        }
+        // `row_max_w` holds the constant bleed cap for centered tables, so hash `style` (which
+        // includes `text_width`) when a settled prefix may contain a table or un-bucketed fence.
+        if !bool_code_ov && (info.settled_fences > 0 || info.settled_hints.has_pipe) {
+            style.hash(&mut h);
         }
         if info.settled_hints.has_img || info.settled_hints.has_link {
             let m = s.media_store();

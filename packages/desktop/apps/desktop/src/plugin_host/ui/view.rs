@@ -134,11 +134,16 @@ pub fn settings_section(s: &App, p: &Pal) -> Option<El> {
     }
     let mut root = col().key("plugins-settings").w_full().gap(32.0);
     if !visible.is_empty() {
-        let titles: Vec<String> = visible.iter().map(|lp| format!("{} {}", lp.manifest.name, lp.manifest.version)).collect();
-        let rows = visible.iter().zip(&titles).map(|(lp, title)| {
-            (format!("plugin-{}", lp.manifest.id), title.as_str(), status(lp, dev), controls(p, lp, dev))
-        });
-        let list = crate::settings::settings_card(p, "plugins-list", rows);
+        let rows: Vec<El> = visible
+            .iter()
+            .map(|lp| {
+                let key = format!("plugin-{}", lp.manifest.id);
+                let title = format!("{} {}", lp.manifest.name, lp.manifest.version);
+                let row = crate::settings::setting(p, &key, &title, &status(lp, dev), controls(p, lp, dev));
+                crate::settings::pages::revealed(p, crate::settings::reveal_of_app(s, &key), 20.0, row)
+            })
+            .collect();
+        let list = crate::settings::list(p, "plugins-list", rows);
         root = root.child(crate::settings::section(p, "Plugins", list));
     }
     Some(root.children(own))
@@ -264,4 +269,71 @@ fn plugin_rows(s: &App, p: &Pal, i: usize) -> Option<El> {
     }
     let card = crate::settings::settings_card(p, &format!("plugin-{}-settings", lp.manifest.id), rows.iter().map(|(k, t, d, c)| (k.clone(), t.as_str(), d.clone(), c.clone())));
     Some(crate::settings::section(p, intern(&lp.manifest.name), card))
+}
+
+/// Shows a start-failure toast for plugin `i` unless suppressed on the popped-out Settings window
+/// or on an unfocused window while another window is open.
+pub(crate) fn notify_start_failed(app: &mut App, i: usize) -> bool {
+    if app.window.is_settings() {
+        return false;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::windows::focused_main().is_some_and(|(id, _, _)| id != app.window.id) {
+        return false;
+    }
+    let Some(lp) = app.plugins.list.get(i) else {
+        return false;
+    };
+    let id = lp.manifest.id.clone();
+    let trimmed = lp.manifest.name.trim();
+    let name = if trimmed.is_empty() { id.clone() } else { trimmed.to_owned() };
+    crate::status_toast::plugin_start_failed(app, id, &name);
+    true
+}
+
+/// Opens Settings › Extensions › Plugins on the server owning `plugin_id` and reveals its row.
+pub(crate) fn open_plugin_settings(app: &mut App, plugin_id: &str, tx: &mut Tx) {
+    use opencode_kit::servers::ServerKey;
+    use crate::settings::pages::{ExtensionsTab, Page};
+    use crate::settings::search;
+
+    let own = crate::servers::runtime::own_server();
+    let default_server = own
+        .as_ref()
+        .map_or_else(|| crate::servers::runtime::active(app).clone(), |_| ServerKey::sidecar());
+    let server = app
+        .plugins
+        .find(plugin_id)
+        .and_then(|i| {
+            let lp = &app.plugins.list[i];
+            if lp.tier == Tier::Package { lp.half.server.as_deref() } else { None }
+        })
+        .map_or(default_server, |srv| {
+            let norm = srv.trim_end_matches('/');
+            if own.as_ref().is_some_and(|s| s.base.trim_end_matches('/') == norm) {
+                ServerKey::sidecar()
+            } else {
+                ServerKey::new(norm)
+            }
+        });
+    crate::settings::reveal_setting(
+        app,
+        search::Entry {
+            id: format!("plugin:{plugin_id}"),
+            title: String::new(),
+            description: String::new(),
+            keywords: String::new(),
+            owner: String::new(),
+            where_: String::new(),
+            page: Page::Extensions,
+            target: Some(format!("plugin-{plugin_id}")),
+            subtab: Some(ExtensionsTab::Plugins),
+            top: false,
+            entity: false,
+            project: None,
+            icon: Page::Extensions.icon(),
+            server: Some(server),
+        },
+        tx,
+    );
 }

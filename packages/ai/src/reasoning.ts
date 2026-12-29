@@ -1,0 +1,158 @@
+import { ReasoningEfforts, type Capabilities, type NativeOptions, type ReasoningEffort } from "./schema/options.js"
+
+type KnownReasoningEffort = (typeof ReasoningEfforts)[number]
+
+type ResolvedReasoning =
+  | { readonly type: "disabled" }
+  | { readonly type: "enabled" }
+  | { readonly type: "effort"; readonly value: ReasoningEffort }
+  | { readonly type: "budget"; readonly tokens: number }
+
+const DEFAULT_BUDGETS: Record<Exclude<KnownReasoningEffort, "none">, number> = {
+  minimal: 1024,
+  low: 2048,
+  medium: 8192,
+  high: 16384,
+  xhigh: 16384,
+  max: 16384,
+}
+
+/**
+ * Lower a portable `reasoning` level into the target protocol's `native` options using only
+ * `model.capabilities.reasoning` and `protocolID`. Returns `undefined` when nothing should be emitted
+ * (non-reasoning models or unsupported control shapes).
+ */
+export const lowerReasoning = (
+  requested: ReasoningEffort,
+  capabilities: Capabilities["reasoning"],
+  protocolID: string,
+): NativeOptions | undefined => {
+  const resolved = resolveReasoning(requested, capabilities)
+  return resolved === undefined ? undefined : toNative(resolved, protocolID)
+}
+
+const resolveReasoning = (
+  requested: ReasoningEffort,
+  capabilities: Capabilities["reasoning"],
+): ResolvedReasoning | undefined => {
+  if (capabilities?.supported === false) return undefined
+  if (!isKnownReasoningEffort(requested)) return { type: "effort", value: requested }
+  const toggle = capabilities?.toggle === true
+  const efforts = capabilities?.effort
+  if (efforts !== undefined && efforts.length > 0) {
+    const available = ReasoningEfforts.filter((level) => efforts.includes(level) || (level === "none" && toggle))
+    const level = available.length === 0 ? requested : clampLevel(requested, available)
+    return level === "none" ? { type: "disabled" } : { type: "effort", value: level }
+  }
+  const budget = capabilities?.budget
+  if (budget !== undefined) {
+    if (requested === "none") {
+      if (toggle || budget.min === 0) return { type: "disabled" }
+      return { type: "budget", tokens: clampBudget(budget.min ?? DEFAULT_BUDGETS.minimal, budget) }
+    }
+    return { type: "budget", tokens: clampBudget(DEFAULT_BUDGETS[requested], budget) }
+  }
+  if (toggle) return requested === "none" ? { type: "disabled" } : { type: "enabled" }
+  return requested === "none" ? { type: "disabled" } : { type: "effort", value: requested }
+}
+
+const isKnownReasoningEffort = (value: ReasoningEffort): value is KnownReasoningEffort =>
+  ReasoningEfforts.some((level) => level === value)
+
+// `available` is filtered from `ReasoningEfforts`, so it is already sorted ascending: search up first, then down.
+const clampLevel = (
+  requested: KnownReasoningEffort,
+  available: ReadonlyArray<KnownReasoningEffort>,
+): KnownReasoningEffort => {
+  if (available.includes(requested)) return requested
+  const index = ReasoningEfforts.indexOf(requested)
+  return available.find((level) => ReasoningEfforts.indexOf(level) > index) ?? available[available.length - 1]
+}
+
+const clampBudget = (tokens: number, budget: { readonly min?: number; readonly max?: number }): number => {
+  const floored = budget.min === undefined ? tokens : Math.max(budget.min, tokens)
+  return budget.max === undefined ? floored : Math.min(budget.max, floored)
+}
+
+const toNative = (resolved: ResolvedReasoning, protocolID: string): NativeOptions | undefined => {
+  switch (protocolID) {
+    case "anthropic-messages":
+    case "bedrock-converse":
+      if (resolved.type === "disabled") return { thinking: { type: "disabled" } }
+      if (resolved.type === "enabled") return { thinking: { type: "adaptive" } }
+      if (resolved.type === "effort") return { effort: resolved.value }
+      return { thinking: { type: "enabled", budgetTokens: resolved.tokens } }
+    case "meta-messages":
+      // Meta's /v1/messages rejects `thinking: { type: "disabled" }` with HTTP 400.
+      if (resolved.type === "disabled") return undefined
+      if (resolved.type === "enabled") return { thinking: { type: "adaptive" } }
+      if (resolved.type === "effort") return { effort: resolved.value }
+      return { thinking: { type: "enabled", budgetTokens: resolved.tokens } }
+    case "alibaba-messages":
+      if (resolved.type === "disabled") return { thinking: { type: "disabled" } }
+      if (resolved.type === "enabled") return { thinking: { type: "enabled" } }
+      if (resolved.type === "effort") return { effort: resolved.value }
+      return { thinking: { type: "enabled", budgetTokens: resolved.tokens } }
+    case "zai-messages":
+      if (resolved.type === "disabled") return { thinking: { type: "disabled" } }
+      if (resolved.type === "enabled") return { thinking: { type: "enabled" } }
+      if (resolved.type === "effort") return { effort: resolved.value }
+      return undefined
+    case "gemini":
+      if (resolved.type === "disabled") return { thinkingConfig: { thinkingBudget: 0, includeThoughts: false } }
+      if (resolved.type === "enabled") return { thinkingConfig: { thinkingBudget: -1 } }
+      if (resolved.type === "effort") return { thinkingConfig: { thinkingLevel: resolved.value } }
+      return { thinkingConfig: { thinkingBudget: resolved.tokens } }
+    case "google-interactions":
+      if (resolved.type === "disabled") return { thinkingLevel: "minimal" }
+      if (resolved.type === "enabled") return { thinkingLevel: "high" }
+      if (resolved.type === "effort") return { thinkingLevel: resolved.value }
+      return undefined
+    case "openrouter-chat":
+      if (resolved.type === "disabled") return { reasoning: { enabled: false } }
+      if (resolved.type === "enabled") return { reasoning: { enabled: true } }
+      if (resolved.type === "effort") return { reasoning: { effort: resolved.value } }
+      return { reasoning: { max_tokens: resolved.tokens } }
+    case "venice-chat":
+      if (resolved.type === "disabled") return { reasoning: { enabled: false } }
+      if (resolved.type === "enabled") return { reasoning: { enabled: true } }
+      if (resolved.type === "effort") return { reasoningEffort: resolved.value }
+      return undefined
+    case "alibaba-chat":
+      if (resolved.type === "disabled") return { enableThinking: false }
+      if (resolved.type === "enabled") return { enableThinking: true }
+      if (resolved.type === "effort") return { reasoningEffort: resolved.value }
+      return { enableThinking: true, thinkingBudget: resolved.tokens }
+    case "alibaba-responses":
+      if (resolved.type === "disabled") return { enableThinking: false }
+      if (resolved.type === "enabled") return { enableThinking: true }
+      if (resolved.type === "effort") return { reasoningEffort: resolved.value }
+      return undefined
+    case "zai-chat":
+    case "moonshot-chat":
+      if (resolved.type === "disabled") return { thinking: { type: "disabled" } }
+      if (resolved.type === "enabled") return { thinking: { type: "enabled" } }
+      if (resolved.type === "effort") return { reasoningEffort: resolved.value }
+      return undefined
+    case "minimax-chat":
+      if (resolved.type === "disabled") return { thinking: { type: "disabled" } }
+      if (resolved.type === "enabled") return { thinking: { type: "adaptive" } }
+      if (resolved.type === "effort") return { reasoningEffort: resolved.value }
+      return undefined
+    case "cohere-chat":
+      if (resolved.type === "disabled") return { thinking: { type: "disabled" } }
+      if (resolved.type === "enabled") return { thinking: { type: "enabled" } }
+      if (resolved.type === "budget") return { thinking: { type: "enabled", tokenBudget: resolved.tokens } }
+      return undefined
+    case "vercel-ai-gateway-chat":
+    case "vercel-ai-gateway-messages":
+      if (resolved.type === "disabled") return { thinking: { type: "disabled" } }
+      if (resolved.type === "enabled") return { thinking: { type: "adaptive" } }
+      if (resolved.type === "effort") return { reasoningEffort: resolved.value }
+      return { thinking: { type: "enabled", budgetTokens: resolved.tokens } }
+    default:
+      if (resolved.type === "disabled") return { reasoningEffort: "none" }
+      if (resolved.type === "effort") return { reasoningEffort: resolved.value }
+      return undefined
+  }
+}

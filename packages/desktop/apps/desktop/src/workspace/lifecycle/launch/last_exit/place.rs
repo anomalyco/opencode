@@ -25,6 +25,8 @@
 
 use core::cell::UnsafeCell;
 use core::ffi::c_void;
+#[cfg(target_arch = "x86_64")]
+use core::mem::MaybeUninit;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -39,6 +41,14 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE};
 use windows_sys::Win32::System::Diagnostics::Debug::{RtlCaptureStackBackTrace, RtlPcToFileHeader};
+#[cfg(target_arch = "x86_64")]
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    CONTEXT, CONTEXT_AMD64, CONTEXT_XSTATE_AMD64, IMAGE_RUNTIME_FUNCTION_ENTRY,
+    KNONVOLATILE_CONTEXT_POINTERS, RTL_VIRTUAL_UNWIND_HANDLER_TYPE, RtlLookupFunctionEntry,
+    UNW_FLAG_NHANDLER,
+};
+#[cfg(target_arch = "x86_64")]
+use windows_sys::Win32::System::Threading::GetCurrentThreadStackLimits;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId};
 
 #[link(name = "ntdll")]
@@ -57,7 +67,7 @@ unsafe extern "system" {
 #[repr(C)]
 struct Pointers {
     record: *const c_void,
-    _context: *const c_void,
+    context: *const c_void,
 }
 
 type Vectored = unsafe extern "system" fn(*const Pointers) -> i32;
@@ -65,6 +75,20 @@ type Vectored = unsafe extern "system" fn(*const Pointers) -> i32;
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn AddVectoredExceptionHandler(first: u32, handler: Option<Vectored>) -> *mut c_void;
+    // Declared directly (like `AddVectoredExceptionHandler` above) because `windows-sys` gates
+    // `RtlVirtualUnwind` on `Win32_System_Kernel` solely for its unused `EXCEPTION_ROUTINE`
+    // return type.
+    #[cfg(target_arch = "x86_64")]
+    fn RtlVirtualUnwind(
+        handler_type: RTL_VIRTUAL_UNWIND_HANDLER_TYPE,
+        image_base: u64,
+        control_pc: u64,
+        function_entry: *const IMAGE_RUNTIME_FUNCTION_ENTRY,
+        context_record: *mut CONTEXT,
+        handler_data: *mut *mut c_void,
+        establisher_frame: *mut u64,
+        context_pointers: *mut KNONVOLATILE_CONTEXT_POINTERS,
+    ) -> *mut c_void;
 }
 
 /// MEMORY_INFORMATION_CLASS `MemoryMappedFilenameInformation`: a `UNICODE_STRING`, then its text.
@@ -93,21 +117,43 @@ const TEXT: usize = 4096;
 const FRAMES: usize = 62;
 /// Frames written, from the faulting one outwards.
 const SHOWN: usize = 24;
+const _: () = assert!(SHOWN <= FRAMES);
 /// The mapped file's name with its device path: 1,120 bytes, aligned for the `UNICODE_STRING`.
 const NAME_WORDS: usize = 140;
+
+/// `windows-sys` defines x86_64 `CONTEXT` with 8-byte alignment, while `RtlVirtualUnwind`
+/// expects `DECLSPEC_ALIGN(16)` when restoring XMM6–XMM15.
+#[cfg(target_arch = "x86_64")]
+#[repr(C, align(16))]
+struct AlignedContext(CONTEXT);
+
+#[cfg(target_arch = "x86_64")]
+const _: () = assert!(
+    core::mem::size_of::<CONTEXT>() == 1232 && core::mem::align_of::<AlignedContext>() == 16
+);
 
 struct Scratch {
     text: [u8; TEXT],
     frames: [*mut c_void; FRAMES],
     name: [u64; NAME_WORDS],
+    /// Copy of the faulting `CONTEXT` for `unwind_context`, kept off the stack so a low-stack
+    /// fault (including `STATUS_STACK_OVERFLOW` entering `describe`) does not grow the handler's
+    /// frame by 1,232 bytes.
+    #[cfg(target_arch = "x86_64")]
+    context: MaybeUninit<AlignedContext>,
 }
 
 struct Shared(UnsafeCell<Scratch>);
 // SAFETY: only the thread that holds `BUSY` (`take`) touches the scratch.
 unsafe impl Sync for Shared {}
 
-static SCRATCH: Shared =
-    Shared(UnsafeCell::new(Scratch { text: [0; TEXT], frames: [core::ptr::null_mut(); FRAMES], name: [0; NAME_WORDS] }));
+static SCRATCH: Shared = Shared(UnsafeCell::new(Scratch {
+    text: [0; TEXT],
+    frames: [core::ptr::null_mut(); FRAMES],
+    name: [0; NAME_WORDS],
+    #[cfg(target_arch = "x86_64")]
+    context: MaybeUninit::zeroed(),
+}));
 /// One writer at a time holds the scratch (`take`).
 static BUSY: AtomicBool = AtomicBool::new(false);
 /// Serializes concurrent `last-fault.txt` opens/writes so `WROTE` and truncate/append never race.
@@ -267,14 +313,16 @@ fn take() -> bool {
 /// the unhandled-exception filter, on the faulting thread.
 ///
 /// # Safety
-/// `record` is null or the `EXCEPTION_RECORD` Windows passed the filter.
-pub(super) unsafe fn write(record: *const c_void) {
+/// `record` is null or the `EXCEPTION_RECORD` Windows passed the filter; `context` is null or
+/// the accompanying `CONTEXT` for the current thread (never mutated).
+pub(super) unsafe fn write(record: *const c_void, context: *const c_void) {
     if record.is_null() || DONE.swap(true, Ordering::AcqRel) || !take() {
         return;
     }
     // The scratch is not given back: the process ends on this record.
-    // SAFETY: `take` gave this thread the scratch; `record` is valid by the caller's contract.
-    unsafe { describe(record, false) };
+    // SAFETY: `take` gave this thread the scratch; `record` and `context` are valid by the
+    // caller's contract.
+    unsafe { describe(record, context, false) };
 }
 
 /// The vectored handler of `OPENCODE_RUNE_FAULT_FIRST_CHANCE=1`: called for every exception
@@ -285,7 +333,7 @@ unsafe extern "system" fn first_chance(info: *const Pointers) -> i32 {
         return CONTINUE_SEARCH;
     }
     // SAFETY: non-null (checked): the `EXCEPTION_POINTERS` Windows passes a vectored handler.
-    let record = unsafe { (*info).record };
+    let (record, context) = unsafe { ((*info).record, (*info).context) };
     if record.is_null() {
         return CONTINUE_SEARCH;
     }
@@ -298,19 +346,178 @@ unsafe extern "system" fn first_chance(info: *const Pointers) -> i32 {
     if DONE.load(Ordering::Acquire) || FIRST_CHANCE.fetch_add(1, Ordering::AcqRel) >= FIRST_CHANCE_MOST || !take() {
         return CONTINUE_SEARCH;
     }
-    // SAFETY: `take` gave this thread the scratch; `record` is the system's valid record.
-    unsafe { describe(record, true) };
+    // SAFETY: `take` gave this thread the scratch; `record` and `context` are the system's valid
+    // pointers for this exception.
+    unsafe { describe(record, context, true) };
     BUSY.store(false, Ordering::Release);
     CONTINUE_SEARCH
+}
+
+/// Unwinds from a copy of `context` (an x86_64 `CONTEXT`) into `out`, leaving the OS's
+/// `ContextRecord` untouched for any prior unhandled-exception filter, WER, or later handler.
+///
+/// `RtlCaptureStackBackTrace` walks backwards from this handler and stops when the faulting `RIP`
+/// is outside every loaded image (such as an indirect `call` to an unmapped or null address) or
+/// otherwise cannot be unwound without `.pdata`. Starting from `ContextRecord` lets us pop the
+/// return address at `[RSP]` for a leaf frame 0 and keep walking its callers with
+/// `RtlLookupFunctionEntry` and `RtlVirtualUnwind`.
+///
+/// # Safety
+/// `context` is null or points to a readable, valid x86_64 `CONTEXT` for the current thread's
+/// exception, disjoint from `slot`.
+#[cfg(target_arch = "x86_64")]
+#[cold]
+#[inline(never)]
+unsafe fn unwind_context(
+    context: *const c_void,
+    slot: &mut MaybeUninit<AlignedContext>,
+    out: &mut [*mut c_void],
+) -> usize {
+    if context.is_null() || out.is_empty() {
+        return 0;
+    }
+    // `GetCurrentThreadStackLimits` returns the reserved range (`DeallocationStack`..`StackBase`).
+    // This handler runs on the faulting thread's stack below every faulting frame, so clamping the
+    // lower bound to a local here restricts reads to committed stack pages and avoids a secondary
+    // fault on uncommitted or guard pages when `RSP` is corrupted.
+    let mut low = 0usize;
+    let mut high = 0usize;
+    // SAFETY: `low` and `high` are valid, aligned `usize` out-parameters on this stack.
+    unsafe { GetCurrentThreadStackLimits(&raw mut low, &raw mut high) };
+    let here = (&raw const low).addr();
+    let stack_bounds = (low <= here && here < high).then_some((here, high));
+
+    // SAFETY: `slot.as_mut_ptr()` points to a valid, 16-byte-aligned `AlignedContext`; `&raw mut`
+    // projects field `0` at offset 0 without creating a reference to uninitialized memory.
+    let ctx: *mut CONTEXT = unsafe { &raw mut (*slot.as_mut_ptr()).0 };
+    // SAFETY: `context` is a non-null, readable `CONTEXT` disjoint from `slot` (caller's
+    // contract); copying as `MaybeUninit<u8>` preserves any uninitialized unused fields and does
+    // not require `context` itself to be 16-byte aligned, while `ctx` is.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            context.cast::<MaybeUninit<u8>>(),
+            ctx.cast::<MaybeUninit<u8>>(),
+            core::mem::size_of::<CONTEXT>(),
+        );
+    }
+    // Only the 1,232-byte legacy `CONTEXT` was copied into `slot`, not any trailing `CONTEXT_EX`.
+    // Clear the `CONTEXT_XSTATE` bit (`0x40`) while keeping `CONTEXT_AMD64` (`0x0010_0000`) intact
+    // so `RtlVirtualUnwind` does not read past `slot` to probe `CONTEXT_EX` at `ctx + 0x4D0`.
+    // (`CONTEXT_XSTATE_AMD64` includes `CONTEXT_AMD64`, so do not mask with
+    // `!CONTEXT_XSTATE_AMD64`.)
+    // SAFETY: `ctx` points to the exclusively owned, 16-byte-aligned copy of the caller's valid
+    // `CONTEXT` inside `slot`, so `ContextFlags` is initialized and aligned; raw-place access
+    // avoids forming a reference to unused `CONTEXT` fields.
+    unsafe {
+        let flags = (&raw const (*ctx).ContextFlags).read();
+        if (flags & CONTEXT_XSTATE_AMD64) == CONTEXT_XSTATE_AMD64 {
+            (&raw mut (*ctx).ContextFlags).write(flags & !(CONTEXT_XSTATE_AMD64 & !CONTEXT_AMD64));
+        }
+    }
+
+    let valid_slot = |rsp: u64| -> Option<usize> {
+        let (lo, hi) = stack_bounds?;
+        let addr = usize::try_from(rsp).ok()?;
+        if !addr.is_multiple_of(core::mem::align_of::<u64>()) || addr < lo {
+            return None;
+        }
+        addr.checked_add(core::mem::size_of::<u64>()).filter(|&end| end <= hi).map(|_| addr)
+    };
+
+    let mut count = 0usize;
+    while count < out.len() {
+        // SAFETY: `ctx` holds a copy of the caller's valid `CONTEXT` (updated only by
+        // `RtlVirtualUnwind` or the writes below); raw-place reads avoid forming a reference to
+        // unused `CONTEXT` fields.
+        let (rip, rsp) = unsafe { ((&raw const (*ctx).Rip).read(), (&raw const (*ctx).Rsp).read()) };
+        // On frame 0, `RIP == 0` can be an indirect call through a null function pointer when
+        // `RSP` is a valid stack slot; on later frames `RIP == 0` marks the thread root.
+        if rip == 0 && (count > 0 || valid_slot(rsp).is_none()) {
+            break;
+        }
+        out[count] = core::ptr::without_provenance_mut(rip as usize);
+        count += 1;
+        if count == out.len() {
+            break;
+        }
+        let Some(rsp_addr) = valid_slot(rsp) else {
+            break;
+        };
+
+        let mut image_base = 0u64;
+        // SAFETY: `RtlLookupFunctionEntry` accepts any `control_pc` (including unmapped
+        // addresses); `image_base` is a valid out-parameter and a null history table is allowed.
+        let entry = unsafe { RtlLookupFunctionEntry(rip, &raw mut image_base, core::ptr::null_mut()) };
+        if !entry.is_null() {
+            let mut handler_data: *mut c_void = core::ptr::null_mut();
+            let mut establisher_frame = 0u64;
+            // SAFETY: `entry` and `image_base` came from `RtlLookupFunctionEntry` for `rip`; `ctx`
+            // is a 16-byte-aligned writable `CONTEXT` copy with `CONTEXT_XSTATE` cleared (so
+            // `RtlVirtualUnwind` does not probe a trailing `CONTEXT_EX` past `slot`) and `Rsp`
+            // aligned and inside this thread's committed stack; `handler_data` and
+            // `establisher_frame` are valid out-parameters, and `context_pointers` may be null.
+            // `RtlVirtualUnwind` does not bounds-check internal `UNWIND_INFO` offsets or a
+            // `UWOP_SET_FPREG` frame register against `StackBase`; in `unhandled_filter` SEH has
+            // already walked these frames, whereas in opt-in `first_chance` a corrupted frame can
+            // still cause a secondary fault (leaving `BUSY` held and suppressing
+            // `unhandled_filter`'s `last-fault.txt` write).
+            unsafe {
+                RtlVirtualUnwind(
+                    UNW_FLAG_NHANDLER,
+                    image_base,
+                    rip,
+                    entry,
+                    ctx,
+                    &raw mut handler_data,
+                    &raw mut establisher_frame,
+                    core::ptr::null_mut(),
+                );
+            }
+        } else if count == 1 {
+            // Only the faulting frame can be a true x64 leaf function (or the target of an
+            // indirect `call` to an unmapped address): callers must have `.pdata`, so stopping on
+            // missing `.pdata` for later frames avoids popping raw stack words into the log.
+            // SAFETY: `valid_slot` checked that `rsp_addr` is 8-byte aligned and that
+            // `rsp_addr..rsp_addr + 8` lies within this thread's committed stack (`here..high`).
+            // `with_exposed_provenance` is required because `CONTEXT.Rsp` arrives from the OS as
+            // an integer register value.
+            let ret = unsafe { core::ptr::with_exposed_provenance::<u64>(rsp_addr).read_volatile() };
+            // SAFETY: `ctx` points to the exclusively owned `CONTEXT` inside `slot`.
+            unsafe {
+                (&raw mut (*ctx).Rip).write(ret);
+                (&raw mut (*ctx).Rsp).write(rsp + core::mem::size_of::<u64>() as u64);
+            }
+        } else {
+            break;
+        }
+
+        // SAFETY: `ctx` points to the exclusively owned `CONTEXT` inside `slot`.
+        let next_rsp = unsafe { (&raw const (*ctx).Rsp).read() };
+        // Require strictly increasing, 8-byte-aligned `RSP` within the thread stack to guard
+        // against cycles or a corrupted frame pointer.
+        if next_rsp <= rsp
+            || next_rsp > high as u64
+            || !next_rsp.is_multiple_of(core::mem::align_of::<u64>() as u64)
+        {
+            break;
+        }
+    }
+    count
 }
 
 /// The record's text, written out (`emit`).
 ///
 /// # Safety
-/// `record` is a valid `EXCEPTION_RECORD`, and the calling thread holds the scratch (`take`).
-unsafe fn describe(record: *const c_void, first_chance: bool) {
+/// `record` is a valid `EXCEPTION_RECORD`, `context` is null or the accompanying `CONTEXT` for
+/// the current thread (never mutated), and the calling thread holds the scratch (`take`).
+unsafe fn describe(record: *const c_void, context: *const c_void, first_chance: bool) {
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = context;
     // SAFETY: the caller holds the scratch: nothing else reads or writes it meanwhile.
-    let Scratch { text, frames, name } = unsafe { &mut *SCRATCH.0.get() };
+    let scratch = unsafe { &mut *SCRATCH.0.get() };
+    let text = &mut scratch.text;
+    let frames = &mut scratch.frames;
+    let name = &mut scratch.name;
     // SAFETY: the caller's contract: a valid `EXCEPTION_RECORD`.
     let record = unsafe { &*record.cast::<Record>() };
     let mut out = Out { buf: &mut text[..], len: 0 };
@@ -343,18 +550,37 @@ unsafe fn describe(record: *const c_void, first_chance: bool) {
     out.str(" at ");
     place(&mut out, name, record.address);
     out.str("\n");
-    // This thread's stack: the filter and exception dispatch on top, then the faulting frames.
+    // This thread's stack: on x86_64 unwind directly from `ContextRecord` so an unmapped or null
+    // faulting `RIP` keeps its callers; otherwise fall back to `RtlCaptureStackBackTrace` (the
+    // filter and exception dispatch on top, then the faulting frames).
     // Not after a stack overflow: the walk needs stack this thread no longer has.
-    let captured = if record.code == 0xC000_00FD {
-        0
+    let frames = if record.code == 0xC000_00FD {
+        &frames[..0]
     } else {
-        // SAFETY: `frames` is writable for `FRAMES` pointers; the hash is not asked for.
-        usize::from(unsafe { RtlCaptureStackBackTrace(0, FRAMES as u32, frames.as_mut_ptr(), core::ptr::null_mut()) })
+        #[cfg(target_arch = "x86_64")]
+        let unwound = {
+            // SAFETY: `context` is null or the valid `CONTEXT` passed with `record` (caller's
+            // contract), disjoint from `scratch.context` which is exclusively owned via `SCRATCH`.
+            unsafe { unwind_context(context, &mut scratch.context, &mut frames[..SHOWN]) }
+        };
+        #[cfg(not(target_arch = "x86_64"))]
+        let unwound = 0usize;
+        if unwound > 0 {
+            // `unwind_context` already starts at `ContextRecord.Rip` with no dispatch frames above.
+            &frames[..unwound.min(SHOWN)]
+        } else {
+            // SAFETY: `frames` is writable for `FRAMES` pointers; the hash is not asked for.
+            let captured = usize::from(unsafe {
+                RtlCaptureStackBackTrace(0, FRAMES as u32, frames.as_mut_ptr(), core::ptr::null_mut())
+            });
+            let captured = &frames[..captured.min(FRAMES)];
+            // From the faulting instruction on; all of it when the walk did not pass through it.
+            let first =
+                captured.iter().position(|&frame| frame.cast_const() == record.address).unwrap_or(0);
+            &captured[first..]
+        }
     };
-    let frames = &frames[..captured.min(FRAMES)];
-    // From the faulting instruction on; all of it when the walk did not pass through that frame.
-    let first = frames.iter().position(|&frame| frame.cast_const() == record.address).unwrap_or(0);
-    for (i, &frame) in frames.iter().skip(first).take(SHOWN).enumerate() {
+    for (i, &frame) in frames.iter().take(SHOWN).enumerate() {
         out.str(if i < 10 { "opencode-rune:   #0" } else { "opencode-rune:   #" });
         out.dec(i as u64);
         out.str(" ");
@@ -382,7 +608,7 @@ pub(super) fn write_stack_record(header: &[u8]) {
         return;
     }
     // SAFETY: `_guard` holds `BUSY`, giving this thread exclusive access to `SCRATCH`.
-    let Scratch { text, frames, name } = unsafe { &mut *SCRATCH.0.get() };
+    let Scratch { text, frames, name, .. } = unsafe { &mut *SCRATCH.0.get() };
     let mut out = Out { buf: &mut text[..], len: 0 };
     out.bytes(header);
     if out.len == 0 || out.buf[out.len - 1] != b'\n' {

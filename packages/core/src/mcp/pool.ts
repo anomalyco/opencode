@@ -156,7 +156,7 @@ interface Holder {
 type Outcome = "connected" | "private" | { readonly failure: McpConnection.Failure; readonly refusal?: "missing" }
 
 interface Slot {
-  readonly connection: McpConnection.Connection
+  readonly connection: ReturnType<typeof McpConnection.make>
   readonly holders: Set<Holder>
   readonly lock: Semaphore.Semaphore
   readonly outcome: Deferred.Deferred<Outcome>
@@ -319,18 +319,19 @@ export const layer = Layer.effect(
 
     const acquire = Effect.fnUntraced(function* (key: string, spec: McpConnection.Spec, holder: Holder) {
       if (unpoolable.has(key)) return "private" as const
-      const slot = yield* Effect.acquireRelease(
+      const acquired = yield* Effect.acquireRelease(
         Effect.sync(() => {
-          const slot = slots.get(key) ?? open(key, spec)
+          const existing = slots.get(key)
+          const slot = existing ?? open(key, spec)
           slot.holders.add(holder)
-          return slot
+          return { slot, reused: existing?.connected === true }
         }),
-        (slot) => release(key, slot, holder),
+        (acquired) => release(key, acquired.slot, holder),
       )
       // Started once a holder is registered: the attempt reads its OAuth provider from the holders.
-      slot.start ??= run(connect(key, slot))
-      const outcome = yield* Deferred.await(slot.outcome)
-      return outcome === "connected" ? slot.connection : outcome
+      acquired.slot.start ??= run(connect(key, acquired.slot))
+      const outcome = yield* Deferred.await(acquired.slot.outcome)
+      return outcome === "connected" ? acquired : outcome
     })
 
     const connection = (input: Input): McpConnection.Connection => {
@@ -375,7 +376,7 @@ export const layer = Layer.effect(
         mode._tag === "Shared" && client === mode.client && mode.raw ? mode.raw : client
 
       // Resolves false when the key can't be shared, leaving the start to the Location's own connection.
-      const join = (selected: Selection) =>
+      const join = (selected: Selection, refresh: boolean) =>
         Effect.gen(function* () {
           yield* input.events.connecting
           const claim = yield* Scope.fork(input.scope)
@@ -401,19 +402,63 @@ export const layer = Layer.effect(
             yield* input.events.failed(outcome.failure, outcome.refusal)
             return true
           }
-          const raw = outcome.client
+          if (refresh && outcome.reused) {
+            // Re-list before announcing connected so an explicit reconnect picks up server changes (even
+            // without list_changed) and notifies every holder without closing their in-flight requests.
+            const failure = yield* outcome.slot.connection.refresh.pipe(
+              outcome.slot.lock.withPermit,
+              Effect.onInterrupt(() => clear),
+            )
+            if (failure) {
+              yield* clear
+              yield* input.events.failed(failure)
+              return true
+            }
+          }
+          const raw = outcome.slot.connection.client
           mode = {
             _tag: "Shared",
             claim,
             released,
             holder,
-            connection: outcome,
+            connection: outcome.slot.connection,
             raw,
             client: raw ? bind(raw, released) : undefined,
           }
           yield* input.events.connected
           return true
         }).pipe(Effect.onExit((exit) => (Exit.isSuccess(exit) && !exit.value ? Effect.void : input.events.settled)))
+
+      const begin = (refresh: boolean) =>
+        Effect.gen(function* () {
+          if (
+            input.spec.target.type === "local" &&
+            input.spec.target.config.cwd === undefined &&
+            !unfixed.has(input.spec.name)
+          ) {
+            unfixed.add(input.spec.name)
+            yield* Effect.logWarning(
+              "mcp pool ignored: local server has no fixed cwd, so each directory runs its own",
+              {
+                server: input.spec.name,
+              },
+            )
+          }
+          const selected = yield* input.select
+          if (!unpoolable.has(selected.key) && (yield* join(selected, refresh))) return
+          const target =
+            unpoolable.get(selected.key) === "legacy"
+              ? McpTarget.withProtocol(input.spec.target, "legacy")
+              : input.spec.target
+          const own = McpConnection.make({
+            ...input,
+            spec: { ...input.spec, target },
+            authProvider: selected.authProvider,
+            endpointLoads,
+          })
+          mode = { _tag: "Private", connection: own }
+          yield* own.start
+        })
 
       return {
         get client() {
@@ -429,35 +474,8 @@ export const layer = Layer.effect(
         get skills() {
           return live()?.skills
         },
-        start: Effect.gen(function* () {
-          if (
-            input.spec.target.type === "local" &&
-            input.spec.target.config.cwd === undefined &&
-            !unfixed.has(input.spec.name)
-          ) {
-            unfixed.add(input.spec.name)
-            yield* Effect.logWarning(
-              "mcp pool ignored: local server has no fixed cwd, so each directory runs its own",
-              {
-                server: input.spec.name,
-              },
-            )
-          }
-          const selected = yield* input.select
-          if (!unpoolable.has(selected.key) && (yield* join(selected))) return
-          const target =
-            unpoolable.get(selected.key) === "legacy"
-              ? McpTarget.withProtocol(input.spec.target, "legacy")
-              : input.spec.target
-          const own = McpConnection.make({
-            ...input,
-            spec: { ...input.spec, target },
-            authProvider: selected.authProvider,
-            endpointLoads,
-          })
-          mode = { _tag: "Private", connection: own }
-          yield* own.start
-        }),
+        start: begin(false),
+        reconnect: begin(true),
         stop: Effect.gen(function* () {
           if (mode._tag === "Idle") return
           if (mode._tag === "Private") {

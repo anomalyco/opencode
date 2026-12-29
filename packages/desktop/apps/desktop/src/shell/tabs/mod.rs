@@ -765,3 +765,12 @@ pub fn from_beta() -> Option<Vec<Tab>> {
         None
     }
 }
+
+impl crate::App {
+    /// Whether the window presents the Sidebar's session list (Sessions layout, Recent sort):
+    /// sessions open as pages there without creating or removing the open tabs the Manual sort
+    /// lists.
+    pub(crate) fn session_list_surface(&self) -> bool {
+        self.nav_surface() == actions::NavSurface::Sessions
+    }
+}

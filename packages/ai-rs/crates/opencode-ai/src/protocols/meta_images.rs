@@ -17,7 +17,7 @@ use crate::media::protocol::{
 use crate::protocols::image_sizing::{self, Limits, Shape};
 use crate::schema::events::Usage;
 use crate::schema::media::MediaInfo;
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, NativeMetadata, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 const ROUTE: MediaIdentity = MediaIdentity::new("meta-images", "Meta Images", "meta");
@@ -42,7 +42,7 @@ pub struct MetaImageOptions {
     pub tool_enablement: Option<Value>,
 }
 
-impl From<MetaImageOptions> for NativeOptions {
+impl From<MetaImageOptions> for NativeMap {
     fn from(options: MetaImageOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -82,7 +82,8 @@ impl ImageRouteProtocol for MetaImagesProtocol {
             refs.push(json!({ "image_url": item.value() }));
         }
 
-        if request.native.get("size").is_some_and(|v| !v.is_null()) && request.aspect.is_some() {
+        if request.native_raw.get("size").is_some_and(|v| !v.is_null()) && request.aspect.is_some()
+        {
             return Err(AiError::invalid_request(
                 "Meta native.size replaces aspect; set one or the other",
             ));
@@ -121,14 +122,14 @@ impl ImageRouteProtocol for MetaImagesProtocol {
             ("toolEnablement", "tool_enablement"),
         ];
         for (camel, snake) in aliases {
-            if let Some(v) = request.native.get(camel)
+            if let Some(v) = request.native_raw.get(camel)
                 && !v.is_null()
             {
                 body.insert(snake.into(), v.clone());
             }
         }
         let mut rest = Map::new();
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             if aliases.iter().any(|(c, _)| *c == k.as_str()) {
                 continue;
             }
@@ -137,9 +138,7 @@ impl ImageRouteProtocol for MetaImagesProtocol {
             }
         }
         deep_merge_json(&mut body, rest);
-        if let Some(overlay) = request.http.body_object()? {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
         Ok(MediaBody::json(body))
     }
 

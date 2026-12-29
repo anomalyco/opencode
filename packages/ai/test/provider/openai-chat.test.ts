@@ -4,7 +4,7 @@ import { HttpClientRequest } from "effect/http"
 import {
   ai,
   AIError,
-  type LanguageModel,
+  type Model,
   StreamEvent,
   Media,
   Message,
@@ -597,7 +597,7 @@ describe("OpenAI Chat route", () => {
             Effect.gen(function* () {
               const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
               expect(web.url).toBe("https://api.openai.test/v1/chat/completions?debug=1")
-              expect(web.headers.get("authorization")).toBe("Bearer fresh-key")
+              expect(web.headers.get("authorization")).toBe("Bearer request")
               expect(web.headers.get("x-custom")).toBe("yes")
               expect(decodeJson(input.text)).toMatchObject({
                 stream: true,
@@ -1433,6 +1433,30 @@ describe("OpenAI Chat route", () => {
           raw: "stop",
           usage,
         },
+      ])
+    }),
+  )
+
+  it.effect("closes open text before flushing tool calls at stream end", () =>
+    Effect.gen(function* () {
+      const body = sseEvents(
+        deltaChunk({ role: "assistant", content: "Checking" }),
+        deltaChunk({
+          tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "lookup", arguments: "{}" } }],
+        }),
+        deltaChunk({}, "tool_calls"),
+      )
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
+
+      expect(response.events.map((event) => event.type)).toEqual([
+        "text-start",
+        "text-delta",
+        "tool-input-start",
+        "tool-input-delta",
+        "text-end",
+        "tool-input-end",
+        "tool-call",
+        "finish",
       ])
     }),
   )
@@ -2380,13 +2404,12 @@ describe("OpenAI Chat route", () => {
 
       expect(response.events).toEqual([
         { type: "tool-input-start", id: "call_1", name: "lookup", native: undefined },
-        { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"', input: {} },
+        { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"' },
         {
           type: "tool-input-delta",
           id: "call_1",
           name: "lookup",
           text: ':"weather"}',
-          input: { query: "weather" },
         },
         { type: "tool-input-end", id: "call_1", name: "lookup", native: undefined },
         {
@@ -2525,7 +2548,6 @@ describe("OpenAI Chat route", () => {
           id: "call_1",
           name: "lookup",
           text: '{"query":"weather"',
-          input: { query: "weather" },
         },
         { type: "finish", reason: "content-filter", raw: "content_filter", usage: undefined },
       ])
@@ -2572,7 +2594,6 @@ describe("OpenAI Chat route", () => {
           id: "call_1",
           name: "lookup",
           text: '{"query":"weather"}',
-          input: { query: "weather" },
         },
         { type: "finish", reason: "length", raw: "length", usage: undefined },
       ])
@@ -2687,13 +2708,12 @@ describe("OpenAI Chat route", () => {
 
       expect(response.events).toEqual([
         { type: "tool-input-start", id: "call_1", name: "lookup", native: undefined },
-        { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"', input: {} },
+        { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"' },
         {
           type: "tool-input-delta",
           id: "call_1",
           name: "lookup",
           text: ':"weather"}',
-          input: { query: "weather" },
         },
         { type: "tool-input-end", id: "call_1", name: "lookup", native: undefined },
         {
@@ -2840,7 +2860,7 @@ describe("OpenAI Chat route", () => {
 
   it.effect("defers mid-conversation system updates across pending tool calls", () =>
     Effect.gen(function* () {
-      const deepseekModel: LanguageModel = {
+      const deepseekModel: Model = {
         ...model,
         id: "deepseek-v4.1-flash",
         capabilities: { ...model.capabilities, systemUpdates: true },

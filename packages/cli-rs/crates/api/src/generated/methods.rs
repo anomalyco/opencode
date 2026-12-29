@@ -68,6 +68,9 @@ impl Client {
     endpoint!(" `GET /api/experimental/session/stats` (`stats`)", experimental_session_stats, experimental_session_stats_call, data, ExperimentalSessionStatsOutput, input: ExperimentalSessionStatsInput);
     endpoint!(" `POST /api/experimental/session/import` (`import`)", experimental_session_import, experimental_session_import_call, data, ExperimentalSessionImportOutput, input: ExperimentalSessionImportInput);
     endpoint!(" `GET /api/experimental/session/:sessionID/export` (`export`)", experimental_session_export, experimental_session_export_call, data, ExperimentalSessionExportOutput, input: ExperimentalSessionExportInput);
+    endpoint!(" `POST /api/experimental/session/:sessionID/side` (`side.create`)", experimental_session_side_create, experimental_session_side_create_call, data, ExperimentalSessionSideCreateOutput, input: ExperimentalSessionSideCreateInput);
+    endpoint!(" `GET /api/experimental/session/:sessionID/side` (`side.list`)", experimental_session_side_list, experimental_session_side_list_call, data, ExperimentalSessionSideListOutput, input: ExperimentalSessionSideListInput);
+    endpoint!(" `GET /api/experimental/session/:sessionID/side/metadata` (`side.metadata`)", experimental_session_side_metadata, experimental_session_side_metadata_call, data, ExperimentalSessionSideMetadataOutput, input: ExperimentalSessionSideMetadataInput);
     endpoint!(" `POST /api/experimental/session/:sessionID/skill` (`skill`)", experimental_session_skill, experimental_session_skill_call, empty, (), input: ExperimentalSessionSkillInput);
     endpoint!(" `POST /api/experimental/session/:sessionID/wait` (`wait`)", experimental_session_wait, experimental_session_wait_call, empty, (), input: ExperimentalSessionWaitInput);
     endpoint!(" `GET /api/experimental/session/:sessionID/context/usage` (`contextUsage`)", experimental_session_context_usage, experimental_session_context_usage_call, data, ExperimentalSessionContextUsageOutput, input: ExperimentalSessionContextUsageInput);
@@ -242,13 +245,6 @@ impl Client {
         experimental_space_reset_call,
         empty,
         ()
-    );
-    endpoint!(
-        " `POST /api/experimental/location/scratch` (`location.scratch`)",
-        experimental_location_scratch,
-        experimental_location_scratch_call,
-        json,
-        ExperimentalLocationScratchOutput
     );
     endpoint!(" `GET /api/shell` (`list`)", shell_list, shell_list_call, json, ShellListOutput, input: ShellListInput);
     endpoint!(" `POST /api/shell` (`create`)", shell_create, shell_create_call, json, ShellCreateOutput, input: ShellCreateInput);

@@ -9,6 +9,7 @@ import { ClaudeContextCapsPlugin } from "@opencode/core/plugin/provider/claude-c
 import { OpenAIContextCapsPlugin } from "@opencode/core/plugin/provider/openai-context-caps"
 import { Provider } from "@opencode/core/provider"
 import { SessionCompaction } from "@opencode/core/session/compaction"
+import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { Money } from "@opencode/schema/money"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
@@ -53,6 +54,8 @@ const setup = Effect.fn(function* (value: Credential.Value) {
     for (const [provider, id] of [
       ["openai", "gpt-4.1"],
       ["openrouter", "openai/gpt-4.1-mini"],
+      ["llmgateway", "gpt-5.6-sol"],
+      ["llmgateway", "gpt-6.2-sol"],
     ]) {
       catalog.models.update(Provider.ID.make(provider), Model.ID.make(id), (model) => {
         model.cost = [base]
@@ -64,9 +67,22 @@ const setup = Effect.fn(function* (value: Credential.Value) {
       model.limit = full
       model.cost = [base, { ...base, tier: { type: "context", size: 300_000 }, output: price(15) }]
     })
+    catalog.models.update(Provider.ID.make("azure"), Model.ID.make("gpt-6.2-sol"), (model) => {
+      model.modelID = Model.ID.make("custom-deployment")
+      model.limit = full
+      model.cost = cost
+    })
+    catalog.models.update(Provider.ID.make("infer"), Model.ID.make("infer/gpt-6.2-sol:low-cost"), (model) => {
+      model.limit = { context: 271_999, output: 128_000 }
+      model.cost = [base]
+    })
     for (const [provider, id] of [
+      ["opencode", "gpt-6.2-sol"],
       ["opencode", "gpt-6.3-astra"],
+      ["opencode", "gpt-7"],
+      ["openrouter", "openai/gpt-5.6-sol"],
       ["openrouter", "openai/gpt-6.2-sol"],
+      ["amazon-bedrock", "openai.gpt-6.1-terra"],
       ["opencode", "grok-4.6"],
     ]) {
       catalog.models.update(Provider.ID.make(provider), Model.ID.make(id), (model) => {
@@ -107,7 +123,8 @@ describe("OpenAIContextCapsPlugin", () => {
 
         const legacy = { context: 400_000, input: 272_000, output: 128_000 }
         const current = { context: 628_000, input: 500_000, output: 128_000 }
-        expect(yield* limit("openai/gpt-6.2-sol", "openrouter")).toEqual(legacy)
+        expect(yield* limit("openai/gpt-6.2-sol", "openrouter")).toEqual(current)
+        expect(yield* limit("gpt-7", "opencode")).toEqual(legacy)
         expect(yield* limit("gpt-5.5")).toEqual(legacy)
         expect(yield* limit("gpt-5.6-sol")).toEqual(legacy)
         expect(yield* limit("gpt-6-luna")).toEqual(legacy)
@@ -124,7 +141,7 @@ describe("OpenAIContextCapsPlugin", () => {
       }),
     )
 
-  it.effect("matches Codex for direct Sol and Terra API keys and respects third-party pricing", () =>
+  it.effect("applies 500k cap to GPT-6.1+ Sol and Terra across providers and respects pricing tiers otherwise", () =>
     Effect.gen(function* () {
       yield* setup(Credential.Key.make({ type: "key", key: "sk-test" }))
 
@@ -137,8 +154,16 @@ describe("OpenAIContextCapsPlugin", () => {
       expect(yield* limit("gpt-6.2-sol")).toEqual(current)
       expect(yield* limit("gpt-6.1-terra")).toEqual(current)
       expect(yield* limit("gpt-6.1-sol")).toEqual(current)
+      expect(yield* limit("gpt-6.2-sol", "opencode")).toEqual(current)
       expect(yield* limit("gpt-6.3-astra", "opencode")).toEqual(capped)
-      expect(yield* limit("openai/gpt-6.2-sol", "openrouter")).toEqual(capped)
+      expect(yield* limit("gpt-7", "opencode")).toEqual(capped)
+      expect(yield* limit("openai/gpt-5.6-sol", "openrouter")).toEqual(capped)
+      expect(yield* limit("openai/gpt-6.2-sol", "openrouter")).toEqual(current)
+      expect(yield* limit("openai.gpt-6.1-terra", "amazon-bedrock")).toEqual(current)
+      expect(yield* limit("gpt-5.6-sol", "llmgateway")).toEqual(full)
+      expect(yield* limit("gpt-6.2-sol", "llmgateway")).toEqual(current)
+      expect(yield* limit("gpt-6.2-sol", "azure")).toEqual(current)
+      expect(yield* limit("infer/gpt-6.2-sol:low-cost", "infer")).toEqual({ context: 271_999, output: 128_000 })
       expect(yield* limit("deployment", "azure")).toEqual({ context: 428_000, input: 300_000, output: 128_000 })
       expect(yield* limit("grok-4.6", "opencode")).toEqual(full)
       expect(yield* limit("gpt-6.1-sol-fast")).toEqual(current)
@@ -182,18 +207,19 @@ describe("ClaudeContextCapsPlugin", () => {
   it.effect("caps 1M Claude models from any provider and leaves smaller windows alone", () =>
     Effect.gen(function* () {
       const catalog = yield* Provider.Service
-      const models: [string, string, string, number, number?][] = [
-        ["anthropic", "claude-opus-5-5", "claude-opus", 1_000_000],
-        ["openrouter", "anthropic/claude-sonnet-5", "claude-sonnet", 1_000_000],
-        ["anthropic", "claude-haiku-5", "claude-haiku", 200_000],
-        ["anthropic", "claude-sonnet-5", "claude-sonnet", 1_000_000, 400_000],
-        ["openrouter", "google/gemini-4-neon", "gemini", 1_000_000],
+      const models: [string, string, string, number, number, number?][] = [
+        ["anthropic", "claude-opus-5-6", "claude-opus", 1_000_000, 128_000],
+        ["anthropic", "claude-opus-5-5", "claude-opus", 1_000_000, 64_000],
+        ["openrouter", "anthropic/claude-sonnet-5", "claude-sonnet", 1_000_000, 64_000],
+        ["anthropic", "claude-haiku-5", "claude-haiku", 200_000, 64_000],
+        ["anthropic", "claude-sonnet-5", "claude-sonnet", 1_000_000, 64_000, 400_000],
+        ["openrouter", "google/gemini-4-neon", "gemini", 1_000_000, 64_000],
       ]
       yield* catalog.transform((catalog) => {
-        for (const [providerID, id, family, context, input] of models)
+        for (const [providerID, id, family, context, output, input] of models)
           catalog.models.update(Provider.ID.make(providerID), Model.ID.make(id), (model) => {
             model.family = Model.Family.make(family)
-            model.limit = { context, input, output: 64_000 }
+            model.limit = { context, input, output }
           })
       })
       const plugin = yield* Plugin.Service
@@ -203,14 +229,27 @@ describe("ClaudeContextCapsPlugin", () => {
       const limits = yield* Effect.forEach(models, ([providerID, id]) =>
         registry.get(Provider.ID.make(providerID), Model.ID.make(id)).pipe(Effect.map((model) => model?.limit)),
       )
-      const capped = { context: 432_000, output: 64_000 }
+      const opus = { context: 560_000, input: 432_000, output: 128_000 }
+      const capped = { context: 496_000, input: 432_000, output: 64_000 }
+      const opusLimit = limits[0]
+      expect(
+        opusLimit &&
+          SessionModelRequest.outputLimit(
+            opusLimit,
+            { measured: 375_000, estimated: 0 },
+            SessionModelRequest.WINDOW_HEADROOM,
+          ),
+      ).toBe(128_000)
+      expect(opusLimit && SessionModelRequest.outputLimit(opusLimit, { measured: 375_000, estimated: 0 })).toBe(128_000)
       expect(limits).toEqual([
+        opus,
         capped,
         capped,
         { context: 200_000, output: 64_000 },
         { context: 1_000_000, input: 400_000, output: 64_000 },
         { context: 1_000_000, output: 64_000 },
       ])
+      expect(SessionCompaction.calculateCeiling(opus, undefined)).toBe(367_200)
       expect(SessionCompaction.calculateCeiling(capped, undefined)).toBe(367_200)
     }),
   )

@@ -4,13 +4,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bytes::{BufMut, Bytes, BytesMut};
+#[cfg(any_media_modality)]
 use serde_json::{Map, Value};
 
+#[cfg(any_media_modality)]
 use crate::schema::options::deep_merge_json;
 
 static BOUNDARY_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// How scalar JSON arrays are expanded into repeated multipart fields.
+#[cfg(any_media_modality)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RepeatArrays {
     /// Repeat with the bare key name (`keyterms`, `keyterms`).
@@ -25,6 +28,7 @@ enum Part {
         name: String,
         value: String,
     },
+    #[cfg(any_media_modality)]
     File {
         name: String,
         filename: String,
@@ -57,6 +61,7 @@ impl MultipartForm {
         });
     }
 
+    #[cfg(any_media_modality)]
     pub fn add_file(
         &mut self,
         name: impl Into<String>,
@@ -75,6 +80,7 @@ impl MultipartForm {
     /// Merge `fields` with `overlay` (dropping keys in `reserved`) and append each non-null entry.
     ///
     /// Mirrors `MediaInput.appendFields` in `packages/ai/src/protocols/utils/media-input.ts`.
+    #[cfg(any_media_modality)]
     pub fn append_fields(
         &mut self,
         mut fields: Map<String, Value>,
@@ -135,6 +141,7 @@ impl MultipartForm {
                     buf.put_slice(value.as_bytes());
                     buf.put_slice(b"\r\n");
                 }
+                #[cfg(any_media_modality)]
                 Part::File {
                     name,
                     filename,
@@ -187,6 +194,7 @@ fn splitmix64(mut x: u64) -> u64 {
 fn parts_contain(parts: &[Part], needle: &[u8]) -> bool {
     parts.iter().any(|part| match part {
         Part::Text { value, .. } => contains_bytes(value.as_bytes(), needle),
+        #[cfg(any_media_modality)]
         Part::File { data, .. } => contains_bytes(data, needle),
     })
 }
@@ -198,10 +206,12 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
 
+#[cfg(any_media_modality)]
 fn is_scalar(value: &Value) -> bool {
     matches!(value, Value::String(_) | Value::Number(_) | Value::Bool(_))
 }
 
+#[cfg(any_media_modality)]
 fn scalar_to_string(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),

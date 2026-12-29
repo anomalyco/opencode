@@ -48,6 +48,7 @@ pub(super) fn icon_button_face(
         .radius(4.0)
         .hover(p.hover)
         .press(p.pressed)
+        .preserve_focus_on_press(true)
         .child(
             icon(glyph, size)
                 .key("ink")
@@ -182,6 +183,7 @@ pub(super) fn steer_button_face(
         .radius(4.0)
         .hover(p.hover)
         .press(p.pressed)
+        .preserve_focus_on_press(true)
         .child(
             icon(&ic::ARROW_UP, 16.0)
                 .key("icon")
@@ -409,7 +411,7 @@ pub(super) fn build_pending_actions(p: &Pal) -> El {
         .center_y()
         .inert()
         .child(
-            rune_kit::Loader::new()
+            opencode_ui::widgets::loader()
                 .size(14.0)
                 .color(p.faint)
                 .build(&opencode_ui::palette::kit(p)),

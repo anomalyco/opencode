@@ -440,6 +440,15 @@ fn echo_mentions_unloaded(app: &App, id: &str) {
 }
 
 impl MentionsHost for App {
+    fn catalog_stamp(&self) -> Option<(u64, u64)> {
+        let catalog = &self.composer_ext.pickers.catalog;
+        self.settings.catalog_mentions().then(|| (rune::Tracked::id(catalog), rune::Tracked::version(catalog)))
+    }
+    fn mention_projects(&self) -> &[opencode_kit::model::Project] { &self.projects }
+    fn mention_models(&self) -> &[opencode_kit::model::Model] { &self.composer_ext.pickers.catalog.models }
+    fn project_image(&self, directory: &str, dark: bool) -> Option<rune::Pixels> {
+        session_view::TimelineHost::mention_project_image(self, directory, dark)
+    }
     fn mentions(&self) -> &Mentions { self.kernel.slots.get(&MENTIONS) }
     fn mentions_mut(&mut self) -> &mut Mentions { self.kernel.slots.get_mut(&MENTIONS) }
     fn session_refs(&self) -> &refs::Lookups { self.kernel.slots.get(&SESSION_REFS) }

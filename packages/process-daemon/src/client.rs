@@ -489,6 +489,14 @@ pub fn run_cli() -> Result<()> {
     match command.as_deref() {
         Some("daemon") => {
             no_arguments("daemon --name NAME [--runtime-dir DIR]")?;
+            // glibc raises this threshold to the largest block it has freed, then keeps blocks below it in the
+            // per-thread heaps: every full replay leaves memory behind. Fixed, they go back to the system.
+            // `mallopt` is MT-Unsafe, and no other thread runs yet.
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            // SAFETY: `mallopt` takes no pointers and only sets the allocator's parameters.
+            unsafe {
+                libc::mallopt(libc::M_MMAP_THRESHOLD, 512 << 10);
+            }
             crate::daemon::run(&directory()?)
         }
         Some("fixture") => run_fixture(),

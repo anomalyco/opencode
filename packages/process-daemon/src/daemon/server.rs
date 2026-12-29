@@ -23,6 +23,11 @@ pub fn run(directory: &Path) -> Result<()> {
     // this inherits the mask, so only the signal thread ever receives them.
     #[cfg(unix)]
     let signals = signals::block()?;
+    // Before bind or spawning any child, so a failure leaves nothing to clean
+    // up and children do not inherit `CREATE_NEW_PROCESS_GROUP`'s
+    // ignore-Ctrl+C attribute.
+    #[cfg(windows)]
+    signals::enable_child_ctrl_c()?;
     // Before bind, so a failure here leaves nothing to clean up.
     let wake = Wake::new()?;
     let (runtime, listener) = platform::Runtime::bind(directory)?;
@@ -122,6 +127,43 @@ mod signals {
                 thread::sleep(Duration::from_millis(100));
             }
         }
+    }
+}
+
+/// Clears the inheritable ignore-Ctrl+C attribute that Windows sets on
+/// `CREATE_NEW_PROCESS_GROUP` processes (such as Node/Bun `detached: true`),
+/// so ConPTY children receive `CTRL_C_EVENT`.
+///
+/// Installs a non-inherited handler first so a Ctrl+C on a shared parent
+/// console still cannot terminate the daemon itself; its lifetime stays
+/// governed by its owner connection and `Shutdown`.
+#[cfg(windows)]
+mod signals {
+    use std::io;
+
+    use anyhow::{Context, Result};
+    use windows_sys::Win32::System::Console::{CTRL_C_EVENT, SetConsoleCtrlHandler};
+    use windows_sys::core::BOOL;
+
+    pub(super) fn enable_child_ctrl_c() -> Result<()> {
+        // SAFETY: `ignore_ctrl_c` is a valid handler for the life of the
+        // process. Register it before clearing the inheritable flag so there
+        // is no window where a shared console's Ctrl+C kills the daemon.
+        if unsafe { SetConsoleCtrlHandler(Some(ignore_ctrl_c), 1) } == 0 {
+            return Err(io::Error::last_os_error())
+                .context("failed to install daemon Ctrl+C handler");
+        }
+        // SAFETY: `None` with `add = 0` clears only this process's inheritable
+        // ignore-Ctrl+C attribute and keeps registered handlers.
+        if unsafe { SetConsoleCtrlHandler(None, 0) } == 0 {
+            return Err(io::Error::last_os_error())
+                .context("failed to enable child Ctrl+C handling");
+        }
+        Ok(())
+    }
+
+    unsafe extern "system" fn ignore_ctrl_c(ctrl_type: u32) -> BOOL {
+        BOOL::from(ctrl_type == CTRL_C_EVENT)
     }
 }
 
