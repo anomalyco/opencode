@@ -174,7 +174,7 @@ fn view(app: &App, p: &Pal) -> El {
         // `ui.button`'s `loading`: the 14 pt loader before the words, in their colour.
         let k_spin = kit.clone();
         btn = btn.label_with(move |style, ink| {
-            let spinner = rune_kit::Loader::new().size(14.0).color(ink).build(&k_spin);
+            let spinner = opencode_ui::widgets::loader().size(14.0).color(ink).build(&k_spin);
             rune::row().gap(6.0).center_y().child(spinner).child(rune::text(btn_label).font(style).color(ink))
         });
     }

@@ -25,7 +25,7 @@ use crate::media::protocol::{
 use crate::protocols::image_sizing::{self, Limits, Shape, Size};
 use crate::schema::events::Usage;
 use crate::schema::media::{MediaAsset, MediaInfo, MediaSource};
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, NativeMetadata, deep_merge_json};
 use crate::transport::sse::{SseOptions, SseStream};
 use crate::transport::{BoxFuture, ExecutedResponse, TimedBodyStream};
 
@@ -148,7 +148,7 @@ impl OpenAiImageOptions {
     }
 }
 
-impl From<OpenAiImageOptions> for NativeOptions {
+impl From<OpenAiImageOptions> for NativeMap {
     fn from(options: OpenAiImageOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -339,7 +339,7 @@ fn is_edit(request: &ImageRequest) -> bool {
     !request.images.is_empty()
 }
 
-fn extract_mask(native: &NativeOptions) -> Result<Option<MediaAsset>> {
+fn extract_mask(native: &NativeMap) -> Result<Option<MediaAsset>> {
     let Some(val) = native.get("mask") else {
         return Ok(None);
     };
@@ -352,7 +352,7 @@ fn extract_mask(native: &NativeOptions) -> Result<Option<MediaAsset>> {
     Ok(Some(asset))
 }
 
-fn normalize_native(native: &NativeOptions) -> Map<String, Value> {
+fn normalize_native(native: &NativeMap) -> Map<String, Value> {
     let mut out = Map::new();
     // Apply camelCase aliases first so explicit snake_case keys in `native` win over aliases.
     if let Some(v) = native.get("outputCompression")
@@ -409,7 +409,7 @@ impl ImageRouteProtocol for OpenAiImagesProtocol {
     }
 
     fn encode_request(&self, request: &ImageRequest, mode: MediaMode) -> Result<MediaBody> {
-        let mask = extract_mask(&request.native)?;
+        let mask = extract_mask(&request.native_raw)?;
         if self.image_input == OpenAiImageInput::References && mask.is_some() {
             return Err(AiError::new(
                 crate::error::AiErrorReason::Unsupported {
@@ -442,7 +442,7 @@ impl ImageRouteProtocol for OpenAiImagesProtocol {
             aspect: request.aspect.as_ref().map(|a| a.as_str()),
             resolution: request.resolution.as_ref().map(|r| r.as_str()),
         };
-        if request.native.get("size").is_some_and(|v| !v.is_null())
+        if request.native_raw.get("size").is_some_and(|v| !v.is_null())
             && image_sizing::is_requested(shape)
         {
             return Err(AiError::invalid_request(
@@ -470,7 +470,7 @@ impl ImageRouteProtocol for OpenAiImagesProtocol {
                 ));
             }
             let partial_images = request
-                .native
+                .native_raw
                 .get("partialImages")
                 .and_then(Value::as_u64)
                 .unwrap_or(2);
@@ -478,7 +478,7 @@ impl ImageRouteProtocol for OpenAiImagesProtocol {
             fields.insert("partial_images".into(), json!(partial_images));
         }
 
-        let native_fields = normalize_native(&request.native);
+        let native_fields = normalize_native(&request.native_raw);
         deep_merge_json(&mut fields, native_fields);
         if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut fields, overlay.clone());

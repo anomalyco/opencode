@@ -27,7 +27,7 @@ use crate::classify::{
 use crate::error::{
     AiError, AiErrorReason, HttpContext, Result, TimeoutScope, TransportOperation, TransportType,
 };
-use crate::schema::options::{RequestEncoding, TimeoutConfig};
+use crate::schema::options::{RequestEncoding, TimeoutOptions};
 
 #[cfg(any(test, proto_anthropic_messages, feature = "openai-responses"))]
 pub(crate) use continuation::ChannelCheckpoint;
@@ -543,7 +543,7 @@ impl RequestExecutor {
     pub async fn execute(
         &self,
         request: HttpRequest,
-        timeouts: TimeoutConfig,
+        timeouts: TimeoutOptions,
         call_middlewares: &[Arc<dyn HttpMiddleware>],
     ) -> Result<ExecutedResponse> {
         timeouts.validate()?;
@@ -916,11 +916,11 @@ mod tests {
             }),
             vec![mw],
         );
-        let timeouts = TimeoutConfig {
+        let timeouts = TimeoutOptions {
             headers: Some(crate::schema::options::Timeout::Duration(
                 Duration::from_millis(20),
             )),
-            ..TimeoutConfig::default()
+            ..TimeoutOptions::default()
         };
         let err = exec
             .execute(
@@ -949,9 +949,9 @@ mod tests {
             }),
             vec![],
         );
-        let timeouts = TimeoutConfig {
+        let timeouts = TimeoutOptions {
             total: Some(crate::schema::options::Timeout::Duration(Duration::MAX)),
-            ..TimeoutConfig::default()
+            ..TimeoutOptions::default()
         };
         let resp = exec
             .execute(
@@ -991,7 +991,7 @@ mod tests {
         }
 
         let exec = RequestExecutor::new(Arc::new(PendingOnceTransport), vec![]);
-        let timeouts = TimeoutConfig {
+        let timeouts = TimeoutOptions {
             headers: Some(crate::schema::options::Timeout::Duration(Duration::MAX)),
             chunk: Some(crate::schema::options::Timeout::Duration(Duration::MAX)),
             total: Some(crate::schema::options::Timeout::Duration(Duration::MAX)),
@@ -1019,14 +1019,14 @@ mod tests {
             vec![],
         );
         let cases = [
-            TimeoutConfig::total(Duration::ZERO),
-            TimeoutConfig {
+            TimeoutOptions::total(Duration::ZERO),
+            TimeoutOptions {
                 headers: Some(Timeout::Duration(Duration::ZERO)),
-                ..TimeoutConfig::default()
+                ..TimeoutOptions::default()
             },
-            TimeoutConfig {
+            TimeoutOptions {
                 chunk: Some(Timeout::Duration(Duration::ZERO)),
-                ..TimeoutConfig::default()
+                ..TimeoutOptions::default()
             },
         ];
         for timeouts in cases {
@@ -1040,7 +1040,7 @@ mod tests {
                 .unwrap_err();
             assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
         }
-        assert!(TimeoutConfig::disabled().validate().is_ok());
+        assert!(TimeoutOptions::disabled().validate().is_ok());
     }
 
     fn json_post(body: &[u8]) -> HttpRequest {
@@ -1200,7 +1200,7 @@ mod tests {
                 Ok(())
             }),
         );
-        let mut req = crate::Request::prompt(provider.model("gpt-4.1-mini"), "hello");
+        let mut req = crate::TextRequest::prompt(provider.model("gpt-4.1-mini"), "hello");
         req.http = crate::HttpOptions::default().encoding(RequestEncoding::Gzip);
 
         let compiled = crate::client::compile_request_standalone(&req).unwrap();

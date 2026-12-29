@@ -21,7 +21,7 @@ use crate::protocols::shared::{
 };
 use crate::schema::events::Usage;
 use crate::schema::media::MediaKind;
-use crate::schema::options::NativeOptions;
+use crate::schema::options::NativeMap;
 
 const ID: &str = "openai-decisions";
 const NAME: &str = "OpenAI Decisions";
@@ -52,7 +52,7 @@ pub struct OpenAiDecisionOptions {
     pub safety_identifier: Option<String>,
 }
 
-impl From<OpenAiDecisionOptions> for NativeOptions {
+impl From<OpenAiDecisionOptions> for NativeMap {
     fn from(opts: OpenAiDecisionOptions) -> Self {
         match serde_json::to_value(opts) {
             Ok(Value::Object(map)) => map,
@@ -112,7 +112,7 @@ impl DecisionProtocol for OpenAiDecisionsProtocol {
 
     fn encode_request(&self, request: &DecisionRequest) -> Result<Map<String, Value>> {
         let mut native_base = Map::new();
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             match k.as_str() {
                 "promptCacheKey" => {
                     let s = v.as_str().ok_or_else(|| {

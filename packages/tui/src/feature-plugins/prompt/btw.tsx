@@ -291,7 +291,7 @@ export default Plugin.define({
               description: "Ask about the session in a side thread, without adding to the conversation",
               group: "Session",
               palette: true,
-              slash: { name: "btw", arguments: true },
+              slash: { name: "btw", aliases: ["side"], arguments: true },
               async run(input) {
                 const route = context.ui.router.current()
                 if (route.type !== "session") {

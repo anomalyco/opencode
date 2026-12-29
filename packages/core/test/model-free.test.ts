@@ -23,8 +23,10 @@ const layer = AppNodeBuilder.build(
 )
 const free = Model.ID.make("big-pickle")
 const paid = Model.ID.make("paid")
+const unpriced = Model.ID.make("unpriced")
 const local = Model.ID.make("local")
 const other = Provider.ID.make("other")
+const zero = Money.USDPerMillionTokens.zero
 
 for (const flag of [undefined, "1"]) {
   for (const providerID of [Provider.ID.opencode, Provider.ID.make("opencode-go")])
@@ -41,23 +43,29 @@ for (const flag of [undefined, "1"]) {
               model.time.released = 3000
               model.family = Model.Family.make("gpt-luna")
               model.capabilities = { ...model.capabilities, input: ["text"], output: ["text"] }
+              model.cost = [{ input: zero, output: zero, cache: { read: zero, write: zero } }]
             })
             editor.models.update(providerID, paid, (model) => {
               model.time.released = 2000
               model.cost = [
                 {
                   input: Money.USDPerMillionTokens.make(1),
-                  output: Money.USDPerMillionTokens.zero,
-                  cache: { read: Money.USDPerMillionTokens.zero, write: Money.USDPerMillionTokens.zero },
+                  output: zero,
+                  cache: { read: zero, write: zero },
                 },
               ]
+            })
+            editor.models.update(providerID, unpriced, (model) => {
+              model.time.released = 1500
             })
             editor.update(other, () => {})
             editor.models.update(other, local, () => {})
           })
           yield* models.transform((editor) => editor.default.set(providerID, free))
           const disabled = flag === "1" || flag === "true"
-          expect((yield* models.all()).map((model) => model.id)).toEqual(disabled ? [paid, local] : [free, paid, local])
+          expect((yield* models.all()).map((model) => model.id)).toEqual(
+            disabled ? [paid, unpriced, local] : [free, paid, unpriced, local],
+          )
           expect(yield* models.available()).toEqual(yield* models.all())
           expect((yield* models.default())?.id).toBe(disabled ? paid : free)
           expect((yield* models.get(providerID, free))?.id).toBe(disabled ? undefined : free)
@@ -84,6 +92,7 @@ for (const flag of [undefined, "1"]) {
               model.enabled = true
             })
             editor.remove(providerID, paid)
+            editor.remove(providerID, unpriced)
           })
           expect((yield* models.default())?.providerID).toBe(other)
           expect(yield* models.get(providerID, free)).toBeUndefined()

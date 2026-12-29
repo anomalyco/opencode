@@ -21,7 +21,7 @@ use crate::media::{MediaBody, MediaMode, MediaSender};
 use crate::protocols::shared::encode_uri_component;
 use crate::schema::events::{AudioMeter, Usage, UsageFlow};
 use crate::schema::media::{MediaAsset, MediaSource};
-use crate::schema::options::{NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub const DEFAULT_BASE_URL: &str = "https://api.assemblyai.com";
@@ -62,7 +62,7 @@ pub struct AssemblyAiTranscriptionOptions {
 
 impl AssemblyAiTranscriptionOptions {}
 
-impl From<AssemblyAiTranscriptionOptions> for NativeOptions {
+impl From<AssemblyAiTranscriptionOptions> for NativeMap {
     fn from(options: AssemblyAiTranscriptionOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -245,8 +245,8 @@ impl TranscriptionProtocol for AssemblyAiTranscriptionProtocol {
             body.insert("speakers_expected".into(), Value::from(speakers.get()));
         }
 
-        if !request.native.is_empty() {
-            deep_merge_json(&mut body, request.native.clone());
+        if !request.native_raw.is_empty() {
+            deep_merge_json(&mut body, request.native_raw.clone());
         }
         request.http.merge_body_into(&mut body)?;
 

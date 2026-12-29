@@ -24,7 +24,7 @@ use opencode_ui::palette::{Pal, kit};
 use opencode_ui::popup::{Menu, PopupHost};
 use opencode_ui::widgets::{BODY, button};
 use rune::{El, FileHandle, Icon, Shadow, TextEdit, Tracked, Tx, col, el, row, text};
-use rune_kit::{ButtonVariant, Loader};
+use rune_kit::ButtonVariant;
 use serde_json::Value;
 
 use crate::host::SettingsHost;
@@ -638,7 +638,7 @@ fn fallback_card<H: SettingsHost + 'static>(p: &Pal, keys: FallbackKeys, state: 
         }
         LoadState::Idle | LoadState::Loading | LoadState::Ready => row()
             .key(keys.loading).role("status").w_full().gap(8.0).center_y()
-            .child(Loader::new().size(14.0).build(k))
+            .child(opencode_ui::widgets::loader().size(14.0).build(k))
             .child(text(t!("common.loading")).font(BODY).color(p.muted)),
     };
     let pad = if crate::rows_wrap() { 14.0 } else { 16.0 };

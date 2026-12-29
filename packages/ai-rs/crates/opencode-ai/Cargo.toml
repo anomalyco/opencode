@@ -86,7 +86,6 @@ full = [
 ]
 
 # Opt-in capabilities
-testing = []
 zstd = ["dep:zstd"]
 
 # Transport & TLS

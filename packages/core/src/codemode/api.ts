@@ -96,23 +96,30 @@ const parsedAllowed = allowed.map((pattern) => {
   const childOnly = raw.endsWith("/*")
   const prefix = childOnly || raw.endsWith("*")
   const base = childOnly ? raw.slice(0, -2) : prefix ? raw.slice(0, -1) : raw
-  return { method, segments: base.split("/"), prefix, childOnly }
+  return { method, raw, segments: base.split("/"), prefix, childOnly }
 })
+
+/** The `opencode_api` wildcard pattern for the {@link allowed} entry matching a concrete request, if any. */
+export function matchedPattern(method: string, pathname: string): string | undefined {
+  const entry = findMatch(method, pathname, false)
+  if (!entry) return undefined
+  return `${method} ${entry.raw.replace(/\{[^/}]+\}/g, "*")}`
+}
 
 /** Whether a concrete request pathname (without query string) matches {@link allowed}. */
 export function allows(method: string, pathname: string) {
-  return matches(method, pathname, false)
+  return matchedPattern(method, pathname) !== undefined
 }
 
 /** Whether an OpenAPI (`{param}`) or HttpRouter (`:param`) route template matches {@link allowed}. */
 export function allowsRoute(method: string, route: string) {
-  return matches(method, route, true)
+  return findMatch(method, route, true) !== undefined
 }
 
-function matches(method: string, target: string, template: boolean) {
-  if (!allowedMethods.has(method)) return false
+function findMatch(method: string, target: string, template: boolean) {
+  if (!allowedMethods.has(method)) return undefined
   const actual = target.split("/")
-  return parsedAllowed.some((entry) => {
+  return parsedAllowed.find((entry) => {
     if (entry.method !== "*" && entry.method !== method) return false
     const min = entry.segments.length + (entry.childOnly ? 1 : 0)
     if (entry.prefix ? actual.length < min : actual.length !== entry.segments.length) return false

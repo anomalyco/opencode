@@ -25,7 +25,7 @@ use crate::schema::events::{
 use crate::schema::finish::{FinishDetails, FinishReason};
 use crate::schema::messages::{AssistantContentPart, AssistantMessage, Message, ToolCallPart};
 use crate::schema::options::NativeMetadata;
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::ToolChoice;
 use crate::transport::ExecutedResponse;
 use crate::transport::sse::{SseOptions, SseStream};
@@ -51,8 +51,8 @@ impl LanguageProtocol for MistralChatProtocol {
         PATH
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
-        let options = parse_options(&request.native)?;
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
+        let options = parse_options(&request.native_raw)?;
         if options.reasoning_effort.is_some() && options.prompt_mode.is_some() {
             return Err(AiError::invalid_request(
                 "Mistral Chat reasoningEffort and promptMode provider options are mutually exclusive",
@@ -159,7 +159,7 @@ impl LanguageProtocol for MistralChatProtocol {
         Ok(body)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         let include_raw = request.include_raw;
         let state = MistralParserState::default();
         let sse = SseStream::new(
@@ -189,6 +189,7 @@ impl LanguageProtocol for MistralChatProtocol {
                     match sse.next().await {
                         Some(Ok(frame)) => {
                             if frame.data == "[DONE]" {
+                                sse.drain_in_background();
                                 finished = true;
                                 match state.finalize() {
                                     Ok(events) => pending.extend(events),
@@ -435,7 +436,7 @@ fn lower_tool_call(call: &ToolCallPart, norm: &mut MistralIdNormalizer) -> Value
     })
 }
 
-fn lower_messages(request: &Request) -> Result<Vec<Value>> {
+fn lower_messages(request: &TextRequest) -> Result<Vec<Value>> {
     let mut norm = MistralIdNormalizer::from_messages(&request.messages);
     let mut messages = Vec::new();
     if !request.system.is_empty() {

@@ -1,6 +1,6 @@
 export * as Media from "./promise-media.js"
 
-import { type FetchMiddleware, fromFetch } from "./fetch-middleware.js"
+import { type HttpMiddleware, fromFetch } from "./fetch-middleware.js"
 import { Media } from "./media.js"
 
 // `Media` for the Promise API: the Effect constructors with download `middleware` typed like `RunOptions.middleware`,
@@ -21,7 +21,7 @@ export declare namespace Asset {
 
 export type AssetOptions = Omit<Media.AssetOptions, "middleware"> & {
   /** Middleware for downloading a `url` source, with fetch types. */
-  readonly middleware?: FetchMiddleware
+  readonly middleware?: HttpMiddleware
 }
 
 export const from = (source: Media.Source, options?: AssetOptions) => Media.from(source, effectOptions(options))

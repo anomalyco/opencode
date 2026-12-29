@@ -12,7 +12,7 @@ import {
   type FinishDetails,
   type AssistantMessage,
   type CacheHint,
-  type LLMRequest,
+  type TextRequest,
   type MediaPart,
   type ReasoningPart,
   type ToolCallPart,
@@ -40,7 +40,7 @@ export const PATH = "/chat/completions"
 // Request Body
 // =============================================================================
 // The provider-native JSON body. `fromRequest` below builds this shape from the
-// common `LLMRequest`, then the text runtime JSON-encodes it before transport.
+// common `TextRequest`, then the text runtime JSON-encodes it before transport.
 type OpenAIChatCacheControl = { readonly type: "ephemeral"; readonly ttl?: string }
 
 type OpenAIChatTool =
@@ -391,7 +391,7 @@ export interface ParserState {
 // =============================================================================
 // Lowering is the only place that knows how common LLM messages map onto the
 // OpenAI Chat wire format. Keep provider quirks here instead of leaking native
-// fields into `LLMRequest`.
+// fields into `TextRequest`.
 interface LoweringOptions {
   readonly audioData?: "base64" | "data-url"
   readonly replayReasoningDetails?: boolean
@@ -438,7 +438,7 @@ const lowerTool = (
 }
 
 const lowerToolChoice = (
-  toolChoice: NonNullable<LLMRequest["toolChoice"]>,
+  toolChoice: NonNullable<TextRequest["toolChoice"]>,
   custom: ReadonlyMap<string, OpenAIFreeform.Custom>,
 ) =>
   ProviderShared.matchToolChoice(toolChoice, {
@@ -672,7 +672,7 @@ const lowerMessage = Effect.fnUntraced(function* (
 })
 
 const lowerMessages = Effect.fnUntraced(function* (
-  request: LLMRequest,
+  request: TextRequest,
   options: Omit<MessageLoweringOptions, "metadataKey">,
 ) {
   const system: OpenAIChatMessage[] =
@@ -847,7 +847,7 @@ const lowerMessages = Effect.fnUntraced(function* (
 // Anthropic via LiteLLM and Amazon Bedrock require `tools` to be present
 // whenever the conversation history contains tool calls/results. Send an
 // explicit empty array when we have history but no active tools.
-const hasToolHistory = (messages: ReadonlyArray<LLMRequest["messages"][number]>) => {
+const hasToolHistory = (messages: ReadonlyArray<TextRequest["messages"][number]>) => {
   for (const message of messages) {
     if (message.role === "tool") return true
     if (message.role === "assistant" && message.content.some((part) => part.type === "tool-call")) return true
@@ -942,7 +942,7 @@ export const nativeKeys = [
   "reasoningContext",
 ]
 
-const lowerOptions = (request: LLMRequest, supportsStore: boolean, hasActiveTools: boolean) => {
+const lowerOptions = (request: TextRequest, supportsStore: boolean, hasActiveTools: boolean) => {
   const options = OpenResponsesOptions.resolve(request)
   // OpenAI rejects `parallel_tool_calls` unless tools are present.
   const parallelToolCalls = hasActiveTools ? resolveParallelToolCalls(request, options) : undefined
@@ -967,7 +967,7 @@ const lowerOptions = (request: LLMRequest, supportsStore: boolean, hasActiveTool
 
 /** Expects tool namespaces already flattened, as `protocol.body.from` passes it; otherwise run `ProviderShared.flattenRequest` first. */
 export const fromRequest = Effect.fn("OpenAIChat.fromRequest")(function* (
-  request: LLMRequest,
+  request: TextRequest,
   options: LoweringOptions = {},
 ): Effect.fn.Return<OpenAIChatBody, AIError> {
   // `fromRequest` returns the provider body only. Endpoint, auth, framing,
@@ -1017,7 +1017,7 @@ export const fromRequest = Effect.fn("OpenAIChat.fromRequest")(function* (
 })
 
 // Provider wrappers that pass their own marker writer keep it; otherwise a model that takes markers adds one.
-const declaredCacheControl = (request: LLMRequest) =>
+const declaredCacheControl = (request: TextRequest) =>
   explicitCache(request) === undefined ? undefined : Cache.cacheControl()
 
 // =============================================================================

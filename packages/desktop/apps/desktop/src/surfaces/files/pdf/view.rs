@@ -12,8 +12,6 @@ use rune_theme_opencode::icons as ic;
 
 #[cfg(not(target_arch = "wasm32"))]
 use browser_pane::{ENGINE_DOWNLOAD_MB, EngineStatus};
-#[cfg(not(target_arch = "wasm32"))]
-use rune_kit::Loader;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::{PDF_PREVIEWS, PdfPreviewEntry};
@@ -171,7 +169,7 @@ fn view_inner(
                 .min_h(0.0)
                 .w_full()
                 .center()
-                .child(Loader::new().size(18.0).build(&kit(p)))
+                .child(opencode_ui::widgets::loader().size(18.0).build(&kit(p)))
         }
     }
 }

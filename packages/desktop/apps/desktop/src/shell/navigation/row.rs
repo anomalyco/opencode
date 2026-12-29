@@ -45,11 +45,12 @@ pub(super) fn render_row(
     under_project: bool,
     under_server: bool,
     actions: &[RowAction],
+    shortcuts: &[&str],
 ) -> El {
     let el = match r {
-        Row::Draft(d) => render_draft_row(s, p, d, selected, pos, size),
+        Row::Draft(d) => render_draft_row(s, p, d, selected, pos, size, shortcut_in(shortcuts, &d.uid)),
         Row::Session(sr) => {
-            let row_el = render_session_row(s, p, sr, selected, next_depth, pos, size, shown, servers, under_project, under_server, actions);
+            let row_el = render_session_row(s, p, sr, selected, next_depth, pos, size, shown, servers, under_project, under_server, actions, shortcut_in(shortcuts, sr.uid()));
             if sr.more.is_empty() {
                 row_el
             } else {
@@ -79,6 +80,7 @@ pub(super) fn render_section_rows(
     shown: Shown,
     servers: &[NavServer],
     actions: &[RowAction],
+    shortcuts: &[&str],
 ) -> El {
     let under_project = matches!(sec.heading, Some(SectionHeading::Project { .. }));
     let under_server = matches!(sec.heading, Some(SectionHeading::Server { .. }));
@@ -89,7 +91,7 @@ pub(super) fn render_section_rows(
             Row::Session(sr) => Some(sr.depth),
             Row::Draft(_) => None,
         });
-        let row_el = render_row(s, p, r, selected == Some(r.selection_key()), next_depth, idx + 1, size, shown, servers, under_project, under_server, actions);
+        let row_el = render_row(s, p, r, selected == Some(r.selection_key()), next_depth, idx + 1, size, shown, servers, under_project, under_server, actions, shortcuts);
         list = list.child(slot(s, el().key(r.vkey(&sec.id)).w_full().child(row_el)));
     }
     list
@@ -104,7 +106,11 @@ pub(super) fn slot(s: &App, wrap: El) -> El {
     wrap.fold_glide(GLIDE).transition(row_motion::fold(*s.appearance_state.reduced_motion))
 }
 
-fn render_draft_row(s: &App, p: &Pal, d: &DraftRow, selected: bool, pos: usize, size: usize) -> El {
+fn shortcut_in(order: &[&str], uid: &str) -> Option<usize> {
+    order.iter().position(|u| *u == uid).map(|i| i + 1)
+}
+
+fn render_draft_row(s: &App, p: &Pal, d: &DraftRow, selected: bool, pos: usize, size: usize, shortcut: Option<usize>) -> El {
     // Keep the fixed-height wrapper on both selected and inactive rows so `nav-draft-{id}` keeps one path.
     let wrap = col().key(format!("nav-draft-wrap-{}", d.draft.id)).w_full().h(28.0);
     if selected
@@ -117,14 +123,14 @@ fn render_draft_row(s: &App, p: &Pal, d: &DraftRow, selected: bool, pos: usize, 
             let p = &crate::view::WindowPalette::sync_retained(s, cx);
             let title = crate::tabs::draft_title(super::drafts::draft_text_untracked(s, &id));
             crate::view::note_draft_title_rendered(s, &id);
-            render_draft_row_inner(p, &uid, &id, title, true, pos, size)
+            render_draft_row_inner(p, &uid, &id, title, true, pos, size, shortcut)
         });
     }
     let title = crate::tabs::draft_title(Some(&d.draft.preview));
-    wrap.child(render_draft_row_inner(p, d.uid.as_str(), d.draft.id.as_ref(), title, selected, pos, size))
+    wrap.child(render_draft_row_inner(p, d.uid.as_str(), d.draft.id.as_ref(), title, selected, pos, size, shortcut))
 }
 
-fn render_draft_row_inner(p: &Pal, uid: &str, id: &str, title: String, selected: bool, pos: usize, size: usize) -> El {
+fn render_draft_row_inner(p: &Pal, uid: &str, id: &str, title: String, selected: bool, pos: usize, size: usize, shortcut: Option<usize>) -> El {
     let ver = {
         use std::hash::{Hash, Hasher};
         let mut h = std::hash::DefaultHasher::new();
@@ -132,7 +138,7 @@ fn render_draft_row_inner(p: &Pal, uid: &str, id: &str, title: String, selected:
             (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
             opencode_i18n::locale().id(),
             session_view::scroller::device_scale().to_bits(),
-            (uid, id, title.as_str(), selected, pos, size),
+            (uid, id, title.as_str(), selected, pos, size, shortcut),
         )
             .hash(&mut h);
         h.finish()
@@ -168,7 +174,10 @@ fn render_draft_row_inner(p: &Pal, uid: &str, id: &str, title: String, selected:
                         tx.animated();
                     }
                 })
-                .child(icon(&ic::EDIT, 14.0).color(p.icon_muted))
+                .child(match shortcut {
+                    Some(n) => el().size(16.0, 16.0).center().child(crate::icons::shortcut_badge(p, n)),
+                    None => icon(&ic::EDIT, 14.0).color(p.icon_muted),
+                })
                 .child(
                     // Draft rows match session rows: muted idle and text selected.
                     { let font = section_head::row_font(p, selected); let t = text(title).font(font).color(section_head::row_ink(p, selected)); let t = if !selected { t.group_color(p.text) } else { t }; fade(t.grow(1.0).shrink().min_w(0.0), font) }
@@ -256,6 +265,7 @@ fn render_session_row(
     under_project: bool,
     under_server: bool,
     actions: &[RowAction],
+    shortcut: Option<usize>,
 ) -> El {
     let info = &sr.session;
     let design = Design::of(shown, under_project, under_server);
@@ -301,7 +311,7 @@ fn render_session_row(
             (info.running_children, info.status, info.activity, info.archived, info.hidden),
             (sr.status, sr.depth, sr.subagents, sr.pinned, selected, sr.archived, sr.hidden_until_reply, ArchiveAction::for_row(sr)),
             (drag_offset.to_bits(), drag_lifted),
-            (pos, size, under_project, under_server, marked, muted, has_draft, multi_selected, heard),
+            (pos, size, under_project, under_server, marked, muted, has_draft, multi_selected, heard, shortcut),
             (design, actions, server_label.as_deref(), age),
         )
             .hash(&mut h);
@@ -426,8 +436,12 @@ fn render_session_row(
             let line2 = design.second_line(p, &info.project_name, server_label.as_deref(), age_label.as_deref(), meta);
             let hidden = sr.hidden_until_reply.then(|| fade(text(t!("navigation.archived.hidden")).font(SUB_META).color(p.faint), SUB_META));
             let stack = col().grow(1.0).shrink().min_w(0.0).gap(design.line_gap()).child(line1).children(line2).children(hidden);
-            let leading = tile.then(|| {
-                el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project_ref.as_deref(), &info.project_name))
+            let leading = (tile || shortcut.is_some()).then(|| {
+                let face = match shortcut {
+                    Some(n) => crate::icons::shortcut_badge(p, n),
+                    None => crate::icons::badge(s, p, project_ref.as_deref(), &info.project_name),
+                };
+                el().key("avatar").size(16.0, 16.0).center().child(face)
             });
 
             let sel_press = format!("nav:{}", sr.session.key);

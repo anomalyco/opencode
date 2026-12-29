@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use opencode_ui::palette::Pal;
 use opencode_ui::virtual_key::{with_prefixed_key, with_u64_key};
-use rune::{Cursor, Cx, El, PointerButton, RetainedRegion, el, row};
+use rune::{Cursor, Cx, Direction, El, PointerButton, RetainedRegion, el, row};
 use terminal::{ScrollbarSnapshot, TerminalSnapshot};
 
 pub use self::metrics::{
@@ -382,6 +382,7 @@ fn prepare_viewport(
         .clip_soft(0.0);
     let outer_base = row()
         .key(VIEWPORT_KEY)
+        .dir(Direction::Ltr)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
