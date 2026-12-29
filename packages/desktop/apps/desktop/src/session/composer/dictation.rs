@@ -60,7 +60,15 @@ pub(crate) fn needs_poll(s: &App) -> bool {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn toolbar(_: &App, _: &crate::palette::Pal) -> Option<rune::El> {
+pub const EXPANDED_W: f32 = 28.0;
+
+#[cfg(target_arch = "wasm32")]
+pub fn has_mic(_: &App) -> bool {
+    false
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn toolbar(_: &App, _: &crate::palette::Pal, _: bool) -> Option<rune::El> {
     None
 }
 
@@ -269,6 +277,15 @@ impl DictationHost for App {
 
     fn dictation_waker(&self) -> Option<Waker> {
         self.launch.inbox_wake.clone()
+    }
+
+    fn dictation_feedback(&self) -> FeedbackStyle {
+        match self.settings.dictation_feedback() {
+            crate::settings::DictationFeedback::Off => FeedbackStyle::Off,
+            crate::settings::DictationFeedback::Wave => FeedbackStyle::Wave,
+            crate::settings::DictationFeedback::DotScope => FeedbackStyle::DotScope,
+            crate::settings::DictationFeedback::Compact => FeedbackStyle::Compact,
+        }
     }
 
     fn submit_prompt(&mut self, kind: SubmitKind, launch_from: Option<&str>, tx: &mut Tx) {

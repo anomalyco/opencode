@@ -169,6 +169,17 @@ choice! {
     BackgroundActivity { Off => "off", "settings.timeline.row.backgroundActivity.off", Left => "left", "settings.timeline.row.backgroundActivity.left", Center => "center", "settings.timeline.row.backgroundActivity.center", Right => "right", "settings.timeline.row.backgroundActivity.right" } default Left
 }
 
+choice! {
+    /// Experimental › Dictation feedback (`dictationFeedback`): live voice-level feedback on the
+    /// composer microphone button while dictating with Hex.
+    DictationFeedback {
+        Off => "off", "rune.settings.experimental.row.dictationFeedback.off",
+        Wave => "wave", "rune.settings.experimental.row.dictationFeedback.wave",
+        DotScope => "dot-scope", "rune.settings.experimental.row.dictationFeedback.dotScope",
+        Compact => "compact", "rune.settings.experimental.row.dictationFeedback.compact",
+    } default Off
+}
+
 impl crate::Settings {
     /// Appearance › Smooth timeline (`smoothTimelineV2`): on by default unless turned off.
     pub fn smooth_timeline(&self) -> bool {
@@ -256,6 +267,18 @@ impl crate::Settings {
     /// floating composer. On by default in dev builds, off in stable and beta until it graduates.
     pub fn full_panel(&self) -> bool {
         self.full_panel.unwrap_or(!matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable" | "beta")))
+    }
+
+    /// Experimental › Dictation feedback (`dictationFeedback`): defaults to `Wave` in dev/local
+    /// builds and `Off` in stable and beta until it graduates.
+    pub fn dictation_feedback(&self) -> DictationFeedback {
+        self.dictation_feedback.unwrap_or(
+            if matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable" | "beta")) {
+                DictationFeedback::Off
+            } else {
+                DictationFeedback::Wave
+            },
+        )
     }
 }
 

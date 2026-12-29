@@ -287,7 +287,7 @@ fn composer_attachments_stamp(s: &App) -> u64 {
 pub(super) fn dictation_stamp(s: &App) -> u64 {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        s.kernel.slots.version(&crate::dictation::DICTATION)
+        (s.kernel.slots.version(&crate::dictation::DICTATION) << 2) | (s.settings.dictation_feedback() as u64 & 3)
     }
     #[cfg(target_arch = "wasm32")]
     {

@@ -3,6 +3,8 @@
 //! Hex also sends the words so far while its model streams. A pause never ends it, and Hex
 //! pastes nothing.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::time::Duration;
 
@@ -10,7 +12,7 @@ use std::time::Duration;
 use web_time::Instant;
 
 use super::{Cmd, Heard, Problem, TAIL};
-use crate::{Capture, Hex, NO_ENGINE};
+use crate::{Capture, Hex, LevelSlot, NO_ENGINE};
 
 /// How long a Hex that's just started has to load its model before its listener records.
 const WARM_UP: Duration = Duration::from_secs(30);
@@ -24,13 +26,21 @@ const PARTIAL_POLL: Duration = Duration::from_millis(250);
 /// `records`: this Hex said it records captures (`Hex::start`). `warming`: this dictation
 /// started that Hex, whose listener records only once its model has loaded, so the start is
 /// asked again until then.
-pub(super) fn run(hex: &Hex, cmds: &Receiver<Cmd>, warming: bool, records: bool, heard: &mut dyn FnMut(Heard)) {
+pub(super) fn run(
+    hex: &Hex,
+    cmds: &Receiver<Cmd>,
+    warming: bool,
+    records: bool,
+    levels: Option<&Arc<LevelSlot>>,
+    heard: &mut dyn FnMut(Heard),
+) {
     let cap = match start(hex, cmds, warming, records) {
         Some(Ok(c)) => c,
         Some(Err(why)) => return heard(Heard::Failed(Problem::of(why))),
         None => return,
     };
     let mut words = follow(hex, &cap);
+    let _levels_guard = levels.and_then(|slot| follow_levels(hex, &cap, Arc::clone(slot)));
     heard(Heard::Ready);
     let mut beat = Instant::now();
     let mut missed = 0;
@@ -121,4 +131,35 @@ fn follow(hex: &Hex, cap: &Capture) -> Option<Receiver<(String, String)>> {
         }
     });
     Some(rx)
+}
+
+struct StopGuard(Arc<AtomicBool>);
+
+impl Drop for StopGuard {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+/// Streams microphone levels into `slot` on a dedicated thread, ignoring older Hex builds that
+/// refuse `/levels`. Dropping the returned guard stops storing samples once the capture ends.
+fn follow_levels(hex: &Hex, cap: &Capture, slot: Arc<LevelSlot>) -> Option<StopGuard> {
+    let hex = hex.clone();
+    let cap = cap.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let done = Arc::clone(&stop);
+    // Open the SSE socket on the reader thread so a delayed header flush never stalls `Heard::Ready`.
+    std::thread::Builder::new()
+        .name("hex-levels".to_owned())
+        .spawn(move || {
+            let Ok(stream) = hex.levels(&cap) else { return };
+            for level in stream {
+                if done.load(Ordering::Acquire) {
+                    break;
+                }
+                slot.store(level);
+            }
+        })
+        .ok()?;
+    Some(StopGuard(stop))
 }

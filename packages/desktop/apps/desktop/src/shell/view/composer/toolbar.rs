@@ -230,6 +230,7 @@ pub(super) fn trailing(s: &App, p: &Pal, scope: &str) -> Vec<El> {
         (s.narrow(), s.layout.narrow.sm()),
         crate::keymap::overrides::version(),
         crate::speech::listening(s),
+        s.settings.dictation_feedback(),
         (
             &meta.selected.model,
             &meta.selected.agent,
@@ -276,7 +277,7 @@ fn items_inner(
 ) -> Vec<El> {
     let m = meta.measured(s);
     let model = &meta.selected.model;
-    let has_mic = crate::dictation::toolbar(s, p).is_some();
+    let has_mic = crate::dictation::has_mic(s);
     let dictating = crate::dictation::is_active(s) || crate::dictation::has_error(s);
     let shell_w = shell_exit_w(s);
     let fold_with = |effort_w: Option<f32>| {
@@ -337,10 +338,19 @@ fn items_inner(
 // The mic and Submit share one trailing cluster, outside the toolbar's 2 pt gaps.
 const MIC_GAP: f32 = 6.0;
 
+/// Minimum breathing room kept between the unfolded pickers and an expanded dictation meter.
+const EXPANDED_MIC_ROOM: f32 = 12.0;
+
 fn trailing_inner(s: &App, p: &Pal, scope: &str, meta: &ToolbarModelMeta) -> Vec<El> {
     let shell = s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell();
-    let mic = crate::dictation::toolbar(s, p);
     let dictating = crate::dictation::is_active(s) || crate::dictation::has_error(s);
+    let wants_expand = dictating
+        && matches!(
+            s.settings.dictation_feedback(),
+            crate::settings::DictationFeedback::Wave | crate::settings::DictationFeedback::DotScope
+        );
+    let compact = wants_expand && (shell || !can_expand_mic(s, scope, meta));
+    let mic = crate::dictation::toolbar(s, p, compact);
     let mut out = Vec::new();
     // Shell mode keeps Exit 12 pt before Send (`me-3`: 10 pt + 2 pt toolbar gap), unless a
     // dictation also runs beside it (`editor.tsx:491-528`).
@@ -354,6 +364,29 @@ fn trailing_inner(s: &App, p: &Pal, scope: &str, meta: &ToolbarModelMeta) -> Vec
         }
     }
     out
+}
+
+/// Whether the expanded `Wave` / `Dot scope` control fits without crowding or folding the pickers.
+fn can_expand_mic(s: &App, scope: &str, meta: &ToolbarModelMeta) -> bool {
+    let m = meta.measured(s);
+    let chip = |text_w: f32| 11.0 + text_w + 27.0;
+    let mut need = 30.0 + 28.0 + crate::dictation::EXPANDED_W + MIC_GAP + EXPANDED_MIC_ROOM;
+    let mut count = 3usize;
+    if let Some(w) = m.agent_w {
+        need += chip(w);
+        count += 1;
+    }
+    need += chip(m.model_w[1] + m.badge_w);
+    count += 1;
+    if let Some(w) = m.effort_w {
+        need += chip(w);
+        count += 1;
+    }
+    need += 2.0 * (count - 1) as f32;
+    rune::memo::layout_with(&super::super::header::scoped(scope, "composer"), move |r| {
+        r[2] - 16.0 >= need
+    })
+    .unwrap_or(true)
 }
 
 fn fold_for_mic(s: &App, scope: &str, dictating: bool, meta: &ToolbarModelMeta) -> narrow::Toolbar {

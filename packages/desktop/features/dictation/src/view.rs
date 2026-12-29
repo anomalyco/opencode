@@ -7,9 +7,10 @@ use hex_client::Fix;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::style::{UI_SMALL, activity_ring_sized, bubble_font};
-use rune::{Align, El, Icon, MotionIntent, Side, Spring, Transition, Tx, col, el, icon, row, text};
+use rune::{Align, Cx, El, Icon, MotionIntent, Side, Spring, Transition, Tx, col, el, icon, row, text};
 
 use crate::machine::{Notice, Phase, Words};
+use crate::meter::{COMPACT_SIZE, EXPANDED_W, FeedbackStyle, METER_H, METER_W, MeterColors};
 use crate::{DictationHost, resolve_backend, toggle};
 
 pub(crate) use opencode_ui::style::DICTATION_HEARD as HEARD_KEY;
@@ -25,7 +26,17 @@ const NOTICE_MAX_W: f32 = 360.0;
 const NOTICE_GAP: f32 = 8.0;
 const NOTICE_PAD_X: f32 = 10.0;
 
-fn toolbar_button(host: &dyn DictationHost, p: &Pal) -> Option<(El, bool)> {
+/// Critically damped width spring for expanding/collapsing `Wave` and `Dot scope`.
+const EXPAND_SPRING: Spring = Spring::new(0.28, 0.0);
+
+/// Whether the composer toolbar currently shows the mic/stop control, without building its tree
+/// or mounting the meter's `RetainedRegion`.
+pub fn has_mic(host: &dyn DictationHost) -> bool {
+    let d = host.dictation();
+    !matches!(d.phase, Phase::Ready { .. }) && d.shows_mic(resolve_backend(host))
+}
+
+fn ensure_watching(host: &dyn DictationHost) -> bool {
     let d = host.dictation();
     let backend = resolve_backend(host);
     // The first toolbar joins Hex presence tracking, deferring the watcher thread while Hex is
@@ -35,28 +46,37 @@ fn toolbar_button(host: &dyn DictationHost, p: &Pal) -> Option<(El, bool)> {
     {
         drop(d.watching.set(backend.join(&wake)));
     }
-    if !d.shows_mic(backend) {
-        return None;
-    }
-    let finishing = matches!(d.phase, Phase::Finishing { .. });
-    // The mic and the stop swap at once on the press, as iOS's do.
-    let still = Spring::NONE;
-    let mut b = el()
-        .key("mic")
-        // The mic, stop and spinner swap in one frame; only the outer slot rides the toolbar spring.
-        .instant_changes()
+    !matches!(d.phase, Phase::Ready { .. }) && d.shows_mic(backend)
+}
+
+fn mic_base(base: El, p: &Pal, w: f32, motion: Spring) -> El {
+    base.key("mic")
         .role("button")
-        .size(28.0, 28.0)
+        .size(w, 28.0)
         .radius(6.0)
-        .center()
-        .motion(still)
-        .motion_intent(MotionIntent::CUT)
+        .motion(motion)
         .preserve_focus_on_press(true)
         // Desktop's composer has no Tab stop after its variant select: Tab goes on to the
         // titlebar, so the mic keeps out of the Tab order (its shortcut still toggles it).
         .tab_index(-1)
         // Inside the composer's clip its keyboard ring sits 2 in (`editor.css:70-73`).
-        .focus_inset(p);
+        .focus_inset(p)
+}
+
+fn toolbar_button(host: &dyn DictationHost, p: &Pal, style: FeedbackStyle) -> Option<(El, bool, f32)> {
+    if !ensure_watching(host) {
+        return None;
+    }
+    let d = host.dictation();
+    let finishing = matches!(d.phase, Phase::Finishing { .. });
+    // The mic and the stop swap at once on the press, as iOS's do.
+    let still = Spring::NONE;
+    let width_motion = if style != FeedbackStyle::Off && !host.reduced_motion() { EXPAND_SPRING } else { still };
+    let mut b = mic_base(el().center(), p, 28.0, width_motion);
+    if style == FeedbackStyle::Off {
+        // The mic, stop and spinner swap in one frame; only the outer slot rides the toolbar spring.
+        b = b.instant_changes().motion_intent(MotionIntent::CUT);
+    }
     b = match &d.phase {
         // The finished take waits behind a cover, with no spinner to keep the window awake.
         Phase::Ready { .. } => return None,
@@ -74,10 +94,13 @@ fn toolbar_button(host: &dyn DictationHost, p: &Pal) -> Option<(El, bool)> {
                 b
             }
         }
-        Phase::Finishing { .. } => b
-            .label_static(opencode_i18n::t!("rune.dictation.finishing"))
-            .fill(p.layer2)
-            .child(activity_ring_sized(p, 14.0)),
+        Phase::Finishing { .. } => {
+            let b = b
+                .label_static(opencode_i18n::t!("rune.dictation.finishing"))
+                .fill(p.layer2)
+                .child(activity_ring_sized(p, 14.0));
+            if style != FeedbackStyle::Off { b.border(0.5, p.border_muted) } else { b }
+        }
         // iOS's stop.fill in a tertiary fill; the same square as the run's Stop.
         Phase::Starting { .. } | Phase::Listening { .. } => b
             .label_static(opencode_i18n::t!("rune.dictation.stop"))
@@ -86,18 +109,68 @@ fn toolbar_button(host: &dyn DictationHost, p: &Pal) -> Option<(El, bool)> {
             .fill(p.layer2)
             .child(el().key("stop-glyph").size(10.0, 10.0).radius(2.0).fill(p.text).motion(still)),
     };
-    Some((b, !finishing))
+    Some((b, !finishing, 28.0))
 }
 
-/// What sits before Send, as in the iOS app's composer: the mic, a quiet stop while it listens,
-/// and a spinner in the stop while the words come. Nothing while Hex isn't there.
-pub fn toolbar<H: DictationHost + 'static>(host: &H, p: &Pal) -> Option<El> {
-    let (mut b, clickable) = toolbar_button(host, p)?;
+fn meter_button<H: DictationHost + 'static>(host: &H, p: &Pal, style: FeedbackStyle) -> (El, f32) {
+    let still = Spring::NONE;
+    let motion = if host.reduced_motion() { still } else { EXPAND_SPRING };
+    let colors = MeterColors::from_pal(p);
+    let region = &host.dictation().meter.region;
+    let (mw, mh) = if style.is_expanded() { (METER_W, METER_H) } else { (COMPACT_SIZE, COMPACT_SIZE) };
+    let meter_host = el()
+        .key("mic-meter-host")
+        .transition(Transition::none())
+        .motion(still)
+        .size(mw, mh)
+        .retained(region, move |s: &H, _: &mut Cx<H>| s.dictation().meter.render(style, colors));
+    let (w, base) = if style.is_expanded() {
+        // Slightly softened resting ink keeps the stop square balanced against the waveform and
+        // optically distinct from the adjacent full-contrast Send button.
+        let stop = el().key("stop-glyph").size(10.0, 10.0).radius(2.0).fill(p.text.alpha(0.84)).motion(still);
+        let r = row().justify_end().center_y().px(9.0).gap(6.0).child(meter_host).child(stop);
+        (EXPANDED_W, mic_base(r, p, EXPANDED_W, motion).clip_rounded(6.0))
+    } else {
+        let b = mic_base(el().center(), p, 28.0, motion)
+            .on_hover_change(|s: &mut H, inside, tx: &mut Tx| s.dictation().meter.set_hovered(inside, tx))
+            .on_focus_change(|s: &mut H, focused, tx: &mut Tx| s.dictation().meter.set_focused(focused, tx))
+            .child(meter_host);
+        (28.0, b)
+    };
+    let btn = base
+        .label_static(opencode_i18n::t!("rune.dictation.stop"))
+        .help(opencode_i18n::t!("rune.dictation.stop"))
+        .help_keys(host.dictate_keycaps())
+        .fill(p.layer2)
+        .border(0.5, p.border_muted);
+    (btn, w)
+}
+
+/// What sits before Send, as in the iOS app's composer: the mic, a quiet stop (or the experimental
+/// voice-reactive meter) while it listens, and a spinner while the words come. Nothing while Hex
+/// isn't there. When `compact` is true, expanded styles collapse to the `28×28` `Compact` meter.
+pub fn toolbar<H: DictationHost + 'static>(host: &H, p: &Pal, compact: bool) -> Option<El> {
+    let style = host.dictation_feedback().effective(compact);
+    let recording = matches!(host.dictation().phase, Phase::Starting { .. } | Phase::Listening { .. });
+    let (mut b, clickable, w) = if recording && style != FeedbackStyle::Off {
+        if !ensure_watching(host) {
+            return None;
+        }
+        let (b, w) = meter_button(host, p, style);
+        (b, true, w)
+    } else {
+        toolbar_button(host, p, style)?
+    };
     if clickable {
         b = b.hover(p.hover).press(p.pressed).on_press(|s: &mut H, tx: &mut Tx| toggle(s, tx));
     }
-    // Its slot rides the composer's edge on the panel's spring; the button's own swap lands at once.
-    Some(el().key("mic-slot").size(28.0, 28.0).transition(Transition::none()).child(b))
+    let slot = el().key("mic-slot").size(w, 28.0).transition(Transition::none()).child(b);
+    if style != FeedbackStyle::Off && !host.reduced_motion() {
+        Some(slot.motion(EXPAND_SPRING))
+    } else {
+        // Its slot rides the composer's edge on the panel's spring; the button's own swap lands at once.
+        Some(slot)
+    }
 }
 
 mod overlay_ops {
@@ -224,13 +297,14 @@ pub fn preview(host: &dyn DictationHost, p: &Pal) -> Option<El> {
         Phase::Listening { rec, heard: Some(w), .. } | Phase::Finishing { rec, heard: Some(w), .. } => (rec, w),
         _ => return None,
     };
+    let (pt, pb) = if host.dictation_feedback() != FeedbackStyle::Off { (10.0, 0.0) } else { (8.0, 4.0) };
     let line = row()
         .key("dictation-preview")
         .transition(Transition::none())
         .instant_entrances()
         .px(16.0)
-        .pt(8.0)
-        .pb(4.0)
+        .pt(pt)
+        .pb(pb)
         .center_y();
     Some(heard_line(line, p, words, &rec.preview))
 }
