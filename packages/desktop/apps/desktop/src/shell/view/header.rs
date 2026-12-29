@@ -309,7 +309,7 @@ struct HeaderContext {
 fn header_resizing(s: &App) -> bool {
     // Subscribe while idle so the retained header rebuilds when a sidebar drag begins;
     // `sidebar_resizing` alone only subscribes once already dragging.
-    let _ = &*s.gestures.sidebar_drag;
+    rune::Tracked::token(&s.gestures.sidebar_drag).record();
     s.sidebar_resizing() || s.kernel.slots.get(&crate::panels::SIDE).is_resizing()
 }
 
