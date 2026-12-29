@@ -12,6 +12,19 @@ use crate::focus::FocusExt;
 use crate::palette::Pal;
 use crate::style::{TOOL_CODE, UI, UI_MED, arrow};
 
+fn attribution(p: &Pal, prefix: &'static str, description: &str) -> El {
+    row().key("trigger").center_y().gap(6.0).h(28.0).shrink().min_w(0.0)
+        .child(text_static(prefix).key("prefix").font(UI).color(p.muted))
+        .child(text(description).key("description").font(UI).color(p.text)
+            .dir(Direction::Auto).shrink().min_w(0.0).truncate_fade().help(description))
+}
+
+pub(crate) fn pending_wake(p: &Pal, input: &model::ExternalInput) -> El {
+    // Reserve the disclosure slot so the description stays put on delivery.
+    let label = attribution(p, opencode_i18n::t!("ui.message.pending"), &input.description);
+    row().w_full().justify_end().child(label.child(el().w(16.0)))
+}
+
 pub(crate) fn wake<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key: &str, n: &model::Notice) -> El {
     let NoticeKind::External(input) = &n.kind else { return col() };
     let description = &input.description;
@@ -30,12 +43,9 @@ pub(crate) fn wake<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key: &st
     let key = format!("ev-{}", n.id);
     let open = s.expanded().contains(&key);
     let shutting = disclosure::is_shutting(s, &key);
-    let trigger = row().key("trigger").center_y().gap(6.0).h(28.0).shrink().min_w(0.0)
+    let trigger = attribution(p, prefix, description)
         .role("button").focusable(true).focus_default(p).expanded(open)
         .label(format!("{prefix} {description}"))
-        .child(text_static(prefix).key("prefix").font(UI).color(p.muted))
-        .child(text(description.as_str()).key("description").font(UI).color(p.text)
-            .dir(Direction::Auto).shrink().min_w(0.0).truncate_fade().help(description.as_str()))
         .child(arrow(p, open))
         .on_press(disclosure::set_in_row::<S>(key, false, row_key.to_owned(), format!("{row_key}/wake/head/trigger"), 0.0));
     let root = col().key("wake").w_full().min_w(0.0).child(row().key("head").w_full().justify_end().child(trigger));

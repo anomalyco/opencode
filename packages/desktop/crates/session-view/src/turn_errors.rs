@@ -674,7 +674,8 @@ pub(crate) fn notice_in_row_impl<S: TimelineHost>(
                 crate::disclosure::collapse_in_row::<S>(key.clone(), false, row_key.to_owned(), hold, 0.0),
             )
         }
-        NoticeKind::Idle(_) | NoticeKind::External(_) => col(),
+        NoticeKind::Idle(_) => col(),
+        NoticeKind::External(input) => crate::tools::pending_wake(p, input),
         NoticeKind::Instructions { .. } | NoticeKind::Restart | NoticeKind::Job { .. } | NoticeKind::Text(_) => {
             if s.timeline_tiles() {
                 crate::activity::notice_glyph::tile(s, p, session_of(s), n, row_key)

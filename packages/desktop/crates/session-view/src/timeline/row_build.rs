@@ -21,7 +21,7 @@ use rune::{El, col, text};
 use super::group_hash::RowMemoContext;
 use super::stamp_cache::{self, CacheWrite, TimelineRowCtx};
 use super::{
-    EAGER_ROWS, Projection, ROW_BUILDS, RowContent, RowSpec, attachments, parts, tail::sealed_row,
+    EAGER_ROWS, PendingKind, Projection, ROW_BUILDS, RowContent, RowSpec, attachments, parts, tail::sealed_row,
     turn_tail,
 };
 use crate::TimelineHost;
@@ -378,7 +378,7 @@ impl RowSpec {
                 Message::Notice(n) => s.notice_el(self, p, t, n, (*alongside, *from, *run, *pt)),
                 _ => unreachable!(),
             },
-            RowContent::PendingNotice(id, subagent, pt) => s.pending_notice_el(p, &t.session, &self.key, id, (*subagent, *pt)),
+            RowContent::PendingNotice(id, kind, pt) => s.pending_notice_el(p, &t.session, &self.key, id, (*kind == PendingKind::Subagent, *pt)),
             RowContent::Error { message, pt, .. } => match &t.messages[*message] {
                 Message::Assistant(a) => s.turn_error(p, a).pt(*pt),
                 Message::Notice(n) => s.step_error(p, n.idle_error(), "", n.idle_created_ms()).pt(*pt),

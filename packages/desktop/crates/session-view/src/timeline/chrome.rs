@@ -455,7 +455,6 @@ pub(super) fn has_row_fast(
                     && inbox.is_some_and(|i| {
                         i.waiting_notices().any(|n| {
                             n.id == id
-                                && !matches!(n.kind, model::NoticeKind::External(_))
                                 && !echoes_user_shell_in(t, shown, n)
                                 && crate::detail::notice_placement(n, detail)
                                     != crate::detail::Placement::Hidden

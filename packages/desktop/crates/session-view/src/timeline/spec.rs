@@ -56,6 +56,13 @@ pub struct TurnDiffDetail {
     pub files: Box<[String]>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PendingKind {
+    Subagent,
+    Report,
+    External,
+}
+
 #[derive(Clone, PartialEq)]
 pub enum RowContent {
     /// Standalone inter-row vertical gap (`TimelineRow.TurnGap`, `timeline-next/projection.ts`),
@@ -93,9 +100,9 @@ pub enum RowContent {
         run: Run,
         pt: f32,
     },
-    /// A background shell or subagent that came back, its message still waiting in the inbox:
+    /// A background result or external input still waiting in the inbox:
     /// the notice it shows as once delivered, under the same row key, and the room over it.
-    PendingNotice(Box<str>, bool, f32),
+    PendingNotice(Box<str>, PendingKind, f32),
     /// The turn's last step's error. A retry the server waits to try shows in the turn's tail.
     Error {
         message: usize,

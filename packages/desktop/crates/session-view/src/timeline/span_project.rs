@@ -5,7 +5,7 @@ use std::ops::Range;
 use opencode_kit::model::{self, Inbox, Message, Transcript};
 
 use super::super::{
-    RowContent, RowSpec, TurnDiffDetail, TurnTailDetail, delivery, echoes_user_shell_in,
+    PendingKind, RowContent, RowSpec, TurnDiffDetail, TurnTailDetail, delivery, echoes_user_shell_in,
     entries_for, interrupted, prompt_images_in, prompts_join, rhythm, turn_cache,
 };
 use super::{Inputs, MsgIx, Open, SpanBuilder, SpanOut, TurnBuild, run_at, run_key};
@@ -448,19 +448,22 @@ pub(super) fn project_inner(
         turn_diffs,
         !open.reply_emitted,
     );
-    // Background shells and subagents that came back wait, each a notice of its own, in the
+    // Background results and external inputs wait, each a notice of its own, in the
     // order the server admitted them (`visibleTimelineMessages`): above the run's tail, where
     // each lands as it is delivered, under the same key.
     let notices: Vec<RowSpec> = match host.inbox {
         Some(i) if inp.revert.is_none() => i
             .waiting_notices()
-            .filter(|n| !matches!(n.kind, model::NoticeKind::External(_)))
             .filter(|n| !echoes_user_shell_in(t, shown, n) && notice_placement(n, detail) != Placement::Hidden)
             .map(|n| {
-                let subagent = matches!(n.kind, opencode_kit::model::NoticeKind::Finished(ref f) if f.subagent);
+                let kind = match &n.kind {
+                    model::NoticeKind::Finished(f) if f.subagent => PendingKind::Subagent,
+                    model::NoticeKind::External(_) => PendingKind::External,
+                    _ => PendingKind::Report,
+                };
                 RowSpec {
                     key: turns::notice_row_key(n, detail),
-                    content: RowContent::PendingNotice(Box::from(n.id.as_str()), subagent, rhythm::NOTICE_PT),
+                    content: RowContent::PendingNotice(Box::from(n.id.as_str()), kind, rhythm::NOTICE_PT),
                     streaming: false,
                 }
             })
