@@ -37,8 +37,8 @@ pub const KEY_SET_GO_USAGE: Key = Key::new("SetGoUsage");
 pub trait Service: 'static {
     /// How the catalog names a model.
     fn get(&self, ctx: &mut HostCtx<'_>, provider_id: String, model_id: String) -> JsResult<Encoded<spec::ModelInfo>>;
-    /// Every model currently in the host's catalog.
-    fn list(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Vec<spec::ModelEntry>>>;
+    /// Every model currently in the host's catalog. Pass true to list only models enabled in Settings › Models, excluding alternate speeds.
+    fn list(&self, ctx: &mut HostCtx<'_>, visible_only: Option<bool>) -> JsResult<Encoded<Vec<spec::ModelEntry>>>;
 }
 
 /// Registers the contract-bound `Models` methods on `obj` using static keys after checking `half`.
@@ -51,8 +51,9 @@ pub fn register<S: Service>(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, s
         let p1 = arg_str(ctx, args, 1)?;
         Ok(svc_0.get(ctx, p0, p1)?.into_val(ctx))
     });
-    method(ctx, obj, KEY_LIST.as_str(), move |ctx, _args| {
-        Ok(svc.list(ctx)?.into_val(ctx))
+    method(ctx, obj, KEY_LIST.as_str(), move |ctx, args| {
+        let p0 = arg_opt_bool(args, 0)?;
+        Ok(svc.list(ctx, p0)?.into_val(ctx))
     });
     Ok(())
 }

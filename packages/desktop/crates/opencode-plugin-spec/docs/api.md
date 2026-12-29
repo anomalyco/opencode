@@ -162,10 +162,10 @@ The server's model catalog. Halves: window, app.
 | Member | Type | Description |
 |---|---|---|
 | `.Get` | `(providerId: string, modelId: string) => ModelInfo` | How the catalog names a model. |
-| `.List` | `() => ModelEntry[]` | Every model currently in the host's catalog. Since 1.5. |
+| `.List` | `(visibleOnly?: boolean) => ModelEntry[]` | Every model currently in the host's catalog. Pass true to list only models enabled in Settings › Models, excluding alternate speeds. Since 1.5. |
 | `.SetBadges` | `(badges: ModelBadge[]) => void` | Replaces this plugin's inline model-picker badges. Pass an empty list to clear them. Window halves only. Since 1.5. |
 | `.SetGoUsage` | `(go?: GoUsage) => void` | Replaces this plugin's OpenCode Go usage meter in the model picker header. Pass `null \| undefined` to clear it. Window halves only. Since 1.15. |
-| `.Changed` | `Signal<[]>` | Fires when the catalog changes. |
+| `.Changed` | `Signal<[]>` | Fires when the catalog or model visibility changes. |
 
 ### Server
 

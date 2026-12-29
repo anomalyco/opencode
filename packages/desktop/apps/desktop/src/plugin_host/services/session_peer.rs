@@ -585,31 +585,31 @@ pub(super) fn build_theme(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsR
     lazy_signals(ctx, vmx, obj, theme_binding::SERVICE, theme_binding::SIGNALS)
 }
 
-type ModelsVersionCache = (opencode_kit::servers::ServerKey, (u64, u64), (u64, u64), u64);
+type ModelsVersionCache = (ServerKey, (u64, u64), (u64, u64), (u64, u64), u64);
 
 thread_local! {
     static MODELS_VERSION: std::cell::RefCell<Option<ModelsVersionCache>> = const { std::cell::RefCell::new(None) };
 }
 
-/// What the full model and provider catalog reads now, as a number (`Models.Changed`, `Dep::Models`).
+/// The version of the model catalog and its visibility (`Models.Changed`, `Dep::Models`).
 pub fn models_version(app: &App) -> u64 {
     let catalog = &app.composer_ext.pickers.catalog;
-    // Register `Tracked` subscriptions on both catalog cells even on cache hit (`Dep::Models`).
+    let visibility = app.composer_ext.pickers.model_visibility_stamp();
     let p = &**catalog;
     let cat_stamp = (rune::Tracked::id(catalog), rune::Tracked::version(catalog));
     let prov_stamp = app.catalogs_stamp();
     let server = crate::servers::runtime::active(app);
     if let Some(ver) = MODELS_VERSION.with_borrow(|c| {
         c.as_ref()
-            .filter(|(s, cs, ps, _)| s == server && *cs == cat_stamp && *ps == prov_stamp)
-            .map(|(_, _, _, v)| *v)
+            .filter(|(s, cs, ps, vs, _)| s == server && *cs == cat_stamp && *ps == prov_stamp && *vs == visibility)
+            .map(|(_, _, _, _, v)| *v)
     }) {
         return ver;
     }
     let mut h = std::hash::DefaultHasher::new();
-    (p.models.len(), p.limits.len(), p.paid.len(), p.providers.len()).hash(&mut h);
+    (p.models.len(), p.limits.len(), p.paid.len(), p.providers.len(), &app.composer_ext.pickers.prefs.user).hash(&mut h);
     for m in &p.models {
-        (m.provider(), m.id(), &m.name, m.free()).hash(&mut h);
+        (m.provider(), m.id(), &m.name, m.free(), m.hidden(), m.is_speed()).hash(&mut h);
     }
     if let Some(infos) = app.provider_infos(None) {
         infos.len().hash(&mut h);
@@ -618,7 +618,7 @@ pub fn models_version(app: &App) -> u64 {
         }
     }
     let ver = h.finish();
-    MODELS_VERSION.with_borrow_mut(|c| *c = Some((server.clone(), cat_stamp, prov_stamp, ver)));
+    MODELS_VERSION.with_borrow_mut(|c| *c = Some((server.clone(), cat_stamp, prov_stamp, visibility, ver)));
     ver
 }
 
@@ -677,19 +677,19 @@ impl models_binding::Service for ModelsHost {
         Ok(m.into())
     }
 
-    fn list(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Vec<spec::ModelEntry>>> {
+    fn list(&self, _ctx: &mut HostCtx<'_>, visible_only: Option<bool>) -> JsResult<Encoded<Vec<spec::ModelEntry>>> {
         // Encode directly instead of rooting a per-server `TypedVal::snapshot("models:<srv>")`
         // array in the VM heap; callers (`plugins/usage`) scan transiently and drop the list.
         let list = with_app("Models.List", |app| {
             if !super::origin_matches_app(self.0.as_deref(), app) { return Ok(Vec::new()); }
-            let p = &app.composer_ext.pickers.catalog;
+            let pickers = &app.composer_ext.pickers;
+            let p = &pickers.catalog;
             let infos = app.provider_infos(None).unwrap_or_default();
             let integrations: rustc_hash::FxHashMap<&str, &str> = infos
                 .iter()
                 .filter_map(|i| Some((i.id.as_str(), i.integration.as_deref()?)))
                 .collect();
-            Ok(p.models
-                .iter()
+            Ok(p.models.iter().filter(|m| visible_only != Some(true) || (!m.is_speed() && pickers.visible(m)))
                 .map(|m| spec::ModelEntry {
                     provider_id: m.provider().to_owned(),
                     model_id: m.id().to_owned(),

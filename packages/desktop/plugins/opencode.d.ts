@@ -12292,10 +12292,10 @@ interface ModelsService {
     /** How the catalog names a model. */
     Get(providerId: string, modelId: string): ModelInfo;
     /**
-     * Every model currently in the host's catalog.
+     * Every model currently in the host's catalog. Pass true to list only models enabled in Settings › Models, excluding alternate speeds.
      * @since 1.5
      */
-    List(): ModelEntry[];
+    List(visibleOnly?: boolean): ModelEntry[];
     /**
      * Replaces this plugin's inline model-picker badges. Pass an empty list to clear them. Window halves only.
      * @since 1.5
@@ -12306,7 +12306,7 @@ interface ModelsService {
      * @since 1.15
      */
     SetGoUsage(go?: GoUsage): void;
-    /** Fires when the catalog changes. */
+    /** Fires when the catalog or model visibility changes. */
     readonly Changed: Signal<[]>;
 }
 

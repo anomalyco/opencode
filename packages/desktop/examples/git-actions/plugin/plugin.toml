@@ -1,0 +1,8 @@
+id = "git-actions"
+name = "Git actions"
+version = "1.0.0"
+contract = "1.23"
+entry = "init.ts"
+description = "Sidebar buttons that run the /commit, /push and /create-pr commands in the open session"
+# Running a command in a session is a mutating server request.
+capabilities = ["server-write"]
