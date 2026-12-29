@@ -21,7 +21,8 @@ use super::install::{
     step_install,
 };
 use super::paths::{discover_binary, ensure_relay_running, read_relay_token, resolve_relay_port};
-use super::remote_mcp::RemoteMcpBridge;
+use super::remote_mcp::{FolderKey, RemoteMcpBridge, normalize_folder_key, reconcile_bridges};
+use super::sessions::SessionSyncTracker;
 
 const IN_APP_PATH: &str = "/in-app";
 const PROTOCOL_VERSION: u64 = 3;
@@ -202,17 +203,6 @@ impl WindowEntry {
     }
 }
 
-type FolderKey = ((String, u64), String);
-
-fn normalize_folder_key(server: &Server, dir: &str) -> FolderKey {
-    let norm = if cfg!(windows) && (dir.as_bytes().get(1) == Some(&b':') || dir.starts_with("\\\\")) {
-        dir.replace('\\', "/").trim_end_matches('/').to_ascii_lowercase()
-    } else {
-        dir.trim_end_matches('/').to_owned()
-    };
-    (server.endpoint_key(), norm)
-}
-
 struct HubInner {
     install: InstallState,
     relay_started: bool,
@@ -228,6 +218,7 @@ struct HubInner {
     host_to_target: FxHashMap<(u64, u64), String>,
     /// Shared remote-server `client-mcp` bridges keyed by `(endpoint_key, normalized_dir)`.
     remote_bridges: HashMap<FolderKey, RemoteMcpBridge>,
+    session_sync: SessionSyncTracker,
 }
 
 pub struct BrowseHub {
@@ -250,6 +241,7 @@ impl BrowseHub {
                 tab_owners: HashMap::new(),
                 host_to_target: FxHashMap::default(),
                 remote_bridges: HashMap::new(),
+                session_sync: SessionSyncTracker::default(),
             }),
             wait_cv: Condvar::new(),
         }
@@ -281,28 +273,44 @@ impl BrowseHub {
     }
 
     pub fn unregister_window(&self, window_id: u64) {
-        let (closed_targets, dropped_bridges, sender) = {
+        let (closed_targets, dropped_bridges, sync_snap, sender) = {
             let mut g = lock(&self.inner);
             g.windows.remove(&window_id);
+            g.session_sync.remove_window(window_id);
             let mut closed = Vec::new();
             g.tab_owners.retain(|tid, (wid, _)| {
-                if *wid == window_id {
-                    closed.push(tid.clone());
-                    false
-                } else {
-                    true
-                }
+                if *wid == window_id { closed.push(tid.clone()); false } else { true }
             });
             g.host_to_target.retain(|(wid, _), _| *wid != window_id);
             OWNED_TAB_COUNT.store(g.tab_owners.len(), Ordering::Release);
             let dropped = reconcile_remote_bridges_locked(&mut g);
-            (closed, dropped, g.relay_sender.clone())
+            let snap = matches!(g.relay_state, RelayState::Ready { .. })
+                .then(|| g.session_sync.take_if_changed())
+                .flatten();
+            (closed, dropped, snap, g.relay_sender.clone())
         };
         drop(dropped_bridges);
         if let Some(s) = sender {
             for target_id in closed_targets {
                 send_event_on(&s, "tabs.closed", json!({ "targetId": target_id }));
             }
+            if let Some(snap) = sync_snap {
+                send_event_on(&s, "sessions.sync", snap.to_params());
+            }
+        }
+    }
+
+    pub fn update_window_sessions(&self, window_id: u64, prefer_in_app: bool, sessions: Vec<String>) {
+        let (snap, sender) = {
+            let mut g = lock(&self.inner);
+            g.session_sync.set_window(window_id, prefer_in_app, sessions);
+            let snap = matches!(g.relay_state, RelayState::Ready { .. })
+                .then(|| g.session_sync.take_if_changed())
+                .flatten();
+            (snap, g.relay_sender.clone())
+        };
+        if let (Some(snap), Some(s)) = (snap, sender) {
+            send_event_on(&s, "sessions.sync", snap.to_params());
         }
     }
 
@@ -582,11 +590,12 @@ impl BrowseHub {
                     ) {
                         RawDialOutcome::Connected(conn) => {
                             let sender = conn.sender();
-                            {
+                            let hello_sync = {
                                 let mut g = lock(&self.inner);
                                 let _ = step_relay(&mut g.relay_state, RelayEvent::SocketOpen, &mut delay);
                                 g.relay_sender = Some(sender.clone());
-                            }
+                                g.session_sync.take_for_hello()
+                            };
                             let hello = json!({
                                 "method": "hello",
                                 "params": {
@@ -594,6 +603,8 @@ impl BrowseHub {
                                     "driverVersion": DRIVER_VERSION,
                                     "version": version,
                                     "capabilities": ["tabs.focus"],
+                                    "preferInApp": hello_sync.prefer_in_app,
+                                    "sessions": hello_sync.sessions,
                                 }
                             })
                             .to_string();
@@ -619,6 +630,7 @@ impl BrowseHub {
                             }
                             let mut g = lock(&self.inner);
                             g.relay_sender = None;
+                            g.session_sync.on_disconnected();
                             g.tab_owners.clear();
                             g.host_to_target.clear();
                             OWNED_TAB_COUNT.store(0, Ordering::Release);
@@ -656,8 +668,14 @@ impl BrowseHub {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned();
-            let mut g = lock(&self.inner);
-            let _ = step_relay(&mut g.relay_state, RelayEvent::Ready { relay_version }, delay);
+            let (snap, sender) = {
+                let mut g = lock(&self.inner);
+                let _ = step_relay(&mut g.relay_state, RelayEvent::Ready { relay_version }, delay);
+                (g.session_sync.take_if_changed(), g.relay_sender.clone())
+            };
+            if let (Some(snap), Some(s)) = (snap, sender) {
+                send_event_on(&s, "sessions.sync", snap.to_params());
+            }
             return;
         }
         let Some(rpc_id) = msg.get("id").and_then(Value::as_u64) else { return };
@@ -758,24 +776,5 @@ fn reconcile_remote_bridges_locked(g: &mut HubInner) -> Vec<RemoteMcpBridge> {
             }
         }
     }
-    let mut dropped = Vec::new();
-    let stale: Vec<FolderKey> = g
-        .remote_bridges
-        .keys()
-        .filter(|k| !wanted.contains_key(*k))
-        .cloned()
-        .collect();
-    for k in stale {
-        if let Some(b) = g.remote_bridges.remove(&k) {
-            dropped.push(b);
-        }
-    }
-    if let Some(bin) = bin {
-        for (k, (server, dir)) in wanted {
-            g.remote_bridges
-                .entry(k)
-                .or_insert_with(|| RemoteMcpBridge::spawn(bin.clone(), server, dir));
-        }
-    }
-    dropped
+    reconcile_bridges(&mut g.remote_bridges, bin.as_ref(), wanted)
 }

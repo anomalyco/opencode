@@ -125,6 +125,99 @@ impl BrowseHost for App {
         Some((key, root, dir))
     }
 
+    fn browse_sessions_stamp(&self) -> u64 {
+        let mut h = FxHasher::default();
+        (Tracked::id(&self.route), Tracked::version(&self.route)).hash(&mut h);
+        (Tracked::id(&self.tabs), Tracked::version(&self.tabs)).hash(&mut h);
+        crate::session_cost::sessions_lineage_version(self).hash(&mut h);
+        self.checkout.parked_browser_rpc_stamp().hash(&mut h);
+        crate::plugin_host::services::store::store_version("browser", "preferences").hash(&mut h);
+        h.finish()
+    }
+
+    fn open_sessions_snapshot(&self) -> Vec<String> {
+        use std::collections::{BTreeMap, BTreeSet};
+        use rustc_hash::FxHashSet;
+
+        let active = crate::servers::runtime::active(self);
+        let mut open_roots: BTreeMap<ServerKey, FxHashSet<String>> = BTreeMap::new();
+        let mut out: BTreeSet<String> = BTreeSet::new();
+
+        let mut add_open = |server: &ServerKey, id: &str| {
+            let root = if server == active {
+                App::panel_root(self, id).to_owned()
+            } else {
+                crate::session_state::tab_root_of(self, server, id).into_owned()
+            };
+            if super::browse::is_valid_session_id(id) {
+                out.insert(id.to_owned());
+            }
+            if super::browse::is_valid_session_id(&root) {
+                out.insert(root.clone());
+            }
+            let set = open_roots.entry(server.clone()).or_default();
+            set.insert(id.to_owned());
+            set.insert(root);
+        };
+
+        if let Route::Session { server, id } = Tracked::untracked(&self.route) {
+            add_open(server, id);
+        }
+        for t in Tracked::untracked(&self.tabs) {
+            if !t.is_draft() {
+                add_open(&t.server, &t.id);
+            }
+        }
+        if open_roots.is_empty() {
+            return Vec::new();
+        }
+
+        // Include known subagent/descendant sessions whose root is open in this window.
+        if let Some(active_roots) = open_roots.get(active) {
+            for s in Tracked::untracked(&self.sessions) {
+                if s.parent.is_some()
+                    && super::browse::is_valid_session_id(&s.id)
+                    && active_roots.contains(App::panel_root(self, &s.id))
+                {
+                    out.insert(s.id.to_string());
+                }
+            }
+        }
+        for (key, roots) in &open_roots {
+            if key == active {
+                continue;
+            }
+            let _ = crate::servers::runtime::with_parked_session_data(self, key, |sessions, _| {
+                let mut parents = rustc_hash::FxHashMap::default();
+                for s in sessions {
+                    if let Some(p) = s.parent.as_deref() {
+                        parents.insert(s.id.as_str(), p);
+                    }
+                }
+                for s in sessions {
+                    if s.parent.is_none() || !super::browse::is_valid_session_id(&s.id) {
+                        continue;
+                    }
+                    let mut cur = s.id.as_str();
+                    let mut matched = false;
+                    for _ in 0..32 {
+                        let Some(&p) = parents.get(cur) else { break };
+                        if roots.contains(p) {
+                            matched = true;
+                            break;
+                        }
+                        cur = p;
+                    }
+                    if matched {
+                        out.insert(s.id.to_string());
+                    }
+                }
+            });
+        }
+
+        out.into_iter().collect()
+    }
+
     fn browse_folders_stamp(&self) -> u64 {
         let mut h = FxHasher::default();
         (Tracked::id(&self.source), Tracked::version(&self.source)).hash(&mut h);

@@ -352,6 +352,8 @@ pub struct ExtensionStatus {
     pub has_external_browser: bool,
     /// True when the `in-app` driver is currently connected (only populated when `include_in_app`).
     pub has_in_app: bool,
+    /// True when `in-app` is connected and marked `default: true` in `browsers[]`.
+    pub in_app_is_default: bool,
     /// `(tab_key, browser_id)` pairs from `targets[]` (both numeric `tab` and optional `id` slug).
     pub targets: Vec<(String, String)>,
 }
@@ -396,11 +398,7 @@ pub fn fetch_extension_status_for(
         .header("Authorization", &format!("Bearer {token}"));
     if include_in_app {
         req = req.header("OpenCode-Browser-Client", "opencode-desktop");
-        if let Some(sid) = session_id.filter(|s| {
-            !s.is_empty()
-                && s.len() <= 128
-                && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b':'))
-        }) {
+        if let Some(sid) = session_id.filter(|s| super::sessions::is_valid_session_id(s)) {
             req = req.header("OpenCode-Browser-Session", sid);
         }
     }
@@ -427,6 +425,7 @@ pub fn fetch_extension_status_for(
         .to_owned();
     let mut has_external_browser = connected;
     let mut has_in_app = false;
+    let mut in_app_is_default = false;
     if let Some(browsers) = val.get("browsers").and_then(Value::as_array) {
         for b in browsers {
             let is_conn = b.get("connected").and_then(Value::as_bool).unwrap_or(false);
@@ -436,6 +435,9 @@ pub fn fetch_extension_status_for(
             let id = b.get("id").and_then(Value::as_str).unwrap_or("");
             if id == "in-app" {
                 has_in_app = true;
+                if b.get("default").and_then(Value::as_bool) == Some(true) {
+                    in_app_is_default = true;
+                }
             } else if !id.is_empty() {
                 has_external_browser = true;
             }
@@ -458,6 +460,7 @@ pub fn fetch_extension_status_for(
         pairing_state,
         has_external_browser,
         has_in_app,
+        in_app_is_default,
         targets,
     })
 }

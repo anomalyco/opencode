@@ -14,6 +14,7 @@ pub mod pairing;
 pub mod paths;
 pub mod relay;
 pub mod remote_mcp;
+mod sessions;
 
 use std::cell::Cell;
 use std::sync::Arc;
@@ -30,6 +31,7 @@ use serde_json::json;
 use self::driver::{OwnedTab, PendingCdp, PendingOpen};
 pub use self::pairing::{BannerGate, PairingRuntime, PairingState};
 pub use self::relay::{BrowseFolder, any_owned_tabs};
+pub use self::sessions::is_valid_session_id;
 use self::relay::{WindowMail, alloc_window_id, global_hub};
 use crate::host::{AgentTabTarget, BrowserSurfaceHost};
 
@@ -48,6 +50,10 @@ pub trait BrowseHost: BrowserSurfaceHost {
     /// Resolves `sid` across active and parked servers, returning `(server_key, root_sid, dir)`
     /// only when `sid` or its `root_sid` is actually open in this Desktop window.
     fn find_session_owner(&self, sid: &str) -> Option<(ServerKey, String, String)>;
+    /// Narrow structural stamp gating [`Self::open_sessions_snapshot`] and `preferInApp`.
+    fn browse_sessions_stamp(&self) -> u64;
+    /// Open session IDs in this window (route, non-draft tabs, and their known subagents).
+    fn open_sessions_snapshot(&self) -> Vec<String>;
     /// Narrow structural stamp gating [`Self::open_folders_snapshot`].
     fn browse_folders_stamp(&self) -> u64;
     /// Currently active/busy folders across local and remote servers (matching `rune_mcp`).
@@ -80,6 +86,7 @@ pub struct BrowseWindowState {
     pending_opens: Vec<PendingOpen>,
     pending_cdp: Vec<PendingCdp>,
     last_folders_stamp: Cell<Option<u64>>,
+    last_sessions_stamp: Cell<Option<u64>>,
     last_tabs_seq: Cell<u64>,
     last_store_gen: Cell<u64>,
     started: bool,
@@ -97,6 +104,7 @@ impl Default for BrowseWindowState {
             pending_opens: Vec::new(),
             pending_cdp: Vec::new(),
             last_folders_stamp: Cell::new(None),
+            last_sessions_stamp: Cell::new(None),
             last_tabs_seq: Cell::new(0),
             last_store_gen: Cell::new(u64::MAX),
             started: false,
@@ -140,6 +148,7 @@ pub fn start_after_launch(app: &mut dyn BrowseHost) {
     app.browse_mut().started = true;
     pairing::sync_gate_on_setup(app, true);
     sync_folders_if_changed(app);
+    sync_sessions_if_changed(app);
     global_hub().start(app.build_version(), app.build_channel(), true);
 }
 
@@ -161,12 +170,25 @@ fn sync_folders_if_changed(app: &dyn BrowseHost) {
     global_hub().update_window_folders(st.window_id, folders);
 }
 
+fn sync_sessions_if_changed(app: &dyn BrowseHost) {
+    let stamp = app.browse_sessions_stamp();
+    let st = app.browse_untracked();
+    if st.last_sessions_stamp.get() == Some(stamp) {
+        return;
+    }
+    st.last_sessions_stamp.set(Some(stamp));
+    let prefer_in_app = app.browser_links_in_opencode();
+    let sessions = app.open_sessions_snapshot();
+    global_hub().update_window_sessions(st.window_id, prefer_in_app, sessions);
+}
+
 /// Per-frame poll system (`browse_bridge.poll`), gated on lock-free flags and narrow stamps.
 pub fn poll(app: &mut dyn BrowseHost, tx: &mut Tx) -> bool {
     if !app.browse_enabled() {
         return false;
     }
     sync_folders_if_changed(app);
+    sync_sessions_if_changed(app);
 
     let has_mail = app.browse_untracked().has_mail.load(Ordering::Acquire);
     let has_pending = !app.browse_untracked().pending_opens.is_empty()

@@ -411,7 +411,7 @@ fn inspect_inbound(
     } else if let Some(tab_key) = args.get("tab").and_then(tab_arg_key) {
         is_existing_tab_in_app(&tab_key, caller_sid, tab_browsers)
     } else {
-        is_in_app_only_connected(caller_sid)
+        is_in_app_default(caller_sid)
     };
 
     if allowed {
@@ -462,12 +462,12 @@ fn is_existing_tab_in_app(
     found.is_some_and(|b| is_in_app_browser_name(&b))
 }
 
-fn is_in_app_only_connected(session_id: Option<&str>) -> bool {
+fn is_in_app_default(session_id: Option<&str>) -> bool {
     let Some(token) = read_relay_token() else { return false };
     let Ok(status) = fetch_extension_status_for(resolve_relay_port(), &token, true, session_id) else {
         return false;
     };
-    status.has_in_app && !status.external_connected()
+    status.in_app_is_default
 }
 
 fn observe_tool_response(
@@ -567,4 +567,37 @@ fn is_loopback_v6(ip: Ipv6Addr) -> bool {
         return true;
     }
     ip.to_ipv4_mapped().is_some_and(is_loopback_v4)
+}
+
+pub(super) type FolderKey = ((String, u64), String);
+
+pub(super) fn normalize_folder_key(server: &Server, dir: &str) -> FolderKey {
+    let norm = if cfg!(windows) && (dir.as_bytes().get(1) == Some(&b':') || dir.starts_with("\\\\")) {
+        dir.replace('\\', "/").trim_end_matches('/').to_ascii_lowercase()
+    } else {
+        dir.trim_end_matches('/').to_owned()
+    };
+    (server.endpoint_key(), norm)
+}
+
+/// Reconciles shared remote-server `client-mcp` bridges against the currently wanted remote
+/// folders, returning removed bridges so the caller can drop them outside its mutex.
+pub(super) fn reconcile_bridges(
+    bridges: &mut HashMap<FolderKey, RemoteMcpBridge>,
+    bin: Option<&PathBuf>,
+    wanted: HashMap<FolderKey, (Server, String)>,
+) -> Vec<RemoteMcpBridge> {
+    let mut dropped = Vec::new();
+    let stale: Vec<FolderKey> = bridges.keys().filter(|k| !wanted.contains_key(*k)).cloned().collect();
+    for k in stale {
+        if let Some(b) = bridges.remove(&k) {
+            dropped.push(b);
+        }
+    }
+    if let Some(bin) = bin {
+        for (k, (server, dir)) in wanted {
+            bridges.entry(k).or_insert_with(|| RemoteMcpBridge::spawn(bin.clone(), server, dir));
+        }
+    }
+    dropped
 }
