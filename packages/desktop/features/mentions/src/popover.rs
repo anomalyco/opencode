@@ -28,7 +28,7 @@ fn row_icon(
         Kind::Project => host.project_image(&item.description, p.dark)
             .map(|pixels| rune::el().size(16.0, 16.0).pixels_fit(&pixels, rune::SurfaceFit::Fit))
             .unwrap_or_else(|| icon(&ic::FOLDER, 16.0).color(ink)),
-        Kind::Model => {
+        Kind::Model | Kind::SubagentModel => {
             let (provider, id) = item.description.split_once('/').unwrap_or_default();
             let mark = opencode_ui::provider_mark::icon_for(provider, None, Some(id))
                 .unwrap_or(&opencode_ui::provider_mark::CUSTOM);
@@ -53,7 +53,7 @@ fn heading(item: &Item) -> &'static str {
         Kind::File if item.recent => t!("rune.composer.mention.recent"),
         Kind::File => t!("palette.group.files"),
         Kind::Project => t!("palette.group.projects"),
-        Kind::Model => t!("settings.models.title"),
+        Kind::Model | Kind::SubagentModel => t!("settings.models.title"),
     }
 }
 

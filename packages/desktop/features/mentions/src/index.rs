@@ -25,6 +25,15 @@ mod sessions;
 use sessions::{BaseSessions, search_sessions};
 pub use sessions::{mention_sessions, merged_roots};
 
+/// Which catalog rows the popover lists, and the model catalog's version they were built from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CatalogStamp {
+    /// Subagent models in place of files, instead of the project and model references.
+    pub subagents: bool,
+    pub id: u64,
+    pub version: u64,
+}
+
 /// Host-supplied cache invalidation stamp for loaded sessions, projects, and open tabs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SessionsStamp {
@@ -110,7 +119,7 @@ struct ItemsKey {
     /// The file search's answer (its query and length), or the fixture's version and file count.
     files: FilesKey,
     catalog: (usize, usize, usize),
-    catalog_stamp: Option<(u64, u64)>,
+    catalog_stamp: Option<CatalogStamp>,
     context_stamp: (u64, u64, u64),
     recent: Rc<[String]>,
     /// Current prompt attachments `(id, label, detail)` for `@` attachment mentions (`opencode#68157`).
@@ -121,10 +130,11 @@ struct ItemsKey {
 fn group(item: &Item) -> u8 {
     match item.kind {
         Kind::Attachment => 0,
-        Kind::Skill => 1,
-        Kind::Agent => 2,
-        Kind::Session => 3,
-        Kind::Reference => 4,
+        Kind::SubagentModel => 1,
+        Kind::Skill => 2,
+        Kind::Agent => 3,
+        Kind::Session => 4,
+        Kind::Reference => 5,
         Kind::File if item.recent => 6,
         Kind::File => 7,
         Kind::Project => 8,
@@ -289,6 +299,7 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
     let (refs, skills, agents) = catalog_for(host, &server, &directory);
     let catalog = (refs.len(), skills.len(), agents.len());
     let catalog_stamp = host.catalog_stamp();
+    let subagents = catalog_stamp.is_some_and(|c| c.subagents);
     let context_stamp = host.context_stamp();
     let stamped = context_stamp != (0, 0, 0);
 
@@ -325,6 +336,7 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
         let reused_recent = if let Some((k, _)) = &cache.items
             && cache_stamped(k)
             && k.context_stamp.0 == context_stamp.0
+            && k.catalog_stamp == catalog_stamp
             && same(&k.sessions.server, &server)
             && k.sessions.route.as_deref() == route
         {
@@ -345,7 +357,7 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
         (reused_recent, reused_attachments)
     };
 
-    let recent = reused_recent.unwrap_or_else(|| Rc::from(recent_files(host)));
+    let recent = reused_recent.unwrap_or_else(|| if subagents { Rc::from([]) } else { Rc::from(recent_files(host)) });
     let attachments = reused_attachments.unwrap_or_else(|| Rc::from(attached_entries(host)));
     let sessions_key = SessionsKey {
         server,
@@ -419,7 +431,12 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
                 context_items(host, &key, sessions, &mut cache.prepared)
             };
             if catalog_stamp.is_some() && crate::nested_reference(&key.query, refs).is_none() {
-                catalog::append(host, &key.query, &mut items);
+                if subagents {
+                    catalog::append_subagents(host, &key.query, &mut items);
+                    items.sort_by_key(group);
+                } else {
+                    catalog::append(host, &key.query, &mut items);
+                }
             }
             let builtin: Rc<[Item]> = Rc::from(items);
             cache.items = Some((key, Rc::clone(&builtin)));
@@ -568,6 +585,7 @@ fn context_items(host: &dyn MentionsHost, key: &ItemsKey, sessions: Vec<Item>, p
         &[]
     };
     let fixture_paths: Vec<String> = if !live
+        && !key.catalog_stamp.is_some_and(|c| c.subagents)
         && !key.query.trim().is_empty()
         && !key.query.chars().any(char::is_whitespace)
     {

@@ -34,7 +34,7 @@ pub mod wire;
 
 pub use attachment::{AttachedItem, active_mention_range, attachment_mention_labels, insert_attachment_mention, remove_attachment_pills};
 pub use badge::{bubble, bubble_text, echo, echo_mentions, echo_wire_mentions, kind_of, mention_title, open_mentioned};
-pub use index::{SessionsStamp, mention_items, mention_items_shared, mention_sessions, merged_roots, shown_mention};
+pub use index::{CatalogStamp, SessionsStamp, mention_items, mention_items_shared, mention_sessions, merged_roots, shown_mention};
 pub use popover::view;
 pub use refs::{ContextMenuItem, ContextMenuSpec, open_session_chip_menu, session_ref_of};
 pub(crate) use search_runtime::parse_session_id_word;
@@ -65,6 +65,8 @@ pub enum Kind {
     File,
     Project,
     Model,
+    /// The model a subagent runs on, offered in place of files.
+    SubagentModel,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -111,7 +113,7 @@ fn exact_peer(a: &ServerKey, b: &ServerKey) -> bool { a == b }
 /// session chips.
 pub trait MentionsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     /// None keeps the original menu. A catalog version also invalidates cached results.
-    fn catalog_stamp(&self) -> Option<(u64, u64)> { None }
+    fn catalog_stamp(&self) -> Option<CatalogStamp> { None }
     fn mention_projects(&self) -> &[opencode_kit::model::Project] { &[] }
     fn mention_models(&self) -> &[opencode_kit::model::Model] { &[] }
     fn project_image(&self, _directory: &str, _dark: bool) -> Option<rune::Pixels> { None }

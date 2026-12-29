@@ -37,18 +37,21 @@ pub(crate) fn draft() -> TextEdit {
     e.insert_pill("reference:/repo/docs", "@docs");
     e.insert(" and ");
     e.insert_pill(format!("session:{OTHER}"), "@Migrate config loader to the new schema");
-    let [project, model] = catalog();
+    let [project, model, subagent] = catalog();
     e.insert(". Review ");
     e.insert_pill(project.key(), &format!("@{}", project.name()));
     e.insert(" using ");
     e.insert_pill(model.key(), &format!("@{}", model.name()));
+    e.insert(" with ");
+    e.insert_pill(subagent.key(), &format!("@{}", subagent.name()));
     e
 }
 
-fn catalog() -> [CatalogRef; 2] {
+fn catalog() -> [CatalogRef; 3] {
     [
         CatalogRef::Project { name: "harbor".into(), id: "686172626f720000".into(), directory: "/Users/demo/code/harbor".into() },
         CatalogRef::Model { name: "Gemini 2.5 Pro".into(), provider: "google".into(), id: "gemini-2.5-pro".into() },
+        CatalogRef::Subagent { name: "gpt-6-astra-high".into(), provider: "openai".into(), id: "gpt-6-astra".into(), variant: Some("high".into()) },
     ]
 }
 

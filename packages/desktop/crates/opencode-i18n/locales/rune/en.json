@@ -551,6 +551,8 @@
   "rune.settings.developer.title": "Developer",
   "rune.settings.experimental.row.catalogMentions.description": "Type @ to reference a project folder or model ID without switching projects or models.",
   "rune.settings.experimental.row.catalogMentions.title": "Project and model mentions",
+  "rune.settings.experimental.row.subagentModelMentions.description": "Type @ to choose the model and reasoning level a subagent runs on. Files leave the list.",
+  "rune.settings.experimental.row.subagentModelMentions.title": "Subagent model mentions",
   "rune.settings.experimental.row.homeFolder.description": "Pin your home folder in the project picker, and start new sessions there when no project is selected.",
   "rune.settings.experimental.row.homeFolder.title": "Home folder",
   "rune.settings.experimental.row.readability.description": "Narrower prose measure, calmer inline code, and tuned typography and table spacing.",

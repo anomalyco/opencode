@@ -22,6 +22,50 @@ pub(super) fn append(host: &dyn MentionsHost, query: &str, items: &mut Vec<Item>
     append_group(items, &needle, Kind::Model, models);
 }
 
+/// The models the picker shows, or for a query every model and each of its reasoning levels: a model the picker
+/// leaves out must still be found by name, or the nearest other name would be picked for it.
+pub(super) fn append_subagents(host: &dyn MentionsHost, query: &str, items: &mut Vec<Item>) {
+    let needle = lower_query(query);
+    let models = host.mention_models().iter().filter(|m| !needle.is_empty() || !m.hidden()).flat_map(|m| {
+        let variants = if needle.is_empty() { &[] } else { m.variants.as_slice() };
+        std::iter::once(None).chain(variants.iter().map(Some)).map(move |variant| {
+            let name = if m.name.is_empty() { m.id() } else { &m.name };
+            let detail = match variant {
+                Some(variant) => format!("{}/{}#{variant}", m.provider(), m.id()),
+                None => format!("{}/{}", m.provider(), m.id()),
+            };
+            let target = CatalogRef::Subagent {
+                name: tag_name(name, variant.map_or("", String::as_str)),
+                provider: m.provider().into(),
+                id: m.id().into(),
+                variant: variant.cloned(),
+            };
+            (target, detail, m.group.as_str())
+        })
+    });
+    append_group(items, &needle, Kind::SubagentModel, models);
+}
+
+/// "Fable 5.1" at `xhigh` becomes `fable5.1-xhigh`, as the TUI names it (`packages/tui/src/prompt/model-tag.ts`).
+fn tag_name(name: &str, variant: &str) -> String {
+    let mut out = String::with_capacity(name.len() + variant.len() + 1);
+    // What separates the next character from the last: whether it is only blanks.
+    let mut gap: Option<bool> = None;
+    for c in name.chars().chain([' ']).chain(variant.chars()).flat_map(char::to_lowercase) {
+        if !c.is_alphanumeric() && !matches!(c, '.' | '_' | '-') {
+            gap = Some(gap.unwrap_or(true) && c.is_whitespace());
+            continue;
+        }
+        if let Some(blank) = gap.take()
+            && !(blank && c.is_ascii_digit() && out.ends_with(char::is_alphabetic))
+        {
+            out.push('-');
+        }
+        out.push(c);
+    }
+    out.trim_matches('-').to_owned()
+}
+
 fn append_group<'a>(
     out: &mut Vec<Item>,
     query: &str,
