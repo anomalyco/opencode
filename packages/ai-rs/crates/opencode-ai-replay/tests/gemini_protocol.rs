@@ -307,6 +307,81 @@ fn normalizes_gemini_thinking_options_and_fits_budget() {
 }
 
 #[test]
+fn omits_system_instruction_and_tools_with_cached_content() {
+    let client = offline_client();
+    let model = gemini_model("gemini-2.5-flash");
+
+    let prepared = client
+        .compile_request(
+            &Request::prompt(model.clone(), "Say hello.")
+                .system("You are concise.")
+                .tools([lookup_tool()])
+                .tool_choice(ToolChoice::auto())
+                .max_tokens(20)
+                .provider_options(
+                    GeminiOptions::default().cached_content("cachedContents/example"),
+                ),
+        )
+        .unwrap();
+    assert_eq!(
+        Value::Object(prepared.body),
+        json!({
+            "cachedContent": "cachedContents/example",
+            "contents": [{ "role": "user", "parts": [{ "text": "Say hello." }] }],
+            "generationConfig": { "maxOutputTokens": 20 }
+        })
+    );
+
+    let vertex = google_vertex::GoogleVertex::builder()
+        .access_token("vertex-token")
+        .project("vertex-project")
+        .labels([("component", "opencode")])
+        .build()
+        .model_with("gemini-3.5-flash", ModelDefinition::api("generate-content"))
+        .unwrap();
+    let vertex_prepared = client
+        .compile_request(
+            &Request::prompt(vertex, "Say hello.")
+                .system("You are concise.")
+                .tools([lookup_tool()])
+                .tool_choice(ToolChoice::required())
+                .provider_options(
+                    GeminiOptions::default()
+                        .cached_content("projects/123/locations/global/cachedContents/456"),
+                ),
+        )
+        .unwrap();
+    assert_eq!(
+        Value::Object(vertex_prepared.body),
+        json!({
+            "cachedContent": "projects/123/locations/global/cachedContents/456",
+            "contents": [{ "role": "user", "parts": [{ "text": "Say hello." }] }],
+            "labels": { "component": "opencode" }
+        })
+    );
+
+    let empty = client
+        .compile_request(
+            &Request::prompt(model, "Say hello.")
+                .system("You are concise.")
+                .tools([lookup_tool()])
+                .tool_choice(ToolChoice::auto())
+                .provider_options(GeminiOptions::default().cached_content("")),
+        )
+        .unwrap();
+    assert!(empty.body.get("cachedContent").is_none());
+    assert_eq!(
+        empty.body["systemInstruction"],
+        json!({ "parts": [{ "text": "You are concise." }] })
+    );
+    assert!(empty.body.get("tools").is_some());
+    assert_eq!(
+        empty.body["toolConfig"],
+        json!({ "functionCallingConfig": { "mode": "AUTO" } })
+    );
+}
+
+#[test]
 fn forwards_standard_generation_options() {
     let prepared = offline_client()
         .compile_request(

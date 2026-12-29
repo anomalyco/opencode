@@ -156,7 +156,10 @@ impl GeminiThinkingConfig {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct GeminiOptions {
-    /// Cached content.
+    /// Cached content resource name. When non-empty, `systemInstruction`, `tools`, and
+    /// `toolConfig` are omitted from the request because Gemini and Vertex AI reject them
+    /// alongside `cachedContent`; the cache must already include them. An empty string is
+    /// treated as unset.
     #[serde(rename = "cachedContent", skip_serializing_if = "Option::is_none")]
     pub cached_content: Option<String>,
     /// Safety settings.
@@ -171,7 +174,9 @@ pub struct GeminiOptions {
 }
 
 impl GeminiOptions {
-    /// Set cached content.
+    /// Set the cached content resource name. When non-empty, `systemInstruction`, `tools`,
+    /// and `toolConfig` are omitted from the request (the cache must already include them);
+    /// an empty string is treated as unset.
     pub fn cached_content(mut self, cached_content: impl Into<String>) -> Self {
         self.cached_content = Some(cached_content.into());
         self
@@ -683,7 +688,9 @@ pub(crate) fn encode_gemini_body(request: &TextRequest) -> Result<Map<String, Va
     let cached_content = native
         .get("cachedContent")
         .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
         .map(str::to_owned);
+    let cached = cached_content.is_some();
     let safety_settings = native
         .get("safetySettings")
         .and_then(decode_safety_settings);
@@ -746,23 +753,27 @@ pub(crate) fn encode_gemini_body(request: &TextRequest) -> Result<Map<String, Va
     if let Some(tier) = service_tier {
         body.insert("serviceTier".into(), Value::String(tier));
     }
-    if !request.system.is_empty() {
-        let parts: Vec<Value> = request
-            .system
-            .iter()
-            .map(|p| json!({ "text": p.text }))
-            .collect();
-        body.insert("systemInstruction".into(), json!({ "parts": parts }));
-    }
-    if has_tools {
-        let decls: Vec<Value> = definitions.iter().map(lower_tool).collect();
-        body.insert(
-            "tools".into(),
-            Value::Array(vec![json!({ "functionDeclarations": decls })]),
-        );
-    }
-    if has_tools && let Some(choice) = &request.tool_choice {
-        body.insert("toolConfig".into(), lower_tool_config(choice));
+    // Gemini and Vertex reject systemInstruction, tools, and toolConfig alongside cachedContent;
+    // the cached content resource must already carry them.
+    if !cached {
+        if !request.system.is_empty() {
+            let parts: Vec<Value> = request
+                .system
+                .iter()
+                .map(|p| json!({ "text": p.text }))
+                .collect();
+            body.insert("systemInstruction".into(), json!({ "parts": parts }));
+        }
+        if has_tools {
+            let decls: Vec<Value> = definitions.iter().map(lower_tool).collect();
+            body.insert(
+                "tools".into(),
+                Value::Array(vec![json!({ "functionDeclarations": decls })]),
+            );
+        }
+        if has_tools && let Some(choice) = &request.tool_choice {
+            body.insert("toolConfig".into(), lower_tool_config(choice));
+        }
     }
     if !generation_config.is_empty() {
         body.insert("generationConfig".into(), Value::Object(generation_config));

@@ -412,6 +412,8 @@ const fromRequest = Effect.fn("Gemini.fromRequest")(function* (
   const definitions = ProviderShared.flattenTools(request.tools)
   const hasTools = definitions.length > 0
   const options = yield* decodeOptions(request.native ?? {})
+  const cachedContent = options.cachedContent || undefined
+  const cached = cachedContent !== undefined
   const generationConfig = {
     maxOutputTokens: request.maxTokens,
     temperature: request.temperature,
@@ -439,21 +441,38 @@ const fromRequest = Effect.fn("Gemini.fromRequest")(function* (
           },
   }
 
+  // Gemini and Vertex reject systemInstruction, tools, and toolConfig alongside cachedContent;
+  // the cached content resource must already carry them.
+  if (cached) {
+    const omitted = [
+      ...(request.system.length > 0 ? ["systemInstruction"] : []),
+      ...(hasTools ? ["tools"] : []),
+      ...(hasTools && request.toolChoice ? ["toolConfig"] : []),
+    ]
+    if (omitted.length > 0)
+      yield* Effect.logWarning(
+        `Gemini: omitted ${omitted.join(", ")} because cachedContent is set; the cached content must already include them.`,
+      )
+  }
+
   return {
-    cachedContent: options.cachedContent,
+    cachedContent,
     contents: yield* lowerMessages(request),
     safetySettings: options.safetySettings,
     serviceTier: options.serviceTier,
     systemInstruction:
-      request.system.length === 0 ? undefined : { parts: request.system.map((part) => ({ text: part.text })) },
-    tools: hasTools
-      ? [
-          {
-            functionDeclarations: definitions.map(lowerTool),
-          },
-        ]
-      : undefined,
-    toolConfig: hasTools && request.toolChoice ? lowerToolConfig(request.toolChoice) : undefined,
+      cached || request.system.length === 0
+        ? undefined
+        : { parts: request.system.map((part) => ({ text: part.text })) },
+    tools:
+      !cached && hasTools
+        ? [
+            {
+              functionDeclarations: definitions.map(lowerTool),
+            },
+          ]
+        : undefined,
+    toolConfig: !cached && hasTools && request.toolChoice ? lowerToolConfig(request.toolChoice) : undefined,
     generationConfig: Object.values(generationConfig).some((value) => value !== undefined)
       ? generationConfig
       : undefined,
