@@ -10,7 +10,8 @@
 //! - `notification/<id>?…` is a clicked notification (`rune_notify::click_from_url`): its
 //!   session opens, the app coming forward, also when the click started it.
 //! - `console/authorized?window=<id>` is the OpenCode Console's return link after a sign-in:
-//!   the window that started it comes forward (Desktop's `consoleReturnWindow`).
+//!   the window that started it comes forward (Desktop's `consoleReturnWindow`). A link carrying
+//!   `user_code=<code>` instead finds the window whose Go upsell is waiting on that device code.
 //! - `session/<id>` (`opencode#64180`, `packages/app/src/shell/deep-links/{machine.ts,deep-links.tsx}`)
 //!   opens the session from the app's own server, or the first other listed server that has it,
 //!   without asking for folder confirmation.
@@ -19,6 +20,8 @@
 //!   Windows a jump list made by OpenCode Desktop (Electron) starts the app with
 //!   `--opencode-task=new-window` or `--opencode-task=new-session` instead (`task`): the same two
 //!   entries, at launch and in a launch handed to the running app, until Rune's own list replaces it.
+
+use std::sync::Mutex;
 
 use rune::Tx;
 #[cfg(not(target_arch = "wasm32"))]
@@ -38,7 +41,7 @@ use session::{open_session, poll_session_lookups};
 #[cfg(windows)]
 pub(crate) use task::{open_args, take_startup};
 #[cfg(not(target_arch = "wasm32"))]
-use parse::{Jump, console_return, jump, project};
+use parse::{ConsoleReturn, Jump, console_return, jump, project};
 
 use crate::App;
 #[cfg(not(target_arch = "wasm32"))]
@@ -48,6 +51,27 @@ use crate::reconnect::ServerId;
 
 /// Overlay stack identifier for the deep-link folder confirmation dialog.
 pub const DEEP_LINK_OVERLAY_ID: &str = "dialog.deep_link_open";
+
+/// Windows with a Go upsell waiting on a Console device code, oldest first.
+static CONSOLE_DEVICE_WINDOWS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// Associates a pending Console device code with the window that started its Go upsell.
+pub(crate) fn remember_console_device(user_code: &str, window_id: &str) {
+    if user_code.is_empty() || window_id.is_empty() {
+        return;
+    }
+    let mut entries = CONSOLE_DEVICE_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+    entries.retain(|(code, window)| code != user_code && window != window_id);
+    if entries.len() >= 32 {
+        entries.remove(0);
+    }
+    entries.push((user_code.to_owned(), window_id.to_owned()));
+}
+
+fn console_device_window(user_code: &str) -> Option<String> {
+    let entries = CONSOLE_DEVICE_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+    entries.iter().find(|(code, _)| code == user_code).map(|(_, window)| window.clone())
+}
 
 /// A folder link waiting for confirmation or for its server: the folder an `open-project` /
 /// `new-session` link names, on the app's own server (`FolderDeepLink`, `machine.ts:8-10`).
@@ -309,11 +333,19 @@ pub fn open(s: &mut App, url: &str, tx: &mut Tx) {
         }
         return;
     }
-    if let Some(id) = console_return(url, scheme) {
-        if id == s.window.id {
-            s.activate_window(None);
-        } else if let Some(app) = crate::windows::app_handle_of(&id) {
-            app.update(|win, _| win.activate_window(None));
+    if let Some(target) = console_return(url, scheme) {
+        let id = match target {
+            ConsoleReturn::Window(id) => Some(id),
+            ConsoleReturn::DeviceCode(code) => console_device_window(&code),
+        };
+        if let Some(id) = id {
+            if id == s.window.id {
+                s.activate_window(None);
+            } else if let Some(app) = crate::windows::app_handle_of(&id) {
+                app.update(|win, _| win.activate_window(None));
+            } else {
+                activate_main(s);
+            }
         } else {
             activate_main(s);
         }
