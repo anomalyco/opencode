@@ -1166,7 +1166,7 @@ export const layer = (options?: Options) =>
           attached.delete(name)
           yield* Scope.close(entry.scope, Exit.void)
           yield* bus.publish(McpEvent.ToolsChanged, { server: name })
-          if (entry.skills.length > 0) yield* bus.publish(SkillsChanged, { server: name })
+          if (entry.client.skills) yield* bus.publish(SkillsChanged, { server: name })
           return
         }
         // Unlocked reads must never pick a closing connection, so update the stack before closing it.
