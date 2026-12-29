@@ -44,3 +44,27 @@ test("plugins cannot select unavailable variants or variants without a model", a
   expect(none.variant.list()).toEqual([])
   expect(none.variant.set(undefined)).toBe(false)
 })
+
+test("plugin context client follows the current host client api", () => {
+  const first = { marker: "first" }
+  const second = { marker: "second" }
+  let api = first
+  const host = {
+    app: {},
+    client: {
+      get api() {
+        return api
+      },
+    },
+    keymap: {},
+    shortcuts: {},
+    keymapState: {},
+    sessionTabs: {},
+    local: {},
+  } as unknown as ReturnType<typeof usePluginHost>
+  const registry: Registry = { has: () => false, set() {}, remove() {}, active: () => true }
+  const context = createPluginContext({ host, id: "test", options: undefined, owned: [], registry })
+  expect(context.client).toBe(first as never)
+  api = second
+  expect(context.client).toBe(second as never)
+})
