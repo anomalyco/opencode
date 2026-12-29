@@ -29,6 +29,14 @@ fn kind(stored: &str) -> Kind {
     }
 }
 
+/// The start of `body` as an unmarked snippet, for a match past what storage kept of the text.
+/// Always cut after: the match itself lies beyond it.
+fn lead(body: &str) -> fulltext::Snippet {
+    let end = body.char_indices().nth(SNIPPET).map_or(body.len(), |(i, _)| i);
+    let text = body[..end].chars().map(|c| if matches!(c, '\n' | '\r' | '\t') { ' ' } else { c }).collect();
+    fulltext::Snippet { text, marks: Vec::new(), cut_before: false, cut_after: true }
+}
+
 fn matches_project(want_id: &str, want_dir: Option<&str>, got_id: &str, got_dir: &str) -> bool {
     got_id == want_id && want_dir.is_none_or(|dir| dir == got_dir)
 }
@@ -114,19 +122,21 @@ fn rank_with_host(
     }
     fulltext::rank(&hits, query, host.now_ms(), 1)
         .into_iter()
-        .filter_map(|r| {
+        .map(|r| {
             let hit = &mut hits[r.hit];
-            let snippet = fulltext::snippet(&hit.body, query, SNIPPET)?;
+            // Storage indexes the whole text but keeps only its first bytes as `body`, so a match
+            // further in has no context to mark: keep the row with the text's start (#77026).
+            let snippet = fulltext::snippet(&hit.body, query, SNIPPET).unwrap_or_else(|| lead(&hit.body));
             let (is_message, fallback) = &mut kept[r.hit];
             let message = if *is_message { hit.entity.take() } else { None };
-            Some(Row {
+            Row {
                 session: std::mem::take(&mut hit.session),
                 kind: hit.kind,
                 message,
                 snippet,
                 more: r.more,
                 fallback: fallback.take(),
-            })
+            }
         })
         .take(ROWS)
         .collect()
