@@ -56,9 +56,8 @@ export const description = [
   "Spawns an agent in a child session to work on the specified task.",
   "The output includes a sessionID you can pass back later to continue that specific conversation with the subagent.",
   "New child sessions start with fresh context, so include all relevant context and instructions when you don't pass a sessionID.",
-  "Foreground (default) runs the subagent to completion and returns its final response.",
-  "Background mode (background=true) launches it asynchronously and returns immediately; you are notified when it finishes.",
-  "Use background only for independent work that can run while you continue elsewhere.",
+  "Use background=true for independent work: you can continue other work or end your turn. The call returns immediately, and you are notified when the subagent finishes.",
+  "Use foreground (the default) when your next step needs the subagent's final response. The call waits for that response.",
 ].join("\n")
 
 export const Plugin = {
