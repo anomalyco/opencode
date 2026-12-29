@@ -32,13 +32,19 @@ impl App {
         info.set_archived(at);
         let info = info.clone();
         self.inbox_file(info);
+        let session_list = self.session_list_surface();
         let tab = self.tabs.iter().find(|t| t.is(&here, id) && !t.is_draft()).map(crate::tabs::Tab::uid);
-        let was = match &tab {
-            None => super::moves::TabWas::Absent,
-            Some(uid) if self.current_tab().as_deref() == Some(uid.as_str()) => super::moves::TabWas::Shown,
-            Some(_) => super::moves::TabWas::Behind,
+        let was = if session_list {
+            if archive_current { super::moves::TabWas::Shown } else { super::moves::TabWas::Absent }
+        } else {
+            match &tab {
+                None => super::moves::TabWas::Absent,
+                Some(uid) if self.current_tab().as_deref() == Some(uid.as_str()) => super::moves::TabWas::Shown,
+                Some(_) => super::moves::TabWas::Behind,
+            }
         };
-        if let Some(uid) = &tab {
+        let close = if session_list { None } else { tab.as_deref() };
+        if let Some(uid) = close {
             // Its page goes now, the tab next frame, on its springs (`tabs::strip_motion`).
             crate::tabs::strip_motion::close(self, uid, tx);
         } else {
@@ -51,7 +57,7 @@ impl App {
                         || self.ancestors(rid).any(|a| a == id)
                         || self.ancestors(id).any(|a| a == rid.as_str()))
             );
-            if !routed_family {
+            if !routed_family && !(session_list && tab.is_some()) {
                 self.hibernate_browser_tabs_for_session(&here, id);
             }
         }
@@ -77,6 +83,15 @@ impl App {
     pub(crate) fn close_archived_session_tabs(&mut self, server: &ServerKey, id: &str, tx: &mut Tx) -> (bool, bool) {
         if self.sidebar_inbox.moves.pending(server, id) {
             return (false, false);
+        }
+        if self.session_list_surface() {
+            let archived_current = self.nav_current().as_deref() == Some(crate::tabs::session_uid(server, id).as_str())
+                || matches!(&*self.route, Route::Session { server: on, id: rid }
+                    if !self.settings_open() && on == server && self.ancestors(rid).any(|a| a == id));
+            if archived_current {
+                self.go_home(tx);
+            }
+            return (archived_current, false);
         }
         let uids: Vec<String> = self
             .tabs
