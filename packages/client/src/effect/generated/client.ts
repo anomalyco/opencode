@@ -920,7 +920,7 @@ const EndpointExperimentalSessionSideCreate =
     preserveEffect<ExperimentalSessionSideCreateOutput>()(
       raw["session.side.create"]({
         params: { sessionID: input["sessionID"] },
-        payload: { question: input["question"] },
+        payload: { question: input["question"], files: input["files"] },
       }).pipe(
         Effect.mapError(mapClientError),
         Effect.map((value) => value.data),

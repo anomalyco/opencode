@@ -59,7 +59,7 @@ module.exports = plugin.defineWindow((ctx) => {
         // Offered only while a session is open in a desktop-width window.
         requiresSession: true,
         enabled: () => !Layout.Narrow(),
-        run: (input) => getController().run(input),
+        run: (input, files) => getController().run(input, files),
     });
 
     // One tab per question, titled by it.

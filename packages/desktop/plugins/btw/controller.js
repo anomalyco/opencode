@@ -313,38 +313,38 @@ function create(deps) {
         }
     }
 
-    function generate(session, target, id, attempt, question) {
+    async function generate(session, target, id, attempt, question, files, server) {
         // No client deadline: the server ends a stalled request with the provider's timeouts and
         // answers it as a failure (`packages/gui-plugins/src/btw/model.ts`, `opencode#67674`).
-        task.spawn(async () => {
-            const res = await Server.RequestAsync("POST", `/api/session/${target}/generate`, {
-                prompt: `${INSTRUCTIONS}\n\n${question}`,
-            });
-            if (!res.ok) {
-                const message = res.error ? res.error.trim() : null;
-                settle(session, id, attempt, {
-                    type: "failed",
-                    session,
-                    id,
-                    attempt,
-                    failure: { reason: "error", message: message === "" ? null : message },
-                });
-                return;
-            }
-            const json = res.json || {};
-            const text =
-                json.data && typeof json.data === "object" && typeof json.data.text === "string"
-                    ? json.data.text
-                    : json.text;
+        const res = await Server.RequestAsync("POST", `/api/session/${target}/generate`, {
+            prompt: `${INSTRUCTIONS}\n\n${question}`,
+            ...(files ? { files } : {}),
+        }, { server });
+        if (!res.ok) {
+            const message = res.error ? res.error.trim() : null;
             settle(session, id, attempt, {
-                type: "succeeded",
+                type: "failed",
                 session,
                 id,
                 attempt,
-                text: typeof text === "string" ? text : "",
-                now: System.Now(),
+                failure: { reason: "error", message: message === "" ? null : message },
             });
+            return false;
+        }
+        const json = res.json || {};
+        const text =
+            json.data && typeof json.data === "object" && typeof json.data.text === "string"
+                ? json.data.text
+                : json.text;
+        settle(session, id, attempt, {
+            type: "succeeded",
+            session,
+            id,
+            attempt,
+            text: typeof text === "string" ? text : "",
+            now: System.Now(),
         });
+        return typeof text === "string" && text.trim() !== "";
     }
 
     function dispatch(session, event) {
@@ -363,6 +363,7 @@ function create(deps) {
                     model: info.model,
                     created: info.created,
                 };
+                if (info.files) entry.hasImages = true;
                 if (info.target && info.target !== session) {
                     entry.target = info.target;
                 }
@@ -396,7 +397,12 @@ function create(deps) {
                 });
                 forgetOwner(effect.id);
             } else if (effect.type === "generate") {
-                generate(session, effect.target || session, effect.id, effect.attempt, effect.question);
+                const send = () => generate(
+                    session, effect.target || session, effect.id, effect.attempt,
+                    effect.question, effect.files, effect.server,
+                );
+                if (effect.files && event.type === "asked") return send();
+                task.spawn(send);
             }
         }
     }
@@ -468,10 +474,10 @@ function create(deps) {
     );
 
     return {
-        run: async (input) => {
+        run: async (input, files) => {
             const [session, agent, model] = routed();
             if (session == null) {
-                return null;
+                return false;
             }
             const question = (input || "").trim();
             const flags = await Server.RequestAsync("GET", "/api/experimental/flag", null, {
@@ -479,31 +485,34 @@ function create(deps) {
                 directory: session.directory,
             });
             if (flags.json?.data?.side_threads) {
-                return threads.ask(session, question);
+                return threads.ask(session, question, files);
             }
             if (!flags.ok && flags.status !== 404) {
                 Toast.Error(I18n.T("requestFailed"), flags.error);
-                return null;
+                return false;
             }
             if (question === "") {
                 Toast.Info(I18n.T("question.required"));
-                return null;
+                return false;
             }
-            if (Sessions.Routed()?.id !== session.id) {
-                return null;
+            const current = Sessions.Routed();
+            if (current?.id !== session.id || current.serverId !== session.serverId) {
+                return false;
             }
             const strip = stripSession(session.id, session.serverId || "");
             const now = System.Now();
             counter += 1;
             const id = `${now.toString(16)}${counter.toString(16).padStart(4, "0")}`;
             rememberOwner(id, strip);
-            dispatch(strip, {
+            return dispatch(strip, {
                 type: "asked",
                 session: strip,
                 id,
-                info: { question, created: now, agent, model, target: session.id !== strip ? session.id : null },
+                info: {
+                    question, files, server: session.serverId, created: now, agent, model,
+                    target: session.id !== strip ? session.id : null,
+                },
             });
-            return null;
         },
         list: (session, open) => {
             const canDefer = open.length <= MAX_OWNERS;

@@ -3139,6 +3139,7 @@ pub type ExperimentalSessionExportOutput = SessionTransferData;
 pub struct ExperimentalSessionSideCreateInput {
     pub session_id: SessionID,
     pub question: String,
+    pub files: Option<Vec<PromptInputFileAttachment>>,
 }
 
 /// Output of `Client::experimental_session_side_create`.

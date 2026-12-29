@@ -533,6 +533,7 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
             let now = *app.clock;
             app.kernel.slots.get_mut(&crate::speech::SPEECH).say(message, region, now);
         }
+        Request::RestoreBtwDraft(saved) => saved.restore(app),
         Request::ComposerGhostText { vm, text, kind, route_key } => {
             if !services::composer_state::route_key_matches(app, &route_key) {
                 return;

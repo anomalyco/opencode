@@ -187,6 +187,9 @@ pub enum SlashRun {
     NotHandled,
 }
 
+mod submission;
+pub(crate) use submission::{SlashImages, SlashSubmission, run_slash_then};
+
 /// Runs plugin command `id` with `input`; false when there is none, it is off, or it declined
 /// or failed synchronously.
 pub fn run(app: &mut App, id: &str, input: Option<&str>, tx: &mut Tx) -> bool {
@@ -205,7 +208,7 @@ pub(in crate::plugin_host) fn run_with_on_ran(
     restore_input: Option<&str>,
     tx: &mut Tx,
     #[cfg_attr(not(target_arch = "wasm32"), allow(unused_mut))]
-    mut on_ran: Option<Box<dyn FnOnce(&mut App) + 'static>>,
+    mut on_ran: Option<SlashSubmission>,
 ) -> SlashRun {
     // The palette's and Settings' Check for Updates run the host's own check with its progress
     // toast, as the app menu's does, without waking `updater`'s VM.
@@ -213,7 +216,7 @@ pub(in crate::plugin_host) fn run_with_on_ran(
         crate::updater::check_with_dialog(app);
         // Its toast shows in this frame, not at the worker's next wake.
         tx.animated();
-        if let Some(cb) = on_ran { cb(app); }
+        if let Some(submit) = on_ran { submit.commit(app); }
         return SlashRun::Ran;
     }
     #[cfg(target_arch = "wasm32")] let wake_owner = crate::plugin_host::runtime::psbc_web::command_owner_before_wake(app, id);
@@ -225,21 +228,28 @@ pub(in crate::plugin_host) fn run_with_on_ran(
         return SlashRun::NotHandled;
     };
     dormant::note_in_use(app, &app.plugins.list[i].manifest.id);
-    if engine::ready(app).is_some_and(|e| (e.run_command_fn)(app, i, &f, input, tx)) {
-        if let Some(cb) = on_ran { cb(app); }
+    let images = on_ran.as_ref().and_then(|submit| submit.images.as_ref());
+    if images.is_some() && (id != "btw.ask" || app.plugins.list[i].tier != Tier::Bundled || app.plugins.list[i].manifest.id != "btw") {
+        return SlashRun::NotHandled;
+    }
+    if engine::ready(app).is_some_and(|e| (e.run_command_fn)(app, i, &f, input, images, tx)) {
+        if let Some(submit) = on_ran { submit.commit(app); }
         SlashRun::Ran
     } else {
         SlashRun::Failed
     }
 }
 
-pub(in crate::plugin_host) fn run_fn_impl(app: &mut App, i: usize, f: &JsFn, input: Option<&str>, tx: &mut Tx) -> bool {
+pub(in crate::plugin_host) fn run_fn_impl(app: &mut App, i: usize, f: &JsFn, input: Option<&str>, images: Option<&Rc<SlashImages>>, tx: &mut Tx) -> bool {
     let Some(script) = app.plugins.list[i].adopted_script().and_then(engine::as_script) else { return false };
     let Some(Ok(wrap)) = script.with_ctx(command_wrapper) else { return false };
     struct RestoreDeclined(bool);
     impl Drop for RestoreDeclined { fn drop(&mut self) { DECLINED.set(self.0); } }
     let restore = RestoreDeclined(DECLINED.replace(false));
-    let spawned = cx::enter(app, || script.spawn_fn_with(&wrap, |ctx| [f.val(ctx), input.map_or(Val::UNDEFINED, |s| ctx.new_str(s))], Some(&mut *tx))).is_ok();
+    let spawned = cx::enter(app, || script.spawn_fn_with(&wrap, |ctx| {
+        let (files, finish) = images.map_or((Val::UNDEFINED, Val::UNDEFINED), |images| images.args(ctx));
+        [f.val(ctx), input.map_or(Val::UNDEFINED, |s| ctx.new_str(s)), files, finish]
+    }, Some(&mut *tx))).is_ok();
     let declined = DECLINED.get();
     drop(restore);
     super::requests::carry_out(app, tx);
@@ -275,9 +285,10 @@ struct ToolScopes(Rc<RefCell<ToolScopeState>>);
 
 /// Runs a command and notes whether it synchronously returned `false` or threw.
 const COMMAND_JS: &str = r#"return (function(declined) {
-  return function(f, input) {
+  return function(f, input, files, finish) {
     let answer;
-    try { answer = f(input); } catch (err) { declined(); throw err; }
+    try { answer = files ? f(input, files) : f(input); } catch (err) { declined(); throw err; }
+    if (finish) return answer.then(value => finish(value !== false), err => { finish(false); throw err; });
     if (answer === false) declined();
     return answer;
   };
@@ -676,20 +687,6 @@ pub fn run_command(app: &mut App, id: &str, tx: &mut Tx) -> bool { run(app, id, 
 /// Runs plugin slash command `id` with `input`, returning its exact [`SlashRun`] outcome.
 pub fn run_slash(app: &mut App, id: &str, input: &str, tx: &mut Tx) -> SlashRun {
     run_with_on_ran(app, id, Some(input), None, tx, None)
-}
-/// Runs plugin slash command `id` with `input`, invoking `on_ran` only once execution succeeds
-/// (immediately on synchronous success, or after replay if queued while loading on `wasm32`).
-/// When `restore_input` is `Some`, queued `wasm32` cancellation/failure restores that original
-/// unexpanded text instead of `input`.
-pub fn run_slash_then(
-    app: &mut App,
-    id: &str,
-    input: &str,
-    restore_input: Option<&str>,
-    tx: &mut Tx,
-    on_ran: impl FnOnce(&mut App) + 'static,
-) -> SlashRun {
-    run_with_on_ran(app, id, Some(input), restore_input, tx, Some(Box::new(on_ran)))
 }
 
 /// One plugin command the composer's `/` offers: hidden ones too (`/btw`), while enabled.

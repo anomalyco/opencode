@@ -5,11 +5,16 @@ pub use opencode_feature_composer_input::slash::{
     BuiltinSlashCommand, Command, CommandRead, Item, Slash, SlashHost, commands, parse_slash,
 };
 
+use std::rc::Rc;
+
 use opencode_kit::client::Server;
+use opencode_pickers::PickerHost as _;
 use opencode_kit::model::{SessionInfo, Transcript};
 use rune::{Cx, El, TextEdit, Tx};
 use session_view::palette::Pal;
 
+use crate::plugin_host::commands::{SlashImages, run_slash_then};
+use crate::plugin_host::SlashRun;
 use crate::suggestions::Suggest;
 use crate::{App, Source};
 
@@ -310,12 +315,24 @@ impl SlashHost for App {
     }
 
     fn run_slash_command(&mut self, id: &str, args: &str, tx: &mut Tx) {
+        // Resolve image mentions while the composer still has its pills.
+        let images = if id == "btw.ask" { SlashImages::capture(self) } else { None };
+        if images.is_some() && !self.attachment_input().image {
+            let model = self.selection().model;
+            if self.composer_ext.pickers.catalog.models.find_ref(&model.provider, &model.id).is_some() {
+                crate::status_toast::say(self, opencode_i18n::t!("rune.send.nothingSent"), opencode_i18n::t!("rune.send.imageUnsupported"));
+                return;
+            }
+        }
+        let len = self.composer.text.len();
+        self.composer.set_selection(0, len);
+        self.composer.insert("");
         // An app command that takes words, else a plugin's.
         if let Some(words) = self.kernel.commands.get(id).copied().filter(|e| e.is_enabled(self)).and_then(|e| e.words) {
             return words(self, args, tx);
         }
         if id == "btw.ask" {
-            self.run_btw_slash(args, tx);
+            self.run_btw_slash(args, images, tx);
             return;
         }
         crate::plugin_host::run_slash(self, id, args, tx);
@@ -330,7 +347,7 @@ impl App {
     /// Runs `/btw` with pending composer quotes formatted via [`opencode_kit::quote::model_text`]
     /// (including an unsaved open quote-comment draft, and leaving in-flight sends, file review
     /// comments, and plugin notes untouched), removing consumed quotes only when dispatch succeeds.
-    fn run_btw_slash(&mut self, args: &str, tx: &mut Tx) {
+    fn run_btw_slash(&mut self, args: &str, images: Option<Rc<SlashImages>>, tx: &mut Tx) {
         let body = args.trim();
         let (keys, quotes) = {
             let slot = self.kernel.slots.get(&crate::quote::QUOTE);
@@ -355,7 +372,7 @@ impl App {
             }
         };
         let has_question = !body.is_empty() || quotes.iter().any(|c| c.comment().is_some());
-        if keys.is_empty() || !has_question {
+        if (keys.is_empty() && images.is_none()) || !has_question {
             crate::plugin_host::run_slash(self, "btw.ask", args, tx);
             return;
         }
@@ -368,12 +385,17 @@ impl App {
             return;
         }
         let input = opencode_kit::quote::model_text(body, &quotes);
-        crate::plugin_host::run_slash_then(self, "btw.ask", &input, Some(args), tx, move |app| {
+        let outcome = run_slash_then(self, "btw.ask", &input, Some(args), images.clone(), tx, move |app| {
             let slot = app.kernel.slots.get_mut(&crate::quote::QUOTE);
             for key in keys {
                 slot.remove(key);
             }
         });
+        if matches!(outcome, SlashRun::Failed | SlashRun::NotHandled)
+            && let Some(images) = images
+        {
+            images.restore(self);
+        }
     }
 
     pub fn slash_query(&self) -> Option<String> {

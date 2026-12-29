@@ -1957,6 +1957,12 @@
                   "question": {
                     "type": "string",
                     "minLength": 1
+                  },
+                  "files": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/PromptInput.FileAttachment"
+                    }
                   }
                 },
                 "required": ["question"],

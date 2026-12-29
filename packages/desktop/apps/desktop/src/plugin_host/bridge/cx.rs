@@ -227,6 +227,7 @@ pub enum Request {
     CustomDiffFocus { id: u64, path: String },
     /// Releases a custom diff document (`DiffDocument:Close`).
     CustomDiffClose(u64),
+    RestoreBtwDraft(Rc<crate::plugin_host::commands::SlashImages>),
     Redraw,
 }
 

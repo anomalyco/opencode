@@ -467,7 +467,12 @@ const layer = Layer.effect(
           metadata: { notice: SessionSide.NOTICE_KIND },
           resume: false,
         })
-        yield* result.prompt({ sessionID: thread.id, text: input.question })
+        yield* result.prompt({ sessionID: thread.id, text: input.question, files: input.files }).pipe(
+          // Attachment preparation can fail after the fork but before the first question is admitted.
+          Effect.tapError((error) =>
+            error._tag === "Session.AttachmentError" ? result.remove(thread.id).pipe(Effect.ignore) : Effect.void,
+          ),
+        )
         return yield* result.get(thread.id)
       }),
       sideParent: store.sideParent,

@@ -1193,7 +1193,7 @@ export function make(options: ClientOptions) {
               {
                 method: "POST",
                 path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/side`,
-                body: { question: input["question"] },
+                body: { question: input["question"], files: input["files"] },
                 successStatus: 200,
                 declaredStatuses: [400, 401, 404],
                 empty: false,

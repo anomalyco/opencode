@@ -677,10 +677,6 @@ pub fn run_slash(host: &mut dyn SlashHost, text: &str, tx: &mut Tx) -> bool {
     let Some(item) = named(name).or_else(aliased) else { return false };
     if item.args {
         let Some(command) = item.builtin else { return false };
-        let composer = host.slash_composer_mut();
-        let len = composer.text.len();
-        composer.set_selection(0, len);
-        composer.insert("");
         host.run_slash_command(command, words, tx);
         return true;
     }

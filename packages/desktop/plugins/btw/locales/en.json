@@ -13,6 +13,7 @@
   "tab.unread": "New answer",
   "question.required": "Add a question after /btw",
   "error": "Couldn’t answer that question",
+  "error.reattach": "Attach the images again and resend your question with /btw.",
   "error.empty": "The model replied without any text.",
   "retry": "Retry",
   "copy": "Copy answer",

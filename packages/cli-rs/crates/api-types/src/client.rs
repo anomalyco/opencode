@@ -580,6 +580,9 @@ pub fn experimental_session_side_create(
     call.path = format!("/api/experimental/session/{}/side", call.param(&input.session_id));
     call.object();
     call.field("question", &input.question);
+    if let Some(value) = &input.files {
+        call.field("files", value);
+    }
     call
 }
 
@@ -2905,6 +2908,7 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             Ok(experimental_session_side_create(&ExperimentalSessionSideCreateInput {
                 session_id: field(input, "sessionID")?,
                 question: field(input, "question")?,
+                files: field(input, "files")?,
             })
             .cast())
         })()),
