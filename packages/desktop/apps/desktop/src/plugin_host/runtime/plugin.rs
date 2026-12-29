@@ -20,7 +20,7 @@ pub use opencode_plugin_runtime::contribs::{Contrib, Contribs, Kind};
 pub use opencode_plugin_runtime::js::Resource;
 
 use crate::plugin_host::cx::Dep;
-use crate::plugin_host::{Hot, Life, Origin, Tier, Trust};
+use crate::plugin_host::{Hot, Life, Origin, Tier};
 
 static NEXT_HALF_INSTANCE: AtomicU64 = AtomicU64::new(1);
 static NEXT_RECOVERY_GEN: AtomicU64 = AtomicU64::new(1);
@@ -66,7 +66,7 @@ pub struct Half {
     pub capabilities: Cell<CapabilitySet>,
     /// Package / host-supplied options merged with `opencode.json` for `ctx.options`.
     pub options: RefCell<Arc<serde_json::Value>>,
-    /// Optional provenance label (e.g. npm package name/version) shown in trust UI and Settings.
+    /// Optional provenance label (e.g. npm package name/version) shown in Settings.
     pub provenance: RefCell<Option<String>>,
     /// Originating server key for remote package plugins (None for local or built-in plugins).
     pub server: Option<Arc<str>>,
@@ -378,7 +378,7 @@ impl Half {
         self.tier == crate::plugin_host::Tier::Bundled && &*self.id == id
     }
 
-    /// Whether this half is either the bundled built-in plugin `id` or an explicit user-trusted
+    /// Whether this half is either the bundled built-in plugin `id` or an explicit
     /// `plugins-override/<id>` replacement.
     pub fn is_builtin_or_override(&self, id: &str) -> bool {
         matches!(
@@ -573,7 +573,6 @@ pub struct Plugin {
     pub origin: Origin,
     pub tier: Tier,
     pub life: Life,
-    pub trust: Trust,
     pub hot: Hot,
     pub half: Rc<Half>,
     /// Optional precompiled module bundle prepared by batch cold boot (`boot::adopt`), consumed

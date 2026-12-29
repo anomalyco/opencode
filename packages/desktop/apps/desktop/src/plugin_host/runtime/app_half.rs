@@ -293,7 +293,7 @@ pub fn runs(id: &str) -> bool {
     HALVES.with_borrow(|h| h.iter().any(|a| &*a.half.id == id))
 }
 
-/// Stops plugin `id`'s app half (it turned off, slept, or lost trust).
+/// Stops plugin `id`'s app half (it turned off or slept).
 pub fn stop(id: &str) {
     if has_running() && let Some(eng) = engine::ready_any() { (eng.stop_app_half)(id); }
 }

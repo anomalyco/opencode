@@ -6,8 +6,8 @@
 //!   polled once per tick whatever the number of windows.
 //! - **Loading** ([`runtime::boot`], [`sources`]): the built-ins are compiled into the binary (a
 //!   debug build runs them from the repository, so saving one reloads it); `--plugin-dir`,
-//!   overrides and installed plugins come from their folders, and one from outside the app waits
-//!   for a one-time OK ([`trust`]) keyed by its files' SHA-256.
+//!   overrides and installed plugins come from their folders, starting enabled unless turned off in
+//!   Settings.
 //! - **Lifecycle** ([`runtime::lifecycle`]): `drive`, `reload`, `poll`, and `toggle`.
 //! - **Contributions** reach the app's surfaces ([`surfaces`], [`contrib`], [`panels`],
 //!   [`commands`], [`ui::view`]).
@@ -56,7 +56,7 @@ pub(crate) use feature::notify_updater_state_changed;
 pub use flyout::{Flyout, FlyoutEvent, Overlay};
 #[cfg(not(target_arch = "wasm32"))]
 pub use machines::HotEffect;
-pub use machines::{Hot, Life, LifeEffect, LifeEvent, LiveVm, Trust, TrustEffect, TrustEvent};
+pub use machines::{Hot, Life, LifeEffect, LifeEvent, LiveVm};
 pub use plugin::{Half, Plugin};
 pub(crate) use plugin::{clear_server_resources, retry_failed_resources};
 pub use runtime::boot::{boot_builtin, doze_owed, ensure_plugin_running, first_frame, setup};
@@ -166,8 +166,6 @@ pub struct PluginHost {
     disabled: BTreeSet<String>,
     /// Whether plugin enabled/disabled overrides have been loaded from storage (or the boot packet).
     records_known: bool,
-    /// Plugins from outside the app the user OKed: plugin id → the SHA-256 of their files.
-    trusted: BTreeMap<String, String>,
     pub(crate) shared: bridge::shared::Shared,
     /// Contributed servers whose health check is on its way.
     checking: HashSet<String>,

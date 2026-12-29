@@ -544,7 +544,7 @@ fn load_descriptor(
         return (canon, read_package_folder(server_id, provenance, Path::new(directory), options));
     }
     let _ = include_files;
-    // Key remote `--server` / web host targets by their URL rather than `"sidecar"` so trust
+    // Key remote `--server` / web host targets by their URL rather than `"sidecar"` so plugin
     // records never collide across different `--server` hosts sharing one SQLite store.
     let origin_id = if server_key.is_sidecar() { server_base } else { server_key.as_str() }.trim_end_matches('/');
     let dir = PathBuf::from(format!("{origin_id}/{}", directory.trim_start_matches(['/', '\\'])));
@@ -565,7 +565,7 @@ fn load_descriptor(
     } else {
         opencode_plugin_runtime::sources::from_files(Tier::Package, dir.clone(), files, &sanitize_id(server_id))
     };
-    if found.error.is_none() && found.tier.needs_trust() {
+    if found.error.is_none() && found.hash.is_none() {
         found.hash = Some(found.origin.content_hash());
     }
     found.options = Some(options.clone());
@@ -583,7 +583,7 @@ fn read_package_folder(server_id: &str, provenance: &str, dir: &Path, options: &
         error: Some("plugin.toml is missing in ./gui-experimental directory".to_owned()),
         hash: None, options: None, provenance: None, server: None,
     });
-    if found.error.is_none() && found.tier.needs_trust() { found.hash = Some(found.origin.content_hash()); }
+    if found.error.is_none() { found.hash = Some(found.origin.content_hash()); }
     found.options = Some(options.clone());
     found.provenance = Some(provenance.to_owned());
     found

@@ -564,6 +564,8 @@ mod imp {
         only_options: bool,
         now_refused: bool,
         forced_reload: bool,
+        same_dir: bool,
+        has_app: bool,
     }
 
     fn apply_complete_snapshot(
@@ -626,42 +628,26 @@ mod imp {
                                 only_options: false,
                                 now_refused: false,
                                 forced_reload: true,
+                                same_dir: prev.snapshot.origin.dir().is_some(),
+                                has_app: prev.snapshot.manifest.app.is_some() || next_snap.manifest.app.is_some(),
                             });
-                            updated_packages.insert(
-                                id,
-                                ActivePackage {
-                                    snapshot: next_snap,
-                                    version,
-                                },
-                            );
+                            updated_packages.insert(id, ActivePackage { snapshot: next_snap, version });
                         } else {
-                            updated_packages.insert(
-                                id,
-                                ActivePackage {
-                                    snapshot: prev.snapshot.clone(),
-                                    version: prev.version,
-                                },
-                            );
+                            updated_packages.insert(id, ActivePackage { snapshot: prev.snapshot.clone(), version: prev.version });
                         }
                     }
                     Some(prev) => {
                         let only_options = prev.snapshot.only_options_changed(&next_snap);
                         let now_refused = next_snap.error.is_some();
+                        let same_dir = prev.snapshot.origin.dir().is_some()
+                            && prev.snapshot.origin.dir() == next_snap.origin.dir();
+                        let has_app = prev.snapshot.manifest.app.is_some() || next_snap.manifest.app.is_some();
                         *next_ver = next_ver.wrapping_add(1).max(1);
                         let version = *next_ver;
                         replaced.push(ReplacedPackage {
-                            id: id.clone(),
-                            only_options,
-                            now_refused,
-                            forced_reload: false,
+                            id: id.clone(), only_options, now_refused, forced_reload: false, same_dir, has_app,
                         });
-                        updated_packages.insert(
-                            id,
-                            ActivePackage {
-                                snapshot: next_snap,
-                                version,
-                            },
-                        );
+                        updated_packages.insert(id, ActivePackage { snapshot: next_snap, version });
                     }
                 }
             }
@@ -690,25 +676,26 @@ mod imp {
 
         for r in &replaced {
             if shadowed(&r.id) { continue; }
-            // Preserve `Trust::Deferred` / `AwaitingTrust` / `Disabled` without triggering a
-            // cross-window teardown when only `options` changed on a non-running package.
+            // Preserve `Disabled` without triggering a cross-window teardown when only `options`
+            // changed on a non-running package.
             let skip_teardown = r.only_options
                 && !r.forced_reload
                 && !host.app_half_is_package(&r.id)
-                && host.package_replace_state(&r.id) == Some(PackageReplaceState::IdleUnapproved);
-            // Same-digest reload or options-only update on a trusted running package preserves
-            // `BindHotState` by reloading in place inside `reconcile_window_packages`.
+                && host.package_replace_state(&r.id) == Some(PackageReplaceState::Disabled);
+            // Same-dir local update (file edit, options, or forced reload) on a running package
+            // without an app half preserves `BindHotState` via in-place reload in reconcile.
             let preserve_hot = !r.now_refused
-                && (r.only_options || r.forced_reload)
+                && r.same_dir
+                && !r.has_app
                 && !host.app_half_is_package(&r.id)
-                && host.package_replace_state(&r.id) == Some(PackageReplaceState::RunningTrusted)
+                && host.package_replace_state(&r.id) == Some(PackageReplaceState::Running)
                 && (env.is_local_sidecar)(key)
                 && !cfg!(target_arch = "wasm32");
             if skip_teardown || preserve_hot {
                 continue;
             }
             // Coordinate package-only teardown once across every live window without mutating
-            // the owner's `PluginAuth` (preserves disabled switches, trust, and higher-priority owners).
+            // the owner's `PluginAuth` (preserves disabled switches and higher-priority owners).
             let had_local = host.remove_package_plugin(&r.id);
             changed |= had_local;
             let forget_sources = r.now_refused || (!r.only_options && !r.forced_reload);

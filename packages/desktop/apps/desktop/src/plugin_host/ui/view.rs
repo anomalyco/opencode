@@ -197,7 +197,7 @@ fn controls(p: &Pal, lp: &Plugin, dev: bool) -> El {
     // its OFF switch so the user can restore it.
     let allow_toggle = dev || lp.tier != Tier::Bundled || matches!(lp.life, Life::Disabled);
     let switchable = allow_toggle
-        && matches!(lp.life, Life::Running(_) | Life::Reloading(_) | Life::Disabled | Life::Errored { .. } | Life::AwaitingTrust | Life::Dormant);
+        && matches!(lp.life, Life::Running(_) | Life::Reloading(_) | Life::Disabled | Life::Errored { .. } | Life::Dormant);
     let toggle = switchable.then(|| {
         let id = id.clone();
         // Enabled-but-failed plugins show ON so the switch disables them while Reload retries.
