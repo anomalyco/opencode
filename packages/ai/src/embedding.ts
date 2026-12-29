@@ -56,7 +56,7 @@ const EmbeddingRequestSchema = Schema.Struct({
   native: Schema.optional(NativeOptions),
 })
 
-/** A normalized embedding request, the plain object `ai.embedding.request(...)` returns. */
+/** A normalized embedding request passed to `AI.Service.embed`. */
 export interface EmbeddingRequest<Model extends EmbeddingModel = EmbeddingModel>
   extends BaseRequest<Model, NativeOptionsOf<Model>> {
   readonly values: ReadonlyArray<EmbeddingValue>
@@ -65,7 +65,7 @@ export interface EmbeddingRequest<Model extends EmbeddingModel = EmbeddingModel>
   readonly inputType?: EmbeddingInputType
 }
 
-/** Input accepted by `ai.embedding.request` and `generate`. An `EmbeddingRequest` is also a valid input. */
+/** Input accepted by `ai.embed`. An `EmbeddingRequest` is also a valid input. */
 export interface EmbeddingRequestInput<Model extends EmbeddingModel = EmbeddingModel>
   extends BaseRequest<Model, NoInfer<NativeOptionsOf<Model>>> {
   readonly values: ReadonlyArray<EmbeddingValueInput>
@@ -97,9 +97,7 @@ const parseRequest = requestParser(EmbeddingRequestSchema)
 export function generate<const Model extends EmbeddingModel>(
   input: EmbeddingRequestInput<Model>,
 ): Effect.Effect<EmbeddingResponse, AIError, AIService> {
-  return parseRequest(() => request(input)).pipe(
-    Effect.flatMap((request) => AIService.use((ai) => ai.embedding.generate(request))),
-  )
+  return parseRequest(() => request(input)).pipe(Effect.flatMap((request) => AIService.use((ai) => ai.embed(request))))
 }
 
 export const Embedding = {

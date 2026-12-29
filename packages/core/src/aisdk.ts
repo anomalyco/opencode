@@ -27,7 +27,7 @@ import {
   NativeMetadata,
   ToolResultValue,
   type ContentPart,
-  type LLMRequest,
+  type TextRequest,
   type ToolDefinition,
   type ToolMessage,
   type UsageInput,
@@ -440,7 +440,7 @@ function mapBodyToProviderOptions(model: RuntimeInfo, packageName: string) {
 }
 
 function callOptions(
-  request: LLMRequest,
+  request: TextRequest,
   packageName: string | undefined,
   modelID: ID,
   optionKey: string,
@@ -462,7 +462,7 @@ function callOptions(
   }
 }
 
-function prompt(request: LLMRequest): LanguageModelV3Prompt {
+function prompt(request: TextRequest): LanguageModelV3Prompt {
   const system = request.system
     .map((part) => part.text)
     .filter(Boolean)
@@ -487,7 +487,7 @@ function prompt(request: LLMRequest): LanguageModelV3Prompt {
   return [{ role: "system", content: system }, ...messages]
 }
 
-function message(input: Exclude<LLMRequest["messages"][number], ToolMessage>): LanguageModelV3Message[] {
+function message(input: Exclude<TextRequest["messages"][number], ToolMessage>): LanguageModelV3Message[] {
   switch (input.role) {
     case "system":
       // The adapter hands chronological system updates over as `<system-update>` user text.
@@ -633,14 +633,14 @@ function tool(input: ToolDefinition): LanguageModelV3FunctionTool {
   }
 }
 
-function toolChoice(input: LLMRequest["toolChoice"]): LanguageModelV3ToolChoice | undefined {
+function toolChoice(input: TextRequest["toolChoice"]): LanguageModelV3ToolChoice | undefined {
   if (!input) return undefined
   if (input.type === "tool") return { type: "tool", toolName: input.name }
   return { type: input.type }
 }
 
 function requestProviderOptions(
-  request: LLMRequest,
+  request: TextRequest,
   packageName: string | undefined,
   modelID: ID,
   optionKey: string,

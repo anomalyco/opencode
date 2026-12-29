@@ -19,7 +19,7 @@ use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use rune::machine::{Attempt, Seq};
 use rune::{El, Key, KeyEvent, Spring, TextStyle, Transition, Tx, col, el, icon, row, text};
-use rune_kit::{ButtonVariant, Loader};
+use rune_kit::ButtonVariant;
 
 use crate::App;
 use crate::jobs::Apply;
@@ -491,7 +491,7 @@ fn view_impl(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         .child(close);
     let spinning = |label: &str, ink_of: Option<rune::Color>| {
         let label = label.to_owned();
-        let loader = Loader::new().size(16.0).build(&kit(p));
+        let loader = widgets::loader().size(16.0).build(&kit(p));
         move |style: TextStyle, ink: rune::Color| row().gap(4.0).center_y().child(loader).child(text(label).font(style).color(ink_of.unwrap_or(ink)))
     };
     let danger = p.danger;

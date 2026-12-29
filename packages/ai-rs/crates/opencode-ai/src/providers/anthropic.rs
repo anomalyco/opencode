@@ -12,6 +12,7 @@ pub use crate::protocols::anthropic_messages::{
     AnthropicThinking, ContextManagement, ContextManagementEdit, ContextManagementTrigger,
     JsonOutputFormat, OutputConfig, ThinkingBlockBinding,
 };
+pub use crate::schema::options::AnthropicSpeed;
 
 define_provider_handle! {
     /// Typed Anthropic provider handle serving Anthropic Messages.
@@ -36,7 +37,7 @@ impl Anthropic {
             .api(anthropic_messages::api());
         #[cfg(feature = "catalog")]
         {
-            pb = pb.catalog(crate::catalog::anthropic().clone());
+            pb = pb.catalog(crate::catalog::anthropic());
         }
         Self::from_provider(pb.build_builtin())
     }

@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
-import { ai, type LanguageModel, Message, tool, type LLMRequest, type ToolCallPart } from "../../src/effect.js"
+import { ai, type LanguageModel, Message, tool, type TextRequest, type ToolCallPart } from "../../src/effect.js"
 import * as OpenAI from "../../src/providers/openai.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
@@ -52,7 +52,7 @@ const late = (call: ToolCallPart) => Message.tool({ id: call.id, name: call.name
 const request = (messages: ReadonlyArray<Message>, target: LanguageModel = model) =>
   ai.request({ model: target, system, messages, tools: [weather], maxTokens: 2048, native })
 
-const bodyOf = (input: LLMRequest) =>
+const bodyOf = (input: TextRequest) =>
   compileRequest(input).pipe(Effect.map((compiled) => JSON.parse(JSON.stringify(compiled.body))))
 
 // Steps 1 and 2: the model calls the async tool, gets a running result, and continues.

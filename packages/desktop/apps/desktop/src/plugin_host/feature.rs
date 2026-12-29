@@ -174,6 +174,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
             s.kernel.slots.get_or_default_mut_untracked(&runtime::engine::PSYCHOSCRIPT_ENGINE).set_waker(w);
         });
         builder.schedule(crate::tick::stage::INGEST_LOCAL, "plugin_host.engine", |s, _, tx| runtime::engine::poll(s, tx));
+        builder.register_slot(&super::native::thread::THREADS);
         builder.register_slot(&services::notifications::PLUGIN_NOTIFICATIONS);
         builder.register_slot(&ui::tooltip::TOOLTIP);
         builder.register_slot(&ui::titlebar_pill::PILL_ATTENTION);

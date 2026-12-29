@@ -40,8 +40,8 @@ const sentVideo = (model: VideoModel) =>
 const sentDecision = (model: DecisionModel) =>
   Effect.gen(function* () {
     const calls: Array<Call> = []
-    yield* ai.decision
-      .generate({
+    yield* ai
+      .decide({
         model,
         input: [{ type: "text", text: "The sky is red." }],
         questions: [{ name: "red", type: "predicate", instructions: "Is the sky red?" }],
@@ -53,8 +53,8 @@ const sentDecision = (model: DecisionModel) =>
 const sentEmbedding = (model: EmbeddingModel) =>
   Effect.gen(function* () {
     const calls: Array<Call> = []
-    yield* ai.embedding
-      .generate({ model, values: ["The sky is red."] })
+    yield* ai
+      .embed({ model, values: ["The sky is red."] })
       .pipe(Effect.exit, Effect.provide(AI.layer.pipe(Layer.provide(record(calls)))))
     return calls
   })
@@ -704,7 +704,7 @@ describe("openai-compatible without a baseURL", () => {
       "embeddings",
       Effect.promise(() => import("@opencode/ai/providers/openai-compatible/embeddings")).pipe(
         Effect.flatMap((entry) =>
-          ai.embedding.generate({ model: untyped(entry.model, "text-embedding-3-small"), values: ["The sky is red."] }),
+          ai.embed({ model: untyped(entry.model, "text-embedding-3-small"), values: ["The sky is red."] }),
         ),
       ),
     ],
@@ -723,7 +723,7 @@ describe("openai-compatible without a baseURL", () => {
       "decisions",
       Effect.promise(() => import("@opencode/ai/providers/openai-compatible/decisions")).pipe(
         Effect.flatMap((entry) =>
-          ai.decision.generate({
+          ai.decide({
             model: untyped(entry.model, "jev"),
             input: [{ type: "text", text: "The sky is red." }],
             questions: [{ name: "red", type: "predicate", instructions: "Is the sky red?" }],

@@ -33,7 +33,7 @@ recorded.effect.with(
       })
       expect(response.images).toHaveLength(1)
       expect(response.images[0].mediaType).toBe("image/webp")
-      const bytes = yield* ai.bytes(response.images[0])
+      const bytes = yield* ai.media.bytes(response.images[0])
       expect(new TextDecoder().decode(bytes.slice(0, 4))).toBe("RIFF")
       expect(new TextDecoder().decode(bytes.slice(8, 12))).toBe("WEBP")
       expect(response.usage?.outputTokens).toBeGreaterThan(0)
@@ -59,7 +59,9 @@ recorded.effect.with(
         native: { ...controls, size: "256x256", outputFormat: "png" },
       })
       expect(response.images[0].mediaType).toBe("image/png")
-      expect(Array.from((yield* ai.bytes(response.images[0])).slice(0, 8))).toEqual([137, 80, 78, 71, 13, 10, 26, 10])
+      expect(Array.from((yield* ai.media.bytes(response.images[0])).slice(0, 8))).toEqual([
+        137, 80, 78, 71, 13, 10, 26, 10,
+      ])
     }),
   180_000,
 )

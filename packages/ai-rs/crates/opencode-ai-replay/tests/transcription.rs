@@ -13,14 +13,15 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
+use opencode_ai::error::{JobIncompleteState, TimeoutScope};
 use opencode_ai::providers::{
     assemblyai, deepgram, elevenlabs, google, google_vertex, openai, openai_compatible, opencode,
 };
+use opencode_ai::schema::media::detect_media_type;
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
-    AiError, AiErrorReason, Client, FinishReason, HttpOptions, JobIncompleteState, MediaAsset,
-    MediaKind, PollConfig, ProviderProblem, TimeoutScope, TranscriptionEvent, TranscriptionRequest,
-    TranscriptionTimestamps, detect_media_type,
+    AiError, AiErrorReason, Client, FinishReason, HttpOptions, MediaAsset, MediaKind, PollConfig,
+    ProviderProblem, TranscriptionEvent, TranscriptionRequest, TranscriptionTimestamps,
 };
 use opencode_ai_replay::{
     CassetteTransport, RedactOptions, ReplayOptions, RequestSnapshot, canonicalize_json,
@@ -1114,7 +1115,7 @@ async fn deepgram_url_source_sends_json_body_and_repeats_array_query_params() {
                 MediaAsset::from_url("https://a.test/call.mp3").media_type("audio/mpeg"),
             )
             .language("en")
-            .provider_options(
+            .native(
                 opencode_ai::providers::deepgram::DeepgramTranscriptionOptions {
                     keyterm: Some(vec!["OpenCode".into(), "Effect".into()]),
                     ..Default::default()
@@ -1466,7 +1467,7 @@ async fn rejects_elevenlabs_prompts_webhooks_multichannel_untimed_diarization_an
                 .generate(
                     TranscriptionRequest::new(el.clone(), audio)
                         .diarize(true)
-                        .provider_options(
+                        .native(
                             opencode_ai::providers::elevenlabs::ElevenLabsTranscriptionOptions {
                                 timestamps_granularity: Some("none".into()),
                                 ..Default::default()
@@ -1542,7 +1543,7 @@ async fn sends_elevenlabs_url_as_source_url_and_groups_diarized_speaker_turns() 
             )
             .language("en")
             .speakers(NonZeroU32::new(2).unwrap())
-            .provider_options(
+            .native(
                 opencode_ai::providers::elevenlabs::ElevenLabsTranscriptionOptions {
                     keyterms: Some(vec!["OpenCode".into(), "Scribe".into()]),
                     tag_audio_events: Some(true),

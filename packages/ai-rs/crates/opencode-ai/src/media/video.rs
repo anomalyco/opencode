@@ -25,8 +25,8 @@ use crate::media::protocol::{
 use crate::provider::Model;
 use crate::schema::events::Usage;
 use crate::schema::media::MediaAsset;
-use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
-use crate::schema::provider_options::VideoProviderOptions;
+use crate::schema::native_options::VideoNativeOptions;
+use crate::schema::options::{HttpOptions, NativeMap, NativeMetadata, deep_merge_json};
 use crate::secret::Secret;
 
 /// Normalized video generation request.
@@ -51,12 +51,12 @@ pub struct VideoRequest {
     /// Whether the video has a generated soundtrack.
     pub sound: Option<bool>,
     /// Typed, protocol-validated per-provider video options.
-    pub provider_options: Option<VideoProviderOptions>,
+    pub native: Option<VideoNativeOptions>,
     /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
     /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
-    pub(crate) native: NativeOptions,
+    pub(crate) native_raw: NativeMap,
 }
 
 impl VideoRequest {
@@ -72,10 +72,10 @@ impl VideoRequest {
             aspect: None,
             resolution: None,
             sound: None,
-            provider_options: None,
+            native: None,
             http: HttpOptions::default(),
             api_key: None,
-            native: NativeOptions::new(),
+            native_raw: NativeMap::new(),
         }
     }
 
@@ -128,8 +128,8 @@ impl VideoRequest {
     }
 
     /// Attach typed, protocol-checked per-provider video options.
-    pub fn provider_options(mut self, options: impl Into<VideoProviderOptions>) -> Self {
-        self.provider_options = Some(options.into());
+    pub fn native(mut self, options: impl Into<VideoNativeOptions>) -> Self {
+        self.native = Some(options.into());
         self
     }
 
@@ -533,11 +533,11 @@ impl<'a> VideoClient<'a> {
         protocol: &Arc<dyn VideoRouteProtocol>,
         run_options: &RunOptions,
     ) -> Result<StartedGeneration<VideoResponse>> {
-        if let Some(opts) = &request.provider_options {
+        if let Some(opts) = &request.native {
             opts.validate_for(protocol.id())?;
-            deep_merge_json(&mut request.native, opts.to_wire_map());
+            deep_merge_json(&mut request.native_raw, opts.to_wire_map());
         }
-        request.native = merge_native_defaults(&request.model, &request.native);
+        request.native_raw = merge_native_defaults(&request.model, &request.native_raw);
         request.http = request.model.http().merge(&request.http);
         let exchange = Arc::new(resolve_exchange(
             &request.model,

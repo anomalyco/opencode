@@ -25,7 +25,7 @@ export type {
   Result,
 } from "@opencode/schema/tool"
 
-import { ToolDefinition, type ToolCall } from "@opencode/ai/effect"
+import { ToolDefinition, type ToolCallEvent } from "@opencode/ai/effect"
 import { CodeMode } from "@opencode/codemode"
 import { RegistrationError, Tool } from "@opencode/schema/tool"
 import { Identifier } from "@opencode/schema/identifier"
@@ -165,7 +165,7 @@ export interface Snapshot {
     readonly sessionID: SessionSchema.ID
     readonly agent: Agent.ID
     readonly messageID: SessionMessage.ID
-    readonly call: ToolCall
+    readonly call: ToolCallEvent
     readonly progress?: (update: Tool.Metadata) => Effect.Effect<void>
     /** Completes when the user asks the call to stop; see `Tool.Context.cancel`. */
     readonly cancel?: Effect.Effect<void>

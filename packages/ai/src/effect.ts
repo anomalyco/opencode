@@ -9,13 +9,15 @@ import { Video } from "./video.js"
 
 /** The Effect API: the same shape as `ai` from `@opencode/ai`, returning `Effect` and `Stream`. */
 export const ai = {
-  bytes: MediaIO.bytes,
-  base64: MediaIO.base64,
-  dataUrl: MediaIO.dataUrl,
-  chunks: MediaIO.chunks,
-  materialize: MediaIO.materialize,
-  file: MediaIO.file,
-  write: MediaIO.write,
+  media: {
+    bytes: MediaIO.bytes,
+    base64: MediaIO.base64,
+    dataUrl: MediaIO.dataUrl,
+    chunks: MediaIO.chunks,
+    materialize: MediaIO.materialize,
+    file: MediaIO.file,
+    write: MediaIO.write,
+  },
   request: Text.request,
   generate: Text.generate,
   text: Text.text,
@@ -24,9 +26,9 @@ export const ai = {
   collect: Text.collect,
   compact: Text.compact,
   canCompact: Text.canCompact,
+  decide: Decision.generate,
+  embed: Embedding.generate,
   image: Image,
-  decision: Decision,
-  embedding: Embedding,
   video: Video,
   speech: Speech,
   transcription: Transcription,
@@ -45,4 +47,6 @@ export type { ExecutableTool, Tool, ToolExecute, ToolOptions } from "./tool.js"
 export { ToolRuntime } from "./tool-runtime.js"
 export type { HttpHandler, HttpMiddleware } from "./route/executor-service.js"
 export type { StreamOptions } from "./route/client.js"
+// `DeprecatedNative` stays exported here so downstream declaration emit can name `Message` schema `Encoded` types.
+export type { DeprecatedNative, GenerationOptionsFields } from "./schema/index.js"
 export * from "./public.js"

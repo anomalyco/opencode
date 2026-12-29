@@ -10,10 +10,10 @@ import {
   Usage,
   StreamEvent,
   ToolCallPart,
-  type Finish,
+  type FinishEvent,
   type FinishDetails,
-  type LLMRequest,
-  type ToolInputError,
+  type TextRequest,
+  type ToolInputErrorEvent,
 } from "./schema/index.js"
 import type { DispatchResult, PendingCall } from "./tool-runtime.js"
 
@@ -23,7 +23,7 @@ import type { DispatchResult, PendingCall } from "./tool-runtime.js"
  */
 export const pendingCalls = (
   response: TextResponse,
-  invalid: ReadonlyArray<ToolInputError>,
+  invalid: ReadonlyArray<ToolInputErrorEvent>,
 ): ReadonlyArray<PendingCall> => {
   if (!canFinalizeTools(response.finish.reason)) return []
   const calls = Message.toolCalls(response.message).filter((call) => call.providerExecuted !== true)
@@ -37,7 +37,7 @@ export const pendingCalls = (
 }
 
 /** The call to replay for input that was not valid JSON. Providers require an object input, so it is empty. */
-const invalidCall = (event: ToolInputError) =>
+const invalidCall = (event: ToolInputErrorEvent) =>
   ToolCallPart.make({ id: event.id, name: event.name, namespace: event.namespace, input: {} })
 
 /** Add the replayed calls for invalid input to the assistant message, so each tool result has its call. */
@@ -74,11 +74,11 @@ export const stepMessages = (
  * `toolChoice` applies to the first step only.
  */
 export const nextRequest = (
-  request: LLMRequest,
+  request: TextRequest,
   response: TextResponse,
   calls: ReadonlyArray<PendingCall>,
   results: ReadonlyArray<DispatchResult>,
-): LLMRequest => ({
+): TextRequest => ({
   ...request,
   toolChoice:
     request.toolChoice?.type === "required" || request.toolChoice?.type === "tool"
@@ -180,7 +180,7 @@ export const collect = <E, R>(events: Stream.Stream<StreamEvent, E, R>): Effect.
     // The last step's assistant message, and its calls with invalid input that the loop may answer.
     let assistant = -1
     let invalid: ReadonlyArray<ToolCallPart> = []
-    let finish: Finish | undefined
+    let finish: FinishEvent | undefined
     const close = (finish: FinishDetails, usage: Usage | undefined) => {
       steps.push(ResponseFold.result(step.message, usage ?? step.usage, finish))
       assistant = messages.push(step.message) - 1

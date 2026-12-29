@@ -4,9 +4,11 @@ use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use bytes::Bytes;
 use futures_core::Stream;
+use futures_util::StreamExt;
 
 use crate::error::{AiError, Result};
 
@@ -14,6 +16,14 @@ const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 
 /// Maximum pending SSE event size (64 MiB), matching `@opencode/ai`.
 pub(crate) const MAX_SSE_EVENT_SIZE: usize = 64 * 1024 * 1024;
+
+#[inline]
+fn decode_utf8_lossy(bytes: &[u8]) -> Cow<'_, str> {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => Cow::Borrowed(s),
+        Err(_) => String::from_utf8_lossy(bytes),
+    }
+}
 
 /// One parsed SSE event.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,7 +190,7 @@ impl SseDecoder {
 
         if !self.partial_line.is_empty() {
             let line_bytes = std::mem::take(&mut self.partial_line);
-            let line = String::from_utf8_lossy(&line_bytes);
+            let line = decode_utf8_lossy(&line_bytes);
             self.handle_line(&line, &mut emit)?;
         }
 
@@ -260,12 +270,12 @@ impl SseDecoder {
 
             self.check_pending_len(slice.len())?;
             if self.partial_line.is_empty() {
-                let line = String::from_utf8_lossy(slice);
+                let line = decode_utf8_lossy(slice);
                 self.handle_line(&line, emit)?;
             } else {
                 self.partial_line.extend_from_slice(slice);
                 let mut line_bytes = std::mem::take(&mut self.partial_line);
-                let line = String::from_utf8_lossy(&line_bytes);
+                let line = decode_utf8_lossy(&line_bytes);
                 self.handle_line(&line, emit)?;
                 drop(line);
                 // Preserve buffer capacity across split lines to avoid reallocations.
@@ -364,19 +374,20 @@ impl SseDecoder {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SseStreamState {
-    Reading,
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+const DRAIN_MAX_BYTES: usize = 64 * 1024;
+
+enum SseStreamState<S> {
+    Reading(Pin<Box<S>>),
     Draining,
     Done,
 }
 
 /// Stream adapter converting a byte stream into [`SseEvent`]s.
 pub struct SseStream<S> {
-    inner: Pin<Box<S>>,
     decoder: SseDecoder,
     buffer: VecDeque<SseEvent>,
-    state: SseStreamState,
+    state: SseStreamState<S>,
 }
 
 impl<S> SseStream<S>
@@ -385,10 +396,34 @@ where
 {
     pub fn new(inner: S, options: SseOptions) -> Self {
         Self {
-            inner: Box::pin(inner),
             decoder: SseDecoder::new(options),
             buffer: VecDeque::new(),
-            state: SseStreamState::Reading,
+            state: SseStreamState::Reading(Box::pin(inner)),
+        }
+    }
+
+    /// Stop decoding and drain any remaining raw body bytes in the background so an HTTP/1.1
+    /// keep-alive connection returns to the pool when the final chunk arrives after a terminal
+    /// SSE frame.
+    #[allow(dead_code)]
+    pub(crate) fn drain_in_background(&mut self) {
+        self.buffer.clear();
+        if let SseStreamState::Reading(mut inner) =
+            std::mem::replace(&mut self.state, SseStreamState::Done)
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            handle.spawn(async move {
+                let _ = tokio::time::timeout(DRAIN_TIMEOUT, async {
+                    let mut drained = 0usize;
+                    while drained < DRAIN_MAX_BYTES {
+                        match inner.next().await {
+                            Some(Ok(chunk)) => drained = drained.saturating_add(chunk.len()),
+                            Some(Err(_)) | None => break,
+                        }
+                    }
+                })
+                .await;
+            });
         }
     }
 }
@@ -405,13 +440,13 @@ where
             if let Some(ev) = this.buffer.pop_front() {
                 return Poll::Ready(Some(Ok(ev)));
             }
-            match this.state {
+            match &mut this.state {
                 SseStreamState::Done => return Poll::Ready(None),
                 SseStreamState::Draining => {
                     this.state = SseStreamState::Done;
                     return Poll::Ready(None);
                 }
-                SseStreamState::Reading => match this.inner.as_mut().poll_next(cx) {
+                SseStreamState::Reading(inner) => match inner.as_mut().poll_next(cx) {
                     Poll::Pending => return Poll::Pending,
                     Poll::Ready(Some(Ok(chunk))) => {
                         if let Err(err) = this.decoder.push_into(&chunk, &mut this.buffer) {
@@ -579,8 +614,6 @@ mod tests {
 
     #[tokio::test]
     async fn stream_does_not_yield_buffered_events_after_error() {
-        use futures_util::StreamExt;
-
         let inner = futures_util::stream::iter(vec![Ok(Bytes::from_static(
             b"data: first\n\ndata: 0123456789a\n\n",
         ))]);
@@ -588,5 +621,273 @@ mod tests {
         stream.decoder.max_event_size = 16;
         assert!(stream.next().await.unwrap().is_err());
         assert!(stream.next().await.is_none());
+    }
+
+    struct DropFlag(
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        Option<tokio::sync::oneshot::Sender<()>>,
+    );
+
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Some(tx) = self.1.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn drop_before_drain_drops_inner_immediately() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dropped = Arc::new(AtomicBool::new(false));
+        let flag = DropFlag(dropped.clone(), None);
+        let inner = futures_util::stream::unfold(flag, |flag| async move {
+            std::future::pending::<()>().await;
+            Some((Ok(Bytes::new()), flag))
+        });
+        let stream = SseStream::new(inner, SseOptions::default());
+        drop(stream);
+        assert!(dropped.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn drain_in_background_stops_at_byte_cap_and_drops_inner() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let pulls = Arc::new(AtomicUsize::new(0));
+        let dropped = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let flag = DropFlag(dropped.clone(), Some(tx));
+        let pulls_clone = pulls.clone();
+        let inner = futures_util::stream::unfold((0usize, flag), move |(step, flag)| {
+            let pulls = pulls_clone.clone();
+            async move {
+                if step == 0 {
+                    return Some((Ok(Bytes::from_static(b"data: [DONE]\n\n")), (1, flag)));
+                }
+                pulls.fetch_add(1, Ordering::SeqCst);
+                Some((Ok(Bytes::from(vec![b'x'; 16 * 1024])), (step + 1, flag)))
+            }
+        });
+        let mut stream = SseStream::new(
+            inner,
+            SseOptions {
+                include_done: true,
+                allowed_events: None,
+            },
+        );
+        let ev = stream.next().await.unwrap().unwrap();
+        assert_eq!(ev.data, "[DONE]");
+        stream.drain_in_background();
+        assert!(stream.next().await.is_none());
+        tokio::time::timeout(Duration::from_secs(5), rx)
+            .await
+            .expect("drain task did not finish")
+            .unwrap();
+        assert!(dropped.load(Ordering::SeqCst));
+        assert_eq!(pulls.load(Ordering::SeqCst), 4);
+    }
+
+    #[cfg(all(
+        feature = "reqwest-transport",
+        any(feature = "openai-compatible", feature = "google")
+    ))]
+    async fn spawn_chunked_sse_server(
+        payload: &'static str,
+        trailer: Option<&'static str>,
+        delay: Duration,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        tokio::sync::mpsc::UnboundedReceiver<()>,
+        tokio::sync::mpsc::UnboundedReceiver<()>,
+    ) {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let connections = Arc::new(AtomicUsize::new(0));
+        let conns = connections.clone();
+        let (ended_tx, ended_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (closed_tx, closed_rx) = tokio::sync::mpsc::unbounded_channel();
+
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                conns.fetch_add(1, Ordering::SeqCst);
+                let ended_tx = ended_tx.clone();
+                let closed_tx = closed_tx.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    loop {
+                        let req_end = loop {
+                            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                let head =
+                                    String::from_utf8_lossy(&buf[..pos]).to_ascii_lowercase();
+                                let len = head
+                                    .lines()
+                                    .find_map(|line| line.strip_prefix("content-length:"))
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                                    .unwrap_or(0);
+                                if buf.len() >= pos + 4 + len {
+                                    break Some(pos + 4 + len);
+                                }
+                            }
+                            match socket.read(&mut tmp).await {
+                                Ok(0) | Err(_) => break None,
+                                Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                            }
+                        };
+                        let Some(end) = req_end else {
+                            let _ = closed_tx.send(());
+                            return;
+                        };
+                        buf.drain(..end);
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\nconnection: keep-alive\r\n\r\n{:x}\r\n{payload}\r\n",
+                            payload.len()
+                        );
+                        if socket.write_all(head.as_bytes()).await.is_err() {
+                            let _ = closed_tx.send(());
+                            return;
+                        }
+                        if let Some(extra) = trailer {
+                            tokio::time::sleep(delay).await;
+                            let tail = if extra.is_empty() {
+                                "0\r\n\r\n".to_owned()
+                            } else {
+                                format!("{:x}\r\n{extra}\r\n0\r\n\r\n", extra.len())
+                            };
+                            let _ = socket.write_all(tail.as_bytes()).await;
+                            let _ = ended_tx.send(());
+                        }
+                    }
+                });
+            }
+        });
+
+        (url, connections, ended_rx, closed_rx)
+    }
+
+    #[cfg(all(
+        feature = "reqwest-transport",
+        any(feature = "openai-compatible", feature = "google")
+    ))]
+    fn eof_tracking_client() -> (crate::Client, tokio::sync::mpsc::UnboundedReceiver<()>) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mw = crate::transport::middleware_fn(move |req, next| {
+            let tx = tx.clone();
+            async move {
+                let mut resp = next.run(req).await?;
+                let inner = resp.body;
+                resp.body = Box::pin(futures_util::stream::unfold(
+                    (inner, Some(tx)),
+                    |(mut inner, mut tx)| async move {
+                        match inner.next().await {
+                            Some(item) => Some((item, (inner, tx))),
+                            None => {
+                                drop(inner);
+                                if let Some(tx) = tx.take() {
+                                    let _ = tx.send(());
+                                }
+                                None
+                            }
+                        }
+                    },
+                ));
+                Ok(resp)
+            }
+        });
+        let client = crate::Client::builder().middleware(mw).build().unwrap();
+        (client, rx)
+    }
+
+    #[cfg(all(feature = "reqwest-transport", feature = "openai-compatible"))]
+    const CHAT_PAYLOAD: &str = "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hi\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+
+    #[cfg(all(feature = "reqwest-transport", feature = "openai-compatible"))]
+    #[tokio::test]
+    async fn http1_reuses_connection_after_delayed_done_eof() {
+        use std::sync::atomic::Ordering;
+
+        let (url, connections, _ended_rx, _closed_rx) =
+            spawn_chunked_sse_server(CHAT_PAYLOAD, Some(""), Duration::from_millis(20)).await;
+        let (client, mut eof_rx) = eof_tracking_client();
+        let model = crate::providers::OpenAiCompatible::new(format!("{url}/v1"))
+            .api_key("test")
+            .model("m");
+        for _ in 0..5 {
+            let res = client
+                .generate(crate::TextRequest::prompt(model.clone(), "hi"))
+                .await
+                .unwrap();
+            assert_eq!(res.finish.reason, crate::FinishReason::Stop);
+            tokio::time::timeout(Duration::from_secs(5), eof_rx.recv())
+                .await
+                .expect("client did not finish draining response body")
+                .unwrap();
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+    }
+
+    #[cfg(all(feature = "reqwest-transport", feature = "google"))]
+    #[tokio::test]
+    async fn http1_reuses_connection_for_google_interactions() {
+        use std::sync::atomic::Ordering;
+
+        const PAYLOAD: &str = "event: interaction.created\ndata: {\"event_type\":\"interaction.created\",\"interaction\":{\"object\":\"interaction\",\"model\":\"gemini-3.8-flash\"}}\n\nevent: step.start\ndata: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\"}}\n\nevent: step.delta\ndata: {\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":\"hi\"}}\n\nevent: step.stop\ndata: {\"event_type\":\"step.stop\",\"index\":0}\n\nevent: interaction.completed\ndata: {\"event_type\":\"interaction.completed\",\"interaction\":{\"object\":\"interaction\",\"status\":\"completed\",\"model\":\"gemini-3.8-flash\"}}\n\n";
+        let (url, connections, _ended_rx, _closed_rx) = spawn_chunked_sse_server(
+            PAYLOAD,
+            Some("event: done\ndata: [DONE]\n\n"),
+            Duration::from_millis(20),
+        )
+        .await;
+        let (client, mut eof_rx) = eof_tracking_client();
+        let model = crate::providers::Google::from_env()
+            .base_url(format!("{url}/v1beta"))
+            .api_key("test")
+            .interactions("gemini-3.8-flash");
+        for _ in 0..5 {
+            let res = client
+                .generate(crate::TextRequest::prompt(model.clone(), "hi"))
+                .await
+                .unwrap();
+            assert_eq!(res.finish.reason, crate::FinishReason::Stop);
+            tokio::time::timeout(Duration::from_secs(5), eof_rx.recv())
+                .await
+                .expect("client did not finish draining response body")
+                .unwrap();
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+    }
+
+    #[cfg(all(feature = "reqwest-transport", feature = "openai-compatible"))]
+    #[tokio::test]
+    async fn http1_returns_immediately_and_closes_after_drain_timeout() {
+        let (url, _connections, _ended_rx, mut closed_rx) =
+            spawn_chunked_sse_server(CHAT_PAYLOAD, None, Duration::ZERO).await;
+        let client = crate::Client::default();
+        let model = crate::providers::OpenAiCompatible::new(format!("{url}/v1"))
+            .api_key("test")
+            .model("m");
+        let res = client
+            .generate(crate::TextRequest::prompt(model, "hi"))
+            .await
+            .unwrap();
+        assert_eq!(res.finish.reason, crate::FinishReason::Stop);
+        assert!(closed_rx.try_recv().is_err());
+        tokio::time::timeout(Duration::from_secs(5), closed_rx.recv())
+            .await
+            .expect("connection was not closed after drain timeout")
+            .unwrap();
     }
 }

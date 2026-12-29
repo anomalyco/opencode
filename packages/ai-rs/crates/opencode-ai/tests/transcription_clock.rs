@@ -8,9 +8,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
+use opencode_ai::media::job::Clock;
 use opencode_ai::providers::AssemblyAi;
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
-use opencode_ai::{Client, Clock, MediaAsset, PollConfig, TranscriptionRequest};
+use opencode_ai::{Client, MediaAsset, PollConfig, TranscriptionRequest};
 
 #[tokio::test(start_paused = true)]
 async fn transcription_read_retry_uses_the_injected_clock() {

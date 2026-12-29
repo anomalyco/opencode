@@ -5,7 +5,7 @@ import {
   AIError,
   StreamEvent,
   type LanguageModelCompatibility,
-  type LLMRequest,
+  type TextRequest,
   type Capabilities,
 } from "../schema/index.js"
 import { classifyProviderFailure } from "../provider-error.js"
@@ -126,7 +126,7 @@ const MARKER = "__ENCRYPTED_REASONING__"
 // Request lowering
 // ---------------------------------------------------------------------------
 
-const fromRequest = Effect.fn("VeniceChat.fromRequest")(function* (request: LLMRequest) {
+const fromRequest = Effect.fn("VeniceChat.fromRequest")(function* (request: TextRequest) {
   const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.native ?? {})
   const body = yield* OpenAIChat.fromRequest(request, {
     cacheControl: cacheControl(),

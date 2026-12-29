@@ -20,7 +20,7 @@ use crate::media::transcription::{
 use crate::media::{MediaBody, MediaMode, SentBodyMeta, read_document};
 use crate::schema::events::{AudioMeter, Usage, UsageFlow};
 use crate::schema::media::media_type_extension;
-use crate::schema::options::NativeOptions;
+use crate::schema::options::NativeMap;
 use crate::transport::ExecutedResponse;
 use crate::transport::sse::{SseOptions, SseStream};
 
@@ -61,7 +61,7 @@ pub struct OpenAiTranscriptionOptions {
 
 impl OpenAiTranscriptionOptions {}
 
-impl From<OpenAiTranscriptionOptions> for NativeOptions {
+impl From<OpenAiTranscriptionOptions> for NativeMap {
     fn from(options: OpenAiTranscriptionOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -498,7 +498,7 @@ impl TranscriptionProtocol for OpenAiTranscriptionProtocol {
             fields.insert("stream".into(), Value::Bool(true));
         }
 
-        let mut overlay = request.native.clone();
+        let mut overlay = request.native_raw.clone();
         request.http.merge_body_into(&mut overlay)?;
         form.append_fields(
             fields,

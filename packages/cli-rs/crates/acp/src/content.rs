@@ -27,18 +27,17 @@ pub fn prompt_content_to_parts(content: &[Value]) -> Vec<PromptPart> {
 
 fn content_block_to_parts(block: &Value) -> Vec<PromptPart> {
     let text = |key: &str| block.get(key).and_then(Value::as_str);
+    let audience =
+        block.get("annotations").and_then(|annotations| annotations.get("audience")).and_then(Value::as_array);
+    let only = |who: &str| audience.is_some_and(|audience| audience.len() == 1 && audience[0] == who);
+    let user_only = only("user");
     match text("type") {
         Some("text") => {
             let value = text("text").unwrap_or_default().to_owned();
-            let audience =
-                block.get("annotations").and_then(|annotations| annotations.get("audience")).and_then(Value::as_array);
-            let only = |who: &str| audience.is_some_and(|audience| audience.len() == 1 && audience[0] == who);
-            vec![PromptPart::Text {
-                text: value,
-                synthetic: only("assistant"),
-                ignored: !only("assistant") && only("user"),
-            }]
+            vec![PromptPart::Text { text: value, synthetic: only("assistant"), ignored: user_only }]
         }
+        // Blocks meant only for the user never reach the model, as with user-only text.
+        Some("image" | "resource_link" | "resource") if user_only => Vec::new(),
         Some("image") => {
             let mime = text("mimeType").unwrap_or_default();
             let uri = text("uri");
@@ -260,6 +259,20 @@ mod tests {
 
     fn text(text: &str) -> PromptPart {
         PromptPart::text(text)
+    }
+
+    #[test]
+    fn drops_user_only_non_text_blocks() {
+        let user = json!({ "audience": ["user"] });
+        let both = json!({ "audience": ["user", "assistant"] });
+        let parts = prompt_content_to_parts(&[
+            json!({ "type": "image", "annotations": user, "mimeType": "image/png", "data": "AA==" }),
+            json!({ "type": "resource_link", "annotations": user, "uri": "file:///a.txt", "name": "a.txt" }),
+            json!({ "type": "resource", "annotations": user, "resource": { "uri": "file:///p.txt", "text": "no" } }),
+            json!({ "type": "resource", "annotations": user, "resource": { "uri": "mcp://c/b", "blob": "AA==" } }),
+            json!({ "type": "resource", "annotations": both, "resource": { "uri": "file:///s.txt", "text": "ok" } }),
+        ]);
+        assert_eq!(parts, vec![text("[/s.txt]\nok")]);
     }
 
     #[test]

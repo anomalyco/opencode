@@ -1,6 +1,6 @@
 import { TestAI } from "@opencode/ai/testing"
 import { beforeEach, expect } from "bun:test"
-import { ai, AI, AIError, StreamEvent, Message, SystemPart, type LLMRequest } from "@opencode/ai/effect"
+import { ai, AI, AIError, StreamEvent, Message, SystemPart, type TextRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { openai } from "@opencode/ai/providers/openai"
 import { Agent } from "@opencode/core/agent"
@@ -32,7 +32,7 @@ import { FetchHttpClient } from "effect/http"
 import { testEffect } from "./lib/effect"
 import { languageModel } from "../../ai/test/lib/model"
 
-let requests: LLMRequest[] = []
+let requests: TextRequest[] = []
 let selectedSmall: Model.Info | undefined
 let selectedPrimary: Model.Info | undefined
 let selections: Array<Session.Info["model"]> = []
@@ -74,9 +74,9 @@ const successfulTitle = () =>
       },
     }),
   )
-let titleStream: (request: LLMRequest) => Stream.Stream<StreamEvent, AIError> = successfulTitle
+let titleStream: (request: TextRequest) => Stream.Stream<StreamEvent, AIError> = successfulTitle
 const client = TestAI.layer({
-  stream: (request: LLMRequest) => {
+  stream: (request: TextRequest) => {
     requests.push(request)
     return titleStream(request)
   },

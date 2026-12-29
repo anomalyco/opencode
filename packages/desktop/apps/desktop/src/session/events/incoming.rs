@@ -473,6 +473,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             }
             let had_gap = s.transcript_edits.has_unhealed_gap(&session);
             let has_inbox = Tracked::untracked(&s.inboxes).contains_key(&session);
+            let last_id = messages.iter().rev().map(opencode_kit::model::Message::id).find(|mid| !mid.is_empty()).map(str::to_owned);
             let echoes = &mut s.composer_ext.attach.echoes;
             let (first, delivered) = s.transcript_edits.edit_or_insert_with_gap(&mut s.transcripts, &session, |t, first, gapped| {
                 let before_reconcile = t.messages.len();
@@ -491,6 +492,8 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 ((dirty != usize::MAX).then_some(dirty), (first, delivered))
             });
             s.transcript_edits.clear_gap_anchor(&session);
+            let t = Tracked::untracked(&s.transcripts).get(&session);
+            s.transcript_edits.note_page_anchor(&session, last_id.as_deref(), t, false);
             if Tracked::untracked(&s.queue.starts).has_promoted_rollback(&session) && s.has_server_turn(&session) { s.confirm_start_turn(&session); }
             crate::subagents::marks::note_transcript(s, &session);
             reconnect::page_in(s, &session);

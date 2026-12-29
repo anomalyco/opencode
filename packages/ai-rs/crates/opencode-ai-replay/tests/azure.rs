@@ -10,11 +10,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use opencode_ai::error::TimeoutScope;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::azure;
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
-    AiErrorReason, CachePolicy, CachePolicyObject, Client, FinishReason, HttpOptions,
-    ModelDefinition, Request, Timeout, TimeoutConfig, TimeoutScope, ToolDefinition,
+    AiErrorReason, CachePolicy, CachePolicyObject, Client, FinishReason, HttpOptions, TextRequest,
+    Timeout, TimeoutConfig, ToolDefinition,
 };
 use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 use serde_json::{Map, json};
@@ -63,7 +65,10 @@ async fn replays_azure_chat_streams_text() {
         .unwrap();
 
     let res = client
-        .generate(Request::prompt(model, "Reply with exactly one word: hello"))
+        .generate(TextRequest::prompt(
+            model,
+            "Reply with exactly one word: hello",
+        ))
         .await
         .unwrap();
     assert_eq!(res.finish.reason, FinishReason::Stop);
@@ -87,7 +92,10 @@ async fn replays_azure_chat_streams_text_from_a_foundry_models_url() {
             .unwrap();
 
     let res = client
-        .generate(Request::prompt(model, "Reply with exactly one word: hello"))
+        .generate(TextRequest::prompt(
+            model,
+            "Reply with exactly one word: hello",
+        ))
         .await
         .unwrap();
     assert_eq!(res.finish.reason, FinishReason::Stop);
@@ -127,7 +135,7 @@ fn sends_api_key_header_strips_stale_authorization_and_honors_per_request_key() 
 
     // Default configured key
     let compiled1 = client
-        .compile_request(&Request::prompt(model.clone(), "Hi"))
+        .compile_request(&TextRequest::prompt(model.clone(), "Hi"))
         .unwrap();
     assert_eq!(
         compiled1.http_request.url,
@@ -146,7 +154,7 @@ fn sends_api_key_header_strips_stale_authorization_and_honors_per_request_key() 
     // Per-request api_key replaces api-key and never sends Authorization
     let compiled2 = client
         .compile_request(
-            &Request::prompt(model, "Hi")
+            &TextRequest::prompt(model, "Hi")
                 .api_key("k2")
                 .http(HttpOptions::default().header("authorization", "Bearer per-call-stale")),
         )
@@ -180,7 +188,7 @@ fn routes_deployment_urls_custom_api_version_query_params_and_proxy_base_url() {
         )
         .unwrap();
     let compiled = client
-        .compile_request(&Request::prompt(deployment_model, "Hi"))
+        .compile_request(&TextRequest::prompt(deployment_model, "Hi"))
         .unwrap();
     assert_eq!(
         compiled.http_request.url,
@@ -197,7 +205,7 @@ fn routes_deployment_urls_custom_api_version_query_params_and_proxy_base_url() {
             .model_with("Kimi-K2.5", ModelDefinition::api("chat-completions"))
             .unwrap();
     let compiled_foundry = client
-        .compile_request(&Request::prompt(foundry_model, "Hi"))
+        .compile_request(&TextRequest::prompt(foundry_model, "Hi"))
         .unwrap();
     assert_eq!(
         compiled_foundry.http_request.url,
@@ -212,7 +220,7 @@ fn routes_deployment_urls_custom_api_version_query_params_and_proxy_base_url() {
         .model_with("gpt-4.1-mini", ModelDefinition::api("chat-completions"))
         .unwrap();
     let compiled_explicit = client
-        .compile_request(&Request::prompt(explicit_azure, "Hi"))
+        .compile_request(&TextRequest::prompt(explicit_azure, "Hi"))
         .unwrap();
     assert_eq!(
         compiled_explicit.http_request.url,
@@ -234,7 +242,7 @@ fn applies_openai_defaults_affinity_unknown_native_passthrough_and_http_overlay(
         .unwrap();
     let compiled5 = client
         .compile_request(
-            &Request::prompt(gpt5, "Hi")
+            &TextRequest::prompt(gpt5, "Hi")
                 .affinity("session-abc")
                 .http(HttpOptions::default().body(json!({ "future_azure_param": "enabled" }))),
         )
@@ -250,7 +258,7 @@ fn applies_openai_defaults_affinity_unknown_native_passthrough_and_http_overlay(
             .model_with(id, ModelDefinition::api("chat-completions"))
             .unwrap();
         let body = client
-            .compile_request(&Request::prompt(m, "Hi"))
+            .compile_request(&TextRequest::prompt(m, "Hi"))
             .unwrap()
             .body;
         assert_eq!(body["store"], json!(false));
@@ -265,7 +273,7 @@ fn applies_openai_defaults_affinity_unknown_native_passthrough_and_http_overlay(
     overlay.insert("store".into(), json!(true));
     let compiled_override = client
         .compile_request(
-            &Request::prompt(provider.model("gpt-4.1-mini"), "Hi")
+            &TextRequest::prompt(provider.model("gpt-4.1-mini"), "Hi")
                 .http(HttpOptions::default().body(overlay)),
         )
         .unwrap();
@@ -298,7 +306,7 @@ async fn enforces_azure_headers_timeout_deterministically() {
         .model("gpt-4.1-mini");
     let err = client
         .generate(
-            Request::prompt(model, "Hi").http(HttpOptions::default().timeout(TimeoutConfig {
+            TextRequest::prompt(model, "Hi").http(HttpOptions::default().timeout(TimeoutConfig {
                 headers: Some(Timeout::Duration(Duration::from_millis(1))),
                 ..TimeoutConfig::default()
             })),
@@ -330,7 +338,8 @@ async fn replays_azure_messages_streams_text() {
 
     let res = client
         .generate(
-            Request::prompt(model, "Reply with exactly one word: hola").cache(CachePolicy::None),
+            TextRequest::prompt(model, "Reply with exactly one word: hola")
+                .cache(CachePolicy::None),
         )
         .await
         .unwrap();
@@ -365,7 +374,7 @@ async fn replays_azure_messages_calls_a_tool() {
 
     let res = client
         .generate(
-            Request::prompt(
+            TextRequest::prompt(
                 model,
                 "What is the weather in Paris? Use the lookup_weather tool.",
             )
@@ -397,7 +406,7 @@ fn azure_messages_uses_foundry_url_x_api_key_custom_base_url_and_provider_api_ke
     let msg_model = provider
         .model_with("claude-haiku-4-5", ModelDefinition::api("messages"))
         .unwrap();
-    let request = Request::prompt(msg_model.clone(), "Hi").system("Sys");
+    let request = TextRequest::prompt(msg_model.clone(), "Hi").system("Sys");
     let compiled = client.compile_request(&request).unwrap();
     assert_eq!(
         compiled.http_request.url,
@@ -449,7 +458,7 @@ fn azure_messages_uses_foundry_url_x_api_key_custom_base_url_and_provider_api_ke
 
     // Per-request api_key updates x-api-key and strips authorization
     let compiled_override = client
-        .compile_request(&Request::prompt(msg_model, "Hi").api_key("k2"))
+        .compile_request(&TextRequest::prompt(msg_model, "Hi").api_key("k2"))
         .unwrap();
     assert_eq!(
         compiled_override
@@ -474,7 +483,7 @@ fn azure_messages_uses_foundry_url_x_api_key_custom_base_url_and_provider_api_ke
         .model_with("claude", ModelDefinition::api("messages"))
         .unwrap();
     let compiled_custom = client
-        .compile_request(&Request::prompt(custom, "Hi"))
+        .compile_request(&TextRequest::prompt(custom, "Hi"))
         .unwrap();
     assert_eq!(
         compiled_custom.http_request.url,
@@ -487,7 +496,7 @@ fn azure_messages_uses_foundry_url_x_api_key_custom_base_url_and_provider_api_ke
         .unwrap()
         .api_key("from-provider-method");
     let chat_req = client
-        .compile_request(&Request::prompt(
+        .compile_request(&TextRequest::prompt(
             keyed
                 .model_with("gpt-4.1-mini", ModelDefinition::api("chat-completions"))
                 .unwrap(),
@@ -504,7 +513,7 @@ fn azure_messages_uses_foundry_url_x_api_key_custom_base_url_and_provider_api_ke
     );
     assert!(!chat_req.http_request.headers.contains_key("authorization"));
     let msg_req = client
-        .compile_request(&Request::prompt(
+        .compile_request(&TextRequest::prompt(
             keyed
                 .model_with("claude-haiku-4-5", ModelDefinition::api("messages"))
                 .unwrap(),
@@ -535,7 +544,7 @@ fn azure_no_auth_keeps_the_callers_authorization_header() {
             .model_with("gpt-local", ModelDefinition::api(api))
             .unwrap();
         let headers = client
-            .compile_request(&Request::prompt(model.clone(), "Hi"))
+            .compile_request(&TextRequest::prompt(model.clone(), "Hi"))
             .unwrap()
             .http_request
             .headers;
@@ -549,7 +558,7 @@ fn azure_no_auth_keeps_the_callers_authorization_header() {
 
         // A per-request key still replaces it.
         let keyed = client
-            .compile_request(&Request::prompt(model, "Hi").api_key("azure-key"))
+            .compile_request(&TextRequest::prompt(model, "Hi").api_key("azure-key"))
             .unwrap()
             .http_request
             .headers;
@@ -582,7 +591,7 @@ async fn replays_azure_responses_streams_text() {
     assert_eq!(model.api().name(), "responses");
 
     let res = client
-        .generate(Request::prompt(
+        .generate(TextRequest::prompt(
             model,
             "Reply with exactly one word: bonjour",
         ))
@@ -619,7 +628,7 @@ async fn replays_azure_responses_calls_a_tool() {
 
     let res = client
         .generate(
-            Request::prompt(
+            TextRequest::prompt(
                 model,
                 "What is the weather in Paris? Use the lookup_weather tool.",
             )
@@ -657,7 +666,7 @@ async fn replays_azure_responses_continues_after_a_tool_result() {
 
     let res = client
         .generate(
-            Request::messages(
+            TextRequest::messages(
                 model,
                 [
                     opencode_ai::Message::user("What is the weather in Paris?"),
@@ -783,14 +792,14 @@ async fn azure_responses_websocket_uses_v1_url_without_api_version_or_openai_bet
 
     for (idx, model) in [keyed.clone(), entra, with_query].into_iter().enumerate() {
         let res = client
-            .generate(Request::prompt(model, "Say hello."))
+            .generate(TextRequest::prompt(model, "Say hello."))
             .websocket(WebSocketOptions::session(format!("s{idx}")))
             .await
             .unwrap();
         assert_eq!(res.finish.reason, FinishReason::Stop);
     }
 
-    let mut explicit_beta = Request::prompt(keyed, "Say hello.");
+    let mut explicit_beta = TextRequest::prompt(keyed, "Say hello.");
     explicit_beta
         .http
         .headers
@@ -937,7 +946,7 @@ async fn azure_responses_websocket_keeps_unsupported_endpoints_on_http() {
 
     for (idx, (model, _)) in cases.iter().enumerate() {
         let res = client
-            .generate(Request::prompt(model.clone(), "Say hello."))
+            .generate(TextRequest::prompt(model.clone(), "Say hello."))
             .websocket(WebSocketOptions::session(format!("http-{idx}")))
             .await
             .unwrap();
@@ -984,7 +993,7 @@ async fn azure_responses_compaction_is_endpoint_only() {
         .build()
         .unwrap()
         .responses("fixture");
-    let request = Request::prompt(model, "Hello");
+    let request = TextRequest::prompt(model, "Hello");
 
     assert!(client.can_compact(&request, CompactionMechanism::Endpoint));
     assert!(!client.can_compact(&request, CompactionMechanism::Trigger));

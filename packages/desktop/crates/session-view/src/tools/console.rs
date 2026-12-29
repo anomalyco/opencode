@@ -414,7 +414,7 @@ pub fn console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, command
         let f = CommandFold::new(crate::disclosure::springing(s), s.knobs(), d);
         // A shimmering Shell title has the ordinary label width. Its static
         // replacement uses a heavier font, so keep measuring that case.
-        let bold = d.busy() && (s.reduced_motion() || s.software_decorative_reduced());
+        let bold = d.busy() && s.software_decorative_reduced();
         return console_collapsed(p, id, cmd, f, decorated || bold);
     }
     let args = OpenConsoleArgs { session, id, command, out, shared };

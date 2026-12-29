@@ -12,13 +12,14 @@ import { applyCachePolicy, requestTTL } from "../cache-policy.js"
 import { costFacts, estimateCost } from "../cost.js"
 import { applyAsyncTools } from "../async-tools.js"
 import { applyEffortUpdates } from "../effort-updates.js"
+import { lowerReasoning } from "../reasoning.js"
 import { mapToolUpdates, planToolUpdates } from "../tool-updates.js"
 import { normalizeToolHistory } from "../tool-history.js"
 import { sanitizeSurrogates } from "../utils/sanitize.js"
 import * as ProviderShared from "../protocols/shared.js"
 import { ToolSchemaProjection } from "../protocols/utils/tool-schema.js"
 import type { NativeOptions } from "../schema/index.js"
-import type { LLMRequestInput } from "../text.js"
+import type { TextRequestInput } from "../text.js"
 import {
   AIError,
   CompactionResponse,
@@ -31,7 +32,7 @@ import {
   type Cost,
   Usage,
   ToolEntry,
-  type LLMRequest,
+  type TextRequest,
   mergeGeneration,
   mergeNativeOptions,
   mergeTransport,
@@ -76,23 +77,23 @@ const executeOptions = (options: StreamOptions | undefined): Effect.Effect<Execu
 }
 
 export interface StreamMethod {
-  (request: LLMRequest, options?: StreamOptions): Stream.Stream<StreamEvent, AIError>
+  (request: TextRequest, options?: StreamOptions): Stream.Stream<StreamEvent, AIError>
 }
 
 export interface GenerateMethod {
-  (request: LLMRequest, options?: StreamOptions): Effect.Effect<TextResponse, AIError>
+  (request: TextRequest, options?: StreamOptions): Effect.Effect<TextResponse, AIError>
 }
 
 /** Compaction through `api`, the model's own API. */
 export type CompactOperation = (
-  request: LLMRequest,
+  request: TextRequest,
   api: Api.Http,
   executor: RequestExecutor.Interface,
   options?: Pick<StreamOptions, "http">,
 ) => Effect.Effect<CompactionResponse, AIError>
 
 export type TriggerCompactOperation = (
-  request: LLMRequest,
+  request: TextRequest,
   api: Api.Http,
   executor: RequestExecutor.Interface,
   options: ExecuteOptions,
@@ -117,17 +118,17 @@ type EndpointModel = LanguageModel<NativeOptions, { readonly endpoint: true }>
 type TriggerModel = LanguageModel<NativeOptions, { readonly trigger: true }>
 
 /** A text request whose model supports explicit compaction. */
-export type CompactionRequest = LLMRequestInput & { readonly model: EndpointModel }
+export type CompactionRequest = TextRequestInput & { readonly model: EndpointModel }
 /** A text request whose model supports trigger compaction checkpoints. */
-export type CheckpointRequest = LLMRequestInput & { readonly model: TriggerModel }
+export type CheckpointRequest = TextRequestInput & { readonly model: TriggerModel }
 
 export interface CompactMethod<R = never> {
   (
-    request: LLMRequest & { readonly model: TriggerModel },
+    request: TextRequest & { readonly model: TriggerModel },
     options: TriggerCompactOptions,
   ): Effect.Effect<CompactionCheckpointResponse, AIError, R>
   (
-    request: LLMRequest & { readonly model: EndpointModel },
+    request: TextRequest & { readonly model: EndpointModel },
     options?: EndpointCompactOptions,
   ): Effect.Effect<CompactionResponse, AIError, R>
 }
@@ -170,7 +171,7 @@ export const unsupportedCompaction = (model: LanguageModel, mechanism: string | 
   })
 }
 
-const resolveRequestOptions = (request: LLMRequest): LLMRequest => {
+const resolveRequestOptions = (request: TextRequest): TextRequest => {
   const folded = applyAsyncTools(request)
   const messages = normalizeToolHistory(folded.messages)
   const normalized = messages === folded.messages ? folded : { ...folded, messages }
@@ -178,6 +179,11 @@ const resolveRequestOptions = (request: LLMRequest): LLMRequest => {
   const http = mergeTransport(options, normalized).http
   const capabilities = normalized.model.capabilities
   const generation = mergeGeneration(options, normalized)
+  const protocol = httpApi(normalized.model)?.protocol
+  const lowered =
+    normalized.reasoning !== undefined && protocol !== undefined
+      ? lowerReasoning(normalized.reasoning, capabilities?.reasoning, protocol.id)
+      : undefined
   return {
     ...normalized,
     ...generation,
@@ -185,7 +191,7 @@ const resolveRequestOptions = (request: LLMRequest): LLMRequest => {
     temperature: capabilities?.temperature === false ? undefined : generation.temperature,
     topP: capabilities?.topP === false ? undefined : generation.topP,
     topK: capabilities?.topK === false ? undefined : generation.topK,
-    native: mergeNativeOptions(options?.native, normalized.native),
+    native: mergeNativeOptions(options?.native, lowered, normalized.native),
     // Only a request carries `fetch`; the merge keeps the settings models and routes share.
     http: normalized.http?.fetch === undefined ? http : { ...http, fetch: normalized.http.fetch },
   }
@@ -225,7 +231,7 @@ const isProviderFrame = (frame: unknown) =>
 export const label = (model: LanguageModel) => `${model.provider}/${model.api.name}`
 
 /** A model with no base URL fails here, before any I/O. */
-const requireBaseURL = (request: LLMRequest): Effect.Effect<LLMRequest, AIError> =>
+const requireBaseURL = (request: TextRequest): Effect.Effect<TextRequest, AIError> =>
   request.model.api.baseURL !== undefined
     ? Effect.succeed(request)
     : Effect.fail(
@@ -242,7 +248,7 @@ export const endpoint = <Body>(
 export const prepareTransport = <Body>(
   api: Api.Http<string, CompactionOperations | undefined, Body>,
   body: Body,
-  request: LLMRequest,
+  request: TextRequest,
   options?: ExecuteOptions,
 ) =>
   api.transport.prepare({
@@ -259,7 +265,7 @@ export const prepareTransport = <Body>(
 export const streamPrepared = (
   api: Api.Http,
   prepared: unknown,
-  request: LLMRequest,
+  request: TextRequest,
   runtime: TransportRuntime,
   options?: ExecuteOptions,
 ): Stream.Stream<StreamEvent, AIError> => {
@@ -298,7 +304,13 @@ export const streamPrepared = (
               Effect.mapError(frameError(frame)),
             ),
           ),
-          terminal ? Stream.takeUntil(({ event }) => terminal(event)) : (stream) => stream,
+          terminal
+            ? Stream.takeUntil(({ event }) => {
+                if (!terminal(event)) return false
+                execution.terminal?.()
+                return true
+              })
+            : (stream) => stream,
         )
         const stream = Stream.suspend(() => {
           let state = protocol.stream.initial(request)
@@ -341,15 +353,15 @@ export const streamPrepared = (
   )
 }
 
-const prepareRequest = (request: LLMRequest): LLMRequest => {
+const prepareRequest = (request: TextRequest): TextRequest => {
   const original = resolveRequestOptions(request)
   const sanitized = restoreClasses({ ...sanitizeSurrogates({ ...original, model: undefined }), model: original.model })
   // Deduplicate per sibling level; a tool and a namespace may share a name.
-  const dedupe = (tools: LLMRequest["tools"]): LLMRequest["tools"] =>
+  const dedupe = (tools: TextRequest["tools"]): TextRequest["tools"] =>
     [...new Map(tools.map((tool) => [`${tool.type}:${tool.name}`, tool])).values()].map((tool) =>
       tool.type === "tool" ? tool : { ...tool, tools: dedupe(tool.tools) },
     )
-  const project = (tools: LLMRequest["tools"]) => ToolSchemaProjection.tools(dedupe(tools), sanitized.model)
+  const project = (tools: TextRequest["tools"]) => ToolSchemaProjection.tools(dedupe(tools), sanitized.model)
   const updated = planToolUpdates(sanitized)
   const resolved = applyCachePolicy(
     applyEffortUpdates(mapToolUpdates({ ...updated, tools: project(updated.tools) }, project)),
@@ -361,14 +373,14 @@ const prepareRequest = (request: LLMRequest): LLMRequest => {
 }
 
 // Sanitizing copies changed class instances into plain records; rebuild them so protocols see the canonical classes.
-const restoreClasses = (request: LLMRequest): LLMRequest => ({
+const restoreClasses = (request: TextRequest): TextRequest => ({
   ...request,
   messages: request.messages.map(Message.make),
   tools: request.tools.map(ToolEntry.make),
 })
 
 /** Prepares a request for its model's transport: options merged, policies applied, body built. */
-export const compile = Effect.fn("LLM.compile")(function* (request: LLMRequest, options?: ExecuteOptions) {
+export const compile = Effect.fn("LLM.compile")(function* (request: TextRequest, options?: ExecuteOptions) {
   const references = request.messages.flatMap((message) =>
     message.content.flatMap((part) => {
       if (part.type === "media") {
@@ -380,7 +392,9 @@ export const compile = Effect.fn("LLM.compile")(function* (request: LLMRequest, 
     }),
   )
   if (references.some((reference) => /^\s*file:/i.test(reference)))
-    return yield* ProviderShared.invalidRequest("Local file references must be read with ai.file(path) before sending")
+    return yield* ProviderShared.invalidRequest(
+      "Local file references must be read with ai.media.file(path) before sending",
+    )
   const forced = request.toolChoice?.type === "tool" ? request.toolChoice.name : undefined
   if (forced !== undefined && !forceableNames(request).has(forced))
     return yield* ProviderShared.invalidRequest(
@@ -396,7 +410,7 @@ export const compile = Effect.fn("LLM.compile")(function* (request: LLMRequest, 
 
 // A forced choice may name a top-level tool, a tool a system message adds, or a namespaced tool by its path
 // (`crm.lookup`) or flattened name (`crm_lookup`).
-const forceableNames = (request: LLMRequest) => {
+const forceableNames = (request: TextRequest) => {
   const names = (tools: ReadonlyArray<ToolEntry>, path: ReadonlyArray<string>): ReadonlyArray<string> =>
     tools.flatMap((tool) =>
       tool.type === "namespace"
@@ -410,7 +424,7 @@ const forceableNames = (request: LLMRequest) => {
 }
 
 /** Test-only projection of the execution compiler; exported from `@opencode/ai/testing`. */
-export const compileRequest = Effect.fn("LLM.compileRequest")(function* (request: LLMRequest) {
+export const compileRequest = Effect.fn("LLM.compileRequest")(function* (request: TextRequest) {
   const compiled = yield* compile(request)
   return {
     api: compiled.api.name,
@@ -421,7 +435,7 @@ export const compileRequest = Effect.fn("LLM.compileRequest")(function* (request
   }
 })
 
-const streamRequestWith = (runtime: TransportRuntime) => (request: LLMRequest, options?: StreamOptions) =>
+const streamRequestWith = (runtime: TransportRuntime) => (request: TextRequest, options?: StreamOptions) =>
   Stream.unwrap(
     Effect.gen(function* () {
       const resolved = yield* executeOptions(options)
@@ -453,7 +467,7 @@ const priced = (
 }
 
 export const generateWith = (stream: TextOperations["stream"]) =>
-  Effect.fn("LLM.generate")(function* (request: LLMRequest, options?: StreamOptions) {
+  Effect.fn("LLM.generate")(function* (request: TextRequest, options?: StreamOptions) {
     let state = ResponseFold.empty()
     yield* stream(request, options).pipe(
       Stream.runForEachArray((events) =>
@@ -470,14 +484,14 @@ export const generateWith = (stream: TextOperations["stream"]) =>
 export const textOperations = (executor: RequestExecutor.Interface): TextOperations => {
   const stream = streamRequestWith({ http: executor })
   function compact(
-    request: LLMRequest & { readonly model: TriggerModel },
+    request: TextRequest & { readonly model: TriggerModel },
     options: TriggerCompactOptions,
   ): Effect.Effect<CompactionCheckpointResponse, AIError>
   function compact(
-    request: LLMRequest & { readonly model: EndpointModel },
+    request: TextRequest & { readonly model: EndpointModel },
     options?: EndpointCompactOptions,
   ): Effect.Effect<CompactionResponse, AIError>
-  function compact(request: LLMRequest, options?: EndpointCompactOptions | TriggerCompactOptions) {
+  function compact(request: TextRequest, options?: EndpointCompactOptions | TriggerCompactOptions) {
     return Effect.suspend((): Effect.Effect<CompactionResponse | CompactionCheckpointResponse, AIError> => {
       const api = internal(request.model.api)
       if (isCustom(api)) return unsupportedCompaction(request.model, options?.mechanism)

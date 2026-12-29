@@ -8,7 +8,7 @@ import {
   type ImageOptions,
   type ImageRequest,
   type ImageResponse,
-  type ImageStatus,
+  type JobStatus,
   Media,
 } from "../src/effect.js"
 import { Anthropic } from "../src/providers/anthropic.js"
@@ -208,7 +208,7 @@ type GenerateRequirements = Assert<Equal<Requirements<typeof generated>, AI.Serv
 void (true satisfies GenerateRequirements)
 
 type StartSuccess = Assert<Equal<Success<ReturnType<typeof ai.image.start>>, ImageJob>>
-type StatusSuccess = Assert<Equal<Success<ReturnType<typeof ai.image.status>>, ImageStatus>>
+type StatusSuccess = Assert<Equal<Success<ReturnType<typeof ai.image.status>>, JobStatus>>
 type ResultSuccess = Assert<Equal<Success<ReturnType<typeof ai.image.result>>, ImageResponse>>
 type CancelSuccess = Assert<Equal<Success<ReturnType<typeof ai.image.cancel>>, void>>
 void (true satisfies StartSuccess)

@@ -1,7 +1,7 @@
 import { Effect, Schema, Stream } from "effect"
 import { prepareTransport, streamPrepared, type TriggerCompactOperation } from "../../route/client.js"
 import { Protocol, type ProtocolBody } from "../../route/protocol.js"
-import { CompactionCheckpointResponse, StreamEvent, type LLMRequest } from "../../schema/index.js"
+import { CompactionCheckpointResponse, StreamEvent, type TextRequest } from "../../schema/index.js"
 import { OpenResponses } from "../open-responses.js"
 import { ProviderShared } from "../shared.js"
 
@@ -55,7 +55,7 @@ export const make = <Body>(body: ProtocolBody<Body>): TriggerCompactOperation =>
       nativeKeys: source.protocol.nativeKeys,
       stream: {
         event,
-        initial: (request: LLMRequest): State => ({
+        initial: (request: TextRequest): State => ({
           parser: { id: source.name, provider: request.model.provider, outputItems: {} },
           checkpoints: {},
         }),

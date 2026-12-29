@@ -9,6 +9,7 @@ import {
   reduceSessionRows as reduceRows,
   sessionRowID,
   type SessionRow,
+  sideThreadNoticeIndex,
 } from "../../../src/routes/session/rows"
 
 const reduceSessionRows = (messages: SessionMessageInfo[], inputs = new Set<string>(), turnTokens = false) =>
@@ -594,6 +595,27 @@ test("keeps an execution failure in place ahead of the prompt it left pending", 
   expect(reduceSessionRows(messages, new Set(["stranded"]))).toEqual(rows)
   // A resync loads projected messages before pending input.
   expect(reduceSessionRows([...messages.slice(1), messages[0]], new Set(["stranded"]))).toEqual(rows)
+})
+
+test("locates the side-thread notice separating copied history from the thread's own messages", () => {
+  const messages: SessionMessageInfo[] = [
+    { type: "user", id: "copied-1", text: "Earlier", time: { created: 1 } },
+    { type: "synthetic", id: "other", text: "Note", description: "note", time: { created: 2 } },
+    {
+      type: "synthetic",
+      id: "notice",
+      text: "<side-thread/>",
+      description: "/btw side thread",
+      metadata: { notice: "side-thread" },
+      time: { created: 3 },
+    },
+    { type: "user", id: "own-1", text: "Why?", time: { created: 4 } },
+  ]
+  expect(sideThreadNoticeIndex(messages)).toBe(2)
+  expect(sideThreadNoticeIndex(messages.slice(0, 2))).toBe(-1)
+  expect(reduceSessionRows(messages.slice(sideThreadNoticeIndex(messages) + 1))).toEqual([
+    { type: "message", messageID: "own-1" },
+  ])
 })
 
 function failed(id: string, error: SessionMessageAssistant["error"]): SessionMessageInfo {

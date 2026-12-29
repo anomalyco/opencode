@@ -176,7 +176,7 @@ function videoPreview(env, item) {
 
 function card(env, props, item, width) {
     const { name, path } = item.file;
-    const player = item.file.clip ? require("./player").player(env, item) : null;
+    const player = item.file.clip ? require("./player").player(env, item, false, width) : null;
     const image = item.file.preview ? load(env, item.file, thumbnailSize) : null;
     const fallback = player ? player.face : ui.icon(icons[item.type], { size: 24, color: "text-muted" });
     const open = player ? player.press

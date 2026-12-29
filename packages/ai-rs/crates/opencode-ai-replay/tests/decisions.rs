@@ -11,6 +11,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use opencode_ai::error::TimeoutScope;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::{
     azure, baseten,
     cloudflare_ai_gateway::{self, CloudflareAiGatewayConfig},
@@ -18,12 +20,13 @@ use opencode_ai::providers::{
     digitalocean, google, google_vertex, openai, opencode, openrouter, typesafe_ai,
     vercel_ai_gateway,
 };
+use opencode_ai::schema::events::{UsageCost, UsageCostSource};
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
     AiErrorReason, ChoiceOption, ChoiceProbability, ChoiceValue, Client, DecisionAnswer,
     DecisionErrorReason, DecisionPart, DecisionQuestion, DecisionRequest, DecisionResponse,
-    HttpOptions, MediaAsset, Model, ModelDefinition, PredicateCriteria, ScoreLevel,
-    ScoreProbability, Timeout, TimeoutConfig, TimeoutScope, Usage, UsageCost, UsageCostSource,
+    HttpOptions, MediaAsset, Model, PredicateCriteria, ScoreLevel, ScoreProbability, Timeout,
+    TimeoutConfig, Usage,
 };
 use opencode_ai_replay::{CassetteTransport, RedactOptions, ReplayOptions};
 use regex::Regex;
@@ -320,7 +323,7 @@ async fn replays_typesafe_decision() {
         "typesafe-decision/decides-choice-score-and-predicate-questions",
         ReplayOptions::default(),
     );
-    let model = typesafe_ai::TypeSafeAi::from_env()
+    let model = typesafe_ai::TypesafeAi::from_env()
         .api_key("fixture")
         .decision_with("jev-latest", ModelDefinition::api("system-one"))
         .unwrap();
@@ -541,7 +544,7 @@ async fn decides_through_system_one_with_typesafe_image_assets() {
     let mut req_body = Map::new();
     req_body.insert("request_metadata".into(), json!("value"));
 
-    let model = typesafe_ai::TypeSafeAi::from_env()
+    let model = typesafe_ai::TypesafeAi::from_env()
         .api_key("test")
         .base_url("https://typesafe.test/v1/")
         .header("x-default", "yes")
@@ -699,7 +702,7 @@ async fn sends_lone_input_object_as_system_one_state_and_maps_boolean_choices_ba
 
 #[tokio::test]
 async fn rejects_choice_with_both_boolean_and_string_of_same_text_for_system_one() {
-    let model = typesafe_ai::TypeSafeAi::from_env()
+    let model = typesafe_ai::TypesafeAi::from_env()
         .api_key("test")
         .decision("jev-latest");
     let err = offline_client()
@@ -1077,7 +1080,7 @@ async fn decides_through_openai_decisions() {
                 ],
                 unit_questions(),
             )
-            .provider_options(opencode_ai::providers::openai::OpenAiDecisionOptions {
+            .native(opencode_ai::providers::openai::OpenAiDecisionOptions {
                 safety_identifier: Some("user-1".into()),
                 prompt_cache_key: Some("support-v1".into()),
                 ..Default::default()
@@ -1275,7 +1278,7 @@ async fn decides_through_google_decisions_with_every_media_kind() {
                 ],
                 qs,
             )
-            .provider_options(opencode_ai::providers::google::GoogleDecisionOptions {
+            .native(opencode_ai::providers::google::GoogleDecisionOptions {
                 media_resolution: Some("low".into()),
             })
             .http(HttpOptions::default().body(json!({ "labels": { "team": "support" } }))),
@@ -1340,7 +1343,7 @@ async fn sends_ultra_high_resolution_to_google_decisions_images_but_not_video() 
                     "Does the clip match the image?",
                 )],
             )
-            .provider_options(opencode_ai::providers::google::GoogleDecisionOptions {
+            .native(opencode_ai::providers::google::GoogleDecisionOptions {
                 media_resolution: Some("ultra_high".into()),
             }),
         )
@@ -1508,7 +1511,7 @@ async fn sends_predicate_criteria_as_system_one_criteria() {
         )
     });
 
-    let model = typesafe_ai::TypeSafeAi::from_env()
+    let model = typesafe_ai::TypesafeAi::from_env()
         .api_key("test")
         .decision("jev-latest");
     let response = client
@@ -1723,7 +1726,7 @@ async fn fails_when_system_one_leaves_question_unanswered() {
         )
     });
 
-    let model = typesafe_ai::TypeSafeAi::from_env()
+    let model = typesafe_ai::TypesafeAi::from_env()
         .api_key("test")
         .decision("jev-latest");
     let err = client
@@ -1742,7 +1745,7 @@ async fn fails_when_system_one_leaves_question_unanswered() {
 
 #[tokio::test]
 async fn rejects_duplicate_question_names_and_empty_questions_before_network() {
-    let model = typesafe_ai::TypeSafeAi::from_env()
+    let model = typesafe_ai::TypesafeAi::from_env()
         .api_key("test")
         .decision("jev-latest");
     let dup = offline_client()

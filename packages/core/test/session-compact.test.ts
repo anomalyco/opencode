@@ -1,7 +1,7 @@
 import { TestAI } from "@opencode/ai/testing"
 import type { FileSystem } from "@opencode/core/filesystem"
 import { describe, expect } from "bun:test"
-import { StreamEvent, type LLMRequest } from "@opencode/ai/effect"
+import { StreamEvent, type TextRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
@@ -33,9 +33,9 @@ const model = languageModel({
   provider: "test",
   api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
 })
-let requests: LLMRequest[] = []
+let requests: TextRequest[] = []
 const client = TestAI.layer({
-  stream: (request: LLMRequest) => {
+  stream: (request: TextRequest) => {
     requests.push(request)
     return Stream.make(StreamEvent.textDelta({ id: "summary", text: "manual session summary" }))
   },

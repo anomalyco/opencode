@@ -20,13 +20,13 @@ impl_provider_transcription!(ElevenLabs);
 impl ElevenLabs {
     /// Build the ElevenLabs provider reading `ELEVENLABS_API_KEY` lazily via `xi-api-key`.
     pub fn from_env() -> Self {
-        Self::from_provider(
-            Provider::builder("elevenlabs")
-                .base_url(DEFAULT_BASE_URL)
-                .auth(AuthSource::header_env("xi-api-key", ["ELEVENLABS_API_KEY"]))
-                .api(elevenlabs_speech::api())
-                .api(elevenlabs_transcription::api())
-                .build_builtin(),
-        )
+        let pb = Provider::builder("elevenlabs")
+            .base_url(DEFAULT_BASE_URL)
+            .auth(AuthSource::header_env("xi-api-key", ["ELEVENLABS_API_KEY"]))
+            .api(elevenlabs_speech::api())
+            .api(elevenlabs_transcription::api());
+        #[cfg(feature = "catalog")]
+        let pb = pb.catalog(crate::catalog::elevenlabs());
+        Self::from_provider(pb.build_builtin())
     }
 }

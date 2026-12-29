@@ -1,5 +1,6 @@
 //! Pure protocol helpers shared across all wire API implementations.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 #[cfg(feature = "google")]
 use std::hash::{BuildHasher, Hasher};
@@ -11,7 +12,7 @@ use serde_json::Number;
 use serde_json::{Map, Value};
 
 use crate::error::{AiError, Result};
-use crate::protocols::prepare::{fold_tools, tools_update, withdrawn_tools};
+use crate::protocols::prepare::{fold_tools, has_duplicate_sibling, tools_update, withdrawn_tools};
 #[cfg(any(test, any_language_protocol))]
 use crate::schema::events::{StreamEvent, ToolCallEvent, ToolInputErrorEvent};
 use crate::schema::finish::FinishReason;
@@ -20,15 +21,15 @@ use crate::schema::media::MediaAsset;
 use crate::schema::messages::{AssistantContentPart, Message};
 #[cfg(any(test, any_language_protocol))]
 use crate::schema::messages::{SystemPart, ToolResultPart};
-#[cfg(any(test, any_language_protocol))]
-use crate::schema::options::NativeMetadata;
 #[cfg(any(
     feature = "openai",
     feature = "azure",
     feature = "amazon-bedrock",
     feature = "opencode"
 ))]
-use crate::schema::options::NativeOptions;
+use crate::schema::options::NativeMap;
+#[cfg(any(test, any_language_protocol))]
+use crate::schema::options::NativeMetadata;
 use crate::schema::options::ToolSchemaSanitizer;
 #[cfg(any(
     feature = "decision",
@@ -40,7 +41,7 @@ use crate::schema::options::ToolSchemaSanitizer;
     feature = "opencode"
 ))]
 use crate::schema::options::deep_merge_json;
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 #[cfg(any(test, any_language_protocol))]
 use crate::schema::tools::ToolResultValue;
 use crate::schema::tools::{ToolChoice, ToolDefinition, ToolEntry};
@@ -98,7 +99,10 @@ pub fn flatten_tools(entries: &[ToolEntry]) -> Vec<ToolDefinition> {
 /// The request as a protocol without native namespaces sees it: tools, tool updates, past calls
 /// and results, and a forced choice all use flattened names (mirrors `flattenRequest` in
 /// `packages/ai/src/protocols/shared.ts`).
-pub(crate) fn flatten_request(request: &Request) -> Request {
+pub(crate) fn flatten_request(request: &TextRequest) -> Cow<'_, TextRequest> {
+    if !needs_flattening(request) {
+        return Cow::Borrowed(request);
+    }
     let all: Vec<ToolEntry> = request
         .tools
         .iter()
@@ -156,7 +160,62 @@ pub(crate) fn flatten_request(request: &Request) -> Request {
         .map(ToolEntry::from)
         .collect();
     out.tool_choice = flatten_tool_choice(out.tool_choice, &all, &declared);
-    out
+    Cow::Owned(out)
+}
+
+fn needs_flattening(request: &TextRequest) -> bool {
+    let has_namespace = |entries: &[ToolEntry]| {
+        entries
+            .iter()
+            .any(|entry| matches!(entry, ToolEntry::Namespace(_)))
+    };
+    if has_namespace(&request.tools) || has_duplicate_sibling(&request.tools) {
+        return true;
+    }
+    let is_declared = |name: &str| {
+        request
+            .tools
+            .iter()
+            .chain(
+                request
+                    .messages
+                    .iter()
+                    .filter_map(tools_update)
+                    .flat_map(|changes| changes.add.iter()),
+            )
+            .any(|entry| matches!(entry, ToolEntry::Tool(def) if def.name == name))
+    };
+    let name_changes = |name: &str, namespace: Option<&str>| {
+        if namespace.is_some() {
+            return true;
+        }
+        let clean = !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        !clean && !is_declared(name)
+    };
+    request.messages.iter().any(|message| match message {
+        Message::System(sys) => sys.tools.as_ref().is_some_and(|changes| {
+            !changes.remove.is_empty()
+                || has_namespace(&changes.add)
+                || has_duplicate_sibling(&changes.add)
+        }),
+        Message::Assistant(assistant) => assistant.content.iter().any(|part| match part {
+            AssistantContentPart::ToolCall(call) => {
+                name_changes(&call.name, call.namespace.as_deref())
+            }
+            AssistantContentPart::ToolResult(result) => {
+                name_changes(&result.name, result.namespace.as_deref())
+            }
+            _ => false,
+        }),
+        Message::Tool(tool_msg) => tool_msg
+            .content
+            .iter()
+            .any(|part| name_changes(&part.name, part.namespace.as_deref())),
+        Message::User(_) => false,
+    })
 }
 
 // A forced choice names a namespaced tool by its path (`crm.lookup`); point it at the flattened
@@ -352,7 +411,7 @@ impl MistralIdNormalizer {
 /// Project every tool schema in `request.tools` and `Message::System.tools` through
 /// `objectRoot` and the selected model/protocol sanitizer (`ToolSchemaProjection` in TS).
 pub(crate) fn project_tool_schemas(
-    request: &mut Request,
+    request: &mut TextRequest,
     protocol_sanitizer: Option<ToolSchemaSanitizer>,
 ) {
     let model_id = request.model.id();
@@ -1123,10 +1182,7 @@ pub fn sanitize_tool_name(
     feature = "amazon-bedrock",
     feature = "opencode"
 ))]
-pub fn openai_default_options_for(
-    model_id: &str,
-    reasoning_supported: Option<bool>,
-) -> NativeOptions {
+pub fn openai_default_options_for(model_id: &str, reasoning_supported: Option<bool>) -> NativeMap {
     let mut map = Map::new();
     map.insert("store".into(), Value::Bool(false));
     if reasoning_supported == Some(false) {
@@ -1142,7 +1198,7 @@ pub fn openai_default_options_for(
 
 /// Default OpenAI native options per model ID without catalog capability metadata.
 #[cfg(any(feature = "azure", feature = "amazon-bedrock"))]
-pub fn openai_default_options(model_id: &str) -> NativeOptions {
+pub fn openai_default_options(model_id: &str) -> NativeMap {
     openai_default_options_for(model_id, None)
 }
 
@@ -1193,7 +1249,7 @@ pub(crate) const OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH: usize = 64;
 
 /// Whether body-level `prompt_cache_key` may be sent for this request.
 #[cfg(any(test, any_language_protocol))]
-pub(crate) fn sends_prompt_cache_key(request: &crate::schema::request::Request) -> bool {
+pub(crate) fn sends_prompt_cache_key(request: &crate::schema::request::TextRequest) -> bool {
     !matches!(
         request.cache,
         Some(crate::schema::options::CachePolicy::None)
@@ -1202,7 +1258,7 @@ pub(crate) fn sends_prompt_cache_key(request: &crate::schema::request::Request) 
 
 /// Unicode-safe 64-char clamped `prompt_cache_key`, or `None` when disabled/unset.
 #[cfg(any(test, any_language_protocol))]
-pub(crate) fn prompt_cache_key(request: &crate::schema::request::Request) -> Option<String> {
+pub(crate) fn prompt_cache_key(request: &crate::schema::request::TextRequest) -> Option<String> {
     if !sends_prompt_cache_key(request) {
         return None;
     }
@@ -1299,7 +1355,7 @@ pub(crate) fn generate_tool_call_id() -> String {
 pub fn openai_responses_default_options_for(
     model_id: &str,
     reasoning_supported: Option<bool>,
-) -> NativeOptions {
+) -> NativeMap {
     let mut map = Map::new();
     map.insert("store".into(), Value::Bool(false));
     map.insert(
@@ -1315,7 +1371,7 @@ pub fn openai_responses_default_options_for(
 
 /// Default OpenAI Responses native options per model ID (`statelessResponses` + `openai_default_options`).
 #[cfg(any(feature = "azure", feature = "amazon-bedrock", feature = "opencode"))]
-pub fn openai_responses_default_options(model_id: &str) -> NativeOptions {
+pub fn openai_responses_default_options(model_id: &str) -> NativeMap {
     openai_responses_default_options_for(model_id, None)
 }
 
@@ -1416,7 +1472,7 @@ pub(crate) fn gateway_cache(
 
 /// Requested cache lifetime for routes that send it as a request-level option instead of inline markers.
 #[cfg(any(test, proto_openai_chat))]
-pub(crate) fn request_ttl(request: &crate::schema::request::Request) -> Option<String> {
+pub(crate) fn request_ttl(request: &crate::schema::request::TextRequest) -> Option<String> {
     use crate::schema::options::{CachePolicy, format_cache_ttl};
     match request.cache.as_ref()? {
         CachePolicy::Custom(obj) => obj.ttl.map(format_cache_ttl),
@@ -1426,7 +1482,7 @@ pub(crate) fn request_ttl(request: &crate::schema::request::Request) -> Option<S
 
 /// Whether the cache policy places inline markers on this request.
 #[cfg(any(test, proto_openai_chat))]
-pub(crate) fn places_markers(request: &crate::schema::request::Request) -> bool {
+pub(crate) fn places_markers(request: &crate::schema::request::TextRequest) -> bool {
     use crate::schema::options::{
         CacheMessagesPolicy, CachePolicy, CacheTarget, ExplicitCacheCapability,
     };
@@ -1475,7 +1531,7 @@ pub(crate) fn apply_openai_request_ttl(ttl: Option<&str>, body: &mut Map<String,
 /// Meta's Muse models share Meta's Responses quirks directly or through a gateway (OpenCode Zen, OpenRouter). The
 /// model carries no lab or family, and a gateway's base URL isn't Meta's, so the provider and model ID are the signal.
 #[cfg(any(proto_open_responses, feature = "openai-responses"))]
-pub(crate) fn served_by_meta(request: &Request) -> bool {
+pub(crate) fn served_by_meta(request: &TextRequest) -> bool {
     if request.model.provider() == "meta" {
         return true;
     }
@@ -1583,7 +1639,7 @@ mod flatten_tools_tests {
         use crate::schema::messages::{
             AssistantContentPart, AssistantMessage, Message, ToolCallPart, ToolResultPart,
         };
-        use crate::schema::request::Request;
+        use crate::schema::request::TextRequest;
         use crate::schema::tools::{ToolChanges, ToolChoice, ToolResultValue};
 
         let model = Provider::builder("stub")
@@ -1593,7 +1649,7 @@ mod flatten_tools_tests {
             .try_model("m")
             .unwrap();
         let def = |name: &str| ToolDefinition::new(name, name, serde_json::json!({}));
-        let req = Request::messages(
+        let req = TextRequest::messages(
             model,
             vec![
                 Message::user("hi"),
@@ -1705,8 +1761,54 @@ mod flatten_tools_tests {
         );
 
         // An unknown dotted choice is left untouched, not rewritten to `foo_bar`.
-        let unknown = super::flatten_request(&req.tool_choice(ToolChoice::tool("foo.bar")));
+        let req = req.tool_choice(ToolChoice::tool("foo.bar"));
+        let unknown = super::flatten_request(&req);
         assert_eq!(unknown.tool_choice, Some(ToolChoice::tool("foo.bar")));
+    }
+
+    #[test]
+    fn flatten_request_borrows_plain_request() {
+        use std::borrow::Cow;
+
+        use crate::api::Api;
+        use crate::provider::Provider;
+        use crate::schema::messages::{
+            AssistantContentPart, AssistantMessage, Message, ToolCallPart, ToolResultPart,
+        };
+        use crate::schema::request::TextRequest;
+        use crate::schema::tools::{ToolChoice, ToolResultValue};
+
+        let model = Provider::builder("stub")
+            .api(Api::custom_language("stub", |_| unreachable!()))
+            .build()
+            .unwrap()
+            .try_model("m")
+            .unwrap();
+        let plain_req = TextRequest::messages(
+            model,
+            vec![
+                Message::user("hi"),
+                Message::assistant(AssistantMessage::new(vec![AssistantContentPart::ToolCall(
+                    ToolCallPart::new("c1", "lookup_user", serde_json::json!({})),
+                )])),
+                Message::tool(ToolResultPart::new(
+                    "c1",
+                    "lookup_user",
+                    ToolResultValue::text("ok"),
+                )),
+            ],
+        )
+        .tools([ToolDefinition::new(
+            "lookup_user",
+            "lookup",
+            serde_json::json!({}),
+        )])
+        .tool_choice(ToolChoice::tool("lookup_user"));
+
+        assert!(matches!(
+            super::flatten_request(&plain_req),
+            Cow::Borrowed(_)
+        ));
     }
 
     #[test]
@@ -1750,7 +1852,7 @@ mod flatten_tools_tests {
                 use crate::provider::ModelDefinition;
                 use crate::providers::openai_compatible::OpenAiCompatible;
                 use crate::schema::options::Compatibility;
-                use crate::schema::request::Request;
+                use crate::schema::request::TextRequest;
 
                 let model = OpenAiCompatible::with_id("conformance", "https://api.example/v1")
                     .api_key("test")
@@ -1762,7 +1864,7 @@ mod flatten_tools_tests {
                         }),
                     )
                     .expect("conformance model");
-                let mut req = Request::prompt(model, "hi");
+                let mut req = TextRequest::prompt(model, "hi");
                 req.tools = vec![
                     ToolDefinition::new("probe", "Probe", Value::Object(case.input.clone())).into(),
                 ];
