@@ -1,7 +1,8 @@
 import { Duration, Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
-import { type ImageModel, ImageResponse, type ImageRequest } from "../image.js"
+import type { Model } from "../model.js"
+import { ImageResponse, type ImageRequest } from "../image.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { AIError, mergeJsonRecords, type OpenString } from "../schema/index.js"
@@ -32,7 +33,7 @@ export type MiniMaxImageOptions = {
   readonly height?: number
 } & Record<string, unknown>
 
-export type Request = ImageRequest<ImageModel<MiniMaxImageOptions>>
+export type Request = ImageRequest<Model<"image", MiniMaxImageOptions>>
 
 // ---------------------------------------------------------------------------
 // 2. Response schema

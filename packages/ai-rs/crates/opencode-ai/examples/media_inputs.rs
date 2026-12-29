@@ -4,7 +4,7 @@ use std::path::Path;
 
 use futures_util::StreamExt;
 use opencode_ai::providers::openai;
-use opencode_ai::{Client, MediaAsset, MediaPart, Request, Result, TextPart, UserContentPart};
+use opencode_ai::{Client, MediaAsset, MediaPart, Result, TextPart, TextRequest, UserContentPart};
 
 async fn run(
     client: &Client,
@@ -39,7 +39,7 @@ async fn run(
     // #region media-prompt
     // Message media parts take a `MediaAsset` directly.
     let description = client
-        .text(Request::prompt_parts(
+        .text(TextRequest::prompt_parts(
             provider.model("gpt-4.1-mini"),
             [
                 UserContentPart::Text(TextPart::new("Describe this image in five words.")),

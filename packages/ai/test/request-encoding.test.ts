@@ -77,8 +77,8 @@ describe("HTTP request encoding", () => {
               })
             }),
           )
-          yield* ai.embedding
-            .generate({
+          yield* ai
+            .embed({
               model: provider.embedding("text-embedding-3-small"),
               values: ["hi"],
               http: encoding ? { encoding } : undefined,

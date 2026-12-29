@@ -11,14 +11,14 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::native::{boot_record::session_of, schema, sql};
 
 const DIRTY: &str = "rune.search.dirty";
-const SNIPPET_BYTES: usize = 400;
+pub(super) const SNIPPET_BYTES: usize = 400;
 const SNIPPET_ZSTD_LEVEL: i32 = 1;
 /// Maximum retained capacity of `FtsScratch::compress_buf` between FTS5 batches
 /// (`SNIPPET_BYTES` is 400 B, so normal compressed frames stay well under 1 KiB).
 const MAX_COMPRESS_BUF_CAP: usize = 8 << 10;
 /// Maximum byte length where an equal `snippet_zstd` guarantees the indexed text was not truncated
 /// (`floor_char_boundary(400)` is always `>= 397` for any valid UTF-8 string longer than 400 B).
-const EXACT_SNIPPET_MAX: usize = SNIPPET_BYTES - 4;
+pub(super) const EXACT_SNIPPET_MAX: usize = SNIPPET_BYTES - 4;
 /// Maximum dirty entities coalesced into one SQLite transaction per [`step`].
 const BATCH_LIMIT: i64 = 16;
 /// Soft cap on FTS5 row mutations (`DELETE` + `INSERT`) per transaction once at least one entity
@@ -334,7 +334,7 @@ pub(crate) fn outbox(tx: &Connection, server: &str, id: &str, now: i64) -> rusql
 
 /// Streams a draft JSON document without building a `serde_json::Value` DOM: returns a top-level
 /// string or the last top-level `"text"` string (borrowing when unescaped), and `None` otherwise.
-fn words(doc: &str) -> Option<Cow<'_, str>> {
+pub(super) fn words(doc: &str) -> Option<Cow<'_, str>> {
     use std::cell::Cell;
     use std::fmt;
     use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};

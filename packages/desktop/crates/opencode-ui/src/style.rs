@@ -624,7 +624,7 @@ pub fn activity_ring_static(p: &Pal, size: f32) -> El { static_ring(size, busy_i
 /// card that works draws this, so they all read alike at any size (throttled to 8 Hz on settled
 /// software tiers).
 pub fn busy_glyph(k: &rune_kit::Kit, size: f32) -> El {
-    let s = rune_kit::Spinner::new().size(size).color(busy_ink(k));
+    let s = rune_kit::Spinner::new().size(size).color(busy_ink(k)).essential(true);
     (if settled_software() { s.fps(8.0) } else { s }).build(k).key("ring")
 }
 
@@ -633,7 +633,7 @@ pub fn busy_glyph(k: &rune_kit::Kit, size: f32) -> El {
 /// (`tab-nav.css:64-67`). Holds a static frame (0 Hz) on settled software tiers.
 pub fn tab_busy_glyph(k: &rune_kit::Kit, size: f32) -> El {
     let color = if k.dark { k.c.icon_base } else { busy_ink(k) };
-    if settled_software() { static_ring(size, color) } else { rune_kit::Spinner::new().size(size).color(color).build(k).key("ring") }
+    if settled_software() { static_ring(size, color) } else { rune_kit::Spinner::new().size(size).color(color).essential(true).build(k).key("ring") }
 }
 
 /// The busy glyph's ink in light and dark: `icon_muted` (`activity-ring.css`,

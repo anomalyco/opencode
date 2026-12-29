@@ -15,7 +15,7 @@ use crate::media::{merge_native_defaults, read_executed_body};
 use crate::protocols::shared::join_url;
 use crate::provider::Model;
 use crate::schema::events::Usage;
-use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions};
+use crate::schema::options::{HttpOptions, NativeMap, NativeMetadata};
 use crate::secret::Secret;
 use crate::transport::{HttpRequest, RequestExecutor};
 
@@ -305,7 +305,7 @@ pub struct ExtractionRequest {
     pub http: HttpOptions,
     /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
-    pub(crate) native: NativeOptions,
+    pub(crate) native_raw: NativeMap,
 }
 
 impl ExtractionRequest {
@@ -322,7 +322,7 @@ impl ExtractionRequest {
             reference_date: None,
             http: HttpOptions::default(),
             api_key: None,
-            native: NativeOptions::new(),
+            native_raw: NativeMap::new(),
         }
     }
 
@@ -411,7 +411,7 @@ pub(crate) async fn execute_extraction(
     let url = join_url(base_url, &path, &query)?;
 
     let mut resolved = request.clone();
-    resolved.native = merge_native_defaults(&request.model, &request.native);
+    resolved.native_raw = merge_native_defaults(&request.model, &request.native_raw);
     resolved.http = merged_http.clone();
 
     let body = protocol.encode_request(&resolved)?;

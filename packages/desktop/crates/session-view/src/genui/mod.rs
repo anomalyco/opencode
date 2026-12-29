@@ -14,10 +14,17 @@
 //! whole outline copies it as plain indented lines (`rune_parts::to_plain`).
 
 pub mod inline;
+mod width;
+
+pub use width::{diagram_width, width};
+pub(crate) use width::{
+    block_width_for, column_frame_key, column_frame_key_for, diagram_width_for, pane_width_for,
+    table_width_for, width_for,
+};
 
 use std::ops::Range;
 
-use opencode_ui::virtual_key::{format_index_key, with_prefixed_key, with_u64_key};
+use opencode_ui::virtual_key::{format_index_key, with_u64_key};
 use rune::{El, col};
 use rune_kit::markdown::{self, Block, Case};
 use rune_parts::Node;
@@ -477,118 +484,6 @@ fn md_edges(src: &str) -> (f32, f32) {
     };
     let blocks = markdown::parse_cached_with(src, crate::style::REPLY_DIALECT);
     (edge(blocks.first()).0, edge(blocks.last()).1)
-}
-
-/// Floor-bucket step for Mermaid diagram `max_width` when the chat column narrows below
-/// `content_w`. Diagrams sit inside a horizontal scroll box and scale to fit `<= max_width`,
-/// so flooring prevents spurious horizontal scrollbars while cutting full SVG re-layouts 16x.
-const DIAGRAM_STEP: f32 = 16.0;
-/// Floor-bucket step for table and wide-table bleed widths (matches `row_height::col_bucket`).
-const TABLE_STEP: f32 = 4.0;
-
-fn clamped_column_bits(r: [f32; 4]) -> u32 {
-    let max_w = crate::style::content_w().max(0.0);
-    (r[2] - crate::style::sides()).clamp(0.0, max_w).to_bits()
-}
-
-fn bucketed_diagram_bits(r: [f32; 4]) -> u32 {
-    let max_w = crate::style::content_w().max(0.0);
-    let w = (r[2] - crate::style::sides()).clamp(0.0, max_w);
-    let snapped = if w >= max_w { max_w } else { (w / DIAGRAM_STEP).floor() * DIAGRAM_STEP };
-    snapped.to_bits()
-}
-
-fn bucketed_block_bits(r: [f32; 4]) -> u32 {
-    let max_w = crate::style::content_w().max(0.0);
-    let w = (r[2] - crate::style::sides()).clamp(0.0, max_w);
-    (if w >= max_w { max_w } else { (w / TABLE_STEP).floor() * TABLE_STEP }).to_bits()
-}
-
-fn pane_inner_bits(r: [f32; 4]) -> u32 {
-    let w = (r[2] - crate::style::sides()).max(0.0);
-    ((w / TABLE_STEP).floor() * TABLE_STEP).to_bits()
-}
-
-fn timeline_layout_bits<S: TimelineHost, F: Fn([f32; 4]) -> u32 + Copy + 'static>(
-    s: &S,
-    session: Option<&str>,
-    hold: bool,
-    f: F,
-) -> Option<u32> {
-    if hold && let Some(held_w) = crate::timeline::held_width() {
-        if !crate::timeline::keep_layout_rect("timeline-area") {
-            if let Some(frame) = s.timeline_frame() {
-                let _ = crate::timeline::keep_layout_rect(frame);
-            } else if let Some(id) = session.or_else(|| s.active_session_id()) {
-                let _ = with_prefixed_key("scroll-", id, crate::timeline::keep_layout_rect);
-            }
-        }
-        return Some(f([0.0, 0.0, held_w, 0.0]));
-    }
-    rune::memo::layout_with("timeline-area", f).or_else(|| match s.timeline_frame() {
-        Some(frame) => rune::memo::layout_with(frame, f),
-        None => session
-            .or_else(|| s.active_session_id())
-            .and_then(|id| with_prefixed_key("scroll-", id, |key| rune::memo::layout_with(key, f))),
-    })
-}
-
-/// Live inner width of the timeline pane (`pane_w - sides`), floor-bucketed to [`TABLE_STEP`] for
-/// wide-table bleed modes (`Auto`, `BleedRight`, `BleedSymmetric`). Bypasses `held_width` so tables
-/// reflow during divider drags instead of snapping on release; `TABLE_STEP` skips subpixel ticks.
-pub(crate) fn pane_width_for<S: TimelineHost>(s: &S, session: Option<&str>) -> f32 {
-    let col_w = crate::style::content_w().max(0.0);
-    timeline_layout_bits(s, session, false, pane_inner_bits).map_or(col_w, f32::from_bits)
-}
-
-/// Layout key of the timeline column container (`timeline_frame` when exposed, else `scroll-{id}`).
-pub(crate) fn column_frame_key_for<S: TimelineHost>(
-    s: &S,
-    session: Option<&str>,
-) -> Option<std::rc::Rc<str>> {
-    match s.timeline_frame() {
-        Some(frame) => Some(std::rc::Rc::from(frame)),
-        None => session
-            .or_else(|| s.active_session_id())
-            .map(|id| std::rc::Rc::from(format!("scroll-{id}"))),
-    }
-}
-
-pub(crate) fn column_frame_key<S: TimelineHost>(s: &S) -> Option<std::rc::Rc<str>> { column_frame_key_for(s, None) }
-
-/// Like [`width`], preferring `session` over `active_session_id` when `timeline_frame` is absent.
-pub(crate) fn width_for<S: TimelineHost>(s: &S, session: Option<&str>) -> f32 {
-    timeline_layout_bits(s, session, true, clamped_column_bits)
-        .map_or_else(crate::style::content_w, f32::from_bits)
-}
-
-/// The width an outline lays out in: the timeline's content column, narrower in a narrow window.
-/// Prefers the persistent host frame (`timeline_frame`, e.g. `"session"`) and clamps inside
-/// `layout_with` so switching tabs never registers an uncached per-session `scroll-{id}` key
-/// (which forces `settle_layout_reads` to discard Pass 1 and run a second full view pass) and
-/// side-pane resizes while the chat pane stays wider than `content_w + sides` invalidate zero
-/// row memos. Layout rects are in the zoomed shell's points already.
-pub fn width<S: TimelineHost>(s: &S) -> f32 { width_for(s, None) }
-
-/// Like [`width_for`], floor-bucketed to [`DIAGRAM_STEP`] below `content_w` for Mermaid sizing.
-pub(crate) fn diagram_width_for<S: TimelineHost>(s: &S, session: Option<&str>) -> f32 {
-    timeline_layout_bits(s, session, true, bucketed_diagram_bits)
-        .map_or_else(crate::style::content_w, f32::from_bits)
-}
-
-/// Like [`width`], floor-bucketed to [`DIAGRAM_STEP`] below `content_w` for Mermaid diagram sizing.
-pub fn diagram_width<S: TimelineHost>(s: &S) -> f32 { diagram_width_for(s, None) }
-
-/// Like [`width_for`], floor-bucketed to [`TABLE_STEP`] below `content_w` and held during drags.
-pub(crate) fn block_width_for<S: TimelineHost>(s: &S, session: Option<&str>) -> f32 {
-    timeline_layout_bits(s, session, true, bucketed_block_bits)
-        .map_or_else(crate::style::content_w, f32::from_bits)
-}
-
-/// Live [`block_width_for`] for tables, whose solved column widths come from `text_width`.
-pub(crate) fn table_width_for<S: TimelineHost>(s: &S, session: Option<&str>) -> f32 {
-    timeline_layout_bits(s, session, false, bucketed_block_bits)
-        .map_or_else(crate::style::content_w, f32::from_bits)
 }
 
 /// Parts in the timeline's colours: status tones from the theme's diff and state colours, frames

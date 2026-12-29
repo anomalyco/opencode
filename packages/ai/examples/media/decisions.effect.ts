@@ -7,8 +7,8 @@ import { ai } from "@opencode/ai/effect"
 import { openai } from "@opencode/ai/providers"
 
 const program = Effect.gen(function* () {
-  const photo = yield* ai.file(fileURLToPath(new URL("../assets/photo.jpg", import.meta.url)))
-  return yield* ai.decision.generate({
+  const photo = yield* ai.media.file(fileURLToPath(new URL("../assets/photo.jpg", import.meta.url)))
+  return yield* ai.decide({
     model: openai().decision("gpt-6-luna"),
     input: [
       { type: "text", text: "I was charged twice for this order. Please refund the duplicate payment." },

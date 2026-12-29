@@ -12,8 +12,7 @@ import {
   AIError,
   type Capabilities,
   type Cost,
-  type LanguageModel,
-  type LanguageModelCompatibility,
+  type Compatibility,
   ModelID,
   type Limits,
   mergeCapabilities,
@@ -53,7 +52,7 @@ type Named<A extends Apis, Name> = [Name] extends [never] ? DefaultApi<A> : Extr
 export interface Definition<Name extends string = string> {
   readonly api?: Name
   readonly capabilities?: Capabilities
-  readonly compatibility?: LanguageModelCompatibility
+  readonly compatibility?: Compatibility
   readonly limits?: Limits
   readonly cost?: Cost
   readonly modalities?: Modalities
@@ -157,7 +156,7 @@ export type OptionsOf<T> = T extends Api.LanguageApi<string, infer Options, infe
 /** The model an API builds; a language model's provider options are typed `Options`. */
 export type ModelOf<T, Options extends NativeOptions = OptionsOf<T>> =
   T extends Api.LanguageApi<string, infer _Options, infer Compact>
-    ? LanguageModel<Options, Compact>
+    ? Model<"language", Options, Compact>
     : T extends Api.MediaApi<string, infer K, infer MediaOptions>
       ? Model<K, MediaOptions>
       : T extends Api.DecisionApi<string, infer DecisionOptions>

@@ -5,10 +5,10 @@ import {
   CompactionCheckpointResponse,
   HttpContext,
   StreamEvent,
-  type LLMRequest,
+  type TextRequest,
   Message,
   SystemPart,
-  type LanguageModel,
+  type Model as AIModel,
   ToolFailure,
   type UserMessage,
   TextPart,
@@ -16,7 +16,7 @@ import {
 import { ChatCompletions, Messages } from "@opencode/ai/apis"
 import { openai } from "@opencode/ai/providers/openai"
 import { anthropic } from "@opencode/ai/providers/anthropic"
-import { TestLLM, compileRequest } from "@opencode/ai/testing"
+import { TestLLM, compileRequest } from "../../ai/test/lib/testing"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Database } from "@opencode/core/database/database"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -122,10 +122,10 @@ type ToolBarrier = {
   active: number
   maxActive: number
 }
-class LLMRequests extends Context.Service<LLMRequests, LLMRequest[]>()("test/LLMRequests") {}
+class LLMRequests extends Context.Service<LLMRequests, TextRequest[]>()("test/LLMRequests") {}
 const testLLM = Layer.unwrap(
   Effect.sync(() => {
-    const requests: LLMRequest[] = []
+    const requests: TextRequest[] = []
     return TestLLM.layer({
       fallback: [],
       transformRequest: (request) => {
@@ -146,7 +146,7 @@ const testLLM = Layer.unwrap(
 type ModelLimit = { readonly context: number; readonly input?: number; readonly output: number }
 const defaultModelLimit = { context: 200_000, output: 32_000 }
 const modelLimits = new Map<string, ModelLimit>()
-const testModel = (id: string, limit: ModelLimit = defaultModelLimit): LanguageModel => {
+const testModel = (id: string, limit: ModelLimit = defaultModelLimit): AIModel => {
   modelLimits.set(id, limit)
   return languageModel({
     id,
@@ -799,13 +799,13 @@ const setupOverflowRecovery = Effect.fnUntraced(function* (s: Scenario) {
   s.requests.length = 0
 })
 
-const messageTexts = (request: LLMRequest, role: "user" | "system") =>
+const messageTexts = (request: TextRequest, role: "user" | "system") =>
   request.messages.flatMap((message) =>
     message.role === role ? message.content.flatMap((content) => (content.type === "text" ? [content.text] : [])) : [],
   )
-const userTexts = (request: LLMRequest) => messageTexts(request, "user")
-const systemTexts = (request: LLMRequest) => messageTexts(request, "system")
-const messageRoles = (request: LLMRequest | undefined) => request?.messages.map((message) => message.role)
+const userTexts = (request: TextRequest) => messageTexts(request, "user")
+const systemTexts = (request: TextRequest) => messageTexts(request, "system")
+const messageRoles = (request: TextRequest | undefined) => request?.messages.map((message) => message.role)
 
 const recordedEventTypes = (id: Session.ID) =>
   Effect.gen(function* () {
@@ -2411,11 +2411,11 @@ describe("SessionRunnerLLM", () => {
       })
     })
     const select = (s: Scenario, agent: Agent.ID) => s.session.switchAgent({ sessionID, agent })
-    const texts = (request: LLMRequest) =>
+    const texts = (request: TextRequest) =>
       request.messages.flatMap((message) =>
         message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])),
       )
-    const prompt = (request: LLMRequest | undefined) => request?.system.map((part) => part.text).join("\n") ?? ""
+    const prompt = (request: TextRequest | undefined) => request?.system.map((part) => part.text).join("\n") ?? ""
 
     scenario("puts a starting agent's instructions in the system prompt", function* (s) {
       yield* defineAgents()
@@ -3028,9 +3028,9 @@ describe("SessionRunnerLLM", () => {
         yield* transformTools(registry, tools, { namespace: name }).pipe(Scope.provide(scope))
         return scope
       })
-    const catalogOf = (request: LLMRequest | undefined) =>
+    const catalogOf = (request: TextRequest | undefined) =>
       request?.system.map((part) => part.text).find((text) => text.includes("# Code Mode")) ?? ""
-    const updates = (request: LLMRequest | undefined) =>
+    const updates = (request: TextRequest | undefined) =>
       request ? systemTexts(request).filter((text) => text.startsWith("Code Mode catalog updated")) : []
     yield* register("alpha", 12)
     yield* s.runPrompt("First")
@@ -4489,7 +4489,7 @@ describe("SessionRunnerLLM", () => {
 
   scenario("learns a per-route image cap and retries after media-limit without mutating history", function* (s) {
     const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-    const countImages = (request: LLMRequest) =>
+    const countImages = (request: TextRequest) =>
       request.messages.reduce((sum, message) => sum + message.content.filter((part) => part.type === "media").length, 0)
     s.currentModel = testModel("cf-capped-images", { context: 200_000, output: 8_000 })
     yield* s.llm.push(
@@ -4554,7 +4554,7 @@ describe("SessionRunnerLLM", () => {
 
   scenario("trims older media on payload-too-large and falls back to compaction when no media remains", function* (s) {
     const img = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-    const countImages = (request: LLMRequest) =>
+    const countImages = (request: TextRequest) =>
       request.messages.reduce((sum, message) => sum + message.content.filter((part) => part.type === "media").length, 0)
     s.currentModel = testModel("byte-capped", { context: 200_000, output: 8_000 })
     yield* s.llm.push(

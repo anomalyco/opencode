@@ -14,7 +14,10 @@ use crate::SessionPane;
 use crate::host::PanelsHost;
 use crate::resize::{DragAxis, DragDirection, ResizeEvent, StepOutcome, split_drag, step_resize_drag};
 use crate::state::{SPLIT_MIN_H, press_side_toggle, session_side_mut, side_open};
-use crate::width::{SESSION_MIN_W, chat_width, chat_width_max, session_row_available, side_slot_width, side_width, split_ratio};
+use crate::width::{
+    SESSION_MIN_W, TARGET_WIDTH_KEY, chat_width, chat_width_max, session_row_available,
+    side_slot_width, side_width, split_ratio, target_timeline_width,
+};
 
 pub use crate::dock::{bottom_dock, bottom_dock_active, bottom_reserve_height};
 pub use crate::menus::context_menus;
@@ -177,9 +180,11 @@ pub fn resize_handle<H: PanelsHost + 'static>(host: &H, _p: &Pal, zoomed_w: f32)
     if side_flying {
         rune::Tracked::token(&side.live_size.side_motion.settled).record();
     }
+    let sidebar_flying = !resizing_w && host.sidebar_flying();
+    let flying = sidebar_flying || side_flying;
     // Hold only the estimates during live layout. Mounted text wraps at the real
     // width; removing the marker on release or landing refreshes cold row heights.
-    let estimate = if resizing_w || host.sidebar_flying() || side_flying {
+    let estimate = if resizing_w || flying {
         let key = "timeline-estimate-width";
         rune::memo::layout_with(key, |r| r[2])
             .or_else(|| rune::memo::layout_with("timeline", |r| r[2]))
@@ -187,13 +192,32 @@ pub fn resize_handle<H: PanelsHost + 'static>(host: &H, _p: &Pal, zoomed_w: f32)
     } else {
         None
     };
+    // Publish the destination timeline width only while a non-drag width spring is in flight so
+    // tables solve directly for the landing width and idle/drag frames never read `window-main`.
+    let target = if flying && !resizing_w && !host.narrow() {
+        let main_w = if zoomed_w > 0.0 {
+            zoomed_w
+        } else {
+            rune::memo::layout_with("window-main", |r| r[2])
+                .or_else(|| rune::memo::layout_with("zoom", |r| r[2]))
+                .unwrap_or(0.0)
+        };
+        target_timeline_width(host, main_w)
+            .map(|w| el().key(TARGET_WIDTH_KEY).absolute(0.0, 0.0).size(w, 0.0).inert())
+    } else {
+        None
+    };
+    let markers = match (estimate, target) {
+        (Some(e), Some(t)) => Some(e.child(t)),
+        (e, t) => e.or(t),
+    };
     // The left sidebar can resize the timeline without a mounted side region.
     if !side_open(host) || zoomed_w <= 0.0 {
-        return estimate;
+        return markers;
     }
     let side_w = side_width(host, zoomed_w);
     if side_w <= 0.0 {
-        return estimate;
+        return markers;
     }
     let exact_x = (zoomed_w - side_w - 16.0).max(0.0);
     // Hold the invisible captured handle's laid-out `x` steady while a horizontal drag runs via
@@ -217,7 +241,7 @@ pub fn resize_handle<H: PanelsHost + 'static>(host: &H, _p: &Pal, zoomed_w: f32)
         el().key("side-resize")
             .pin(Some(x), Some(host.panel_chrome().top), None, Some(8.0))
             .w(8.0)
-            .children(estimate)
+            .children(markers)
             .cursor(Cursor::ResizeColumn)
             .on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| on_chat_resize_drag(s, chat, max, d, tx)),
     )

@@ -8,7 +8,7 @@ import {
   StreamEvent,
   ProviderID,
   Usage,
-  type LLMRequest,
+  type TextRequest,
   type NativeMetadata,
   type SystemMessage,
   type ToolDefinition,
@@ -287,7 +287,7 @@ const signature = (metadata: NativeMetadata | undefined, key: string) => {
   return typeof value?.interactionSignature === "string" ? value.interactionSignature : undefined
 }
 
-const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
+const lowerMessages = Effect.fnUntraced(function* (request: TextRequest) {
   const steps: InputStep[] = []
   const key = request.model.api.metadataKey ?? request.model.provider
   const native = supportsSystemUpdates(request)
@@ -375,7 +375,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
   return steps
 })
 
-const supportsSystemUpdates = (request: LLMRequest) => request.model.capabilities?.systemUpdates === true
+const supportsSystemUpdates = (request: TextRequest) => request.model.capabilities?.systemUpdates === true
 
 // Google rejects a `system_input` unless it directly precedes a `user_input` and follows a model step or starts the
 // input; one right after a `function_result` fails even with a `user_input` after it (live probes, HTTP 400). So the
@@ -453,7 +453,7 @@ const lowerToolResult = Effect.fnUntraced(function* (part: ToolResultPart) {
 })
 
 const fromRequest = Effect.fn("GoogleInteractions.fromRequest")(function* (
-  request: LLMRequest,
+  request: TextRequest,
 ): Effect.fn.Return<Body, AIError> {
   const options = yield* decodeOptions(request.native ?? {})
   const definitions = ProviderShared.flattenTools(request.tools)
@@ -868,7 +868,11 @@ export const transport: Transport<Body, Prepared, Event | NextRequest> = {
                 }),
               ),
             ),
-            Stream.takeUntil((event) => event.event_type === "interaction.completed"),
+            Stream.takeUntil((event) => {
+              if (event.event_type !== "interaction.completed") return false
+              execution.terminal?.()
+              return true
+            }),
             Stream.catchIf(
               (error) => error.reason._tag === "Network",
               (error) => {
@@ -962,7 +966,9 @@ export const protocol = Protocol.make({
   stream: {
     event: Schema.Union([
       Schema.instanceOf(NextRequest),
-      Schema.declare((value): value is Event => typeof value === "object" && value !== null && decodedEvents.has(value)),
+      Schema.declare(
+        (value): value is Event => typeof value === "object" && value !== null && decodedEvents.has(value),
+      ),
       Schema.toType(Event),
       WireEvent,
     ]),
