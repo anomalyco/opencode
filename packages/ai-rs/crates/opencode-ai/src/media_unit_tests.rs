@@ -2041,6 +2041,96 @@ fn video_protocols_lowercase_k4_and_preserve_custom_resolution() {
 }
 
 #[tokio::test]
+async fn openai_images_maps_svg_media_type_and_preserves_svg_usage() {
+    let b64 = STANDARD.encode(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+    let svg_usage = serde_json::json!({
+        "model": "gpt-5",
+        "input_tokens": 100,
+        "output_tokens": 200,
+        "reasoning_tokens": 50,
+        "total_tokens": 300,
+    });
+    let model = crate::providers::openai::OpenAi::from_env()
+        .api_key("test")
+        .image("gpt-image-2");
+
+    let both_body = serde_json::json!({
+        "data": [{ "b64_json": b64 }],
+        "output_format": "svg",
+        "usage": { "input_tokens": 10, "output_tokens": 20, "total_tokens": 30 },
+        "svg_usage": svg_usage,
+    })
+    .to_string();
+    let both_client = Client::builder()
+        .transport(Arc::new(CaptureTransport(move |_| {
+            static_http_response(
+                200,
+                &[("content-type", "application/json")],
+                Bytes::from(both_body.clone()),
+            )
+        })))
+        .build()
+        .unwrap();
+    let both = both_client
+        .image()
+        .generate(ImageRequest::new(model.clone(), "An icon"))
+        .await
+        .unwrap();
+    assert_eq!(both.images[0].media_type, "image/svg+xml");
+    assert_eq!(
+        both.images[0]
+            .info
+            .as_ref()
+            .and_then(|i| i.format.as_deref()),
+        Some("svg")
+    );
+    let usage = both.usage.expect("usage present");
+    assert_eq!(usage.input_tokens, Some(10));
+    assert_eq!(usage.output_tokens, Some(20));
+    assert_eq!(usage.total_tokens, Some(30));
+    assert_eq!(
+        usage
+            .native
+            .as_ref()
+            .and_then(|n| n.get("openai"))
+            .and_then(|m| m.get("svg_usage")),
+        Some(&svg_usage)
+    );
+
+    let svg_only_body = serde_json::json!({
+        "data": [{ "b64_json": b64 }],
+        "output_format": "svg",
+        "svg_usage": svg_usage,
+    })
+    .to_string();
+    let svg_only_client = Client::builder()
+        .transport(Arc::new(CaptureTransport(move |_| {
+            static_http_response(
+                200,
+                &[("content-type", "application/json")],
+                Bytes::from(svg_only_body.clone()),
+            )
+        })))
+        .build()
+        .unwrap();
+    let svg_only = svg_only_client
+        .image()
+        .generate(ImageRequest::new(model, "An icon"))
+        .await
+        .unwrap();
+    let svg_only_usage = svg_only.usage.expect("svg-only usage present");
+    assert_eq!(svg_only_usage.input_tokens, None);
+    assert_eq!(
+        svg_only_usage
+            .native
+            .as_ref()
+            .and_then(|n| n.get("openai"))
+            .and_then(|m| m.get("svg_usage")),
+        Some(&svg_usage)
+    );
+}
+
+#[tokio::test]
 async fn openai_images_selects_framing_from_mode_and_tolerates_colliding_sse_fields() {
     let b64 = STANDARD.encode(b"png");
     let sse_body = format!(
