@@ -176,11 +176,42 @@ fn collect_slots(
     out
 }
 
+/// Queues a slot's view, handing it the document of a view of the group that already loaded it.
+fn ensure_slot(state: &McpApps, slots: &[Slot], slot: &Slot) {
+    if state.entries.contains_key(&slot.key) {
+        return;
+    }
+    let call = &slot.extracted.call;
+    let document = slots
+        .iter()
+        .filter(|other| {
+            other.extracted.call.server == call.server
+                && other.extracted.call.resource_uri == call.resource_uri
+        })
+        .find_map(|other| Some(state.entries.get(&other.key)?.ready()?.document.clone()));
+    state.queue_ensure(PendingEnsure {
+        key: slot.key.clone(),
+        call: Rc::clone(call),
+        input: Rc::clone(&slot.extracted.input),
+        document,
+    });
+}
+
+/// Index of the slot to draw while `target` is selected.
+fn displayed_index(state: &McpApps, slots: &[Slot], target: usize) -> usize {
+    let shown = state.displayed(&slots[0].key, &slots[target].key);
+    slots
+        .iter()
+        .position(|slot| slot.key == shown)
+        .unwrap_or(target)
+}
+
 fn render_slot(
     host: &dyn McpAppsHost,
     ops: &dyn ViewOps,
     p: &Pal,
     state: &McpApps,
+    slots: &[Slot],
     slot: &Slot,
     chrome: CardChrome,
 ) -> El {
@@ -196,11 +227,7 @@ fn render_slot(
             render_card_body(host, ops, p, &slot.key, entry, chrome)
         }
     } else {
-        state.queue_ensure(PendingEnsure {
-            key: slot.key.clone(),
-            call: Rc::clone(&slot.extracted.call),
-            input: Rc::clone(&slot.extracted.input),
-        });
+        ensure_slot(state, slots, slot);
         col()
             .key(["mcp-app-", slot.key.tab_id.as_str()].concat())
             .w_full()
@@ -392,15 +419,21 @@ pub(super) fn render_group_inner(
             .key(["mcp-apps-", group_key.tab_id.as_str()].concat())
             .w_full()
             .min_w(0.0)
-            .child(render_slot(host, ops, p, state, first, CardChrome::Inline)),
+            .child({
+                state.select_view(group_key, group_key);
+                render_slot(host, ops, p, state, &slots, first, CardChrome::Inline)
+            }),
         GroupMode::Open { index } => {
             let active_idx = resolve_index(index, len);
-            let active = &slots[active_idx];
+            let active = &slots[displayed_index(state, &slots, active_idx)];
+            let selected = &slots[active_idx];
+            state.select_view(group_key, &selected.key);
+            ensure_slot(state, &slots, selected);
             let can_move = state.entries.get(&active.key).is_some_and(|e| {
                 e.placement == Placement::Inline && matches!(e.phase, ViewPhase::Ready(_))
             });
             let bar = render_pager_bar(ops, p, group_key, &active.key, active_idx, len, can_move);
-            let body = render_slot(host, ops, p, state, active, CardChrome::Deck);
+            let body = render_slot(host, ops, p, state, &slots, active, CardChrome::Deck);
             col()
                 .key(["mcp-app-group-", group_key.tab_id.as_str()].concat())
                 .w_full()
@@ -463,7 +496,8 @@ pub(super) fn estimate_group_height_inner(
             slot_height(host, state, &first.key, CardChrome::Inline)
         }
         GroupMode::Open { index } => {
-            let idx = resolve_index(index, len);
+            let target = resolve_index(index, len);
+            let idx = state.map_or(target, |s| displayed_index(s, &slots, target));
             TOP_PAD + BAR_H + BAR_GAP + slot_height(host, state, &slots[idx].key, CardChrome::Deck)
         }
     }
