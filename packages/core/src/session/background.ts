@@ -20,7 +20,7 @@ export type Lookup = {
 
 export type { OutstandingItem }
 
-export type ListFilter = {
+type ListFilter = {
   readonly sessionID?: SessionSchema.ID
   readonly kind?: Kind
   readonly status?: Status
@@ -98,7 +98,7 @@ export type PendingInbox = {
   readonly delivery: "steer" | "queue"
 }
 
-export type BlockingItem =
+type BlockingItem =
   | { readonly kind: "job"; readonly id?: string; readonly recovery: Job.Recovery }
   | {
       readonly kind: "inbox"
@@ -201,7 +201,7 @@ export const pendingInboxTree = Effect.fn("SessionBackground.pendingInboxTree")(
   return yield* pendingInTree(sessionID, { list: source.inbox, children: source.children })
 })
 
-export type BlockingDeps = {
+type BlockingDeps = {
   readonly jobs: Pick<Job.Interface, "unacknowledgedBackground"> & { readonly get?: Job.Interface["get"] }
   readonly store: Lookup
   readonly active?: ReadonlySet<SessionSchema.ID> | Effect.Effect<ReadonlySet<SessionSchema.ID>>

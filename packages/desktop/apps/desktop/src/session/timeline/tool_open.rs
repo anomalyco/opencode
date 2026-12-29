@@ -414,7 +414,7 @@ pub(crate) fn open_file_actions_impl(
                 let reload = crate::files::data::is_machine_file(&path)
                     && crate::files::split::ready_module(s)
                         .is_some_and(|m| (m.prepare_preview_reload)(s, &session, &path));
-                s.open_workspace_file_viewer(&session, &path, false, None, true, tx);
+                s.open_workspace_file_from(&session, &path, false, None, true, crate::files::ops::OpenOrigin::Timeline, tx);
                 if reload {
                     crate::files::split::read_file(s, &session, &path, true);
                 }
@@ -472,7 +472,7 @@ pub(crate) fn open_tool_step_impl(s: &mut App, step: &str, target: Target, tx: &
             crate::files::split::open_change(s, &sid, &path, anchor.as_ref(), tx)
         }
         Target::File { path, lines } => {
-            s.open_workspace_file_at(&path, false, lines, tx);
+            s.open_workspace_file_at_from(&path, false, lines, crate::files::ops::OpenOrigin::Timeline, tx);
             crate::files::data::file_tab_key(&path)
         }
     };
@@ -566,6 +566,6 @@ pub(crate) fn open_change_impl(s: &mut App, sid: &str, path: &str, anchor: Optio
     if sr.defer_focus(path, anchor, None) { return REVIEW_KEY.to_owned(); }
     if crate::review::focus_change(s, sid, path, anchor, tx) { return REVIEW_KEY.to_owned(); }
     let line = anchor.and_then(|a| a.near).map(|n| (n, n));
-    s.open_workspace_file_at(path, false, line, tx);
+    s.open_workspace_file_at_from(path, false, line, crate::files::ops::OpenOrigin::Timeline, tx);
     crate::files::data::file_tab_key(path)
 }

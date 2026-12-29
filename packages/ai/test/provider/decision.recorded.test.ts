@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, type DecisionModel, type DecisionOptions } from "../../src/effect.js"
+import { ai, type Model, type DecisionOptions } from "../../src/effect.js"
 import { Baseten } from "../../src/providers/baseten.js"
 import { CloudflareAIGateway } from "../../src/providers/cloudflare-ai-gateway.js"
 import { CloudflareWorkersAI } from "../../src/providers/cloudflare-workers-ai.js"
@@ -211,11 +211,11 @@ describe("Decision recorded", () => {
 })
 
 const assertDecision = <Options extends DecisionOptions>(
-  model: DecisionModel<Options>,
-  input: Parameters<typeof ai.decision.generate>[0]["input"] = [{ type: "text", text: ticket }],
+  model: Model<"decision", Options>,
+  input: Parameters<typeof ai.decide>[0]["input"] = [{ type: "text", text: ticket }],
 ) =>
   Effect.gen(function* () {
-    const response = yield* ai.decision.generate({ model, input, questions })
+    const response = yield* ai.decide({ model, input, questions })
     const [department, urgency, refund] = response.answers
     if (department.type === "error" || urgency.type === "error" || refund.type === "error")
       throw new Error("expected every question to be answered")

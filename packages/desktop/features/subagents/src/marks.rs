@@ -279,11 +279,13 @@ pub(crate) fn lead(p: &Pal, kind: Kind, dot: Option<Color>) -> El {
 
 /// Leading `16 pt` mark for a subagent row: its model's provider logo (`16 pt`, `p.icon`,
 /// matching `lead` and `activity-chips.tsx:373-387`, `opencode#68460`) when known, falling back to
-/// the subagent kind glyph, with an optional corner status dot overlaid above it.
-pub(crate) fn subagent_lead(p: &Pal, provider_icon: Option<&'static rune::Icon>, dot: Option<Color>) -> El {
+/// the subagent kind glyph, with an optional corner status dot overlaid above it. Idle context
+/// rows use the muted icon ink.
+pub(crate) fn subagent_lead(p: &Pal, provider_icon: Option<&'static rune::Icon>, dot: Option<Color>, idle: bool) -> El {
+    let ink = if idle { p.icon_muted } else { p.icon };
     match provider_icon {
-        Some(logo) => framed(p, icon(logo, BOX).key("glyph").color(p.icon), dot),
-        None => lead(p, Kind::Subagent, dot),
+        Some(logo) => framed(p, icon(logo, BOX).key("glyph").color(ink), dot),
+        None => framed(p, icon(tiles::glyph_of(TileKind::Subagent), GLYPH).key("glyph").color(ink), dot),
     }
 }
 

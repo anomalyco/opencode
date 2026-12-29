@@ -34,7 +34,7 @@ const description = (codemode: boolean) =>
         "Read a file or directory: text, images, and PDFs.",
         "An image or PDF is attached to the execute result even if the program doesn't return it.",
         `A call returns one page, at most ${ReadToolFileSystem.MAX_READ_LINES} lines or ${ReadToolFileSystem.MAX_READ_BYTES / 1024} KB, and \`next\` is where the following page starts.`,
-        "Use `Bun.file` to read files without these limits.",
+        "Use `file(path)` to read files without these limits.",
       ].join(" ")
     : [
         "Read the contents of a file or directory. Supports text files, images, and PDFs.",

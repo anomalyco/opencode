@@ -47,10 +47,20 @@ pub fn message_created(m: &Message) -> Option<i64> {
 
 /// Decodes a 48-bit millisecond ULID timestamp from `id` (after stripping an optional `"msg_"` or
 /// `"evt_"` prefix), validating all 26 Crockford Base32 characters and the `<= '7'` leading digit.
+///
+/// Server IDs (`packages/schema/src/identifier.ts`) are not ULIDs: 12 lowercase hex digits
+/// (`ms * 0x1000 + counter`, truncated to 48 bits) then 14 random base62 characters. About 1 in 7
+/// of them still passes the Crockford check and decodes to a far-future time, which made every
+/// loaded message sort before an unloaded revert boundary (`opencode#76553`). Those IDs return
+/// `None` so callers fall back to recorded timestamps and same-family ID order, which follows
+/// the hex time prefix.
 pub(in crate::model) fn ulid_timestamp_ms(id: &str) -> Option<i64> {
     let body = id.strip_prefix("msg_").or_else(|| id.strip_prefix("evt_")).unwrap_or(id);
     let bytes = body.as_bytes();
     if bytes.len() != 26 || !(b'0'..=b'7').contains(&bytes[0]) {
+        return None;
+    }
+    if bytes[..12].iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return None;
     }
     let mut ts: u64 = 0;

@@ -582,6 +582,28 @@ export type ExperimentalSessionExportOperation<E = never> = (
   input: ExperimentalSessionExportInput,
 ) => Effect.Effect<ExperimentalSessionExportOutput, E>
 
+export type ExperimentalSessionSideCreateInput = { readonly sessionID: Session.ID; readonly question: string }
+export type ExperimentalSessionSideCreateOutput = Session.Info
+export type ExperimentalSessionSideCreateOperation<E = never> = (
+  input: ExperimentalSessionSideCreateInput,
+) => Effect.Effect<ExperimentalSessionSideCreateOutput, E>
+
+export type ExperimentalSessionSideListInput = { readonly sessionID: Session.ID }
+export type ExperimentalSessionSideListOutput = ReadonlyArray<Session.Info>
+export type ExperimentalSessionSideListOperation<E = never> = (
+  input: ExperimentalSessionSideListInput,
+) => Effect.Effect<ExperimentalSessionSideListOutput, E>
+
+export type ExperimentalSessionSideMetadataInput = { readonly sessionID: Session.ID }
+export type ExperimentalSessionSideMetadataOutput = {
+  readonly mainSessionID: Session.ID
+  readonly agent?: Agent.ID | undefined
+  readonly model?: Model.Ref | undefined
+} | null
+export type ExperimentalSessionSideMetadataOperation<E = never> = (
+  input: ExperimentalSessionSideMetadataInput,
+) => Effect.Effect<ExperimentalSessionSideMetadataOutput, E>
+
 export type ExperimentalSessionSkillInput = {
   readonly sessionID: Session.ID
   readonly id: Skill.ID
@@ -1512,6 +1534,11 @@ export interface ExperimentalSessionApi<E = never> {
   readonly stats: ExperimentalSessionStatsOperation<E>
   readonly import: ExperimentalSessionImportOperation<E>
   readonly export: ExperimentalSessionExportOperation<E>
+  readonly side: {
+    readonly create: ExperimentalSessionSideCreateOperation<E>
+    readonly list: ExperimentalSessionSideListOperation<E>
+    readonly metadata: ExperimentalSessionSideMetadataOperation<E>
+  }
   readonly skill: ExperimentalSessionSkillOperation<E>
   readonly wait: ExperimentalSessionWaitOperation<E>
   readonly contextUsage: ExperimentalSessionContextUsageOperation<E>
@@ -2995,9 +3022,6 @@ export type ExperimentalSpaceUnsubscribeOperation<E = never> = (
 export type ExperimentalSpaceResetOutput = void
 export type ExperimentalSpaceResetOperation<E = never> = () => Effect.Effect<ExperimentalSpaceResetOutput, E>
 
-export type ExperimentalLocationScratchOutput = Location.PublicRef
-export type ExperimentalLocationScratchOperation<E = never> = () => Effect.Effect<ExperimentalLocationScratchOutput, E>
-
 export interface ExperimentalApi<E = never> {
   readonly persistentPty: {
     readonly read: ExperimentalPersistentPtyReadOperation<E>
@@ -3074,7 +3098,6 @@ export interface ExperimentalApi<E = never> {
     readonly unsubscribe: ExperimentalSpaceUnsubscribeOperation<E>
     readonly reset: ExperimentalSpaceResetOperation<E>
   }
-  readonly location: { readonly scratch: ExperimentalLocationScratchOperation<E> }
 }
 
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }

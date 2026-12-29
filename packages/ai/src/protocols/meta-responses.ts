@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect"
 import { Base64 } from "effect/encoding"
 import { Api } from "../api.js"
 import { Protocol } from "../route/protocol.js"
-import { type AIError, AssistantMessage, StreamEvent, type LLMRequest, ToolResultPart } from "../schema/index.js"
+import { type AIError, AssistantMessage, StreamEvent, type TextRequest, ToolResultPart } from "../schema/index.js"
 import { OpenResponses } from "./open-responses.js"
 import { JsonObject, optionalArray, optionalNull, ProviderShared } from "./shared.js"
 import { ResponsesHostedTools } from "./utils/responses-hosted-tools.js"
@@ -63,7 +63,7 @@ const adapter = {
 } satisfies OpenResponses.ProviderAdapter
 
 const fromRequest = Effect.fn("MetaResponses.fromRequest")(function* (
-  request: LLMRequest,
+  request: TextRequest,
 ): Effect.fn.Return<OpenResponses.OpenResponsesBody, AIError> {
   const key = request.model.api.metadataKey ?? String(request.model.provider)
   const body = yield* OpenResponses.fromRequestWithAdapter(

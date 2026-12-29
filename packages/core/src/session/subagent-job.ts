@@ -53,6 +53,27 @@ const cancelHook = (
     yield* execution.cancelIdleSubagent(id, stop, { report: caller })
   })
 
+const jobSpec = (
+  jobs: Job.Interface,
+  execution: SessionExecution.Interface,
+  recovery: Recovery,
+  options?: {
+    readonly notificationID?: Job.Background["notificationID"]
+    readonly stopTree?: StopTree
+  },
+) => {
+  const id = recovery.childSessionID
+  return {
+    id,
+    type: "subagent" as const,
+    title: recovery.description,
+    recovery,
+    ...(options?.notificationID === undefined ? {} : { notificationID: options.notificationID }),
+    background: true as const,
+    cancel: cancelHook(jobs, execution, id, options?.stopTree),
+  }
+}
+
 export function start(
   jobs: Job.Interface,
   execution: SessionExecution.Interface,
@@ -66,13 +87,7 @@ export function start(
 ) {
   const id = recovery.childSessionID
   return jobs.start({
-    id,
-    type: "subagent",
-    title: recovery.description,
-    metadata: options?.notificationID === undefined ? {} : undefined,
-    recovery,
-    notificationID: options?.notificationID,
-    background: true,
+    ...jobSpec(jobs, execution, recovery, options),
     run: interruptOnCancel(
       jobs,
       execution,
@@ -85,7 +100,6 @@ export function start(
         return ""
       }),
     ),
-    cancel: cancelHook(jobs, execution, id, options?.stopTree),
   })
 }
 
@@ -101,19 +115,14 @@ export function rehydrate(
 ) {
   const id = recovery.childSessionID
   return jobs.rehydrate({
-    id,
-    type: "subagent",
-    title: recovery.description,
-    recovery,
+    ...jobSpec(jobs, execution, recovery, options),
     notificationID: options.notificationID,
-    background: true,
     held: true,
     run: interruptOnCancel(
       jobs,
       execution,
       id,
     )(jobs.awaitHeld(id).pipe(Effect.as(""))),
-    cancel: cancelHook(jobs, execution, id, options.stopTree),
   })
 }
 

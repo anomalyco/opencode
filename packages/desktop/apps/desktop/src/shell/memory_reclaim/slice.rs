@@ -577,7 +577,8 @@ pub(super) fn sweep_current_server(
     acc: &mut SweepAccum,
 ) {
     let active_server = crate::servers::runtime::active(s).clone();
-    let other_shown = windows::other_windows_shown(&Tracked::untracked(&s.window).id, &active_server);
+    let mut other_shown = windows::other_windows_shown(&Tracked::untracked(&s.window).id, &active_server);
+    crate::plugin_host::native::thread::keep(s, &mut other_shown);
     let extra_kept = if mode.is_rest_or_maintenance() {
         soak::collect_server_ancestor_holds(s, &active_server, &other_shown, &mut acc.kept_ids, &mut acc.live_flag_dirs)
     } else {

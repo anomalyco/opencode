@@ -22,7 +22,7 @@ mod example {
                     provider.image("gpt-image-2"),
                     "A paper boat on a pond, flat illustration",
                 )
-                .provider_options(
+                .native(
                     OpenAiImageOptions::default()
                         .quality("low")
                         .partial_images(1)

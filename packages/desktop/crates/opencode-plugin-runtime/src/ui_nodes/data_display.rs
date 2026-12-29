@@ -114,7 +114,7 @@ pub(super) fn progress_bar(a: &mut NodeArgs) -> Result<El, String> {
         track = track.label(label);
     }
     if indeterminate {
-        let spec = LoopSpec::slide(1.4, [-1.0, 0.0], [3.0, 0.0]).fps(AnimRate::DEFAULT_ICON_FPS);
+        let spec = LoopSpec::slide(1.4, [-1.0, 0.0], [3.0, 0.0]).fps(AnimRate::DEFAULT_ICON_FPS).essential(true);
         let bar = el().w_frac(0.35).h_full().radius(r).fill(fill_color).looping(spec);
         track = track.child(bar);
     } else if frac > 0.0 {

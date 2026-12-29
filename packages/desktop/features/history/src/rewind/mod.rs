@@ -120,6 +120,8 @@ pub trait RewindHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn truncate_transcript(&mut self, session: &str, keep: usize);
     fn inbox(&self, session: &str) -> Option<&Inbox>;
     fn inbox_mut(&mut self, session: &str) -> Option<&mut Inbox>;
+    /// Whether `message_id` is an optimistic transcript echo still awaiting server promotion.
+    fn is_unpromoted_prompt(&self, _session: &str, _message_id: &str) -> bool { false }
     fn rewind_server(&self) -> &str;
     /// Runs `f` checked out on `server`, restoring the previous checkout afterwards.
     /// Returns `false` when this window has no half for `server`. Active-server calls run
@@ -260,6 +262,11 @@ pub fn rewind_to(host: &mut dyn RewindHost, session: &str, message_id: &str, _tx
     }) else {
         return;
     };
+    if host.is_unpromoted_prompt(session, message_id) {
+        let (draft, now) = (draft_from_message(host, message_id, &body), host.clock());
+        step_revert(host, session, Event::Requested { operation: Operation::Withdraw { message: message_id.to_owned(), draft }, now });
+        return;
+    }
 
     let prior = session_revert_owned(host, session);
     let owns = host.owns_draft(session);
@@ -740,7 +747,7 @@ fn restore_pills(
     let mentions = mention::user_mentions(id);
     let attachments = model::user_file_mentions(id);
     let mut marks: Vec<(Range<usize>, SpanKind<'_>)> = session_view::user_parts::recorded_mentions(body, &mentions)
-        .map(|m| (m.range.clone(), SpanKind::Recorded(m.kind)))
+        .map(|m| (m.range.clone(), SpanKind::Recorded(m.kind.clone())))
         .collect();
     marks.extend(mention::session_tokens(body).into_iter().map(|(r, sid)| (r, SpanKind::Session(sid))));
     marks.sort_by_key(|(r, _)| r.start);
@@ -763,21 +770,21 @@ fn restore_pills(
                 format!("session:{sid}")
             }
             SpanKind::Recorded(mk) => {
-                out.push_str(raw);
+                match &mk {
+                    MentionKind::Catalog(target) => out.push_str(&format!("@{}", target.name())),
+                    _ => out.push_str(raw),
+                }
                 let val = raw.strip_prefix('@').unwrap_or(raw);
                 match mk {
                     MentionKind::Agent => format!("agent:{val}"),
                     MentionKind::Skill => {
-                        let sid = resolve_skill_id(val);
-                        format!("skill:{}", sid.as_deref().unwrap_or(val))
+                        format!("skill:{}", resolve_skill_id(val).as_deref().unwrap_or(val))
                     }
-                    MentionKind::File | MentionKind::Image | MentionKind::Directory => {
-                        match attachments.get(&body[..r.start].encode_utf16().count()) {
-                            Some(key) => format!("attachment:{key}"),
-                            None => format!("file:{val}"),
-                        }
-                    }
+                    MentionKind::File | MentionKind::Image | MentionKind::Directory => attachments
+                        .get(&body[..r.start].encode_utf16().count())
+                        .map_or_else(|| format!("file:{val}"), |key| format!("attachment:{key}")),
                     MentionKind::Session => format!("session:{val}"),
+                    MentionKind::Catalog(target) => target.key(),
                 }
             }
         };

@@ -337,7 +337,7 @@ fn mark_with(p: &Pal, m: Mark, word: &str, animate: bool) -> El {
 /// and `p.faint` otherwise, so a notice never changes icon or loses its failure state in a group.
 pub fn notice_mark(p: &Pal, glyph: &'static Icon, failed: bool, word: &str) -> El {
     let ink = if failed { p.danger } else { p.faint };
-    mark_frame(word).child(icon(glyph, GLYPH).key(glyph.name).absolute(0.0, 0.0).color(ink).transition(Transition::none()))
+    mark_frame(word).child(icon(glyph, GLYPH).key(glyph.name).absolute(0.0, 0.0).color(ink).transition(Transition::none()).a11y_hidden())
 }
 
 /// A bare mark's `14 pt` slot: no box, its `word` the tooltip and the name a screen reader hears.

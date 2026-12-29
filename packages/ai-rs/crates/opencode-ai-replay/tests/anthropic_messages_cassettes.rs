@@ -10,11 +10,12 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::{anthropic, anthropic_compatible, opencode};
 use opencode_ai::{
-    CacheHint, CachePolicy, Client, FinishReason, MediaAsset, MediaPart, Message, ModelDefinition,
-    Request, SystemPart, ToolCallPart, ToolChoice, ToolDefinition, ToolResultContentPart,
-    ToolResultPart, ToolResultValue,
+    CacheHint, CachePolicy, Client, FinishReason, MediaAsset, MediaPart, Message, SystemPart,
+    TextRequest, ToolCallPart, ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultPart,
+    ToolResultValue,
 };
 use opencode_ai_replay::{CassetteTransport, RedactOptions, ReplayOptions};
 use serde_json::{Map, json};
@@ -99,7 +100,7 @@ async fn replays_anthropic_opus_4_7_image_tool_result() {
         schema,
     );
 
-    let req = Request::messages(
+    let req = TextRequest::messages(
         model,
         [
             Message::user("Use the read_screenshot tool, then reply with the words shown."),
@@ -153,7 +154,7 @@ async fn replays_anthropic_cache_writes_then_reads_on_identical_second_call() {
         .api_key("fixture")
         .model("claude-haiku-4-5-20251001");
 
-    let req = Request::prompt(model, "Say hi.")
+    let req = TextRequest::prompt(model, "Say hi.")
         .system_parts([SystemPart::new(large_cacheable_system()).cache(CacheHint::ephemeral())])
         .cache(CachePolicy::None)
         .max_tokens(16)
@@ -208,7 +209,7 @@ async fn replays_anthropic_cache_keeps_long_tool_turn_inside_lookback() {
         )));
     }
 
-    let first_req = Request::messages(model.clone(), long_tool_turn.clone())
+    let first_req = TextRequest::messages(model.clone(), long_tool_turn.clone())
         .system(large_cacheable_system())
         .tools([lookup.clone()])
         .max_tokens(16)
@@ -224,7 +225,7 @@ async fn replays_anthropic_cache_keeps_long_tool_turn_inside_lookback() {
     second_messages.push(Message::assistant_text("The fixture lookups are complete."));
     second_messages.push(Message::user("Reply exactly: OK"));
 
-    let second_req = Request::messages(model, second_messages)
+    let second_req = TextRequest::messages(model, second_messages)
         .system(large_cacheable_system())
         .tools([lookup])
         .max_tokens(16)
@@ -252,7 +253,7 @@ async fn replays_minimax_m3_anthropic_compatible_text_with_small_chunks() {
     .api_key("fixture")
     .model("MiniMax-M3");
 
-    let req = Request::prompt(model, "Reply exactly with: Hello!")
+    let req = TextRequest::prompt(model, "Reply exactly with: Hello!")
         .system("You are concise.")
         .cache(CachePolicy::None)
         .max_tokens(40)
@@ -277,7 +278,7 @@ async fn replays_minimax_m3_anthropic_compatible_tool_call() {
     .api_key("fixture")
     .model("MiniMax-M3");
 
-    let req = Request::prompt(model, "Call get_weather with city exactly Paris.")
+    let req = TextRequest::prompt(model, "Call get_weather with city exactly Paris.")
         .system("Call tools exactly as requested.")
         .tools([weather_tool()])
         .tool_choice(ToolChoice::tool("get_weather"))
@@ -308,7 +309,7 @@ async fn replays_minimax_m3_anthropic_compatible_tool_loop() {
     .model("MiniMax-M3");
 
     let sys = "Use the get_weather tool exactly once. After the tool result, reply exactly: Paris is sunny.";
-    let first_req = Request::prompt(model.clone(), "What is the weather in Paris?")
+    let first_req = TextRequest::prompt(model.clone(), "What is the weather in Paris?")
         .system(sys)
         .tools([weather_tool()])
         .cache(CachePolicy::None)
@@ -321,7 +322,7 @@ async fn replays_minimax_m3_anthropic_compatible_tool_loop() {
     assert_eq!(calls.len(), 1);
     let call = calls[0];
 
-    let second_req = Request::messages(
+    let second_req = TextRequest::messages(
         model,
         [
             Message::user("What is the weather in Paris?"),
@@ -352,7 +353,7 @@ async fn replays_pdf_anthropic_user_input() {
         .api_key("fixture")
         .model("claude-haiku-4-5-20251001");
 
-    let req = Request::messages(
+    let req = TextRequest::messages(
         model,
         [Message::user_parts([
             MediaPart::new(MediaAsset::from_base64(PDF_BASE64, "application/pdf"))
@@ -386,7 +387,7 @@ async fn replays_pdf_anthropic_tool_result() {
     .unwrap();
     let read_pdf = ToolDefinition::new("read_pdf", "Read the attached PDF.", schema);
 
-    let req = Request::messages(
+    let req = TextRequest::messages(
         model,
         [
             Message::user("Return only the verification code from the PDF."),
@@ -438,7 +439,7 @@ async fn replays_opencode_answers_over_messages() {
         .unwrap();
 
     let text = client
-        .text(Request::prompt(model, "Reply with exactly one word: hello").max_tokens(1024))
+        .text(TextRequest::prompt(model, "Reply with exactly one word: hello").max_tokens(1024))
         .await
         .unwrap();
     assert!(text.to_ascii_lowercase().contains("hello"), "got {text:?}");

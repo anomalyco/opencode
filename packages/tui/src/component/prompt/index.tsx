@@ -113,6 +113,13 @@ export type PromptProps = {
     normal?: string[]
     shell?: string[]
   }
+  accent?: RGBA
+  agentLabel?: string
+  placeholder?: string
+  /** Available pane width when rendered inside a split pane. */
+  width?: number
+  /** Omits the duplicate directory path and footer hints inside a docked side panel. */
+  compact?: boolean
 }
 
 export type PromptRef = {
@@ -1331,9 +1338,9 @@ export function Prompt(props: PromptProps) {
       toast.show({ message: "Editor context cannot be queued", variant: "warning" })
       return false
     }
-    const agent = local.agent.current()
+    const agent = local.agent.current(props.sessionID)
     if (!agent) return false
-    const selection = local.model.selection()
+    const selection = local.model.selection(props.sessionID)
     if (!selection) {
       void promptModelWarning()
       return false
@@ -1754,21 +1761,21 @@ export function Prompt(props: PromptProps) {
       const failed = error && locationKey(error.location) === locationKey(location)
       if (loading && !failed) return previous
 
-      const agent = local.agent.current()
-      const model = local.model.parsed()
+      const agent = local.agent.current(props.sessionID)
+      const model = local.model.parsed(props.sessionID)
       return {
         agentLabel: agent ? Locale.titlecase(agent.id) : undefined,
         agentColor: agent ? local.agent.color(agent.id) : undefined,
         modelLabel: model.model,
         providerLabel: model.provider,
-        variant: local.model.variant.current(),
+        variant: local.model.variant.current(props.sessionID),
       }
     },
     {
       agentLabel: undefined,
       agentColor: undefined,
-      modelLabel: local.model.parsed().model,
-      providerLabel: local.model.parsed().provider,
+      modelLabel: local.model.parsed(props.sessionID).model,
+      providerLabel: local.model.parsed(props.sessionID).provider,
       variant: undefined,
     },
   )
@@ -1776,11 +1783,11 @@ export function Prompt(props: PromptProps) {
   // models, so only a model it serves loads them.
   const limits = useUsageLimits()
   createEffect(() => {
-    const selected = local.model.current()
+    const selected = local.model.current(props.sessionID)
     if (selected && limits.served(selected.providerID) && limits.info() === undefined) limits.load()
   })
   const limit = createMemo(() => {
-    const selected = local.model.current()
+    const selected = local.model.current(props.sessionID)
     const model = limits
       .models()
       .find((item) => item.providerID === selected?.providerID && item.id === selected?.modelID)
@@ -1791,9 +1798,11 @@ export function Prompt(props: PromptProps) {
     if (store.mode === "shell")
       // The new designs' interactive color matches the first agent's, so shell takes the second categorical color.
       return newDesigns() ? (theme.categorical[1] ?? theme.categorical[0])[400] : theme.text.action.primary.selected
-    return promptDisplay().agentColor ?? theme.border.base
+    return props.accent ?? promptDisplay().agentColor ?? theme.border.base
   })
-  const agentLabel = createMemo(() => (store.mode === "shell" ? "Shell" : promptDisplay().agentLabel))
+  const agentLabel = createMemo(() =>
+    store.mode === "shell" ? "Shell" : (props.agentLabel ?? promptDisplay().agentLabel),
+  )
   const animateMetadata = !revealedPromptMetadata.has(local)
   const metadataAnimationsEnabled = () => animationsEnabled() && animateMetadata
   const agentMetaAlpha = createFadeIn(() => !!agentLabel(), metadataAnimationsEnabled)
@@ -1809,10 +1818,11 @@ export function Prompt(props: PromptProps) {
     if (agentLabel()) revealedPromptMetadata.add(local)
   })
   const borderHighlight = createMemo(() => tint(theme.border.base, highlight(), agentMetaAlpha()))
+  const paneWidth = () => props.width ?? dimensions().width
   const footerInput = () => ({
     sessionID: props.sessionID,
     mode: store.mode,
-    showDetails: store.interrupt === 0 || dimensions().width >= 80,
+    showDetails: !props.compact && (store.interrupt === 0 || paneWidth() >= 80),
   })
 
   const placeholderText = createMemo(() => {
@@ -1821,14 +1831,17 @@ export function Prompt(props: PromptProps) {
         if (!shell().length) return undefined
         return `Run a command… "${shell()[store.placeholder % shell().length]}"`
       }
+      if (props.placeholder) return props.placeholder
       if (!list().length) return undefined
       return `Ask anything… "${list()[store.placeholder % list().length]}"`
     })()
     if (!value) return undefined
-    const width = dimensions().width < 44 ? dimensions().width - 5 : Math.min(75, dimensions().width - 4) - 5
+    const available = paneWidth()
+    const width = available < 44 ? available - 5 : Math.min(75, available - 4) - 5
     return Locale.takeWidth(value, Math.max(1, width)).trimEnd()
   })
   const footerLocation = createMemo(() => {
+    if (props.compact) return
     if (!props.sessionID) {
       // No session yet: show where the next session will be created.
       return currentLocation.ref ?? data.location.default()
@@ -1891,8 +1904,8 @@ export function Prompt(props: PromptProps) {
           }}
         >
           <box
-            paddingLeft={dimensions().width < 44 ? 1 : 2}
-            paddingRight={dimensions().width < 44 ? 1 : 2}
+            paddingLeft={paneWidth() < 44 ? 1 : 2}
+            paddingRight={paneWidth() < 44 ? 1 : 2}
             paddingTop={1}
             flexShrink={0}
             backgroundColor={promptBg()}
@@ -2172,7 +2185,7 @@ export function Prompt(props: PromptProps) {
                     <Show when={locationLabelDisplay()} fallback={<text />}>
                       {(location) => (
                         <text
-                          id="prompt.footer.location"
+                          id={props.compact ? undefined : "prompt.footer.location"}
                           fg={locationActions.hovered() ? theme.text.base : theme.text.muted}
                           wrapMode="none"
                           truncate

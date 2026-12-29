@@ -11,14 +11,14 @@ use opencode_ai::transport::{HttpRequest, HttpResponse, WebSocketHandshake};
 #[test]
 fn compiled_request_debug_does_not_print_the_api_key() {
     use opencode_ai::providers::OpenAi;
-    use opencode_ai::{Client, Request};
+    use opencode_ai::{Client, TextRequest};
 
     let model = OpenAi::builder()
         .api_key("sk-live-SECRET123")
         .build()
         .model("gpt-5.4");
     let compiled = Client::default()
-        .compile_request(&Request::prompt(model, "hi"))
+        .compile_request(&TextRequest::prompt(model, "hi"))
         .expect("compiles");
     let debug = format!("{compiled:?}");
     assert!(

@@ -121,7 +121,24 @@ fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
         return true;
     }
     // Snapshot before starting the request so new typing survives and history records the sent content.
-    let entry = prompt.snapshot();
+    let mut entry = prompt.snapshot();
+    if mode != Mode::Shell {
+        let location = prompt.location(tui);
+        let known = tui.data.read(|state| state.location(Some(&location)).and_then(|data| data.skill.clone()));
+        if let Some(known) = known.filter(|list| !list.is_empty()) {
+            let ids: Vec<&str> = known.iter().map(|skill| skill.id.0.as_str()).collect();
+            let typed = parts::typed_skill_mentions(&entry, &ids, |slice| {
+                opencode_tui_ui::prompt_input::parse::measure(&tui.app, slice)
+            });
+            if !typed.is_empty()
+                && let Some(skills) = entry.as_object_mut().and_then(|object| {
+                    object.entry(parts::Kind::Skill.key()).or_insert_with(|| json!([])).as_array_mut()
+                })
+            {
+                skills.extend(typed);
+            }
+        }
+    }
     // Files history or the stash kept as local paths go as the bytes read again, never as this machine's paths.
     let local = tui.startup.args.local;
     let server = super::media::prompt_server(tui.data.client().base_url());

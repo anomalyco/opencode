@@ -116,13 +116,13 @@ export const Plugin = define({
   }),
 })
 
-// Keep in sync with the loadDirectory scan pattern and the name-strip regex in decode.
-const sourceDirectories = ["command", "commands"] as const
+const commandSources = ConfigMarkdown.sources("command")
+const sourceDirectories = commandSources.directories
 
 function loadDirectory(fs: FSUtil.Interface, directory: string) {
   return Effect.gen(function* () {
     const files = yield* fs
-      .scan("{command,commands}/**/*.md", { cwd: directory, absolute: true, dot: true, symlink: true })
+      .scan(commandSources.pattern, { cwd: directory, absolute: true, dot: true, symlink: true })
       .pipe(Effect.orElseSucceed(() => [] as string[]))
     return yield* Effect.forEach(files.toSorted(), (filepath) =>
       fs.readFileStringSafe(filepath).pipe(
@@ -159,7 +159,7 @@ const decode = Effect.fnUntraced(function* (directory: string, filepath: string,
     name: path
       .relative(directory, filepath)
       .replaceAll("\\", "/")
-      .replace(/^(command|commands)\//, "")
+      .replace(new RegExp(`^(${sourceDirectories.join("|")})/`), "")
       .replace(/\.md$/, ""),
     info: info.success,
   }

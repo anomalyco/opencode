@@ -342,7 +342,28 @@ impl WindowsHost for App {
         App::try_close_side_tab(self, tx)
     }
 
+    fn try_close_session_page(&mut self, tx: &mut Tx) -> bool {
+        if !self.session_list_surface() || !matches!(&*self.route, crate::Route::Session { .. }) {
+            return false;
+        }
+        let crate::Route::Session { server, id } = (*self.route).clone() else { return false };
+        let root = self.root_of(&id).to_owned();
+        let activity = self.session(&root).map(|info| self.recent_page.time(info)).unwrap_or(*self.now_ms);
+        let has_next = self.nav_current().is_some_and(|uid| {
+            let (_, view) = crate::shell::navigation::cached_view(self);
+            crate::shell::navigation::archive::next_after_removal(&view, &uid).is_some()
+        });
+        crate::shell::navigation::quick_hide(self, &server, &root, activity, tx);
+        if !has_next {
+            self.go_home(tx);
+        }
+        true
+    }
+
     fn tab_close_state(&self) -> (Option<String>, bool) {
+        if self.session_list_surface() {
+            return (None, !matches!(&*self.route, crate::Route::Home));
+        }
         let has_tabs = self.tabs.iter().any(|t| !crate::tabs::strip_motion::closing(self, t));
         (self.current_tab(), has_tabs)
     }
@@ -582,6 +603,50 @@ impl App {
     pub(crate) fn reveal(&mut self) -> bool {
         ensure_env();
         close::reveal(self)
+    }
+
+    /// Reveals this window if hidden (including Dock/tray-hidden or externally hidden, such as
+    /// Win32 `SW_HIDE`) and brings it to the front.
+    pub(crate) fn activate_window(&mut self, token: Option<&str>) {
+        let revealed = self.reveal();
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(handle) = close::handle(&self.window.id) {
+                match token.filter(|t| !t.is_empty()) {
+                    Some(token) => handle.activate(token),
+                    None if !revealed => handle.open(),
+                    None => {}
+                }
+            }
+        }
+        #[cfg(all(not(target_os = "linux"), not(target_arch = "wasm32")))]
+        {
+            let _ = token;
+            match close::handle(&self.window.id) {
+                Some(handle) => {
+                    // `reveal()` only opens a window marked `window.hidden` (Dock/tray-hidden);
+                    // call `open()` otherwise so Rune's `Reveal::Open` also restores a window
+                    // hidden externally (such as Win32 `SW_HIDE`).
+                    if !revealed {
+                        handle.open();
+                    }
+                    handle.focus();
+                    // With one live window, `bring_to_front` targets it unambiguously and keeps
+                    // `AttachThreadInput` / topmost recovery; multi-window needs a per-HWND helper.
+                    #[cfg(target_os = "windows")]
+                    if !revealed && !shown::any_other_live_window(&self.window.id) {
+                        rune_notify::bring_to_front();
+                    }
+                }
+                None if !revealed => rune_notify::bring_to_front(),
+                None => {}
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (token, revealed);
+            rune_notify::bring_to_front();
+        }
     }
 
     pub(super) fn on_window_shown(&mut self, tx: Option<&mut Tx>) {

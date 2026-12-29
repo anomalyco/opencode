@@ -14,7 +14,7 @@ use crate::protocols::open_responses::{
 };
 use crate::protocols::regional_shared::{parse_opt_bool, parse_opt_str};
 use crate::schema::events::{EventStream, StreamEvent};
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::ToolDefinition;
 use crate::transport::ExecutedResponse;
 
@@ -120,7 +120,11 @@ impl DialectAdapter for AlibabaResponsesAdapter {
         };
         match item.get("type").and_then(Value::as_str) {
             Some("web_search_call") => {
-                let input = item.get("action").cloned().unwrap_or_else(|| json!({}));
+                let input = item
+                    .get("action")
+                    .filter(|v| !v.is_null())
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
                 Ok(Some(emit_hosted_tool_done(
                     state,
                     item,
@@ -192,12 +196,12 @@ impl LanguageProtocol for AlibabaResponsesProtocol {
         open_responses::PATH
     }
 
-    fn supports_effort_updates(&self, request: &Request) -> bool {
+    fn supports_effort_updates(&self, request: &TextRequest) -> bool {
         open_responses::OpenResponsesProtocol.supports_effort_updates(request)
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
-        let opts = AlibabaResponsesOptions::parse(&request.native)?;
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
+        let opts = AlibabaResponsesOptions::parse(&request.native_raw)?;
         let mut body =
             open_responses::encode_request_with_dialect(request, &AlibabaResponsesAdapter)?;
 
@@ -229,7 +233,7 @@ impl LanguageProtocol for AlibabaResponsesProtocol {
         Ok(body)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         open_responses::decode_stream_with_dialect(
             request,
             response,

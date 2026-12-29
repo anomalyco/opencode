@@ -19,7 +19,7 @@ use crate::media::video::{VideoRequest, VideoResponse};
 use crate::protocols::shared::json_number_f64;
 use crate::schema::events::Usage;
 use crate::schema::media::{MediaAsset, MediaKind, MediaSource};
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, NativeMetadata, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub const PATH: &str = "/videos";
@@ -62,7 +62,7 @@ pub struct OpenRouterVideoOptions {
     pub session_id: Option<String>,
 }
 
-impl From<OpenRouterVideoOptions> for NativeOptions {
+impl From<OpenRouterVideoOptions> for NativeMap {
     fn from(options: OpenRouterVideoOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -202,15 +202,13 @@ impl VideoRouteProtocol for OpenRouterVideoProtocol {
         }
 
         let mut native_out = Map::new();
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             if !v.is_null() {
                 native_out.insert(k.clone(), v.clone());
             }
         }
         deep_merge_json(&mut body, native_out);
-        if let Some(overlay) = request.http.body_object()? {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
         Ok(MediaBody::json(body))
     }
 
@@ -225,7 +223,7 @@ impl VideoRouteProtocol for OpenRouterVideoProtocol {
             let status = if STATUS_TABLE.iter().any(|(k, _)| *k == raw_status) {
                 output.map_status(STATUS_TABLE, raw_status, || map_failed(&output, None))?
             } else {
-                GenerationStatus::Running { progress: None }
+                GenerationStatus::running()
             };
             Ok(StartedToken {
                 token: decoded.id,

@@ -66,8 +66,9 @@ if (-not $NoBuild) {
     $flags = [System.Collections.Generic.List[string]]::new()
     $flags.Add('--cfg')
     $flags.Add('getrandom_backend="wasm_js"')
-    $flags.Add('-C')
-    $flags.Add('target-feature=+simd128')
+    # Omit -C target-feature=+simd128: WebKit JSC's ARM64 OMG JIT can drop bits 64-127 of a v128
+    # constant in q8-q15 across a call when inlining a SIMD callee into a non-SIMD caller
+    # (WebKit#72164 / CVE-2026-64780, WebKit#82140 / bugs.webkit.org/332325; see #74760).
     if ($SplitWasm) {
       $flags.Add('--cfg')
       $flags.Add('rune_wasm_split')
@@ -427,7 +428,7 @@ if (-not $NoBuild) {
           Name             = 'mermaid-wasm'
           Arguments        = @('build', '--locked', '--release', '--target', 'wasm32-unknown-unknown', '--manifest-path', $mermaidManifest, '--target-dir', $mermaidTarget) + $companionFastArgs
           WorkingDirectory = $callerCwd
-          EncodedRustflags = @('-C', 'target-feature=+simd128', "--remap-path-prefix=$mermaidRuneRoot=/rune", '-C', 'link-arg=--max-memory=67108864') -join $flagSep
+          EncodedRustflags = @("--remap-path-prefix=$mermaidRuneRoot=/rune", '-C', 'link-arg=--max-memory=67108864') -join $flagSep
         }
       }
       if ([string]::IsNullOrWhiteSpace($env:SPELL_WASM) -and -not (Test-Path -LiteralPath (Join-Path $runeSpellDir 'assets/spell.wasm') -PathType Leaf)) {
@@ -440,7 +441,7 @@ if (-not $NoBuild) {
           Name             = 'spell-wasm'
           Arguments        = @('build', '--locked', '--release', '--target', 'wasm32-unknown-unknown', '--manifest-path', $spellManifest, '--target-dir', $spellTarget) + $companionFastArgs
           WorkingDirectory = $callerCwd
-          EncodedRustflags = @('-C', 'target-feature=+simd128', "--remap-path-prefix=$spellRuneRoot=/rune", '-C', 'link-arg=--max-memory=268435456') -join $flagSep
+          EncodedRustflags = @("--remap-path-prefix=$spellRuneRoot=/rune", '-C', 'link-arg=--max-memory=268435456') -join $flagSep
         }
       }
       if ([string]::IsNullOrWhiteSpace($env:TERMINAL_WASM)) {
@@ -452,7 +453,7 @@ if (-not $NoBuild) {
           Name             = 'terminal-wasm'
           Arguments        = @('build', '--locked', '--release', '--target', 'wasm32-unknown-unknown', '--manifest-path', $terminalManifest, '--target-dir', $terminalTarget) + $companionFastArgs
           WorkingDirectory = $callerCwd
-          EncodedRustflags = @('-C', 'target-feature=+simd128', "--remap-path-prefix=$rootNorm=/app", '-C', 'link-arg=--max-memory=268435456') -join $flagSep
+          EncodedRustflags = @("--remap-path-prefix=$rootNorm=/app", '-C', 'link-arg=--max-memory=268435456') -join $flagSep
         }
       }
     }
@@ -511,7 +512,6 @@ if (-not $NoBuild) {
     $wasmOut = Join-Path $next 'app_bg.wasm'
     $wasmOpt = $null
     $wasmOptFeatures = @(
-      '--enable-simd',
       '--enable-bulk-memory',
       '--enable-nontrapping-float-to-int',
       '--enable-sign-ext',

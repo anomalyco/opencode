@@ -39,7 +39,7 @@ export const VoiceWebSocketTransport = Schema.Struct({
   type: Schema.Literal("websocket"),
   url: Schema.String,
   token: Schema.String,
-  expiresAt: Schema.Number,
+  expiresAt: Schema.Finite.annotate({ description: "When the token expires, in Unix seconds." }),
 }).annotate({ identifier: "VoiceWebSocketTransport" })
 
 export const VoiceTransport = Schema.Union([

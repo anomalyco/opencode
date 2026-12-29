@@ -1,4 +1,4 @@
-import { AI, ai, type LanguageModel } from "@opencode/ai/effect"
+import { AI, ai, type Model as AIModel } from "@opencode/ai/effect"
 import { Agent } from "@opencode/core/agent"
 import { Model } from "@opencode/core/model"
 import { ModelResolver } from "@opencode/core/model-resolver"
@@ -42,7 +42,7 @@ export const chatRequest = Effect.fn(function* (providerID: Provider.ID, modelID
 export const chatHeaders = (providerID: Provider.ID, modelID: string) =>
   chatRequest(providerID, modelID).pipe(Effect.map((request) => request.headers))
 
-const sent = Effect.fnUntraced(function* (model: LanguageModel) {
+const sent = Effect.fnUntraced(function* (model: AIModel) {
   const requests: Array<HttpClientRequest.HttpClientRequest> = []
   const http = Layer.succeed(
     HttpClient.HttpClient,

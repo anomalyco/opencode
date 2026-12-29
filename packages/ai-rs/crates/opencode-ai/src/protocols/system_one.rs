@@ -181,7 +181,7 @@ pub(crate) fn encode_body(
         .unwrap_or(fallback);
     let placed = place_media(request, media_input)?;
 
-    let mut out = merge_json_records(&request.native, request.http.body_object()?);
+    let mut out = merge_json_records(&request.native_raw, request.http.body_object()?);
     for (k, v) in placed {
         out.insert(k, v);
     }

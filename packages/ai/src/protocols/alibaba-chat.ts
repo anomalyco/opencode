@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
 import { Protocol } from "../route/protocol.js"
-import type { LanguageModelCompatibility, Capabilities } from "../schema/index.js"
+import type { Compatibility, Capabilities } from "../schema/index.js"
 import { OpenAIChat } from "./openai-chat.js"
 import { JsonObject, ProviderShared } from "./shared.js"
 import { cacheControl } from "./utils/cache.js"
@@ -45,7 +45,7 @@ export const compatibility = {
   maxTokensField: "max_completion_tokens",
   reasoningField: "reasoning_content",
   zaiToolStream: false,
-} satisfies LanguageModelCompatibility
+} satisfies Compatibility
 
 export const capabilities = { tools: { strict: false } } satisfies Capabilities
 

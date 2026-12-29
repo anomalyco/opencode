@@ -546,6 +546,7 @@ pub(super) struct TimelinePrepHooks<'a> {
     pub(super) software_decorative_reduced: &'a dyn Fn() -> bool,
     pub(super) build_specs: &'a dyn Fn() -> std::rc::Rc<Projection>,
     pub(super) assistive: &'a dyn Fn() -> bool,
+    pub(super) screen_reader: &'a dyn Fn() -> bool,
     pub(super) inside_root_document: &'a dyn Fn() -> bool,
     pub(super) ends: &'a dyn Fn() -> &'a crate::jump::Ends,
     pub(super) more_above: &'a dyn Fn() -> bool,
@@ -583,7 +584,8 @@ pub(super) fn prepare_timeline(
     let specs = (h.build_specs)();
     let eager = super::EAGER_ROWS.get();
     let assistive = (h.assistive)();
-    let native_assistive = assistive && cfg!(not(target_arch = "wasm32"));
+    // Gate native de-virtualization on an actual screen reader, not transient UIA/AX probes.
+    let native_assistive = (h.screen_reader)() && cfg!(not(target_arch = "wasm32"));
     let marks = (h.ends)().recall.marks(id);
     marks.refresh_projection(&specs);
     let more_above = (h.more_above)();
