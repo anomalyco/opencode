@@ -103,7 +103,12 @@ fn google() -> Value {
     }])
 }
 
-fn fake(integrations: Arc<Mutex<Value>>, status: Arc<Mutex<Value>>, mode: &'static str) -> Fake {
+fn fake(
+    integrations: Arc<Mutex<Value>>,
+    models: Arc<Mutex<Value>>,
+    status: Arc<Mutex<Value>>,
+    mode: &'static str,
+) -> Fake {
     Fake::new(move |seen| match (seen.method.as_str(), seen.path.as_str()) {
         ("GET", "/api/location") => (
             200,
@@ -111,7 +116,7 @@ fn fake(integrations: Arc<Mutex<Value>>, status: Arc<Mutex<Value>>, mode: &'stat
         ),
         ("GET", "/api/integration") => (200, list(DIRECTORY, integrations.lock().unwrap().clone())),
         ("GET", "/api/session") => (200, json!({ "data": [], "cursor": {} })),
-        ("GET", "/api/model") => (200, list(DIRECTORY, json!([support::model("openai", "m", "Model M")]))),
+        ("GET", "/api/model") => (200, list(DIRECTORY, models.lock().unwrap().clone())),
         ("GET", "/api/provider") => (
             200,
             list(
@@ -127,6 +132,7 @@ fn fake(integrations: Arc<Mutex<Value>>, status: Arc<Mutex<Value>>, mode: &'stat
         }
         ("POST", path) if path.ends_with("/connect/oauth") => {
             let mut attempt = attempt();
+            attempt["time"] = status.lock().unwrap()["time"].clone();
             attempt["mode"] = json!(if mode == "paste" { "auto" } else { mode });
             if mode == "paste" {
                 attempt["paste"] = json!(true);
@@ -147,9 +153,13 @@ fn fake(integrations: Arc<Mutex<Value>>, status: Arc<Mutex<Value>>, mode: &'stat
             (200, list(DIRECTORY, attempt))
         }
         ("POST", path) if path.ends_with("/connect/command") => {
-            (200, list(DIRECTORY, json!({ "attemptID": "att_cmd", "time": { "created": 1, "expires": 2 } })))
+            (200, list(DIRECTORY, json!({ "attemptID": "att_cmd", "time": status.lock().unwrap()["time"] })))
         }
-        ("GET", path) if path.contains("/connect/") => (200, list(DIRECTORY, status.lock().unwrap().clone())),
+        ("GET", path) if path.contains("/connect/") => {
+            let status = status.lock().unwrap().clone();
+            // A status with a tag is an error reply.
+            if status["_tag"].is_string() { (404, status) } else { (200, list(DIRECTORY, status)) }
+        }
         ("POST" | "PATCH" | "DELETE", _) => (204, Value::Null),
         _ => support::base(seen, DIRECTORY),
     })
@@ -162,6 +172,7 @@ fn pending() -> Value {
 struct Kit {
     harness: Harness,
     integrations: Arc<Mutex<Value>>,
+    models: Arc<Mutex<Value>>,
     status: Arc<Mutex<Value>>,
     log: Log,
     opened: Rc<RefCell<Vec<String>>>,
@@ -182,8 +193,9 @@ impl Kit {
     fn sized(integrations: Value, mode: &'static str, width: u16, height: u16) -> Self {
         let home = opencode_util::temp::tempdir().unwrap();
         let integrations = Arc::new(Mutex::new(integrations));
+        let models = Arc::new(Mutex::new(json!([support::model("openai", "m", "Model M")])));
         let status = Arc::new(Mutex::new(pending()));
-        let fake = fake(integrations.clone(), status.clone(), mode);
+        let fake = fake(integrations.clone(), models.clone(), status.clone(), mode);
         let log = fake.log();
         let deps = Deps {
             directory: DIRECTORY.into(),
@@ -202,7 +214,7 @@ impl Kit {
                 Ok(())
             });
         }
-        let kit = Self { harness, integrations, status, log, opened, _home: home };
+        let kit = Self { harness, integrations, models, status, log, opened, _home: home };
         kit.wait_for("Model M");
         // The integrations are read at startup, so the dialog opens on the list.
         let read = kit.app.wait_until(WAIT, || kit.tui.local.integrations().is_some());
@@ -317,6 +329,53 @@ fn search_matches_integrations_by_id_as_well_as_name() {
     kit.app.type_text("google");
     kit.wait_gone("Acme");
     kit.wait_for_all(&["Gemini API key", "Google AI Ultra plan"]);
+}
+
+#[test]
+fn search_matches_google_ai_ultra_plan_by_search_terms() {
+    for query in ["agy", "anti", "antigravity"] {
+        let kit = Kit::with(
+            json!([
+                { "id": "acme", "name": "Acme", "methods": [{ "type": "key" }], "connections": [] },
+                { "id": "google", "name": "Gemini API key", "methods": [{ "type": "key" }], "connections": [] },
+                {
+                    "id": "google-ai-plan", "name": "Google AI Ultra plan",
+                    "methods": [{ "type": "oauth", "id": "google", "label": "Sign in with Google (AI Ultra)" }],
+                    "connections": [],
+                },
+            ]),
+            "auto",
+        );
+        kit.connect();
+        kit.wait_for("Acme");
+        kit.app.type_text(query);
+        kit.wait_gone("Acme");
+        kit.wait_for("Google AI Ultra plan");
+        assert!(!kit.app.text().contains("Gemini API key"), "unexpected match for {query}:\n{}", kit.app.text());
+    }
+
+    let kit = Kit::with(
+        json!([
+            { "id": "acme", "name": "Acme", "methods": [{ "type": "key" }], "connections": [] },
+            { "id": "google", "name": "Gemini API key", "methods": [{ "type": "key" }], "connections": [] },
+            {
+                "id": "google-ai-plan", "name": "Google AI Ultra plan",
+                "methods": [{ "type": "oauth", "id": "google", "label": "Sign in with Google (AI Ultra)" }],
+                "connections": [],
+            },
+        ]),
+        "auto",
+    );
+    kit.connect();
+    kit.wait_for("Acme");
+    kit.app.type_text("gemini");
+    kit.wait_gone("Acme");
+    kit.wait_for_all(&["Gemini API key", "Google AI Ultra plan"]);
+    let screen = kit.app.text();
+    assert!(
+        screen.find("Gemini API key") < screen.find("Google AI Ultra plan"),
+        "expected Gemini API key before Google AI Ultra plan:\n{screen}"
+    );
 }
 
 #[test]
@@ -460,8 +519,8 @@ fn a_rejected_key_shows_the_error_and_stays() {
     kit.wait_for("Connect Anthropic");
     kit.app.type_text("bad");
     kit.app.press("return");
-    kit.wait_for("Invalid API key");
-    assert!(kit.tui.dialogs.is_open());
+    let shown = kit.wait_for("Invalid API key");
+    assert!(!shown.contains("BadRequest") && kit.tui.dialogs.is_open(), "{shown}");
     assert_eq!(
         kit.writes(),
         [write("POST", &format!("/api/integration/anthropic/connect/key?{QUERY}"), json!({ "key": "bad" }))]
@@ -535,6 +594,30 @@ fn closing_a_pending_oauth_cancels_it() {
     kit.app.press("escape");
     assert!(!kit.tui.dialogs.is_open());
     assert_eq!(kit.writes().len(), 2);
+}
+
+#[test]
+fn a_failed_status_check_cancels_the_sign_in_unless_its_integration_is_not_loaded() {
+    let mut list = integrations();
+    list[7]["methods"] = json!([{ "type": "command", "id": "login", "label": "Log in", "command": ["zed"] }]);
+    let failed = |tag: &str, expires: f64| json!({ "_tag": tag, "message": "Not found", "time": { "created": 1, "expires": expires } });
+    for (id, attempt) in [("mcp_notion", "oauth/att_1"), ("zed", "command/att_cmd")] {
+        for expires in [2.0, f64::MAX] {
+            let path = format!("/api/integration/{id}/connect/{attempt}");
+            let kit = Kit::with(list.clone(), "auto");
+            *kit.status.lock().unwrap() = failed("IntegrationNotFoundError", expires);
+            opencode_tui::dialogs::integration::show_auto_connect(&kit.tui, &IntegrationID(id.into()), None);
+            if expires == f64::MAX {
+                // The third check follows a second reply that still had no integration.
+                assert!(kit.poll_until(|| kit.reads(&path) >= 3), "{id}: the status was not checked again");
+                *kit.status.lock().unwrap() = failed("IntegrationAttemptNotFoundError", expires);
+            }
+            assert!(kit.poll_until(|| kit.writes().len() == 2), "{id}: the attempt was not cancelled");
+            assert_eq!(kit.writes()[1], write("DELETE", &format!("{path}?{QUERY}"), Value::Null));
+            let shown = kit.wait_for("Not found");
+            assert!(!shown.contains("Error:") && !kit.tui.dialogs.is_open(), "{shown}");
+        }
+    }
 }
 
 #[test]
@@ -663,6 +746,19 @@ fn an_identity_sign_in_offers_no_other_account_and_signs_out_everywhere() {
 }
 
 #[test]
+fn a_row_asks_for_the_sign_in_that_an_integration_listed_under_it_reports() {
+    let mut list = integrations();
+    list[2]["experimental"] = json!({});
+    list[3]["connections"] = json!([credential("cred_ant", "personal", None)]);
+    list[4]["experimental"] = json!({ "status": { "status": "needs_auth", "message": "Sign in with Acme SSO" } });
+    let kit = Kit::with(list, "auto");
+    kit.connect();
+    let shown = kit.wait_for("Sign in required →");
+    let rows: Vec<&str> = shown.lines().filter(|line| line.contains("Sign in required →")).collect();
+    assert!(matches!(rows[..], [row] if row.contains("Anthropic") && !row.contains('✓')), "{shown}");
+}
+
+#[test]
 fn claude_agent_is_listed_under_anthropic() {
     let mut list = integrations();
     list[4]["methods"] = json!([{ "type": "external", "id": "claude-login", "label": "Claude Agent" }]);
@@ -685,6 +781,128 @@ fn claude_agent_is_listed_under_anthropic() {
     let methods = kit.wait_for("Connect Anthropic");
     let claude = methods.find("Claude Agent").expect("the Claude Agent sign-in");
     assert!(methods[claude..].contains("API key"), "{methods}");
+}
+
+fn claude_credential(id: &str, label: &str, status: Option<Value>) -> Value {
+    let mut value = credential(id, label, status);
+    value["method"] = json!("external");
+    value
+}
+
+#[test]
+fn claude_agent_setup_shows_errors_and_replaces_credential_when_ready() {
+    let kit = Kit::with(
+        json!([
+            { "id": "anthropic", "name": "Anthropic", "methods": [{ "type": "key", "label": "API key" }], "connections": [] },
+            {
+                "id": "claude-agent", "name": "Claude Agent",
+                "methods": [{ "type": "external", "id": "claude-login", "label": "Claude Agent" }],
+                "connections": [],
+            },
+        ]),
+        "auto",
+    );
+    let connected: Rc<RefCell<Vec<Option<String>>>> = Rc::default();
+    let reopen = || {
+        let seen = connected.clone();
+        opencode_tui::dialogs::integration::show_auto_connect(
+            &kit.tui,
+            &IntegrationID("anthropic".into()),
+            Some(Rc::new(move |_, id| seen.borrow_mut().push(id))),
+        );
+    };
+    reopen();
+    kit.wait_for("Connect Anthropic");
+    kit.app.press("return");
+    let setup = kit.wait_for("claude auth login");
+    assert!(setup.contains("Connect Claude Agent") && setup.contains("connect enter"), "{setup}");
+    assert!(setup.contains("copy command c") && !setup.contains("https://"), "{setup}");
+    assert!(kit.writes().is_empty() && connected.borrow().is_empty());
+
+    let capture = opencode_tui::features::links::testing::capture();
+    kit.app.press("c");
+    kit.wait_for("Copied to clipboard");
+    assert_eq!(*capture.0.copied.borrow(), ["claude auth login"]);
+
+    let missing = json!({
+        "status": "needs_auth",
+        "message": "Claude Code is not installed. Install it, then run `claude auth login`.",
+        "url": "https://code.claude.com/docs/en/setup",
+    });
+    kit.integrations.lock().unwrap()[1]["connections"] =
+        json!([claude_credential("cred_claude_1", "Work", Some(missing))]);
+    kit.app.press("return");
+    let failed = kit.wait_for("Claude Code is not installed.");
+    assert!(failed.contains("check again enter") && !failed.contains("Connected Claude Agent"), "{failed}");
+    assert!(!failed.contains("code.claude.com") && !failed.contains("https://"), "{failed}");
+    assert!(connected.borrow().is_empty());
+
+    // Reopening the "Sign in required →" row opens setup instead of the status URL.
+    reopen();
+    kit.wait_for("Sign in required →");
+    kit.down(1);
+    kit.wait_for("remove account");
+    kit.app.press("return");
+    let reopened = kit.wait_for("Claude Code is not installed.");
+    assert!(reopened.contains("Connect Claude Agent"), "{reopened}");
+    assert!(kit.opened.borrow().is_empty());
+
+    kit.integrations.lock().unwrap()[1]["connections"] = json!([claude_credential("cred_claude_2", "Work", None)]);
+    *kit.models.lock().unwrap() = json!([support::model("claude-agent", "haiku", "Claude Haiku")]);
+    kit.app.press("return");
+    kit.wait_for("Connected Claude Agent as Work");
+    assert_eq!(*connected.borrow(), [Some("claude-agent".into())]);
+    let path = format!("/api/integration/claude-agent/connect/external?{QUERY}");
+    assert_eq!(
+        kit.writes(),
+        [
+            write("POST", &path, json!({ "methodID": "claude-login" })),
+            write("POST", &path, json!({ "methodID": "claude-login", "label": "Work" })),
+            write("DELETE", "/api/credential/cred_claude_1", Value::Null),
+        ]
+    );
+}
+
+#[test]
+fn claude_agent_setup_times_out_and_accepts_a_late_result() {
+    let kit = Kit::with(
+        json!([{
+            "id": "claude-agent", "name": "Claude Agent",
+            "methods": [{ "type": "external", "id": "claude-login", "label": "Claude Agent" }],
+            "connections": [],
+        }]),
+        "auto",
+    );
+    opencode_tui::dialogs::integration::show_auto_connect(&kit.tui, &IntegrationID("claude-agent".into()), None);
+    kit.wait_for("claude auth login");
+
+    let mut deprecated = support::model("claude-agent", "old", "Old Claude");
+    deprecated["status"] = json!("deprecated");
+    kit.integrations.lock().unwrap()[0]["connections"] =
+        json!([claude_credential("cred_claude_1", "Claude Agent", None)]);
+    *kit.models.lock().unwrap() = json!([deprecated]);
+    let providers = kit.reads("/api/provider");
+    kit.app.press("return");
+    kit.wait_for("Checking Claude Code…");
+    kit.wait("initial check catalog synced", || {
+        kit.tui.local.integration("claude-agent").is_some_and(|item| !item.connections.is_empty())
+            && kit.tui.local.models(|models| models.iter().any(|model| model.id == "old"))
+            && kit.reads("/api/provider") > providers
+    });
+    let timeout = "Couldn't confirm that Claude Code is ready.";
+    let timed_out = (0..20).any(|_| {
+        kit.app.advance(Duration::from_secs(65));
+        kit.app.wait_until(Duration::from_millis(50), || kit.app.text().contains(timeout))
+    });
+    assert!(timed_out, "{}", kit.app.text());
+    assert!(!kit.app.text().contains("Checking Claude Code…"));
+
+    let old = json!({ "status": "needs_auth", "message": "Claude Code is too old." });
+    kit.integrations.lock().unwrap()[0]["connections"] =
+        json!([claude_credential("cred_claude_1", "Claude Agent", Some(old))]);
+    kit.tui.local.load_integrations();
+    let late = kit.wait_for("Claude Code is too old.");
+    assert!(!late.contains(timeout), "{late}");
 }
 
 #[test]
@@ -810,7 +1028,7 @@ fn form_steps_open_a_link_take_an_own_answer_and_a_multiselect() {
 }
 
 #[test]
-fn a_google_ai_plan_sign_in_selects_hydrogen_at_high_instead_of_the_picker() {
+fn a_google_ai_plan_sign_in_selects_helium_at_high_instead_of_the_picker() {
     let with_variants = |id: &str, name: &str| {
         let mut model = support::model("google-ai-plan", id, name);
         model["variants"] = json!([{ "id": "low" }, { "id": "high" }]);
@@ -847,7 +1065,8 @@ fn a_google_ai_plan_sign_in_selects_hydrogen_at_high_instead_of_the_picker() {
                 DIRECTORY,
                 json!([
                     with_variants("gemini-4-neon", "Gemini 4 Neon"),
-                    with_variants("gemini-4-hydrogen", "Gemini 4 Hydrogen")
+                    with_variants("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+                    with_variants("gemini-helium", "Gemini Helium")
                 ]),
             ),
         ),
@@ -870,8 +1089,8 @@ fn a_google_ai_plan_sign_in_selects_hydrogen_at_high_instead_of_the_picker() {
     h.wait_for("Submit");
     h.app.type_text("key");
     h.app.press("return");
-    h.wait("Hydrogen is selected", || {
-        local.current().is_some_and(|model| model.model_id == "gemini-4-hydrogen") && local.dialogs.is_empty()
+    h.wait("Helium is selected", || {
+        local.current().is_some_and(|model| model.model_id == "gemini-helium") && local.dialogs.is_empty()
     });
     assert_eq!(local.variant().as_deref(), Some("high"));
     assert!(!h.app.text().contains("Search models"), "{}", h.app.text());

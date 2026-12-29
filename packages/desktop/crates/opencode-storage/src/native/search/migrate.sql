@@ -4,7 +4,7 @@ CREATE TABLE document_v2 (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
 INSERT INTO document_v2(key,value) SELECT key,value FROM document;
 DROP TABLE document;
 ALTER TABLE document_v2 RENAME TO document;
-CREATE INDEX blob_by_touch ON blob(touched_at);
+CREATE INDEX IF NOT EXISTS blob_by_touch ON blob(touched_at);
 
 CREATE TABLE search_meta (
     id INTEGER PRIMARY KEY,

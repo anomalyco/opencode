@@ -131,7 +131,8 @@ impl IneligibleReasonBytes {
         self.total() == 0
     }
 
-    fn write_json(&self, out: &mut impl Write) -> io::Result<()> {
+    #[inline(never)]
+    fn write_json(&self, out: &mut dyn Write) -> io::Result<()> {
         write!(
             out,
             "{{ \"parkedServer\": {}, \"belowMinMessages\": {}, \"otherWindow\": {}, \
@@ -178,7 +179,8 @@ pub(in crate::shell::perf) struct AllocatorDiagnostics {
 }
 
 impl AllocatorDiagnostics {
-    fn write_json(&self, out: &mut impl Write) -> io::Result<()> {
+    #[inline(never)]
+    fn write_json(&self, out: &mut dyn Write) -> io::Result<()> {
         write!(
             out,
             "{{ \"liveBytes\": {}, \"peakBytes\": {}, \"allocationRequests\": {}, \
@@ -227,7 +229,8 @@ pub(in crate::shell::perf) struct ExportDiagnostics {
 impl ExportDiagnostics {
     /// Writes strictly valid RFC 8259 JSON for the top-level `"diagnostics"` object.
     /// Every key and string value is a compile-time constant (zero runtime text/URLs/IDs).
-    pub(in crate::shell::perf) fn write_json(&self, out: &mut impl Write) -> io::Result<()> {
+    #[inline(never)]
+    pub(in crate::shell::perf) fn write_json(&self, out: &mut dyn Write) -> io::Result<()> {
         let d = &self.tool_outputs;
         let p = &d.partition;
         let c = &d.cold;
@@ -362,7 +365,8 @@ impl ExportDiagnostics {
     }
 }
 
-fn write_json_static_str(out: &mut impl Write, s: &'static str) -> io::Result<()> {
+#[inline(never)]
+fn write_json_static_str(out: &mut dyn Write, s: &'static str) -> io::Result<()> {
     out.write_all(b"\"")?;
     for b in s.bytes() {
         match b {
@@ -378,7 +382,8 @@ fn write_json_static_str(out: &mut impl Write, s: &'static str) -> io::Result<()
     out.write_all(b"\"")
 }
 
-fn write_opt_u64(out: &mut impl Write, v: Option<u64>) -> io::Result<()> {
+#[inline(never)]
+fn write_opt_u64(out: &mut dyn Write, v: Option<u64>) -> io::Result<()> {
     match v {
         Some(n) => write!(out, "{n}"),
         None => out.write_all(b"null"),

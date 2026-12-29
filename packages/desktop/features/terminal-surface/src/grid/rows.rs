@@ -84,6 +84,7 @@ struct TabGridCache {
     vis: TabVis,
     style_sig: Option<RowStyleSig>,
     last_gen: u64,
+    last_row_offset: usize,
     last_snap: Weak<TerminalSnapshot>,
     /// Viewport-indexed rows from the previous build (`len <= slot_rows`).
     slots: Vec<SlotRow>,
@@ -123,6 +124,7 @@ fn pane_owns_tab(pane: &TerminalPane, tab_id: &str) -> bool {
 /// Drops cached `GRID_ROWS` for every tab where `is_visible(tab_id)` returns `false`,
 /// keeping active visible tabs 100% warm. Returns the number of evicted tab caches.
 pub fn trim_hidden_rows(is_visible: impl Fn(&str) -> bool) -> usize {
+    super::hover_cache::retain_tabs(&is_visible);
     GRID_ROWS.with_borrow_mut(|cache| {
         let before = cache.len();
         cache.retain(|tab_id, _| is_visible(tab_id));
@@ -142,6 +144,7 @@ pub fn clear_idle_rows(keep_tab: Option<&str>) -> usize {
 
 /// Immediately drops cached `GRID_ROWS` for a closed, exited, or LRU-evicted tab.
 pub(crate) fn evict_tab_rows(tab_id: &str) {
+    super::hover_cache::evict_tab(tab_id);
     GRID_ROWS.with_borrow_mut(|cache| {
         if cache.remove(tab_id).is_some() {
             shrink_outer(cache);
@@ -186,17 +189,31 @@ pub(crate) fn is_tab_active_in_grid(tab_id: &str) -> bool {
 /// Drops cached `GRID_ROWS` for `tab_id` unless another window or narrow view currently shows it.
 pub(crate) fn evict_tab_rows_if_hidden(tab_id: &str) {
     let now = Instant::now();
-    GRID_ROWS.with_borrow_mut(|cache| {
-        if cache.get(tab_id).is_some_and(|e| !vis_is_active(e.vis, now)) {
-            cache.remove(tab_id);
+    let evict = GRID_ROWS.with_borrow_mut(|cache| {
+        let active = cache.get(tab_id).is_some_and(|e| vis_is_active(e.vis, now));
+        if !active && cache.remove(tab_id).is_some() {
             shrink_outer(cache);
         }
+        !active
     });
+    if evict {
+        super::hover_cache::evict_tab(tab_id);
+    }
 }
 
 /// Whether `GRID_ROWS` currently retains any cached tab rows.
 pub(crate) fn has_cached_rows() -> bool {
     GRID_ROWS.with_borrow(|cache| !cache.is_empty())
+}
+
+/// Whether `GRID_ROWS` holds only `tab_id` and it is already marked wide/story-visible.
+pub(crate) fn only_cached_tab_is_shown(tab_id: &str) -> bool {
+    GRID_ROWS.with_borrow(|cache| {
+        cache.len() == 1
+            && cache
+                .get(tab_id)
+                .is_some_and(|e| matches!(e.vis, TabVis::Shown { narrow: false, .. }))
+    })
 }
 
 /// Zero-allocation visibility scan across tabs owned by `pane` (tabs owned by other windows in a
@@ -245,11 +262,15 @@ pub(crate) fn evict_expired_rows(pane: &TerminalPane, now: Instant, delay: Durat
             if !pane_owns_tab(pane, tab_id) {
                 return true;
             }
-            match entry.vis {
+            let keep = match entry.vis {
                 TabVis::Shown { narrow: false, .. } => true,
                 TabVis::Shown { at, narrow: true } => now < at + delay,
                 TabVis::Hidden { since } => now < since + delay,
+            };
+            if !keep {
+                super::hover_cache::evict_tab(tab_id);
             }
+            keep
         });
         let dropped = before.saturating_sub(cache.len());
         if dropped > 0 {
@@ -259,9 +280,9 @@ pub(crate) fn evict_expired_rows(pane: &TerminalPane, now: Instant, delay: Durat
     })
 }
 
-/// Approximate heap bytes retained by thread-local `GRID_ROWS` caches on the UI thread.
+/// Approximate heap bytes retained by thread-local `GRID_ROWS` and hover caches on the UI thread.
 pub(crate) fn estimated_bytes() -> usize {
-    GRID_ROWS.with_borrow(|cache| {
+    let rows_bytes = GRID_ROWS.with_borrow(|cache| {
         let mut total = cache
             .capacity()
             .saturating_mul(std::mem::size_of::<(String, TabGridCache)>() + 8);
@@ -289,7 +310,8 @@ pub(crate) fn estimated_bytes() -> usize {
             }
         }
         total
-    })
+    });
+    rows_bytes.saturating_add(super::hover_cache::estimated_bytes())
 }
 
 #[inline]
@@ -310,6 +332,7 @@ pub(super) fn build_rows(
     cell_h: f32,
     scale: f32,
     slot_rows: usize,
+    row_offset: usize,
     shown: bool,
     narrow: bool,
 ) -> Vec<Rc<GridRow>> {
@@ -328,6 +351,7 @@ pub(super) fn build_rows(
                 },
                 style_sig: None,
                 last_gen: u64::MAX,
+                last_row_offset: 0,
                 last_snap: Weak::new(),
                 slots: Vec::with_capacity(slot_rows),
                 scratch: Vec::with_capacity(slot_rows),
@@ -341,9 +365,10 @@ pub(super) fn build_rows(
             tab_cache.vis = TabVis::Hidden { since: now };
         }
 
-        // Tier 0: identical live snapshot Arc (via Weak to prevent ABA reuse) + generation + style + row count.
+        // Tier 0: identical live snapshot Arc (via Weak to prevent ABA reuse) + generation + offset + style + row count.
         if tab_cache.style_sig == Some(style_sig)
             && tab_cache.last_gen == snap_gen
+            && tab_cache.last_row_offset == row_offset
             && tab_cache.last_snap.upgrade().is_some_and(|prev| Arc::ptr_eq(&prev, snap))
             && tab_cache.slots.len() == slot_rows
         {
@@ -367,7 +392,7 @@ pub(super) fn build_rows(
         let mut rows = Vec::with_capacity(slot_rows);
 
         for idx in 0..slot_rows {
-            let Some(row_data) = snap.screen_rows.get(idx) else {
+            let Some(row_data) = snap.screen_rows.get(row_offset.saturating_add(idx)) else {
                 let blank = empty_row.get_or_insert_with(|| CachedGridRow {
                     row: Rc::new(GridRow::new(String::new(), Vec::new(), style)),
                     est_bytes: std::mem::size_of::<GridRow>(),
@@ -430,6 +455,7 @@ pub(super) fn build_rows(
             lookup.shrink_to(0);
         }
         tab_cache.last_gen = snap_gen;
+        tab_cache.last_row_offset = row_offset;
         tab_cache.last_snap = Arc::downgrade(snap);
         rows
     })
@@ -446,8 +472,21 @@ fn grid_row(
     scale: f32,
     base_style: TextStyle,
 ) -> (GridRow, usize) {
+    let text_end = row_data
+        .cells
+        .iter()
+        .rposition(|cell| {
+            !cell.flags.contains(CellFlags::WIDE_SPACER_TAIL)
+                && !cell.flags.contains(CellFlags::INVISIBLE)
+                && cell.width == 1
+                && cell
+                    .grapheme
+                    .single_char()
+                    .is_some_and(|ch| ch != ' ' && is_grid_safe_monospaced(Some(ch)))
+        })
+        .map_or(0, |i| i + 1);
     let mut shape = Shape::new();
-    let mut line_text = String::with_capacity(row_data.cells.len());
+    let mut line_text = String::with_capacity(text_end);
     let mut line_spans: Vec<Span> = Vec::new();
     let mut pinned: Vec<(u16, u16, String, TextStyle, Color)> = Vec::new();
     let mut shape_ops = 0usize;
@@ -455,7 +494,9 @@ fn grid_row(
     for (idx, cell) in row_data.cells.iter().enumerate() {
         let col_idx = idx as u16;
         if cell.flags.contains(CellFlags::WIDE_SPACER_TAIL) || cell.flags.contains(CellFlags::INVISIBLE) {
-            line_text.push(' ');
+            if idx < text_end {
+                line_text.push(' ');
+            }
             continue;
         }
         let fg = cell_fg_color(cell);
@@ -463,7 +504,7 @@ fn grid_row(
             let x0 = f32::from(col_idx) * cell_w;
             let x1 = x0 + f32::from(cell.width.max(1)) * cell_w;
             let ym = (cell_h * 0.52).round();
-            shape = shape.line([x0, ym], [x1, ym], 1.0, LineCap::Butt, fg);
+            shape = shape.segment([x0, ym], [x1, ym], 1.0, LineCap::Butt, fg);
             shape_ops += 1;
         }
         if !matches!(cell.underline, UnderlineKind::None | UnderlineKind::Single) {
@@ -482,14 +523,18 @@ fn grid_row(
         if let Some(ch) = single
             && draw_cell_art(&mut shape, ch, f32::from(col_idx) * cell_w, cell_w, cell_h, scale, fg)
         {
-            line_text.push(' ');
+            if idx < text_end {
+                line_text.push(' ');
+            }
             shape_ops += 1;
             continue;
         }
         // Wide glyphs, emoji and other scripts sit exactly on their cells, so a fallback font's
         // advances can't move the columns after them.
         if cell.width != 1 || !is_grid_safe_monospaced(single) {
-            line_text.push(' ');
+            if idx < text_end {
+                line_text.push(' ');
+            }
             if !cell.grapheme.is_empty() && single != Some(' ') {
                 let mut cell_style = base_style;
                 if cell.flags.contains(CellFlags::BOLD) {
@@ -500,6 +545,9 @@ fn grid_row(
                 }
                 pinned.push((col_idx, u16::from(cell.width.max(1)), row_data.cell_string(cell), cell_style, fg));
             }
+            continue;
+        }
+        if idx >= text_end {
             continue;
         }
         let byte_start = line_text.len();
@@ -529,15 +577,6 @@ fn grid_row(
             line_spans.push(sp);
         }
     }
-    let trimmed_len = line_text.trim_end_matches(' ').len();
-    line_text.truncate(trimmed_len);
-    line_spans.retain_mut(|sp| {
-        if sp.start as usize >= trimmed_len {
-            return false;
-        }
-        sp.end = sp.end.min(trimmed_len as u32);
-        sp.end > sp.start
-    });
 
     let est_bytes = std::mem::size_of::<GridRow>()
         .saturating_add(line_text.capacity())
@@ -553,7 +592,7 @@ fn grid_row(
 
     // A line the terminal wrapped at the edge reads on into the next row as one line.
     let mut row = GridRow::new(line_text, line_spans, base_style).wraps(row_data.wrapped);
-    for span in &row_data.bg_spans {
+    for span in &*row_data.bg_spans {
         if let Some(bg) = span.color {
             row = row.fill(span.start_col, span.end_col, bg.to_rune());
         }

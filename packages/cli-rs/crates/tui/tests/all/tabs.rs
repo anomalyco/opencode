@@ -5,9 +5,11 @@ use crate::support::{self, Harness, WAIT, deref_harness};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::time::Duration;
 
 use opencode_api::generated::{EventKind, SessionID, V2Event};
 use opencode_api::memory::{Memory, Route as MemoryRoute};
+use opencode_api::transport::{BoxFuture, Request, Response, Transport};
 use opencode_plugin::abi::{self, v2};
 use opencode_tui::dialogs::settings;
 use opencode_tui::panel::{Presentation, Target};
@@ -241,6 +243,37 @@ fn a_background_tab_reads_its_pending_permission() {
         h.tui.tabs.status(&h.tui, "ses_b").attention.is_some()
     });
     assert!(waiting, "{}", h.app.text());
+}
+
+// An explicit server's layout is `tabs-<key>.json`: the local layout stays out of it and unchanged, though both name
+// the same sessions (#70890).
+#[test]
+fn an_explicit_server_keeps_its_own_tabs() {
+    let home = opencode_util::temp::tempdir().unwrap();
+    let paths = support::home_paths(home.path());
+    let storage = paths.state.join(CHANNEL).join("tui");
+    std::fs::create_dir_all(&storage).unwrap();
+    let mut local = json!({ "cwd": {} });
+    local["cwd"][cwd()] = json!({ "tabs": [{ "sessionID": "ses_b" }] });
+    std::fs::write(storage.join("tabs.json"), local.to_string()).unwrap();
+    let deps = Deps {
+        config: support::config(support::decode(r#"{ "animations": false }"#)),
+        roots: support::roots(paths, CHANNEL),
+        events: true,
+        ..support::deps(Arc::new(Memory::new(routes())))
+    };
+    let args = opencode_tui::Args { storage_key: Some("remote".into()), ..opencode_tui::Args::default() };
+    let h = support::mount_on(opentui::testing::TestApp::new(100, 30), deps, args);
+    let read = |name: &str| -> Value {
+        let text = std::fs::read_to_string(storage.join(name)).unwrap_or_default();
+        serde_json::from_str(&text).unwrap_or(Value::Null)
+    };
+    let remote = json!([{ "sessionID": "ses_a", "title": "Fix the parser" }]);
+    let written = h.app.wait_until(WAIT, || read("tabs-remote.json")["cwd"][cwd()]["tabs"] == remote);
+    assert!(written, "{}", read("tabs-remote.json"));
+    let ids: Vec<String> = h.tui.tabs.tabs(&h.tui).iter().map(|tab| tab.session_id.clone()).collect();
+    assert_eq!(ids, ["ses_a"]);
+    assert_eq!(read("tabs.json"), local);
 }
 
 #[test]
@@ -851,5 +884,103 @@ fn vertical_rail_scrolls_only_on_overflow() {
         assert!(!compact || bottom.lines().nth(1).unwrap().trim_start().starts_with('⌕'), "{bottom}");
         h.app.scroll(2, 3, true);
         assert!(!h.app.needs_frame() && h.app.render().text() == bottom, "compact={compact}: scrolled past end");
+    }
+}
+
+/// The in-memory server, which holds `--continue`'s session list (root sessions only) until [`Held::release`]. A tab's
+/// family read lists the same path and goes through: holding it too would let it take the one permit first.
+struct Held {
+    memory: Memory,
+    gate: Arc<tokio::sync::Semaphore>,
+}
+
+impl Held {
+    fn release(&self) {
+        self.gate.add_permits(1);
+    }
+}
+
+impl Transport for Held {
+    fn send(&self, request: Request) -> BoxFuture<'_, Result<Response, String>> {
+        let held = request.url.path() == "/api/session"
+            && request.url.query().is_some_and(|query| query.split('&').any(|pair| pair == "parentID=null"));
+        Box::pin(async move {
+            if held {
+                self.gate.acquire().await.map_err(|error| error.to_string())?.forget();
+            }
+            self.memory.send(request).await
+        })
+    }
+}
+
+/// While `--continue` looks for its session no route mounts, a plugin change mounts none either, and no tab shows
+/// (`tabsAvailable`); once the session opens, the tabs show with it.
+#[test]
+fn continue_shows_no_tab_and_mounts_no_route_until_it_resolves() {
+    let home = opencode_util::temp::tempdir().unwrap();
+    let paths = support::home_paths(home.path());
+    let storage = paths.state.join(CHANNEL).join("tui");
+    std::fs::create_dir_all(&storage).unwrap();
+    let mut tabs = json!({ "cwd": {} });
+    tabs["cwd"][cwd()] = json!({ "tabs": [{ "sessionID": "ses_a", "title": "Fix the parser" }] });
+    std::fs::write(storage.join("tabs.json"), tabs.to_string()).unwrap();
+    let mut routes = routes();
+    let latest = json!({ "data": [support::test_session("ses_b", "Write the docs")], "cursor": {} });
+    routes.insert(0, MemoryRoute::json("GET", "/api/session", 200, &latest));
+    let held = Arc::new(Held { memory: Memory::new(routes), gate: Arc::new(tokio::sync::Semaphore::new(0)) });
+    let deps = Deps {
+        config: support::config(support::decode(r#"{ "animations": false }"#)),
+        roots: support::roots(paths, CHANNEL),
+        route: Route::Home,
+        continue_: true,
+        events: true,
+        ..support::deps(held.clone())
+    };
+    let h = support::mount(100, 30, deps);
+    h.app.render();
+    opencode_plugin::Host::remount(&*h.tui);
+    h.app.render();
+    assert!(!h.tui.mounted() && !h.app.text().contains("Fix the parser"), "{}", h.app.text());
+    held.release();
+    h.wait_for("Write the docs");
+    h.wait_for("Fix the parser");
+}
+
+/// `StartupLoading`: `--continue` resolving in under 500 ms shows no loading indicator at all; past that, "Loading
+/// session…" shows until the session opens, then "Finishing startup…" until it has shown for 3 s, in the current theme;
+/// `skipInitialLoading` never shows it.
+#[test]
+fn continue_shows_loading_only_once_it_resolves_slowly() {
+    // `skipInitialLoading` (`OPENCODE_FAST_BOOT`) shows none however slowly it resolves.
+    for (slow, skip) in [(false, false), (true, false), (true, true)] {
+        let shown = slow && !skip;
+        let mut routes = routes();
+        let latest = json!({ "data": [support::test_session("ses_b", "Write the docs")], "cursor": {} });
+        routes.insert(0, MemoryRoute::json("GET", "/api/session", 200, &latest));
+        let held = Arc::new(Held { memory: Memory::new(routes), gate: Arc::new(tokio::sync::Semaphore::new(0)) });
+        let deps = Deps { route: Route::Home, continue_: true, events: true, ..support::deps(held.clone()) };
+        let args = opencode_tui::Args { skip_initial_loading: skip, ..opencode_tui::Args::default() };
+        let h = support::mount_on(opentui::testing::TestApp::new(100, 30), deps, args);
+        h.app.advance(Duration::from_millis(if slow { 500 } else { 499 }));
+        assert_eq!(h.app.render().text().contains("Loading session…"), shown, "{}", h.app.text());
+        if shown {
+            // A theme switch repaints it in place.
+            assert!(h.tui.theme.borrow_mut().set("tokyonight"));
+            h.tui.theme_changed();
+            let (x, y) = h.find("Loading session…");
+            let bg = h.app.render().cell(u32::from(x), u32::from(y)).unwrap().bg;
+            assert_eq!(bg, h.tui.page().background.raised.base);
+        }
+        held.release();
+        h.wait_for("Write the docs");
+        let screen = h.app.render().text();
+        assert!(!screen.contains("Loading session…"), "{screen}");
+        assert_eq!(screen.contains("Finishing startup…"), shown, "{screen}");
+        h.app.advance(Duration::from_millis(2999));
+        assert_eq!(h.app.render().text().contains("Finishing startup…"), shown, "{}", h.app.text());
+        h.app.advance(Duration::from_millis(1));
+        assert!(!h.app.render().text().contains("Finishing startup…"), "{}", h.app.text());
+        h.app.advance(Duration::from_secs(5));
+        assert!(!h.app.render().text().contains("startup…"), "{}", h.app.text());
     }
 }

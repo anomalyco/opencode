@@ -35,12 +35,12 @@ export type EmbeddingInputType = "query" | "document"
 
 export type EmbeddingOptions = Record<string, unknown>
 
-/** A model on an embedding API: the plain `Model` record of kind `embedding`. */
-export type EmbeddingModel<Options extends EmbeddingOptions = EmbeddingOptions> = Model<"embedding", Options>
-
-export const EmbeddingModelSchema = Schema.declare((value): value is EmbeddingModel => isModel(value, "embedding"), {
-  expected: "Embedding.Model",
-})
+export const EmbeddingModelSchema = Schema.declare(
+  (value): value is Model<"embedding"> => isModel(value, "embedding"),
+  {
+    expected: "Embedding.Model",
+  },
+)
 
 // ---------------------------------------------------------------------------
 // Request and response
@@ -56,18 +56,18 @@ const EmbeddingRequestSchema = Schema.Struct({
   native: Schema.optional(NativeOptions),
 })
 
-/** A normalized embedding request, the plain object `ai.embedding.request(...)` returns. */
-export interface EmbeddingRequest<Model extends EmbeddingModel = EmbeddingModel>
-  extends BaseRequest<Model, NativeOptionsOf<Model>> {
+/** A normalized embedding request passed to `AI.Service.embed`. */
+export interface EmbeddingRequest<M extends Model<"embedding"> = Model<"embedding">>
+  extends BaseRequest<M, NativeOptionsOf<M>> {
   readonly values: ReadonlyArray<EmbeddingValue>
   /** Requested vector length, for models that can shorten their output. */
   readonly dimensions?: number
   readonly inputType?: EmbeddingInputType
 }
 
-/** Input accepted by `ai.embedding.request` and `generate`. An `EmbeddingRequest` is also a valid input. */
-export interface EmbeddingRequestInput<Model extends EmbeddingModel = EmbeddingModel>
-  extends BaseRequest<Model, NoInfer<NativeOptionsOf<Model>>> {
+/** Input accepted by `ai.embed`. An `EmbeddingRequest` is also a valid input. */
+export interface EmbeddingRequestInput<M extends Model<"embedding"> = Model<"embedding">>
+  extends BaseRequest<M, NoInfer<NativeOptionsOf<M>>> {
   readonly values: ReadonlyArray<EmbeddingValueInput>
   readonly dimensions?: number
   readonly inputType?: EmbeddingInputType
@@ -85,21 +85,17 @@ export class EmbeddingResponse extends Schema.Class<EmbeddingResponse>("Embeddin
 // ---------------------------------------------------------------------------
 
 /** Normalize embedding request input into a plain `EmbeddingRequest`; non-string values become `Media.Asset`s. */
-export const request = <const Model extends EmbeddingModel>(
-  input: EmbeddingRequestInput<Model>,
-): EmbeddingRequest<Model> => ({
+export const request = <const M extends Model<"embedding">>(input: EmbeddingRequestInput<M>): EmbeddingRequest<M> => ({
   ...input,
   values: input.values.map((value) => (typeof value === "string" ? value : Media.make(value))),
 })
 
 const parseRequest = requestParser(EmbeddingRequestSchema)
 
-export function generate<const Model extends EmbeddingModel>(
-  input: EmbeddingRequestInput<Model>,
+export function generate<const M extends Model<"embedding">>(
+  input: EmbeddingRequestInput<M>,
 ): Effect.Effect<EmbeddingResponse, AIError, AIService> {
-  return parseRequest(() => request(input)).pipe(
-    Effect.flatMap((request) => AIService.use((ai) => ai.embedding.generate(request))),
-  )
+  return parseRequest(() => request(input)).pipe(Effect.flatMap((request) => AIService.use((ai) => ai.embed(request))))
 }
 
 export const Embedding = {

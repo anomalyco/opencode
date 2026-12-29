@@ -1,7 +1,7 @@
 //! Build custom providers over built-in wire APIs with `Provider::builder` and `Api::with`.
 //! Mirrors `packages/ai/examples/providers/provider-make.ts`.
 
-use opencode_ai::{AuthSource, Client, Provider, Request, Result, apis};
+use opencode_ai::{AuthSource, Client, Provider, Result, TextRequest, apis};
 
 pub async fn run(client: &Client, api_key: Option<&str>) -> Result<Vec<String>> {
     // #region provider-make
@@ -29,10 +29,13 @@ pub async fn run(client: &Client, api_key: Option<&str>) -> Result<Vec<String>> 
 
     let answers = vec![
         client
-            .text(Request::prompt(model, "Reply with the single word: one."))
+            .text(TextRequest::prompt(
+                model,
+                "Reply with the single word: one.",
+            ))
             .await?,
         client
-            .text(Request::prompt(
+            .text(TextRequest::prompt(
                 proxied.try_model("gpt-4.1-mini")?,
                 "Reply with the single word: two.",
             ))

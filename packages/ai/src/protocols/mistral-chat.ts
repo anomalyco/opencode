@@ -8,7 +8,7 @@ import {
   StreamEvent,
   Usage,
   type FinishDetails,
-  type LLMRequest,
+  type TextRequest,
   type MediaPart,
   type ToolCallPart,
   type ToolDefinition,
@@ -238,7 +238,7 @@ const lowerToolCall = (part: ToolCallPart, normalizeID: (id: string) => string):
 })
 
 const lowerAssistant = Effect.fnUntraced(function* (
-  message: LLMRequest["messages"][number],
+  message: TextRequest["messages"][number],
   normalizeID: (id: string) => string,
 ) {
   const structured = message.content.some(
@@ -303,7 +303,7 @@ const lowerToolResults = Effect.fnUntraced(function* (message: ToolMessage, norm
   return output
 })
 
-const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
+const lowerMessages = Effect.fnUntraced(function* (request: TextRequest) {
   const normalizeID = MistralToolID.normalizer(request)
   const messages: MistralMessage[] =
     request.system.length === 0
@@ -356,7 +356,7 @@ const lowerTool = (tool: ToolDefinition): MistralTool => ({
 
 /** Expects tool namespaces already flattened, as `protocol.body.from` passes it; otherwise run `ProviderShared.flattenRequest` first. */
 export const fromRequest = Effect.fn("MistralChat.fromRequest")(function* (
-  request: LLMRequest,
+  request: TextRequest,
 ): Effect.fn.Return<MistralBody, AIError> {
   const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(MistralOptions))(request.native ?? {})
   if (options.reasoningEffort !== undefined && options.promptMode !== undefined)
@@ -673,15 +673,15 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: MistralEven
       }),
     })
   }
-  const incomplete = finish.reason === "length" || finish.reason === "content-filter"
-  if (!incomplete && Object.keys(withTools.pendingTools).length > 0)
+  const finalizeTools = ProviderShared.canFinalizeTools(finish.reason)
+  if (finalizeTools && Object.keys(withTools.pendingTools).length > 0)
     return yield* ProviderShared.eventError(
       ADAPTER,
       "Mistral Chat tool call delta is missing a name",
       ProviderShared.encodeJson(event),
     )
   const finished =
-    !incomplete && Object.keys(withTools.tools).length > 0
+    finalizeTools && Object.keys(withTools.tools).length > 0
       ? yield* ToolStream.finishAll(ADAPTER, withTools.tools)
       : undefined
   return [

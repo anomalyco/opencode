@@ -9,23 +9,19 @@
 use std::collections::VecDeque;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::time::{Duration, Instant};
 
-use crate::transport::UnixStream;
+use crate::transport::{
+    FALLBACK_SHRINK_CAP, LARGE_LINE_BYTES, RX_READ_BUF_BYTES, RxBufGauge, RxBufShrink, UnixStream,
+};
 
 /// How much one read asks for: a BGRA paint's line is megabytes long.
-const READ: usize = 256 * 1024;
+const READ: usize = RX_READ_BUF_BYTES;
 /// Hard cap on one NDJSON wire line from the engine (matches `transport/line.rs`).
 const MAX_WIRE_LINE_BYTES: usize = 32 * 1024 * 1024;
 /// Descriptors one read takes at most (a pool sends three).
 const MAX_FDS: usize = 16;
 /// Hard cap on total accumulated unread descriptors awaiting a line across queued reads.
 const MAX_PENDING_FDS: usize = 32;
-/// Line size considered large for deferred buffer reclamation.
-const LARGE_LINE_BYTES: usize = 64 * 1024;
-/// Wait before shrinking a large read buffer so steady-state `CpuFrame` streaming avoids
-/// per-frame `mmap`/`munmap` and page-fault churn when small control messages interleave.
-const SHRINK_IDLE: Duration = Duration::from_secs(5);
 /// Inline `cmsg` storage covering `MAX_FDS` (`CMSG_SPACE(64)` is 80 B on 64-bit Linux).
 const STACK_CTRL_WORDS: usize = 16;
 
@@ -39,8 +35,12 @@ pub(crate) struct FdLines {
     base: u64,
     /// Each read's descriptors, with the stream range it covered.
     fds: VecDeque<(std::ops::Range<u64>, Vec<OwnedFd>)>,
-    /// When the last line exceeding `LARGE_LINE_BYTES` was delivered.
-    last_large_at: Option<Instant>,
+    /// Shared `SO_RCVTIMEO` idle-reclamation state machine (uses `rune::time::Instant`).
+    shrink: RxBufShrink,
+    /// Whether a delivered line since the buffer was last emptied exceeded `LARGE_LINE_BYTES`.
+    had_large_line: bool,
+    /// Tracks `buf.capacity()` in `app.browser.rx_buf` and subtracts on drop.
+    gauge: RxBufGauge,
 }
 
 impl FdLines {
@@ -52,7 +52,9 @@ impl FdLines {
             scanned: 0,
             base: 0,
             fds: VecDeque::new(),
-            last_large_at: None,
+            shrink: RxBufShrink::default(),
+            had_large_line: false,
+            gauge: RxBufGauge::default(),
         }
     }
 
@@ -75,7 +77,6 @@ impl FdLines {
                 if self.start > 0 {
                     if self.start == self.buf.len() {
                         self.buf.clear();
-                        self.maybe_shrink();
                     } else {
                         self.buf.drain(..self.start);
                     }
@@ -87,19 +88,36 @@ impl FdLines {
                     oversized = true;
                     let dropped = self.buf.len();
                     self.buf.clear();
-                    if self.buf.capacity() > MAX_WIRE_LINE_BYTES {
-                        self.buf.shrink_to(READ);
-                    }
+                    self.shrink_if_above_fallback();
                     self.base = self.base.saturating_add(dropped as u64);
                     self.scanned = 0;
                     while self.fds.front().is_some_and(|(range, _)| range.end <= self.base) {
                         self.fds.pop_front();
                     }
                 }
-                if self.recv()? == 0 {
+                if self.buf.is_empty() && !oversized {
+                    self.maybe_shrink();
+                }
+                let n = match self.recv() {
+                    Ok(n) => n,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        if self.buf.is_empty() && !oversized {
+                            return Err(e);
+                        }
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
+                if n == 0 {
                     if oversized {
                         self.base = self.base.saturating_add(self.buf.len() as u64);
                         self.buf.clear();
+                        self.shrink_if_above_fallback();
                         self.start = 0;
                         self.scanned = 0;
                         self.fds.clear();
@@ -113,8 +131,16 @@ impl FdLines {
                 while self.fds.front().is_some_and(|(range, _)| range.end <= discard_end) {
                     self.fds.pop_front();
                 }
-                self.start = end;
-                self.scanned = end;
+                if end == self.buf.len() {
+                    self.buf.clear();
+                    self.shrink_if_above_fallback();
+                    self.base = discard_end;
+                    self.start = 0;
+                    self.scanned = 0;
+                } else {
+                    self.start = end;
+                    self.scanned = end;
+                }
                 continue;
             }
             return Ok(self.take_bytes(end));
@@ -129,13 +155,18 @@ impl FdLines {
         }
     }
 
-    fn maybe_shrink(&mut self) {
-        if self.buf.capacity() > READ * 2
-            && self.last_large_at.is_none_or(|t| t.elapsed() >= SHRINK_IDLE)
-        {
+    fn shrink_if_above_fallback(&mut self) {
+        if self.buf.capacity() > FALLBACK_SHRINK_CAP {
             self.buf.shrink_to(READ);
-            self.last_large_at = None;
+            self.gauge.record(self.buf.capacity());
         }
+    }
+
+    fn maybe_shrink(&mut self) {
+        let was_large = std::mem::take(&mut self.had_large_line);
+        self.shrink
+            .prepare_empty(&mut self.buf, was_large, READ * 2, READ, &self.stream);
+        self.gauge.record(self.buf.capacity());
     }
 
     fn take_bytes(&mut self, end: usize) -> (&[u8], u64) {
@@ -146,7 +177,7 @@ impl FdLines {
         }
         let start = self.start;
         if end - start > LARGE_LINE_BYTES {
-            self.last_large_at = Some(Instant::now());
+            self.had_large_line = true;
         }
         self.start = end;
         self.scanned = end;
@@ -155,6 +186,7 @@ impl FdLines {
 
     fn recv(&mut self) -> io::Result<usize> {
         self.buf.reserve(READ);
+        self.gauge.record(self.buf.capacity());
         let len = self.buf.len();
         let at = self.base + len as u64;
         let spare = self.buf.capacity() - len;
@@ -233,7 +265,7 @@ impl FdLines {
             self.fds.push_back((at..at.saturating_add(n as u64), fds));
         }
         if msg.msg_flags & libc::MSG_CTRUNC != 0 {
-            eprintln!("browser: the engine sent more descriptors than one read takes; some were lost");
+            std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("browser: the engine sent more descriptors than one read takes; some were lost\n")).ok();
         }
         Ok(n)
     }

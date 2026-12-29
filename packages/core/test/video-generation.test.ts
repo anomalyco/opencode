@@ -2,7 +2,7 @@ import path from "node:path"
 import { expect, test } from "bun:test"
 import { Duration, Effect, Fiber, Layer, Stream } from "effect"
 import { TestClock } from "effect/testing"
-import type { VideoStatus } from "@opencode/ai/effect"
+import type { JobStatus } from "@opencode/ai/effect"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Watcher } from "@opencode/core/filesystem/watcher"
@@ -32,7 +32,7 @@ const mp4 = Uint8Array.from([0, 0, 0, 0x14, ...new TextEncoder().encode("ftypmp4
 /** A provider the test drives: each submission gets the next remote ID, whose status the test sets. */
 const provider = () => ({
   submitted: 0,
-  status: new Map<string, VideoStatus>(),
+  status: new Map<string, JobStatus>(),
   refused: new Map<string, Generate.ProviderRequestError>(),
   downloads: [] as string[],
   cancelled: [] as string[],
@@ -222,5 +222,30 @@ test("toJobProgress maps rendering windows and refining steps onto generic Job.P
     message: "Refining 2 of 4",
     phase: "refining",
     etaSeconds: 18,
+  })
+  expect(
+    VideoGeneration.toJobProgress({
+      status: "running",
+      queuePosition: 2,
+      queueWaitSeconds: 14.4,
+    }),
+  ).toEqual({
+    message: "Queued (#2) · ~14s wait",
+    phase: "queued",
+  })
+  expect(
+    VideoGeneration.toJobProgress({
+      status: "running",
+      phase: "rendering",
+      step: 5,
+      totalSteps: 20,
+      etaSeconds: 30,
+    }),
+  ).toEqual({
+    progress: 5,
+    total: 20,
+    message: "Step 5/20",
+    phase: "rendering",
+    etaSeconds: 30,
   })
 })

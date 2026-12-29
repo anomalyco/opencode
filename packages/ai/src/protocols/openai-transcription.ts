@@ -1,12 +1,12 @@
 import { Effect, Schema, SchemaGetter, Stream } from "effect"
 import { Api } from "../api.js"
+import type { Model } from "../model.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { Framing } from "../route/framing.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { AIError, mergeJsonRecords, Usage } from "../schema/index.js"
 import {
   TranscriptionFinishEvent,
-  type TranscriptionModel,
   TranscriptionSegmentEvent,
   TranscriptionTextDeltaEvent,
   type TranscriptionEvent,
@@ -41,7 +41,7 @@ export type OpenAITranscriptionOptions = {
   readonly temperature?: number
 } & Record<string, unknown>
 
-export type Request = TranscriptionRequest<TranscriptionModel<OpenAITranscriptionOptions>>
+export type Request = TranscriptionRequest<Model<"transcription", OpenAITranscriptionOptions>>
 
 // ---------------------------------------------------------------------------
 // 3. Streaming event schema
@@ -132,6 +132,8 @@ const TRANSCRIBE: Capabilities = { stream: true, timestamps: [], diarize: false,
 
 const capabilities = (model: string): Capabilities => {
   if (model.startsWith("whisper")) return { ...TRANSCRIBE, stream: false, timestamps: ["segment", "word"] }
+  // OpenCode's jeff-asr answers verbose_json with word and segment times.
+  if (model === "jeff-asr") return { ...TRANSCRIBE, timestamps: ["segment", "word"] }
   if (model.includes("diarize")) return { ...TRANSCRIBE, timestamps: ["segment"], diarize: true }
   // `gpt-transcribe` replaces `language` with `languages[]` and rejects both together.
   if (model.startsWith("gpt-transcribe")) return { ...TRANSCRIBE, languageField: "languages" }

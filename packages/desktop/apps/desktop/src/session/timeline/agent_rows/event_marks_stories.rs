@@ -162,7 +162,7 @@ fn failed(message: &str, mut extra: Value) -> Value {
 }
 
 fn finished(agent: Option<&str>, outcome: Outcome, data: &str, shell: Option<&str>, child: Option<String>) -> NoticeKind {
-    NoticeKind::Finished(Finished { agent: agent.map(Into::into), subagent: agent.is_some(), outcome, data: Some(data.into()), required: outcome == Outcome::Error, shell: shell.map(Into::into), child })
+    NoticeKind::Finished(Finished { agent: agent.map(Into::into), subagent: agent.is_some(), outcome, data: Some(data.into()), required: outcome == Outcome::Error, shell: shell.map(Into::into), child, shell_result: None })
 }
 
 fn subagents(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind>) {
@@ -311,7 +311,7 @@ fn icon_tiles(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind>) {
     let now = (*s.now_ms).max(120_000);
     *s.now_ms = now;
     let from = s.session(parent).cloned().unwrap_or_default();
-    let push_child = |s: &mut App, k: usize, agent: &str, title: &str, created: i64, ended: Option<i64>| {
+    let push_child = |s: &mut App, k: usize, agent: &str, (provider, id): (&str, &str), title: &str, created: i64, ended: Option<i64>| {
         s.sessions.push(SessionInfo {
             id: child(k).into(),
             parent: opencode_kit::model::intern_parent(parent),
@@ -319,16 +319,17 @@ fn icon_tiles(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind>) {
             directory: from.directory.share(),
             title: title.into(),
             agent: opencode_kit::model::intern_agent_opt(agent),
+            model: opencode_kit::model::intern_model_opt(ModelRef { provider: provider.into(), id: id.into(), variant: String::new() }),
             created,
             updated: ended.unwrap_or(now),
             idle: opencode_kit::model::OptTimestamp::from_option(ended),
             ..Default::default()
         });
     };
-    push_child(s, 10, "explore", "Trace auth token refresh", now - 12_000, None);
-    push_child(s, 11, "general", "Draft the session-store migration", now - 6_000, Some(now - 1_800));
-    push_child(s, 12, "review", "Review the session lock change", now - 31_000, None);
-    push_child(s, 13, "explore", "Build the sample project", now - 5_000, Some(now - 2_000));
+    push_child(s, 10, "explore", ("openai", "gpt-5"), "Trace auth token refresh", now - 12_000, None);
+    push_child(s, 11, "general", ("claude-agent", "opus"), "Draft the session-store migration", now - 6_000, Some(now - 1_800));
+    push_child(s, 12, "review", ("opencode", "gemini-2.5-pro"), "Review the session lock change", now - 31_000, None);
+    push_child(s, 13, "explore", ("opencode-go", "kimi-k2.5"), "Build the sample project", now - 5_000, Some(now - 2_000));
     s.running.insert(child(10));
     s.running.insert(child(12));
     s.pending.push(Pending::Permission {
@@ -337,8 +338,9 @@ fn icon_tiles(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind>) {
         action: "bash".into(),
         resources: vec!["cargo check --workspace".into()],
         message: "Allow running cargo check --workspace?".into(),
-        input: Vec::new(),
+        input: None,
         can_save: true,
+        automation: None,
         required: true,
     });
     s.kernel.slots.get_mut(&crate::subagents::SHELLS).push_running(opencode_feature_subagents::Shell {
@@ -443,8 +445,9 @@ fn running_stack(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind>) {
         action: "bash".into(),
         resources: vec!["cargo check --workspace".into()],
         message: "Allow running cargo check --workspace?".into(),
-        input: Vec::new(),
+        input: None,
         can_save: true,
+        automation: None,
         required: true,
     });
     let sub = |k: usize, agent: &str, title: &str, status, metadata: Value| {
@@ -485,8 +488,9 @@ fn lifecycle_and_rhythm(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind
         action: "bash".into(),
         resources: vec!["cargo check --workspace".into()],
         message: "Allow running cargo check --workspace?".into(),
-        input: Vec::new(),
+        input: None,
         can_save: true,
+        automation: None,
         required: true,
     });
     let sub = |k: usize, agent: &str, title: &str, status, metadata: Value| {

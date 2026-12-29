@@ -42,7 +42,7 @@ pub(crate) fn listen(addr: SocketAddr, tx: Sender<Msg>, version: String) -> std:
             let (tx, version) = (tx.clone(), version.clone());
             let spawned = std::thread::Builder::new().name("drive-ui-socket".into()).spawn(move || serve(stream, &tx, &version));
             if spawned.is_err() {
-                eprintln!("rune-drive: failed to start a connection thread; the connection is closed unanswered");
+                std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("rune-drive: failed to start a connection thread; the connection is closed unanswered\n")).ok();
             }
         }
     })?;

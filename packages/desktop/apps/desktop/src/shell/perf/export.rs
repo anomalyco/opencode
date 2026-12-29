@@ -10,7 +10,8 @@
 //! - Samples `app.*` rows (`breakdown::collect`) strictly at export time (even for frozen captures
 //!   whose `rune.*` procwatch gauges retain freeze-time values).
 //! - Native builds capture the owned [`CaptureExport`] on the UI thread (`< 0.3 ms`) and stream
-//!   JSON off-thread via [`std::io::BufWriter`] using collision-free `create_new(true)` filenames.
+//!   JSON on a dedicated `perf-export` OS thread via [`std::io::BufWriter`] using collision-free
+//!   `create_new(true)` filenames.
 //! - `wasm32` builds serialize and trigger `opencode_kit::client::save_download` synchronously
 //!   inside the click turn so Safari/Firefox preserve user-gesture download activation.
 
@@ -382,11 +383,11 @@ fn prepare_capture(app: &App) -> Result<(ExportResetGuard, String, ExportBundle)
 
 /// Starts a per-window JSON trace export for the native `PerfPanel` button (`PerfAction::ExportTrace`).
 pub(super) fn start_native_export(app: &mut App, tx: &mut Tx) {
-    tx.instant();
     let (guard, stem, capture) = match prepare_capture(app) {
         Ok(ready) => ready,
         Err(msg) => {
             show_export_toast(app, Err(msg));
+            tx.instant();
             return;
         }
     };
@@ -403,6 +404,7 @@ pub(super) fn start_native_export(app: &mut App, tx: &mut Tx) {
         };
         drop(guard);
         show_export_toast(app, saved);
+        tx.instant();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -410,23 +412,35 @@ pub(super) fn start_native_export(app: &mut App, tx: &mut Tx) {
         let Some(downloads) = crate::dirs::downloads() else {
             drop(guard);
             show_export_toast(app, Err("There is no downloads folder".to_owned()));
+            tx.instant();
             return;
         };
         let Some(result_slot) =
             app.kernel.slots.try_untracked(&PERF).map(|s| s.native_export.clone())
         else {
             drop(guard);
+            tx.instant();
             return;
         };
         let waker = (*app.waker).clone();
-        crate::plugin_host::tasks::run(move || {
-            let saved = write_capture_unique(&downloads, &stem, &capture);
+        // Dedicated thread instead of `plugin_host::tasks`: keeps local trace writes
+        // independent of the shared 4-worker plugin pool when slow network probes saturate it.
+        let spawned = std::thread::Builder::new().name("perf-export".into()).spawn(move || {
+            let saved = write_capture_catch_unwind(&downloads, &stem, &capture);
             drop(guard);
             result_slot.store(saved);
             if let Some(wake) = waker {
                 wake();
             }
         });
+        match spawned {
+            Ok(_) => super::panel::invalidate_panel_or_instant(app, tx),
+            Err(e) => {
+                // `spawn` dropped the closure on failure, resetting `ExportGate` to `Idle`.
+                show_export_toast(app, Err(format!("Failed to start trace export: {e}")));
+                tx.instant();
+            }
+        }
     }
 }
 
@@ -489,13 +503,39 @@ pub fn start_export(app: &App, done: Completer) {
             done.complete(err_map("There is no downloads folder"));
             return;
         };
-        crate::plugin_host::tasks::run(move || {
-            let saved =
-                write_capture_unique(&downloads, &stem, &capture).map(|saved| saved.filename);
+        let done_slot = Arc::new(Mutex::new(Some(done)));
+        let worker_done = Arc::clone(&done_slot);
+        // Dedicated thread instead of `plugin_host::tasks`: keeps local trace writes
+        // independent of the shared 4-worker plugin pool when slow network probes saturate it.
+        let spawned = std::thread::Builder::new().name("perf-export".into()).spawn(move || {
+            let saved = write_capture_catch_unwind(&downloads, &stem, &capture)
+                .map(|saved| saved.filename);
             drop(guard);
-            done.complete(result_map(saved));
+            let done = worker_done.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(done) = done {
+                done.complete(result_map(saved));
+            }
         });
+        if let Err(e) = spawned {
+            // `spawn` dropped the closure on failure, resetting `ExportGate` to `Idle`.
+            let done = done_slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(done) = done {
+                done.complete(err_map(format!("Failed to start trace export: {e}")));
+            }
+        }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_capture_catch_unwind(
+    dir: &std::path::Path,
+    stem: &str,
+    capture: &ExportBundle,
+) -> Result<SavedExport, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        write_capture_unique(dir, stem, capture)
+    }))
+    .unwrap_or_else(|_| Err("Performance trace export panicked".to_owned()))
 }
 
 /// Panic- and error-safe unlink guard for temporary or partially written export files.

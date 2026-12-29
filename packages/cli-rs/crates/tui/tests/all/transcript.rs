@@ -85,7 +85,9 @@ struct View {
 
 deref_harness!(View);
 
-fn open(width: u16, height: u16, id: &str, messages: Vec<Value>, info: Info) -> View {
+fn open(width: u16, height: u16, id: &str, messages: Vec<Value>, mut info: Info) -> View {
+    // Tests here expect classic Low (footers and folded groups visible) unless they set a verbosity.
+    info.session.get_or_insert_with(Session::default).verbosity.get_or_insert(Verbosity::Medium);
     let gate = Arc::new(Semaphore::new(0));
     let older = Arc::new(AtomicUsize::new(0));
     let fixture =
@@ -112,7 +114,7 @@ impl View {
 }
 
 fn medium() -> Session {
-    Session { verbosity: Some(Verbosity::Medium), ..Session::default() }
+    Session { verbosity: Some(Verbosity::High), ..Session::default() }
 }
 
 fn event(kind: &str, seq: u64, data: Value) -> Value {
@@ -157,7 +159,15 @@ fn user_markdown_reasoning_and_footer_render_as_the_typescript_rows() {
     assert!(screen.contains("+ Thought: Reading the parser · 1.5s"), "{screen}");
     assert!(!screen.contains("The loop stops early."), "{screen}");
     assert!(screen.contains("Build · provider/model · 3.0s · 33.3 tok/s"), "{screen}");
-    assert!(screen.contains("+ Tokens: 1 step · latest: 1,250 new · 3,000 cached · 4,250 total"), "{screen}");
+    assert!(screen.contains("+ Tokens: 1 step · latest: 1,250 new · 3,000 cached (71%) · 4,250 total"), "{screen}");
+    let tok_row = screen.lines().position(|line| line.contains("+ Tokens:")).unwrap();
+    h.app.click(8, tok_row as u16);
+    let tok_open = h.wait_for("Hit");
+    assert!(tok_open.contains("Cached  Hit  Total"), "{tok_open}");
+    assert!(tok_open.contains("3,000  71%  4,250"), "{tok_open}");
+    h.app.advance(Duration::from_secs(1));
+    h.app.click(8, tok_row as u16);
+    h.wait_for("+ Tokens:");
     let order = ["Why does the parser fail?", "Thought", "The parser drops", "Build ·", "Tokens"];
     let positions: Vec<_> = order.iter().map(|text| screen.find(text).unwrap()).collect();
     assert!(positions.is_sorted(), "{screen}");
@@ -850,6 +860,28 @@ fn a_theme_switch_restyles_groups_in_place() {
 }
 
 #[test]
+fn turn_tokens_show_hit_column_and_dash_without_prompt_tokens() {
+    let mut step1 = assistant("msg_2", 1500, json!([{ "type": "text", "text": "one" }]), Some(2000));
+    step1["finish"] = json!("tool-calls");
+    step1["tokens"] = json!({ "input": 100, "output": 50, "reasoning": 0, "cache": { "read": 99_900, "write": 0 } });
+    let mut step2 = assistant("msg_3", 2500, json!([{ "type": "text", "text": "two" }]), Some(3000));
+    step2["tokens"] = json!({ "input": 0, "output": 50, "reasoning": 0, "cache": { "read": 0, "write": 0 } });
+    let info = Info {
+        debug: Some(Debug { turn_tokens: Some(TurnTokens::Enabled(true)), ..Debug::default() }),
+        ..support::still()
+    };
+    let h = open(100, 30, "ses_hit", vec![user("msg_1", 1000, "hi"), step1, step2], info);
+    // Latest step has no prompt tokens, so summary omits the hit parenthetical.
+    let screen = h.wait_for("+ Tokens: 2 steps · latest: 50 new · 0 cached · 50 total");
+    let row = screen.lines().position(|line| line.contains("+ Tokens:")).unwrap() as u16;
+    h.app.click(8, row);
+    let expanded = h.wait_for("99.9%");
+    assert!(expanded.contains("Cached    Hit    Total"), "{expanded}");
+    assert!(expanded.contains("99,900  99.9%  100,050"), "{expanded}");
+    assert!(expanded.contains("     0      —       50"), "{expanded}");
+}
+
+#[test]
 fn latex_fences_render_as_math() {
     let text = "The roots:\n\n```latex\nx = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}\n```";
     let messages = vec![
@@ -920,4 +952,31 @@ fn source_mode_keeps_inline_math_as_typed() {
     for shown in ["│ $T_0$ ", "│ $\\alpha$ ", "### Variables", "T₀"] {
         assert!(screen.contains(shown), "{shown:?}\n{screen}");
     }
+}
+
+/// The Timeline opens at once with the loaded prompts while the server lists the older ones, then takes them in,
+/// keeping the filter (TS #71385).
+#[test]
+fn the_timeline_opens_while_older_prompts_list() {
+    let messages: Vec<Value> = (0..150)
+        .map(|at| {
+            let text = if at < 20 { format!("Ancient {at:03}") } else { format!("Prompt {at:03}") };
+            user(&format!("msg_{at:03}"), 1000 + at, &text)
+        })
+        .collect();
+    let h = open(100, 30, "ses_t", messages, Info::default());
+    h.wait_for("Prompt 149");
+    let before = h.older.load(Ordering::SeqCst);
+    h.dispatch("session.timeline");
+    let screen = h.wait_for_all(&["Search timeline", "Loading session history…"]);
+    assert!(screen.contains("Prompt 148") && !screen.contains("Ancient"), "{screen}");
+    assert!(h.app.wait_until(WAIT, || h.older.load(Ordering::SeqCst) > before), "the listing never started");
+    h.app.type_text("Ancient 00");
+    let screen = h.wait_for("No matches yet…");
+    assert!(!screen.contains("No results found"), "{screen}");
+    h.gate.add_permits(10);
+    let screen = h.wait_for("Ancient 003");
+    assert!(!screen.contains("No matches yet…") && !screen.contains("Loading session history…"), "{screen}");
+    h.app.type_text("x");
+    h.wait_for("No results found");
 }

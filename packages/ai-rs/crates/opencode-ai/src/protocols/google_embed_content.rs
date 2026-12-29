@@ -15,11 +15,11 @@ use crate::media::embedding::{
     EmbeddingInputType, EmbeddingRequest, EmbeddingResponse, EmbeddingValue,
 };
 use crate::protocols::shared::{
-    ModalityTokens, merge_json_records, modality_usage, require_inline_media,
+    ModalityTokens, is_http_url, merge_json_records, modality_usage, require_inline_media,
 };
 use crate::schema::events::Usage;
 use crate::schema::media::{MediaKind, MediaSource};
-use crate::schema::options::NativeOptions;
+use crate::schema::options::NativeMap;
 
 const ID: &str = "google-embed-content";
 const NAME: &str = "Google embedContent";
@@ -37,7 +37,7 @@ pub struct GoogleEmbeddingOptions {
     pub title: Option<String>,
 }
 
-impl From<GoogleEmbeddingOptions> for NativeOptions {
+impl From<GoogleEmbeddingOptions> for NativeMap {
     fn from(opts: GoogleEmbeddingOptions) -> Self {
         match serde_json::to_value(opts) {
             Ok(Value::Object(map)) => map,
@@ -133,9 +133,7 @@ pub(crate) fn embed_content(route_name: &str, value: &EmbeddingValue) -> Result<
         EmbeddingValue::Media(asset) => {
             let file_uri = match &asset.source {
                 MediaSource::Url { url }
-                    if asset.kind() == MediaKind::Video
-                        && (url.to_ascii_lowercase().starts_with("http://")
-                            || url.to_ascii_lowercase().starts_with("https://")) =>
+                    if asset.kind() == MediaKind::Video && is_http_url(url) =>
                 {
                     Some(url.clone())
                 }
@@ -178,7 +176,7 @@ pub(crate) fn embed_config(request: &EmbeddingRequest) -> Map<String, Value> {
     if let Some(dimensions) = request.dimensions {
         fields.insert("outputDimensionality".into(), Value::from(dimensions));
     }
-    for (k, v) in &request.native {
+    for (k, v) in &request.native_raw {
         fields.insert(k.clone(), v.clone());
     }
     fields

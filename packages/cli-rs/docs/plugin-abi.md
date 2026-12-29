@@ -584,7 +584,8 @@ runtimes) and `@opentui/core` get the layer's, also from a package's own `node_m
 - `ui.dialog.show` is a dialog surface whose scroll boxes scroll and inputs are fields.
 - `data` and the small reads (`ui.router.current`, `keymap.pending`, tabs, the model) are pushed snapshots.
 - The verbs (`keymap.dispatch`, `ui.toast`, dialogs, navigation, storage writes) are effects, and `client` is the
-  generated client over the host's `fetch`.
+  generated client over the host's `fetch`. The pipe preserves the status and JSON error body alongside the ABI's
+  error text so the generated client can throw the declared error for that operation.
 - `markdown.registerCodeBlockRenderer` is a fence claim.
 
 What does not map warns once in a toast and does nothing, or throws in the render that used it

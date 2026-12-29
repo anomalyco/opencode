@@ -1,0 +1,16 @@
+{
+  "working": "Ixeddem",
+  "requestFailed": "Tuttra ur teddi ara",
+  "copied": "Yettwanɣel",
+  "copyMessage": "Nɣel izen",
+  "duration.seconds": "{{count}}sn",
+  "category.session": "Tiɣimit",
+  "command.title": "Steqsi ɣef kra-nniḍen",
+  "command.description": "Awi-d yiwet n tririt war ma terniḍ kra ɣer udiwenni",
+  "tab.unread": "Tiririt tamaynut",
+  "question.required": "Rnu asteqsi deffir /btw",
+  "error": "Ur zmireɣ ara ad d-rreɣ ɣef usteqsi-nni",
+  "error.empty": "Tamudemt terra-d war aḍris.",
+  "retry": "Ɛreḍ tikkelt-nniḍen",
+  "copy": "Nɣel tiririt"
+}

@@ -439,6 +439,46 @@ describe("WebSearchTool registration", () => {
     }),
   )
 
+  it.effect("explains disabled provider configuration", () =>
+    Effect.gen(function* () {
+      const fixture = yield* setup
+      const tools = yield* fixture.registry.snapshot()
+      yield* fixture.websearch.select(false)
+      const disabled = yield* tools
+        .execute({
+          sessionID,
+          ...toolIdentity,
+          call: { type: "tool-call", id: "call-provider-disabled", name: "websearch", input: { query: "effect" } },
+        })
+        .pipe(Effect.flip)
+      expect(toSessionError(disabled)).toEqual({
+        type: "tool.execution",
+        message: "Web search is disabled. Set websearch.provider or choose a provider to enable it.",
+      })
+    }),
+  )
+
+  it.effect("explains when no web search provider is configured", () =>
+    Effect.gen(function* () {
+      const fixture = yield* setup
+      yield* fixture.websearch.transform((editor) => {
+        editor.list().forEach((provider) => editor.remove(provider.id))
+      })
+      const tools = yield* fixture.registry.snapshot()
+      const error = yield* tools
+        .execute({
+          sessionID,
+          ...toolIdentity,
+          call: { type: "tool-call", id: "call-provider-required", name: "websearch", input: { query: "effect" } },
+        })
+        .pipe(Effect.flip)
+      expect(toSessionError(error)).toEqual({
+        type: "tool.execution",
+        message: "No web search provider is configured. Connect a provider or set a search API key (https://opencode.ai/docs/websearch).",
+      })
+    }),
+  )
+
   it.effect("reports the provider message for MCP tool errors", () =>
     Effect.gen(function* () {
       const fixture = yield* setup
@@ -465,16 +505,32 @@ describe("WebSearchTool registration", () => {
       const fixture = yield* setup
       const registry = fixture.registry
       const tools = yield* registry.snapshot()
-      yield* fixture.websearch.select(WebSearch.ID.make("exa"))
+      yield* fixture.websearch.transform((editor) =>
+        editor.add({
+          id: WebSearch.ID.make("opencode"),
+          name: "OpenCode Web Search",
+          execute: () => Effect.fail(fixture.error),
+        }),
+      )
 
       yield* Effect.forEach(
         [
-          { status: 403, message: "Web search request failed (HTTP 403)" },
-          { status: 429, message: "Web search rate limited (HTTP 429)" },
-          { status: 401, message: "Web search authentication failed (HTTP 401)" },
+          { provider: "exa", status: 402, message: "Web search request failed (HTTP 402)" },
+          {
+            provider: "opencode",
+            status: 402,
+            message:
+              "OpenCode Web Search requires payment (HTTP 402). Check workspace credits in Console → Settings → Billing or choose another websearch.provider.",
+          },
+          { provider: "exa", status: 403, message: "Web search request failed (HTTP 403)" },
+          { provider: "exa", status: 429, message: "Web search rate limited (HTTP 429)" },
+          { provider: "exa", status: 401, message: "Web search authentication failed (HTTP 401)" },
+          { provider: "opencode", status: 401, message: "Web search authentication failed (HTTP 401)" },
+          { provider: "opencode", status: 429, message: "Web search rate limited (HTTP 429)" },
         ],
-        ({ status, message }, index) =>
+        ({ provider, status, message }, index) =>
           Effect.gen(function* () {
+            yield* fixture.websearch.select(WebSearch.ID.make(provider))
             fixture.error = TestWebSearch.httpError(status, undefined, "https://mcp.exa.ai/mcp?exaApiKey=secret")
             const progress: Tool.Metadata[] = []
             const error = yield* tools
@@ -494,8 +550,8 @@ describe("WebSearchTool registration", () => {
             const sessionError = toSessionError(error)
             expect(sessionError).toEqual({ type: "tool.execution", message })
             expect(sessionError.message).not.toContain("secret")
-            expect(error.metadata).toEqual({ provider: "exa" })
-            expect(progress).toEqual([{ provider: "exa" }])
+            expect(error.metadata).toEqual({ provider })
+            expect(progress).toEqual([{ provider }])
           }),
         { discard: true },
       )

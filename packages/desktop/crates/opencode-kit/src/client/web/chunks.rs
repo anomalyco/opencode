@@ -37,7 +37,7 @@ pub(super) enum ChunkOutcome {
 }
 
 /// Per-chunk SSE frame sink for the browser stream: coalesces consecutive same-key text/reasoning
-/// deltas in place before materializing `Incoming::Event` and waking the UI.
+/// deltas in place before emitting a single zero-DOM `Incoming::Delta` and waking the UI.
 struct WebChunkSink<'a> {
     state: &'a mut StreamState,
     inbox: &'a Sender<Incoming>,
@@ -97,6 +97,103 @@ impl WebChunkSink<'_> {
     }
 }
 
+struct ChunkSlice<'a> {
+    data: &'a js_sys::Uint8Array,
+    total_len: usize,
+    off: &'a mut usize,
+    pending: &'a mut Vec<u8>,
+    scan_from: &'a mut usize,
+    accumulator: &'a mut FrameAccumulator,
+}
+
+#[inline(never)]
+fn process_chunk_slice(
+    slice: ChunkSlice<'_>,
+    mut sink: WebChunkSink<'_>,
+    wake: &Waker,
+) -> Result<ChunkOutcome, WireError> {
+    let slice_end = (*slice.off + CHUNK_YIELD_BYTES).min(slice.total_len);
+    let mut parse_err: Option<WireError> = None;
+
+    while *slice.off < slice_end && !sink.inbox_closed && parse_err.is_none() {
+        let avail = FRAME_LIMIT.saturating_sub(slice.pending.len());
+        if avail == 0 {
+            parse_err = Some(down(WireKind::TooLarge { limit: FRAME_LIMIT as u64, length: None }));
+            break;
+        }
+        let take = (slice_end - *slice.off).min(avail);
+        let start = slice.pending.len();
+        slice.pending.resize(start + take, 0);
+        if *slice.off == 0 && take == slice.total_len {
+            slice.data.copy_to(&mut slice.pending[start..]);
+        } else {
+            slice.data.subarray(*slice.off as u32, (*slice.off + take) as u32).copy_to(&mut slice.pending[start..]);
+        }
+        *slice.off += take;
+
+        let mut cursor = 0usize;
+        while let Some(rel) = slice.pending[*slice.scan_from..].iter().position(|&b| b == b'\n') {
+            let nl = *slice.scan_from + rel;
+            let line_bytes = &slice.pending[cursor..nl];
+            // `+ 1` counts the terminating `\n`, matching `SseLineBuffer::feed`.
+            if line_bytes.len().saturating_add(1) > FRAME_LIMIT {
+                parse_err = Some(down(WireKind::TooLarge { limit: FRAME_LIMIT as u64, length: None }));
+                break;
+            }
+            cursor = nl + 1;
+            *slice.scan_from = cursor;
+            let line_bytes = line_bytes.strip_suffix(b"\r").unwrap_or(line_bytes);
+            let line = match std::str::from_utf8(line_bytes) {
+                Ok(line) => line,
+                Err(err) => {
+                    parse_err = Some(invalid_utf8_err(err));
+                    break;
+                }
+            };
+            match slice.accumulator.step_borrowed(line, None, |frame| sink.push_frame(frame)) {
+                Ok(Some(false)) => break,
+                Ok(_) => {}
+                Err(err) => {
+                    parse_err = Some(err);
+                    break;
+                }
+            }
+        }
+        if cursor > 0 {
+            if cursor == slice.pending.len() {
+                slice.pending.clear();
+                *slice.scan_from = 0;
+            } else {
+                slice.pending.drain(..cursor);
+                *slice.scan_from = slice.pending.len();
+            }
+        } else {
+            *slice.scan_from = slice.pending.len();
+        }
+        if parse_err.is_none() && !sink.inbox_closed && slice.pending.len() >= FRAME_LIMIT {
+            parse_err = Some(down(WireKind::TooLarge { limit: FRAME_LIMIT as u64, length: None }));
+            break;
+        }
+    }
+
+    if !sink.inbox_closed
+        && let Err(err) = sink.flush_pending()
+        && parse_err.is_none()
+    {
+        parse_err = Some(err);
+    }
+    if sink.woke {
+        wake();
+    }
+    if sink.inbox_closed {
+        return Ok(ChunkOutcome::InboxClosed);
+    }
+    if let Some(err) = parse_err {
+        return Err(err);
+    }
+    Ok(ChunkOutcome::Continue)
+}
+
 /// Decodes one `Uint8Array` chunk from the browser `ReadableStream` with strict UTF-8 validation
 /// (matching native `sse/framing.rs`), yielding to the event loop between `256 KiB` slices so
 /// multi-megabyte SSE bursts never stall browser rendering or input.
@@ -116,8 +213,8 @@ pub(super) async fn process_chunk(
     let mut off: usize = 0;
 
     while off < total_len {
-        let slice_end = (off + CHUNK_YIELD_BYTES).min(total_len);
-        let mut sink = WebChunkSink {
+        let slice = ChunkSlice { data, total_len, off: &mut off, pending, scan_from, accumulator };
+        let sink = WebChunkSink {
             state,
             inbox,
             guard,
@@ -125,83 +222,8 @@ pub(super) async fn process_chunk(
             inbox_closed: false,
             pending_delta: None,
         };
-        let mut parse_err: Option<WireError> = None;
-
-        while off < slice_end && !sink.inbox_closed && parse_err.is_none() {
-            let avail = FRAME_LIMIT.saturating_sub(pending.len());
-            if avail == 0 {
-                parse_err = Some(down(WireKind::TooLarge { limit: FRAME_LIMIT as u64, length: None }));
-                break;
-            }
-            let take = (slice_end - off).min(avail);
-            let start = pending.len();
-            pending.resize(start + take, 0);
-            if off == 0 && take == total_len {
-                data.copy_to(&mut pending[start..]);
-            } else {
-                data.subarray(off as u32, (off + take) as u32).copy_to(&mut pending[start..]);
-            }
-            off += take;
-
-            let mut cursor = 0usize;
-            while let Some(rel) = pending[*scan_from..].iter().position(|&b| b == b'\n') {
-                let nl = *scan_from + rel;
-                let line_bytes = &pending[cursor..nl];
-                // `+ 1` counts the terminating `\n`, matching `SseLineBuffer::feed`.
-                if line_bytes.len().saturating_add(1) > FRAME_LIMIT {
-                    parse_err = Some(down(WireKind::TooLarge { limit: FRAME_LIMIT as u64, length: None }));
-                    break;
-                }
-                cursor = nl + 1;
-                *scan_from = cursor;
-                let line_bytes = line_bytes.strip_suffix(b"\r").unwrap_or(line_bytes);
-                let line = match std::str::from_utf8(line_bytes) {
-                    Ok(line) => line,
-                    Err(err) => {
-                        parse_err = Some(invalid_utf8_err(err));
-                        break;
-                    }
-                };
-                match accumulator.step_borrowed(line, |frame| sink.push_frame(frame)) {
-                    Ok(Some(false)) => break,
-                    Ok(_) => {}
-                    Err(err) => {
-                        parse_err = Some(err);
-                        break;
-                    }
-                }
-            }
-            if cursor > 0 {
-                if cursor == pending.len() {
-                    pending.clear();
-                    *scan_from = 0;
-                } else {
-                    pending.drain(..cursor);
-                    *scan_from = pending.len();
-                }
-            } else {
-                *scan_from = pending.len();
-            }
-            if parse_err.is_none() && !sink.inbox_closed && pending.len() >= FRAME_LIMIT {
-                parse_err = Some(down(WireKind::TooLarge { limit: FRAME_LIMIT as u64, length: None }));
-                break;
-            }
-        }
-
-        if !sink.inbox_closed
-            && let Err(err) = sink.flush_pending()
-            && parse_err.is_none()
-        {
-            parse_err = Some(err);
-        }
-        if sink.woke {
-            wake();
-        }
-        if sink.inbox_closed {
+        if let ChunkOutcome::InboxClosed = process_chunk_slice(slice, sink, wake)? {
             return Ok(ChunkOutcome::InboxClosed);
-        }
-        if let Some(err) = parse_err {
-            return Err(err);
         }
         if off < total_len {
             yield_main_thread().await;

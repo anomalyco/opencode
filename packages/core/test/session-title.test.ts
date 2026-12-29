@@ -1,6 +1,6 @@
-import { TestAI } from "@opencode/ai/testing"
+import { TestAI } from "../../ai/test/lib/testing"
 import { beforeEach, expect } from "bun:test"
-import { ai, AI, AIError, StreamEvent, Message, SystemPart, type LLMRequest } from "@opencode/ai/effect"
+import { ai, AI, AIError, StreamEvent, Message, SystemPart, type TextRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { openai } from "@opencode/ai/providers/openai"
 import { Agent } from "@opencode/core/agent"
@@ -32,7 +32,7 @@ import { FetchHttpClient } from "effect/http"
 import { testEffect } from "./lib/effect"
 import { languageModel } from "../../ai/test/lib/model"
 
-let requests: LLMRequest[] = []
+let requests: TextRequest[] = []
 let selectedSmall: Model.Info | undefined
 let selectedPrimary: Model.Info | undefined
 let selections: Array<Session.Info["model"]> = []
@@ -74,9 +74,9 @@ const successfulTitle = () =>
       },
     }),
   )
-let titleStream: (request: LLMRequest) => Stream.Stream<StreamEvent, AIError> = successfulTitle
+let titleStream: (request: TextRequest) => Stream.Stream<StreamEvent, AIError> = successfulTitle
 const client = TestAI.layer({
-  stream: (request: LLMRequest) => {
+  stream: (request: TextRequest) => {
     requests.push(request)
     return titleStream(request)
   },
@@ -396,10 +396,11 @@ const primaryRef = (variant?: string) =>
     id: Model.ID.make("title-model"),
     ...(variant ? { variant: Model.VariantID.make(variant) } : {}),
   })
-const primaryInfo = (variants: string[]) =>
+const primaryInfo = (variants: string[], defaultVariant?: string) =>
   Model.Info.make({
     ...Model.Info.default(Provider.ID.make("test"), Model.ID.make("title-model")),
     variants: variants.map((id) => ({ id: Model.VariantID.make(id) })),
+    ...(defaultVariant ? { experimental: { defaultVariant: Model.VariantID.make(defaultVariant) } } : {}),
   })
 
 const titleAttempts = (sessionID: Session.ID, text: string, variant?: string) =>
@@ -466,6 +467,19 @@ it.effect("keeps the primary default variant instead of a low variant that may e
       undefined,
     )
     expect(result.attempted).toEqual(["default"])
+    expect(result.title).toBe("Generated Title")
+  }),
+)
+
+it.effect("uses low when the primary default variant ranks above low", () =>
+  Effect.gen(function* () {
+    selectedPrimary = primaryInfo(["low", "medium", "high"], "high")
+    const result = yield* titleAttempts(
+      Session.ID.make("ses_title_primary_default_high"),
+      "Default already reasons",
+      undefined,
+    )
+    expect(result.attempted).toEqual(["low"])
     expect(result.title).toBe("Generated Title")
   }),
 )

@@ -5,11 +5,21 @@
 //! `SessionSearch` (attributed separately under `app.servers.search`).
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use opencode_kit::model::{Project, SessionInfo};
+use opencode_kit::servers::ServerKey;
 use opencode_search::query::Highlight;
 
 use crate::{Restore, Switcher, order, shown};
+
+fn server_key_bytes(server: &ServerKey, seen_bytes: &mut HashSet<usize>) -> usize {
+    if !server.0.is_empty() && seen_bytes.insert(Arc::as_ptr(&server.0).cast::<()>().addr()) {
+        server.0.len()
+    } else {
+        0
+    }
+}
 
 fn project_heap_bytes(p: &Project, seen_bytes: &mut HashSet<usize>) -> usize {
     p.id.capacity()
@@ -41,6 +51,13 @@ impl Switcher {
             .text
             .capacity()
             .saturating_add(undo.saturating_add(redo).saturating_mul(64));
+
+        if let Some(filter) = &self.filter {
+            total = total.saturating_add(filter.id.capacity());
+        }
+        if let Some(pick) = &self.pick {
+            total = total.saturating_add(pick.saved.capacity());
+        }
 
         if let Highlight::Chosen { key, .. } = &self.active {
             total = total.saturating_add(key.capacity());
@@ -86,16 +103,19 @@ impl Switcher {
 
         match &self.restore {
             Restore::Idle => {}
-            Restore::Restoring { session, fallback, .. } => {
-                total = total.saturating_add(session.capacity());
+            Restore::Restoring { server, session, fallback, .. } => {
+                total = total
+                    .saturating_add(server_key_bytes(server, seen_bytes))
+                    .saturating_add(session.capacity());
                 if let Some(fb) = fallback {
                     total = total
                         .saturating_add(size_of::<SessionInfo>())
                         .saturating_add(session_bytes(fb, seen_bytes));
                 }
             }
-            Restore::Detached { session, fallback } => {
+            Restore::Detached { server, session, fallback } => {
                 total = total
+                    .saturating_add(server_key_bytes(server, seen_bytes))
                     .saturating_add(session.capacity())
                     .saturating_add(size_of::<SessionInfo>())
                     .saturating_add(session_bytes(fallback, seen_bytes));

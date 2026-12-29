@@ -7,7 +7,8 @@ use crate::{App, Source};
 
 impl App {
     /// Invalidates and schedules refreshes for server-scoped catalogs, slash commands, mentions,
-    /// extensions, and terminal shell detection on `*.updated` / `credential.*` SSE events.
+    /// extensions, MCP server lists, and terminal shell detection on `*.updated` / `credential.*` /
+    /// `mcp.status.changed` SSE events.
     pub(super) fn invalidate_catalogs_on_event(&mut self, ty: &str, data: &Value, mut tx: Option<&mut Tx>) -> bool {
         if !matches!(
             ty,
@@ -22,9 +23,12 @@ impl App {
                 | "reference.updated"
                 | "agent.updated"
                 | "shell-select.updated"
-                | "env_secret.updated"
+                | "mcp.status.changed"
         ) {
             return false;
+        }
+        if let Source::Live { server, .. } = rune::Tracked::untracked(&self.source) {
+            server.invalidate_inflight_gets();
         }
         let mut changed = false;
         let loc = data["eventLocation"]["directory"].as_str();
@@ -60,7 +64,7 @@ impl App {
                 }
             }
             if ty == "agent.updated" {
-                self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc);
+                self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc, crate::servers::runtime::same_peer_key);
             }
         }
         if matches!(ty, "credential.updated" | "credential.switched" | "integration.updated") {
@@ -75,32 +79,48 @@ impl App {
             ) {
                 changed = true;
             }
-            crate::settings::pages::go_usage::invalidate(self, &server);
+            crate::settings::on_invalidate(self, crate::settings::SettingsInvalidation::GoUsage(&server));
         }
         if ty == "command.updated" {
             // Refresh composer slash commands on both location-scoped and locationless deferred
             // plugin registrations (`packages/client/src/solid/data.ts:1522-1540`, `opencode#66813`).
             self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.invalidate(&server, loc);
+            crate::automations::source::invalidate_commands(self, &server, loc, false);
             changed = true;
         }
         if ty == "skill.updated" {
-            self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc);
-            crate::settings::pages::extensions::on_skill_updated(self);
-            crate::settings::pages::project_extensions::on_updated(self, loc);
+            self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc, crate::servers::runtime::same_peer_key);
+            crate::settings::on_invalidate(self, crate::settings::SettingsInvalidation::SkillUpdated(loc));
             changed = true;
         }
         if ty == "reference.updated" {
             // `packages/client/src/solid/data.ts:1569-1571`
-            self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc);
+            self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc, crate::servers::runtime::same_peer_key);
             changed = true;
         }
         if ty == "config.updated" {
-            crate::settings::pages::extensions::on_config_updated(self);
-            crate::settings::pages::project_extensions::on_updated(self, loc);
+            self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.invalidate(&server, None);
+            crate::settings::on_invalidate(self, crate::settings::SettingsInvalidation::ConfigUpdated(loc));
+            crate::automations::source::invalidate_commands(self, &server, None, true);
         }
-        if ty == "env_secret.updated" {
-            crate::settings::pages::secrets::on_updated(self);
-            changed = true;
+        if ty == "mcp.status.changed" {
+            // Re-read the MCP lists already loaded for the event's location, plus the server's
+            // default list that Settings › Extensions merges in
+            // (`packages/client/src/solid/data.ts:1647-1655`).
+            let dirs: Vec<String> = self
+                .kernel
+                .slots
+                .try_untracked(&crate::mcp::MCP)
+                .map(|mcp| {
+                    mcp.iter_servers()
+                        .filter(|&(s, dir, _)| *s == server && (dir.is_empty() || loc.is_none_or(|l| l == dir)))
+                        .map(|(_, dir, _)| dir.to_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            for dir in &dirs {
+                self.sync_mcp(dir);
+            }
         }
         if matches!(ty, "config.updated" | "shell-select.updated") {
             // Re-read `GET /api/config` + `GET /api/config/shell` on next terminal launch

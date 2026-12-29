@@ -5,7 +5,7 @@ import {
   ai,
   AIError,
   type ContentPart,
-  type LLMRequest,
+  type TextRequest,
   Message,
   type ToolEntry,
   type Usage,
@@ -18,7 +18,6 @@ import { Agent } from "../agent.js"
 import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
 import { aiClient } from "../effect/app-node-platform.js"
-import { Flag } from "../flag.js"
 import { Job } from "../job.js"
 import { Model } from "../model.js"
 import { State } from "../state.js"
@@ -29,6 +28,7 @@ import type { SessionContext } from "./context.js"
 import { SessionEvent } from "./event.js"
 import { SessionHistory } from "./history.js"
 import type { SessionMessage } from "./message.js"
+import type { SessionSchema } from "./schema.js"
 import { SessionModelRequest } from "./model-request.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionRunnerRetry } from "./runner/retry.js"
@@ -77,6 +77,8 @@ export interface Interface extends State.Transformable<Editor> {
     context: Effect.Effect<SessionContext.Loaded, E>,
     estimate?: Estimate,
   ) => Effect.Effect<void, E>
+  /** Stops and drops a background summary still being written, so an interrupted Session sends no more requests. */
+  readonly cancel: (sessionID: SessionContext.Loaded["session"]["id"]) => Effect.Effect<void>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionCompaction") {}
@@ -215,10 +217,9 @@ const SUMMARY_RULES = `Rules:
 - Preserve consequential workflow state, including whether changes are uncommitted, committed, pushed, under review, or merged.
 - Do not mention the summary process or that context was compacted.`
 
-/** `jobs`: the `compaction_jobs` flag, under which the checkpoint lists the session's subagents and background jobs itself. */
-export const buildPrompt = (update: boolean, legacy = false, jobs = false) => {
+export const buildPrompt = (update: boolean, legacy = false) => {
   const shared = [
-    `Summarize only what the user and the assistant said and did. Leave out instructions and setup the assistant was given rather than told by the user: repository conventions, instruction files such as AGENTS.md, and environment details like ${jobs ? "this session's ID" : "the session ID"}. The next agent receives current versions of all of these separately.`,
+    "Summarize only what the user and the assistant said and did. Leave out instructions and setup the assistant was given rather than told by the user: repository conventions, instruction files such as AGENTS.md, and environment details like this session's ID. The next agent receives current versions of all of these separately.",
     SUMMARY_TEMPLATE,
     SUMMARY_RULES,
     "Do not continue the task or call tools.",
@@ -244,7 +245,7 @@ export const buildPrompt = (update: boolean, legacy = false, jobs = false) => {
       : []),
     "Newer history always takes precedence over the existing checkpoint. Preserve previous information unless newer history clearly contradicts, supersedes, resolves, or makes it stale. If something is no longer relevant to continuing the work, you may remove it.",
     "Incorporate newer requirements, decisions, progress, and context. Reconcile Work State and Next Move: move completed work out of Active, remove resolved blockers and answered questions, and preserve unresolved or pending work.",
-    `Return only the updated Markdown sections. Do not reproduce the ${jobs ? "`<conversation-checkpoint>`, `<summary>`, `<recent-context>`, `<subagents>`, or `<background-work>`" : "`<conversation-checkpoint>`, `<summary>`, or `<recent-context>`"} wrapper tags from the previous checkpoint.`,
+    "Return only the updated Markdown sections. Do not reproduce the `<conversation-checkpoint>`, `<summary>`, `<recent-context>`, `<subagents>`, or `<background-work>` wrapper tags from the previous checkpoint.",
     ...shared,
   ].join("\n\n")
 }
@@ -260,7 +261,6 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const agents = yield* Agent.Service
     const bus = yield* Bus.Service
-    const flags = yield* Flag.Service
     const jobs = yield* Job.Service
     const llm = yield* AI.Service
     const catalog = yield* Model.Service
@@ -373,7 +373,11 @@ export const layer = Layer.effect(
       const first = context.messages.find((message) => hasMeasuredPrompt(message, context.model.ref))
       const cycleStart = first?.type === "assistant" && first.tokens ? promptTokens(first.tokens) : 0
       if (total(estimate) < ceiling - Math.min(PRECOMPUTE_LEAD, (ceiling - cycleStart) / 2)) return
+      yield* startSummary(context)
+    })
 
+    const startSummary = Effect.fnUntraced(function* (context: SessionContext.Loaded) {
+      const settings = state.get()
       const anchorIndex = context.messages.findLastIndex((message) => hasMeasuredPrompt(message, context.model.ref))
       const anchor = context.messages[anchorIndex]
       if (anchorIndex <= 0 || anchor?.type !== "assistant" || !anchor.tokens) return
@@ -397,7 +401,12 @@ export const layer = Layer.effect(
         precomputed.delete(sessionID)
       }
       // After a model switch nothing is cached for the new model yet; wait until its first response has written it.
-      if (anchor.model.id !== context.model.ref.id || anchor.model.variant !== context.model.ref.variant) return
+      if (
+        anchor.model.providerID !== context.model.ref.providerID ||
+        anchor.model.id !== context.model.ref.id ||
+        anchor.model.variant !== context.model.ref.variant
+      )
+        return
       // The same once the latest response is older than the cache lifetime, as when the user comes back from a
       // break: the summary would write the whole prefix again, at the same time as the next request.
       const age = (yield* Clock.currentTimeMillis) - DateTime.toEpochMillis(anchor.time.created)
@@ -427,6 +436,19 @@ export const layer = Layer.effect(
         usage,
         fiber,
       })
+    })
+
+    const cancel = Effect.fnUntraced(function* (sessionID: SessionContext.Loaded["session"]["id"]) {
+      const held = precomputed.get(sessionID)
+      // A finished summary costs nothing to keep, and the next compaction can still use it.
+      if (!held || held.fiber.pollUnsafe() !== undefined) return
+      precomputed.delete(sessionID)
+      yield* Effect.logInfo("background compaction discarded", {
+        sessionID,
+        keepID: held.keepID,
+        reason: "interrupted",
+      })
+      yield* Fiber.interrupt(held.fiber)
     })
 
     /**
@@ -512,11 +534,7 @@ export const layer = Layer.effect(
       const keepID = background ? undefined : split.keepID
 
       const previous = previousCompaction(messages)
-      const prompt = buildPrompt(
-        previous !== undefined,
-        previous?.summary.includes(LEGACY_HEADING) ?? false,
-        yield* flags.enabled("compaction_jobs"),
-      )
+      const prompt = buildPrompt(previous !== undefined, previous?.summary.includes(LEGACY_HEADING) ?? false)
       const headings = SUMMARY_TEMPLATE.split("\n").filter((line) => line.startsWith("##"))
       const filled = (text: string) => text.split("\n").some((line) => headings.includes(line.trim()))
       const prepared = yield* prepare(context, messages, budget)
@@ -529,7 +547,7 @@ export const layer = Layer.effect(
       const history = withoutTail(prepared.request, keepID)
       // Hooks saw the request without the summary prompt, so it is appended here. A reply that ignores the
       // template gets one reminder before it counts as a failure.
-      const send = (request: LLMRequest, size?: Estimate) =>
+      const send = (request: TextRequest, size?: Estimate) =>
         Effect.gen(function* () {
           const prompted = fitOutput(
             { ...request, messages: [...request.messages, Message.user(prompt)] },
@@ -631,7 +649,7 @@ export const layer = Layer.effect(
      *   [U U][item][new messages…]
      *
      * window = the previous compaction and everything since. item = one encrypted compaction item, which only
-     * replays on the model that made it. U = a user message as typed.
+     * replays on the model that made it. U = a user message or automation task.
      */
     const compactNatively = Effect.fnUntraced(function* (
       trigger: Trigger,
@@ -653,11 +671,10 @@ export const layer = Layer.effect(
           }),
         )
 
-      const send = (request: LLMRequest) => {
+      const send = (request: TextRequest) => {
         if (ai.canCompact(request, { mechanism: "trigger" })) {
           return Effect.gen(function* () {
-            const history = yield* SessionHistory.load(db, context.session.id, "local").pipe(Effect.orDie)
-            const retained = recentUserMessages(history, context.model, keep)
+            const retained = yield* retainedUserMessages(db, context.session.id, context.model, keep)
             const response = yield* llm
               .compact(request, { ...prepared.options, mechanism: "trigger" })
               .pipe(Effect.provideContext(prepared.context ?? Context.empty()))
@@ -692,10 +709,10 @@ export const layer = Layer.effect(
       trigger: Trigger,
       prepared: Prepared,
       target: number,
-      send: (request: LLMRequest, size?: Estimate) => Effect.Effect<Result, AIError | Failure>,
+      send: (request: TextRequest, size?: Estimate) => Effect.Effect<Result, AIError | Failure>,
       shrink: {
         readonly fit: number
-        readonly history: LLMRequest
+        readonly history: TextRequest
         readonly measured?: Estimate
         readonly text?: boolean
       } = {
@@ -794,7 +811,7 @@ export const layer = Layer.effect(
      * detail is lost from the oldest history first and whole exchanges are omitted only as a last resort. The newest
      * exchange is never omitted; undefined when the transcript cannot fit even so.
      */
-    const flattenAndDropOldest = (request: LLMRequest, context: SessionContext.Loaded, target: number) => {
+    const flattenAndDropOldest = (request: TextRequest, context: SessionContext.Loaded, target: number) => {
       const previous = previousCompaction(context.messages)
       const end =
         request.messages.findLastIndex(
@@ -866,7 +883,7 @@ export const layer = Layer.effect(
 
     const stream = (
       context: SessionContext.Loaded,
-      request: LLMRequest,
+      request: TextRequest,
       prepared: Pick<SessionModelRequest.Prepared, "options" | "context">,
       background?: Background,
     ) => {
@@ -935,7 +952,8 @@ export const layer = Layer.effect(
      * The output limit leaves room for `budget`, the most `deliver` sends. The request prepared here can be larger
      * when the conversation overshot the threshold, and is only shrunk to fit after hooks have seen it, so sizing the
      * output to it would leave next to no room. A prompt the estimate undersells is rejected and shrunk like any
-     * other.
+     * other. A buffer under `RESERVE_MIN` still leaves `RESERVE_MIN` for the summary, as `calculateCeiling` does by
+     * default, so a small buffer does not become the summary's output limit.
      */
     const prepare = (
       context: SessionContext.Loaded,
@@ -952,7 +970,7 @@ export const layer = Layer.effect(
         system: base.system,
         messages: base.messages,
         webSocket,
-        inputTokens: { measured: budget, estimated: 0 },
+        inputTokens: { measured: Math.min(budget, summaryRoom(context.model.limit)), estimated: 0 },
       })
     }
 
@@ -1013,12 +1031,10 @@ export const layer = Layer.effect(
       }
 
       // Read when the compaction lands, not when its summary was written: a background summary may predate them.
-      const lists = (yield* flags.enabled("compaction_jobs"))
-        ? {
-            subagents: yield* SessionCompactionSubagents.collect(store, jobs, sessionID),
-            background: yield* SessionCompactionBackground.collect(jobs, sessionID),
-          }
-        : {}
+      const lists = {
+        subagents: yield* SessionCompactionSubagents.collect(store, jobs, sessionID),
+        background: yield* SessionCompactionBackground.collect(jobs, sessionID),
+      }
       const listed = Object.fromEntries(Object.entries(lists).filter(([, items]) => items.length > 0))
       const metadata = Object.keys(listed).length > 0 ? { ...listed, ...outcome.metadata } : outcome.metadata
 
@@ -1052,6 +1068,7 @@ export const layer = Layer.effect(
           Effect.ensuring(Effect.sync(() => spent.delete(trigger.context.session.id))),
         ),
       precompute,
+      cancel,
     })
   }),
 )
@@ -1063,7 +1080,6 @@ export const node = makeLocationNode({
     Agent.node,
     Bus.node,
     Database.node,
-    Flag.node,
     Job.node,
     aiClient,
     Model.node,
@@ -1166,11 +1182,14 @@ const recoveryStart = (stored: ReadonlyArray<SessionMessage.Info>, sent: readonl
 }
 
 /** The request without the retained tail, which starts at the message with ID `from`. */
-const withoutTail = (request: LLMRequest, from: SessionMessage.ID | undefined) => {
+const withoutTail = (request: TextRequest, from: SessionMessage.ID | undefined) => {
   const index = from === undefined ? -1 : request.messages.findIndex((message) => message.id === from)
   if (index < 0) return request
   return { ...request, messages: request.messages.slice(0, index) }
 }
+
+const isTaskInput = (message: SessionMessage.Info) =>
+  message.type === "user" || (message.type === "synthetic" && message.metadata?.source === "automation")
 
 const recentStart = (
   entries: ReadonlyArray<{ readonly message: SessionMessage.Info; readonly text: string }>,
@@ -1184,8 +1203,8 @@ const recentStart = (
   if (start > 0) return start
 
   // Everything fits. Keep only the latest exchange rather than duplicating the whole conversation beside the summary.
-  const latestUser = entries.findLastIndex((entry) => entry.message.type === "user")
-  if (latestUser > 0) return latestUser
+  const latestInput = entries.findLastIndex((entry) => isTaskInput(entry.message))
+  if (latestInput > 0) return latestInput
 
   // One exchange, nothing older. Summarize it all and keep nothing, unless a previous summary already
   // kept recent text, in which case keep everything and summarize only the summary before it.
@@ -1246,24 +1265,54 @@ const clip = (value: string) => {
   return `${chars.slice(0, half).join("")}\n[… ${omitted} characters omitted …]\n${chars.slice(-half).join("")}`
 }
 
-/** The newest whole, real user messages within `keep` tokens: no synthetic guidance, no half of an attachment. */
+/** Keep whole user messages and automation tasks within the token budget, excluding other synthetic context. */
 export const recentUserMessages = (
   messages: ReadonlyArray<SessionMessage.Info>,
   model: Pick<SessionContext.Loaded["model"], "ref" | "capabilities" | "model">,
   keep: number,
 ) => {
-  const users = messages
-    .filter((message) => message.type === "user")
-    .map((message) => ({ ...message, skills: undefined }))
-  const sendable = SessionModelRequest.boundMedia(
-    SessionModelRequest.unsupportedParts(
-      toLLMMessages(users, model.ref),
-      model.capabilities,
-      model.model.provider,
-      model.model.api.name,
-    ),
-  )
+  if (keep <= 0) return []
+  const sendable = SessionModelRequest.boundMedia(taskInputMessages(messages, model))
   return sendable.slice(oldestToDrop(sendable, estimateMessage, keep))
+}
+
+/**
+ * {@link recentUserMessages} over the session's original transcript, read newest first only until older messages
+ * would fall outside `keep`, so a long session is not loaded whole.
+ */
+const retainedUserMessages = Effect.fnUntraced(function* (
+  db: Database.Interface["db"],
+  sessionID: SessionSchema.ID,
+  model: Pick<SessionContext.Loaded["model"], "ref" | "capabilities" | "model">,
+  keep: number,
+) {
+  if (keep <= 0) return []
+  let converted: ReadonlyArray<Message> = []
+  let cursor: SessionHistory.TaskInputsCursor | undefined
+  // Pages double, so a few large messages read little and many small ones take few queries;
+  // capping at 128 limits how many extra attachments one page hydrates before `keep` is checked.
+  for (let limit = 8; ; limit = Math.min(limit * 2, 128)) {
+    const page = yield* SessionHistory.taskInputs(db, sessionID, limit, cursor).pipe(Effect.orDie)
+    // `toLLMMessages` and `unsupportedParts` are per-message, so convert only the new page before bounding media.
+    converted = [...taskInputMessages(page.messages, model), ...converted]
+    const sendable = SessionModelRequest.boundMedia(converted)
+    const start = oldestToDrop(sendable, estimateMessage, keep)
+    if (start > 0 || page.next === undefined) return sendable.slice(start)
+    cursor = page.next
+  }
+})
+
+const taskInputMessages = (
+  messages: ReadonlyArray<SessionMessage.Info>,
+  model: Pick<SessionContext.Loaded["model"], "ref" | "capabilities" | "model">,
+) => {
+  const users = messages.filter(isTaskInput).map((message) => ({ ...message, skills: undefined }))
+  return SessionModelRequest.unsupportedParts(
+    toLLMMessages(users, model.ref),
+    model.capabilities,
+    model.model.provider,
+    model.model.api.name,
+  )
 }
 
 const total = (estimate: Estimate) => estimate.measured + estimate.estimated
@@ -1365,7 +1414,7 @@ const measuredPrompt = (context: SessionContext.Loaded) => {
  * window, so that margin alone would cut a summary near its target to the minimum; there it still gets up to
  * `SUMMARY_OUTPUT_FLOOR` of the room left without the margin.
  */
-const fitOutput = (request: LLMRequest, limit: SessionContext.Loaded["model"]["limit"], size?: Estimate) => {
+const fitOutput = (request: TextRequest, limit: SessionContext.Loaded["model"]["limit"], size?: Estimate) => {
   const current = request.maxTokens
   if (current === undefined) return request
   const input = size ?? { measured: 0, estimated: estimateRequest(request) }
@@ -1380,7 +1429,7 @@ const fitOutput = (request: LLMRequest, limit: SessionContext.Loaded["model"]["l
   return { ...request, maxTokens }
 }
 
-const estimateRequest = (request: Pick<LLMRequest, "system" | "tools" | "messages">) =>
+const estimateRequest = (request: Pick<TextRequest, "system" | "tools" | "messages">) =>
   request.system.reduce((sum, part) => sum + Token.estimate(part.text), 0) +
   request.tools.reduce((sum, tool) => sum + estimateTool(tool), 0) +
   request.messages.reduce((sum, message) => sum + estimateMessage(message), 0)

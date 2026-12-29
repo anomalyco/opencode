@@ -38,6 +38,7 @@ mod native {
     use std::time::{Duration, Instant};
 
     use browser_pane::policy::{extension_origin, refusal};
+    use opencode_kit::servers::ServerKey;
     use rustc_hash::FxHashMap;
     use url::{Host, Url};
 
@@ -62,6 +63,7 @@ mod native {
         vm_id: u64,
         /// The owning half's token: one plugin in one window. Dead once that window closes.
         half: Weak<()>,
+        server_key: ServerKey,
         session_id: String,
         driver_name: String,
         host_tab_id: Option<u64>,
@@ -158,7 +160,8 @@ mod native {
             return false;
         }
         let active = crate::servers::runtime::active(app);
-        !app.tabs.iter().any(|t| t.id == arg.id && (t.is_draft() || t.server != *active))
+        matches!(&*app.route, crate::Route::Session { server, .. } if server == active)
+            && !app.tabs.iter().any(|t| t.id == arg.id && (t.is_draft() || t.server != *active))
             && arg.server.as_deref().is_none_or(|s| s == super::super::session::server_id(active))
     }
 
@@ -227,11 +230,12 @@ mod native {
     fn still_owned(
         app: &App,
         host_id: u64,
+        server_key: &ServerKey,
         session_id: &str,
         driver: &browser_pane::TabDriver,
         takeovers: u64,
     ) -> bool {
-        app.browser_tab_session(host_id) == Some(session_id)
+        app.browser_tab_owner(host_id) == Some((server_key, session_id))
             && app.workspace_panes.browser.host.tab(host_id).is_some_and(|t| {
                 t.prompts.driver.as_ref() == Some(driver) && t.prompts.user_takeovers == takeovers
             })
@@ -347,16 +351,20 @@ mod native {
 
     fn open_target_now(
         app: &mut App,
+        server_key: &ServerKey,
         sid: &str,
         target: OpenTarget,
         driver: browser_pane::TabDriver,
     ) -> u64 {
         match target {
             OpenTarget::Http(url) => {
-                app.open_new_controlled_browser_tab_for_session(Some(sid), &url, None, true, driver)
+                let ctx = app.browser_context_for_session_for(Some(server_key), Some(sid));
+                app.open_new_browser_tab_with_context_for(
+                    Some(server_key), Some(sid), &url, None, true, false, ctx, Some(driver),
+                )
             }
             OpenTarget::Preview { display_url, spec } => {
-                app.open_resolved_preview_tab(Some(sid), &display_url, spec, None, true, Some(driver))
+                app.open_resolved_preview_tab_for(Some(server_key), Some(sid), &display_url, spec, None, true, Some(driver))
             }
         }
     }
@@ -430,6 +438,7 @@ mod native {
                     .map_err(JsError::runtime)?;
                     let driver = browser_pane::TabDriver::plugin(&plugin_driver_name(app, &pid));
                     let pending = admit_open(app, vm_id, &driver)?;
+                    let server_key = crate::servers::runtime::active(app).clone();
                     let (sid, pid) = (arg.id, pid.clone());
                     app.later(Box::new(move |s, tx| {
                         drop(pending);
@@ -438,10 +447,12 @@ mod native {
                             *p.half.id == *pid
                                 && p.script().is_some_and(|sc| sc.vm_id() == Some(vm_id))
                         });
-                        if !running || s.active_session_id() != Some(sid.as_str()) {
+                        let same_route = *crate::servers::runtime::active(s) == server_key
+                            && matches!(&*s.route, crate::Route::Session { server, id } if *server == server_key && id == &sid);
+                        if !running || !same_route {
                             return;
                         }
-                        let _ = s.show_pane_tab(tx, |s| open_target_now(s, &sid, target, driver));
+                        let _ = s.show_pane_tab(tx, |s| open_target_now(s, &server_key, &sid, target, driver));
                     }));
                     Ok(Val::UNDEFINED)
                 })
@@ -483,6 +494,7 @@ mod native {
                     ));
                 }
                 let pending = admit_open(app, vm_id, &driver)?;
+                let server_key = crate::servers::runtime::active(app).clone();
                 let handle = opencode_kit::browser_rpc::new_tab_id().replacen("tab_", "btab_", 1);
                 OWNED_TABS.with_borrow_mut(|tabs| {
                     tabs.insert(
@@ -491,6 +503,7 @@ mod native {
                             plugin_id: pid_exp_open.clone(),
                             vm_id,
                             half: Rc::downgrade(&v_open.half.token),
+                            server_key: server_key.clone(),
                             session_id: arg.id.clone(),
                             driver_name,
                             host_tab_id: None,
@@ -505,11 +518,13 @@ mod native {
                     let live = OWNED_TABS.with_borrow(|tabs| {
                         tabs.get(&handle_for_cb).is_some_and(|t| t.half.strong_count() > 0)
                     });
-                    if !live || s.active_session_id() != Some(sid.as_str()) {
+                    let same_route = *crate::servers::runtime::active(s) == server_key
+                        && matches!(&*s.route, crate::Route::Session { server, id } if *server == server_key && id == &sid);
+                    if !live || !same_route {
                         OWNED_TABS.with_borrow_mut(|tabs| tabs.remove(&handle_for_cb));
                         return;
                     }
-                    let host_id = s.show_pane_tab(tx, |s| open_target_now(s, &sid, target, driver));
+                    let host_id = s.show_pane_tab(tx, |s| open_target_now(s, &server_key, &sid, target, driver));
                     let takeovers = s
                         .workspace_panes
                         .browser
@@ -541,9 +556,9 @@ mod native {
                             && t.vm_id == vm_id
                             && t.half.strong_count() > 0
                     })
-                    .map(|t| (t.host_tab_id, t.session_id.clone(), t.driver_name.clone(), t.takeovers))
+                    .map(|t| (t.host_tab_id, t.server_key.clone(), t.session_id.clone(), t.driver_name.clone(), t.takeovers))
             });
-            let Some((host_id, sid, driver_name, takeovers)) = entry else {
+            let Some((host_id, server_key, sid, driver_name, takeovers)) = entry else {
                 return Ok(Val::bool(false));
             };
             let Some(host_id) = host_id else {
@@ -554,7 +569,7 @@ mod native {
             let driver = browser_pane::TabDriver::plugin(&driver_name);
             let ok = with_app("Contracts.browser.experimental.close", |app| {
                 // The person's input or navigation, or an agent's touch, ended this plugin's right.
-                if !still_owned(app, host_id, &sid, &driver, takeovers) {
+                if !still_owned(app, host_id, &server_key, &sid, &driver, takeovers) {
                     OWNED_TABS.with_borrow_mut(|tabs| tabs.remove(&handle));
                     return Ok(false);
                 }
@@ -580,9 +595,9 @@ mod native {
                         .host
                         .tab(host_id)
                         .is_some_and(|t| t.prompts.waiting_on_user());
-                    if still_owned(s, host_id, &sid, &driver, takeovers) && !waiting {
+                    if still_owned(s, host_id, &server_key, &sid, &driver, takeovers) && !waiting {
                         tx.instant();
-                        s.close_browser_tab_for_session(&sid, host_id, tx);
+                        s.close_browser_tab_for_session_on(&server_key, &sid, host_id, tx);
                     }
                 }));
                 Ok(true)
@@ -619,13 +634,9 @@ pub fn revoke_half(half: &Rc<()>, keep_vm: Option<u64>) {
 
 /// Revokes this window's `ExperimentalBrowserTab` handles for `host_id` (tab close or address-bar
 /// takeover, `packages/plugin/src/gui/browser.ts:43`); other takeovers fail `close`'s own check.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn revoke_tab(app: &crate::App, host_id: u64) {
-    #[cfg(not(target_arch = "wasm32"))]
     native::revoke_tab(app, host_id);
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (app, host_id);
-    }
 }
 
 /// Builds a `Contracts.Use("browser")` handle object (`State`, `Generation`, `Get`, `Changed`).

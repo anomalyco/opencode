@@ -100,6 +100,7 @@ pub fn dialog<H: ConnectHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El
         .on_press(move |s: &mut H, tx: &mut Tx| primary_action(s, workspace, tx))
         .build(&kit(p))
         .key("chatgpt-usage-limit-primary")
+        .autofocus()
         .w_full()
         .mt(32.0);
     let close_btn = ui::button(t!("provider.connect.chatgptUsageLimit.close"), ButtonVariant::Ghost)

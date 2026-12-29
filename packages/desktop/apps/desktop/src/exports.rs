@@ -11,9 +11,9 @@ pub(crate) use crate::shell::{
     chrome::{compositor, forms, glyph_masks, icons, scrollbar, status_toast, wheel, widgets},
     commands,
     commands::type_to_compose,
-    diag::{capture as diag_capture, motion_log, viewer as diag_viewer},
+    diag::{capture as diag_capture, motion_log},
     input::{escape, key_sequence, keymap, keys, shortcuts},
-    menus::{add_menu, app_menu, menubar, popover, popup},
+    menus::{add_menu, menubar, popover, popup},
     narrow,
     nav::{history, layout_state, pinch, route},
     overlays,
@@ -26,12 +26,12 @@ pub(crate) use crate::shell::{
 pub(crate) use crate::session::{
     composer::{
         add_selection, attachments, dictation, dropzone, free_limit, go_limit, line_comments, location_missing, mentions, pickers,
-        prompt_history, quote, quote::cards as quote_cards, slash, suggestions, undo,
+        pill_menu, prompt_history, quote, quote::cards as quote_cards, slash, suggestions, undo,
     },
     events,
     events::{incoming, stream::pace as stream_pace},
     inbox::{
-        model as inbox_model, moves as archive_moves, order as inbox_order, queue, send, send_failed, stop, submit,
+        model as inbox_model, moves as archive_moves, queue, send, send_failed, stop, submit,
         trail as archive_trail,
     },
     menu as session_menu,
@@ -85,7 +85,16 @@ pub(crate) use crate::stories::fixture_ids;
 pub(crate) use crate::session::timeline::{shell_fold, short_group};
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(unused_imports)]
+pub(crate) use crate::shell::diag::viewer as diag_viewer;
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(unused_imports)]
+pub(crate) use crate::shell::menus::app_menu;
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+#[allow(unused_imports)]
 pub(crate) use crate::shell::tabs::badges as tab_badges;
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(unused_imports)]
-pub(crate) use crate::stories::{demo_script, open as open_story};
+pub(crate) use crate::stories::demo_script;
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+#[allow(unused_imports)]
+pub(crate) use crate::stories::open as open_story;

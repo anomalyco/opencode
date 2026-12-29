@@ -2,7 +2,9 @@
 
 use std::rc::Rc;
 
-pub use opencode_plugin_runtime::askpass::{close, has_listeners};
+pub use opencode_plugin_runtime::askpass::{
+    close, has_listeners, next_retry_deadline, retry_pending_wakes,
+};
 
 use super::{Data, Held, HostCtx, JsResult, Val, make_signal, spec_half};
 use crate::plugin_host::cx;
@@ -28,10 +30,8 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
                 v_held.half.held.borrow_mut().push((vm, Held::Askpass(id)));
             }),
             on_close: Rc::new(move |vm, id| {
-                let mut signals = v_close.half.signals.borrow_mut();
-                let removed = signals.remove(&(vm, format!("Askpass.{id}.Prompted"))).is_some()
-                    | signals.remove(&(vm, format!("Askpass.{id}.Cleared"))).is_some();
-                drop(signals);
+                let removed = v_close.half.remove_signal(vm, &format!("Askpass.{id}.Prompted"))
+                    | v_close.half.remove_signal(vm, &format!("Askpass.{id}.Cleared"));
                 if removed {
                     crate::plugin_host::bump_signal_epoch();
                 }

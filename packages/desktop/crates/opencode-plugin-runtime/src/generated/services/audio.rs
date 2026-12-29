@@ -2,7 +2,7 @@
 //! Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 
 #![forbid(unsafe_code)]
-#![allow(dead_code, unused_imports)]
+#![allow(dead_code, unused_imports, clippy::too_many_arguments)]
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -36,6 +36,10 @@ pub const KEY_PLAY_BYTES_ASYNC: Key = Key::new("PlayBytesAsync");
 pub const KEY_PAUSE: Key = Key::new("Pause");
 pub const KEY_RESUME: Key = Key::new("Resume");
 pub const KEY_STOP: Key = Key::new("Stop");
+pub const KEY_SET_VOLUME: Key = Key::new("SetVolume");
+pub const KEY_POSITION: Key = Key::new("Position");
+pub const KEY_SEEK: Key = Key::new("Seek");
+pub const KEY_SET_RATE: Key = Key::new("SetRate");
 pub const KEY_LIST_INPUT_DEVICES_ASYNC: Key = Key::new("ListInputDevicesAsync");
 pub const KEY_START_CAPTURE_ASYNC: Key = Key::new("StartCaptureAsync");
 
@@ -57,6 +61,14 @@ pub trait Service: 'static {
     fn resume(&self, ctx: &mut HostCtx<'_>) -> JsResult<()>;
     /// Immediately stops any active audio clip playback started by this plugin.
     fn stop(&self, ctx: &mut HostCtx<'_>) -> JsResult<()>;
+    /// Sets playback gain (`0.0`..`1.0`, clamped) on the active audio clip owned by this plugin (no-op on platforms whose clip backend lacks live gain control).
+    fn set_volume(&self, ctx: &mut HostCtx<'_>, volume: f64) -> JsResult<()>;
+    /// Reads this plugin's active or paused clip on macOS and Windows. Returns nothing while preparing the player or when unavailable. Does not subscribe to updates.
+    fn position(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Option<spec::AudioPosition>>>;
+    /// Moves to a position in seconds without changing play or pause. No effect when `Audio.Position` is unavailable.
+    fn seek(&self, ctx: &mut HostCtx<'_>, seconds: f64) -> JsResult<()>;
+    /// Sets playback speed for the current clip (1 is normal). No effect when `Audio.Position` is unavailable.
+    fn set_rate(&self, ctx: &mut HostCtx<'_>, rate: f64) -> JsResult<()>;
     /// Lists available microphone input devices (empty on web builds).
     fn list_input_devices_async(&self, ctx: &mut HostCtx<'_>, done: TypedCompleter<Vec<spec::AudioInputDevice>>) -> JsResult<()>;
 }
@@ -103,6 +115,25 @@ pub fn register<S: Service>(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, s
     let svc_7 = Rc::clone(&svc);
     method(ctx, obj, KEY_STOP.as_str(), move |ctx, _args| {
         Ok(svc_7.stop(ctx)?.encode_val(ctx))
+    });
+    let svc_8 = Rc::clone(&svc);
+    method(ctx, obj, KEY_SET_VOLUME.as_str(), move |ctx, args| {
+        let p0 = arg_f64(args, 0)?;
+        Ok(svc_8.set_volume(ctx, p0)?.encode_val(ctx))
+    });
+    let svc_9 = Rc::clone(&svc);
+    method(ctx, obj, KEY_POSITION.as_str(), move |ctx, _args| {
+        Ok(svc_9.position(ctx)?.into_val(ctx))
+    });
+    let svc_10 = Rc::clone(&svc);
+    method(ctx, obj, KEY_SEEK.as_str(), move |ctx, args| {
+        let p0 = arg_f64(args, 0)?;
+        Ok(svc_10.seek(ctx, p0)?.encode_val(ctx))
+    });
+    let svc_11 = Rc::clone(&svc);
+    method(ctx, obj, KEY_SET_RATE.as_str(), move |ctx, args| {
+        let p0 = arg_f64(args, 0)?;
+        Ok(svc_11.set_rate(ctx, p0)?.encode_val(ctx))
     });
     async_method(ctx, obj, KEY_LIST_INPUT_DEVICES_ASYNC.as_str(), move |ctx, _args, done| {
         svc.list_input_devices_async(ctx, TypedCompleter::new(done))

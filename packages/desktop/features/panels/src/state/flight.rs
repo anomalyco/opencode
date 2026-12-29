@@ -81,9 +81,11 @@ pub fn note_committed(host: &dyn PanelsHost) -> PaneFlight {
     flight
 }
 
-/// Call after each poll pass runs its systems: a pane opened or closed in this frame flies.
+/// Call after each poll pass runs its systems: a pane opened or closed in this frame flies,
+/// and any armed width or height slot whose seeding frame has latched launches.
 pub fn end_poll(host: &dyn PanelsHost, tx: &mut Tx) {
     if step(host, PaneFlightEvent::PollEnded) == Some(PaneFlightEffect::Animate) {
         tx.animated();
     }
+    crate::view::arm_pending_slots(host, tx);
 }

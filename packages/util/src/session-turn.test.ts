@@ -173,3 +173,12 @@ function step(id: string, time: Message["time"], output?: number, reasoning = 0)
     tokens: output === undefined ? undefined : { output, reasoning },
   }
 }
+
+test("cacheHitPercent computes prompt cache hit ratio with 0.1% precision above 99%", () => {
+  expect(SessionTurn.cacheHitPercent(undefined)).toBeUndefined()
+  expect(SessionTurn.cacheHitPercent({ input: 0, cache: { read: 0, write: 0 } })).toBeUndefined()
+  expect(SessionTurn.cacheHitPercent({ input: 1000, cache: { read: 0, write: 0 } })).toBe(0)
+  expect(SessionTurn.cacheHitPercent({ input: 100, cache: { read: 900, write: 0 } })).toBe(90)
+  expect(SessionTurn.cacheHitPercent({ input: 100, cache: { read: 99_900, write: 0 } })).toBe(99.9)
+  expect(SessionTurn.cacheHitPercent({ input: 0, cache: { read: 10_000, write: 0 } })).toBe(100)
+})

@@ -1,6 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 import { InputRenderable, TextareaRenderable } from "@opentui/core"
-import type { FormFields, LocationRef } from "@opencode/client"
+import type { FormFields, LocationRef, ModelInfo } from "@opencode/client"
 import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
 import { onMount } from "solid-js"
@@ -14,6 +14,7 @@ import { ThemeProvider } from "../../../src/context/theme"
 import { DialogProvider, useDialog } from "../../../src/ui/dialog"
 import { Toast, ToastProvider } from "../../../src/ui/toast"
 import { emptyThemeSource } from "../../fixture/fixture"
+import { model } from "../../fixture/local"
 import { createApi, createEventStream, createFetch, json } from "../../fixture/tui-client"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
@@ -319,6 +320,29 @@ test("search matches integrations by ID as well as name", async () => {
   expect(frame).toContain("Google AI Ultra plan")
 })
 
+test.each(["agy", "anti", "antigravity"])("search matches Google AI Ultra plan for %s", async (query) => {
+  await using fixture = await renderMenu()
+  await fixture.app.waitForFrame(
+    (frame) => frame.includes("OpenAI") && fixture.app.renderer.currentFocusedRenderable instanceof InputRenderable,
+  )
+
+  await fixture.app.mockInput.typeText(query)
+  const frame = await fixture.app.waitForFrame((frame) => !frame.includes("OpenAI"))
+  expect(frame).toContain("Google AI Ultra plan")
+  expect(frame).not.toContain("Gemini API key")
+})
+
+test("search for gemini lists Gemini API key before Google AI Ultra plan", async () => {
+  await using fixture = await renderMenu()
+  await fixture.app.waitForFrame(
+    (frame) => frame.includes("OpenAI") && fixture.app.renderer.currentFocusedRenderable instanceof InputRenderable,
+  )
+
+  await fixture.app.mockInput.typeText("gemini")
+  const frame = await fixture.app.waitForFrame((frame) => !frame.includes("OpenAI"))
+  expect(frame).toMatch(/Gemini API key[\s\S]*Google AI Ultra plan/)
+})
+
 test("lists Claude Agent's account and sign-in under Anthropic", async () => {
   await using fixture = await renderMenu()
   await fixture.app.waitForFrame(
@@ -343,6 +367,18 @@ test("lists Claude Agent's account and sign-in under Anthropic", async () => {
   expect(methods).toMatch(/Claude Agent[\s\S]*API key/)
 })
 
+test("asks for a sign-in an integration reports it needs before it has any connection", async () => {
+  await using fixture = await renderMenu()
+  await fixture.app.waitForFrame(
+    (frame) => frame.includes("LiteLLM") && fixture.app.renderer.currentFocusedRenderable instanceof InputRenderable,
+  )
+
+  await fixture.app.mockInput.typeText("litellm")
+  const frame = await fixture.app.waitForFrame((frame) => !frame.includes("OpenAI"))
+  expect(frame).toContain("Sign in required →")
+  expect(frame).not.toContain("✓")
+})
+
 async function renderMenu(integrationID?: string) {
   const calls = createFetch(async (url, request) => {
     if (url.pathname !== "/api/integration") return undefined
@@ -352,6 +388,13 @@ async function renderMenu(integrationID?: string) {
       data: [
         { id: "openai", name: "OpenAI", methods: [{ type: "key", label: "API key" }], connections: [] },
         { id: "anthropic", name: "Anthropic", methods: [{ type: "key", label: "API key" }], connections: [] },
+        {
+          id: "litellm",
+          name: "LiteLLM",
+          methods: [{ type: "oauth", id: "identity:acme", label: "Sign in with Acme SSO" }],
+          connections: [],
+          experimental: { status: { status: "needs_auth", message: "Sign in with Acme SSO" } },
+        },
         {
           id: "claude-agent",
           name: "Claude Agent",
@@ -624,7 +667,10 @@ test("keeps the toast to the integration's name when the connection is only labe
   expect(frame).not.toContain("Connected opensend as")
 })
 
-/** `signIn` completes the sign-in with a connection under that label. */
+/**
+ * `signIn` completes the sign-in with a connection under that label. `started` holds the attempt's start, and
+ * `status` answers its status checks in place of the default.
+ */
 async function renderOAuth(input: {
   paste?: true
   newDesigns: boolean
@@ -633,10 +679,15 @@ async function renderOAuth(input: {
   url?: string
   width?: number
   height?: number
+  started?: Promise<void>
+  status?: (time: { created: number; expires: number }) => Response | Promise<Response>
 }) {
   const time = { created: Date.now(), expires: Date.now() + 60_000 }
   const state = { complete: false }
+  const requests: Array<{ method: string; path: string }> = []
   const calls = createFetch(async (url, request) => {
+    if (url.pathname.startsWith("/api/integration/opensend/connect/oauth"))
+      requests.push({ method: request.method, path: url.pathname })
     const directory = decodeURIComponent(request.headers.get("x-opencode-directory") ?? process.cwd())
     const location = { directory, project: { id: "proj_test", directory, canonical: directory } }
     if (url.pathname === "/api/integration")
@@ -656,7 +707,8 @@ async function renderOAuth(input: {
         ],
       })
     if (url.pathname === "/api/model" || url.pathname === "/api/provider") return json({ location, data: [] })
-    if (request.method === "POST" && url.pathname === "/api/integration/opensend/connect/oauth")
+    if (request.method === "POST" && url.pathname === "/api/integration/opensend/connect/oauth") {
+      await input.started
       return json({
         location,
         data: {
@@ -669,9 +721,11 @@ async function renderOAuth(input: {
           time,
         },
       })
+    }
     if (request.method === "DELETE" && url.pathname === "/api/integration/opensend/connect/oauth/att_test")
       return new Response(null, { status: 204 })
     if (url.pathname === "/api/integration/opensend/connect/oauth/att_test") {
+      if (input.status) return input.status(time)
       if (!input.signIn) return json({ location, data: { status: "pending" } })
       state.complete = true
       return json({ location, data: { status: "complete", time } })
@@ -719,9 +773,94 @@ async function renderOAuth(input: {
 
   return {
     app,
+    requests,
     [Symbol.asyncDispose]: async () => app.renderer.destroy(),
   }
 }
+
+const cancelled = { method: "DELETE", path: "/api/integration/opensend/connect/oauth/att_test" }
+const statusChecks = (requests: Array<{ method: string; path: string }>) =>
+  requests.filter((request) => request.method === "GET").length
+
+async function until(predicate: () => boolean) {
+  const deadline = Date.now() + 2_000
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error("Timed out waiting for the predicate")
+    await Bun.sleep(10)
+  }
+}
+
+test("cancels the sign-in when its status check fails", async () => {
+  await using fixture = await renderOAuth({
+    newDesigns: true,
+    status: () => json({ _tag: "InternalServerError", message: "Status check failed" }, { status: 500 }),
+  })
+  await until(() => fixture.requests.some((request) => request.method === "DELETE"))
+  const frame = await fixture.app.waitForFrame((frame) => !frame.includes("Waiting for authorization"))
+
+  expect(fixture.requests.filter((request) => request.method === "DELETE")).toEqual([cancelled])
+  expect(frame).not.toContain("opensend.example.com")
+})
+
+test("keeps waiting for the sign-in while its integration is not loaded", async () => {
+  const replies = { notFound: 1 }
+  await using fixture = await renderOAuth({
+    newDesigns: true,
+    signIn: "alice@acme.test",
+    status: (time) => {
+      if (replies.notFound-- > 0)
+        return json(
+          { _tag: "IntegrationNotFoundError", integrationID: "opensend", message: "Integration not found: opensend" },
+          { status: 404 },
+        )
+      return json({ location: { directory: process.cwd() }, data: { status: "complete", time } })
+    },
+  })
+  // The second check follows the first after the 500ms poll interval.
+  await until(() => statusChecks(fixture.requests) === 2)
+  await fixture.app.waitForFrame((frame) => frame.includes("Connected opensend"))
+
+  expect(statusChecks(fixture.requests)).toBe(2)
+  expect(fixture.requests.some((request) => request.method === "DELETE")).toBe(false)
+})
+
+test("cancels a sign-in that starts after its dialog was closed", async () => {
+  const started = Promise.withResolvers<void>()
+  await using fixture = await renderOAuth({ newDesigns: true, started: started.promise })
+  await fixture.app.waitForFrame((frame) => frame.includes("Starting authorization"))
+
+  fixture.app.mockInput.pressEscape()
+  await fixture.app.waitForFrame((frame) => !frame.includes("Starting authorization"))
+  started.resolve()
+  await until(() => fixture.requests.some((request) => request.method === "DELETE"))
+
+  expect(fixture.requests).toEqual([{ method: "POST", path: "/api/integration/opensend/connect/oauth" }, cancelled])
+  expect(fixture.app.captureCharFrame()).not.toContain("Waiting for authorization")
+})
+
+test("ignores a status reply that arrives after its dialog was closed", async () => {
+  const reply = Promise.withResolvers<Response>()
+  const sent = Promise.withResolvers<void>()
+  await using fixture = await renderOAuth({
+    newDesigns: true,
+    status: () => {
+      sent.resolve()
+      return reply.promise
+    },
+  })
+  await sent.promise
+  await fixture.app.waitForFrame((frame) => frame.includes("Waiting for authorization"))
+
+  fixture.app.mockInput.pressEscape()
+  await until(() => fixture.requests.some((request) => request.method === "DELETE"))
+  reply.resolve(
+    json({ location: { directory: process.cwd() }, data: { status: "failed", message: "Late failure", time: {} } }),
+  )
+  await fixture.app.waitForVisualIdle({ quietFrames: 3 })
+
+  expect(fixture.app.captureCharFrame()).not.toContain("Late failure")
+  expect(statusChecks(fixture.requests)).toBe(1)
+})
 
 const GOOGLE_NOTICE =
   "Requests on your Google AI Ultra plan follow Google's Unpaid Services Terms: Google logs prompts, code and responses to improve its models, including through human review. https://ai.google.dev/gemini-api/terms#unpaid-services"
@@ -786,7 +925,9 @@ test("needs 19 rows at 60 columns to show the field and submit", async () => {
   expect(frame).toMatch(/submit/i)
 
   await using short = await renderOAuth({ paste: true, notice: GOOGLE_NOTICE, newDesigns: true, width: 60, height: 18 })
-  const clipped = await short.app.waitForFrame((frame) => frame.includes("Redirect URL") && frame.includes("human review"))
+  const clipped = await short.app.waitForFrame(
+    (frame) => frame.includes("Redirect URL") && frame.includes("human review"),
+  )
   expect(clipped).not.toMatch(/submit/i)
 })
 
@@ -840,5 +981,174 @@ test("caps the long Google authorize link at two rows while the prompt stays who
       expect(frame).toContain("Redirect URL")
       expect(frame).toMatch(/submit/i)
     }
+  }
+})
+
+test("claude-agent connect shows a link-free setup step, surfaces errors, and replaces the credential when ready", async () => {
+  const directory = process.cwd()
+  const location = { directory, project: { id: "proj_test", directory, canonical: directory } }
+  const requests: Array<{ method: string; path: string; body?: unknown }> = []
+  const connected: Array<string | undefined> = []
+  let accounts: Array<{
+    type: "credential"
+    method: "external"
+    id: string
+    label: string
+    status?: { status: "needs_auth"; message: string; url?: string }
+  }> = []
+  let models: ModelInfo[] = []
+  let ready = false
+  let nextID = 1
+
+  const calls = createFetch(async (url, request) => {
+    if (url.pathname === "/api/integration") {
+      return json({
+        location,
+        data: [
+          { id: "anthropic", name: "Anthropic", methods: [{ type: "key", label: "API key" }], connections: [] },
+          {
+            id: "claude-agent",
+            name: "Claude Agent",
+            methods: [{ type: "external", id: "claude-login", label: "Claude Agent" }],
+            connections: accounts,
+          },
+        ],
+      })
+    }
+    if (url.pathname === "/api/model") return json({ location, data: models })
+    if (url.pathname === "/api/provider") return json({ location, data: [] })
+    if (request.method === "POST" && url.pathname === "/api/integration/claude-agent/connect/external") {
+      const body = (await request.json()) as { methodID: string; label?: string }
+      requests.push({ method: request.method, path: url.pathname, body })
+      accounts = [
+        {
+          type: "credential",
+          method: "external",
+          id: `cred_claude_${nextID++}`,
+          label: body.label ?? "Work",
+          ...(ready
+            ? {}
+            : {
+                status: {
+                  status: "needs_auth" as const,
+                  message: "Claude Code is not installed. Install it, then run `claude auth login`.",
+                  url: "https://code.claude.com/docs/en/setup",
+                },
+              }),
+        },
+        ...accounts,
+      ]
+      if (ready) models = [{ ...model("haiku"), providerID: "claude-agent", name: "Claude Haiku 5.5" }]
+      return new Response(null, { status: 204 })
+    }
+    if (request.method === "DELETE" && url.pathname.startsWith("/api/credential/")) {
+      const id = url.pathname.slice("/api/credential/".length)
+      requests.push({ method: request.method, path: url.pathname })
+      accounts = accounts.filter((account) => account.id !== id)
+      return new Response(null, { status: 204 })
+    }
+    return undefined
+  })
+
+  let reopen: (() => void) | undefined
+  function Probe() {
+    const data = useData()
+    const dialog = useDialog()
+    reopen = () =>
+      dialog.replace(() => (
+        <DialogIntegration integrationID="anthropic" autoConnect onConnected={(id) => connected.push(id)} />
+      ))
+    onMount(() => {
+      void data.location.integration.sync().then(() => reopen?.())
+    })
+    return null
+  }
+
+  const app = await testRender(
+    () => (
+      <TestTuiContexts>
+        <ConfigProvider config={createTuiResolvedConfig({ animations: false, experimental: { "new-designs": true } })}>
+          <Keymap.Provider>
+            <ToastProvider>
+              <ClientProvider api={createApi(calls.fetch)}>
+                <DataProvider directory={directory}>
+                  <LocationProvider>
+                    <ThemeProvider mode="dark" source={emptyThemeSource}>
+                      <DialogProvider>
+                        <Probe />
+                      </DialogProvider>
+                      <Toast />
+                    </ThemeProvider>
+                  </LocationProvider>
+                </DataProvider>
+              </ClientProvider>
+            </ToastProvider>
+          </Keymap.Provider>
+        </ConfigProvider>
+      </TestTuiContexts>
+    ),
+    { width: 100, height: 30, kittyKeyboard: true, targetFps: 60 },
+  )
+  app.renderer.start()
+
+  const waitForText = async (matches: (frame: string) => boolean) => {
+    await until(() => matches(app.captureCharFrame())).catch(() => {
+      throw new Error(`Timed out waiting for frame:\n${app.captureCharFrame()}`)
+    })
+    return app.captureCharFrame()
+  }
+
+  try {
+    // Setup step renders without a link and sends no request before Enter.
+    await waitForText((frame) => frame.includes("Connect Anthropic") && frame.includes("Claude Agent"))
+    app.mockInput.pressEnter()
+    const setup = await waitForText(
+      (frame) => frame.includes("Connect Claude Agent") && frame.includes("claude auth login"),
+    )
+    expect(setup).toContain("connect enter")
+    expect(setup).not.toContain("code.claude.com")
+    expect(setup).not.toContain("https://")
+    expect(requests).toEqual([])
+    expect(connected).toEqual([])
+
+    // Failed check shows the error with "check again" and never renders the status URL or a connected toast.
+    app.mockInput.pressEnter()
+    const failed = await waitForText(
+      (frame) => frame.includes("Claude Code is not installed.") && frame.includes("check again enter"),
+    )
+    expect(failed).not.toContain("Connected Claude Agent")
+    expect(failed).not.toContain("code.claude.com")
+    expect(failed).not.toContain("https://")
+    expect(connected).toEqual([])
+
+    // Reopening the "Sign in required →" row opens setup with the error instead of opening the URL.
+    reopen?.()
+    await waitForText(
+      (frame) =>
+        frame.includes("Connected accounts") &&
+        frame.includes("Sign in required →") &&
+        app.renderer.currentFocusedRenderable instanceof InputRenderable,
+    )
+    app.mockInput.pressArrow("down")
+    app.mockInput.pressEnter()
+    await waitForText(
+      (frame) => frame.includes("Connect Claude Agent") && frame.includes("Claude Code is not installed."),
+    )
+
+    // Successful retry preserves the label, removes the old credential, and calls onConnected.
+    ready = true
+    app.mockInput.pressEnter()
+    await waitForText((frame) => frame.includes("Connected Claude Agent as Work"))
+    expect(connected).toEqual(["claude-agent"])
+    expect(requests.slice(1)).toEqual([
+      {
+        method: "POST",
+        path: "/api/integration/claude-agent/connect/external",
+        body: { methodID: "claude-login", label: "Work" },
+      },
+      { method: "DELETE", path: "/api/credential/cred_claude_1" },
+    ])
+  } finally {
+    app.renderer.destroy()
   }
 })

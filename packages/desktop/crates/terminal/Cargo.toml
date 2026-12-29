@@ -4,12 +4,11 @@ version = "0.0.1"
 description = "Embeddable Ghostty-VT terminal pane for Rune apps over OpenCode PTY WebSockets"
 edition.workspace = true
 license.workspace = true
-build = "build.rs"
+build = "build_support/entry.rs"
 
 [dependencies]
 memchr = "2"
 opencode-kit = { path = "../opencode-kit" }
-parking_lot = "0.12"
 rune-core.workspace = true
 serde_json.workspace = true
 
@@ -26,10 +25,10 @@ js-sys = "0.3"
 ureq-web = { path = "../ureq-web" }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["BinaryType", "CloseEvent", "Event", "MessageEvent", "WebSocket", "Window"] }
+web-sys = { version = "0.3", features = ["AbortController", "AbortSignal", "BinaryType", "CloseEvent", "Document", "Element", "Event", "Headers", "MessageEvent", "ReadableStream", "ReadableStreamDefaultReader", "RequestInit", "RequestMode", "Response", "Url", "WebSocket", "Window"] }
 
 [build-dependencies]
-sha2 = "0.10"
+rune-sha.workspace = true
 
 [lints]
 workspace = true

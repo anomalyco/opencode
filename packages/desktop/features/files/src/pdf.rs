@@ -154,11 +154,11 @@ pub(crate) fn read_verified_local(path: &str) -> crate::data::FilePayload {
         if e.kind() == std::io::ErrorKind::NotFound {
             crate::data::FilePayload::Missing
         } else {
-            crate::data::FilePayload::Failed(WireError {
-                method: "GET",
-                path: path.to_owned(),
-                kind: WireKind::Other(e.to_string()),
-            })
+            crate::data::FilePayload::Failed(WireError::new(
+                "GET",
+                path,
+                WireKind::Other(e.to_string()),
+            ))
         }
     };
     let file = match std::fs::File::open(path) {

@@ -10,6 +10,23 @@ import { it } from "../../core/test/lib/effect"
 import { isolatedEnv } from "./fixture/environment"
 import { tmpdir } from "./fixture/tmpdir"
 
+it.live("keeps the managed service's tab layout and separates remote base paths", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const state = yield* fs.makeTempDirectoryScoped({ prefix: "opencode-tab-state-" })
+    const local = "http://127.0.0.1:49374"
+    yield* fs.writeFileString(path.join(state, ServiceConfig.filename("dev")), JSON.stringify({ url: local, pid: 1 }))
+    yield* Effect.gen(function* () {
+      expect(yield* ServiceConfig.storageKey(local + "/", "dev")).toBeUndefined()
+      const first = yield* ServiceConfig.storageKey("https://EXAMPLE.com:443/first/", "dev")
+      expect(first).toBeDefined()
+      expect(yield* ServiceConfig.storageKey("https://example.com/first", "dev")).toBe(first)
+      expect(yield* ServiceConfig.storageKey("https://example.com/second", "dev")).not.toBe(first)
+      expect(yield* ServiceConfig.storageKey("http://127.0.0.1:5000", "dev")).toBeDefined()
+    }).pipe(Effect.provideService(Global.Service, Global.make({ state })))
+  }).pipe(Effect.provide(NodeServices.layer)),
+)
+
 it.live("missing service.json returns an empty config and initializes cleanly on first write", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem

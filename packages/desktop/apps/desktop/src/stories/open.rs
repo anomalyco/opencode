@@ -111,13 +111,16 @@ pub fn view(s: &App, p: &Pal) -> El {
 }
 
 fn picture() -> Vec<u8> {
-    let image = image::RgbImage::from_fn(640, 360, |x, y| {
-        let bar = x > 45 && x < 600 && x % 70 < 38 && y > 310 - (x / 70) * 25 && y < 310;
-        image::Rgb(if bar { [92, 171, 190] } else if y % 60 == 10 { [58, 65, 72] } else { [30, 35, 42] })
-    });
-    let mut out = std::io::Cursor::new(Vec::new());
-    image.write_to(&mut out, image::ImageFormat::Png).ok();
-    out.into_inner()
+    let (w, h) = (640u32, 360u32);
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let bar = x > 45 && x < 600 && x % 70 < 38 && y > 310 - (x / 70) * 25 && y < 310;
+            let [r, g, b] = if bar { [92, 171, 190] } else if y % 60 == 10 { [58, 65, 72] } else { [30, 35, 42] };
+            rgba.extend_from_slice(&[r, g, b, 255]);
+        }
+    }
+    rune::ClipboardImage::from_rgba(w, h, &rgba).map(|img| img.png().to_vec()).unwrap_or_default()
 }
 
 /// One of the Session opening stories.

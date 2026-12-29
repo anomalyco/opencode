@@ -14,15 +14,18 @@ use crate::SessionPane;
 use crate::host::PanelsHost;
 use crate::resize::{DragAxis, DragDirection, ResizeEvent, StepOutcome, split_drag, step_resize_drag};
 use crate::state::{SPLIT_MIN_H, press_side_toggle, session_side_mut, side_open};
-use crate::width::{SESSION_MIN_W, chat_width, chat_width_max, session_row_available, side_slot_width, side_width, split_ratio};
+use crate::width::{
+    SESSION_MIN_W, TARGET_WIDTH_KEY, chat_width, chat_width_max, session_row_available,
+    side_slot_width, side_width, split_ratio, target_timeline_width,
+};
 
-pub use crate::dock::{bottom_dock, bottom_reserve_height};
+pub use crate::dock::{bottom_dock, bottom_dock_active, bottom_reserve_height};
 pub use crate::menus::context_menus;
 pub use region::{header_slot_width, side_region, story_card};
 pub use strip::TAB_UI;
 
 pub(crate) use pane::{pane_box, pane_shows_new_tab_view};
-pub(crate) use region::{side_needs_bucket_commits, visible_side_panes};
+pub(crate) use region::{SLOT_EPS, apply_slot_height, arm_pending_slots, side_needs_bucket_commits, visible_side_panes};
 pub(crate) use strip::safe_id;
 
 /// Shared panel spring matching `view/sidebar.rs::SIDEBAR_SPRING` and `panel-motion.ts`.
@@ -83,11 +86,16 @@ fn side_toggle_shown(host: &dyn PanelsHost) -> bool {
 /// the chat header (`opencode#65213`, `UP-131`). Returns `false` when the open `Side` pane is a
 /// chromeless sole-tab compact strip so the chat header reserves `header-side-slot` beside the
 /// sliding toggle.
-pub fn toggle_in_strip(host: &dyn PanelsHost) -> bool {
+/// Like [`toggle_in_strip`], ignoring `side_open(host)` so retained closed side bodies hash and
+/// render the same toggle-slot flag they use when open without duplicating the condition.
+pub(super) fn toggle_in_strip_when_open(host: &dyn PanelsHost) -> bool {
     side_toggle_shown(host)
-        && side_open(host)
         && !crate::width::side_bar_hidden(host)
         && session_row_available(host, host.side().laid_w.get()) > 0.0
+}
+
+pub fn toggle_in_strip(host: &dyn PanelsHost) -> bool {
+    side_open(host) && toggle_in_strip_when_open(host)
 }
 
 fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
@@ -106,18 +114,19 @@ fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
     } else {
         0.0
     };
+    let sw = opencode_ui::style::settled_software();
+    let icon_fade: Anim = if sw { INSTANT } else { SIDE_SPRING.into() };
     let mut toggle = el()
         .key("side-toggle")
         .pin(None, Some(host.panel_chrome().top + 10.0), Some(20.0 + side_offset), None)
-        .motion(SIDE_SPRING)
+        .motion(if sw { Spring::NONE } else { SIDE_SPRING })
         .help(opencode_i18n::t!("command.review.toggle"))
         .help_keys(Bind::SideToggle.keycaps())
         .size(28.0, 28.0)
         .radius(6.0)
         .center()
         .hover(p.hover)
-        .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT);
+        .press(p.pressed);
     toggle = if in_strip {
         toggle
             .focusable(false)
@@ -144,7 +153,7 @@ fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
                     .mirror_in_rtl()
                     .absolute(6.0, 6.0)
                     .opacity(if open { 1.0 } else { 0.0 })
-                    .opacity_motion(SIDE_SPRING),
+                    .opacity_motion(icon_fade),
             )
             .child(
                 icon(&LAYOUT_RIGHT, 16.0)
@@ -152,7 +161,7 @@ fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
                     .mirror_in_rtl()
                     .absolute(6.0, 6.0)
                     .opacity(if open { 0.0 } else { 1.0 })
-                    .opacity_motion(SIDE_SPRING),
+                    .opacity_motion(icon_fade),
             ),
     )
 }
@@ -167,9 +176,15 @@ pub fn resize_handle<H: PanelsHost + 'static>(host: &H, _p: &Pal, zoomed_w: f32)
     }
     let side = host.side();
     let resizing_w = side.chat_resize.dragging() || host.sidebar_resizing();
+    let side_flying = side.is_side_flying();
+    if side_flying {
+        rune::Tracked::token(&side.live_size.side_motion.settled).record();
+    }
+    let sidebar_flying = !resizing_w && host.sidebar_flying();
+    let flying = sidebar_flying || side_flying;
     // Hold only the estimates during live layout. Mounted text wraps at the real
     // width; removing the marker on release or landing refreshes cold row heights.
-    let estimate = if resizing_w || host.sidebar_flying() {
+    let estimate = if resizing_w || flying {
         let key = "timeline-estimate-width";
         rune::memo::layout_with(key, |r| r[2])
             .or_else(|| rune::memo::layout_with("timeline", |r| r[2]))
@@ -177,13 +192,32 @@ pub fn resize_handle<H: PanelsHost + 'static>(host: &H, _p: &Pal, zoomed_w: f32)
     } else {
         None
     };
+    // Publish the destination timeline width only while a non-drag width spring is in flight so
+    // tables solve directly for the landing width and idle/drag frames never read `window-main`.
+    let target = if flying && !resizing_w && !host.narrow() {
+        let main_w = if zoomed_w > 0.0 {
+            zoomed_w
+        } else {
+            rune::memo::layout_with("window-main", |r| r[2])
+                .or_else(|| rune::memo::layout_with("zoom", |r| r[2]))
+                .unwrap_or(0.0)
+        };
+        target_timeline_width(host, main_w)
+            .map(|w| el().key(TARGET_WIDTH_KEY).absolute(0.0, 0.0).size(w, 0.0).inert())
+    } else {
+        None
+    };
+    let markers = match (estimate, target) {
+        (Some(e), Some(t)) => Some(e.child(t)),
+        (e, t) => e.or(t),
+    };
     // The left sidebar can resize the timeline without a mounted side region.
     if !side_open(host) || zoomed_w <= 0.0 {
-        return estimate;
+        return markers;
     }
     let side_w = side_width(host, zoomed_w);
     if side_w <= 0.0 {
-        return estimate;
+        return markers;
     }
     let exact_x = (zoomed_w - side_w - 16.0).max(0.0);
     // Hold the invisible captured handle's laid-out `x` steady while a horizontal drag runs via
@@ -207,7 +241,7 @@ pub fn resize_handle<H: PanelsHost + 'static>(host: &H, _p: &Pal, zoomed_w: f32)
         el().key("side-resize")
             .pin(Some(x), Some(host.panel_chrome().top), None, Some(8.0))
             .w(8.0)
-            .children(estimate)
+            .children(markers)
             .cursor(Cursor::ResizeColumn)
             .on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| on_chat_resize_drag(s, chat, max, d, tx)),
     )

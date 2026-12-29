@@ -10,7 +10,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use opencode_code_view::prepared::{Prepared, Prior};
+use opencode_kit::async_task::spawn_async;
 use opencode_kit::client::Server;
+use opencode_kit::wire_error::{WireError, WireKind};
 use rune::Waker;
 use rune::time::Instant;
 use rustc_hash::FxHashMap;
@@ -98,6 +100,10 @@ pub(crate) enum Body {
     /// opened in forced source mode so huge SVGs never rasterize eagerly).
     Svg { text: Prepared, len: usize, image: Option<rune::Image> },
     Html(Prepared, Arc<html::Page>),
+    /// HTML read deferred on `wasm32` while `workspace_html` hooks were unloaded, so `land_read`
+    /// promotes it only if hooks arrive before landing without re-parsing empty/rejected HTML.
+    #[cfg(target_arch = "wasm32")]
+    DeferredHtml(Prepared),
     Table(Prepared, Arc<delimited::Table>),
     Binary(usize),
     /// A raster picture whose `Vec<u8> -> Arc<[u8]>` conversion, BLAKE3 hash, and decoder queue
@@ -105,6 +111,8 @@ pub(crate) enum Body {
     Image { len: usize, image: Option<rune::Image> },
     /// A PDF document's size and bounded bytes (`None` when larger than `pdf::MAX_PDF_BYTES`).
     Pdf { len: usize, data: Option<Arc<[u8]>> },
+    /// The requested path resolved to a directory rather than a file.
+    Directory,
     Missing,
     Failed(opencode_kit::wire_error::WireError),
 }
@@ -131,6 +139,10 @@ impl Body {
                 let plan = super::markdown::precompute_plan(sid, path, &text);
                 Body::Markdown(Prepared::new(text, find, prior), Box::new(plan))
             }
+            #[cfg(target_arch = "wasm32")]
+            FilePayload::Text(text) if html::is_deferrable(path, &text) && !html::is_loaded() => {
+                Body::DeferredHtml(Prepared::new(text, find, prior))
+            }
             FilePayload::Text(text) => Body::Text(Prepared::new(text, find, prior)),
             FilePayload::Html { source, document } => Body::Html(Prepared::new(source, find, prior), document),
             FilePayload::Table { source, document } => Body::Table(Prepared::new(source, find, prior), document),
@@ -146,14 +158,15 @@ impl Body {
                 Body::Pdf { len, data }
             }
             FilePayload::PdfTooLarge(len) => Body::Pdf { len, data: None },
+            FilePayload::Directory => Body::Directory,
             FilePayload::Missing => Body::Missing,
             FilePayload::Failed(e) => Body::Failed(e),
         }
     }
 
-    /// The file's own content (text, binary or a picture), not a missing file or a failure.
+    /// The file's own content (text, binary or a picture), not a directory, missing file or a failure.
     pub(crate) fn content(&self) -> bool {
-        !matches!(self, Body::Missing | Body::Failed(_))
+        !matches!(self, Body::Directory | Body::Missing | Body::Failed(_))
     }
 }
 
@@ -310,33 +323,70 @@ impl Reads {
         let key = (sid.to_owned(), path.to_owned());
         let (server, directory, sid, path) = (server.clone(), directory.to_owned(), sid.to_owned(), path.to_owned());
         let (sender, waker) = (self.sender.clone(), self.waker.clone());
-        let spawned = rune::task::spawn("file-read", move || {
+        let spawned = spawn_async("file-read", async move {
             let started = Instant::now();
+            let guard = ReadGuard { sender, waker, sid, path, attempt, started, done: false };
             let payload = {
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(local_path) = local_pdf {
                     super::pdf::read_verified_local(&local_path)
                 } else {
-                    fetch_live_file_payload(&server, &directory, &path)
+                    fetch_live_file_payload(&server, &directory, &guard.path).await
                 }
                 #[cfg(target_arch = "wasm32")]
                 {
                     let _ = local_pdf;
-                    fetch_live_file_payload(&server, &directory, &path)
+                    fetch_live_file_payload(&server, &directory, &guard.path).await
                 }
             };
             let fetched = Instant::now();
-            let body = Body::prepare(&sid, &path, payload, find, prior, image_cache);
-            let times = [started, fetched, Instant::now()];
-            if sender.send(Landed { sid, path, attempt, body, times }).is_ok()
-                && let Some(w) = waker
-            {
-                w();
-            }
+            let body = Body::prepare(&guard.sid, &guard.path, payload, find, prior, image_cache);
+            guard.finish(body, [started, fetched, Instant::now()]);
         });
         if let Err(e) = spawned {
-            eprintln!("file read didn't start: {e}");
+            opencode_kernel::diag_eprintln!("file read didn't start: {e}");
             self.states.remove(&key);
         }
+    }
+}
+
+/// Delivers the completed (or failed fallback) [`Landed`] result on drop so a worker unwind never
+/// leaves [`Reads`] wedged in [`Read::Reading`].
+struct ReadGuard {
+    sender: Sender<Landed>,
+    waker: Option<Waker>,
+    sid: String,
+    path: String,
+    attempt: u64,
+    started: Instant,
+    done: bool,
+}
+
+impl ReadGuard {
+    fn deliver(&mut self, body: Body, times: [Instant; 3]) {
+        self.done = true;
+        let sid = std::mem::take(&mut self.sid);
+        let path = std::mem::take(&mut self.path);
+        let landed = Landed { sid, path, attempt: self.attempt, body, times };
+        if self.sender.send(landed).is_ok()
+            && let Some(w) = self.waker.take()
+        {
+            w();
+        }
+    }
+
+    fn finish(mut self, body: Body, times: [Instant; 3]) {
+        self.deliver(body, times);
+    }
+}
+
+impl Drop for ReadGuard {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        let now = Instant::now();
+        let err = WireError::new("GET", &self.path, WireKind::Other("File read interrupted".into()));
+        self.deliver(Body::Failed(err), [self.started, now, now]);
     }
 }

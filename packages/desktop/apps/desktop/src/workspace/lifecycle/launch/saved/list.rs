@@ -1,14 +1,15 @@
-//! The session list a launch draws before its server answers: the projects and the newest
-//! sessions the app's own server last listed, kept in the app's saved state (the boot record, so
-//! the first frame has them with no file read of its own) and put back before the first frame.
-//! Home, the sidebar's lists and the tabs' avatars then show what they showed, not placeholder
-//! rows or a spinner, for as long as the server takes; its first answer replaces them, and a
-//! session it no longer lists goes then.
+//! The session lists a launch draws before its servers answer: the projects and the newest
+//! sessions each server last listed, kept in the app's saved state (the boot record, so the first
+//! frame has them with no file read of its own) and put back before the first frame. Home, the
+//! sidebar's lists and groups and the tabs' avatars then show what they showed, not placeholder
+//! rows, a spinner or sessions in no project, for as long as each server takes; its first answer
+//! replaces its own list, and a session it no longer lists goes then.
 //!
-//! It stands in for a server that is there: one that took the launch's connection
-//! (`boot::reached`: the head start's, asked from the top of `main`, has usually been taken by
-//! the time the state is read) and hasn't answered. With no server running the window is what
-//! it was without the list: Home's setup card, not a list that shows and then gives way to it.
+//! The app's own server's stands in for a server that is there or on its way (`expected`): one
+//! that took the launch's connection (`boot::reached`: the head start's, asked from the top of
+//! `main`, has usually been taken by the time the state is read), one the app starts itself, or
+//! one it was started for. With none of those the window is what it was without the list: Home's
+//! setup card, not a list that shows and then gives way to it.
 //!
 //! OpenCode Desktop keeps no such copy: its window shows a splash until its server is ready
 //! (`packages/desktop/src/renderer/startup/machine.ts`), and Home's list shows placeholder rows
@@ -20,162 +21,150 @@
 //!
 //! Written when the first reads land and as a window hides, closes or quits: never per event.
 
-use opencode_kit::model::{BrowserGrant, Project, SessionInfo};
-use rustc_hash::FxHashSet;
-use serde_json::{Value, json};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{Mutex, PoisonError};
+
+use opencode_kit::model::SessionInfo;
+use opencode_kit::servers::ServerKey;
+pub use opencode_runtime::saved_list::SavedList;
+use opencode_runtime::saved_list::{
+    DecodedProject, decode, encode_payload, encode_sessions, materialize_projects,
+};
 
 use crate::App;
 
 /// Desktop's global storage name: what every window shares, all of it in the boot record.
 const GLOBAL: &str = "opencode.global.dat";
 const KEY: &str = "rune.launch.list";
-const VERSION: u64 = 1;
 /// Matches Home's visible root session cap (`HOME_SESSION_LIMIT = 64`, `packages/app/src/home/sessions/index.ts`).
 const SESSIONS: usize = crate::home_search::HOME_SESSION_LIMIT;
-/// A project's icon is kept when it is this small (a data URL of a favicon): a larger one comes
-/// back with the server's answer, over the letter avatar.
-const ICON_MAX: usize = 4096;
 
-/// The sessions on screen that came from the saved list: they stand until the server's own list
-/// lands (`App::apply_first`), which keeps none of them it doesn't name.
-#[derive(Debug)]
-pub struct SavedList {
-    sessions: FxHashSet<String>,
+/// Pure-`Send` pre-decoded `rune.launch.list` payload staged by `PrewarmedWindowBoot`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct PrewarmedSavedList {
+    server_base: String,
+    projects: Vec<DecodedProject>,
+    sessions: Vec<SessionInfo>,
 }
 
-impl SavedList {
-    /// The server's list is in: the saved one's sessions leave `sessions`, for the list to add
-    /// back those it still has.
-    pub(crate) fn retire(self, sessions: &mut Vec<SessionInfo>) {
-        sessions.retain(|s| !self.sessions.contains(s.id.as_str()));
+#[cfg(not(target_arch = "wasm32"))]
+static PREWARMED_LIST: Mutex<Option<PrewarmedSavedList>> = Mutex::new(None);
+
+/// Pure-`Send` decode of `rune.launch.list` ahead of `App::new_window` with zero global/shared
+/// side effects until [`restore`] confirms eligibility.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn prewarm(server_base: &str) -> Option<PrewarmedSavedList> {
+    let own = ServerKey::sidecar();
+    if !expected(&own) {
+        return None;
+    }
+    let (projects, sessions) = decode_saved_list(&own, server_base)?;
+    Some(PrewarmedSavedList { server_base: server_base.to_owned(), projects, sessions })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn stage_prewarmed(list: PrewarmedSavedList) {
+    let mut guard = PREWARMED_LIST.lock().unwrap_or_else(PoisonError::into_inner);
+    *guard = Some(list);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn clear_prewarmed() {
+    let mut guard = PREWARMED_LIST.lock().unwrap_or_else(PoisonError::into_inner);
+    *guard = None;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn take_prewarmed(server_base: &str) -> Option<(Vec<DecodedProject>, Vec<SessionInfo>)> {
+    let mut guard = PREWARMED_LIST.lock().unwrap_or_else(PoisonError::into_inner);
+    if guard.as_ref().is_some_and(|p| p.server_base == server_base) {
+        guard.take().map(|p| (p.projects, p.sessions))
+    } else {
+        None
     }
 }
 
-/// Before the first frame of a window whose server answers after it, or as soon after as the
-/// server has taken the launch's connection: the saved list. True when it was put back.
+/// Whether `key`'s saved list may show before it answers.
+fn expected(key: &ServerKey) -> bool {
+    if !key.is_sidecar() || super::super::boot::reached() {
+        return true;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    { crate::servers::has_explicit_server() || crate::servers::sidecar::managed() }
+    #[cfg(target_arch = "wasm32")]
+    { false }
+}
+
+/// Where `key`'s list is kept, and whose it says it is.
+fn scope(key: &ServerKey, server_base: &str) -> (String, String) {
+    if key.is_sidecar() { super::scope(server_base, KEY) } else { super::hashed(key.as_str(), KEY) }
+}
+
+fn decode_saved_list(key: &ServerKey, server_base: &str) -> Option<(Vec<DecodedProject>, Vec<SessionInfo>)> {
+    let (storage_key, server_id) = scope(key, server_base);
+    let raw = crate::storage::text(GLOBAL, &storage_key)?;
+    decode(&raw, &server_id)
+}
+
+/// The saved list of the server the window works against, before that server answers: in the
+/// window's first frame, or once the server is listed or has taken the launch's connection. True
+/// when it was put back.
 pub(crate) fn restore(s: &mut App) -> bool {
-    if !s.persists() || !crate::servers::runtime::active(s).is_sidecar() || !s.sessions.is_empty() || s.launch.saved_list.is_some() || !super::super::boot::reached() {
+    let key = crate::servers::runtime::active(s).clone();
+    if !s.persists() || !s.sessions.is_empty() || s.launch.lists_saved(key.as_str()) || !expected(&key) {
         return false;
     }
     let crate::Source::Live { server, .. } = &*s.source else { return false };
     let server_base = server.base.clone();
-    let (storage_key, server_id) = super::scope(&server_base, KEY);
-    let Some(saved) = crate::storage::json(GLOBAL, &storage_key)
-        .filter(|v| v["v"].as_u64() == Some(VERSION) && v["server"].as_str() == Some(server_id.as_str()))
-    else {
+    #[cfg(not(target_arch = "wasm32"))]
+    let decoded = key.is_sidecar().then(|| take_prewarmed(&server_base)).flatten().or_else(|| decode_saved_list(&key, &server_base));
+    #[cfg(target_arch = "wasm32")]
+    let decoded = decode_saved_list(&key, &server_base);
+    let Some((raw_projects, sessions)) = decoded else {
         return false;
     };
-    let projects = opencode_kit::model::parse_projects(&saved["projects"]);
-    let mut sessions = opencode_kit::model::parse_sessions(&saved["sessions"]);
-    if sessions.is_empty() {
-        return false;
-    }
-    // A saved row says nothing about who holds the session's browser now.
-    sessions.iter_mut().for_each(|x| x.browser = BrowserGrant::Unread);
+    let projects = materialize_projects(raw_projects);
     rune::marks::mark("state.list");
-    let ids = sessions.iter().map(|x| x.id.to_string()).collect();
+    let saved_list = SavedList::from_sessions(&sessions);
     *s.projects = projects;
     s.sessions_listed(sessions);
-    let used = crate::tabs::load_projects(&server_base).unwrap_or_default();
-    s.init_used_projects(Some(used));
+    let saved = crate::tabs::load_projects_for_key(&key, &server_base);
+    s.init_used_projects(crate::projects::ProjectSeed::Cached(saved));
     s.sort_projects();
-    s.launch.saved_list = Some(SavedList { sessions: ids });
+    s.launch.saved_lists.insert(key.as_str().to_owned(), saved_list);
     true
 }
 
-/// Keeps what the app's own server lists now, for the next launch. Only a list the server gave:
-/// a window still showing the saved one writes nothing.
-pub(crate) fn save(s: &App) {
-    let own = crate::servers::runtime::active(s);
-    if !s.persists() || !own.is_sidecar() || s.launch.saved_list.is_some() || !matches!(s.launch.phase(own.as_str()), Some(super::super::Phase::Connected)) {
+/// Keeps what the server the window works against lists now, for the next launch. Only a list the
+/// server gave: a window still showing the saved one writes nothing.
+pub(super) fn save(s: &App) {
+    let key = crate::servers::runtime::active(s);
+    if !s.persists() || s.launch.lists_saved(key.as_str()) || !matches!(s.launch.phase(key.as_str()), Some(super::super::Phase::Connected)) {
         return;
     }
     let crate::Source::Live { server, .. } = &*s.source else { return };
-    let tabs: FxHashSet<&str> = s.tabs.iter().filter(|t| !t.is_draft()).map(|t| t.id.as_str()).collect();
-    let mut roots: Vec<&SessionInfo> = s.sessions.iter().filter(|x| x.parent.is_none() && !x.is_archived()).collect();
-    // Only which roots are the newest `SESSIONS` matters (the list keeps the server's order), so
-    // an O(N) partition replaces the sort. The id breaks ties, so the set is the one a sort picks.
-    if roots.len() > SESSIONS {
-        roots.select_nth_unstable_by_key(SESSIONS, |x| (std::cmp::Reverse(s.recent_page.time(x)), &x.id));
-        roots.truncate(SESSIONS);
-    }
-    let newest: FxHashSet<&str> = roots.iter().map(|x| x.id.as_str()).collect();
-    // In the list's own order, so a launch sorts what the server sorted.
-    let sessions: Vec<Value> = s.sessions.iter().filter(|x| newest.contains(x.id.as_str()) || tabs.contains(x.id.as_str())).map(session_json).collect();
+    let tabs = s.tabs.iter().filter(|t| !t.is_draft() && t.server == *key).map(|t| t.id.as_str());
+    let sessions = encode_sessions(&s.sessions, tabs, SESSIONS, |x| s.recent_page.time(x));
     if sessions.is_empty() {
         return;
     }
-    let projects: Vec<Value> = s.projects.iter().map(project_json).collect();
-    let (storage_key, server_id) = super::scope(&server.base, KEY);
-    let value = json!({ "v": VERSION, "server": server_id.as_str(), "projects": projects, "sessions": sessions });
-    // An unchanged list writes nothing (`storage::set`).
-    crate::storage::set_json(GLOBAL, &storage_key, &value);
+    let (storage_key, server_id) = scope(key, &server.base);
+    let value = encode_payload(&server_id, &s.projects, sessions);
+    // Serialize off-UI (`storage::set_json_owned`); unchanged lists still write nothing, and
+    // `json_writer` drains synchronously on shutdown flushes (`Quit`/`SessionEnd`/`UpdateRestart`).
+    crate::storage::set_json_owned(GLOBAL, &storage_key, value);
 }
 
-/// Evicts the consumed `rune.launch.list` boot row from storage RAM once post-boot reads
+/// A server the person removed: its list isn't kept.
+pub(crate) fn forget(key: &ServerKey) {
+    crate::storage::delete(GLOBAL, &scope(key, "").0);
+}
+
+/// Evicts `key`'s consumed `rune.launch.list` boot row from storage RAM once post-boot reads
 /// complete, keeping its persisted SQLite/`localStorage` copy intact for the next launch.
-pub(crate) fn evict(server_base: &str) {
-    let (storage_key, _) = super::scope(server_base, KEY);
+pub(crate) fn evict(key: &ServerKey, server_base: &str) {
+    let (storage_key, _) = scope(key, server_base);
     crate::storage::with_storage(move |st| {
         let _ = st.evict_cold_state(GLOBAL, &storage_key);
     });
-}
-
-/// A session as the server lists it (`opencode_kit::model::parse_session` reads it back).
-fn session_json(x: &SessionInfo) -> Value {
-    let mut time = json!({ "created": x.created, "updated": x.updated });
-    for (key, at) in [("idle", x.idle), ("viewed", x.viewed), ("busy", x.busy), ("archived", x.archived())] {
-        if let Some(at) = at.get() {
-            time[key] = at.into();
-        }
-    }
-    let (model_id, model_provider, model_variant) = x
-        .model
-        .as_deref()
-        .map_or(("", "", ""), |m| (m.id.as_str(), m.provider.as_str(), m.variant.as_str()));
-    let mut v = json!({
-        "id": x.id,
-        "projectID": x.project,
-        "title": x.title,
-        "location": { "directory": x.directory },
-        "time": time,
-        "model": { "id": model_id, "providerID": model_provider, "variant": model_variant },
-        "cost": x.cost,
-        "agent": x.agent,
-    });
-    if let Some(parent) = x.parent.as_deref() {
-        v["parentID"] = parent.into();
-    }
-    if let Some(outcome) = x.outcome_str() {
-        v["outcome"] = outcome.into();
-    }
-    if let Some(message) = x.revert() {
-        v["revert"] = json!({ "messageID": message });
-    }
-    v
-}
-
-/// A project as the server lists it (`opencode_kit::project::parse_project` reads it back, with
-/// what it keeps beside the list: its version control, sandboxes, name and start command).
-fn project_json(p: &Project) -> Value {
-    let meta = opencode_kit::model::project_meta(&p.id);
-    let small = |url: &str| if url.len() <= ICON_MAX { url } else { "" }.to_owned();
-    let mut v = json!({
-        "id": p.id,
-        "worktree": p.directory,
-        "time": { "active": p.active },
-        "icon": { "url": small(&p.icon.url), "override": small(&p.icon.override_url), "color": p.icon.color },
-        "sandboxes": opencode_kit::model::project_sandboxes(&p.id),
-        "commands": { "start": meta.start },
-    });
-    if !meta.name.is_empty() {
-        v["name"] = meta.name.into();
-    }
-    // `git`, or any other the server named: the list says only whether there is one.
-    if opencode_kit::model::project_git(&p.id) {
-        v["vcs"] = "git".into();
-    } else if opencode_kit::project::directory_vcs(&p.directory) == Some(true) {
-        v["vcs"] = "other".into();
-    }
-    v
 }

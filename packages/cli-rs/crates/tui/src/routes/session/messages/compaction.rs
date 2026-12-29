@@ -45,6 +45,8 @@ struct Rendered {
     open: Option<bool>,
     /// Find's matches in a folded summary.
     matches: usize,
+    /// In Quiet, where the live line alone spins.
+    still: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -186,6 +188,7 @@ impl Compaction {
             content: content.to_owned(),
             open,
             matches: cx.find.filter(|_| folded).map_or(0, |find| find.matches(&FindPartKey::message(message_id))),
+            still: cx.groups.quiet(),
         };
         self.markdown.conceal(cx.conceal);
         if !self.stale.replace(false) && self.rendered.borrow().as_ref() == Some(&rendered) {
@@ -202,7 +205,8 @@ impl Compaction {
         let color = if foldable && self.hover.get() { theme.text.base } else { color };
         let mut texts = Vec::new();
         match status {
-            Status::Running => {
+            // In Quiet the live line says it compacts, and alone spins.
+            Status::Running if !rendered.still => {
                 self.label.add(&Spinner::new(cx.app).color(color));
             }
             Status::Failed => texts.push(Text::new(cx.app, "✗")),

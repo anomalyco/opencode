@@ -10,13 +10,16 @@
 
 mod session;
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use rune::Tx;
 use rune::machine::Effects;
+use rune::{Tx, WakeKey};
 use terminal::SessionStatus;
 
 pub use self::session::{DemandEvent, DetachedDemand, DetachedInput, DetachedSession, TabSession};
+use crate::memory::WindowWakes;
 use crate::{
     HoverLink, TabBackend, TerminalPane, TerminalSurfaceHost, TerminalTab, calls, grid, mount, ops,
     panel_key, persist, side_ops,
@@ -36,6 +39,34 @@ const FLUSH_TIMEOUT_SECS: f64 = 5.0;
 
 /// Poll cadence while waiting for an in-flight metadata save to land in `persist::CACHE`.
 const FLUSH_POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Unique even ASCII `WakeKey` (`b"trm_idld"`, LSB `0`) for cold-workspace idle-detach timers.
+const TERM_IDLE_DETACH_WAKE_KEY: WakeKey = WakeKey::new(0x7472_6d5f_6964_6c64);
+
+thread_local! {
+    static IDLE_DETACH_WAKES: WindowWakes = const { WindowWakes::new() };
+}
+
+fn state_due(state: &IdleDetach) -> Option<f64> {
+    match state {
+        IdleDetach::Idle => None,
+        IdleDetach::Waiting { due_at } => Some(*due_at),
+        IdleDetach::Flushing { next_check, deadline, .. } => Some((*next_check).min(*deadline)),
+    }
+}
+
+fn to_tx_clock(host_now: f64, due: f64, tx: &Tx) -> Option<f64> {
+    let clock = tx.clock();
+    if !host_now.is_finite() || !due.is_finite() || !clock.is_finite() {
+        return None;
+    }
+    let at = if host_now.to_bits() == clock.to_bits() { due } else { clock + (due - host_now) };
+    at.is_finite().then_some(at)
+}
+
+fn sync_wake(dirty: &Arc<AtomicBool>, due: Option<f64>, tx: &mut Tx) {
+    IDLE_DETACH_WAKES.with(|w| w.sync(dirty, TERM_IDLE_DETACH_WAKE_KEY, due, tx));
+}
 
 /// Explicit active/hidden residency of a [`crate::TerminalWorkspace`] on `host.clock()` (`f64`
 /// seconds, `wasm32`-safe).
@@ -234,7 +265,7 @@ fn sync_workspace_activity(host: &mut dyn TerminalSurfaceHost, now: f64) {
             return;
         }
         let active_wk = active_workspace_key_ref(host);
-        let needs_lru = active_wk.is_some_and(|ak| pane.lru_order.back().map(String::as_str) != Some(ak));
+        let needs_lru = active_wk.is_some_and(|ak| pane.lru_order.last().map(String::as_str) != Some(ak));
         let needs_activity = pane.workspaces.iter().any(|(wk, ws)| {
             let is_active = active_wk == Some(wk.as_str());
             is_active != matches!(ws.activity, WorkspaceActivity::Active)
@@ -415,6 +446,7 @@ pub(crate) fn poll_idle_detach(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) 
         if host.terminal().idle_detach != IdleDetach::Idle {
             drop(host.terminal_mut().idle_detach.step(IdleDetachEvent::Clear));
         }
+        sync_wake(&host.terminal_untracked().dirty_flag, None, tx);
         return false;
     }
 
@@ -423,18 +455,21 @@ pub(crate) fn poll_idle_detach(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) 
         && now < *next_check
         && now < *deadline
     {
+        let due = to_tx_clock(now, (*next_check).min(*deadline), tx);
+        sync_wake(&host.terminal_untracked().dirty_flag, due, tx);
         return false;
     }
 
     let (ready, more_ready, next_due) = scan_cold_workspaces(host, now);
     if ready.is_none() {
         match (&host.terminal().idle_detach, next_due) {
-            (IdleDetach::Idle, None) => return false,
+            (IdleDetach::Idle, None) => {
+                sync_wake(&host.terminal_untracked().dirty_flag, None, tx);
+                return false;
+            }
             (IdleDetach::Waiting { due_at }, Some(next)) if *due_at == next => {
-                // Re-arm the wake if the window woke early (`now < due_at`) without dirtying state.
-                if now < *due_at {
-                    tx.wake_after(wake_delay(*due_at, now));
-                }
+                let due = to_tx_clock(now, *due_at, tx);
+                sync_wake(&host.terminal_untracked().dirty_flag, due, tx);
                 return false;
             }
             _ => {}
@@ -446,12 +481,20 @@ pub(crate) fn poll_idle_detach(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) 
         .idle_detach
         .step(IdleDetachEvent::Tick { now, ready, more_ready, next_due });
     let mut changed = false;
+    let mut wake_after = None;
     for effect in effects {
         match effect {
             IdleDetachEffect::QueueSave => persist::queue_terminal_save(host),
             IdleDetachEffect::Detach { ws_key } => changed |= detach_workspace(host, &ws_key),
-            IdleDetachEffect::Wake(after) => tx.wake_after(after),
+            IdleDetachEffect::Wake(after) => wake_after = Some(after),
         }
     }
+    let raw_due = match (state_due(&host.terminal_untracked().idle_detach), wake_after) {
+        (Some(d), _) if d.is_finite() && d > now => Some(d),
+        (Some(_), Some(after)) => Some(now + after.as_secs_f64()),
+        (Some(d), None) => Some(d),
+        (None, _) => None,
+    };
+    sync_wake(&host.terminal_untracked().dirty_flag, raw_due.and_then(|d| to_tx_clock(now, d, tx)), tx);
     changed
 }

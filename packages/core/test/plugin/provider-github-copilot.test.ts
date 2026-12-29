@@ -3,10 +3,11 @@ import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/core/session"
 import { Location } from "@opencode/core/location"
 import { describe, expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Deferred, Effect, Fiber, Layer } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 import { Model } from "@opencode/core/model"
+import { CopilotModels } from "@opencode/core/github-copilot/models"
 import { ModelResolver } from "@opencode/core/model-resolver"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
@@ -17,7 +18,7 @@ import {
   GithubCopilotPlugin,
   utilityTitle,
 } from "@opencode/core/plugin/provider/github-copilot"
-import { Message, SystemPart } from "@opencode/ai/effect"
+import { AI, ai, Media, Message, SystemPart } from "@opencode/ai/effect"
 import { Provider } from "@opencode/core/provider"
 import { Integration } from "@opencode/core/integration"
 import { Credential } from "@opencode/core/credential"
@@ -653,6 +654,11 @@ describe("GithubCopilotPlugin", () => {
           model.package = "@opencode/ai/providers/openai/responses"
           model.compatibility = { supportsEffortUpdates: true }
         })
+        editor.models.update(Provider.ID.githubCopilot, Model.ID.make("gpt-image-2.5-flare"), (model) => {
+          model.type = "image"
+          model.package = "@opencode/ai/providers/openai-compatible/images"
+          model.capabilities = { tools: false, input: ["text", "image"], output: ["image"] }
+        })
       })
       yield* addPlugin()
       const route = Effect.fn(function* (id: string) {
@@ -693,6 +699,23 @@ describe("GithubCopilotPlugin", () => {
       )
       expect(luna.api.name).toBe("responses")
       expect(luna.capabilities?.reasoning?.updates).toBe(true)
+
+      const app = yield* App.Service
+      expect(yield* models.get(Provider.ID.githubCopilot, Model.ID.make("gpt-image-2.5-flare"))).toBeUndefined()
+      const image = required(
+        (yield* models.available(["image"])).find(
+          (model) =>
+            model.providerID === Provider.ID.githubCopilot && model.id === Model.ID.make("gpt-image-2.5-flare"),
+        ),
+      )
+      expect({ package: image.package, baseURL: image.settings?.baseURL }).toEqual({
+        package: "@opencode/ai/providers/openai-compatible/images",
+        baseURL: "https://api.githubcopilot.com/v1",
+      })
+      expect(image.headers).toEqual({
+        "User-Agent": App.useragent(app),
+        "X-GitHub-Api-Version": "2026-08-01",
+      })
     }),
   )
 
@@ -828,6 +851,189 @@ describe("GithubCopilotPlugin", () => {
 
       state.available = false
       expect(yield* resolve("primary", ids.child)).toBe("fallback")
+    }),
+  )
+
+  const startup = Effect.fn(function* (models: () => Response, options?: { readonly meta?: Effect.Effect<Response> }) {
+    const release = yield* Deferred.make<void>()
+    const api = HttpClient.make((request) =>
+      Effect.gen(function* () {
+        if (request.url.endsWith("/models")) {
+          yield* Deferred.await(release)
+          return HttpClientResponse.fromWeb(request, models())
+        }
+        if (request.url.endsWith("/meta") && options?.meta)
+          return HttpClientResponse.fromWeb(request, yield* options.meta)
+        if (request.url.endsWith("/auto"))
+          return HttpClientResponse.fromWeb(
+            request,
+            Response.json({ session_token: "token", expires_at: 4_000_000_000, selected_model: { id: "routed" } }),
+          )
+        return HttpClientResponse.fromWeb(request, new Response(null, { status: 404 }))
+      }),
+    )
+    const catalog = yield* Model.Service
+    const hooks = yield* PluginHooks.Service
+    const ids = yield* sessions()
+    yield* connect({ apiEndpoint: "https://copilot.test" })
+    yield* addPlugin().pipe(Effect.provideService(HttpClient.HttpClient, api))
+    return {
+      release: Deferred.succeed(release, undefined),
+      auto: catalog
+        .available()
+        .pipe(
+          Effect.map((models) =>
+            models.find((model) => model.providerID === Provider.ID.githubCopilot && model.id === "auto"),
+          ),
+        ),
+      resolve: (kind: SessionRequestKind = "primary") =>
+        hooks
+          .trigger("session", "experimental.model.resolve", {
+            sessionID: ids.parent,
+            agent: Agent.ID.make("build"),
+            kind,
+            model: Model.Ref.make({ providerID: Provider.ID.githubCopilot, id: CopilotModels.auto }),
+          })
+          .pipe(Effect.map((event) => String(event.model.id))),
+    }
+  })
+  const listed = (auto: boolean) =>
+    Response.json({
+      data: [
+        {
+          model_picker_enabled: true,
+          auto,
+          is_chat_fallback: true,
+          id: "routed",
+          name: "routed",
+          version: "routed",
+          capabilities: {
+            family: "routed",
+            limits: { max_prompt_tokens: 64_000, max_output_tokens: 8_000 },
+            supports: { tool_calls: true },
+          },
+        },
+      ],
+    })
+
+  it.effect("offers Auto before the model list loads and waits for the list to pick a model", () =>
+    Effect.gen(function* () {
+      const copilot = yield* startup(() => listed(true))
+      // Resolve before yielding so the wait is tested against the initial unstarted refresh fiber.
+      const picked = yield* copilot.resolve().pipe(Effect.forkChild({ startImmediately: true }))
+      const title = yield* copilot.resolve("title").pipe(Effect.forkChild({ startImmediately: true }))
+      expect((yield* copilot.auto)?.variants.map((variant) => variant.id)).toEqual(
+        CopilotModels.standardTiers.map((tier) => Model.VariantID.make(tier)),
+      )
+      yield* drain
+      expect(picked.pollUnsafe()).toBeUndefined()
+      expect(title.pollUnsafe()).toBeUndefined()
+      yield* copilot.release
+      yield* Fiber.join(title)
+      expect(yield* Fiber.join(picked)).toBe("routed")
+      expect((yield* copilot.auto)?.limit).toEqual({ context: 64_000, input: 64_000, output: 8_000 })
+    }),
+  )
+
+  it.effect("keeps waiting when the account switches during the initial model load", () =>
+    Effect.gen(function* () {
+      const copilot = yield* startup(() => listed(true))
+      const picked = yield* copilot.resolve().pipe(Effect.forkChild({ startImmediately: true }))
+      yield* drain
+      const credentials = yield* Credential.Service
+      yield* credentials.create({
+        integrationID: Integration.ID.make("github-copilot"),
+        value: Credential.OAuth.make({
+          type: "oauth",
+          methodID: Integration.MethodID.make("device"),
+          access: "second",
+          refresh: "second",
+          expires: 0,
+          metadata: { apiEndpoint: "https://copilot.test" },
+        }),
+      })
+      yield* drain
+      expect(picked.pollUnsafe()).toBeUndefined()
+      yield* copilot.release
+      expect(yield* Fiber.join(picked)).toBe("routed")
+    }),
+  )
+
+  it.effect("removes Auto once the list shows the account has none", () =>
+    Effect.gen(function* () {
+      const copilot = yield* startup(() => listed(false))
+      expect(yield* copilot.auto).toBeDefined()
+      const picked = yield* copilot.resolve().pipe(Effect.exit, Effect.forkChild({ startImmediately: true }))
+      yield* copilot.release
+      expect(String(yield* Fiber.join(picked))).toContain("Copilot Auto is not available for this account")
+      expect(yield* copilot.auto).toBeUndefined()
+    }),
+  )
+
+  it.effect("removes Auto when the initial model list fails to load", () =>
+    Effect.gen(function* () {
+      const copilot = yield* startup(() => new Response(null, { status: 403 }))
+      expect(yield* copilot.auto).toBeDefined()
+      const picked = yield* copilot.resolve().pipe(Effect.exit, Effect.forkChild({ startImmediately: true }))
+      yield* copilot.release
+      expect(String(yield* Fiber.join(picked))).toContain("could not load the account's model list")
+      expect(yield* copilot.auto).toBeUndefined()
+    }),
+  )
+
+  it.effect("routes Auto without waiting past the timeout on a stalled /meta request", () =>
+    Effect.gen(function* () {
+      const copilot = yield* startup(() => listed(true), { meta: Effect.never })
+      const picked = yield* copilot.resolve().pipe(Effect.forkChild({ startImmediately: true }))
+      yield* copilot.release
+      yield* advance(() => picked.pollUnsafe() !== undefined)
+      expect(yield* Fiber.join(picked)).toBe("routed")
+    }),
+  )
+
+  it.effect("stops waiting for a model list that never arrives", () =>
+    Effect.gen(function* () {
+      const copilot = yield* startup(() => listed(true))
+      const picked = yield* copilot.resolve().pipe(Effect.exit, Effect.forkChild({ startImmediately: true }))
+      yield* advance(() => picked.pollUnsafe() !== undefined)
+      expect(String(yield* Fiber.join(picked))).toContain("could not load the account's model list")
+    }),
+  )
+
+  it.effect("offers Auto at startup for a COPILOT_GITHUB_TOKEN connection", () =>
+    withEnv({ COPILOT_GITHUB_TOKEN: "env-token" }, () =>
+      Effect.gen(function* () {
+        const providers = yield* Provider.Service
+        const models = yield* Model.Service
+        yield* providers.transform((editor) => editor.update(Provider.ID.githubCopilot, () => {}))
+        yield* addPlugin().pipe(
+          Effect.provideService(
+            HttpClient.HttpClient,
+            HttpClient.make(() => Effect.never),
+          ),
+        )
+        yield* drain
+        expect((yield* models.available()).map((m) => String(m.id))).toContain("auto")
+      }),
+    ),
+  )
+
+  it.effect("does not offer Auto or reload providers without a connection", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const models = yield* Model.Service
+      const folds = { count: 0 }
+      yield* providers.transform((editor) => {
+        folds.count++
+        editor.update(Provider.ID.githubCopilot, (provider) => {
+          provider.activation = "enabled"
+        })
+      })
+      yield* addPlugin()
+      const before = folds.count
+      yield* drain
+      expect(folds.count).toBe(before)
+      expect(yield* models.get(Provider.ID.githubCopilot, CopilotModels.auto)).toBeUndefined()
     }),
   )
 
@@ -1007,5 +1213,137 @@ describe("GithubCopilotPlugin", () => {
         required(yield* models.get(Provider.ID.make("custom-copilot"), Model.ID.make("gpt-5-chat-latest"))).enabled,
       ).toBe(true)
     }),
+  )
+
+  it.effect(
+    "exposes discovered Copilot image models, sends /v1 image requests with Copilot headers, and keeps Auto on chat",
+    () =>
+      Effect.gen(function* () {
+        const app = yield* App.Service
+        const providers = yield* Provider.Service
+        const models = yield* Model.Service
+        const resolver = yield* ModelResolver.Service
+        const hooks = yield* PluginHooks.Service
+        const state = { listed: false }
+        const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
+        const api = HttpClient.make((request) =>
+          Effect.sync(() => {
+            if (request.url.endsWith("/copilot_internal/user"))
+              return HttpClientResponse.fromWeb(
+                request,
+                Response.json({ endpoints: { api: "https://api.business.githubcopilot.com/" } }),
+              )
+            if (request.url.endsWith("/meta")) return HttpClientResponse.fromWeb(request, Response.json({}))
+            if (request.url.endsWith("/models")) {
+              state.listed = true
+              return HttpClientResponse.fromWeb(
+                request,
+                Response.json({
+                  data: [
+                    {
+                      model_picker_enabled: false,
+                      auto: true,
+                      id: "gpt-image-2.5-flare",
+                      name: "GPT Image 2.5 Flare",
+                      version: "gpt-image-2.5-flare",
+                      supported_endpoints: ["/v1/images/generations", "/v1/images/edits"],
+                      billing: { auto_discount: 0.1 },
+                      capabilities: {
+                        type: "image",
+                        family: "gpt-image-2.5-flare",
+                        limits: { max_prompt_tokens: 32_000 },
+                        supports: {},
+                      },
+                    },
+                    {
+                      model_picker_enabled: true,
+                      auto: true,
+                      is_chat_fallback: true,
+                      id: "gpt-5",
+                      name: "GPT-5",
+                      version: "gpt-5",
+                      supported_endpoints: ["/responses"],
+                      capabilities: {
+                        type: "chat",
+                        family: "gpt-5",
+                        limits: { max_output_tokens: 1000, max_prompt_tokens: 8000 },
+                        supports: { tool_calls: true },
+                      },
+                    },
+                  ],
+                }),
+              )
+            }
+            // Even if the Auto router returns an image model ID, Auto must fall back to a chat model.
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                session_token: "token-img",
+                expires_at: 4_000_000_000,
+                selected_model: { id: "gpt-image-2.5-flare" },
+              }),
+            )
+          }),
+        )
+
+        yield* connect()
+        yield* providers.transform((editor) => {
+          editor.models.update(Provider.ID.githubCopilot, Model.ID.make("gpt-image-2.5-flare"), (model) => {
+            model.type = "image"
+            model.headers = { "X-GitHub-Api-Version": "2026-09-01" }
+          })
+        })
+        yield* addPlugin().pipe(Effect.provideService(HttpClient.HttpClient, api))
+        yield* advance(() => state.listed)
+        yield* drain
+
+        const ref = Model.Ref.make({ providerID: Provider.ID.githubCopilot, id: Model.ID.make("gpt-image-2.5-flare") })
+        expect(yield* models.get(ref.providerID, ref.id)).toBeUndefined()
+        expect((yield* models.available()).some((model) => model.id === ref.id)).toBe(false)
+        expect((yield* models.available(["image"])).map((model) => model.id)).toContain(ref.id)
+
+        const resolved = required(yield* resolver.resolveImage(ref))
+        const captured: Array<{ url: string; headers: Record<string, string>; bodyTag: string }> = []
+        const capture = HttpClient.make((request) =>
+          Effect.sync(() => {
+            captured.push({ url: request.url, headers: { ...request.headers }, bodyTag: request.body._tag })
+            return HttpClientResponse.fromWeb(request, Response.json({ data: [{ b64_json: png }] }))
+          }),
+        )
+        const runtime = Layer.fresh(AI.layer).pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, capture)))
+
+        const generated = yield* ai.image.generate({ model: resolved, prompt: "red dot" }).pipe(Effect.provide(runtime))
+        expect(generated.images).toHaveLength(1)
+        expect(captured[0]).toMatchObject({
+          url: "https://api.business.githubcopilot.com/v1/images/generations",
+          bodyTag: "Uint8Array",
+          headers: {
+            authorization: "Bearer token",
+            "user-agent": App.useragent(app),
+            "x-github-api-version": "2026-09-01",
+          },
+        })
+
+        yield* ai.image
+          .generate({ model: resolved, prompt: "make it blue", images: [Media.base64(png, "image/png")] })
+          .pipe(Effect.provide(runtime))
+        expect(captured[1]).toMatchObject({
+          url: "https://api.business.githubcopilot.com/v1/images/edits",
+          bodyTag: "FormData",
+          headers: {
+            authorization: "Bearer token",
+            "user-agent": App.useragent(app),
+            "x-github-api-version": "2026-09-01",
+          },
+        })
+
+        const resolvedAuto = yield* hooks.trigger("session", "experimental.model.resolve", {
+          sessionID: Session.ID.make("ses_auto"),
+          agent: Agent.ID.make("build"),
+          kind: "primary",
+          model: Model.Ref.make({ providerID: Provider.ID.githubCopilot, id: Model.ID.make("auto") }),
+        })
+        expect(resolvedAuto.model.id).toBe(Model.ID.make("gpt-5"))
+      }).pipe(Effect.provide(ModelResolver.layer)),
   )
 })

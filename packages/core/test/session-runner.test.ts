@@ -5,17 +5,18 @@ import {
   CompactionCheckpointResponse,
   HttpContext,
   StreamEvent,
-  type LLMRequest,
+  type TextRequest,
   Message,
   SystemPart,
-  type LanguageModel,
+  type Model as AIModel,
   ToolFailure,
   type UserMessage,
   TextPart,
 } from "@opencode/ai/effect"
 import { ChatCompletions, Messages } from "@opencode/ai/apis"
 import { openai } from "@opencode/ai/providers/openai"
-import { TestLLM, compileRequest } from "@opencode/ai/testing"
+import { anthropic } from "@opencode/ai/providers/anthropic"
+import { TestLLM, compileRequest } from "../../ai/test/lib/testing"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Database } from "@opencode/core/database/database"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -91,6 +92,7 @@ import {
   Exit,
   Fiber,
   Layer,
+  Option,
   Queue,
   Schema,
   Scope,
@@ -120,10 +122,10 @@ type ToolBarrier = {
   active: number
   maxActive: number
 }
-class LLMRequests extends Context.Service<LLMRequests, LLMRequest[]>()("test/LLMRequests") {}
+class LLMRequests extends Context.Service<LLMRequests, TextRequest[]>()("test/LLMRequests") {}
 const testLLM = Layer.unwrap(
   Effect.sync(() => {
-    const requests: LLMRequest[] = []
+    const requests: TextRequest[] = []
     return TestLLM.layer({
       fallback: [],
       transformRequest: (request) => {
@@ -144,7 +146,7 @@ const testLLM = Layer.unwrap(
 type ModelLimit = { readonly context: number; readonly input?: number; readonly output: number }
 const defaultModelLimit = { context: 200_000, output: 32_000 }
 const modelLimits = new Map<string, ModelLimit>()
-const testModel = (id: string, limit: ModelLimit = defaultModelLimit): LanguageModel => {
+const testModel = (id: string, limit: ModelLimit = defaultModelLimit): AIModel => {
   modelLimits.set(id, limit)
   return languageModel({
     id,
@@ -252,6 +254,7 @@ const makeRunnerState = (compaction?: SessionRunnerModel.Resolved["compaction"])
     compaction,
     experimental: undefined as ConfigExperimental.Info | undefined,
     modelResolveHook: resolvesModel,
+    resolvedKinds: [] as string[],
     systemBaseline: "Initial context",
     systemRemoved: false,
     systemUnavailable: false,
@@ -361,6 +364,18 @@ const layer = Layer.unwrap(
               output: Schema.Struct({}),
               execute: () => Effect.succeed({ output: {} }),
             },
+            // Stands in for the handoff tool, which only side threads see.
+            handoff: {
+              name: "handoff",
+              description: "Pass a message to the main agent",
+              input: Schema.Struct({ message: Schema.String }),
+              output: Schema.Struct({}),
+              execute: ({ message }) =>
+                Effect.sync(() => {
+                  state.executions.push(`handoff: ${message}`)
+                  return { output: {} }
+                }),
+            },
           },
           { codemode: false },
         ),
@@ -376,8 +391,9 @@ const layer = Layer.unwrap(
             variant: session.model?.variant,
           }
         }),
-      resolve: (session) =>
-        state.modelResolveHook.pipe(
+      resolve: (session, _available, request) =>
+        Effect.sync(() => state.resolvedKinds.push(request.kind)).pipe(
+          Effect.andThen(state.modelResolveHook),
           Effect.map(() => {
             const selected = session.model?.id === "replacement" ? replacementModel : state.currentModel
             return SessionRunnerModel.resolved(selected, {
@@ -523,6 +539,8 @@ const layer = Layer.unwrap(
           isActive: coordinator.isActive,
           resume: coordinator.run,
           wake: coordinator.wake,
+          // The in-memory doorbell never hears SQLite rings, so a poke rings it.
+          poke: (sessionID) => coordinator.wake(sessionID),
           interrupt: (sessionID) => coordinator.interrupt(sessionID),
           awaitIdle: coordinator.awaitIdle,
         })
@@ -781,13 +799,13 @@ const setupOverflowRecovery = Effect.fnUntraced(function* (s: Scenario) {
   s.requests.length = 0
 })
 
-const messageTexts = (request: LLMRequest, role: "user" | "system") =>
+const messageTexts = (request: TextRequest, role: "user" | "system") =>
   request.messages.flatMap((message) =>
     message.role === role ? message.content.flatMap((content) => (content.type === "text" ? [content.text] : [])) : [],
   )
-const userTexts = (request: LLMRequest) => messageTexts(request, "user")
-const systemTexts = (request: LLMRequest) => messageTexts(request, "system")
-const messageRoles = (request: LLMRequest | undefined) => request?.messages.map((message) => message.role)
+const userTexts = (request: TextRequest) => messageTexts(request, "user")
+const systemTexts = (request: TextRequest) => messageTexts(request, "system")
+const messageRoles = (request: TextRequest | undefined) => request?.messages.map((message) => message.role)
 
 const recordedEventTypes = (id: Session.ID) =>
   Effect.gen(function* () {
@@ -908,8 +926,19 @@ const fragmentFixture = (kind: FragmentKind, id: string, chunks: readonly string
       return {
         delta: SessionEvent.Reasoning.Delta,
         partialEvents,
-        completeEvents: [...partialEvents, StreamEvent.reasoningEnd({ id }), StreamEvent.finish({ reason: "stop" })],
-        expectedAssistant: { type: "assistant", finish: "stop", content: [expectedContent] },
+        completeEvents: [
+          ...partialEvents,
+          StreamEvent.reasoningEnd({ id }),
+          StreamEvent.textStart({ id: "done" }),
+          StreamEvent.textDelta({ id: "done", text: "Done" }),
+          StreamEvent.textEnd({ id: "done" }),
+          StreamEvent.finish({ reason: "stop" }),
+        ],
+        expectedAssistant: {
+          type: "assistant",
+          finish: "stop",
+          content: [expectedContent, { type: "text", text: "Done" }],
+        },
         expectedContent,
       }
     }
@@ -945,7 +974,7 @@ function* verifyEphemeralDeltas(s: Scenario, kind: FragmentKind) {
   const expectedContext = [{ type: "user", text: prompt }, fixture.expectedAssistant]
   yield* s.admit(prompt)
   const live = fixture.delta
-    ? yield* s.bus.subscribe(fixture.delta).pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped)
+    ? yield* s.bus.subscribe(fixture.delta).pipe(Stream.take(2), Stream.runCollect, Effect.forkScoped)
     : undefined
   yield* Effect.yieldNow
   yield* s.llm.push(fixture.completeEvents)
@@ -962,7 +991,8 @@ function* verifyEphemeralDeltas(s: Scenario, kind: FragmentKind) {
     : []
   if (live) {
     const streamed = Array.from(yield* Fiber.join(live))
-    expect(streamed).toHaveLength(1)
+    // The leading chunk publishes at once; the other 31 batch into the flush at block end.
+    expect(streamed).toHaveLength(2)
     expect(
       streamed
         .map((event) => {
@@ -1149,6 +1179,24 @@ describe("SessionRunnerLLM", () => {
     expect(JSON.stringify(s.requests[4]?.messages)).toContain("First prompt")
     expect(JSON.stringify(s.requests[4]?.messages)).not.toContain("Third prompt")
     expect((yield* s.session.get(sessionID)).title).toBe("Generated title")
+  })
+
+  scenario("does not generate a title when the session model is unavailable", function* (s) {
+    yield* prepareTitleGeneration
+    s.modelResolveHook = Effect.fail(
+      new SessionRunnerModel.ModelUnavailableError({
+        providerID: Provider.ID.make("test"),
+        modelID: Model.ID.make("missing"),
+      }),
+    )
+
+    yield* s.admit("First prompt")
+    expect((yield* s.resume.pipe(Effect.exit))._tag).toBe("Failure")
+    // Let a title fiber forked by the drain run before checking.
+    for (let i = 0; i < 20; i++) yield* Effect.yieldNow
+
+    expect(s.resolvedKinds).not.toContain("title")
+    expect(s.requests).toHaveLength(0)
   })
 
   scenario("advertises and executes a location registered tool", function* (s) {
@@ -1571,7 +1619,7 @@ describe("SessionRunnerLLM", () => {
       Stream.unwrap(
         Deferred.succeed(secondStarted, undefined).pipe(
           Effect.andThen(Deferred.await(releaseSecond)),
-          Effect.as(Stream.fromIterable(TestLLM.stop())),
+          Effect.as(Stream.fromIterable(TestLLM.text("Done", "done"))),
         ),
       ),
       Stream.fromIterable(TestLLM.text("Handled completion", "text-completion")),
@@ -1877,6 +1925,94 @@ describe("SessionRunnerLLM", () => {
   })
 
   scenario(
+    "a side thread repeats the main session's request and offers handoff after the copied history",
+    function* (s) {
+      // Anthropic takes a tool added partway through the conversation without changing the leading tool list.
+      s.experimental = new ConfigExperimental.Info({ tool_updates: true })
+      s.currentModel = anthropic({ apiKey: "test" }).model("claude-opus-5")
+      yield* s.llm.push(TestLLM.text("First answer", "text-first"))
+      yield* s.runPrompt("First question")
+      yield* s.llm.push(
+        TestLLM.toolCall("call-handoff", "handoff", { message: "Use the other approach" }),
+        TestLLM.text("Passed on", "text-passed"),
+      )
+      const before = s.requests.length
+      const thread = yield* s.session.createSide({ sessionID, question: "Why that approach?" })
+      yield* s.session.wait(thread.id)
+      const side = s.requests[before]
+      // The added tool runs, though the leading tool list leaves it out.
+      expect(s.executions).toEqual(["handoff: Use the other approach"])
+      yield* s.runPrompt("Main follow-up")
+      const main = s.requests.at(-1)
+      if (!side || !main) throw new Error("Expected both requests")
+
+      expect(thread).toMatchObject({ title: "Why that approach?", fork: { sessionID } })
+      expect(thread.fork).not.toHaveProperty("side")
+      expect(thread.metadata).toBeUndefined()
+      yield* s.session.setMetadata({
+        sessionID: thread.id,
+        metadata: { note: "keep", $opencode_experimental_side: false },
+      })
+      expect((yield* s.session.get(thread.id)).metadata).toEqual({ note: "keep" })
+      expect(yield* s.session.sideParent(thread.id)).toBe(sessionID)
+      const promoted = yield* s.session.fork({ sessionID: thread.id })
+      expect(yield* s.session.sideParent(promoted.id)).toBeUndefined()
+      expect(promoted.metadata).toEqual({ note: "keep" })
+      yield* s.session.setMetadata({
+        sessionID: promoted.id,
+        metadata: { note: "keep", $opencode_experimental_side: true },
+      })
+      expect(yield* s.session.sideParent(promoted.id)).toBeUndefined()
+      expect((yield* s.session.get(promoted.id)).metadata).toEqual({ note: "keep" })
+      expect(yield* s.session.sideParent(sessionID)).toBeUndefined()
+      expect(side.tools.map((tool) => tool.name)).not.toContain("handoff")
+      expect(side.messages.find((message) => message.role === "system" && message.tools)).toMatchObject({
+        tools: { add: [{ name: "handoff" }] },
+      })
+      expect(userTexts(side).at(-1)).toBe("Why that approach?")
+      // On the wire, the tools, system prompt and copied history match, so the main session's cached prefix holds.
+      const sent = (yield* compileRequest({ ...side, cache: "none" })).body
+      const expected = (yield* compileRequest({ ...main, cache: "none" })).body
+      const messages = Schema.decodeUnknownSync(Schema.Array(Schema.Unknown))
+      const copied = messages(expected.messages).slice(0, -1)
+      expect(sent.tools).toEqual(expected.tools)
+      expect(sent.system).toEqual(expected.system)
+      expect(messages(sent.messages).slice(0, copied.length)).toEqual(copied)
+      expect(JSON.stringify(sent.messages)).toContain("tool_addition")
+      expect(JSON.stringify(sent.messages)).toContain("<side-thread>")
+    },
+  )
+
+  scenario(
+    "a side thread copies the history from the latest summary on and is listed only with its session",
+    function* (s) {
+      yield* s.runPrompt("Before summary")
+      yield* s.bus.publish(SessionEvent.Compaction.Ended, {
+        sessionID,
+        reason: "manual",
+        model: Model.Ref.make({
+          id: Model.ID.make(s.currentModel.id),
+          providerID: Provider.ID.make(s.currentModel.provider),
+        }),
+        text: "## Objective\n- Side summary",
+      })
+      yield* s.runPrompt("After summary")
+      const thread = yield* s.session.createSide({ sessionID, question: "What next?" })
+      yield* s.session.wait(thread.id)
+
+      const copied = yield* s.session.messages({ sessionID: thread.id, order: "asc" })
+      expect(copied[0]?.type).toBe("compaction")
+      expect(copied.some((message) => message.type === "user" && message.text === "Before summary")).toBe(false)
+      expect(copied.some((message) => message.type === "user" && message.text === "After summary")).toBe(true)
+      expect((yield* s.session.listSides(sessionID)).map((item) => item.id)).toEqual([thread.id])
+      expect((yield* s.session.list({})).data.map((item) => item.id)).not.toContain(thread.id)
+
+      yield* s.session.remove(sessionID)
+      expect(yield* s.session.get(thread.id).pipe(Effect.option)).toEqual(Option.none())
+    },
+  )
+
+  scenario(
     "restores installed native context with auto disabled and preserves it across fork and revert",
     function* (s) {
       const compaction = yield* SessionCompaction.Service
@@ -1905,17 +2041,20 @@ describe("SessionRunnerLLM", () => {
       const after = yield* s.runPrompt("After checkpoint")
       const continued = s.requests.at(-1)
       if (!continued) throw new Error("Expected continuation request")
-      expect(continued.messages[0]).toEqual(replacement[0])
+      expect(continued.messages[0]).toEqual(Message.make({ ...replacement[0]!, id: checkpoint.id }))
       expect(continued.system.map((part) => part.text)).toContain("Checkpoint instructions")
       expect(systemTexts(continued)).toEqual(["Newest instructions"])
 
       const forked = yield* s.session.fork({ sessionID, before: after.id })
       yield* s.session.prompt({ sessionID: forked.id, text: "Fork prompt", resume: false })
       yield* s.session.resume(forked.id)
-      expect(s.requests.at(-1)?.messages[0]).toEqual(replacement[0])
+      const forkedFirst = s.requests.at(-1)?.messages[0]
+      expect(forkedFirst?.id).toBeString()
+      expect(forkedFirst).toEqual(Message.make({ ...replacement[0]!, id: forkedFirst?.id }))
       // The fork keeps the parent's baseline and the copied update, as the parent's request had them.
       expect(s.requests.at(-1)?.system.map((part) => part.text)).toContain("Checkpoint instructions")
-      expect(s.requests.at(-1)?.messages.filter((message) => message.role === "system")).toEqual([
+      const forkedSystem = s.requests.at(-1)?.messages.filter((message) => message.role === "system")
+      expect(forkedSystem?.map(({ id: _, ...rest }) => Message.make(rest))).toEqual([
         Message.system("Newest instructions"),
       ])
       expect(
@@ -1927,9 +2066,12 @@ describe("SessionRunnerLLM", () => {
       yield* s.session.prompt({ sessionID: forked.id, text: "Switched fork", resume: false })
       yield* s.session.resume(forked.id)
       expect(s.requests.at(-1)?.messages[0]?.content).toEqual([TextPart.make("Original request")])
-      expect(s.requests.at(-1)?.messages.filter((message) => message.role === "system")).toEqual([
-        Message.system("Newest instructions"),
-      ])
+      expect(
+        s.requests
+          .at(-1)
+          ?.messages.filter((message) => message.role === "system")
+          .map(({ id: _, ...rest }) => Message.make(rest)),
+      ).toEqual([Message.system("Newest instructions")])
       s.currentModel = original
 
       yield* s.bus.publish(SessionEvent.RevertEvent.Committed, { sessionID, to: checkpoint.id })
@@ -2002,6 +2144,17 @@ describe("SessionRunnerLLM", () => {
       ).toMatchObject({ current_values: { "test/context": Instructions.hash("Latest context") } })
     },
   )
+
+  scenario("forks a full session without the messages its staged revert hides", function* (s) {
+    yield* s.runPrompt("First")
+    const second = yield* s.runPrompt("Second")
+    yield* s.session.revert.stage({ sessionID, messageID: second.id, files: false })
+
+    const forked = yield* s.session.fork({ sessionID })
+    const messages = yield* s.session.messages({ sessionID: forked.id })
+    const users = messages.filter((message) => message.type === "user")
+    expect(users.map((message) => message.text)).toEqual(["First"])
+  })
 
   scenario("rebuilds the same fork instructions when its fork event is projected again", function* (s) {
     yield* s.runPrompt("First")
@@ -2258,11 +2411,11 @@ describe("SessionRunnerLLM", () => {
       })
     })
     const select = (s: Scenario, agent: Agent.ID) => s.session.switchAgent({ sessionID, agent })
-    const texts = (request: LLMRequest) =>
+    const texts = (request: TextRequest) =>
       request.messages.flatMap((message) =>
         message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])),
       )
-    const prompt = (request: LLMRequest | undefined) => request?.system.map((part) => part.text).join("\n") ?? ""
+    const prompt = (request: TextRequest | undefined) => request?.system.map((part) => part.text).join("\n") ?? ""
 
     scenario("puts a starting agent's instructions in the system prompt", function* (s) {
       yield* defineAgents()
@@ -2818,7 +2971,11 @@ describe("SessionRunnerLLM", () => {
     yield* s.runPrompt("Second")
 
     expect(messageRoles(s.requests[1])).toEqual(["user", "assistant", "system", "user"])
-    expect(s.requests[1]?.messages[2]).toEqual(Message.effort({ effort: "low", previous: "high" }))
+    const effortMessage = s.requests[1]?.messages[2]
+    expect(effortMessage?.id).toBeString()
+    expect(effortMessage).toEqual(
+      Message.make({ ...Message.effort({ effort: "low", previous: "high" }), id: effortMessage?.id }),
+    )
 
     const compiled = yield* compileRequest(s.requests[1]!)
     expect(compiled.body).toMatchObject({
@@ -2871,9 +3028,9 @@ describe("SessionRunnerLLM", () => {
         yield* transformTools(registry, tools, { namespace: name }).pipe(Scope.provide(scope))
         return scope
       })
-    const catalogOf = (request: LLMRequest | undefined) =>
+    const catalogOf = (request: TextRequest | undefined) =>
       request?.system.map((part) => part.text).find((text) => text.includes("# Code Mode")) ?? ""
-    const updates = (request: LLMRequest | undefined) =>
+    const updates = (request: TextRequest | undefined) =>
       request ? systemTexts(request).filter((text) => text.startsWith("Code Mode catalog updated")) : []
     yield* register("alpha", 12)
     yield* s.runPrompt("First")
@@ -4332,7 +4489,7 @@ describe("SessionRunnerLLM", () => {
 
   scenario("learns a per-route image cap and retries after media-limit without mutating history", function* (s) {
     const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-    const countImages = (request: LLMRequest) =>
+    const countImages = (request: TextRequest) =>
       request.messages.reduce((sum, message) => sum + message.content.filter((part) => part.type === "media").length, 0)
     s.currentModel = testModel("cf-capped-images", { context: 200_000, output: 8_000 })
     yield* s.llm.push(
@@ -4397,7 +4554,7 @@ describe("SessionRunnerLLM", () => {
 
   scenario("trims older media on payload-too-large and falls back to compaction when no media remains", function* (s) {
     const img = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-    const countImages = (request: LLMRequest) =>
+    const countImages = (request: TextRequest) =>
       request.messages.reduce((sum, message) => sum + message.content.filter((part) => part.type === "media").length, 0)
     s.currentModel = testModel("byte-capped", { context: 200_000, output: 8_000 })
     yield* s.llm.push(
@@ -4478,8 +4635,8 @@ describe("SessionRunnerLLM", () => {
       TestLLM.failAfter(contextOverflow("prompt too long")),
       TestLLM.text("## Objective\n- Overflow summary", "overflow-summary"),
       TestLLM.text("Recovered", "overflow-recovered"),
-      TestLLM.stop(),
-      TestLLM.stop(),
+      TestLLM.text("Done", "done"),
+      TestLLM.text("Done", "done"),
     )
     const first = yield* s.llm.gate()
     const run = yield* s.resume.pipe(Effect.forkChild)
@@ -4879,7 +5036,7 @@ describe("SessionRunnerLLM", () => {
   scenario("reloads a model switch before a tool-driven continuation step", function* (s) {
     yield* s.admit("Echo this")
 
-    yield* s.llm.push(TestLLM.toolCall("call-echo", "echo", { text: "hello" }), TestLLM.stop())
+    yield* s.llm.push(TestLLM.toolCall("call-echo", "echo", { text: "hello" }), TestLLM.text("Done", "done"))
     const tools = yield* s.blockTools()
     const run = yield* Effect.forkChild(s.resume)
     yield* tools.started
@@ -4919,7 +5076,7 @@ describe("SessionRunnerLLM", () => {
         ),
         Stream.onEnd(Deferred.succeed(finished, undefined)),
       ),
-      TestLLM.stop(),
+      TestLLM.text("Done", "done"),
     )
     const tools = yield* s.blockTools()
     const streamed = yield* s.bus.subscribe(SessionEvent.Step.Streamed).pipe(
@@ -4994,6 +5151,9 @@ describe("SessionRunnerLLM", () => {
             anthropic: { ignored: true },
           },
         }),
+        StreamEvent.textStart({ id: "answer" }),
+        StreamEvent.textDelta({ id: "answer", text: "Done" }),
+        StreamEvent.textEnd({ id: "answer" }),
       ),
     )
     yield* s.resume
@@ -5012,6 +5172,7 @@ describe("SessionRunnerLLM", () => {
           text: "Encrypted thought",
           native: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" },
         },
+        Expected.text("Done"),
       ]),
     ])
 
@@ -5030,6 +5191,10 @@ describe("SessionRunnerLLM", () => {
         text: "Encrypted thought",
         native: { openai: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
       },
+      {
+        type: "text",
+        text: "Done",
+      },
     ])
   })
 
@@ -5045,19 +5210,25 @@ describe("SessionRunnerLLM", () => {
           id: "reasoning",
           native: { openai: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
         }),
+        StreamEvent.textStart({ id: "answer" }),
+        StreamEvent.textDelta({ id: "answer", text: "Done" }),
+        StreamEvent.textEnd({ id: "answer" }),
       ),
     )
     yield* s.resume
     expect(yield* s.context).toMatchObject([
       Expected.user("Think first"),
-      Expected.assistant({ credentialID: first }, [Expected.reasoning("Encrypted thought")]),
+      Expected.assistant({ credentialID: first }, [Expected.reasoning("Encrypted thought"), Expected.text("Done")]),
     ])
 
     s.credentialID = Credential.ID.make("cred_second")
     yield* s.admit("Other account")
     yield* s.llm.push([])
     yield* s.resume
-    expect(s.requests[1]?.messages[1]?.content).toEqual([{ type: "reasoning", text: "Encrypted thought" }])
+    expect(s.requests[1]?.messages[1]?.content).toEqual([
+      { type: "reasoning", text: "Encrypted thought" },
+      { type: "text", text: "Done" },
+    ])
   })
 
   scenario("keeps one durable reasoning part when reasoning closes after text", function* (s) {
@@ -5295,7 +5466,7 @@ describe("SessionRunnerLLM", () => {
   scenario("promotes queued input after continuation ends", function* (s) {
     yield* s.admit("Start working")
 
-    yield* s.llm.push(TestLLM.toolCall("call-echo", "echo", { text: "hello" }), TestLLM.stop(), TestLLM.stop())
+    yield* s.llm.push(TestLLM.toolCall("call-echo", "echo", { text: "hello" }), TestLLM.text("Done", "done"), TestLLM.text("Done", "done"))
 
     const first = yield* s.resumePaused
     yield* s.session.prompt({
@@ -5314,7 +5485,7 @@ describe("SessionRunnerLLM", () => {
   scenario("keeps queued input parked when a steer is cancelled during preparation", function* (s) {
     const runner = yield* SessionRunner.Service
     yield* s.admit("A")
-    yield* s.llm.push(TestLLM.stop(), TestLLM.stop(), TestLLM.stop())
+    yield* s.llm.push(TestLLM.text("Done", "done"), TestLLM.text("Done", "done"), TestLLM.text("Done", "done"))
     const stream = yield* s.llm.gate()
     const run = yield* runner.drain({ sessionID }).pipe(Effect.forkChild)
     yield* stream.started
@@ -5338,7 +5509,7 @@ describe("SessionRunnerLLM", () => {
 
     const location = Location.Ref.make({ directory: AbsolutePath.make("/moved") })
     yield* s.admit("A")
-    yield* s.llm.push(TestLLM.stop(), TestLLM.stop())
+    yield* s.llm.push(TestLLM.text("Done", "done"), TestLLM.text("Done", "done"))
     const stream = yield* s.llm.gate()
     const run = yield* runner.drain({ sessionID }).pipe(Effect.forkChild)
     yield* stream.started
@@ -5372,7 +5543,7 @@ describe("SessionRunnerLLM", () => {
   scenario("preserves durable queued input for a later wake after interruption", function* (s) {
     yield* s.admit("Interrupt current work")
 
-    yield* s.llm.push([], TestLLM.stop())
+    yield* s.llm.push([], TestLLM.text("Done", "done"))
     const stream = yield* s.llm.gate()
 
     const run = yield* s.resume.pipe(Effect.forkChild)
@@ -5399,7 +5570,7 @@ describe("SessionRunnerLLM", () => {
   scenario("preserves durable steering input for a later resume after interruption", function* (s) {
     yield* s.admit("Interrupt current work")
 
-    yield* s.llm.push([], TestLLM.stop())
+    yield* s.llm.push([], TestLLM.text("Done", "done"))
     const stream = yield* s.llm.gate()
 
     const run = yield* s.resume.pipe(Effect.forkChild)
@@ -5426,7 +5597,7 @@ describe("SessionRunnerLLM", () => {
   scenario("promotes queued inputs one at a time in FIFO order", function* (s) {
     yield* s.admit("Start working")
 
-    yield* s.llm.push(TestLLM.stop(), TestLLM.stop(), TestLLM.stop())
+    yield* s.llm.push(TestLLM.text("Done", "done"), TestLLM.text("Done", "done"), TestLLM.text("Done", "done"))
 
     const first = yield* s.resumePaused
     yield* s.session.prompt({ sessionID, text: "Queue first", delivery: "queue" })
@@ -5442,7 +5613,7 @@ describe("SessionRunnerLLM", () => {
   scenario("stops a steer-scoped drain before queued input", function* (s) {
     yield* s.session.prompt({ sessionID, text: "Queue for later", delivery: "queue", resume: false })
     yield* s.session.prompt({ sessionID, text: "Steer now", resume: false })
-    yield* s.llm.push(TestLLM.stop())
+    yield* s.llm.push(TestLLM.text("Done", "done"))
 
     const runner = yield* SessionRunner.Service
     yield* runner.drain({ sessionID, promotable: "steer" })
@@ -5500,7 +5671,7 @@ describe("SessionRunnerLLM", () => {
       resume: false,
     })
 
-    yield* s.llm.push(TestLLM.stop(), TestLLM.stop())
+    yield* s.llm.push(TestLLM.text("Done", "done"), TestLLM.text("Done", "done"))
 
     yield* s.resume
 
@@ -5512,7 +5683,7 @@ describe("SessionRunnerLLM", () => {
   scenario("promotes steers before the next queued input", function* (s) {
     yield* s.admit("Start working")
 
-    yield* s.llm.push(TestLLM.stop(), TestLLM.stop(), TestLLM.stop(), TestLLM.stop())
+    yield* s.llm.push(TestLLM.text("Done", "done"), TestLLM.text("Done", "done"), TestLLM.text("Done", "done"), TestLLM.text("Done", "done"))
     const firstStream = yield* s.llm.gate()
 
     const first = yield* s.resume.pipe(Effect.forkChild)
@@ -5555,7 +5726,7 @@ describe("SessionRunnerLLM", () => {
     const execution = yield* SessionExecution.Service
     yield* s.admit("Start working")
 
-    yield* s.llm.push(TestLLM.stop(), TestLLM.stop())
+    yield* s.llm.push(TestLLM.text("Done", "done"), TestLLM.text("Done", "done"))
 
     const first = yield* s.resumePaused
     yield* s.session.prompt({ sessionID, text: "First steer" })
@@ -5986,7 +6157,7 @@ describe("SessionRunnerLLM", () => {
     expect(yield* s.resume.pipe(Effect.catchDefect(Effect.succeed))).toBe(defect)
     fail = false
     s.requests.length = 0
-    yield* s.llm.push(TestLLM.stop())
+    yield* s.llm.push(TestLLM.text("Done", "done"))
 
     const stream = yield* s.llm.gate()
     yield* execution.wake(sessionID)
@@ -6127,7 +6298,7 @@ describe("SessionRunnerLLM", () => {
       { namespace: "acme" },
     )
     yield* s.admit("Call echo directly")
-    yield* s.llm.push(TestLLM.toolCall("call-echo", "acme.echo", { text: "hi" }), TestLLM.stop())
+    yield* s.llm.push(TestLLM.toolCall("call-echo", "acme.echo", { text: "hi" }), TestLLM.text("Done", "done"))
     yield* s.resume
 
     expect(yield* s.context).toMatchObject([
@@ -6213,7 +6384,7 @@ describe("SessionRunnerLLM", () => {
         StreamEvent.toolCall({ id: "call-beta", name: "echo", input: { text: "beta-block" } }),
         StreamEvent.toolCall({ id: "call-ok", name: "echo", input: { text: "ok" } }),
       ),
-      TestLLM.stop(),
+      TestLLM.text("Done", "done"),
     )
     yield* s.resume
     expect(calls).toEqual(["call-alpha", "call-beta", "call-ok"])
@@ -6250,7 +6421,7 @@ describe("SessionRunnerLLM", () => {
     )
     yield* s.admit("Call blocked")
 
-    yield* s.llm.push(TestLLM.toolCall("call-blocked", "blocked", {}), TestLLM.stop())
+    yield* s.llm.push(TestLLM.toolCall("call-blocked", "blocked", {}), TestLLM.text("Done", "done"))
 
     yield* s.resume
 
@@ -6387,7 +6558,7 @@ describe("SessionRunnerLLM", () => {
     )
     yield* s.admit("Call corrected")
 
-    yield* s.llm.push(TestLLM.toolCall("call-corrected", "corrected", {}), TestLLM.stop())
+    yield* s.llm.push(TestLLM.toolCall("call-corrected", "corrected", {}), TestLLM.text("Done", "done"))
 
     yield* s.resume
 
@@ -6405,9 +6576,10 @@ describe("SessionRunnerLLM", () => {
     const registry = yield* Tool.Service
     yield* transformTools(registry, { permissionfail: permissionFail }, { codemode: false })
     yield* s.admit("Reject permission")
-    yield* s.llm.push(TestLLM.toolCall("call-permission", "permissionfail", {}), [
-      StreamEvent.finish({ reason: "stop" }),
-    ])
+    yield* s.llm.push(
+      TestLLM.toolCall("call-permission", "permissionfail", {}),
+      TestLLM.text("Done", "done"),
+    )
 
     yield* s.resume
 
@@ -6795,7 +6967,7 @@ describe("SessionRunnerLLM", () => {
     yield* s.llm.push(
       TestLLM.toolCall("call-before-steer", "echo", { text: "before" }),
       TestLLM.toolCall("call-after-steer", "echo", { text: "after" }),
-      TestLLM.stop(),
+      TestLLM.text("Done", "done"),
     )
 
     const run = yield* s.resumePaused
@@ -7552,6 +7724,76 @@ describe("SessionRunnerLLM", () => {
     })
   }
 
+  for (const kind of ["reasoning", "empty", "whitespace"] as const) {
+    scenario(`continues after a stop response with no visible output (${kind})`, function* (s) {
+      const nudge = "Your previous response had no visible output. Continue and produce a visible response."
+      const empty =
+        kind === "reasoning"
+          ? TestLLM.stop(
+              StreamEvent.reasoningStart({ id: "thought" }),
+              StreamEvent.reasoningDelta({ id: "thought", text: "Thinking through the change" }),
+              StreamEvent.reasoningEnd({ id: "thought" }),
+            )
+          : kind === "whitespace"
+            ? TestLLM.stop(
+                StreamEvent.textStart({ id: "blank" }),
+                StreamEvent.textDelta({ id: "blank", text: "  \n\t " }),
+                StreamEvent.textEnd({ id: "blank" }),
+              )
+            : TestLLM.stop()
+      yield* s.llm.push(empty, TestLLM.text("Finished", "finished"))
+
+      yield* s.runPrompt("Do the work")
+
+      expect(s.requests).toHaveLength(2)
+      if (kind === "reasoning") {
+        expect(s.requests[1]?.messages.at(-2)).toMatchObject({
+          role: "assistant",
+          content: [expect.objectContaining({ type: "reasoning", text: "Thinking through the change" })],
+        })
+      }
+      expect(s.requests[1]?.messages.at(-1)).toMatchObject({
+        role: "user",
+        content: [{ type: "text", text: nudge }],
+      })
+      expect(yield* s.context).toMatchObject([
+        { type: "user" },
+        Expected.assistant({ finish: "stop" }, kind === "reasoning" ? [Expected.reasoning("Thinking through the change")] : kind === "whitespace" ? [Expected.text("  \n\t ")] : []),
+        { type: "synthetic", text: nudge },
+        Expected.assistant({ finish: "stop" }, [Expected.text("Finished")]),
+      ])
+      expect(yield* recordedEventTypes(sessionID)).not.toContain("session.retry.scheduled.1")
+    })
+  }
+
+  scenario("caps empty stop continuations and resets for new input", function* (s) {
+    const empty = () =>
+      TestLLM.stop(
+        StreamEvent.reasoningStart({ id: "thought" }),
+        StreamEvent.reasoningDelta({ id: "thought", text: "Still thinking" }),
+        StreamEvent.reasoningEnd({ id: "thought" }),
+      )
+    const syntheticCount = s.context.pipe(
+      Effect.map((messages) => messages.filter((message) => message.type === "synthetic").length),
+    )
+    yield* s.llm.push(...Array.from({ length: 3 }, empty))
+
+    expect(yield* s.runPrompt("Keep going").pipe(Effect.flip)).toMatchObject({ error: { type: "empty-response" } })
+    expect(s.requests).toHaveLength(3)
+    expect(yield* syntheticCount).toBe(2)
+
+    yield* replaySessionProjection(sessionID)
+    yield* s.llm.push(empty())
+    expect(yield* s.resume.pipe(Effect.flip)).toMatchObject({ error: { type: "empty-response" } })
+    expect(s.requests).toHaveLength(4)
+    expect(yield* syntheticCount).toBe(2)
+
+    yield* s.llm.push(empty(), TestLLM.text("Finished", "finished"))
+    yield* s.runPrompt("Try a new response")
+    expect(s.requests).toHaveLength(6)
+    expect(yield* syntheticCount).toBe(3)
+  })
+
   scenario("retries an incomplete stream cleanly from the prompt when no tool ran", function* (s) {
     const failure = incompleteStream()
     yield* s.admit("Continue partial output")
@@ -7919,7 +8161,7 @@ describe("SessionRunnerLLM", () => {
     yield* s.admit("Retry without consuming a step")
     const failure = providerUnavailable()
     yield* s.llm.push(Stream.fail(failure))
-    yield* s.llm.push(TestLLM.toolCall("call-after-retry", "echo", { text: "recovered" }), TestLLM.stop())
+    yield* s.llm.push(TestLLM.toolCall("call-after-retry", "echo", { text: "recovered" }), TestLLM.text("Done", "done"))
 
     const scheduled = yield* subscribeRetries(s)
     const run = yield* s.resume.pipe(Effect.forkChild)
@@ -8010,7 +8252,7 @@ describe("SessionRunnerLLM", () => {
     expect(yield* s.runPrompt("Call a malformed tool").pipe(Effect.flip)).toBe(failure)
     const assistant = requireAssistant(yield* s.context)
 
-    yield* s.llm.push(TestLLM.stop())
+    yield* s.llm.push(TestLLM.text("Done", "done"))
     yield* s.runPrompt("Continue")
 
     expect(yield* recordedStepSettlementEvents(sessionID, assistant.id)).toMatchObject([
@@ -8037,7 +8279,7 @@ describe("SessionRunnerLLM", () => {
         StreamEvent.toolInputStart({ id: "call-incomplete", name: "echo" }),
         StreamEvent.toolInputDelta({ id: "call-incomplete", name: "echo", text: '{"text":"partial' }),
       ),
-      TestLLM.stop(),
+      TestLLM.text("Done", "done"),
     )
 
     yield* s.runPrompt("Recover unfinished tool input")
@@ -8103,7 +8345,7 @@ describe("SessionRunnerLLM", () => {
             raw,
           }),
         ),
-        TestLLM.stop(),
+        TestLLM.text("Done", "done"),
       )
 
       yield* s.runPrompt("Recover malformed tool input")
@@ -8192,7 +8434,7 @@ describe("SessionRunnerLLM", () => {
           raw: '{"text":"partial',
         }),
       ),
-      TestLLM.stop(),
+      TestLLM.text("Done", "done"),
     )
 
     const run = yield* s.resume.pipe(Effect.forkChild)
@@ -8307,7 +8549,7 @@ describe("SessionRunnerLLM", () => {
       malformed("call-first"),
       TestLLM.toolCall("call-valid-between", "echo", { text: "valid" }),
       malformed("call-second"),
-      TestLLM.stop(),
+      TestLLM.text("Done", "done"),
     )
 
     yield* s.runPrompt("Keep producing malformed tools")
@@ -8615,6 +8857,7 @@ describe("SessionRunnerLLM", () => {
         Stream.fromIterable([
           StreamEvent.textStart({ id: "text" }),
           StreamEvent.textDelta({ id: "text", text: "Hel" }),
+          StreamEvent.textDelta({ id: "text", text: "lo" }),
         ]),
         Stream.fromEffect(Deferred.succeed(paused, undefined)).pipe(Stream.flatMap(() => Stream.never)),
       ),
@@ -8622,17 +8865,17 @@ describe("SessionRunnerLLM", () => {
     const running = yield* s.resume.pipe(Effect.forkScoped)
     yield* Deferred.await(paused)
 
-    // Deltas are broadcast in batches; before the batch, a read matches what clients received.
+    // The leading delta is broadcast at once and later ones in batches; a read matches what clients received.
     expect((yield* s.messages).findLast((message) => message.type === "assistant")).toMatchObject({
       type: "assistant",
-      content: [{ type: "text", text: "" }],
+      content: [{ type: "text", text: "Hel" }],
     })
     yield* TestClock.adjust("100 millis")
 
     // A client that opens the session now reads the text streamed so far before the part ends.
     expect((yield* s.messages).findLast((message) => message.type === "assistant")).toMatchObject({
       type: "assistant",
-      content: [{ type: "text", text: "Hel" }],
+      content: [{ type: "text", text: "Hello" }],
     })
     yield* Fiber.interrupt(running)
   })
@@ -8735,5 +8978,30 @@ describe("SessionRunnerLLM", () => {
           JSON.stringify(item.content).includes("web_search_call"),
       ),
     ).toBe(false)
+  })
+
+  scenario("evicts cached session history when a drain finishes or is interrupted", function* (s) {
+    const watched = () =>
+      s.db
+        .all<{ session_id: string }>(sql`SELECT session_id FROM session_history_watch WHERE session_id = ${sessionID}`)
+        .pipe(Effect.map((rows) => rows.map((row) => row.session_id)))
+
+    // Active mid-drain, evicted on interrupt.
+    yield* s.admit("Hold open")
+    const tools = yield* s.blockTools()
+    yield* s.llm.push(
+      TestLLM.hangAfter(StreamEvent.toolCall({ id: "call-evict", name: "echo", input: { text: "wait" } })),
+    )
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* tools.started
+    expect(yield* watched()).toEqual([sessionID])
+    yield* s.session.interrupt(sessionID)
+    yield* Fiber.await(run)
+    expect(yield* watched()).toEqual([])
+
+    // Evicted on normal completion too.
+    yield* s.llm.push(TestLLM.text("Done.", "msg_done"))
+    yield* s.runPrompt("Finish")
+    expect(yield* watched()).toEqual([])
   })
 })

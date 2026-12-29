@@ -43,7 +43,7 @@ pub(crate) fn install(
         return Ok(existing);
     }
 
-    let hash_prefix = &release.sha256[..16.min(release.sha256.len())];
+    let hash_prefix = &release.sha256[..release.sha256.floor_char_boundary(16.min(release.sha256.len()))];
     let partial = root.join(format!(".{}-{hash_prefix}.part", release.version));
     let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
     let staging = root.join(format!(".{}.staging-{}-{seq}", release.version, std::process::id()));

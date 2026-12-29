@@ -1,4 +1,4 @@
-# OpenCode plugin API reference (contract 1.21)
+# OpenCode plugin API reference (contract 1.23)
 
 > Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit. For a walkthrough, read [Writing a plugin](writing-a-plugin.md).
 
@@ -6,7 +6,7 @@ Contents: [Versioning](#versioning) · [Modules and globals](#modules-and-global
 
 ## Versioning
 
-Contract versions are `MAJOR.MINOR`. This is contract `1.21`.
+Contract versions are `MAJOR.MINOR`. This is contract `1.23`.
 
 - A plugin names the contract it targets in plugin.toml: `contract = "1.0"`.
 - Minor versions (1.1, 1.2, …) only add: new optional properties on `ui.*` nodes and specs, new semantic tokens (each with a 1.0 fallback token), new services, methods, signals, contribution kinds and enum values. A plugin that targets 1.0 runs unchanged on every 1.x host.
@@ -70,7 +70,7 @@ What a plugin half's setup function receives.
 | `CreateEditor` | `(initial?: string) => Editor` | A host-owned text field's content. The n-th editor a setup creates is the same field after a hot reload. |
 | `BindHotState` | `(save: () => any, load: (state: any) => void) => void` | Carries plain data across a hot reload: the host calls `save` on the old code and `load` on the new. |
 | `services` | `WindowServices` | Lazy host services map for destructuring (`const { Server, I18n } = ctx.services`). |
-| `GetService` | `(name) => <Name>Service` | One of: [`Sessions`](#sessions), [`Models`](#models), [`Server`](#server), [`Servers`](#servers), [`Http`](#http), [`Process`](#process), [`Store`](#store), [`Contracts`](#contracts), [`Console`](#console), [`Toast`](#toast), [`Popover`](#popover), [`Dialog`](#dialog), [`Tabs`](#tabs), [`Menu`](#menu), [`Layout`](#layout), [`Links`](#links), [`Commands`](#commands), [`Theme`](#theme), [`App`](#app), [`System`](#system), [`Notifications`](#notifications), [`Workspace`](#workspace), [`Diff`](#diff), [`Terminal`](#terminal), [`Browser`](#browser), [`Composer`](#composer), [`Office`](#office), [`Updater`](#updater), [`Diagnostics`](#diagnostics), [`Power`](#power), [`Qr`](#qr), [`Images`](#images), [`Video`](#video), [`Audio`](#audio), [`I18n`](#i18n), [`WebSocket`](#websocket), [`Plugins`](#plugins), [`Embeds`](#embeds), [`Windows`](#windows), [`Timeline`](#timeline), [`Comments`](#comments), [`Secrets`](#secrets). |
+| `GetService` | `(name) => <Name>Service` | One of: [`Sessions`](#sessions), [`Models`](#models), [`Server`](#server), [`Servers`](#servers), [`Http`](#http), [`Process`](#process), [`Store`](#store), [`Contracts`](#contracts), [`Console`](#console), [`Toast`](#toast), [`Popover`](#popover), [`Dialog`](#dialog), [`Tabs`](#tabs), [`Menu`](#menu), [`Layout`](#layout), [`Links`](#links), [`Commands`](#commands), [`Theme`](#theme), [`App`](#app), [`System`](#system), [`Notifications`](#notifications), [`Workspace`](#workspace), [`Diff`](#diff), [`Terminal`](#terminal), [`Browser`](#browser), [`Composer`](#composer), [`Office`](#office), [`Updater`](#updater), [`Diagnostics`](#diagnostics), [`Power`](#power), [`Qr`](#qr), [`Images`](#images), [`Video`](#video), [`Audio`](#audio), [`I18n`](#i18n), [`WebSocket`](#websocket), [`Plugins`](#plugins), [`Embeds`](#embeds), [`Windows`](#windows), [`Timeline`](#timeline), [`Comments`](#comments), [`Shaders`](#shaders), [`Secrets`](#secrets). |
 | `AddCommand` | `(spec: CommandSpec) => Contribution` | Adds a command to the palette, its keybind and its slash command. |
 | `AddPanel` | `(spec: PanelSpec) => Contribution` | Adds a panel: tabs in the session's side region. |
 | `AddSetting` | `(spec: SettingSpec) => Contribution` | Adds a row to Settings › Plugins. |
@@ -84,11 +84,12 @@ What a plugin half's setup function receives.
 | `AddSlot` | `(spec: SlotSpec) => Contribution` | Fills one of the shell's slots. |
 | `AddTheme` | `(spec: ThemeSpec) => Contribution` | Adds a color theme. |
 | `AddFileViewer` | `(spec: FileViewerSpec) => Contribution` | Shows files with some extensions. |
-| `AddServerSource` | `(spec: ServerSourceSpec) => ServerSource` | Adds a source of servers. Add it in the app half so every window shares one list. |
+| `AddServerSource` | `(spec: ServerSourceSpec) => ServerSource` | Adds a source of servers. Add it in the app half so every window shares one list. Requires capability: `"servers"`. |
 | `AddDialog` | `(spec: DialogSpec) => Contribution` | Adds a modal dialog, opened with `Dialog.Open`. |
 | `AddPopover` | `(spec: PopoverSpec) => Contribution` | Adds popover content, opened with `Popover.Open` or `ui.flyoutRow`. |
 | `AddMcpTool` | `(spec: McpToolSpec) => Contribution` | Adds a tool to the app's client MCP server. |
-| `AddWindow` | `(spec: WindowSpec) => Contribution` | Adds a floating or auxiliary Rune window, opened and managed through the `Windows` service. |
+| `AddWindow` | `(spec: WindowSpec) => Contribution` | Adds a floating or auxiliary Rune window, opened and managed through the `Windows` service. Requires capability: `"windows"`. |
+| `AddMentionProvider` | `(spec: MentionProviderSpec) => Contribution` | Adds a custom `@` mention provider to the composer. |
 | `Disposing` | `Signal<[DisposeReason]>` | Fires as the half goes away with the reason (`"quit"`, `"reload"`, `"disable"`, or `"window-close"`). Existing 0-argument listeners ignore the argument. The host disconnects every connection afterwards. |
 | `FocusChanged` | `Signal<[boolean]>` | Fires as the window gains or loses focus. |
 
@@ -105,7 +106,7 @@ What a plugin half's setup function receives.
 | `services` | `AppServices` | Lazy host services map for destructuring (`const { Server, I18n } = ctx.services`). |
 | `GetService` | `(name) => <Name>Service` | One of: [`Sessions`](#sessions), [`Models`](#models), [`Server`](#server), [`Servers`](#servers), [`Http`](#http), [`Process`](#process), [`Store`](#store), [`Contracts`](#contracts), [`Console`](#console), [`Toast`](#toast), [`Theme`](#theme), [`App`](#app), [`System`](#system), [`Notifications`](#notifications), [`Workspace`](#workspace), [`Terminal`](#terminal), [`Updater`](#updater), [`Diagnostics`](#diagnostics), [`Power`](#power), [`Qr`](#qr), [`Askpass`](#askpass), [`I18n`](#i18n), [`WebSocket`](#websocket), [`Plugins`](#plugins), [`Secrets`](#secrets). |
 | `AddMenubarItem` | `(spec: MenubarItemSpec) => Contribution` | Adds an item to the app menu bar. |
-| `AddServerSource` | `(spec: ServerSourceSpec) => ServerSource` | Adds a source of servers. Add it in the app half so every window shares one list. |
+| `AddServerSource` | `(spec: ServerSourceSpec) => ServerSource` | Adds a source of servers. Add it in the app half so every window shares one list. Requires capability: `"servers"`. |
 | `AddMcpTool` | `(spec: McpToolSpec) => Contribution` | Adds a tool to the app's client MCP server. |
 | `Disposing` | `Signal<[DisposeReason]>` | Fires as the half goes away with the reason (`"quit"`, `"reload"`, `"disable"`, or `"window-close"`). Existing 0-argument listeners ignore the argument. The host disconnects every connection afterwards. |
 
@@ -129,11 +130,12 @@ Every `Add*` method returns a handle the host withdraws with the plugin half. Ca
 | `slot` | `AddSlot` | window | [`SlotSpec`](#slotspec) | Slot |
 | `theme` | `AddTheme` | window | [`ThemeSpec`](#themespec) | Theme |
 | `fileViewer` | `AddFileViewer` | window | [`FileViewerSpec`](#fileviewerspec) | FileViewer |
-| `serverSource` | `AddServerSource` | window, app | [`ServerSourceSpec`](#serversourcespec) | Server |
+| `serverSource` | `AddServerSource` | window, app | [`ServerSourceSpec`](#serversourcespec) | Server Requires capability: `"servers"`. |
 | `dialog` | `AddDialog` | window | [`DialogSpec`](#dialogspec) | — |
 | `popover` | `AddPopover` | window | [`PopoverSpec`](#popoverspec) | — |
 | `mcpTool` | `AddMcpTool` | window, app | [`McpToolSpec`](#mcptoolspec) | McpTool |
-| `window` | `AddWindow` | window | [`WindowSpec`](#windowspec) | — Since 1.14. |
+| `window` | `AddWindow` | window | [`WindowSpec`](#windowspec) | — Since 1.14. Requires capability: `"windows"`. |
+| `mentionProvider` | `AddMentionProvider` | window | [`MentionProviderSpec`](#mentionproviderspec) | — Since 1.22. |
 
 ## Services
 
@@ -149,6 +151,7 @@ The sessions the app holds. Halves: window, app.
 | `.List` | `(options?: SessionListOptions) => Session[]` | Known sessions, optionally filtered by server (`*` for all connected servers) and directory. Since 1.14. |
 | `.Routed` | `() => Session \| null` | The session this window shows. Always `null \| undefined` in the app half. |
 | `.Open` | `() => Session[]` | The sessions of open tabs. |
+| `.SetOwner` | `(sessionId: string, spec?: SessionOwnerSpec) => void` | Marks a session as owned by this plugin. `hideFromList` hides the row from sidebar and tab lists, `badge` appends a label to the row title, and `icon` is stored for future sidebar icon support. Pass `null` to clear. Since 1.22. |
 | `.Changed` | `Signal<[Session]>` | Fires with a session after it changes. |
 | `.RoutedChanged` | `Signal<[Session \| undefined]>` | Fires as this window routes another session, or none. |
 
@@ -179,8 +182,8 @@ The OpenCode server this window works with: the server of the session or draft i
 | `.IsLocal` | `() => boolean` | It runs on this machine. |
 | `.IsLive` | `() => boolean` | The window works with a live server rather than an offline fixture. Since 1.5. |
 | `.CanWrite` | `() => boolean` | The app may change things on it. |
-| `.PairAsync` | `(options?: ServerRequestOptions) => Promise<PairingCode \| null>` | Requests a short-lived device pairing code from the server (`POST /api/pair`). Returns `null \| undefined` on failure. Async (`Promise`). Since 1.15. |
-| `.RpcAsync` | `(rpcId: string, method: string, input?: any, options?: ServerRequestOptions) => Promise<ServerResponse>` | Calls a server plugin RPC method (`POST /api/rpc/<rpcId>/<method>`). Async (`Promise`). Since 1.15. |
+| `.PairAsync` | `(options?: ServerRequestOptions) => Promise<PairingCode \| null>` | Requests a short-lived device pairing code from the server (`POST /api/pair`). Returns `null \| undefined` on failure. Async (`Promise`). Since 1.15. Requires capability: `"server-write"`. |
+| `.RpcAsync` | `(rpcId: string, method: string, input?: any, options?: ServerRequestOptions) => Promise<ServerResponse>` | Calls a server plugin RPC method (`POST /api/rpc/<rpcId>/<method>`). Also satisfied by `server-write`. Async (`Promise`). Since 1.15. Requires capability: `"server-rpc"`. |
 | `.Connected` | `Signal<[boolean]>` | Fires as its event connection goes up or down. |
 
 ### Servers
@@ -192,13 +195,13 @@ The servers the app lists. Halves: window, app.
 | `.List` | `() => ServerInfo[]` | Every listed server. |
 | `.Current` | `() => string \| null` | The key of the server this window works with now. |
 | `.Health` | `(key: string) => ServerHealth \| null` | A server's latest health check. |
-| `.Connect` | `(key: string) => void` | Shows a listed server on Home. Every listed server stays connected, so nothing switches and no tab closes. |
+| `.Connect` | `(key: string) => void` | Shows a listed server on Home. Every listed server stays connected, so nothing switches and no tab closes. Requires capability: `"servers"`. |
 | `.Endpoint` | `(key?: string) => ServerEndpointInfo \| null` | Returns a server's base URL and `sameMachine` flag (defaults to the window's active server, or `local` in the app half). Never exposes credentials. Since 1.15. |
 | `.Changed` | `Signal<[]>` | Fires when the list or a server's state changes. |
 
 ### Http
 
-HTTP requests off the UI thread. Halves: window, app.
+HTTP requests off the UI thread. Halves: window, app. Requires capability: `"network"`.
 
 | Member | Type | Description |
 |---|---|---|
@@ -206,7 +209,7 @@ HTTP requests off the UI thread. Halves: window, app.
 
 ### Process
 
-Child processes the host supervises. Halves: window, app.
+Child processes the host supervises. Halves: window, app. Requires capability: `"process"`. Desktop only.
 
 | Member | Type | Description |
 |---|---|---|
@@ -232,6 +235,9 @@ Typed values plugins share. A plugin may provide only ids under its own id. Halv
 | `.Provide` | `(id: string, value: any) => Contribution` | Provides `value` under `id` (`<plugin>` or `<plugin>.<name>`). From the app half, for the whole process; from a window half, for that window. |
 | `.Use` | `(id: string) => Live<any>` | Follows a contract another plugin provides. Keep working while it is not active. |
 | `.Summary` | `() => Record<string, LiveState>` | Every contract id this half sees, with its state. |
+| `.Register` | `(registryId: string, item: any) => Contribution` | Appends a copy-isolated data snapshot into open N-to-1 registry `registryId` (callers receive fresh clones, not JS-frozen objects). Window-half entries are scoped to the calling window; app-half entries are visible to all windows. Capped at 256 active registries, 1,024 total entries, and 128 entries per plugin. Automatically withdrawn on `Withdraw()`, hot-reload, or VM reap. Since 1.22. |
+| `.List` | `(registryId: string) => any[]` | Returns all active items in registry `registryId` in registration order, recording a reactive dependency during surface renders. Since 1.22. |
+| `.RegistryChanged` | `(registryId: string) => Signal<[string]>` | Signal fired with `registryId` whenever an entry is added to or withdrawn from that registry. Since 1.22. |
 
 ### Console
 
@@ -244,7 +250,7 @@ The plugin console. `console.log`, `console.info`, `console.debug`, `console.war
 | `.Error` | `(...args: any[]) => void` | Writes an error, without raising one. |
 | `.Lines` | `() => ConsoleLine[]` | Every plugin's lines, oldest first; a repeat of the last line counts up. Read in a render, it redraws as lines come. |
 | `.Clear` | `() => void` | Drops every line. |
-| `.Eval` | `(pluginId: string, source: string) => ConsoleEvalResult` | Runs JavaScript `source` in the window half of plugin `pluginId`, as the plugin console's command bar does: an expression's value, or a statement's completion value, as text. Local and beta builds only; elsewhere it fails. |
+| `.Eval` | `(pluginId: string, source: string) => ConsoleEvalResult` | Runs JavaScript `source` in the window half of plugin `pluginId`, as the plugin console's command bar does: an expression's value, or a statement's completion value, as text. Local and beta builds only; elsewhere it fails. Channels: `local`, `beta`. |
 
 ### Toast
 
@@ -349,7 +355,7 @@ Published commands, as the palette runs them. Halves: window.
 
 | Member | Type | Description |
 |---|---|---|
-| `.Run` | `(commandId: string, input?: string) => boolean` | Runs a command by id: `<plugin>.<id>` or one of the app's. False when it is unknown or disabled. |
+| `.Run` | `(commandId: string, input?: string) => boolean` | Runs a command by id: `<plugin>.<id>` or one of the app's. False when it is unknown or disabled. Unprivileged (`User`/`Package`) plugins may pass `input` only to their own commands; host calls disallow `input` and allow non-destructive UI/navigation commands without extra capabilities, while `session.undo`, `session.redo`, `session.compact`, and `prompt.stop` require `server-write`. |
 | `.Keybind` | `(commandId: string) => string \| null` | A command's effective keybind. |
 
 ### Theme
@@ -362,6 +368,8 @@ The theme and the user's appearance settings. Halves: window, app.
 | `.IsDark` | `() => boolean` | The dark scheme is in use. |
 | `.Resolve` | `(color: Color) => string` | A color as `#RRGGBBAA` for the current theme. |
 | `.Font` | `(family: FontFamily) => string` | The user's font family name. |
+| `.Scheme` | `() => ThemeScheme` | The configured color scheme preference (`"light"`, `"dark"`, or `"system"`). Since 1.22. |
+| `.SetScheme` | `(scheme: ThemeScheme) => void` | Updates and persists the app's color scheme preference across windows. Since 1.22. |
 | `.Changed` | `Signal<[ThemeInfo]>` | Fires when the theme or scheme changes. |
 
 ### App
@@ -388,9 +396,16 @@ The running app. Halves: window, app.
 | `.PluginOptions` | `() => Record<string, any>` | This plugin's user-configured options object from `opencode.json`, or an empty object when unset. Since 1.15. |
 | `.PluginDataDir` | `() => string` | Per-plugin persistent data directory (`<data>/plugin-data/<id>`), strictly scoped to this plugin. Since 1.15. |
 | `.TempDir` | `() => string` | Per-plugin scratch temporary directory, strictly scoped to this plugin and cleaned up on app exit. Since 1.15. |
+| `.ReadDataFileAsync` | `(relPath: string, options?: DataFileOptions) => Promise<string \| null>` | Reads a UTF-8 file confined strictly inside this plugin's `PluginDataDir` (or `TempDir` when `options.temp` is true). Async (`Promise`). Since 1.22. Desktop only. |
+| `.ReadDataBytesAsync` | `(relPath: string, options?: DataFileOptions) => Promise<Uint8Array \| null>` | Reads raw bytes confined strictly inside this plugin's `PluginDataDir` (or `TempDir` when `options.temp` is true). Async (`Promise`). Since 1.22. Desktop only. |
+| `.WriteDataFileAsync` | `(relPath: string, content: string \| Uint8Array, options?: DataFileOptions) => Promise<WriteFileResult>` | Atomically writes text or bytes inside this plugin's `PluginDataDir` (or `TempDir`), serialized per plugin under a combined 64 MiB quota across both persistent and temporary roots. Async (`Promise`). Since 1.22. Desktop only. |
+| `.ListDataDirAsync` | `(relPath?: string, options?: DataFileOptions) => Promise<DirEntry[] \| null>` | Lists entries confined inside this plugin's `PluginDataDir` (or `TempDir`). Async (`Promise`). Since 1.22. Desktop only. |
+| `.DeleteDataFileAsync` | `(relPath: string, options?: DataFileOptions) => Promise<boolean>` | Deletes a file or empty directory confined inside this plugin's `PluginDataDir` (or `TempDir`). Async (`Promise`). Since 1.22. Desktop only. |
 | `.SetBadge` | `(count?: number) => void` | Sets the app's dock/taskbar badge count, or clears this plugin's badge when `null \| undefined` or <= 0. Safe no-op on unsupported platforms. Since 1.15. |
 | `.BeforeQuit` | `Signal<[]>` | Fires in the app half during application shutdown before exit for synchronous cleanup and detached `Process.Spawn({ detached: true })` launches (long async work may not complete before exit). Since 1.15. |
 | `.HostWindowClosed` | `Signal<[number]>` | Fires with the remaining open host window count when a main host window closes. Since 1.15. |
+| `.Route` | `() => RouteInfo` | Returns the window's current route, recording a reactive dependency during renders. Since 1.22. |
+| `.RouteChanged` | `Signal<[RouteInfo]>` | Fires whenever the window navigates to a different route or settings page. Since 1.22. |
 | `.VisibilityChanged` | `Signal<[boolean]>` | Fires in the window half when the host window hides/minimizes (false) or becomes visible again (true). Since 1.15. |
 
 ### System
@@ -400,7 +415,8 @@ The clipboard, the system browser and file manager, and the clock. Halves: windo
 | Member | Type | Description |
 |---|---|---|
 | `.CopyText` | `(text: string) => void` | Puts text on the clipboard. |
-| `.ClipboardImageAsync` | `() => Promise<ClipboardImageResult \| null>` | Reads an image from the system clipboard into this plugin's `Images` store, returning its handle and pixel dimensions, or `null \| undefined` when the clipboard has no image. Window half only. Async (`Promise`). Since 1.14. |
+| `.ClipboardImageAsync` | `() => Promise<ClipboardImageResult \| null>` | Reads an image from the system clipboard into this plugin's `Images` store, returning its handle and pixel dimensions, or `null \| undefined` when the clipboard has no image. Window half only. Async (`Promise`). Since 1.14. Requires capability: `"clipboard-read"`. |
+| `.ClipboardTextAsync` | `() => Promise<string \| null>` | Reads plain text from the system clipboard (capped at 4 MiB), or `null \| undefined` when empty. Window half only. Async (`Promise`). Since 1.22. Requires capability: `"clipboard-read"`. |
 | `.OpenExternal` | `(url: string) => void` | Opens a URL in the system's browser. |
 | `.Reveal` | `(path: string) => void` | Shows a path in the system's file manager. |
 | `.Now` | `() => number` | The wall clock in milliseconds since the Unix epoch. |
@@ -424,25 +440,25 @@ Files in the workspace and the apps that open them. Halves: window, app.
 | Member | Type | Description |
 |---|---|---|
 | `.ReadFileAsync` | `(path: string) => Promise<ReadResult>` | Reads a UTF-8 text file strictly confined within the active local workspace (bounded to 32 MiB). Async (`Promise`). |
-| `.SaveDownloadAsync` | `(name: string, content: string) => Promise<SaveResult>` | Saves content as a file in the downloads folder. Async (`Promise`). |
+| `.SaveDownloadAsync` | `(name: string, content: string) => Promise<SaveResult>` | Saves content as a file in the downloads folder. Async (`Promise`). Requires capability: `"workspace-write"`. |
 | `.OpenDocument` | `(path: string) => CodeDocument` | Opens a file for `ui.codeView`. |
 | `.OpenTree` | `(directory: string) => FileTreeModel` | Opens a folder for `ui.fileTree`. |
 | `.OpenInApps` | `() => OpenInApp[]` | The installed apps that can open a path. |
-| `.OpenIn` | `(appId: string, path: string) => void` | Opens a path in one of those apps. |
+| `.OpenIn` | `(appId: string, path: string) => void` | Opens a path in one of those apps. Requires capability: `"workspace-write"`. |
 | `.Relative` | `(path: string, directory: string) => string \| null` | A path inside a workspace folder, relative to it with `/` between parts; `null \| undefined` for a path outside it. A relative path stays as it is. |
 | `.OpenFile` | `(sessionId: string, path: string, options?: OpenFileOptions) => void` | Opens workspace file `path` in a tab of the session's side region, leaving the keyboard where it was. |
-| `.WriteFileAsync` | `(path: string, content: string \| Uint8Array, opts?: WriteFileOptions) => Promise<WriteFileResult>` | Atomically writes text or binary content to a path confined within the active workspace. Async (`Promise`). Since 1.14. |
+| `.WriteFileAsync` | `(path: string, content: string \| Uint8Array, opts?: WriteFileOptions) => Promise<WriteFileResult>` | Atomically writes text or binary content to a path confined within the active workspace. Async (`Promise`). Since 1.14. Requires capability: `"workspace-write"`. |
 | `.ListDirAsync` | `(path?: string) => Promise<DirEntry[]>` | Lists entries in a directory confined within the active workspace (defaults to the workspace root). Async (`Promise`). Since 1.14. |
 | `.StatAsync` | `(path: string) => Promise<StatResult>` | Returns file metadata for a path confined within the active workspace. Async (`Promise`). Since 1.14. |
 | `.SearchFilesAsync` | `(query: string, opts?: SearchFilesOptions) => Promise<string[]>` | Searches files in the active workspace using the host file index. Async (`Promise`). Since 1.14. |
 | `.PickFileAsync` | `(opts?: PickFileOptions) => Promise<string[] \| null>` | Opens the native file picker and returns chosen path(s), or `null \| undefined` if cancelled. Async (`Promise`). Since 1.14. |
 | `.PickDirectoryAsync` | `(opts?: PickDirectoryOptions) => Promise<string \| null>` | Opens the native folder picker and returns the chosen directory path, or `null \| undefined` if cancelled. Async (`Promise`). Since 1.14. |
 | `.WatchPath` | `(path: string) => WatchHandle` | Watches a file or directory confined within the active workspace for on-disk changes. Since 1.14. |
-| `.CreateDirAsync` | `(path: string, opts?: CreateDirOptions) => Promise<WriteFileResult>` | Creates a directory strictly confined within the active local workspace. Async (`Promise`). Since 1.15. |
-| `.DeleteFileAsync` | `(path: string, opts?: DeleteFileOptions) => Promise<WriteFileResult>` | Deletes a file or directory strictly confined within the active local workspace (refuses deleting the workspace root). Async (`Promise`). Since 1.15. |
-| `.RenameFileAsync` | `(from: string, to: string, opts?: RenameFileOptions) => Promise<WriteFileResult>` | Renames or moves a file or directory with both paths strictly confined within the active local workspace. Async (`Promise`). Since 1.15. |
+| `.CreateDirAsync` | `(path: string, opts?: CreateDirOptions) => Promise<WriteFileResult>` | Creates a directory strictly confined within the active local workspace. Async (`Promise`). Since 1.15. Requires capability: `"workspace-write"`. |
+| `.DeleteFileAsync` | `(path: string, opts?: DeleteFileOptions) => Promise<WriteFileResult>` | Deletes a file or directory strictly confined within the active local workspace (refuses deleting the workspace root). Async (`Promise`). Since 1.15. Requires capability: `"workspace-write"`. |
+| `.RenameFileAsync` | `(from: string, to: string, opts?: RenameFileOptions) => Promise<WriteFileResult>` | Renames or moves a file or directory with both paths strictly confined within the active local workspace. Async (`Promise`). Since 1.15. Requires capability: `"workspace-write"`. |
 | `.ReadBytesAsync` | `(path: string) => Promise<Uint8Array \| null>` | Reads a binary file strictly confined within the active local workspace as a `Uint8Array` (bounded to 32 MiB). Async (`Promise`). Since 1.15. |
-| `.SaveFileAsAsync` | `(name: string, content: string \| Uint8Array) => Promise<boolean>` | Opens the native Save-As dialog to save text or binary content. Returns false if cancelled or failed. Window half only. Async (`Promise`). Since 1.15. |
+| `.SaveFileAsAsync` | `(name: string, content: string \| Uint8Array) => Promise<boolean>` | Opens the native Save-As dialog to save text or binary content. Returns false if cancelled or failed. Window half only. Async (`Promise`). Since 1.15. Requires capability: `"workspace-write"`. |
 | `.FileChanged` | `Signal<[string]>` | Fires with a workspace path after it changes on disk. |
 | `.Removed` | `Signal<[WorkspaceRemoved]>` | Fires when a workspace or project is removed from the sidebar or server. Since 1.15. |
 
@@ -463,7 +479,7 @@ Session changes for `ui.diffView` and read-only workspace change summaries. Halv
 
 ### Terminal
 
-Terminal sessions on the server, for `ui.terminalSurface`. Halves: window, app.
+Terminal sessions on the server, for `ui.terminalSurface`. Halves: window, app. Requires capability: `"terminal"`.
 
 | Member | Type | Description |
 |---|---|---|
@@ -478,7 +494,7 @@ Terminal sessions on the server, for `ui.terminalSurface`. Halves: window, app.
 
 ### Browser
 
-Pages in this window's embedded browser, each a tab of a session's side region. Halves: window.
+Pages in this window's embedded browser, each a tab of a session's side region. Halves: window. Requires capability: `"embeds"`. Desktop only.
 
 | Member | Type | Description |
 |---|---|---|
@@ -527,11 +543,18 @@ The active session's or draft's composer. Halves: window.
 | `.AttachNote` | `(spec: ComposerNoteAttachmentSpec) => string \| null` | Attaches a structured note card to the active composer, returning its attachment id or `null \| undefined`. Since 1.15. |
 | `.UpdateAttachment` | `(id: string, patch: ComposerAttachmentPatch) => boolean` | Updates an existing composer attachment's comment or preview by id. Since 1.15. |
 | `.DetachAttachment` | `(id: string) => boolean` | Removes a composer attachment by id. Since 1.15. |
-| `.SendAttachment` | `(id: string) => boolean` | Sends a single composer attachment immediately using the active delivery mode without clearing the draft. Since 1.15. |
+| `.SendAttachment` | `(id: string) => boolean` | Sends a single composer attachment immediately using the active delivery mode without clearing the draft. Since 1.15. Requires capability: `"server-write"`. |
+| `.IsEmpty` | `() => boolean` | True when the active draft has no text, files, quotes, or notes. Files still loading or uploading count as attachments. Since 1.22. |
+| `.Agent` | `() => string \| null` | The currently selected composer agent name, if any. Since 1.22. |
+| `.SetAgent` | `(agent: string) => boolean` | Selects a composer agent by name. Returns true when the agent exists in the catalog. Since 1.22. |
+| `.Selection` | `() => EditorSelection` | The composer's active selection range in 0-based UTF-16 code-unit offsets. Since 1.22. |
+| `.SetSelection` | `(anchor: number, focus: number) => boolean` | Sets the composer's selection range in 0-based UTF-16 code-unit offsets. Since 1.22. |
+| `.RevealCaret` | `() => void` | Scrolls the composer field so the caret is visible. Since 1.22. |
+| `.Submitted` | `Signal<[ComposerSubmittedEvent]>` | Fires non-blockingly when a prompt is submitted from the composer. Since 1.22. |
 
 ### Office
 
-Office documents laid out and drawn by the host, each on a thread of its own. Halves: window.
+Office documents laid out and drawn by the host, each on a thread of its own. Halves: window. Desktop only.
 
 | Member | Type | Description |
 |---|---|---|
@@ -543,7 +566,7 @@ Office documents laid out and drawn by the host, each on a thread of its own. Ha
 
 ### Updater
 
-The app's own updates (Desktop's `Updater` IPC). The host checks, downloads and verifies on its own schedule; a plugin draws where it stands and asks for a check or the install. Halves: window, app.
+The app's own updates (Desktop's `Updater` IPC). The host checks, downloads and verifies on its own schedule; a plugin draws where it stands and asks for a check or the install. Halves: window, app. Bundled plugins only. Desktop only.
 
 | Member | Type | Description |
 |---|---|---|
@@ -558,20 +581,20 @@ Process and developer diagnostics. Perf and PerfControl are available on every b
 
 | Member | Type | Description |
 |---|---|---|
-| `.Memory` | `() => Record<string, any> \| null` | The process's memory counters. |
-| `.Metrics` | `(pluginId?: string) => PluginMetrics \| null` | A plugin's live costs. Defaults to this plugin. |
+| `.Memory` | `() => Record<string, any> \| null` | The process's memory counters. Channels: `local`, `beta`. |
+| `.Metrics` | `(pluginId?: string) => PluginMetrics \| null` | A plugin's live costs. Defaults to this plugin. Channels: `local`, `beta`. |
 | `.Plugins` | `() => string[]` | The ids of the plugins running in this window, for a console's target. |
 | `.Get` | `(name: string) => any` | A developer setting: an experiment (`sources.enabled` `"on"` or `"off"`, `sources.icons` `"site"` or `"letters"`), the animation clock (`speed` a number, `slow` a boolean), the tuning panel (`knobs` a boolean), or memory diagnostics (`memoryLog` `"off"`, `"on"`, or `"env"` when the environment turned them on for this launch), and the layout tools: `direction` (`"ltr"` or `"rtl"`, the window's layout direction) and `forceFocus` (a boolean: every control draws its keyboard focus ring). Read in a render, it redraws as the setting changes. |
 | `.Set` | `(name: string, value: any) => void` | Changes a setting `Get` reads (`memoryLog` takes a boolean and keeps it across launches; `direction` overrides the language's direction for this launch, and setting the language's own direction drops the override), or opens a developer tool: `components` the components lab. |
 | `.HeapSnapshotAsync` | `() => Promise<SaveResult>` | Captures heap snapshots in a new folder in the downloads folder: the app's own server's snapshot, where the memory is per process (`memory.json`), and `manifest.json`, written last. `path` is the folder; `error` says why nothing was captured, or which snapshot failed. Every build offers it. Async (`Promise`). |
 | `.Perf` | `() => PerfSnapshot \| null` | Reads the current window's last published snapshot, with a separate process-memory view. Collection is gated by the host on whether the built-in performance monitor is currently displayed in a visible window's `window.bottom` or `window.right` slot across any route or popped-out Settings window; calling Perf() never starts collection or samples the OS on its own. An app half or missing window returns null. A valid window with no samples returns empty history, not null. Since 1.16. |
-| `.PerfControl` | `(action: PerfAction, arg?: PerfCapture) => PerfControlResult` | For this window only; restricted to built-in plugins (non-built-in plugins receive noWindow). capture requires live, armed or frozen; clear takes no argument and preserves capture mode; extra trailing arguments return invalidArgument. Returns queued for an accepted request (not a completed mutation); invalidAction, invalidArgument or noWindow enqueue nothing. Does not open a panel, start a hidden sampler, reset process history, or change another window. Since 1.16. |
+| `.PerfControl` | `(action: PerfAction, arg?: PerfCapture) => PerfControlResult` | For this window only; restricted to built-in plugins (non-built-in plugins receive noWindow). capture requires live, armed or frozen; clear takes no argument and preserves capture mode; extra trailing arguments return invalidArgument. Returns queued for an accepted request (not a completed mutation); invalidAction, invalidArgument or noWindow enqueue nothing. Does not open a panel, start a hidden sampler, reset process history, or change another window. Since 1.16. Privileged plugins only. |
 | `.PerfSummary` | `() => PerfSummary \| null` | Reads a compact scalar summary of the current window's last published performance snapshot, omitting `frames[]`, `recentBreaches[]`, per-stage `exclusiveMs` maps, and `process.samples[]`. Designed for 4 Hz rendering alongside native `ui.perfChart` GPU vector nodes. Shares the exact same gating as `Diagnostics.Perf()`. Since 1.19. |
-| `.PerfExportAsync` | `() => Promise<SaveResult>` | Exports this window's rolling performance capture (`rune.perf.v1` JSON) to the downloads folder (or triggers a browser download on web). Restricted to the bundled `perf` window half; rejects headless runs and concurrent exports in the same window. `path` is the saved filename; `error` explains why nothing was written. Async (`Promise`). Since 1.18. |
+| `.PerfExportAsync` | `() => Promise<SaveResult>` | Exports this window's rolling performance capture (`rune.perf.v1` JSON) to the downloads folder (or triggers a browser download on web). Restricted to the bundled `perf` window half; rejects headless runs and concurrent exports in the same window. `path` is the saved filename; `error` explains why nothing was written. Async (`Promise`). Since 1.18. Privileged plugins only. |
 
 ### Power
 
-Display sleep. Halves: window, app.
+Display sleep. Halves: window, app. Requires capability: `"power"`. Desktop only.
 
 | Member | Type | Description |
 |---|---|---|
@@ -587,7 +610,7 @@ QR codes. Halves: window, app.
 
 ### Askpass
 
-Credential prompts from child processes such as `ssh`. Halves: app.
+Credential prompts from child processes such as `ssh`. Halves: app. Requires capability: `"process"`. Desktop only.
 
 | Member | Type | Description |
 |---|---|---|
@@ -608,6 +631,8 @@ Images for `ui.image`: loaded from a source or handed over, decoded off the UI t
 | `.FromRgba` | `(pixels: Uint8Array \| string, width: number, height: number) => ImageId \| null` | Straight-alpha RGBA8 pixels. |
 | `.CreateSurface` | `(width: number, height: number) => ImageId \| null` | Allocates an updatable RGBA8 GPU frame surface for live streaming (`Images.UpdateRgba`). `null \| undefined` when refused. Since 1.14. |
 | `.UpdateRgba` | `(image: ImageId, pixels: Uint8Array \| string, width: number, height: number) => boolean` | Updates an existing RGBA image or surface in place without allocating a new ID, uploading the new frame on the next tick. Returns true on success. Since 1.14. |
+| `.UpdateRgbaRect` | `(image: ImageId, x: number, y: number, width: number, height: number, bytes: Uint8Array \| string) => boolean` | Patches a sub-rectangle `[x, y, width, height]` of RGBA8 bytes into an existing surface by copying and resubmitting the updated full frame (not a partial GPU upload). Returns `false` without mutating the surface when bounds overflow or existing pixel readback is unavailable. Since 1.22. |
+| `.UpdateEncodedAsync` | `(image: ImageId, bytes: Uint8Array \| string) => Promise<boolean>` | Decodes encoded PNG/JPEG/WebP/GIF image bytes off the UI thread and uploads the RGBA8 frame into existing surface `image`. Async (`Promise`). Since 1.22. |
 | `.Release` | `(image: ImageId) => void` | Frees an image once nothing draws it. |
 
 ### Video
@@ -620,6 +645,7 @@ Native hardware-accelerated video playback controllers for `ui.video`. Handles a
 | `.Play` | `(video: VideoId) => void` | Starts or resumes playback. Since 1.14. |
 | `.Pause` | `(video: VideoId) => void` | Pauses playback. Since 1.14. |
 | `.Seek` | `(video: VideoId, seconds: number) => void` | Seeks playback to `seconds`. Since 1.14. |
+| `.SetRate` | `(video: VideoId, rate: number) => void` | Sets playback speed for this video (1 is normal), including while loading. Since 1.23. |
 | `.SetMuted` | `(video: VideoId, muted: boolean) => void` | Mutes or unmutes audio. Since 1.14. |
 | `.SetVolume` | `(video: VideoId, volume: number) => void` | Sets audio gain in `[0, 1]`. Since 1.14. |
 | `.SetLoop` | `(video: VideoId, looping: boolean) => void` | Enables or disables end-of-stream looping. Since 1.14. |
@@ -641,8 +667,12 @@ Bidirectional audio: clip and in-memory buffer playback, cross-platform system T
 | `.Pause` | `() => void` | Pauses active audio clip playback started by this plugin. Since 1.15. |
 | `.Resume` | `() => void` | Resumes paused audio clip playback started by this plugin. Since 1.15. |
 | `.Stop` | `() => void` | Immediately stops any active audio clip playback started by this plugin. Since 1.14. |
+| `.SetVolume` | `(volume: number) => void` | Sets playback gain (`0.0`..`1.0`, clamped) on the active audio clip owned by this plugin (no-op on platforms whose clip backend lacks live gain control). Since 1.22. |
+| `.Position` | `() => AudioPosition \| null` | Reads this plugin's active or paused clip on macOS and Windows. Returns nothing while preparing the player or when unavailable. Does not subscribe to updates. Since 1.23. |
+| `.Seek` | `(seconds: number) => void` | Moves to a position in seconds without changing play or pause. No effect when `Audio.Position` is unavailable. Since 1.23. |
+| `.SetRate` | `(rate: number) => void` | Sets playback speed for the current clip (1 is normal). No effect when `Audio.Position` is unavailable. Since 1.23. |
 | `.ListInputDevicesAsync` | `() => Promise<AudioInputDevice[]>` | Lists available microphone input devices (empty on web builds). Async (`Promise`). Since 1.15. |
-| `.StartCaptureAsync` | `(opts?: AudioCaptureOptions) => Promise<AudioCaptureHandle \| null>` | Starts supervised microphone capture and returns a capture handle, or `null \| undefined` when unavailable. Async (`Promise`). Since 1.15. |
+| `.StartCaptureAsync` | `(opts?: AudioCaptureOptions) => Promise<AudioCaptureHandle \| null>` | Starts supervised microphone capture and returns a capture handle, or `null \| undefined` when unavailable. Async (`Promise`). Since 1.15. Requires capability: `"microphone"`. |
 
 ### I18n
 
@@ -664,7 +694,7 @@ The plugin's own messages in the interface language, and numbers, dates and list
 
 ### WebSocket
 
-Client WebSocket connections off the UI thread. Halves: window, app. Since 1.14.
+Client WebSocket connections off the UI thread. Halves: window, app. Since 1.14. Requires capability: `"network"`.
 
 | Member | Type | Description |
 |---|---|---|
@@ -677,12 +707,12 @@ Server plugin inventory and package update administration. Halves: window, app. 
 | Member | Type | Description |
 |---|---|---|
 | `.ListAsync` | `(dir?: string) => Promise<ServerPluginInfo[]>` | Lists plugins loaded by the active server (optionally scoped to `dir`). Returns an empty list if unsupported, offline, or failed. Async (`Promise`). Since 1.14. |
-| `.CheckUpdatesAsync` | `(target?: string) => Promise<ServerPluginInfo[]>` | Checks one or all package plugins for available updates. Returns an empty list if unsupported, offline, or failed. Async (`Promise`). Since 1.14. |
-| `.UpdateAsync` | `(targets: string[]) => Promise<boolean>` | Installs updates for the given package targets and reloads affected locations. Returns false when `targets` is empty, unsupported, offline, or failed. Async (`Promise`). Since 1.14. |
+| `.CheckUpdatesAsync` | `(target?: string) => Promise<ServerPluginInfo[]>` | Checks one or all package plugins for available updates. Returns an empty list if unsupported, offline, or failed. Async (`Promise`). Since 1.14. Bundled plugins only. |
+| `.UpdateAsync` | `(targets: string[]) => Promise<boolean>` | Installs updates for the given package targets and reloads affected locations. Returns false when `targets` is empty, unsupported, offline, or failed. Async (`Promise`). Since 1.14. Bundled plugins only. |
 
 ### Embeds
 
-Isolated live web surfaces owned by this plugin (parity with Desktop's `ctx.embeds.View`). Each embed runs in a private context with no access to user cookies, history, extensions or workspace files, and is closed automatically on plugin dispose or reload. Halves: window. Since 1.14.
+Isolated live web surfaces owned by this plugin (parity with Desktop's `ctx.embeds.View`). Each embed runs in a private context with no access to user cookies, history, extensions or workspace files, and is closed automatically on plugin dispose or reload. Halves: window. Since 1.14. Requires capability: `"embeds"`. Desktop only.
 
 | Member | Type | Description |
 |---|---|---|
@@ -704,7 +734,7 @@ Isolated live web surfaces owned by this plugin (parity with Desktop's `ctx.embe
 
 ### Windows
 
-Floating and auxiliary Rune windows contributed by this plugin through `ctx.AddWindow`. Halves: window. Since 1.14.
+Floating and auxiliary Rune windows contributed by this plugin through `ctx.AddWindow`. Halves: window. Since 1.14. Requires capability: `"windows"`. Desktop only.
 
 | Member | Type | Description |
 |---|---|---|
@@ -715,6 +745,8 @@ Floating and auxiliary Rune windows contributed by this plugin through `ctx.AddW
 | `.SetAlwaysOnTop` | `(id: string, alwaysOnTop: boolean) => void` | Updates whether this plugin's auxiliary window `id` stays above normal windows. |
 | `.Focus` | `(id: string) => void` | Brings this plugin's open auxiliary window `id` to the front. |
 | `.List` | `() => WindowInfo[]` | Every window contributed by this plugin, with its current title, open state and focus state. |
+| `.Displays` | `() => DisplayInfo[]` | Returns geometry, work area, and scale factor for every connected OS display. Since 1.22. |
+| `.ParentBounds` | `() => WindowBounds \| null` | Returns the owning parent window's current outer position and content size, or `null \| undefined` when unavailable. Since 1.22. |
 | `.Changed` | `Signal<[string]>` | Fires with a window's id when its open, title, always-on-top or focus state changes. |
 
 ### Timeline
@@ -743,9 +775,25 @@ Inline draft line comments unified with the host's code and diff comment store. 
 | `.SetFocused` | `(id?: string) => void` | Focuses and reveals draft comment `id` (or clears focus when `null \| undefined`). |
 | `.Changed` | `Signal<[]>` | Fires when the active session's draft comments or focused comment changes. |
 
+### Shaders
+
+Custom WGSL fragment shaders (desktop, requires the high-impact `shaders` capability) and zero-layer `ColorMatrix` filters (desktop and `wasm32`). Active window shaders and filters survive dormant VM sleep and are automatically reaped on reload, disable, or window close. Halves: window. Since 1.22.
+
+| Member | Type | Description |
+|---|---|---|
+| `.Create` | `(source: string, entryPoint?: string) => string \| null` | Registers a WGSL fragment shader (max 64 KiB; `entryPoint` ASCII identifier <= 128 chars, default `"fs_main"`; max 16 per plugin). Returns `null` if rejected or on `wasm32`. Since 1.22. Requires capability: `"shaders"`. Desktop only. |
+| `.Load` | `(relPath: string, entryPoint?: string) => string \| null` | Loads a bundled `.wgsl` file from this plugin's own folder/archive and registers it with the same limits as `Create`. Since 1.22. Requires capability: `"shaders"`. Desktop only. |
+| `.Release` | `(id: string) => boolean` | Releases a shader owned by this plugin and withdraws any active `SetWindowShader` referencing it. Since 1.22. Requires capability: `"shaders"`. Desktop only. |
+| `.Status` | `(id: string) => ShaderStatus` | Returns the shader's asynchronous GPU compilation status (`"pending"`, `"ready"`, `"failed"`, or `"missing"`), recording a reactive dependency during renders. Since 1.22. Requires capability: `"shaders"`. Desktop only. |
+| `.Uniforms` | `(values?: number[]) => string \| null` | Allocates a live 64-float uniform block (16 `vec4<f32>` slots, max 64 blocks per plugin) for zero-rebuild GPU updates. Non-finite values become `0`. Since 1.22. Desktop only. |
+| `.SetUniforms` | `(id: string, values: number[], offset?: number) => boolean` | Updates floats in a live uniform block starting at `offset` (default `0`, clamped to 64 floats) with zero view rebuilds. Since 1.22. Desktop only. |
+| `.ReleaseUniforms` | `(id: string) => boolean` | Releases a live uniform block owned by this plugin. Since 1.22. Desktop only. |
+| `.SetWindowShader` | `(target: ShaderTarget, spec: WindowShaderSpec) => Contribution` | Attaches a custom WGSL shader to a shell region (`window`, `content`, `sidebar`, or `timeline`). Highest `order` wins per target; no-op on `wasm32`. Since 1.22. Requires capability: `"shaders"`. Desktop only. |
+| `.SetWindowFilter` | `(target: ShaderTarget, filter: ColorFilterSpec, order?: number) => Contribution` | Attaches a zero-layer `ColorMatrix` filter to a shell region on desktop and `wasm32`. Targeting `"content"`, `"sidebar"`, or `"timeline"` requires no capability; targeting `"window"` requires `shaders` so an untrusted plugin cannot obscure the full window and Settings chrome. Multiple filters compose in ascending `order`. Since 1.22. |
+
 ### Secrets
 
-OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, Linux Secret Service), namespaced per plugin (`opencode.plugin.<id>`) at the API boundary. Fail-closed: never falls back to plaintext files. Keys must match `[A-Za-z0-9._-]` (1..128 bytes, no leading `-`), and values are capped uniformly at 2560 bytes. Halves: window, app. Since 1.15.
+OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, Linux Secret Service), namespaced per plugin (`opencode.plugin.<id>`) at the API boundary. Fail-closed: never falls back to plaintext files. Keys must match `[A-Za-z0-9._-]` (1..128 bytes, no leading `-`), and values are capped uniformly at 2560 bytes. Halves: window, app. Since 1.15. Requires capability: `"secrets"`.
 
 | Member | Type | Description |
 |---|---|---|
@@ -771,6 +819,8 @@ OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, 
 | `ui.icon((name: IconName, props?: UiIconProps) => UiNode) & ((name: IconName, style: UiIconProps, props: UiIconProps) => UiNode)` | content | [`UiIconProps`](#uiiconprops) | One of the app's icons. |
 | `ui.image((props: UiImageProps, fallback?: UiNode \| UiNode[]) => UiNode) & ((style: UiImageProps, props: UiImageProps, fallback?: UiNode \| UiNode[]) => UiNode)` | content | [`UiImageProps`](#uiimageprops) | An image the host holds, or loads from `src`. While it loads its box shows the `placeholder`; `fallback` takes its place when it fails (a site's letter in place of its icon). |
 | `ui.video(props: UiVideoProps) => UiNode` | content | [`UiVideoProps`](#uivideoprops) | A native video player bound to a `Video` handle or `src` (HTTP/HTTPS URL, server path, plugin file, or workspace file), with optional playback props, poster image, and native controls. |
+| `ui.shader(props: UiShaderProps, children?: UiNode[]) => UiNode` | content | [`UiShaderProps`](#uishaderprops) | Wraps children with a custom WGSL fragment shader (desktop, requires `shaders`) and/or a `ColorMatrix` filter (desktop and `wasm32`). Since 1.22. |
+| `ui.canvas(props: UiCanvasProps, children?: UiNode[]) => UiNode` | content | [`UiCanvasProps`](#uicanvasprops) | A native GPU 2D vector canvas rendering declarative shapes (lines, polylines, polygons, rounded rects, circles/arcs, and SVG paths) with optional child overlay nodes and pointer/scroll callbacks. Since 1.22. |
 | `ui.surface((props: UiSurfaceProps, fallback?: UiNode) => UiNode) & ((style: UiSurfaceProps, props: UiSurfaceProps, fallback?: UiNode) => UiNode)` | content | [`UiSurfaceProps`](#uisurfaceprops) | An interactive GPU framebuffer/media surface rendering an `Images` handle (including live `Images.UpdateRgba` streams) with normalized pointer, scroll, and keyboard input callbacks. Since 1.14. |
 | `ui.metric(props: UiMetricProps) => UiNode` | content | [`UiMetricProps`](#uimetricprops) | A number shown as text. Hosts that can animate changed digits do. |
 | `ui.shimmer(content: string, props?: UiTextProps) => UiNode` | content | [`UiTextProps`](#uitextprops) | Text with the app's loading shimmer. |
@@ -787,6 +837,13 @@ OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, 
 | `ui.segmented(props: UiSegmentedProps) => UiNode` | control | [`UiSegmentedProps`](#uisegmentedprops) | The app's segmented control. |
 | `ui.loader(props?: UiLoaderProps) => UiNode` | control | [`UiLoaderProps`](#uiloaderprops) | The app's spinner. |
 | `ui.progressCircle(props: UiProgressCircleProps) => UiNode` | content | [`UiProgressCircleProps`](#uiprogresscircleprops) | The app's progress ring: a track and an arc from twelve o'clock, clockwise. |
+| `ui.progressBar(props: UiProgressBarProps) => UiNode` | content | [`UiProgressBarProps`](#uiprogressbarprops) | A themed linear progress track with optional 30 fps indeterminate sweep. Since 1.22. |
+| `ui.tabs(props: UiTabsProps) => UiNode` | control | [`UiTabsProps`](#uitabsprops) | A pill or underline tab bar with labels, optional icons, and badges. Since 1.22. |
+| `ui.collapsible(props: UiCollapsibleProps, children?: UiNode[]) => UiNode` | control | [`UiCollapsibleProps`](#uicollapsibleprops) | An expandable disclosure section wrapping `rune_kit::Collapsible`. Since 1.22. |
+| `ui.slider(props: UiSliderProps) => UiNode` | control | [`UiSliderProps`](#uisliderprops) | A range slider wrapping `rune_kit::Slider` with optional numeric readout. Since 1.22. |
+| `ui.table(props: UiTableProps) => UiNode` | content | [`UiTableProps`](#uitableprops) | A structured data table with optional sticky header, sorting, and row selection. Since 1.22. |
+| `ui.tree(props: UiTreeProps) => UiNode` | content | [`UiTreeProps`](#uitreeprops) | A controlled hierarchical tree view for custom outlines and structured items. Since 1.22. |
+| `ui.chart(props: UiChartProps) => UiNode` | content | [`UiChartProps`](#uichartprops) | A line, bar, or compact sparkline chart backed by `rune-kit`. Since 1.22. |
 | `ui.serverIndicator(props: UiServerIndicatorProps) => UiNode` | control | [`UiServerIndicatorProps`](#uiserverindicatorprops) | A server's health indicator, for a server source's row. |
 | `ui.pill(props: UiPillProps) => UiNode` | control | [`UiPillProps`](#uipillprops) | A status capsule. |
 | `ui.badge(props: UiBadgeProps) => UiNode` | control | [`UiBadgeProps`](#uibadgeprops) | Desktop's compact badge. Since 1.11. |
@@ -943,6 +1000,16 @@ A light or dark color scheme.
 | `"light"` | Light. |
 | `"dark"` | Dark. |
 
+### ThemeScheme
+
+User-selected appearance scheme preference.
+
+| Value | Meaning |
+|---|---|
+| `"light"` | Always light. Since 1.22. |
+| `"dark"` | Always dark. Since 1.22. |
+| `"system"` | Follow the OS color scheme. Since 1.22. |
+
 ### Tone
 
 A status color for an icon or a pill.
@@ -998,6 +1065,8 @@ A host menu a menu item joins.
 | `"server.add"` | The Add server menu in Settings › Servers. |
 | `"server.row"` | The menu of each server row in Settings › Servers. `run` receives the row's server key. |
 | `"session.message"` | A timeline message's action and context menu. `when`, `enabled`, and `run` receive the message id (and optional context object `{ sessionId, messageId, role, text }`). Since 1.14. |
+| `"session.row"` | Session right-click context menu (sidebar, horizontal tab strip, Home, and header). `when`, `enabled`, and `run` receive the session id. Since 1.22. |
+| `"composer.add"` | The composer `+` add menu. Appended below the built-in items. Since 1.22. |
 
 ### MenubarMenu
 
@@ -1033,7 +1102,11 @@ A fixed place in the app's shell that a slot fills.
 | `"sidebar.section"` | Rendered as a custom section in the left navigation sidebar. Receives `{ server?, directory? }`. Since 1.14. |
 | `"sidebar.header"` | Compact action area in the left navigation sidebar header. Receives `{ server?, directory? }`. Since 1.15. |
 | `"sidebar.footer"` | Rendered below the session list in the left navigation sidebar, above titlebar items. Receives `{ server?, directory? }`. Since 1.21. |
-| `"window.overlay"` | A full-window overlay layer drawn above window chrome (for splash screens, HUDs and visual effects). Receives `{ server?, directory?, sessionId? }`. Since 1.14. |
+| `"window.overlay"` | A full-window overlay layer drawn above window chrome and below modals/lightboxes (for splash screens, HUDs and visual effects). Receives `{ server?, directory?, sessionId?, width?, height? }`. Since 1.14. |
+| `"window.top"` | A full-width strip above the window body. Receives `{ server?, directory?, sessionId?, width?, height? }`. Since 1.22. |
+| `"composer.before"` | Rendered directly above the composer on session and draft routes. Receives `{ server?, directory?, sessionId?, draft }`. Since 1.22. |
+| `"composer.toolbar"` | Rendered inside the composer toolbar before its spacer. Receives `{ server?, directory?, sessionId?, compact }`. Since 1.22. |
+| `"titlebar.end"` | Rendered in the titlebar trailing cluster across both Top-Tabs and Side-Tabs layouts. Receives `{ server?, directory?, sessionId? }`. Since 1.22. |
 
 ### HostSettingsPage
 
@@ -1289,6 +1362,7 @@ How a process encodes its output.
 |---|---|
 | `"utf8"` | UTF-8. The default. |
 | `"utf16le"` | UTF-16 little-endian, such as `wsl.exe` on Windows. |
+| `"bytes"` | Raw binary stream without UTF-8 decoding (`OutputBytes` / `stdoutBytes` / `stderrBytes`). Since 1.22. |
 
 ### DiffMode
 
@@ -1822,7 +1896,7 @@ A privileged host capability a plugin requests in `plugin.toml` (`capabilities =
 | `"network"` | Make outbound HTTP and WebSocket connections (`Http`, `WebSocket`). Since 1.20. |
 | `"workspace-write"` | Write, rename, delete, download, or open workspace files externally (`Workspace.WriteFileAsync`, `CreateDirAsync`, `DeleteFileAsync`, `RenameFileAsync`, `SaveDownloadAsync`, `SaveFileAsAsync`, `OpenIn`). Since 1.20. |
 | `"terminal"` | Create, attach to, and control workspace terminals (`Terminal`). Since 1.20. |
-| `"server-write"` | Send mutating requests to OpenCode servers (`Server.RequestAsync` non-GET/HEAD, `Server.PairAsync`, `Server.RpcAsync`, `Composer.SendAttachment`). Since 1.20. |
+| `"server-write"` | Send mutating requests to OpenCode servers (`Server.RequestAsync` non-GET/HEAD, `Server.PairAsync`, `Server.RpcAsync`, `Composer.SendAttachment`, and session-mutating `Commands.Run` ids: `session.undo`, `session.redo`, `session.compact`, `prompt.stop`). Since 1.20. |
 | `"servers"` | Register server sources and switch connected servers (`ctx.AddServerSource`, `Servers.Connect`). Since 1.20. |
 | `"secrets"` | Read, write, and delete credentials in the OS keychain (`Secrets`). Since 1.20. |
 | `"embeds"` | Create and control embedded web views and browser tabs (`Embeds`, `Browser`, `Contracts.Use("browser")`). Since 1.20. |
@@ -1830,6 +1904,49 @@ A privileged host capability a plugin requests in `plugin.toml` (`capabilities =
 | `"microphone"` | Capture audio from the system microphone (`Audio.StartCaptureAsync`). Since 1.20. |
 | `"clipboard-read"` | Read content from the system clipboard (`System.ClipboardImageAsync`). Since 1.20. |
 | `"power"` | Prevent the display or system from sleeping (`Power`). Since 1.20. |
+| `"server-rpc"` | Call server plugin RPC methods (`Server.RpcAsync`). Automatically implied by `server-write` for backwards compatibility. Since 1.22. |
+| `"shaders"` | Compile and run custom WGSL fragment shaders (`Shaders.Create`, `Load`, `Release`, `Status`, `SetWindowShader`, and `ui.shader` with `shader`) and attach whole-window `ColorMatrix` filters (`Shaders.SetWindowFilter("window", ...)`). High-impact: an adversarial infinite loop can stall or reset the GPU driver, and a whole-window filter can obscure all window chrome. Since 1.22. |
+
+### ShaderTarget
+
+Shell region a plugin window shader or color filter attaches to.
+
+| Value | Meaning |
+|---|---|
+| `"window"` | The entire window root. Since 1.22. |
+| `"content"` | The main content column (excluding `window.top`/`bottom`/`right` slots). Since 1.22. |
+| `"sidebar"` | The navigation sidebar surface when mounted. Since 1.22. |
+| `"timeline"` | The active session's timeline container. Since 1.22. |
+
+### ShaderStatus
+
+Asynchronous GPU compilation state of a custom WGSL shader.
+
+| Value | Meaning |
+|---|---|
+| `"pending"` | Not yet compiled or currently compiling on a background worker. Since 1.22. |
+| `"ready"` | Compiled and ready to draw. Since 1.22. |
+| `"failed"` | WGSL validation or pipeline creation failed; affected elements render unshaded. Since 1.22. |
+| `"missing"` | Unknown shader id, released, or owned by another plugin. Since 1.22. |
+
+### ShaderPending
+
+Fallback presentation while a shader pipeline compiles asynchronously.
+
+| Value | Meaning |
+|---|---|
+| `"unshaded"` | Draw the element unshaded until compilation finishes (default). Since 1.22. |
+| `"hidden"` | Hide the element while compiling so reveal masks never flash unmasked. Since 1.22. |
+
+### ShaderTextureFit
+
+Placement mode for an auxiliary shader texture inside the element bounds.
+
+| Value | Meaning |
+|---|---|
+| `"fit"` | Scale uniformly to fit inside bounds (letterboxed transparent outside). Since 1.22. |
+| `"fill"` | Scale uniformly to cover bounds, cropping overflow. Since 1.22. |
+| `"stretch"` | Stretch to fill `0..1` UV space. Since 1.22. |
 
 ## Types
 
@@ -1975,7 +2092,7 @@ What a handler receives.
 | `text` | `string \| undefined` | A `submit` event: the field's text. |
 | `checked` | `boolean \| undefined` | A `change` event: the new state. |
 | `path` | `string \| undefined` | A `select` event: the picked path. |
-| `value` | `string \| undefined` | A `change` event of `ui.segmented`: the picked item's id. |
+| `value` | `string \| undefined` | A `change` event of `ui.segmented`/`ui.tabs`/`ui.select`: the picked item's id. |
 | `first` | `number \| undefined` | A `visible-rows` event: the first visible row (0-based). |
 | `last` | `number \| undefined` | A `visible-rows` event: the last visible row. |
 | `shift` | `boolean \| undefined` | Shift was held. |
@@ -2007,6 +2124,16 @@ What a handler receives.
 | `maxY` | `number \| undefined` | Maximum vertical scroll offset in logical points for `onScroll`. Since 1.15. |
 | `fx` | `number \| undefined` | Normalized horizontal drag fraction in `[0, 1]` for `onDrag`. Since 1.15. |
 | `fy` | `number \| undefined` | Normalized vertical fraction in `[0, 1]` for `onScroll` and `onDrag`. Since 1.15. |
+| `id` | `string \| undefined` | Node identifier for `ui.tree` `onSelect` and `onToggle`. Since 1.22. |
+| `open` | `boolean \| undefined` | Next open state for `ui.collapsible` `onToggle`. Since 1.22. |
+| `expanded` | `boolean \| undefined` | Next expanded state for `ui.tree` `onToggle`. Since 1.22. |
+| `numberValue` | `number \| undefined` | Numeric value emitted by `ui.slider` `onChange` (preserves `value?: string` for 1.21 compatibility). Since 1.22. |
+| `committed` | `boolean \| undefined` | True when a `ui.slider` `onChange` finishes a drag or keyboard step. Since 1.22. |
+| `dir` | `string \| undefined` | Next sort direction (`"asc"` or `"desc"`) for `ui.table` `onSort`. Since 1.22. |
+| `index` | `number \| undefined` | Zero-based row index (`ui.table` `onRowPress`) or hovered point index (`ui.chart` `onHover`). Since 1.22. |
+| `row` | `Record<string, any> \| undefined` | Row record for `ui.table` `onRowPress`. Since 1.22. |
+| `paths` | `string[] \| undefined` | Dropped local filesystem paths for `ui.frame` `onFileDrop`. Since 1.22. |
+| `hasImage` | `boolean \| undefined` | True when the pasted clipboard payload includes an image (`ui.field` `onPaste`). Since 1.22. |
 
 ### Editor
 
@@ -2022,7 +2149,9 @@ A host-owned text field's content: typing, IME, selection and undo stay in the h
 | `.SelectAll` | `() => void` | Selects the whole text. |
 | `.Focused` | `() => boolean` | The field has keyboard focus. |
 | `.Selection` | `() => EditorSelection` | The current selection range in 0-based UTF-8 byte offsets. Since 1.14. |
-| `.SetSelection` | `(start: number, stop: number) => void` | Sets the selection range (or caret when start == stop) in 0-based UTF-8 byte offsets. Since 1.14. |
+| `.SetSelection` | `(start: number, stop: number) => void` | Sets the selection range (or caret when start == stop) in 0-based UTF-8 byte offsets. Prefer `SetSelectionUtf16` for JavaScript `String` indices. Since 1.14. |
+| `.SelectionUtf16` | `() => EditorSelection` | The current selection range in 0-based UTF-16 code-unit offsets (matching JS `String.prototype.slice`). Since 1.22. |
+| `.SetSelectionUtf16` | `(anchor: number, focus: number) => boolean` | Sets the selection range (or caret when anchor == focus) in 0-based UTF-16 code-unit offsets, clamped to UTF-8 character boundaries. Returns true when changed. Since 1.22. |
 | `.Insert` | `(text: string) => void` | Inserts text at the current caret or replaces the active selection, recording an undo step. Since 1.14. |
 | `.Undo` | `() => void` | Undoes the most recent edit. Since 1.14. |
 | `.Redo` | `() => void` | Redoes the most recently undone edit. Since 1.14. |
@@ -2193,6 +2322,8 @@ Also takes every field of [`UiBoxProps`](#uiboxprops).
 | `keys` | `string[] \| undefined` | Keys or modifier chords `onKey` takes while focus is on the frame or inside it, outside a text field: unmodified keys (`Enter`, `Escape`, `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, `PageUp`, `PageDown`, `Delete`, `Backspace`) or modified chords (`alt+ArrowUp`, `shift+ArrowLeft`, `mod+Enter`, etc.). A key it takes does nothing else there. Since 1.7. |
 | `onKey` | `UiHandler \| undefined` | Runs as a key or chord `keys` names is pressed, with its name in `event.keyName`. Since 1.7. |
 | `onContextMenu` | `UiHandler \| undefined` | Runs on secondary click (right-click) with window coordinates `{ x, y }`. Since 1.15. |
+| `stickyTop` | `number \| undefined` | Pins this frame to the top of its scroll viewport at the given point inset. Applies an opaque `bg-base` fill when `bg` is omitted. Since 1.22. |
+| `onFileDrop` | `UiHandler \| undefined` | Native desktop only: runs when external files are dropped onto this frame, delivering `{ paths, x, y }`. Since 1.22. |
 
 ### UiTextProps
 
@@ -2250,6 +2381,8 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | `tone` | `Tone \| undefined` | A status color, instead of `color`. |
 | `hoverGroupColor` | `Color \| undefined` | The color while the nearest hover group is hovered. |
 | `revealOnHover` | `boolean \| undefined` | Shows only while the nearest hover group is hovered. |
+| `spin` | `boolean \| undefined` | Continuously rotates the icon at 30 fps (`AnimRate::DEFAULT_ICON_FPS`), pausing under reduced motion unless `essential` is true. Since 1.22. |
+| `essential` | `boolean \| undefined` | When true alongside `spin`, keeps spinning when reduced motion is enabled. Since 1.22. |
 
 ### UiImageProps
 
@@ -2346,6 +2479,148 @@ Keyboard event delivered by `ui.surface` (`onKeyDown`, `onKeyUp`).
 | `meta` | `boolean` | Meta (Command on macOS, Super/Win elsewhere) was held. |
 | `mod` | `boolean` | The platform's primary shortcut modifier (Cmd on macOS, Ctrl elsewhere) was held. |
 
+### CanvasCap
+
+Stroke line cap style for `ui.canvas`.
+
+`type CanvasCap = "butt" | "round" | "square"`
+
+### CanvasJoin
+
+Stroke line join style for `ui.canvas`.
+
+`type CanvasJoin = "miter" | "round" | "bevel"`
+
+### CanvasFillRule
+
+Path fill rule for `ui.canvas`.
+
+`type CanvasFillRule = "nonzero" | "evenodd"`
+
+### CanvasGradientStop
+
+One color stop in a `CanvasGradient`.
+
+| Field | Type | Description |
+|---|---|---|
+| `offset` | `number` | Normalized stop position in `0..=1`. |
+| `color` | `Color` | Stop color token or hex. |
+
+### CanvasGradient
+
+Linear or radial gradient fill for `ui.canvas` shapes.
+
+| Field | Type | Description |
+|---|---|---|
+| `kind` | `"linear" \| "radial"` | Gradient geometry. |
+| `from` | `number[] \| undefined` | Linear start `[x, y]`. |
+| `to` | `number[] \| undefined` | Linear end `[x, y]`. |
+| `angle` | `number \| undefined` | CSS-angled linear gradient in radians (overrides `from`/`to`). |
+| `center` | `number[] \| undefined` | Radial center `[x, y]`. |
+| `radius` | `number \| undefined` | Radial radius. |
+| `stops` | `CanvasGradientStop[]` | Ordered gradient stops (up to 32). |
+
+### CanvasOp
+
+One declarative vector draw command in `UiCanvasProps.shapes`.
+
+| Field | Type | Description |
+|---|---|---|
+| `kind` | `"line" \| "polyline" \| "polygon" \| "rect" \| "circle" \| "arc" \| "path"` | Primitive kind. |
+| `from` | `number[] \| undefined` | `line`: start `[x, y]`. |
+| `to` | `number[] \| undefined` | `line`: end `[x, y]`. |
+| `points` | `number[][] \| undefined` | `polyline`/`polygon`: `[x, y][]` vertices. |
+| `closed` | `boolean \| undefined` | `polyline`: close last vertex to first. |
+| `rect` | `number[] \| undefined` | `rect`: `[x, y, width, height]`. |
+| `radius` | `number \| number[] \| undefined` | `rect` corner radius (or 4-tuple) or `circle`/`arc` radius. |
+| `center` | `number[] \| undefined` | `circle`/`arc`: center `[x, y]`. |
+| `startAngle` | `number \| undefined` | `arc`: start angle in radians. |
+| `endAngle` | `number \| undefined` | `arc`: end angle in radians. |
+| `d` | `string \| undefined` | `path`: SVG path data string (capped at 32 KiB). |
+| `fill` | `Color \| undefined` | Fill color. |
+| `fillRule` | `CanvasFillRule \| undefined` | `path` fill rule. |
+| `gradient` | `CanvasGradient \| undefined` | Gradient fill (takes precedence over `fill`). |
+| `color` | `Color \| undefined` | `line`/`polyline` stroke color. |
+| `width` | `number \| undefined` | `line`/`polyline` stroke width. |
+| `stroke` | `Color \| undefined` | `polygon`/`rect`/`circle`/`arc`/`path` stroke color. |
+| `strokeWidth` | `number \| undefined` | Stroke width for filled primitives. |
+| `cap` | `CanvasCap \| undefined` | Stroke line cap. |
+| `join` | `CanvasJoin \| undefined` | Stroke line join. |
+| `miterLimit` | `number \| undefined` | Miter limit for `miter` joins. |
+| `dash` | `number[] \| undefined` | Dash pattern array (up to 32 entries). |
+| `dashOffset` | `number \| undefined` | Dash pattern phase offset. |
+
+### ShaderTextureRef
+
+Auxiliary texture binding for `ui.shader` or `Shaders.SetWindowShader` (`t_tex0`..`t_tex3`).
+
+| Field | Type | Description |
+|---|---|---|
+| `image` | `ImageId \| string` | Image handle id owned by this plugin (from `Images`). |
+| `fit` | `ShaderTextureFit \| undefined` | How the texture is fitted into the element's rectangle. |
+
+### WindowShaderSpec
+
+Configuration passed to `Shaders.SetWindowShader`.
+
+| Field | Type | Description |
+|---|---|---|
+| `shader` | `string` | Shader id returned by `Shaders.Create` or `Shaders.Load` (must belong to this plugin). Since 1.22. |
+| `uniforms` | `number[] \| undefined` | Up to 64 static float parameters packed into `u_rune.params` (`rune_param(k)`). Non-finite values become `0`. Since 1.22. |
+| `uniformId` | `string \| undefined` | Live uniform block id from `Shaders.Uniforms` (takes precedence over `uniforms` for zero-rebuild GPU updates). Since 1.22. |
+| `textures` | `(ImageId \| string \| ShaderTextureRef)[] \| undefined` | Up to 4 auxiliary `Images` handles bound to `t_tex0`..`t_tex3`. Since 1.22. |
+| `clock` | `boolean \| undefined` | Enable the runtime animation clock (`u_rune.time`). Defaults to `false` so static shaders let the window go idle. Since 1.22. |
+| `pending` | `ShaderPending \| undefined` | Display mode while compiling (`"unshaded"` default or `"hidden"`). Since 1.22. |
+| `order` | `number \| undefined` | Priority when multiple plugins target the same region. Highest `order` wins. Since 1.22. |
+
+### ColorFilterSpec
+
+Composable sRGB color-matrix filter (zero offscreen layer; works on desktop and `wasm32`).
+
+| Field | Type | Description |
+|---|---|---|
+| `grayscale` | `number \| undefined` | Grayscale amount in `0..=1`. Since 1.22. |
+| `sepia` | `number \| undefined` | Sepia amount in `0..=1`. Since 1.22. |
+| `saturate` | `number \| undefined` | Saturation multiplier (`1` = unchanged, `>= 0`). Since 1.22. |
+| `contrast` | `number \| undefined` | Contrast multiplier (`1` = unchanged, `>= 0`). Since 1.22. |
+| `brightness` | `number \| undefined` | Brightness multiplier (`1` = unchanged, `>= 0`). Since 1.22. |
+| `invert` | `number \| undefined` | Inversion amount in `0..=1`. Since 1.22. |
+| `hueRotate` | `number \| undefined` | Hue rotation angle in degrees. Since 1.22. |
+| `opacity` | `number \| undefined` | Opacity multiplier in `0..=1`. Since 1.22. |
+| `matrix` | `number[] \| undefined` | Raw 20-element 4x5 row-major sRGB color matrix (must contain exactly 20 finite numbers; applied after named adjustments). Since 1.22. |
+
+### UiShaderProps
+
+`ui.shader` props: wraps children in a custom WGSL fragment shader (desktop, requires `shaders`) and/or a `ColorMatrix` filter (desktop and `wasm32`).
+
+Also takes every field of [`UiBoxProps`](#uiboxprops).
+
+| Field | Type | Description |
+|---|---|---|
+| `shader` | `string \| undefined` | Shader id owned by this plugin (from `Shaders.Create` or `Shaders.Load`). Requires `shaders` capability; ignored on `wasm32`. Since 1.22. |
+| `uniforms` | `number[] \| undefined` | Up to 64 static float parameters packed into `u_rune.params`. Since 1.22. |
+| `uniformId` | `string \| undefined` | Live uniform block id from `Shaders.Uniforms` (takes precedence over `uniforms`). Since 1.22. |
+| `textures` | `(ImageId \| string \| ShaderTextureRef)[] \| undefined` | Up to 4 auxiliary `Images` handles bound to `t_tex0`..`t_tex3`. Since 1.22. |
+| `clock` | `boolean \| undefined` | Enable `u_rune.time`. Defaults to `false`. Since 1.22. |
+| `pending` | `ShaderPending \| undefined` | Fallback while compiling (`"unshaded"` or `"hidden"`). Since 1.22. |
+| `filter` | `ColorFilterSpec \| undefined` | Optional `ColorMatrix` filter applied on both desktop and `wasm32` without requiring `shaders`. Since 1.22. |
+
+### UiCanvasProps
+
+`ui.canvas` props: GPU 2D vector canvas backed by `rune::shape::Shape`.
+
+Also takes every field of [`UiBoxProps`](#uiboxprops).
+
+| Field | Type | Description |
+|---|---|---|
+| `viewBox` | `number[] \| undefined` | Logical coordinate space `[width, height]` scaled to the element bounds. Since 1.22. |
+| `shapes` | `CanvasOp[] \| undefined` | Declarative vector draw commands (capped at 2,048 ops and a 16,384-unit estimated complexity budget; paths cost `max(8, d.len / 8)` and arcs cost 32 units). Since 1.22. |
+| `crisp` | `boolean \| undefined` | Disable polygon/path edge antialiasing when true. Since 1.22. |
+| `onPointerDown` | `UiHandler \| undefined` | Fires on pointer press with normalized `{ x, y, nx, ny, inside, button, buttons, shift, ctrl, alt, meta, mod }`. Since 1.22. |
+| `onPointerMove` | `UiHandler \| undefined` | Fires on pointer move with normalized coordinates. Since 1.22. |
+| `onPointerUp` | `UiHandler \| undefined` | Fires on pointer release with normalized coordinates. Since 1.22. |
+| `onScroll` | `UiHandler \| undefined` | Fires on wheel scroll with `{ x, y, nx, ny, inside, dx, dy, precise, ... }`. Since 1.22. |
+
 ### UiSurfaceProps
 
 `ui.surface` props: an interactive GPU media/framebuffer surface for live `Images.UpdateRgba` streams, simulators, VNC clients, and custom canvases.
@@ -2366,6 +2641,7 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | `onScroll` | `UiHandler \| ((event: SurfaceScrollEvent) => void) \| undefined` | Runs on wheel or trackpad scroll over the surface. Since 1.14. |
 | `onKeyDown` | `UiHandler \| ((event: SurfaceKeyEvent) => void) \| undefined` | Runs on key press while the surface has keyboard focus. Since 1.14. |
 | `onKeyUp` | `UiHandler \| ((event: SurfaceKeyEvent) => void) \| undefined` | Runs on key release while the surface has keyboard focus. Since 1.14. |
+| `captureKeys` | `boolean \| undefined` | When true and the surface holds focus, delivers `Tab`, `Escape`, and `Mod+<key>` (except OS quit shortcuts `Cmd/Ctrl+Q` and `Alt+F4`) to `onKeyDown`/`onKeyUp`. Since 1.22. |
 
 ### UiMetricProps
 
@@ -2418,6 +2694,7 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | `size` | `ControlSize \| undefined` | The size. |
 | `disabled` | `boolean \| undefined` | Takes no presses. |
 | `pressed` | `boolean \| undefined` | A toggle button's pressed state. |
+| `expanded` | `boolean \| undefined` | A disclosure button's expanded state (`aria-expanded`), for triggers opening a non-menu popover. Since 1.22. |
 | `color` | `Color \| undefined` | The icon's color, instead of the variant's. |
 | `keybind` | `string \| undefined` | A published command id whose shortcut its tooltip shows after the `help` text, as keycaps. |
 | `onPress` | `UiHandler \| undefined` | Runs on a press. |
@@ -2492,8 +2769,9 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | `icon` | `IconName \| undefined` | An icon in the box before the text, as Desktop's `TextInput` `leadingIcon`: a search field's magnifying glass. The `default` variant only. Since 1.7. |
 | `clearable` | `boolean \| undefined` | A Clear button at the box's end that empties the field, as Desktop's `TextInput` `showClearButton`: set it while the field has text. The `default` variant only. Since 1.7. |
 | `focusDown` | `string \| undefined` | The key of the element Down moves the keyboard to from this field, or that element's first focusable control: a list under its search field, as official's site chooser does. The `default` variant only. Since 1.7. |
-| `keys` | `string[] \| undefined` | Keys the field hands to its editor's `KeyPressed` instead of handling them: any of `ArrowUp`, `ArrowDown` and `Escape`. |
+| `keys` | `string[] \| undefined` | Keys or modifier chords the field hands to its editor's `KeyPressed` instead of handling them (e.g. `ArrowUp`, `ArrowDown`, `Escape`, `Tab`, `Shift+Tab`, `Mod+Enter`, `Ctrl+Enter`, `Alt+Enter`, `Mod+S`). |
 | `onSubmit` | `UiHandler \| undefined` | Runs on Enter with the text in `event.text`. |
+| `onPaste` | `UiHandler \| undefined` | Runs when pasting into the focused field, delivering `{ hasImage, text? }` without blocking default text insertion. Not wired on the native-window `filter` variant. Since 1.22. |
 
 ### UiSegmentedItem
 
@@ -2502,8 +2780,8 @@ One item of `ui.segmented`.
 | Field | Type | Description |
 |---|---|---|
 | `id` | `string` | What `onChange` receives. |
-| `icon` | `IconName` | Its icon. |
-| `label` | `string` | Its accessible name and tooltip. |
+| `icon` | `IconName \| undefined` | Its optional icon. |
+| `label` | `string` | Its label, accessible name, and tooltip. |
 | `key` | `string \| undefined` | Its element's key. Defaults to `id`. |
 
 ### UiListboxProps
@@ -2556,6 +2834,7 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | `items` | `UiSegmentedItem[]` | Its items, in order. |
 | `value` | `string` | The picked item's id. |
 | `onChange` | `UiHandler \| undefined` | Runs as the user picks another, with its id in `event.value`. |
+| `showLabels` | `boolean \| undefined` | When true, displays each item's `label` beside its optional icon instead of icon-only buttons. Since 1.22. |
 
 ### UiLoaderProps
 
@@ -2653,6 +2932,177 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | Field | Type | Description |
 |---|---|---|
 | `text` | `string` | Its label, on one line; cut short where it has no room. |
+| `variant` | `"neutral" \| "accent" \| "subtle" \| "warning" \| "danger" \| "success" \| undefined` | Semantic visual tone. Since 1.22. |
+| `icon` | `IconName \| undefined` | Optional leading icon. Since 1.22. |
+| `mono` | `boolean \| undefined` | Render label in the monospace font. Since 1.22. |
+| `standard` | `boolean \| undefined` | Use standard (non-compact) badge sizing. Since 1.22. |
+| `highContrast` | `boolean \| undefined` | Use high-contrast badge styling. Since 1.22. |
+
+### UiProgressBarProps
+
+`ui.progressBar` props: themed linear progress track.
+
+Also takes every field of [`UiLayoutProps`](#uilayoutprops).
+
+| Field | Type | Description |
+|---|---|---|
+| `value` | `number \| undefined` | Current progress value in `0..=max`. Omit with `indeterminate` for a sweeping indicator. Since 1.22. |
+| `max` | `number \| undefined` | Maximum progress value. Defaults to 100. Since 1.22. |
+| `tone` | `"accent" \| "success" \| "warning" \| "danger" \| "neutral" \| undefined` | Fill color tone. Defaults to `accent`. Since 1.22. |
+| `height` | `number \| undefined` | Track height in points (2..=32). Defaults to 6. Since 1.22. |
+| `indeterminate` | `boolean \| undefined` | Continuous 30 fps sweep respecting reduced motion. Since 1.22. |
+| `label` | `string \| undefined` | Accessible label for assistive technology. Since 1.22. |
+
+### UiTabItem
+
+One tab inside `ui.tabs`.
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` | Tab identifier passed to `onChange`. |
+| `label` | `string` | Visible tab label. |
+| `icon` | `IconName \| undefined` | Optional leading icon. |
+| `badge` | `string \| undefined` | Optional trailing badge label. |
+| `disabled` | `boolean \| undefined` | Disable selection of this tab. |
+
+### UiTabsProps
+
+`ui.tabs` props: horizontal tab bar supporting labels, icons, badges, and pill/underline styles.
+
+Also takes every field of [`UiLayoutProps`](#uilayoutprops).
+
+| Field | Type | Description |
+|---|---|---|
+| `items` | `UiTabItem[]` | Tabs in display order (capped at 64). Since 1.22. |
+| `value` | `string` | Active tab id. Since 1.22. |
+| `variant` | `"pill" \| "underline" \| undefined` | Visual style. Defaults to `pill`. Since 1.22. |
+| `size` | `"small" \| "normal" \| undefined` | Tab height preset. Defaults to `normal`. Since 1.22. |
+| `onChange` | `UiHandler \| undefined` | Runs when another tab is chosen, with `{ value }`. Since 1.22. |
+
+### UiCollapsibleProps
+
+`ui.collapsible` props: expandable disclosure section backed by `rune_kit::Collapsible`.
+
+Also takes every field of [`UiLayoutProps`](#uilayoutprops).
+
+| Field | Type | Description |
+|---|---|---|
+| `title` | `string` | Header title text. Since 1.22. |
+| `open` | `boolean` | Whether the body is expanded. Since 1.22. |
+| `icon` | `IconName \| undefined` | Optional leading header icon. Since 1.22. |
+| `badge` | `string \| undefined` | Optional trailing inline badge. Since 1.22. |
+| `arrow` | `"start" \| "after-title" \| "end" \| undefined` | Disclosure chevron position. Since 1.22. |
+| `ghost` | `boolean \| undefined` | Borderless transparent header style. Since 1.22. |
+| `size` | `"small" \| "normal" \| undefined` | Header control size. Since 1.22. |
+| `onToggle` | `UiHandler \| undefined` | Runs when toggled, with `{ open }`. Since 1.22. |
+
+### UiSliderProps
+
+`ui.slider` props: continuous or stepped range slider backed by `rune_kit::Slider`.
+
+Also takes every field of [`UiLayoutProps`](#uilayoutprops).
+
+| Field | Type | Description |
+|---|---|---|
+| `value` | `number` | Current numeric value. Since 1.22. |
+| `min` | `number \| undefined` | Minimum value. Defaults to 0. Since 1.22. |
+| `max` | `number \| undefined` | Maximum value. Defaults to 100. Since 1.22. |
+| `step` | `number \| undefined` | Optional step increment. Since 1.22. |
+| `label` | `string \| undefined` | Optional label shown with the slider. Since 1.22. |
+| `showValue` | `boolean \| undefined` | Show formatted tabular numeric readout beside the track. Since 1.22. |
+| `disabled` | `boolean \| undefined` | Disable interaction. Since 1.22. |
+| `size` | `"small" \| "normal" \| "large" \| undefined` | Control size preset. Since 1.22. |
+| `onChange` | `UiHandler \| undefined` | Runs on drag or commit, with `{ numberValue, committed }`. Since 1.22. |
+
+### UiTableColumn
+
+Column definition for `ui.table`.
+
+| Field | Type | Description |
+|---|---|---|
+| `key` | `string` | Property key read from each row record. |
+| `title` | `string` | Header column label. |
+| `width` | `UiSize \| undefined` | Fixed points, percentage string, or `"full"`. |
+| `minW` | `number \| undefined` | Minimum column width in points. |
+| `align` | `"start" \| "center" \| "end" \| undefined` | Horizontal text alignment. |
+| `mono` | `boolean \| undefined` | Render cells in monospace font. |
+| `sortable` | `boolean \| undefined` | Allow clicking the header to fire `onSort`. |
+
+### UiTableProps
+
+`ui.table` props: controlled themed data table with optional sticky header and row selection. Sorting is caller-owned (`onSort` requests a change; rows render in the supplied order).
+
+Also takes every field of [`UiLayoutProps`](#uilayoutprops).
+
+| Field | Type | Description |
+|---|---|---|
+| `columns` | `UiTableColumn[]` | Columns in order (capped at 64). Since 1.22. |
+| `rows` | `Record<string, any>[]` | Row records (capped at 2,000). Since 1.22. |
+| `rowKey` | `string \| undefined` | Field name used as each row's key. Defaults to `"id"`. Since 1.22. |
+| `sortKey` | `string \| undefined` | Currently sorted column key. Since 1.22. |
+| `sortDir` | `"asc" \| "desc" \| undefined` | Current sort direction. Since 1.22. |
+| `selectedKey` | `string \| undefined` | Key of the currently highlighted row. Since 1.22. |
+| `stickyHeader` | `boolean \| undefined` | Keep the header row pinned with an opaque background while scrolling. Since 1.22. |
+| `striped` | `boolean \| undefined` | Alternate subtle row backgrounds. Since 1.22. |
+| `compact` | `boolean \| undefined` | Use 26 pt compact rows instead of 32 pt. Since 1.22. |
+| `onSort` | `UiHandler \| undefined` | Runs on sortable header press with `{ key, dir }`. Since 1.22. |
+| `onRowPress` | `UiHandler \| undefined` | Runs on row press with `{ key, row, index }`. Since 1.22. |
+
+### TreeNodeSpec
+
+One node in a `ui.tree` hierarchy.
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` | Unique node identifier. |
+| `label` | `string` | Primary display label. |
+| `icon` | `IconName \| undefined` | Optional leading icon. |
+| `detail` | `string \| undefined` | Optional muted inline detail. |
+| `badge` | `string \| undefined` | Optional trailing badge. |
+| `children` | `TreeNodeSpec[] \| undefined` | Nested child nodes (up to depth 32). |
+| `expandable` | `boolean \| undefined` | Show a disclosure toggle even before children are loaded. |
+
+### UiTreeProps
+
+`ui.tree` props: general-purpose controlled tree view (capped at 2,000 visible nodes).
+
+Also takes every field of [`UiLayoutProps`](#uilayoutprops).
+
+| Field | Type | Description |
+|---|---|---|
+| `items` | `TreeNodeSpec[]` | Root tree nodes. Since 1.22. |
+| `selectedId` | `string \| undefined` | Currently selected node id. Since 1.22. |
+| `expandedIds` | `string[] \| undefined` | Expanded node ids. Since 1.22. |
+| `indent` | `number \| undefined` | Indentation per depth level in points. Defaults to 16. Since 1.22. |
+| `onSelect` | `UiHandler \| undefined` | Runs when a node is clicked, with `{ id }`. Since 1.22. |
+| `onToggle` | `UiHandler \| undefined` | Runs when a chevron is toggled, with `{ id, expanded }`. Since 1.22. |
+
+### UiChartSeries
+
+One numeric data series for `ui.chart`.
+
+| Field | Type | Description |
+|---|---|---|
+| `name` | `string \| undefined` | Series label. |
+| `values` | `number[]` | Ordered numeric values (capped at 2,000). |
+| `color` | `Color \| undefined` | Optional series color token or hex. |
+
+### UiChartProps
+
+`ui.chart` props: line, bar, or compact sparkline chart backed by `rune-kit`.
+
+Also takes every field of [`UiLayoutProps`](#uilayoutprops).
+
+| Field | Type | Description |
+|---|---|---|
+| `kind` | `"line" \| "bar" \| "sparkline"` | Chart type. Since 1.22. |
+| `labels` | `string[] \| undefined` | Optional x-axis / bar labels. Since 1.22. |
+| `series` | `UiChartSeries[]` | Data series (up to 16; `bar` plots the first series). Since 1.22. |
+| `range` | `number[] \| undefined` | Optional explicit `[min, max]` value axis range. Since 1.22. |
+| `horizontal` | `boolean \| undefined` | Render `bar` charts horizontally. Since 1.22. |
+| `hoveredIndex` | `number \| undefined` | Controlled hovered data point index. Since 1.22. |
+| `height` | `number \| undefined` | Chart height in points (defaults to 180, or 28 for sparkline). Since 1.22. |
+| `onHover` | `UiHandler \| undefined` | Runs on hover change for `line` and `bar` charts with `{ index }` (`null` when cleared). Not emitted by `sparkline`. Since 1.22. |
 
 ### UiDialogHeaderProps
 
@@ -2739,6 +3189,16 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | `lineNumbers` | `boolean \| undefined` | Shows a line-number gutter beside each line. Defaults to false. Since 1.15. |
 | `maxLines` | `number \| undefined` | Caps visible viewport height to this many lines (scrolling when content exceeds it). Since 1.15. |
 
+### MarkdownHighlight
+
+A highlighted source range in `ui.markdown`.
+
+| Field | Type | Description |
+|---|---|---|
+| `start` | `number` | 0-based inclusive UTF-8 byte start offset (clamped to character boundaries). Since 1.22. |
+| `end` | `number` | 0-based exclusive UTF-8 byte end offset (clamped to character boundaries). Since 1.22. |
+| `kind` | `"match" \| "current" \| undefined` | Highlight style. Defaults to `"match"`. Since 1.22. |
+
 ### UiMarkdownProps
 
 `ui.markdown` props. Native: parsing, shaping, code fences and Mermaid diagrams stay in the host.
@@ -2748,11 +3208,12 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | Field | Type | Description |
 |---|---|---|
 | `source` | `string` | The Markdown. |
-| `size` | `number \| undefined` | Body font size in points. Defaults to 14. |
+| `size` | `number \| ControlSize \| undefined` | Body font size in points or preset (`"small"` 12/18, `"normal"` 13/20, `"large"` 14/22). Defaults to 14. |
 | `lineHeight` | `number \| undefined` | Body line height in points. |
-| `highlights` | `string[] \| undefined` | Words to highlight, such as search matches. |
+| `highlights` | `(string \| MarkdownHighlight)[] \| undefined` | Words or explicit `{ start, end, kind? }` ranges to highlight. |
 | `selectable` | `boolean \| undefined` | The user can select and copy it. Defaults to true. |
 | `streaming` | `boolean \| undefined` | The source is still growing: the host keeps the last block open. |
+| `onLink` | `UiHandler \| undefined` | Intercepts link clicks with `{ href }` before the host opens the link. Since 1.22. |
 
 ### UiVirtualListProps
 
@@ -3139,7 +3600,85 @@ One event from the server's event stream.
 | `type` | `string` | The event type, such as `"session.updated"`. |
 | `data` | `any` | The event's payload. |
 | `serverId` | `string` | The key of the server that sent it: a `ServerInfo.key`, `local` for the app's own server. |
+| `server` | `string \| undefined` | Alias for `serverId`, populated on multi-server `Server.OnEvent` subscriptions. Since 1.22. |
 | `directory` | `string \| undefined` | The workspace folder it concerns. |
+
+### ExperimentalBrowserTab
+
+Opaque, revocable per-consumer handle (`btab_<uuid>`) returned by `BrowserContract.experimental.open`.
+
+`type ExperimentalBrowserTab = string`
+
+### BrowserSessionRef
+
+Session reference accepted by `BrowserContract` methods (in addition to a bare session id or `<server>\n<id>` key string).
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string \| undefined` | Session id. Since 1.22. |
+| `sessionID` | `string \| undefined` | Alternate session id field. Since 1.22. |
+| `key` | `string \| undefined` | Composite `<server>\n<id>` session key. Since 1.22. |
+| `server` | `string \| undefined` | Optional server key. Since 1.22. |
+
+### BrowserContractExperimental
+
+Per-consumer experimental browser tab lifecycle on `BrowserContract`.
+
+| Member | Type | Description |
+|---|---|---|
+| `.open` | `(session: string \| BrowserSessionRef, url: string) => ExperimentalBrowserTab` | Synchronously allocates a revocable consumer-owned handle and schedules opening `url` in the session's browser pane. Since 1.22. Requires capability: `"embeds"`. Desktop only. |
+| `.close` | `(tab: ExperimentalBrowserTab) => boolean` | Synchronously checks ownership and schedules closing a previously opened consumer-owned browser tab; returns `false` if released or taken over. Since 1.22. Requires capability: `"embeds"`. Desktop only. |
+
+### BrowserContract
+
+Host-provided narrow contract returned by `Contracts.Use("browser")`. Requires capability `"embeds"` on desktop.
+
+| Member | Type | Description |
+|---|---|---|
+| `.attached` | `(session: string \| BrowserSessionRef) => boolean` | Whether `session` is currently the window's routed, browser-eligible session (does not guarantee an open tab exists). Since 1.22. Desktop only. |
+| `.canOpen` | `(session: string \| BrowserSessionRef, path?: string) => boolean` | Whether the caller may open a browser tab or preview for `session` (false when remote preview is disallowed or `embeds` is missing). Since 1.22. Desktop only. |
+| `.open` | `(session: string \| BrowserSessionRef, url: string) => void` | Opens `url` in the session's browser pane. Since 1.22. Requires capability: `"embeds"`. Desktop only. |
+| `.openFile` | `(session: string \| BrowserSessionRef, path: string) => void` | Opens a workspace file in the session's browser pane. Since 1.22. Requires capability: `"embeds"`. Desktop only. |
+| `.experimental` | `BrowserContractExperimental` | Experimental consumer-owned browser tab controls. Since 1.22. |
+
+### DataFileOptions
+
+Options for `App.*Data*Async` confined plugin storage calls.
+
+| Field | Type | Description |
+|---|---|---|
+| `temp` | `boolean \| undefined` | When true, scope to `App.TempDir()` instead of `App.PluginDataDir()`. Since 1.22. |
+| `createDirs` | `boolean \| undefined` | When true (default for writes), create missing parent folders inside the plugin's directory. Since 1.22. |
+
+### DisplayInfo
+
+Geometry and scale of one connected OS display.
+
+| Field | Type | Description |
+|---|---|---|
+| `name` | `string \| undefined` | Human-readable monitor name, when reported by the OS. Since 1.22. |
+| `x` | `number` | Display origin X coordinate. Since 1.22. |
+| `y` | `number` | Display origin Y coordinate. Since 1.22. |
+| `width` | `number` | Display width. Since 1.22. |
+| `height` | `number` | Display height. Since 1.22. |
+| `workX` | `number` | Usable work-area origin X (excluding taskbar/dock/menu bar). Since 1.22. |
+| `workY` | `number` | Usable work-area origin Y. Since 1.22. |
+| `workWidth` | `number` | Usable work-area width. Since 1.22. |
+| `workHeight` | `number` | Usable work-area height. Since 1.22. |
+| `scale` | `number` | DPI scale factor (physical pixels per logical point). Since 1.22. |
+| `primary` | `boolean` | True for the primary OS display. Since 1.22. |
+
+### WindowBounds
+
+Position and content size of the owning parent window.
+
+| Field | Type | Description |
+|---|---|---|
+| `x` | `number` | Outer frame X coordinate. Since 1.22. |
+| `y` | `number` | Outer frame Y coordinate. Since 1.22. |
+| `width` | `number` | Content width. Since 1.22. |
+| `height` | `number` | Content height. Since 1.22. |
+| `scale` | `number` | DPI scale factor. Since 1.22. |
 
 ### ServerInfo
 
@@ -3268,6 +3807,8 @@ A finished process and all its output.
 | `stderr` | `string` | Everything it wrote to stderr. |
 | `error` | `string \| undefined` | Why it could not start. |
 | `timedOut` | `boolean` | Its timeout killed it. |
+| `stdoutBytes` | `Uint8Array \| undefined` | Raw stdout bytes when `encoding` is `"bytes"`. Since 1.22. |
+| `stderrBytes` | `Uint8Array \| undefined` | Raw stderr bytes when `encoding` is `"bytes"`. Since 1.22. |
 
 ### ProcessHandle
 
@@ -3278,9 +3819,11 @@ A process the host supervises. The host kills it when the plugin half that start
 | `.Id` | `number` | The host's id for it. |
 | `.Running` | `() => boolean` | It has not exited. |
 | `.Write` | `(text: string, close?: boolean) => boolean` | Writes to its stdin, then closes stdin when `close` is true. False when stdin is closed. |
+| `.WriteBytes` | `(bytes: Uint8Array, close?: boolean) => boolean` | Writes raw bytes to its stdin, then closes stdin when `close` is true. False when stdin is closed. Since 1.22. |
 | `.Kill` | `() => void` | Kills it. `Exited` follows. |
 | `.WaitAsync` | `() => Promise<ProcessExit>` | Resolves when the process exits. Async (`Promise`). |
 | `.Output` | `Signal<[ProcessStream, string]>` | Fires with each chunk of output, line-buffered. |
+| `.OutputBytes` | `Signal<[ProcessStream, Uint8Array]>` | Fires with each raw output chunk when `encoding` is `"bytes"`. Since 1.22. |
 | `.Exited` | `Signal<[ProcessExit]>` | Fires once as it exits. |
 
 ### StoreValue
@@ -3347,7 +3890,10 @@ Where to open one of this plugin's popovers.
 | Field | Type | Description |
 |---|---|---|
 | `id` | `string` | The popover's id, from `ctx.AddPopover`. |
-| `anchorKey` | `string` | The `key` of the element it opens beside. |
+| `anchorKey` | `string \| undefined` | The `key` of the element it opens beside (optional when `x` and `y` are given). |
+| `x` | `number \| undefined` | Viewport X coordinate in points when anchoring without `anchorKey`. Since 1.22. |
+| `y` | `number \| undefined` | Viewport Y coordinate in points when anchoring without `anchorKey`. Since 1.22. |
+| `offset` | `number \| undefined` | Cross-axis shift in points along the anchor edge. Since 1.22. |
 | `triggerKey` | `string \| undefined` | The `key` of the button that opens it, which takes focus back when it closes (Kobalte's `onCloseAutoFocus`), however it was opened. Defaults to what had focus when it opened. |
 | `side` | `Side \| undefined` | The anchor's side. Defaults to below. |
 | `align` | `Align \| undefined` | Alignment along that side. Defaults to start. |
@@ -3368,6 +3914,7 @@ One entry of a menu.
 | `detail` | `string \| undefined` | Muted text at an item's end. |
 | `keybind` | `string \| undefined` | A published command id whose shortcut the item shows. |
 | `keys` | `string \| undefined` | A literal shortcut the item shows, such as `"mod+plus"`, when no command has it. |
+| `shortcut` | `string \| undefined` | Shortcut label or chord displayed as keycap chips (takes precedence over `keys`). Since 1.22. |
 | `enabled` | `boolean \| undefined` | False shows the item disabled. Defaults to true. |
 | `danger` | `boolean \| undefined` | A destructive item. |
 | `checked` | `boolean \| undefined` | Shows a check mark. |
@@ -3697,7 +4244,7 @@ A page in the app's browser, for `ui.browserSurface`.
 | `.SetZoom` | `(direction: BrowserZoom) => void` | Zooms the page in or out a step, or back to 100%. The site keeps its zoom. |
 | `.Inspect` | `(enabled?: boolean) => void` | Starts or stops the element picker; without an argument, toggles it. A pick fires `Browser.Picked`. |
 | `.Viewport` | `() => BrowserViewport \| null` | The fixed CSS viewport, or `null \| undefined` when the page follows the pane. |
-| `.SetViewport` | `(viewport?: BrowserViewport) => void` | Apply a device viewport in a local or dev build, or `null \| undefined` to restore the page. |
+| `.SetViewport` | `(viewport?: BrowserViewport) => void` | Apply a device viewport in a local or dev build, or `null \| undefined` to restore the page. Channels: `local`, `dev`. |
 | `.Highlight` | `(nodeId?: number) => void` | Outlines the DevTools backend node `nodeId` in the page, or clears the outline. |
 | `.Show` | `(options?: BrowserShowOptions) => void` | Selects its tab in a session's side region, opening the region and adding the tab when it isn't there. |
 | `.Close` | `() => void` | Closes the page and its tab. |
@@ -3843,11 +4390,22 @@ Playback state and metadata of a video handle, from `Video.State`.
 | `muted` | `boolean` | Whether audio is muted. |
 | `loop` | `boolean` | Whether playback loops. |
 | `volume` | `number` | Current audio gain in `[0, 1]`. |
+| `rate` | `number` | Playback speed multiplier, including while paused. Since 1.23. |
 | `time` | `number` | Current playback position in seconds. |
 | `duration` | `number` | Total duration in seconds, or 0 until known. |
 | `width` | `number` | Natural video width in pixels, or 0 until known. |
 | `height` | `number` | Natural video height in pixels, or 0 until known. |
 | `error` | `string \| undefined` | Failure message when `status` is `failed`. |
+
+### AudioPosition
+
+A snapshot of the current clip from `Audio.Position`.
+
+| Field | Type | Description |
+|---|---|---|
+| `time` | `number` | Playback position in seconds. |
+| `duration` | `number` | Clip length in seconds, or 0 until known. |
+| `rate` | `number` | Playback speed multiplier, including while paused. |
 
 ### AudioSpeakOptions
 
@@ -4227,6 +4785,71 @@ What a titlebar item shows.
 | `busy` | `boolean \| undefined` | Shows a spinner and disables it. |
 | `pressed` | `boolean \| undefined` | Shows it pressed. |
 
+### RouteInfo
+
+Current window route reported by `App.Route()` and `App.RouteChanged`.
+
+| Field | Type | Description |
+|---|---|---|
+| `kind` | `string` | One of `"home"`, `"draft"`, `"session"`, `"automations"`, or `"settings"`. Since 1.22. |
+| `server` | `string \| undefined` | Active server key, when applicable. Since 1.22. |
+| `sessionId` | `string \| undefined` | Active session id on `"session"` route. Since 1.22. |
+| `directory` | `string \| undefined` | Workspace directory, when applicable. Since 1.22. |
+| `settingsPage` | `string \| undefined` | Active settings page id when `kind` is `"settings"`. Since 1.22. |
+
+### SessionOwnerSpec
+
+Ownership annotation set via `Sessions.SetOwner(sessionId, spec)`.
+
+| Field | Type | Description |
+|---|---|---|
+| `hideFromList` | `boolean \| undefined` | Hide this session from the sidebar session/tab list while owned. Since 1.22. |
+| `icon` | `IconName \| undefined` | Optional custom icon name stored with ownership metadata for future sidebar icon rendering. Since 1.22. |
+| `badge` | `string \| undefined` | Optional short badge label for owned session rows. Since 1.22. |
+
+### ComposerSubmittedEvent
+
+Payload fired by `Composer.Submitted` when a prompt is submitted.
+
+| Field | Type | Description |
+|---|---|---|
+| `sessionId` | `string \| undefined` | Target session id, if submitting inside a session. Since 1.22. |
+| `directory` | `string \| undefined` | Workspace directory of the composer. Since 1.22. |
+| `mode` | `string` | Submit mode (`"default"`, `"alternate"`, `"in-place"`, or `"queue-first"`). Since 1.22. |
+
+### MentionProviderContext
+
+Context passed to `MentionProviderSpec.query`.
+
+| Field | Type | Description |
+|---|---|---|
+| `sessionId` | `string \| undefined` | Active session id, if any. Since 1.22. |
+| `directory` | `string \| undefined` | Active composer workspace directory, if any. Since 1.22. |
+
+### MentionItem
+
+One suggestion returned by `MentionProviderSpec.query`.
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` | Stable id within the provider. Since 1.22. |
+| `label` | `string` | Primary display label. Since 1.22. |
+| `description` | `string \| undefined` | Optional muted secondary detail. Since 1.22. |
+| `text` | `string \| undefined` | Text inserted into the composer (defaults to `@<label>`). Since 1.22. |
+| `note` | `string \| undefined` | Optional structured note automatically attached on selection. Since 1.22. |
+
+### MentionProviderSpec
+
+Custom `@` mention provider registered with `ctx.AddMentionProvider`.
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` | Provider id within the plugin. Since 1.22. |
+| `label` | `string` | Human-readable provider label. Since 1.22. |
+| `icon` | `IconName \| undefined` | Optional icon name. Since 1.22. |
+| `prefix` | `string \| undefined` | Optional trigger prefix (e.g. `"pr:"`). Since 1.22. |
+| `query` | `(text: string, context: MentionProviderContext) => MentionItem[]` | Synchronous callback returning matching items. Combined output is capped at 32 items aggregate across all providers, with a 500 ms inter-callback time budget and a 500 ms context-keyed TTL cache. Since 1.22. |
+
 ### TitlebarItemSpec
 
 A pill at the titlebar's end. Desktop's plugin API calls it `TitlebarItem`.
@@ -4236,6 +4859,7 @@ A pill at the titlebar's end. Desktop's plugin API calls it `TitlebarItem`.
 | `id` | `string` | Its id within the plugin. |
 | `show` | `() => TitlebarItemView \| null \| undefined` | What it shows, or `null \| undefined` to hide it. Called again after `Contribution.Refresh` and after any signal the plugin fires. |
 | `run` | `(() => void) \| undefined` | Runs when the user clicks it. |
+| `alwaysInTitlebar` | `boolean \| undefined` | When true, keep this item in the top titlebar even in Side-Tabs layout instead of moving it to the sidebar footer. Since 1.22. |
 
 ### ComposerPillProps
 
@@ -4346,6 +4970,7 @@ What a slot's render receives.
 | `completed` | `boolean \| undefined` | `session.message.footer`: true when the turn has finished. Since 1.14. |
 | `role` | `string \| undefined` | `session.message.menu`: the message role (`"user"` or `"assistant"`). Since 1.14. |
 | `text` | `string \| undefined` | `session.message.menu`: the message's plain text body. Since 1.14. |
+| `draft` | `boolean \| undefined` | `composer.before`: true when rendered on the draft (new-session) route. Since 1.22. |
 
 ### SlotSpec
 
@@ -4552,6 +5177,7 @@ Where an MCP tool call comes from.
 |---|---|---|
 | `sessionId` | `string` | The session whose agent called it. |
 | `directory` | `string` | That session's workspace folder. |
+| `targetSessionId` | `string` | The open or routed session in the window handling the call (an ancestor or sibling session when a subagent is not itself open). Since 1.21. |
 
 ### TabInfo
 
@@ -4604,6 +5230,7 @@ Options for `Server.OnEvent`.
 | Field | Type | Description |
 |---|---|---|
 | `server` | `string \| undefined` | Filter events to this server key (`ServerInfo.key`, `local` for the app's own server, or `*` for all connected servers). When omitted, only events from the window's active server fire. Since 1.14. |
+| `allServers` | `boolean \| undefined` | When true (and `server` is omitted), deliver events from all connected servers (`server: "*"`). Since 1.22. |
 
 ### SessionListOptions
 
@@ -4701,7 +5328,7 @@ Read-only summary of a session's workspace changes.
 
 ### EditorSelection
 
-An editor's active selection range in 0-based UTF-8 byte offsets.
+An active selection range: 0-based UTF-8 byte offsets for `Editor.Selection`/`SetSelection`, and 0-based UTF-16 code-unit offsets for `Editor.SelectionUtf16`/`SetSelectionUtf16` and `Composer.Selection`/`SetSelection`.
 
 | Field | Type | Description |
 |---|---|---|
@@ -4789,7 +5416,7 @@ One directory entry returned by `Workspace.ListDirAsync`.
 
 ### StatResult
 
-Metadata returned by `Workspace.StatAsync`.
+Metadata returned by `Workspace.StatAsync`. On remote/`wasm32` `/api/fs/list` fallback, `size` and `modified` are unavailable and reported as `0`.
 
 | Field | Type | Description |
 |---|---|---|
@@ -5162,7 +5789,7 @@ Armed freezes after retaining the first measured drawn frame at or above the wor
 
 Synchronous validation and queue admission. A no-op is still a valid command.
 
-`type PerfControlResult = "queued" | "invalidAction" | "invalidArgument" | "noWindow"`
+`type PerfControlResult = "queued" | "invalidAction" | "invalidArgument" | "noWindow" | "denied"`
 
 ### PerfBin
 

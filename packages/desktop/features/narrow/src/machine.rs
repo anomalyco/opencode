@@ -84,15 +84,15 @@ impl Mode {
 pub enum View {
     #[default]
     Conversation,
-    Active { session: String, view: String },
-    Pending { session: String, view: String, due_at: f64 },
+    Active { server: String, session: String, view: String },
+    Pending { server: String, session: String, view: String, due_at: f64 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ViewEvent {
-    /// `view` picked for `session` ("session" is the conversation), with `routed` routed now.
-    Select { session: String, view: String, routed: Option<String>, now: f64 },
-    RouteChanged { routed: Option<String> },
+    /// `view` picked for `(server, session)` ("session" is the conversation), with `(routed_server, routed)` routed now.
+    Select { server: String, session: String, view: String, routed_server: String, routed: Option<String>, now: f64 },
+    RouteChanged { server: String, routed: Option<String> },
     /// The clock passed a pending view's deadline.
     Tick { now: f64 },
 }
@@ -108,31 +108,60 @@ pub const CONVERSATION: &str = "session";
 
 impl View {
     pub fn step(self, event: ViewEvent) -> (View, Option<ViewEffect>) {
+        self.step_with(event, &|a, b| a == b)
+    }
+
+    pub fn step_with(self, event: ViewEvent, same_server: &dyn Fn(&str, &str) -> bool) -> (View, Option<ViewEffect>) {
         match event {
             ViewEvent::Select { view, .. } if view == CONVERSATION => (View::Conversation, None),
-            ViewEvent::Select { session, view, routed, .. } if routed.as_deref() == Some(session.as_str()) => (View::Active { session, view }, None),
-            ViewEvent::Select { session, view, now, .. } => {
+            ViewEvent::Select { server, session, view, routed_server, routed, .. }
+                if same_server(&server, &routed_server) && routed.as_deref() == Some(session.as_str()) =>
+            {
+                (View::Active { server, session, view }, None)
+            }
+            ViewEvent::Select { server, session, view, now, .. } => {
                 let due_at = now + PENDING_TTL;
-                (View::Pending { session, view, due_at }, Some(ViewEffect::WakeAt(due_at)))
+                (View::Pending { server, session, view, due_at }, Some(ViewEffect::WakeAt(due_at)))
             }
             ViewEvent::Tick { now } => match self {
                 View::Pending { due_at, .. } if now + 1e-9 >= due_at => (View::Conversation, None),
                 other => (other, None),
             },
-            ViewEvent::RouteChanged { routed } => match self {
-                View::Active { ref session, .. } if routed.as_deref() == Some(session.as_str()) => (self, None),
+            ViewEvent::RouteChanged { server: next_server, routed } => match self {
+                View::Active { ref server, ref session, .. }
+                    if same_server(server, &next_server) && routed.as_deref() == Some(session.as_str()) =>
+                {
+                    (self, None)
+                }
                 // The navigation that follows a pending view starts its visit; any other visit
                 // reads as the conversation.
-                View::Pending { session, view, .. } if routed.as_deref() == Some(session.as_str()) => (View::Active { session, view }, None),
+                View::Pending { server, session, view, .. }
+                    if same_server(&server, &next_server) && routed.as_deref() == Some(session.as_str()) =>
+                {
+                    (View::Active { server, session, view }, None)
+                }
                 _ => (View::Conversation, None),
             },
         }
     }
 
-    /// The view the routed session shows (`selectMobileView`).
+    /// The view the routed session shows (`selectMobileView`), unscoped by server for callers
+    /// that only know the routed session ID.
     pub fn shown(&self, routed: Option<&str>) -> &str {
         match self {
-            View::Active { session, view } if Some(session.as_str()) == routed => view,
+            View::Active { session, view, .. } if Some(session.as_str()) == routed => view,
+            _ => CONVERSATION,
+        }
+    }
+
+    /// The view the routed `(server, routed)` session shows (`selectMobileView`).
+    pub fn shown_on(&self, server: &str, routed: Option<&str>, same_server: &dyn Fn(&str, &str) -> bool) -> &str {
+        match self {
+            View::Active { server: active_server, session, view }
+                if same_server(active_server, server) && Some(session.as_str()) == routed =>
+            {
+                view
+            }
             _ => CONVERSATION,
         }
     }

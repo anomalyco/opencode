@@ -20,7 +20,7 @@ use crate::media::transcription::{
 use crate::media::{MediaBody, MediaMode, SentBodyMeta, read_document};
 use crate::schema::events::{AudioMeter, Usage, UsageFlow};
 use crate::schema::media::media_type_extension;
-use crate::schema::options::{NativeOptions, deep_merge_json};
+use crate::schema::options::NativeMap;
 use crate::transport::ExecutedResponse;
 use crate::transport::sse::{SseOptions, SseStream};
 
@@ -61,7 +61,7 @@ pub struct OpenAiTranscriptionOptions {
 
 impl OpenAiTranscriptionOptions {}
 
-impl From<OpenAiTranscriptionOptions> for NativeOptions {
+impl From<OpenAiTranscriptionOptions> for NativeMap {
     fn from(options: OpenAiTranscriptionOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -112,6 +112,15 @@ fn capabilities(model_id: &str) -> ModelCaps {
     if model_id.starts_with("whisper") {
         return ModelCaps {
             stream: false,
+            timestamps: TimestampSupport::SegmentAndWord,
+            diarize: false,
+            language_field: LanguageField::Language,
+        };
+    }
+    // OpenCode's jeff-asr answers verbose_json with word and segment times.
+    if model_id == "jeff-asr" {
+        return ModelCaps {
+            stream: true,
             timestamps: TimestampSupport::SegmentAndWord,
             diarize: false,
             language_field: LanguageField::Language,
@@ -489,10 +498,8 @@ impl TranscriptionProtocol for OpenAiTranscriptionProtocol {
             fields.insert("stream".into(), Value::Bool(true));
         }
 
-        let mut overlay = request.native.clone();
-        if let Some(http_body) = request.http.body_object()? {
-            deep_merge_json(&mut overlay, http_body.clone());
-        }
+        let mut overlay = request.native_raw.clone();
+        request.http.merge_body_into(&mut overlay)?;
         form.append_fields(
             fields,
             (!overlay.is_empty()).then_some(&overlay),

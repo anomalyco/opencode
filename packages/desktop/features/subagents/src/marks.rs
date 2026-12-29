@@ -77,6 +77,28 @@ impl SubagentFailures {
     fn clear_scope(&mut self, scope: &str) -> bool {
         self.by_server.remove(scope).is_some_and(|set| !set.is_empty())
     }
+
+    /// Approximate heap bytes owned by per-server failed/retrying subagent sets.
+    pub fn estimated_bytes(&self) -> usize {
+        let mut total = self
+            .by_server
+            .len()
+            .saturating_mul(size_of::<(String, HashSet<String>)>().saturating_mul(2));
+        for (scope, set) in &self.by_server {
+            total = total.saturating_add(scope.capacity());
+            if set.capacity() > 0 {
+                let raw = set.capacity().saturating_mul(8).saturating_add(6).saturating_div(7).max(4);
+                let buckets = raw.checked_next_power_of_two().unwrap_or(raw);
+                total = total.saturating_add(
+                    buckets.saturating_mul(size_of::<String>().saturating_add(1)).saturating_add(16),
+                );
+            }
+            for sid in set {
+                total = total.saturating_add(sid.capacity());
+            }
+        }
+        total
+    }
 }
 
 /// Explicit live SSE failure transition for a session.
@@ -248,6 +270,8 @@ pub(crate) fn lead(p: &Pal, kind: Kind, dot: Option<Color>) -> El {
     let kind = match kind {
         Kind::Subagent => TileKind::Subagent,
         Kind::Script => TileKind::Script,
+        Kind::Image => TileKind::Image,
+        Kind::Video => TileKind::Video,
         Kind::Shell => TileKind::Shell,
     };
     framed(p, icon(tiles::glyph_of(kind), GLYPH).key("glyph").color(p.icon), dot)
@@ -255,11 +279,13 @@ pub(crate) fn lead(p: &Pal, kind: Kind, dot: Option<Color>) -> El {
 
 /// Leading `16 pt` mark for a subagent row: its model's provider logo (`16 pt`, `p.icon`,
 /// matching `lead` and `activity-chips.tsx:373-387`, `opencode#68460`) when known, falling back to
-/// the subagent kind glyph, with an optional corner status dot overlaid above it.
-pub(crate) fn subagent_lead(p: &Pal, provider_icon: Option<&'static rune::Icon>, dot: Option<Color>) -> El {
+/// the subagent kind glyph, with an optional corner status dot overlaid above it. Idle context
+/// rows use the muted icon ink.
+pub(crate) fn subagent_lead(p: &Pal, provider_icon: Option<&'static rune::Icon>, dot: Option<Color>, idle: bool) -> El {
+    let ink = if idle { p.icon_muted } else { p.icon };
     match provider_icon {
-        Some(logo) => framed(p, icon(logo, BOX).key("glyph").color(p.icon), dot),
-        None => lead(p, Kind::Subagent, dot),
+        Some(logo) => framed(p, icon(logo, BOX).key("glyph").color(ink), dot),
+        None => framed(p, icon(tiles::glyph_of(TileKind::Subagent), GLYPH).key("glyph").color(ink), dot),
     }
 }
 

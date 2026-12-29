@@ -6,7 +6,7 @@
 //! | --- | --- |
 //! | `https:`, `mailto:`, `opencode-rune:`, any scheme but `file:` | The browser or the app that owns it (live runs only) |
 //! | `docs/plan.md`, `./x.md`, `../x.md`, `/abs/in/folder`, `~/…`, `file://…` | The file's tab, at `#L12`, `#L12-L20`, `:12` or `:12-20`; a `#heading` scrolls a rendered file to it |
-//! | An HTML file in the session's folder, on the app's own server with the browser on and the window wide | A page in the browser pane (`fileOrPage`, [`FilesHost::opens_as_page`]) |
+//! | An HTML file in the session's folder | The file's tab, previewing the inert HTML inline in the Files viewer |
 //! | A file outside the session's folder | The usual viewer, with a single-document browser preview for HTML (UNC/device paths refused) |
 //! | `skill://<id>/<file>`, a skill's virtual file | The file's tab, read through the server, at `:12` or `:12-20` |
 //! | `lnx:/home/kit/a.md`, `win:C:\a.png`, a machine's file (`opencode_kit::machine_path`) | The file's tab, read through the server's machine route, at `#L12`, `:12` or `:12-20` |
@@ -26,7 +26,7 @@ mod parse;
 mod reveal;
 
 use file::open_file_link;
-pub(crate) use file::finish_file_link;
+pub(crate) use file::{finish_file_link, open_workspace_directory};
 use parse::{collapse, decode, machine, parse_l_fragment, scheme, split_line_suffix};
 pub use parse::slug;
 use reveal::reveal_reply_file;
@@ -77,6 +77,10 @@ pub fn classify(href: &str, base: &str, directory: &str, home: &str) -> Link {
         let raw = href.split_once('#').map_or(href, |(path, _)| path);
         let (raw, lines) = split_line_suffix(raw);
         return Link::Skill { path: format!("skill://{}", collapse(&format!("{skill}/{}", decode(raw)))), lines };
+    }
+    // `artifact_create` gives its view route relative to the server: a web page, not a file.
+    if browser_policy::preview::artifact_link(href, "").is_some() {
+        return Link::Web(href.to_owned());
     }
     // `lnx:/home/kit/a.md:12` reads as a scheme, so a machine's file is told apart first.
     if !file_url && let Some(link) = machine(href, base) {
@@ -146,6 +150,14 @@ pub(crate) fn is_bare_word(path: &str) -> bool {
         && !path.contains(char::is_whitespace)
 }
 
+/// Whether `path` equals the session's workspace root `dir` or its pinned physical root `phys`.
+pub(crate) fn is_workspace_root(path: &str, dir: &str, phys: Option<&str>) -> bool {
+    let target = opencode_kit::path::trim(path);
+    let matches_root =
+        |root: &str| !root.is_empty() && opencode_kit::path::same(target, opencode_kit::path::trim(root));
+    matches_root(dir) || phys.is_some_and(matches_root)
+}
+
 /// The folder links in session `sid` resolve against.
 pub fn link_directory(host: &dyn FilesHost, sid: &str) -> String {
     host.session_directory(sid)
@@ -166,15 +178,30 @@ pub enum ReplyFileClick {
 }
 
 /// Follows `href` clicked in the open session's timeline (a reply, a note, a card), opening a
-/// file link in the side panel (the link menu's Open file, a built-in plugin's link).
+/// file link in the side panel (the link menu's Open file).
 pub fn open_reply_link(host: &mut dyn FilesHost, href: &str, tx: &mut Tx) {
-    click_reply_link(host, href, ReplyFileClick::SidePanel, tx);
+    open_reply_link_from(host, href, crate::ops::OpenOrigin::Timeline, tx);
+}
+
+/// Follows `href` from `origin`, opening a file link in the side panel.
+pub fn open_reply_link_from(host: &mut dyn FilesHost, href: &str, origin: crate::ops::OpenOrigin, tx: &mut Tx) {
+    click_reply_link_from(host, href, ReplyFileClick::SidePanel, origin, tx);
 }
 
 /// Follows `href` clicked in the open session's timeline, a file link going where `click` says.
 /// Web, mail and heading links, inline code naming a file, a middle click and a plugin's link
 /// handler behave as [`open_reply_link`].
 pub fn click_reply_link(host: &mut dyn FilesHost, href: &str, click: ReplyFileClick, tx: &mut Tx) {
+    click_reply_link_from(host, href, click, crate::ops::OpenOrigin::Timeline, tx);
+}
+
+fn click_reply_link_from(
+    host: &mut dyn FilesHost,
+    href: &str,
+    click: ReplyFileClick,
+    origin: crate::ops::OpenOrigin,
+    tx: &mut Tx,
+) {
     // Refuse raw UNC/SMB/device paths BEFORE anything touches the filesystem or invokes plugins.
     if browser_policy::is_raw_unc_href(href) {
         host.toast_say(opencode_i18n::t!("rune.files.link.outside").to_owned(), href.trim().to_owned());
@@ -185,7 +212,7 @@ pub fn click_reply_link(host: &mut dyn FilesHost, href: &str, click: ReplyFileCl
     }
     // Inline code naming a file (`code_paths`).
     if let Some(code) = href.strip_prefix(opencode_ui::style::CODE_LINK) {
-        return code_paths::open_code_path(host, code, tx);
+        return code_paths::open_code_path_from(host, code, origin, tx);
     }
     // A plugin's link handler (`LinkHandler`) takes the links it matches first.
     if host.plugin_open_link(href, tx) {
@@ -195,7 +222,7 @@ pub fn click_reply_link(host: &mut dyn FilesHost, href: &str, click: ReplyFileCl
         if click == ReplyFileClick::FileManager && reveal_reply_file(host, &sid, href) {
             return;
         }
-        return open_link(host, &sid, None, href, tx);
+        return open_link_from(host, &sid, None, href, origin, tx);
     }
     // A new session's page: no side panel to open a file in. Never execute via OS default app;
     // at most reveal a local fixed-drive path in the file manager, routing the draft directory
@@ -252,6 +279,17 @@ fn open_web(host: &mut dyn FilesHost, sid: Option<&str>, url: &str, from_file: b
 /// Follows `href` clicked in session `sid`'s timeline, or in its file `from` (`Some`) rendered
 /// in the viewer, whose folder relative links resolve against.
 pub fn open_link(host: &mut dyn FilesHost, sid: &str, from: Option<&str>, href: &str, tx: &mut Tx) {
+    open_link_from(host, sid, from, href, crate::ops::OpenOrigin::Elsewhere, tx);
+}
+
+pub(crate) fn open_link_from(
+    host: &mut dyn FilesHost,
+    sid: &str,
+    from: Option<&str>,
+    href: &str,
+    origin: crate::ops::OpenOrigin,
+    tx: &mut Tx,
+) {
     // Refuse raw UNC/SMB/device paths BEFORE anything touches the filesystem or invokes plugins.
     if browser_policy::is_raw_unc_href(href) {
         host.toast_say(opencode_i18n::t!("rune.files.link.outside").to_owned(), href.trim().to_owned());
@@ -267,23 +305,20 @@ pub fn open_link(host: &mut dyn FilesHost, sid: &str, from: Option<&str>, href: 
     let dir = link_directory(host, sid);
     let home = host.home_directory().into_owned();
     let mut classified = classify(href, base, &dir, &home);
-    if matches!(classified, Link::Outside { .. })
-        && let Some(phys) = host.session_physical_directory(sid)
-        && phys != dir
-    {
-        let phys_link = classify(href, base, &phys, &home);
-        if matches!(phys_link, Link::Inside { .. }) {
-            classified = phys_link;
+    let mut phys = None;
+    if matches!(classified, Link::Outside { .. }) {
+        phys = host.session_physical_directory(sid);
+        if let Some(ref p) = phys
+            && p != &dir
+        {
+            let phys_link = classify(href, base, p, &home);
+            if matches!(phys_link, Link::Inside { .. }) {
+                classified = phys_link;
+            }
         }
     }
     match classified {
-        Link::Web(url) => {
-            let m = tx.mods();
-            let plain = !m.shift && !m.ctrl && !m.cmd && !m.alt && !m.logo;
-            if !(plain && host.try_open_artifact_link(sid, &url)) {
-                open_web(host, Some(sid), href, from.is_some(), tx);
-            }
-        }
+        Link::Web(_) => open_web(host, Some(sid), href, from.is_some(), tx),
         Link::Heading(h) => {
             if let Some(f) = from {
                 markdown::scroll_to_heading(host, sid, f, &h, tx);
@@ -294,23 +329,23 @@ pub fn open_link(host: &mut dyn FilesHost, sid: &str, from: Option<&str>, href: 
                 markdown::scroll_to_heading(host, sid, &path, &h, tx);
             }
         }
-        Link::Inside { path, lines: None, .. } if host.opens_as_page(&path) => {
-            host.open_workspace_preview(sid, &path, tx);
-        }
-        Link::Inside { path, lines, heading } => open_file_link(host, sid, &path, lines, heading, tx),
+        Link::Inside { path, lines, heading } => open_file_link(host, sid, &path, lines, heading, origin, tx),
         Link::Outside { path, lines, heading } => {
             let drive = path.as_bytes().get(1) == Some(&b':');
             if !is_absolute(&path) || browser_policy::is_unc_or_device_path_for(&path, drive) {
                 host.toast_say(opencode_i18n::t!("rune.files.link.outside").to_owned(), path);
                 return;
             }
+            if is_workspace_root(&path, &dir, phys.as_deref()) {
+                return open_workspace_directory(host, sid, "", tx);
+            }
             // packages/gui-plugins/src/file/renderer.tsx rejects even readable temp reports.
             // Preview just the clicked document; a line reference always goes to source.
             if lines.is_none() && !data::is_virtual(&path) && host.try_open_outside_html(sid, &path, tx) {
                 return;
             }
-            open_file_link(host, sid, &path, lines, heading, tx);
+            open_file_link(host, sid, &path, lines, heading, origin, tx);
         }
-        Link::Skill { path, lines } | Link::Machine { path, lines } => open_file_link(host, sid, &path, lines, None, tx),
+        Link::Skill { path, lines } | Link::Machine { path, lines } => open_file_link(host, sid, &path, lines, None, origin, tx),
     }
 }

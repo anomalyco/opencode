@@ -615,7 +615,8 @@ fn a_plugin_that_throws_fails_alone_with_no_effects() {
     // The error shows the message; the log has the stack, down to the plugin's line (dx-fresh). The JS host writes it
     // to its standard error, which a thread of its own reads, not to the pipe a settle waits on: it may come after the
     // settle (flakes-z).
-    let stack = |line: &String| line.trim_start().starts_with("at ") && line.contains("probe/tui.ts:");
+    let file = format!("probe{}tui.ts:", std::path::MAIN_SEPARATOR);
+    let stack = |line: &String| line.trim_start().starts_with("at ") && line.contains(&file);
     pipe.until("the log has the plugin's stack", || pipe.scripts().stderr().iter().any(stack));
     pipe.harness.tui.keymap.dispatch("twin.bump", Some("1"));
     pipe.settle();
@@ -2935,6 +2936,52 @@ fn hostile(runtime: impl FnOnce(&Path) -> Option<Config>) {
     // the home directory, which the check against a project's own files leaves out.
     let path = std::env::join_paths([Path::new("bin"), Path::new("")]).unwrap();
     assert_eq!(opencode_plugin::pipe::find_in("bun", &path, &project, Some(&project)), None);
+}
+
+#[test]
+fn the_typescript_client_distinguishes_declared_errors_from_unexpected_statuses() {
+    let Some(config) = config() else { return };
+    let (root, plugin, log) = plugin_files("errors", "errors.log");
+    let module = r#"
+        import { Plugin } from "@opencode/plugin/tui"
+        import { writeFileSync } from "node:fs"
+        export default Plugin.define({
+          id: "example.errors",
+          setup(context) {
+            Promise.all(["ses_missing", "ses_unavailable"].map(sessionID =>
+              context.client.session.get({ sessionID }).catch(error => ({
+                name: error.name, message: error.message, _tag: error._tag, sessionID: error.sessionID,
+                reason: error.reason, cause: error.cause,
+              }))
+            )).then(errors => writeFileSync(LOG, JSON.stringify(errors)))
+          },
+        })
+    "#;
+    std::fs::write(plugin.join("tui.ts"), module.replace("LOG", &format!("{log:?}"))).unwrap();
+    let server = support::Fake::new(|seen| match seen.path.as_str() {
+        "/api/session/ses_missing" => (
+            404,
+            serde_json::json!({
+                "_tag": "SessionNotFoundError", "sessionID": "ses_missing", "message": "Session not found: ses_missing"
+            }),
+        ),
+        "/api/session/ses_unavailable" => (503, serde_json::json!({ "message": "unavailable" })),
+        "/api/session" => (200, serde_json::json!({ "data": [], "cursor": {} })),
+        _ => support::not_found(),
+    });
+    let pipe = mount_server(root, config, server);
+    pipe.active("example.errors");
+    let errors = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&log).ok()?).ok();
+    pipe.until("the client caught both responses", || errors().is_some());
+    assert_eq!(
+        errors().unwrap(),
+        serde_json::json!([
+            { "name": "SessionNotFoundError", "message": "Session not found: ses_missing",
+              "_tag": "SessionNotFoundError", "sessionID": "ses_missing" },
+            { "name": "ClientError", "message": "UnexpectedStatus: 503",
+              "reason": "UnexpectedStatus", "cause": { "status": 503 } }
+        ])
+    );
 }
 
 #[test]

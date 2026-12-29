@@ -37,6 +37,7 @@ pub(crate) struct ManagedTab {
     pub(crate) notification_gate: Arc<crate::notification_gate::TabNotificationGate>,
     pub(crate) selection: Arc<Mutex<crate::selection::TabSelectionState>>,
     pub(crate) clipboard_gate: Arc<crate::clipboard_gate::TabClipboardGate>,
+    pub(crate) host_clipboard_writes: Arc<Mutex<crate::host_clipboard::TabHostClipboardState>>,
     pub(crate) input_guard: Arc<Mutex<crate::input_guard::InputGuard>>,
     pub(crate) emulation_scale: Arc<AtomicU32>,
     internal_picked: Arc<Mutex<Vec<i64>>>,
@@ -89,6 +90,7 @@ impl ManagedTab {
     /// onto `ThreadId::UI` via `cef::post_task` so nested modal loops / callbacks never re-enter
     /// Chromium's non-reentrant `base::ObserverList`.
     pub(super) fn close_cef(&mut self, defer_on_windows: bool, events: &std::sync::mpsc::Sender<crate::Event>) {
+        crate::host_clipboard::fail_all_pending(&self.browser, &self.host_clipboard_writes);
         let reg = self._cdp_reg.take();
         let host = self.host.clone();
         #[cfg(windows)]
@@ -257,6 +259,7 @@ impl EngineManager {
         self.cpu_shm_enabled = false;
         for t in self.tabs.values() {
             t.cpu_shm.lock().unwrap().reset_for_disconnect();
+            crate::host_clipboard::fail_all_pending(&t.browser, &t.host_clipboard_writes);
         }
         self.previews.cancel_all_proxies();
         self.downloads.cancel_all_pending_saves();

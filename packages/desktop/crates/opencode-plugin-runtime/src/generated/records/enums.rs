@@ -131,6 +131,13 @@ impl EncodeVal for spec::SessionStatus {
     }
 }
 
+impl EncodeVal for spec::ShaderStatus {
+    #[inline]
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        ctx.new_str(self.as_str())
+    }
+}
+
 impl EncodeVal for spec::TabKind {
     #[inline]
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
@@ -139,6 +146,13 @@ impl EncodeVal for spec::TabKind {
 }
 
 impl EncodeVal for spec::TextDirection {
+    #[inline]
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        ctx.new_str(self.as_str())
+    }
+}
+
+impl EncodeVal for spec::ThemeScheme {
     #[inline]
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
         ctx.new_str(self.as_str())

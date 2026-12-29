@@ -5,8 +5,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::Value;
 
 use super::{
-    ATTEMPTS_KEY, Collected, MAX_SEED_ATTEMPTS, META_NS, SETTINGS_WINDOW_ID, SeedBundle,
-    SeedOutcome, SeedFailure, merge,
+    ATTEMPTS_KEY, Collected, MAX_SEED_ATTEMPTS, META_NS, SETTINGS_LOGICAL_FRAME_KEY,
+    SETTINGS_WINDOW_ID, SeedBundle, SeedFailure, SeedOutcome, merge,
 };
 use crate::native::{boot_record, schema, sql};
 
@@ -225,6 +225,11 @@ pub(crate) fn commit(conn: &mut Connection, collected: Collected, settle_flags: 
             && tx.query_row("SELECT 1 FROM window_state WHERE id = ?1", [SETTINGS_WINDOW_ID], |_| Ok(())).optional()?.is_none()
         {
             sql::put_window(&tx, SETTINGS_WINDOW_ID, Some(sf), now_ms)?;
+            tx.execute(
+                "INSERT INTO state (name, key, value, updated_at) VALUES ('opencode.settings', ?1, 'true', ?2) ON CONFLICT (name, key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at",
+                (SETTINGS_LOGICAL_FRAME_KEY, now_ms),
+            )?;
+            inserted.push(("opencode.settings".into(), SETTINGS_LOGICAL_FRAME_KEY.into(), "true".into()));
         }
         if import_windows {
             for (id, data) in &bundle.window_blobs {

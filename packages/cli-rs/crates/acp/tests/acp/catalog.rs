@@ -137,6 +137,30 @@ async fn answers_with_the_newest_selection_when_an_earlier_switch_echo_lands_lat
 }
 
 #[tokio::test]
+async fn mirrors_the_mode_option_as_acp_modes_and_reports_another_clients_switch() {
+    let acp = start_wire(WireOptions::default()).await;
+    acp.initialize(json!({})).await;
+    let session = acp.new_session("/workspace", json!([])).await.unwrap();
+    let session_id = session["sessionId"].as_str().unwrap().to_owned();
+    assert_eq!(current_value(&session, "mode"), "build");
+    assert_eq!(
+        session["modes"],
+        json!({
+            "currentModeId": "build",
+            "availableModes": [
+                { "id": "build", "name": "Build" },
+                { "id": "plan", "name": "Plan", "description": "Plan first" },
+            ],
+        })
+    );
+
+    acp.server.send(&[durable_event("session.agent.selected", json!({ "sessionID": session_id, "agent": "plan" }))]);
+    let update =
+        acp.wait_for_update("mode switch", |item| item["update"]["sessionUpdate"] == "current_mode_update").await;
+    assert_eq!(update["update"], json!({ "sessionUpdate": "current_mode_update", "currentModeId": "plan" }));
+}
+
+#[tokio::test]
 async fn answers_the_first_session_after_a_cold_location_activates_its_plugins() {
     let acp = start_wire(WireOptions::default()).await;
     let plugins = {

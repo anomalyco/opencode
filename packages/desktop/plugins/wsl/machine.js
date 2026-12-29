@@ -65,6 +65,31 @@ function without(s, distro) {
     delete s.opencodeChecks[distro];
 }
 
+// Clears cached verdicts for non-configured (addable) distros on an explicit refresh, leaving
+// configured servers' CLI checks intact so Settings › Servers rows keep their version/status.
+// Any in-flight addable probe is resolved and dropped so its stale completion cannot stick.
+function clearAddableProbes(s) {
+    for (const distro of Object.keys(s.distroProbes)) {
+        if (!isConfigured(s, distro)) {
+            delete s.distroProbes[distro];
+        }
+    }
+    for (const distro of Object.keys(s.opencodeChecks)) {
+        if (!isConfigured(s, distro)) {
+            delete s.opencodeChecks[distro];
+        }
+    }
+    const effects = [];
+    for (const distro of Object.keys(s.distros)) {
+        const d = s.distros[distro];
+        if (!isConfigured(s, distro) && d.status === "probing") {
+            s.distros[distro] = { status: "idle", server: d.server };
+            effects.push(resolve(d.attempt));
+        }
+    }
+    return effects;
+}
+
 function configOf(s, id) {
     for (const c of s.configured) {
         if (c.id === id) {
@@ -112,7 +137,11 @@ machine.step = function step(s, e) {
             return [resolve(e.attempt)];
         }
         s.host = e.attempt;
-        return [{ type: "host", attempt: e.attempt, job: e.job }];
+        const effect = { type: "host", attempt: e.attempt, job: e.job };
+        if (e.resetProbes) {
+            effect.resetProbes = true;
+        }
+        return [effect];
     }
     if (t === "runtime.probed") {
         return hostSettled(s, e.attempt, () => {
@@ -127,10 +156,15 @@ machine.step = function step(s, e) {
         });
     }
     if (t === "distros.listed") {
-        return hostSettled(s, e.attempt, () => {
+        let extra = [];
+        const effects = hostSettled(s, e.attempt, () => {
             s.installed = e.installed;
             s.online = e.online;
+            if (e.resetProbes) {
+                extra = clearAddableProbes(s);
+            }
         });
+        return extra.length > 0 ? effects.concat(extra) : effects;
     }
     if (t === "host.failed") {
         if (s.host !== e.attempt) {

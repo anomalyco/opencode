@@ -10,9 +10,36 @@
 mod camera;
 mod view;
 
-pub use self::view::view;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use self::camera::decode_qr_rgba_impl;
+/// Renders the full-window `ConnectServerScreen` (or a visible themed `LazyView` placeholder while
+/// the `connect` Wasm split chunk loads).
+pub fn view(s: &App, p: &crate::palette::Pal, cx: &rune::Cx<App>) -> rune::El {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { crate::connect::split::servers::render_connect_screen_view(s, p, cx) }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { self::view::view(s, p, cx) }
+}
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn view_impl(s: &App, p: &crate::palette::Pal, cx: &rune::Cx<App>) -> rune::El {
+    self::view::view(s, p, cx)
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn stop_camera_scanner_impl() {
+    camera::stop_scanner();
+}
+
+use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+
+static NEXT_SCAN_ATTEMPT: AtomicU64 = AtomicU64::new(1);
+
+fn next_scan_attempt() -> u64 {
+    NEXT_SCAN_ATTEMPT.fetch_add(1, Ordering::Relaxed)
+}
 
 use opencode_i18n::t;
 use rune::{SecretInput, TextEdit, Tx};
@@ -36,8 +63,8 @@ enum Mode {
 enum ScreenEffect {
     Form(Effect),
     ProbeCamera { attempt: u64 },
-    StartScanner,
-    StopScanner,
+    StartScanner { attempt: u64 },
+    StopScanner { attempt: u64 },
 }
 
 /// Explicit screen lifecycle state: `Closed` drops the active machine, cached pairing token, and
@@ -55,9 +82,19 @@ struct Open {
     camera: CameraState,
     scanner_view: rune::NativeView,
     camera_attempt: u64,
+    scan_attempt: u64,
     /// Last redeemed pairing token for this open screen so retrying after a failed health check
     /// reuses the spent single-use code (`useRedeemPairing`).
     redeemed: Option<(String, pairing::Pairing)>,
+}
+
+impl Open {
+    /// True while `attempt` owns an active (non-terminal) scanner view, excluding terminal camera
+    /// and decoder error states so a late failure cannot overwrite an already-surfaced error.
+    fn is_scanning_attempt(&self, attempt: u64) -> bool {
+        self.scan_attempt == attempt
+            && matches!(self.mode, Mode::Scanning(ScanState::Starting | ScanState::Active { error: None | Some(ScanError::Invalid) }))
+    }
 }
 
 enum ScreenEvent {
@@ -67,12 +104,12 @@ enum ScreenEvent {
     CameraSettled { attempt: u64, available: bool },
     CameraTimedOut { attempt: u64 },
     ScanStarted,
+    ScanRetried,
     ScanCancelled,
-    ScanCameraReady,
-    ScanDetected(String),
-    ScanCameraFailed,
-    ScanDecodeFailed,
-    Close,
+    ScanCameraReady { attempt: u64 },
+    ScanDetected { attempt: u64, raw: String },
+    ScanCameraFailed { attempt: u64 },
+    ScanDecodeFailed { attempt: u64, stale: bool },
 }
 
 impl ScreenSession {
@@ -127,6 +164,7 @@ impl ScreenSession {
                     camera,
                     scanner_view: rune::NativeView::new(),
                     camera_attempt,
+                    scan_attempt: 0,
                     redeemed: None,
                 }));
                 fx
@@ -157,8 +195,19 @@ impl ScreenSession {
                     && matches!(open.state.status, Status::Editing { .. })
                     && open.camera == CameraState::Available
                 {
+                    open.scan_attempt = next_scan_attempt();
                     open.mode = Mode::Scanning(ScanState::Starting);
-                    vec![ScreenEffect::StartScanner]
+                    vec![ScreenEffect::StartScanner { attempt: open.scan_attempt }]
+                } else {
+                    Vec::new()
+                }
+            }
+            (Self::Open(open), ScreenEvent::ScanRetried) => {
+                if matches!(open.mode, Mode::Scanning(ScanState::Active { error: Some(ScanError::Decode { .. } | ScanError::Camera) })) {
+                    let prev = open.scan_attempt;
+                    open.scan_attempt = next_scan_attempt();
+                    open.mode = Mode::Scanning(ScanState::Starting);
+                    vec![ScreenEffect::StopScanner { attempt: prev }, ScreenEffect::StartScanner { attempt: open.scan_attempt }]
                 } else {
                     Vec::new()
                 }
@@ -167,32 +216,35 @@ impl ScreenSession {
                 if !matches!(open.mode, Mode::Scanning(_)) {
                     return Vec::new();
                 }
+                let scan = open.scan_attempt;
+                open.scan_attempt = next_scan_attempt();
                 open.mode = Mode::Form;
                 open.camera_attempt = open.camera_attempt.wrapping_add(1);
                 let attempt = open.camera_attempt;
                 open.camera = CameraState::Probing { attempt };
-                vec![ScreenEffect::StopScanner, ScreenEffect::ProbeCamera { attempt }]
+                vec![ScreenEffect::StopScanner { attempt: scan }, ScreenEffect::ProbeCamera { attempt }]
             }
-            (Self::Open(open), ScreenEvent::ScanCameraReady) => {
-                if open.mode == Mode::Scanning(ScanState::Starting) {
+            (Self::Open(open), ScreenEvent::ScanCameraReady { attempt }) => {
+                if open.scan_attempt == attempt && open.mode == Mode::Scanning(ScanState::Starting) {
                     open.mode = Mode::Scanning(ScanState::Active { error: None });
                 }
                 Vec::new()
             }
-            (Self::Open(open), ScreenEvent::ScanCameraFailed) => {
-                if matches!(open.mode, Mode::Scanning(_)) {
+            (Self::Open(open), ScreenEvent::ScanCameraFailed { attempt }) => {
+                if open.is_scanning_attempt(attempt) {
                     open.mode = Mode::Scanning(ScanState::Active { error: Some(ScanError::Camera) });
+                    return vec![ScreenEffect::StopScanner { attempt }];
                 }
                 Vec::new()
             }
-            (Self::Open(open), ScreenEvent::ScanDecodeFailed) => {
-                if matches!(open.mode, Mode::Scanning(_)) {
-                    open.mode = Mode::Scanning(ScanState::Active { error: Some(ScanError::Decode) });
+            (Self::Open(open), ScreenEvent::ScanDecodeFailed { attempt, stale }) => {
+                if open.is_scanning_attempt(attempt) {
+                    open.mode = Mode::Scanning(ScanState::Active { error: Some(ScanError::Decode { stale }) });
                 }
                 Vec::new()
             }
-            (Self::Open(open), ScreenEvent::ScanDetected(raw)) => {
-                if !matches!(open.mode, Mode::Scanning(_)) {
+            (Self::Open(open), ScreenEvent::ScanDetected { attempt, raw }) => {
+                if open.scan_attempt != attempt || !matches!(open.mode, Mode::Scanning(_)) {
                     return Vec::new();
                 }
                 if pairing::pairing_link(&raw).is_none() && !pairing::legacy_pairing_link(&raw) {
@@ -203,14 +255,9 @@ impl ScreenSession {
                 open.state.method = Method::Link;
                 open.state.draft.link = raw;
                 open.state.status = Status::Editing { error: None };
-                let mut fx = vec![ScreenEffect::StopScanner];
+                let mut fx = vec![ScreenEffect::StopScanner { attempt }];
                 fx.extend(open.state.submit("").into_iter().map(ScreenEffect::Form));
                 fx
-            }
-            (session, ScreenEvent::Close) => {
-                let was_scanning = matches!(session, Self::Open(o) if matches!(o.mode, Mode::Scanning(_)));
-                *session = Self::Closed;
-                if was_scanning { vec![ScreenEffect::StopScanner] } else { Vec::new() }
             }
             (Self::Closed, _) => Vec::new(),
         }
@@ -226,12 +273,12 @@ impl ScreenSession {
     }
 }
 
-type SyncStamp = (bool, u64, u64, u64, u64, u64);
+type SyncStamp = (bool, u64, u64, u64, u64, u64, u64);
 
 /// Slot-stored state for the full-window connect screen (zero fields added to `struct App`).
 pub struct ConnectScreen {
     session: ScreenSession,
-    synced_stamp: Option<SyncStamp>,
+    synced_stamp: Cell<Option<SyncStamp>>,
     pub link: TextEdit,
     pub url: TextEdit,
     pub password: SecretInput,
@@ -241,7 +288,7 @@ impl Default for ConnectScreen {
     fn default() -> Self {
         Self {
             session: ScreenSession::default(),
-            synced_stamp: None,
+            synced_stamp: Cell::new(None),
             link: TextEdit::default(),
             url: TextEdit::default(),
             password: SecretInput::empty(),
@@ -250,13 +297,20 @@ impl Default for ConnectScreen {
 }
 
 impl ConnectScreen {
-    fn close_session(&mut self) {
-        let fx = self.session.step(ScreenEvent::Close);
-        if fx.iter().any(|e| matches!(e, ScreenEffect::StopScanner)) {
+    fn close_session(&mut self) -> Option<u64> {
+        let stopped = match std::mem::take(&mut self.session) {
+            ScreenSession::Open(o) if matches!(o.mode, Mode::Scanning(_)) => Some(o.scan_attempt),
+            _ => None,
+        };
+        if stopped.is_some() {
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            crate::connect::split::servers::stop_camera_scanner_if_loaded();
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
             camera::stop_scanner();
         }
         self.password.clear_and_hide();
         self.password.set_focused(false);
+        stopped
     }
 }
 
@@ -268,10 +322,35 @@ impl Drop for ConnectScreen {
 
 pub(crate) static CONNECT_SCREEN: opencode_kernel::Slot<ConnectScreen> = opencode_kernel::Slot::new();
 
+#[inline]
+pub(crate) fn is_open_direct(s: &App) -> bool {
+    s.kernel.slots.get(&CONNECT_SCREEN).session.is_open()
+}
+
+#[inline]
+pub(crate) fn is_open_direct_untracked(s: &App) -> bool {
+    s.kernel.slots.try_untracked(&CONNECT_SCREEN).is_some_and(|c| c.session.is_open())
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn needs_screen_now(s: &App) -> Option<Option<String>> {
+    needs_screen(s)
+}
+
+fn should_show_untracked(s: &App) -> bool {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { is_open_direct_untracked(s) || crate::connect::split::servers::is_connect_screen_pending_untracked(s) }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { is_open_direct_untracked(s) }
+}
+
 /// Whether the window should currently render `ConnectServerScreen` instead of the workspace
 /// shell (`packages/app/src/shell/routes/routes.tsx:120-139`).
 pub fn should_show(s: &App) -> bool {
-    s.kernel.slots.get(&CONNECT_SCREEN).session.is_open()
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { is_open_direct(s) || crate::connect::split::servers::is_connect_screen_pending(s) }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { is_open_direct(s) }
 }
 
 fn sync_stamp(s: &App) -> SyncStamp {
@@ -282,18 +361,24 @@ fn sync_stamp(s: &App) -> SyncStamp {
         super::runtime::version(),
         super::runtime::sidecar_stamp(),
         super::local_server_version(),
+        opencode_kit::servers::probe::intercepted_version(),
     )
 }
 
-/// Evaluates the official route fallback condition (`routes.tsx:125-138`): when no controllable
-/// local server is active (web builds, explicit remote-only launches, or local server disabled),
-/// inspect the FULL configured server registry (`registry::list`, not `visible`): show when zero
-/// servers are configured or when the lone configured HTTP server is signed out (`401`).
+/// Evaluates the official route fallback condition (`routes.tsx:125-138`): when this run has no
+/// local server slot (web builds or explicit `--server` / `OPENCODE_SERVER_URL` launches), inspect
+/// the FULL configured server registry (`registry::list`, not `visible`): show when zero servers
+/// are configured or when the lone configured HTTP server is signed out (`401`).
+///
+/// Native Desktop runs that own a local server slot stay inside `shell()` even when the local
+/// server is disabled (including `--no-local-server` / `OPENCODE_NO_LOCAL_SERVER`), so
+/// `no_servers_connected_home` (`Enable local server` / `Add server`), the Windows titlebar menu
+/// (`Help → Export Logs…`), and `Ctrl+,` Settings (rendered inside `shell()`) remain reachable.
 fn needs_screen(s: &App) -> Option<Option<String>> {
     if !s.live() {
         return None;
     }
-    if super::has_local_server_slot() && !super::local_server_disabled() {
+    if super::has_local_server_slot() {
         return None;
     }
     let all = super::registry::list(s);
@@ -311,7 +396,10 @@ fn needs_screen(s: &App) -> Option<Option<String>> {
         | opencode_servers::ServerConn::Sidecar { http, .. } => http.url.clone(),
         opencode_servers::ServerConn::Plugin { .. } => return None,
     };
-    super::runtime::signed_out(&only.key()).then_some(Some(url))
+    // Leave SSO/reverse-proxy interceptions on the session/server "Sign in / Reload" recovery UI
+    // instead of dropping the user onto the password/pairing Connect screen.
+    (super::runtime::signed_out(&only.key()) && !opencode_kit::servers::probe::is_intercepted(&url))
+        .then_some(Some(url))
 }
 
 fn initial_pair_error(url: Option<&str>) -> Option<Error> {
@@ -336,50 +424,74 @@ fn initial_pair_error(url: Option<&str>) -> Option<Error> {
 /// gated on O(1) registry/runtime change stamps so steady frames never rebuild or clone the list.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let stamp = sync_stamp(s);
-    let unchanged = s.kernel.slots.try_untracked(&CONNECT_SCREEN).is_some_and(|c| c.synced_stamp == Some(stamp));
+    let unchanged = {
+        let c = s.kernel.slots.get_or_default_untracked(&CONNECT_SCREEN);
+        if c.synced_stamp.get() == Some(stamp) {
+            true
+        } else {
+            c.synced_stamp.set(Some(stamp));
+            false
+        }
+    };
     if unchanged {
         return false;
     }
-    s.kernel.slots.get_mut(&CONNECT_SCREEN).synced_stamp = Some(stamp);
+    let is_open = should_show_untracked(s);
     let want = needs_screen(s);
-    let is_open = s.kernel.slots.untracked(&CONNECT_SCREEN).session.is_open();
     match (want, is_open) {
         (Some(url), false) => {
-            let target = match &url {
-                Some(u) => Target::Edit(Original {
-                    url: u.clone(),
-                    name: None,
-                    username: None,
-                    password: None,
-                    unauthorized: true,
-                }),
-                None => Target::Add,
-            };
-            let mut state = State::new(target);
-            if let Some(err) = initial_pair_error(url.as_deref()) {
-                state.status = Status::Editing { error: Some(err) };
-            }
-            let support = camera::support();
-            let effects = {
-                let c = s.kernel.slots.get_mut(&CONNECT_SCREEN);
-                c.link = TextEdit::new(&state.draft.link);
-                c.url = TextEdit::new(&state.draft.url);
-                c.password.clear_and_hide();
-                focus_primary(c, state.method);
-                c.session.step(ScreenEvent::Open { state, support })
-            };
-            tx.instant();
-            for effect in effects {
-                run_effect(s, effect, tx);
-            }
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            crate::connect::split::servers::request_connect_screen(s, url, tx);
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+            open_impl(s, url, tx);
             true
         }
         (None, true) => {
-            s.kernel.slots.get_mut(&CONNECT_SCREEN).close_session();
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            crate::connect::split::servers::cancel_connect_screen(s);
+            let stopped = if is_open_direct_untracked(s) {
+                s.kernel.slots.get_mut(&CONNECT_SCREEN).close_session()
+            } else {
+                None
+            };
+            #[cfg(target_arch = "wasm32")]
+            if let Some(attempt) = stopped { crate::connect::cancel_qr_scan(s, attempt); }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = stopped;
             tx.instant();
             true
         }
         _ => false,
+    }
+}
+
+pub(crate) fn open_impl(s: &mut App, url: Option<String>, tx: &mut Tx) {
+    let target = match &url {
+        Some(u) => Target::Edit(Original {
+            url: u.clone(),
+            name: None,
+            username: None,
+            password: None,
+            unauthorized: true,
+        }),
+        None => Target::Add,
+    };
+    let mut state = State::new(target);
+    if let Some(err) = initial_pair_error(url.as_deref()) {
+        state.status = Status::Editing { error: Some(err) };
+    }
+    let support = camera::support();
+    let effects = {
+        let c = s.kernel.slots.get_mut(&CONNECT_SCREEN);
+        c.link = TextEdit::new(&state.draft.link);
+        c.url = TextEdit::new(&state.draft.url);
+        c.password.clear_and_hide();
+        focus_primary(c, state.method);
+        c.session.step(ScreenEvent::Open { state, support })
+    };
+    tx.instant();
+    for effect in effects {
+        run_effect(s, effect, tx);
     }
 }
 
@@ -402,6 +514,23 @@ fn dispatch_attempt(s: &mut App, attempt: u64, event: Event, tx: &mut Tx) {
 
 fn submit_form(s: &mut App, tx: &mut Tx) {
     step_screen(s, tx, |c| c.password.expose_secret(|pw| c.session.submit(pw)));
+}
+
+/// Stops the active QR scanner and surfaces a decode failure when the lazy `connect_qr` chunk
+/// fails to load; stale, already-failed, or closed scan generations are ignored.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn on_qr_decoder_failed(s: &mut App, attempt: u64, stale: bool, tx: &mut Tx) {
+    let active = s
+        .kernel
+        .slots
+        .try_untracked(&CONNECT_SCREEN)
+        .and_then(|c| c.session.open_ref())
+        .is_some_and(|o| o.is_scanning_attempt(attempt));
+    if !active {
+        return;
+    }
+    camera::stop_scanner();
+    dispatch_screen(s, ScreenEvent::ScanDecodeFailed { attempt, stale }, tx);
 }
 
 fn dispatch_screen(s: &mut App, event: ScreenEvent, tx: &mut Tx) {
@@ -478,39 +607,63 @@ fn run_effect(s: &mut App, effect: ScreenEffect, tx: &mut Tx) {
                 }) as Apply);
             });
         }
-        ScreenEffect::StartScanner => {
+        ScreenEffect::StartScanner { attempt } => {
             let Some(view) = s.kernel.slots.untracked(&CONNECT_SCREEN).session.open_ref().map(|o| o.scanner_view.clone()) else {
                 return;
             };
+            let d_sw = s.deliverer();
             let d_ready = s.deliverer();
             let d_det = s.deliverer();
             let d_cam = s.deliverer();
             let d_dec = s.deliverer();
             camera::start_scanner(
                 &view,
+                attempt,
                 move || {
-                    d_ready(Box::new(|s: &mut App, tx: &mut Tx| {
-                        dispatch_screen(s, ScreenEvent::ScanCameraReady, tx);
+                    #[cfg(target_arch = "wasm32")]
+                    d_sw(Box::new(move |s: &mut App, tx: &mut Tx| {
+                        let active = s
+                            .kernel
+                            .slots
+                            .try_untracked(&CONNECT_SCREEN)
+                            .and_then(|c| c.session.open_ref())
+                            .is_some_and(|o| o.is_scanning_attempt(attempt));
+                        if active {
+                            crate::connect::request_qr_decoder(s, attempt, tx);
+                        }
+                    }) as Apply);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let _ = &d_sw;
+                },
+                move || {
+                    d_ready(Box::new(move |s: &mut App, tx: &mut Tx| {
+                        dispatch_screen(s, ScreenEvent::ScanCameraReady { attempt }, tx);
                     }) as Apply);
                 },
                 move |raw| {
                     d_det(Box::new(move |s: &mut App, tx: &mut Tx| {
-                        dispatch_screen(s, ScreenEvent::ScanDetected(raw), tx);
+                        dispatch_screen(s, ScreenEvent::ScanDetected { attempt, raw }, tx);
                     }) as Apply);
                 },
                 move || {
-                    d_cam(Box::new(|s: &mut App, tx: &mut Tx| {
-                        dispatch_screen(s, ScreenEvent::ScanCameraFailed, tx);
+                    d_cam(Box::new(move |s: &mut App, tx: &mut Tx| {
+                        dispatch_screen(s, ScreenEvent::ScanCameraFailed { attempt }, tx);
                     }) as Apply);
                 },
-                move || {
-                    d_dec(Box::new(|s: &mut App, tx: &mut Tx| {
-                        dispatch_screen(s, ScreenEvent::ScanDecodeFailed, tx);
+                move |stale| {
+                    d_dec(Box::new(move |s: &mut App, tx: &mut Tx| {
+                        dispatch_screen(s, ScreenEvent::ScanDecodeFailed { attempt, stale }, tx);
                     }) as Apply);
                 },
             );
         }
-        ScreenEffect::StopScanner => camera::stop_scanner(),
+        ScreenEffect::StopScanner { attempt } => {
+            camera::stop_scanner();
+            #[cfg(target_arch = "wasm32")]
+            crate::connect::cancel_qr_scan(s, attempt);
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = attempt;
+        }
     }
 }
 
@@ -523,11 +676,8 @@ fn run_form_effect(s: &mut App, effect: Effect, tx: &mut Tx) {
                 return;
             }
             let deliver = s.deliverer();
-            crate::plugin_host::tasks::run_foreground(move || {
-                let health = match http.password.as_ref() {
-                    Some(pw) => pw.expose_secret(|p| super::check(&http.url, http.username.as_deref(), Some(p), Duration::from_secs(30))),
-                    None => super::check(&http.url, http.username.as_deref(), None, Duration::from_secs(30)),
-                };
+            crate::plugin_host::tasks::run_foreground_async(async move {
+                let health = super::check_secret(&http.url, http.username.as_deref(), http.password.as_ref(), Duration::from_secs(30)).await;
                 let event = match health {
                     super::Health::Healthy => Event::SubmitSucceeded { attempt, http },
                     super::Health::Unauthorized => {
@@ -550,8 +700,8 @@ fn run_form_effect(s: &mut App, effect: Effect, tx: &mut Tx) {
                 .as_deref()
                 .and_then(|c| s.kernel.slots.untracked(&CONNECT_SCREEN).session.redeemed_for(c));
             let deliver = s.deliverer();
-            crate::plugin_host::tasks::run_foreground(move || {
-                let (event, redeemed) = super::dialog::pair(attempt, &link, preferred, last);
+            crate::plugin_host::tasks::run_foreground_async(async move {
+                let (event, redeemed) = super::dialog::pair(attempt, &link, preferred, last).await;
                 deliver(Box::new(move |s: &mut App, tx: &mut Tx| {
                     let (submitting, owns) = {
                         let session = &s.kernel.slots.untracked(&CONNECT_SCREEN).session;

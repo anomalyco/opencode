@@ -372,12 +372,33 @@ describe("ai.video.status / result / cancel", () => {
     }),
   )
 
-  it.effect("fails cancel as unsupported without sending a request, since xAI has no cancel endpoint", () =>
+  it.effect("sends DELETE /videos/:id on cancel and treats expired with phase=cancelled as cancelled", () =>
     Effect.gen(function* () {
-      const error = yield* ai.video.cancel(model, "req_1").pipe(Effect.flip)
-      expect(error.reason._tag).toBe("Unsupported")
-      expect(error.message).toContain("cancel")
-    }).pipe(Effect.provide(layer(() => Effect.die("cancel reached the network")))),
+      const calls: Array<Call> = []
+      yield* ai.video.cancel(model, "req_1").pipe(
+        Effect.provide(
+          layer((input) =>
+            Effect.gen(function* () {
+              yield* observe(calls, input)
+              return json(input, { request_id: "req_1", status: "expired", phase: "cancelled" })
+            }),
+          ),
+        ),
+      )
+      expect(calls).toHaveLength(1)
+      expect(calls[0]!.method).toBe("DELETE")
+      expect(calls[0]!.url).toContain("/videos/req_1")
+
+      const cancelled = yield* ai.video
+        .status(model, "req_1")
+        .pipe(Effect.provide(layer((input) => Effect.succeed(json(input, { status: "expired", phase: "cancelled" })))))
+      expect(cancelled).toEqual({ status: "cancelled" })
+
+      const expired = yield* ai.video
+        .status(model, "req_1")
+        .pipe(Effect.provide(layer((input) => Effect.succeed(json(input, { status: "expired" })))))
+      expect(expired).toEqual({ status: "expired" })
+    }),
   )
 })
 
@@ -524,12 +545,12 @@ describe("ai.video / transient read failures", () => {
 // Media streaming
 // ---------------------------------------------------------------------------
 
-describe("ai.chunks", () => {
+describe("ai.media.chunks", () => {
   it.effect("streams a URL asset's bytes from the network with its download headers", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []
       const asset = Media.url("https://vidgen.x.ai/out.mp4", { mediaType: "video/mp4", headers: { "x-key": "k" } })
-      const chunks = yield* ai
+      const chunks = yield* ai.media
         .chunks(asset)
         .pipe(
           Stream.runCollect,
@@ -546,7 +567,7 @@ describe("ai.chunks", () => {
 
   it.effect("streams inline bytes without a request", () =>
     Effect.gen(function* () {
-      const chunks = yield* ai.chunks(Media.bytes(new Uint8Array([4, 5]), "video/mp4")).pipe(Stream.runCollect)
+      const chunks = yield* ai.media.chunks(Media.bytes(new Uint8Array([4, 5]), "video/mp4")).pipe(Stream.runCollect)
       expect(chunks).toEqual([new Uint8Array([4, 5])])
     }).pipe(Effect.provide(dynamicResponse(() => Effect.die("inline bytes reached the network")))),
   )

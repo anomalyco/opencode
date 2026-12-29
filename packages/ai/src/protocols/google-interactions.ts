@@ -8,7 +8,7 @@ import {
   StreamEvent,
   ProviderID,
   Usage,
-  type LLMRequest,
+  type TextRequest,
   type NativeMetadata,
   type SystemMessage,
   type ToolDefinition,
@@ -287,7 +287,7 @@ const signature = (metadata: NativeMetadata | undefined, key: string) => {
   return typeof value?.interactionSignature === "string" ? value.interactionSignature : undefined
 }
 
-const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
+const lowerMessages = Effect.fnUntraced(function* (request: TextRequest) {
   const steps: InputStep[] = []
   const key = request.model.api.metadataKey ?? request.model.provider
   const native = supportsSystemUpdates(request)
@@ -375,7 +375,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
   return steps
 })
 
-const supportsSystemUpdates = (request: LLMRequest) => request.model.capabilities?.systemUpdates === true
+const supportsSystemUpdates = (request: TextRequest) => request.model.capabilities?.systemUpdates === true
 
 // Google rejects a `system_input` unless it directly precedes a `user_input` and follows a model step or starts the
 // input; one right after a `function_result` fails even with a `user_input` after it (live probes, HTTP 400). So the
@@ -453,7 +453,7 @@ const lowerToolResult = Effect.fnUntraced(function* (part: ToolResultPart) {
 })
 
 const fromRequest = Effect.fn("GoogleInteractions.fromRequest")(function* (
-  request: LLMRequest,
+  request: TextRequest,
 ): Effect.fn.Return<Body, AIError> {
   const options = yield* decodeOptions(request.native ?? {})
   const definitions = ProviderShared.flattenTools(request.tools)
@@ -502,9 +502,8 @@ const fromRequest = Effect.fn("GoogleInteractions.fromRequest")(function* (
 // =============================================================================
 // Stream Parsing
 // =============================================================================
-const metadata = (state: ParserState, step: OutputStep): NativeMetadata => ({
-  [state.metadataKey]: { interactionSignature: step.signature },
-})
+const metadata = (state: ParserState, step: OutputStep): NativeMetadata | undefined =>
+  step.signature ? { [state.metadataKey]: { interactionSignature: step.signature } } : undefined
 const mapUsage = (usage: RawUsage | undefined, key: string, continued: ParserState["continuedUsage"]) => {
   if (!usage && continued.every((hop) => !hop)) return undefined
   const first = continued.length ? continued[0] : usage
@@ -584,7 +583,6 @@ const onStart = Effect.fnUntraced(function* (state: ParserState, index: number, 
       ...state,
       lifecycle,
       tools,
-      hasToolCalls: state.hasToolCalls || step.type === "function_call",
       steps: { ...state.steps, [index]: step },
     },
     events,
@@ -659,7 +657,10 @@ const onStop = Effect.fnUntraced(function* (state: ParserState, index: number) {
       events,
     ] satisfies StepResult
   const result = yield* ToolStream.finish(ADAPTER, state.tools, index)
-  return [{ ...state, tools: result.tools }, result.events ?? []] satisfies StepResult
+  return [
+    { ...state, tools: result.tools, hasToolCalls: state.hasToolCalls || result.events !== undefined },
+    result.events ?? [],
+  ] satisfies StepResult
 })
 
 const RECOVERABLE_CODES = new Set([
@@ -691,8 +692,7 @@ class NextRequest {}
 
 const step = Effect.fnUntraced(function* (state: ParserState, event: Event | NextRequest) {
   if (event instanceof NextRequest) {
-    const pending = yield* ToolStream.finishAll(ADAPTER, state.tools)
-    const events = [...pending.events]
+    const events: StreamEvent[] = []
     let lifecycle = state.lifecycle
     for (const [index, step] of Object.entries(state.steps)) {
       const id = blockID(state, Number(index))
@@ -761,8 +761,7 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: Event | Nex
           `Unexpected terminal Interactions status: ${interaction.status}`,
           encodeJson(event),
         )
-      const pending = yield* ToolStream.finishAll(ADAPTER, state.tools)
-      const events = [...pending.events]
+      const events: StreamEvent[] = []
       const lifecycle = Lifecycle.finish(state.lifecycle, events, {
         reason:
           interaction.status === "requires_action" || (interaction.status === "completed" && state.hasToolCalls)
@@ -774,7 +773,7 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: Event | Nex
         usage: mapUsage(interaction.usage ?? state.usage, state.metadataKey, state.continuedUsage),
         native: { [state.metadataKey]: { interactionId: interaction.id } },
       })
-      return [{ ...state, lifecycle, tools: pending.tools }, events] satisfies StepResult
+      return [{ ...state, lifecycle, tools: ToolStream.empty<number>() }, events] satisfies StepResult
     }
   }
 })
@@ -869,7 +868,11 @@ export const transport: Transport<Body, Prepared, Event | NextRequest> = {
                 }),
               ),
             ),
-            Stream.takeUntil((event) => event.event_type === "interaction.completed"),
+            Stream.takeUntil((event) => {
+              if (event.event_type !== "interaction.completed") return false
+              execution.terminal?.()
+              return true
+            }),
             Stream.catchIf(
               (error) => error.reason._tag === "Network",
               (error) => {
@@ -963,7 +966,9 @@ export const protocol = Protocol.make({
   stream: {
     event: Schema.Union([
       Schema.instanceOf(NextRequest),
-      Schema.declare((value): value is Event => typeof value === "object" && value !== null && decodedEvents.has(value)),
+      Schema.declare(
+        (value): value is Event => typeof value === "object" && value !== null && decodedEvents.has(value),
+      ),
       Schema.toType(Event),
       WireEvent,
     ]),

@@ -78,11 +78,11 @@ impl EngineManager {
     }
 
     pub fn poll_extensions(&mut self) -> bool {
-        let effects = match &mut self.extensions {
+        let (effects, hit_cap) = match &mut self.extensions {
             Some(ext) => ext.drain_inbound(),
             None => return false,
         };
-        let had = !effects.is_empty();
+        let had = !effects.is_empty() || hit_cap;
         self.run_ext_effects(effects);
         had
     }
@@ -115,6 +115,13 @@ impl EngineManager {
     }
 
     pub fn on_web_navigation(&mut self, sig: crate::extensions::web_nav::WebNavSignal) {
+        use crate::extensions::web_nav::WebNavKind;
+        if !sig.is_main && matches!(sig.kind, WebNavKind::FrameDestroyed | WebNavKind::Committed)
+            && let Some(tab) = self.tabs.get(&sig.tab_id)
+        {
+            let outcome = tab.media_gate.frame_playback(sig.cef_frame_id.clone(), false);
+            outcome.publish(sig.tab_id, &tab.snap, &self.out_tx, &self.events);
+        }
         let is_eligible = self.tabs.get(&sig.tab_id).is_some_and(|t| !t.isolated && !t.is_popup);
         if !is_eligible {
             return;
@@ -485,6 +492,8 @@ impl EngineManager {
             agent_driven: false,
             document: 0,
             audible: false,
+            playback: crate::wire::Playback::Idle,
+            muted: false,
         }));
         let allowed_ext = vec![ext_id.clone()];
         let file_roots = Arc::new(Mutex::new(Vec::new()));
@@ -501,7 +510,7 @@ impl EngineManager {
             #[cfg(target_os = "linux")]
             None,
             #[cfg(target_os = "macos")]
-            Arc::new(Mutex::new(crate::frame_crop::RepaintNeed::Idle)),
+            Arc::new(Mutex::new(crate::mac_popup::TabFrames::new(false))),
             Arc::new(Mutex::new(crate::popup_paint::CpuPopupState::default())),
             #[cfg(target_os = "linux")]
             self.events.clone(),

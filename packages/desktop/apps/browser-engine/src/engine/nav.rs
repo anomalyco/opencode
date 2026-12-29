@@ -116,10 +116,7 @@ impl EngineManager {
                     let _ = ring.step(crate::dmabuf_frames::Event::Released);
                 }
                 #[cfg(target_os = "macos")]
-                crate::frame_crop::step_repaint(
-                    &mut t.frames.lock().unwrap(),
-                    crate::frame_crop::RepaintEvent::Cleared,
-                );
+                t.frames.lock().unwrap_or_else(|e| e.into_inner()).clear();
                 if !tab_lifecycle && t.render_mode.is_awake() {
                     t.host.invalidate(PaintElementType::default());
                 }
@@ -294,7 +291,7 @@ impl EngineManager {
                     crate::menu_extras::start_copy_image(tab_id, t, &self.next_cdp_id, &url, frame_id, &self.out_tx);
                 }
                 Some(crate::menu::MenuFollowUp::CopyText { text }) => {
-                    let _ = self.out_tx.send(EngineMsg::CopiedText { tab_id, text, cut_token: None });
+                    let _ = self.out_tx.send(EngineMsg::CopiedText { tab_id, text, cut_token: None, write_token: None });
                 }
                 Some(crate::menu::MenuFollowUp::CopySelection { cut }) => {
                     crate::selection::start_copy_selection(tab_id, t, cut, &self.out_tx);

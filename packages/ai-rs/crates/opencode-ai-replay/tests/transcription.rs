@@ -13,14 +13,15 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
+use opencode_ai::error::{JobIncompleteState, TimeoutScope};
 use opencode_ai::providers::{
     assemblyai, deepgram, elevenlabs, google, google_vertex, openai, openai_compatible, opencode,
 };
+use opencode_ai::schema::media::detect_media_type;
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
-    AiError, AiErrorReason, Client, FinishReason, HttpOptions, JobIncompleteState, MediaAsset,
-    MediaKind, PollConfig, ProviderProblem, TimeoutScope, TranscriptionEvent, TranscriptionRequest,
-    TranscriptionTimestamps, detect_media_type,
+    AiError, AiErrorReason, Client, FinishReason, HttpOptions, MediaAsset, MediaKind, PollOptions,
+    ProviderProblem, TranscriptionEvent, TranscriptionRequest, TranscriptionTimestamps,
 };
 use opencode_ai_replay::{
     CassetteTransport, RedactOptions, ReplayOptions, RequestSnapshot, canonicalize_json,
@@ -990,6 +991,68 @@ async fn requests_whisper_1_segment_timestamps_as_verbose_json() {
 }
 
 #[tokio::test]
+async fn requests_opencode_jeff_asr_word_timestamps_as_verbose_json() {
+    let calls = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let c = calls.clone();
+    let client = Client::builder()
+        .transport(Arc::new(FnTransport(move |req: HttpRequest| {
+            c.lock().unwrap().push((
+                req.url.clone(),
+                String::from_utf8_lossy(req.body.as_ref().unwrap()).into_owned(),
+            ));
+            Ok(json_response(
+                200,
+                json!({
+                    "task": "transcribe",
+                    "text": "Hello world",
+                    "language": "en",
+                    "duration": 1.25,
+                    "words": [
+                        { "word": "Hello", "start": 0.0, "end": 0.44 },
+                        { "word": "world", "start": 0.48, "end": 0.92 }
+                    ],
+                    "segments": [{ "id": 0, "seek": 0, "text": " Hello world", "start": 0.0, "end": 0.92 }]
+                }),
+            ))
+        })))
+        .build()
+        .unwrap();
+
+    let model = opencode::OpenCode::from_env()
+        .api_key("test")
+        .transcription("jeff-asr");
+
+    let response = client
+        .transcription()
+        .generate(
+            TranscriptionRequest::new(model, tiny_mp3()).timestamps(TranscriptionTimestamps::Word),
+        )
+        .await
+        .unwrap();
+
+    let (url, body) = calls.lock().unwrap()[0].clone();
+    assert_eq!(
+        url,
+        "https://opencode.ai/inference/openai/v1/audio/transcriptions"
+    );
+    let fields = parse_multipart_fields(&body);
+    assert!(fields.contains(&("model".into(), "jeff-asr".into())));
+    assert!(fields.contains(&("response_format".into(), "verbose_json".into())));
+    assert!(fields.contains(&("timestamp_granularities[]".into(), "word".into())));
+
+    assert_eq!(response.text, "Hello world");
+    assert_eq!(response.duration_seconds, Some(1.25));
+    let words = response.words.unwrap();
+    assert_eq!(words.len(), 2);
+    assert_eq!(words[1].text, "world");
+    assert_eq!(words[1].start_seconds, 0.48);
+    assert_eq!(words[1].end_seconds, 0.92);
+    let segs = response.segments.unwrap();
+    assert_eq!(segs.len(), 1);
+    assert_eq!(segs[0].text, "Hello world");
+}
+
+#[tokio::test]
 async fn fails_openai_tx_stream_ending_without_done_as_incomplete() {
     let client = Client::builder()
         .transport(Arc::new(FnTransport(|_: HttpRequest| {
@@ -1052,7 +1115,7 @@ async fn deepgram_url_source_sends_json_body_and_repeats_array_query_params() {
                 MediaAsset::from_url("https://a.test/call.mp3").media_type("audio/mpeg"),
             )
             .language("en")
-            .provider_options(
+            .native(
                 opencode_ai::providers::deepgram::DeepgramTranscriptionOptions {
                     keyterm: Some(vec!["OpenCode".into(), "Effect".into()]),
                     ..Default::default()
@@ -1404,7 +1467,7 @@ async fn rejects_elevenlabs_prompts_webhooks_multichannel_untimed_diarization_an
                 .generate(
                     TranscriptionRequest::new(el.clone(), audio)
                         .diarize(true)
-                        .provider_options(
+                        .native(
                             opencode_ai::providers::elevenlabs::ElevenLabsTranscriptionOptions {
                                 timestamps_granularity: Some("none".into()),
                                 ..Default::default()
@@ -1480,7 +1543,7 @@ async fn sends_elevenlabs_url_as_source_url_and_groups_diarized_speaker_turns() 
             )
             .language("en")
             .speakers(NonZeroU32::new(2).unwrap())
-            .provider_options(
+            .native(
                 opencode_ai::providers::elevenlabs::ElevenLabsTranscriptionOptions {
                     keyterms: Some(vec!["OpenCode".into(), "Scribe".into()]),
                     tag_audio_events: Some(true),
@@ -1622,7 +1685,7 @@ async fn queued_status_retries_transient_503_and_assemblyai_stream_emits_progres
             aai,
             MediaAsset::from_url("https://a.test/call.mp3").media_type("audio/mpeg"),
         ))
-        .poll(PollConfig::new().interval(Duration::from_secs(1)))
+        .poll(PollOptions::new().interval(Duration::from_secs(1)))
         .await
         .unwrap();
 
@@ -1942,9 +2005,9 @@ async fn transcription_headers_timeout_fires_with_fake_clock() {
         .base_url("https://deepgram.test")
         .transcription("nova-3");
 
-    let timeouts = opencode_ai::TimeoutConfig {
+    let timeouts = opencode_ai::TimeoutOptions {
         headers: Some(opencode_ai::Timeout::Duration(Duration::from_secs(2))),
-        ..opencode_ai::TimeoutConfig::default()
+        ..opencode_ai::TimeoutOptions::default()
     };
     let err = client
         .transcription()

@@ -377,3 +377,38 @@ it.effect("Cohere fails a stream that ends with finish_reason ERROR or TIMEOUT",
     }
   }),
 )
+
+it.effect("Cohere discards unclosed tool calls at message-end", () =>
+  Effect.gen(function* () {
+    const response = yield* generateResponse(
+      ai.request({ model: cohere.model("command-a-03-2025"), prompt: "Hi" }),
+    ).pipe(
+      Effect.provide(
+        fixedResponse(
+          sseEvents(
+            { type: "message-start" },
+            {
+              type: "tool-call-start",
+              index: 0,
+              delta: { message: { tool_calls: { id: "call_1", function: { name: "lookup", arguments: "" } } } },
+            },
+            {
+              type: "tool-call-delta",
+              index: 0,
+              delta: { message: { tool_calls: { function: { arguments: '{"query":"wea' } } } },
+            },
+            { type: "message-end", delta: { finish_reason: "MAX_TOKENS" } },
+          ),
+        ),
+      ),
+    )
+
+    expect(response.toolCalls).toEqual([])
+    expect(
+      response.events.some(
+        (event) => event.type === "tool-input-end" || event.type === "tool-call" || event.type === "tool-input-error",
+      ),
+    ).toBe(false)
+    expect(response.finish).toEqual({ reason: "length", raw: "MAX_TOKENS" })
+  }),
+)

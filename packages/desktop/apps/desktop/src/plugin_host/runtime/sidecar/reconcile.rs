@@ -5,36 +5,30 @@
 //! options replacements) are coordinated once per package generation through `sync::TeardownBarrier`,
 //! so this module never stops or restarts `app_half` per window while siblings are still running.
 
-use std::collections::BTreeSet;
-use std::sync::Arc;
-
-use super::super::boot;
-use super::super::lifecycle::{reap, sync};
-use super::SIDECAR_GUI_SYNC;
+use super::super::sources_host::{PackageUpdateKind, PluginSourcesHost};
 use super::fetch::PackageSnapshot;
-use crate::App;
-use crate::plugin_host::{Life, Tier, Trust};
+use crate::plugin_host::Tier;
 
 pub(super) fn reconcile_window_packages(
-    app: &mut App,
+    host: &mut dyn PluginSourcesHost,
     desired: Vec<(String, PackageSnapshot, u64)>,
+    stop_stale_app_half: bool,
 ) -> bool {
-    let desired_ids: BTreeSet<&str> = desired.iter().map(|(id, _, _)| id.as_str()).collect();
     let mut changed = false;
 
     // Remove any `Tier::Package` plugins in this window that are no longer in `desired`.
-    let stale: Vec<String> = app
-        .plugins
-        .list
-        .iter()
-        .filter(|p| p.tier == Tier::Package && !desired_ids.contains(p.manifest.id.as_str()))
-        .map(|p| p.manifest.id.clone())
-        .collect();
+    let mut stale: Vec<String> = Vec::new();
+    host.visit_package_ids(&mut |id| {
+        if !desired.iter().any(|(d, _, _)| d == id) {
+            stale.push(id.to_owned());
+        }
+    });
     for id in stale {
-        changed |= reap::remove_package_plugin(app, &id);
-        app.kernel
-            .slots
-            .untracked(&SIDECAR_GUI_SYNC)
+        changed |= host.remove_package_plugin(&id);
+        if stop_stale_app_half {
+            host.stop_package_app_half(&id);
+        }
+        host.sidecar_sync_untracked()
             .applied_versions
             .borrow_mut()
             .remove(&id);
@@ -42,64 +36,64 @@ pub(super) fn reconcile_window_packages(
 
     // Adopt new packages or apply settled updates to existing `Tier::Package` plugins.
     for (id, snap, ver) in desired {
-        if sync::has_pending_package_teardown(&id) {
+        if host.has_pending_package_teardown(&id) {
             // Wait until every live sibling window has released the previous generation and the
             // shared `Tier::Package` app half has stopped once; `on_package_teardown_completed`
             // bumps `snapshot_rev` and wakes every window as soon as the barrier completes.
             continue;
         }
-        let prev_ver = app
-            .kernel
-            .slots
-            .untracked(&SIDECAR_GUI_SYNC)
+        let prev_ver = host
+            .sidecar_sync_untracked()
             .applied_versions
             .borrow()
             .get(&id)
             .copied();
-        let existing = app.plugins.find(&id);
-        match existing {
+        match host.find_plugin_tier(&id) {
             None => {
-                boot::adopt_one(app, snap.into_found(), None, None);
+                host.adopt_package(snap.into_found());
                 changed = true;
             }
-            Some(idx) if app.plugins.list[idx].tier != Tier::Package => {
+            Some((_, tier)) if tier != Tier::Package => {
                 // Higher-priority Dev / Override / Bundled / User tier owns this ID.
             }
-            Some(idx) if prev_ver != Some(ver) => {
+            Some((idx, _)) if prev_ver != Some(ver) => {
                 // If the package is still awaiting trust / deferred / disabled and only `options`
                 // or `provenance` changed (same files/hash, no error), update in place so a
                 // user's "Not now" deferral or disabled state is preserved without re-prompting.
-                let same_files_and_valid = snap.error.is_none()
-                    && !matches!(app.plugins.list[idx].life, Life::Refused(_))
-                    && app.plugins.list[idx].origin.dir() == snap.origin.dir()
-                    && app.plugins.list[idx].origin.content_hash()
-                        == snap.hash.as_deref().unwrap_or_default();
-                let idle_for_options_only = same_files_and_valid
-                    && matches!(
-                        app.plugins.list[idx].life,
-                        Life::AwaitingTrust | Life::Disabled
+                let update = if snap.error.is_none() {
+                    host.classify_package_update(
+                        idx,
+                        snap.origin.dir(),
+                        snap.hash.as_deref().unwrap_or_default(),
                     )
-                    && matches!(
-                        app.plugins.list[idx].trust,
-                        Trust::Unknown { .. } | Trust::Deferred { .. }
-                    );
-                if idle_for_options_only {
-                    *app.plugins.list[idx].half.provenance.borrow_mut() =
-                        Some(snap.provenance.clone());
-                    *app.plugins.list[idx].half.options.borrow_mut() = Arc::clone(&snap.options);
-                    changed = true;
                 } else {
-                    // Barrier already drained any previous running generation; swap cleanly.
-                    let _ = reap::remove_package_plugin(app, &id);
-                    boot::adopt_one(app, snap.into_found(), None, None);
-                    changed = true;
+                    PackageUpdateKind::Swap
+                };
+                match update {
+                    PackageUpdateKind::IdleOptionsOnly => {
+                        host.update_package_meta(idx, snap.provenance, snap.options);
+                        changed = true;
+                    }
+                    PackageUpdateKind::HotReloadSameDigest => {
+                        let expected_hash = snap.hash.unwrap_or_default();
+                        host.update_package_meta(idx, snap.provenance, snap.options);
+                        host.reload_package_same_digest(idx, expected_hash, ver);
+                        changed = true;
+                        continue;
+                    }
+                    PackageUpdateKind::Swap => {
+                        let _ = host.remove_package_plugin(&id);
+                        if stop_stale_app_half {
+                            host.stop_package_app_half(&id);
+                        }
+                        host.adopt_package(snap.into_found());
+                        changed = true;
+                    }
                 }
             }
             Some(_) => {}
         }
-        app.kernel
-            .slots
-            .untracked(&SIDECAR_GUI_SYNC)
+        host.sidecar_sync_untracked()
             .applied_versions
             .borrow_mut()
             .insert(id, ver);

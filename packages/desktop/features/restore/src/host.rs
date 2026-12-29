@@ -4,6 +4,7 @@
 //! draft-undo entrypoint in this crate operates on non-generic `&dyn RestoreHost` /
 //! `&mut dyn RestoreHost`.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
@@ -12,12 +13,24 @@ use opencode_kit::model::{Attachment, PromptComment, Transcript};
 use opencode_servers::tabs::ClosedTab;
 use opencode_kit::servers::{ServerKey, TabKey};
 use opencode_storage::{FlushReason, Lookup, Storage};
-use rune::{TextEdit, Tx};
+use rune::{TextEdit, Tx, WakeKey};
 use serde_json::{Map, Value};
 use opencode_runtime::composer_mode::Mode;
 use opencode_ui::scroller::Place;
 
 use crate::{ContextFile, OrganizeState, Restore, RestoreRoute, RestoreTab, RestoreVersions, StorageNotice, places};
+
+/// Even static `WakeKey` (`b"place_wp"`, LSB `0`, disjoint from `cold_pack`'s odd `| 1` keys)
+/// armed for the active returning place's exact give-up deadline.
+pub const PLACE_WAIT_WAKE_KEY: WakeKey = WakeKey::new(0x706c_6163_655f_7770);
+
+/// Cancels [`PLACE_WAIT_WAKE_KEY`] when `host` currently has one armed, leaving `tx` untouched
+/// when already disarmed so idle polls and immediate lands do not allocate `TxCold`.
+pub fn cancel_place_wait_wake(host: &dyn RestoreHost, tx: &mut Tx) {
+    if host.place_wait_wake().is_none_or(|slot| slot.take().is_some()) {
+        tx.cancel_wake(PLACE_WAIT_WAKE_KEY);
+    }
+}
 
 /// Object-safe host boundary for window restoration, composer draft parking and blob persistence,
 /// timeline places, boot previews, offline transcript copies, and draft undo history.
@@ -28,6 +41,11 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     fn restore(&self) -> &Restore;
     /// Per-window restoration state (tracked write — callers only invoke when mutating).
     fn restore_mut(&mut self) -> &mut Restore;
+    /// Per-window restoration state (untracked write — used when updating only `shown` cursor
+    /// fields on an empty-to-empty switch so `RESTORE` subscribers and stamps stay invariant).
+    fn restore_mut_untracked(&mut self) -> &mut Restore {
+        self.restore_mut()
+    }
     /// Read-only monotonic version tuple of all inputs persisted by [`crate::poll_restore`].
     /// Returning `Some` replaces per-frame collection hashing with O(1) version comparisons and
     /// dirty-group persistence; `None` falls back to [`crate::persist::restore_stamp`].
@@ -44,12 +62,14 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
 
     /// Window identifier (`""` for ephemeral or single-window browser runs).
     fn window_id(&self) -> &str { "" }
+    /// Whether another window is open, opening, kept for relaunch, or deferred at launch.
+    fn has_other_windows(&self) -> bool { false }
     /// Whether a Storybook stage is currently mounted over the window.
     fn stage_active(&self) -> bool { false }
     /// Runs off-thread background work (such as serializing large undo histories).
     fn run_background(&self, job: Box<dyn FnOnce() + Send>) {
         if let Err(e) = rune::task::spawn_background("restore-worker", job) {
-            eprintln!("restore worker dropped: {e}");
+            opencode_kernel::diag_eprintln!("restore worker dropped: {e}");
         }
     }
 
@@ -57,6 +77,11 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
 
     /// Current window route.
     fn route(&self) -> RestoreRoute;
+    /// Hashes the active window route into `state` without cloning route strings.
+    fn hash_route(&self, state: &mut dyn std::hash::Hasher) {
+        let mut state = state;
+        std::hash::Hash::hash(&self.route(), &mut state);
+    }
     /// Sets the active window route during restoration.
     fn set_route(&mut self, route: RestoreRoute);
 
@@ -83,6 +108,11 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     /// Looks up a tab's [`TabKey`] by its session or draft ID.
     fn tab_key_by_id(&self, id: &str) -> Option<TabKey> {
         self.tabs().into_iter().find(|t| t.id == id).map(|t| t.key())
+    }
+    /// Looks up a tab's owning [`ServerKey`] by its session or draft ID (including draft tabs,
+    /// without cloning the full [`Self::tabs`] list).
+    fn tab_server_by_id(&self, id: &str) -> Option<ServerKey> {
+        self.tabs().into_iter().find(|t| t.id == id).map(|t| t.server)
     }
     /// Session IDs of all non-draft open tabs (for pruning persisted timeline places).
     fn session_tab_ids(&self) -> Vec<String> {
@@ -133,6 +163,11 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     fn insert_attach_file_at(&mut self, _index: usize, file: Attachment) {
         self.push_attach_file(file);
     }
+    /// Adds a finished inline attachment to the active composer (deduplicated by bytes/media).
+    fn add_attach_file(&mut self, file: Attachment) -> bool {
+        self.push_attach_file(file);
+        true
+    }
     /// Adds a finished upload path to the active composer (deduplicated by path).
     fn add_attach_path(&mut self, _path: PathAttachment) {}
     /// Moves inline attachments out of the composer.
@@ -172,6 +207,12 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     ) -> Option<(opencode_runtime::SavedDraft, Vec<ContextFile>, Mode)> {
         None
     }
+    /// Whether `session` has an active or parked queued-prompt edit on any server.
+    fn has_queue_edit(&self, _session: &str) -> bool { false }
+    /// Whether any cross-server queue drafts are currently parked outside `Restore`.
+    fn has_parked_queue_drafts(&self) -> bool { false }
+    /// Appends `(server, session, text, mode, parked)` for each parked cross-server queue draft.
+    fn parked_queue_drafts(&self, _out: &mut Vec<(ServerKey, String, String, Mode, crate::Parked)>) {}
     /// Resets composer suggestion popovers and prompt recall when switching drafts (`suggest_drop`).
     fn suggest_drop(&mut self) {}
 
@@ -200,19 +241,8 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     /// Applies restored organized-sidebar state.
     fn apply_organize(&mut self, _state: OrganizeState) {}
 
-    /// Restores Customize sidebar preferences (`sidebar.view`).
-    fn restore_sidebar_view(&mut self, _value: &Value) {}
-    /// Serializes Customize sidebar preferences (`sidebar.view`).
-    fn sidebar_view_json(&self) -> Value { Value::Null }
-    /// Hash/stamp of Customize sidebar preferences.
-    fn sidebar_view_stamp(&self) -> u64 { 0 }
-
-    /// Restores Recent sidebar pins and limits (`sidebar.recent`).
-    fn restore_sidebar_recent(&mut self, _value: &Value) {}
-    /// Serializes Recent sidebar pins and limits (`sidebar.recent`).
-    fn sidebar_recent_json(&self) -> Value { Value::Null }
-    /// Hash/stamp of Recent sidebar pins.
-    fn sidebar_recent_pins_stamp(&self) -> u64 { 0 }
+    /// Whether session `id` is pinned in the navigation (its side panel is kept among the saved ones).
+    fn session_pinned(&self, _id: &str) -> bool { false }
 
     /// Whether the Settings overlay/page is currently open.
     fn settings_open(&self) -> bool { false }
@@ -229,6 +259,10 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     fn active_server(&self) -> ServerKey { ServerKey::sidecar() }
     /// Server the running turn works against (`servers::runtime::current`).
     fn current_server(&self) -> ServerKey { self.active_server() }
+    /// Whether `a` and `b` resolve to the same server peer (alias-aware on `wasm32`).
+    fn same_peer_key(&self, a: &ServerKey, b: &ServerKey) -> bool { a == b }
+    /// Canonical peer key for in-memory map indexing (collapses `wasm32` sidecar aliases to `"sidecar"`).
+    fn normalize_peer_key(&self, k: &ServerKey) -> ServerKey { k.clone() }
     /// Whether the app's own local sidecar server is still in its waiting launch phase.
     fn sidecar_launch_waiting(&self) -> bool { false }
     /// Whether `id` is currently loaded only from the cold boot preview (`launch.cold_transcript`).
@@ -254,6 +288,10 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     fn transcript_version(&self, _id: &str) -> Option<u64> { None }
     /// Whether session `id`'s transcript is already in memory.
     fn has_transcript(&self, id: &str) -> bool { self.transcript(id).is_some() }
+    /// Whether session `id`'s transcript is already in memory on `server`.
+    fn has_transcript_on(&self, server: &ServerKey, id: &str) -> bool {
+        self.same_peer_key(server, &self.active_server()) && self.has_transcript(id)
+    }
     /// Inserts a decoded boot preview or offline copy transcript into memory.
     fn insert_transcript(&mut self, _id: String, _transcript: Transcript) {}
 
@@ -271,8 +309,14 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     fn place_due_row(&self, _id: &str) -> Option<&str> { None }
     /// Lands session `id`'s pending saved place (`session_view::jump::Ends::land`).
     fn land_place(&mut self, _id: &str, _tx: &mut Tx) {}
-    /// Advances the wait timer for session `id`'s pending place (`session_view::jump::Ends::wait`).
-    fn wait_place(&mut self, _id: &str, _now: f64) -> bool { false }
+    /// Advances the wait timer for session `id`'s pending place
+    /// (`session_view::jump::Ends::wait_deadline`), returning the exact finite give-up deadline
+    /// (`> now`) while waiting, or `None` once given up or not due.
+    fn wait_place(&mut self, _id: &str, _now: f64) -> Option<f64> { None }
+    /// Per-window armed deadline cell for [`PLACE_WAIT_WAKE_KEY`], letting callers skip redundant
+    /// `Tx::wake_at_key` / `Tx::cancel_wake` calls (and `TxCold` allocation) when unchanged or
+    /// already disarmed. Returning `None` always forwards directly to `tx`.
+    fn place_wait_wake(&self) -> Option<&Cell<Option<f64>>> { None }
     /// Current saved scroll place `(row, at)` for session `id` (`session_view::jump::Ends::place`).
     fn timeline_place(&self, _id: &str) -> Option<(String, f32)> { None }
     /// Persisted scroll places for `sessions` (`session_view::jump::Ends::places`).

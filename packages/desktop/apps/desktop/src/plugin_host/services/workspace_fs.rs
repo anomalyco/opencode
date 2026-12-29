@@ -15,10 +15,10 @@ use opencode_plugin_runtime::bindings::{Bytes, TypedCompleter};
 use opencode_plugin_spec as spec;
 
 #[cfg(not(target_arch = "wasm32"))]
-use super::Data;
-use crate::App;
-use crate::plugin_host::cx;
-use crate::plugin_host::plugin::Half;
+use opencode_plugin_runtime::js::Data;
+
+use super::fs_net_adapter::{fs_net_env, with_host_opt};
+use super::fs_net_host::{Caller, FsNetRequest};
 
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_READ_BYTES: u64 = 32 << 20;
@@ -30,15 +30,15 @@ fn fs_result(res: Result<(), String>) -> spec::WriteFileResult {
     }
 }
 
-fn require_writable_root(half: &Half, api: &str) -> Result<String, String> {
-    if !half.allows(spec::Capability::WorkspaceWrite) {
+fn require_writable_root(caller: Caller<'_>, api: &str) -> Result<String, String> {
+    if !caller.allows(spec::Capability::WorkspaceWrite) {
         return Err(opencode_plugin_runtime::capabilities::denied_error(
-            &half.id,
+            caller.id,
             api,
             spec::Capability::WorkspaceWrite,
         ));
     }
-    let persists = cx::with_app(App::persists).unwrap_or(false);
+    let persists = with_host_opt(|host| host.persists()).unwrap_or(false);
     if !persists {
         return Err("this window does not persist workspace writes".into());
     }
@@ -46,12 +46,12 @@ fn require_writable_root(half: &Half, api: &str) -> Result<String, String> {
 }
 
 pub(super) fn create_dir_spec(
-    half: &Half,
+    caller: Caller<'_>,
     path: String,
     recursive: bool,
     done: TypedCompleter<spec::WriteFileResult>,
 ) {
-    let root = match require_writable_root(half, "Workspace.CreateDirAsync") {
+    let root = match require_writable_root(caller, "Workspace.CreateDirAsync") {
         Ok(r) => r,
         Err(e) => {
             done.resolve(fs_result(Err(e)));
@@ -59,7 +59,7 @@ pub(super) fn create_dir_spec(
         }
     };
     #[cfg(not(target_arch = "wasm32"))]
-    crate::plugin_host::tasks::run(move || {
+    opencode_plugin_runtime::tasks::run(move || {
         done.resolve(fs_result(create_dir_confined(&root, &path, recursive)));
     });
     #[cfg(target_arch = "wasm32")]
@@ -106,12 +106,12 @@ fn create_dir_confined(root: &str, raw_path: &str, recursive: bool) -> Result<()
 }
 
 pub(super) fn delete_file_spec(
-    half: &Half,
+    caller: Caller<'_>,
     path: String,
     recursive: bool,
     done: TypedCompleter<spec::WriteFileResult>,
 ) {
-    let root = match require_writable_root(half, "Workspace.DeleteFileAsync") {
+    let root = match require_writable_root(caller, "Workspace.DeleteFileAsync") {
         Ok(r) => r,
         Err(e) => {
             done.resolve(fs_result(Err(e)));
@@ -119,7 +119,7 @@ pub(super) fn delete_file_spec(
         }
     };
     #[cfg(not(target_arch = "wasm32"))]
-    crate::plugin_host::tasks::run(move || {
+    opencode_plugin_runtime::tasks::run(move || {
         done.resolve(fs_result(delete_confined(&root, &path, recursive)));
     });
     #[cfg(target_arch = "wasm32")]
@@ -132,7 +132,7 @@ pub(super) fn delete_file_spec(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn delete_confined(root: &str, raw_path: &str, recursive: bool) -> Result<(), String> {
+pub(super) fn delete_confined(root: &str, raw_path: &str, recursive: bool) -> Result<(), String> {
     // Parent-only confinement: canonicalizes ONLY parent, never following a leaf symlink.
     let (canon_root, final_target) =
         opencode_plugin_runtime::watcher::confine_parent(root, raw_path, false)?;
@@ -177,13 +177,13 @@ fn delete_confined(root: &str, raw_path: &str, recursive: bool) -> Result<(), St
 }
 
 pub(super) fn rename_file_spec(
-    half: &Half,
+    caller: Caller<'_>,
     from: String,
     to: String,
     overwrite: bool,
     done: TypedCompleter<spec::WriteFileResult>,
 ) {
-    let root = match require_writable_root(half, "Workspace.RenameFileAsync") {
+    let root = match require_writable_root(caller, "Workspace.RenameFileAsync") {
         Ok(r) => r,
         Err(e) => {
             done.resolve(fs_result(Err(e)));
@@ -191,7 +191,7 @@ pub(super) fn rename_file_spec(
         }
     };
     #[cfg(not(target_arch = "wasm32"))]
-    crate::plugin_host::tasks::run(move || {
+    opencode_plugin_runtime::tasks::run(move || {
         done.resolve(fs_result(rename_confined(&root, &from, &to, overwrite)));
     });
     #[cfg(target_arch = "wasm32")]
@@ -260,15 +260,17 @@ fn rename_confined(root: &str, from: &str, to: &str, overwrite: bool) -> Result<
 }
 
 pub(super) fn read_file_spec(path: String, done: TypedCompleter<spec::ReadResult>) {
-    let root = match resolve_local_workspace_root() {
-        Ok(r) => r,
+    let (root, done) = match resolve_local_workspace_root() {
+        Ok(r) => (r, done),
         Err(e) => {
-            done.resolve(spec::ReadResult { text: None, error: Some(e) });
+            if let Err(done) = super::workspace::remote_fs::try_read_file(&path, done) {
+                done.resolve(spec::ReadResult { text: None, error: Some(e) });
+            }
             return;
         }
     };
     #[cfg(not(target_arch = "wasm32"))]
-    crate::plugin_host::tasks::run(move || {
+    opencode_plugin_runtime::tasks::run(move || {
         done.resolve(match read_bytes_confined_limit(&root, &path, MAX_READ_BYTES) {
             Ok(bytes) => match String::from_utf8(bytes) {
                 Ok(text) => spec::ReadResult { text: Some(text), error: None },
@@ -291,12 +293,17 @@ pub(super) fn read_file_spec(path: String, done: TypedCompleter<spec::ReadResult
 }
 
 pub(super) fn read_bytes_spec(path: String, done: TypedCompleter<Option<Bytes>>) {
-    let Ok(root) = resolve_local_workspace_root() else {
-        done.resolve(None);
-        return;
+    let (root, done) = match resolve_local_workspace_root() {
+        Ok(r) => (r, done),
+        Err(_) => {
+            if let Err(done) = super::workspace::remote_fs::try_read_bytes(&path, done) {
+                done.resolve(None);
+            }
+            return;
+        }
     };
     #[cfg(not(target_arch = "wasm32"))]
-    crate::plugin_host::tasks::run(move || {
+    opencode_plugin_runtime::tasks::run(move || {
         let done = done.into_raw();
         if !done.is_live() {
             return;
@@ -324,7 +331,7 @@ pub(super) fn read_bytes_spec(path: String, done: TypedCompleter<Option<Bytes>>)
 /// (preventing FIFO/named-pipe stalls), post-open `fstat`, and a bounded `take` against TOCTOU
 /// growth. Returns `Err((observed_size, message))` without leaking canonical host paths.
 #[cfg(not(target_arch = "wasm32"))]
-fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+pub(super) fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
     if meta.file_type().is_symlink() {
         return true;
     }
@@ -389,16 +396,16 @@ pub(super) fn read_bytes_confined_limit(
 }
 
 pub(super) fn save_file_as_spec(
-    half: &Half,
+    caller: Caller<'_>,
     name: String,
     bytes: Vec<u8>,
     done: TypedCompleter<bool>,
 ) {
-    if !half.allows(spec::Capability::WorkspaceWrite) {
+    if !caller.allows(spec::Capability::WorkspaceWrite) {
         done.resolve(false);
         return;
     }
-    let persists = cx::with_app(App::persists).unwrap_or(false);
+    let persists = with_host_opt(|host| host.persists()).unwrap_or(false);
     if !persists {
         done.resolve(false);
         return;
@@ -408,11 +415,12 @@ pub(super) fn save_file_as_spec(
         .map(|f| f.to_string_lossy().into_owned())
         .filter(|s| !s.is_empty() && s != "." && s != "..")
         .unwrap_or_else(|| "download".to_owned());
+    let env = fs_net_env();
     let options = rune::FileDialogOptions {
         title: opencode_i18n::t!("desktop.dialog.saveFile").to_owned(),
         file_name: Some(clean_name),
-        directory: crate::dirs::downloads(),
+        directory: (env.downloads_dir)(),
         ..Default::default()
     };
-    cx::ask(&half.id, cx::Request::SaveFileAs { options, bytes, done: done.into_raw() });
+    (env.ask)(caller.id, FsNetRequest::SaveFileAs { options, bytes, done: done.into_raw() });
 }

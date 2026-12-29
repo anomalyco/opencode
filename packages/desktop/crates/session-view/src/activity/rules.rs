@@ -80,7 +80,6 @@ pub fn rule_bg(name: &str, background: bool) -> Rule {
         "execute" => r("execute", Category::Shell, Mode::Run, Layout::Line),
         "subagent" => r("subagent", Category::Subagents, Mode::Tool, Layout::Event),
         "question" => Rule { alone: true, ..r("question", Category::Tools, Mode::Tool, Layout::Line) },
-        "request_secret" => Rule { alone: true, ..r("request_secret", Category::Tools, Mode::Tool, Layout::Line) },
         "todowrite" => Rule { hidden: true, ..r("todowrite", Category::Tools, Mode::Tool, Layout::Line) },
         _ => r("", Category::Tools, Mode::Tool, Layout::Line),
     }
@@ -90,6 +89,17 @@ pub fn rule_bg(name: &str, background: bool) -> Rule {
 /// like a subagent, so it lays out as an event.
 pub fn rule_summary(name: &str, summary: &ToolSummary) -> Rule {
     rule_bg(name, summary.input.input_background == Some(true))
+}
+
+/// `session.tool.called` sets `time.ran` before permission is granted. The shell reports
+/// its ID only after spawn; a final result can replace that progress metadata.
+pub(super) fn shell_started(status: &ToolStatus, summary: &ToolSummary) -> bool {
+    *status == ToolStatus::Completed
+        || summary.shell_id().is_some()
+        || summary.exit().is_some()
+        || summary.timeout
+        || summary.interrupted
+        || summary.has_clean_output()
 }
 
 pub fn stopped_msg(status: &ToolStatus, message: Option<&str>) -> bool {

@@ -37,18 +37,22 @@ const LABEL_TEXT = Object.freeze({
     weight: "regular",
     lineHeight: 20,
     color: "text-muted",
+    noWrap: true,
     truncate: true,
     shrink: true,
     minW: 0,
+    maxW: 160,
 });
 
-panel.label = function (env, view, props) {
+panel.label = function (env, view, props, threadTitle) {
     const id = props.instance ?? "";
+    const session = threadTitle ? props.sessionId : env.owner(props.sessionId, id);
     const title =
-        machine.tab(env.state, env.saved(props.sessionId), props.sessionId, id) ??
+        threadTitle ??
+        machine.tab(env.state, env.saved(session), session, id) ??
         env.I18n.T("tab.title");
     // A label of its own keeps the trigger's ink, selected or not (`flex items-center gap-1.5`).
-    const unread = env.unread(props.sessionId, id);
+    const unread = env.unread(session, id);
     return view.Memo(`btw-label-${id}`, unread ? `${title}\n` : title, () => {
         const children = [
             ui.icon("comment", LABEL_ICON),
@@ -334,8 +338,8 @@ function failed(env, view, session, id, failure) {
 }
 
 panel.render = function (env, view, props) {
-    const session = props.sessionId;
     const id = props.instance ?? "";
+    const session = env.owner(props.sessionId, id);
     const [phase, info] = machine.view(env.state, env.saved(session), session, id);
     const body = [];
     if (info && phase.kind !== "missing") {

@@ -12,11 +12,11 @@ use crate::protocols::regional_shared::{parse_opt_obj, parse_opt_str};
 use crate::protocols::{anthropic_messages, open_responses, openai_chat};
 use crate::provider::{AuthSource, Provider};
 use crate::schema::events::EventStream;
+pub use crate::schema::native_options::MoonshotChatOptions;
 use crate::schema::options::{
     Capabilities, Compatibility, ExplicitCacheCapability, MaxTokensField, ToolSchemaSanitizer,
 };
-pub use crate::schema::provider_options::MoonshotChatOptions;
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::transport::ExecutedResponse;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://api.moonshot.ai/v1";
@@ -73,8 +73,8 @@ impl LanguageProtocol for MoonshotChatProtocol {
         "/chat/completions"
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
-        let opts = ParsedMoonshotChatOptions::parse(&request.native)?;
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
+        let opts = ParsedMoonshotChatOptions::parse(&request.native_raw)?;
         let mut body = openai_chat::encode_request(request)?;
         if let Some(t) = opts.thinking {
             let keep_entry = match t.keep {
@@ -91,7 +91,7 @@ impl LanguageProtocol for MoonshotChatProtocol {
         Ok(body)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         openai_chat::decode_stream(request, response)
     }
 }
@@ -129,53 +129,51 @@ impl Moonshot {
     ///
     /// Uses `id = "moonshotai"` and `metadata_key = "moonshot"`.
     pub fn from_env() -> Self {
-        Self::from_provider(
-            Provider::builder("moonshotai")
-                .metadata_key("moonshot")
-                .auth(AuthSource::bearer_env([
-                    "MOONSHOT_API_KEY",
-                    "MOONSHOTAI_API_KEY",
-                ]))
-                .api(
-                    Api::language("chat-completions", Arc::new(MoonshotChatProtocol)).with(|o| {
-                        o.base_url = Some(DEFAULT_BASE_URL.to_owned());
-                        o.compatibility = Compatibility {
-                            max_tokens_field: Some(MaxTokensField::MaxTokens),
-                            reasoning_field: Some("reasoning_content".into()),
-                            sanitizer: Some(ToolSchemaSanitizer::Moonshot),
-                            ..Compatibility::default()
-                        };
-                        o.capabilities = Capabilities {
-                            strict_tools: Some(false),
-                            affinity: Some(true),
-                            ..Capabilities::default()
-                        };
-                    }),
-                )
-                .api(
-                    anthropic_messages::api_plain(anthropic_messages::VersionHeader::Omit).with(
-                        |o| {
-                            o.base_url = Some(DEFAULT_MESSAGES_BASE_URL.to_owned());
-                            o.compatibility = Compatibility {
-                                require_signature: Some(false),
-                                sanitizer: Some(ToolSchemaSanitizer::Moonshot),
-                                ..Compatibility::default()
-                            };
-                            o.capabilities = Capabilities {
-                                explicit_cache: Some(ExplicitCacheCapability::All),
-                                ..Capabilities::default()
-                            };
-                        },
-                    ),
-                )
-                .api(open_responses::api().with(|o| {
+        let pb = Provider::builder("moonshotai")
+            .metadata_key("moonshot")
+            .auth(AuthSource::bearer_env([
+                "MOONSHOT_API_KEY",
+                "MOONSHOTAI_API_KEY",
+            ]))
+            .api(
+                Api::language("chat-completions", Arc::new(MoonshotChatProtocol)).with(|o| {
                     o.base_url = Some(DEFAULT_BASE_URL.to_owned());
                     o.compatibility = Compatibility {
+                        max_tokens_field: Some(MaxTokensField::MaxTokens),
+                        reasoning_field: Some("reasoning_content".into()),
                         sanitizer: Some(ToolSchemaSanitizer::Moonshot),
                         ..Compatibility::default()
                     };
-                }))
-                .build_builtin(),
-        )
+                    o.capabilities = Capabilities {
+                        strict_tools: Some(false),
+                        affinity: Some(true),
+                        ..Capabilities::default()
+                    };
+                }),
+            )
+            .api(
+                anthropic_messages::api_plain(anthropic_messages::VersionHeader::Omit).with(|o| {
+                    o.base_url = Some(DEFAULT_MESSAGES_BASE_URL.to_owned());
+                    o.compatibility = Compatibility {
+                        require_signature: Some(false),
+                        sanitizer: Some(ToolSchemaSanitizer::Moonshot),
+                        ..Compatibility::default()
+                    };
+                    o.capabilities = Capabilities {
+                        explicit_cache: Some(ExplicitCacheCapability::All),
+                        ..Capabilities::default()
+                    };
+                }),
+            )
+            .api(open_responses::api().with(|o| {
+                o.base_url = Some(DEFAULT_BASE_URL.to_owned());
+                o.compatibility = Compatibility {
+                    sanitizer: Some(ToolSchemaSanitizer::Moonshot),
+                    ..Compatibility::default()
+                };
+            }));
+        #[cfg(feature = "catalog")]
+        let pb = pb.catalog(crate::catalog::moonshot());
+        Self::from_provider(pb.build_builtin())
     }
 }

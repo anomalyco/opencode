@@ -186,8 +186,7 @@ test("Find highlights prompts and markdown, moves between matches, and clears on
       type: "assistant",
       agent: "build",
       model,
-      finish: "stop",
-      time: { created: 4, completed: 5 },
+      time: { created: 4 },
       content: [{ type: "text", text: "```typescript\nconst x = 1\n```\n\nWe use typescript, **foo**bar." }],
     },
     {

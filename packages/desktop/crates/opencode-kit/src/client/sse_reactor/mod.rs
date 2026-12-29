@@ -10,6 +10,7 @@ mod teardown;
 
 use std::collections::{HashMap, VecDeque};
 use std::io::ErrorKind;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -19,12 +20,12 @@ use self::machines::{
     ArmedInterest, ReadBudget, SseExit, SseIdle, SseIdleEvent, SseIdleStep, SseSocketEffect, SseSocketEvent, SseSocketState,
     TlsWriteState, step_sse_idle,
 };
-use self::reads::{drive_reads, flush_tls};
+use self::reads::{SseGzipDecoder, drive_reads, flush_tls};
 use self::schedule::{handle_failure, prune_waiters};
 pub(super) use self::schedule::{start_epoch, start_events, wake_reconnects};
 use self::teardown::{remove_closed, teardown_reactor_on_error};
 use super::polled::{PolledSocket, PolledSseStream};
-use super::sse::{ChunkState, ConnectedSse, FrameAccumulator, SseLineBuffer, down};
+use super::sse::{ChunkState, ConnectedSse, ContentEncoding, FrameAccumulator, SseLineBuffer, down};
 use super::streams;
 use super::worker::StreamState;
 use crate::wire_error::{WireKind, read_failure};
@@ -33,6 +34,9 @@ use crate::wire_error::{WireKind, read_failure};
 const REACTOR_STACK_BYTES: usize = 1024 * 1024;
 /// Scratch read buffer size (`16 KiB`, matching one full TLS 1.2/1.3 plaintext record).
 const READ_BUF_BYTES: usize = 16 * 1024;
+/// Reusable scratch buffer for incremental gzip inflation (`8 KiB`), bounding expansion per step so
+/// `FRAME_LIMIT` and stop checks abort promptly on compressed bursts.
+const INFLATE_BUF_BYTES: usize = 8 * 1024;
 /// Maximum `read()` calls per socket per reactor turn before yielding to sibling sockets.
 const MAX_READS_PER_TURN: usize = 32;
 /// Floor below which a remaining wait clamps up to `1 ms` so millisecond OS waits never busy-spin.
@@ -55,6 +59,7 @@ struct ActiveSse {
     dial_wake_epoch: u64,
     leftover: Vec<u8>,
     chunk_state: ChunkState,
+    gzip: Option<Box<SseGzipDecoder>>,
     line_buf: SseLineBuffer,
     accumulator: FrameAccumulator,
     tls_write: TlsWriteState,
@@ -72,9 +77,66 @@ enum ReactorState {
 }
 
 static REACTOR: OnceLock<Mutex<ReactorState>> = OnceLock::new();
+static ACTIVE_REACTOR_BYTES: AtomicUsize = AtomicUsize::new(0);
 
 fn lock_reactor() -> MutexGuard<'static, ReactorState> {
     REACTOR.get_or_init(|| Mutex::new(ReactorState::Stopped)).lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[inline]
+fn hashbrown_table_bytes<K, V>(cap: usize) -> usize {
+    if cap == 0 {
+        return 0;
+    }
+    let raw = cap.saturating_mul(8).saturating_add(6).saturating_div(7).max(4);
+    let buckets = raw.checked_next_power_of_two().unwrap_or(raw);
+    buckets.saturating_mul(size_of::<(K, V)>().saturating_add(1)).saturating_add(16)
+}
+
+fn pending_queue_bytes(queue: &VecDeque<PendingAttach>) -> usize {
+    queue.iter().fold(
+        queue.capacity().saturating_mul(size_of::<PendingAttach>()),
+        |acc, item| acc.saturating_add(item.connected.leftover.capacity()),
+    )
+}
+
+fn publish_reactor_bytes(
+    guard: &ReactorGuard,
+    read_buf_cap: usize,
+    inflate_buf_cap: usize,
+    to_remove_cap: usize,
+    ready_events_cap: usize,
+) {
+    let conns_bytes = guard.conns.values().fold(
+        hashbrown_table_bytes::<usize, ActiveSse>(guard.conns.capacity()),
+        |acc, conn| {
+            let gzip_bytes = conn.gzip.as_deref().map_or(0, SseGzipDecoder::estimated_bytes);
+            acc.saturating_add(conn.leftover.capacity())
+                .saturating_add(gzip_bytes)
+                .saturating_add(conn.line_buf.estimated_bytes())
+                .saturating_add(conn.accumulator.estimated_bytes())
+        },
+    );
+    let total = read_buf_cap
+        .saturating_add(inflate_buf_cap)
+        .saturating_add(conns_bytes)
+        .saturating_add(pending_queue_bytes(&guard.pending_attach))
+        .saturating_add(to_remove_cap.saturating_mul(size_of::<(usize, SseExit)>()))
+        .saturating_add(ready_events_cap.saturating_mul(size_of::<(usize, bool, bool)>()));
+    ACTIVE_REACTOR_BYTES.store(total, Ordering::Relaxed);
+}
+
+/// Non-blocking approximate heap bytes retained by the shared SSE reactor's active stream framing
+/// buffers (`read_buf`, per-stream `leftover`/`SseLineBuffer`/`FrameAccumulator`) and pending
+/// attach queues (disjoint from `net_trust::estimated_pool_bytes`).
+pub(in crate::client) fn estimated_bytes() -> usize {
+    let incoming_bytes = REACTOR.get().and_then(|lock| lock.try_lock().ok()).map_or(0, |state| {
+        match &*state {
+            ReactorState::Running { incoming, .. } => pending_queue_bytes(incoming),
+            ReactorState::Stopped => 0,
+        }
+    });
+    incoming_bytes.saturating_add(ACTIVE_REACTOR_BYTES.load(Ordering::Relaxed))
 }
 
 /// Unwind-safe guard for `opencode-events-rune`: if `poller.wait` fails or a callback panics,
@@ -89,6 +151,7 @@ struct ReactorGuard {
 impl Drop for ReactorGuard {
     fn drop(&mut self) {
         if self.active {
+            ACTIVE_REACTOR_BYTES.store(0, Ordering::Relaxed);
             teardown_reactor_on_error(&mut self.conns, &mut self.pending_attach);
             rune_core::task::idle();
         }
@@ -158,6 +221,7 @@ pub(super) fn attach_to_reactor(
 }
 
 fn run_reactor(poller: Arc<polling::Poller>) {
+    crate::tag_thread("desktop.server_sse");
     let mut guard = ReactorGuard { conns: HashMap::new(), pending_attach: VecDeque::new(), active: true };
     let mut next_key: usize = 1;
     let mut events = std::num::NonZeroUsize::new(64).map_or_else(polling::Events::new, polling::Events::with_capacity);
@@ -165,6 +229,8 @@ fn run_reactor(poller: Arc<polling::Poller>) {
     let mut to_remove: Vec<(usize, SseExit)> = Vec::new();
     let mut ready_events: Vec<(usize, bool, bool)> = Vec::new();
     let mut read_buf = vec![0u8; READ_BUF_BYTES];
+    let mut inflate_buf: Vec<u8> = Vec::new();
+    let mut dirty_bytes = true;
 
     loop {
         {
@@ -175,6 +241,7 @@ fn run_reactor(poller: Arc<polling::Poller>) {
                 {
                     *state = ReactorState::Stopped;
                     guard.active = false;
+                    ACTIVE_REACTOR_BYTES.store(0, Ordering::Relaxed);
                     drop(state);
                     rune_core::task::idle();
                     return;
@@ -182,6 +249,7 @@ fn run_reactor(poller: Arc<polling::Poller>) {
                 ReactorState::Running { incoming, .. } => guard.pending_attach.extend(incoming.drain(..)),
                 ReactorState::Stopped => {
                     guard.active = false;
+                    ACTIVE_REACTOR_BYTES.store(0, Ordering::Relaxed);
                     drop(state);
                     rune_core::task::idle();
                     return;
@@ -190,6 +258,7 @@ fn run_reactor(poller: Arc<polling::Poller>) {
         }
 
         while let Some(pending) = guard.pending_attach.pop_front() {
+            dirty_bytes = true;
             let _ = step_sse_idle(&mut idle, SseIdleEvent::Worked);
             if !pending.stream.live(pending.epoch) { continue; }
             // `polling` reserves `usize::MAX` as its internal `NOTIFY_KEY`.
@@ -198,9 +267,18 @@ fn run_reactor(poller: Arc<polling::Poller>) {
             }
             let key = next_key;
             next_key = next_key.wrapping_add(1);
-            let ConnectedSse { transport, leftover, chunk_state, handshake_deadline } = pending.connected;
+            let ConnectedSse { transport, leftover, chunk_state, encoding, handshake_deadline } = pending.connected;
             match PolledSocket::add(Arc::clone(&poller), transport, polling::Event::readable(key)) {
                 Ok(sock) => {
+                    let gzip = match encoding {
+                        ContentEncoding::Identity => None,
+                        ContentEncoding::Gzip => {
+                            if inflate_buf.is_empty() {
+                                inflate_buf.resize(INFLATE_BUF_BYTES, 0);
+                            }
+                            Some(Box::new(SseGzipDecoder::new()))
+                        }
+                    };
                     guard.conns.insert(key, ActiveSse {
                         sock,
                         stream: pending.stream,
@@ -210,6 +288,7 @@ fn run_reactor(poller: Arc<polling::Poller>) {
                         dial_wake_epoch: pending.dial_wake_epoch,
                         leftover,
                         chunk_state,
+                        gzip,
                         line_buf: SseLineBuffer::new(),
                         accumulator: FrameAccumulator::new(),
                         tls_write: TlsWriteState::Idle,
@@ -248,7 +327,10 @@ fn run_reactor(poller: Arc<polling::Poller>) {
                 conn.read_budget = ReadBudget::Continue;
             }
         }
-        remove_closed(&mut guard.conns, &mut to_remove, &mut idle);
+        if !to_remove.is_empty() {
+            dirty_bytes = true;
+            remove_closed(&mut guard.conns, &mut to_remove, &mut idle);
+        }
 
         let sweep_now = Instant::now();
         for (&key, conn) in &mut guard.conns {
@@ -258,7 +340,7 @@ fn run_reactor(poller: Arc<polling::Poller>) {
             }
             let mut worked = false;
             if conn.read_budget == ReadBudget::Continue {
-                let (did_work, exit) = drive_reads(conn, &mut read_buf);
+                let (did_work, exit) = drive_reads(conn, &mut read_buf, &mut inflate_buf);
                 worked = did_work;
                 if worked { let _ = step_sse_idle(&mut idle, SseIdleEvent::Worked); }
                 if let Some(exit) = exit {
@@ -271,8 +353,17 @@ fn run_reactor(poller: Arc<polling::Poller>) {
                 to_remove.push((key, SseExit::Failed(down(WireKind::TimedOut))));
             }
         }
-        remove_closed(&mut guard.conns, &mut to_remove, &mut idle);
-        if guard.conns.is_empty() { continue; }
+        if !to_remove.is_empty() {
+            dirty_bytes = true;
+            remove_closed(&mut guard.conns, &mut to_remove, &mut idle);
+        }
+        if guard.conns.is_empty() {
+            if dirty_bytes {
+                publish_reactor_bytes(&guard, read_buf.capacity(), inflate_buf.capacity(), to_remove.capacity(), ready_events.capacity());
+                dirty_bytes = false;
+            }
+            continue;
+        }
 
         for (&key, conn) in &mut guard.conns {
             let wanted = match conn.tls_write {
@@ -293,8 +384,13 @@ fn run_reactor(poller: Arc<polling::Poller>) {
             }
         }
         if !to_remove.is_empty() {
+            dirty_bytes = true;
             remove_closed(&mut guard.conns, &mut to_remove, &mut idle);
-            if guard.conns.is_empty() { continue; }
+            if guard.conns.is_empty() {
+                publish_reactor_bytes(&guard, read_buf.capacity(), inflate_buf.capacity(), to_remove.capacity(), ready_events.capacity());
+                dirty_bytes = false;
+                continue;
+            }
         }
 
         // Always poll so sibling sockets never starve when one socket hits `MAX_READS_PER_TURN`;
@@ -314,7 +410,12 @@ fn run_reactor(poller: Arc<polling::Poller>) {
                     for conn in guard.conns.values_mut() {
                         conn.line_buf.shrink_idle();
                         conn.accumulator.shrink_idle();
+                        if let Some(gzip) = conn.gzip.as_deref_mut() {
+                            gzip.shrink_idle();
+                        }
                     }
+                    publish_reactor_bytes(&guard, read_buf.capacity(), inflate_buf.capacity(), to_remove.capacity(), ready_events.capacity());
+                    dirty_bytes = false;
                     rune_core::task::idle();
                     continue;
                 }
@@ -326,6 +427,10 @@ fn run_reactor(poller: Arc<polling::Poller>) {
             }
         };
 
+        if dirty_bytes {
+            publish_reactor_bytes(&guard, read_buf.capacity(), inflate_buf.capacity(), to_remove.capacity(), ready_events.capacity());
+            dirty_bytes = false;
+        }
         events.clear();
         match poller.wait(&mut events, timeout) {
             Ok(_) => {

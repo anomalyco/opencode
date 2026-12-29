@@ -1,7 +1,7 @@
 //! Raw provider frames on the event stream — mirrors `packages/ai/examples/basics/raw-events.ts`.
 
 use opencode_ai::providers::openai;
-use opencode_ai::{Client, Request, Result, StreamEvent};
+use opencode_ai::{Client, Result, StreamEvent, TextRequest};
 use serde_json::Value;
 
 async fn run(client: &Client, provider: openai::OpenAi) -> Result<usize> {
@@ -10,7 +10,7 @@ async fn run(client: &Client, provider: openai::OpenAi) -> Result<usize> {
     // before the events parsed from it.
     let mut frames: Vec<Value> = Vec::new();
     let mut stream = client
-        .stream(Request::prompt(provider.model("gpt-4.1-mini"), "Say hi.").include_raw(true))
+        .stream(TextRequest::prompt(provider.model("gpt-4.1-mini"), "Say hi.").include_raw(true))
         .await?;
     while let Some(event) = stream.next().await {
         if let StreamEvent::Raw(raw) = event? {

@@ -147,6 +147,63 @@ if [ "${OPENCODE_RUNE_BUNDLE_CLI:-1}" != "0" ]; then
   fi
   cli_rpm_files=$'/usr/share/'$slug$'/opencode-cli\n/usr/share/'$slug$'/opencode-cli.version'
 fi
+i18n_src="$(dirname "$bin")/i18n"
+i18n_rpm_files=""
+i18n_staged=0
+i18n_sample_txt=""
+i18n_sample_spans=""
+# Match `crates/opencode-i18n/build.rs` so externalized builds never silently ship without locales.
+i18n_required=0
+if [[ ${OPENCODE_RUNE_EMBED_I18N:-0} != 1 ]] && {
+  [[ ${OPENCODE_RUNE_PACKAGED:-0} == 1 ]] \
+    || [[ -n ${OPENCODE_RUNE_BUILD_CHANNEL:-} && ${OPENCODE_RUNE_BUILD_CHANNEL:-} != local ]] \
+    || [[ ${OPENCODE_RUNE_BUNDLE_ASSETS:-0} == 1 ]] \
+    || [[ ${OPENCODE_RUNE_BUNDLE_I18N:-0} == 1 ]]
+}; then
+  i18n_required=1
+fi
+if [[ ${OPENCODE_RUNE_EMBED_I18N:-0} != 1 && -d $i18n_src ]]; then
+  # Externalized non-English locales written beside the binary by `crates/opencode-i18n/build.rs`.
+  shopt -s nullglob
+  i18n_files=("$i18n_src"/*.txt "$i18n_src"/*.spans)
+  shopt -u nullglob
+  i18n_txt_stems=()
+  i18n_spans_stems=()
+  if (( ${#i18n_files[@]} > 0 )); then
+    for f in "${i18n_files[@]}"; do
+      [[ -f $f ]] || continue
+      base=$(basename "$f")
+      install -Dm644 "$f" "$root/usr/share/$slug/i18n/$base"
+      if [[ $base == *.txt ]]; then
+        i18n_sample_txt=${i18n_sample_txt:-$base}
+        i18n_txt_stems+=("${base%.txt}")
+      else
+        i18n_sample_spans=${i18n_sample_spans:-$base}
+        i18n_spans_stems+=("${base%.spans}")
+      fi
+    done
+  fi
+  if (( ${#i18n_txt_stems[@]} > 0 || ${#i18n_spans_stems[@]} > 0 )); then
+    i18n_txt_sorted=""
+    if (( ${#i18n_txt_stems[@]} > 0 )); then
+      i18n_txt_sorted=$(printf '%s\n' "${i18n_txt_stems[@]}" | LC_ALL=C sort)
+    fi
+    i18n_spans_sorted=""
+    if (( ${#i18n_spans_stems[@]} > 0 )); then
+      i18n_spans_sorted=$(printf '%s\n' "${i18n_spans_stems[@]}" | LC_ALL=C sort)
+    fi
+    if [[ $i18n_txt_sorted != "$i18n_spans_sorted" ]]; then
+      echo "package-linux: mismatched i18n locale pairs in $i18n_src (${#i18n_txt_stems[@]} .txt, ${#i18n_spans_stems[@]} .spans)" >&2
+      exit 1
+    fi
+    i18n_rpm_files="/usr/share/$slug/i18n"
+    i18n_staged=1
+  fi
+fi
+if (( i18n_required && !i18n_staged )); then
+  echo "package-linux: missing or empty required i18n directory $i18n_src (set OPENCODE_RUNE_EMBED_I18N=1 if the binary embeds all locales)" >&2
+  exit 1
+fi
 icon_rpm_files=""
 for size in 16 22 24 32 48 64 128 256; do
   rel="$icon_dir/${size}x${size}/apps/$slug.png"
@@ -193,7 +250,8 @@ MimeType=x-scheme-handler/$scheme;
 EOF
 chmod 0644 "$root/usr/$desktop"
 # Electron's stable launcher was `opencode-desktop.desktop`: pins that name it keep working. Hidden,
-# and without the scheme, so the menu shows one OpenCode and the one visible file claims the links.
+# without the scheme, and without StartupWMClass so the menu shows one OpenCode, only the visible
+# file claims links, and desktops (notably GNOME <= 42) bind windows to `$desktop`.
 compat_desktop=share/applications/opencode-desktop.desktop
 compat_rpm_install=""
 compat_rpm_files=""
@@ -204,7 +262,6 @@ Type=Application
 Name=$app_name
 Exec=/usr/bin/$slug %u
 Icon=$slug
-StartupWMClass=$wm_class
 Categories=Development;
 Terminal=false
 NoDisplay=true
@@ -318,7 +375,7 @@ ln -s "usr/$icon" "$work/AppDir/.DirIcon"
 ln -s "usr/$desktop" "$work/AppDir/$wm_class.desktop"
 # Pack startup files at the front of the SquashFS image (higher priority comes first in mksquashfs,
 # range -32768..32767, default 0) so the desktop ELF sits contiguously at the head of the image
-# ahead of the bundled opencode-cli at the tail.
+# ahead of the optional non-English locales and bundled opencode-cli at the tail.
 {
   printf 'AppRun 32000\n'
   printf 'usr/bin/%s 31000\n' "$slug"
@@ -327,6 +384,9 @@ ln -s "usr/$desktop" "$work/AppDir/$wm_class.desktop"
   printf '.DirIcon 15000\n'
   printf '%s.png 15000\n' "$slug"
   printf 'usr/%s 10000\n' "$icon_dir"
+  if (( i18n_staged )); then
+    printf 'usr/share/%s/i18n -20000\n' "$slug"
+  fi
   if [[ -e "$work/AppDir/usr/share/$slug/opencode-cli.version" ]]; then
     printf 'usr/share/%s/opencode-cli.version -31000\n' "$slug"
   fi
@@ -334,8 +394,15 @@ ln -s "usr/$desktop" "$work/AppDir/$wm_class.desktop"
     printf 'usr/share/%s/opencode-cli -32000\n' "$slug"
   fi
 } > "$work/squashfs.sort"
+if [[ $OPENCODE_RUNE_BUILD_CHANNEL == stable ]]; then
+  zstd_level=19
+  deb_xz_flags=(-Zxz)
+else
+  zstd_level=3
+  deb_xz_flags=(-Zxz -z1)
+fi
 # Pinned type2-runtime 20251108 links libzstd statically into squashfuse 0.5.2.
-mksquashfs "$work/AppDir" "$work/app.squashfs" -root-owned -noappend -sort "$work/squashfs.sort" -comp zstd -Xcompression-level 19 -no-progress
+mksquashfs "$work/AppDir" "$work/app.squashfs" -root-owned -noappend -sort "$work/squashfs.sort" -comp zstd -Xcompression-level "$zstd_level" -no-progress
 cat "$work/runtime" "$work/app.squashfs" > "$stem.AppImage"
 chmod +x "$stem.AppImage"
 [[ $(cd "$work" && "$stem.AppImage" --appimage-extract-and-run --version) == "$expected" ]]
@@ -353,11 +420,11 @@ if [[ -n $appimage_update_info ]]; then
 fi
 
 # Deterministic .tar.zst preserving the $root/usr tree (bin/$slug, share/$slug/opencode-cli,
-# share/applications/..., share/icons/hicolor/...) for unpacked installs and ocpatch-v1 binary
+# share/$slug/i18n, share/applications/..., share/icons/hicolor/...) for unpacked installs and ocpatch-v1 binary
 # deltas. Uses strict POSIX ustar + zstd -19 (8 MiB window) matching crates/tar-zst.
 if command -v zstd >/dev/null 2>&1; then
   LC_ALL=C tar --format=ustar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@${SOURCE_DATE_EPOCH:-0}" \
-    -C "$root/usr" -cf - bin share | zstd -f -T0 -19 -q -o "$stem.tar.zst"
+    -C "$root/usr" -cf - bin share | zstd -f -T0 -"$zstd_level" -q -o "$stem.tar.zst"
   tar_listing=$(zstd -dc "$stem.tar.zst" | tar --numeric-owner -tvf -)
   grep -Eq "^-rwxr-xr-x 0/0 .* bin/$slug\$" <<< "$tar_listing"
   grep -Eq "^-rw-r--r-- 0/0 .* $desktop\$" <<< "$tar_listing"
@@ -366,6 +433,10 @@ if command -v zstd >/dev/null 2>&1; then
   done
   if [ "${OPENCODE_RUNE_BUNDLE_CLI:-1}" != "0" ] && [ -f "$root/usr/share/$slug/opencode-cli" ]; then
     grep -Eq "^-rwxr-xr-x 0/0 .* share/$slug/opencode-cli\$" <<< "$tar_listing"
+  fi
+  if (( i18n_staged )); then
+    grep -Eq "^-rw-r--r-- 0/0 .* share/$slug/i18n/[^/]+\.txt\$" <<< "$tar_listing"
+    grep -Eq "^-rw-r--r-- 0/0 .* share/$slug/i18n/[^/]+\.spans\$" <<< "$tar_listing"
   fi
 elif [ "${OPENCODE_LINUX_REQUIRE_ZST:-0}" = "1" ]; then
   echo "package-linux: zstd not found; required because OPENCODE_LINUX_REQUIRE_ZST=1" >&2
@@ -409,6 +480,7 @@ $compat_rpm_files
 /usr/$doc/THIRD_PARTY_NOTICES.md
 /usr/$apparmor_src
 $cli_rpm_files
+$i18n_rpm_files
 
 %post
 if command -v apparmor_status >/dev/null 2>&1 && apparmor_status --enabled >/dev/null 2>&1; then
@@ -465,7 +537,7 @@ EOF
 fi
 # Keep __strip a no-op: opencode-cli is a Bun single-file executable whose payload sits at EOF.
 # Use multi-threaded zstd level 19 payload (RPM 4.14+: Fedora 31+, RHEL 8+, openSUSE, Ubuntu 20.04+).
-rpmbuild -bb --define "_topdir $work/rpm" --define 'debug_package %{nil}' --define '__strip /bin/true' --define '_binary_payload w19T0.zstdio' "$work/app.spec"
+rpmbuild -bb --define "_topdir $work/rpm" --define 'debug_package %{nil}' --define '__strip /bin/true' --define "_binary_payload w${zstd_level}T0.zstdio" "$work/app.spec"
 cp "$work/rpm/RPMS/$machine/"*.rpm "$stem.rpm"
 [[ $(rpm -qp --qf '%{PAYLOADCOMPRESSOR}' "$stem.rpm") == zstd ]]
 rpm -qp --list "$stem.rpm" | grep -Fx "/usr/bin/$slug"
@@ -477,7 +549,13 @@ if [[ $OPENCODE_RUNE_BUILD_CHANNEL == stable ]]; then
 fi
 if [[ -n $compat_relaunch_link ]]; then
   rpm -qp --list "$stem.rpm" | grep -Fx "/$compat_relaunch_link"
-  rpm -qplv "$stem.rpm" | grep -Fq "/$compat_relaunch_link -> ../../usr/bin/$slug"
+  rpm_verbose=$(rpm -qplv "$stem.rpm")
+  grep -Fq "/$compat_relaunch_link -> ../../usr/bin/$slug" <<< "$rpm_verbose"
+fi
+if (( i18n_staged )); then
+  rpm_listing=$(rpm -qp --list "$stem.rpm")
+  grep -Fxq "/usr/share/$slug/i18n/$i18n_sample_txt" <<< "$rpm_listing"
+  grep -Fxq "/usr/share/$slug/i18n/$i18n_sample_spans" <<< "$rpm_listing"
 fi
 mkdir "$root/DEBIAN"
 cat > "$root/DEBIAN/control" <<EOF
@@ -549,7 +627,7 @@ EOF
 sed -i "s|@SLUG@|$slug|g" "$root/DEBIAN/postinst"
 chmod 0755 "$root/DEBIAN/postinst" "$root/DEBIAN/postrm"
 # Use xz (not zstd): Debian 12 ships dpkg 1.21.22 which rejects zstd-compressed .deb archives.
-dpkg-deb -Zxz --root-owner-group --build "$root" "$stem.deb"
+dpkg-deb "${deb_xz_flags[@]}" --root-owner-group --build "$root" "$stem.deb"
 deb_members=$(ar t "$stem.deb")
 [ -n "$deb_members" ] || {
   echo "package-linux: ar t $stem.deb returned no archive members" >&2
@@ -575,10 +653,15 @@ done
 if [[ $OPENCODE_RUNE_BUILD_CHANNEL == stable ]]; then
   grep -Fxq "NoDisplay=true" "$work/installed/usr/$compat_desktop"
   if grep -q "^MimeType=" "$work/installed/usr/$compat_desktop"; then echo "The hidden desktop file must not claim the scheme" >&2; exit 1; fi
+  if grep -q "^StartupWMClass=" "$work/installed/usr/$compat_desktop"; then echo "The hidden desktop file must not claim StartupWMClass" >&2; exit 1; fi
   grep -Fxq "Exec=/usr/bin/$slug %u" "$work/installed/usr/$compat_desktop"
 fi
 if [[ -n $compat_relaunch_link ]]; then
   [[ -L "$work/installed/$compat_relaunch_link" ]]
   [[ $(readlink "$work/installed/$compat_relaunch_link") == "../../usr/bin/$slug" ]]
   [[ $("$work/installed/$compat_relaunch_link" --version) == "$expected" ]]
+fi
+if (( i18n_staged )); then
+  [[ -f "$work/installed/usr/share/$slug/i18n/$i18n_sample_txt" ]]
+  [[ -f "$work/installed/usr/share/$slug/i18n/$i18n_sample_spans" ]]
 fi

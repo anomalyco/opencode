@@ -18,6 +18,9 @@ pub struct Integration {
     pub connections: Vec<Connection>,
     /// `metadata.source`: `"mcp"` for an MCP server's sign-in.
     pub source: Option<String>,
+    /// Experimental (`experimental.status`): a sign-in the integration needs while it has no
+    /// connection to carry the status, such as a company identity nobody has signed in to yet.
+    pub status: Option<Box<ConnectionStatus>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,6 +215,7 @@ pub fn parse_integration(v: &Value) -> Integration {
         methods: v["methods"].as_array().into_iter().flatten().filter_map(parse_method).collect(),
         connections: v["connections"].as_array().into_iter().flatten().map(parse_connection).collect(),
         source: s(&v["metadata"], "source"),
+        status: connection_status(&v["experimental"]["status"]).map(Box::new),
     }
 }
 
@@ -267,13 +271,17 @@ fn parse_field(v: &Value) -> Option<Field> {
 
 fn parse_connection(v: &Value) -> Connection {
     let credential = v["type"].as_str() == Some("credential");
-    let status = v["status"].is_object().then(|| ConnectionStatus { message: s(&v["status"], "message").unwrap_or_default(), url: s(&v["status"], "url") });
+    let status = connection_status(&v["status"]);
     if credential {
         let identity = s(&v["experimental"], "identity").filter(|id| !id.is_empty());
         return Connection { credential, id: s(v, "id").unwrap_or_default(), label: s(v, "label").unwrap_or_default(), method: s(v, "method").unwrap_or_default(), status, identity };
     }
     let name = s(v, "name").unwrap_or_default();
     Connection { credential, label: format!("${name}"), id: name, method: String::new(), status, identity: None }
+}
+
+fn connection_status(v: &Value) -> Option<ConnectionStatus> {
+    v.is_object().then(|| ConnectionStatus { message: s(v, "message").unwrap_or_default(), url: s(v, "url") })
 }
 
 pub fn parse_authorization(v: &Value) -> Authorization {
@@ -332,20 +340,29 @@ pub fn with_location_query(path: &str, dir: Option<&str>) -> String {
     format!("{path}{sep}location%5Bdirectory%5D={}", encode_component(dir))
 }
 
+type PluginResponse = (u16, Option<Value>, String);
+
 impl Server {
     /// A request whose failure says what the server said (`{ message }`), else its status.
-    pub fn call(&self, method: &'static str, path: &str, body: Option<Value>) -> Result<Value, String> {
-        self.call_within(method, path, body, Duration::from_secs(30))
+    pub async fn call(&self, method: &'static str, path: &str, body: Option<Value>) -> Result<Value, String> {
+        self.call_within_boxed(method, path, body, Duration::from_secs(30)).await
     }
 
     /// [`Self::call`], waiting up to `timeout` for the answer (a model's reply can take minutes).
-    pub fn call_within(&self, method: &'static str, path: &str, body: Option<Value>, timeout: Duration) -> Result<Value, String> {
-        // A DELETE here never carries a body.
-        let body = body.filter(|_| method != "DELETE").map(|b| b.to_string().into_bytes());
-        let answer = self.exchange(method, path, body.as_deref(), Some(timeout), &[]).and_then(|a| a.json(method, path));
-        answer.map(|(v, ..)| v).map_err(|e| match e.kind {
-            crate::wire_error::WireKind::Status { message: Some(m), .. } => m,
-            _ => e.to_string(),
+    pub async fn call_within(&self, method: &'static str, path: &str, body: Option<Value>, timeout: Duration) -> Result<Value, String> {
+        self.call_within_boxed(method, path, body, timeout).await
+    }
+
+    #[inline(never)]
+    fn call_within_boxed<'a>(&'a self, method: &'static str, path: &'a str, body: Option<Value>, timeout: Duration) -> crate::async_task::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            // A DELETE here never carries a body.
+            let body = body.filter(|_| method != "DELETE").map(|b| b.to_string().into_bytes());
+            let answer = self.exchange(method, path, body.as_deref(), Some(timeout), &[]).await.and_then(|a| a.json(method, path));
+            answer.map(|(v, ..)| v).map_err(|e| match e.kind {
+                crate::wire_error::WireKind::Status { message: Some(m), .. } => m,
+                _ => e.to_string(),
+            })
         })
     }
 
@@ -353,7 +370,7 @@ impl Server {
     /// with optional workspace directory scope, filtered custom headers, and explicit timeout.
     /// Returns `Ok((status, json, text))` for any HTTP response (including non-2xx statuses) or
     /// `Err(message)` on transport failure.
-    pub fn plugin_request(
+    pub async fn plugin_request(
         &self,
         method: &'static str,
         path: &str,
@@ -362,77 +379,94 @@ impl Server {
         headers: &[(String, String)],
         timeout: Option<Duration>,
     ) -> Result<(u16, Option<Value>, String), String> {
-        let path = with_location_query(path, directory);
-        // Match `session_ops.rs` (`write_form`), `packages/client/src/solid/data.ts:201`, and
-        // `packages/server/src/location.ts:94`: percent-encode `x-opencode-directory` so Unicode
-        // and `%`-containing project paths survive HTTP header transport on both Web and native.
-        let encoded_dir = directory.filter(|d| !d.is_empty()).map(encode_component);
-        let mut extra: Vec<(&str, &str)> = Vec::with_capacity(headers.len() + usize::from(encoded_dir.is_some()));
-        if let Some(dir) = encoded_dir.as_deref() {
-            extra.push(("x-opencode-directory", dir));
-        }
-        for (k, v) in headers {
-            let name = k.trim();
-            if name.is_empty()
-                || name.bytes().any(|b| b <= 0x20 || b >= 0x7f || b == b':')
-                || v.bytes().any(|b| b < 0x20 && b != b'\t' || b == 0x7f)
-            {
-                continue;
-            }
-            // Never let plugins overwrite auth, cookies, host, hop-by-hop framing, internal
-            // x-opencode-* headers, or content-type on JSON-sending methods (avoiding duplicates).
-            let lower = name.to_ascii_lowercase();
-            if lower.starts_with("x-opencode-")
-                || matches!(
-                    lower.as_str(),
-                    "authorization"
-                        | "proxy-authorization"
-                        | "cookie"
-                        | "host"
-                        | "content-length"
-                        | "transfer-encoding"
-                        | "connection"
-                        | "proxy-connection"
-                        | "keep-alive"
-                        | "te"
-                        | "trailer"
-                        | "upgrade"
-                        | "expect"
-                )
-            {
-                continue;
-            }
-            let sends_json_ct = matches!(method, "POST" | "PUT" | "PATCH") || (method == "DELETE" && body.is_some());
-            if sends_json_ct && lower == "content-type" {
-                continue;
-            }
-            extra.push((name, v.as_str()));
-        }
-        let body_bytes = body.filter(|_| method != "GET" && method != "HEAD").map(|b| b.to_string().into_bytes());
-        let base_path = path.split('?').next().unwrap_or(&path);
-        // `/btw` (`POST /api/session/:id/generate`, `opencode#67674`) relies on the server/provider
-        // timeouts rather than a fixed client deadline unless the caller passed one explicitly.
-        let effective_timeout = match timeout {
-            Some(d) => Some(d),
-            None if method == "POST" && base_path.starts_with("/api/session/") && base_path.ends_with("/generate") => None,
-            None if method == "GET" => Some(Duration::from_secs(30)),
-            None => Some(Duration::from_secs(600)),
-        };
-        let answer = self
-            .exchange(method, &path, body_bytes.as_deref(), effective_timeout, &extra)
-            .map_err(|e| e.to_string())?;
-        let status = answer.status;
-        let text = String::from_utf8_lossy(&answer.body).into_owned();
-        let json = crate::json::from_slice::<Value>(&answer.body).ok();
-        Ok((status, json, text))
+        self.plugin_request_boxed(method, path, body, directory, headers, timeout).await
     }
 
-    pub fn integrations(&self, dir: Option<&str>) -> Result<Vec<Integration>, String> {
-        self.call("GET", &format!("/api/integration{}", location_query(dir)), None).map(|v| parse_integrations(&v))
+    #[cold]
+    #[inline(never)]
+    fn plugin_request_boxed<'a>(
+        &'a self,
+        method: &'static str,
+        path: &'a str,
+        body: Option<Value>,
+        directory: Option<&'a str>,
+        headers: &'a [(String, String)],
+        timeout: Option<Duration>,
+    ) -> crate::async_task::BoxFuture<'a, Result<PluginResponse, String>> {
+        Box::pin(async move {
+            let path = with_location_query(path, directory);
+            // Match `session_ops.rs` (`write_form`), `packages/client/src/solid/data.ts:201`, and
+            // `packages/server/src/location.ts:94`: percent-encode `x-opencode-directory` so Unicode
+            // and `%`-containing project paths survive HTTP header transport on both Web and native.
+            let encoded_dir = directory.filter(|d| !d.is_empty()).map(encode_component);
+            let mut extra: Vec<(&str, &str)> = Vec::with_capacity(headers.len() + usize::from(encoded_dir.is_some()));
+            if let Some(dir) = encoded_dir.as_deref() {
+                extra.push(("x-opencode-directory", dir));
+            }
+            for (k, v) in headers {
+                let name = k.trim();
+                if name.is_empty()
+                    || name.bytes().any(|b| b <= 0x20 || b >= 0x7f || b == b':')
+                    || v.bytes().any(|b| b < 0x20 && b != b'\t' || b == 0x7f)
+                {
+                    continue;
+                }
+                // Never let plugins overwrite auth, cookies, host, hop-by-hop framing, internal
+                // x-opencode-* headers, or content-type on JSON-sending methods (avoiding duplicates).
+                let lower = name.to_ascii_lowercase();
+                if lower.starts_with("x-opencode-")
+                    || matches!(
+                        lower.as_str(),
+                        "authorization"
+                            | "proxy-authorization"
+                            | "cookie"
+                            | "host"
+                            | "content-length"
+                            | "transfer-encoding"
+                            | "connection"
+                            | "proxy-connection"
+                            | "keep-alive"
+                            | "te"
+                            | "trailer"
+                            | "upgrade"
+                            | "expect"
+                    )
+                {
+                    continue;
+                }
+                let sends_json_ct = matches!(method, "POST" | "PUT" | "PATCH") || (method == "DELETE" && body.is_some());
+                if sends_json_ct && lower == "content-type" {
+                    continue;
+                }
+                extra.push((name, v.as_str()));
+            }
+            let body_bytes = body.filter(|_| method != "GET" && method != "HEAD").map(|b| b.to_string().into_bytes());
+            let base_path = path.split('?').next().unwrap_or(&path);
+            // `/btw` (`POST /api/session/:id/generate`, `opencode#67674`) relies on the server/provider
+            // timeouts rather than a fixed client deadline unless the caller passed one explicitly.
+            let effective_timeout = match timeout {
+                Some(d) => Some(d),
+                None if method == "POST" && base_path.starts_with("/api/session/") && base_path.ends_with("/generate") => None,
+                None if method == "GET" => Some(Duration::from_secs(30)),
+                None => Some(Duration::from_secs(600)),
+            };
+            let answer = self
+                .exchange(method, &path, body_bytes.as_deref(), effective_timeout, &extra)
+                .await
+                .map_err(|e| e.to_string())?;
+            let status = answer.status;
+            let text = String::from_utf8_lossy(&answer.body).into_owned();
+            let json = crate::json::from_slice::<Value>(&answer.body).ok();
+            Ok((status, json, text))
+        })
     }
 
-    pub fn integration(&self, id: &str, dir: Option<&str>) -> Result<Integration, String> {
-        self.call("GET", &format!("/api/integration/{}{}", encode_component(id), location_query(dir)), None).map(|v| parse_integration(&v["data"]))
+    pub async fn integrations(&self, dir: Option<&str>) -> Result<Vec<Integration>, String> {
+        self.call("GET", &format!("/api/integration{}", location_query(dir)), None).await.map(|v| parse_integrations(&v))
+    }
+
+    pub async fn integration(&self, id: &str, dir: Option<&str>) -> Result<Integration, String> {
+        self.call("GET", &format!("/api/integration/{}{}", encode_component(id), location_query(dir)), None).await.map(|v| parse_integration(&v["data"]))
     }
 
     fn connect_path(id: &str, tail: &str, dir: Option<&str>) -> String {
@@ -440,76 +474,91 @@ impl Server {
     }
 
     /// Saves an API key (`connect/key`), with the method form's answer.
-    pub fn connect_key(&self, id: &str, dir: Option<&str>, key: &str, answer: Option<&Value>) -> Result<(), String> {
+    pub async fn connect_key(&self, id: &str, dir: Option<&str>, key: &str, answer: Option<&Value>) -> Result<(), String> {
         let mut body = json!({ "key": key });
         if let Some(a) = answer { body["answer"] = a.clone(); }
-        self.call("POST", &Self::connect_path(id, "key", dir), Some(body)).map(|_| ())
+        self.call("POST", &Self::connect_path(id, "key", dir), Some(body)).await.map(|_| ())
     }
 
     /// Records an external login (`connect/external`), which the server checks itself.
-    pub fn connect_external(&self, id: &str, dir: Option<&str>, method: &str, answer: Option<&Value>) -> Result<(), String> {
+    pub async fn connect_external(&self, id: &str, dir: Option<&str>, method: &str, answer: Option<&Value>) -> Result<(), String> {
         let mut body = json!({ "methodID": method });
         if let Some(a) = answer { body["answer"] = a.clone(); }
-        self.call("POST", &Self::connect_path(id, "external", dir), Some(body)).map(|_| ())
+        self.call("POST", &Self::connect_path(id, "external", dir), Some(body)).await.map(|_| ())
     }
 
     /// Starts a browser sign-in (`connect/oauth`).
-    pub fn oauth_connect(&self, id: &str, dir: Option<&str>, method: &str, answer: Option<&Value>) -> Result<Authorization, String> {
+    pub async fn oauth_connect(&self, id: &str, dir: Option<&str>, method: &str, answer: Option<&Value>) -> Result<Authorization, String> {
         let mut body = json!({ "methodID": method });
         if let Some(a) = answer { body["answer"] = a.clone(); }
-        self.call("POST", &Self::connect_path(id, "oauth", dir), Some(body)).map(|v| parse_authorization(&v))
+        self.call("POST", &Self::connect_path(id, "oauth", dir), Some(body)).await.map(|v| parse_authorization(&v))
     }
 
-    pub fn oauth_status(&self, id: &str, attempt: &str, dir: Option<&str>) -> Result<AttemptStatus, String> {
-        self.call("GET", &Self::connect_path(id, &format!("oauth/{}", encode_component(attempt)), dir), None).map(|v| parse_status(&v))
+    pub async fn oauth_status(&self, id: &str, attempt: &str, dir: Option<&str>) -> Result<AttemptStatus, String> {
+        self.call("GET", &Self::connect_path(id, &format!("oauth/{}", encode_component(attempt)), dir), None).await.map(|v| parse_status(&v))
     }
 
     /// Finishes a sign-in with the code the browser gave (`…/complete`).
-    pub fn oauth_complete(&self, id: &str, attempt: &str, dir: Option<&str>, code: &str) -> Result<(), String> {
-        self.call("POST", &Self::connect_path(id, &format!("oauth/{}/complete", encode_component(attempt)), dir), Some(json!({ "code": code }))).map(|_| ())
+    pub async fn oauth_complete(&self, id: &str, attempt: &str, dir: Option<&str>, code: &str) -> Result<(), String> {
+        self.call("POST", &Self::connect_path(id, &format!("oauth/{}/complete", encode_component(attempt)), dir), Some(json!({ "code": code }))).await.map(|_| ())
     }
 
-    pub fn oauth_cancel(&self, id: &str, attempt: &str, dir: Option<&str>) -> Result<(), String> {
-        self.call("DELETE", &Self::connect_path(id, &format!("oauth/{}", encode_component(attempt)), dir), None).map(|_| ())
+    pub async fn oauth_cancel(&self, id: &str, attempt: &str, dir: Option<&str>) -> Result<(), String> {
+        self.call("DELETE", &Self::connect_path(id, &format!("oauth/{}", encode_component(attempt)), dir), None).await.map(|_| ())
     }
 
     /// Runs a sign-in command on the server (`connect/command`); its attempt id comes back.
-    pub fn command_connect(&self, id: &str, dir: Option<&str>, method: &str) -> Result<String, String> {
+    pub async fn command_connect(&self, id: &str, dir: Option<&str>, method: &str) -> Result<String, String> {
         self.call("POST", &Self::connect_path(id, "command", dir), Some(json!({ "methodID": method })))
+            .await
             .map(|v| v["data"]["attemptID"].as_str().unwrap_or_default().to_owned())
     }
 
-    pub fn command_status(&self, id: &str, attempt: &str, dir: Option<&str>) -> Result<AttemptStatus, String> {
-        self.call("GET", &Self::connect_path(id, &format!("command/{}", encode_component(attempt)), dir), None).map(|v| parse_status(&v))
+    pub async fn command_status(&self, id: &str, attempt: &str, dir: Option<&str>) -> Result<AttemptStatus, String> {
+        self.call("GET", &Self::connect_path(id, &format!("command/{}", encode_component(attempt)), dir), None).await.map(|v| parse_status(&v))
     }
 
-    pub fn command_cancel(&self, id: &str, attempt: &str, dir: Option<&str>) -> Result<(), String> {
-        self.call("DELETE", &Self::connect_path(id, &format!("command/{}", encode_component(attempt)), dir), None).map(|_| ())
+    pub async fn command_cancel(&self, id: &str, attempt: &str, dir: Option<&str>) -> Result<(), String> {
+        self.call("DELETE", &Self::connect_path(id, &format!("command/{}", encode_component(attempt)), dir), None).await.map(|_| ())
     }
 
     /// Forgets a stored credential (`DELETE /api/credential/:id`).
-    pub fn credential_remove(&self, credential: &str) -> Result<(), String> {
-        self.call("DELETE", &format!("/api/credential/{}", encode_component(credential)), None).map(|_| ())
+    pub async fn credential_remove(&self, credential: &str) -> Result<(), String> {
+        self.call("DELETE", &format!("/api/credential/{}", encode_component(credential)), None).await.map(|_| ())
     }
 
     /// Makes a stored credential its integration's active account.
-    pub fn credential_activate(&self, credential: &str) -> Result<(), String> {
-        self.call("POST", &format!("/api/credential/{}/activate", encode_component(credential)), None).map(|_| ())
+    pub async fn credential_activate(&self, credential: &str) -> Result<(), String> {
+        self.call("POST", &format!("/api/credential/{}/activate", encode_component(credential)), None).await.map(|_| ())
     }
 
-    pub fn credential_rename(&self, credential: &str, label: &str) -> Result<(), String> {
-        self.call("PATCH", &format!("/api/credential/{}", encode_component(credential)), Some(json!({ "label": label }))).map(|_| ())
+    pub async fn credential_rename(&self, credential: &str, label: &str) -> Result<(), String> {
+        self.call("PATCH", &format!("/api/credential/{}", encode_component(credential)), Some(json!({ "label": label }))).await.map(|_| ())
     }
 
-    pub fn mcp_servers(&self, dir: Option<&str>) -> Result<Vec<McpServer>, String> {
-        self.call("GET", &format!("/api/mcp{}", location_query(dir)), None).map(|v| parse_mcp(&v))
+    pub async fn mcp_app_resource(&self, server: &str, dir: Option<&str>, session_id: &str, uri: &str) -> Result<Value, String> {
+        let path = format!("/api/experimental/mcp/{}/app/resource{}", encode_component(server), location_query(dir));
+        let body = json!({"sessionID": session_id, "uri": uri});
+        // Only the app's own document bypasses interactive resource permissions.
+        let timeout = if uri.starts_with("ui://") { 30 } else { 1800 };
+        self.call_within("POST", &path, Some(body), Duration::from_secs(timeout)).await.map(|mut v| v["data"].take())
+    }
+
+    pub async fn mcp_app_call(&self, server: &str, dir: Option<&str>, session_id: &str, name: &str, arguments: Value) -> Result<Value, String> {
+        let path = format!("/api/experimental/mcp/{}/app/call{}", encode_component(server), location_query(dir));
+        let body = json!({"sessionID": session_id, "name": name, "arguments": arguments});
+        self.call_within("POST", &path, Some(body), Duration::from_secs(1800)).await.map(|mut v| v["data"].take())
+    }
+
+    pub async fn mcp_servers(&self, dir: Option<&str>) -> Result<Vec<McpServer>, String> {
+        self.call("GET", &format!("/api/mcp{}", location_query(dir)), None).await.map(|v| parse_mcp(&v))
     }
 
     /// Connects (`enabled`) or disconnects an MCP server of a location
     /// (`MCP_TOGGLE_TIMEOUT_MS = 60_000`, `packages/app/src/providers/connect/mcp-machine.ts:2`).
-    pub fn mcp_toggle(&self, name: &str, dir: Option<&str>, enabled: bool) -> Result<(), String> {
+    pub async fn mcp_toggle(&self, name: &str, dir: Option<&str>, enabled: bool) -> Result<(), String> {
         let verb = if enabled { "connect" } else { "disconnect" };
         let path = format!("/api/experimental/mcp/{}/{verb}{}", encode_component(name), location_query(dir));
-        self.call_within("POST", &path, None, Duration::from_secs(60)).map(|_| ())
+        self.call_within("POST", &path, None, Duration::from_secs(60)).await.map(|_| ())
     }
 }

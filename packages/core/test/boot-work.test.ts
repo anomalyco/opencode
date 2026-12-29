@@ -8,7 +8,7 @@ import whichPkg from "which"
 import { Effect, Layer } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { ChatCompletions } from "@opencode/ai/apis"
-import { TestLLM } from "@opencode/ai/testing"
+import { TestLLM } from "../../ai/test/lib/testing"
 import { Agent } from "@opencode/core/agent"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
@@ -156,8 +156,8 @@ const expected = {
   "boot + turn: git spawns not using the resolved executable": 0,
   // One step resolves the prompt hook model once, shared by the context, compaction and generate hooks.
   "turn: catalog lookups per step": 1,
-  // The context cap plugins update Azure's 12 large Claude models and 13 GPT models with long-context pricing.
-  "model rebuild: Azure model edits": 25,
+  // The context cap plugins update Azure's 16 large Claude models and 14 GPT models with long-context pricing.
+  "model rebuild: Azure model edits": 30,
 }
 
 describe("boot work", () => {

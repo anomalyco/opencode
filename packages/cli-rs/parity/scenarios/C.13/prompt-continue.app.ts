@@ -12,10 +12,6 @@ export default defineApp({
     { path: "/api/session/ses_b/inbox", json: { data: [] } },
     { method: "POST", path: "/api/session/ses_b/agent" },
     { method: "POST", path: "/api/session/ses_b/prompt", json: { data: inbox("ses_b") } },
-    // TS opens a placeholder session route ("dummy") until the list answers; the Rust TUI stays on home.
-    { path: "/api/session/dummy", json: { data: session("dummy", "") } },
-    { path: "/api/session/dummy/message", json: { data: [], cursor: {} } },
-    { path: "/api/session/dummy/inbox", json: { data: [] } },
   ],
   steps: [{ checkpoint: "sent", until: "Fix the parser" }],
 })

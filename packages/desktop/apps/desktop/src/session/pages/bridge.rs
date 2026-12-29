@@ -71,6 +71,7 @@ impl super::State {
     }
 
     /// Disjoint container/metadata heap bytes of held reconnect bridges (excluding message bodies).
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn bridge_overhead_bytes(&self) -> usize {
         let bucket = size_of::<String>() + size_of::<Held>() + 1;
         let mut total = self.bridges.capacity().saturating_mul(bucket);
@@ -144,6 +145,7 @@ impl App {
                 let stale_cache = !page.explicit_open
                     || (from_cache && (page.epoch != cur_epoch || self.page_key(&id).updated > page.key.updated));
                 let revert_stale = if stale_cache { None } else { self.pages.revert_replace.remove(&id) };
+                let reverted = revert_stale.is_some();
                 let slice = owned.as_ref().map_or(page.messages.as_slice(), OwnedMessages::as_slice);
                 if let Some(drop_ids) = revert_stale {
                     let fresh_ids: std::collections::HashSet<&str> = slice.iter().map(Message::id).collect();
@@ -173,7 +175,13 @@ impl App {
                     return self.step_bridge(None, meta, messages, BridgeEvent::Apart { cursor: page.cursor.clone() }, tx);
                 }
                 let first_id = slice.first().map(|m| m.id().to_owned());
+                let last_id = last_non_empty_id(slice);
+                let had_transcript = rune::Tracked::untracked(&self.transcripts).contains_key(&id);
                 self.merge_joined(page, owned, from_cache, tx);
+                if !stale_cache || !had_transcript || cold {
+                    let t = rune::Tracked::untracked(&self.transcripts).get(&id);
+                    self.transcript_edits.note_page_anchor(&id, last_id.as_deref(), t, reverted);
+                }
                 self.read_unsettled(&page.key, first_id.as_deref());
             }
         }
@@ -252,8 +260,20 @@ impl App {
             });
             t.bump_structural_rev();
         }
+        if replace {
+            // Clear detached/returning scroll state before `merge_joined` so it cannot settle or
+            // land against an evicted row.
+            let was_far = rune::Tracked::untracked(&self.timeline_fx.ends).is_far_untracked(&id);
+            self.timeline_fx.ends.forget(&id);
+            if was_far {
+                let _ = session_view::TimelineHost::invalidate_jump_controls(self, &id);
+            }
+        }
         let first_id = messages.first().map(|m| m.id().to_owned());
+        let last_id = last_non_empty_id(&messages);
         self.merge_joined(&newest, Some(OwnedMessages::Raw(messages)), false, tx);
+        let t = rune::Tracked::untracked(&self.transcripts).get(&id);
+        self.transcript_edits.note_page_anchor(&id, last_id.as_deref(), t, replace);
         if replace {
             // Older pages continue above the last one read; the timeline is at its end.
             let event = match (above, failed_at) {
@@ -327,7 +347,7 @@ impl App {
         if self.running.contains(id) {
             crate::reconnect::request_active(self, false);
         }
-        if self.inbox_busy(id) {
+        if self.inboxes.get(id).is_some_and(|i| !i.items.is_empty() || i.compaction.is_some() || i.waiting_notices().next().is_some()) {
             self.send_inbox_request(id);
         }
         self.reload_session(id);
@@ -344,39 +364,75 @@ impl App {
         }
     }
 
-    /// Whether messages lie between the loaded transcript (scoped up to `gap_anchor` when a
-    /// stream gap occurred) and a newer read of it, without relying on lexicographic ID ordering.
+    /// Whether messages lie between the loaded transcript (scoped up to the earlier of
+    /// `gap_anchor` and `page_anchor` so stream-only arrivals cannot mask a gap) and a newer read
+    /// of it, without relying on lexicographic ID ordering.
     fn is_apart(&self, id: &str, loaded: &Transcript, fetched: &[Message]) -> bool {
         if fetched.is_empty() {
             return false;
         }
-        let anchor = self.transcript_edits.gap_anchor(id);
-        let hot_end = match anchor {
-            Some(anc) => match loaded.hot_index_of(anc) {
-                Some(cut) => cut + 1,
-                None if loaded.cold.contains_id(anc) => 0,
-                None => loaded.messages.len(),
-            },
-            None => loaded.messages.len(),
+        let gap_anchor = self.transcript_edits.gap_anchor(id);
+        let page_anchor = self.transcript_edits.page_anchor(id);
+        let bound_of = |anc: &str| -> Option<(usize, usize)> {
+            if let Some(cut) = loaded.hot_index_of(anc) {
+                Some((usize::MAX, cut + 1))
+            } else {
+                loaded.cold.chunk_index_of(anc).map(|chunk| (chunk + 1, 0))
+            }
         };
-        let echoes = &self.composer_ext.attach.echoes;
-        let is_echo = |mid: &str| echoes.iter().any(|(s, eid, _)| s.as_str() == id && eid.as_str() == mid);
-        let pre_gap = &loaded.messages[..hot_end];
-        if !loaded.has_cold() && !pre_gap.iter().any(|m| !is_echo(m.id())) {
+        let (cold_end, hot_end) = [gap_anchor, page_anchor]
+            .into_iter()
+            .flatten()
+            .filter_map(bound_of)
+            .min()
+            .unwrap_or((usize::MAX, loaded.messages.len()));
+        let has_cold = loaded.has_cold();
+        if !has_cold && hot_end == 0 {
             return false;
         }
+        // `hot_index_of` stores the first (minimum) index per ID, so `i < hot_end` matches
+        // `loaded.messages[..hot_end].iter().any(|o| o.id() == mid)` even with duplicate IDs.
         if fetched.iter().any(|m| {
-            loaded.cold.contains_id(m.id()) || pre_gap.iter().any(|o| o.id() == m.id())
+            let mid = m.id();
+            (has_cold && loaded.cold.chunk_index_of(mid).is_some_and(|c| c < cold_end))
+                || (hot_end > 0 && loaded.hot_index_of(mid).is_some_and(|i| i < hot_end))
         }) {
             return false;
         }
-        if loaded.has_cold() || anchor.is_some() {
+        if has_cold {
             return true;
         }
-        let oldest_ts = pre_gap.iter().filter(|m| !is_echo(m.id())).filter_map(message_created_ms).min();
+        let echoes = &self.composer_ext.attach.echoes;
+        let is_echo = |mid: &str| {
+            echoes
+                .iter()
+                .any(|(s, eid, _)| s.as_str() == id && eid.as_str() == mid)
+        };
+        let pre_gap = &loaded.messages[..hot_end];
+        if gap_anchor.is_some() {
+            return pre_gap.iter().any(|m| !is_echo(m.id()));
+        }
+        let mut has_real = false;
+        let mut oldest_ts: Option<i64> = None;
+        for m in pre_gap {
+            if is_echo(m.id()) {
+                continue;
+            }
+            has_real = true;
+            if let Some(ts) = message_created_ms(m) {
+                oldest_ts = Some(oldest_ts.map_or(ts, |o| o.min(ts)));
+            }
+        }
+        if !has_real {
+            return false;
+        }
         let first_ts = fetched.iter().find_map(message_created_ms);
         oldest_ts.zip(first_ts).is_none_or(|(o, f)| o <= f)
     }
+}
+
+fn last_non_empty_id(messages: &[Message]) -> Option<String> {
+    messages.iter().rev().map(Message::id).find(|mid| !mid.is_empty()).map(str::to_owned)
 }
 
 fn message_created_ms(m: &Message) -> Option<i64> {

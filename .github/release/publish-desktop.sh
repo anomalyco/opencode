@@ -187,11 +187,11 @@ cmd_publish() {
   local mac_x64_zst="$in_dir/sign-desktop-macos-x64/opencode-desktop-mac-x64.tar.zst"
   local mac_x64_zip="$in_dir/sign-desktop-macos-x64/opencode-desktop-mac-x64.zip"
   local mac_x64_dmg="$in_dir/sign-desktop-macos-x64/opencode-desktop-mac-x64.dmg"
-  local win_x64_zst="$in_dir/sign-desktop-windows-app/opencode-desktop-win-x64.tar.zst"
-  local win_x64_zip="$in_dir/sign-desktop-windows-app/opencode-desktop-win-x64.zip"
+  local win_x64_zst="$in_dir/sign-desktop-windows-zst-x64/opencode-desktop-win-x64.tar.zst"
+  local win_x64_zip="$in_dir/sign-desktop-windows-zip/opencode-desktop-win-x64.zip"
   local win_x64_setup="$in_dir/sign-desktop-windows/opencode-desktop-win-x64.exe"
-  local win_arm64_zst="$in_dir/sign-desktop-windows-app/opencode-desktop-win-arm64.tar.zst"
-  local win_arm64_zip="$in_dir/sign-desktop-windows-app/opencode-desktop-win-arm64.zip"
+  local win_arm64_zst="$in_dir/sign-desktop-windows-zst-arm64/opencode-desktop-win-arm64.tar.zst"
+  local win_arm64_zip="$in_dir/sign-desktop-windows-zip/opencode-desktop-win-arm64.zip"
   local win_arm64_setup="$in_dir/sign-desktop-windows/opencode-desktop-win-arm64.exe"
   local lin_x64_zst="$in_dir/build-desktop-linux-x64/opencode-desktop-linux-x86_64.tar.zst"
   local lin_x64_app="$in_dir/build-desktop-linux-x64/opencode-desktop-linux-x86_64.AppImage"
@@ -244,10 +244,10 @@ cmd_publish() {
   if [ -s "$patches_json" ] && [ "$(jq 'length' "$patches_json")" -gt 0 ]; then
     local js verified_json="$work/verified-patches.json"
     js=$(command -v node || command -v bun) || die "node or bun is required to verify delta patches"
-    "$js" -e '
+    cat <<'NODE_EOF' > "$work/verify-deltas.cjs"
       const { createHash } = require("node:crypto"), { spawnSync } = require("node:child_process"), fs = require("node:fs"), zlib = require("node:zlib");
       const die = (m) => { console.error(m); process.exit(1); };
-      const [pjson, pdir, ver, outPath, ...specs] = process.argv.slice(1);
+      const [pjson, pdir, ver, outPath, ...specs] = process.argv.slice(2);
       const zstInfo = {};
       for (const s of specs) {
         const i = s.indexOf("="), k = s.slice(0, i), p = s.slice(i + 1), b = fs.readFileSync(p);
@@ -336,7 +336,8 @@ cmd_publish() {
         files.push(pp);
       }
       fs.writeFileSync(outPath, JSON.stringify({ map: out, files }));
-    ' "$patches_json" "$in_dir/desktop-deltas" "$OPENCODE_VERSION" "$verified_json" \
+NODE_EOF
+    "$js" "$work/verify-deltas.cjs" "$patches_json" "$in_dir/desktop-deltas" "$OPENCODE_VERSION" "$verified_json" \
       "macos-arm64-zst=$mac_arm64_zst" "macos-x64-zst=$mac_x64_zst" \
       "windows-x64-zst=$win_x64_zst" "windows-arm64-zst=$win_arm64_zst" \
       "linux-x64-zst=$lin_x64_zst" "linux-arm64-zst=$lin_arm64_zst" || die "Delta patch verification failed"

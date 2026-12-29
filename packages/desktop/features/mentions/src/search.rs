@@ -17,10 +17,45 @@ pub const FILE_DEBOUNCE: f64 = 0.100;
 /// `MENTION_SEARCH_TIMEOUT_MS`.
 pub const TIMEOUT: f64 = 10.0;
 
-/// A file search that answered: its query and paths (none when it failed or timed out).
+/// The configured reference a nested `@alias/...` file search ran against.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReferenceRoot {
+    pub alias: String,
+    pub path: String,
+}
+
+/// Where a file search's paths were found: the active workspace directory or a configured reference.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum FileRoot {
+    #[default]
+    Workspace,
+    Reference(Box<ReferenceRoot>),
+}
+
+impl FileRoot {
+    pub fn reference(alias: String, path: String) -> Self {
+        Self::Reference(Box::new(ReferenceRoot { alias, path }))
+    }
+
+    pub fn matches_reference(&self, alias: &str, path: &str) -> bool {
+        matches!(self, Self::Reference(r) if r.alias == alias && r.path == path)
+    }
+
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        match self {
+            Self::Workspace => 0,
+            Self::Reference(r) => size_of::<ReferenceRoot>()
+                .saturating_add(r.alias.capacity())
+                .saturating_add(r.path.capacity()),
+        }
+    }
+}
+
+/// A file search that answered: its query, root, and paths (none when it failed or timed out).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Found {
     pub query: String,
+    pub root: FileRoot,
     pub paths: Vec<String>,
 }
 
@@ -52,14 +87,15 @@ pub enum Search {
     /// No list; closing drops every search, so reopening on the same word searches again.
     #[default]
     Closed,
-    Active { query: String, files: Files, sessions: Sessions },
+    Active { query: String, root: FileRoot, files: Files, sessions: Sessions },
 }
 
 pub enum Event<'a> {
-    /// The open list's query (`context.changed`). `files`: there's a live server whose files
-    /// to search; `sessions`: its session search too; `literal`: a directory path, whose blank
+    /// The open list's query (`context.changed`). `root`: whether files search the workspace
+    /// directory or a configured reference; `files`: there's a live server whose files to
+    /// search; `sessions`: its session search too; `literal`: a directory path, whose blank
     /// or spaced query is searched anyway.
-    Changed { query: &'a str, files: bool, sessions: bool, literal: bool, now: f64 },
+    Changed { query: &'a str, root: FileRoot, files: bool, sessions: bool, literal: bool, now: f64 },
     Closed,
     /// A timer came due: a debounce or a timeout.
     Due { now: f64 },
@@ -67,11 +103,13 @@ pub enum Event<'a> {
     Files { attempt: Attempt, paths: Option<Vec<String>> },
     /// A session search answered (failed or not: the titles known still match).
     Sessions { attempt: Attempt },
+    /// Pending file and/or session searches were cancelled before dispatching (e.g. no live server).
+    Cancelled { files: bool, sessions: bool },
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
-    SearchFiles { attempt: Attempt, query: String },
+    SearchFiles { attempt: Attempt, query: String, root: FileRoot },
     SearchSessions { attempt: Attempt, word: String },
     WakeAt(f64),
 }
@@ -83,20 +121,31 @@ pub fn word(query: &str) -> String {
     query.split(' ').next().unwrap_or_default().to_lowercase()
 }
 
+struct Changed<'a> {
+    query: &'a str,
+    root: FileRoot,
+    files: bool,
+    sessions: bool,
+    literal: bool,
+    now: f64,
+}
+
 pub fn step(seq: &mut Seq, state: &mut Search, event: Event<'_>) -> Effects<Effect> {
     match event {
-        Event::Changed { query, files, sessions, literal, now } => changed(seq, state, query, files, sessions, literal, now),
+        Event::Changed { query, root, files, sessions, literal, now } => {
+            changed(seq, state, Changed { query, root, files, sessions, literal, now })
+        }
         Event::Closed => {
             *state = Search::Closed;
             Effects::none()
         }
         Event::Due { now } => due(state, now),
         Event::Files { attempt, paths } => {
-            let Search::Active { query, files, .. } = state else { return Effects::none() };
+            let Search::Active { query, root, files, .. } = state else { return Effects::none() };
             if !matches!(files, Files::Loading { attempt: a, .. } if *a == attempt) {
                 return Effects::none();
             }
-            *files = Files::Settled(Found { query: query.clone(), paths: paths.unwrap_or_default() });
+            *files = Files::Settled(Found { query: query.clone(), root: root.clone(), paths: paths.unwrap_or_default() });
             Effects::none()
         }
         Event::Sessions { attempt } => {
@@ -108,17 +157,76 @@ pub fn step(seq: &mut Seq, state: &mut Search, event: Event<'_>) -> Effects<Effe
             }
             Effects::none()
         }
+        Event::Cancelled { files: drop_files, sessions: drop_sessions } => {
+            if let Search::Active { files, sessions, .. } = state {
+                if drop_files {
+                    *files = Files::Idle;
+                }
+                if drop_sessions {
+                    *sessions = Sessions::Disabled;
+                }
+            }
+            Effects::none()
+        }
     }
 }
 
-fn changed(seq: &mut Seq, state: &mut Search, query: &str, files_live: bool, sessions_live: bool, literal: bool, now: f64) -> Effects<Effect> {
+/// Like [`step`], also returning whether `state` changed without cloning `Search` (and its
+/// potentially large `Found::paths` vector) for an equality comparison.
+pub(crate) fn step_changed(seq: &mut Seq, state: &mut Search, event: Event<'_>) -> (bool, Effects<Effect>) {
+    let changed = will_change(state, &event);
+    (changed, step(seq, state, event))
+}
+
+fn will_change(state: &Search, event: &Event<'_>) -> bool {
+    match event {
+        Event::Changed { query, root, sessions: sessions_live, .. } => !matches!(
+            state,
+            Search::Active { query: was, root: was_root, sessions, .. }
+                if was.as_str() == *query
+                    && was_root == root
+                    && !matches!(sessions, Sessions::Disabled) == *sessions_live
+        ),
+        Event::Closed => !matches!(state, Search::Closed),
+        Event::Due { now } => match state {
+            Search::Closed => false,
+            Search::Active { files, sessions, .. } => {
+                let late = |due: f64| *now + 1e-9 >= due;
+                matches!(sessions, Sessions::Loading { due, .. } if late(*due))
+                    || matches!(files, Files::Debouncing { due, .. } | Files::Loading { due, .. } if late(*due))
+            }
+        },
+        Event::Files { attempt, .. } => {
+            matches!(state, Search::Active { files: Files::Loading { attempt: a, .. }, .. } if a == attempt)
+        }
+        Event::Sessions { attempt } => {
+            matches!(state, Search::Active { sessions: Sessions::Loading { attempt: a, .. }, .. } if a == attempt)
+        }
+        Event::Cancelled { files: drop_files, sessions: drop_sessions } => match state {
+            Search::Closed => false,
+            Search::Active { files, sessions, .. } => {
+                (*drop_files && !matches!(files, Files::Idle))
+                    || (*drop_sessions && !matches!(sessions, Sessions::Disabled))
+            }
+        },
+    }
+}
+
+fn changed(seq: &mut Seq, state: &mut Search, input: Changed<'_>) -> Effects<Effect> {
+    let Changed { query, root, files: files_live, sessions: sessions_live, literal, now } = input;
     let (files, sessions) = match std::mem::take(state) {
-        Search::Active { query: was, files, sessions } => {
-            if was == query && !matches!(sessions, Sessions::Disabled) == sessions_live {
-                *state = Search::Active { query: was, files, sessions };
+        Search::Active { query: was, root: was_root, files, sessions } => {
+            if was == query && was_root == root && !matches!(sessions, Sessions::Disabled) == sessions_live {
+                *state = Search::Active { query: was, root: was_root, files, sessions };
                 return Effects::none();
             }
-            let files = if was == query { files } else { next_files(seq, files, query, literal, now) };
+            let files = if was == query && was_root == root {
+                files
+            } else {
+                // Switching roots drops previous rows so workspace and reference results never cross.
+                let prev = if was_root == root { files } else { Files::Idle };
+                next_files(seq, prev, query, literal, now)
+            };
             (files, Some(sessions))
         }
         Search::Closed => (next_files(seq, Files::Idle, query, literal, now), None),
@@ -140,7 +248,7 @@ fn changed(seq: &mut Seq, state: &mut Search, query: &str, files_live: bool, ses
     if let Files::Debouncing { due, .. } = &files {
         effects.push(Effect::WakeAt(*due));
     }
-    *state = Search::Active { query: query.to_owned(), files, sessions };
+    *state = Search::Active { query: query.to_owned(), root, files, sessions };
     effects
 }
 
@@ -160,7 +268,7 @@ fn next_files(seq: &mut Seq, previous: Files, query: &str, literal: bool, now: f
 }
 
 fn due(state: &mut Search, now: f64) -> Effects<Effect> {
-    let Search::Active { query, files, sessions } = state else { return Effects::none() };
+    let Search::Active { query, root, files, sessions } = state else { return Effects::none() };
     let mut effects = Effects::none();
     let late = |due: f64| now + 1e-9 >= due;
     if let Sessions::Loading { word, due, .. } = sessions
@@ -172,10 +280,12 @@ fn due(state: &mut Search, now: f64) -> Effects<Effect> {
         Files::Debouncing { attempt, due, last } if late(*due) => {
             let (attempt, last) = (*attempt, last.take());
             *files = Files::Loading { attempt, due: now + TIMEOUT, last };
-            effects.push(Effect::SearchFiles { attempt, query: query.clone() });
+            effects.push(Effect::SearchFiles { attempt, query: query.clone(), root: root.clone() });
             effects.push(Effect::WakeAt(now + TIMEOUT));
         }
-        Files::Loading { due, .. } if late(*due) => *files = Files::Settled(Found { query: query.clone(), paths: Vec::new() }),
+        Files::Loading { due, .. } if late(*due) => {
+            *files = Files::Settled(Found { query: query.clone(), root: root.clone(), paths: Vec::new() });
+        }
         _ => {}
     }
     effects
@@ -199,6 +309,16 @@ impl Search {
             Files::Idle => "",
             Files::Debouncing { last, .. } | Files::Loading { last, .. } => last.as_ref().map_or("", |f| &f.query),
             Files::Settled(found) => &found.query,
+        }
+    }
+
+    /// Where the listed file rows were found, when any search has settled.
+    pub fn files_root(&self) -> Option<&FileRoot> {
+        let Search::Active { files, .. } = self else { return None };
+        match files {
+            Files::Idle => None,
+            Files::Debouncing { last, .. } | Files::Loading { last, .. } => last.as_ref().map(|f| &f.root),
+            Files::Settled(found) => Some(&found.root),
         }
     }
 
