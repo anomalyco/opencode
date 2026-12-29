@@ -452,7 +452,7 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
     overlay.insert("service_tier".into(), json!("overlaid_tier"));
     let req = TextRequest::prompt(model.clone(), "hello")
         .affinity("a".repeat(80)) // clamped to 64 chars
-        .cache(CachePolicy::Custom(opencode_ai::CachePolicyObject {
+        .cache(CachePolicy::Custom(opencode_ai::CacheOptions {
             ttl: Some(std::time::Duration::from_secs(86_400)),
             ..Default::default()
         }))
@@ -498,7 +498,7 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
     let compiled_1h = client
         .compile_request(
             &TextRequest::prompt(model.clone(), "hi").cache(CachePolicy::Custom(
-                opencode_ai::CachePolicyObject {
+                opencode_ai::CacheOptions {
                     ttl: Some(std::time::Duration::from_secs(3_600)),
                     ..Default::default()
                 },

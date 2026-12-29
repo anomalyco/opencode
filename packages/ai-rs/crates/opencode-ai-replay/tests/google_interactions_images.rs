@@ -11,7 +11,7 @@ use opencode_ai::providers::{google, google_vertex};
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
     AiErrorReason, Client, HttpOptions, ImageEvent, ImageRequest, MediaAsset, MediaSource,
-    PollConfig, Provider,
+    PollOptions, Provider,
 };
 use opencode_ai_replay::ManualClock;
 use serde_json::{Value, json};
@@ -393,7 +393,7 @@ async fn google_interactions_images_polling_multi_output_files_cancel_errors_ver
     let mut stream = c_poll
         .image()
         .stream(ImageRequest::new(model.clone(), "Layers"))
-        .poll(PollConfig::new().interval(Duration::from_secs(5)))
+        .poll(PollOptions::new().interval(Duration::from_secs(5)))
         .await
         .unwrap();
     let h = tokio::spawn(async move {

@@ -600,7 +600,7 @@ fn validate_decision_request(request: &DecisionRequest) -> Result<()> {
 async fn materialize_part(
     executor: &RequestExecutor,
     part: DecisionPart,
-    timeouts: crate::schema::options::TimeoutConfig,
+    timeouts: crate::schema::options::TimeoutOptions,
 ) -> Result<DecisionPart> {
     let DecisionPart::Media { media, filename } = part else {
         return Ok(part);

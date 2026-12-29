@@ -15,8 +15,8 @@ use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::azure;
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
-    AiErrorReason, CachePolicy, CachePolicyObject, Client, FinishReason, HttpOptions, TextRequest,
-    Timeout, TimeoutConfig, ToolDefinition,
+    AiErrorReason, CacheOptions, CachePolicy, Client, FinishReason, HttpOptions, TextRequest,
+    Timeout, TimeoutOptions, ToolDefinition,
 };
 use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 use serde_json::{Map, json};
@@ -306,9 +306,9 @@ async fn enforces_azure_headers_timeout_deterministically() {
         .model("gpt-4.1-mini");
     let err = client
         .generate(
-            TextRequest::prompt(model, "Hi").http(HttpOptions::default().timeout(TimeoutConfig {
+            TextRequest::prompt(model, "Hi").http(HttpOptions::default().timeout(TimeoutOptions {
                 headers: Some(Timeout::Duration(Duration::from_millis(1))),
-                ..TimeoutConfig::default()
+                ..TimeoutOptions::default()
             })),
         )
         .await
@@ -431,14 +431,10 @@ fn azure_messages_uses_foundry_url_x_api_key_custom_base_url_and_provider_api_ke
         Some("2023-06-01")
     );
     let hour = client
-        .compile_request(
-            &request
-                .clone()
-                .cache(CachePolicy::Custom(CachePolicyObject {
-                    ttl: Some(Duration::from_secs(3600)),
-                    ..Default::default()
-                })),
-        )
+        .compile_request(&request.clone().cache(CachePolicy::Custom(CacheOptions {
+            ttl: Some(Duration::from_secs(3600)),
+            ..Default::default()
+        })))
         .unwrap();
     for (body, marker) in [
         (&compiled.body, json!({"type":"ephemeral"})),

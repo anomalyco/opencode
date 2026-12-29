@@ -25,7 +25,7 @@ use opencode_ai::schema::events::{ImageMeter, UsageFlow};
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
     AiErrorReason, Client, EmbeddingInputType, EmbeddingRequest, EmbeddingResponse, EmbeddingValue,
-    HttpOptions, MediaAsset, Model, Timeout, TimeoutConfig, Usage,
+    HttpOptions, MediaAsset, Model, Timeout, TimeoutOptions, Usage,
 };
 use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 use serde_json::{Map, Value, json};
@@ -1092,7 +1092,7 @@ async fn enforces_fake_clock_headers_timeout_on_embed() {
     let timeout_err = hanging
         .embed(
             EmbeddingRequest::new(model, ["hello"]).http(HttpOptions::default().timeout(
-                TimeoutConfig {
+                TimeoutOptions {
                     headers: Some(Timeout::Duration(Duration::from_millis(25))),
                     ..Default::default()
                 },

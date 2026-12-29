@@ -20,7 +20,7 @@ use opencode_ai::providers::{
 use opencode_ai::schema::media::detect_media_type;
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
-    AiError, AiErrorReason, Client, FinishReason, HttpOptions, MediaAsset, MediaKind, PollConfig,
+    AiError, AiErrorReason, Client, FinishReason, HttpOptions, MediaAsset, MediaKind, PollOptions,
     ProviderProblem, TranscriptionEvent, TranscriptionRequest, TranscriptionTimestamps,
 };
 use opencode_ai_replay::{
@@ -1685,7 +1685,7 @@ async fn queued_status_retries_transient_503_and_assemblyai_stream_emits_progres
             aai,
             MediaAsset::from_url("https://a.test/call.mp3").media_type("audio/mpeg"),
         ))
-        .poll(PollConfig::new().interval(Duration::from_secs(1)))
+        .poll(PollOptions::new().interval(Duration::from_secs(1)))
         .await
         .unwrap();
 
@@ -2005,9 +2005,9 @@ async fn transcription_headers_timeout_fires_with_fake_clock() {
         .base_url("https://deepgram.test")
         .transcription("nova-3");
 
-    let timeouts = opencode_ai::TimeoutConfig {
+    let timeouts = opencode_ai::TimeoutOptions {
         headers: Some(opencode_ai::Timeout::Duration(Duration::from_secs(2))),
-        ..opencode_ai::TimeoutConfig::default()
+        ..opencode_ai::TimeoutOptions::default()
     };
     let err = client
         .transcription()

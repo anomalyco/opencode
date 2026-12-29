@@ -7,7 +7,7 @@ mod example {
     use std::time::Duration;
 
     use opencode_ai::providers::google::{self, GoogleInteractionsImageOptions};
-    use opencode_ai::{Client, ImageRequest, PollConfig, Result};
+    use opencode_ai::{Client, ImageRequest, PollOptions, Result};
     use serde_json::json;
 
     pub async fn run(client: &Client, api_key: Option<&str>) -> Result<(String, usize)> {
@@ -20,7 +20,7 @@ mod example {
 
         // Runs in background mode and polls automatically, so long 4K/8K or multi-layer generations
         // never hit HTTP header timeouts.
-        let poll = PollConfig::new()
+        let poll = PollOptions::new()
             .interval(Duration::from_secs(5))
             .timeout(Duration::from_secs(10 * 60));
         let first = client

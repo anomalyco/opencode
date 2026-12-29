@@ -9,9 +9,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::Barrier;
 
+use crate::agent_loop::{add_usage, next_request, pending_calls};
 use crate::api::LanguageProtocol;
 use crate::async_tools::{apply_async_tools, async_tools_enabled};
-use crate::loop_runner::{add_usage, next_request, pending_calls};
 use crate::protocols::openai_freeform::{self, CustomToolSpec};
 use crate::protocols::prepare::{normalize_tool_history, plan_tool_updates};
 use crate::protocols::shared::{

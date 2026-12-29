@@ -18,7 +18,7 @@ use opencode_ai::transport::{HttpRequest, HttpResponse, TransportError};
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, Client, FinishDetails, FinishReason,
     HttpOptions, MediaAsset, MediaPart, Message, Model, ProviderProblem, ReasoningPart,
-    StreamEvent, TextPart, TextRequest, Timeout, TimeoutConfig, ToolCallPart, ToolChoice,
+    StreamEvent, TextPart, TextRequest, Timeout, TimeoutOptions, ToolCallPart, ToolChoice,
     ToolDefinition, ToolResultContentPart, ToolResultPart, ToolResultValue, Transport, Usage,
     UserContentPart,
 };
@@ -1401,7 +1401,7 @@ async fn does_not_resume_response_cut_off_by_its_own_timeout() {
     }]);
     let client = client_with(transport.clone());
 
-    let req = continued_request().http(HttpOptions::default().timeout(TimeoutConfig {
+    let req = continued_request().http(HttpOptions::default().timeout(TimeoutOptions {
         total: Some(Timeout::Duration(Duration::from_secs(1))),
         headers: None,
         chunk: None,

@@ -168,7 +168,7 @@ Build structured canonical messages with typed parts (add `serde_json = "1"` to 
 use opencode_ai::providers::openai::OpenAi;
 use opencode_ai::schema::options::CacheMessagesPolicy;
 use opencode_ai::{
-    AssistantContentPart, CacheHint, CachePolicy, CachePolicyObject, CompactionPart, Message,
+    AssistantContentPart, CacheHint, CacheOptions, CachePolicy, CompactionPart, Message,
     ReasoningEffort, ReasoningPart, SystemPart, TextPart, TextRequest, ToolCallPart,
     ToolDefinition, ToolResultPart, ToolResultValue, UserContentPart,
 };
@@ -207,7 +207,7 @@ fn main() {
             "Get the weather.",
             json!({ "type": "object" }),
         ))
-        .cache(CachePolicy::Custom(CachePolicyObject {
+        .cache(CachePolicy::Custom(CacheOptions {
             tools: Some(false),
             messages: Some(CacheMessagesPolicy::Tail(2)),
             ttl: Some(std::time::Duration::from_secs(3600)),
@@ -265,7 +265,7 @@ Per-phase timeouts default to `headers = 300s`, `chunk = 900s`, and unbounded `t
 // A model default: no more than 10 seconds to the response headers.
 let model = provider.model_with(
     "gpt-4.1-mini",
-    ModelDefinition::default().http(HttpOptions::default().timeout(TimeoutConfig {
+    ModelDefinition::default().http(HttpOptions::default().timeout(TimeoutOptions {
         headers: Some(Timeout::Duration(Duration::from_secs(10))),
         ..Default::default()
     })),
@@ -275,13 +275,13 @@ let model = provider.model_with(
 let quick =
     client
         .text(TextRequest::prompt(model.clone(), "Say one.").http(
-            HttpOptions::default().timeout(TimeoutConfig::total(Duration::from_secs(30))),
+            HttpOptions::default().timeout(TimeoutOptions::total(Duration::from_secs(30))),
         ))
         .await?;
 let phased = client
     .text(
         TextRequest::prompt(model, "Say two.").http(HttpOptions::default().timeout(
-            TimeoutConfig {
+            TimeoutOptions {
                 total: Some(Timeout::Duration(Duration::from_secs(60))),
                 headers: Some(Timeout::Duration(Duration::from_secs(15))),
                 chunk: Some(Timeout::Duration(Duration::from_secs(5))),
@@ -295,7 +295,7 @@ let phased = client
 
 ### Tool loop & `collect`
 
-`stream` runs one model call; `agent_loop` runs executable tools concurrently and calls the model again until it stops calling tools or `.until(...)` returns `true`. Call `.collect().await` on the loop builder to fold every step into one `Collected` result. Tools are sent in the exact order given so prompt caches stay reusable.
+`stream` runs one model call; `agent_loop` runs executable tools concurrently and calls the model again until it stops calling tools or `.until(...)` returns `true`. Call `.collect().await` on the loop builder to fold every step into one `LoopResponse` result. Tools are sent in the exact order given so prompt caches stay reusable.
 
 <!-- example: tools_loop#loop -->
 ```rust
@@ -746,7 +746,7 @@ let model = provider.interactions_image("gemini-nano-banana-3");
 
 // Runs in background mode and polls automatically, so long 4K/8K or multi-layer generations
 // never hit HTTP header timeouts.
-let poll = PollConfig::new()
+let poll = PollOptions::new()
     .interval(Duration::from_secs(5))
     .timeout(Duration::from_secs(10 * 60));
 let first = client
@@ -816,7 +816,7 @@ let response = client
         .duration(Duration::from_secs(2)),
     )
     .poll(
-        PollConfig::new()
+        PollOptions::new()
             .interval(Duration::from_secs(5))
             .timeout(Duration::from_secs(10 * 60)),
     )
@@ -1109,7 +1109,7 @@ let answer = client.generate(next).await?.message.text();
 
 ## Prompt caching
 
-Prompt caching is enabled by default (`CachePolicy::Auto`). Opt out with `CachePolicy::None`, or configure per-target breakpoints and lifetimes with `CachePolicy::Custom(CachePolicyObject { ... })` (see `examples/providers_anthropic_cache.rs`):
+Prompt caching is enabled by default (`CachePolicy::Auto`). Opt out with `CachePolicy::None`, or configure per-target breakpoints and lifetimes with `CachePolicy::Custom(CacheOptions { ... })` (see `examples/providers_anthropic_cache.rs`):
 
 <!-- example: providers_anthropic_cache#anthropic-cache -->
 ```rust

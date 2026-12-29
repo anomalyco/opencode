@@ -8,13 +8,13 @@ use std::time::SystemTime;
 use bytes::Bytes;
 use futures_util::StreamExt;
 
+use crate::agent_loop::{
+    LoopOptions, LoopResponse, drive_loop, incomplete_answer_error, single_step_stream,
+};
 use crate::api::{ApiImpl, CompiledRequest, LanguageProtocol};
 use crate::async_tools::apply_async_tools;
 use crate::cost::{body_service_tier, cost_facts_for_tier, estimate_cost};
 use crate::error::{AiError, AiErrorReason, Result};
-use crate::loop_runner::{
-    Collected, LoopOptions, drive_loop, incomplete_answer_error, single_step_stream,
-};
 use crate::media::job::Clock;
 #[cfg(any_queued_media)]
 use crate::media::job::SystemClock;
@@ -490,7 +490,7 @@ impl Client {
     /// returns `true`.
     ///
     /// Await directly for the [`EventStream`], or call [`.collect().await`](LoopCall::collect) to
-    /// fold all steps into a [`Collected`] result in one `.await`.
+    /// fold all steps into a [`LoopResponse`] result in one `.await`.
     pub fn agent_loop(&self, request: TextRequest) -> LoopCall<'_> {
         LoopCall {
             client: self,
@@ -932,7 +932,7 @@ impl<'a> MediaClient<'a> {
 ///
 /// Awaiting the builder directly streams [`crate::StreamEvent`]s (`Result<EventStream>`).
 /// Call [`.collect().await`](Self::collect) to fold all steps and tool results into a
-/// [`Collected`] summary in one `.await`.
+/// [`LoopResponse`] summary in one `.await`.
 #[must_use = "call builders do nothing unless you `.await` them or call `.collect().await`"]
 pub struct LoopCall<'a> {
     client: &'a Client,
@@ -945,7 +945,7 @@ impl<'a> LoopCall<'a> {
     /// without executing those tool calls.
     pub fn until(
         mut self,
-        predicate: impl Fn(&crate::loop_runner::LoopState<'_>) -> bool + Send + Sync + 'static,
+        predicate: impl Fn(&crate::agent_loop::LoopState<'_>) -> bool + Send + Sync + 'static,
     ) -> Self {
         self.options = self.options.until(predicate);
         self
@@ -992,8 +992,8 @@ impl<'a> LoopCall<'a> {
     }
 
     /// Run the agent loop to completion and fold every step, message, tool result, and total usage
-    /// into a single [`Collected`] value.
-    pub async fn collect(self) -> Result<Collected> {
+    /// into a single [`LoopResponse`] value.
+    pub async fn collect(self) -> Result<LoopResponse> {
         let stream = self
             .client
             .run_agent_loop(self.request, self.options)
@@ -2366,7 +2366,7 @@ mod tests {
         use std::time::Duration;
 
         use crate::schema::events::{StepFinishEvent, Usage};
-        use crate::schema::options::CachePolicyObject;
+        use crate::schema::options::CacheOptions;
 
         let usage = Usage {
             input_tokens: Some(1_000_000),
@@ -2390,9 +2390,9 @@ mod tests {
             ],
             Some(sample_model_cost()),
         );
-        let req = TextRequest::prompt(model, "hi").cache(CachePolicy::Custom(CachePolicyObject {
+        let req = TextRequest::prompt(model, "hi").cache(CachePolicy::Custom(CacheOptions {
             ttl: Some(Duration::from_secs(3600)),
-            ..CachePolicyObject::default()
+            ..CacheOptions::default()
         }));
         let mut stream = Client::default().stream(req).await.unwrap();
         let mut seen = Vec::new();

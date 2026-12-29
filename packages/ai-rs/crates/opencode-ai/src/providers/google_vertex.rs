@@ -29,7 +29,7 @@ use crate::protocols::{
 use crate::provider::{AuthResolver, AuthSource, Model, ModelDefinition, Provider};
 use crate::schema::events::EventStream;
 use crate::schema::options::{
-    ExplicitCacheCapability, HttpOptions, NativeMap, TimeoutConfig, ToolSchemaSanitizer,
+    ExplicitCacheCapability, HttpOptions, NativeMap, TimeoutOptions, ToolSchemaSanitizer,
     ToolUpdateKind,
 };
 use crate::schema::request::TextRequest;
@@ -900,7 +900,7 @@ impl LanguageProtocol for VertexGeminiProtocol {
         request: &'a TextRequest,
         compiled: CompiledRequest,
         executor: &'a RequestExecutor,
-        timeouts: TimeoutConfig,
+        timeouts: TimeoutOptions,
         options: &'a RunOptions,
     ) -> BoxFuture<'a, Result<EventStream>> {
         gemini::execute_gemini_stream(
@@ -957,7 +957,7 @@ impl LanguageProtocol for VertexInteractionsProtocol {
         request: &'a TextRequest,
         compiled: CompiledRequest,
         executor: &'a RequestExecutor,
-        timeouts: TimeoutConfig,
+        timeouts: TimeoutOptions,
         options: &'a RunOptions,
     ) -> BoxFuture<'a, Result<EventStream>> {
         google_interactions::execute_interactions_stream(

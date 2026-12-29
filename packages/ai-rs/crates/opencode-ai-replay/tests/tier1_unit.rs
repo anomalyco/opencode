@@ -26,10 +26,10 @@ use opencode_ai::providers::{
 use opencode_ai::schema::options::{CacheMessagesPolicy, ReasoningCapabilities};
 use opencode_ai::transport::{HttpRequest, HttpResponse, TransportError};
 use opencode_ai::{
-    AiErrorReason, AssistantContentPart, AssistantMessage, CacheHint, CachePolicy,
-    CachePolicyObject, Capabilities, Client, FinishReason, HttpOptions, MediaAsset, MediaPart,
-    Message, NativeMetadata, ProviderProblem, ReasoningPart, StreamEvent, SystemPart, TextPart,
-    TextRequest, TimeoutConfig, ToolCallPart, ToolChoice, ToolDefinition, ToolEntry, ToolNamespace,
+    AiErrorReason, AssistantContentPart, AssistantMessage, CacheHint, CacheOptions, CachePolicy,
+    Capabilities, Client, FinishReason, HttpOptions, MediaAsset, MediaPart, Message,
+    NativeMetadata, ProviderProblem, ReasoningPart, StreamEvent, SystemPart, TextPart, TextRequest,
+    TimeoutOptions, ToolCallPart, ToolChoice, ToolDefinition, ToolEntry, ToolNamespace,
     ToolResultContentPart, ToolResultPart, ToolResultValue, Transport, UserContentPart,
 };
 use serde_json::{Map, Value, json};
@@ -843,7 +843,7 @@ fn digitalocean_lowers_cache_policy_to_cache_control_markers() {
                     SystemPart::new("Project instructions"),
                 ])
                 .tools([lookup_tool()])
-                .cache(CachePolicy::Custom(CachePolicyObject {
+                .cache(CachePolicy::Custom(CacheOptions {
                     tools: Some(true),
                     system: Some(true),
                     messages: Some(CacheMessagesPolicy::Tail(1)),
@@ -3170,9 +3170,9 @@ async fn tier1_headers_timeout_and_stream_drop() {
         .api_key("k")
         .model("deepseek-chat");
     let req =
-        TextRequest::prompt(model, "Hi").http(HttpOptions::default().timeout(TimeoutConfig {
+        TextRequest::prompt(model, "Hi").http(HttpOptions::default().timeout(TimeoutOptions {
             headers: Some(Duration::from_millis(5).into()),
-            ..TimeoutConfig::default()
+            ..TimeoutOptions::default()
         }));
     let err = client.generate(req).await.unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::Timeout { .. }));

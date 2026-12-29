@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::error::{JobIncompleteState, TimeoutScope};
 use crate::generation::{
-    Clock, GenerationRoute, GenerationStatus, JobProgress, PollConfig, ProgressEvent,
+    Clock, GenerationRoute, GenerationStatus, JobProgress, PollOptions, ProgressEvent,
     StartedGeneration, result_events, wait,
 };
 use crate::media::image::collect_image_response;
@@ -375,7 +375,7 @@ async fn generation_polls_running_to_completed_and_returns_result() {
                 status: GenerationStatus::running(),
                 route,
             },
-            PollConfig::new().interval(Duration::from_secs(1)),
+            PollOptions::new().interval(Duration::from_secs(1)),
             &clock_arc,
         )
         .await
@@ -402,7 +402,7 @@ async fn generation_reads_result_without_polling_when_submission_already_finishe
             status: GenerationStatus::Completed,
             route,
         },
-        PollConfig::default(),
+        PollOptions::default(),
         &clock,
     )
     .await
@@ -424,7 +424,7 @@ async fn generation_fails_with_poll_timeout_including_sub_millisecond() {
                 status: GenerationStatus::running(),
                 route,
             },
-            PollConfig::new()
+            PollOptions::new()
                 .interval(Duration::from_secs(1))
                 .timeout(Duration::from_secs(5)),
             &clock_arc,
@@ -459,7 +459,7 @@ async fn generation_fails_with_poll_timeout_including_sub_millisecond() {
                 status: GenerationStatus::running(),
                 route: route2,
             },
-            PollConfig::new()
+            PollOptions::new()
                 .interval(Duration::from_secs(1))
                 .timeout(Duration::from_micros(500)),
             &clock2_arc,
@@ -499,7 +499,7 @@ async fn generation_stream_fails_at_deadline_when_status_poll_hangs() {
         },
         |p| format!("progress:{:?}", p.progress),
         |r| vec![r],
-        PollConfig::new()
+        PollOptions::new()
             .interval(Duration::from_secs(1))
             .timeout(Duration::from_secs(5)),
         clock_arc,
@@ -538,7 +538,7 @@ async fn generation_stream_fails_at_deadline_when_interval_exceeds_timeout() {
         },
         |p| format!("progress:{}", p.id),
         |r| vec![r],
-        PollConfig::new()
+        PollOptions::new()
             .interval(Duration::from_secs(30))
             .timeout(Duration::from_secs(10)),
         clock_arc,
@@ -574,7 +574,7 @@ async fn generation_surfaces_route_failure_and_streams_progress_then_result() {
                 status: GenerationStatus::running(),
                 route,
             },
-            PollConfig::new().interval(Duration::from_secs(1)),
+            PollOptions::new().interval(Duration::from_secs(1)),
             &clock_arc,
         )
         .await
@@ -599,7 +599,7 @@ async fn generation_surfaces_route_failure_and_streams_progress_then_result() {
         },
         |p: ProgressEvent| json!({ "type": "generation-progress", "id": p.id, "progress": p.progress }),
         |r| vec![json!(r)],
-        PollConfig::new().interval(Duration::from_secs(1)),
+        PollOptions::new().interval(Duration::from_secs(1)),
         clock2_arc,
     );
     let handle2 = tokio::spawn(async move {
@@ -664,7 +664,7 @@ async fn generation_wait_drop_cancels_upstream_and_bounds_hung_cancel() {
                 status: GenerationStatus::running(),
                 route,
             },
-            PollConfig::new().interval(Duration::from_secs(10)),
+            PollOptions::new().interval(Duration::from_secs(10)),
             &clock_arc,
         )),
         &polled,
@@ -714,7 +714,7 @@ async fn generation_wait_drop_cancels_upstream_and_bounds_hung_cancel() {
                 status: GenerationStatus::running(),
                 route: hang_route,
             },
-            PollConfig::new().interval(Duration::from_secs(10)),
+            PollOptions::new().interval(Duration::from_secs(10)),
             &clock_hang_arc,
         )),
         &polled_h,
@@ -762,7 +762,7 @@ async fn generation_stream_drop_cancels_upstream_even_if_cancel_fails() {
         },
         |p: ProgressEvent| p.id,
         |r| vec![r],
-        PollConfig::new().interval(Duration::from_secs(10)),
+        PollOptions::new().interval(Duration::from_secs(10)),
         clock,
     );
     assert_eq!(stream.next().await.unwrap().unwrap(), "gen_stream_drop");
@@ -803,7 +803,7 @@ async fn generation_drop_after_terminal_status_does_not_cancel() {
                 status: GenerationStatus::running(),
                 route,
             },
-            PollConfig::new().interval(Duration::from_secs(1)),
+            PollOptions::new().interval(Duration::from_secs(1)),
             &clock_arc,
         )),
         &result_started,
@@ -852,7 +852,7 @@ async fn image_generate_drop_cancels_upstream_interactions_job() {
         client
             .image()
             .generate(ImageRequest::new(model, "A lighthouse"))
-            .poll(PollConfig::new().interval(Duration::from_secs(10)))
+            .poll(PollOptions::new().interval(Duration::from_secs(10)))
             .into_future(),
         &polled,
     )
@@ -1360,7 +1360,7 @@ async fn image_jobs_start_status_result_cancel_poll_and_inline_unsupported() {
     let handle = tokio::spawn(async move {
         c5.image()
             .generate(ImageRequest::new(m5, "A lighthouse"))
-            .poll(PollConfig::new().interval(Duration::from_secs(1)))
+            .poll(PollOptions::new().interval(Duration::from_secs(1)))
             .await
     });
     let polled_res = clock
