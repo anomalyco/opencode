@@ -31,13 +31,18 @@ pub(crate) fn wake<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key: &st
     // Delivery can also steer a running session. Only an explicit idle boundary
     // establishes a resume, even when the beginning of history hasn't loaded.
     let resumed = t.hot_index_of(&n.id).is_some_and(|i| {
-        t.messages[..i].iter().rev().find_map(|m| match m {
+        let idle = t.messages[..i].iter().rev().find_map(|m| match m {
             Message::Notice(n) => match n.kind {
                 NoticeKind::Agent { .. } | NoticeKind::Model { .. } | NoticeKind::Moved { .. } | NoticeKind::Instructions { .. } => None,
                 _ => Some(n.is_idle()),
             },
             _ => Some(false),
-        }) == Some(true)
+        });
+        if idle != Some(true) { return false; }
+        // A held watch can arrive with the user's next prompt. The saved
+        // message has no resume flag, so don't credit it for that run.
+        let next = t.messages[i + 1..].iter().find(|m| !matches!(m, Message::Notice(n) if !n.is_idle()));
+        !matches!(next, Some(Message::User { .. }))
     });
     let prefix = if resumed { opencode_i18n::t!("rune.wake.resumed") } else { opencode_i18n::t!("rune.wake.received") };
     let key = format!("ev-{}", n.id);
@@ -50,6 +55,12 @@ pub(crate) fn wake<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key: &st
         .on_press(disclosure::set_in_row::<S>(key, false, row_key.to_owned(), format!("{row_key}/wake/head/trigger"), 0.0));
     let root = col().key("wake").w_full().min_w(0.0).child(row().key("head").w_full().justify_end().child(trigger));
     if !open && !shutting { return root; }
+    if input.oversized() {
+        let note = text_static(opencode_i18n::t!("rune.wake.tooLarge")).font(UI).color(p.muted);
+        let card = console_shell(p, col().w_full().px(12.0).py(12.0).child(note), ConsoleFold::Static, false);
+        let body = disclosure::reveal(s.knobs(), col().w_full().pt(8.0).child(card));
+        return root.child(disclosure::body_slot(body, shutting));
+    }
     let view = View::current(s.expanded(), &n.id);
     let mut header = row().key("views").w_full().px(12.0).min_h(44.0).gap(16.0).center_y().flex_wrap();
     if opencode_i18n::direction() == opencode_i18n::Direction::Rtl {
@@ -64,22 +75,22 @@ pub(crate) fn wake<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key: &st
 
     // A delivered message is immutable. Keep its formatted output through streaming
     // redraws, but let the header update independently as the preview loads.
-    let saved = &input.message;
     let ver = (
-        &t.session, &n.id, saved["time"]["created"].as_i64(), view.key(),
+        &t.session, &n.id, input.created, view.key(),
         (p.dark, p.theme, p.generation, p.readable, p.forced, rune::theme::blends_srgb()),
         opencode_i18n::locale().id(), rune::text::font_epoch(), opencode_ui::readability::stamp(),
         crate::scroller::device_scale().to_bits(), crate::copied::stamp_containing(s, &n.id),
     );
     let output = rune::memo(view.key(), ver, || {
+        let Some(saved) = input.message(&n.id) else { return col() };
         let raw: Arc<str> = match view {
             View::Payload => {
-                let payload = input.event_payload();
+                let payload = model::ExternalInput::event_payload(&saved);
                 let data = payload.as_ref().unwrap_or(&saved["metadata"]);
-                format!("{data:#}").into()
+                model::ExternalInput::formatted(data).into()
             }
             View::Input => saved["text"].as_str().unwrap_or_default().into(),
-            View::Message => format!("{saved:#}").into(),
+            View::Message => model::ExternalInput::formatted(&saved).into(),
         };
         // No link detection or terminal escape processing on untrusted event data.
         let words = log::visible_shared::<S>(p, &raw, Some(raw.clone()), TOOL_CODE, p.muted, false, 20.0);
@@ -137,7 +148,7 @@ impl View {
 
 fn preview<S: TimelineHost>(s: &S, p: &Pal, id: &str, input: &model::ExternalInput) -> Option<El> {
     let file = input.image()?.clone();
-    let image = s.media_store().image(&file).filter(|i| i.is_ready() && i.error().is_none())?;
+    let image = s.media_store().image_sized(&file, 42.0).filter(|i| i.is_ready() && i.error().is_none())?;
     let label = opencode_i18n::t!("rune.wake.image");
     let key = format!("wake-image-{id}");
     Some(row().key("preview").role("button").label_static(label).focusable(true).focus_default(p)

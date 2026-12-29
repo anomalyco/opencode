@@ -611,7 +611,9 @@ fn notice_heap_bytes(n: &Notice, seen_bytes: &mut HashSet<usize>) -> usize {
             .saturating_add(description.capacity())
             .saturating_add(body.as_deref().map_or(0, str::len)),
         NoticeKind::Text(s) => s.capacity(),
-        NoticeKind::External(input) => input.heap_bytes(),
+        NoticeKind::External(input) if !seen_bytes.insert(Arc::as_ptr(input) as usize) => 0,
+        NoticeKind::External(input) => input.retained_bytes()
+            + input.loaded_image().map_or(0, |a| attachment_heap_bytes(a, seen_bytes)),
         NoticeKind::Restart => 0,
         NoticeKind::Idle(pair) => pair.as_deref().map_or(0, |pair| std::mem::size_of_val(pair).saturating_add(pair.0.kind.capacity()).saturating_add(pair.0.message.capacity()).saturating_add(pair.0.body.as_ref().map_or(0, String::capacity))),
     };

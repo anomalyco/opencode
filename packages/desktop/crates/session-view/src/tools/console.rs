@@ -6,7 +6,7 @@ mod shell_notice;
 mod slot;
 mod wake;
 pub(crate) use wake::{pending_wake, wake};
-use open_card::{output_view_opt, section};
+use open_card::output_view_opt;
 pub(crate) use shell_notice::{
     FinishedShellStamp, ResolvedShellOutput, finished_stamp as finished_shell_stamp,
     item_key_visible as shell_event_key_visible, lookup_finished as lookup_finished_shell,
@@ -17,7 +17,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use opencode_ui::virtual_key::with_prefixed_key;
-use rune::{Color, El, Tx, col, row, text, text_static};
+use rune::{Color, El, Tx, col, el, row, text, text_static};
 
 use super::log;
 use super::plain::one_line;
@@ -521,4 +521,36 @@ struct Part {
 
 fn section_text(p: &Pal, words: El, rule_h: f32) -> El {
     col().key("text").w_full().pt(PAD_Y + rule_h).px(PAD_X).pb(PAD_Y).child(readable(p, words).w_full())
+}
+
+#[inline(never)]
+fn section_frame(p: &Pal, part: Part, words: El, button: El) -> El {
+    let rule_h = if part.rule { crate::scroller::border_width(RING) } else { 0.0 };
+    let backdrop = el().key("backdrop").absolute(-24.0, -4.0).size(52.0, 36.0).clip_fade_linear(24.0, 8.0, 0.0, 8.0).child(el().w_full().h_full().fill(part.fill));
+    let holder = crate::style::hover_reveal(el().key("copy-holder").size(24.0, 24.0).pin(None, Some(4.0 + rule_h), Some(4.0), None)).child(backdrop).child(button);
+    // `border-block-start: 0.5px` (`message-part.css:901`) takes one snapped device pixel above
+    // `bash-pre`'s 10×12 pt padding (`timeline-next.css:745`, `opencode#67341`).
+    let inset = section_text(p, words, rule_h);
+    let mut sec = col().key(part.name).w_full().fill(part.fill).child(inset).child(holder);
+    // `border-block-start: 0.5px solid border-base` (`message-part.css:901`): one whole device
+    // pixel, drawn after the copy button's backdrop, which stops below it.
+    if part.rule {
+        sec = sec.child(el().key("rule").absolute(0.0, 0.0).w_full().h(rule_h).fill(p.border));
+    }
+    sec
+}
+
+/// One section of the console: its text on its fill, 12 pt in from each edge, and its copy
+/// button 4 pt in from the top right. A backdrop of the section's fill sits behind the button,
+/// fading out to its left, top and bottom, so text under it softens rather than being cut.
+fn section<S: TimelineHost>(
+    s: &S, p: &Pal, id: &str, part: Part, words: El, copy: impl Fn(&mut S) -> Option<String> + 'static,
+) -> El {
+    let copy_key = ["copy-tool-", id, "-", part.name].concat();
+    let glyph = crate::copied::glyph(s, &copy_key, 14.0, p.icon_muted);
+    let done = crate::copied::is_copied(s, &copy_key);
+    let button = crate::copied::icon_button_with::<S>(
+        p, "copy", copy_key, done, part.label, true, glyph, copy,
+    );
+    section_frame(p, part, words, button)
 }

@@ -1,10 +1,10 @@
 //! Expanded console card and large-output excerpt rendering, syntax highlighting (`HIGHLIGHT_CACHE`),
-//! `script_console`, `output_view_opt`, and copy-button `section` chrome.
+//! `script_console` and `output_view_opt`.
 //!
 //! Inherits `#![forbid(unsafe_code)]` from `session_view`'s crate root. On split `wasm32`
 //! (`all(target_arch = "wasm32", rune_wasm_split)`), `tools::console` reaches this module through
-//! `tools::log::split_bridge` (`OpenCardHooks`), and `shell_notice` reaches `output_view_opt` and
-//! `section` behind its existing lazy `console_logs_install_shell_notice` installer, so unloaded
+//! `tools::log::split_bridge` (`OpenCardHooks`), and `shell_notice` reaches `output_view_opt` behind
+//! its existing lazy `console_logs_install_shell_notice` installer, so unloaded
 //! Frame-0 builds retain zero static edges into these helpers or `HIGHLIGHT_CACHE`.
 
 use std::cell::{Cell, RefCell};
@@ -12,12 +12,12 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use rune::{Color, ColorSpan, El, GrowthSpec, Span, Tx, col, el, row, text, text_static};
+use rune::{Color, ColorSpan, El, GrowthSpec, Span, Tx, col, row, text, text_static};
 
 use super::super::{details, diff, execute, plain};
 use super::{
-    CommandFold, ConsoleFold, OpenConsoleArgs, Part, RING, ScriptConsoleArgs, VIRTUAL_CHUNK_BYTES,
-    console_shell, exceeds_inline_console, log, section_text, shell_notice, with_call,
+    CommandFold, ConsoleFold, OpenConsoleArgs, Part, ScriptConsoleArgs, VIRTUAL_CHUNK_BYTES,
+    console_shell, exceeds_inline_console, log, section, section_text, shell_notice, with_call,
 };
 use crate::TimelineHost;
 use crate::focus::FocusExt;
@@ -432,36 +432,4 @@ pub(in crate::tools) fn output_view_opt<S: TimelineHost>(p: &Pal, session: &str,
             excerpt_card_frame(p, bytes, save_btn, log::visible::<S>(p, &[first, "\n…\n", last].concat(), font, ink, shell, lh))
         }
     }
-}
-
-#[inline(never)]
-fn section_frame(p: &Pal, part: Part, words: El, button: El) -> El {
-    let rule_h = if part.rule { crate::scroller::border_width(RING) } else { 0.0 };
-    let backdrop = el().key("backdrop").absolute(-24.0, -4.0).size(52.0, 36.0).clip_fade_linear(24.0, 8.0, 0.0, 8.0).child(el().w_full().h_full().fill(part.fill));
-    let holder = crate::style::hover_reveal(el().key("copy-holder").size(24.0, 24.0).pin(None, Some(4.0 + rule_h), Some(4.0), None)).child(backdrop).child(button);
-    // `border-block-start: 0.5px` (`message-part.css:901`) takes one snapped device pixel above
-    // `bash-pre`'s 10×12 pt padding (`timeline-next.css:745`, `opencode#67341`).
-    let inset = section_text(p, words, rule_h);
-    let mut sec = col().key(part.name).w_full().fill(part.fill).child(inset).child(holder);
-    // `border-block-start: 0.5px solid border-base` (`message-part.css:901`): one whole device
-    // pixel, drawn after the copy button's backdrop, which stops below it.
-    if part.rule {
-        sec = sec.child(el().key("rule").absolute(0.0, 0.0).w_full().h(rule_h).fill(p.border));
-    }
-    sec
-}
-
-/// One section of the console: its text on its fill, 12 pt in from each edge, and its copy
-/// button 4 pt in from the top right. A backdrop of the section's fill sits behind the button,
-/// fading out to its left, top and bottom, so text under it softens rather than being cut.
-pub(super) fn section<S: TimelineHost>(
-    s: &S, p: &Pal, id: &str, part: Part, words: El, copy: impl Fn(&mut S) -> Option<String> + 'static,
-) -> El {
-    let copy_key = ["copy-tool-", id, "-", part.name].concat();
-    let glyph = crate::copied::glyph(s, &copy_key, 14.0, p.icon_muted);
-    let done = crate::copied::is_copied(s, &copy_key);
-    let button = crate::copied::icon_button_with::<S>(
-        p, "copy", copy_key, done, part.label, true, glyph, copy,
-    );
-    section_frame(p, part, words, button)
 }
