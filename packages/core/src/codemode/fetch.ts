@@ -16,6 +16,8 @@ import { CodeModeExecution } from "./execution.js"
 import { CodeModeFile } from "./file.js"
 
 const TIMEOUT_MS = 30_000
+const DEFAULT_USER_AGENT =
+  "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; OpenCode-User/1.0; +https://opencode.ai"
 
 type Init = {
   readonly method?: string
@@ -99,7 +101,13 @@ const fetch = (input: string | URL, given: Init = {}) =>
       })
     const signal = AbortSignal.any([execution.signal, init.signal ?? AbortSignal.timeout(TIMEOUT_MS)])
     let target = url
-    let request = init
+    let request: Init = {
+      ...init,
+      headers: yield* Effect.try({
+        try: () => withDefaultHeaders(init.headers),
+        catch: (error) => (error instanceof TypeError ? error : new TypeError(String(error))),
+      }),
+    }
     for (let redirects = 0; ; redirects++) {
       // Cancel an unlocked stream when fetch rejects before taking it (such as GET/HEAD with a body) so its fiber and
       // underlying file handle close instead of leaking until GC.
@@ -355,6 +363,12 @@ const fetchOpencode = (url: string, init: Init) =>
     }
     return streamingResponse(response, false)
   })
+
+const withDefaultHeaders = (given: Init["headers"]): Array<[string, string]> => {
+  const headers = new Headers(given)
+  if (!headers.has("user-agent")) headers.set("user-agent", DEFAULT_USER_AGENT)
+  return Array.from(headers)
+}
 
 const withFileHeaders = (given: Init["headers"], file: CodeModeFile.StreamBody): Array<[string, string]> => {
   const headers = new Headers(given)

@@ -158,6 +158,59 @@ describe("fetch idempotency", () => {
   })
 })
 
+describe("fetch default headers", () => {
+  const defaultUserAgent =
+    "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; OpenCode-User/1.0; +https://opencode.ai"
+
+  test("sends default User-Agent when omitted, preserves caller overrides and Accept, and rejects invalid headers", async () => {
+    const seen: Array<{ path: string; userAgent: string | null; accept: string | null }> = []
+    await withServer(
+      (request) => {
+        const pathname = new URL(request.url).pathname
+        seen.push({
+          path: pathname,
+          userAgent: request.headers.get("user-agent"),
+          accept: request.headers.get("accept"),
+        })
+        if (pathname === "/redirect") return Response.redirect(new URL("/final", request.url).href, 302)
+        return new Response("ok")
+      },
+      async (url) => {
+        const href = JSON.stringify(url.href)
+        const redirectHref = JSON.stringify(new URL("/redirect", url).href)
+        await run(`
+          await fetch(${href})
+          await fetch(${href}, { headers: { "User-Agent": "custom/1.0", ACCEPT: "text/plain" } })
+          await fetch(${href}, { headers: [["user-agent", "tuple/2.0"]] })
+          await fetch(${redirectHref})
+        `)
+        const bad = await run(caught(`await fetch(${href}, { headers: { "bad header": "1" } })`))
+        expect(bad).toMatchObject({ ok: false, isTypeError: true })
+      },
+    )
+    expect(seen).toEqual([
+      { path: "/", userAgent: defaultUserAgent, accept: "*/*" },
+      { path: "/", userAgent: "custom/1.0", accept: "text/plain" },
+      { path: "/", userAgent: "tuple/2.0", accept: "*/*" },
+      { path: "/redirect", userAgent: defaultUserAgent, accept: "*/*" },
+      { path: "/final", userAgent: defaultUserAgent, accept: "*/*" },
+    ])
+  })
+
+  test("does not add default User-Agent to opencode:// requests", async () => {
+    const seen: Request[] = []
+    const api: CodeModeApi.Interface = {
+      fetch: (request) => {
+        seen.push(request)
+        return Effect.succeed(new Response("ok"))
+      },
+    }
+    await run(`await fetch("opencode:///api/info")`, { api })
+    expect(seen[0]!.headers.get("user-agent")).toBeNull()
+    expect(seen[0]!.headers.get("accept")).toBeNull()
+  })
+})
+
 describe("fetch signal", () => {
   test("aborts a slow request with AbortSignal.timeout as DOMException TimeoutError", () =>
     withServer(hold, async (url) => {
