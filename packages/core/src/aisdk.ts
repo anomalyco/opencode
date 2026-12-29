@@ -22,7 +22,7 @@ import {
   StreamEvent,
   AIError,
   HttpContext,
-  type LanguageModel,
+  type Model,
   Media,
   NativeMetadata,
   ToolResultValue,
@@ -153,7 +153,7 @@ export interface Interface {
   readonly runSDK: (event: SDKEvent) => Effect.Effect<SDKEvent>
   readonly runLanguage: (event: LanguageEvent) => Effect.Effect<LanguageEvent>
   readonly language: (model: RuntimeInfo) => Effect.Effect<LanguageModelV3, InitError>
-  readonly model: (model: RuntimeInfo) => Effect.Effect<LanguageModel, InitError>
+  readonly model: (model: RuntimeInfo) => Effect.Effect<Model, InitError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/AISDK") {}

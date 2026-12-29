@@ -1,5 +1,5 @@
 import { Effect } from "effect"
-import { ai, AI, type DecisionModel, type DecisionRequestInput } from "../src/effect.js"
+import { ai, AI, type Model, type DecisionRequestInput } from "../src/effect.js"
 import { Baseten } from "../src/providers/baseten.js"
 import { OpenAI } from "../src/providers/openai.js"
 import { OpenCode } from "../src/providers/opencode.js"
@@ -58,7 +58,7 @@ Effect.gen(function* () {
   questions: [{ name: "ok", type: "predicate", instructions: "OK?" }],
 }) satisfies DecisionRequestInput
 
-declare const custom: DecisionModel<{ readonly temperature?: number }>
+declare const custom: Model<"decision", { readonly temperature?: number }>
 ai.decide({
   model: custom,
   input: { text: "hello" },

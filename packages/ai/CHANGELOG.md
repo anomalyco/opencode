@@ -37,6 +37,8 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Changed
 
+- **Breaking: `Model` defaults to `"language"`:** changed `Model<K extends Api.Kind = "language", ...>` so bare `Model` represents a language model, `Model<"image">` / `Model<"video">` / `Model<"speech">` / `Model<"transcription">` / `Model<"embedding">` / `Model<"decision">` specify other kinds, and `Model<Api.Kind>` represents any kind (exported `Api.Kind` from `@opencode/ai` and `@opencode/ai/effect`), matching `opencode-ai::Model`.
+- **Breaking: `Compatibility` and `DecisionCompatibility` renames:** renamed `LanguageModelCompatibility` to `Compatibility` (matching `opencode-ai::Compatibility`) and `DecisionModelCompatibility` to `DecisionCompatibility`, with no deprecated aliases.
 - **Breaking: `Event` suffix on stream event types:** renamed `StepStart`, `TextStart`, `TextDelta`, `TextEnd`, `ReasoningStart`, `ReasoningDelta`, `ReasoningEnd`, `ToolInputStart`, `ToolInputDelta`, `ToolInputEnd`, `ToolInputError`, `ToolCall`, `ToolResult`, `StepFinish`, and `Finish` to `*Event` (`StepStartEvent`, `TextDeltaEvent`, `ToolCallEvent`, `FinishEvent`, etc., with no deprecated aliases) to match `MediaEvent`, `RawEvent`, and `opencode-ai`; runtime `type` literals and `AI.Event.*` schema identifiers are unchanged.
 - **Breaking: `JobStatus` and `HttpMiddleware` renames:** renamed `GenerationStatus` to `JobStatus` (matching `JobOptions` and `opencode-ai::JobStatus`), and renamed `FetchMiddleware` to `HttpMiddleware` on `@opencode/ai` (matching `@opencode/ai/effect` and `opencode-ai::HttpMiddleware`).
 - **Breaking: `GenerationOptionsFields` and `DeprecatedNative` moved to `@opencode/ai/effect`:** removed both from the `@opencode/ai` Promise root; `GenerationOptionsFields` remains on `@opencode/ai/effect`, and `DeprecatedNative` remains there for `Message` schema declaration emit (legacy `providerMetadata` message decoding is unchanged).
@@ -63,6 +65,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Removed
 
+- **Breaking: Per-kind `*Model` type aliases:** removed `LanguageModel`, `ImageModel`, `VideoModel`, `SpeechModel`, `TranscriptionModel`, `EmbeddingModel`, and `DecisionModel` (with no deprecated aliases); use `Model` (or `Model<"language", Options, Compact>`) and `Model<"<kind>">` (or `Model<"<kind>", Options>`). The `*ModelSchema` runtime schemas and experimental `ExtractionModel` are unchanged.
 - **Breaking: Redundant status aliases and internal root types:** removed `ImageStatus`, `VideoStatus`, and `TranscriptionStatus` (use `JobStatus`), and stopped exporting `PromiseRequest` and `AssetRunOptions` from `@opencode/ai`.
 - **Breaking: `ReasoningLevel`:** removed `ReasoningLevel` in favor of `ReasoningEffort` (including on `TextRequest.reasoning`, `TextRequestInput`, `TextInput`, and `LoopInput`); unknown effort strings pass through unclamped on reasoning models, matching `opencode-ai`.
 - **Breaking: Tool input deltas:** removed `ToolInputDelta.input`. Delta events now carry only raw `text` fragments without reparsing accumulated JSON; parsed input remains available on the final `tool-call` event.

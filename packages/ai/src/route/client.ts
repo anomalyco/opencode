@@ -18,6 +18,7 @@ import { normalizeToolHistory } from "../tool-history.js"
 import { sanitizeSurrogates } from "../utils/sanitize.js"
 import * as ProviderShared from "../protocols/shared.js"
 import { ToolSchemaProjection } from "../protocols/utils/tool-schema.js"
+import type { Model } from "../model.js"
 import type { NativeOptions } from "../schema/index.js"
 import type { TextRequestInput } from "../text.js"
 import {
@@ -26,7 +27,6 @@ import {
   CompactionCheckpointResponse,
   type TextResponse,
   ResponseFold,
-  type LanguageModel,
   Message,
   StreamEvent,
   type Cost,
@@ -114,8 +114,8 @@ export interface TriggerCompactOptions extends StreamOptions {
   readonly mechanism: "trigger"
 }
 
-type EndpointModel = LanguageModel<NativeOptions, { readonly endpoint: true }>
-type TriggerModel = LanguageModel<NativeOptions, { readonly trigger: true }>
+type EndpointModel = Model<"language", NativeOptions, { readonly endpoint: true }>
+type TriggerModel = Model<"language", NativeOptions, { readonly trigger: true }>
 
 /** A text request whose model supports explicit compaction. */
 export type CompactionRequest = TextRequestInput & { readonly model: EndpointModel }
@@ -134,33 +134,30 @@ export interface CompactMethod<R = never> {
 }
 
 /** Whether a model, or a text request's model, supports compaction through the given mechanism. */
-export function canCompact<Model extends LanguageModel>(
-  model: Model,
+export function canCompact<M extends Model>(
+  model: M,
   options: { readonly mechanism: "trigger" },
-): model is Model & TriggerModel
-export function canCompact<Request extends { readonly model: LanguageModel }>(
+): model is M & TriggerModel
+export function canCompact<Request extends { readonly model: Model }>(
   request: Request,
   options: { readonly mechanism: "trigger" },
 ): request is Request & { readonly model: TriggerModel }
-export function canCompact<Model extends LanguageModel>(
-  model: Model,
+export function canCompact<M extends Model>(
+  model: M,
   options?: { readonly mechanism?: "endpoint" },
-): model is Model & EndpointModel
-export function canCompact<Request extends { readonly model: LanguageModel }>(
+): model is M & EndpointModel
+export function canCompact<Request extends { readonly model: Model }>(
   request: Request,
   options?: { readonly mechanism?: "endpoint" },
 ): request is Request & { readonly model: EndpointModel }
-export function canCompact(
-  target: LanguageModel | { readonly model: LanguageModel },
-  options?: { readonly mechanism?: string },
-) {
+export function canCompact(target: Model | { readonly model: Model }, options?: { readonly mechanism?: string }) {
   const model = "kind" in target ? target : target.model
   if (options?.mechanism === "trigger") return internal(model.api).compact?.trigger !== undefined
   if (options?.mechanism !== undefined && options.mechanism !== "endpoint") return false
   return internal(model.api).compact?.endpoint !== undefined
 }
 
-export const unsupportedCompaction = (model: LanguageModel, mechanism: string | undefined) => {
+export const unsupportedCompaction = (model: Model, mechanism: string | undefined) => {
   if (mechanism !== undefined && mechanism !== "endpoint" && mechanism !== "trigger")
     return ProviderShared.invalidRequest(`Unknown compaction mechanism: ${mechanism}`)
   return ProviderShared.unsupportedOperation({
@@ -228,7 +225,7 @@ const isProviderFrame = (frame: unknown) =>
   Object.getPrototypeOf(frame) === Object.prototype
 
 /** `provider/api`, the name errors give a model's API. */
-export const label = (model: LanguageModel) => `${model.provider}/${model.api.name}`
+export const label = (model: Model) => `${model.provider}/${model.api.name}`
 
 /** A model with no base URL fails here, before any I/O. */
 const requireBaseURL = (request: TextRequest): Effect.Effect<TextRequest, AIError> =>

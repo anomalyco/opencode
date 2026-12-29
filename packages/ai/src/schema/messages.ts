@@ -4,7 +4,6 @@ import {
   type BaseRequest,
   CacheHint,
   type CachePolicy,
-  type LanguageModel,
   type NativeOptionsOf,
   NativeMetadata,
   ReasoningEffort,
@@ -12,6 +11,7 @@ import {
 } from "./options.js"
 import { ProviderID } from "./ids.js"
 import { Media } from "../media.js"
+import type { Model } from "../model.js"
 import { toEntry, type ToolChangesInput } from "../tool.js"
 import { ToolEntry, ToolResultValue } from "./tools.js"
 
@@ -485,8 +485,8 @@ export const ToolChoice: Schema.Codec<ToolChoice> = toolChoiceSchema
  * A normalized text request, the plain object `ai.request(...)` returns. Edit it with a spread, such as
  * `{ ...request, messages: [...request.messages, next] }`, or pass the edited object back to `ai.request`.
  */
-export interface TextRequest<Model extends LanguageModel = LanguageModel>
-  extends BaseRequest<Model, NativeOptionsOf<Model>>,
+export interface TextRequest<M extends Model = Model>
+  extends BaseRequest<M, NativeOptionsOf<M>>,
     GenerationOptionsFields {
   readonly system: ReadonlyArray<SystemPart>
   readonly messages: ReadonlyArray<Message>

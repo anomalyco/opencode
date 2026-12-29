@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, type DecisionModel, type DecisionOptions } from "../../src/effect.js"
+import { ai, type Model, type DecisionOptions } from "../../src/effect.js"
 import { Baseten } from "../../src/providers/baseten.js"
 import { CloudflareAIGateway } from "../../src/providers/cloudflare-ai-gateway.js"
 import { CloudflareWorkersAI } from "../../src/providers/cloudflare-workers-ai.js"
@@ -211,7 +211,7 @@ describe("Decision recorded", () => {
 })
 
 const assertDecision = <Options extends DecisionOptions>(
-  model: DecisionModel<Options>,
+  model: Model<"decision", Options>,
   input: Parameters<typeof ai.decide>[0]["input"] = [{ type: "text", text: ticket }],
 ) =>
   Effect.gen(function* () {

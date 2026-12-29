@@ -1,6 +1,5 @@
 import { Duration, Option, Schema, Struct } from "effect"
 import type { MaxTokensField } from "@opencode/schema/model-compatibility"
-import type { Api } from "../api.js"
 import type { ApiKeyInput } from "../secret.js"
 import { isModel, type Model } from "../model.js"
 import { isRecord } from "../utils/record.js"
@@ -149,8 +148,8 @@ export interface TransportOptions {
 }
 
 /** The fields every request shares, whatever its modality. */
-export interface BaseRequest<Model, Options = NativeOptions> {
-  readonly model: Model
+export interface BaseRequest<M, Options = NativeOptions> {
+  readonly model: M
   /** Provider options. Keys the model's API types map to its own fields; any other key is sent as written. */
   readonly native?: Options
   readonly http?: RequestHttpOptions
@@ -327,7 +326,7 @@ export const ReasoningEffort = Schema.declare<ReasoningEffort>(
 export type LanguageModelSanitizerCompatibility = "gemini" | "moonshot" | "none"
 
 /** How the model's endpoint departs from its protocol on the wire; the protocol adapts each request to it. */
-export interface LanguageModelCompatibility {
+export interface Compatibility {
   readonly sanitizer?: LanguageModelSanitizerCompatibility
   readonly reasoningField?: string
   /** Require every assistant message to include its reasoning field, even when empty. */
@@ -550,13 +549,7 @@ export interface Modalities {
   readonly output: ReadonlyArray<string>
 }
 
-/** A model on a language API: the plain `Model` record of kind `language`. */
-export type LanguageModel<
-  Options extends NativeOptions = NativeOptions,
-  Compact extends Api.CompactionCapability | undefined = Api.CompactionCapability | undefined,
-> = Model<"language", Options, Compact>
-
-export const LanguageModelSchema = Schema.declare((value): value is LanguageModel => isModel(value, "language"), {
+export const LanguageModelSchema = Schema.declare((value): value is Model => isModel(value, "language"), {
   expected: "AI.LanguageModel",
 })
 

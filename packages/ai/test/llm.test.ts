@@ -17,13 +17,7 @@ import {
 import { OpenAI } from "../src/providers/openai.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import * as OpenAIResponses from "../src/protocols/openai-responses.js"
-import {
-  type LanguageModel,
-  SystemMessage,
-  ToolCallPart,
-  ToolDefinition,
-  UserMessage,
-} from "../src/schema/index.js"
+import { SystemMessage, ToolCallPart, ToolDefinition, UserMessage } from "../src/schema/index.js"
 import { fixedResponse } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
 import { languageModel } from "./lib/model.js"

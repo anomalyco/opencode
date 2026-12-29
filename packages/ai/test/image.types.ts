@@ -2,7 +2,7 @@ import { Effect } from "effect"
 import {
   ai,
   AI,
-  type ImageModel,
+  type Model,
   type ImageJob,
   type NativeOptionsOf,
   type ImageOptions,
@@ -28,7 +28,7 @@ type GoogleLikeOptions = {
   readonly thinkingLevel?: "LOW" | "HIGH"
 } & Record<string, unknown>
 
-declare const google: ImageModel<GoogleLikeOptions>
+declare const google: Model<"image", GoogleLikeOptions>
 // @ts-expect-error Extracted model options retain known provider fields.
 const invalidGoogleOptions: NativeOptionsOf<typeof google> = { imageSize: "8K" }
 void invalidGoogleOptions
@@ -179,8 +179,8 @@ ai.image.generate({ model: zai, prompt: "A lighthouse", native: { quality: 1 } }
 // @ts-expect-error Known Z.ai user IDs retain their value kind.
 ai.image.generate({ model: zai, prompt: "A lighthouse", native: { userID: 1 } })
 
-declare const generic: ImageModel<ImageOptions>
-const widenImage = <Options extends ImageOptions>(model: ImageModel<Options>): ImageModel => model
+declare const generic: Model<"image", ImageOptions>
+const widenImage = <Options extends ImageOptions>(model: Model<"image", Options>): Model<"image"> => model
 void widenImage
 ai.image.generate({ model: generic, prompt: "A lighthouse", native: { arbitrary: true } })
 const explicitAsset: Media.Asset = Media.url("https://example.com/image.png")
@@ -201,7 +201,7 @@ const request = ai.image.request({
   prompt: "A lighthouse",
   native: { imageSize: "1K", futureOption: true },
 })
-const typedRequest: ImageRequest<ImageModel<GoogleLikeOptions>> = request
+const typedRequest: ImageRequest<Model<"image", GoogleLikeOptions>> = request
 void typedRequest
 const generated = AI.Service.use((client) => client.image.generate(request))
 type GenerateRequirements = Assert<Equal<Requirements<typeof generated>, AI.Service>>

@@ -75,8 +75,7 @@ export {
 } from "./schema/index.js"
 export type {
   BaseRequest,
-  LanguageModel,
-  LanguageModelCompatibility,
+  Compatibility,
   ModelOptions,
   Capabilities,
   ContentPartInput,
@@ -97,9 +96,9 @@ export type {
   UsageInput,
 } from "./schema/index.js"
 export { ImageAspectRatio, ImageEvent, ImageModelSchema, ImageResponse } from "./image.js"
-export type { ImageJob, ImageModel, ImageOptions, ImageRequest, ImageRequestInput, ImageResolution } from "./image.js"
+export type { ImageJob, ImageOptions, ImageRequest, ImageRequestInput, ImageResolution } from "./image.js"
 export { VideoAspectRatio, VideoEvent, VideoModelSchema, VideoResponse } from "./video.js"
-export type { VideoJob, VideoModel, VideoOptions, VideoRequest, VideoRequestInput, VideoResolution } from "./video.js"
+export type { VideoJob, VideoOptions, VideoRequest, VideoRequestInput, VideoResolution } from "./video.js"
 export {
   ChoiceAnswer,
   ChoiceQuestion,
@@ -124,8 +123,7 @@ export type {
   DecisionAnswersFor,
   DecisionInput,
   DecisionMediaPartInput,
-  DecisionModel,
-  DecisionModelCompatibility,
+  DecisionCompatibility,
   DecisionOptions,
   DecisionPartInput,
   DecisionQuestions,
@@ -136,14 +134,13 @@ export type {
 export { EmbeddingModelSchema, EmbeddingResponse, EmbeddingValue } from "./embedding.js"
 export type {
   EmbeddingInputType,
-  EmbeddingModel,
   EmbeddingOptions,
   EmbeddingRequest,
   EmbeddingRequestInput,
   EmbeddingValueInput,
 } from "./embedding.js"
 export { SpeechEvent, SpeechModelSchema, SpeechResponse, SpeechTimestamp, SpeechVoice } from "./speech.js"
-export type { SpeechFormat, SpeechModel, SpeechOptions, SpeechRequest, SpeechRequestInput } from "./speech.js"
+export type { SpeechFormat, SpeechOptions, SpeechRequest, SpeechRequestInput } from "./speech.js"
 export {
   TranscriptionEvent,
   TranscriptionModelSchema,
@@ -154,7 +151,6 @@ export {
 } from "./transcription.js"
 export type {
   TranscriptionJob,
-  TranscriptionModel,
   TranscriptionOptions,
   TranscriptionRequest,
   TranscriptionRequestInput,

@@ -13,7 +13,7 @@ import {
   TextPart,
   type Usage,
   type VideoAspectRatio,
-  type VideoModel,
+  type Model as AIModel,
   type JobStatus,
 } from "@opencode/ai/effect"
 import type {
@@ -569,7 +569,7 @@ export const layer = Layer.effect(
 
     const video = Effect.fnUntraced(function* <A, R>(
       ref: Model.Ref,
-      run: (model: VideoModel) => Effect.Effect<A, AIError, R>,
+      run: (model: AIModel<"video">) => Effect.Effect<A, AIError, R>,
     ) {
       const model = yield* resolver
         .resolveVideo(ref)

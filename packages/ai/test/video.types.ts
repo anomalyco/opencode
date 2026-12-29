@@ -2,7 +2,7 @@ import { Effect } from "effect"
 import {
   type AIError,
   Media,
-  type VideoModel,
+  type Model,
   VideoResponse,
   ai,
   AI,
@@ -25,7 +25,7 @@ type CustomOptions = {
   readonly personGeneration?: "allow_all" | "allow_adult"
 } & Record<string, unknown>
 
-declare const custom: VideoModel<CustomOptions>
+declare const custom: Model<"video", CustomOptions>
 // @ts-expect-error Extracted model options retain known provider fields.
 const invalidCustomOptions: NativeOptionsOf<typeof custom> = { personGeneration: "everyone" }
 void invalidCustomOptions
@@ -86,8 +86,8 @@ ai.video.start({ model: xai, prompt: "A kitten", seed: 7 })
 // @ts-expect-error Start and end replace `frames`.
 ai.video.start({ model: xai, prompt: "A kitten", frames: { first: "https://example.com/first.png" } })
 
-declare const generic: VideoModel<VideoOptions>
-const widenVideo = <Options extends VideoOptions>(model: VideoModel<Options>): VideoModel => model
+declare const generic: Model<"video", VideoOptions>
+const widenVideo = <Options extends VideoOptions>(model: Model<"video", Options>): Model<"video"> => model
 void widenVideo
 ai.video.start({ model: generic, prompt: "A kitten", native: { arbitrary: true } })
 
@@ -96,7 +96,7 @@ const request = ai.video.request({
   prompt: "A kitten",
   native: { personGeneration: "allow_all" },
 })
-const typedRequest: VideoRequest<VideoModel<CustomOptions>> = request
+const typedRequest: VideoRequest<Model<"video", CustomOptions>> = request
 void typedRequest
 
 const started = AI.Service.use((client) => client.video.start(request))

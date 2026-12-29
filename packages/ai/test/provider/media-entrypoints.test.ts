@@ -1,15 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Cause, Effect, Exit, Layer } from "effect"
-import {
-  AI,
-  ai,
-  type AIService,
-  type DecisionModel,
-  type EmbeddingModel,
-  type ImageModel,
-  Media,
-  type VideoModel,
-} from "../../src/effect.js"
+import { AI, ai, type AIService, Media, type Model } from "../../src/effect.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, observe, type Call } from "../lib/http.js"
 
@@ -19,7 +10,7 @@ const shared = { headers: { "x-test": "yes" }, body: { extra: true } }
 const record = (calls: Array<Call>) =>
   dynamicResponse((input) => observe(calls, input).pipe(Effect.as(input.respond("{}", { status: 400 }))))
 
-const sentImage = (model: ImageModel) =>
+const sentImage = (model: Model<"image">) =>
   Effect.gen(function* () {
     const calls: Array<Call> = []
     yield* ai.image
@@ -28,7 +19,7 @@ const sentImage = (model: ImageModel) =>
     return calls
   })
 
-const sentVideo = (model: VideoModel) =>
+const sentVideo = (model: Model<"video">) =>
   Effect.gen(function* () {
     const calls: Array<Call> = []
     yield* ai.video
@@ -37,7 +28,7 @@ const sentVideo = (model: VideoModel) =>
     return calls
   })
 
-const sentDecision = (model: DecisionModel) =>
+const sentDecision = (model: Model<"decision">) =>
   Effect.gen(function* () {
     const calls: Array<Call> = []
     yield* ai
@@ -50,7 +41,7 @@ const sentDecision = (model: DecisionModel) =>
     return calls
   })
 
-const sentEmbedding = (model: EmbeddingModel) =>
+const sentEmbedding = (model: Model<"embedding">) =>
   Effect.gen(function* () {
     const calls: Array<Call> = []
     yield* ai
@@ -59,9 +50,9 @@ const sentEmbedding = (model: EmbeddingModel) =>
     return calls
   })
 
-interface Case<Model> {
+interface Case<M> {
   readonly name: string
-  readonly load: () => Promise<Model>
+  readonly load: () => Promise<M>
   readonly url: string
   readonly auth: readonly [string, string]
   readonly headers?: Record<string, string | null>
@@ -74,7 +65,7 @@ interface Case<Model> {
 
 const expectRequest = (
   calls: ReadonlyArray<Call>,
-  model: ImageModel | VideoModel | DecisionModel | EmbeddingModel,
+  model: Model<"image" | "video" | "decision" | "embedding">,
   entry: Case<unknown>,
 ) => {
   expect(calls).toHaveLength(1)
@@ -89,7 +80,7 @@ const expectRequest = (
   if (entry.provider) expect<string>(model.provider).toBe(entry.provider)
 }
 
-const images: ReadonlyArray<Case<ImageModel>> = [
+const images: ReadonlyArray<Case<Model<"image">>> = [
   {
     name: "openai-compatible",
     load: async () => {
@@ -237,7 +228,7 @@ const images: ReadonlyArray<Case<ImageModel>> = [
   },
 ]
 
-const decisions: ReadonlyArray<Case<DecisionModel>> = [
+const decisions: ReadonlyArray<Case<Model<"decision">>> = [
   {
     name: "azure",
     load: async () => {
@@ -379,7 +370,7 @@ const decisions: ReadonlyArray<Case<DecisionModel>> = [
   },
 ]
 
-const embeddings: ReadonlyArray<Case<EmbeddingModel>> = [
+const embeddings: ReadonlyArray<Case<Model<"embedding">>> = [
   {
     name: "openai",
     load: async () => {
@@ -521,7 +512,7 @@ describe("image entrypoints", () => {
     )
 })
 
-const videos: ReadonlyArray<Case<VideoModel>> = [
+const videos: ReadonlyArray<Case<Model<"video">>> = [
   {
     name: "openrouter",
     load: async () => {
@@ -682,7 +673,7 @@ describe("transcription entrypoints", () => {
 describe("openai-compatible without a baseURL", () => {
   // Settings from config may omit the TypeScript-required baseURL. Every kind fails before sending, so the key never
   // reaches a host it wasn't meant for.
-  const untyped = <Model>(model: (modelID: string, settings: never) => Model, modelID: string): Model =>
+  const untyped = <M>(model: (modelID: string, settings: never) => M, modelID: string): M =>
     // oxlint-disable-next-line no-restricted-globals -- Config JSON reaches package entrypoints untyped.
     Reflect.apply(model, undefined, [modelID, { ...shared, apiKey: "compatible-key" }])
   const cases: ReadonlyArray<readonly [string, Effect.Effect<unknown, unknown, AIService>]> = [

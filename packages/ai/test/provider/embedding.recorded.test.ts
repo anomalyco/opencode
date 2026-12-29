@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, Media, type EmbeddingModel, type EmbeddingOptions } from "../../src/effect.js"
+import { ai, Media, type Model, type EmbeddingOptions } from "../../src/effect.js"
 import { Cohere } from "../../src/providers/cohere.js"
 import { Google } from "../../src/providers/google.js"
 import { GoogleVertex } from "../../src/providers/google-vertex.js"
@@ -110,7 +110,7 @@ describe("Google Vertex embedding recorded", () => {
   )
 })
 
-const assertEmbedding = <Options extends EmbeddingOptions>(model: EmbeddingModel<Options>) =>
+const assertEmbedding = <Options extends EmbeddingOptions>(model: Model<"embedding", Options>) =>
   Effect.gen(function* () {
     const response = yield* ai.embed({ model, values, dimensions: 256, inputType: "document" })
     expect(response.embeddings).toHaveLength(2)

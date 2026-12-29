@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schema } from "effect"
-import { ai, type Freeform, type LanguageModel, StreamEvent, Message, ToolCallPart } from "../../src/effect.js"
+import { ai, type Freeform, type Model, StreamEvent, Message, ToolCallPart } from "../../src/effect.js"
 import * as AmazonBedrock from "../../src/providers/amazon-bedrock.js"
 import * as Anthropic from "../../src/providers/anthropic.js"
 import * as Azure from "../../src/providers/azure.js"
@@ -35,13 +35,13 @@ const lark = tools({ type: "lark", grammar: GRAMMAR })
 // The same tool without `freeform`, as a caller declares it for a model without custom tools.
 const plain = tools()
 
-const body = (model: LanguageModel, freeform = lark) =>
+const body = (model: Model, freeform = lark) =>
   compileRequest(
     ai.request({ model, prompt: "Run it.", tools: freeform, toolChoice: { type: "tool", name: "run" } }),
   ).pipe(Effect.map((prepared) => prepared.body))
 
 // A model only takes freeform tools in the formats its capabilities list.
-const withFreeform = <Model extends LanguageModel>(model: Model) =>
+const withFreeform = <M extends Model>(model: M) =>
   languageModel({
     ...model,
     capabilities: {
@@ -289,7 +289,7 @@ describe("freeform tools", () => {
         { type: "function_call_output", call_id: "call_1", output: "ok" },
       ])
 
-      const messages = (model: LanguageModel, declared = lark) =>
+      const messages = (model: Model, declared = lark) =>
         compileRequest(ai.request({ model, messages: history(custom), tools: declared })).pipe(
           Effect.map((prepared) => prepared.body.messages.slice(1)),
         )
@@ -345,7 +345,7 @@ describe("freeform tools", () => {
   const RAW = `${LINE}\nawait build()`
   const INPUT = { code: "await build()", background: true, timeout: 5 }
   const item = { type: "custom_tool_call", id: "ctc_1", call_id: "call_1", name: "run", input: "" }
-  const generate = (events: ReadonlyArray<unknown>, model: LanguageModel = responses) =>
+  const generate = (events: ReadonlyArray<unknown>, model: Model = responses) =>
     generateResponse(ai.request({ model, prompt: "Run it.", tools: optionsTool })).pipe(
       Effect.provide(fixedResponse(sseEvents(...events))),
     )
