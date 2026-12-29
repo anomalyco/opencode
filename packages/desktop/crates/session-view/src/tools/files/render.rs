@@ -13,8 +13,8 @@ use super::super::{
     write_file_disclosure_key,
 };
 use super::{
-    Entry, FileGroup, Item, Kind, RADIUS, RowShape, diagnostics, file_trigger_face,
-    prefetch_lazy_patches, wrap_file_item,
+    Entry, FileGroup, Item, Kind, RADIUS, RowShape, diagnostics, file_row_label,
+    file_trigger_face, prefetch_lazy_patches, wrap_file_item,
 };
 use crate::disclosure::Disclosures;
 use crate::focus::FocusExt;
@@ -444,8 +444,9 @@ fn file_item_inner(
     let actions = target.and_then(|file| s.changed_file_actions(p, cx.session, file, &row_key));
     let view = can_view.then(|| s.view_file_button(p, cx.session, item.path, &row_key));
     let slots = usize::from(view.is_some()) + usize::from(actions.is_some());
+    let label = file_row_label(shown, kind, counts);
     let trigger = s.attach_toggle(
-        file_trigger_face(p, shown, row_key, open, top, bottom, (kind, counts), slots),
+        file_trigger_face(p, shown, label.clone(), row_key, open, top, bottom, (kind, counts), slots),
         toggle_args,
     );
     let views = diffs.map(|diffs| {
@@ -484,7 +485,37 @@ fn file_item_inner(
         }
         views
     });
-    let (out, err_row) = wrap_file_item(p, shown, &sticky_key, cx.sticky, show_body, closing, shape, trigger, view, actions, views, errors, crate::disclosure::fold(s.knobs()));
+    let (out, err_row) = wrap_file_item(p, shown, label, &sticky_key, cx.sticky, show_body, closing, shape, trigger, view, actions, views, errors, crate::disclosure::fold(s.knobs()));
     let out = if closing { s.attach_growth_settled(out, k, gap_card_prefix) } else { out };
     (out, err_row)
+}
+
+/// Out-of-flow, visually hidden level-4 heading for a changed-file row, nesting under session `h1`,
+/// turn `h2`, and reply `h3` (matching `reply_heading_offset` and `header.rs`'s `title-heading`).
+///
+/// Kept as a sibling ahead of the disclosure button rather than wrapping it: in Rune, `Role::Button`
+/// is a textless embedded control outside document text scope (`RangeFromChild` returns empty text),
+/// so wrapping it leaves NVDA's Elements List blank, skips `FindAttribute(StyleId_Heading4)`, causes
+/// NVDA's `UIAWebTextInfo` to drop the nested button's expanded/collapsed state, and double-announces
+/// on `Tab` focus. Putting `role("heading")` directly on the `nowrap` text inside a presentational
+/// 1×1 clip box emits one `TextRun` in UIA and one `<h4>` in the Web mirror, keeps `view`/`actions`
+/// outside the heading, and leaves layout, hit-testing, and `head/{row_key}` sticky paths unchanged.
+/// Emitted unconditionally so toggling `assistive` never shifts child indices or misses row memos.
+#[inline(never)]
+pub(super) fn file_heading(label: String) -> El {
+    el().key("file-heading-box")
+        .role("none")
+        .absolute(0.0, 0.0)
+        .w(1.0)
+        .h(1.0)
+        .clip_soft(0.0)
+        .child(
+            rune::text(label)
+                .key("file-heading")
+                .role("heading")
+                .level(4)
+                .font(crate::style::UI)
+                .color(rune::Color::TRANSPARENT)
+                .nowrap(),
+        )
 }

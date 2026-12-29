@@ -541,7 +541,8 @@ fn group_entries<'a, S: TimelineHost>(
     render::group_entries_inner(s, p, cx, &mut entries, spec)
 }
 
-fn append_change_summary(out: &mut String, kind: Kind, (add, del): (u64, u64)) {
+fn file_row_label(shown: &str, kind: Kind, (add, del): (u64, u64)) -> String {
+    let mut out = shown.to_owned();
     let mut push = |part: &str| {
         if !part.is_empty() {
             if !out.is_empty() { out.push(' '); }
@@ -556,14 +557,13 @@ fn append_change_summary(out: &mut String, kind: Kind, (add, del): (u64, u64)) {
             if del > 0 { push(&format!("-{del}")); }
         }
     }
+    out
 }
 
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn file_trigger_face(p: &Pal, shown: &str, row_key: String, open: bool, top: f32, bottom: f32, change: (Kind, (u64, u64)), action_slots: usize) -> El {
+fn file_trigger_face(p: &Pal, shown: &str, label: String, row_key: String, open: bool, top: f32, bottom: f32, change: (Kind, (u64, u64)), action_slots: usize) -> El {
     let (name, words) = path_name_and_label(p, shown);
-    let mut label = shown.to_owned();
-    append_change_summary(&mut label, change.0, change.1);
     let change = change_badge(p, change.0, change.1);
     // `apply-patch-file-info` (`patch.tsx:77-105`, `timeline-next.css:89-105`): the change counts
     // follow the file's name, and the grabber sits 4 pt closer to the right edge so its arrows
@@ -615,11 +615,12 @@ fn file_trigger_face(p: &Pal, shown: &str, row_key: String, open: bool, top: f32
 
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn wrap_file_item(p: &Pal, shown: &str, sticky_key: &str, sticky: f32, show_body: bool, closing: bool, shape: RowShape, trigger: El, view: Option<El>, actions: Option<El>, views: Option<El>, errors: Option<El>, fold: rune::Spring) -> (El, Option<El>) {
+fn wrap_file_item(p: &Pal, shown: &str, label: String, sticky_key: &str, sticky: f32, show_body: bool, closing: bool, shape: RowShape, trigger: El, view: Option<El>, actions: Option<El>, views: Option<El>, errors: Option<El>, fold: rune::Spring) -> (El, Option<El>) {
     // Only attach `sticky_top` (and track it for `sticky_fade`) while open or closing; a
     // closed row stays short so `PoseOnly` scrolling is never blocked by a collapsed file card.
     let view_right = if actions.is_some() { 61.0 } else { 31.0 };
     let mut header = row().key("head").w_full().fill(p.bg_base)
+        .child(render::file_heading(label))
         .child(trigger)
         .children(view.map(|button| button.pin(None, Some(4.0), Some(view_right), None)))
         .children(actions.map(|button| button.pin(None, Some(4.0), Some(31.0), None)));
@@ -733,18 +734,19 @@ pub(super) fn counts_row_summary<S: TimelineHost>(
 ) -> El {
     let shown = super::session_relative(s, cx.session, &file.file);
     let (name, words) = path_name_and_label(p, shown);
+    let (kind, counts) = (Kind::from_status(file.status), (file.additions, file.deletions));
     // Intentionally match `file_item`'s 13 px medium sans "Created"/"Deleted" badge rather than
     // official `ScriptChangeCounts` (`tool-renderer.tsx:1312-1320`), which reused the 14 px mono
     // `diff-changes-*` classes for the words and mismatched adjacent diff rows in the same card.
-    let change = change_badge(p, Kind::from_status(file.status), (file.additions, file.deletions));
+    let change = change_badge(p, kind, counts);
     let (top, bottom) = (if shape.first { RADIUS } else { 0.0 }, if shape.last { RADIUS } else { 0.0 });
     let out = row()
         .key(key).w_full().h(32.0).px(12.0).gap(8.0).center_y()
         .corners([top, top, bottom, bottom]).fill(p.bg_base).border(1.0, p.border).border_layout()
-        .role("group").label(shown.to_owned())
+        .child(render::file_heading(file_row_label(shown, kind, counts)))
         .child(icon(rune_theme_opencode::file_icons::file(name), 16.0).key("icon").color(p.text).a11y_hidden())
-        .child(words)
-        .children(change);
+        .child(words.a11y_hidden())
+        .children(change.map(El::a11y_hidden));
     if shape.overlap { out.mt(-1.0) } else { out } // motion-check: ok
 }
 
