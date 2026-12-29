@@ -494,22 +494,6 @@ async fn tool_handler_trait_dispatches_stateful_tool_and_stream_ergonomics_work(
     assert!(!rl.is_timeout());
     assert_eq!(rl.retry_after(), Some(std::time::Duration::from_secs(2)));
     assert_eq!(rl.code(), Some("rate_limit"));
-
-    #[cfg(feature = "testing")]
-    {
-        let llm = crate::testing::TestLlm::builder()
-            .fallback(crate::testing::TestLlm::text("hello from builder"))
-            .build();
-        let out = llm
-            .client()
-            .text(crate::TextRequest::prompt(
-                crate::providers::openai::OpenAi::from_env().model("gpt-4.1-mini"),
-                "hi",
-            ))
-            .await
-            .unwrap();
-        assert_eq!(out, "hello from builder");
-    }
 }
 
 // =============================================================================

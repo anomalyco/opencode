@@ -282,11 +282,12 @@ async fn meta_and_alibaba_responses_web_search_null_action_and_meta_assistant_na
     native.insert("meta".into(), inner);
     let assistant = AssistantMessage::new(vec![AssistantContentPart::Text(TextPart::new("done"))])
         .native(native);
-    let compiled = opencode_ai::testing::compile_request(&TextRequest::messages(
-        meta_model,
-        [Message::Assistant(assistant)],
-    ))
-    .unwrap();
+    let compiled = Client::default()
+        .compile_request(&TextRequest::messages(
+            meta_model,
+            [Message::Assistant(assistant)],
+        ))
+        .unwrap();
     assert_eq!(compiled.body["input"][0]["id"], "msg_a1");
     assert_eq!(compiled.body["input"][0]["phase"], "final_answer");
 }

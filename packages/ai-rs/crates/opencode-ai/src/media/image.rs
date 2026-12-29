@@ -347,15 +347,6 @@ impl<'a> ImageClient<'a> {
     ) -> Result<ImageResponse> {
         let run_options = await_options.run.clone();
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.image.generate else {
-                return Err(crate::testing::TestBackend::not_implemented(
-                    "image.generate",
-                ));
-            };
-            return handler(request).await;
-        }
         let protocol = image_protocol(&request.model)?;
         validate_image_request(&request)?;
         match protocol.kind() {
@@ -416,13 +407,6 @@ impl<'a> ImageClient<'a> {
     ) -> Result<ImageEventStream> {
         let run_options = await_options.run.clone();
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.image.stream else {
-                return Err(crate::testing::TestBackend::not_implemented("image.stream"));
-            };
-            return handler(request).await;
-        }
         let protocol = image_protocol(&request.model)?;
         validate_image_request(&request)?;
         match protocol.kind() {
@@ -477,13 +461,6 @@ impl<'a> ImageClient<'a> {
         run_options: RunOptions,
     ) -> Result<GenerationJob> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.image.start else {
-                return Err(crate::testing::TestBackend::not_implemented("image.start"));
-            };
-            return handler(request).await;
-        }
         let protocol = image_protocol(&request.model)?;
         validate_image_request(&request)?;
         if protocol.kind() != MediaProtocolKind::Queued {
@@ -510,13 +487,6 @@ impl<'a> ImageClient<'a> {
         job_options: JobOptions,
     ) -> Result<GenerationStatus> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.image.status else {
-                return Err(crate::testing::TestBackend::not_implemented("image.status"));
-            };
-            return handler(model.clone(), id.to_owned()).await;
-        }
         let run_options = job_options.run.clone();
         let route = self.attach(model, id, "status", job_options, run_options)?;
         route.status().await
@@ -539,13 +509,6 @@ impl<'a> ImageClient<'a> {
         job_options: JobOptions,
     ) -> Result<ImageResponse> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.image.result else {
-                return Err(crate::testing::TestBackend::not_implemented("image.result"));
-            };
-            return handler(model.clone(), id.to_owned()).await;
-        }
         let run_options = job_options.run.clone();
         let route = self.attach(model, id, "result", job_options, run_options)?;
         route.result().await
@@ -563,13 +526,6 @@ impl<'a> ImageClient<'a> {
 
     async fn run_cancel(&self, model: &Model, id: &str, job_options: JobOptions) -> Result<()> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.image.cancel else {
-                return Err(crate::testing::TestBackend::not_implemented("image.cancel"));
-            };
-            return handler(model.clone(), id.to_owned()).await;
-        }
         let run_options = job_options.run.clone();
         let route = self.attach(model, id, "cancel", job_options, run_options)?;
         match route.cancel() {
