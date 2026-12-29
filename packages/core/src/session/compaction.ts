@@ -288,28 +288,41 @@ export const layer = Layer.effect(
       }),
     })
 
-    /** The model that writes the summary, and the request size it aims for. */
-    const selectModel = Effect.fnUntraced(function* (
+    /** The explicit compaction-agent model, when one is configured and resolves. */
+    const pinnedModel = Effect.fnUntraced(function* (session: SessionContext.Loaded["session"], native: boolean) {
+      if (native) return undefined
+      const agent = yield* agents.get(Agent.ID.make("compaction"))
+      if (!agent?.model) return undefined
+      return yield* models
+        .resolve({ ...session, model: agent.model }, catalog.available, {
+          kind: "compaction",
+          agent: agent.id,
+        })
+        .pipe(Effect.orElseSucceed(() => undefined))
+    })
+
+    /** The request size a model aims for, and the context that selects it. */
+    const withModel = (
       context: SessionContext.Loaded,
+      model: SessionContext.Loaded["model"],
       buffer: Settings["buffer"],
-      native: boolean,
-    ) {
-      const agent = native ? undefined : yield* agents.get(Agent.ID.make("compaction"))
-      const model =
-        (agent?.model &&
-          (yield* models
-            .resolve({ ...context.session, model: agent.model }, catalog.available, {
-              kind: "compaction",
-              agent: agent.id,
-            })
-            .pipe(Effect.orElseSucceed(() => undefined)))) ??
-        context.model
+    ) => {
       const ceiling = calculateCeiling(model.limit, buffer)
       // An unknown window never triggers auto compaction, but the compaction request still needs a size to aim for.
       const cap = Number.isFinite(ceiling)
         ? ceiling
         : calculateCeiling({ ...model.limit, context: UNKNOWN_WINDOW }, buffer)
       return { context: model === context.model ? context : { ...context, model }, cap }
+    }
+
+    /** The model that writes the summary, and the request size it aims for. */
+    const selectModel = Effect.fnUntraced(function* (
+      context: SessionContext.Loaded,
+      buffer: Settings["buffer"],
+      native: boolean,
+    ) {
+      const model = (yield* pinnedModel(context.session, native)) ?? context.model
+      return withModel(context, model, buffer)
     })
 
     const budgetFor = (trigger: Trigger, cap: number) =>
@@ -336,11 +349,13 @@ export const layer = Layer.effect(
         (previous?.variant ?? "default") === (current?.variant ?? "default")
       )
         return undefined
-      const resolved = yield* models
-        .resolve(session, catalog.available, { kind: "primary", agent: context.agent.id })
-        .pipe(Effect.orElseSucceed(() => undefined))
-      if (!resolved) return undefined
-      const selected = yield* selectModel({ ...context, session, model: resolved }, state.get().buffer, native)
+      const pinned = yield* pinnedModel(session, native)
+      const resolved =
+        pinned ??
+        (yield* models
+          .resolve(session, catalog.available, { kind: "primary", agent: context.agent.id })
+          .pipe(Effect.mapError((error): Failure => ({ error: toSessionError(error) }))))
+      const selected = withModel({ ...context, session }, resolved, state.get().buffer)
       if (sameModel(selected.context.model, context.model)) return undefined
       const next: Trigger = { ...trigger, context: selected.context }
       return { trigger: next, budget: budgetFor(next, selected.cap) }
@@ -757,7 +772,7 @@ export const layer = Layer.effect(
       send: (request: TextRequest, size?: Estimate) => Effect.Effect<Result, AIError | Failure>,
       options: {
         readonly policy: RetryPolicy
-        readonly refresh: Effect.Effect<Attempt | undefined>
+        readonly refresh: Effect.Effect<Attempt | undefined, Failure>
         readonly shrink?: {
           readonly fit: number
           readonly history: TextRequest
