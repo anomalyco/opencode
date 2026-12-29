@@ -19,7 +19,7 @@ impl crate::BrowserHost {
     pub fn has_cdp_events(&self) -> bool { !self.cdp_events.is_empty() }
 
     /// Sends a typed CDP call allowed by [`crate::policy::check_typed_cdp`] exclusively for native
-    /// Rust `experimental.browser` executors (never exposed to untrusted plugins). Falls back
+    /// Rust `browse` bridge (never exposed to untrusted plugins). Falls back
     /// to `HostMsg::CdpCall` for methods already permitted by `check_cdp`.
     pub fn send_typed_cdp(
         &mut self,

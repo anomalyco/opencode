@@ -1,6 +1,6 @@
 //! The window's embedded Chromium 156 browser (`browser_pane::BrowserHost`): its pages, the
 //! session each belongs to, the engine's background download, the DevTools calls in flight, and
-//! the `experimental.browser` RPC driver.
+//! the `browse` relay bridge and per-server remote tunnel proxy.
 //!
 //! On `wasm32`, no CEF sidecar engine exists (`EngineStatus::Unsupported`), so `browser-pane` is
 //! omitted and only the cross-target host boundary and link routing are compiled.
@@ -30,6 +30,8 @@ pub mod cookie_import;
 #[cfg(not(target_arch = "wasm32"))]
 mod cookie_migration;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod diag_log;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod extensions;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod keys;
@@ -48,7 +50,7 @@ pub mod prompts;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod residency;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod rpc;
+pub mod tunnel;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod view;
 

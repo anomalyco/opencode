@@ -339,7 +339,6 @@ pub fn close_browser_tabs_for_session(app: &mut dyn BrowserSurfaceHost, server: 
 
 pub fn purge_browser_tab_state(app: &mut dyn BrowserSurfaceHost, id: u64) {
     crate::browse::on_tab_closed(app.browser_untracked().browse_window_id, id);
-    app.rpc_on_tab_closed(id);
     app.browser_mut().proxy_wake_tried.remove(&id);
     forget_tab_marks(app, id);
     app.browser().active_app_reviews.borrow_mut().remove(&id);

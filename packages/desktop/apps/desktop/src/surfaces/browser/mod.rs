@@ -10,17 +10,11 @@ pub use opencode_feature_browser::{PLUGIN, host, links};
 #[cfg(not(target_arch = "wasm32"))]
 pub use opencode_feature_browser::{
     BrowserPane, PendingDevtools, activity, audio, browse, comment, context_menu, cookie_import,
-    extensions, keys, openers, persist, poll, poll_fast, preview, prompts, residency, view,
+    diag_log, extensions, keys, openers, persist, poll, poll_fast, preview, prompts, residency,
+    tunnel, view,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub mod rpc {
-    pub use opencode_feature_browser::rpc::*;
-    pub use super::rpc_host::BROWSER_RPC;
-}
-#[cfg(not(target_arch = "wasm32"))]
 mod browse_host;
-#[cfg(not(target_arch = "wasm32"))]
-mod rpc_host;
 #[cfg(not(target_arch = "wasm32"))]
 mod scene;
 mod host_impl;
@@ -32,8 +26,6 @@ pub use browse_host::BrowseBridgeFeature;
 pub(crate) use browse_host::maybe_fetch_nested_children;
 #[cfg(not(target_arch = "wasm32"))]
 pub use host_impl::{BrowserFeature, claims_app_shortcut_for};
-#[cfg(not(target_arch = "wasm32"))]
-pub use rpc_host::BrowserRpcFeature;
 
 #[cfg(target_arch = "wasm32")]
 mod web {
@@ -193,7 +185,7 @@ mod native {
     impl App {
         /// Resolves the canonical `ServerKey` that owns session `sid`, checking the checked-out
         /// server first (route, open non-draft tab, or loaded session), then `session_server_key`,
-        /// `BROWSER_RPC`, and existing `session_tabs` ownership before falling back to `active`.
+        /// and existing `session_tabs` ownership before falling back to `active`.
         pub fn browser_server_for_session(&self, sid: Option<&str>) -> ServerKey {
             let active = crate::servers::runtime::active(self);
             if let Some(id) = sid {
@@ -204,9 +196,6 @@ mod native {
                     return active.clone();
                 }
                 if let Some(k) = crate::servers::runtime::session_server_key(self, id) {
-                    return k;
-                }
-                if let Some(k) = crate::surfaces::browser::rpc::server_for_session(self, id) {
                     return k;
                 }
                 if let Some(k) = self.workspace_panes.browser.session_tabs.keys().find_map(|(k, s)| (s == id).then(|| k.clone())) {
@@ -322,17 +311,6 @@ mod native {
                 && std::env::var_os("OPENCODE_BROWSER_LIVE_TEST").as_deref() != Some(std::ffi::OsStr::new("1"))
         }
 
-        /// Whether `experimental.browser` RPC may attach or probe on this window: requires a
-        /// supported browser engine, loaded plugin override records, and the built-in `browser`
-        /// plugin not disabled in Settings -> Extensions -> Plugins.
-        pub(crate) fn browser_rpc_enabled(&self) -> bool {
-            if self.browser_unsupported() {
-                return false;
-            }
-            let plugins = rune::Tracked::untracked(&self.plugins);
-            plugins.records_known() && plugins.plugin_available(PLUGIN)
-        }
-
         pub fn browser_plugin_ready(&self) -> bool {
             !self.browser_unsupported()
                 && !self.narrow()
@@ -411,7 +389,6 @@ mod native {
         /// A press on page `id`: the keyboard is in its pane now, as a click inside Desktop's side
         /// region makes it, so ⌘W, ⌘L and ⌘T act on the browser rather than the session's tab.
         pub fn focus_browser_page(&mut self, id: u64) {
-            super::rpc::on_user_selected_tab(self, id);
             self.workspace_panes.browser.host.close_extension_popup();
             let Some((srv, owner)) = self.browser_tab_owner(id) else { return };
             if *srv != *crate::servers::runtime::active(self) {
@@ -554,7 +531,7 @@ mod native {
             &mut self, owner: Option<&ServerKey>, sid: Option<&str>, url: &str, agent: bool, ctx: &browser_pane::ContextKind,
         ) {
             if !agent && matches!(ctx, browser_pane::ContextKind::RemoteServer { .. }) {
-                super::rpc::grant_remote_navigation_for(self, owner, sid, url);
+                super::tunnel::grant_remote_navigation_for(self, owner, sid, url);
             }
         }
 
@@ -576,7 +553,7 @@ mod native {
                 let mut context = context;
                 if let browser_pane::ContextKind::RemoteServer { ref server_id, ref mut proxy } = context {
                     let key = owner.cloned().unwrap_or_else(|| self.browser_server_for_session(sid));
-                    super::rpc::ensure_remote_tunnel(self, &key);
+                    super::tunnel::ensure_remote_tunnel(self, &key);
                     if proxy.is_none() {
                         *proxy = self.workspace_panes.browser.host.remote_proxy(server_id.trim()).cloned();
                     }
@@ -700,7 +677,6 @@ mod native {
             } else {
                 None
             };
-            super::rpc::wake_tab_suspended(self, id);
             self.workspace_panes.browser.host.clear_refusal(id);
             self.workspace_panes.browser.proxy_wake_tried.remove(&id);
             if self.workspace_panes.browser.host.tab(id).is_some_and(|t| t.residency().is_hibernated()) {

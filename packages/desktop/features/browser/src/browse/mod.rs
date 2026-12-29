@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use opencode_kernel::Slot;
+use opencode_kit::client::Server;
 use opencode_kit::servers::ServerKey;
 use rune::time::Instant;
 use rune::{Tx, Waker};
@@ -40,8 +41,7 @@ use crate::host::{AgentTabTarget, BrowserSurfaceHost};
 
 pub static BROWSE_BRIDGE: Slot<BrowseWindowState> = Slot::new();
 
-/// Object-safe host boundary for the `browse` bridge (intentionally independent of
-/// `BrowserRpcHost` so PR 6 can delete legacy `rpc/*` cleanly).
+/// Object-safe host boundary for the `browse` bridge and per-server remote tunnel manager.
 pub trait BrowseHost: BrowserSurfaceHost {
     fn browse_untracked(&self) -> &BrowseWindowState;
     fn browse_mut(&mut self) -> &mut BrowseWindowState;
@@ -62,6 +62,8 @@ pub trait BrowseHost: BrowserSurfaceHost {
     fn browse_folders_stamp(&self) -> u64;
     /// Currently active/busy folders across local and remote servers (matching `rune_mcp`).
     fn open_folders_snapshot(&self) -> Vec<BrowseFolder>;
+    /// Returns the live [`Server`] handle for `key` across active and parked servers.
+    fn live_server_for_key(&self, key: &ServerKey) -> Option<Server>;
     /// Starts (if needed) the per-server remote browser tunnel for `server_key`.
     fn ensure_remote_tunnel(&mut self, server_key: &ServerKey);
     /// Grants remote browser tunnel egress for `url` on `server_key`.
@@ -76,8 +78,6 @@ pub trait BrowseHost: BrowserSurfaceHost {
     ) -> Option<u64>;
     /// Closes a tab silently from its strip and `BrowserHost`.
     fn close_browse_tab(&mut self, server: &ServerKey, sid: &str, tab_id: u64, tx: &mut Tx);
-    /// True while legacy `browser_rpc` still has active sessions draining `BrowserHost::cdp_events`.
-    fn has_legacy_rpc_sessions(&self) -> bool;
 }
 
 /// Per-window state stored in [`BROWSE_BRIDGE`] (`StateSlots`, zero `struct App` fields).
@@ -98,6 +98,7 @@ pub struct BrowseWindowState {
     /// Bounded set of subagent session IDs whose own children have already been requested once.
     queried_children: RefCell<FxHashSet<String>>,
     started: bool,
+    pub(crate) tunnels: crate::tunnel::RemoteTunnelManager,
 }
 
 impl Default for BrowseWindowState {
@@ -119,6 +120,7 @@ impl Default for BrowseWindowState {
             last_store_gen: Cell::new(u64::MAX),
             queried_children: RefCell::new(FxHashSet::default()),
             started: false,
+            tunnels: crate::tunnel::RemoteTunnelManager::default(),
         }
     }
 }
@@ -155,6 +157,7 @@ pub fn setup(app: &mut dyn BrowseHost, waker: Waker) {
         let st = app.browse_untracked();
         (st.window_id, st.tx.clone(), Arc::clone(&st.has_mail))
     };
+    app.browse_mut().tunnels.set_waker(waker.clone());
     app.browser_mut().browse_window_id = wid;
     let enabled = app.browse_enabled();
     pairing::sync_gate_on_setup(app, enabled);
@@ -178,6 +181,7 @@ pub fn start_after_launch(app: &mut dyn BrowseHost) {
 pub fn dispose_window(app: &mut dyn BrowseHost) {
     let wid = app.browse_untracked().window_id;
     driver::clear_window_bindings(app);
+    crate::tunnel::close_all_tunnels(app);
     global_hub().unregister_window(wid);
 }
 
@@ -206,7 +210,19 @@ fn sync_sessions_if_changed(app: &dyn BrowseHost) {
 
 /// Per-frame poll system (`browse_bridge.poll`), gated on lock-free flags and narrow stamps.
 pub fn poll(app: &mut dyn BrowseHost, tx: &mut Tx) -> bool {
+    crate::tunnel::sync_remote_tunnels(app);
+    let owned_any = any_owned_tabs();
+    if !owned_any && app.browser_untracked().host.has_cdp_events() {
+        let pre_ver = app.browser_cell().1;
+        app.browser_mut().host.clear_cdp_events();
+        let post_ver = app.browser_cell().1;
+        app.absorb_non_semantic_bump(pre_ver, post_ver);
+    }
+    let next_tunnel = app.browse_untracked().tunnels.next_wake();
     if !app.browse_enabled() {
+        if let Some(due) = next_tunnel {
+            tx.wake_after(due.saturating_duration_since(Instant::now()));
+        }
         return false;
     }
     sync_folders_if_changed(app);
@@ -218,7 +234,7 @@ pub fn poll(app: &mut dyn BrowseHost, tx: &mut Tx) -> bool {
     let has_owned = !app.browse_untracked().owned_tabs.is_empty();
     let tabs_seq = app.browser_untracked().host.tabs_seq();
     let tabs_changed = has_owned && app.browse_untracked().last_tabs_seq.get() != tabs_seq;
-    let has_cdp = any_owned_tabs() && !app.has_legacy_rpc_sessions() && app.browser_untracked().host.has_cdp_events();
+    let has_cdp = owned_any && app.browser_untracked().host.has_cdp_events();
     let store_gen = app.store_generation();
     let store_changed = app.browse_untracked().last_store_gen.get() != store_gen;
     let pairing_active = !matches!(
@@ -229,7 +245,7 @@ pub fn poll(app: &mut dyn BrowseHost, tx: &mut Tx) -> bool {
     let wake_armed = app.browse_untracked().wake.is_armed();
     let retry_at = global_hub().install_retry_at();
 
-    if !has_mail && !has_pending && !tabs_changed && !has_cdp && !store_changed && !pairing_active && !has_holds && !wake_armed && retry_at.is_none() {
+    if !has_mail && !has_pending && !tabs_changed && !has_cdp && !store_changed && !pairing_active && !has_holds && !wake_armed && retry_at.is_none() && next_tunnel.is_none() {
         return false;
     }
 
@@ -243,7 +259,7 @@ pub fn poll(app: &mut dyn BrowseHost, tx: &mut Tx) -> bool {
         && retry_at.is_none_or(|due| now < due)
         && !app.browse_untracked().holds.has_due_work(now)
     {
-        let earliest = [app.browse_untracked().holds.next_wake(), retry_at].into_iter().flatten().min();
+        let earliest = [app.browse_untracked().holds.next_wake(), retry_at, next_tunnel].into_iter().flatten().min();
         app.browse_untracked().wake.sync(now, earliest, tx);
         return false;
     }
@@ -281,7 +297,7 @@ pub fn poll(app: &mut dyn BrowseHost, tx: &mut Tx) -> bool {
         }
     }
 
-    if has_cdp && driver::drain_cdp_events_if_unowned(app) {
+    if has_cdp && driver::drain_cdp_events(app) {
         tx.wake_after(std::time::Duration::ZERO);
     }
 
@@ -301,19 +317,11 @@ pub fn poll(app: &mut dyn BrowseHost, tx: &mut Tx) -> bool {
     let next_cdp = app.browse_untracked().pending_cdp.iter().map(PendingCdp::next_wake).min();
     let next_pair = app.prompts_untracked().pairing.state.next_wake();
     let next_retry = global_hub().install_retry_at();
-    let earliest = [next_open, next_cdp, next_hold, next_pair, next_retry].into_iter().flatten().min();
+    let next_tunnel = app.browse_untracked().tunnels.next_wake();
+    let earliest = [next_open, next_cdp, next_hold, next_pair, next_retry, next_tunnel].into_iter().flatten().min();
     app.browse_untracked().wake.sync(now, earliest, tx);
 
     changed
-}
-
-/// Forwards a popped `CdpEvent` to the `/in-app` relay when `ev.tab_id` is owned by this window's
-/// `browse` bridge. Called from `rpc/router.rs` while legacy `browser_rpc` shares the queue.
-#[inline]
-pub fn on_cdp_event(window_id: u64, ev: &browser_pane::CdpEvent) {
-    if window_id != 0 && any_owned_tabs() {
-        global_hub().emit_cdp_event(window_id, ev);
-    }
 }
 
 /// Notifies the `/in-app` relay when a tab owned by `browse` is closed.

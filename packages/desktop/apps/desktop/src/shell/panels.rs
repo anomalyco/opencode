@@ -288,10 +288,6 @@ impl PanelsHost for App {
     }
 
     fn on_side_tab_selected(&mut self, key: &str) {
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(tid) = key.strip_prefix("browser:").and_then(|s| s.parse::<u64>().ok()) {
-            crate::surfaces::browser::rpc::on_user_selected_tab(self, tid);
-        }
         if !key.starts_with("file:") {
             crate::files::split::cancel_file_opens(self, None);
             if let Some(m) = crate::files::split::ready_module(self) { let _ = (m.blur_files_filter)(self); }

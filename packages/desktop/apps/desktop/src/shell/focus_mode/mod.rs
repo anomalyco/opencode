@@ -119,7 +119,7 @@ pub(crate) fn register(builder: &mut KernelBuilder<App>) {
     #[cfg(not(target_arch = "wasm32"))]
     builder
         .schedule(crate::tick::stage::REACT_PANELS, "focus_mode.tone", tone::poll)
-        .after("browser_rpc.poll");
+        .after("browse_bridge.poll");
 }
 
 fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {

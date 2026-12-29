@@ -3,7 +3,7 @@
 //! per-server tunnel endpoints (`POST /api/experimental/browser/tunnel/{token,grant}` and
 //! `GET /api/experimental/browser/tunnel`).
 //!
-//! No dependency on per-session `experimental.browser` `attach` or `BrowserGrant`: a tunnel starts
+//! Standalone per-server lifecycle (no per-session attachment): a tunnel starts
 //! lazily whenever a remote server has an open in-app browser tab (or via [`ensure_remote_tunnel`]
 //! right before opening one) with a fresh OS-CSPRNG `connectionID`.
 //!
@@ -26,9 +26,10 @@ use browser_pane::{ContextKind, RemoteProxyConfig};
 use opencode_kit::browser_rpc::{PROXY_REALM, TunnelProxy, TunnelTarget, new_connection_id};
 use opencode_kit::client::Server;
 use opencode_kit::servers::ServerKey;
+use rune::Waker;
 use rune::time::Instant;
 
-use super::super::host::BrowserRpcHost;
+use crate::browse::BrowseHost;
 
 const SSE_DISCONNECT_GRACE: Duration = Duration::from_secs(5);
 const RECONNECT_BASE: Duration = Duration::from_secs(1);
@@ -36,7 +37,7 @@ const RECONNECT_MAX: Duration = Duration::from_secs(30);
 
 /// Explicit lifecycle state for one live per-server loopback [`TunnelProxy`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum TunnelLifecycle {
+enum TunnelLifecycle {
     /// Forwarding traffic normally (or prewarming its initial binary WebSocket).
     Active,
     /// Transient SSE disconnect observed; keeping live sockets open until `suspend_at`.
@@ -118,7 +119,7 @@ enum TunnelMsg {
     Ended { server_key: ServerKey, connection_id: String, replaced: bool, reason: String },
 }
 
-pub(super) struct ActiveTunnel {
+struct ActiveTunnel {
     pub connection_id: String,
     pub endpoint: (String, u64),
     pub proxy: TunnelProxy,
@@ -126,11 +127,15 @@ pub(super) struct ActiveTunnel {
     pub attempt: u32,
 }
 
-pub(super) struct RemoteTunnelManager {
+pub struct RemoteTunnelManager {
     tunnels: BTreeMap<ServerKey, ActiveTunnel>,
     /// Remote servers pinned briefly while a new tab is being opened (before it lands in
     /// `session_tabs`), cleared once a tab exists or on close.
     requested: BTreeSet<ServerKey>,
+    /// Last observed `/api/event` SSE liveness per server.
+    sse_connected: BTreeMap<ServerKey, bool>,
+    /// Window waker used when `BrowserHost::message_waker` is not yet installed.
+    waker: Option<Waker>,
     msg_tx: Sender<TunnelMsg>,
     msg_rx: Receiver<TunnelMsg>,
 }
@@ -141,6 +146,8 @@ impl Default for RemoteTunnelManager {
         Self {
             tunnels: BTreeMap::new(),
             requested: BTreeSet::new(),
+            sse_connected: BTreeMap::new(),
+            waker: None,
             msg_tx,
             msg_rx,
         }
@@ -148,31 +155,29 @@ impl Default for RemoteTunnelManager {
 }
 
 impl RemoteTunnelManager {
+    pub(crate) fn set_waker(&mut self, waker: Waker) {
+        self.waker = Some(waker);
+    }
+
     #[inline]
-    pub(super) fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.tunnels.is_empty() && self.requested.is_empty()
     }
 
-    pub(super) fn has_server(&self, key: &ServerKey) -> bool {
+    pub(crate) fn has_server(&self, key: &ServerKey) -> bool {
         self.tunnels.contains_key(key) || self.requested.contains(key)
-    }
-
-    /// Kept for legacy `rpc/*` callers until PR 6 deletes them; per-server tunnels are no longer
-    /// owned by any single session attachment.
-    pub(super) fn owns_session(&self, _key: &ServerKey, _sid: &str, _conn_id: Option<&str>) -> bool {
-        false
     }
 
     /// Earliest SSE-disconnect grace or reconnect-backoff deadline across remote tunnels, if any.
     /// Skips `Backoff` entries while the server's SSE stream is down because `sync_remote_tunnels`
     /// waits for SSE to return before rotating.
-    pub(super) fn next_wake(&self, sse_connected: &BTreeMap<ServerKey, bool>) -> Option<Instant> {
+    pub(crate) fn next_wake(&self) -> Option<Instant> {
         self.tunnels
             .iter()
             .filter_map(|(key, t)| match t.state {
                 TunnelLifecycle::Grace { suspend_at } => Some(suspend_at),
                 TunnelLifecycle::Backoff { retry_at, .. }
-                    if sse_connected.get(key).copied().unwrap_or(true) =>
+                    if self.sse_connected.get(key).copied().unwrap_or(true) =>
                 {
                     Some(retry_at)
                 }
@@ -201,14 +206,14 @@ fn is_remote_server(key: &ServerKey, server: &Server) -> bool {
 
 /// Ensures a per-server [`TunnelProxy`] is started and registered on `BrowserHost` for
 /// `server_key` when it is a remote server. No-op for local sidecar servers.
-pub fn ensure_remote_tunnel(app: &mut dyn BrowserRpcHost, server_key: &ServerKey) {
+pub fn ensure_remote_tunnel(app: &mut dyn BrowseHost, server_key: &ServerKey) {
     let Some(server) = app.live_server_for_key(server_key) else { return };
     if !is_remote_server(server_key, &server) {
         return;
     }
     let endpoint = server.endpoint_key();
     let already_live = {
-        let st = app.rpc_untracked();
+        let st = app.browse_untracked();
         let host = &app.browser_untracked().host;
         st.tunnels.tunnels.get(server_key).is_some_and(|cur| {
             cur.endpoint == endpoint
@@ -220,7 +225,7 @@ pub fn ensure_remote_tunnel(app: &mut dyn BrowserRpcHost, server_key: &ServerKey
         return;
     }
     {
-        let st = app.rpc_mut();
+        let st = app.browse_mut();
         st.tunnels.requested.insert(server_key.clone());
         if let Some(cur) = st.tunnels.tunnels.get_mut(server_key)
             && cur.state == TunnelLifecycle::Replaced
@@ -232,15 +237,15 @@ pub fn ensure_remote_tunnel(app: &mut dyn BrowserRpcHost, server_key: &ServerKey
 }
 
 /// Closes every active remote [`TunnelProxy`] and clears partition proxies (e.g. on window close).
-pub fn close_all_tunnels(app: &mut dyn BrowserRpcHost) {
-    if app.rpc_untracked().tunnels.is_empty() {
+pub fn close_all_tunnels(app: &mut dyn BrowseHost) {
+    if app.browse_untracked().tunnels.is_empty() {
         return;
     }
-    let mut mgr = std::mem::take(&mut app.rpc_mut().tunnels);
+    let mut mgr = std::mem::take(&mut app.browse_mut().tunnels);
     mgr.requested.clear();
     let persists = app.persists();
     for (key, mut old) in std::mem::take(&mut mgr.tunnels) {
-        super::diag_log::log_tunnel_lifecycle(
+        crate::diag_log::log_tunnel_lifecycle(
             persists,
             "info",
             "tunnel closed",
@@ -250,13 +255,13 @@ pub fn close_all_tunnels(app: &mut dyn BrowserRpcHost) {
         app.browser_mut().host.set_partition_proxy(key.as_str(), None);
         old.proxy.close();
     }
-    app.rpc_mut().tunnels = mgr;
+    app.browse_mut().tunnels = mgr;
 }
 
 /// Sends `POST /api/experimental/browser/tunnel/grant` on the active remote [`TunnelProxy`] for a
 /// desktop or agent navigation URL. No-op for local servers or non-HTTP(S) URLs.
 pub fn grant_remote_navigation_for(
-    app: &dyn BrowserRpcHost,
+    app: &dyn BrowseHost,
     owner: Option<&ServerKey>,
     sid: Option<&str>,
     url: &str,
@@ -273,7 +278,7 @@ pub fn grant_remote_navigation_for(
         return;
     }
     let Some(target) = parse_http_url_target(url) else { return };
-    let st = app.rpc_untracked();
+    let st = app.browse_untracked();
     if let Some(active) = st.tunnels.tunnels.get(server_key) {
         active.proxy.grant_private_target(target, Vec::new());
     }
@@ -307,21 +312,55 @@ fn parse_http_url_target(raw: &str) -> Option<TunnelTarget> {
     TunnelTarget::parse(host, port)
 }
 
+/// Called when `/api/event` opens or reconnects (`Incoming::Opened` / `Incoming::Reconnected`).
+pub fn on_sse_connected(app: &mut dyn BrowseHost, server_key: &ServerKey) {
+    if app.browse_untracked().tunnels.sse_connected.get(server_key).copied() != Some(true) {
+        app.browse_mut().tunnels.sse_connected.insert(server_key.clone(), true);
+    }
+    if !app.browse_untracked().tunnels.is_empty() {
+        sync_remote_tunnels(app);
+    }
+}
+
+/// Called when `/api/event` drops (`Incoming::StreamDown`). Edge-triggered on `true -> false`.
+pub fn on_sse_disconnected(app: &mut dyn BrowseHost, server_key: &ServerKey) {
+    if app.browse_untracked().tunnels.sse_connected.get(server_key).copied() != Some(true) {
+        return;
+    }
+    app.browse_mut().tunnels.sse_connected.insert(server_key.clone(), false);
+    suspend_server_tunnels(app, server_key);
+}
+
+/// Called when a server's connection handle/endpoint is replaced.
+pub fn on_server_replaced(app: &mut dyn BrowseHost, server_key: &ServerKey) {
+    let had_sse = app.browse_untracked().tunnels.sse_connected.contains_key(server_key);
+    let had_tunnel = app.browse_untracked().tunnels.has_server(server_key);
+    if !had_sse && !had_tunnel {
+        return;
+    }
+    if had_sse {
+        app.browse_mut().tunnels.sse_connected.remove(server_key);
+    }
+    if had_tunnel {
+        sync_remote_tunnels(app);
+    }
+}
+
 /// Arms a short [`SSE_DISCONNECT_GRACE`] window on `server_key`'s active remote [`TunnelProxy`]
 /// when `/api/event` drops (`on_sse_disconnected`). Keeps CEF pinned to the loopback proxy so
 /// traffic never bypasses to the local network.
-pub(super) fn suspend_server_tunnels(app: &mut dyn BrowserRpcHost, server_key: &ServerKey) {
-    if !app.rpc_untracked().tunnels.tunnels.contains_key(server_key) {
+pub fn suspend_server_tunnels(app: &mut dyn BrowseHost, server_key: &ServerKey) {
+    if !app.browse_untracked().tunnels.tunnels.contains_key(server_key) {
         return;
     }
     let persists = app.persists();
     let now = Instant::now();
-    let mut mgr = std::mem::take(&mut app.rpc_mut().tunnels);
+    let mut mgr = std::mem::take(&mut app.browse_mut().tunnels);
     if let Some(cur) = mgr.tunnels.get_mut(server_key) {
         let before = cur.state;
         let _ = step_lifecycle(&mut cur.state, LifecycleEvent::SseDown { now });
         if before != cur.state {
-            super::diag_log::log_tunnel_lifecycle(
+            crate::diag_log::log_tunnel_lifecycle(
                 persists,
                 "warn",
                 "tunnel entering sse disconnect grace",
@@ -333,10 +372,10 @@ pub(super) fn suspend_server_tunnels(app: &mut dyn BrowserRpcHost, server_key: &
             );
         }
     }
-    app.rpc_mut().tunnels = mgr;
+    app.browse_mut().tunnels = mgr;
 }
 
-fn collect_wanted_servers(app: &dyn BrowserRpcHost) -> BTreeMap<ServerKey, Server> {
+fn collect_wanted_servers(app: &dyn BrowseHost) -> BTreeMap<ServerKey, Server> {
     let mut keys: BTreeSet<ServerKey> = BTreeSet::new();
     let browser = app.browser_untracked();
     for ((key, _), tabs) in &browser.session_tabs {
@@ -357,7 +396,7 @@ fn collect_wanted_servers(app: &dyn BrowserRpcHost) -> BTreeMap<ServerKey, Serve
             }
         }
     }
-    for key in &app.rpc_untracked().tunnels.requested {
+    for key in &app.browse_untracked().tunnels.requested {
         keys.insert(key.clone());
     }
     let mut out = BTreeMap::new();
@@ -373,13 +412,13 @@ fn collect_wanted_servers(app: &dyn BrowserRpcHost) -> BTreeMap<ServerKey, Serve
 
 /// Reconciles active per-server [`TunnelProxy`] instances against remote servers that currently
 /// have in-app browser tabs (or a pending [`ensure_remote_tunnel`] request).
-pub(super) fn sync_remote_tunnels(app: &mut dyn BrowserRpcHost) {
+pub fn sync_remote_tunnels(app: &mut dyn BrowseHost) {
     let has_any_remote_tab = {
         let browser = app.browser_untracked();
         browser.host.tabs().iter().any(|t| matches!(t.context, ContextKind::RemoteServer { .. }))
             || browser.session_tabs.iter().any(|((k, _), tabs)| !tabs.is_empty() && !k.is_sidecar())
     };
-    if app.rpc_untracked().tunnels.is_empty() && !has_any_remote_tab {
+    if app.browse_untracked().tunnels.is_empty() && !has_any_remote_tab {
         return;
     }
 
@@ -393,22 +432,22 @@ pub(super) fn sync_remote_tunnels(app: &mut dyn BrowserRpcHost) {
     } else {
         BTreeMap::new()
     };
-    let sse_map = app.rpc_untracked().sse_connected.clone();
+    let sse_map = app.browse_untracked().tunnels.sse_connected.clone();
     let waker = app
         .browser_untracked()
         .host
         .message_waker()
-        .or_else(|| app.rpc_untracked().waker.clone());
+        .or_else(|| app.browse_untracked().tunnels.waker.clone());
     let persists = app.persists();
 
     // Drain async stream-lifecycle messages before deciding whether to mutate.
     let mut drained = Vec::new();
-    while let Ok(msg) = app.rpc_untracked().tunnels.msg_rx.try_recv() {
+    while let Ok(msg) = app.browse_untracked().tunnels.msg_rx.try_recv() {
         drained.push(msg);
     }
 
     if drained.is_empty() {
-        let st = app.rpc_untracked();
+        let st = app.browse_untracked();
         let host = &app.browser_untracked().host;
         let existing_ok = st.tunnels.tunnels.iter().all(|(key, cur)| {
             let Some(srv) = wanted.get(key) else { return false };
@@ -430,7 +469,7 @@ pub(super) fn sync_remote_tunnels(app: &mut dyn BrowserRpcHost) {
         }
     }
 
-    let mut mgr = std::mem::take(&mut app.rpc_mut().tunnels);
+    let mut mgr = std::mem::take(&mut app.browse_mut().tunnels);
 
     for msg in drained {
         match msg {
@@ -456,7 +495,7 @@ pub(super) fn sync_remote_tunnels(app: &mut dyn BrowserRpcHost) {
                     if eff == LifecycleEffect::Suspend {
                         cur.proxy.set_suspended(true);
                     }
-                    super::diag_log::log_tunnel_lifecycle(
+                    crate::diag_log::log_tunnel_lifecycle(
                         persists,
                         "warn",
                         if replaced { "tunnel replaced (4002)" } else { "tunnel stream ended" },
@@ -490,7 +529,7 @@ pub(super) fn sync_remote_tunnels(app: &mut dyn BrowserRpcHost) {
         .collect();
     for key in stale {
         if let Some(mut old) = mgr.tunnels.remove(&key) {
-            super::diag_log::log_tunnel_lifecycle(
+            crate::diag_log::log_tunnel_lifecycle(
                 persists,
                 "info",
                 "tunnel closed",
@@ -536,7 +575,7 @@ pub(super) fn sync_remote_tunnels(app: &mut dyn BrowserRpcHost) {
                     LifecycleEffect::None => {}
                     LifecycleEffect::Suspend => {
                         cur.proxy.set_suspended(true);
-                        super::diag_log::log_tunnel_lifecycle(
+                        crate::diag_log::log_tunnel_lifecycle(
                             persists,
                             "warn",
                             "tunnel suspended during reconnect",
@@ -564,10 +603,10 @@ pub(super) fn sync_remote_tunnels(app: &mut dyn BrowserRpcHost) {
 
         let attempt = rotate_attempt.unwrap_or(0);
         let connection_id = new_connection_id();
-        let sink = super::diag_log::tunnel_sink(persists, key.as_str().to_owned());
+        let sink = crate::diag_log::tunnel_sink(persists, key.as_str().to_owned());
         match TunnelProxy::start_with_diag(server, connection_id.clone(), Some(sink)) {
             Ok(proxy) => {
-                super::diag_log::log_tunnel_lifecycle(
+                crate::diag_log::log_tunnel_lifecycle(
                     persists,
                     "info",
                     "tunnel proxy started",
@@ -614,7 +653,7 @@ pub(super) fn sync_remote_tunnels(app: &mut dyn BrowserRpcHost) {
                 }
             }
             Err(e) => {
-                super::diag_log::log_tunnel_lifecycle(
+                crate::diag_log::log_tunnel_lifecycle(
                     persists,
                     "error",
                     "tunnel proxy start failed",
@@ -629,5 +668,5 @@ pub(super) fn sync_remote_tunnels(app: &mut dyn BrowserRpcHost) {
         }
     }
 
-    app.rpc_mut().tunnels = mgr;
+    app.browse_mut().tunnels = mgr;
 }

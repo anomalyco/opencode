@@ -1,13 +1,13 @@
 //! Authenticated local loopback HTTP/1.1 + CONNECT + WebSocket proxy forwarding remote-server
-//! browser traffic strictly through `experimental.browser/tunnel.{open,read,write,close}`
-//! (`packages/plugin-browser/src/proxy.ts`, `packages/gui-plugins/src/browser/network.ts`).
+//! browser traffic strictly through the per-server binary WebSocket tunnel
+//! (`/api/experimental/browser/tunnel{,/token,/grant}`).
 //!
 //! Security invariants:
 //! - **Remote-only egress:** Never dials any destination on the user's machine (zero local sockets
 //!   for user loopback `127.0.0.1`/`localhost`/`[::1]`, RFC 1918 private ranges, link-local
 //!   `169.254.0.0/16`/`fe80::/10`, ULA `fc00::/7`, or the app's own OpenCode ports). Every
 //!   accepted HTTP request and `CONNECT` tunnel dials exclusively via the remote server's
-//!   `experimental.browser/tunnel.open` RPC so loopback targets resolve on the remote server.
+//!   multiplexed browser tunnel so loopback targets resolve on the remote server.
 //! - **Loopback IP literal bind & fresh 384-bit credentials:** Binds strictly to `127.0.0.1:0`
 //!   (with `SO_EXCLUSIVEADDRUSE` on Windows) and OS-CSPRNG (`getrandom::fill`, fail-closed) 16 B
 //!   username + 32 B password per proxy instance (never reused across recycled ports).
@@ -240,8 +240,7 @@ impl TunnelProxy {
         );
     }
 
-    /// Issues `experimental.browser/tunnel.grant` for a trusted desktop navigation target when the
-    /// server advertised `tunnel.ws.v1`; no-op in legacy mode.
+    /// Issues `POST /api/experimental/browser/tunnel/grant` for a trusted desktop navigation target.
     pub fn grant_private_target(&self, target: TunnelTarget, extra_ports: Vec<u16>) {
         self.transport.grant_private_target(target, extra_ports);
     }

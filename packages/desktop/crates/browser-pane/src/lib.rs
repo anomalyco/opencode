@@ -65,7 +65,6 @@ mod socket_dir;
 #[cfg(feature = "engine")]
 mod source;
 mod surface;
-pub mod tools;
 #[cfg(feature = "engine")]
 mod transport;
 #[cfg(feature = "engine")]
