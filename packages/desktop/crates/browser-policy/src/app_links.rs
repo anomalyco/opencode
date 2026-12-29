@@ -55,10 +55,15 @@ const DENIED: &[&str] = &[
 /// non-ASCII bytes, and truncated/malformed `%` sequences so no URI handed to `ShellExecuteExW`
 /// (`"%1"` substitution), `/usr/bin/open`, or `xdg-open` can ever break out of quotes or inject
 /// command-line flags. Applies uniformly to EVERY scheme — including `mailto:`.
+///
+/// One exemption: an encoded line break (`%0D`, `%0A`) inside the value of a `mailto:` URI's
+/// `body` field, which RFC 6068 §5 defines as the way to write a line break there. It stays three
+/// ASCII characters, so it cannot break out of quotes or start a flag.
 pub fn is_strict_rfc3986_uri(value: &str) -> bool {
     if value.is_empty() || value.len() > 2048 {
         return false;
     }
+    let value = mask_mailto_body_line_breaks(value);
     let bytes = value.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -131,7 +136,11 @@ pub fn classify_app_link(value: &str, source: AppSchemeSource) -> Option<AppSche
     if scheme == "mailto" {
         // Percent-encoded bidi or control characters (`%E2%80%AE`) would reorder what the mail
         // client shows in an address or subject.
-        if tail.is_empty() || tail.starts_with("//") || percent_decode_strict(tail).is_none() {
+        // RFC 6068 §5 line breaks (`%0D%0A`) are allowed in the `body` value only.
+        if tail.is_empty()
+            || tail.starts_with("//")
+            || percent_decode_strict(&mask_mailto_body_line_breaks(value)[colon + 1..]).is_none()
+        {
             return None;
         }
         let fits_len = source != AppSchemeSource::Page || value.len() <= 200;
@@ -239,6 +248,45 @@ fn has_unsafe_chars(value: &str) -> bool {
                     | 0xfeff
             )
     })
+}
+
+/// For validation only: in a `mailto:` URI, replaces each `%0D` / `%0A` inside the value of a
+/// `body` field with `%20` (same length, so byte offsets stay valid). Every other field, the
+/// address and the fragment are left as they are, so line breaks there are still refused.
+fn mask_mailto_body_line_breaks(value: &str) -> std::borrow::Cow<'_, str> {
+    if !value.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("mailto:")) {
+        return std::borrow::Cow::Borrowed(value);
+    }
+    let Some(q) = value.find('?') else {
+        return std::borrow::Cow::Borrowed(value);
+    };
+    let end = value[q..].find('#').map_or(value.len(), |i| q + i);
+    let mut out = value.as_bytes().to_vec();
+    let mut start = q + 1;
+    while start <= end {
+        let stop = value[start..end].find(['&', ';']).map_or(end, |i| start + i);
+        let pair = &value[start..stop];
+        if let Some((key, _)) = pair.split_once('=')
+            && percent_decode_strict(key).is_some_and(|k| k.eq_ignore_ascii_case("body"))
+        {
+            let mut i = start + key.len() + 1;
+            while i + 3 <= stop {
+                let esc = &value.as_bytes()[i..i + 3];
+                if esc[0] == b'%' && esc[1] == b'0' && matches!(esc[2], b'a' | b'A' | b'd' | b'D') {
+                    out[i + 1] = b'2';
+                    out[i + 2] = b'0';
+                    i += 3;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        start = stop + 1;
+    }
+    match String::from_utf8(out) {
+        Ok(masked) => std::borrow::Cow::Owned(masked),
+        Err(_) => std::borrow::Cow::Borrowed(value),
+    }
 }
 
 fn percent_decode_strict(raw: &str) -> Option<String> {

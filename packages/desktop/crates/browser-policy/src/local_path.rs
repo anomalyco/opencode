@@ -88,6 +88,11 @@ fn is_raw_unc_href_inner(href: &str) -> bool {
     if has_unc_or_device_prefix(trimmed) || is_unc_file_uri(trimmed) {
         return true;
     }
+    // A `mailto:` link is never a path: `app_links::classify_app_link` checks its escapes, and
+    // RFC 6068 §5 writes body line breaks as `%0D%0A`, which the decoded check below would refuse.
+    if trimmed.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("mailto:")) {
+        return false;
+    }
     let decoded = percent_decode_ascii(trimmed);
     if decoded != trimmed {
         if has_control_or_bidi(&decoded) {
