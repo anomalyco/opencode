@@ -190,14 +190,23 @@ export const Plugin = {
             description: "Create a named worktree. Returns its directory.",
             input: WorktreeCreateInput,
             output: Worktree.Info,
-            options: { namespace: "opencode", codemode: { pinned: true } },
-            execute: (input) =>
-              ctx.worktree.create({ projectID: ctx.location.project.id, name: input.name }).pipe(
-                Effect.map((output) => ({ output, content: `Created worktree in ${output.directory}.` })),
-                Effect.mapError(
-                  (error) => new ToolFailure({ message: `Unable to create worktree ${input.name}`, error }),
-                ),
-              ),
+            options: { namespace: "opencode", codemode: { pinned: true }, permission: "edit" },
+            execute: (input, context) =>
+              Effect.gen(function* () {
+                // Creating a worktree writes files, so it requires the same approval as editing them.
+                const target = yield* access.resolve({ path: ctx.location.project.directory, kind: "directory" })
+                yield* permission.assert(
+                  {
+                    action: "edit",
+                    resources: [target.resource],
+                    save: [FileAccess.always(target)],
+                    ...Permission.invocation(context),
+                  },
+                  { aliases: FileAccess.aliases([target]) },
+                )
+                const output = yield* ctx.worktree.create({ projectID: ctx.location.project.id, name: input.name })
+                return { output, content: `Created worktree in ${output.directory}.` }
+              }).pipe(Effect.mapError(toolFailure(`Unable to create worktree ${input.name}`))),
           })
           draft.add({
             name: "worktree_list",
