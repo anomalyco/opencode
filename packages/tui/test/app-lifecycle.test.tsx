@@ -1679,6 +1679,16 @@ test.skipIf(process.platform === "win32").each(["manual", "select"] as const)(
       expect(setup.renderer.hasSelection).toBeFalse()
       expect(setup.renderer.isDestroyed).toBeFalse()
 
+      // Lazygit requests disambiguation (1). Adding report-all (8) must preserve the shifted key event.
+      terminal.write(Buffer.from("\x1b[=1u"))
+      setup.mockInput.pressKey("p")
+      setup.mockInput.pressKey("p", { shift: true })
+      setup.mockInput.pressKey("p", { ctrl: true, shift: true })
+      terminal.write(Buffer.from("\x1b[=9u"))
+      setup.mockInput.pressKey("p", { shift: true })
+      await setup.waitFor(() => input.length >= 5)
+      expect(input.slice(1)).toEqual(["p", "P", "\x1b[112;6u", "\x1b[112;2u"])
+
       setup.mockInput.pressKey("x", { ctrl: true })
       setup.mockInput.pressArrow("up")
       await setup.waitFor(() => terminal.isDestroyed)
