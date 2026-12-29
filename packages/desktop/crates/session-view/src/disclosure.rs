@@ -100,6 +100,10 @@ pub enum Event<'a> {
     /// A tall group opens at the pinned end on `session`: rise frozen trailing rows
     /// (`items[skip..end]`) until `until`, then settle to full [`Disclosure::Open`].
     OpenTail { session: &'a str, until: f64, skip: usize, end: usize },
+    /// Settles a staged [`Disclosure::OpeningTail`] immediately (for example, when the reader
+    /// scrolls off the timeline's end before `until`), promoting it to [`Disclosure::SettlingTail`]
+    /// or [`Disclosure::Open`] and emitting the corresponding tail effect.
+    SettleTail { now: f64 },
     /// The reader shut it; `default_open` is what it shows untouched.
     Shut { default_open: bool },
     /// A fold shuts: it springs shut until `until`.
