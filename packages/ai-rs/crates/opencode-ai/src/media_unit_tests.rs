@@ -1522,6 +1522,28 @@ fn media_detect_magic_bytes_and_iso_bmff_brands() {
         Some("audio/mp4")
     );
     assert_eq!(
+        detect_media_type(&from_hex("00000014667479706d703432000000006d703432")),
+        Some("video/mp4")
+    );
+    assert_eq!(
+        detect_media_type(&from_hex("00000014667479704d534e56000000006d703431")),
+        Some("video/mp4")
+    );
+    assert_eq!(
+        detect_media_type(&from_hex("0000001466747970787878780000000079797979")),
+        None
+    );
+    assert_eq!(
+        detect_media_type(&from_hex("000000136674797069736f6d0000000069736f6d")),
+        None
+    );
+    assert_eq!(
+        detect_media_type(&from_hex("000000086674797069736f6d00000000")),
+        None
+    );
+    assert_eq!(detect_media_type(b"let ftype = \"text/plain\"\n"), None);
+    assert_eq!(detect_media_type(b"let ftypisom = 1\n"), None);
+    assert_eq!(
         MediaAsset::bytes_opt(
             from_hex("000000206674797061766966000000004d695072617669666d6961666d696631"),
             None,
