@@ -6,6 +6,7 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { containsDirectory, sameDirectory } from "@opencode/util/path"
 import { Host } from "@opencode/plugin/host"
+import { isRelativeSource } from "@opencode/plugin/source"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Context, Effect, Layer, Option, PubSub, Scope, Stream } from "effect"
 import path from "path"
@@ -149,7 +150,7 @@ const scan = Effect.fn("ConfigPluginSource.scan")(function* (
         const directory = entry.path ? path.dirname(entry.path) : location.directory
         const target = operation.target.startsWith("file://")
           ? fileURLToPath(operation.target)
-          : operation.target.startsWith("./") || operation.target.startsWith("../")
+          : isRelativeSource(operation.target)
             ? path.resolve(directory, operation.target)
             : FSUtil.expandHome(operation.target, home)
         return { ...operation, target }

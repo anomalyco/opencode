@@ -77,4 +77,22 @@ describe("ConfigPluginSource", () => {
       ),
     ),
   )
+
+  it.live("resolves backslash relative plugin paths only on Windows", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const directory = path.join(tmp.path, "project")
+          const windows = process.platform === "win32"
+          const operations = yield* load(directory, tmp.path, [".\\missing", "..\\missing", "./missing", ".missing"])
+          expect(operations).toEqual([
+            expect.objectContaining({ target: windows ? path.join(directory, "missing") : ".\\missing" }),
+            expect.objectContaining({ target: windows ? path.join(tmp.path, "missing") : "..\\missing" }),
+            expect.objectContaining({ target: path.join(directory, "missing") }),
+            expect.objectContaining({ target: ".missing" }),
+          ])
+        }),
+      ),
+    ),
+  )
 })

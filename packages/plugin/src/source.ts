@@ -84,9 +84,13 @@ export function realSourceURL(url: URL) {
   return next
 }
 
+/** Whether `spec` is written relative to a directory: `./` or `../`, and on Windows also `.\` or `..\`. */
+export function isRelativeSource(spec: string) {
+  return (process.platform === "win32" ? /^\.\.?[\\/]/ : /^\.\.?\//).test(spec)
+}
+
 export function localSource(spec: string, directory: string) {
   if (spec.startsWith("file://")) return new URL(spec)
-  if (spec.startsWith("./") || spec.startsWith("../") || path.isAbsolute(spec))
-    return pathToFileURL(path.resolve(directory, spec))
+  if (isRelativeSource(spec) || path.isAbsolute(spec)) return pathToFileURL(path.resolve(directory, spec))
   return undefined
 }
