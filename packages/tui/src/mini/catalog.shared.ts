@@ -31,6 +31,7 @@ function runAgent(input: CurrentAgent): RunAgent {
   return {
     id: input.id,
     name: input.name,
+    model: input.model,
     description: input.description,
     color: input.color,
     mode: input.mode,

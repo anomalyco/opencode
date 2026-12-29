@@ -28,6 +28,7 @@ import type {
   LocalReplayRow,
   MiniHost,
   MiniSettings,
+  RunAgent,
   RunInput,
   RunPrompt,
   RunProvider,
@@ -116,6 +117,7 @@ type RuntimeState = {
   sdk: RunInput["sdk"]
   shown: boolean
   model: RunInput["model"]
+  agents: RunAgent[]
   defaultModel: RunInput["model"]
   providers: RunProvider[]
   variants: string[]
@@ -212,6 +214,7 @@ async function runInteractiveRuntime(input: RunRuntimeInput, deps: RunRuntimeDep
     sdk: ctx.sdk,
     shown: !session.first,
     model: ctx.model ?? session.model,
+    agents: [],
     defaultModel: undefined,
     providers: [],
     variants: [],
@@ -222,6 +225,16 @@ async function runInteractiveRuntime(input: RunRuntimeInput, deps: RunRuntimeDep
     agent: ctx.agent,
     location: ctx.location,
   }
+
+  // Keep agent defaults out of prompt overrides so the server still resolves the agent's model.
+  function agentSelection() {
+    if (state.model) return
+    const model = state.agents.find((agent) => agent.id === state.agent)?.model
+    if (!model || !state.providers.some((provider) => provider.id === model.providerID && provider.models[model.id]))
+      return
+    return { model: { providerID: model.providerID, modelID: model.id }, variant: model.variant }
+  }
+
   const settleForm = async (sessionID: string, formID: string) => {
     if (!state.stream) return
     const stream = await state.stream
@@ -291,7 +304,8 @@ async function runInteractiveRuntime(input: RunRuntimeInput, deps: RunRuntimeDep
       await settleForm(next.sessionID, next.formID)
     },
     onCycleVariant: () => {
-      const model = state.model ?? state.defaultModel
+      const agent = agentSelection()
+      const model = state.model ?? agent?.model ?? state.defaultModel
       if (!model || state.variants.length === 0) {
         return {
           status: "no variants available",
@@ -299,7 +313,7 @@ async function runInteractiveRuntime(input: RunRuntimeInput, deps: RunRuntimeDep
       }
 
       if (!state.model) state.model = model
-      state.activeVariant = cycleVariant(state.activeVariant, state.variants)
+      state.activeVariant = cycleVariant(agent?.variant ?? state.activeVariant, state.variants)
       void input.host.preferences.saveVariant(model, state.activeVariant)
       return {
         status: state.activeVariant ? `variant ${state.activeVariant}` : "variant default",
@@ -309,6 +323,10 @@ async function runInteractiveRuntime(input: RunRuntimeInput, deps: RunRuntimeDep
     },
     onAgentSelect: (agent) => {
       state.agent = agent
+      if (state.model) return
+      const attempt = clientAttempt()
+      applyModelInfo({ providers: state.providers }, undefined, attempt)
+      loadDefaultModel(attempt)
     },
     onModelSelect: async (model) => {
       if (state.model?.providerID === model.providerID && state.model.modelID === model.modelID) {
@@ -345,7 +363,7 @@ async function runInteractiveRuntime(input: RunRuntimeInput, deps: RunRuntimeDep
       }
     },
     onVariantSelect: async (variant) => {
-      const model = state.model ?? state.defaultModel
+      const model = state.model ?? agentSelection()?.model ?? state.defaultModel
       if (!model || state.variants.length === 0) {
         return {
           status: "no variants available",
@@ -573,6 +591,7 @@ async function runInteractiveRuntime(input: RunRuntimeInput, deps: RunRuntimeDep
     attempt: ClientAttempt,
   ) => {
     if (!currentClient(attempt)) return
+    state.agents = catalog.agents
     footer.event({
       type: "catalog",
       agents: catalog.agents,
@@ -599,7 +618,9 @@ async function runInteractiveRuntime(input: RunRuntimeInput, deps: RunRuntimeDep
       ]).then(([agents, references, commands]) => ({ agents, references, commands })),
       attempt.signal,
     )
-    if (catalog) applyCatalog(catalog, attempt)
+    if (!catalog) return
+    applyCatalog(catalog, attempt)
+    if (agentSelection()) applyModelInfo({ providers: state.providers }, undefined, attempt)
   }
 
   function applyModelInfo(
@@ -611,7 +632,8 @@ async function runInteractiveRuntime(input: RunRuntimeInput, deps: RunRuntimeDep
   ) {
     if (!currentClient(attempt)) return
     state.providers = info.providers
-    const model = state.model ?? state.defaultModel
+    const agent = agentSelection()
+    const model = state.model ?? agent?.model ?? state.defaultModel
     state.variants = variantsFor(state.providers, model)
     state.activeVariant = boot
       ? resolveVariant(ctx.variant, current, saved, state.variants)
@@ -620,11 +642,12 @@ async function runInteractiveRuntime(input: RunRuntimeInput, deps: RunRuntimeDep
         : current
     if (footer.isClosed) return
     footer.event({ type: "models", providers: info.providers })
-    footer.event({ type: "variants", variants: state.variants, current: state.activeVariant })
+    const variant = agent?.variant ?? state.activeVariant
+    footer.event({ type: "variants", variants: state.variants, current: variant })
     if (model)
       footer.event({
         type: "model",
-        model: formatModelLabel(model, state.activeVariant, state.providers),
+        model: formatModelLabel(model, variant, state.providers),
         selection: model,
       })
   }
@@ -639,8 +662,9 @@ async function runInteractiveRuntime(input: RunRuntimeInput, deps: RunRuntimeDep
     | undefined
   let defaultModelLoad: Promise<void> | undefined
   let defaultModelQueued = false
+  const needsDefaultModel = (attempt: ClientAttempt) => currentClient(attempt) && !state.model && !agentSelection()
   const loadDefaultModel = (attempt: ClientAttempt) => {
-    if (state.model || !currentClient(attempt)) return
+    if (!needsDefaultModel(attempt)) return
     if (defaultModelLoad) {
       defaultModelQueued = true
       return
@@ -656,12 +680,12 @@ async function runInteractiveRuntime(input: RunRuntimeInput, deps: RunRuntimeDep
         { signal: attempt.signal },
       )
       .then(async (result) => {
-        if (!result.data || state.model || !currentClient(attempt)) return
+        if (!result.data || !needsDefaultModel(attempt)) return
         const model = { providerID: result.data.providerID, modelID: result.data.id }
         const changed =
           state.defaultModel?.providerID !== model.providerID || state.defaultModel.modelID !== model.modelID
         const saved = changed ? await input.host.preferences.resolveVariant(model) : undefined
-        if (state.model || !currentClient(attempt)) return
+        if (!needsDefaultModel(attempt)) return
         state.defaultModel = model
         state.variants = variantsFor(state.providers, model)
         if (changed) state.activeVariant = resolveVariant(ctx.variant, state.activeVariant, saved, state.variants)
