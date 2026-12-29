@@ -174,7 +174,7 @@ describe("MCP attached clients", () => {
       expect(yield* names(place)).toContain("same")
 
       // An unchanged tool-list notification and the reconnect itself stay silent; only the marker publishes.
-      yield* Effect.promise(() => second.server.sendToolListChanged())
+      second.server.sendToolListChanged()
       yield* attach(place, ["marker"])
       yield* until(
         "the marker",
