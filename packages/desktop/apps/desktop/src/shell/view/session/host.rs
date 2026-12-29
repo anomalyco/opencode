@@ -267,6 +267,9 @@ impl session_view::TimelineHost for App {
     fn timeline_frame(&self) -> Option<&'static str> {
         Some("session")
     }
+    fn timeline_target_width(&self) -> Option<f32> {
+        crate::panels::width::read_target_timeline_width()
+    }
     fn active_session_id(&self) -> Option<&str> {
         state::active_session_id(self)
     }
