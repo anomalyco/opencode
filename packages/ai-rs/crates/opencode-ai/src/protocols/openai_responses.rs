@@ -34,9 +34,9 @@ use crate::schema::events::EventStream;
 use crate::schema::media::MediaKind;
 use crate::schema::messages::MediaPart;
 use crate::schema::options::{
-    CachePolicy, NativeOptions, ReasoningEffort, ToolUpdateKind, format_cache_ttl,
+    CachePolicy, NativeMap, ReasoningEffort, ToolUpdateKind, format_cache_ttl,
 };
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::{
     ToolChanges, ToolChoice, ToolDefinition, ToolEntry, ToolResultContentPart, ToolResultValue,
 };
@@ -509,7 +509,7 @@ impl OpenAiResponsesOptions {
     }
 }
 
-impl From<OpenAiResponsesOptions> for NativeOptions {
+impl From<OpenAiResponsesOptions> for NativeMap {
     fn from(opts: OpenAiResponsesOptions) -> Self {
         match serde_json::to_value(opts) {
             Ok(Value::Object(map)) => map,
@@ -561,7 +561,7 @@ pub(crate) fn channel_support(
 }
 
 pub(crate) fn decode_ws_frame_stream(
-    request: &Request,
+    request: &TextRequest,
     execution: WebSocketChannelExecution,
 ) -> EventStream {
     decode_ws_stream_with_adapter(request, execution, Arc::new(OpenAiAdapter))
@@ -576,7 +576,7 @@ impl LanguageProtocol for OpenAiResponsesProtocol {
         PATH
     }
 
-    fn supports_effort_updates(&self, request: &Request) -> bool {
+    fn supports_effort_updates(&self, request: &TextRequest) -> bool {
         openai_supports_effort_updates(request)
     }
 
@@ -596,7 +596,7 @@ impl LanguageProtocol for OpenAiResponsesProtocol {
         !is_hosted_tool(entry)
     }
 
-    fn tool_update_placeable(&self, request: &Request, _index: usize) -> bool {
+    fn tool_update_placeable(&self, request: &TextRequest, _index: usize) -> bool {
         openai_declares_in_place(request)
     }
 
@@ -615,11 +615,11 @@ impl LanguageProtocol for OpenAiResponsesProtocol {
         Some(Arc::new(OpenAiResponsesCompaction))
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         encode_openai_responses_body(request)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         decode_stream_with_adapter(request, response, Arc::new(OpenAiAdapter))
     }
 }
@@ -643,7 +643,7 @@ impl ProviderAdapter for OpenAiAdapter {
         true
     }
 
-    fn lower_media(&self, part: &MediaPart, request: &Request) -> Option<Value> {
+    fn lower_media(&self, part: &MediaPart, request: &TextRequest) -> Option<Value> {
         // A video uploaded through the Files API goes as a reference the `video_read` tool reads.
         if part.media.kind() == MediaKind::Video
             && let Some(file_id) = part.media.provider_ref_id(request.model.provider())
@@ -801,7 +801,7 @@ impl ProviderAdapter for OpenAiAdapter {
 // OpenAI-Specific Option Validation, Tools & Request Encoding
 // =============================================================================
 
-fn validate_context_management(native: &NativeOptions) -> Result<Option<Vec<Value>>> {
+fn validate_context_management(native: &NativeMap) -> Result<Option<Vec<Value>>> {
     let Some(raw) = native.get("contextManagement") else {
         return Ok(None);
     };
@@ -838,7 +838,7 @@ fn validate_context_management(native: &NativeOptions) -> Result<Option<Vec<Valu
 }
 
 /// The persistent reasoning deadline from the `experimental.persistentReasoning` native option.
-pub(crate) fn persistent_reasoning_deadline(native: &NativeOptions) -> Result<Option<String>> {
+pub(crate) fn persistent_reasoning_deadline(native: &NativeMap) -> Result<Option<String>> {
     let Some(experimental) = native.get("experimental") else {
         return Ok(None);
     };
@@ -874,20 +874,25 @@ pub(crate) fn is_persistent_item(item: &Value) -> bool {
         .is_some_and(|ty| PERSISTENT_ITEMS.contains(&ty))
 }
 
-fn openai_supports_effort_updates(request: &Request) -> bool {
-    if request.native.contains_key("contextManagement") {
+fn openai_supports_effort_updates(request: &TextRequest) -> bool {
+    if request.native_raw.contains_key("contextManagement") {
         return false;
     }
     // Persistent reasoning sends no effort at all.
     if request
-        .native
+        .native_raw
         .get("experimental")
         .and_then(|e| e.get("persistentReasoning"))
         .is_some_and(|v| !v.is_null())
     {
         return false;
     }
-    if request.native.get("reasoningMode").and_then(Value::as_str) == Some("pro") {
+    if request
+        .native_raw
+        .get("reasoningMode")
+        .and_then(Value::as_str)
+        == Some("pro")
+    {
         return false;
     }
     if request
@@ -921,8 +926,8 @@ fn is_hosted_tool(entry: &ToolEntry) -> bool {
     matches!(entry, ToolEntry::Tool(def) if def.native.is_some())
 }
 
-fn openai_declares_in_place(request: &Request) -> bool {
-    !request.native.contains_key("contextManagement")
+fn openai_declares_in_place(request: &TextRequest) -> bool {
+    !request.native_raw.contains_key("contextManagement")
         && request
             .model
             .capabilities()
@@ -1143,18 +1148,21 @@ impl ToolChangeLoweringState<'_> {
     }
 }
 
-pub(crate) fn encode_openai_responses_body(request: &Request) -> Result<Map<String, Value>> {
-    let management = validate_context_management(&request.native)?;
-    let persistent = persistent_reasoning_deadline(&request.native)?;
-    let mut options = resolve_options(&request.native);
+pub(crate) fn encode_openai_responses_body(request: &TextRequest) -> Result<Map<String, Value>> {
+    let management = validate_context_management(&request.native_raw)?;
+    let persistent = persistent_reasoning_deadline(&request.native_raw)?;
+    let mut options = resolve_options(&request.native_raw);
     if persistent.is_some() && options.truncation.as_deref() == Some("auto") {
         return Err(AiError::invalid_request(
             "OpenAI persistent reasoning requires truncation: \"disabled\"",
         ));
     }
-    let reasoning_mode = request.native.get("reasoningMode").and_then(Value::as_str);
+    let reasoning_mode = request
+        .native_raw
+        .get("reasoningMode")
+        .and_then(Value::as_str);
     let reasoning_context = request
-        .native
+        .native_raw
         .get("reasoningContext")
         .and_then(Value::as_str);
     let (messages, resolved_effort) =
@@ -1269,9 +1277,10 @@ pub(crate) fn encode_openai_responses_body(request: &Request) -> Result<Map<Stri
 mod ws_driver_unit_tests {
     use serde_json::{Map, Value, json};
 
+    use crate::AiErrorReason;
     use crate::api::LanguageProtocol;
+    use crate::error::NetworkRecovery;
     use crate::transport::websocket::{ChannelMode, ChannelObservation};
-    use crate::{AiErrorReason, NetworkRecovery};
 
     fn schema_obj(v: Value) -> Map<String, Value> {
         v.as_object().cloned().unwrap()
@@ -1589,11 +1598,11 @@ mod audio_unit_tests {
     use crate::schema::media::{MediaAsset, MediaInfo};
     use crate::schema::messages::MediaPart;
 
-    fn test_request() -> crate::Request {
+    fn test_request() -> crate::TextRequest {
         let model = crate::providers::openai::OpenAi::from_env()
             .api_key("test")
             .model("gpt-5.4");
-        crate::Request::prompt(model, "hi")
+        crate::TextRequest::prompt(model, "hi")
     }
 
     #[test]

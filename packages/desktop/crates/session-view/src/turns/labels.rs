@@ -43,10 +43,9 @@ fn fit_track<'a, S: TimelineHost>(
     s: &S,
     session: &str,
     a: &'a activity::Activity,
-    reserved: f32,
     activity_hash: Option<u64>,
 ) -> TrackFit<'a> {
-    let inset = TRIGGER_CHEVRON_W + reserved;
+    let inset = TRIGGER_CHEVRON_W;
     let upper = track_width_upper(a);
     if upper <= 0.5 || !crate::tools::column_below(s, session, upper + inset) {
         return TrackFit::Full;
@@ -334,7 +333,6 @@ pub(super) fn activity_words<S: TimelineHost>(
     key: &str,
     a: &activity::Activity,
     live: bool,
-    failed: bool,
 ) -> El {
     let mut activity_hash = None;
     let LabelMotion {
@@ -352,14 +350,8 @@ pub(super) fn activity_words<S: TimelineHost>(
     // `text::measure` only when near/over the edge) instead of per-row `layout_size_in` reads,
     // which started at `None` on every newly mounted row and forced `settle_layout_reads` to
     // discard Pass 1 and run a full second view/commit/text pass on every tab switch and scroll.
-    let label = failed.then(|| crate::activity::script_notice::outcome_label(opencode_kit::model::Outcome::Error));
-    let reserved = label.as_deref().map_or(0.0, |t| crate::activity::tag_width(t) + 6.0);
-    let fit = fit_track(s, session, a, reserved, activity_hash);
-    let words = build_activity_words(p, key, a, &fit, animate, seen_before);
-    match label {
-        Some(t) => row().shrink().min_w(0.0).center_y().gap(6.0).child(words).child(crate::activity::tag(p, &t, true)),
-        None => words,
-    }
+    let fit = fit_track(s, session, a, activity_hash);
+    build_activity_words(p, key, a, &fit, animate, seen_before)
 }
 
 /// The label of a group with no calls and no work that runs on (`usedLabel`):

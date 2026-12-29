@@ -73,7 +73,7 @@ fn stage_box_size(s: &dyn FilesHost, v: &FileVideo) -> (f32, f32) {
 #[inline(never)]
 fn loading_overlay(p: &Pal) -> El {
     // `MediaLoading`: Desktop's Loader at 16 pt in `text-weak`, over the stage.
-    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().inert().child(rune_kit::Loader::new().size(16.0).build(&kit(p)))
+    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().inert().child(opencode_ui::widgets::loader().size(16.0).build(&kit(p)))
 }
 
 #[inline(never)]

@@ -11,7 +11,7 @@ use crate::protocols::openai_chat;
 use crate::protocols::regional_shared::{parse_opt_bool, parse_opt_obj, parse_opt_str};
 use crate::schema::events::EventStream;
 use crate::schema::options::{Capabilities, Compatibility, MaxTokensField};
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::transport::ExecutedResponse;
 
 const ADAPTER: &str = "zai-chat";
@@ -146,8 +146,8 @@ impl LanguageProtocol for ZaiChatProtocol {
         "/chat/completions"
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
-        let opts = ZaiChatOptions::parse(&request.native)?;
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
+        let opts = ZaiChatOptions::parse(&request.native_raw)?;
         let mut body = openai_chat::encode_request(request)?;
 
         if let Some(t) = opts.thinking {
@@ -193,7 +193,7 @@ impl LanguageProtocol for ZaiChatProtocol {
         Ok(body)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         openai_chat::decode_stream(request, response)
     }
 }

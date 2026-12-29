@@ -1,8 +1,9 @@
 import { Effect } from "effect"
 import { Api } from "../api.js"
+import type { Model } from "../model.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, type OpenString } from "../schema/index.js"
-import { type SpeechModel, type SpeechEvent, type SpeechRequest } from "../speech.js"
+import { type SpeechEvent, type SpeechRequest } from "../speech.js"
 import { MediaInput } from "./utils/media-input.js"
 import { SpeechStream } from "./utils/speech-stream.js"
 
@@ -25,7 +26,7 @@ export type DeepgramSpeechOptions = {
   readonly tag?: string
 } & Record<string, unknown>
 
-export type Request = SpeechRequest<SpeechModel<DeepgramSpeechOptions>>
+export type Request = SpeechRequest<Model<"speech", DeepgramSpeechOptions>>
 
 // ---------------------------------------------------------------------------
 // 4. Parser state

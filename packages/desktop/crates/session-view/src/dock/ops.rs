@@ -26,6 +26,7 @@ pub(super) trait DockOps: 'static {
     fn dock_parent(&self, id: &str) -> Option<String>;
     fn dock_session_label(&self, id: &str) -> Option<String>;
     fn dock_auto_accept(&self, session: &str) -> bool;
+    fn dock_permission_failed(&self, id: &str) -> bool;
     fn dock_reply_permission(&mut self, id: &str, decision: &str);
     fn dock_submit_form(&mut self, id: &str);
     fn dock_dismiss_form(&mut self, id: &str);
@@ -64,9 +65,8 @@ impl<S: DockHost> DockOps for S {
     fn dock_session_label(&self, id: &str) -> Option<String> {
         <S as DockHost>::dock_session_label(self, id)
     }
-    fn dock_auto_accept(&self, session: &str) -> bool {
-        <S as DockHost>::dock_auto_accept(self, session)
-    }
+    fn dock_auto_accept(&self, session: &str) -> bool { <S as DockHost>::dock_auto_accept(self, session) }
+    fn dock_permission_failed(&self, id: &str) -> bool { <S as DockHost>::dock_permission_failed(self, id) }
     fn dock_reply_permission(&mut self, id: &str, decision: &str) {
         <S as DockHost>::dock_reply_permission(self, id, decision);
     }
@@ -211,7 +211,7 @@ fn perm_sync_next(s: &dyn DockOps) -> Option<QueueState> {
     let mut matched_pinned = false;
     let mut first: Option<String> = None;
     s.visit_dock_pending(session, &mut |p| {
-        if !matches!(p, Pending::Permission { session: req_session, required, .. } if *required || !s.dock_auto_accept(req_session))
+        if !matches!(p, Pending::Permission { id: req_id, session: req_session, required, .. } if *required || !s.dock_auto_accept(req_session) || s.dock_permission_failed(req_id))
             || !perm_in_scope(s, &mut child, p.session(), session)
         {
             return ControlFlow::Continue(());
@@ -308,7 +308,7 @@ fn perm_scan_active(s: &dyn DockOps, id: &str) -> Option<(usize, usize)> {
                 session,
                 required,
                 ..
-            } if (*required || !s.dock_auto_accept(session))
+            } if (*required || !s.dock_auto_accept(session) || s.dock_permission_failed(req_id))
                 && perm_in_scope(s, &mut child, session, id) =>
             {
                 total += 1;

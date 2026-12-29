@@ -4,7 +4,7 @@ import { HttpClientRequest } from "effect/http"
 import {
   ai,
   AIError,
-  type LanguageModel,
+  type Model,
   StreamEvent,
   Media,
   Message,
@@ -2860,7 +2860,7 @@ describe("OpenAI Chat route", () => {
 
   it.effect("defers mid-conversation system updates across pending tool calls", () =>
     Effect.gen(function* () {
-      const deepseekModel: LanguageModel = {
+      const deepseekModel: Model = {
         ...model,
         id: "deepseek-v4.1-flash",
         capabilities: { ...model.capabilities, systemUpdates: true },

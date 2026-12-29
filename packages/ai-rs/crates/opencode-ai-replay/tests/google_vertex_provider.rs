@@ -9,13 +9,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
+use opencode_ai::provider::{AuthResolver, ModelDefinition};
 use opencode_ai::providers::google_vertex;
+use opencode_ai::schema::options::ToolSchemaSanitizer;
+use opencode_ai::transport::{HttpRequest, HttpResponse, TransportError};
 use opencode_ai::{
-    AiErrorReason, AssistantContentPart, AssistantMessage, AuthResolver, AuthSource, Client,
-    Compatibility, FinishDetails, FinishReason, HttpRequest, HttpResponse, Message,
-    ModelDefinition, ReasoningPart, Request, Secret, StreamEvent, TextPart, ToolCallPart,
-    ToolDefinition, ToolResultPart, ToolResultValue, ToolSchemaSanitizer, Transport,
-    TransportError,
+    AiErrorReason, AssistantContentPart, AssistantMessage, AuthSource, Client, Compatibility,
+    FinishDetails, FinishReason, Message, ReasoningPart, Secret, StreamEvent, TextPart,
+    TextRequest, ToolCallPart, ToolDefinition, ToolResultPart, ToolResultValue, Transport,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::Mutex;
@@ -142,7 +143,7 @@ async fn sends_vertex_gemini_global_with_labels_and_service_tier_header() {
         .unwrap();
 
     let res = client_with(transport.clone())
-        .generate(Request::prompt(model, "Say hello."))
+        .generate(TextRequest::prompt(model, "Say hello."))
         .await
         .unwrap();
     assert_eq!(res.message.text(), "Hello.");
@@ -182,7 +183,7 @@ async fn routes_tuned_gemini_models_and_rejects_express_mode() {
         .model("endpoints/1234567890")
         .unwrap();
     client_with(t.clone())
-        .generate(Request::prompt(tuned, "Say hello."))
+        .generate(TextRequest::prompt(tuned, "Say hello."))
         .await
         .unwrap();
     assert_eq!(
@@ -230,7 +231,7 @@ async fn round_trips_vertex_gemini_metadata() {
     })]);
     let client = client_with(CaptureTransport::fixed_sse(body));
     let stream = client
-        .stream(Request::prompt(model.clone(), "Check the weather."))
+        .stream(TextRequest::prompt(model.clone(), "Check the weather."))
         .await
         .unwrap();
     let (res, events) = opencode_ai_replay::collect_stream_events(stream)
@@ -266,7 +267,7 @@ async fn round_trips_vertex_gemini_metadata() {
     );
 
     let compiled = client
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             model,
             [
                 Message::assistant(AssistantMessage::new(vec![
@@ -317,10 +318,10 @@ async fn sends_per_request_api_key_in_x_goog_api_key_on_express_capable_apis() {
         .model("gemini-2.5-flash")
         .unwrap();
     let _ = client
-        .generate(Request::prompt(express, "Hi").api_key("k2"))
+        .generate(TextRequest::prompt(express, "Hi").api_key("k2"))
         .await;
     let _ = client
-        .generate(Request::prompt(oauth, "Hi").api_key("k2"))
+        .generate(TextRequest::prompt(oauth, "Hi").api_key("k2"))
         .await;
     for req in cap.captured().await {
         assert_eq!(
@@ -352,7 +353,7 @@ async fn projects_anthropic_messages_with_cache_control_onto_vertex() {
         .model_with("claude-sonnet-4-6", ModelDefinition::api("messages"))
         .unwrap();
     let res = client_with(msg_t.clone())
-        .generate(Request::prompt(claude.clone(), "Say hello."))
+        .generate(TextRequest::prompt(claude.clone(), "Say hello."))
         .await
         .unwrap();
     assert_eq!(claude.provider(), "google-vertex");
@@ -406,7 +407,7 @@ async fn sends_maas_chat_completions_and_ignores_data_keepalives() {
         )
         .unwrap();
     let res = client_with(chat_t.clone())
-        .generate(Request::prompt(maas, "Say hello."))
+        .generate(TextRequest::prompt(maas, "Say hello."))
         .await
         .unwrap();
     assert_eq!(res.message.text(), "Hello.");
@@ -436,7 +437,7 @@ async fn sends_grok_requests_through_vertex_responses() {
         .unwrap();
     let res = client_with(resp_t.clone())
         .generate(
-            Request::prompt(grok, "Say hello.")
+            TextRequest::prompt(grok, "Say hello.")
                 .reasoning(opencode_ai::ReasoningEffort::High)
                 .affinity("session-1"),
         )
@@ -473,7 +474,7 @@ async fn sends_mistral_requests_through_vertex_stream_raw_predict_without_cache_
         .model_with("mistral-large-2411", ModelDefinition::api("mistral-chat"))
         .unwrap();
     let res = client_with(mis_t.clone())
-        .generate(Request::prompt(mistral, "Say hello.").affinity("cache-key-ignored"))
+        .generate(TextRequest::prompt(mistral, "Say hello.").affinity("cache-key-ignored"))
         .await
         .unwrap();
     assert_eq!(res.message.text(), "Bonjour.");
@@ -506,7 +507,7 @@ async fn sends_mistral_requests_through_vertex_stream_raw_predict_without_cache_
         ])
     ));
     let truncated_res = client_with(truncated_t)
-        .generate(Request::prompt(
+        .generate(TextRequest::prompt(
             google_vertex::GoogleVertex::builder()
                 .access_token("vertex-token")
                 .location("us-central1")
@@ -567,7 +568,7 @@ fn applies_gemini_schema_rules_to_gemini_api_and_gemini_models_unless_opted_out(
     let tuned = vertex.model("endpoints/1234567890").unwrap();
     assert_eq!(
         client
-            .compile_request(&Request::prompt(tuned.clone(), "Use tool.").tools([tool.clone()]))
+            .compile_request(&TextRequest::prompt(tuned.clone(), "Use tool.").tools([tool.clone()]))
             .unwrap()
             .body["tools"][0]["functionDeclarations"][0]["parametersJsonSchema"],
         normalized
@@ -584,7 +585,7 @@ fn applies_gemini_schema_rules_to_gemini_api_and_gemini_models_unless_opted_out(
         .unwrap();
     assert_eq!(
         client
-            .compile_request(&Request::prompt(opted_out, "Use tool.").tools([tool.clone()]))
+            .compile_request(&TextRequest::prompt(opted_out, "Use tool.").tools([tool.clone()]))
             .unwrap()
             .body["tools"][0]["functionDeclarations"][0]["parametersJsonSchema"],
         raw
@@ -598,7 +599,7 @@ fn applies_gemini_schema_rules_to_gemini_api_and_gemini_models_unless_opted_out(
         .unwrap();
     assert_eq!(
         client
-            .compile_request(&Request::prompt(gemini_chat, "Use tool.").tools([tool.clone()]))
+            .compile_request(&TextRequest::prompt(gemini_chat, "Use tool.").tools([tool.clone()]))
             .unwrap()
             .body["tools"][0]["function"]["parameters"],
         normalized
@@ -612,7 +613,7 @@ fn applies_gemini_schema_rules_to_gemini_api_and_gemini_models_unless_opted_out(
         .unwrap();
     assert_eq!(
         client
-            .compile_request(&Request::prompt(deepseek_chat, "Use tool.").tools([tool.clone()]))
+            .compile_request(&TextRequest::prompt(deepseek_chat, "Use tool.").tools([tool.clone()]))
             .unwrap()
             .body["tools"][0]["function"]["parameters"],
         raw
@@ -623,7 +624,7 @@ fn applies_gemini_schema_rules_to_gemini_api_and_gemini_models_unless_opted_out(
         .unwrap();
     assert_eq!(
         client
-            .compile_request(&Request::prompt(grok_resp, "Use tool.").tools([tool.clone()]))
+            .compile_request(&TextRequest::prompt(grok_resp, "Use tool.").tools([tool.clone()]))
             .unwrap()
             .body["tools"][0]["parameters"],
         raw
@@ -634,7 +635,7 @@ fn applies_gemini_schema_rules_to_gemini_api_and_gemini_models_unless_opted_out(
         .unwrap();
     assert_eq!(
         client
-            .compile_request(&Request::prompt(claude_msg, "Use tool.").tools([tool]))
+            .compile_request(&TextRequest::prompt(claude_msg, "Use tool.").tools([tool]))
             .unwrap()
             .body["tools"][0]["input_schema"],
         raw
@@ -674,9 +675,9 @@ async fn vertex_interactions_streams_global_oauth_with_service_tier() {
         .unwrap();
     let stream = client_with(t.clone())
         .stream(
-            Request::prompt(model, "Say hello.")
+            TextRequest::prompt(model, "Say hello.")
                 .system("Be concise.")
-                .provider_options(
+                .native(
                     opencode_ai::providers::google::GoogleInteractionsOptions::default()
                         .service_tier("flex")
                         .thinking_level("low"),
@@ -724,7 +725,7 @@ async fn vertex_interactions_uses_project_free_express_endpoint_with_api_key() {
         .model_with("gemini-3.8-flash", ModelDefinition::api("interactions"))
         .unwrap();
     client_with(exp_t.clone())
-        .generate(Request::prompt(exp_model, "Say hello."))
+        .generate(TextRequest::prompt(exp_model, "Say hello."))
         .await
         .unwrap();
     let exp_req = &exp_t.captured().await[0];
@@ -789,11 +790,11 @@ async fn vertex_interactions_resolves_rotating_auth_on_every_request() {
         .unwrap();
     let client = client_with(t.clone());
     client
-        .generate(Request::prompt(model.clone(), "First."))
+        .generate(TextRequest::prompt(model.clone(), "First."))
         .await
         .unwrap();
     client
-        .generate(Request::prompt(model, "Second."))
+        .generate(TextRequest::prompt(model, "Second."))
         .await
         .unwrap();
     let seen = t.captured().await;
@@ -859,7 +860,7 @@ async fn vertex_interactions_ignores_unknown_events_and_rejects_malformed_known_
         json!({ "event_type": "step.stop", "index": 0 }),
         json!({ "event_type": "interaction.completed", "interaction": { "status": "completed" } }),
     ])))
-    .generate(Request::prompt(model.clone(), "Hi"))
+    .generate(TextRequest::prompt(model.clone(), "Hi"))
     .await
     .unwrap();
     assert_eq!(ok.message.text(), "OK");
@@ -868,7 +869,7 @@ async fn vertex_interactions_ignores_unknown_events_and_rejects_malformed_known_
         json!({ "event_type": "step.delta", "delta": { "type": "text", "text": "OK" } }),
         json!({ "event_type": "interaction.completed", "interaction": { "status": "completed" } }),
     ])))
-    .generate(Request::prompt(model, "Hi"))
+    .generate(TextRequest::prompt(model, "Hi"))
     .await
     .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
@@ -896,7 +897,7 @@ async fn vertex_interactions_classifies_failed_interactions_by_reported_errors()
     ] {
         let ev = json!({ "event_type": "interaction.completed", "interaction": { "status": "failed", "errors": errors } });
         let err = client_with(CaptureTransport::fixed_sse(sse_events(&[ev])))
-            .generate(Request::prompt(model.clone(), "Hi"))
+            .generate(TextRequest::prompt(model.clone(), "Hi"))
             .await
             .unwrap_err();
         let tag = match err.reason() {
@@ -924,7 +925,7 @@ async fn vertex_interactions_round_trips_tool_signatures_and_sentinel() {
         json!({ "event_type": "step.stop", "index": 0 }),
         json!({ "event_type": "interaction.completed", "interaction": { "id": "interaction_1", "status": "requires_action" } }),
     ])))
-    .generate(Request::prompt(model.clone(), "Check weather."))
+    .generate(TextRequest::prompt(model.clone(), "Check weather."))
     .await
     .unwrap();
     let call = res.message.tool_calls()[0];
@@ -934,7 +935,7 @@ async fn vertex_interactions_round_trips_tool_signatures_and_sentinel() {
     );
 
     let compiled = offline_client()
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             model.clone(),
             [
                 Message::assistant(AssistantMessage::new(vec![AssistantContentPart::ToolCall(
@@ -960,7 +961,7 @@ async fn vertex_interactions_round_trips_tool_signatures_and_sentinel() {
     signed_call.native = Some(signed_meta);
 
     let unsigned = offline_client()
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             model,
             [
                 Message::assistant(AssistantMessage::new(vec![AssistantContentPart::ToolCall(

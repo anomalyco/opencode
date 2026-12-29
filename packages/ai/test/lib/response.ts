@@ -2,10 +2,10 @@ import { expect } from "bun:test"
 import { AI, Message } from "../../src/effect.js"
 import { Effect, Stream } from "effect"
 import type { StreamOptions } from "../../src/route/client.js"
-import { ResponseFold, type LLMRequest, type StreamEvent } from "../../src/schema/index.js"
+import { ResponseFold, type TextRequest, type StreamEvent } from "../../src/schema/index.js"
 
 /** The `AI` service's stream: exactly the events the request's protocol emitted, with no fold over them. */
-export const protocolStream = (request: LLMRequest, options?: StreamOptions) =>
+export const protocolStream = (request: TextRequest, options?: StreamOptions) =>
   Stream.unwrap(AI.Service.useSync((client) => client.stream(request, options)))
 
 /** The response folded from collected events, with the events and the folded message's text, reasoning and calls. */
@@ -24,7 +24,7 @@ export const responseOf = (events: ReadonlyArray<StreamEvent>) => {
 export type TestResponse = NonNullable<ReturnType<typeof responseOf>>
 
 /** Run one call like `ai.generate`, keeping its events for tests that assert what a protocol emitted. */
-export const generateResponse = (request: LLMRequest, options?: StreamOptions) =>
+export const generateResponse = (request: TextRequest, options?: StreamOptions) =>
   Effect.gen(function* () {
     const response = responseOf(Array.from(yield* protocolStream(request, options).pipe(Stream.runCollect)))
     if (response) return response

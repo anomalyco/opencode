@@ -12,7 +12,7 @@ use crate::schema::tools::ToolDefinition;
 
 #[cfg(feature = "image")]
 pub use crate::protocols::alibaba_images::AlibabaImageOptions;
-pub use crate::schema::provider_options::{AlibabaChatOptions, AlibabaResponsesOptions};
+pub use crate::schema::native_options::{AlibabaChatOptions, AlibabaResponsesOptions};
 
 /// Alibaba Cloud region identifier (`ap-southeast-1`).
 pub const REGION_AP_SOUTHEAST_1: &str = "ap-southeast-1";

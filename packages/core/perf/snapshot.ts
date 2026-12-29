@@ -237,7 +237,7 @@ export async function session(snapshots: "on" | "off", ttft: number) {
   // APIs differ, and the first session call (a warmup run) pays for the import.
   const { ai, Provider } = await import("@opencode/ai/effect")
   const { ChatCompletions } = await import("@opencode/ai/apis")
-  const { TestLLM } = await import("@opencode/ai/testing")
+  const { TestLLM } = await import("../../ai/test/lib/testing")
   const { LayerNode } = await import("@opencode/util/effect/layer-node")
   const { Money } = await import("@opencode/schema/money")
   const { Agent } = await import("../src/agent")

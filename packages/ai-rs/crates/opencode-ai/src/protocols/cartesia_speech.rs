@@ -22,7 +22,7 @@ use crate::protocols::speech_common::{
     AudioOutputDesc, PcmEncoding, container, finish_audio, pcm, pull_raw_audio_stream,
     timestamps_event,
 };
-use crate::schema::options::{NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, deep_merge_json};
 use crate::transport::ExecutedResponse;
 use crate::transport::sse::{SseOptions, SseStream};
 
@@ -73,7 +73,7 @@ impl CartesiaSpeechOptions {
     }
 }
 
-impl From<CartesiaSpeechOptions> for NativeOptions {
+impl From<CartesiaSpeechOptions> for NativeMap {
     fn from(options: CartesiaSpeechOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -171,7 +171,7 @@ fn resolve_output_format(request: &SpeechRequest, mode: MediaMode) -> Result<Car
     }
 
     let sample_rate = request
-        .native
+        .native_raw
         .get("sampleRate")
         .and_then(Value::as_u64)
         .and_then(|v| u32::try_from(v).ok())
@@ -179,7 +179,7 @@ fn resolve_output_format(request: &SpeechRequest, mode: MediaMode) -> Result<Car
 
     if container_name == "mp3" {
         let bit_rate = request
-            .native
+            .native_raw
             .get("bitRate")
             .and_then(Value::as_u64)
             .and_then(|v| u32::try_from(v).ok())
@@ -191,7 +191,7 @@ fn resolve_output_format(request: &SpeechRequest, mode: MediaMode) -> Result<Car
     }
 
     let encoding = request
-        .native
+        .native_raw
         .get("encoding")
         .and_then(Value::as_str)
         .and_then(PcmEncoding::from_str_opt)
@@ -357,7 +357,7 @@ impl SpeechProtocol for CartesiaSpeechProtocol {
         }
 
         let native: Map<String, Value> = request
-            .native
+            .native_raw
             .iter()
             .filter(|(k, _)| !matches!(k.as_str(), "sampleRate" | "bitRate" | "encoding"))
             .map(|(k, v)| (k.clone(), v.clone()))

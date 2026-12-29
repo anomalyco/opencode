@@ -18,7 +18,7 @@ use crate::media::job::Clock;
 use crate::media::multipart::MultipartForm;
 use crate::media::read_executed_body;
 use crate::protocols::shared::encode_uri_component;
-use crate::schema::options::TimeoutConfig;
+use crate::schema::options::TimeoutOptions;
 use crate::secret::{REDACTED, RedactedHeaders, RedactedUrl, Secret};
 use crate::transport::{BoxFuture, HttpMiddleware, HttpRequest, RequestExecutor};
 
@@ -272,7 +272,7 @@ pub struct RealtimeConnectInput {
     /// send no key ([`RealtimeAuth::None`]), or pass `api_key` directly ([`RealtimeAuth::Direct`]).
     pub auth: RealtimeAuth,
     /// Optional per-phase HTTP timeouts for session negotiation requests.
-    pub timeout: Option<TimeoutConfig>,
+    pub timeout: Option<TimeoutOptions>,
     /// Optional provider-specific session configuration JSON object.
     ///
     /// Merged with `model` (with [`Self::model`] taking precedence). Must be a JSON object when
@@ -337,7 +337,7 @@ impl RealtimeConnectInput {
     }
 
     /// Set per-phase HTTP timeouts for session negotiation requests.
-    pub fn timeout(mut self, timeout: TimeoutConfig) -> Self {
+    pub fn timeout(mut self, timeout: TimeoutOptions) -> Self {
         self.timeout = Some(timeout);
         self
     }
@@ -657,7 +657,7 @@ struct AuthTokenResponse {
 struct PostOptions<'a> {
     auth_header: Option<&'a str>,
     headers: &'a BTreeMap<String, String>,
-    timeout: Option<TimeoutConfig>,
+    timeout: Option<TimeoutOptions>,
     middlewares: &'a [Arc<dyn HttpMiddleware>],
 }
 

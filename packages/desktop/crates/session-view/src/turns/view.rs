@@ -235,7 +235,7 @@ mod ops {
         }
         fn build_words(&self, p: &Pal, a: WordsCall<'_>) -> El {
             match a.heading {
-                Heading::Activity { activity, script_failed } => activity_words(self, p, a.session, a.key, activity, a.live, *script_failed),
+                Heading::Activity(activity) => activity_words(self, p, a.session, a.key, activity, a.live),
                 Heading::Notice(n) => n.words(self, p),
                 Heading::Used(l) => used_words(self, p, a.key, l, a.live),
             }

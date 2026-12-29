@@ -54,6 +54,17 @@ impl Sent {
         self.0.get(id).is_some_and(|r| matches!(r.kind, Kind::Permission(reply::Reply::Replied)))
     }
 
+    /// Whether a prior reply attempt for permission `id` failed or timed out (including while a
+    /// follow-up retry is in flight), so auto-accept surfaces the approval dock instead of
+    /// leaving the request hidden.
+    pub fn failed(&self, id: &str) -> bool {
+        self.0.get(id).is_some_and(|r| match r.kind {
+            Kind::Permission(reply::Reply::Idle { attempt }) => attempt.0 > 0,
+            Kind::Permission(reply::Reply::Responding { attempt, .. }) => attempt.0 > 1,
+            _ => false,
+        })
+    }
+
     /// Whether request `id` has an active or answered reply entry.
     pub fn contains(&self, id: &str) -> bool {
         self.0.contains_key(id)
@@ -156,6 +167,14 @@ pub fn reply_permission(host: &mut dyn PermissionHost, id: &str, decision: &str)
     if !host.answers_permission_at_once() && !host.writes_open() {
         // Says why nothing can be sent.
         host.write(Write::Permission { session, request: id.to_owned(), decision: decision.to_owned() });
+        let r = host
+            .permission_sent_mut()
+            .0
+            .entry(id.to_owned())
+            .or_insert(Request { kind: Kind::Permission(reply::Reply::Idle { attempt: Attempt(0) }), owed: 0 });
+        if let Kind::Permission(reply::Reply::Idle { attempt }) = &mut r.kind && attempt.0 == 0 {
+            *attempt = Attempt(1);
+        }
         return;
     }
     let r = host

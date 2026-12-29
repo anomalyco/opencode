@@ -9,17 +9,18 @@ use std::sync::Arc;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::{
     Alibaba, AmazonBedrock, Anthropic, AnthropicCompatible, AssemblyAi, Azure, Baseten, Cartesia,
     Cerebras, CloudflareAiGateway, CloudflareWorkersAi, Cohere, DeepInfra, Deepgram, DigitalOcean,
     ElevenLabs, Google, GoogleVertex, Groq, Meta, MiniMax, Mistral, Moonshot, OpenAi,
-    OpenAiCompatible, OpenCode, OpenRouter, TypeSafeAi, Venice, VercelAiGateway, Xai, Zai,
+    OpenAiCompatible, OpenCode, OpenRouter, TypesafeAi, Venice, VercelAiGateway, Xai, Zai,
 };
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
     AiError, AiErrorReason, ChoiceOption, Client, DecisionQuestion, DecisionRequest,
-    EmbeddingRequest, Freeform, ImageRequest, JobStatus, MediaAsset, ModelDefinition, Provider,
-    Request, ScoreLevel, SpeechRequest, SpeechVoice, Tool, TranscriptionRequest, VideoRequest,
+    EmbeddingRequest, Freeform, ImageRequest, JobStatus, MediaAsset, Provider, ScoreLevel,
+    SpeechRequest, SpeechVoice, TextRequest, Tool, TranscriptionRequest, VideoRequest,
 };
 use opencode_ai_replay::{
     BodyEncoding, Cassette, Interaction, WebSocketEvent, WsDirection, load_cassette,
@@ -198,7 +199,7 @@ fn build_provider(id: &str) -> Result<Provider, AnyError> {
             .into_provider(),
         "opencode" => env_p!(OpenCode),
         "openrouter" => env_p!(OpenRouter),
-        "typesafe-ai" => env_p!(TypeSafeAi),
+        "typesafe-ai" => env_p!(TypesafeAi),
         "venice" => env_p!(Venice),
         "vercel-ai-gateway" => env_p!(VercelAiGateway),
         "xai" => env_p!(Xai),
@@ -382,7 +383,7 @@ async fn run_call(c: &Client, spec: &CallSpec) -> Result<Value, AnyError> {
     let out = match spec.kind.as_str() {
         "language" => {
             let mut req =
-                Request::prompt(p.try_model_with(m, def)?, "hi").include_raw(spec.include_raw);
+                TextRequest::prompt(p.try_model_with(m, def)?, "hi").include_raw(spec.include_raw);
             if let Some(name) = &spec.freeform_tool {
                 let schema = json!({"type":"object","properties":{"input":{"type":"string"}},"required":["input"],"additionalProperties":false});
                 req = req.tool(Tool::raw(name, "freeform", schema).freeform(Freeform::text())?);
@@ -390,11 +391,11 @@ async fn run_call(c: &Client, spec: &CallSpec) -> Result<Value, AnyError> {
             drain_stream!(c.stream(req).await)
         }
         "compact" => wrap(
-            c.compact(Request::prompt(p.try_model_with(m, def)?, "hi"))
+            c.compact(TextRequest::prompt(p.try_model_with(m, def)?, "hi"))
                 .await,
         )?,
         "compact-checkpoint" => wrap(
-            c.compact_checkpoint(Request::prompt(p.try_model_with(m, def)?, "hi"))
+            c.compact_checkpoint(TextRequest::prompt(p.try_model_with(m, def)?, "hi"))
                 .await,
         )?,
         "embedding" => wrap(

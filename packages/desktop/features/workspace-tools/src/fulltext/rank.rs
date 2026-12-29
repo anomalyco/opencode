@@ -116,7 +116,8 @@ fn rank_with_host(
         .into_iter()
         .filter_map(|r| {
             let hit = &mut hits[r.hit];
-            let snippet = fulltext::snippet(&hit.body, query, SNIPPET)?;
+            let snippet = fulltext::snippet(&hit.body, query, SNIPPET)
+                .or_else(|| leading_snippet(&hit.body, SNIPPET))?;
             let (is_message, fallback) = &mut kept[r.hit];
             let message = if *is_message { hit.entity.take() } else { None };
             Some(Row {
@@ -130,6 +131,21 @@ fn rank_with_host(
         })
         .take(ROWS)
         .collect()
+}
+
+/// Fallback preview when FTS5 matched outside the available plain-text snippet (for example past
+/// the query hydration budget, inside stripped Markdown, or across tokenizer splits).
+fn leading_snippet(body: &str, width: usize) -> Option<fulltext::Snippet> {
+    if body.is_empty() {
+        return None;
+    }
+    let end = body.char_indices().nth(width).map_or(body.len(), |(i, _)| i);
+    Some(fulltext::Snippet {
+        text: body[..end].to_owned(),
+        marks: Vec::new(),
+        cut_before: false,
+        cut_after: end < body.len(),
+    })
 }
 
 /// Stored row `h`'s session when the list doesn't have it: as a tab saved it (its title and

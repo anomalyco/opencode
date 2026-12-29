@@ -3,7 +3,7 @@
 #[cfg(all(feature = "zai", feature = "zai-coding-plan"))]
 mod example {
     use opencode_ai::providers::{zai, zai_coding_plan};
-    use opencode_ai::{Client, Request, Result, Secret};
+    use opencode_ai::{Client, Result, Secret, TextRequest};
 
     pub async fn run(client: &Client) -> Result<String> {
         // #region zai
@@ -19,7 +19,7 @@ mod example {
 
         let answer = client
             .text(
-                Request::prompt(
+                TextRequest::prompt(
                     model,
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )
