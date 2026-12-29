@@ -29,10 +29,88 @@ pub(super) enum Reveal {
     },
 }
 
+/// `holdable` is whether the shown view can stay on screen, `ready` whether the view it is
+/// waiting for (or `target`) can be drawn.
+#[derive(Debug)]
+enum RevealEvent {
+    /// The group's selected view is now `target`.
+    Select {
+        target: ViewKey,
+        holdable: bool,
+        ready: bool,
+        now: Instant,
+    },
+    Tick {
+        holdable: bool,
+        ready: bool,
+        now: Instant,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RevealEffect {
+    None,
+    /// The next view is still loading; tick again.
+    Wait,
+    /// The group draws another view.
+    Redraw,
+}
+
 impl Reveal {
     fn shown(&self) -> &ViewKey {
         match self {
             Self::Showing(shown) | Self::Loading { shown, .. } => shown,
+        }
+    }
+
+    /// The view on screen, or the one it is waiting for.
+    fn target(&self) -> &ViewKey {
+        match self {
+            Self::Showing(key) | Self::Loading { next: key, .. } => key,
+        }
+    }
+}
+
+fn step_reveal(state: &mut Reveal, event: RevealEvent) -> RevealEffect {
+    match event {
+        RevealEvent::Select { target, .. } if *state.target() == target => RevealEffect::None,
+        // Back to the view that never left the screen.
+        RevealEvent::Select { target, .. } if *state.shown() == target => {
+            *state = Reveal::Showing(target);
+            RevealEffect::None
+        }
+        RevealEvent::Select {
+            target,
+            holdable,
+            ready,
+            now,
+        } => {
+            if ready || !holdable {
+                *state = Reveal::Showing(target);
+                return RevealEffect::Redraw;
+            }
+            // Selecting another view restarts the wait: it gets the full `MAX_HOLD` to load.
+            *state = Reveal::Loading {
+                shown: state.shown().clone(),
+                next: target,
+                since: now,
+            };
+            RevealEffect::Wait
+        }
+        RevealEvent::Tick {
+            holdable,
+            ready,
+            now,
+        } => {
+            let Reveal::Loading { next, since, .. } = state else {
+                return RevealEffect::None;
+            };
+            let expired = now.saturating_duration_since(*since) >= MAX_HOLD;
+            if holdable && !ready && !expired {
+                return RevealEffect::Wait;
+            }
+            *state = Reveal::Showing(next.clone());
+            RevealEffect::Redraw
         }
     }
 }
@@ -75,50 +153,36 @@ fn is_presentable(entry: &McpAppEntry, now: Instant) -> bool {
 impl McpApps {
     /// The view to draw for a group whose selected view is `target`.
     pub(super) fn displayed(&self, group: &ViewKey, target: &ViewKey) -> ViewKey {
-        let reveals = self.reveals.borrow();
-        let Some(reveal) = reveals.get(group) else {
-            return target.clone();
-        };
-        let shown = reveal.shown();
-        if shown == target || !self.entries.get(shown).is_some_and(can_hold) {
-            return target.clone();
+        match self.reveals.borrow().get(group) {
+            Some(reveal) if self.can_hold(reveal.shown()) => reveal.shown().clone(),
+            _ => target.clone(),
         }
-        let waiting = matches!(reveal, Reveal::Loading { next, .. } if next == target);
-        let presentable = self
-            .entries
-            .get(target)
-            .is_some_and(|entry| is_presentable(entry, Instant::now()));
-        if !waiting && presentable {
-            return target.clone();
-        }
-        shown.clone()
     }
 
-    /// Records what a group draws, starting or retargeting a swap when `shown` is not `target`.
-    pub(super) fn track_reveal(&self, group: &ViewKey, shown: &ViewKey, target: &ViewKey) {
-        let mut reveals = self.reveals.borrow_mut();
-        match reveals.get(group) {
-            Some(Reveal::Showing(cur)) if cur == target && shown == target => return,
-            Some(Reveal::Loading { next, .. }) if next == target && shown != target => return,
-            _ => {}
-        }
-        if reveals.len() >= MAX_GROUPS && !reveals.contains_key(group) {
-            reveals.retain(|_, reveal| matches!(reveal, Reveal::Loading { .. }));
-        }
-        if shown == target {
-            reveals.insert(group.clone(), Reveal::Showing(target.clone()));
+    /// Queues a group's selected view for the next poll when it isn't the one already tracked.
+    pub(super) fn select_view(&self, group: &ViewKey, target: &ViewKey) {
+        if self
+            .reveals
+            .borrow()
+            .get(group)
+            .is_some_and(|reveal| reveal.target() == target)
+        {
             return;
         }
-        reveals.insert(
-            group.clone(),
-            Reveal::Loading {
-                shown: shown.clone(),
-                next: target.clone(),
-                since: Instant::now(),
-            },
-        );
-        drop(reveals);
+        self.selections
+            .borrow_mut()
+            .insert(group.clone(), target.clone());
         self.wake();
+    }
+
+    fn can_hold(&self, key: &ViewKey) -> bool {
+        self.entries.get(key).is_some_and(can_hold)
+    }
+
+    fn is_presentable(&self, key: &ViewKey, now: Instant) -> bool {
+        self.entries
+            .get(key)
+            .is_some_and(|entry| is_presentable(entry, now))
     }
 
     /// The mounted view `key` is loading behind, if any.
@@ -152,51 +216,90 @@ impl McpApps {
         reveals.capacity() * (std::mem::size_of::<(ViewKey, Reveal)>() + 1) + held
     }
 
-    pub(super) fn has_loading_reveal(&self) -> bool {
-        self.reveals
-            .borrow()
-            .values()
-            .any(|reveal| matches!(reveal, Reveal::Loading { .. }))
+    /// Whether a selection or a swap still needs polling.
+    pub(super) fn has_pending_reveal(&self) -> bool {
+        !self.selections.borrow().is_empty()
+            || self
+                .reveals
+                .borrow()
+                .values()
+                .any(|reveal| matches!(reveal, Reveal::Loading { .. }))
     }
 }
 
-/// Finishes swaps whose next view is laid out or has taken too long, and keeps ticking while any
-/// are left. Returns whether a group now draws another view.
-pub(super) fn poll_reveals(host: &mut dyn McpAppsHost, tx: &mut Tx) -> bool {
+/// Steps groups with a newly selected view. Runs before tabs open, so the view starts loading in
+/// the same poll. Returns whether a group now draws another view.
+pub(super) fn poll_selections(host: &mut dyn McpAppsHost, tx: &mut Tx) -> bool {
     let now = Instant::now();
-    let done: Vec<ViewKey> = {
+    let effects: Vec<(ViewKey, RevealEffect)> = {
         let state = host.mcp_apps_untracked();
+        let selections = std::mem::take(&mut *state.selections.borrow_mut());
         let mut reveals = state.reveals.borrow_mut();
-        reveals
-            .values_mut()
-            .filter_map(|reveal| {
-                let Reveal::Loading { next, since, .. } = reveal else {
-                    return None;
+        selections
+            .into_iter()
+            .map(|(group, target)| {
+                let Some(reveal) = reveals.get_mut(&group) else {
+                    if reveals.len() >= MAX_GROUPS {
+                        reveals.retain(|_, reveal| matches!(reveal, Reveal::Loading { .. }));
+                    }
+                    reveals.insert(group.clone(), Reveal::Showing(target));
+                    return (group, RevealEffect::None);
                 };
-                let expired = now.saturating_duration_since(*since) >= MAX_HOLD;
-                let ready = state
-                    .entries
-                    .get(next)
-                    .is_some_and(|entry| is_presentable(entry, now));
-                if !expired && !ready {
-                    return None;
-                }
-                let next = next.clone();
-                *reveal = Reveal::Showing(next.clone());
-                Some(next)
+                let event = RevealEvent::Select {
+                    holdable: state.can_hold(reveal.shown()),
+                    ready: state.is_presentable(&target, now),
+                    target,
+                    now,
+                };
+                (group, step_reveal(reveal, event))
             })
             .collect()
     };
-    for key in &done {
-        bump_session_rev(host, &key.server, &key.session);
+    run_effects(host, effects, tx)
+}
+
+/// Steps groups waiting for their next view. Returns whether a group now draws another view.
+pub(super) fn poll_reveals(host: &mut dyn McpAppsHost, tx: &mut Tx) -> bool {
+    let now = Instant::now();
+    let effects: Vec<(ViewKey, RevealEffect)> = {
+        let state = host.mcp_apps_untracked();
+        let mut reveals = state.reveals.borrow_mut();
+        reveals
+            .iter_mut()
+            .filter(|(_, reveal)| matches!(reveal, Reveal::Loading { .. }))
+            .map(|(group, reveal)| {
+                let event = RevealEvent::Tick {
+                    holdable: state.can_hold(reveal.shown()),
+                    ready: state.is_presentable(reveal.target(), now),
+                    now,
+                };
+                (group.clone(), step_reveal(reveal, event))
+            })
+            .collect()
+    };
+    run_effects(host, effects, tx)
+}
+
+fn run_effects(
+    host: &mut dyn McpAppsHost,
+    effects: Vec<(ViewKey, RevealEffect)>,
+    tx: &mut Tx,
+) -> bool {
+    let mut redraw = false;
+    for (group, effect) in effects {
+        match effect {
+            RevealEffect::None => {}
+            RevealEffect::Wait => tx.wake_after(TICK),
+            RevealEffect::Redraw => {
+                bump_session_rev(host, &group.server, &group.session);
+                redraw = true;
+            }
+        }
     }
-    if !done.is_empty() {
+    if redraw {
         tx.instant();
     }
-    if host.mcp_apps_untracked().has_loading_reveal() {
-        tx.wake_after(TICK);
-    }
-    !done.is_empty()
+    redraw
 }
 
 /// Gives a view loading behind another the size it will be drawn at, so it lays out once.

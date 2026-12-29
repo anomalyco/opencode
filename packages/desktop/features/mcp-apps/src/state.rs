@@ -112,6 +112,7 @@ pub struct McpApps {
     pub(super) groups: HashMap<ViewKey, super::group::GroupState>,
     next_group_seq: u64,
     pub(super) reveals: RefCell<HashMap<ViewKey, Reveal>>,
+    pub(super) selections: RefCell<HashMap<ViewKey, ViewKey>>,
     pub(super) mounted_inline: RefCell<FxHashMap<ViewKey, u64>>,
     pub(super) pending_ensure: RefCell<Vec<PendingEnsure>>,
     pub(super) pending_ensure_count: AtomicUsize,
@@ -140,6 +141,7 @@ impl Default for McpApps {
             groups: HashMap::new(),
             next_group_seq: 1,
             reveals: RefCell::new(HashMap::new()),
+            selections: RefCell::new(HashMap::new()),
             mounted_inline: RefCell::new(FxHashMap::default()),
             pending_ensure: RefCell::new(Vec::new()),
             pending_ensure_count: AtomicUsize::new(0),
@@ -457,7 +459,7 @@ pub(super) fn pending_work(host: &dyn McpAppsHost) -> PendingWork {
     };
     if state.pending_ensure_count.load(Ordering::Acquire) > 0
         || state.load_ready.load(Ordering::Acquire) > 0
-        || state.has_loading_reveal()
+        || state.has_pending_reveal()
         || McpAppHttpServer::has_inbound()
     {
         state.quiet_stamp.set(None);

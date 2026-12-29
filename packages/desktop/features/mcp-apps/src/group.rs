@@ -420,14 +420,14 @@ pub(super) fn render_group_inner(
             .w_full()
             .min_w(0.0)
             .child({
-                state.track_reveal(group_key, group_key, group_key);
+                state.select_view(group_key, group_key);
                 render_slot(host, ops, p, state, &slots, first, CardChrome::Inline)
             }),
         GroupMode::Open { index } => {
             let active_idx = resolve_index(index, len);
             let active = &slots[displayed_index(state, &slots, active_idx)];
             let selected = &slots[active_idx];
-            state.track_reveal(group_key, &active.key, &selected.key);
+            state.select_view(group_key, &selected.key);
             ensure_slot(state, &slots, selected);
             let can_move = state.entries.get(&active.key).is_some_and(|e| {
                 e.placement == Placement::Inline && matches!(e.phase, ViewPhase::Ready(_))

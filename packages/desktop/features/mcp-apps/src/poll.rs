@@ -23,7 +23,7 @@ use super::machine::{
     new_ready, step_tab, step_view,
 };
 use super::protocol::{McpAppDocument, build_document, rpc_notification};
-use super::reveal::{poll_reveals, size_hidden_view};
+use super::reveal::{poll_reveals, poll_selections, size_hidden_view};
 use super::server::McpAppHttpServer;
 use super::state::{
     LoadReply, MAX_ENTRIES, MAX_LIVE_TABS, McpAppEntry, McpApps, PendingEnsure, PendingWork, ViewKey,
@@ -31,11 +31,14 @@ use super::state::{
 };
 
 pub fn poll(host: &mut dyn McpAppsHost, tx: &mut Tx) -> bool {
-    let changed = poll_views(host, tx);
-    let revealing = host
-        .try_mcp_apps_untracked()
-        .is_some_and(McpApps::has_loading_reveal);
-    (revealing && poll_reveals(host, tx)) || changed
+    let revealing = |host: &dyn McpAppsHost| {
+        host.try_mcp_apps_untracked()
+            .is_some_and(McpApps::has_pending_reveal)
+    };
+    let mut changed = revealing(host) && poll_selections(host, tx);
+    changed |= poll_views(host, tx);
+    changed |= revealing(host) && poll_reveals(host, tx);
+    changed
 }
 
 fn poll_views(host: &mut dyn McpAppsHost, tx: &mut Tx) -> bool {
