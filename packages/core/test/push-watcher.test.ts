@@ -549,34 +549,6 @@ describe("PushWatcher", () => {
     }),
   )
 
-  it.live("reports an automatic skip without a phone and retains the Location while reporting", () =>
-    Effect.gen(function* () {
-      const bus = yield* Bus.Service
-      const locations = yield* LocationServiceMap.Service
-      const hooks = Context.get(yield* Effect.scoped(locations.contextEffect(running)), PluginHooks.Service)
-      const release = yield* Deferred.make<void>()
-      const results: unknown[] = []
-      yield* hooks.register("push", "delivery", (event) =>
-        Effect.gen(function* () {
-          results.push(event)
-          yield* Deferred.await(release)
-        }),
-      )
-      yield* bus.publish(Permission.Event.Asked, {
-        id: Permission.ID.make("per_offline"),
-        sessionID: childID,
-        action: "bash",
-        resources: ["git push"],
-      })
-      yield* waitUntil(Effect.sync(() => results.length === 1))
-      expect(results[0]).toMatchObject({ id: "per_offline", status: "skipped", reason: "no-devices" })
-      yield* locations.invalidate(running)
-      expect(closed).toEqual([])
-      yield* Deferred.succeed(release, undefined)
-      yield* waitUntil(Effect.sync(() => closed.length === 1))
-    }),
-  )
-
   it.live("lets a running Location's push hooks edit or drop a notification, each on its own fiber", () =>
     Effect.gen(function* () {
       const bus = yield* Bus.Service
@@ -593,11 +565,8 @@ describe("PushWatcher", () => {
       // Boot the Location without holding it.
       const hooks = Context.get(yield* Effect.scoped(locations.contextEffect(running)), PluginHooks.Service)
 
-      const outcomes: unknown[] = []
-      yield* hooks.register("push", "delivery", (event) => Effect.sync(() => void outcomes.push(event)))
       yield* ask("per_0")
-      yield* waitUntil(Effect.sync(() => outcomes.length === 1))
-      expect(outcomes[0]).toMatchObject({ type: "permission", id: "per_0", deviceID: id, status: "accepted" })
+      yield* waitUntil(Effect.sync(() => boxes.length === 1))
 
       const release = yield* Deferred.make<void>()
       const seen: string[] = []

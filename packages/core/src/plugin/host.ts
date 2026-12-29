@@ -29,7 +29,6 @@ import { InstructionEntry } from "../session/instruction-entry.js"
 import { PersistentPty } from "../persistent-pty.js"
 import { Provider } from "../provider.js"
 import { PushList } from "../push/list.js"
-import type { PushDelivery } from "@opencode/plugin/effect/push"
 import { PushSender } from "../push/sender.js"
 import { Reference } from "../reference.js"
 import { Rpc } from "../rpc.js"
@@ -355,6 +354,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
         hook: (name, callback) => hooks.register("push", name, callback),
         send: Effect.fn(function* (input) {
           const session = yield* sessions.get(input.sessionID)
+          if (!(yield* pushList.hasDevices())) return
           const notification = {
             id: input.id,
             type: "plugin" as const,
@@ -366,15 +366,12 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
             data: {},
             attention: input.attention ?? false,
           }
-          const onDelivery = (result: PushDelivery) => hooks.trigger("push", "delivery", result)
-          if (!(yield* pushList.hasDevices()))
-            return yield* pushSender.skip({ ...notification, onDelivery }, "no-devices")
           const event = yield* hooks.trigger("push", "send", { ...notification, skip: false })
-          if (event.skip) return yield* pushSender.skip({ ...notification, onDelivery }, "hook")
+          if (event.skip) return
           // Only these fields are the hook's to change, as for OpenCode's own notifications.
           yield* pushSender.send({
             ...notification,
-            onDelivery,
+            hooks,
             title: event.title,
             body: event.body,
             attention: event.attention,
