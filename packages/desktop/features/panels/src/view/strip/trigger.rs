@@ -452,19 +452,24 @@ fn build_tab_trigger_inner(p: &Pal, args: TabTriggerArgs<'_>, hooks: &TabTrigger
     pill = (hooks.wire_pill)(pill);
 
     if let Some(label) = lead {
+        // These labels start with a 16 pt icon and a 6 pt gap. When less than
+        // one line-height remains for the title, keep the icon and expose the
+        // full name on hover. Keep the original label mounted for its handlers.
+        let compact = matches!(entry.plugin, crate::TERMINAL_PLUGIN | "btw")
+            && entry.tab.can_close()
+            && width < 10.0 + 16.0 + 6.0 + 20.0 + CLOSE_END;
+        let lead = row().key("lead").h_full().center_y().shrink().min_w(0.0).clip_x();
+        if compact {
+            pill = pill.help(entry.tab.title.clone());
+        }
         // Match `[data-slot="tabs-trigger"]` (`packages/ui/src/navigation/tabs/tabs.css:62,202,522-527`):
         // shrink the label with the tab and clip horizontal excess so a custom tab label never
         // paints over the close button (vertical bounds inherit from the `scroll_x()` viewport).
-        pill = pill.child(
-            row()
-                .key("lead")
-                .h_full()
-                .center_y()
-                .shrink()
-                .min_w(0.0)
-                .clip_x()
-                .child(label.shrink().min_w(0.0)),
-        );
+        pill = pill.child(if compact {
+            lead.w(16.0).child(label)
+        } else {
+            lead.child(label.shrink().min_w(0.0))
+        });
     } else if entry.tab.file.is_some() {
         // `packages/gui-plugins/src/file/label.tsx:8-20`: `<div class="flex items-center gap-x-2 min-w-0">`
         // with 16 pt file icon (`tab-fileicon-color` / `-mono`) and `font-medium` `tracking-normal` label.
