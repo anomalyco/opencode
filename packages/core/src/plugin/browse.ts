@@ -156,17 +156,26 @@ function probe(file: string, key: string, env: NodeJS.ProcessEnv): Promise<boole
     const child = spawn(shim ? `"${file}"` : file, ["--version"], {
       env: { ...env, OPENCODE_BROWSER_AUTOSTART: "0" },
       stdio: ["ignore", "pipe", "ignore"],
-      timeout: VERSION_TIMEOUT_MS,
       windowsHide: true,
       shell: shim,
     })
+    // Enforce a hard deadline: spawn's `timeout` only sends SIGTERM, and `close` waits for any descendant holding stdout.
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL")
+      child.stdout?.destroy()
+      resolve(false)
+    }, VERSION_TIMEOUT_MS)
+    const finish = (valid: boolean) => {
+      clearTimeout(timer)
+      resolve(valid)
+    }
     const chunks: Buffer[] = []
     child.stdout?.on("data", (chunk: Buffer) => {
       if (chunks.length < 16) chunks.push(chunk)
     })
-    child.once("error", () => resolve(false))
+    child.once("error", () => finish(false))
     child.once("close", (code) => {
-      resolve(code === 0 && VERSION_PATTERN.test(Buffer.concat(chunks).toString("utf8").trim()))
+      finish(code === 0 && VERSION_PATTERN.test(Buffer.concat(chunks).toString("utf8").trim()))
     })
   })
     .catch(() => false)
