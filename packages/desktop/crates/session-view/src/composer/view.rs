@@ -335,6 +335,7 @@ fn toolbar_frame(
             .h(28.0)
             .center_y()
             .shrink()
+            .min_w(0.0)
             .children(trailing_items)
             .children(slot);
         match flight {

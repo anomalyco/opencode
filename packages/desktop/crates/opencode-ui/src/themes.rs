@@ -23,6 +23,9 @@ use serde_json::{Map, Value};
 
 /// Desktop's id for its default theme.
 pub const DEFAULT: &str = "oc-2";
+/// The theme a profile starts with until one is picked. [`DEFAULT`] stays the base every theme's
+/// tokens are laid over.
+pub const LAUNCH: &str = "warm";
 
 macro_rules! split_fn {
     ($(#[$meta:meta])* $vis:vis fn $name:ident ($($arg:ident : $ty:ty),*) $(-> $ret:ty)? => $imp:ident) => {

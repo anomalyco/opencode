@@ -324,7 +324,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
             .pin(Some(0.0), Some(0.0), Some(0.0), None)
             .h(session_view::style::HEADER_H)
             .paint_order(1)
-            .corners([10.0, 10.0, 0.0, 0.0])
+            .corners(if s.narrow() { [10.0, 10.0, 0.0, 0.0] } else { [0.0; 4] })
             .fill(p.bg_base);
         if let Some(shown) = displayed {
             wrap = with_prefixed_key("scroll-", shown, |scroll_key| wrap.scroll_bar_hover(scroll_key));

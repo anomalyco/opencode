@@ -80,9 +80,10 @@ impl Design {
         if self.two_line() { TWO_LINE_H } else { 28.0 }
     }
 
-    /// Whether the project's 16 pt tile leads the row: whenever its name isn't shown.
+    /// Whether the project's 16 pt tile leads the row. Never: rows are plain titles, and the hover
+    /// preview names the project.
     pub(crate) fn tile(self) -> bool {
-        !self.shows_project()
+        false
     }
 
     pub(crate) fn shows_time(self) -> bool {

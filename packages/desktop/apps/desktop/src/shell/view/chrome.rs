@@ -248,10 +248,11 @@ impl WindowChrome {
     }
 
     /// What a header's `toggle-space` takes: the collapsed slot less the toggle's 4pt gap
-    /// while the sidebar is closed.
+    /// while the sidebar is closed, and in a wide window the shell inset its page doesn't have.
     pub fn toggle_space(&self, sidebar_open: bool) -> f32 {
         let slot = self.collapsed_slot();
-        if sidebar_open || slot == 0.0 { 0.0 } else { slot - 4.0 }
+        let inset = if self.narrow { 0.0 } else { 8.0 };
+        if sidebar_open || slot == 0.0 { 0.0 } else { slot - 4.0 + inset }
     }
 
     /// The header line's sidebar toggle's resting spot, top-left in window points, with the

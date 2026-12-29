@@ -197,9 +197,8 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
     vec![rune::region_with(key.clone(), inputs, || {
         row()
             .key(key)
+            // Only the pickers beside Send give way, so nothing here is drawn over.
             .grow(1.0)
-            .shrink()
-            .min_w(0.0)
             .h(28.0)
             .gap(2.0)
             .center_y()
@@ -207,8 +206,8 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
     })]
 }
 
-/// Trailing toolbar controls placed immediately before `submit-slot` (`exit-shell` and the
-/// dictation mic), cached in their own `region_with` and grouped inside `toolbar-trailing` so
+/// Trailing toolbar controls placed immediately before `submit-slot` (the model pickers,
+/// `exit-shell` and the dictation mic), cached in their own `region_with` and grouped inside `toolbar-trailing` so
 /// wide-to-dock launches glide them together with `submit-slot` along the shrinking right edge.
 pub(super) fn trailing(s: &App, p: &Pal, scope: &str) -> Vec<El> {
     let meta = Rc::new(ToolbarModelMeta::resolve(s));
@@ -245,6 +244,7 @@ pub(super) fn trailing(s: &App, p: &Pal, scope: &str) -> Vec<El> {
             .h(28.0)
             .center_y()
             .shrink()
+            .min_w(0.0)
             .children(trailing_inner(s, p, scope, &meta))
     })]
 }
@@ -263,19 +263,9 @@ fn resolve_badge(
     }
 }
 
-/// Builds the leading toolbar items and `room` spacer. In a narrow window its pickers fold, a step
-/// at a time (`narrow::Toolbar`), so Send never clips (p263).
-fn items_inner(
-    s: &App,
-    p: &Pal,
-    scope: &str,
-    queues: bool,
-    editing_ready: bool,
-    has_queue: bool,
-    meta: &ToolbarModelMeta,
-) -> Vec<El> {
+/// The toolbar's fold at the composer's last width, and whether the effort button shows in it.
+fn picker_fold(s: &App, p: &Pal, scope: &str, meta: &ToolbarModelMeta) -> (narrow::Toolbar, bool) {
     let m = meta.measured(s);
-    let model = &meta.selected.model;
     let has_mic = crate::dictation::toolbar(s, p).is_some();
     let dictating = crate::dictation::is_active(s) || crate::dictation::has_error(s);
     let shell_w = shell_exit_w(s);
@@ -285,14 +275,16 @@ fn items_inner(
     let fold = fold_with(m.effort_w.filter(|_| !m.default_effort));
     let effort_shows =
         meta.has_effort && fold.effort && (!m.default_effort || fold_with(m.effort_w) == fold);
-    let agent = m.agent.as_deref().and_then(|name| match fold.agent {
-        Agent::Name => Some(picker_trigger(s, p, Kind::Agent, name, p.muted, fold.chevrons)),
-        Agent::Icon => Some(agent_icon(s, p, name)),
-        Agent::Gone => None,
-    });
+    (fold, effort_shows)
+}
+
+/// The model, effort and speed pickers, which sit beside Send.
+fn model_pickers(s: &App, p: &Pal, scope: &str, meta: &ToolbarModelMeta) -> Vec<El> {
+    let m = meta.measured(s);
+    let model = &meta.selected.model;
+    let (fold, effort_shows) = picker_fold(s, p, scope, meta);
     let hidden = |el: El| crate::add_menu::shell_hidden(s, el);
-    let mut out = vec![crate::add_menu::trigger(s, p)];
-    out.extend(agent.map(hidden));
+    let mut out = Vec::new();
     if meta.presets {
         out.push(hidden(opencode_pickers::presets::view::trigger(s, p, fold.chevrons).shrink().min_w(0.0)));
     } else {
@@ -316,6 +308,30 @@ fn items_inner(
             out.push(hidden(sp));
         }
     }
+    out
+}
+
+/// Builds the leading toolbar items and `room` spacer. In a narrow window its pickers fold, a step
+/// at a time (`narrow::Toolbar`), so Send never clips (p263).
+fn items_inner(
+    s: &App,
+    p: &Pal,
+    scope: &str,
+    queues: bool,
+    editing_ready: bool,
+    has_queue: bool,
+    meta: &ToolbarModelMeta,
+) -> Vec<El> {
+    let m = meta.measured(s);
+    let (fold, _) = picker_fold(s, p, scope, meta);
+    let agent = m.agent.as_deref().and_then(|name| match fold.agent {
+        Agent::Name => Some(picker_trigger(s, p, Kind::Agent, name, p.muted, fold.chevrons)),
+        Agent::Icon => Some(agent_icon(s, p, name)),
+        Agent::Gone => None,
+    });
+    let hidden = |el: El| crate::add_menu::shell_hidden(s, el);
+    let mut out = vec![crate::add_menu::trigger(s, p)];
+    out.extend(agent.map(hidden));
     let actions = (!s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell())
         .then(|| {
             // An open queued prompt's other delivery steers it, whether or not a turn runs
@@ -341,7 +357,7 @@ fn trailing_inner(s: &App, p: &Pal, scope: &str, meta: &ToolbarModelMeta) -> Vec
     let shell = s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell();
     let mic = crate::dictation::toolbar(s, p);
     let dictating = crate::dictation::is_active(s) || crate::dictation::has_error(s);
-    let mut out = Vec::new();
+    let mut out = vec![row().key("model-pickers").h(28.0).gap(2.0).center_y().shrink().min_w(0.0).mr(2.0).children(model_pickers(s, p, scope, meta))];
     // Shell mode keeps Exit 12 pt before Send (`me-3`: 10 pt + 2 pt toolbar gap), unless a
     // dictation also runs beside it (`editor.tsx:491-528`).
     if shell {
@@ -390,8 +406,8 @@ fn folds(
     let need = |k: usize| {
         let t = narrow::Toolbar::after(k);
         let picker_chev = t.chevrons;
-        // The add button and its 2 pt margin, the room, and Send.
-        let (mut sum, mut count) = (30.0 + 0.0 + 28.0_f32, 3usize);
+        // The add button and its 2 pt margin, the room, the pickers' 2 pt margin, and Send.
+        let (mut sum, mut count) = (30.0 + 2.0 + 28.0_f32, 3usize);
         if mic && (dictating || (shell_w.is_none() && t.mic)) {
             sum += 28.0 + MIC_GAP;
         }

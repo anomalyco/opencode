@@ -205,7 +205,7 @@ impl Default for Settings {
             notify: NotifyKinds::default(),
             auto_accept: false,
             project_auto_accept: BTreeMap::new(),
-            theme: opencode_ui::themes::DEFAULT.into(),
+            theme: opencode_ui::themes::LAUNCH.into(),
             reduce_motion: ReduceMotion::default(),
             screen_reader: ScreenReaderMode::default(),
             text_renderer: TextRenderer::default(),
@@ -580,8 +580,10 @@ fn is_valid_theme_id(id: &str) -> bool {
 /// selection until custom/plugin themes register (`packages/ui/src/theme/context.tsx:460-462`).
 fn theme_id(id: &str) -> String {
     let trimmed = id.trim();
-    if trimmed.is_empty()
-        || trimmed == opencode_ui::themes::DEFAULT
+    if trimmed.is_empty() {
+        return opencode_ui::themes::LAUNCH.to_owned();
+    }
+    if trimmed == opencode_ui::themes::DEFAULT
         || trimmed == opencode_ui::themes::CONTRAST
     {
         return opencode_ui::themes::DEFAULT.to_owned();

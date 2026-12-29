@@ -503,15 +503,15 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
 
 /// Computes the exact `[x, y, w, h]` of the New Session wordmark in `inner` view points, matching
 /// `draft.rs` (`48 + (0.25375 * panel_h - 48).max(0)`) and `features/egg/src/lib.rs::Geo::stage`
-/// (`78×14` whole-point pitch grid rounded inside `panel`) so the splash outline and New Session
-/// wordmark overlap with zero horizontal, vertical, or scale shift.
+/// (`78×14` whole-point pitch grid rounded inside `panel`) so the splash outline fades out where
+/// the New Session greeting stands.
 #[cfg(not(target_arch = "wasm32"))]
 fn wordmark_rect(s: &App, cx: &Cx<App>, safe: [f32; 4]) -> ([f32; 2], [f32; 4]) {
     let (raw_w, raw_h) = cx.window_size();
     let win_w = (if raw_w > 0.0 { raw_w } else { 1280.0 } - safe[1] - safe[3]).max(0.0);
     let win_h = (if raw_h > 0.0 { raw_h } else { 800.0 } - safe[0] - safe[2]).max(0.0);
     let c = super::chrome();
-    let inset = if s.narrow() { 1.0 } else { 8.0 };
+    let (inset, below) = if s.narrow() { (1.0, 8.0) } else { (0.0, 0.0) };
     let sidebar_open = *s.sidebar_open && s.shows_sidebar();
     let main_x = match *s.gestures.sidebar_drag {
         super::sidebar::Resize::Dragging(from) if sidebar_open => from,
@@ -523,7 +523,7 @@ fn wordmark_rect(s: &App, cx: &Cx<App>, safe: [f32; 4]) -> ([f32; 2], [f32; 4]) 
         if rtl { inset } else { main_x + inset },
         c.top(),
         (win_w - main_x - 2.0 * inset).max(0.0),
-        (win_h - c.top() - (8.0 + c.foot())).max(0.0),
+        (win_h - c.top() - (below + c.foot())).max(0.0),
     ];
     let [panel_x, panel_y, panel_w, panel_h] = cx
         .layout("panel")

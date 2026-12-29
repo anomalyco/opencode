@@ -11,7 +11,7 @@ const EDGE_TOP: f32 = 56.0;
 const CORRIDOR: f32 = 15.0;
 
 /// How far in from the window's start the pointer must be for the sidebar to peek. Desktop's
-/// 24 (its 8pt gutter and 16 more) caught passes to the panel's first column.
+/// 24 caught passes to the panel's first column.
 const PEEK_EDGE: f32 = 6.0;
 /// How long the pointer rests there first (Desktop's 40 ms).
 pub const PEEK_DELAY: f32 = 0.08;
@@ -22,8 +22,8 @@ pub const PEEK_OUT: f32 = 0.13;
 pub const PEEK_SHADOW: f32 = 1.8;
 pub const PEEK_SHADOW_BLUR: f32 = 28.0;
 
-/// The hover peek's start-edge trigger zone (`sidebar-peek.ts`): resting in the outer gutter
-/// (`PEEK_EDGE`, clear of `panel`'s 8 pt start inset) starts the dwell that slides the closed
+/// The hover peek's start-edge trigger zone (`sidebar-peek.ts`): resting on the window's edge
+/// (`PEEK_EDGE`, over the page while the sidebar is closed) starts the dwell that slides the closed
 /// sidebar out over the panel. The corridor is tracked by [`track_peek`] on the enclosing `window`
 /// ancestor rather than as a later sibling here, because Rune's `on_hover_change` walks only
 /// `top_hover_hit` and its ancestors — a sibling `peek-corridor` covering `peek-edge` shadowed the
@@ -41,7 +41,8 @@ pub(crate) fn peek(s: &App) -> Vec<El> {
             tx.live_only();
             on_edge_hover(s, inside, tx);
         });
-    vec![edge]
+    // The page reaches the window's edge: the zone listens above it and takes only its hover; presses pass.
+    vec![if *s.sidebar_open { edge } else { edge.paint_order(1) }]
 }
 
 fn peek_tracking_active(state: SidebarPeekState) -> bool {

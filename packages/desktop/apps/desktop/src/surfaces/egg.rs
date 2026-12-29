@@ -1,7 +1,7 @@
 //! Desktop host adapter for `opencode-feature-egg` (`features/egg`).
 //!
 //! On `wasm32`, the 3D `wgpu` pin board, Brick Breaker game, and Web Audio synth are omitted to
-//! keep `app_bg.wasm` lean; only the static new-session wordmark and a zero-sized `EGG` slot
+//! keep `app_bg.wasm` lean; only the wordmark's box and a zero-sized `EGG` slot
 //! remain so `view::draft` and `view::mod` work identically without `opencode-feature-egg`.
 
 use opencode_kernel::Slot;
@@ -153,6 +153,12 @@ mod web {
             let boxed =
                 el().key("wordmark-box").w(bw as f32).h(bh as f32).instant_changes().child(still);
             row().key("wordmark-row").w_full().justify_center().child(boxed)
+        }
+
+        /// The wordmark box's height in a panel `width` wide.
+        pub fn wordmark_h(width: f32) -> f32 {
+            let width = if width > 0.0 { width } else { 1280.0 };
+            0.8 * (width - 48.0).min(720.0) * 42.0 / 234.0
         }
 
         fn logo_at(k: f32, stem: rune::Color, weak: rune::Color) -> El {

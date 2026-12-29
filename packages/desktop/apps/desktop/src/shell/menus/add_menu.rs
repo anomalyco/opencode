@@ -532,7 +532,7 @@ impl App {
 /// The + button at the start of the toolbar: `icon-button-v2` ghost-muted at size large
 /// (`editor.tsx:977-987`, `icon-button.css:36-39,115-142`), pressed with its icon in
 /// `icon-icon-base` while the menu is open. Shell mode fades it out with the pickers
-/// ([`shell_hidden`]). The pickers start 4 after it (`ms-1`): the toolbar's 2 pt gap and its
+/// ([`shell_hidden`]). The agent picker starts 4 after it (`ms-1`): the toolbar's 2 pt gap and its
 /// own 2.
 pub fn trigger(s: &App, p: &Pal) -> El {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
