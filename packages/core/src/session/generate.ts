@@ -17,6 +17,7 @@ import { canInline, userContent } from "./runner/to-llm-message.js"
 import { type AgentNotFoundError, AttachmentError, type SkillNotFoundError } from "./error.js"
 import { SessionCompaction } from "./compaction.js"
 import { SessionHistory } from "./history.js"
+import { SessionContextPrune } from "./context-prune.js"
 import { SessionModelRequest } from "./model-request.js"
 import { ModelRetry } from "../model-retry.js"
 import type { SessionRunnerModel } from "./runner/model.js"
@@ -76,7 +77,11 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
     const selection = yield* context.select(input.session.id)
     const session = selection.session
     const model = yield* context.resolveModel(session, { kind: "generate", agent: selection.agent.id })
-    const history = yield* SessionHistory.preview(database.db, session.id, selection.instructions, model)
+    const preview = yield* SessionHistory.preview(database.db, session.id, selection.instructions, model)
+    const history = {
+      ...preview,
+      messages: yield* SessionContextPrune.resolve(session.id, "generate", preview.messages),
+    }
     const attachmentPaths = yield* context.attachmentPaths(history.messages)
     const transcript = SessionModelRequest.baseTranscript({
       agent: selection.agent.info,

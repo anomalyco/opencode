@@ -36,6 +36,7 @@ import { SessionContext } from "./context.js"
 import { SessionErrors } from "./error.js"
 import { SessionHistory } from "./history.js"
 import { SessionMessage } from "./message.js"
+import { SessionContextPrune } from "./context-prune.js"
 import { toLLMMessages } from "./runner/to-llm-message.js"
 import type { SessionSchema } from "./schema.js"
 import type { BlobStore } from "../blob-store.js"
@@ -880,13 +881,14 @@ const loadAndPrepare = Effect.fnUntraced(function* (sessionID: SessionSchema.ID,
       !(e.message.type === "system" && e.message.metadata?.notice === "instructions" && e.seq < epochStart) &&
       canReplay(e.message),
   )
+  const pruned = yield* SessionContextPrune.resolveEntries(sessionID, "usage", visible)
 
   const [rawValues, toolBlobs] = yield* Effect.all(
     [
       loadInstructionBlobs(db, header.initialValues),
       loadToolBlobMeta(
         db,
-        visible.map((e) => e.message),
+        pruned.map((e) => e.message),
       ),
     ],
     { concurrency: "unbounded" },
@@ -900,7 +902,7 @@ const loadAndPrepare = Effect.fnUntraced(function* (sessionID: SessionSchema.ID,
     includeText,
     paths,
   )
-  const items = projectMessages(visible, model ?? FALLBACK_MODEL, toolBlobs, paths)
+  const items = projectMessages(pruned, model ?? FALLBACK_MODEL, toolBlobs, paths)
   const lastStep = items.findLast((e): e is StepEvent => e.kind === "step")
   return {
     sessionID,

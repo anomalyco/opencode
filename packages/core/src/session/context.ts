@@ -47,6 +47,8 @@ import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
 import { ThinkingSignature } from "./thinking-signature.js"
 import { SessionBlob } from "./blob.js"
+import { SessionContextPrune } from "./context-prune.js"
+import { PluginHooks } from "../plugin/hooks.js"
 import type { AttachmentPaths } from "./runner/to-llm-message.js"
 import { SubagentDepth } from "./subagent-depth.js"
 import { SessionSystemPrompt } from "./system-prompt.js"
@@ -315,7 +317,11 @@ const layer = Layer.effect(
     ) {
       const model = yield* resolveModel(session, { kind: "primary", agent: agent.id })
       const history = yield* SessionHistory.entriesForRunner(db, session.id, instructions, model)
-      const messages = history.entries.map((entry) => entry.message)
+      const messages = yield* SessionContextPrune.resolve(
+        session.id,
+        "primary",
+        history.entries.map((entry) => entry.message),
+      )
       const messageSeqs = new Map<string, number>(history.entries.map((entry) => [entry.message.id, entry.seq]))
       return {
         model,
@@ -392,6 +398,7 @@ export const node = makeLocationNode({
     Environments.node,
     McpInstructions.node,
     McpTool.node,
+    PluginHooks.node,
     ReferenceInstructions.node,
     SessionCwdInstructions.node,
     SessionRunnerModel.node,
