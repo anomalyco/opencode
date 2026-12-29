@@ -129,16 +129,18 @@ pub(crate) fn end(s: &App, p: &Pal, head: El, end: El, marked: bool, options: bo
     use crate::shell::navigation::customize;
     let on_hover = options && collapsed && !session_view::style::hover_none() && !s.popup.open_at(customize::ANCHOR);
     let btn = options.then(|| if on_hover { customize::revealed_button(s, p).group_opacity(0.0, 1.0) } else { customize::button(s, p) });
-    // Distinct keys per placement so a mark appearing (or leaving) mounts in the status column
-    // instead of reusing the pre-button node and gliding across under the options button. The
-    // status tail slides out to the inline end on exit too, in step with the options button.
+    // With the options button, distinct keys per placement let a mark mount in the status column
+    // instead of reusing the pre-button node and gliding across under the button; the status tail
+    // exits back to the inline end in step. Headers without it keep the stable tail key so hover
+    // actions (project new-session +, remove ✕) do not remount or slide with status changes.
     let (lead_end, options, trail_end, pad_end) = match btn {
         Some(btn) if marked => (None, Some(btn), Some(end.key("tail-status").transition(status_in(s))), PAD_END),
         Some(btn) => (Some(end.key("tail-lead")), Some(btn), None, 2.0),
-        None if marked => (None, None, Some(end.key("tail-status").transition(status_in(s))), PAD_END),
-        None => (None, None, Some(end.key("tail-idle")), PAD_END),
+        None => (None, None, Some(end), PAD_END),
     };
-    (head.children(lead_end).children(options).children(trail_end).clip_soft(0.0), pad_end)
+    let with_options = options.is_some();
+    let head = head.children(lead_end).children(options).children(trail_end);
+    (if with_options { head.clip_soft(0.0) } else { head }, pad_end)
 }
 
 /// The list's own header (Manual sort, and Recent when no section header is present): quiet
