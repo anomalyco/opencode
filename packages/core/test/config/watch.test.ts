@@ -62,4 +62,28 @@ describe("ConfigWatch.plan", () => {
       names: ["opencode.json"],
     })
   })
+
+  test("skips entries watches on filesystem roots", () => {
+    const driveRoot = path.parse(project).root
+    const rootSources: ConfigDiscovery.Sources = {
+      direct: ["opencode.json", "opencode.jsonc"].flatMap((name) => [
+        AbsolutePath.make(path.join(driveRoot, name)),
+        AbsolutePath.make(path.join(project, name)),
+      ]),
+      project: [
+        { path: AbsolutePath.make(path.join(driveRoot, ".opencode")), present: false },
+        { path: root, present: false },
+      ],
+      claude: [AbsolutePath.make(path.join(driveRoot, ".claude")), AbsolutePath.make(path.join(project, ".claude"))],
+      agents: [AbsolutePath.make(path.join(driveRoot, ".agents")), AbsolutePath.make(path.join(project, ".agents"))],
+      explicit: AbsolutePath.make(path.join(driveRoot, "custom.json")),
+    }
+    expect(Array.from(ConfigWatch.plan(rootSources, [path.join(driveRoot, "linked.json")]).values())).toEqual([
+      {
+        path: project,
+        type: "entries",
+        names: [".agents", ".claude", ".opencode", "opencode.json", "opencode.jsonc"],
+      },
+    ])
+  })
 })
