@@ -422,6 +422,8 @@
   "rune.navigation.hide.verb.reply": "Hide until reply",
   "rune.navigation.manualGroupBy.none": "Don't group",
   "rune.navigation.mode.sidebar": "Sidebar",
+  "rune.navigation.project.local": "Local",
+  "rune.navigation.project.remote": "Remote",
   "rune.navigation.row.count": "Session count",
   "rune.navigation.row.project": "Project",
   "rune.navigation.rowAction.hide": "Hide",

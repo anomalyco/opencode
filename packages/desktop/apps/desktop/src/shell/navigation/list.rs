@@ -3,25 +3,26 @@
 //! virtualized natively inside `nav-sessions-scroll` via Rune's `El::virtual_rows`.
 
 pub(crate) mod group_drag;
+mod focus;
 mod section;
 
 use std::rc::Rc;
-use std::time::Duration;
 
 use opencode_feature_settings::new_navigation::RowAction;
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
-use rune::{Color, El, Key, KeyEvent, Mods, Tx, col, el, icon, row, text};
+use rune::{Color, El, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::row::{Design, LINE_GAP, ROW_GAP, Shown, TWO_LINE_H, render_row, render_section_rows};
+use super::model::PROJECT_MORE_PREFIX;
 use super::view_model::{HiddenMark, ListView, NavLine, Row, Section, SectionHeading, SectionKind};
 use super::DeferredFocus;
 use crate::view::{UI, UI_MED, UI_SMALL};
 use crate::view::sidebar::{GAP_ROOM, INSET_END, INSET_START, section_head};
 use crate::{App, Route};
-use section::render_section_header;
+use section::{PROJECT_MORE_HEIGHT, render_project_more, render_section_header};
 
 pub const SCROLL_KEY: &str = "nav-sessions-scroll";
 const SHELF_SCROLL_KEY: &str = "nav-running-shelf-scroll";
@@ -154,107 +155,6 @@ pub fn reveal(s: &App, uid: &str, tx: &mut Tx) {
             return;
         }
     }
-}
-
-struct FocusStop {
-    scroll_key: &'static str,
-    vkey: String,
-    elem_key: String,
-    is_row: bool,
-}
-
-fn focus_stops(view: &ListView, running_at_bottom: bool) -> Vec<FocusStop> {
-    let mut out = Vec::with_capacity(view.order.len() + view.sections.len() * 2);
-    for sec in view.sections.iter().filter(|sec| sec.kind != SectionKind::Pinned && !(running_at_bottom && sec.kind == SectionKind::Working)) {
-        push_section_stops(&mut out, sec, false);
-    }
-    if running_at_bottom
-        && let Some(sec) = view.sections.iter().find(|s| s.kind == SectionKind::Working)
-    {
-        push_section_stops(&mut out, sec, true);
-    }
-    out
-}
-
-/// Appends `sec`'s stops: its heading and rows (each followed by its "more" toggles, deepest
-/// first). Shelf stops scroll to their own element, list stops to
-/// their virtual row.
-fn push_section_stops(out: &mut Vec<FocusStop>, sec: &Section, shelf: bool) {
-    let scroll_key = if shelf { SHELF_SCROLL_KEY } else { SCROLL_KEY };
-    let mut push = |vkey: &dyn Fn() -> String, elem_key: String, is_row: bool| {
-        let vkey = if shelf { elem_key.clone() } else { vkey() };
-        out.push(FocusStop { scroll_key, vkey, elem_key, is_row });
-    };
-    if sec.heading.is_some() && sec.collapsible {
-        push(&|| sec.vhdr_key.clone(), format!("nav-sec-hdr-{}", sec.id), false);
-    }
-    for r in &sec.rows {
-        push(&|| r.vkey(&sec.id), r.element_key(), true);
-        if let Row::Session(sr) = r
-            && !sr.more.is_empty()
-        {
-            let mut mores = sr.more.clone();
-            mores.sort_unstable_by(|a, b| b.depth.cmp(&a.depth));
-            for m in mores {
-                push(&|| r.vkey(&sec.id), m.element_key(), false);
-            }
-        }
-    }
-}
-
-fn handle_panes_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.mods != Mods::default() || !matches!(ev.key, Key::Home | Key::End | Key::Up | Key::Down) {
-        return false;
-    }
-    let (_, view) = super::cached_view(s);
-    let bottom = s.settings.new_navigation.running_tray();
-    let stops = focus_stops(&view, bottom);
-    if stops.is_empty() {
-        *super::state(s).deferred_focus.borrow_mut() = DeferredFocus::Idle;
-        return false;
-    }
-    let target_idx = match ev.key {
-        Key::Home => stops.iter().position(|st| st.is_row),
-        Key::End => stops.iter().rposition(|st| st.is_row),
-        Key::Up | Key::Down => {
-            let pending = match &*super::state(s).deferred_focus.borrow() {
-                DeferredFocus::Row(k) => Some(k.clone()),
-                DeferredFocus::Idle => None,
-            };
-            let cur = pending.as_deref().or_else(|| tx.focused());
-            // The disclosure button shares its row's Up/Down position.
-            let parent = cur.and_then(|k| k.strip_prefix("nav-sub-toggle-")).map(|uid| format!("nav-row-{uid}"));
-            let cur = parent.as_deref().or(cur);
-            if cur == Some("nav-sessions-panes") {
-                Some(if ev.key == Key::Down { 0 } else { stops.len() - 1 })
-            } else {
-                let Some(pos) = stops.iter().position(|st| Some(st.elem_key.as_str()) == cur) else {
-                    return false;
-                };
-                let next = if ev.key == Key::Up { pos.saturating_sub(1) } else { (pos + 1).min(stops.len() - 1) };
-                if next == pos && pending.is_none() {
-                    return true;
-                }
-                Some(next)
-            }
-        }
-        _ => None,
-    };
-    let Some(idx) = target_idx else {
-        return false;
-    };
-    let st = &stops[idx];
-    *super::state(s).deferred_focus.borrow_mut() = DeferredFocus::Idle;
-    tx.scroll_into_view_in(st.scroll_key, st.vkey.clone());
-    tx.focus_when_shown(st.elem_key.clone(), true);
-    let elem_key = st.elem_key.clone();
-    tx.read_layout(elem_key.clone(), move |s: &mut App, rect, tx| {
-        if rect.is_none() {
-            *super::state(s).deferred_focus.borrow_mut() = DeferredFocus::Row(elem_key);
-            tx.wake_after(Duration::ZERO);
-        }
-    });
-    true
 }
 
 /// Full Sessions-mode sidebar body: action buttons, Customize bar, virtualized scrollable sections,
@@ -468,7 +368,9 @@ pub fn view(s: &App, p: &Pal) -> El {
                 && !is_first
                 && last_block_line != Some(sec_end - 1)
                 && !editing_section.is_some_and(|eid| matches!(&section.heading, Some(SectionHeading::User { id, .. }) if id.as_str() == eid))
-                && !deferred_focus.as_deref().is_some_and(|k| k.strip_prefix("nav-sec-hdr-") == Some(section.id.as_str()))
+                && !deferred_focus.as_deref().is_some_and(|k| {
+                    k.strip_prefix("nav-sec-hdr-").or_else(|| k.strip_prefix(PROJECT_MORE_PREFIX)) == Some(section.id.as_str())
+                })
                 && !section_dragged(groups_drag, &section.id)
             {
                 let sec_top = y + above;
@@ -492,6 +394,7 @@ pub fn view(s: &App, p: &Pal) -> El {
                                 break;
                             }
                         }
+                        NavLine::ProjectMore { .. } => sec_h += ROW_GAP + PROJECT_MORE_HEIGHT,
                     }
                     if sec_top < hi && sec_top + sec_h > lo {
                         keep_section = true;
@@ -548,6 +451,13 @@ pub fn view(s: &App, p: &Pal) -> El {
                         let row_el = render_row(s, p, r, selected, next_depth, pos as usize, size as usize, shown, &input.servers, under_project, under_server, actions, shortcuts);
                         let slot = el().key(r.vkey(&section.id)).w_full().child(row_el).focus_return("nav-sessions-panes");
                         rows.push(crate::view::sidebar::sections::row_slot(s, slot).mt(gap));
+                    }
+                    NavLine::ProjectMore { .. } => {
+                        if let Some((from, run)) = gap_run.take() {
+                            rows.push(crate::view::sidebar::sections::band_spacer(format!("nav-gap-{}-{from}", section.id), run));
+                        }
+                        rows.push(render_project_more(s, p, section).mt(ROW_GAP));
+                        y += ROW_GAP + PROJECT_MORE_HEIGHT;
                     }
                 }
                 i += 1;
@@ -608,7 +518,7 @@ pub fn view(s: &App, p: &Pal) -> El {
         .grow(1.0)
         .shrink()
         .min_h(0.0)
-        .on_key(handle_panes_key)
+        .on_key(focus::handle_panes_key)
         .child(scroller)
         .children(shelf);
 
@@ -707,6 +617,7 @@ fn project_group_spans(s: &App) -> Vec<(String, [f32; 2])> {
                     sec_h += row_gap(first_row, has_header, under_project) + row_height(&section.rows[row as usize], design);
                     first_row = false;
                 }
+                NavLine::ProjectMore { .. } => sec_h += ROW_GAP + PROJECT_MORE_HEIGHT,
             }
         }
         if under_project {

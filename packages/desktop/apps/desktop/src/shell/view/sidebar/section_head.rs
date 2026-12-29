@@ -69,6 +69,30 @@ pub(crate) fn project_badge_slot(glyph: El) -> El {
     el().key("avatar").size(16.0, 16.0).center().child(glyph)
 }
 
+pub(crate) fn project_origin(server: &opencode_kit::servers::ServerKey) -> &'static str {
+    use crate::servers::runtime;
+
+    let listed_local = runtime::with_runtime_listed(|listed, _| {
+        listed.iter().find(|entry| entry.key == *server).map(|entry| entry.server.is_local())
+    });
+    if listed_local.unwrap_or_else(|| runtime::is_local_sidecar(server)) {
+        opencode_i18n::t!("rune.navigation.project.local")
+    } else {
+        opencode_i18n::t!("rune.navigation.project.remote")
+    }
+}
+
+pub(crate) fn project_origin_badge(p: &Pal, origin: &'static str) -> El {
+    row()
+        .key("project-origin")
+        .h(16.0)
+        .px(5.0)
+        .radius(4.0)
+        .fill(p.layer2)
+        .center_y()
+        .child(text(origin).font(COUNT).color(p.muted))
+}
+
 /// `t` on one line, fading out over `FADE` where it runs past its box.
 pub(crate) fn fade(t: El, font: TextStyle) -> El {
     t.truncate_fade_width(FADE / font.size)

@@ -9,7 +9,7 @@ use std::cmp::Ordering;
 use std::rc::Rc;
 
 use opencode_feature_settings::new_navigation::{GroupBy, NavigationSettings};
-use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::nav_key_in;
 pub use super::model::*;
@@ -17,7 +17,7 @@ pub use super::source::collect_input;
 
 use dates::date_sectioner;
 use family::{family_requests, resolve_ancestors};
-use sections::finish;
+use sections::{build_lines, finish};
 
 /// Group by Project's group of sessions in no project.
 pub(crate) const NO_PROJECT: &str = "project:none";
@@ -564,47 +564,6 @@ fn carry_epochs(prev: &ListView, sections: &mut [Rc<Section>], dropped: bool) {
     }
 }
 
-fn build_lines(sections: &[Rc<Section>], skip_working: bool) -> (Rc<[NavLine]>, u64) {
-    let cap: usize = sections.iter().filter(|s| !(skip_working && s.kind == SectionKind::Working)).map(|s| usize::from(s.heading.is_some()) + s.rows.len()).sum();
-    let mut lines = Vec::with_capacity(cap);
-    for (sec_idx, sec) in sections.iter().enumerate() {
-        if skip_working && sec.kind == SectionKind::Working { continue; }
-        if sec.heading.is_some() { lines.push(NavLine::Header { sec: sec_idx as u32 }); }
-        let size = sec.rows.len() as u32;
-        lines.extend((0..size).map(|row| NavLine::Row { sec: sec_idx as u32, row, pos: row + 1, size }));
-    }
-    let version = compute_lines_version(sections, &lines);
-    (Rc::from(lines), version)
-}
-
-fn compute_lines_version(sections: &[Rc<Section>], lines: &[NavLine]) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = FxHasher::default();
-    lines.len().hash(&mut h);
-    for &line in lines {
-        match line {
-            NavLine::Header { sec } => {
-                0u8.hash(&mut h);
-                sections[sec as usize].collapsed.hash(&mut h);
-            }
-            NavLine::Row { sec, row, .. } => {
-                1u8.hash(&mut h);
-                if let Row::Session(sr) = &sections[sec as usize].rows[row as usize] {
-                    sr.subagents.hash(&mut h);
-                    sr.more.len().hash(&mut h);
-                    for m in &sr.more {
-                        m.expanded.hash(&mut h);
-                        m.count.hash(&mut h);
-                        m.depth.hash(&mut h);
-                    }
-                }
-            }
-        }
-        super::model::emit_section_line_vkey(sections, line, &mut |k| k.hash(&mut h));
-    }
-    h.finish()
-}
-
 /// Fast-path selection update for [`ListView`] when only `selected` changed and neither the old
 /// nor new selected row can alter section collapse reveal, archived/hidden visibility, or subagent
 /// branch folding. Returns `None` to fall back cleanly to full [`project`].
@@ -621,7 +580,11 @@ pub(super) fn try_patch_selection(
                     match r {
                         Row::Draft(d) if &*d.draft.key == key => return !sec.collapsed,
                         Row::Session(sr) if &*sr.session.key == key => {
+                            // Selection can exempt an inactive row from the project preview.
+                            let project_can_overflow = matches!(sec.heading, Some(SectionHeading::Project { project_id: Some(_), .. }))
+                                && sec.rows.len() + sec.hidden_sessions.len() > super::model::PROJECT_INACTIVE_LIMIT;
                             return !(sec.collapsed
+                                || project_can_overflow
                                 || sr.archived
                                 || sr.session.archived
                                 || sr.session.hidden
@@ -701,6 +664,7 @@ pub(super) fn try_patch_drafts(prev_list: &ListView, next_drafts: &[NavDraft]) -
         collapsible: false,
         collapsed: false,
         rows: next_rows.into_iter().map(Row::Draft).collect(),
+        project_more: None,
         hidden_mark: None,
         hidden_sessions: Rc::clone(&prev_sec.hidden_sessions),
         unread: Rc::clone(&prev_sec.unread),

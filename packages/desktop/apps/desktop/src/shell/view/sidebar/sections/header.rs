@@ -145,6 +145,7 @@ pub(super) fn preview_header(s: &App, p: &Pal, section: &Section, tabs: &[usize]
     let label = section_head::label(section.name.clone(), p.muted, group);
     let status = collapsed.then(|| mark(s, tabs)).flatten();
     let project = group_project(s, section, tabs);
+    let origin = group_origin(s, section, tabs);
     let glyph = if group { group_place(s, tabs, project).map(|_| &ic::PLUS) } else { Some(&ic::XMARK_SMALL) };
     let glyph = glyph.map(|g| row().key("action").size(super::row::SLOT, super::row::SLOT).center().child(icon(g, 14.0).color(p.icon_muted)));
     let slot = match (glyph, status) {
@@ -153,7 +154,8 @@ pub(super) fn preview_header(s: &App, p: &Pal, section: &Section, tabs: &[usize]
         (None, status) => end_slot(p, status, false),
     };
     row().key("head").w_full().h(H).pl(section_head::PAD_START).pr(4.0).gap(section_head::GAP).center_y().radius(section_head::RADIUS).fill(p.hover).motion(super::GLIDE)
-        .children(group.then(|| group_avatar(s, p, section, project))).child(label).children(section_head::folded_count(s, p, collapsed, tabs.len())).child(el().grow(1.0))
+        .children(group.then(|| group_avatar(s, p, section, project))).child(label).children(section_head::folded_count(s, p, collapsed, tabs.len()))
+        .children(origin.map(|origin| section_head::project_origin_badge(p, origin))).child(el().grow(1.0))
         .child(section_head::tail(slot))
 }
 
@@ -174,6 +176,13 @@ pub(super) fn group_project<'a>(s: &'a App, section: &Section, tabs: &[usize]) -
         return None;
     }
     tabs.first().and_then(|&i| s.tabs.get(i)).and_then(|t| crate::view::tab_strip::project_of(s, t))
+}
+
+fn group_origin(s: &App, section: &Section, tabs: &[usize]) -> Option<&'static str> {
+    if !sec::model::is_group(&section.id) || section.id == sec::model::GROUP {
+        return None;
+    }
+    tabs.first().and_then(|&i| s.tabs.get(i)).map(|tab| section_head::project_origin(&tab.server))
 }
 
 /// A project's group's avatar (Group by Project): the project's badge, or a folder for no project.
@@ -200,7 +209,7 @@ fn hash_env(p: &Pal, h: &mut DefaultHasher) {
 fn header_shell(
     p: &Pal,
     section: &Section,
-    count: usize,
+    label: String,
     hd: &HeaderDrag,
     suppress_hover: bool,
     head_key: &str,
@@ -208,7 +217,7 @@ fn header_shell(
     let focus_head = format!("head:{}", section.id);
     let head_anchor = head_key.to_owned();
     track_header_layout(
-        section_head::motion(row().key(head_anchor.clone()).role("button").label(header_a11y(section, count)).expanded(!section.collapsed)
+        section_head::motion(row().key(head_anchor.clone()).role("button").label(label).expanded(!section.collapsed)
             .w_full().h(H).center_y().radius(section_head::RADIUS).focus_inset(p)
             .hover(if suppress_hover { Color::TRANSPARENT } else { p.hover }))
             .offset(0.0, hd.shift).opacity(if hd.dissolving { 0.28 } else { 1.0 })
@@ -227,13 +236,14 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
     let hd = HeaderDrag::of(st, section);
     if let Some(field) = editing {
         return with_prefixed_key("sec-head-", &section.id, |head_key| {
-            header_shell(p, section, count, &hd, true, head_key)
+            header_shell(p, section, header_a11y(section, count), &hd, true, head_key)
                 .child(name_field(p, field, section_head::PAD_START, section_head::RADIUS))
         });
     }
     let group = sec::model::is_group(&section.id);
     let has_badge = group && section.id != sec::model::GROUP;
     let project = has_badge.then(|| group_project(s, section, tabs)).flatten();
+    let origin = group_origin(s, section, tabs);
     let icons_ver = has_badge.then(|| {
         let _ = &*s.appearance_state.icons;
         (rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons))
@@ -247,7 +257,7 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
     0u8.hash(&mut h);
     hash_env(p, &mut h);
     (
-        (icons_ver, project_key),
+        (icons_ver, project_key, origin),
         (section.id.as_str(), section.name.as_str(), collapsed, collapsed.then_some(count)),
         (status, hidden_sec, s.settings.new_navigation.show_count),
         (hd.direct, hd.member, hd.dissolving, shift_bits),
@@ -257,7 +267,12 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
     let target = hd.direct || hd.member;
     with_prefixed_key("sec-head-", &section.id, |head_key| {
         rune::memo(head_key, ver, || {
-            let head = header_shell(p, section, count, &hd, target || hidden_sec, head_key);
+            let mut accessible_label = header_a11y(section, count);
+            if let Some(origin) = origin {
+                accessible_label.push_str(", ");
+                accessible_label.push_str(origin);
+            }
+            let head = header_shell(p, section, accessible_label, &hd, target || hidden_sec, head_key);
             let label = section_head::heading(section.name.clone(), if target { p.text } else { section_head::heading_ink(p) }, (!target).then_some(p.muted), group);
             let action = match group.then(|| group_place(s, tabs, project)).flatten() {
                 Some((server, project)) => Some(project_head::new_button(p, super::row::SLOT, server, project)),
@@ -271,7 +286,8 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
             let avatar = group.then(|| group_avatar(s, p, section, project));
             let (wash, ring) = target_tint(p, hd.direct, hd.member).unwrap_or((Color::TRANSPARENT, 0.0));
             let head = head.pl(section_head::PAD_START).pr(section_head::PAD_END).gap(section_head::GAP)
-                .children(avatar).child(label).children(section_head::folded_count(s, p, collapsed, count)).child(el().grow(1.0))
+                .children(avatar).child(label).children(section_head::folded_count(s, p, collapsed, count))
+                .children(origin.map(|origin| section_head::project_origin_badge(p, origin))).child(el().grow(1.0))
                 .child(end);
             wire_header_actions(head.fill(wash).box_shadow(Pal::ring_in(p.accent.alpha(ring))), &section.id)
         })

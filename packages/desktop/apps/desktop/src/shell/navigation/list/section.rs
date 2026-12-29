@@ -11,11 +11,42 @@ use rune::{El, Tx, el, icon, row, spacer, text};
 use rune_kit::shell::TabItemStatus;
 use rune_theme_opencode::icons as ic;
 
-use super::super::view_model::{DateSection, HiddenMark, Section, SectionHeading, StatusBucket};
+use super::super::model::PROJECT_MORE_PREFIX;
+use super::super::view_model::{DateSection, HiddenMark, ProjectMore, Section, SectionHeading, StatusBucket};
 use super::super::state_mut;
 use crate::App;
 use crate::view::sidebar::project_head;
 use crate::view::sidebar::section_head;
+
+pub(super) const PROJECT_MORE_HEIGHT: f32 = 28.0;
+
+pub(super) fn render_project_more(s: &App, p: &Pal, sec: &Section) -> El {
+    let expanded = sec.project_more == Some(ProjectMore::Expanded);
+    let label = if expanded { t!("ui.common.showLess") } else { t!("ui.common.showMore") };
+    let key = format!("{PROJECT_MORE_PREFIX}{}", sec.id);
+    let control = row().key(key.as_str())
+        .role("button")
+        .label_static(label)
+        .expanded(expanded)
+        .w_full()
+        .h(PROJECT_MORE_HEIGHT)
+        .px(8.0)
+        .center_y()
+        .radius(6.0)
+        .hover(p.hover)
+        .focus_inset(p)
+        .focus_return("nav-sessions-panes")
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            let folds = &mut state_mut(s).collapsed;
+            if folds.remove(&key) {
+                tx.scroll_into_view_in(super::SCROLL_KEY, key.clone());
+            } else {
+                folds.insert(key.clone());
+            }
+        })
+        .child(text(label).font(crate::view::UI_SMALL).color(p.muted));
+    crate::view::sidebar::sections::row_slot(s, control)
+}
 
 fn section_title(heading: &SectionHeading) -> String {
     match heading {
@@ -57,6 +88,10 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
         }
         _ => (None, None),
     };
+    let origin = match heading {
+        SectionHeading::Project { server: Some(server), project_id: Some(_), .. } => Some(section_head::project_origin(server)),
+        _ => None,
+    };
     let icons_ver = matches!(heading, SectionHeading::Project { project_id: Some(_), .. }).then(|| {
         let _ = &*s.appearance_state.icons;
         (rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons))
@@ -86,7 +121,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             opencode_ui::scroller::device_scale().to_bits(),
             icons_ver,
             (sec.id.as_str(), sec.collapsible, sec.collapsed, sec.running, sec.hidden_mark.map(|m| m as u8)),
-            (sec.hidden_sessions.len(), sec.rows.len()),
+            (sec.hidden_sessions.len(), sec.rows.len(), origin),
             menu_server.map(ServerKey::as_str),
             s.settings.new_navigation.show_count,
             session_view::style::hover_none(),
@@ -147,6 +182,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             _ => None,
         };
         let label = title;
+        let accessible_label = origin.map_or_else(|| label.clone(), |origin| format!("{label}, {origin}"));
         let has_leading = leading.is_some();
         let running_group = tray || matches!(heading, SectionHeading::Status(StatusBucket::Running));
         let title_el = section_head::heading(label.clone(), section_head::heading_ink(p), (sec.collapsible && !tray).then_some(p.muted), has_leading);
@@ -170,7 +206,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
         let mut hdr = section_head::motion(
             row()
                 .key(hdr_key)
-                .label(label.clone())
+                .label(accessible_label.clone())
                 .w_full()
                 .h(if tray { 32.0 } else { section_head::H })
                 // The tray spans the sidebar's full width, so its header adds back the sidebar's insets.
@@ -191,7 +227,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             let shelf_id = sec.id.clone();
             let target = format!("nav-row-{}", link.first_uid);
             hdr = hdr
-                .label(format!("{label}, {running}"))
+                .label(format!("{accessible_label}, {running}"))
                 .on_press(move |s: &mut App, tx: &mut Tx| {
                     if super::group_drag::take_press(s, &shelf_id) {
                         return;
@@ -203,6 +239,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
                 })
                 .children(leading)
                 .child(title_el)
+                .children(origin.map(|origin| section_head::project_origin_badge(p, origin)))
                 .child(spacer())
                 .child(text(running).font(section_head::LABEL).color(p.faint))
                 .child(icon(&ic::ARROW_DOWN_TO_LINE, 12.0).color(p.icon_muted));
@@ -224,7 +261,9 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             hdr = if tray {
                 hdr.child(title_el).child(section_head::count_badge(p, sec.hidden_sessions.len() + sec.rows.len())).child(spacer())
             } else {
-                hdr.children(leading).child(title_el).children(collapsed_count).child(spacer())
+                hdr.children(leading).child(title_el).children(collapsed_count)
+                    .children(origin.map(|origin| section_head::project_origin_badge(p, origin)))
+                    .child(spacer())
             };
             (hdr, hdr_end) = section_head::end(s, p, hdr, end, marked, options && !tray, sec.collapsed);
         }

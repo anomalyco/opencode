@@ -486,18 +486,28 @@ impl Row {
     }
 }
 
-/// One virtualized line inside `nav-sessions-scroll` (header or row).
+pub(super) const PROJECT_MORE_PREFIX: &str = "nav-project-more-";
+pub(super) const PROJECT_INACTIVE_LIMIT: usize = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectMore {
+    Preview,
+    Expanded,
+}
+
+/// One virtualized line inside `nav-sessions-scroll`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavLine {
     Header { sec: u32 },
     Row { sec: u32, row: u32, pos: u32, size: u32 },
+    ProjectMore { sec: u32 },
 }
 
 impl NavLine {
     #[inline]
     pub fn sec(self) -> u32 {
         match self {
-            Self::Header { sec } | Self::Row { sec, .. } => sec,
+            Self::Header { sec } | Self::Row { sec, .. } | Self::ProjectMore { sec } => sec,
         }
     }
 }
@@ -512,8 +522,9 @@ pub struct Section {
     pub collapsible: bool,
     pub collapsed: bool,
     pub rows: Vec<Row>,
+    pub project_more: Option<ProjectMore>,
     pub hidden_mark: Option<HiddenMark>,
-    /// All sessions hidden while this section is collapsed (any status: Idle/Unread/Failed/Working/Approval/Question).
+    /// Sessions omitted by the section fold or the project's inactive preview.
     pub hidden_sessions: Rc<[(ServerKey, SharedStr)]>,
     /// Every session the section holds, shown or not, by read state (`opencode#69404`).
     pub unread: Rc<[(ServerKey, SharedStr)]>,
@@ -547,6 +558,9 @@ impl ListView {
 pub(super) fn emit_section_line_vkey(sections: &[Rc<Section>], line: NavLine, emit: &mut dyn FnMut(&str)) {
     match line {
         NavLine::Header { sec } => emit(&sections[sec as usize].vhdr_key),
+        NavLine::ProjectMore { sec } => {
+            opencode_ui::virtual_key::with_prefixed_key(PROJECT_MORE_PREFIX, &sections[sec as usize].id, emit);
+        }
         NavLine::Row { sec, row, .. } => {
             let section = &sections[sec as usize];
             section.rows[row as usize].emit_vkey(&section.id, emit);
