@@ -469,13 +469,22 @@ export const layer = (options?: Options) =>
       // Readiness rescans recover writes made before a watch attached.
       const requestReload = PubSub.publish(reloads, undefined).pipe(Effect.asVoid)
       const watched = yield* FiberMap.make<string>()
+      const canWatch = Effect.gen(function* () {
+        if (location.workspaceID !== undefined || !host.available) return true
+        if (!(yield* fs.isDir(location.directory))) return false
+        // Config boots alongside FileSystem. Match its readability check before starting watches,
+        // without probing again on every reload of a live location.
+        if ((yield* FiberMap.size(watched)) > 0) return true
+        return yield* fs.realPath(location.directory).pipe(
+          Effect.flatMap((real) => fs.access(real, { readable: true })),
+          Effect.isSuccess,
+        )
+      })
       const reconcile = Effect.fn("Config.reconcileWatches")(function* (
         sources: ConfigDiscovery.Sources,
         targets: readonly string[],
       ) {
-        // Config.node builds concurrently with FileSystem.node; skip watching ancestor/global roots when a local
-        // location directory is missing so failed Location boots do not subscribe before FileSystem rejects them.
-        if (location.workspaceID === undefined && host.available && !(yield* fs.isDir(location.directory))) {
+        if (!(yield* canWatch)) {
           yield* FiberMap.clear(watched)
           return
         }
