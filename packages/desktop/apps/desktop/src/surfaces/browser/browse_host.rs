@@ -88,19 +88,20 @@ impl BrowseHost for App {
 
     fn find_session_owner(&self, sid: &str) -> Option<(ServerKey, String, String)> {
         let active = crate::servers::runtime::active(self);
-        let on_active = matches!(
-            Tracked::untracked(&self.route),
-            Route::Session { server, id } if server == active && id == sid
-        ) || Tracked::untracked(&self.tabs)
-            .iter()
-            .any(|t| !t.is_draft() && t.server == *active && t.id == sid)
+        let route = Tracked::untracked(&self.route);
+        let tabs = Tracked::untracked(&self.tabs);
+
+        // Use session tables solely to locate the owning server for subagent root resolution;
+        // `is_open` below strictly requires `sid` or its `root` to be open in this window.
+        let on_active = matches!(route, Route::Session { server, id } if server == active && id == sid)
+            || tabs.iter().any(|t| !t.is_draft() && t.server == *active && t.id == sid)
             || self.session_untracked(sid).is_some();
 
         let key = if on_active {
             active.clone()
         } else if let Some(k) = crate::servers::runtime::session_server_key(self, sid) {
             k
-        } else if let Some(k) = Tracked::untracked(&self.tabs)
+        } else if let Some(k) = tabs
             .iter()
             .find(|t| !t.is_draft() && t.id == sid)
             .map(|t| t.server.clone())
@@ -115,23 +116,13 @@ impl BrowseHost for App {
         } else {
             crate::session_state::tab_root_of(self, &key, sid).into_owned()
         };
+        let is_open = matches!(route, Route::Session { server, id } if *server == key && (id == sid || *id == root))
+            || tabs.iter().any(|t| !t.is_draft() && t.server == key && (t.id == sid || t.id == root));
+        if !is_open {
+            return None;
+        }
         let dir = self.browser_session_directory_for(Some(&key), sid, None);
         Some((key, root, dir))
-    }
-
-    fn active_session_target(&self) -> Option<(ServerKey, String, String, String)> {
-        let (key, sid) = match Tracked::untracked(&self.route) {
-            Route::Session { server, id } => (server.clone(), id.clone()),
-            _ => return None,
-        };
-        let active = crate::servers::runtime::active(self);
-        let root = if key == *active {
-            App::panel_root(self, &sid).to_owned()
-        } else {
-            crate::session_state::tab_root_of(self, &key, &sid).into_owned()
-        };
-        let dir = self.browser_session_directory_for(Some(&key), &sid, None);
-        Some((key, sid, root, dir))
     }
 
     fn browse_folders_stamp(&self) -> u64 {

@@ -143,7 +143,6 @@ pub fn step_install(state: &mut InstallState, event: InstallEvent) -> InstallEff
 pub fn browse_channel_for(build_channel: &str) -> &'static str {
     match build_channel.trim() {
         "dev" => "dev",
-        "beta" => "beta",
         "stable" | "latest" => "stable",
         _ if cfg!(debug_assertions) => "dev",
         _ => "stable",

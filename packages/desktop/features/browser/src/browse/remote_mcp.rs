@@ -22,13 +22,14 @@ use std::time::Duration;
 
 use opencode_kit::client::Server;
 use opencode_kit::client_mcp::{
-    RECONNECT_MAX, RECONNECT_MIN, RawDialOutcome, RawWsEvent, RawWsSender, UNSUPPORTED_RETRY,
+    RECONNECT_MAX, RECONNECT_MIN, RawDialOutcome, RawWsEvent, RawWsSender, SESSION_ID_META_KEY,
+    UNSUPPORTED_RETRY,
 };
 use serde_json::{Value, json};
 use url::{Host, Url};
 
 use super::paths::{
-    configured_port_env, fetch_extension_status, is_in_app_browser_name, no_window,
+    configured_port_env, fetch_extension_status_for, is_in_app_browser_name, no_window,
     read_relay_token, resolve_relay_port,
 };
 
@@ -399,12 +400,18 @@ fn inspect_inbound(
         return None;
     }
 
+    let caller_sid = params
+        .get("_meta")
+        .and_then(|m| m.get(SESSION_ID_META_KEY))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let allowed = if let Some(browser) = args.get("browser").and_then(Value::as_str) {
         is_in_app_browser_name(browser)
     } else if let Some(tab_key) = args.get("tab").and_then(tab_arg_key) {
-        is_existing_tab_in_app(&tab_key, tab_browsers)
+        is_existing_tab_in_app(&tab_key, caller_sid, tab_browsers)
     } else {
-        is_in_app_only_connected()
+        is_in_app_only_connected(caller_sid)
     };
 
     if allowed {
@@ -427,13 +434,17 @@ fn inspect_inbound(
     )
 }
 
-fn is_existing_tab_in_app(tab_key: &str, tab_browsers: &Mutex<HashMap<String, String>>) -> bool {
+fn is_existing_tab_in_app(
+    tab_key: &str,
+    session_id: Option<&str>,
+    tab_browsers: &Mutex<HashMap<String, String>>,
+) -> bool {
     let cached = lock(tab_browsers).get(tab_key).cloned();
     if let Some(browser) = cached {
         return is_in_app_browser_name(&browser);
     }
     let Some(token) = read_relay_token() else { return false };
-    let Ok(status) = fetch_extension_status(resolve_relay_port(), &token, true) else {
+    let Ok(status) = fetch_extension_status_for(resolve_relay_port(), &token, true, session_id) else {
         return false;
     };
     let mut found = None;
@@ -451,9 +462,9 @@ fn is_existing_tab_in_app(tab_key: &str, tab_browsers: &Mutex<HashMap<String, St
     found.is_some_and(|b| is_in_app_browser_name(&b))
 }
 
-fn is_in_app_only_connected() -> bool {
+fn is_in_app_only_connected(session_id: Option<&str>) -> bool {
     let Some(token) = read_relay_token() else { return false };
-    let Ok(status) = fetch_extension_status(resolve_relay_port(), &token, true) else {
+    let Ok(status) = fetch_extension_status_for(resolve_relay_port(), &token, true, session_id) else {
         return false;
     };
     status.has_in_app && !status.external_connected()

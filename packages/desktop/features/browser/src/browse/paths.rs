@@ -377,6 +377,17 @@ pub fn fetch_extension_status(
     token: &str,
     include_in_app: bool,
 ) -> Result<ExtensionStatus, String> {
+    fetch_extension_status_for(port, token, include_in_app, None)
+}
+
+/// Like [`fetch_extension_status`], also forwarding `OpenCode-Browser-Session` when `session_id`
+/// is a valid session identifier so the relay includes `in-app` and its tabs for that caller.
+pub fn fetch_extension_status_for(
+    port: u16,
+    token: &str,
+    include_in_app: bool,
+    session_id: Option<&str>,
+) -> Result<ExtensionStatus, String> {
     let agent = loopback_agent(STATUS_TIMEOUT);
     let url = format!("http://127.0.0.1:{port}/extension/status");
     let mut req = agent
@@ -385,6 +396,13 @@ pub fn fetch_extension_status(
         .header("Authorization", &format!("Bearer {token}"));
     if include_in_app {
         req = req.header("OpenCode-Browser-Client", "opencode-desktop");
+        if let Some(sid) = session_id.filter(|s| {
+            !s.is_empty()
+                && s.len() <= 128
+                && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b':'))
+        }) {
+            req = req.header("OpenCode-Browser-Session", sid);
+        }
     }
     let mut resp = req.call().map_err(|e| e.to_string())?;
     let status = resp.status().as_u16();

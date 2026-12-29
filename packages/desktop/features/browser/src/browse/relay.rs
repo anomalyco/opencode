@@ -156,21 +156,9 @@ pub enum WindowMail {
         /// Remaining candidate window IDs to try if this window does not own `sessionId`.
         remaining: Vec<u64>,
     },
-    CloseTab {
-        rpc_id: u64,
-        target_id: String,
-        tab_id: u64,
-    },
-    ReleaseTab {
-        rpc_id: u64,
-        target_id: String,
-        tab_id: u64,
-    },
-    FocusTab {
-        rpc_id: u64,
-        target_id: String,
-        tab_id: u64,
-    },
+    CloseTab { rpc_id: u64, target_id: String, tab_id: u64, caller_session_id: Option<String> },
+    ReleaseTab { rpc_id: u64, target_id: String, tab_id: u64 },
+    FocusTab { rpc_id: u64, target_id: String, tab_id: u64, caller_session_id: Option<String> },
     CdpSend {
         rpc_id: u64,
         target_id: String,
@@ -178,6 +166,7 @@ pub enum WindowMail {
         method: String,
         params: Value,
         session_id: Option<String>,
+        caller_session_id: Option<String>,
     },
     /// The `browse` binary became ready (triggers pairing-banner eligibility check).
     BinaryReady(PathBuf),
@@ -491,11 +480,13 @@ impl BrowseHub {
                 return;
             }
         }
-        let msg = match params.get("sessionId").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-            Some(sid) => format!("OpenCode session '{sid}' is not open in Desktop."),
-            None => "No active OpenCode session is open in Desktop.".to_owned(),
+        let has_sid = params.get("sessionId").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
+        let msg = if has_sid {
+            "This session isn't open in OpenCode Desktop."
+        } else {
+            "A sessionId is required to open an in-app browser tab."
         };
-        self.reply_err(rpc_id, "refused", &msg);
+        self.reply_err(rpc_id, "refused", msg);
     }
 
     pub fn notify_popup_opened(&self, window_id: u64, opener_tab_id: u64, new_tab_id: u64, target_id: String) {
@@ -699,31 +690,25 @@ impl BrowseHub {
             return;
         };
 
+        // Fail closed on empty/non-string `callerSessionId`; only absent/null means relay-internal.
+        let caller_session_id = match params.get("callerSessionId") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.as_str().map_or("", str::trim).to_owned()),
+        };
         let mail = match method {
-            "tabs.close" => WindowMail::CloseTab { rpc_id, target_id: target_owned, tab_id },
+            "tabs.close" => WindowMail::CloseTab { rpc_id, target_id: target_owned, tab_id, caller_session_id },
             "tabs.release" => WindowMail::ReleaseTab { rpc_id, target_id: target_owned, tab_id },
-            "tabs.focus" => WindowMail::FocusTab { rpc_id, target_id: target_owned, tab_id },
+            "tabs.focus" => WindowMail::FocusTab { rpc_id, target_id: target_owned, tab_id, caller_session_id },
             "cdp.send" => {
                 let Some(cdp_method) = params.get("method").and_then(Value::as_str) else {
                     self.reply_err(rpc_id, "protocol", "cdp.send requires a method string.");
                     return;
                 };
-                let cdp_params = match params.get("params") {
-                    Some(v) if !v.is_null() => v.clone(),
-                    _ => json!({}),
-                };
-                let session_id = params
-                    .get("sessionId")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
+                let cdp_params = params.get("params").filter(|v| !v.is_null()).cloned().unwrap_or_else(|| json!({}));
+                let session_id = params.get("sessionId").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
                 WindowMail::CdpSend {
-                    rpc_id,
-                    target_id: target_owned,
-                    tab_id,
-                    method: cdp_method.to_owned(),
-                    params: cdp_params,
-                    session_id,
+                    rpc_id, target_id: target_owned, tab_id,
+                    method: cdp_method.to_owned(), params: cdp_params, session_id, caller_session_id,
                 }
             }
             _ => {

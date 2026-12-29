@@ -100,15 +100,19 @@ pub(super) fn handle_mail(app: &mut dyn BrowseHost, mail: WindowMail, now: Insta
         WindowMail::OpenTab { rpc_id, params, remaining } => {
             handle_open_tab(app, rpc_id, params, remaining, now)
         }
-        WindowMail::CloseTab { rpc_id, target_id, tab_id } => {
-            let wid = app.browse_untracked().window_id;
-            let _ = hub.unregister_tab(wid, tab_id);
-            let owned = app.browse_mut().owned_tabs.remove(&tab_id);
-            fail_pending_cdp_for_tab(app, tab_id, "closed", "In-app browser tab was closed.");
-            let Some(owned) = owned.filter(|o| o.target_id == target_id) else {
+        WindowMail::CloseTab { rpc_id, target_id, tab_id, caller_session_id } => {
+            let Some(owned) = app.browse_untracked().owned_tabs.get(&tab_id).filter(|o| o.target_id == target_id).cloned() else {
                 hub.reply_err(rpc_id, "missing_tab", "In-app browser tab is no longer open.");
                 return false;
             };
+            if let Err(msg) = verify_caller(app, &owned, caller_session_id.as_deref()) {
+                hub.reply_err(rpc_id, "refused", msg);
+                return false;
+            }
+            let wid = app.browse_untracked().window_id;
+            let _ = hub.unregister_tab(wid, tab_id);
+            app.browse_mut().owned_tabs.remove(&tab_id);
+            fail_pending_cdp_for_tab(app, tab_id, "closed", "In-app browser tab was closed.");
             app.close_browse_tab(&owned.server_key, &owned.root_sid, tab_id, tx);
             hub.reply_ok(rpc_id, json!({}));
             true
@@ -125,12 +129,15 @@ pub(super) fn handle_mail(app: &mut dyn BrowseHost, mail: WindowMail, now: Insta
             }
             false
         }
-        WindowMail::FocusTab { rpc_id, target_id, tab_id } => {
-            let owned = app.browse_untracked().owned_tabs.get(&tab_id).cloned();
-            let Some(owned) = owned.filter(|o| o.target_id == target_id) else {
+        WindowMail::FocusTab { rpc_id, target_id, tab_id, caller_session_id } => {
+            let Some(owned) = app.browse_untracked().owned_tabs.get(&tab_id).filter(|o| o.target_id == target_id).cloned() else {
                 hub.reply_err(rpc_id, "missing_tab", "In-app browser tab is no longer open.");
                 return false;
             };
+            if let Err(msg) = verify_caller(app, &owned, caller_session_id.as_deref()) {
+                hub.reply_err(rpc_id, "refused", msg);
+                return false;
+            }
             if app.browser_untracked().host.tab(tab_id).is_none() {
                 hub.reply_err(rpc_id, "missing_tab", "In-app browser tab is no longer open.");
                 return false;
@@ -140,9 +147,27 @@ pub(super) fn handle_mail(app: &mut dyn BrowseHost, mail: WindowMail, now: Insta
             hub.reply_ok(rpc_id, json!({}));
             true
         }
-        WindowMail::CdpSend { rpc_id, target_id, tab_id, method, params, session_id } => {
-            handle_cdp_send(app, rpc_id, &target_id, tab_id, method, params, session_id, now)
+        WindowMail::CdpSend { rpc_id, target_id, tab_id, method, params, session_id, caller_session_id } => {
+            handle_cdp_send(app, rpc_id, &target_id, tab_id, method, params, session_id, caller_session_id.as_deref(), now)
         }
+    }
+}
+
+/// Checks `callerSessionId` matches `owned`'s open Desktop root session (subagents included).
+/// `None` is allowed only for relay-internal lifecycle calls; the relay rejects MCP tool calls
+/// targeting `in-app` without `OpenCode-Browser-Session`.
+fn verify_caller(app: &dyn BrowseHost, owned: &OwnedTab, caller: Option<&str>) -> Result<(), &'static str> {
+    let Some(caller_sid) = caller else { return Ok(()) };
+    if caller_sid.is_empty() {
+        return Err("This session isn't open in OpenCode Desktop.");
+    }
+    let Some((srv, root, _)) = app.find_session_owner(caller_sid) else {
+        return Err("This session isn't open in OpenCode Desktop.");
+    };
+    if srv == owned.server_key && root == owned.root_sid {
+        Ok(())
+    } else {
+        Err("This browser tab belongs to a different OpenCode Desktop session.")
     }
 }
 
@@ -154,24 +179,15 @@ fn handle_open_tab(
     now: Instant,
 ) -> bool {
     let hub = global_hub();
-    let req_sid = params
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let resolved = match req_sid {
-        Some(sid) => app
-            .find_session_owner(sid)
-            .map(|(srv, root, dir)| (srv, sid.to_owned(), root, dir)),
-        None => app
-            .active_session_target()
-            .map(|(srv, sid, root, dir)| (srv, sid, root, dir)),
+    let Some(sid) = params.get("sessionId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+        hub.reply_err(rpc_id, "refused", "A sessionId is required to open an in-app browser tab.");
+        return false;
     };
-    let Some((server_key, session_id, root_sid, directory)) = resolved else {
+    let Some((server_key, root_sid, directory)) = app.find_session_owner(sid) else {
         hub.forward_open_to_next(rpc_id, params, remaining);
         return false;
     };
+    let session_id = sid.to_owned();
 
     if app.browse_untracked().pending_opens.len() >= MAX_PENDING_OPENS {
         hub.reply_err(rpc_id, "overloaded", "Too many in-app browser tabs are opening at once.");
@@ -357,14 +373,18 @@ fn handle_cdp_send(
     method: String,
     params: Value,
     session_id: Option<String>,
+    caller_session_id: Option<&str>,
     now: Instant,
 ) -> bool {
     let hub = global_hub();
-    let owned = app.browse_untracked().owned_tabs.get(&tab_id).cloned();
-    let Some(owned) = owned.filter(|o| o.target_id == target_id) else {
+    let Some(owned) = app.browse_untracked().owned_tabs.get(&tab_id).filter(|o| o.target_id == target_id).cloned() else {
         hub.reply_err(rpc_id, "missing_tab", "In-app browser tab is no longer open.");
         return false;
     };
+    if let Err(msg) = verify_caller(app, &owned, caller_session_id) {
+        hub.reply_err(rpc_id, "refused", msg);
+        return false;
+    }
     let Some((hibernated, is_preview)) = app
         .browser_untracked()
         .host

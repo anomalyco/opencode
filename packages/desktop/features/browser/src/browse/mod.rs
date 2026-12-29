@@ -43,12 +43,11 @@ pub trait BrowseHost: BrowserSurfaceHost {
     /// True when this window may connect to the local `browse` relay (false in headless, stage,
     /// fixture, demo, isolated-root, Drive, and CI runs).
     fn browse_enabled(&self) -> bool;
-    /// Build channel (`OPENCODE_RUNE_BUILD_CHANNEL`, e.g. `"stable"`, `"dev"`, `"beta"`, `"local"`).
+    /// Build channel (`OPENCODE_RUNE_BUILD_CHANNEL`, e.g. `"stable"`, `"dev"`, `"local"`).
     fn build_channel(&self) -> &'static str;
-    /// Resolves `sid` across active and parked servers, returning `(server_key, root_sid, dir)`.
+    /// Resolves `sid` across active and parked servers, returning `(server_key, root_sid, dir)`
+    /// only when `sid` or its `root_sid` is actually open in this Desktop window.
     fn find_session_owner(&self, sid: &str) -> Option<(ServerKey, String, String)>;
-    /// Resolves the window's currently routed session `(server_key, sid, root_sid, dir)`.
-    fn active_session_target(&self) -> Option<(ServerKey, String, String, String)>;
     /// Narrow structural stamp gating [`Self::open_folders_snapshot`].
     fn browse_folders_stamp(&self) -> u64;
     /// Currently active/busy folders across local and remote servers (matching `rune_mcp`).
