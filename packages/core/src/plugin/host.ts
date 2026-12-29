@@ -29,6 +29,7 @@ import { InstructionEntry } from "../session/instruction-entry.js"
 import { PersistentPty } from "../persistent-pty.js"
 import { Provider } from "../provider.js"
 import { PushList } from "../push/list.js"
+import type { PushDelivery } from "@opencode/plugin/effect/push"
 import { PushSender } from "../push/sender.js"
 import { Reference } from "../reference.js"
 import { Rpc } from "../rpc.js"
@@ -365,29 +366,20 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
             data: {},
             attention: input.attention ?? false,
           }
-          if (!(yield* pushList.hasDevices())) {
-            if (yield* hooks.has("push", "delivery"))
-              yield* pushSender.send(notification, {
-                skip: "no-devices",
-                report: (result) => hooks.trigger("push", "delivery", result),
-              })
-            return
-          }
+          const onDelivery = (result: PushDelivery) => hooks.trigger("push", "delivery", result)
+          if (!(yield* pushList.hasDevices()))
+            return yield* pushSender.skip({ ...notification, onDelivery }, "no-devices")
           const event = yield* hooks.trigger("push", "send", { ...notification, skip: false })
+          if (event.skip) return yield* pushSender.skip({ ...notification, onDelivery }, "hook")
           // Only these fields are the hook's to change, as for OpenCode's own notifications.
-          yield* pushSender.send(
-            {
-              ...notification,
-              title: event.title,
-              body: event.body,
-              attention: event.attention,
-              data: event.data,
-            },
-            {
-              skip: event.skip ? "hook" : undefined,
-              report: (result) => hooks.trigger("push", "delivery", result),
-            },
-          )
+          yield* pushSender.send({
+            ...notification,
+            onDelivery,
+            title: event.title,
+            body: event.body,
+            attention: event.attention,
+            data: event.data,
+          })
         }),
         clear: (ids) => Clock.currentTimeMillis.pipe(Effect.flatMap((time) => pushSender.clear(ids, time))),
       },

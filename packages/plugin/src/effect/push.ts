@@ -31,18 +31,18 @@ export interface PushSend {
 }
 
 /** One result per phone. Acceptance means the relay returned 2xx. A lost response can leave delivery uncertain. */
-export type PushDelivery = Pick<PushSend, "id" | "type" | "sessionID" | "directory" | "time"> &
-  (
-    | { readonly status: "skipped"; readonly reason: "no-devices"; readonly deviceID?: never }
-    | { readonly status: "skipped"; readonly reason: "paused" | "bell" | "hook" | "cleared"; readonly deviceID: string }
-    | {
-        readonly status: "accepted" | "rejected"
-        readonly deviceID: string
-        readonly attempts: number
-        readonly httpStatus: number
-      }
-    | { readonly status: "failed"; readonly deviceID: string; readonly attempts: number; readonly httpStatus?: number }
-  )
+export type PushOutcome =
+  | { readonly status: "skipped"; readonly reason: "no-devices"; readonly deviceID?: never }
+  | { readonly status: "skipped"; readonly reason: "paused" | "bell" | "hook" | "cleared"; readonly deviceID: string }
+  | {
+      readonly status: "accepted" | "rejected"
+      readonly deviceID: string
+      readonly attempts: number
+      readonly httpStatus: number
+    }
+  | { readonly status: "failed"; readonly deviceID: string; readonly attempts: number; readonly httpStatus?: number }
+
+export type PushDelivery = Pick<PushSend, "id" | "type" | "sessionID" | "directory" | "time"> & PushOutcome
 
 export interface PushHooks {
   readonly send: PushSend

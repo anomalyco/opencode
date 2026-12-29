@@ -62,7 +62,7 @@ const layer = Layer.effectDiscard(
     })
 
     // A reload can replace the Location during retries. Only borrow it while its delivery hooks run.
-    const report = (session: Session.Info, result: PushDelivery) =>
+    const report = (session: Pick<Session.Info, "location">, result: PushDelivery) =>
       Effect.scoped(
         Effect.gen(function* () {
           const current = yield* locations.contextEffectOption(session.location)
@@ -88,7 +88,7 @@ const layer = Layer.effectDiscard(
     // borrowed until it returns, like any other hook. A clear that comes while the hook runs stops the send. Without a
     // hook the send stays inline, so a clear that follows still finds what was sent.
     const sendThroughHooks = Effect.fnUntraced(function* (
-      session: Session.Info,
+      session: Pick<Session.Info, "id" | "location" | "title">,
       fields: Omit<PushSender.Notification, "sessionID" | "directory" | "title">,
     ) {
       const notification: PushSender.Notification = {
@@ -104,14 +104,10 @@ const layer = Layer.effectDiscard(
         Effect.catchCause(() => Effect.succeedNone),
       )
       const hooks = Option.map(services, (services) => Context.get(services, PluginHooks.Service))
-      if (Option.isNone(hooks)) {
+      const onDelivery = (result: PushDelivery) => report(session, result)
+      if (Option.isNone(hooks) || !(yield* hooks.value.has("push", "send"))) {
         yield* Scope.close(borrow, Exit.void)
-        return yield* sender.send(notification)
-      }
-      const delivery = (result: PushDelivery) => report(session, result)
-      if (!(yield* hooks.value.has("push", "send"))) {
-        yield* Scope.close(borrow, Exit.void)
-        return yield* sender.send(notification, { report: delivery })
+        return yield* sender.send({ ...notification, onDelivery })
       }
       const entry = { notification, cleared: false }
       hooking.add(entry)
@@ -119,19 +115,16 @@ const layer = Layer.effectDiscard(
         Scope.use(borrow),
         // Only these fields are the hook's to change; whatever it writes to the others is ignored.
         Effect.flatMap((event) =>
-          sender.send(
-            {
-              ...notification,
-              title: event.title,
-              body: event.body,
-              attention: event.attention,
-              data: event.data,
-            },
-            {
-              report: delivery,
-              skip: entry.cleared ? "cleared" : event.skip ? "hook" : undefined,
-            },
-          ),
+          event.skip || entry.cleared
+            ? sender.skip({ ...notification, onDelivery }, entry.cleared ? "cleared" : "hook")
+            : sender.send({
+                ...notification,
+                onDelivery,
+                title: event.title,
+                body: event.body,
+                attention: event.attention,
+                data: event.data,
+              }),
         ),
         Effect.ignoreCause({ log: "Warn", message: "Failed to notify phones" }),
         Effect.ensuring(Effect.sync(() => hooking.delete(entry))),

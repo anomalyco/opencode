@@ -145,7 +145,7 @@ describe("PushSender", () => {
       yield* phone(ids.quiet, "quiet", { default: "attention" })
 
       const results: unknown[] = []
-      yield* sender.send(finished, { report: (event) => Effect.sync(() => void results.push(event)) })
+      yield* sender.send({ ...finished, onDelivery: (event) => Effect.sync(() => void results.push(event)) })
       yield* advance(() => results.length === 7)
       expect(results).toContainEqual(
         expect.objectContaining({ deviceID: ids.offline, status: "failed", attempts: 3, httpStatus: undefined }),

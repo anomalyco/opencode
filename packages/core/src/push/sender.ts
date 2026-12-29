@@ -3,7 +3,7 @@ export * as PushSender from "./sender.js"
 import { Context, Effect, Layer, Option, Schema, Scope } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import type { Push } from "@opencode/schema/push"
-import type { PushDelivery } from "@opencode/plugin/effect/push"
+import type { PushDelivery, PushOutcome } from "@opencode/plugin/effect/push"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { httpClient } from "@opencode/util/effect/app-node-platform"
 import { KV } from "../kv.js"
@@ -24,16 +24,13 @@ export interface Notification {
   readonly data: Push.Data
   /** True when the notification needs the person. Phones at the `attention` level get only these. */
   readonly attention: boolean
-}
-
-interface Delivery {
-  readonly report: (event: PushDelivery) => Effect.Effect<unknown>
-  readonly skip?: "hook" | "cleared" | "no-devices"
+  readonly onDelivery?: (event: PushDelivery) => Effect.Effect<unknown>
 }
 
 export interface Interface {
   /** Sends to every phone that wants it, in the background. */
-  readonly send: (notification: Notification, delivery?: Delivery) => Effect.Effect<void>
+  readonly send: (notification: Notification) => Effect.Effect<void>
+  readonly skip: (notification: Notification, reason: "hook" | "cleared" | "no-devices") => Effect.Effect<void>
   /** Removes the notifications sent under these ids from the phones that got them, in the background. */
   readonly clear: (ids: ReadonlyArray<string>, time: number) => Effect.Effect<void>
   /** Removes every notification sent for this session, for when the session is deleted. */
@@ -192,8 +189,9 @@ const layer = Layer.effect(
 
     const push = Effect.fn("PushSender.push")(function* (device: PushList.Stored, text: string, silent: boolean) {
       const box = PushCrypto.seal(device.secret, device.id, text)
-      for (let attempt = 1; ; attempt++) {
-        const status = yield* post(device.callbackURL, box, silent)
+      let status: number | undefined
+      for (let attempt = 1; attempt <= attempts; attempt++) {
+        status = yield* post(device.callbackURL, box, silent)
         if (status !== undefined && status < 500) {
           if (status >= 200 && status < 300)
             return { status: "accepted", attempts: attempt, httpStatus: status } as const
@@ -201,57 +199,65 @@ const layer = Layer.effect(
           else yield* Effect.logWarning("relay rejected a push notification", { deviceID: device.id, status })
           return { status: "rejected", attempts: attempt, httpStatus: status } as const
         }
-        if (attempt === attempts) {
-          yield* Effect.logWarning("gave up sending a push notification", { deviceID: device.id, attempts })
-          return { status: "failed", attempts, httpStatus: status } as const
-        }
-        yield* Effect.sleep("1 second")
+        if (attempt < attempts) yield* Effect.sleep("1 second")
       }
+      yield* Effect.logWarning("gave up sending a push notification", { deviceID: device.id, attempts })
+      return { status: "failed", attempts, httpStatus: status } as const
     })
 
     const getSent = Effect.fn("PushSender.getSent")(function* (id: string) {
       return Option.getOrUndefined(decodeSent(yield* kv.get(sentKey(id))))
     })
 
-    const deliver = Effect.fn("PushSender.deliver")(function* (notification: Notification, delivery?: Delivery) {
+    const report = (notification: Notification, outcome: PushOutcome) => {
       const { id, type, sessionID, directory, time } = notification
-      const ref = { id, type, sessionID, directory, time }
-      const skip = delivery?.skip
-      const targets = skip === "no-devices" ? undefined : yield* list.targets()
-      if (!targets?.devices.length) {
-        if (delivery) yield* delivery.report({ ...ref, status: "skipped", reason: "no-devices" })
-        return
-      }
-      const selected = targets.devices.map((device) => {
-        if (skip === "hook" || skip === "cleared") return { device, reason: skip }
-        if (targets.settings.paused || device.paused) return { device, reason: "paused" } as const
+      return notification.onDelivery?.({ id, type, sessionID, directory, time, ...outcome }) ?? Effect.void
+    }
+
+    const skip: Interface["skip"] = (notification, reason) =>
+      Effect.gen(function* () {
+        if (reason === "no-devices") return yield* report(notification, { status: "skipped", reason })
+        const targets = yield* list.targets()
+        if (!targets.devices.length) return yield* report(notification, { status: "skipped", reason: "no-devices" })
+        yield* Effect.forEach(
+          targets.devices,
+          (device) => report(notification, { status: "skipped", reason, deviceID: device.id }),
+          { concurrency: "unbounded", discard: true },
+        )
+      }).pipe(Effect.forkIn(scope), Effect.asVoid)
+
+    const deliver = Effect.fn("PushSender.deliver")(function* (notification: Notification) {
+      const targets = yield* list.targets()
+      if (!targets.devices.length) return yield* report(notification, { status: "skipped", reason: "no-devices" })
+      const devices: PushList.Stored[] = []
+      for (const device of targets.devices) {
         const wanted = level(device, targets.sessions, notification.sessionID)
-        if (wanted === "none" || (wanted === "attention" && !notification.attention))
-          return { device, reason: "bell" } as const
-        return { device, reason: undefined }
-      })
-      const devices = selected.filter((item) => !item.reason).map((item) => item.device.id)
-      if (devices.length) {
-        const previous = yield* getSent(id)
-        // Track clear targets before sending, even if the relay response is lost.
-        yield* kv.set(sentKey(id), {
-          sessionID,
-          devices: Array.from(new Set([...(previous?.devices ?? []), ...devices])),
-        })
+        const paused = targets.settings.paused || device.paused
+        if (paused || wanted === "none" || (wanted === "attention" && !notification.attention)) {
+          yield* report(notification, {
+            status: "skipped",
+            reason: paused ? "paused" : "bell",
+            deviceID: device.id,
+          }).pipe(Effect.forkIn(scope))
+          continue
+        }
+        devices.push(device)
       }
-      const text = devices.length ? message(notification) : ""
+      if (devices.length === 0) return
+      const previous = yield* getSent(notification.id)
+      // Recorded before pushing, so a clear that comes while the pushes are in flight still reaches these phones.
+      yield* kv.set(sentKey(notification.id), {
+        sessionID: notification.sessionID,
+        devices: Array.from(new Set([...(previous?.devices ?? []), ...devices.map((device) => device.id)])),
+      })
+      const text = message(notification)
       yield* Effect.forEach(
-        selected,
-        (item) =>
-          Effect.gen(function* () {
-            const deviceID = item.device.id
-            if (item.reason) {
-              if (delivery) yield* delivery.report({ ...ref, deviceID, status: "skipped", reason: item.reason })
-              return
-            }
-            const result = yield* push(item.device, text, false)
-            if (delivery) yield* delivery.report({ ...ref, deviceID, ...result })
-          }).pipe(Effect.ignoreCause({ log: "Warn", message: "Failed to send or report a push notification" })),
+        devices,
+        (device) =>
+          push(device, text, false).pipe(
+            Effect.flatMap((result) => report(notification, { deviceID: device.id, ...result })),
+            Effect.ignoreCause({ log: "Warn", message: "Failed to send a push notification" }),
+          ),
         { concurrency: "unbounded", discard: true },
       )
     })
@@ -286,7 +292,8 @@ const layer = Layer.effect(
     })
 
     return Service.of({
-      send: (notification, delivery) => deliver(notification, delivery).pipe(Effect.forkIn(scope), Effect.asVoid),
+      send: (notification) => deliver(notification).pipe(Effect.forkIn(scope), Effect.asVoid),
+      skip,
       clear: (ids, time) =>
         ids.length === 0 ? Effect.void : clear(ids, time).pipe(Effect.forkIn(scope), Effect.asVoid),
       clearSession: (sessionID, time) => clearSession(sessionID, time).pipe(Effect.forkIn(scope), Effect.asVoid),
