@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { AI, ai, type Model as AIModel, Message } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
-import { compileRequest } from "@opencode/ai/testing"
+import { compileRequest } from "../../ai/test/lib/testing"
 import { ConfigProvider, Effect, Exit, Layer } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible"

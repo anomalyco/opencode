@@ -3,7 +3,7 @@ import { Effect } from "effect"
 import path from "node:path"
 import type { Api } from "../src/api.js"
 import { ai, type Model } from "../src/effect.js"
-import { compileRequest } from "../src/testing.js"
+import { compileRequest } from "../src/route/client.js"
 import {
   alibaba,
   amazonBedrock,

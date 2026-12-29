@@ -420,7 +420,7 @@ const forceableNames = (request: TextRequest) => {
   return new Set(names([...request.tools, ...added], []))
 }
 
-/** Test-only projection of the execution compiler; exported from `@opencode/ai/testing`. */
+/** Test-only projection of the execution compiler; re-exported from `test/lib/testing.ts`. */
 export const compileRequest = Effect.fn("LLM.compileRequest")(function* (request: TextRequest) {
   const compiled = yield* compile(request)
   return {

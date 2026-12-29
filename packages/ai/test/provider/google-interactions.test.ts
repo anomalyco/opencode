@@ -4,7 +4,7 @@ import { ai, Media, Message, MediaPart, ToolDefinition } from "../../src/effect.
 import { GoogleInteractions } from "../../src/protocols/google-interactions.js"
 import { Google } from "../../src/providers/google.js"
 import { Auth } from "../../src/route/auth.js"
-import { compileRequest } from "../../src/testing.js"
+import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
