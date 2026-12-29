@@ -163,9 +163,13 @@ pub fn install_split_hooks<S: DockHost>() {
 fn placeholder_bar<S: 'static>(p: &Pal, title: &'static str, state: DockLoadState) -> El {
     let base = row()
         .w_full().h(ROW_H).px(12.0).center_y().gap(8.0)
-        .radius(RADIUS).fill(composer_fill(p))
-        .box_shadow(Pal::ring_out(p.bg_base)).elevate(p.raised)
+        .radius(RADIUS)
         .child(text(title).key("title").font(UI).color(p.muted));
+    let base = if opencode_ui::glass::is_active() {
+        opencode_ui::glass::apply(base, opencode_ui::glass::GlassTier::Composer)
+    } else {
+        base.fill(composer_fill(p)).box_shadow(Pal::ring_out(p.bg_base)).elevate(p.raised)
+    };
     let DockLoadState::Failed { stale } = state else {
         let loading = t!("common.loading");
         return base.role("status").label_static(loading)

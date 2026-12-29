@@ -53,6 +53,9 @@ fn apply_card_surface_in(
     if has_face && face_bare {
         return box_el;
     }
+    if opencode_ui::glass::is_active() {
+        return opencode_ui::glass::apply(box_el, opencode_ui::glass::GlassTier::Composer).clip_soft(0.0);
+    }
     let underlay = if border_underlay {
         box_el.box_shadow(Pal::ring_out(p.bg_base))
     } else {
@@ -226,7 +229,7 @@ fn prompt_field_face(p: &Pal, spec: PromptFieldSpec<'_>) -> El {
         // scroll slack and `follow_edge` while a paste, dictation, or send transition settles.
         .animate_edit_layout()
         .placeholder(spec.placeholder.0, spec.placeholder.1)
-        .caret(p.text, p.selection)
+        .selection_color(p.selection)
         .selection_style(p.field_selection)
         .spellcheck(spec.spellcheck)
         .enter_key_hint(prompt_enter_key_hint())
@@ -248,7 +251,7 @@ fn prompt_pad_frame(
             .max_w(320.0)
             .px(4.0)
             .radius(4.0)
-            .fill(composer_fill(p).alpha(0.92))
+            .fill(if opencode_ui::glass::is_active() { composer_fill(p) } else { composer_fill(p).alpha(0.92) })
             .child(
                 rune::text(gt)
                     .font(TextStyle::new(12.0, 440.0).lh(18.0))

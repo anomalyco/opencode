@@ -373,7 +373,7 @@ pub(super) fn cert_queues_clean(s: &App, tx: &Tx, skip_mask: u64) -> bool {
         return false;
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if crate::updater::has_pending_wake() {
+    if crate::updater::has_pending_wake() || crate::shell::focus_mode::tone_wake_active(s) {
         return false;
     }
     if (skip_mask & SKIP_PLUGINS_QUIET) != 0 {

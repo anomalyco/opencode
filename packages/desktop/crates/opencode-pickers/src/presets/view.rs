@@ -173,7 +173,11 @@ pub(crate) fn trigger_for<S: PickerHost>(s: &S, p: &Pal, sel: &ModelRef, chevron
             menu::Gesture::Keyboard(menu::EntryFocus::First)
         };
         s.open_picker_with(Kind::Model, gesture, tx);
-        tx.instant();
+        if s.picker_uses_presets() {
+            pop::motion::toggled(s.knobs(), tx, s.pickers().open() == Some(Kind::Model));
+        } else {
+            tx.instant();
+        }
     })
 }
 
@@ -351,7 +355,7 @@ fn layer_inner(
     let sel = s.selection();
     let inputs = (
         host_type,
-        (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+        (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp(), opencode_ui::glass::stamp()),
         (opencode_i18n::locale().id(), opencode_i18n::direction() as u8),
         (
             opencode_ui::style::hover_none(),
@@ -415,17 +419,21 @@ fn layer_inner(
             .children(tune)
     });
 
+    let shell = col()
+        .key("model-presets")
+        // A search field, a listbox and tuning buttons: a non-modal dialog, not a menu.
+        .role("dialog")
+        .label_static(opencode_i18n::t!("model.presets.label"))
+        .w(menu_w)
+        .radius(8.0);
+    let shell = if opencode_ui::glass::is_active() {
+        opencode_ui::glass::apply_menu(shell)
+    } else {
+        shell.fill(p.layer1).elevate(p.floating)
+    };
     let surface = ops
         .wire_surface(
-            col()
-                .key("model-presets")
-                // A search field, a listbox and tuning buttons: a non-modal dialog, not a menu.
-                .role("dialog")
-                .label_static(opencode_i18n::t!("model.presets.label"))
-                .w(menu_w)
-                .radius(8.0)
-                .fill(p.layer1)
-                .elevate(p.floating)
+            shell
                 .transition(Transition::none())
                 .motion(Spring::NONE)
                 .instant_changes()

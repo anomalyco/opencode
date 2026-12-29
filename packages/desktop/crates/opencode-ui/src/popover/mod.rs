@@ -27,6 +27,7 @@ use rune::{Align, Color, El, Side, Span, TextEdit, TextStyle, Transition, Tx, co
 use rune_knobs::Knobs;
 use rune_theme_opencode::icons as ic;
 
+use crate::focus::FocusExt as _;
 use crate::palette::{Elevate as _, Pal};
 use crate::style::{UI, UI_MED};
 use crate::virtual_key::{format_index_key, with_prefixed_key};
@@ -180,19 +181,22 @@ fn surface_inner<S: 'static>(p: &Pal, look: Look, key: String, label: String) ->
 }
 
 fn surface_shell(p: &Pal, look: Look, key: String, label: String) -> El {
-    col()
+    let base = col()
         .key(key)
         .role("menu")
         .label(label)
         .radius(look.radius())
-        .fill(p.layer1)
-        .elevate(p.floating)
         .clip_soft(0.0)
         .transition(Transition::none())
         // Its height and rows follow a filter in the keystroke, and what it holds comes and goes
         // with it, in commits that play its entrance or exit.
         .motion(rune::Spring::NONE)
-        .instant_changes()
+        .instant_changes();
+    if crate::glass::is_active() {
+        crate::glass::apply(base, crate::glass::popover_tier())
+    } else {
+        base.fill(p.layer1).elevate(p.floating)
+    }
 }
 
 /// Puts `surface` on `side` of the element keyed `anchor`, `gap` away. It flips when it doesn't
@@ -279,7 +283,7 @@ pub fn search_row(p: &Pal, key: &str, field: El, trailing: Vec<El>) -> El {
 /// `icon.tsx:59`): a muted 16 pt icon on the hover and pressed overlays, its name in a tooltip.
 pub fn search_button<S: 'static>(p: &Pal, key: &str, glyph: &'static rune::Icon, label: &str, press: impl Fn(&mut S, &mut Tx) + 'static) -> El {
     row().key(key.to_owned()).role("button").label(label.to_owned()).help(label.to_owned())
-        .size(24.0, 24.0).center().radius(6.0).hover(p.hover).press(p.pressed)
+        .size(24.0, 24.0).center().radius(6.0).hover(p.hover).press(p.pressed).focus_inset(p)
         .on_press(press)
         .child(icon(glyph, SLOT).color(p.icon_muted))
 }
@@ -389,7 +393,7 @@ pub(crate) fn option_hover_tx<S: 'static>(
             // Not `on_hover`: its commit would animate the highlight's fill from row to row.
             .on_hover_change(move |s: &mut S, inside, tx: &mut Tx| {
                 if inside {
-                    tx.instant();
+                    tx.color_motion(rune::Spring::NONE);
                     if slides { slide::jump(); }
                 }
                 hover(s, inside, tx);
@@ -644,7 +648,7 @@ fn composer_popup_row_shell(
     };
     let fill = match style {
         ComposerPopupStyle::ListSurface => lit(p, is_active),
-        ComposerPopupStyle::ComposerRaised => if is_active { p.hover } else { Color::TRANSPARENT },
+        ComposerPopupStyle::ComposerRaised => if is_active { if crate::glass::is_active() { p.row_active } else { p.hover } } else { Color::TRANSPARENT },
     };
     let mut el = row()
         .key(r.key.into_owned()).role("option").label(r.label.into_owned()).focus_selected(is_active).preserve_focus_on_press(true)
@@ -777,7 +781,14 @@ fn composer_popup_inner(
     };
     let frame = match style {
         ComposerPopupStyle::ListSurface => surface_shell(p, LIST, spec.key.to_owned(), spec.label.to_owned()),
-        ComposerPopupStyle::ComposerRaised => col().elevate(p.raised).key(spec.key).radius(10.0).fill(crate::style::composer_fill(p)),
+        ComposerPopupStyle::ComposerRaised => {
+            let base = col().key(spec.key).radius(10.0);
+            if crate::glass::is_active() {
+                crate::glass::apply(base, crate::glass::GlassTier::Popover)
+            } else {
+                base.elevate(p.raised).fill(crate::style::composer_fill(p))
+            }
+        }
     };
     frame
         .role("listbox").label(spec.label).above("composer", 8.0).w(spec.width).clip_soft(0.0).transition(Transition::none())

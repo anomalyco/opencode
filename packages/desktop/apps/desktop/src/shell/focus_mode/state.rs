@@ -1,10 +1,11 @@
 //! Explicit state machine for Focus Mode (edge-to-edge full-width right panel, centered
 //! floating frosted composer, and single rolling `Drum` status pill).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use super::reel::StreamReel;
+use super::tone::{PageTone, ToneProbe};
 
 /// Explicit overlay state while Focus Mode is active.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -76,6 +77,9 @@ pub enum BodyScroll {
 #[derive(Default)]
 pub struct FocusState {
     mode: FocusMode,
+    pub page_tone: PageTone,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub tone_probe: RefCell<ToneProbe>,
     pub rects: Rc<FocusRects>,
     pub reel: StreamReel,
     pub expanded_sync: Cell<ExpandedSync>,

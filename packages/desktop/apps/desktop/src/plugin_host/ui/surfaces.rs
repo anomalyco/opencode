@@ -78,7 +78,9 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
     if half.failed.borrow().contains(surface) {
         return settings_page.then(|| page_error_card(p, &plugin.manifest.id, &plugin.manifest.name, None));
     }
-    plugins.dark.set(p.dark);
+    struct DarkGuard<'a>(&'a std::cell::Cell<bool>, bool);
+    impl Drop for DarkGuard<'_> { fn drop(&mut self) { self.0.set(self.1); } }
+    let _dark = DarkGuard(&plugins.dark, plugins.dark.replace(p.dark));
     let reduced_motion = *app.appearance_state.reduced_motion;
     let dep_stamp = {
         let reads = half.reads.borrow();
@@ -98,7 +100,7 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
     let vm_id = f.vm_id();
     (
         (half.surface_version(Some(vm)), vm_id, surface_epoch_for_key(surface)),
-        (p.theme, p.generation, p.dark, reduced_motion),
+        (p.theme, p.generation, p.dark, opencode_ui::glass::stamp(), reduced_motion),
         (
             opencode_ui::scroller::device_scale().to_bits(),
             panel_scale,

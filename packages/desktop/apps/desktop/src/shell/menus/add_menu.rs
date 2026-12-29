@@ -275,7 +275,7 @@ impl App {
     }
 
     pub fn choose_add(&mut self, item: Item, tx: &mut Tx) {
-        tx.instant();
+        crate::popover::motion::closing(&self.diag.knobs, tx);
         self.close_add_menu(Close::Picked, tx);
         match item {
             Item::Attach => self.pick_attachment(tx),
@@ -370,7 +370,7 @@ impl App {
     fn open_menu_key_impl(&mut self, active: Option<Item>, ev: &KeyEvent, tx: &mut Tx) -> bool {
         match ev.key {
             Key::Escape => {
-                tx.instant();
+                crate::popover::motion::closing(&self.diag.knobs, tx);
                 self.close_add_menu(Close::Keys, tx);
             }
             Key::Down => self.move_add_active(Some(1), false),
@@ -379,7 +379,7 @@ impl App {
             Key::Enter => {
                 if let Some(pkey) = self.kernel.slots.get_mut(&ADD_MENU).active_plugin.take() {
                     if crate::plugin_host::commands::composer_add_menu_items(self).iter().any(|(k, _, en, _)| *en && k == &pkey) {
-                        tx.instant();
+                        crate::popover::motion::closing(&self.diag.knobs, tx);
                         self.close_add_menu(Close::Picked, tx);
                         crate::plugin_host::run_menu_item(self, &pkey, "", tx);
                     }
@@ -634,10 +634,15 @@ fn menu_impl(s: &App, p: &Pal) -> Option<[El; 2]> {
     let active_plugin = s.kernel.slots.get(&ADD_MENU).active_plugin.as_deref().filter(|&pk| plugin_add.iter().any(|(k, _, en, _)| *en && k.as_str() == pk));
     // `menu-v2-content` (`menu.css:6-21`): layer 1, 2 pt inset, 6 pt corners, floating elevation.
     // `on_key` runs before `focus_key` so `web_focus` Enter does not hit the backdrop-guard `on_press`.
-    let mut menu = col()
+    let base_menu = col()
         .key("add-menu").role("menu").label_static(t!("ui.common.add"))
         .focusable(true).tab_index(-1).no_focus_ring()
-        .above("add", 6.0).min_w(180.0).padding(2.0).radius(6.0).fill(p.layer1).elevate(p.floating)
+        .above("add", 6.0).min_w(180.0).padding(2.0).radius(6.0);
+    let mut menu = (if opencode_ui::glass::is_active() {
+        opencode_ui::glass::apply_menu(base_menu)
+    } else {
+        base_menu.fill(p.layer1).elevate(p.floating)
+    })
         .transition(crate::popover::motion::transition(&s.diag.knobs, rune::Side::Top, rune::Align::Start))
         .instant_changes().on_key(App::add_key).on_press(|_: &mut App| {});
     if let Some(pk) = active_plugin {
@@ -655,7 +660,7 @@ fn menu_impl(s: &App, p: &Pal) -> Option<[El; 2]> {
                 .h(28.0).w_full().pl(12.0).pr(6.0).gap(8.0).center_y().radius(4.0)
                 .fill(if active { p.hover } else { Color::TRANSPARENT }).press(p.pressed)
                 .on_hover_change(move |s: &mut App, inside, tx: &mut Tx| {
-                    if inside && s.kernel.slots.get(&ADD_MENU).open() { tx.instant(); s.add_menu(MenuEvent::Lit(item), tx); }
+                    if inside && s.kernel.slots.get(&ADD_MENU).open() { tx.color_motion(rune::Spring::NONE); s.add_menu(MenuEvent::Lit(item), tx); }
                 })
                 .on_press(move |s: &mut App, tx: &mut Tx| s.choose_add(item, tx))
                 .child(text(item.label()).font(UI).color(p.text)).child(spacer())
@@ -674,15 +679,15 @@ fn menu_impl(s: &App, p: &Pal) -> Option<[El; 2]> {
                 .fill(if p_active { p.hover } else { Color::TRANSPARENT });
             if enabled {
                 let (pkey_hover, pkey_run) = (pkey.clone(), pkey.clone());
-                r = r.hover(p.hover).press(p.pressed)
+                r = r.press(p.pressed)
                     .on_hover_change(move |s: &mut App, inside, tx: &mut Tx| {
                         if inside {
                             let sl: &mut AddMenu = &mut *s.kernel.slots.get_mut(&ADD_MENU);
-                            if let Menu::Open { active, .. } = &mut sl.menu { tx.instant(); *active = None; sl.active_plugin = Some(pkey_hover.clone()); }
+                            if let Menu::Open { active, .. } = &mut sl.menu { tx.color_motion(rune::Spring::NONE); *active = None; sl.active_plugin = Some(pkey_hover.clone()); }
                         }
                     })
                     .on_press(move |s: &mut App, tx: &mut Tx| {
-                        tx.instant();
+                        crate::popover::motion::closing(&s.diag.knobs, tx);
                         s.close_add_menu(Close::Picked, tx);
                         crate::plugin_host::run_menu_item(s, &pkey_run, "", tx);
                     });
@@ -692,7 +697,7 @@ fn menu_impl(s: &App, p: &Pal) -> Option<[El; 2]> {
             if let Some(g) = glyph {
                 r = r.child(icon(g, 16.0).color(p.icon_muted));
             }
-            r = r.child(text(title).font(UI).color(if enabled { p.text } else { p.faint }).truncate().grow(1.0).shrink().min_w(0.0));
+            r = r.child(text(title).font(UI).color(p.text).truncate().grow(1.0).shrink().min_w(0.0));
             menu = menu.child(r);
         }
     }
@@ -703,7 +708,7 @@ fn menu_impl(s: &App, p: &Pal) -> Option<[El; 2]> {
         .h_full()
         .focusable(false)
         .on_press(|s: &mut App, tx: &mut Tx| {
-            tx.instant();
+            crate::popover::motion::closing(&s.diag.knobs, tx);
             s.close_add_menu(Close::Outside, tx);
         });
     let scrim = if crate::popup::PRESS_ON_DOWN { scrim.press_on_down() } else { scrim };

@@ -3,13 +3,17 @@
 pub mod reel;
 pub mod state;
 mod stream;
+mod tone;
 mod variants;
 mod view;
 
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Deref;
+use std::sync::Arc;
 
 use opencode_kernel::{CommandEntry, EscapeLayer, KernelBuilder, Slot};
-use opencode_ui::palette::Pal;
+use opencode_ui::glass::{self, GlassGuard, GlassScope, HudSurface};
+use opencode_ui::palette::{Pal, PalGuard};
 use rune::{Cx, El, Tracked, Tx, el};
 use session_view::TimelineHost as _;
 
@@ -73,6 +77,10 @@ pub(crate) fn register(builder: &mut KernelBuilder<App>) {
         sync_expanded_transcript(s, Some(tx));
         false
     });
+    #[cfg(not(target_arch = "wasm32"))]
+    builder
+        .schedule(crate::tick::stage::REACT_PANELS, "focus_mode.tone", tone::poll)
+        .after("browser_rpc.poll");
 }
 
 fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
@@ -132,6 +140,12 @@ fn sync_expanded_transcript(s: &App, tx: Option<&mut Tx>) {
     }
 }
 
+/// Whether `tone` currently has an armed probe wake (read strictly untracked).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn tone_wake_active(s: &App) -> bool {
+    tone::wake_active(s)
+}
+
 /// Toggles Focus Mode (requires an open side panel on a session route).
 pub(crate) fn toggle(s: &mut App, tx: &mut Tx) {
     if !Tracked::untracked(&s.settings).full_panel() || s.narrow() || s.settings_open() || !matches!(&*s.route, Route::Session { .. }) {
@@ -175,8 +189,11 @@ fn apply_effects(s: &mut App, fx: state::Effects, mut tx: Option<&mut Tx>) {
         st.rects.clear();
     }
     if fx.entered {
+        tone::on_enter(s, tx.as_deref_mut());
         reel::on_enter(s, now, tx.as_deref_mut());
     } else if fx.exited {
+        s.kernel.slots.get_mut(&FOCUS_MODE).page_tone = tone::PageTone::Unknown;
+        tone::on_exit(s, tx.as_deref_mut());
         reel::on_exit(s, tx.as_deref_mut());
     }
     let expanded = s.kernel.slots.try_untracked(&FOCUS_MODE).and_then(FocusState::active).is_some_and(|a| a.phase == OverlayPhase::Expanded);
@@ -270,6 +287,121 @@ pub(crate) fn is_active_for_shell(s: &App, p: &Pal) -> bool {
     crate::session_state::panel(s, p, id).is_none()
 }
 
+fn resolve_hud(s: &App, st: &FocusState, app_dark: bool, forced: bool, reduced_transparency: bool) -> (GlassScope, bool) {
+    // Non-browser panels (empty state, New Tab, blank page, review, files, terminal) always paint
+    // with `p.bg_base`, so only a live non-blank browser page overrides `app_dark`.
+    let panel_dark = if tone::has_live_browser_page(s) {
+        st.page_tone.resolve_dark(app_dark)
+    } else {
+        app_dark
+    };
+    if forced {
+        return (GlassScope::default(), panel_dark);
+    }
+    (
+        GlassScope {
+            surface: HudSurface::Frosted,
+            page_dark: panel_dark,
+            fallback_solid: reduced_transparency || opencode_ui::style::settled_software(),
+            dense: false,
+        },
+        panel_dark,
+    )
+}
+
+fn build_hud_pal(scope: GlassScope, panel_dark: bool) -> Arc<Pal> {
+    let base = crate::palette::pal(panel_dark);
+    if scope.is_glass() { Arc::new(glass::palette(&base, scope)) } else { base }
+}
+
+/// Active Focus Mode glass palette + thread-local guard for retained composer regions (`dock.rs`).
+#[must_use]
+pub(crate) struct RetainedHudPalette {
+    _pal: PalGuard,
+    _glass: GlassGuard,
+    _window: crate::view::WindowPalette,
+    pal: Arc<Pal>,
+}
+
+impl Deref for RetainedHudPalette {
+    type Target = Pal;
+    #[inline]
+    fn deref(&self) -> &Pal {
+        &self.pal
+    }
+}
+
+/// Resolves the window palette for retained composer splices, swapping in the active Focus Mode
+/// glass palette so `editor-pad` text/caret and `submit` match dark glass even in a light window.
+pub(crate) fn sync_retained_palette(s: &App, cx: &mut Cx<App>) -> RetainedHudPalette {
+    let window = crate::view::WindowPalette::sync_retained(s, cx);
+    let (scope, panel_dark) = if is_active_untracked(s) && s.side_open() && !s.settings_open() {
+        s.kernel
+            .slots
+            .try_untracked(&FOCUS_MODE)
+            .map(|st| resolve_hud(s, st, window.dark, window.forced, cx.system_reduced_transparency()))
+            .unwrap_or((GlassScope::default(), window.dark))
+    } else {
+        (GlassScope::default(), window.dark)
+    };
+    let pal = build_hud_pal(scope, panel_dark);
+    let _glass = glass::enter(scope);
+    let _pal = crate::palette::enter(&pal);
+    RetainedHudPalette { _pal, _glass, _window: window, pal }
+}
+
+/// Active Focus Mode glass palette + thread-local guard for composer overlays (`@`, `/`, history).
+#[must_use]
+pub(crate) struct OverlayHudPalette {
+    _pal: PalGuard,
+    _glass: GlassGuard,
+    pal: Arc<Pal>,
+}
+
+impl Deref for OverlayHudPalette {
+    type Target = Pal;
+    #[inline]
+    fn deref(&self) -> &Pal {
+        &self.pal
+    }
+}
+
+/// Enters the active Focus Mode glass scope for composer-anchored popovers (`@`, `/`, directory,
+/// history) so they share the same dark-glass tint, blur, and vibrant ink as the floating composer.
+pub(crate) fn enter_overlay_palette(s: &App, cx: &Cx<App>) -> OverlayHudPalette {
+    enter_overlay_palette_inner(s, cx, false)
+}
+
+/// Like [`enter_overlay_palette`], using [`glass::GlassTier::Menu`]
+/// for scannable picker and toolbar menus (model picker, agent/effort/speed pickers, `+` menu).
+pub(crate) fn enter_menu_palette(s: &App, cx: &Cx<App>) -> OverlayHudPalette {
+    enter_overlay_palette_inner(s, cx, true)
+}
+
+fn enter_overlay_palette_inner(s: &App, cx: &Cx<App>, dense: bool) -> OverlayHudPalette {
+    let win = crate::palette::pal(s.dark(cx));
+    let (mut scope, panel_dark) = if is_active(s) {
+        s.kernel
+            .slots
+            .try_get(&FOCUS_MODE)
+            .map(|st| resolve_hud(s, st, win.dark, win.forced, cx.system_reduced_transparency()))
+            .unwrap_or((GlassScope::default(), win.dark))
+    } else {
+        (GlassScope::default(), win.dark)
+    };
+    if dense && scope.is_glass() {
+        scope.dense = true;
+    }
+    let pal = if scope.is_glass() || panel_dark != win.dark {
+        build_hud_pal(scope, panel_dark)
+    } else {
+        win
+    };
+    let _glass = glass::enter(scope);
+    let _pal = crate::palette::enter(&pal);
+    OverlayHudPalette { _pal, _glass, pal }
+}
+
 /// Returns `true` when window point `at` falls inside the floating composer or overlay.
 pub(crate) fn point_in_floating_ui(s: &App, at: [f32; 2]) -> bool {
     is_active_untracked(s)
@@ -322,9 +454,13 @@ pub(crate) fn floating_layer(
         .layout_with("window-main", |r| r[3])
         .or_else(|| cx.layout_with("zoom", |r| r[3]))
         .unwrap_or(820.0);
+    let (scope, panel_dark) = resolve_hud(s, st, p.dark, p.forced, cx.system_reduced_transparency());
+    let hud_pal = build_hud_pal(scope, panel_dark);
+    let _glass = glass::enter(scope);
+    let _pal = crate::palette::enter(&hud_pal);
     let mut els = view::render_floating(
         s,
-        p,
+        &hud_pal,
         &rects,
         view::LayerState::Active { active, reel: &st.reel, session_id: id },
         view::Bounds { main_x, total_w, total_h, bottom_reserve },
@@ -334,7 +470,7 @@ pub(crate) fn floating_layer(
         el().key("focus-drop-wrap")
             .pin(Some(main_x), Some(0.0), Some(0.0), Some(bottom_reserve))
             .inert()
-            .child(crate::dropzone::overlay(s, p, drop_size)),
+            .child(crate::dropzone::overlay(s, &hud_pal, drop_size)),
     );
     els
 }

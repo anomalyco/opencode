@@ -240,17 +240,21 @@ fn notice_max_w() -> f32 {
 }
 
 fn notice_frame(el: El, p: &Pal, key: &str, max_w: f32) -> El {
-    el.key(key)
+    let base = el
+        .key(key)
         .transition(Transition::none())
         .motion(Spring::NONE)
         .instant_changes()
         .preserve_focus_on_press(true)
         .radius(8.0)
-        .fill(p.layer1)
-        .elevate(p.floating)
         .px(NOTICE_PAD_X)
         .py(8.0)
-        .max_w(max_w)
+        .max_w(max_w);
+    if opencode_ui::glass::is_active() {
+        opencode_ui::glass::apply(base, opencode_ui::glass::GlassTier::Popover)
+    } else {
+        base.fill(p.layer1).elevate(p.floating)
+    }
 }
 
 fn notice_surface(p: &Pal, key: &str, max_w: f32) -> El {
@@ -272,13 +276,18 @@ fn heard_line(line: El, p: &Pal, w: &Words, preview: &rune::Live<[f32; 4]>) -> E
     // The launch aligns line origins. Use the destination's type here too so
     // the first word keeps its size and baseline when the transcript arrives.
     let font = bubble_font(p.dark);
-    let surface = opencode_ui::style::composer_fill(p);
     let words = row()
         .key(HEARD_KEY)
         // A partial promotes words between the two labels in one paint.
-        .instant_changes()
+        .instant_changes();
+    let words = if opencode_ui::glass::is_active() {
+        words
+    } else {
+        let surface = opencode_ui::style::composer_fill(p);
         // Take the composer's surface with the words until the bubble clears its edge.
-        .launch_fill(if surface.a >= 1.0 { surface } else { opencode_ui::palette::flat(surface, p.bg_base) })
+        words.launch_fill(if surface.a >= 1.0 { surface } else { opencode_ui::palette::flat(surface, p.bg_base) })
+    };
+    let words = words
         .drawn_rect_into(preview)
         .shrink()
         .child(text(w.stable.clone()).font(font).color(p.muted).truncate_head())
@@ -298,6 +307,7 @@ fn fix_button_el(p: &Pal, fix: Fix) -> El {
         .radius(4.0)
         .hover(p.hover)
         .press(p.pressed)
+        .focus_inset(p)
         .preserve_focus_on_press(true)
         .tab_index(-1)
         .child(text(fix.label()).font(UI_SMALL).color(p.text))

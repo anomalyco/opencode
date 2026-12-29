@@ -217,15 +217,19 @@ pub fn layer(p: &Pal, (w, h): (f32, f32), zone: Dropzone, label: &str, reduced: 
     }
     // Held until the layer has faded (its opacity does the fading).
     let hold = Transition::identity().springs(SpringPair::new(Spring::new(0.3, 0.0), Spring::new(0.3, 0.0)));
+    let glass = opencode_ui::glass::is_active();
     let (wash, stripe, card) = if p.dark { (0.06, 0.14, p.layer1) } else { (0.04, 0.07, p.bg_base) };
     let badge = el()
         .size(40.0, 40.0)
         .radius(20.0)
-        .fill(card)
-        // `shadow-[var(--v2-elevation-floating)]` (`dropzone.tsx:66`).
-        .elevate(p.floating)
         .center()
-        .child(icon(&ic::ARROW_UP, 20.0).color(p.icon_muted));
+        .child(icon(&ic::ARROW_UP, 20.0).color(if glass { p.icon } else { p.icon_muted }));
+    let badge = if glass {
+        opencode_ui::glass::apply(badge, opencode_ui::glass::GlassTier::Popover)
+    } else {
+        // `shadow-[var(--v2-elevation-floating)]` (`dropzone.tsx:66`).
+        badge.fill(card).elevate(p.floating)
+    };
     let words = col()
         .key("drop-content")
         .gap(20.0)
@@ -236,6 +240,11 @@ pub fn layer(p: &Pal, (w, h): (f32, f32), zone: Dropzone, label: &str, reduced: 
         .opacity_motion(curve())
         .child(badge)
         .child(text(label.to_owned()).font(LABEL).color(p.text));
+    let scrim_tint = if glass {
+        p.bg_base.alpha(if opencode_ui::style::settled_software() { 0.88 } else { 0.68 })
+    } else {
+        p.bg_base.alpha(0.25)
+    };
     let content = el()
         .key("drop-overlay")
         .absolute(0.0, 0.0)
@@ -243,7 +252,7 @@ pub fn layer(p: &Pal, (w, h): (f32, f32), zone: Dropzone, label: &str, reduced: 
         .h_full()
         .fill(p.text.alpha(wash))
         .transition(hold)
-        .child(el().absolute(0.0, 0.0).w_full().h_full().fill(p.bg_base.alpha(0.25)).shape(stripes(w, h, p.text.alpha(stripe * 0.6))))
+        .child(el().absolute(0.0, 0.0).w_full().h_full().fill(scrim_tint).shape(stripes(w, h, p.text.alpha(stripe * 0.6))))
         .center()
         .child(words);
     if session_view::style::settled_software() {
@@ -257,7 +266,7 @@ pub fn layer(p: &Pal, (w, h): (f32, f32), zone: Dropzone, label: &str, reduced: 
         .h_full()
         .clip_fade(0.25 * w, 0.28 * h, 0.25 * w, 0.28 * h)
         .transition(hold)
-        .child(el().w_full().h_full().backdrop_blur(BLUR));
+        .child(el().w_full().h_full().backdrop_blur(if glass { 20.0 } else { BLUR }));
     layer.child(frost).child(content)
 }
 

@@ -223,10 +223,11 @@ pub enum Tone {
 /// single neutral hue temperature and caps brighten cleanly over hovered surfaces.
 #[inline]
 pub fn fill(p: &Pal, tone: Tone) -> Color {
+    let glass = crate::glass::is_active();
     match tone {
-        Tone::Row => p.text.alpha(if p.dark { 0.082 } else { 0.062 }),
-        Tone::Selected => p.text.alpha(if p.dark { 0.135 } else { 0.098 }),
-        Tone::Quiet => p.text.alpha(if p.dark { 0.05 } else { 0.04 }),
+        Tone::Row => p.text.alpha(match (glass, p.dark) { (true, true) => 0.16, (true, false) => 0.10, (false, true) => 0.082, (false, false) => 0.062 }),
+        Tone::Selected => p.text.alpha(match (glass, p.dark) { (true, true) => 0.22, (true, false) => 0.15, (false, true) => 0.135, (false, false) => 0.098 }),
+        Tone::Quiet => p.text.alpha(match (glass, p.dark) { (true, true) => 0.10, (true, false) => 0.07, (false, true) => 0.05, (false, false) => 0.04 }),
         Tone::Outline => Color::TRANSPARENT,
     }
 }
@@ -425,6 +426,8 @@ pub fn cap(p: &Pal, label: &str, size: Size, tone: Tone) -> El {
         box_el.box_shadow(Pal::ring_in(p.q.border_strong))
     } else if p.forced {
         box_el.box_shadow(Pal::ring_in(p.border))
+    } else if crate::glass::is_active() {
+        box_el.box_shadow(Pal::ring_in(if tone == Tone::Selected { p.border } else { p.border_muted }))
     } else {
         box_el
     }
