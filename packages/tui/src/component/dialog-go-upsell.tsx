@@ -592,8 +592,10 @@ export function DialogGoUpsellConnect(props: {
   const footerActions = (): DialogFooterActions => {
     if (phase() === "auth" && attempt()) {
       return {
-        secondary: [{ title: code() ? "copy code" : "copy link", key: "c", onTrigger: copyAuth }],
-        primary: [{ title: "open link", key: "enter", onTrigger: openAuth }],
+        primary: [
+          { title: code() ? "copy code" : "copy link", key: "c", onTrigger: copyAuth },
+          { title: "open link", key: "enter", onTrigger: openAuth },
+        ],
       }
     }
     if (phase() === "waiting") {
@@ -616,14 +618,6 @@ export function DialogGoUpsellConnect(props: {
         <Match when={phase() === "auth" && attempt()}>
           {(current) => (
             <box gap={1}>
-              <box>
-                <text fg={theme.text.muted} wrapMode="word">
-                  Step 1: Subscribe to OpenCode Go at opencode.ai/go.
-                </text>
-                <text fg={theme.text.base} wrapMode="word">
-                  Step 2: Connect your OpenCode account:
-                </text>
-              </box>
               <Link href={current().url} fg={theme.markdown.link} />
               <Show when={current().instructions}>
                 {(instructions) => <text fg={theme.text.muted}>{instructions()}</text>}

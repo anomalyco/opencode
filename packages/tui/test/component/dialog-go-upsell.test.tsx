@@ -164,8 +164,8 @@ describe("component.dialog-go-upsell", () => {
     failConnect = false
     app.mockInput.pressKey("r")
     const auth = await waitForText(app, (frame) => frame.includes("RTRY-9999"))
-    expect(auth).toContain("Step 1: Subscribe to OpenCode Go")
-    expect(auth).toContain("Step 2: Connect your OpenCode account")
+    expect(auth).not.toContain("Step 1:")
+    expect(auth).not.toContain("Step 2:")
     expect(auth).toContain("copy code c")
     expect(auth).toContain("open link enter")
     expect(auth).not.toContain("copy link")
