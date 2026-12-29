@@ -13,8 +13,9 @@ impl ToolSummary {
             _ => 0,
         };
         let exec_inner = self.execute().map_or(0, |e| {
-            e.collapsed.as_deref().map_or(0, |list| {
-                list.iter().fold(0usize, |acc, c| {
+            let extras = e.extras_boxed_bytes();
+            e.collapsed.as_deref().map_or(extras, |list| {
+                list.iter().fold(extras, |acc, c| {
                     acc.saturating_add(c.input_summary.boxed_bytes()).saturating_add(
                         c.metadata.as_deref().map_or(0, |m| {
                             std::mem::size_of::<ColdStr>().saturating_add(m.resident_bytes())
@@ -56,7 +57,7 @@ impl ToolSummary {
                 })
             });
             size_of::<ExecuteSummary>()
-                .saturating_add(slice_str(&e.running_shell_commands))
+                .saturating_add(e.extras_boxed_bytes())
                 .saturating_add(slice_str(&e.script.namespaces))
                 .saturating_add(slice_str(&e.group.reads))
                 .saturating_add(slice_str(&e.group.tools))

@@ -335,16 +335,23 @@ fn has_url_in_output(text: &str) -> bool {
     false
 }
 
-fn websearch_page_parts(url: &str) -> Option<(&str, &str, Option<&str>)> {
+pub fn websearch_page_parts(url: &str) -> Option<(Cow<'_, str>, &str, Option<&str>)> {
     let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let host = rest[..end].rsplit('@').next()?.split(':').next()?;
-    if host.is_empty() {
+    if rest.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '\\' | '\u{feff}')) {
         return None;
     }
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..end];
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    // Match PsychoScript's URL.hostname without allocating or normalizing the raw path and query.
+    let parsed = url::Url::parse(&url[..url.len() - rest.len() + end]).ok()?;
+    let hostname = parsed.host_str()?;
+    let host = if authority == hostname { Cow::Borrowed(authority) } else { Cow::Owned(hostname.to_owned()) };
     let tail = rest[end..].split('#').next().unwrap_or_default();
     let (path, query) = tail.split_once('?').map_or((tail, None), |(p, q)| (p, Some(q)));
-    Some((host, path.trim_end_matches('/'), query))
+    Some((host, path.trim_end_matches('/'), query.filter(|q| !q.is_empty())))
 }
 
 /// Deterministic structural hash of `## [title](url)` websearch results matching
@@ -365,15 +372,9 @@ fn websearch_sources_hash(text: &str) -> u64 {
         any = true;
         let url = &line[split + 2..line.len() - 1];
         match websearch_page_parts(url) {
-            Some((host, path, query)) => {
+            Some(parts) => {
                 true.hash(&mut h);
-                host.len().hash(&mut h);
-                for c in host.chars() {
-                    for lc in c.to_lowercase() {
-                        lc.hash(&mut h);
-                    }
-                }
-                (path, query).hash(&mut h);
+                parts.hash(&mut h);
             }
             None => false.hash(&mut h),
         }

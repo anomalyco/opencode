@@ -578,7 +578,12 @@ const FOLLOW_SHELL_CAP: usize = 64;
 
 fn scan_tool_part(tool: &opencode_kit::model::ToolPart, e: &mut SessionScanEntry) {
     if e.media_flags & MEDIA_FILES == 0 && !tool.files().is_empty() { e.media_flags |= MEDIA_FILES; }
-    if e.media_flags & MEDIA_MD == 0 && (tool.name == "websearch" || tool.name == "webfetch") { e.media_flags |= MEDIA_MD; }
+    if e.media_flags & MEDIA_MD == 0
+        && (tool.name == "websearch" || tool.name == "webfetch"
+            || (tool.name == "execute" && tool.payload.summary().execute().is_some_and(|ex| ex.sources().is_some())))
+    {
+        e.media_flags |= MEDIA_MD;
+    }
     if tool.name == "shell" && !e.follow_overflow {
         let call = session_view::tools::Call::from_payload(&tool.id, &tool.name, &tool.status, &tool.payload);
         if let Some((sid, _)) = session_view::tools::shell_follow(&call, |_| false) && !e.follow_shells.iter().any(|x| x.as_str() == sid) {
