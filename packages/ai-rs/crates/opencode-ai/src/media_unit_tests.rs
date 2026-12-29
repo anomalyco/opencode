@@ -19,7 +19,7 @@ use crate::media::protocol::{
 use crate::media::video::collect_video_response;
 use crate::protocols::image_sizing::{self, Limits, Shape, Size};
 use crate::providers::google;
-use crate::schema::media::{MediaInfo, detect_media_type};
+use crate::schema::media::{MediaInfo, detect_media_type, file_media_type};
 use crate::transport::{
     BoxFuture, ExecutedResponse, HttpRequest, HttpResponse, Transport, TransportError,
 };
@@ -1423,8 +1423,11 @@ fn media_detect_magic_bytes_and_iso_bmff_brands() {
     assert_eq!(detect_media_type(PNG), Some("image/png"));
     assert_eq!(detect_media_type(JPEG), Some("image/jpeg"));
     assert_eq!(detect_media_type(GIF), Some("image/gif"));
+    assert_eq!(detect_media_type(b"GIF87a"), Some("image/gif"));
+    assert_eq!(detect_media_type(b"GIF8 is text"), None);
     assert_eq!(detect_media_type(WEBP), Some("image/webp"));
     assert_eq!(detect_media_type(PDF), Some("application/pdf"));
+    assert_eq!(detect_media_type(b"%PDF is text"), None);
     assert_eq!(detect_media_type(&[1, 2, 3]), None);
     assert_eq!(detect_media_type(b"ID3\x04"), Some("audio/mpeg"));
     assert_eq!(
@@ -1445,6 +1448,10 @@ fn media_detect_magic_bytes_and_iso_bmff_brands() {
     );
     assert_eq!(detect_media_type(b"OggS\0\x02"), Some("audio/ogg"));
     assert_eq!(detect_media_type(b"fLaC\0\0\0\x22"), Some("audio/flac"));
+    assert_eq!(detect_media_type(b"fLaC\x80\0\0\x22"), Some("audio/flac"));
+    assert_eq!(detect_media_type(b"fLaC"), None);
+    assert_eq!(detect_media_type(b"fLaC\x01\0\0\x22"), None);
+    assert_eq!(detect_media_type(b"fLaC\0\0\0\x20"), None);
     assert_eq!(
         detect_media_type(b"FORM\0\0\0\0AIFFCOMM"),
         Some("audio/aiff")
@@ -1543,6 +1550,20 @@ fn media_detect_magic_bytes_and_iso_bmff_brands() {
     );
     assert_eq!(detect_media_type(b"let ftype = \"text/plain\"\n"), None);
     assert_eq!(detect_media_type(b"let ftypisom = 1\n"), None);
+    for path in [
+        "png",
+        "dir/png",
+        "dir.png/file",
+        "dir.png\\file",
+        ".png",
+        "dir/.png",
+        "a.",
+    ] {
+        assert_eq!(file_media_type(b"", path), None, "path: {path}");
+    }
+    assert_eq!(file_media_type(b"", "a.png"), Some("image/png"));
+    assert_eq!(file_media_type(b"", "dir.v1/a.PNG"), Some("image/png"));
+    assert_eq!(file_media_type(b"", "dir.v1\\a.PNG"), Some("image/png"));
     assert_eq!(
         MediaAsset::bytes_opt(
             from_hex("000000206674797061766966000000004d695072617669666d6961666d696631"),
