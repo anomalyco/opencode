@@ -5,6 +5,7 @@ import { Service } from "@opencode/client/effect/service"
 import { Npm } from "@opencode/util/npm"
 import { Config } from "../../../config"
 import { ServerConnection } from "../../../services/server-connection"
+import { waitForPlugins } from "../../../services/plugin-startup"
 
 export interface Item {
   readonly runtime: "Server" | "TUI"
@@ -19,6 +20,8 @@ export const inspect = Effect.fn("cli.plugin.inspect")(function* (selected?: str
   const { endpoint } = yield* ServerConnection.resolve()
   const client = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) })
   const location = { directory: process.cwd() }
+  // A cold Location lists no plugins yet, which would report a configured package as not configured.
+  yield* waitForPlugins(client, location.directory).pipe(Effect.ignore)
   const listed = yield* Effect.promise(() => client.plugin.list({ location }))
   const serverTargets = new Set(
     listed.data.flatMap((plugin) => (plugin.source.type === "package" ? [plugin.source.target] : [])),
