@@ -71,7 +71,8 @@ export const Plugin = define({
         const resolved = yield* resolver.resolveModel(selected).pipe(Effect.orElseSucceed(() => undefined))
         if (resolved) models.set(key, resolved.model)
       }
-      const explicit = auto ? explicitCache(models.get(key)) : undefined
+      const modelCache = auto ? models.get(key)?.capabilities?.cache : undefined
+      const explicit = modelCache === false ? undefined : modelCache?.explicit
       if (auto && !explicit) return Decision.NoExplicitCache()
       const { duration } = settings
       const ttl = parseTTL(cache?.ttl) ?? (typeof explicit === "object" ? shortestTTL(explicit.ttl) : undefined)
@@ -204,6 +205,9 @@ export const Plugin = define({
     yield* ctx.event
       .subscribe({
         types: [
+          "config.updated",
+          "model.updated",
+          "provider.updated",
           "session.step.streamed",
           "session.step.failed",
           "session.compaction.ended",
@@ -219,6 +223,14 @@ export const Plugin = define({
       .pipe(
         Stream.runForEach((event) =>
           Effect.gen(function* () {
+            if (
+              event.type === "config.updated" ||
+              event.type === "model.updated" ||
+              event.type === "provider.updated"
+            ) {
+              models.clear()
+              return
+            }
             const sessionID = event.data.sessionID
             // Plugin instances belong to a Location, and session.moved reaches both the source and the destination.
             // The source stops its loop so the destination's instance, which the next request schedules, is the only
@@ -256,19 +268,6 @@ function text(event: SessionHooks["context"]) {
 }
 
 const units = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 }
-
-function explicitCache(model: ModelResolver.Resolved["model"] | undefined) {
-  const cache = model?.capabilities?.cache
-  const explicit = cache === false ? undefined : cache?.explicit
-  if (
-    model?.api.name === "converse" &&
-    typeof explicit === "object" &&
-    explicit.targets &&
-    !explicit.targets.includes("tools")
-  )
-    return undefined
-  return explicit
-}
 
 function parseTTL(ttl: Provider.CacheTTL | undefined) {
   const match = ttl?.match(/^([\d.]+)(ms|s|m|h|d)$/)

@@ -10,7 +10,9 @@ const bedrock = AmazonBedrock.amazonBedrock({ apiKey: "fixture" })
 
 describe("Bedrock Converse cache policy", () => {
   test("advertises explicit caching only for supported Claude models", () => {
-    expect(bedrock.model("us.anthropic.claude-sonnet-4-5-20250929-v1:0").capabilities?.cache).toMatchObject({
+    expect(
+      AmazonBedrock.model("us.anthropic.claude-sonnet-4-5-20250929-v1:0", { apiKey: "fixture" }).capabilities?.cache,
+    ).toMatchObject({
       explicit: true,
     })
     for (const id of [
@@ -18,7 +20,7 @@ describe("Bedrock Converse cache policy", () => {
       "amazon.nova-lite-v1:0",
       "anthropic.claude-3-haiku-20240307-v1:0",
     ]) {
-      const cache = bedrock.model(id).capabilities?.cache
+      const cache = AmazonBedrock.model(id, { apiKey: "fixture" }).capabilities?.cache
       expect(cache === false ? undefined : cache?.explicit).toBeUndefined()
     }
   })

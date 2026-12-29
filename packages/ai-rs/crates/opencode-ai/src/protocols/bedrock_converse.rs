@@ -1929,7 +1929,7 @@ mod tests {
         }
 
         let request = |model| {
-            Request::prompt(model, "Question").tools(vec![
+            TextRequest::prompt(model, "Question").tools(vec![
                 ToolDefinition::new("lookup", "Lookup", json!({"type": "object"}))
                     .cache(CacheHint::ephemeral()),
             ])
@@ -2103,7 +2103,7 @@ mod tests {
             !BedrockBreakpoints::for_request(&TextRequest::prompt(arn_disabled, "hi")).supported
         );
 
-        // Recognized Claude IDs retain manual hint support even when cache: false (matching TS).
+        // cache: false disables cache points even for recognized Claude IDs (matching TS).
         let claude_disabled = provider
             .try_model_with(
                 "us.anthropic.claude-sonnet-4-6",
@@ -2114,7 +2114,7 @@ mod tests {
             )
             .unwrap();
         assert!(
-            BedrockBreakpoints::for_request(&TextRequest::prompt(claude_disabled, "hi")).supported
+            !BedrockBreakpoints::for_request(&TextRequest::prompt(claude_disabled, "hi")).supported
         );
     }
 

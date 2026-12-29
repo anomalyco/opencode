@@ -1,6 +1,5 @@
 import { describe, expect } from "bun:test"
-import type { LanguageModel } from "@opencode/ai/effect"
-import { amazonBedrock } from "@opencode/ai/providers/amazon-bedrock"
+import { AmazonBedrock } from "@opencode/ai/providers/amazon-bedrock"
 import { anthropic } from "@opencode/ai/providers/anthropic"
 import { openai } from "@opencode/ai/providers/openai"
 import type { SessionContext } from "@opencode/plugin/effect/session"
@@ -59,7 +58,7 @@ const run = Effect.fnUntraced(function* (
   cache?: Provider.Cache,
   usage: ReadonlyArray<typeof hit> = [],
   ping = Duration.zero,
-  language: LanguageModel = anthropic().model("test-model"),
+  language: ModelResolver.Resolved["model"] = anthropic().model("test-model"),
   offset?: { millis: number },
 ) {
   const warms: number[] = []
@@ -271,16 +270,26 @@ describe("WarmingPlugin interval", () => {
     }),
   )
 
-  it.effect("skips Converse models whose cache targets exclude tools", () =>
+  it.effect("skips non-Claude Converse models without explicit caching", () =>
     Effect.gen(function* () {
-      const converse: LanguageModel = {
-        ...amazonBedrock({ apiKey: "fixture" }).model("opaque-arn"),
+      const converse = AmazonBedrock.model("amazon.nova-lite-v1:0", { apiKey: "fixture" })
+      const warming = yield* run(true, undefined, [], Duration.zero, converse)
+      yield* warming.turn
+      for (const minutes of [4, 8]) yield* warming.at(minutes)
+      expect(warming.warms).toEqual([])
+    }),
+  )
+
+  it.effect("warms supported Claude Converse models without declared tool targets", () =>
+    Effect.gen(function* () {
+      const converse: ModelResolver.Resolved["model"] = {
+        ...AmazonBedrock.model("us.anthropic.claude-sonnet-4-5-20250929-v1:0", { apiKey: "fixture" }),
         capabilities: { cache: { explicit: { targets: ["system", "messages"] } } },
       }
       const warming = yield* run(true, undefined, [], Duration.zero, converse)
       yield* warming.turn
       for (const minutes of [4, 8]) yield* warming.at(minutes)
-      expect(warming.warms).toEqual([])
+      expect(warming.warms).toEqual([4, 8])
     }),
   )
 
