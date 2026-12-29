@@ -1031,3 +1031,28 @@ fn abandon_clears_the_open_text_so_a_late_reasoning_end_streams_live() {
         json!([{ "sessionUpdate": "agent_thought_chunk", "messageId": "msg_a:reasoning:0", "content": { "type": "text", "text": "late" } }]),
     );
 }
+
+#[test]
+fn a_held_thought_flushes_before_a_tool_call_that_follows_it() {
+    let ctx = ctx(false);
+    // A reasoning delta held behind the open text part must not wait for the text's end when a tool call arrives:
+    // the thought precedes the card, in arrival order, instead of landing after it.
+    let events = live(vec![
+        text_delta(ROOT, "msg_a", "Hello", 0),
+        reasoning_delta(ROOT, "msg_a", "mid", 0),
+        tool_started(ROOT, "call_1", "read"),
+        tool_called(ROOT, "call_1", json!({ "path": "/workspace/src/index.ts" })),
+        text_delta(ROOT, "msg_a", " world", 0),
+        durable_event(
+            "session.text.ended",
+            json!({ "sessionID": ROOT, "assistantMessageID": "msg_a", "ordinal": 0, "text": "Hello world" }),
+        ),
+        step_ended(ROOT, "msg_a", "stop", usage(1, 1, 0, 0, 0)),
+        succeeded(ROOT),
+    ]);
+    let result = run(&events, &ctx);
+    let kinds: Vec<&str> = result.updates.iter().filter_map(|update| update["sessionUpdate"].as_str()).collect();
+    let thought = kinds.iter().position(|kind| *kind == "agent_thought_chunk").expect("a thought chunk");
+    let card = kinds.iter().position(|kind| *kind == "tool_call").expect("a tool card");
+    assert!(thought < card, "the thought must precede the tool card: {kinds:?}");
+}

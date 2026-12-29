@@ -120,10 +120,10 @@ pub struct TurnState {
     /// Text and reasoning streamed so far per part, so the authoritative `.ended` snapshot only adds what deltas missed.
     pub streamed: IndexMap<(PartKind, String, i64), String>,
     /// Reasoning held while its message's text part is open, keyed by session, message and part ordinal, so no
-    /// thought lands between that message's chunks; it flushes ahead of the session's next non-delta update once
-    /// the text part ends.
+    /// thought lands within the text's own stream; flush_thoughts owns when it releases.
     pub thoughts: IndexMap<(SessionID, String, i64), String>,
-    /// The messages with a text part still open, by session; their held reasoning waits for the text to end.
+    /// The messages with a text part still open, by session; while listed, their reasoning is held rather than
+    /// streamed.
     pub open_text: HashSet<(SessionID, String)>,
     pub finish: Option<SessionMessageAssistantFinish>,
     pub usage: Option<Usage>,
@@ -289,11 +289,20 @@ pub fn fold<'a>(state: &mut TurnState, incoming: &'a Event, ctx: &'a TurnContext
     {
         state.open_text.retain(|(id, _)| id.as_str() != session_id);
     }
-    // Held reasoning flushes before the session's next non-delta update, never between its text chunks.
-    let mut flushed = if matches!(event, V2Event::SessionTextDelta(_) | V2Event::SessionReasoningDelta(_)) {
+    // Held reasoning flushes before the session's next update that is not part of the text's own stream, so a
+    // thought keeps its arrival order against tool calls and step boundaries. The text and reasoning lifecycle
+    // events own their ordering: their arms hold or release what they carry, and no thought lands between the
+    // chunks of a text part that is still open.
+    let mut flushed = if matches!(
+        event,
+        V2Event::SessionTextDelta(_)
+            | V2Event::SessionReasoningDelta(_)
+            | V2Event::SessionTextEnded(_)
+            | V2Event::SessionReasoningEnded(_)
+    ) {
         Vec::new()
     } else {
-        flush_thoughts(state, session_id, ctx, child.as_ref())
+        flush_thoughts(state, session_id, ctx, child.as_ref(), true)
     };
     let mut folded = match child {
         Some(child) => child_event(state, incoming, ctx, &child),
@@ -311,17 +320,21 @@ pub fn pending(state: &TurnState) -> bool {
 }
 
 /// Flushes the session's held reasoning as one chunk per part, in arrival order, ahead of the update that follows.
-/// Reasoning whose message's text part is still open stays held: no thought lands between that text's chunks.
+/// `include_open` also releases reasoning whose message's text part is still open: updates outside that text's own
+/// stream keep arrival order, while the text's lifecycle events pass `false` so no thought lands between its chunks.
 fn flush_thoughts<'a>(
     state: &mut TurnState,
     session: &str,
     ctx: &'a TurnContext,
     child: Option<&Arc<child::Session>>,
+    include_open: bool,
 ) -> Vec<Output<'a>> {
     let held: Vec<(SessionID, String, i64)> = state
         .thoughts
         .keys()
-        .filter(|(id, message, _)| id.as_str() == session && !state.open_text.contains(&(id.clone(), message.clone())))
+        .filter(|(id, message, _)| {
+            id.as_str() == session && (include_open || !state.open_text.contains(&(id.clone(), message.clone())))
+        })
         .cloned()
         .collect();
     held.into_iter()
@@ -413,7 +426,7 @@ pub fn abandon<'a>(state: &mut TurnState, ctx: &'a TurnContext) -> Folded<'a> {
         .into_iter()
         .flat_map(|session| {
             let child = state.children.get(session.as_str()).cloned();
-            flush_thoughts(state, session.as_str(), ctx, child.as_ref())
+            flush_thoughts(state, session.as_str(), ctx, child.as_ref(), true)
         })
         .collect();
     outputs.extend(std::mem::take(&mut state.tools).into_iter().flat_map(|((session_id, id), tool)| {
@@ -622,7 +635,7 @@ fn session_event<'a>(
                 ),
                 _ => Vec::new(),
             };
-            outputs.extend(flush_thoughts(state, data.session_id.as_str(), ctx, child));
+            outputs.extend(flush_thoughts(state, data.session_id.as_str(), ctx, child, false));
             return Folded::new(outputs);
         }
         V2Event::SessionReasoningEnded(ended) => {
