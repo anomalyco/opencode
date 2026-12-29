@@ -190,8 +190,8 @@ const generateFake = Effect.gen(function* () {
 })
 
 // 7. Image generation uses the same provider and the same request/generate shape.
-// `response.images[0]` is a `Media.Asset`: `ai.bytes` decodes it lazily and caches the bytes, and
-// `ai.write` persists them through the Effect `FileSystem`.
+// `response.images[0]` is a `Media.Asset`: `ai.media.bytes` decodes it lazily and caches the bytes, and
+// `ai.media.write` persists them through the Effect `FileSystem`.
 const generateImage = Effect.gen(function* () {
   const response = yield* ai.image.generate({
     model: provider.image("gpt-image-1-mini", { api: "openai-images" }),
@@ -203,9 +203,9 @@ const generateImage = Effect.gen(function* () {
 
   console.log("\n== image ==")
   console.log("media type:", response.images[0].mediaType)
-  console.log("bytes:", (yield* ai.bytes(response.images[0])).byteLength)
+  console.log("bytes:", (yield* ai.media.bytes(response.images[0])).byteLength)
   console.log("usage", Formatter.formatJson(response.usage, { space: 2 }))
-  yield* ai.write(response.images[0], "tutorial-image.jpg").pipe(Effect.provide(NodeFileSystem.layer))
+  yield* ai.media.write(response.images[0], "tutorial-image.jpg").pipe(Effect.provide(NodeFileSystem.layer))
 })
 
 // Provide every modality client and its HTTP client once with

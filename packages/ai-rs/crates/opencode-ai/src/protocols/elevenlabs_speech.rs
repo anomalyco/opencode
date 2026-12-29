@@ -20,7 +20,7 @@ use crate::protocols::speech_common::{
     AudioOutputDesc, PcmEncoding, container, finish_audio, header_plan_credits, pcm,
     pull_raw_audio_stream, timestamps_event,
 };
-use crate::schema::options::{NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, deep_merge_json};
 use crate::transport::ExecutedResponse;
 
 pub const DEFAULT_BASE_URL: &str = "https://api.elevenlabs.io";
@@ -51,7 +51,7 @@ impl ElevenLabsSpeechOptions {
     }
 }
 
-impl From<ElevenLabsSpeechOptions> for NativeOptions {
+impl From<ElevenLabsSpeechOptions> for NativeMap {
     fn from(options: ElevenLabsSpeechOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -77,7 +77,7 @@ fn resolve_output_format(request: &SpeechRequest, mode: MediaMode) -> Result<Str
     let provider = request.model.provider();
     let route = request.model.api().name();
     let native_fmt = request
-        .native
+        .native_raw
         .get("outputFormat")
         .and_then(Value::as_str)
         .map(str::to_owned);
@@ -206,7 +206,7 @@ impl SpeechProtocol for ElevenLabsSpeechProtocol {
             body.insert("voice_settings".into(), Value::Object(vs));
         }
 
-        let mut native = request.native.clone();
+        let mut native = request.native_raw.clone();
         native.remove("outputFormat");
         if !native.is_empty() {
             deep_merge_json(&mut body, native);

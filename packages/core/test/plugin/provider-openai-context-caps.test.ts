@@ -54,6 +54,8 @@ const setup = Effect.fn(function* (value: Credential.Value) {
     for (const [provider, id] of [
       ["openai", "gpt-4.1"],
       ["openrouter", "openai/gpt-4.1-mini"],
+      ["llmgateway", "gpt-5.6-sol"],
+      ["llmgateway", "gpt-6.2-sol"],
     ]) {
       catalog.models.update(Provider.ID.make(provider), Model.ID.make(id), (model) => {
         model.cost = [base]
@@ -65,9 +67,22 @@ const setup = Effect.fn(function* (value: Credential.Value) {
       model.limit = full
       model.cost = [base, { ...base, tier: { type: "context", size: 300_000 }, output: price(15) }]
     })
+    catalog.models.update(Provider.ID.make("azure"), Model.ID.make("gpt-6.2-sol"), (model) => {
+      model.modelID = Model.ID.make("custom-deployment")
+      model.limit = full
+      model.cost = cost
+    })
+    catalog.models.update(Provider.ID.make("infer"), Model.ID.make("infer/gpt-6.2-sol:low-cost"), (model) => {
+      model.limit = { context: 271_999, output: 128_000 }
+      model.cost = [base]
+    })
     for (const [provider, id] of [
+      ["opencode", "gpt-6.2-sol"],
       ["opencode", "gpt-6.3-astra"],
+      ["opencode", "gpt-7"],
+      ["openrouter", "openai/gpt-5.6-sol"],
       ["openrouter", "openai/gpt-6.2-sol"],
+      ["amazon-bedrock", "openai.gpt-6.1-terra"],
       ["opencode", "grok-4.6"],
     ]) {
       catalog.models.update(Provider.ID.make(provider), Model.ID.make(id), (model) => {
@@ -108,7 +123,8 @@ describe("OpenAIContextCapsPlugin", () => {
 
         const legacy = { context: 400_000, input: 272_000, output: 128_000 }
         const current = { context: 628_000, input: 500_000, output: 128_000 }
-        expect(yield* limit("openai/gpt-6.2-sol", "openrouter")).toEqual(legacy)
+        expect(yield* limit("openai/gpt-6.2-sol", "openrouter")).toEqual(current)
+        expect(yield* limit("gpt-7", "opencode")).toEqual(legacy)
         expect(yield* limit("gpt-5.5")).toEqual(legacy)
         expect(yield* limit("gpt-5.6-sol")).toEqual(legacy)
         expect(yield* limit("gpt-6-luna")).toEqual(legacy)
@@ -125,7 +141,7 @@ describe("OpenAIContextCapsPlugin", () => {
       }),
     )
 
-  it.effect("matches Codex for direct Sol and Terra API keys and respects third-party pricing", () =>
+  it.effect("applies 500k cap to GPT-6.1+ Sol and Terra across providers and respects pricing tiers otherwise", () =>
     Effect.gen(function* () {
       yield* setup(Credential.Key.make({ type: "key", key: "sk-test" }))
 
@@ -138,8 +154,16 @@ describe("OpenAIContextCapsPlugin", () => {
       expect(yield* limit("gpt-6.2-sol")).toEqual(current)
       expect(yield* limit("gpt-6.1-terra")).toEqual(current)
       expect(yield* limit("gpt-6.1-sol")).toEqual(current)
+      expect(yield* limit("gpt-6.2-sol", "opencode")).toEqual(current)
       expect(yield* limit("gpt-6.3-astra", "opencode")).toEqual(capped)
-      expect(yield* limit("openai/gpt-6.2-sol", "openrouter")).toEqual(capped)
+      expect(yield* limit("gpt-7", "opencode")).toEqual(capped)
+      expect(yield* limit("openai/gpt-5.6-sol", "openrouter")).toEqual(capped)
+      expect(yield* limit("openai/gpt-6.2-sol", "openrouter")).toEqual(current)
+      expect(yield* limit("openai.gpt-6.1-terra", "amazon-bedrock")).toEqual(current)
+      expect(yield* limit("gpt-5.6-sol", "llmgateway")).toEqual(full)
+      expect(yield* limit("gpt-6.2-sol", "llmgateway")).toEqual(current)
+      expect(yield* limit("gpt-6.2-sol", "azure")).toEqual(current)
+      expect(yield* limit("infer/gpt-6.2-sol:low-cost", "infer")).toEqual({ context: 271_999, output: 128_000 })
       expect(yield* limit("deployment", "azure")).toEqual({ context: 428_000, input: 300_000, output: 128_000 })
       expect(yield* limit("grok-4.6", "opencode")).toEqual(full)
       expect(yield* limit("gpt-6.1-sol-fast")).toEqual(current)

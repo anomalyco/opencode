@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 
 use crate::protocols::{openai_chat, system_one};
 use crate::provider::{AuthSource, Provider};
-use crate::schema::options::NativeOptions;
+use crate::schema::options::NativeMap;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://inference.baseten.co/v1";
 
@@ -19,7 +19,7 @@ pub struct BasetenDecisionOptions {
     pub max_len: Option<u64>,
 }
 
-impl From<BasetenDecisionOptions> for NativeOptions {
+impl From<BasetenDecisionOptions> for NativeMap {
     fn from(opts: BasetenDecisionOptions) -> Self {
         match serde_json::to_value(opts) {
             Ok(Value::Object(map)) => map,

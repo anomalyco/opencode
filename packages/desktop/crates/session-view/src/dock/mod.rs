@@ -80,6 +80,11 @@ pub trait DockHost: ComposerHost {
     fn dock_auto_accept(&self, _session: &str) -> bool {
         false
     }
+    /// Whether a prior reply attempt for permission `id` failed or timed out, so the dock stays
+    /// visible even while auto-accept is enabled.
+    fn dock_permission_failed(&self, _id: &str) -> bool {
+        false
+    }
     /// Anchor the host's approval menu to the split button for this request.
     fn dock_permission_menu(&self, id: &str, trigger: El) -> El;
     fn dock_automation_schedule(&self, trigger: &opencode_kit::model::AutomationTrigger) -> String;

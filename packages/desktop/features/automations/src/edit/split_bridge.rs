@@ -23,7 +23,7 @@ use opencode_ui::widgets::{
     BODY, DialogKind, DialogSize, Fit, button, dialog_card, dialog_window, sized_modal,
 };
 use rune::{Cx, El, Tracked, Tx, col, el, row, spacer, text};
-use rune_kit::{ButtonVariant, DateTimeFieldState, Kit, Loader, TimeFieldState};
+use rune_kit::{ButtonVariant, DateTimeFieldState, Kit, TimeFieldState};
 
 use super::Event;
 use super::schedule_view::{DateTimeFieldSpec, EditPickerAccess};
@@ -398,7 +398,7 @@ fn failure_action_label(stale: bool) -> &'static str {
 
 fn loading_status_row(p: &Pal, k: &Kit) -> El {
     row().role("status").gap(8.0).center_y()
-        .child(Loader::new().size(14.0).build(k).a11y_hidden())
+        .child(opencode_ui::widgets::loader().size(14.0).build(k).a11y_hidden())
         .child(text(t!("common.loading")).font(BODY).color(p.muted))
 }
 

@@ -10,7 +10,7 @@ import {
   StreamEvent,
   Usage,
   type FinishReason,
-  type LLMRequest,
+  type TextRequest,
   type MediaPart,
   type NativeMetadata,
   type NativeOptions,
@@ -250,7 +250,7 @@ const lowerTool = (tool: ToolDefinition) => ({
   parametersJsonSchema: tool.inputSchema,
 })
 
-const lowerToolConfig = (toolChoice: NonNullable<LLMRequest["toolChoice"]>) =>
+const lowerToolConfig = (toolChoice: NonNullable<TextRequest["toolChoice"]>) =>
   ProviderShared.matchToolChoice(toolChoice, {
     auto: () => ({ functionCallingConfig: { mode: "AUTO" as const } }),
     none: () => ({ functionCallingConfig: { mode: "NONE" as const } }),
@@ -278,7 +278,7 @@ const lowerToolCall = (part: ToolCallPart, omitIds: boolean, metadataKey: string
   thoughtSignature: thoughtSignature(part.native, metadataKey),
 })
 
-const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
+const lowerMessages = Effect.fnUntraced(function* (request: TextRequest) {
   const contents: GeminiContent[] = []
   const metadataKey = request.model.api.metadataKey ?? request.model.provider
   const omitCallIds = omitsFunctionCallIds(request.model.id)
@@ -407,7 +407,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
 })
 
 const fromRequest = Effect.fn("Gemini.fromRequest")(function* (
-  request: LLMRequest,
+  request: TextRequest,
 ): Effect.fn.Return<GeminiBody, AIError> {
   const definitions = ProviderShared.flattenTools(request.tools)
   const hasTools = definitions.length > 0

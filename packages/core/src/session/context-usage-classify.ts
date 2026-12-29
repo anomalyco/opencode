@@ -30,6 +30,7 @@ export const isGlobalAgentsPath = (rawPath: string, paths: GlobalPaths) => {
 
 const SOURCE_BUCKET: Readonly<Record<string, BucketID>> = {
   "core/codemode": "cm_catalog",
+  "core/codemode-file": "cm_catalog",
   "core/codemode-agents": "cm_catalog",
   "core/mcp-guidance": "mcp",
   "core/skill-guidance": "skills",

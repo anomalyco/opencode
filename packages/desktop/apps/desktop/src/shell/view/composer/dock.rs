@@ -620,7 +620,7 @@ fn hex_u64(dh: u64, buf: &mut [u8; 16]) -> &str {
 }
 
 pub(in crate::shell::view) fn dock_frame() -> El {
-    col().transition(Transition::none()).w_full().center()
+    col().transition(Transition::none()).w_full().shrink().min_h(0.0).items_center()
         .px(super::super::DOCK_SIDE).pb(super::super::DOCK_SIDE)
 }
 
@@ -729,14 +729,14 @@ pub(in crate::shell::view) fn composer_dock_with(
                 rune::region_with(body_key, (body_hash.unwrap_or(0), surfaces_ver, render_epoch), || {
                     let inner = composer_retained(s, p, &slot.region, &slot.submit_region);
                     if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.mark_region_built(active_dock_region); }
-                    col().transition(Transition::none()).w_full().center().child(inner)
+                    col().transition(Transition::none()).w_full().shrink().min_h(0.0).items_center().child(inner)
                 })
             } else {
                 let body_ver = (body_hash.unwrap_or(0), surfaces_ver, render_epoch, rune::Tracked::version(&s.composer));
                 rune::memo(body_key, body_ver, || {
                     let inner = composer(s, p);
                     if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.mark_region_built(active_dock_region); }
-                    col().transition(Transition::none()).w_full().center().child(inner)
+                    col().transition(Transition::none()).w_full().shrink().min_h(0.0).items_center().child(inner)
                 })
             }
         };

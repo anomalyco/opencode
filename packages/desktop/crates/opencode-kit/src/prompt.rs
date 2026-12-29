@@ -21,6 +21,8 @@ pub struct Prompt {
     /// `metadata.displayText`: the text as typed when `text` differs (session mentions go out as
     /// `@session:ses_…` tokens but read as their titles).
     pub display_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub catalog_mentions: Vec<crate::mention::CatalogMention>,
     /// Files the server reads by path, which reach the model as `Attached file:` lines in
     /// `text` and the message view through `metadata.attachments`.
     pub attachments: Vec<PathAttachment>,
@@ -150,13 +152,16 @@ impl Prompt {
         }
         let display = self.display_text.as_ref().filter(|d| **d != self.text);
         let mut metadata = serde_json::Map::new();
-        if display.is_some() || !self.attachments.is_empty() || !self.comments.is_empty() {
+        if !self.catalog_mentions.is_empty() || display.is_some() || !self.attachments.is_empty() || !self.comments.is_empty() {
             // Desktop reads `displayText` only beside a `comments` list.
             let attachments: Vec<Value> = self.attachments.iter().map(PathAttachment::json).collect();
             let comments: Vec<Value> = self.comments.iter().map(crate::quote::PromptComment::json).collect();
             metadata.insert("displayText".into(), display.unwrap_or(&self.text).clone().into());
             metadata.insert("comments".into(), comments.into());
             metadata.insert("attachments".into(), attachments.into());
+            if !self.catalog_mentions.is_empty() {
+                metadata.insert("catalogMentions".into(), serde_json::json!(self.catalog_mentions));
+            }
         }
         // The choice the prompt was sent with, as Desktop records it: a queued prompt runs with
         // the session's choice when it's delivered, so only here does it say what was meant.
@@ -288,7 +293,7 @@ struct NoteCommentRef<'a> {
 
 fn estimated_body_bytes(prompt: &Prompt) -> usize {
     let display = prompt.display_text.as_deref().filter(|&d| d != prompt.text.as_str());
-    let has_text_meta = display.is_some() || !prompt.attachments.is_empty() || !prompt.comments.is_empty();
+    let has_text_meta = !prompt.catalog_mentions.is_empty() || display.is_some() || !prompt.attachments.is_empty() || !prompt.comments.is_empty();
     let files_cap = prompt.files.iter().fold(0usize, |acc, f| {
         let base = acc.saturating_add(f.name.len()).saturating_add(f.mime.as_ref().map_or(0, |m| m.len().saturating_add(10))).saturating_add(32);
         match &f.inline {
@@ -360,7 +365,7 @@ fn write_comment(comment: &crate::quote::PromptComment, out: &mut Vec<u8>) -> se
 
 fn write_prompt_body(prompt: &Prompt, out: &mut Vec<u8>) -> serde_json::Result<()> {
     // Destructure exhaustively so adding a field to `Prompt` updates this serializer.
-    let Prompt { id, text, files, delivery, agents, skills, display_text, attachments, command: _, comments, agent, model } = prompt;
+    let Prompt { id, text, files, delivery, agents, skills, display_text, catalog_mentions, attachments, command: _, comments, agent, model } = prompt;
     let text = text.as_str();
     write_field(out, b"{\"text\":", text)?;
     if !files.is_empty() { write_seq(out, b",\"files\":[", files, write_file_input)?; }
@@ -372,7 +377,7 @@ fn write_prompt_body(prompt: &Prompt, out: &mut Vec<u8>) -> serde_json::Result<(
     }
     if let Some(id) = id { write_field(out, b",\"id\":", id.as_str())?; }
     let display = display_text.as_deref().filter(|&d| d != text);
-    let has_text_meta = display.is_some() || !attachments.is_empty() || !comments.is_empty();
+    let has_text_meta = !catalog_mentions.is_empty() || display.is_some() || !attachments.is_empty() || !comments.is_empty();
     let model_wire = model.as_ref().map(|m| {
         let model::ModelRef { id, provider, variant } = m;
         let variant = variant.as_str();
@@ -385,6 +390,9 @@ fn write_prompt_body(prompt: &Prompt, out: &mut Vec<u8>) -> serde_json::Result<(
             write_field(out, b"\"displayText\":", display.unwrap_or(text))?;
             write_seq(out, b",\"comments\":[", comments, write_comment)?;
             write_field(out, b",\"attachments\":", attachments)?;
+            if !catalog_mentions.is_empty() {
+                write_field(out, b",\"catalogMentions\":", catalog_mentions)?;
+            }
             sep = true;
         }
         if let Some(agent) = agent { if sep { out.push(b','); } write_field(out, b"\"agent\":", agent.as_str())?; sep = true; }

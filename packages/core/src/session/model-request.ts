@@ -5,7 +5,7 @@ import {
   AssistantMessage,
   GenerationOptions,
   type GenerationOptionsFields,
-  type LLMRequest,
+  type TextRequest,
   Media,
   type MediaPart,
   Message,
@@ -86,7 +86,7 @@ export type ExecuteError = Tool.Error | InteractionError
 
 export interface Prepared<Event = SessionRequest> {
   readonly event: Event
-  readonly request: LLMRequest
+  readonly request: TextRequest
   readonly options: StreamOptions
   /** Provide around the call: the WebSocket pool and this request's plugin taps, when it uses WebSocket. */
   readonly context?: Context.Context<never>
@@ -269,7 +269,7 @@ const mapChanged = <T>(items: ReadonlyArray<T>, map: (item: T) => T): ReadonlyAr
 
 /** Replaces media with text or a repaired MIME type; messages without changes are returned unchanged. */
 const replaceMedia = (
-  messages: LLMRequest["messages"],
+  messages: TextRequest["messages"],
   replace: (media: {
     mime: string
     name: string | undefined
@@ -347,7 +347,7 @@ const replaceMedia = (
 }
 
 export const unsupportedParts = (
-  messages: LLMRequest["messages"],
+  messages: TextRequest["messages"],
   capabilities: Model.Capabilities,
   provider?: string,
   api?: string,
@@ -362,7 +362,7 @@ const removedNote = (media: { mime: string; name: string | undefined }) => {
   return `[This ${label} was removed to reduce the request size and is no longer available. Do not make claims about its contents from memory. If needed, read ${media.name ?? "the file"} again or ask the user to attach it again.]`
 }
 
-const forEachMedia = (messages: LLMRequest["messages"], visit: (mime: string, size: number) => void) => {
+const forEachMedia = (messages: TextRequest["messages"], visit: (mime: string, size: number) => void) => {
   for (const message of messages) {
     for (const part of message.content) {
       if (part.type === "media") {
@@ -378,7 +378,7 @@ const forEachMedia = (messages: LLMRequest["messages"], visit: (mime: string, si
 }
 
 /** Counts sendable media parts per kind and sums their inline byte size in `boundMedia` units. */
-export const measureMedia = (messages: LLMRequest["messages"]) => {
+export const measureMedia = (messages: TextRequest["messages"]) => {
   const counts = { image: 0, pdf: 0, video: 0, audio: 0 }
   let bytes = 0
   forEachMedia(messages, (mime, size) => {
@@ -391,7 +391,7 @@ export const measureMedia = (messages: LLMRequest["messages"]) => {
 }
 
 /** Keeps the newest media within default and learned budgets, replacing older items with a note to read them again. */
-export const boundMedia = (messages: LLMRequest["messages"], overrides?: MediaLimit.Bounds) => {
+export const boundMedia = (messages: TextRequest["messages"], overrides?: MediaLimit.Bounds) => {
   const base = bound(
     bound(
       messages,
@@ -429,7 +429,7 @@ export const boundMedia = (messages: LLMRequest["messages"], overrides?: MediaLi
 type Budget = { readonly bytes: number; readonly count?: number }
 
 const bound = (
-  messages: LLMRequest["messages"],
+  messages: TextRequest["messages"],
   matches: (mime: string) => boolean,
   trigger: Budget,
   target: Budget,
@@ -470,7 +470,7 @@ export interface Interface {
   readonly provider: (
     scope: Omit<PluginHooks.Domains["session"]["model.request"], "baseURL" | "headers">,
     projectID: Project.ID,
-    base: LLMRequest,
+    base: TextRequest,
   ) => Effect.Effect<Pick<Prepared, "request" | "options">>
   readonly primary: (input: Input) => Effect.Effect<Prepared<SessionContext>>
   readonly compaction: (input: Input) => Effect.Effect<Prepared<SessionCompaction>>

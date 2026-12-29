@@ -368,7 +368,7 @@ pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
             s.close_tab_key(tx);
         })
         .bind_id(Bind::TabClose.id())
-        .when(|s| s.side_open() || s.bottom_open() || s.current_tab().is_some())
+        .when(|s| s.side_open() || s.bottom_open() || (!s.session_list_surface() && s.current_tab().is_some()))
         // `titlebar.tsx:453-458`.
         .hidden(),
     );
@@ -379,13 +379,15 @@ pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
             opencode_i18n::key!("command.tab.closeSession"),
             order::CLOSE_SESSION_TAB,
             |s, tx| {
-                if let Some(id) = s.current_tab() {
+                if !s.session_list_surface()
+                    && let Some(id) = s.current_tab()
+                {
                     s.close_tab_animated(&id, tx);
                 }
             },
         )
         .bind_id(Bind::TabCloseSession.id())
-        .when(|s| s.current_tab().is_some()),
+        .when(|s| !s.session_list_surface() && s.current_tab().is_some()),
     );
     b.add_command(
         CommandEntry::<App>::from_key("reopen-tab", opencode_i18n::key!("command.tab.reopenClosed"), order::REOPEN_TAB, |s, tx| {

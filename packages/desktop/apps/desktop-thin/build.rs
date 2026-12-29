@@ -37,6 +37,10 @@ fn main() {
     if env("CARGO_CFG_TARGET_ENV").as_deref() == Some("msvc") {
         println!("cargo:rustc-link-arg-bin=opencode-desktop-thin=/STACK:8388608");
         println!("cargo:rustc-link-arg-bin=opencode-desktop-thin=/Brepro");
+        // Omit the CodeView (RSDS) PDB record: rustc passes /DEBUG to the MSVC linker even when
+        // debuginfo is off, so lld-link embeds a PDB hash that shifts across builds and changes
+        // /Brepro's TimeDateStamp.
+        println!("cargo:rustc-link-arg-bin=opencode-desktop-thin=/DEBUG:NONE");
     }
     let title = env("OPENCODE_RUNE_WINDOW_TITLE").unwrap_or_else(|| win_install::default_name(env("OPENCODE_RUNE_BUILD_CHANNEL").as_deref()).into());
     let dir = std::path::PathBuf::from(env("CARGO_MANIFEST_DIR").unwrap_or_default());

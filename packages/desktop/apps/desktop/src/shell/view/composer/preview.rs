@@ -43,6 +43,6 @@ pub(in crate::shell::view) fn parked_composer(s: &App, p: &Pal, id: &str, sessio
             busy, ready, files: &files, paths, cards, items, trailing,
         });
         let card = if session { card } else { card.max_w(880.0) };
-        col().w_full().center().child(card)
+        col().w_full().shrink().min_h(0.0).items_center().child(card)
     })
 }

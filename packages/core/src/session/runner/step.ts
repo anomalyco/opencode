@@ -1,6 +1,6 @@
 export * as SessionStep from "./step.js"
 
-import { AI, AIError, type LLMRequest, type ToolCall } from "@opencode/ai/effect"
+import { AI, AIError, type TextRequest, type ToolCallEvent } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
 import { Cause, Clock, Context, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
 import { SessionError } from "@opencode/schema/session-error"
@@ -64,7 +64,7 @@ interface Input {
   /** The runner owns compaction policy; the attempt invokes it only before durable output. */
   readonly recoverOverflow: Effect.Effect<boolean>
   /** Tightens learned media bounds after a media-limit or payload-too-large rejection before durable output. */
-  readonly recoverMedia?: (failure: AIError, request: LLMRequest) => Effect.Effect<boolean>
+  readonly recoverMedia?: (failure: AIError, request: TextRequest) => Effect.Effect<boolean>
   /** Records that the route rejects empty thinking signatures, so the retry drops unsigned thinking. */
   readonly recoverSignature: Effect.Effect<boolean>
 }
@@ -112,7 +112,7 @@ export const make = Effect.gen(function* () {
     })
     let endsTurn = false
     const toolRuns: Array<{
-      readonly call: ToolCall
+      readonly call: ToolCallEvent
       readonly fiber: Fiber.Fiber<void, SessionModelRequest.InteractionError>
       readonly cancel: Cancel
     }> = []
@@ -131,7 +131,7 @@ export const make = Effect.gen(function* () {
     // A daemon ticket, or with full_codemode a planned Code Mode handoff that issued no ticket: either leaves the
     // interrupted step as a crash would for the next server to settle.
     const handingOff = () => input.handoffPrepared?.() === true
-    const executeTool = (call: ToolCall, cancel: Cancel) => {
+    const executeTool = (call: ToolCallEvent, cancel: Cancel) => {
       if (input.lastStep && call.name !== input.endsTurnTool)
         return new Tool.Error({ message: "Tools are disabled on the last step." })
       return input.prepared.executeTool({
@@ -458,7 +458,7 @@ function classifyInteraction(error: SessionModelRequest.InteractionError, closed
 }
 
 // Thinking the route streamed with an empty signature goes back the same way unless config requires signatures.
-const sendsEmptySignature = (request: LLMRequest, key: string) =>
+const sendsEmptySignature = (request: TextRequest, key: string) =>
   request.model.compatibility?.requireSignature === undefined &&
   request.messages.some(
     (message) =>
@@ -477,7 +477,7 @@ const isInterruptedStream = (failure: AIError) => {
 /** Tool.Error settles in each fiber; only interaction errors remain in the typed error channel. */
 const classifyToolExits = (
   exits: ReadonlyArray<Exit.Exit<void, SessionModelRequest.InteractionError>>,
-  runs: ReadonlyArray<{ readonly call: ToolCall }>,
+  runs: ReadonlyArray<{ readonly call: ToolCallEvent }>,
   // The step was interrupted while it waited for its tools.
   interruptedWhileWaiting: boolean,
   closed: boolean,

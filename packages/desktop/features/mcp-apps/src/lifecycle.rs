@@ -107,7 +107,7 @@ pub(super) fn spawn_resource_load(
 
 pub(super) fn register_document(
     host: &dyn McpAppsHost,
-    html: &str,
+    html: Arc<str>,
     dark: bool,
     bg_hex: &str,
 ) -> Result<(String, String), String> {
@@ -215,7 +215,8 @@ pub(super) fn is_entry_wanted(
     match entry.placement {
         Placement::Inline => {
             host.active_session_id() == Some(key.session.as_str())
-                && state.mounted_inline.borrow().contains_key(key)
+                && (state.mounted_inline.borrow().contains_key(key)
+                    || state.held_for(key).is_some())
         }
         Placement::SidePanel => {
             let pkey = panel::panel_key(&key.tab_id);

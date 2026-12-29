@@ -1,5 +1,7 @@
 use opencode_ai::providers::openai;
-use opencode_ai::{AssistantContentPart, Client, CompactionMechanism, Message, Request, Result};
+use opencode_ai::{
+    AssistantContentPart, Client, CompactionMechanism, Message, Result, TextRequest,
+};
 
 async fn run(client: &Client, provider: openai::OpenAi) -> Result<(String, String)> {
     // #region checkpoint
@@ -8,7 +10,7 @@ async fn run(client: &Client, provider: openai::OpenAi) -> Result<(String, Strin
         Message::assistant_text("Great choice! Lisbon in May is warm and sunny."),
         Message::user("I like seafood and old trams."),
     ];
-    let request = Request::messages(provider.model("gpt-5.4-mini"), messages.clone())
+    let request = TextRequest::messages(provider.model("gpt-5.4-mini"), messages.clone())
         .reasoning(opencode_ai::ReasoningEffort::Low);
 
     assert!(client.can_compact(&request, CompactionMechanism::Trigger));

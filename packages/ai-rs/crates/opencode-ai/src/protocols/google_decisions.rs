@@ -15,7 +15,7 @@ use crate::protocols::shared::{ModalityTokens, merge_json_records, modality_usag
 use crate::protocols::system_one;
 use crate::schema::events::Usage;
 use crate::schema::media::{MediaAsset, MediaKind, MediaSource};
-use crate::schema::options::NativeOptions;
+use crate::schema::options::NativeMap;
 
 const ID: &str = "google-decisions";
 const NAME: &str = "Google Decisions";
@@ -30,7 +30,7 @@ pub struct GoogleDecisionOptions {
     pub media_resolution: Option<String>,
 }
 
-impl From<GoogleDecisionOptions> for NativeOptions {
+impl From<GoogleDecisionOptions> for NativeMap {
     fn from(opts: GoogleDecisionOptions) -> Self {
         match serde_json::to_value(opts) {
             Ok(Value::Object(map)) => map,
@@ -65,7 +65,7 @@ impl DecisionProtocol for GoogleDecisionsProtocol {
     fn encode_request(&self, request: &DecisionRequest) -> Result<Map<String, Value>> {
         let mut resolution: Option<String> = None;
         let mut passthrough = Map::new();
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             if k == "mediaResolution" {
                 let s = v
                     .as_str()

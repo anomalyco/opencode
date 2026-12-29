@@ -24,14 +24,14 @@ use crate::provider::{AuthSource, Provider};
 use crate::schema::events::EventStream;
 use crate::schema::messages::{AssistantContentPart, AssistantMessage};
 use crate::schema::options::Capabilities;
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::transport::ExecutedResponse;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
 
 #[cfg(feature = "video")]
 pub use crate::protocols::openrouter_video::OpenRouterVideoOptions;
-pub use crate::schema::provider_options::OpenRouterOptions;
+pub use crate::schema::native_options::OpenRouterOptions;
 
 fn apply_shared_options(native: &Map<String, Value>, body: &mut Map<String, Value>) {
     if let Some(arr) = native.get("models").and_then(Value::as_array)
@@ -66,7 +66,7 @@ impl LanguageProtocol for OpenRouterChatProtocol {
         "/chat/completions"
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         let assistant_transform = |source: &AssistantMessage, mut message: Map<String, Value>| {
             if message.get("role").and_then(Value::as_str) != Some("assistant") {
                 return message;
@@ -105,7 +105,7 @@ impl LanguageProtocol for OpenRouterChatProtocol {
             },
         )?;
 
-        let usage = match request.native.get("usage") {
+        let usage = match request.native_raw.get("usage") {
             None | Some(Value::Bool(true)) => Some(json!({ "include": true })),
             Some(Value::Bool(false)) => Some(json!({ "include": false })),
             Some(Value::Object(o)) => Some(Value::Object(o.clone())),
@@ -115,17 +115,21 @@ impl LanguageProtocol for OpenRouterChatProtocol {
             body.insert("usage".into(), u);
         }
 
-        apply_shared_options(&request.native, &mut body);
+        apply_shared_options(&request.native_raw, &mut body);
 
         if let Some(ws) = request
-            .native
+            .native_raw
             .get("web_search_options")
             .and_then(Value::as_object)
         {
             body.insert("web_search_options".into(), Value::Object(ws.clone()));
         }
 
-        if let Some(r_obj) = request.native.get("reasoning").and_then(Value::as_object) {
+        if let Some(r_obj) = request
+            .native_raw
+            .get("reasoning")
+            .and_then(Value::as_object)
+        {
             let mut r = r_obj.clone();
             if let Some(budget) = r.get("max_tokens").and_then(Value::as_u64) {
                 let fitted = fit_thinking_budget(
@@ -141,7 +145,7 @@ impl LanguageProtocol for OpenRouterChatProtocol {
         Ok(body)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         openai_chat::decode_chat_stream(request, response)
     }
 }
@@ -157,17 +161,17 @@ impl LanguageProtocol for OpenRouterResponsesProtocol {
         open_responses::PATH
     }
 
-    fn supports_effort_updates(&self, request: &Request) -> bool {
+    fn supports_effort_updates(&self, request: &TextRequest) -> bool {
         open_responses::OpenResponsesProtocol.supports_effort_updates(request)
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         let mut body = encode_request_with_adapter(request, &BaseAdapter)?;
-        apply_shared_options(&request.native, &mut body);
+        apply_shared_options(&request.native_raw, &mut body);
         Ok(body)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         decode_stream_with_adapter(request, response, Arc::new(BaseAdapter))
     }
 }
@@ -256,18 +260,16 @@ impl OpenRouter {
 mod tests {
     use super::*;
     use crate::Client;
-    use crate::schema::provider_options::OpenRouterOptions;
+    use crate::schema::native_options::OpenRouterOptions;
 
     #[test]
     fn reasoning_max_tokens_above_i64_max_does_not_wrap() {
         let model = OpenRouter::from_env()
             .api_key("k")
             .chat("anthropic/claude-sonnet-4-6");
-        let req = Request::prompt(model, "hi")
+        let req = TextRequest::prompt(model, "hi")
             .max_tokens(4_096)
-            .provider_options(
-                OpenRouterOptions::new().reasoning(json!({ "max_tokens": u64::MAX })),
-            );
+            .native(OpenRouterOptions::new().reasoning(json!({ "max_tokens": u64::MAX })));
         let compiled = Client::default().compile_request(&req).unwrap();
         assert_eq!(compiled.body["reasoning"]["max_tokens"], json!(2_048));
     }

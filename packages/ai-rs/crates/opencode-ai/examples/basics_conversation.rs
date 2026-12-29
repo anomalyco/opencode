@@ -1,10 +1,10 @@
 use opencode_ai::providers::openai;
-use opencode_ai::{Client, Message, Request, Result};
+use opencode_ai::{Client, Message, Result, TextRequest};
 
 async fn run(client: &Client, provider: openai::OpenAi) -> Result<String> {
     // #region conversation
     let model = provider.model("gpt-4.1-mini");
-    let first = Request::messages(
+    let first = TextRequest::messages(
         model,
         [Message::user("My favorite color is teal. Remember it.")],
     )

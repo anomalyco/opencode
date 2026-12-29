@@ -342,7 +342,28 @@ impl WindowsHost for App {
         App::try_close_side_tab(self, tx)
     }
 
+    fn try_close_session_page(&mut self, tx: &mut Tx) -> bool {
+        if !self.session_list_surface() || !matches!(&*self.route, crate::Route::Session { .. }) {
+            return false;
+        }
+        let crate::Route::Session { server, id } = (*self.route).clone() else { return false };
+        let root = self.root_of(&id).to_owned();
+        let activity = self.session(&root).map(|info| self.recent_page.time(info)).unwrap_or(*self.now_ms);
+        let has_next = self.nav_current().is_some_and(|uid| {
+            let (_, view) = crate::shell::navigation::cached_view(self);
+            crate::shell::navigation::archive::next_after_removal(&view, &uid).is_some()
+        });
+        crate::shell::navigation::quick_hide(self, &server, &root, activity, tx);
+        if !has_next {
+            self.go_home(tx);
+        }
+        true
+    }
+
     fn tab_close_state(&self) -> (Option<String>, bool) {
+        if self.session_list_surface() {
+            return (None, !matches!(&*self.route, crate::Route::Home));
+        }
         let has_tabs = self.tabs.iter().any(|t| !crate::tabs::strip_motion::closing(self, t));
         (self.current_tab(), has_tabs)
     }

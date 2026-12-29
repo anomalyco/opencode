@@ -494,7 +494,7 @@ fn build_stop_button_shell(p: &Pal, kind: Kind, stopping: bool, armed: bool) -> 
     // the pointer reaches it (`packages/app/src/session/composer/activity-chips.css:101-114`).
     let b = row().key("stop").role("button").label(label).h(20.0).center().radius(4.0);
     if stopping {
-        return b.w(20.0).child(rune_kit::Loader::new().size(14.0).build(&kit(p))).disabled(true).busy(true);
+        return b.w(20.0).child(rune_kit::Loader::new().essential(true).size(14.0).build(&kit(p))).disabled(true).busy(true);
     }
     let word = opencode_i18n::t!("session.activity.shell.stop");
     let (word_el, ink, fill, hover) = if armed {
@@ -681,7 +681,7 @@ fn build_detail_sections(host: &dyn SubagentsHost, p: &Pal, content: DetailConte
         None => (text(content.empty_label).key("empty").font(UI).color(p.muted), 16.0),
         Some(code) => {
             let h = rune::text::measure(&code, &[], COMMAND, Some(code_width())).1;
-            (text(code).key("tail").dir(rune::Direction::Ltr).font(COMMAND).color(p.text).wrap_anywhere().w_full(), h)
+            (text(code).key("tail").dir(rune::Direction::Ltr).font(COMMAND).color(p.text).wrap_anywhere().selectable(true).selection_color(p.timeline_selection).w_full(), h)
         }
     };
     // Keep the vertical padding outside the scroll area so the top line isn't cut in half
