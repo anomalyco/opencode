@@ -5,8 +5,8 @@
 use crate::api::ApiKind;
 use crate::protocols::{open_responses, zai_chat, zai_messages};
 use crate::provider::{AuthSource, Provider};
+pub use crate::schema::native_options::ZaiChatOptions;
 use crate::schema::options::Compatibility;
-pub use crate::schema::provider_options::ZaiChatOptions;
 
 pub(crate) const DEFAULT_CHAT_BASE_URL: &str = "https://api.z.ai/api/coding/paas/v4";
 pub(crate) const DEFAULT_MESSAGES_BASE_URL: &str = "https://api.z.ai/api/anthropic/v1";
@@ -45,24 +45,24 @@ impl ZaiCodingPlan {
     ///
     /// Uses `id = "zai-coding-plan"` and `metadata_key = "zai"`.
     pub fn from_env() -> Self {
-        Self::from_provider(
-            Provider::builder("zai-coding-plan")
-                .metadata_key("zai")
-                .auth(AuthSource::bearer_env(["ZAI_API_KEY"]))
-                .api(zai_chat::api().with(|o| {
-                    o.base_url = Some(DEFAULT_CHAT_BASE_URL.to_owned());
-                }))
-                .api(zai_messages::api().with(|o| {
-                    o.base_url = Some(DEFAULT_MESSAGES_BASE_URL.to_owned());
-                    o.compatibility = Compatibility {
-                        require_signature: Some(false),
-                        ..Compatibility::default()
-                    };
-                }))
-                .api(open_responses::api().with(|o| {
-                    o.base_url = Some(DEFAULT_RESPONSES_BASE_URL.to_owned());
-                }))
-                .build_builtin(),
-        )
+        let pb = Provider::builder("zai-coding-plan")
+            .metadata_key("zai")
+            .auth(AuthSource::bearer_env(["ZAI_API_KEY"]))
+            .api(zai_chat::api().with(|o| {
+                o.base_url = Some(DEFAULT_CHAT_BASE_URL.to_owned());
+            }))
+            .api(zai_messages::api().with(|o| {
+                o.base_url = Some(DEFAULT_MESSAGES_BASE_URL.to_owned());
+                o.compatibility = Compatibility {
+                    require_signature: Some(false),
+                    ..Compatibility::default()
+                };
+            }))
+            .api(open_responses::api().with(|o| {
+                o.base_url = Some(DEFAULT_RESPONSES_BASE_URL.to_owned());
+            }));
+        #[cfg(feature = "catalog")]
+        let pb = pb.catalog(crate::catalog::zai_coding_plan());
+        Self::from_provider(pb.build_builtin())
     }
 }

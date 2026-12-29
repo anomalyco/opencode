@@ -100,6 +100,8 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
                 for del in &ids { crate::panels::width::forget_session_compact(s, del); }
                 s.forget_session_queues(&ids);
                 crate::restore::prune_promoted_sessions(s, &server, &ids);
+                #[cfg(not(target_arch = "wasm32"))]
+                crate::restore::copies::meta::forget_copies(s, &server, &ids);
                 let open_here = match &*s.route { Route::Session { id: open, server: on } if *on == server => Some(open.clone()), _ => None };
                 let open_deleted = open_here.as_deref().is_some_and(|open| borrow_in(&ids, id_set.as_ref(), open).is_some());
                 let open_chain: Vec<&str> = open_here.as_deref().filter(|_| open_deleted)
@@ -473,6 +475,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             }
             let had_gap = s.transcript_edits.has_unhealed_gap(&session);
             let has_inbox = Tracked::untracked(&s.inboxes).contains_key(&session);
+            let last_id = messages.iter().rev().map(opencode_kit::model::Message::id).find(|mid| !mid.is_empty()).map(str::to_owned);
             let echoes = &mut s.composer_ext.attach.echoes;
             let (first, delivered) = s.transcript_edits.edit_or_insert_with_gap(&mut s.transcripts, &session, |t, first, gapped| {
                 let before_reconcile = t.messages.len();
@@ -491,6 +494,8 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 ((dirty != usize::MAX).then_some(dirty), (first, delivered))
             });
             s.transcript_edits.clear_gap_anchor(&session);
+            let t = Tracked::untracked(&s.transcripts).get(&session);
+            s.transcript_edits.note_page_anchor(&session, last_id.as_deref(), t, false);
             if Tracked::untracked(&s.queue.starts).has_promoted_rollback(&session) && s.has_server_turn(&session) { s.confirm_start_turn(&session); }
             crate::subagents::marks::note_transcript(s, &session);
             reconnect::page_in(s, &session);
@@ -583,6 +588,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             let promoted = Tracked::untracked(&s.queue.starts).has(&session) && s.promote_start(&session, None, tx);
             if Tracked::untracked(&s.queue.starts).has_promoted_rollback(&session) { s.confirm_start_turn(&session); }
             let admitted = promoted | s.prompt_accepted(&session, &id) | s.admitted_send(&id);
+            stop::note_idle_send_accepted(s, &session, &id);
             s.pump_outbox();
             return admitted;
         }
@@ -667,6 +673,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         }
         Incoming::Opened => {
             reconnect::request_active(s, false);
+            reconnect::request_shared(s, false);
             return message(s, Incoming::Opened, tx);
         }
         Incoming::Active { ids, epoch } => {
@@ -674,6 +681,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             // Overlay execution SSE events received while `Request::Active` was in flight so live
             // transitions supersede the snapshot (`packages/client/src/solid/data.ts:783-807`).
             let deltas = s.stops.active_sync.landed();
+            s.stops.note_active_snapshot(epoch);
             reconnect::sync_current_retry_wakes(s, tx);
             let mut merged: std::collections::HashSet<String> = ids.into_iter().collect();
             for (sid, started) in deltas {
@@ -691,6 +699,8 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 }
             }
             s.stops.reconcile(&reconciled);
+            stop::reconcile_idle_sends(s, &merged, epoch);
+            stop::reconcile_held_stops(s, &merged, epoch);
             reconnect::active(s, &reconciled);
             // A stop the server hasn't confirmed yet stays stopped, whichever window pressed it.
             let next: std::collections::HashSet<String> = merged.into_iter().filter(|id| !s.stops.pending(id)).collect();
@@ -700,8 +710,11 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             }
             resync::on_active_landed(s, epoch, tx);
         }
-        Incoming::Projects(mut projects) => {
-            s.stops.active_sync.projects_landed();
+        Incoming::Projects { mut projects, epoch } => {
+            if !s.stops.active_sync.projects_landed(epoch) {
+                if !projects.is_empty() { opencode_ui::drop_off_ui(projects); }
+                return link_changed;
+            }
             reconnect::sync_current_retry_wakes(s, tx);
             crate::projects::preserve_project_activity(Tracked::untracked(&s.projects), &mut projects);
             let latest: HashMap<&str, i64> = Tracked::untracked(&s.sessions).iter().fold(HashMap::new(), |mut m, info| {
@@ -723,6 +736,8 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         Incoming::DefaultDirectory(seq, directory) => { let empty = directory.is_empty(); crate::start_location::answered(s, seq, directory); if empty { return false; } }
         Incoming::Flags { directory, req, outcome } => crate::session::meta::flags::answered(s, req, directory, outcome, tx),
         Incoming::ProjectOpened { requested, location, projects, session } => {
+            s.stops.active_sync.note_projects_opened();
+            reconnect::sync_current_retry_wakes(s, tx);
             let pid = location.project_id.clone();
             s.apply_project_opened(&requested, location, projects, session, tx);
             // Home already lists worktrees when its selection settles.

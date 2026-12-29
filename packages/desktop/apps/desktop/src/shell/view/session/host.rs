@@ -51,6 +51,10 @@ pub(super) fn resolve_fork_source<'a>(app: &'a App, session: &str, trigger_looku
 }
 
 impl session_view::TimelineHost for App {
+    fn mention_project_image(&self, directory: &str, dark: bool) -> Option<rune::Pixels> {
+        self.appearance_state.icons.pixels(self.project_at(directory)?, 16.0, dark)
+    }
+
     fn knobs(&self) -> &rune_knobs::Knobs {
         &self.diag.knobs
     }
@@ -188,6 +192,14 @@ impl session_view::TimelineHost for App {
     fn mcp_apps_height(&self, session: &str, call: &session_view::tools::Call<'_>) -> f32 {
         crate::surfaces::mcp_apps::height(self, session, call)
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn render_mcp_apps_group(&self, p: &palette::Pal, session: &str, calls: &[session_view::tools::Call<'_>]) -> Option<rune::El> {
+        crate::surfaces::mcp_apps::render_group(self, p, session, calls)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn mcp_apps_group_height(&self, session: &str, calls: &[session_view::tools::Call<'_>]) -> f32 {
+        crate::surfaces::mcp_apps::group_height(self, session, calls)
+    }
     fn flatten_code_mode(&self) -> bool {
         self.settings.new_code_mode_timeline()
     }
@@ -258,6 +270,9 @@ impl session_view::TimelineHost for App {
     }
     fn timeline_frame(&self) -> Option<&'static str> {
         Some("session")
+    }
+    fn timeline_target_width(&self) -> Option<f32> {
+        crate::panels::width::read_target_timeline_width()
     }
     fn active_session_id(&self) -> Option<&str> {
         state::active_session_id(self)

@@ -355,7 +355,7 @@ async fn replays_cartesia_speech_streams_speech_with_timestamps() {
             SpeechRequest::new(model, TEXT)
                 .voice(CARTESIA_VOICE)
                 .timestamps(true)
-                .provider_options(
+                .native(
                     opencode_ai::providers::cartesia::CartesiaSpeechOptions::default()
                         .sample_rate(24000),
                 ),
@@ -674,7 +674,7 @@ async fn describes_deepgram_raw_encodings_in_default_wav_container() {
 
     let response = client
         .speech()
-        .generate(SpeechRequest::new(model, "Hi").provider_options(
+        .generate(SpeechRequest::new(model, "Hi").native(
             opencode_ai::providers::deepgram::DeepgramSpeechOptions::default().encoding("mulaw"),
         ))
         .await
@@ -699,7 +699,7 @@ async fn always_gives_headerless_deepgram_pcm_a_sample_rate() {
 
     let requested = client
         .speech()
-        .generate(SpeechRequest::new(model.clone(), "Hi").provider_options(
+        .generate(SpeechRequest::new(model.clone(), "Hi").native(
             opencode_ai::providers::deepgram::DeepgramSpeechOptions {
                 encoding: Some("mulaw".into()),
                 container: Some("none".into()),
@@ -711,7 +711,7 @@ async fn always_gives_headerless_deepgram_pcm_a_sample_rate() {
         .unwrap();
     let defaulted = client
         .speech()
-        .generate(SpeechRequest::new(model, "Hi").provider_options(
+        .generate(SpeechRequest::new(model, "Hi").native(
             opencode_ai::providers::deepgram::DeepgramSpeechOptions {
                 encoding: Some("alaw".into()),
                 container: Some("none".into()),
@@ -1311,7 +1311,7 @@ async fn speech_auth_headers_custom_voice_tts1_and_vertex_and_compat() {
         .build()
         .speech_with(
             "gemini-2.5-flash-preview-tts",
-            opencode_ai::ModelDefinition::default(),
+            opencode_ai::provider::ModelDefinition::default(),
         )
         .unwrap_err();
     assert!(matches!(
@@ -1532,7 +1532,7 @@ async fn xai_speech_speaks_through_tts_with_voice_language_and_codec() {
                 .voice("rex")
                 .format("wav")
                 .speed(opencode_ai::SpeechSpeed::new(1.2).unwrap())
-                .provider_options(xai::XaiSpeechOptions {
+                .native(xai::XaiSpeechOptions {
                     text_normalization: Some(true),
                     ..Default::default()
                 }),

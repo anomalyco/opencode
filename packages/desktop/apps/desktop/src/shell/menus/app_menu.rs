@@ -184,8 +184,9 @@ fn glyph_button(s: &App, p: &Pal) -> El {
     el
 }
 
-/// Toggles the app menu on plain `F10` or a lone `Alt` release (rejecting `Alt+<char>` chords so
-/// shortcuts such as `Alt+1..6` still reach `App::on_key`).
+/// Toggles the app menu on plain `F10` or a lone Left `Alt` release (leaving Right `Alt` to IME
+/// toggles such as Korean Han/Eng, and rejecting `Alt+<char>` chords so shortcuts such as
+/// `Alt+1..6` still reach `App::on_key`).
 #[cfg(all(not(target_os = "macos"), not(target_arch = "wasm32")))]
 fn on_menu_bar_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let ext = tx.key_modifier_state();
@@ -195,7 +196,7 @@ fn on_menu_bar_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let is_f10 = ev.key == Key::Function(10) && ev.mods == Mods::default();
     let is_lone_alt = matches!(
         ev.key,
-        Key::Modifier { modifier: Modifier::AltLeft | Modifier::AltRight, pressed: false }
+        Key::Modifier { modifier: Modifier::AltLeft, pressed: false }
     ) && !(ev.mods.ctrl || ev.mods.shift || ev.mods.cmd || ev.mods.logo);
     if !is_f10 && !is_lone_alt {
         return false;

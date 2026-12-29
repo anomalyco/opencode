@@ -160,6 +160,7 @@ struct FilteredCacheEntry {
 pub struct LinkOpen {
     pub lines: Option<(u32, u32)>,
     pub heading: Option<String>,
+    pub origin: ops::OpenOrigin,
 }
 
 impl Default for SessionFiles {

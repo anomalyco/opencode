@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use indexmap::IndexMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
@@ -10,8 +11,8 @@ pub const DEFAULT_HEADERS_TIMEOUT: Duration = Duration::from_secs(300);
 /// Applied to `timeout.chunk` when a request leaves it unset (15 minutes).
 pub const DEFAULT_CHUNK_TIMEOUT: Duration = Duration::from_secs(900);
 
-/// Internal map of lowered provider-native option fields (public requests use typed `ProviderOptions` and `HttpOptions::body`).
-pub type NativeOptions = Map<String, Value>;
+/// Internal map of lowered provider-native option fields (public requests use typed `NativeOptions` and `HttpOptions::body`).
+pub(crate) type NativeMap = Map<String, Value>;
 
 /// Provider-keyed native metadata attached to parts, events, and usage (e.g. `{"openai": {...}}`).
 pub type NativeMetadata = BTreeMap<String, Map<String, Value>>;
@@ -406,7 +407,7 @@ pub(crate) fn is_valid_cache_ttl(value: &str) -> bool {
     !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Message-level placement strategy for [`CachePolicyObject`].
+/// Message-level placement strategy for [`CacheOptions`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CacheMessagesPolicy {
@@ -420,9 +421,9 @@ pub enum CacheMessagesPolicy {
     Tail(usize),
 }
 
-/// Fine-grained prompt cache policy object mirroring `CachePolicyObject` in `@opencode/ai`.
+/// Fine-grained prompt cache options.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CachePolicyObject {
+pub struct CacheOptions {
     /// Tool declarations available to the model, sent in the given order.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<bool>,
@@ -450,7 +451,7 @@ pub enum CachePolicy {
     /// None variant.
     None,
     /// Custom variant.
-    Custom(CachePolicyObject),
+    Custom(CacheOptions),
 }
 
 impl CachePolicy {
@@ -520,7 +521,7 @@ pub enum FreeformFormat {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RequestEncoding {
-    /// Zstd variant.
+    /// Zstandard compression (requires the `zstd` Cargo feature; otherwise returns `InvalidRequest`).
     Zstd,
     /// Gzip variant.
     Gzip,
@@ -529,12 +530,27 @@ pub enum RequestEncoding {
 }
 
 /// A single timeout phase setting.
+///
+/// [`Timeout::Duration`] must be non-zero; zero durations are rejected with
+/// [`crate::AiErrorReason::InvalidRequest`]. Use [`Timeout::Disabled`] to turn a timeout off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Timeout {
-    /// Duration variant.
+    /// Positive timeout duration. Zero durations are rejected when executing a request.
     Duration(Duration),
-    /// Disabled variant.
+    /// Disables the timeout (unbounded).
     Disabled,
+}
+
+impl Timeout {
+    /// Reject zero durations; callers must use [`Timeout::Disabled`] to disable a timeout.
+    pub(crate) fn validate(self) -> crate::Result<()> {
+        match self {
+            Self::Duration(d) if d.is_zero() => Err(crate::AiError::invalid_request(
+                "timeout must be greater than zero; use Timeout::Disabled to disable it",
+            )),
+            Self::Duration(_) | Self::Disabled => Ok(()),
+        }
+    }
 }
 
 impl From<Duration> for Timeout {
@@ -544,8 +560,11 @@ impl From<Duration> for Timeout {
 }
 
 /// Per-phase HTTP timeouts (`headers`, `chunk`, `total`).
+///
+/// Every configured [`Timeout::Duration`] must be non-zero; zero durations are rejected with
+/// [`crate::AiErrorReason::InvalidRequest`]. Use [`Timeout::Disabled`] to disable a phase.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct TimeoutConfig {
+pub struct TimeoutOptions {
     /// Whole request from send until the response stream completes. Unbounded when `None`.
     pub total: Option<Timeout>,
     /// Until response headers arrive. Defaults to [`DEFAULT_HEADERS_TIMEOUT`] (300s).
@@ -554,7 +573,7 @@ pub struct TimeoutConfig {
     pub chunk: Option<Timeout>,
 }
 
-impl TimeoutConfig {
+impl TimeoutOptions {
     /// Set a single total timeout across the entire request.
     pub fn total(duration: Duration) -> Self {
         Self {
@@ -599,6 +618,14 @@ impl TimeoutConfig {
         }
     }
 
+    /// Reject zero durations across all configured phases.
+    pub(crate) fn validate(&self) -> crate::Result<()> {
+        for phase in [self.total, self.headers, self.chunk].into_iter().flatten() {
+            phase.validate()?;
+        }
+        Ok(())
+    }
+
     /// Merge `overlay` onto `self`, with explicitly set phases in `overlay` taking precedence.
     pub fn merge(&self, overlay: &Self) -> Self {
         Self {
@@ -609,38 +636,10 @@ impl TimeoutConfig {
     }
 }
 
-/// Client TLS identity (PEM certificate and private key) for mutual TLS.
-///
-/// Private key and passphrase are stored as [`crate::Secret`] so `Debug` never prints credentials.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct ClientTls {
-    /// PEM-encoded client certificate chain.
-    pub cert_pem: String,
-    /// PEM-encoded client private key (redacted in `Debug`).
-    pub key_pem: crate::secret::Secret,
-    /// Optional passphrase decrypting `key_pem` (redacted in `Debug`).
-    pub passphrase: Option<crate::secret::Secret>,
-}
-
-impl ClientTls {
-    /// Construct a client TLS identity from a PEM certificate and private key.
-    pub fn new(cert_pem: impl Into<String>, key_pem: impl Into<crate::secret::Secret>) -> Self {
-        Self {
-            cert_pem: cert_pem.into(),
-            key_pem: key_pem.into(),
-            passphrase: None,
-        }
-    }
-
-    /// Attach an optional private-key passphrase.
-    pub fn passphrase(mut self, passphrase: impl Into<crate::secret::Secret>) -> Self {
-        self.passphrase = Some(passphrase.into());
-        self
-    }
-}
-
 /// HTTP transport overrides shared across providers, models, and requests.
+///
+/// For mutual TLS (mTLS), pass a custom `reqwest::Client` (with redirects disabled via
+/// `reqwest::redirect::Policy::none()`) to `ReqwestTransport::new(client)`.
 #[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct HttpOptions {
@@ -649,7 +648,7 @@ pub struct HttpOptions {
     /// Additional URL query parameters.
     pub query: BTreeMap<String, String>,
     /// Timeout.
-    pub timeout: Option<TimeoutConfig>,
+    pub timeout: Option<TimeoutOptions>,
     /// Final raw JSON object overlay deep-merged over the encoded provider body.
     ///
     /// This is the single raw-JSON escape hatch for bleeding-edge provider parameters not yet
@@ -657,8 +656,6 @@ pub struct HttpOptions {
     pub body: Option<Value>,
     /// Encoding.
     pub encoding: Option<RequestEncoding>,
-    /// TLS.
-    pub tls: Option<ClientTls>,
 }
 
 impl std::fmt::Debug for HttpOptions {
@@ -669,7 +666,6 @@ impl std::fmt::Debug for HttpOptions {
             .field("timeout", &self.timeout)
             .field("body", &self.body)
             .field("encoding", &self.encoding)
-            .field("tls", &self.tls)
             .finish()
     }
 }
@@ -688,7 +684,7 @@ impl HttpOptions {
     }
 
     /// Set timeout.
-    pub fn timeout(mut self, timeout: TimeoutConfig) -> Self {
+    pub fn timeout(mut self, timeout: TimeoutOptions) -> Self {
         self.timeout = Some(timeout);
         self
     }
@@ -725,10 +721,25 @@ impl HttpOptions {
         }
     }
 
+    /// Deep-merge `self.body` into `body`, returning `InvalidRequest` if a non-object value was
+    /// supplied.
+    pub(crate) fn merge_body_into(
+        &self,
+        body: &mut Map<String, Value>,
+    ) -> crate::error::Result<()> {
+        if let Some(overlay) = self.body_object()? {
+            deep_merge_json(body, overlay.clone());
+        }
+        Ok(())
+    }
+
     /// Return merge.
     pub fn merge(&self, overlay: &Self) -> Self {
         let mut headers = self.headers.clone();
-        headers.extend(overlay.headers.iter().map(|(k, v)| (k.clone(), v.clone())));
+        for (k, v) in &overlay.headers {
+            headers.retain(|existing, _| !existing.eq_ignore_ascii_case(k));
+            headers.insert(k.clone(), v.clone());
+        }
         let mut query = self.query.clone();
         query.extend(overlay.query.iter().map(|(k, v)| (k.clone(), v.clone())));
         let timeout = match (&self.timeout, &overlay.timeout) {
@@ -751,7 +762,113 @@ impl HttpOptions {
             timeout,
             body,
             encoding: overlay.encoding.or(self.encoding),
-            tls: overlay.tls.clone().or_else(|| self.tls.clone()),
+        }
+    }
+}
+
+/// Portable sampling defaults applied under each language request; per-request values win per field.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GenerationOptions {
+    /// Maximum number of output tokens to generate.
+    #[serde(rename = "maxTokens", default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u64>,
+    /// Sampling temperature controlling randomness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f64>,
+    /// Nucleus sampling probability mass.
+    #[serde(rename = "topP", default, skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f64>,
+    /// Top-k sampling cutoff.
+    #[serde(rename = "topK", default, skip_serializing_if = "Option::is_none")]
+    pub top_k: Option<u64>,
+    /// Penalty applied to repeated tokens based on frequency.
+    #[serde(
+        rename = "frequencyPenalty",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub frequency_penalty: Option<f64>,
+    /// Penalty applied to tokens that have already appeared.
+    #[serde(
+        rename = "presencePenalty",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub presence_penalty: Option<f64>,
+    /// Best-effort deterministic sampling seed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<i64>,
+    /// Stop sequences that terminate generation when emitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<Vec<String>>,
+}
+
+impl GenerationOptions {
+    /// Create empty generation options.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set max tokens.
+    pub fn max_tokens(mut self, max_tokens: u64) -> Self {
+        self.max_tokens = Some(max_tokens);
+        self
+    }
+
+    /// Set temperature.
+    pub fn temperature(mut self, temperature: f64) -> Self {
+        self.temperature = Some(temperature);
+        self
+    }
+
+    /// Set top p.
+    pub fn top_p(mut self, top_p: f64) -> Self {
+        self.top_p = Some(top_p);
+        self
+    }
+
+    /// Set top k.
+    pub fn top_k(mut self, top_k: u64) -> Self {
+        self.top_k = Some(top_k);
+        self
+    }
+
+    /// Set frequency penalty.
+    pub fn frequency_penalty(mut self, penalty: f64) -> Self {
+        self.frequency_penalty = Some(penalty);
+        self
+    }
+
+    /// Set presence penalty.
+    pub fn presence_penalty(mut self, penalty: f64) -> Self {
+        self.presence_penalty = Some(penalty);
+        self
+    }
+
+    /// Set seed.
+    pub fn seed(mut self, seed: i64) -> Self {
+        self.seed = Some(seed);
+        self
+    }
+
+    /// Set stop sequences.
+    pub fn stop(mut self, sequences: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.stop = Some(sequences.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Merge `overlay` on top of `self`; set fields in `overlay` win per knob.
+    pub fn merge(&self, overlay: &Self) -> Self {
+        Self {
+            max_tokens: overlay.max_tokens.or(self.max_tokens),
+            temperature: overlay.temperature.or(self.temperature),
+            top_p: overlay.top_p.or(self.top_p),
+            top_k: overlay.top_k.or(self.top_k),
+            frequency_penalty: overlay.frequency_penalty.or(self.frequency_penalty),
+            presence_penalty: overlay.presence_penalty.or(self.presence_penalty),
+            seed: overlay.seed.or(self.seed),
+            stop: overlay.stop.clone().or_else(|| self.stop.clone()),
         }
     }
 }
@@ -842,6 +959,13 @@ pub struct ReasoningCapabilities {
     /// Updates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updates: Option<bool>,
+    /// Accepts Anthropic's thinking-prefix mismatch controls (`block_binding`).
+    #[serde(
+        rename = "blockBinding",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub block_binding: Option<bool>,
     /// Budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<ReasoningBudget>,
@@ -897,7 +1021,8 @@ pub enum CacheCapabilities {
     },
 }
 
-/// Per-token cache pricing (`read` and optional TTL-keyed `write` rates, USD per million tokens).
+/// Per-token cache pricing (`read`, optional TTL-keyed `write`, `storage`, and `explicit` rates,
+/// USD per million tokens).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CachePrice {
@@ -907,42 +1032,92 @@ pub struct CachePrice {
     /// Cache-write USD rate per million tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub write: Option<CacheWritePrice>,
+    /// Cache-storage USD rate, when advertised by the provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage: Option<f64>,
+    /// Explicit prompt-cache rates used when top-level `read` or `write` is unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explicit: Option<Box<CachePrice>>,
 }
 
-/// Cache-write rate: either a flat USD-per-million rate or a map from TTL label (e.g. `"5m"`,
-/// `"1h"`) to rate.
+/// Cache-write rate: either a flat USD-per-million rate or an insertion-ordered map from TTL label
+/// (e.g. `"5m"`, `"1h"`) to rate.
+///
+/// Insertion order is preserved so cost estimation can fall back to the first listed
+/// lifetime when a request does not specify a matching `cacheTTL` fact.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 #[non_exhaustive]
 pub enum CacheWritePrice {
     /// Flat USD-per-million cache-write rate.
     Flat(f64),
-    /// Per-TTL USD-per-million cache-write rates keyed by TTL string.
-    ByTtl(BTreeMap<String, f64>),
+    /// Per-TTL USD-per-million cache-write rates keyed by TTL string in listed order.
+    ByTtl(IndexMap<String, f64>),
 }
 
-/// Token price for one direction (input or output), in USD per million tokens.
+/// Conditional price override merged over a [`TokenPrice`] when `when` holds.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TokenPriceOverride {
+    /// Condition that must hold for this override to apply.
+    pub when: CostWhen,
+    /// Replacement standard USD rate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<f64>,
+    /// Replacement or merged prompt-cache rates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<CachePrice>,
+    /// Replacement reasoning-token USD rate (output side).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<f64>,
+}
+
+/// Price for one modality direction (input or output).
+///
+/// Rates are USD per million tokens or characters (when `unit` is unset, `"token"`, or
+/// `"character"`), and USD per unit otherwise.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TokenPrice {
-    /// Standard token USD rate per million tokens.
+    /// Standard USD rate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price: Option<f64>,
-    /// Optional prompt-cache read/write rates.
+    /// Optional prompt-cache read/write rates (input side).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache: Option<CachePrice>,
+    /// Optional reasoning-token USD rate (output side).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<f64>,
+    /// Billing unit (e.g. `"token"`, `"character"`, `"image"`, `"megapixel"`, `"second"`,
+    /// `"minute"`). Defaults to `"token"` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// Conditional overrides merged in order over this side's prices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overrides: Option<Vec<TokenPriceOverride>>,
 }
 
-/// Text token pricing for a catalog model.
+/// Input/output pricing for one modality (text, image, audio, or video).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TextCost {
-    /// Input token pricing.
+    /// Input pricing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<TokenPrice>,
-    /// Output token pricing.
+    /// Output pricing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<TokenPrice>,
+}
+
+/// Conditional price override merged over a [`UnitCost`] when `when` holds.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct UnitCostOverride {
+    /// Condition that must hold for this override to apply.
+    pub when: CostWhen,
+    /// Replacement unit price in USD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<f64>,
 }
 
 /// Single-rate unit pricing (e.g. web search per 1K calls).
@@ -952,21 +1127,197 @@ pub struct UnitCost {
     /// Unit price in USD.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price: Option<f64>,
+    /// Conditional overrides merged in order over `price`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overrides: Option<Vec<UnitCostOverride>>,
 }
 
-/// Typed pricing metadata advertised for a model in the bundled models.dev catalog.
+/// Scalar value used in [`CostCondition`] predicates.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+#[non_exhaustive]
+pub enum CostValue {
+    /// Boolean value.
+    Bool(bool),
+    /// Numeric value.
+    Number(f64),
+    /// String value.
+    String(String),
+}
+
+impl From<bool> for CostValue {
+    fn from(value: bool) -> Self {
+        Self::Bool(value)
+    }
+}
+
+impl From<f64> for CostValue {
+    fn from(value: f64) -> Self {
+        Self::Number(value)
+    }
+}
+
+impl From<u64> for CostValue {
+    fn from(value: u64) -> Self {
+        Self::Number(value as f64)
+    }
+}
+
+impl From<i64> for CostValue {
+    fn from(value: i64) -> Self {
+        Self::Number(value as f64)
+    }
+}
+
+impl From<String> for CostValue {
+    fn from(value: String) -> Self {
+        Self::String(value)
+    }
+}
+
+impl From<&str> for CostValue {
+    fn from(value: &str) -> Self {
+        Self::String(value.to_owned())
+    }
+}
+
+/// Ordered bound used in [`CostCondition`] range comparisons (`gt`, `gte`, `lt`, `lte`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+#[non_exhaustive]
+pub enum CostBound {
+    /// Numeric bound.
+    Number(f64),
+    /// String bound (compared lexicographically by UTF-16 code unit, so ISO dates and `HH:MM`
+    /// times order naturally).
+    String(String),
+}
+
+impl From<f64> for CostBound {
+    fn from(value: f64) -> Self {
+        Self::Number(value)
+    }
+}
+
+impl From<u64> for CostBound {
+    fn from(value: u64) -> Self {
+        Self::Number(value as f64)
+    }
+}
+
+impl From<i64> for CostBound {
+    fn from(value: i64) -> Self {
+        Self::Number(value as f64)
+    }
+}
+
+impl From<String> for CostBound {
+    fn from(value: String) -> Self {
+        Self::String(value)
+    }
+}
+
+impl From<&str> for CostBound {
+    fn from(value: &str) -> Self {
+        Self::String(value.to_owned())
+    }
+}
+
+/// Predicate over a single models.dev condition fact.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum CostCondition {
+    /// Strict equality (type and value).
+    Equals(CostValue),
+    /// Membership in a list of allowed values (type-strict, matching `NaN` with `NaN`).
+    In(Vec<CostValue>),
+    /// Strictly greater than a bound of the same type.
+    Gt(CostBound),
+    /// Greater than or equal to a bound of the same type.
+    Gte(CostBound),
+    /// Strictly less than a bound of the same type.
+    Lt(CostBound),
+    /// Less than or equal to a bound of the same type.
+    Lte(CostBound),
+    /// Minimum item count (currently never matches scalar facts).
+    MinItems(f64),
+}
+
+/// When a price override or multiplier applies: every listed condition holds, and `all`, `any`,
+/// and `not` combine nested predicates.
+///
+/// Any condition naming a key without a known request fact makes the rule indeterminate and
+/// skips it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CostWhen {
+    /// Every nested predicate must hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all: Option<Vec<CostWhen>>,
+    /// At least one nested predicate must hold (with all referenced facts present).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub any: Option<Vec<CostWhen>>,
+    /// The nested predicate must evaluate to `false` (not indeterminate).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not: Option<Box<CostWhen>>,
+    /// Per-key predicates keyed by models.dev condition name (e.g. `context`, `serviceTier`,
+    /// `region`, `date`, `utcDays`, `utcHours`, `batch`).
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub conditions: BTreeMap<String, CostCondition>,
+}
+
+/// A multiplier factor applied to every price, or a nested map keyed by modality, side, and price
+/// path (preserving insertion order for first-listed cache-write TTL fallback).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+#[non_exhaustive]
+pub enum CostFactor {
+    /// Scalar factor scaling every price beneath this path.
+    Scalar(f64),
+    /// Nested per-key factors (e.g. `{"text": 2}` or `{"text": {"input": {"price": 0.5}}}`).
+    Map(IndexMap<String, CostFactor>),
+}
+
+/// Conditional multiplier scaling matching prices in a [`ModelCost`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CostMultiplier {
+    /// Condition that must hold for this multiplier to apply.
+    pub when: CostWhen,
+    /// Factor applied to every price or to named sub-paths.
+    pub factor: CostFactor,
+}
+
+impl CostMultiplier {
+    /// Create a conditional multiplier.
+    pub fn new(when: CostWhen, factor: CostFactor) -> Self {
+        Self { when, factor }
+    }
+}
+
+/// Typed models.dev v2 pricing metadata advertised for a model.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ModelCost {
-    /// Text token pricing.
+    /// Text pricing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<TextCost>,
-    /// Audio token pricing.
+    /// Image pricing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<TextCost>,
+    /// Audio pricing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<TextCost>,
-    /// Web search unit pricing.
+    /// Video pricing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<TextCost>,
+    /// Web search unit pricing (USD per 1,000 searches).
     #[serde(rename = "webSearch", default, skip_serializing_if = "Option::is_none")]
     pub web_search: Option<UnitCost>,
+    /// Conditional multipliers applied after matching overrides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multipliers: Option<Vec<CostMultiplier>>,
 }
 /// Context and token limits advertised for a model in the bundled catalog.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1132,10 +1483,52 @@ impl Capabilities {
             .unwrap_or(&[])
     }
 
+    /// Effective inline cache-breakpoint capability, combining `cache` (`cache: false` or
+    /// `cache.explicit`) with `explicit_cache`.
+    pub fn explicit_cache(&self) -> Option<ExplicitCacheCapability> {
+        match &self.cache {
+            Some(CacheCapabilities::Enabled(false)) => return None,
+            Some(CacheCapabilities::Detailed {
+                explicit: Some(CacheTierConfig::Enabled(false)),
+                ..
+            }) => return None,
+            _ => {}
+        }
+        if let Some(explicit @ ExplicitCacheCapability::Configured { .. }) = &self.explicit_cache {
+            return Some(explicit.clone());
+        }
+        if let Some(CacheCapabilities::Detailed {
+            explicit: Some(explicit),
+            ..
+        }) = &self.cache
+        {
+            return match explicit {
+                CacheTierConfig::Enabled(false) => None,
+                CacheTierConfig::Enabled(true) => Some(ExplicitCacheCapability::All),
+                CacheTierConfig::Detailed {
+                    max_breakpoints,
+                    targets,
+                    ..
+                } => Some(ExplicitCacheCapability::Configured {
+                    max_breakpoints: max_breakpoints
+                        .map(|n| usize::try_from(n).unwrap_or(usize::MAX)),
+                    targets: targets.clone(),
+                }),
+            };
+        }
+        self.explicit_cache.clone()
+    }
+
     /// Explicit override for mid-conversation reasoning effort updates (`configuration_update`).
     pub fn reasoning_updates(&self) -> Option<bool> {
         self.reasoning_updates
             .or_else(|| self.reasoning.as_ref().and_then(|r| r.updates))
+    }
+
+    /// Explicit override for Anthropic thinking-prefix mismatch controls (`block_binding`).
+    pub fn reasoning_block_binding(&self) -> Option<bool> {
+        self.reasoning_block_binding
+            .or_else(|| self.reasoning.as_ref().and_then(|r| r.block_binding))
     }
 
     /// Whether `strict` tools are supported (`strict_tools` or `tools.strict`).
@@ -1222,4 +1615,54 @@ pub struct Compatibility {
     /// Sanitizer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sanitizer: Option<ToolSchemaSanitizer>,
+}
+
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+
+    #[test]
+    fn capabilities_reasoning_block_binding_and_explicit_cache() {
+        let caps: Capabilities = serde_json::from_value(serde_json::json!({
+            "reasoning": { "updates": true, "blockBinding": true },
+            "cache": { "explicit": { "maxBreakpoints": 2, "targets": ["system", "messages"] } }
+        }))
+        .unwrap();
+        assert_eq!(caps.reasoning_updates(), Some(true));
+        assert_eq!(caps.reasoning_block_binding(), Some(true));
+        assert_eq!(
+            caps.explicit_cache(),
+            Some(ExplicitCacheCapability::Configured {
+                max_breakpoints: Some(2),
+                targets: Some(vec![CacheTarget::System, CacheTarget::Messages]),
+            })
+        );
+
+        // cache: { explicit: { ... } } narrows an API-default explicit_cache: Some(All).
+        let narrowed = Capabilities {
+            explicit_cache: Some(ExplicitCacheCapability::All),
+            ..caps.clone()
+        };
+        assert_eq!(narrowed.explicit_cache(), caps.explicit_cache());
+
+        // cache: false overrides explicit_cache: Some(All).
+        let disabled = Capabilities {
+            explicit_cache: Some(ExplicitCacheCapability::All),
+            cache: Some(CacheCapabilities::Enabled(false)),
+            ..Capabilities::default()
+        };
+        assert_eq!(disabled.explicit_cache(), None);
+
+        // cache: { explicit: false } overrides explicit_cache: Some(All).
+        let explicit_false = Capabilities {
+            explicit_cache: Some(ExplicitCacheCapability::All),
+            cache: Some(CacheCapabilities::Detailed {
+                implicit: None,
+                explicit: Some(CacheTierConfig::Enabled(false)),
+                affinity: None,
+            }),
+            ..Capabilities::default()
+        };
+        assert_eq!(explicit_false.explicit_cache(), None);
+    }
 }

@@ -15,7 +15,7 @@ export {
   LanguageModelSchema,
   CacheTTL,
   CacheHint,
-  CachePolicyObject,
+  CacheOptions,
   CachePolicy,
   MessageRole,
   SystemPart,
@@ -43,23 +43,23 @@ export {
   Usage,
   CompactionResponse,
   CompactionCheckpointResponse,
-  StepStart,
-  TextStart,
-  TextDelta,
-  TextEnd,
-  ReasoningStart,
-  ReasoningDelta,
-  ReasoningEnd,
-  ToolInputStart,
-  ToolInputDelta,
-  ToolInputEnd,
-  ToolInputError,
-  ToolCall,
-  ToolResult,
+  StepStartEvent,
+  TextStartEvent,
+  TextDeltaEvent,
+  TextEndEvent,
+  ReasoningStartEvent,
+  ReasoningDeltaEvent,
+  ReasoningEndEvent,
+  ToolInputStartEvent,
+  ToolInputDeltaEvent,
+  ToolInputEndEvent,
+  ToolInputErrorEvent,
+  ToolCallEvent,
+  ToolResultEvent,
   FinishDetails,
   PartialResponse,
-  StepFinish,
-  Finish,
+  StepFinishEvent,
+  FinishEvent,
   MediaEvent,
   RawEvent,
   StreamEvent,
@@ -75,21 +75,18 @@ export {
 } from "./schema/index.js"
 export type {
   BaseRequest,
-  LanguageModel,
-  LanguageModelCompatibility,
+  Compatibility,
   ModelOptions,
   Capabilities,
   ContentPartInput,
-  DeprecatedNative,
-  GenerationOptionsFields,
   HttpOptions,
   RequestHttpOptions,
   RequestOptions,
   NativeOptionsOf,
-  LLMRequest,
+  TextRequest,
   MediaPartInput,
   RequestTimeout,
-  TimeoutConfig,
+  TimeoutOptions,
   ToolDefinitionInput,
   ToolNamespaceInput,
   ToolNamespaceEntryInput,
@@ -99,25 +96,9 @@ export type {
   UsageInput,
 } from "./schema/index.js"
 export { ImageAspectRatio, ImageEvent, ImageModelSchema, ImageResponse } from "./image.js"
-export type {
-  ImageJob,
-  ImageModel,
-  ImageOptions,
-  ImageRequest,
-  ImageRequestInput,
-  ImageResolution,
-  ImageStatus,
-} from "./image.js"
+export type { ImageJob, ImageOptions, ImageRequest, ImageRequestInput, ImageResolution } from "./image.js"
 export { VideoAspectRatio, VideoEvent, VideoModelSchema, VideoResponse } from "./video.js"
-export type {
-  VideoJob,
-  VideoModel,
-  VideoOptions,
-  VideoRequest,
-  VideoRequestInput,
-  VideoResolution,
-  VideoStatus,
-} from "./video.js"
+export type { VideoJob, VideoOptions, VideoRequest, VideoRequestInput, VideoResolution } from "./video.js"
 export {
   ChoiceAnswer,
   ChoiceQuestion,
@@ -142,8 +123,7 @@ export type {
   DecisionAnswersFor,
   DecisionInput,
   DecisionMediaPartInput,
-  DecisionModel,
-  DecisionModelCompatibility,
+  DecisionCompatibility,
   DecisionOptions,
   DecisionPartInput,
   DecisionQuestions,
@@ -154,14 +134,13 @@ export type {
 export { EmbeddingModelSchema, EmbeddingResponse, EmbeddingValue } from "./embedding.js"
 export type {
   EmbeddingInputType,
-  EmbeddingModel,
   EmbeddingOptions,
   EmbeddingRequest,
   EmbeddingRequestInput,
   EmbeddingValueInput,
 } from "./embedding.js"
 export { SpeechEvent, SpeechModelSchema, SpeechResponse, SpeechTimestamp, SpeechVoice } from "./speech.js"
-export type { SpeechFormat, SpeechModel, SpeechOptions, SpeechRequest, SpeechRequestInput } from "./speech.js"
+export type { SpeechFormat, SpeechOptions, SpeechRequest, SpeechRequestInput } from "./speech.js"
 export {
   TranscriptionEvent,
   TranscriptionModelSchema,
@@ -172,18 +151,16 @@ export {
 } from "./transcription.js"
 export type {
   TranscriptionJob,
-  TranscriptionModel,
   TranscriptionOptions,
   TranscriptionRequest,
   TranscriptionRequestInput,
-  TranscriptionStatus,
 } from "./transcription.js"
 export type { Model } from "./model.js"
 export type { CompactionCapability, DecisionApi, EmbeddingApi, LanguageApi, MediaApi } from "./api.js"
 export type { AuthSource } from "./auth-source.js"
 export { Secret } from "./secret.js"
 export type { ApiKeyInput } from "./secret.js"
-export type { JobOptions, Status as GenerationStatus } from "./generation.js"
+export type { JobOptions, Status as JobStatus } from "./generation.js"
 export type {
   ToolChangesInput,
   ToolExecuteContext,
@@ -196,5 +173,5 @@ export type {
   ToolSchema,
   ToolToModelOutput,
 } from "./tool.js"
-export type { LLMLoopInput, LLMRequestInput, TextInput } from "./text.js"
-export type { Collected } from "./loop.js"
+export type { LoopInput, TextRequestInput, TextInput } from "./text.js"
+export type { LoopResponse } from "./loop.js"

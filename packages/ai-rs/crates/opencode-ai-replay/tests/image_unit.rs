@@ -12,6 +12,7 @@ use std::error::Error as StdError;
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::{
     alibaba, azure,
     cloudflare_workers_ai::{self, CloudflareWorkersAiConfig},
@@ -21,7 +22,6 @@ use opencode_ai::providers::{
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
     AiErrorReason, AuthSource, Client, HttpOptions, ImageRequest, MediaAsset, MediaSource,
-    ModelDefinition,
 };
 use opencode_ai_replay::ManualClock;
 use serde_json::{Map, Value, json};
@@ -207,7 +207,7 @@ async fn openai_images_options_precedence_defaults_url_results_and_sse_events() 
                 .n(NonZeroU32::new(2).unwrap())
                 .aspect("1:1")
                 .resolution("2K")
-                .provider_options(
+                .native(
                     opencode_ai::providers::openai::OpenAiImageOptions::default()
                         .quality("future-quality")
                         .output_format("avif")
@@ -313,6 +313,7 @@ async fn openai_images_options_precedence_defaults_url_results_and_sse_events() 
         .image()
         .generate(ImageRequest::new(
             openai_compatible::OpenAiCompatible::new("https://compatible.test/v1")
+                .no_auth()
                 .image("flux-schnell"),
             "A lighthouse",
         ))
@@ -323,10 +324,11 @@ async fn openai_images_options_precedence_defaults_url_results_and_sse_events() 
         .generate(
             ImageRequest::new(
                 openai_compatible::OpenAiCompatible::new("https://compatible.test/v1")
+                    .no_auth()
                     .image("flux-schnell"),
                 "A lighthouse",
             )
-            .provider_options(opencode_ai::providers::openai::OpenAiImageOptions {
+            .native(opencode_ai::providers::openai::OpenAiImageOptions {
                 response_format: Some("url".into()),
                 ..Default::default()
             }),
@@ -337,6 +339,7 @@ async fn openai_images_options_precedence_defaults_url_results_and_sse_events() 
         .image()
         .generate(ImageRequest::new(
             openai_compatible::OpenAiCompatible::new("https://compatible.test/v1")
+                .no_auth()
                 .image("openai/gpt-image-2"),
             "A lighthouse",
         ))
@@ -347,6 +350,7 @@ async fn openai_images_options_precedence_defaults_url_results_and_sse_events() 
         .generate(
             ImageRequest::new(
                 openai_compatible::OpenAiCompatible::new("https://compatible.test/v1")
+                    .no_auth()
                     .image("image-alias"),
                 "A lighthouse",
             )
@@ -500,7 +504,7 @@ async fn openai_edits_multipart_json_chatgpt_openrouter_vercel_and_sizing_confli
             ImageRequest::new(model.clone(), "Combine these images")
                 .image(MediaAsset::from_bytes(vec![1, 2, 3], "image/png"))
                 .image(MediaAsset::from_data_url("data:image/jpeg;base64,BAUG").unwrap())
-                .provider_options(
+                .native(
                     opencode_ai::providers::openai::OpenAiImageOptions::default()
                         .mask(MediaAsset::from_bytes(vec![7, 8, 9], "image/png"))
                         .quality("high"),
@@ -546,7 +550,7 @@ async fn openai_edits_multipart_json_chatgpt_openrouter_vercel_and_sizing_confli
             ImageRequest::new(model.clone(), "Combine these images")
                 .image(MediaAsset::from_url("https://example.test/source.png"))
                 .image(MediaAsset::from_provider_ref("openai", "file_123"))
-                .provider_options(
+                .native(
                     opencode_ai::providers::openai::OpenAiImageOptions::default()
                         .mask(MediaAsset::from_provider_ref("openai", "file_mask")),
                 )
@@ -629,7 +633,7 @@ async fn openai_edits_multipart_json_chatgpt_openrouter_vercel_and_sizing_confli
             ImageRequest::new(or.image("openai/gpt-image-1-mini"), "Combine these images")
                 .image(MediaAsset::from_bytes(vec![1, 2, 3], "image/png"))
                 .image(MediaAsset::from_url("https://example.test/source.png"))
-                .provider_options(
+                .native(
                     opencode_ai::providers::openai::OpenAiImageOptions::default().quality("low"),
                 ),
         )
@@ -661,7 +665,7 @@ async fn openai_edits_multipart_json_chatgpt_openrouter_vercel_and_sizing_confli
         .generate(
             ImageRequest::new(or.image("openai/gpt-image-1-mini"), "Paint")
                 .image(MediaAsset::from_bytes(vec![1, 2, 3], "image/png"))
-                .provider_options(
+                .native(
                     opencode_ai::providers::openai::OpenAiImageOptions::default()
                         .mask(MediaAsset::from_bytes(vec![7, 8, 9], "image/png")),
                 ),
@@ -724,13 +728,9 @@ async fn openai_edits_multipart_json_chatgpt_openrouter_vercel_and_sizing_confli
         .unwrap();
     let conflict = c_no
         .image()
-        .generate(
-            ImageRequest::new(model.clone(), "x")
-                .aspect("16:9")
-                .provider_options(
-                    opencode_ai::providers::openai::OpenAiImageOptions::default().size("1024x1024"),
-                ),
-        )
+        .generate(ImageRequest::new(model.clone(), "x").aspect("16:9").native(
+            opencode_ai::providers::openai::OpenAiImageOptions::default().size("1024x1024"),
+        ))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -816,7 +816,7 @@ async fn google_images_inputs_options_candidates_thoughts_safety_and_declines() 
                 )
                 .aspect("16:9")
                 .resolution("0.5K")
-                .provider_options(opencode_ai::providers::google::GoogleImageOptions {
+                .native(opencode_ai::providers::google::GoogleImageOptions {
                     seed: Some(42),
                     thinking_level: Some("HIGH".into()),
                     include_thoughts: Some(true),
@@ -1141,7 +1141,7 @@ async fn alibaba_images_workspace_regions_errors_and_validation() {
                 .image(MediaAsset::from_url("https://example.test/clock.png"))
                 .image(MediaAsset::from_bytes(vec![1, 2, 3], "image/png"))
                 .n(NonZeroU32::new(2).unwrap())
-                .provider_options(opencode_ai::providers::alibaba::AlibabaImageOptions {
+                .native(opencode_ai::providers::alibaba::AlibabaImageOptions {
                     size: Some("1024*768".into()),
                     seed: Some(7),
                     negative_prompt: Some("blurry".into()),
@@ -1311,7 +1311,7 @@ async fn cloudflare_workers_ai_run_url_json_multipart_and_limits() {
                 workers.image("@cf/leonardo/lucid-origin").unwrap(),
                 "A red apple",
             )
-            .provider_options(
+            .native(
                 opencode_ai::providers::cloudflare_workers_ai::CloudflareWorkersAiImageOptions {
                     width: Some(512),
                     height: Some(256),
@@ -1546,14 +1546,12 @@ async fn deepinfra_azure_digitalocean_vertex_and_meta_image_wiring() {
         .image("muse-image-1.0");
     let meta_err = client
         .image()
-        .generate(
-            ImageRequest::new(meta_m, "x")
-                .aspect("16:9")
-                .provider_options(opencode_ai::providers::meta::MetaImageOptions {
-                    size: Some("512x512".into()),
-                    ..Default::default()
-                }),
-        )
+        .generate(ImageRequest::new(meta_m, "x").aspect("16:9").native(
+            opencode_ai::providers::meta::MetaImageOptions {
+                size: Some("512x512".into()),
+                ..Default::default()
+            },
+        ))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -1596,7 +1594,7 @@ async fn minimax_images_presets_limits_and_status_code_mapping() {
                 .n(NonZeroU32::new(2).unwrap())
                 .aspect("16:9")
                 .image(MediaAsset::from_url("https://example.test/face.jpg"))
-                .provider_options(opencode_ai::providers::minimax::MiniMaxImageOptions {
+                .native(opencode_ai::providers::minimax::MiniMaxImageOptions {
                     response_format: Some("base64".into()),
                     prompt_optimizer: Some(true),
                     seed: Some(7),
@@ -1768,7 +1766,7 @@ async fn zai_images_precedence_expiry_and_invalid_structures() {
         .image()
         .generate(
             ImageRequest::new(model.clone(), "A red circle")
-                .provider_options(opencode_ai::providers::zai::ZaiImageOptions {
+                .native(opencode_ai::providers::zai::ZaiImageOptions {
                     quality: Some("hd".into()),
                     user_id: Some("raw-user".into()),
                     ..Default::default()

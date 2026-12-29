@@ -26,7 +26,8 @@ import { Secret, type ApiKeyInput } from "../secret.js"
 import { Auth } from "../route/auth.js"
 import { Protocol } from "../route/protocol.js"
 import { HttpTransport } from "../route/transport/http.js"
-import { AIError, ProviderID, type LLMRequest } from "../schema/index.js"
+import { AIError, ProviderID, type TextRequest } from "../schema/index.js"
+import catalog from "./catalog/google-vertex.json" with { type: "json" }
 import { statelessResponses, type OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 import type { OpenAINativeOptionsInput } from "./openai-options.js"
 
@@ -109,7 +110,11 @@ const adc = (project: Lazy<string | undefined>) => {
           catch: (cause) => adcError(cause instanceof Error ? cause.message : String(cause), cause),
         }),
       ),
-      Effect.map((token) => Headers.set(input.headers, "authorization", `Bearer ${token}`)),
+      Effect.map((token) =>
+        Headers.has(Headers.fromInput(input.request.http?.headers), "authorization")
+          ? input.headers
+          : Headers.set(input.headers, "authorization", `Bearer ${token}`),
+      ),
     ),
   )
 }
@@ -125,7 +130,7 @@ const gemini = {
   ...Gemini.api,
   protocol: Protocol.extend(Gemini.protocol, {
     nativeKeys: ["labels"],
-    from: Effect.fn("GoogleVertex.fromRequest")(function* (request: LLMRequest, base) {
+    from: Effect.fn("GoogleVertex.fromRequest")(function* (request: TextRequest, base) {
       const { serviceTier: _, ...body } = yield* base(request)
       const value = request.native?.labels
       const labels = ProviderShared.isRecord(value)
@@ -136,14 +141,14 @@ const gemini = {
       return { ...body, labels }
     }),
   }),
-  path: ({ request }: { readonly request: LLMRequest }) => {
+  path: ({ request }: { readonly request: TextRequest }) => {
     const model = request.model.id
     return `/${tuned(model) ? model : `models/${model}`}:streamGenerateContent?alt=sse`
   },
   headers: serviceTierHeader,
 }
 
-function serviceTierHeader({ request }: { readonly request: LLMRequest }): Record<string, string> {
+function serviceTierHeader({ request }: { readonly request: TextRequest }): Record<string, string> {
   const serviceTier = request.native?.serviceTier
   return typeof serviceTier === "string" ? { "x-vertex-ai-llm-shared-request-type": serviceTier } : {}
 }
@@ -156,7 +161,7 @@ const messages = {
     from: (request, base) =>
       base(request).pipe(Effect.map((body) => ({ ...Struct.omit(body, ["model"]), anthropic_version: VERSION }))),
   }),
-  path: ({ request }: { readonly request: LLMRequest }) => `/${request.model.id}:streamRawPredict`,
+  path: ({ request }: { readonly request: TextRequest }) => `/${request.model.id}:streamRawPredict`,
   transport: AnthropicMessages.transport<
     Omit<AnthropicMessages.AnthropicMessagesBody, "model"> & { readonly anthropic_version: typeof VERSION }
   >(),
@@ -169,7 +174,7 @@ const mistral = {
   protocol: Protocol.extend(MistralChat.protocol, {
     from: (request, base) => base(request).pipe(Effect.map((body) => Struct.omit(body, ["prompt_cache_key"]))),
   }),
-  path: ({ request }: { readonly request: LLMRequest }) => `/${request.model.id}:streamRawPredict`,
+  path: ({ request }: { readonly request: TextRequest }) => `/${request.model.id}:streamRawPredict`,
   transport: HttpTransport.sseJson.with<Omit<MistralChat.MistralBody, "prompt_cache_key">>().with({
     framing: MistralChat.framing,
   }),
@@ -283,6 +288,7 @@ export const googleVertex = (
   return Provider.make({
     id: ID,
     metadataKey: "vertex",
+    catalog,
     apis: {
       language: [
         gemini.with<GeminiNativeOptionsInput>({ baseURL: publisher, auth }),

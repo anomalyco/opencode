@@ -10,7 +10,7 @@ import { HttpTransport } from "../route/transport/http.js"
 import {
   AIError,
   CacheTTL,
-  type LLMRequest,
+  type TextRequest,
   StreamEvent,
   mergeJsonRecords,
   Usage,
@@ -20,7 +20,7 @@ import {
   type MediaPart,
   type NativeMetadata,
   type NativeOptions,
-  type ToolCall,
+  type ToolCallEvent,
   type ToolCallPart,
   type ToolDefinition,
   type ToolChanges,
@@ -33,9 +33,11 @@ import { addsTools, toolsUpdate, type ToolUpdateEncoding } from "../tool-updates
 import * as Cache from "./utils/cache.js"
 import {
   claudeVersion,
+  defaultClaudeEffort,
   supportsThinkingBlockBinding,
   THINKING_BINDING_BETA,
   THINKING_TITLES_BETA,
+  THINKING_UPDATES_BETA,
 } from "./utils/claude-model.js"
 import { Lifecycle } from "./utils/lifecycle.js"
 import { ToolStream } from "./utils/tool-stream.js"
@@ -45,7 +47,6 @@ export const DEFAULT_BASE_URL = "https://api.anthropic.com/v1"
 export const PATH = "/messages"
 export const DEFAULT_MAX_TOKENS = 32_000
 const MIN_THINKING_BUDGET = 1_024
-const DEFAULT_EFFORT = "high"
 
 const SSE_EVENTS = new Set([
   "message",
@@ -370,7 +371,7 @@ const AnthropicIterationUsage = Schema.StructWithRest(
 const AnthropicUsage = Schema.StructWithRest(
   Schema.Struct({
     ...AnthropicIterationUsage.schema.fields,
-    iterations: Schema.optional(Schema.Array(AnthropicIterationUsage)),
+    iterations: optionalNull(Schema.Array(AnthropicIterationUsage)),
   }),
   [JsonObject],
 )
@@ -449,7 +450,7 @@ const AnthropicEvent = withUntypedFrames(TypedAnthropicEvent)
 type AnthropicEvent = Schema.Schema.Type<typeof AnthropicEvent>
 
 interface ParserState {
-  readonly provider: LLMRequest["model"]["provider"]
+  readonly provider: TextRequest["model"]["provider"]
   readonly compactions: Readonly<Record<number, string | null>>
   readonly metadataKey: string
   readonly tools: ToolStream.State<number>
@@ -460,7 +461,7 @@ interface ParserState {
   // Hold the last completed tool-call until the next non-fallback block starts
   // or a safe terminal stop_reason arrives, so refused/truncated replies never
   // dispatch a cut-off tool call that happened to close as valid JSON.
-  readonly pendingToolCall?: ToolCall
+  readonly pendingToolCall?: ToolCallEvent
   readonly lifecycle: Lifecycle.State
 }
 
@@ -502,7 +503,7 @@ const lowerTool = (breakpoints: Cache.Breakpoints, tool: ToolDefinition): Anthro
   cache_control: cacheControl(breakpoints, tool.cache),
 })
 
-const lowerToolChoice = (toolChoice: NonNullable<LLMRequest["toolChoice"]>) =>
+const lowerToolChoice = (toolChoice: NonNullable<TextRequest["toolChoice"]>) =>
   ProviderShared.matchToolChoice(toolChoice, {
     auto: () => ({
       type: "auto" as const,
@@ -532,7 +533,7 @@ const lowerToolCall = (part: ToolCallPart, breakpoints: Cache.Breakpoints): Anth
   type: "tool_use",
   id: scrubToolCallID(part.id),
   name: part.name,
-  input: part.input,
+  input: part.input === undefined ? {} : part.input,
   cache_control: cacheControl(breakpoints, part.cache),
 })
 
@@ -540,7 +541,7 @@ const lowerServerToolCall = (part: ToolCallPart): AnthropicServerToolUseBlock =>
   type: "server_tool_use",
   id: scrubToolCallID(part.id),
   name: part.name,
-  input: part.input,
+  input: part.input === undefined ? {} : part.input,
 })
 
 // Server tool result blocks are typed by name. Anthropic ships three today;
@@ -579,7 +580,11 @@ const decodeMediaOptions = ProviderShared.validateWith(Schema.decodeUnknownEffec
 
 const isHttpUrl = (value: string) => /^https?:\/\//i.test(value.trim())
 
-const lowerMedia = Effect.fnUntraced(function* (part: MediaPart, request: LLMRequest, breakpoints?: Cache.Breakpoints) {
+const lowerMedia = Effect.fnUntraced(function* (
+  part: MediaPart,
+  request: TextRequest,
+  breakpoints?: Cache.Breakpoints,
+) {
   const mime = part.media.mediaType.toLowerCase()
   const cacheControlValue = breakpoints ? cacheControl(breakpoints, part.cache) : undefined
   if (mime.startsWith("video/")) {
@@ -652,12 +657,12 @@ const lowerMedia = Effect.fnUntraced(function* (part: MediaPart, request: LLMReq
 
 // Tool results may carry structured text, images, and documents. Keep media as provider-native
 // content instead of JSON-stringifying base64 into a prompt string.
-const lowerToolResultContentItem = Effect.fnUntraced(function* (item: Tool.Content, request: LLMRequest) {
+const lowerToolResultContentItem = Effect.fnUntraced(function* (item: Tool.Content, request: TextRequest) {
   if (item.type === "text") return { type: "text" as const, text: item.text } satisfies AnthropicTextBlock
   return yield* lowerMedia(ProviderShared.toolFileMedia(item), request)
 })
 
-const lowerToolResultContent = Effect.fnUntraced(function* (part: ToolResultPart, request: LLMRequest) {
+const lowerToolResultContent = Effect.fnUntraced(function* (part: ToolResultPart, request: TextRequest) {
   // Text / json / error results stay as a string for backward compatibility
   // with existing cassettes and provider expectations.
   if (part.result.type !== "content") return ProviderShared.toolResultText(part)
@@ -666,7 +671,7 @@ const lowerToolResultContent = Effect.fnUntraced(function* (part: ToolResultPart
   return yield* Effect.forEach(content, (item) => lowerToolResultContentItem(item, request))
 })
 
-const requireThinkingSignature = (request: LLMRequest, signature: string | undefined) => {
+const requireThinkingSignature = (request: TextRequest, signature: string | undefined) => {
   if (request.model.compatibility?.requireSignature !== undefined) return request.model.compatibility.requireSignature
   // This route streamed the block with an empty signature, so it takes one back. Anthropic only leaves the
   // signature empty on a block cut off mid-stream, which callers must not replay.
@@ -690,7 +695,7 @@ const requireThinkingSignature = (request: LLMRequest, signature: string | undef
 }
 
 // Opus 4.8 and every Claude 5 model accept mid-conversation system messages; later versions inherit support.
-const supportsNativeSystemUpdates = (request: LLMRequest) => {
+const supportsNativeSystemUpdates = (request: TextRequest) => {
   const override = request.model.capabilities?.systemUpdates
   if (override !== undefined) return override
   const version = claudeVersion(request.model.id)
@@ -703,7 +708,7 @@ const supportsNativeSystemUpdates = (request: LLMRequest) => {
 const acceptsNativeSystemAfter = (message: AnthropicMessage | undefined) =>
   message?.role === "user" || (message?.role === "assistant" && message.content.at(-1)?.type === "server_tool_use")
 
-const splitsLocalToolResults = (messages: LLMRequest["messages"], index: number) => {
+const splitsLocalToolResults = (messages: TextRequest["messages"], index: number) => {
   const pending = new Set<string>()
   for (const message of messages.slice(0, index)) {
     for (const part of message.content) {
@@ -716,7 +721,7 @@ const splitsLocalToolResults = (messages: LLMRequest["messages"], index: number)
 }
 
 const lowerNativeSystemUpdate = Effect.fnUntraced(function* (
-  message: LLMRequest["messages"][number],
+  message: TextRequest["messages"][number],
   breakpoints: Cache.Breakpoints,
 ) {
   const content = yield* ProviderShared.systemUpdateText("Anthropic Messages", message)
@@ -731,7 +736,7 @@ const lowerNativeSystemUpdate = Effect.fnUntraced(function* (
 })
 
 const lowerWrappedSystemUpdate = Effect.fnUntraced(function* (
-  message: LLMRequest["messages"][number],
+  message: TextRequest["messages"][number],
   breakpoints: Cache.Breakpoints,
 ) {
   const part = yield* ProviderShared.wrappedSystemUpdate("Anthropic Messages", message)
@@ -739,7 +744,7 @@ const lowerWrappedSystemUpdate = Effect.fnUntraced(function* (
 })
 
 const lowerToolsUpdate = Effect.fnUntraced(function* (
-  message: LLMRequest["messages"][number],
+  message: TextRequest["messages"][number],
   update: ToolChanges,
   breakpoints: Cache.Breakpoints,
 ) {
@@ -766,13 +771,13 @@ const appendToUserTurn = (messages: AnthropicMessage[], block: AnthropicUserBloc
   else messages.push({ role: "user", content: [block] })
 }
 
-const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoints: Cache.Breakpoints) {
+const lowerMessages = Effect.fnUntraced(function* (request: TextRequest, breakpoints: Cache.Breakpoints) {
   const messages: AnthropicMessage[] = []
   const metadataKey = request.model.api.metadataKey ?? request.model.provider
   // Text updates stay where they are unless a user turn follows them; then they move after the latest
   // user turn, the nearest spot where Anthropic accepts a native system message.
   const holdUpdates = supportsNativeSystemUpdates(request)
-  const held: Array<LLMRequest["messages"][number]> = []
+  const held: Array<TextRequest["messages"][number]> = []
   const releaseHeld = Effect.fnUntraced(function* () {
     const native = acceptsNativeSystemAfter(messages.findLast((message) => message.role !== "system"))
     for (const update of held.splice(0)) {
@@ -793,7 +798,11 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
       const update = effortUpdate(message)
       if (update) {
         // Accepted at any position, so the text-update placement rules do not apply.
-        messages.push({ role: "system", content: [], output_config: { effort: update.effort ?? DEFAULT_EFFORT } })
+        messages.push({
+          role: "system",
+          content: [],
+          output_config: { effort: update.effort ?? defaultClaudeEffort(request.model) },
+        })
         continue
       }
       // Held like text updates, so one between a tool call and its result lands after the result. Planning keeps a
@@ -901,7 +910,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
 const isThinkingOff = Schema.is(AnthropicThinkingDisabled)
 
 // Per-turn effort started with Claude Opus 5 and every Claude 5.1 model; later versions of any family inherit it.
-const supportsEffortUpdates = (request: LLMRequest) => {
+const supportsEffortUpdates = (request: TextRequest) => {
   if (isThinkingOff(request.native?.thinking)) return false
   const override = request.model.capabilities?.reasoning?.updates
   if (override !== undefined) return override
@@ -911,6 +920,24 @@ const supportsEffortUpdates = (request: LLMRequest) => {
   return version.major > 5 || (version.major === 5 && version.minor >= 1)
 }
 
+const emitsMessage = (request: TextRequest, message: TextRequest["messages"][number]) => {
+  if (message.role === "system") return false
+  if (message.role === "user")
+    return message.content.some(
+      (part) => (part.type === "text" && part.text.trim().length > 0) || part.type === "media",
+    )
+  if (message.role === "tool") return message.content.length > 0
+  const metadataKey = request.model.api.metadataKey ?? request.model.provider
+  return message.content.some((part) => {
+    if (part.type === "text") return part.text.trim().length > 0
+    if (part.type !== "reasoning") return true
+    const signature = part.encrypted ?? signatureFromMetadata(part.native, metadataKey)
+    if (signature === undefined && redactedDataFromMetadata(part.native, metadataKey) !== undefined) return true
+    if (signature && signature.trim().length > 0) return true
+    return part.text.trim().length > 0 && !requireThinkingSignature(request, signature)
+  })
+}
+
 // `tool_addition` adds a tool, or redefines one with the same name; `tool_removal` removes one. A held marker is
 // released just before the next assistant message, where Anthropic only accepts a native system message after a
 // user message or tool result; a marker that would land elsewhere folds.
@@ -918,15 +945,17 @@ const toolUpdates = {
   kinds: ["add", "remove", "replace"],
   placeable: (request, index) => {
     if (!supportsNativeSystemUpdates(request)) return false
-    const end = request.messages.findIndex((next, at) => at > index && next.role === "assistant")
+    const end = request.messages.findIndex(
+      (next, at) => at > index && next.role === "assistant" && emitsMessage(request, next),
+    )
     const role = request.messages
       .slice(0, end === -1 ? undefined : end)
-      .findLast((next) => next.role !== "system")?.role
+      .findLast((next) => emitsMessage(request, next))?.role
     return role === "user" || role === "tool"
   },
 } satisfies ToolUpdateEncoding
 
-const applyThinkingBindingDefault = (model: LLMRequest["model"], thinking: AnthropicThinking | undefined) => {
+const applyThinkingBindingDefault = (model: TextRequest["model"], thinking: AnthropicThinking | undefined) => {
   if (isThinkingOff(thinking)) return thinking
   if (!supportsThinkingBlockBinding(model)) return thinking
   return {
@@ -948,17 +977,21 @@ const fitThinking = (thinking: AnthropicThinking | undefined, maxTokens: number)
     : thinking
 
 const fromRequest = Effect.fn("AnthropicMessages.fromRequest")(function* (
-  request: LLMRequest,
+  request: TextRequest,
 ): Effect.fn.Return<AnthropicMessagesBody, AIError> {
   const options = yield* decodeOptions(request.native ?? {})
   const management = options.contextManagement
   const outputConfig = options.output_config ?? options.outputConfig
   const format = outputConfig?.format ?? undefined
   const updates = resolveEffortUpdates(request, options.effort ?? outputConfig?.effort ?? undefined)
+  const topLevelCacheControl = options.cache_control ?? options.cacheControl
   // Allocate the 4-breakpoint budget in invalidation order: tools → system →
   // messages. Tools live highest in the cache hierarchy, so when callers
   // over-mark we keep their tool hints and shed the message-tail ones first.
-  const breakpoints = Cache.newBreakpoints(ANTHROPIC_BREAKPOINT_CAP)
+  // Top-level cache_control counts against the same 4-breakpoint limit.
+  const breakpoints = Cache.newBreakpoints(
+    topLevelCacheControl === undefined ? ANTHROPIC_BREAKPOINT_CAP : ANTHROPIC_BREAKPOINT_CAP - 1,
+  )
   const definitions = ProviderShared.flattenTools(updates.request.tools)
   const tools = definitions.length === 0 ? undefined : definitions.map((tool) => lowerTool(breakpoints, tool))
   // Anthropic rejects tool_choice when no tool is declared; "none" is only meaningful with tools present.
@@ -993,7 +1026,7 @@ const fromRequest = Effect.fn("AnthropicMessages.fromRequest")(function* (
     thinking: applyThinkingBindingDefault(request.model, fitThinking(options.thinking, maxTokens)),
     output_config,
     // top-level passthrough per SDK MessageCreateParamsBase:4638,4643,4649,4654,4670
-    cache_control: options.cache_control ?? options.cacheControl,
+    cache_control: topLevelCacheControl,
     container: options.container,
     inference_geo: options.inference_geo ?? options.inferenceGeo ?? undefined,
     metadata: options.metadata,
@@ -1064,8 +1097,13 @@ const mapUsage = (
     nonCachedInputTokens: nonCached,
     cacheReadInputTokens: cacheRead,
     cacheWriteInputTokens: cacheWrite,
-    reasoningTokens: ProviderShared.sumTokens(...iterations.map((item) => item.output_tokens_details?.thinking_tokens)),
+    reasoningTokens:
+      ProviderShared.sumTokens(...iterations.map((item) => item.output_tokens_details?.thinking_tokens)) ??
+      usage.output_tokens_details?.thinking_tokens,
     totalTokens: ProviderShared.totalTokens(inputTokens, outputTokens, undefined),
+    webSearches:
+      ProviderShared.sumTokens(...iterations.map((item) => item.server_tool_use?.web_search_requests)) ??
+      usage.server_tool_use?.web_search_requests,
     ...ProviderShared.reportedBilling(usage, frame),
     native: { [metadataKey]: usage },
   })
@@ -1094,6 +1132,7 @@ const mergeUsage = (left: Usage | undefined, right: Usage | undefined, metadataK
     cacheWriteInputTokens,
     reasoningTokens,
     totalTokens: ProviderShared.totalTokens(inputTokens, outputTokens, undefined),
+    webSearches: right.webSearches ?? left.webSearches,
     cost: right.cost ?? left.cost,
     native: {
       [metadataKey]: mergeJsonRecords(left.native?.[metadataKey], right.native?.[metadataKey]) ?? {},
@@ -1342,7 +1381,7 @@ const onContentBlockStop = Effect.fnUntraced(function* (state: ParserState, even
   const result = yield* ToolStream.finish(ADAPTER, state.tools, event.index)
   const events: StreamEvent[] = []
   const resultEvents = result.events ?? []
-  const heldCall = resultEvents.find((item): item is ToolCall => item.type === "tool-call")
+  const heldCall = resultEvents.find((item): item is ToolCallEvent => item.type === "tool-call")
   const emittedToolEvents = heldCall ? resultEvents.filter((item) => item.type !== "tool-call") : resultEvents
   const releasedPrior = heldCall && state.pendingToolCall ? [state.pendingToolCall] : NO_EVENTS
   const pendingToolCall = heldCall ?? state.pendingToolCall
@@ -1646,6 +1685,7 @@ function requiredBetaHeaders(
   if (thinking && !isThinkingOff(thinking)) {
     if (thinking.block_binding) betas.push(THINKING_BINDING_BETA)
     if (thinking.display === "titles") betas.push(THINKING_TITLES_BETA)
+    if (thinking.display === "updates") betas.push(THINKING_UPDATES_BETA)
   }
   return betas
 }

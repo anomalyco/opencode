@@ -451,7 +451,7 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
     };
     let app = menubar::install(
         app
-            .on_ime(|s, ime, tx| crate::pickers::PickerHost::picker_ime(s, ime, tx) || s.panels_ime(ime))
+            .on_ime(|s, ime, tx| crate::pickers::PickerHost::picker_ime(s, ime, tx) || plugin_host::native::on_app_ime(s, ime))
             // On platforms where native OS pop-up menus are unsupported (Linux and Web/wasm32),
             // render Rune's text-field context menus and fallback pop-up menus with the app's
             // themed drawn popup menu.
@@ -460,6 +460,10 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
             .on_focus(|s, focused, tx| {
                 if !focused {
                     popup::dismiss_rune_fallback(s, tx);
+                }
+                if rune::Tracked::untracked(&s.window).focused != focused {
+                    s.window.focused = focused;
+                    if focused { tx.request_poll(); }
                 }
                 incoming::on_focus(s, focused, tx);
             })
@@ -621,14 +625,15 @@ pub fn run_native() {
         servers::sidecar::start();
         launch::head_start();
     }
-    // macOS: start Metal device + metallib prewarm right after sidecar/head-start launch so GPU
-    // init overlaps hooks, theme warm, and platform setup. Skipped under `Renderer::Cpu`.
+    launch::last_exit::init_hooks();
+    let _unwind_guard = launch::last_exit::MainUnwindGuard::arm();
+    // macOS: start Metal device + metallib prewarm right after sidecar/head-start launch and
+    // crash-hook install so GPU init overlaps theme warm and platform setup. Skipped under
+    // `Renderer::Cpu` (and arms `renderer-gpu-probe` before spawning `rune-gpu-prewarm`).
     #[cfg(target_os = "macos")]
     if !headless() && !drive && appearance::effective_launch_renderer() != settings::Renderer::Cpu {
         telemetry::startup("launch.gpu", rune::prewarm_gpu);
     }
-    launch::last_exit::init_hooks();
-    let _unwind_guard = launch::last_exit::MainUnwindGuard::arm();
     notifications::take_activation(rune::extra_args());
     // A jump list from before the swap from OpenCode Desktop's Electron app starts the app with a task flag.
     #[cfg(windows)]
@@ -666,15 +671,14 @@ pub fn run_native() {
     }
     telemetry::startup("launch.platform", rune_mac::launch);
     telemetry::startup("launch.notifications", notifications::identify);
-    // Inert on Windows/Linux; also skip the startup span when `RUNE_CPU_FIRST=only` or `--renderer cpu`.
+    // Windows/Linux: `rune::prewarm_gpu()` spawns `rune-gpu-warm` (DX12/Vulkan) with
+    // `CpuFirst::Auto`. Resolve `effective_launch_renderer()` first to skip saved/recovered
+    // `Renderer::Cpu` and arm `renderer-gpu-probe` before GPU init starts; headless runs wait
+    // until after `launch::defer()` below so `LAUNCH` isn't cached early.
     #[cfg(not(target_os = "macos"))]
-    if appearance::renderer_override().map(settings::RendererOverride::renderer) != Some(settings::Renderer::Cpu) {
+    if !headless() && appearance::effective_launch_renderer() != settings::Renderer::Cpu {
         telemetry::startup("launch.gpu", rune::prewarm_gpu);
     }
-    // Windows: no GPU before the first frame. Rune paints it on the CPU and makes the window's GPU
-    // on a below-normal thread once it's on screen, then hands over. Warming the GPU here put its
-    // driver loads beside the launch's: the first frame came 8 ms and the first input 15 ms later
-    // (p50, visible desktop), for a hand-over ~50 ms sooner that nobody sees.
     // Linux: warms fontconfig's shared collection and common fallback families (symbols, emoji,
     // CJK, monospace) on a background thread before the first frame so live layouts hit memory
     // instead of falling back asynchronously. No-op on macOS and Windows.
@@ -703,7 +707,6 @@ pub fn run_native() {
     if harness_writes() && realtime() {
         launch::defer();
     }
-    #[cfg(target_os = "macos")]
     if appearance::effective_launch_renderer() != settings::Renderer::Cpu {
         telemetry::startup("launch.gpu", rune::prewarm_gpu);
     }

@@ -11,7 +11,7 @@ pub use opencode_feature_mcp_apps::PLUGIN;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use adapter::{
-    active_visible_tab_ids, close_all, forget_session_on, height, is_empty, is_mcp_app_tab,
-    on_engine_tab_closed, on_flag_disabled, panel_closed, panel_list, panel_registration,
-    panel_render, panel_tab_on_active_server, render, stamp,
+    active_visible_tab_ids, close_all, forget_session_on, group_height, height, is_empty,
+    is_mcp_app_tab, on_engine_tab_closed, on_flag_disabled, panel_closed, panel_list,
+    panel_registration, panel_render, panel_tab_on_active_server, render, render_group, stamp,
 };

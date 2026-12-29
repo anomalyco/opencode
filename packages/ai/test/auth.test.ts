@@ -1,11 +1,18 @@
 import { describe, expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
-import { Headers } from "effect/http"
+import { Headers, HttpClientRequest } from "effect/http"
 import { ai } from "../src/effect.js"
+import { Media } from "../src/media.js"
+import { AmazonBedrock } from "../src/providers/amazon-bedrock.js"
+import { Anthropic } from "../src/providers/anthropic.js"
+import { Azure } from "../src/providers/azure.js"
+import { OpenAI } from "../src/providers/openai.js"
 import { Auth } from "../src/route/auth.js"
+import type { RequestExecutor } from "../src/route/executor.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import { Secret } from "../src/secret.js"
 import { it } from "./lib/effect.js"
+import { dynamicResponse } from "./lib/http.js"
 import { languageModel } from "./lib/model.js"
 
 const request = ai.request({
@@ -119,6 +126,177 @@ describe("Auth", () => {
 
       const headers = yield* Auth.fromAuthentication(apiKey, "sk-test").apply(input)
       expect(headers.authorization).toBe("Bearer sk-test")
+    }),
+  )
+})
+
+describe("caller http.headers precedence", () => {
+  const capture = <A, E>(effect: Effect.Effect<A, E, RequestExecutor.Http>) =>
+    Effect.gen(function* () {
+      const seen: Array<Request> = []
+      yield* effect.pipe(
+        Effect.provide(
+          dynamicResponse((incoming) =>
+            Effect.gen(function* () {
+              seen.push(yield* HttpClientRequest.toWeb(incoming.request).pipe(Effect.orDie))
+              return incoming.respond("", { headers: { "content-type": "text/event-stream" } })
+            }),
+          ),
+        ),
+        Effect.flip,
+      )
+      return seen[0]!
+    })
+
+  it.effect("lets caller Authorization and Content-Type win over bearer auth and JSON default", () =>
+    Effect.gen(function* () {
+      const model = OpenAI.openai({ apiKey: "sk-provider" }).model("gpt-5")
+      const req = yield* capture(
+        ai.generate({
+          model,
+          prompt: "hi",
+          http: {
+            headers: {
+              Authorization: "Bearer caller-token",
+              "Content-Type": "application/json; charset=utf-8",
+            },
+          },
+        }),
+      )
+      expect(req.headers.get("authorization")).toBe("Bearer caller-token")
+      expect(req.headers.get("content-type")).toBe("application/json; charset=utf-8")
+    }),
+  )
+
+  it.effect("still fails with Authentication when no credential is set and apiKey is not false", () =>
+    Effect.gen(function* () {
+      const error = yield* Auth.toEffect(Auth.config("OPENAI_API_KEY").bearer())({
+        ...input,
+        request: { http: { headers: { Authorization: "Bearer caller-token" } } },
+        headers: Headers.fromInput({ Authorization: "Bearer caller-token" }),
+      }).pipe(withEnv({}), Effect.flip)
+      expect(error.reason._tag).toBe("Authentication")
+    }),
+  )
+
+  it.effect("lets caller X-Api-Key win on Anthropic while still merging anthropic-beta", () =>
+    Effect.gen(function* () {
+      const model = Anthropic.anthropic({ apiKey: "sk-ant-provider" }).model("claude-sonnet-4-6")
+      const req = yield* capture(
+        ai.generate({
+          model,
+          prompt: "hi",
+          http: {
+            headers: {
+              "X-Api-Key": "sk-ant-caller",
+              "Anthropic-Beta": "custom-beta-1",
+            },
+          },
+        }),
+      )
+      expect(req.headers.get("x-api-key")).toBe("sk-ant-caller")
+      const betas = (req.headers.get("anthropic-beta") ?? "").split(",")
+      expect(betas).toContain("custom-beta-1")
+      expect(betas).toContain("interleaved-thinking-2025-05-14")
+    }),
+  )
+
+  it.effect("lets caller headers win on media JSON requests and keeps multipart boundary", () =>
+    Effect.gen(function* () {
+      const provider = OpenAI.openai({ apiKey: "sk-provider" })
+      const embedReq = yield* capture(
+        ai.embed({
+          model: provider.embedding("text-embedding-3-small"),
+          values: ["hello"],
+          http: {
+            headers: {
+              Authorization: "Bearer embed-caller",
+              "Content-Type": "application/vnd.test+json",
+            },
+          },
+        }),
+      )
+      expect(embedReq.headers.get("authorization")).toBe("Bearer embed-caller")
+      expect(embedReq.headers.get("content-type")).toBe("application/vnd.test+json")
+
+      const transcribeReq = yield* capture(
+        ai.transcription.generate({
+          model: provider.transcription("whisper-1"),
+          audio: Media.bytes(new Uint8Array([1, 2, 3]), "audio/wav"),
+          http: {
+            headers: {
+              Authorization: "Bearer audio-caller",
+              "Content-Type": "application/json",
+            },
+          },
+        }),
+      )
+      expect(transcribeReq.headers.get("authorization")).toBe("Bearer audio-caller")
+      expect(transcribeReq.headers.get("content-type")).toMatch(/^multipart\/form-data;\s*boundary=/)
+    }),
+  )
+
+  it.effect("keeps Bedrock SigV4 signing headers intact while letting caller override Bedrock bearer", () =>
+    Effect.gen(function* () {
+      const sigv4Model = AmazonBedrock.amazonBedrock({
+        region: "us-east-1",
+        auth: "sigv4",
+        credentials: {
+          region: "us-east-1",
+          accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+          secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+          sessionToken: "real-session-token",
+        },
+      }).model("anthropic.claude-sonnet-4-6")
+      const signed = yield* capture(
+        ai.generate({
+          model: sigv4Model,
+          prompt: "hi",
+          http: {
+            headers: {
+              Authorization: "Bearer stale",
+              "X-Amz-Date": "20200101T000000Z",
+              "X-Amz-Security-Token": "stale-token",
+              "Content-Type": "application/json; charset=utf-8",
+              "X-Custom": "signed-value",
+            },
+          },
+        }),
+      )
+      const auth = signed.headers.get("authorization") ?? ""
+      expect(auth).toStartWith("AWS4-HMAC-SHA256 ")
+      expect(auth).toContain("x-custom")
+      expect(signed.headers.get("x-amz-date")).not.toBe("20200101T000000Z")
+      expect(signed.headers.get("x-amz-security-token")).toBe("real-session-token")
+      expect(signed.headers.get("content-type")).toBe("application/json; charset=utf-8")
+
+      const bearerModel = AmazonBedrock.amazonBedrock({
+        region: "us-east-1",
+        apiKey: "bedrock-token",
+      }).model("anthropic.claude-sonnet-4-6")
+      const bearer = yield* capture(
+        ai.generate({
+          model: bearerModel,
+          prompt: "hi",
+          http: { headers: { Authorization: "Bearer caller-bedrock" } },
+        }),
+      )
+      expect(bearer.headers.get("authorization")).toBe("Bearer caller-bedrock")
+    }),
+  )
+
+  it.effect("preserves Azure authorization removal while letting caller Api-Key override api-key", () =>
+    Effect.gen(function* () {
+      const model = Azure.azure({ resourceName: "fixture", apiKey: "k1" }).model("gpt-5")
+      const req = yield* capture(
+        ai.generate({
+          model,
+          prompt: "hi",
+          http: { headers: { Authorization: "Bearer stale", "Api-Key": "k-caller" } },
+        }),
+      )
+      expect(req.headers.get("authorization")).toBeNull()
+      expect(req.headers.get("api-key")).toBe("k-caller")
     }),
   )
 })

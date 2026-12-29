@@ -2,7 +2,7 @@ import { internal } from "../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { model } from "@opencode/ai/providers/openai"
-import { ai, type LanguageModel } from "../src/effect.js"
+import { ai, type Model } from "../src/effect.js"
 import { Endpoint } from "../src/route/endpoint.js"
 import { inProcessEnv } from "./lib/env.js"
 
@@ -10,7 +10,7 @@ const configuration = (provider: string, message: string) =>
   expect.objectContaining({ reason: expect.objectContaining({ _tag: "ProviderConfiguration", provider, message }) })
 
 // Making a model checks its settings and reads its base URL; a bad setting throws as a typed error.
-const failure = (make: () => LanguageModel) => {
+const failure = (make: () => Model) => {
   try {
     make()
   } catch (error) {
@@ -650,9 +650,9 @@ describe("provider package entrypoints", () => {
 })
 
 // Package settings arrive from JSON config, so these tests pass values the TypeScript settings types reject.
-const loose = (entrypoint: unknown, modelID: string, settings: Record<string, unknown>): LanguageModel =>
+const loose = (entrypoint: unknown, modelID: string, settings: Record<string, unknown>): Model =>
   // oxlint-disable-next-line no-restricted-globals -- Config JSON reaches package entrypoints untyped.
-  Reflect.apply(entrypoint as (...args: ReadonlyArray<unknown>) => LanguageModel, undefined, [modelID, settings])
+  Reflect.apply(entrypoint as (...args: ReadonlyArray<unknown>) => Model, undefined, [modelID, settings])
 
 const cloudEnv = {
   AWS_REGION: undefined,
@@ -668,10 +668,10 @@ const cloudEnv = {
   GOOGLE_VERTEX_API_KEY: undefined,
 }
 
-const baseURL = (make: () => LanguageModel, env: Record<string, string | undefined> = {}) =>
+const baseURL = (make: () => Model, env: Record<string, string | undefined> = {}) =>
   inProcessEnv({ ...cloudEnv, ...env }, make).api.baseURL
 
-const failureIn = (make: () => LanguageModel, env: Record<string, string | undefined> = {}) =>
+const failureIn = (make: () => Model, env: Record<string, string | undefined> = {}) =>
   inProcessEnv({ ...cloudEnv, ...env }, () => failure(make))
 
 const keys = { accessKeyId: "AKIDEXAMPLE", secretAccessKey: "secret" }

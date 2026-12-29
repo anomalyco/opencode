@@ -1,10 +1,11 @@
 import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
+import type { Model } from "../model.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { Framing } from "../route/framing.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { AIError, mergeJsonRecords, type OpenString } from "../schema/index.js"
-import { type SpeechModel, type SpeechEvent, type SpeechRequest } from "../speech.js"
+import { type SpeechEvent, type SpeechRequest } from "../speech.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 import { SpeechStream } from "./utils/speech-stream.js"
 
@@ -33,7 +34,7 @@ export type CartesiaSpeechOptions = {
   readonly pronunciation_dict_id?: string
 } & Record<string, unknown>
 
-export type Request = SpeechRequest<SpeechModel<CartesiaSpeechOptions>>
+export type Request = SpeechRequest<Model<"speech", CartesiaSpeechOptions>>
 
 // ---------------------------------------------------------------------------
 // 3. Streaming event schema

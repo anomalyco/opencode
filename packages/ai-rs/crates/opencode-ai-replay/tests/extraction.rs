@@ -11,13 +11,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use opencode_ai::error::TimeoutScope;
 use opencode_ai::experimental::{
     CloudflareExtractionSettings, ExtractionAnswer, ExtractionEstimateAnswer, ExtractionField,
     ExtractionForecastAnswer, ExtractionListAnswer, ExtractionListItem, ExtractionRequest,
     ExtractionValueAnswer, NumberOrDate, cloudflare_workers_ai_extraction_model,
 };
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
-use opencode_ai::{AiErrorReason, Client, HttpOptions, Timeout, TimeoutConfig, TimeoutScope};
+use opencode_ai::{AiErrorReason, Client, HttpOptions, Timeout, TimeoutOptions};
 use opencode_ai_replay::{CassetteTransport, RedactOptions, ReplayOptions};
 use regex::Regex;
 use serde_json::{Map, Value, json};
@@ -589,7 +590,7 @@ async fn enforces_fake_clock_headers_timeout_on_extract() {
     let err = hanging
         .extract(
             ExtractionRequest::new(model, "text", [("x", ExtractionField::text())]).http(
-                HttpOptions::default().timeout(TimeoutConfig {
+                HttpOptions::default().timeout(TimeoutOptions {
                     headers: Some(Timeout::Duration(Duration::from_millis(25))),
                     ..Default::default()
                 }),

@@ -187,7 +187,7 @@ impl App {
     pub(crate) fn open_inbox_session_mode(&mut self, key: &str, mode: crate::session::meta::open::OpenMode, tx: &mut Tx) {
         let (server, id) = self.inbox_target(key);
         crate::servers::runtime::switch(self, &server);
-        if !self.tabs.iter().any(|t| t.is(&server, &id) && !t.is_draft()) {
+        if !self.session_list_surface() && !self.tabs.iter().any(|t| t.is(&server, &id) && !t.is_draft()) {
             let (title, dir) = self.session(&id).or_else(|| self.inbox_archived().iter().find(|a| a.id == id)).map(|s| (s.title.clone(), s.directory.clone())).unwrap_or_default();
             self.tabs.push(crate::tabs::Tab::session(id.clone(), title, dir).on(server));
             self.save_tabs();

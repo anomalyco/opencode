@@ -4,7 +4,7 @@ import { Headers } from "effect/http"
 import { Api } from "../api.js"
 import { Protocol } from "../route/protocol.js"
 import { HttpTransport } from "../route/transport/http.js"
-import type { AIError, LLMRequest, ToolChanges, ToolDefinition, ToolEntry } from "../schema/index.js"
+import type { AIError, TextRequest, ToolChanges, ToolDefinition, ToolEntry } from "../schema/index.js"
 import { requestTTL } from "../cache-policy.js"
 import { resolveEffortUpdates } from "../effort-updates.js"
 import { toolUpdateKinds, type ToolUpdateEncoding } from "../tool-updates.js"
@@ -181,14 +181,14 @@ const adapter = {
 
 // GPT-6 and later default to `configuration_update` support, except in `reasoning.mode: "pro"`
 // or alongside automatic `context_management` compaction.
-const persistentReasoningRequested = (request: LLMRequest) => {
+const persistentReasoningRequested = (request: TextRequest) => {
   const experimental = request.native?.experimental
   return ProviderShared.isRecord(experimental) && experimental.persistentReasoning !== undefined
 }
 
 const decodeExperimental = ProviderShared.validateWith(Schema.decodeUnknownEffect(Schema.UndefinedOr(Experimental)))
 
-const supportsEffortUpdates = (request: LLMRequest) => {
+const supportsEffortUpdates = (request: TextRequest) => {
   if (request.native?.contextManagement !== undefined) return false
   // Persistent reasoning sends no effort at all.
   if (persistentReasoningRequested(request)) return false
@@ -216,7 +216,7 @@ const isHostedTool = (tool: ToolEntry) => tool.type === "tool" && tool.native !=
 
 // Automatic `context_management` compaction drops developer messages, removal notices included, while the tools stay
 // declared, so tool changes fold alongside it.
-const declaresInPlace = (request: LLMRequest) =>
+const declaresInPlace = (request: TextRequest) =>
   request.native?.contextManagement === undefined && toolUpdateKinds(request).includes("add")
 
 const nativeImageToolInput = (tool: ToolDefinition) => {
@@ -305,7 +305,7 @@ const removalNotice = (names: ReadonlyArray<string>) =>
 
 // The leading declaration: top-level `tools`, or a leading `additional_tools` item on models that add tools in place.
 const lowerToolLayout = Effect.fnUntraced(function* (
-  request: LLMRequest,
+  request: TextRequest,
   custom: ReadonlyMap<string, OpenAIFreeform.Custom>,
 ) {
   const lower = (tools: ReadonlyArray<ToolEntry>) => Effect.forEach(tools, (tool) => lowerToolEntry(tool, custom))
@@ -321,7 +321,7 @@ const lowerToolLayout = Effect.fnUntraced(function* (
 })
 
 const lowerToolChoice = (
-  toolChoice: NonNullable<LLMRequest["toolChoice"]>,
+  toolChoice: NonNullable<TextRequest["toolChoice"]>,
   tools: ReadonlyArray<ToolEntry>,
   custom: ReadonlyMap<string, OpenAIFreeform.Custom>,
 ) =>
@@ -336,7 +336,7 @@ const lowerToolChoice = (
   })
 
 const fromRequest = Effect.fn("OpenAIResponses.fromRequest")(function* (
-  request: LLMRequest,
+  request: TextRequest,
 ): Effect.fn.Return<OpenAIResponsesBody, AIError> {
   const management = yield* ProviderShared.validateWith(
     Schema.decodeUnknownEffect(Schema.UndefinedOr(ContextManagement)),
@@ -388,7 +388,7 @@ const fromRequest = Effect.fn("OpenAIResponses.fromRequest")(function* (
 })
 
 const checkpointBody = {
-  from: Effect.fn("OpenAIResponses.checkpointBody")(function* (request: LLMRequest) {
+  from: Effect.fn("OpenAIResponses.checkpointBody")(function* (request: TextRequest) {
     const overlay = request.http?.body
     // Complete history is required for stateless replay and SSE recovery. Raw input overrides bypass that contract.
     if (

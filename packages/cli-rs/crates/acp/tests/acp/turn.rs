@@ -4,8 +4,8 @@ use serde_json::{Value, json};
 
 use crate::wire::{
     Reply, Server, Wire, WireOptions, assert_matches, background_shell, child_created, delivered, durable_event,
-    ephemeral_event, events, lock, permission_asked, shell_notice, start_session, step_ended, succeeded, text_delta,
-    tokens, tool_called, tool_started, tool_succeeded, turn,
+    ephemeral_event, events, lock, permission_asked, reasoning_delta, shell_notice, start_session, step_ended,
+    succeeded, text_delta, tokens, tool_called, tool_started, tool_succeeded, turn,
 };
 
 fn child_work() -> WireOptions {
@@ -128,6 +128,57 @@ async fn sends_nested_and_background_child_work_through_the_extension() {
         ]),
     )
     .await;
+}
+
+#[tokio::test]
+async fn does_not_duplicate_background_child_text_or_reasoning_across_prompts() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                let session = call.session_id.as_str();
+                if call.text == "launch" {
+                    return turn(session, &call.id, vec![child_created("ses_background", session, "Research")]);
+                }
+                turn(
+                    session,
+                    &call.id,
+                    vec![
+                        durable_event(
+                            "session.text.ended",
+                            json!({ "sessionID": "ses_background", "assistantMessageID": "msg_bg", "ordinal": 0, "text": "hello" }),
+                        ),
+                        durable_event(
+                            "session.reasoning.ended",
+                            json!({ "sessionID": "ses_background", "assistantMessageID": "msg_bg", "ordinal": 0, "text": "thi" }),
+                        ),
+                        succeeded("ses_background"),
+                    ],
+                )
+            })),
+            ..WireOptions::default()
+        },
+        json!({ "_meta": { "opencode/child-session-updates": true } }),
+    )
+    .await;
+
+    assert_eq!(acp.prompt(&acp.session_id, "launch").await.unwrap()["stopReason"], "end_turn");
+    acp.server.send(&[
+        durable_event("session.execution.started", json!({ "sessionID": "ses_background" })),
+        text_delta("ses_background", "msg_bg", "hel", 0),
+        reasoning_delta("ses_background", "msg_bg", "thi", 0),
+    ]);
+    acp.until("background child deltas", || (lock(&acp.child_updates).len() == 4).then_some(())).await;
+
+    assert_eq!(acp.prompt(&acp.session_id, "chat").await.unwrap()["stopReason"], "end_turn");
+    let chunks: Vec<Value> = lock(&acp.child_updates).iter().filter(|item| item["type"] == "update").cloned().collect();
+    assert_matches(
+        &json!(chunks),
+        &json!([
+            { "childSessionId": "ses_background", "update": { "sessionUpdate": "agent_message_chunk", "content": { "text": "hel" } } },
+            { "childSessionId": "ses_background", "update": { "sessionUpdate": "agent_thought_chunk", "content": { "text": "thi" } } },
+            { "childSessionId": "ses_background", "update": { "sessionUpdate": "agent_message_chunk", "content": { "text": "lo" } } },
+        ]),
+    );
 }
 
 #[tokio::test]

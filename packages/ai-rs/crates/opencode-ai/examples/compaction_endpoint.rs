@@ -1,9 +1,9 @@
 use opencode_ai::providers::openai;
-use opencode_ai::{Client, CompactionMechanism, Message, Request, Result};
+use opencode_ai::{Client, CompactionMechanism, Message, Result, TextRequest};
 
 async fn run(client: &Client, provider: openai::OpenAi) -> Result<(usize, String)> {
     // #region endpoint
-    let request = Request::messages(
+    let request = TextRequest::messages(
         provider.model("gpt-5.4-mini"),
         [
             Message::user("My name is Ada and I am planning a trip to Lisbon in May."),
@@ -11,7 +11,7 @@ async fn run(client: &Client, provider: openai::OpenAi) -> Result<(usize, String
             Message::user("I like seafood and old trams."),
         ],
     )
-    .reasoning_effort(opencode_ai::ReasoningEffort::Low);
+    .reasoning(opencode_ai::ReasoningEffort::Low);
 
     // One call to /responses/compact. `replacement` replaces the whole input window; don't append it.
     assert!(client.can_compact(&request, CompactionMechanism::Endpoint));

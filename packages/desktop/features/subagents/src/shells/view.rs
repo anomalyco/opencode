@@ -141,7 +141,11 @@ pub(crate) fn media_detail(m: &Media) -> Option<String> {
 /// the first press asks, the second stops. Escape takes the question back.
 pub(crate) fn stop_on_delete(host: &mut dyn SubagentsHost, key: &str, kind: Kind, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match ev.key {
-        Key::Delete | Key::Backspace => press_stop(host, key, kind, tx),
+        Key::Delete | Key::Backspace => {
+            if !tx.key_repeat() {
+                press_stop(host, key, kind, tx);
+            }
+        }
         Key::Escape if is_armed(host, key) => disarm(host, key),
         _ => return false,
     }
@@ -490,7 +494,7 @@ fn build_stop_button_shell(p: &Pal, kind: Kind, stopping: bool, armed: bool) -> 
     // the pointer reaches it (`packages/app/src/session/composer/activity-chips.css:101-114`).
     let b = row().key("stop").role("button").label(label).h(20.0).center().radius(4.0);
     if stopping {
-        return b.w(20.0).child(rune_kit::Loader::new().size(14.0).build(&kit(p))).disabled(true).busy(true);
+        return b.w(20.0).child(rune_kit::Loader::new().essential(true).size(14.0).build(&kit(p))).disabled(true).busy(true);
     }
     let word = opencode_i18n::t!("session.activity.shell.stop");
     let (word_el, ink, fill, hover) = if armed {

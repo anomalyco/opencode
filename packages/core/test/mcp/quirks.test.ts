@@ -429,6 +429,32 @@ describe("MCP protocol quirks", () => {
     }).pipe(Effect.provideService(McpClient.ProbeTimeout, 50)),
   )
 
+  for (const [mode, protocol, pool, expected] of [
+    ["modern", "auto", false, ["private", "initialize", "private"]],
+    ["modern", "auto", true, ["shared", "initialize", "private", "initialize", "private"]],
+    ["dual", "auto", false, ["private", "initialize", "initialize"]],
+    ["dual", "auto", true, ["shared", "initialize", "private", "initialize", "initialize"]],
+    ["pinned", "2026-07-28", false, ["private", "private"]],
+  ] as const)
+    it.live(`a stdio server gets a fresh process after missing discovery (${mode}, pool: ${pool})`, () =>
+      Effect.gen(function* () {
+        const cwd = (yield* tmpdirScoped()).path
+        const log = path.join(cwd, "handshakes")
+        const fixture = new ConfigMCP.Local({
+          type: "local",
+          command: [process.execPath, path.join(import.meta.dir, "fixture/late-discovery.ts"), log, mode],
+          cwd,
+          protocol,
+          pool,
+          // Pinned waits this out once for its missed reply. The rest never do, so they leave room for a slow Bun start.
+          timeout: { startup: mode === "pinned" ? 2_000 : 10_000 },
+        })
+        const place = yield* (yield* world).open({ servers: { fixture } })
+        expect(yield* place.settled("fixture")).toEqual({ status: "connected" })
+        expect((yield* Effect.promise(() => Bun.file(log).text())).trim().split("\n")).toEqual([...expected])
+      }).pipe(Effect.provideService(McpClient.ProbeTimeout, 50)),
+    )
+
   it.live("a local server runs in its cwd, resolved from the Location, with its environment", () =>
     Effect.gen(function* () {
       const directory = (yield* tmpdirScoped()).path

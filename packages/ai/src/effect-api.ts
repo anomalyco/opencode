@@ -12,7 +12,7 @@ import type {
   MediaKind,
   MediaSettings,
 } from "./api.js"
-import type { DecisionModelCompatibility, DecisionOptions } from "./decision.js"
+import type { DecisionCompatibility, DecisionOptions } from "./decision.js"
 import type { EmbeddingOptions } from "./embedding.js"
 import type { NativeOptions } from "./schema/index.js"
 
@@ -20,7 +20,7 @@ import type { NativeOptions } from "./schema/index.js"
 // Built-in wire APIs come from `@opencode/ai/apis`.
 
 export { make } from "./api.js"
-export type { Context, StreamFunction } from "./api.js"
+export type { Context, Kind, StreamFunction } from "./api.js"
 
 /** `Api.LanguageSettings` with `baseURL` also accepting an `Effect` read when a model is made. */
 export interface EffectLanguageSettings extends Omit<LanguageSettings, "baseURL"> {
@@ -48,7 +48,7 @@ function withSettings<Name extends string, K extends MediaKind, Options extends 
 ): MediaApi<Name, K, Options>
 function withSettings<Name extends string, Options extends DecisionOptions, Next extends DecisionOptions = Options>(
   api: DecisionApi<Name, Options>,
-  settings: EffectMediaSettings & { readonly compatibility?: DecisionModelCompatibility },
+  settings: EffectMediaSettings & { readonly compatibility?: DecisionCompatibility },
 ): DecisionApi<Name, Next>
 function withSettings<Name extends string, Options extends EmbeddingOptions, Next extends EmbeddingOptions = Options>(
   api: EmbeddingApi<Name, Options>,
@@ -58,7 +58,7 @@ function withSettings(
   api: AnyApi,
   settings:
     | EffectLanguageSettings
-    | (EffectMediaSettings & { readonly compatibility?: DecisionModelCompatibility; readonly maxValues?: number }),
+    | (EffectMediaSettings & { readonly compatibility?: DecisionCompatibility; readonly maxValues?: number }),
 ): AnyApi {
   return (api as { readonly with: (patch: unknown) => AnyApi }).with(settings)
 }

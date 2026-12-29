@@ -1,8 +1,8 @@
 // The app the prompt-cache model drives: the real session runner, instruction sources and state over one
 // database that outlives each simulated process. See README.md next to this file.
-import { type LLMRequest } from "@opencode/ai/effect"
+import { type TextRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
-import { TestLLM, compileRequest } from "@opencode/ai/testing"
+import { TestLLM, compileRequest } from "../../../../ai/test/lib/testing"
 import { Database } from "@opencode/core/database/database"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -112,7 +112,7 @@ export type RequestKind = "step" | "compaction"
 export interface Recorded {
   readonly kind: RequestKind
   readonly sessionID: Session.ID
-  readonly request: LLMRequest
+  readonly request: TextRequest
   /** The provider request body, as bytes would be sent. */
   readonly body: { readonly messages: ReadonlyArray<unknown>; readonly tools: ReadonlyArray<unknown> }
 }
@@ -390,7 +390,7 @@ export class App {
    * Compares what the model was shown in `request` with a fresh read of the session's instruction sources: the
    * baseline it carries plus the update notices it carries, folded in order, against the truth now.
    */
-  async audit(sessionID: Session.ID, request: LLMRequest) {
+  async audit(sessionID: Session.ID, request: TextRequest) {
     return this.run(
       Effect.gen(function* () {
         const context = yield* SessionContext.Service

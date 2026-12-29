@@ -19,11 +19,10 @@ use opencode_kit::async_task::block_on_fast;
 use opencode_kit::client::Server;
 use opencode_kit::model::{OptTimestamp, Project, SessionInfo, SharedStr};
 use opencode_kit::servers::ServerKey;
-use opencode_search::case_fold::LowerQuery;
 use opencode_search::query::upsert_latest;
 use rune::{Tx, WakeKey};
 
-use crate::entries::{Action, Entry, Listed, MATCHES, RECENT_SESSIONS, asks_sessions};
+use crate::entries::{Action, Entry, FoldQuery, Listed, MATCHES, RECENT_SESSIONS, asks_sessions};
 use crate::{Reply, SwitcherHost, SwitcherMode, clean_dir, encode, is_automation, project_or_dir, search, title_of};
 
 /// Newest matching root sessions fetched per parked server on an empty-query open, keeping the
@@ -384,7 +383,7 @@ pub(crate) fn remote_matches(host: &dyn SwitcherHost, q: &str, group: &'static s
         return Vec::new();
     }
     let trimmed = q.trim();
-    let query = LowerQuery::new(trimmed);
+    let query = FoldQuery::new(trimmed);
     let exact_id = crate::parse_session_id(q);
     let untitled = if trimmed.is_empty() { "" } else { opencode_i18n::t!("rune.session.untitled") };
     let recent = crate::entries::recent_limit(host);

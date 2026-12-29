@@ -27,7 +27,7 @@ use std::num::NonZeroU64;
 use opencode_kit::model::TextAppendProof;
 
 use super::super::lru::ensure_rest_hook;
-use super::text_scan_bytes::{LineState, advance_incremental, compute_full, compute_full_parts};
+use super::text_scan_bytes::{LineState, TableState, advance_incremental, compute_full, compute_full_parts};
 use live::{LiveEffect, LiveEvent, LiveState, step_live};
 
 pub(in crate::timeline) const FLAG_UI: u16 = 1 << 0;
@@ -42,7 +42,7 @@ pub(in crate::timeline) const FLAG_VIDEO: u16 = 1 << 8;
 pub(in crate::timeline) const FLAG_PIPE: u16 = 1 << 9;
 pub(in crate::timeline) const FLAG_INDENT_FENCE: u16 = 1 << 10;
 pub(in crate::timeline) const FLAG_SES_RAW: u16 = 1 << 11;
-/// Whether `group_hash::may_have_table` holds (`|` and `-` on the same line plus `\n`), or a chip
+/// Whether `group_hash::may_have_table` holds (a GFM delimiter line after line 0), or a chip
 /// rewrite may have introduced one on a pipe-containing reply. Shares bit 12 with
 /// `text_scan_bytes`'s private `MONO_INLINE_MATH` helper (stripped by `PUBLIC_MONO_MASK` before
 /// populating `TextScan::flags`).
@@ -181,7 +181,7 @@ struct IncrementalCursor {
     hasher: DefaultHasher,
     mono_flags: u16,
     settled_flags: u8,
-    table_state: u8,
+    table_state: TableState,
     line_state: LineState,
     last_nl: usize,
     scan: TextScan,

@@ -20,7 +20,7 @@ use crate::media::video::{VideoRequest, VideoResponse};
 use crate::protocols::shared::json_number_f64;
 use crate::schema::events::Usage;
 use crate::schema::media::{MediaAsset, MediaInfo, MediaKind};
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, NativeMetadata, Resolution, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub const VOLCENGINE_BASE_URL: &str = "https://ark.cn-beijing.volces.com/api/v3";
@@ -97,7 +97,7 @@ pub struct SeedanceVideoOptions {
     pub safety_identifier: Option<String>,
 }
 
-impl From<SeedanceVideoOptions> for NativeOptions {
+impl From<SeedanceVideoOptions> for NativeMap {
     fn from(options: SeedanceVideoOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -184,7 +184,7 @@ impl VideoRouteProtocol for SeedanceVideoProtocol {
         for asset in &request.references {
             content.push(reference_item(asset, provider)?);
         }
-        if let Some(draft_task) = request.native.get("draft_task")
+        if let Some(draft_task) = request.native_raw.get("draft_task")
             && !draft_task.is_null()
         {
             content.push(json!({ "type": "draft_task", "draft_task": draft_task }));
@@ -210,14 +210,18 @@ impl VideoRouteProtocol for SeedanceVideoProtocol {
             body.insert("ratio".into(), Value::String(ratio.to_owned()));
         }
         if let Some(res) = &request.resolution {
-            body.insert("resolution".into(), Value::String(res.as_str().to_owned()));
+            let value = match res {
+                Resolution::K4 => "4k",
+                _ => res.as_str(),
+            };
+            body.insert("resolution".into(), Value::String(value.to_owned()));
         }
         if let Some(sound) = request.sound {
             body.insert("generate_audio".into(), Value::Bool(sound));
         }
 
         let mut native_out = Map::new();
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             if k == "draft_task" {
                 continue;
             }
@@ -226,9 +230,7 @@ impl VideoRouteProtocol for SeedanceVideoProtocol {
             }
         }
         deep_merge_json(&mut body, native_out);
-        if let Some(overlay) = request.http.body_object()? {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
         Ok(MediaBody::json(body))
     }
 
@@ -241,7 +243,7 @@ impl VideoRouteProtocol for SeedanceVideoProtocol {
             let (_output, decoded): (_, SeedanceStartDoc) = ROUTE.decode_json(response).await?;
             Ok(StartedToken {
                 token: decoded.id,
-                status: GenerationStatus::Running { progress: None },
+                status: GenerationStatus::running(),
             })
         })
     }

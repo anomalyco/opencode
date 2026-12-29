@@ -14,7 +14,7 @@ import {
   Media,
   Message,
   ProviderID,
-  type LLMRequest,
+  type TextRequest,
 } from "@opencode/ai/effect"
 import { expect } from "bun:test"
 import { Effect, Fiber, Layer, Stream } from "effect"
@@ -91,7 +91,7 @@ class Sent {
 }
 const recorder: LanguageModelV3 = { ...streamModel([]), doStream: (options) => Promise.reject(new Sent(options)) }
 
-const sentOptions = (request: LLMRequest) =>
+const sentOptions = (request: TextRequest) =>
   ai.stream(request).pipe(
     Stream.runDrain,
     Effect.flip,
@@ -888,6 +888,38 @@ it.effect("keeps malformed provider-executed AI SDK input terminal", () =>
 
     expect(error).toBeInstanceOf(AIError)
     expect(error.message).toContain("Invalid JSON input for aisdk tool call web_search")
+  }),
+)
+
+it.effect("keeps provider-executed AI SDK string results as text", () =>
+  Effect.gen(function* () {
+    const aisdk = yield* AISDK.Service
+    yield* aisdk.hook.sdk((event) => {
+      event.sdk = {
+        languageModel: () =>
+          streamModel([
+            { type: "tool-call", toolCallId: "text", toolName: "web_search", input: "{}", providerExecuted: true },
+            { type: "tool-result", toolCallId: "text", toolName: "web_search", result: "a\nb" },
+            { type: "tool-call", toolCallId: "json", toolName: "web_search", input: "{}", providerExecuted: true },
+            { type: "tool-result", toolCallId: "json", toolName: "web_search", result: { hits: 1 } },
+            { type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage },
+          ]),
+      }
+    })
+
+    const resolved = yield* aisdk.model(model("hosted-test-ai-sdk"))
+    const events = yield* ai
+      .stream(ai.request({ model: resolved, prompt: "Search" }))
+      .pipe(Stream.runCollect, Effect.provide(client))
+
+    expect(
+      Array.from(events)
+        .filter((event) => event.type === "tool-result")
+        .map((event) => event.result),
+    ).toEqual([
+      { type: "text", value: "a\nb" },
+      { type: "json", value: { hits: 1 } },
+    ])
   }),
 )
 
