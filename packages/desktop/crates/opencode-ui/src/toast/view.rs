@@ -124,7 +124,7 @@ fn finish_toast_stack(
     let bottom = if narrow {
         narrow_bottom(clearance, w, reach)
     } else {
-        48.0
+        32.0
     };
     let stack = stack.h(reach.max(1.0));
     let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
