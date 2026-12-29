@@ -318,8 +318,7 @@ fn console_sign_in<H: ConnectHost + 'static>(s: &H, p: &Pal, copied: Option<bool
 
 #[inline(never)]
 fn build_console_sign_in_layout(p: &Pal, failed: bool, code: Option<String>, copied: Option<bool>, copy_btn: El, open_btn: El) -> El {
-    let mut device = col().gap(8.0).child(text(opencode_i18n::t!("provider.connect.console.deviceCode")).font(BODY_MED).color(p.text));
-    if let Some(code) = &code {
+    let device = code.as_ref().map(|code| {
         let mut digits = row().dir(rune::Direction::Ltr).role("group").w_full().gap(6.0);
         for ch in code.chars() {
             digits = digits.child(if ch == '-' {
@@ -337,8 +336,8 @@ fn build_console_sign_in_layout(p: &Pal, failed: bool, code: Option<String>, cop
                     .child(text(ch.to_string()).font(CODE_DIGIT).color(p.text))
             });
         }
-        device = device.child(digits.label(opencode_i18n::t!("provider.connect.console.deviceCode.label", code = code)));
-    }
+        digits.label(opencode_i18n::t!("provider.connect.console.deviceCode.label", code = code))
+    });
     let waiting = if code.is_some() {
         opencode_i18n::t!("provider.connect.console.waiting")
     } else {
@@ -358,7 +357,7 @@ fn build_console_sign_in_layout(p: &Pal, failed: bool, code: Option<String>, cop
     } else {
         opencode_i18n::t!("provider.connect.console.instructions")
     };
-    let mut e = col().key("console-authorization").gap(20.0).child(step_text(p, lead.into())).children(code.is_some().then_some(device));
+    let mut e = col().key("console-authorization").gap(20.0).child(step_text(p, lead.into())).children(device);
     if copied == Some(false) {
         e = e.child(text(opencode_i18n::t!("provider.connect.console.copyFailed")).role("alert").font(BODY).color(p.muted));
     }
