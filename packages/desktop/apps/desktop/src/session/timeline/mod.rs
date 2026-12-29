@@ -15,3 +15,4 @@ pub mod short_group;
 pub mod subagents;
 pub mod todos;
 pub mod tool_open;
+pub(crate) mod wake;

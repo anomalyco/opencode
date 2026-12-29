@@ -756,8 +756,8 @@ fn parse_payload_value(payload: &str) -> Result<Option<Incoming>, WireError> {
     {
         data["eventCreated"] = v["created"].clone();
     }
-    // Match the server's step boundaries, including streamed frames that miss the fast path.
-    if matches!(ty.as_str(), "session.step.first-token" | "session.step.streamed")
+    // Match step boundaries and synthetic message delivery times, including frames that miss the fast path.
+    if matches!(ty.as_str(), "session.step.first-token" | "session.step.streamed" | "session.inbox.delivered" | "session.synthetic")
         && let Some(created) = v.get("created").and_then(framing::created_ms)
         && data.is_object()
     {

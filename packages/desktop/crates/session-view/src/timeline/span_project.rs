@@ -454,6 +454,7 @@ pub(super) fn project_inner(
     let notices: Vec<RowSpec> = match host.inbox {
         Some(i) if inp.revert.is_none() => i
             .waiting_notices()
+            .filter(|n| !matches!(n.kind, model::NoticeKind::External(_)))
             .filter(|n| !echoes_user_shell_in(t, shown, n) && notice_placement(n, detail) != Placement::Hidden)
             .map(|n| {
                 let subagent = matches!(n.kind, opencode_kit::model::NoticeKind::Finished(ref f) if f.subagent);

@@ -190,6 +190,7 @@ pub fn notice_placement(n: &opencode_kit::model::Notice, d: &Detail) -> Placemen
     use opencode_kit::model::NoticeKind;
     match (&n.kind, d.placement(Category::Notices)) {
         (NoticeKind::Idle(_), _) => Placement::Hidden,
+        (NoticeKind::External(_), _) => Placement::Separate,
         (NoticeKind::Finished(f), _) => {
             let placement = d.placement(if f.subagent { Category::Subagents } else { Category::Shell });
             if placement == Placement::Hidden && !f.required { Placement::Hidden } else { Placement::Separate }

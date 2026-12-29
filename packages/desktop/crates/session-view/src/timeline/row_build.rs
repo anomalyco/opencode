@@ -109,6 +109,9 @@ impl RowSpec {
 
     fn notice_el<S: TimelineHost>(&self, s: &S, p: &Pal, t: &Transcript, n: &model::Notice, meta: (Option<u32>, Option<u32>, crate::compaction::Run, f32)) -> El {
         let (alongside, from, run, pt) = meta;
+        if matches!(n.kind, model::NoticeKind::External(_)) {
+            return crate::tools::wake(s, p, t, &self.key, n).pt(pt);
+        }
         let top = if crate::turn_errors::is_divider(n) { 0.0 } else { pt };
         col().w_full().pt(top).child(crate::turn_errors::notice_in_row(s, p, &self.key, n, alongside.and_then(|j| notice_at(t, j)), from.and_then(|j| notice_at(t, j)), run))
     }

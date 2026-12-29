@@ -655,7 +655,7 @@ impl App {
         let media = server.clone();
         self.composer_ext.attach.set_fetch(std::sync::Arc::new(move |hash: &str| {
             let (media, hash) = (media.clone(), hash.to_owned());
-            Box::pin(async move { media.media(&hash).await.map_err(|e| e.to_string()) })
+            Box::pin(async move { crate::session::timeline::wake::fetch(&media, &hash).await })
         }));
         // Markdown images read through the server as Desktop's `readLocalImage` does; web
         // images and link favicons come from the web, as the browser fetches them for Desktop.

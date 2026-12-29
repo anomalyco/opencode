@@ -282,6 +282,7 @@ pub(crate) fn hash_notice_kind(kind: &opencode_kit::model::NoticeKind, h: &mut i
             (id, description, script.map(|o| std::mem::discriminant(&o)), required, body).hash(h);
         }
         NoticeKind::Text(text) => text.hash(h),
+        NoticeKind::External(input) => input.description.hash(h),
     }
 }
 

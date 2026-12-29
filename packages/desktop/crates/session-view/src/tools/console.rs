@@ -4,6 +4,8 @@
 pub(in crate::tools) mod open_card;
 mod shell_notice;
 mod slot;
+mod wake;
+pub(crate) use wake::wake;
 use open_card::{output_view_opt, section};
 pub(crate) use shell_notice::{
     FinishedShellStamp, ResolvedShellOutput, finished_stamp as finished_shell_stamp,

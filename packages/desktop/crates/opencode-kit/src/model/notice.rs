@@ -82,6 +82,7 @@ pub enum NoticeKind {
     /// `MAX_JOB_BODY_BYTES`; stays smaller than `Finished` so `size_of::<NoticeKind>()` is unchanged).
     Job { id: String, description: String, script: Option<Outcome>, required: bool, body: Option<Box<str>> },
     Text(String),
+    External(Arc<super::ExternalInput>),
     /// The run ended (an `idle` message): never shown as a notice, it closes the turn whose changed
     /// files Changed files lists, and carries the structured error on `outcome: "failed"` when the
     /// turn failed (boxed so `size_of::<NoticeKind>()` and non-failed idles stay unchanged).
@@ -112,6 +113,13 @@ impl NoticeKind {
 }
 
 impl Notice {
+    pub(super) fn delivered(mut self, created: Option<i64>) -> Self {
+        if let Some(created) = created && let NoticeKind::External(input) = &mut self.kind {
+            Arc::make_mut(input).message["time"] = serde_json::json!({ "created": created });
+        }
+        self
+    }
+
     #[inline]
     pub fn is_idle(&self) -> bool {
         self.kind.is_idle()
@@ -343,7 +351,7 @@ pub fn parse_inbox_notice(v: &Value) -> Option<Notice> {
     if item["type"] != "synthetic" {
         return None;
     }
-    let kind = kind("synthetic", &item["payload"])?;
+    let kind = synthetic(&item["payload"], id.as_str()?, None)?;
     Some(Notice { id: s(id), kind })
 }
 
@@ -360,6 +368,23 @@ pub(super) fn parse(m: &Value) -> Option<Message> {
     let id = s(&m["id"]);
     let kind = kind(m["type"].as_str()?, m)?;
     Some(Message::Notice(Notice { id, kind }))
+}
+
+// Live events carry transport fields; project just the fields of SessionMessage.Synthetic.
+fn synthetic(payload: &Value, id: &str, created: Option<&Value>) -> Option<NoticeKind> {
+    let mut notice = kind("synthetic", payload)?;
+    if let NoticeKind::External(input) = &mut notice {
+        let message = &mut Arc::make_mut(input).message;
+        if let Some(fields) = message.as_object_mut() {
+            fields.retain(|k, _| matches!(k.as_str(), "text" | "description" | "metadata"));
+        }
+        message["id"] = id.into();
+        message["type"] = "synthetic".into();
+        if let Some(time) = created.and_then(Value::as_i64) {
+            message["time"] = serde_json::json!({ "created": time });
+        }
+    }
+    Some(notice)
 }
 
 fn kind(ty: &str, m: &Value) -> Option<NoticeKind> {
@@ -437,7 +462,16 @@ fn kind(ty: &str, m: &Value) -> Option<NoticeKind> {
                     .unwrap_or_else(|| id.to_owned());
                 return Some(NoticeKind::Job { id: id.to_owned(), description: label, script: None, required, body: None });
             }
-            let text = description
+            // Plugins supply their own source. Core also uses synthetic messages for
+            // internal context, goals, handoffs and scheduled/manual automations.
+            let external = source.map(str::trim).filter(|src| {
+                super::ExternalInput::ENABLED && m["metadata"]["notice"].is_null() && m["text"].is_string() && match *src {
+                    "" | "goal" | "btw" | "generate_image" | "generate_video" => false,
+                    "automation" => m["metadata"]["automation"]["trigger"] == "event",
+                    _ => true,
+                }
+            });
+            let text = description.or(external)
                 .map(|d| {
                     if source == Some("automation")
                         && let Some(name) = m["metadata"]["automation"]["name"].as_str()
@@ -448,7 +482,11 @@ fn kind(ty: &str, m: &Value) -> Option<NoticeKind> {
                     d.to_owned()
                 })
                 .or_else(|| bg.as_ref().and_then(super::BackgroundResult::fallback_description))?;
-            NoticeKind::Text(text)
+            if external.is_some() {
+                NoticeKind::External(Arc::new(super::ExternalInput::new(text, m.clone())))
+            } else {
+                NoticeKind::Text(text)
+            }
         }
         _ => return None,
     })
@@ -556,7 +594,7 @@ fn from_event(ty: &str, d: &Value) -> Option<Notice> {
             let sources = d["delta"].as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
             instructions(sources)
         }
-        "session.synthetic" => kind("synthetic", d)?,
+        "session.synthetic" => synthetic(d, &id, d.get("eventCreated"))?,
         _ => return None,
     };
     Some(Notice { id, kind })

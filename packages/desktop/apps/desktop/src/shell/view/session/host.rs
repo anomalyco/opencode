@@ -301,6 +301,9 @@ impl session_view::TimelineHost for App {
     fn session_directory(&self, session: &str) -> Option<&str> {
         self.session_untracked(session).map(|i| i.directory.as_str())
     }
+    fn wake_preview(&self, session: &str, metadata: &serde_json::Value) -> Option<opencode_kit::model::Attachment> {
+        crate::session::timeline::wake::attachment(session, self.session_directory(session)?, metadata)
+    }
     fn session_title(&self, session: &str) -> Option<String> {
         let _paused = rune::tracked::Paused::new();
         self.mention_title(session)

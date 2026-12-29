@@ -247,6 +247,8 @@ pub trait TimelineHost: Sized + 'static {
     fn diagrams(&self) -> &diagram::Diagrams;
     fn diagrams_mut(&mut self) -> &mut diagram::Diagrams;
 
+    /// An integration's optional preview for a delivered synthetic input.
+    fn wake_preview(&self, _session: &str, _metadata: &serde_json::Value) -> Option<opencode_kit::model::Attachment> { None }
     fn media_store(&self) -> &images::MediaStore;
     fn media_store_mut(&mut self) -> &mut images::MediaStore;
 

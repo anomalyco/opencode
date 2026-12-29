@@ -85,7 +85,7 @@ fn idle(m: &Message) -> bool { matches!(m, Message::Notice(Notice { kind: Notice
 
 /// A `user` or `synthetic` message: a prompt, or what a run started from without one.
 fn input(m: &Message) -> bool {
-    matches!(m, Message::User { .. } | Message::Notice(Notice { kind: NoticeKind::Restart | NoticeKind::Finished(_) | NoticeKind::Job { .. }, .. }))
+    matches!(m, Message::User { .. } | Message::Notice(Notice { kind: NoticeKind::Restart | NoticeKind::Finished(_) | NoticeKind::Job { .. } | NoticeKind::External(_), .. }))
 }
 
 // ---------------------------------------------------------------------------------------------
