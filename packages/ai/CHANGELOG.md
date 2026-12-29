@@ -10,6 +10,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Added
 
+- **Gemini (Google provider):** mapped `cache: "none"` to top-level `cacheControl: { mode: "OFF" }` on `generate-content` and `cache_control: { mode: "off" }` on `interactions` (omitted on Vertex AI and other hosts).
 - **OpenAI Images:** mapped `output_format: "svg"` to `image/svg+xml` and preserved response `svg_usage` under `usage.native[provider].svg_usage`.
 - **Gemini:** mapped `ESCALATION` and `PUP_LIMITED_DISABLED` finish reasons to `content-filter` and surfaced non-empty candidate `finishMessage` values as `finish.detail`.
 - **Portable `reasoning` option:** added `reasoning?: ReasoningLevel` (`"none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"`, exported as `ReasoningLevel`) to `LLMRequest`, `ai.request`, `ai.generate`, `ai.stream`, `ai.text`, and `ai.loop` on both Promise and Effect surfaces. Omitting it leaves requests unchanged; non-reasoning models (`capabilities.reasoning.supported === false`) emit nothing; otherwise it clamps strictly from `model.capabilities.reasoning` (up first, then down, including toggle-only and token-budget-only models) and lowers into each protocol's `native` options before `fromRequest` and deep-merges in order `model.options.native < reasoning < request.native` (no cross-key stripping).

@@ -246,7 +246,7 @@ const runGeneratedConversation = (context: GoldenScenarioContext, steps: Readonl
         ai.request({
           model: context.model,
           system: step.system,
-          cache: "none",
+          cache: context.model.provider === "google" ? undefined : "none",
           messages,
           tools: step.tools,
           toolChoice: step.toolChoice,

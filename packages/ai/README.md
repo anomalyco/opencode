@@ -2099,7 +2099,7 @@ Provider references: [OpenAI](https://developers.openai.com/api/docs/guides/comp
 
 ## Caching
 
-Prompt caching is **on by default**. Every `TextRequest` resolves to `cache: "auto"` unless the caller opts out with `cache: "none"`. Each protocol translates `CacheHint`s to its wire format (`cache_control` on Anthropic, `cachePoint` on Bedrock; OpenAI and Gemini do implicit caching server-side and don't need inline markers — auto is a no-op there).
+Prompt caching is **on by default**. Every `TextRequest` resolves to `cache: "auto"` unless the caller opts out with `cache: "none"`. Each protocol translates `CacheHint`s to its wire format (`cache_control` on Anthropic, `cachePoint` on Bedrock; OpenAI and Gemini do implicit caching server-side and don't need inline markers — auto is a no-op there; on the `google` provider, `cache: "none"` sends top-level `cacheControl: { mode: "OFF" }` for `generate-content` and `cache_control: { mode: "off" }` for `interactions`).
 
 ### Auto placement
 
