@@ -38,9 +38,9 @@ pub(crate) use self::wrap::{
 pub use opencode_ui::style::*;
 
 /// Parse dialect for assistant replies, reasoning thoughts, GenUI Markdown, and tinted Markdown
-/// views: enables clickable HTTP(S) URLs inside inline code spans.
+/// views: enables clickable HTTP(S) URLs inside inline code spans and `<br>` line breaks.
 pub const REPLY_DIALECT: rune_kit::markdown::Dialect =
-    rune_kit::markdown::Dialect::new().autolink_code(true);
+    rune_kit::markdown::Dialect::new().autolink_code(true).html_breaks(true);
 
 /// Whether streaming Markdown motion (diagram piece transitions and token word-reveal) is active.
 #[inline]
@@ -254,7 +254,7 @@ struct MarkdownCoreSpec<'a> {
 
 #[inline(never)]
 fn apply_markdown_core(pal: &Pal, md: Markdown, style: MarkdownStyle, spec: MarkdownCoreSpec<'_>) -> Markdown {
-    md.autolink_code(true)
+    md.autolink_code(true).html_breaks(true)
         .style(style)
         .selectable(spec.selectable)
         .scroll_wide(true)
@@ -532,9 +532,10 @@ pub(crate) fn allow_windowed_markdown(screen_reader: bool) -> bool {
 
 #[inline]
 fn mix_table_fmt_epoch(raw_epoch: u64, edit_epoch: u64) -> u64 {
+    let opt = u64::from(opencode_ui::readability::table_columns() == opencode_ui::readability::TableColumns::Optimal);
     let mixed = raw_epoch.wrapping_mul(0x517c_c1b7_2722_0a95)
         ^ edit_epoch.wrapping_mul(0x9e37_79b9_7f4a_7c15)
-        ^ 0x7ab1_ef07_u64;
+        ^ (opt << 63) ^ 0x7ab1_ef07_u64;
     if mixed == raw_epoch { mixed ^ 1 } else { mixed }
 }
 

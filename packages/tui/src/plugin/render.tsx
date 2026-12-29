@@ -45,6 +45,11 @@ export function PluginRoute(props: { readonly fallback: (id: string, name: strin
 // The nearest enclosing slot's path. Root slots mount outside any provider.
 const SlotParent = createContext<string>()
 
+/** Starts a fresh host slot root for an embedded host surface (such as a second Session inside a panel). */
+export function SlotRoot(props: ParentProps) {
+  return <SlotParent.Provider value={undefined}>{props.children}</SlotParent.Provider>
+}
+
 // `input` is required exactly when the path publishes a non-empty input.
 type SlotProps<Path extends SlotPath> = ParentProps<{ readonly path: Path }> &
   ({} extends SlotMap[Path] ? { readonly input?: SlotMap[Path] } : { readonly input: SlotMap[Path] })

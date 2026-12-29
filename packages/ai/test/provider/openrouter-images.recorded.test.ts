@@ -28,7 +28,13 @@ describe("OpenRouter Images recorded", () => {
           resolution: "2K",
         })
 
-        expect(dimensions(yield* ai.bytes(response.images[0]))).toEqual({ width: 2752, height: 1536 })
+        expect(dimensions(yield* ai.media.bytes(response.images[0]))).toEqual({ width: 2752, height: 1536 })
+        expect(response.usage?.native?.openrouter).toMatchObject({
+          prompt_tokens: 12,
+          completion_tokens: 1680,
+          total_tokens: 1692,
+          cost: 0.100806,
+        })
       }),
     { timeout: 120_000 },
   )
@@ -44,7 +50,7 @@ describe("OpenRouter Images recorded", () => {
           resolution: "1K",
         })
 
-        expect(dimensions(yield* ai.bytes(response.images[0]))).toEqual({ width: 1360, height: 768 })
+        expect(dimensions(yield* ai.media.bytes(response.images[0]))).toEqual({ width: 1360, height: 768 })
       }),
     { timeout: 120_000 },
   )
@@ -69,7 +75,7 @@ describe("OpenRouter Images recorded", () => {
         })
 
         expect(response.images[0].mediaType).toBe("image/jpeg")
-        expect(dimensions(yield* ai.bytes(response.images[0]))).toEqual({ width: 1024, height: 1024 })
+        expect(dimensions(yield* ai.media.bytes(response.images[0]))).toEqual({ width: 1024, height: 1024 })
       }),
     { timeout: 120_000 },
   )

@@ -15,7 +15,7 @@ use crate::protocols::google_embed_content::{
     WireValues, embed_config, embed_content, embed_usage,
 };
 use crate::protocols::shared::merge_json_records;
-use crate::schema::options::NativeOptions;
+use crate::schema::options::NativeMap;
 
 const ID: &str = "google-vertex-embed-content";
 const NAME: &str = "Google Vertex embedContent";
@@ -43,7 +43,7 @@ pub struct GoogleVertexEmbeddingOptions {
     pub audio_track_extraction: Option<bool>,
 }
 
-impl From<GoogleVertexEmbeddingOptions> for NativeOptions {
+impl From<GoogleVertexEmbeddingOptions> for NativeMap {
     fn from(opts: GoogleVertexEmbeddingOptions) -> Self {
         match serde_json::to_value(opts) {
             Ok(Value::Object(map)) => map,

@@ -590,8 +590,8 @@ mod face_ops {
         fn busy(&self, id: &str) -> bool;
         fn capture_bound(&self, id: &str, session: &str) -> Rc<BoundRequest>;
         fn dock(&self) -> &Dock;
-        fn wire_answer(&self, b: El, bound: Rc<BoundRequest>, decision: &'static str) -> El;
-        fn wire_details(&self, b: El, bound: Rc<BoundRequest>) -> El;
+        fn wire_answer(&self, b: El, bound: Rc<BoundRequest>, decision: &'static str, primary: bool) -> El;
+        fn wire_details(&self, b: El, bound: Rc<BoundRequest>, primary: bool) -> El;
         fn permission_menu(&self, id: &str, arrow: El) -> El;
     }
 
@@ -613,16 +613,16 @@ mod face_ops {
             ops::bound_capture(self, id, session)
         }
         fn dock(&self) -> &Dock { <S as DockHost>::dock(self) }
-        fn wire_answer(&self, b: El, bound: Rc<BoundRequest>, decision: &'static str) -> El {
+        fn wire_answer(&self, b: El, bound: Rc<BoundRequest>, decision: &'static str, primary: bool) -> El {
             b.on_press(move |s: &mut S, tx: &mut Tx| {
-                if ops::perm_matches_bound(s, &bound) {
-                    decide(s, &bound.id, decision, tx);
-                }
+                let ok = if primary { ops::perm_matches_bound(s, &bound) } else { ops::perm_matches_session_bound(s, &bound) };
+                if ok { decide(s, &bound.id, decision, tx); }
             })
         }
-        fn wire_details(&self, b: El, bound: Rc<BoundRequest>) -> El {
+        fn wire_details(&self, b: El, bound: Rc<BoundRequest>, primary: bool) -> El {
             b.on_press(move |s: &mut S, tx: &mut Tx| {
-                if ops::perm_matches_bound(s, &bound) {
+                let ok = if primary { ops::perm_matches_bound(s, &bound) } else { ops::perm_matches_session_bound(s, &bound) };
+                if ok {
                     super::step(&mut s.dock_mut().permission, super::QueueEvent::ToggleDetails);
                     tx.animated();
                 }
@@ -636,24 +636,25 @@ mod face_ops {
 
 #[inline(never)]
 fn face_inner(s: &dyn face_ops::PermFaceOps, p: &Pal) -> Option<Vec<El>> {
-    let (
-        Pending::Permission {
-            id,
-            session,
-            action,
-            resources,
-            message,
-            input,
-            can_save,
-            automation,
-            ..
-        },
-        total,
-    ) = s.active()?
-    else {
+    let (request, total) = s.active()?;
+    let who = s.origin(request.session());
+    card_inner(s, p, request, total, who, true)
+}
+
+#[inline(never)]
+fn card_inner(
+    s: &dyn face_ops::PermFaceOps,
+    p: &Pal,
+    request: Pending,
+    total: usize,
+    who: Option<String>,
+    primary: bool,
+) -> Option<Vec<El>> {
+    let Pending::Permission {
+        id, session, action, resources, message, input, can_save, automation, ..
+    } = request else {
         return None;
     };
-    let who = s.origin(&session);
     let schedule = automation
         .as_ref()
         .and_then(|job| job.trigger.as_ref())
@@ -686,13 +687,15 @@ fn face_inner(s: &dyn face_ops::PermFaceOps, p: &Pal) -> Option<Vec<El>> {
     });
     let live = !s.busy(&id);
     let bound = s.capture_bound(&id, &session);
-    s.dock().set_rendered(Some(super::RenderedDock {
-        kind: super::DockKind::Permission,
-        bound: std::rc::Rc::clone(&bound),
-    }));
+    if primary {
+        s.dock().set_rendered(Some(super::RenderedDock {
+            kind: super::DockKind::Permission,
+            bound: std::rc::Rc::clone(&bound),
+        }));
+    }
     let answer = |key: &str, label: &str, variant: Variant, decision: &'static str| {
         let b = button(p, key, label, variant, None, live);
-        if live { s.wire_answer(b, std::rc::Rc::clone(&bound), decision) } else { b }
+        if live { s.wire_answer(b, std::rc::Rc::clone(&bound), decision, primary) } else { b }
     };
     let deny = answer("perm-deny", t!("ui.permission.deny"), Variant::Neutral, "reject");
     let approve = if !can_save {
@@ -716,7 +719,7 @@ fn face_inner(s: &dyn face_ops::PermFaceOps, p: &Pal) -> Option<Vec<El>> {
         if !live {
             return button.disabled(true).focusable(false);
         }
-        s.wire_details(button.focus_default(p).hover(p.hover).press(p.pressed), bound)
+        s.wire_details(button.focus_default(p).hover(p.hover).press(p.pressed), bound, primary)
     });
     // Keep the entire permission identifier visible, even in a narrow pane.
     let heading = match input.as_deref() {
@@ -743,4 +746,10 @@ fn face_inner(s: &dyn face_ops::PermFaceOps, p: &Pal) -> Option<Vec<El>> {
 #[inline]
 pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
     face_inner(s, p)
+}
+
+/// Render the approval dock for a session displayed alongside the active page.
+#[inline]
+pub fn card<S: DockHost>(s: &S, p: &Pal, request: Pending, total: usize, origin: Option<String>) -> Option<Vec<El>> {
+    card_inner(s, p, request, total, origin, false)
 }

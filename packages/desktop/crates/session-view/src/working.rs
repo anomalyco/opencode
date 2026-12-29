@@ -3,7 +3,8 @@
 //! Renderer-driven loops avoid per-frame relayout. Rhythm keys to the run: [`sync`] records each
 //! session's start and mid-run mounts wait via `delay`. On relabel, outgoing and incoming drum faces
 //! share the finishing pass's band position so light carries across the roll without a flash or gap.
-//! Under Reduce Motion the label stands still (avoiding `LoopTrack::offset` parking mid-word).
+//! Under Reduce Motion the label keeps shimmering (`LoopSpec::essential(true)`) while drum
+//! word rolls stay reduced; settled software renderers fall back to a static medium label.
 //!
 //! The active session's last lane fades Working/Interrupted on [`Fade`] tracks; words morph in one
 //! slot ([`WordMorph`]) once steady ([`Steady`]) so back-to-back calls and thoughts don't flap.
@@ -448,8 +449,8 @@ fn arm_due(w: &Working, clock: f64, due: Option<f64>, fade_due: Option<f64>, tx:
 }
 
 #[inline(never)]
-fn row_with_face(p: &Pal, live: bool, quiet: bool, words: &'static str, drum_key: Option<&str>, face: &dyn Fn(&str, bool) -> El) -> El {
-    let font = if live && quiet { UI_MED } else { UI };
+fn row_with_face(p: &Pal, live: bool, roll_quiet: bool, shimmer_quiet: bool, words: &'static str, drum_key: Option<&str>, face: &dyn Fn(&str, bool) -> El) -> El {
+    let font = if live && shimmer_quiet { UI_MED } else { UI };
     let Some(key) = drum_key else {
         let w = rune::text::measure(words, &[], font, None).0;
         let child = face(words, true);
@@ -463,7 +464,7 @@ fn row_with_face(p: &Pal, live: bool, quiet: bool, words: &'static str, drum_key
     };
     // Each face keeps a stable key (`{key}.f{p}`): outgoing faces retain their synchronized
     // shimmer as they roll through the top mask instead of flashing dark on frame 0.
-    opencode_ui::drum::Drum::new(format!("status/{key}"), words, font, p.muted).reduced(quiet).face(face).build()
+    opencode_ui::drum::Drum::new(format!("status/{key}"), words, font, p.muted).reduced(roll_quiet).face(face).build()
 }
 
 /// The label alone, as wide as its `words`, as Desktop's Working is. Hidden, it is drawn still:
@@ -479,8 +480,9 @@ pub fn row<S: TimelineHost>(s: &S, p: &Pal, session: &str, live: bool, words: &'
 
 #[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
 fn row_impl<S: TimelineHost>(s: &S, p: &Pal, session: &str, live: bool, words: &'static str, drum_key: Option<&str>) -> El {
-    let quiet = s.reduced_motion() || s.software_decorative_reduced();
-    row_with_face(p, live, quiet, words, drum_key, &|w, is_live| label_str(s, p, session, live, is_live, w))
+    let roll_quiet = s.reduced_motion() || s.software_decorative_reduced();
+    let shimmer_quiet = s.software_decorative_reduced();
+    row_with_face(p, live, roll_quiet, shimmer_quiet, words, drum_key, &|w, is_live| label_str(s, p, session, live, is_live, w))
 }
 
 /// Desktop's Working lane under a turn (`h-9 pt-3`): its row is the bottom 24 of 36.
@@ -540,7 +542,7 @@ fn label_sheen_steady(p: &Pal, base: El, font: rune::TextStyle, words: &str, int
 }
 
 fn label_str<S: TimelineHost>(s: &S, p: &Pal, session: &str, on: bool, is_live: bool, words: &str) -> El {
-    let quiet = s.reduced_motion() || s.software_decorative_reduced();
+    let quiet = s.software_decorative_reduced();
     let (base, font) = label_base(p, words, on, is_live, quiet);
     if !on || words.is_empty() || quiet { return base; }
     let wstate = s.working_state();

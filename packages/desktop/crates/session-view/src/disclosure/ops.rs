@@ -95,10 +95,12 @@ fn apply_tail_effect(ends: &Ends, active_sid: Option<&str>, tx: Option<&mut Tx>,
                 return;
             };
             marks.clear_tail_anchor(&group);
-            if drop_contact {
-                marks.clear_group_contact(&group);
-            } else {
-                marks.release_group_trigger(&group);
+            if !super::scope::is_file_diff_key(&group) {
+                if drop_contact {
+                    marks.clear_group_contact(&group);
+                } else {
+                    marks.release_group_trigger(&group);
+                }
             }
         }
         Effect::SettleTail {
@@ -111,6 +113,12 @@ fn apply_tail_effect(ends: &Ends, active_sid: Option<&str>, tx: Option<&mut Tx>,
             };
             let anchor = marks.take_tail_anchor(&session, &group, rise);
             let detached = active_sid == Some(&*session) && !ends.at_end(&session);
+            if super::scope::is_file_diff_key(&group) {
+                if detached && let (Some(tx), Some(anchor)) = (tx, anchor) {
+                    tx.keep_on_screen(anchor);
+                }
+                return;
+            }
             if detached
                 && marks.group_spans_sticky_top(&group)
                 && let (Some(tx), Some(anchor)) = (tx, anchor)
@@ -360,6 +368,43 @@ pub(super) fn set_in_row(
     hint: f32,
 ) {
     let opening = !is_open(s, key, default_open);
+    apply_press_in_row(s, tx, key, opening, default_open, row, hold, hint);
+}
+
+#[inline(never)]
+pub(super) fn open_file_diff(
+    s: &mut dyn DisclosureOps,
+    tx: &mut Tx,
+    key: &str,
+    default_open: bool,
+    row: &str,
+    hold: &str,
+    hint: f32,
+) {
+    let opening = !is_open(s, key, default_open);
+    if opening
+        && springing(s)
+        && let Some(vh) = pinned_end_viewport(s)
+        && let Some(sid) = s.active_session_id().map(str::to_owned)
+    {
+        const STICK_BUFFER: f32 = 64.0;
+        let keep = ((vh + STICK_BUFFER) / crate::tools::DIFF_ROW_H).ceil().max(1.0) as usize;
+        let now = s.clock();
+        let until = now + shut_secs(s.knobs());
+        let fx = s.expanded_mut().step_for(
+            Some(&sid),
+            key,
+            Event::OpenTail {
+                session: &sid,
+                until,
+                skip: keep,
+                end: usize::MAX,
+            },
+        );
+        apply_effects(s, Some(tx), Some(now), fx);
+        s.expanded().set_fold_mask(key, false, true);
+        return;
+    }
     apply_press_in_row(s, tx, key, opening, default_open, row, hold, hint);
 }
 
@@ -635,6 +680,7 @@ fn poll_check_due(expanded: &Disclosures, ends: &Ends, now: f64, tx: &mut Tx) ->
     // reports once they rest, which is too late to brake at the sticky line.
     for (key, d) in &expanded.0 {
         if let Disclosure::OpeningTail { session, .. } = d
+            && !super::scope::is_file_diff_key(key)
             && let Some(m) = ends.recall.get(session)
         {
             m.sample_group_trigger(key);

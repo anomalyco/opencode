@@ -27,7 +27,7 @@ use crate::classify::{
 use crate::error::{
     AiError, AiErrorReason, HttpContext, Result, TimeoutScope, TransportOperation, TransportType,
 };
-use crate::schema::options::{RequestEncoding, TimeoutConfig};
+use crate::schema::options::{RequestEncoding, TimeoutOptions};
 
 #[cfg(any(test, proto_anthropic_messages, feature = "openai-responses"))]
 pub(crate) use continuation::ChannelCheckpoint;
@@ -206,6 +206,12 @@ pub struct HttpRequest {
     pub body: Option<Bytes>,
     /// Whether the transport follows redirects or returns them to the caller.
     pub redirect: RedirectMode,
+    /// True when `content-encoding` was set by [`Self::apply_encoding`] rather than a caller.
+    #[cfg_attr(
+        not(any(test, feature = "google", proto_anthropic_messages)),
+        allow(dead_code)
+    )]
+    pub(crate) auto_content_encoding: bool,
 }
 
 impl HttpRequest {
@@ -217,35 +223,45 @@ impl HttpRequest {
             headers: BTreeMap::new(),
             body: None,
             redirect: RedirectMode::Follow,
+            auto_content_encoding: false,
         }
     }
 
     /// Set set header.
     pub fn set_header(&mut self, name: impl Into<String>, value: impl Into<String>) {
-        self.headers
-            .insert(name.into().to_ascii_lowercase(), value.into());
+        let name = name.into().to_ascii_lowercase();
+        if name == "content-encoding" {
+            self.auto_content_encoding = false;
+        }
+        self.headers.insert(name, value.into());
     }
 
-    /// Compress a non-empty JSON `POST` body according to `encoding` and set `content-encoding`.
-    ///
-    /// Skips non-`POST` requests, empty bodies, non-JSON `content-type`s, and requests where the
-    /// caller already set `content-encoding`. Call before `AuthSource::apply_custom` so request
-    /// signers (such as AWS SigV4) sign the compressed bytes and `content-encoding` header.
-    pub(crate) fn apply_encoding(&mut self, encoding: Option<RequestEncoding>) -> Result<()> {
-        const FAST_GZIP_THRESHOLD: usize = 2 * 1024 * 1024;
+    /// Replace the body of a JSON request and re-apply `encoding`, dropping any `content-encoding`
+    /// previously added by [`Self::apply_encoding`] while preserving caller-supplied headers.
+    #[cfg(any(test, feature = "google", proto_anthropic_messages))]
+    pub(crate) fn replace_json_body(
+        &mut self,
+        bytes: impl Into<Bytes>,
+        encoding: Option<RequestEncoding>,
+    ) -> Result<()> {
+        self.body = Some(bytes.into());
+        if std::mem::take(&mut self.auto_content_encoding) {
+            self.headers.remove("content-encoding");
+        }
+        self.apply_encoding(encoding)
+    }
 
-        let Some(encoding) = encoding else {
-            return Ok(());
-        };
-        if encoding == RequestEncoding::None || !self.method.eq_ignore_ascii_case("POST") {
-            return Ok(());
+    fn should_encode(&self, encoding: Option<RequestEncoding>) -> Option<RequestEncoding> {
+        let encoding = encoding.filter(|e| *e != RequestEncoding::None)?;
+        if !self.method.eq_ignore_ascii_case("POST") {
+            return None;
         }
         if self
             .headers
             .keys()
             .any(|k| k.eq_ignore_ascii_case("content-encoding"))
         {
-            return Ok(());
+            return None;
         }
         let is_json = self
             .headers
@@ -256,10 +272,36 @@ impl HttpRequest {
                     .next()
                     .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))
             });
-        if !is_json {
-            return Ok(());
+        if !is_json || !self.body.as_deref().is_some_and(|b| !b.is_empty()) {
+            return None;
         }
-        let Some(body) = self.body.as_deref().filter(|b| !b.is_empty()) else {
+        Some(encoding)
+    }
+
+    /// Validate that `encoding` is available for this request without compressing the body yet.
+    pub(crate) fn validate_encoding(&self, encoding: Option<RequestEncoding>) -> Result<()> {
+        #[cfg(not(feature = "zstd"))]
+        if self.should_encode(encoding) == Some(RequestEncoding::Zstd) {
+            return Err(AiError::invalid_request(
+                "RequestEncoding::Zstd requires enabling the `zstd` Cargo feature on opencode-ai",
+            ));
+        }
+        let _ = encoding;
+        Ok(())
+    }
+
+    /// Compress a non-empty JSON `POST` body according to `encoding` and set `content-encoding`.
+    ///
+    /// Skips non-`POST` requests, empty bodies, non-JSON `content-type`s, and requests where the
+    /// caller already set `content-encoding`. Call before `AuthSource::apply_custom` so request
+    /// signers (such as AWS SigV4) sign the compressed bytes and `content-encoding` header.
+    pub(crate) fn apply_encoding(&mut self, encoding: Option<RequestEncoding>) -> Result<()> {
+        const FAST_GZIP_THRESHOLD: usize = 2 * 1024 * 1024;
+
+        let Some(encoding) = self.should_encode(encoding) else {
+            return Ok(());
+        };
+        let Some(body) = self.body.as_deref() else {
             return Ok(());
         };
 
@@ -300,6 +342,7 @@ impl HttpRequest {
 
         self.body = Some(Bytes::from(compressed));
         self.set_header("content-encoding", header);
+        self.auto_content_encoding = true;
         Ok(())
     }
 }
@@ -500,7 +543,7 @@ impl RequestExecutor {
     pub async fn execute(
         &self,
         request: HttpRequest,
-        timeouts: TimeoutConfig,
+        timeouts: TimeoutOptions,
         call_middlewares: &[Arc<dyn HttpMiddleware>],
     ) -> Result<ExecutedResponse> {
         timeouts.validate()?;
@@ -873,11 +916,11 @@ mod tests {
             }),
             vec![mw],
         );
-        let timeouts = TimeoutConfig {
+        let timeouts = TimeoutOptions {
             headers: Some(crate::schema::options::Timeout::Duration(
                 Duration::from_millis(20),
             )),
-            ..TimeoutConfig::default()
+            ..TimeoutOptions::default()
         };
         let err = exec
             .execute(
@@ -906,9 +949,9 @@ mod tests {
             }),
             vec![],
         );
-        let timeouts = TimeoutConfig {
+        let timeouts = TimeoutOptions {
             total: Some(crate::schema::options::Timeout::Duration(Duration::MAX)),
-            ..TimeoutConfig::default()
+            ..TimeoutOptions::default()
         };
         let resp = exec
             .execute(
@@ -948,7 +991,7 @@ mod tests {
         }
 
         let exec = RequestExecutor::new(Arc::new(PendingOnceTransport), vec![]);
-        let timeouts = TimeoutConfig {
+        let timeouts = TimeoutOptions {
             headers: Some(crate::schema::options::Timeout::Duration(Duration::MAX)),
             chunk: Some(crate::schema::options::Timeout::Duration(Duration::MAX)),
             total: Some(crate::schema::options::Timeout::Duration(Duration::MAX)),
@@ -976,14 +1019,14 @@ mod tests {
             vec![],
         );
         let cases = [
-            TimeoutConfig::total(Duration::ZERO),
-            TimeoutConfig {
+            TimeoutOptions::total(Duration::ZERO),
+            TimeoutOptions {
                 headers: Some(Timeout::Duration(Duration::ZERO)),
-                ..TimeoutConfig::default()
+                ..TimeoutOptions::default()
             },
-            TimeoutConfig {
+            TimeoutOptions {
                 chunk: Some(Timeout::Duration(Duration::ZERO)),
-                ..TimeoutConfig::default()
+                ..TimeoutOptions::default()
             },
         ];
         for timeouts in cases {
@@ -997,7 +1040,7 @@ mod tests {
                 .unwrap_err();
             assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
         }
-        assert!(TimeoutConfig::disabled().validate().is_ok());
+        assert!(TimeoutOptions::disabled().validate().is_ok());
     }
 
     fn json_post(body: &[u8]) -> HttpRequest {
@@ -1157,7 +1200,7 @@ mod tests {
                 Ok(())
             }),
         );
-        let mut req = crate::Request::prompt(provider.model("gpt-4.1-mini"), "hello");
+        let mut req = crate::TextRequest::prompt(provider.model("gpt-4.1-mini"), "hello");
         req.http = crate::HttpOptions::default().encoding(RequestEncoding::Gzip);
 
         let compiled = crate::client::compile_request_standalone(&req).unwrap();

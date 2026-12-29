@@ -3,6 +3,7 @@
 
 use opencode_kit::client::rewrite::{edited_admission, is_composer_file, queued_comments, queued_text};
 use opencode_kit::client::{PathAttachment, Prompt, message_id};
+use opencode_kit::mention::CatalogMention;
 use opencode_kit::model::{self, Attachment, Delivery, PromptComment};
 use opencode_runtime::ContextFile;
 use opencode_ui::prompt_history::Entry;
@@ -86,13 +87,6 @@ fn merged_entry(mut draft: Entry, prompt: Entry) -> Entry {
     }
 }
 
-fn mention_range(text: &str, m: &serde_json::Value) -> Option<std::ops::Range<usize>> {
-    let (start, end) = (m["start"].as_u64()?, m["end"].as_u64()?);
-    let a = opencode_kit::mention::utf16_to_byte(text, start as usize)?;
-    let b = opencode_kit::mention::utf16_to_byte(text, end as usize)?;
-    (a < b && m["text"].as_str().is_none_or(|t| text.get(a..b) == Some(t))).then_some(a..b)
-}
-
 fn file_uri_path(uri: &str) -> Option<String> {
     let raw = uri.strip_prefix("file://")?;
     if raw.is_empty() || raw.contains(['?', '#']) {
@@ -136,13 +130,20 @@ pub(super) fn queued_draft(item: &model::InboxItem, include_mentions: bool) -> D
     match model::inbox_payload(id) {
         Some(payload) => {
             let text = queued_text(&payload);
+            let refs = CatalogMention::read(&payload["metadata"]["catalogMentions"]);
+            let display_byte = |offset| CatalogMention::display_byte(&refs, &text, offset);
+            let mention_range = |m: &serde_json::Value| {
+                let a = display_byte(m["start"].as_u64()? as usize)?;
+                let b = display_byte(m["end"].as_u64()? as usize)?;
+                (a < b && m["text"].as_str().is_none_or(|t| text.get(a..b) == Some(t))).then_some(a..b)
+            };
             let mut files: Vec<model::Attachment> = Vec::new();
             let mut pills: Vec<(std::ops::Range<usize>, String)> = Vec::new();
             let mut by_key: std::collections::HashMap<(String, String, String), String> = std::collections::HashMap::new();
             for f in payload["files"].as_array().into_iter().flatten() {
                 if !is_composer_file(f) {
                     if include_mentions
-                        && let Some(range) = mention_range(&text, &f["mention"])
+                        && let Some(range) = mention_range(&f["mention"])
                         && let Some(uri) = f["source"]["uri"].as_str().or_else(|| f["uri"].as_str())
                         && let Some(path) = file_uri_path(uri)
                     {
@@ -168,7 +169,7 @@ pub(super) fn queued_draft(item: &model::InboxItem, include_mentions: bool) -> D
                         k
                     }
                 };
-                if let Some(range) = mention_range(&text, &f["mention"]) {
+                if let Some(range) = mention_range(&f["mention"]) {
                     pills.push((range, format!("attachment:{att_key}")));
                 }
             }
@@ -179,14 +180,14 @@ pub(super) fn queued_draft(item: &model::InboxItem, include_mentions: bool) -> D
                 }
                 for a in payload["agents"].as_array().into_iter().flatten() {
                     if let Some(name) = a["name"].as_str()
-                        && let Some(range) = mention_range(&text, &a["mention"])
+                        && let Some(range) = mention_range(&a["mention"])
                     {
                         pills.push((range, format!("agent:{name}")));
                     }
                 }
                 for s in payload["skills"].as_array().into_iter().flatten() {
                     if let Some(sid) = s["id"].as_str()
-                        && let Some(range) = mention_range(&text, &s["mention"])
+                        && let Some(range) = mention_range(&s["mention"])
                     {
                         pills.push((range, format!("skill:{sid}")));
                     }
@@ -197,8 +198,8 @@ pub(super) fn queued_draft(item: &model::InboxItem, include_mentions: bool) -> D
                 let att_key = opencode_kit::prompt::path_attachment_key(&path_att.path);
                 for m in &path_att.mentions {
                     if let (Some(a), Some(b)) = (
-                        opencode_kit::mention::utf16_to_byte(&text, m.start),
-                        opencode_kit::mention::utf16_to_byte(&text, m.end),
+                        display_byte(m.start),
+                        display_byte(m.end),
                     ) && a < b
                         && text.get(a..b) == Some(m.text.as_str())
                     {
@@ -206,6 +207,7 @@ pub(super) fn queued_draft(item: &model::InboxItem, include_mentions: bool) -> D
                     }
                 }
             }
+            pills.extend(refs.iter().filter_map(|m| Some((m.display_range(&text)?, m.target.key()))));
             pills.sort_by_key(|(r, _)| r.start);
             let quotes = queued_comments(&payload);
             let quotes = if quotes.is_empty() { model::user_comments(id).to_vec() } else { quotes };
@@ -327,6 +329,7 @@ pub(super) fn confirm_edit_impl(host: &mut dyn QueueHost, alternate: bool) -> Co
         agents: wire.agents,
         skills: wire.skills,
         display_text: Some(wire.display),
+        catalog_mentions: wire.catalog_mentions,
         attachments: refs,
         comments: draft.quotes.clone(),
         ..Default::default()
@@ -344,7 +347,7 @@ pub(super) fn confirm_edit_impl(host: &mut dyn QueueHost, alternate: bool) -> Co
         delivery: if alternate { Delivery::Steer } else { Delivery::Queue },
         reverted: host.has_staged_revert(&session),
         prompt: draft,
-        admission: edited_admission(&session, &payload, &prompt),
+        admission: edited_admission(&payload, &prompt, &wire.text),
         ids,
         now: host.clock(),
     };

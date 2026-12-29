@@ -10,7 +10,7 @@ pub(crate) const DEFAULT_BASE_URL: &str = "https://api.z.ai/api/paas/v4";
 
 #[cfg(feature = "image")]
 pub use crate::protocols::zai_images::ZaiImageOptions;
-pub use crate::schema::provider_options::ZaiChatOptions;
+pub use crate::schema::native_options::ZaiChatOptions;
 
 define_provider_handle! {
     /// Typed Z.AI standard provider handle serving Chat Completions and Z.AI images.
@@ -40,6 +40,10 @@ impl Zai {
             pb = pb.api(crate::protocols::zai_images::api().with(|o| {
                 o.base_url = Some(DEFAULT_BASE_URL.to_owned());
             }));
+        }
+        #[cfg(feature = "catalog")]
+        {
+            pb = pb.catalog(crate::catalog::zai());
         }
         Self::from_provider(pb.build_builtin())
     }

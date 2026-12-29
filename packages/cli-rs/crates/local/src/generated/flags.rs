@@ -9,6 +9,7 @@ pub const FLAGS: &[&str] = &[
     "console_watches",
     "model_promotions",
     "model_speeds",
+    "tool_updates",
     "full_codemode",
     "codemode_repl",
     "codemode_agents",
@@ -22,6 +23,7 @@ pub const FLAGS: &[&str] = &[
     "rich_media",
     "mcp_apps",
     "sidebar_multi_select",
+    "side_threads",
 ];
 
 /// Flags only their own name turns on: `all`, `all_flags` and the build default leave them off.

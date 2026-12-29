@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { TestLLM } from "@opencode/ai/testing"
+import { TestLLM } from "../../ai/test/lib/testing"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"

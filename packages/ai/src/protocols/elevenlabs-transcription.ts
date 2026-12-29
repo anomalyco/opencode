@@ -1,9 +1,10 @@
 import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
+import type { Model } from "../model.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, Usage, type OpenString } from "../schema/index.js"
-import { type TranscriptionModel, TranscriptionResponse, type TranscriptionRequest } from "../transcription.js"
+import { TranscriptionResponse, type TranscriptionRequest } from "../transcription.js"
 import { mediaTypeExtension } from "../utils/media-type.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 import { MediaInput } from "./utils/media-input.js"
@@ -37,7 +38,7 @@ export type ElevenLabsTranscriptionOptions = {
   readonly entity_redaction_mode?: OpenString<"redacted" | "entity_type" | "enumerated_entity_type">
 } & Record<string, unknown>
 
-export type Request = TranscriptionRequest<TranscriptionModel<ElevenLabsTranscriptionOptions>>
+export type Request = TranscriptionRequest<Model<"transcription", ElevenLabsTranscriptionOptions>>
 
 // ---------------------------------------------------------------------------
 // 2. Response schema

@@ -8,15 +8,14 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
-use bytes::Bytes;
 use serde_json::{Map, Value, json};
 
 use crate::api::CompiledRequest;
 use crate::client::RunOptions;
 use crate::error::{AiError, Result};
 use crate::protocols::prepare::canonical_json;
-use crate::schema::options::TimeoutConfig;
-use crate::schema::request::Request;
+use crate::schema::options::TimeoutOptions;
+use crate::schema::request::TextRequest;
 use crate::transport::{ChannelCheckpoint, ContinuationAttempt, ExecutedResponse, RequestExecutor};
 
 pub const BETA: &str = "message-threads-2026-08-12";
@@ -45,7 +44,7 @@ struct CheckpointValue {
 }
 
 /// Whether Anthropic message threads should be active for `request` targeting `url`.
-pub fn is_enabled(request: &Request, url: &str) -> bool {
+pub fn is_enabled(request: &TextRequest, url: &str) -> bool {
     if let Some(explicit) = request.model.capabilities().message_threads {
         return explicit;
     }
@@ -73,10 +72,10 @@ pub fn is_body_eligible(body: &Map<String, Value>) -> bool {
 /// Execute `compiled` using Anthropic message threads when eligible, falling back and recovering
 /// automatically on server thread rejections.
 pub async fn execute(
-    request: &Request,
+    request: &TextRequest,
     compiled: CompiledRequest,
     executor: &RequestExecutor,
-    timeouts: TimeoutConfig,
+    timeouts: TimeoutOptions,
     options: &RunOptions,
 ) -> Result<(ExecutedResponse, Option<ThreadObserver>)> {
     let Some(continuation) = options.continuation.as_ref() else {
@@ -171,17 +170,8 @@ pub async fn execute(
         let mut next_betas = betas.clone();
         next_betas.push(BETA.to_owned());
         http_req.set_header("anthropic-beta", next_betas.join(","));
-        http_req.body = Some(Bytes::from(bytes));
         let merged_http = request.model.http().merge(&request.http);
-        if !merged_http
-            .headers
-            .keys()
-            .chain(request.model.headers().keys())
-            .any(|k| k.eq_ignore_ascii_case("content-encoding"))
-        {
-            http_req.headers.remove("content-encoding");
-        }
-        http_req.apply_encoding(merged_http.encoding)?;
+        http_req.replace_json_body(bytes, merged_http.encoding)?;
 
         match executor
             .execute(http_req, timeouts, &options.middlewares)

@@ -154,7 +154,7 @@ mod ops {
         fn text_stamp(&self, plan: &GroupPlan, session: &str) -> Option<u64>;
         fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript)) -> bool;
         fn mcp_apps_enabled(&self, session: &str) -> bool;
-        fn render_mcp_apps(&self, p: &Pal, session: &str, c: &Call<'_>) -> Option<El>;
+        fn render_mcp_apps_group(&self, p: &Pal, session: &str, calls: &[Call<'_>]) -> Option<El>;
         fn attach_trigger_press(&self, trigger: El, session: String, key: String) -> El;
         fn build_words(&self, p: &Pal, a: WordsCall<'_>) -> El;
         fn build_virtual_list(&self, p: &Pal, v: chrome::VirtualListArgs<'_>, live: bool, fade: f32) -> El;
@@ -227,15 +227,15 @@ mod ops {
             <S as TimelineHost>::with_transcript(self, session, f).is_some()
         }
         fn mcp_apps_enabled(&self, session: &str) -> bool { <S as TimelineHost>::mcp_apps_enabled(self, session) }
-        fn render_mcp_apps(&self, p: &Pal, session: &str, c: &Call<'_>) -> Option<El> {
-            <S as TimelineHost>::render_mcp_apps(self, p, session, c)
+        fn render_mcp_apps_group(&self, p: &Pal, session: &str, calls: &[Call<'_>]) -> Option<El> {
+            <S as TimelineHost>::render_mcp_apps_group(self, p, session, calls)
         }
         fn attach_trigger_press(&self, trigger: El, session: String, key: String) -> El {
             trigger.on_press(move |s: &mut S, tx: &mut rune::Tx| super::super::heights::press_group(s, tx, &session, &key))
         }
         fn build_words(&self, p: &Pal, a: WordsCall<'_>) -> El {
             match a.heading {
-                Heading::Activity { activity, script_failed } => activity_words(self, p, a.session, a.key, activity, a.live, *script_failed),
+                Heading::Activity(activity) => activity_words(self, p, a.session, a.key, activity, a.live),
                 Heading::Notice(n) => n.words(self, p),
                 Heading::Used(l) => used_words(self, p, a.key, l, a.live),
             }
@@ -364,7 +364,10 @@ pub fn group<S: TimelineHost>(
 
 // Keep the frames beside the disclosure so folding the steps never unmounts a live app.
 fn with_apps(s: &dyn ops::GroupOps, p: &Pal, session: &str, row: El, steps: &[Step]) -> El {
-    with_apps_in(row, steps, &|c| s.mcp_apps_enabled(session).then(|| s.render_mcp_apps(p, session, c)).flatten())
+    if !s.mcp_apps_enabled(session) {
+        return row;
+    }
+    with_apps_in(row, steps, &|calls| s.render_mcp_apps_group(p, session, calls))
 }
 
 #[inline(never)]

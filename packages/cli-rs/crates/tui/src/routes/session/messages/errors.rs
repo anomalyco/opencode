@@ -329,7 +329,7 @@ fn go_notice(error: &SessionStructuredError, resets: &str, from_console: bool) -
     // Go model, not a step in Console's metadata.
     if error.r#type == "provider.go-active" {
         return Some(LimitNotice {
-            title: "OpenCode Go is active".to_owned(),
+            title: "Free usage limit reached".to_owned(),
             body: "Switch to an OpenCode Go model with".to_owned(),
             key: None,
             links: Vec::new(),
@@ -670,7 +670,7 @@ mod tests {
     #[test]
     fn a_go_active_refusal_names_the_model_switch() {
         let notice = go_notice(&refusal("provider.go-active", 429, ""), "", false).unwrap();
-        assert_eq!(notice.title, "OpenCode Go is active");
+        assert_eq!(notice.title, "Free usage limit reached");
         assert_eq!(notice.body, "Switch to an OpenCode Go model with");
         assert!(notice.links.is_empty());
     }

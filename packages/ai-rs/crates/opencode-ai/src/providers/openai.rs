@@ -30,7 +30,7 @@ pub use crate::protocols::openai_responses::{
 pub use crate::protocols::openai_speech::OpenAiSpeechOptions;
 #[cfg(feature = "transcription")]
 pub use crate::protocols::openai_transcription::OpenAiTranscriptionOptions;
-pub use crate::schema::provider_options::OpenAiChatOptions;
+pub use crate::schema::native_options::OpenAiChatOptions;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 
@@ -215,7 +215,7 @@ impl OpenAiBuilder {
         }
         #[cfg(feature = "catalog")]
         {
-            pb = pb.catalog(crate::catalog::openai().clone());
+            pb = pb.catalog(crate::catalog::openai());
         }
 
         if let Some(org) = self.organization {
@@ -385,7 +385,7 @@ fn catalog_reasoning_supported(model_id: &str) -> Option<bool> {
     #[cfg(feature = "catalog")]
     {
         crate::catalog::openai()
-            .lookup(model_id)
+            .lookup_for_apis(["responses", "chat-completions"], model_id)
             .and_then(|(_, entry)| entry.capabilities.reasoning.as_ref())
             .and_then(|r| r.supported)
     }
@@ -399,7 +399,7 @@ fn catalog_reasoning_supported(model_id: &str) -> Option<bool> {
 #[cfg(all(test, feature = "catalog"))]
 mod tests {
     use super::*;
-    use crate::schema::request::Request;
+    use crate::schema::request::TextRequest;
 
     #[test]
     fn skips_default_reasoning_effort_when_catalog_marks_reasoning_unsupported() {
@@ -415,7 +415,7 @@ mod tests {
                 .and_then(|r| r.supported),
             Some(false)
         );
-        let req = Request::prompt(model, "Latest news?");
+        let req = TextRequest::prompt(model, "Latest news?");
         let body = crate::client::compile_request_standalone(&req)
             .expect("compiled")
             .body;

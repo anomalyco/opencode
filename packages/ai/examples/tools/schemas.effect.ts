@@ -2,7 +2,7 @@ import { toStandardJsonSchema } from "@valibot/to-json-schema"
 import * as v from "valibot"
 import { Effect } from "effect"
 import { z } from "zod"
-import { AI, ai, tool } from "@opencode/ai/effect"
+import { AI, ai, StreamEvent, tool } from "@opencode/ai/effect"
 import { openai } from "@opencode/ai/providers"
 
 // #region schemas
@@ -26,14 +26,15 @@ const holidays = tool({
 })
 
 export const program = ai
-  .collect(
-    ai.loop({
-      model: openai().model("gpt-4.1-mini"),
-      prompt: "Convert 100 USD to EUR.",
-      tools: [convert, rate, holidays],
-    }),
+  .loop({
+    model: openai().model("gpt-4.1-mini"),
+    prompt: "Convert 100 USD to EUR.",
+    tools: [convert, rate, holidays],
+  })
+  .pipe(
+    StreamEvent.collect,
+    Effect.map((result) => result.finish),
   )
-  .pipe(Effect.map((result) => result.finish))
 // #endregion
 
 if (import.meta.main) console.log(await Effect.runPromise(program.pipe(Effect.provide(AI.layerFetch))))

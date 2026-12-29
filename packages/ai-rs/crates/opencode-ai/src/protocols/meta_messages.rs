@@ -13,7 +13,7 @@ use crate::protocols::meta_responses::MetaWebSearchTool;
 use crate::protocols::shared::flatten_tools;
 use crate::schema::events::EventStream;
 use crate::schema::options::{Capabilities, ExplicitCacheCapability, ToolUpdateKind};
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::transport::ExecutedResponse;
 
 const ADAPTER: &str = "meta-messages";
@@ -38,7 +38,7 @@ impl LanguageProtocol for MetaMessagesProtocol {
         anthropic_messages::PATH
     }
 
-    fn supports_effort_updates(&self, request: &Request) -> bool {
+    fn supports_effort_updates(&self, request: &TextRequest) -> bool {
         anthropic_messages::AnthropicMessagesProtocol.supports_effort_updates(request)
     }
 
@@ -46,11 +46,11 @@ impl LanguageProtocol for MetaMessagesProtocol {
         anthropic_messages::AnthropicMessagesProtocol.tool_update_kinds()
     }
 
-    fn tool_update_placeable(&self, request: &Request, index: usize) -> bool {
+    fn tool_update_placeable(&self, request: &TextRequest, index: usize) -> bool {
         anthropic_messages::AnthropicMessagesProtocol.tool_update_placeable(request, index)
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         let mut body = anthropic_messages::encode_request(request)?;
         let definitions = flatten_tools(&request.tools);
 
@@ -122,7 +122,7 @@ impl LanguageProtocol for MetaMessagesProtocol {
         Ok(body)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         anthropic_messages::decode_stream(request, response)
     }
 }

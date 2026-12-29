@@ -15,17 +15,18 @@ use crate::schema::events::{EventStream, StreamEvent};
 use crate::schema::options::{
     NativeMetadata, ToolSchemaSanitizer, ToolUpdateKind, deep_merge_json,
 };
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::ToolEntry;
 use crate::transport::ExecutedResponse;
 
 /// Output of a gateway protocol's `prepare` hook.
 pub struct PreparedGatewayRequest {
-    pub request: Request,
+    pub request: TextRequest,
     pub body_overlay: Map<String, Value>,
 }
 
-pub type GatewayPrepareFn = Arc<dyn Fn(&Request) -> Result<PreparedGatewayRequest> + Send + Sync>;
+pub type GatewayPrepareFn =
+    Arc<dyn Fn(&TextRequest) -> Result<PreparedGatewayRequest> + Send + Sync>;
 
 /// Wrapper protocol delegating to an inner [`LanguageProtocol`] while applying gateway
 /// body transforms and capturing `provider_metadata.gateway` on `Finish`.
@@ -39,7 +40,7 @@ impl GatewayProtocol {
     pub fn new(
         id: &'static str,
         inner: Arc<dyn LanguageProtocol>,
-        prepare: impl Fn(&Request) -> Result<PreparedGatewayRequest> + Send + Sync + 'static,
+        prepare: impl Fn(&TextRequest) -> Result<PreparedGatewayRequest> + Send + Sync + 'static,
     ) -> Self {
         Self {
             id,
@@ -58,11 +59,11 @@ impl LanguageProtocol for GatewayProtocol {
         self.inner.path()
     }
 
-    fn path_for(&self, request: &Request) -> Cow<'static, str> {
+    fn path_for(&self, request: &TextRequest) -> Cow<'static, str> {
         self.inner.path_for(request)
     }
 
-    fn request_path(&self, request: &Request, body: &Map<String, Value>) -> String {
+    fn request_path(&self, request: &TextRequest, body: &Map<String, Value>) -> String {
         self.inner.request_path(request, body)
     }
 
@@ -72,7 +73,7 @@ impl LanguageProtocol for GatewayProtocol {
 
     fn extra_headers(
         &self,
-        request: &Request,
+        request: &TextRequest,
         body: &Map<String, Value>,
         existing_headers: &BTreeMap<String, String>,
     ) -> BTreeMap<String, String> {
@@ -83,7 +84,7 @@ impl LanguageProtocol for GatewayProtocol {
         self.inner.sanitizer()
     }
 
-    fn supports_effort_updates(&self, request: &Request) -> bool {
+    fn supports_effort_updates(&self, request: &TextRequest) -> bool {
         self.inner.supports_effort_updates(request)
     }
 
@@ -99,7 +100,7 @@ impl LanguageProtocol for GatewayProtocol {
         self.inner.tool_update_kinds()
     }
 
-    fn tool_update_placeable(&self, request: &Request, index: usize) -> bool {
+    fn tool_update_placeable(&self, request: &TextRequest, index: usize) -> bool {
         self.inner.tool_update_placeable(request, index)
     }
 
@@ -107,7 +108,7 @@ impl LanguageProtocol for GatewayProtocol {
         self.inner.tool_update_declarable(tool)
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         let prepared = (self.prepare)(request)?;
         let mut body = self.inner.encode_request(&prepared.request)?;
         for (k, v) in prepared.body_overlay {
@@ -116,7 +117,7 @@ impl LanguageProtocol for GatewayProtocol {
         Ok(body)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         let caller_wants_raw = request.include_raw;
         let mut inner_req = request.clone();
         inner_req.include_raw = true;
@@ -193,9 +194,9 @@ mod tests {
     use crate::protocols::{anthropic_messages, open_responses};
     use crate::provider::{ModelDefinition, Provider};
     use crate::schema::options::Capabilities;
-    use crate::schema::request::Request;
+    use crate::schema::request::TextRequest;
 
-    fn model_with_updates(api: crate::api::Api, id: &str, updates: bool) -> Request {
+    fn model_with_updates(api: crate::api::Api, id: &str, updates: bool) -> TextRequest {
         let provider = Provider::builder("test")
             .base_url("https://example.test/v1")
             .api(api)
@@ -205,7 +206,7 @@ mod tests {
             reasoning_updates: Some(updates),
             ..Capabilities::default()
         });
-        Request::prompt(provider.try_model_with(id, def).unwrap(), "hi")
+        TextRequest::prompt(provider.try_model_with(id, def).unwrap(), "hi")
     }
 
     #[test]

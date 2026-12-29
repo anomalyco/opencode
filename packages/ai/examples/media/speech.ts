@@ -18,7 +18,7 @@ export async function main(fetch?: typeof globalThis.fetch) {
       format: "mp3",
       instructions: "Warm and unhurried.",
     })
-    response.audio // a Media.Asset; save it with ai.write(response.audio, "hello.mp3")
+    response.audio // a Media.Asset; save it with ai.media.write(response.audio, "hello.mp3")
 
     // Chunks as they arrive, then one finish with the assembled clip.
     let received = 0
@@ -37,7 +37,7 @@ export async function docsExample() {
     voice: "coral",
     format: "mp3",
   })
-  await ai.write(audio, "hello.mp3")
+  await ai.media.write(audio, "hello.mp3")
   // #endregion
 }
 

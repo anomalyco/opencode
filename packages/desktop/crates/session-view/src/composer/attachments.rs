@@ -355,6 +355,20 @@ pub fn paste_immediate_outcome<S: ComposerHost>(s: &mut S, content: &ClipboardCo
     paste_immediate_outcome_inner(s, content)
 }
 
+/// Rune offers a pasted browser raster image in both `web_files()` and `image()`. Let a single
+/// decoded raster image keep the synchronous `image()` path (PNG transcode, `pasted-image-N.png`
+/// naming, and `@`-mention pill) while routing non-image files and multi-file pastes as files.
+#[cfg(target_arch = "wasm32")]
+fn is_single_decoded_raster_image(content: &ClipboardContent) -> bool {
+    let [file] = content.web_files() else { return false };
+    if !content.image().is_some_and(|img| !img.png().is_empty()) {
+        return false;
+    }
+    let mime = file.mime().split(';').next().unwrap_or_default().trim();
+    mime.as_bytes().get(..6).is_some_and(|p| p.eq_ignore_ascii_case(b"image/"))
+        && !mime.eq_ignore_ascii_case("image/svg+xml")
+}
+
 #[inline(never)]
 fn paste_immediate_outcome_inner(
     s: &mut dyn super::ops::ComposerOps,
@@ -364,6 +378,13 @@ fn paste_immediate_outcome_inner(
         return PasteOutcome::Unhandled;
     }
     if !content.files().is_empty() && s.composer_paste_files(content.files()) {
+        return PasteOutcome::Attached;
+    }
+    #[cfg(target_arch = "wasm32")]
+    if !content.web_files().is_empty()
+        && !is_single_decoded_raster_image(content)
+        && s.composer_paste_web_files(content.web_files())
+    {
         return PasteOutcome::Attached;
     }
     let Some(img) = content.image() else { return PasteOutcome::Unhandled };

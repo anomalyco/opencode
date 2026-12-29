@@ -1,6 +1,5 @@
 import { Duration, Option, Schema, Struct } from "effect"
 import type { MaxTokensField } from "@opencode/schema/model-compatibility"
-import type { Api } from "../api.js"
 import type { ApiKeyInput } from "../secret.js"
 import { isModel, type Model } from "../model.js"
 import { isRecord } from "../utils/record.js"
@@ -87,7 +86,7 @@ export interface ClientTls {
  * Per-phase time limits, each `false` to disable it. The Effect API takes any `Duration.Input`, where a number is
  * milliseconds; the Promise API takes milliseconds.
  */
-export interface TimeoutConfig<Time = Duration.Input> {
+export interface TimeoutOptions<Time = Duration.Input> {
   /** The whole request, from send until the response completes. Unbounded when unset. */
   readonly total?: Time | false
   /** Until response headers arrive. */
@@ -97,7 +96,7 @@ export interface TimeoutConfig<Time = Duration.Input> {
 }
 
 /** A limit for the whole request, `false` to disable it, or per-phase limits. */
-export type RequestTimeout<Time = Duration.Input> = Time | false | TimeoutConfig<Time>
+export type RequestTimeout<Time = Duration.Input> = Time | false | TimeoutOptions<Time>
 
 /** Per-phase limits decoded from a `RequestTimeout`, defaults applied; a disabled phase is `Duration.infinity`. */
 export interface Timeouts {
@@ -124,7 +123,7 @@ export interface HttpOptions<Time = Duration.Input> {
 /** The HTTP option types with their time limits as `Time`, for an API to narrow from one definition. */
 export interface HttpOptionTypes<Time> {
   readonly timeout: RequestTimeout<Time>
-  readonly timeoutConfig: TimeoutConfig<Time>
+  readonly timeoutOptions: TimeoutOptions<Time>
   readonly options: HttpOptions<Time>
   readonly request: RequestHttpOptions<Time>
 }
@@ -149,8 +148,8 @@ export interface TransportOptions {
 }
 
 /** The fields every request shares, whatever its modality. */
-export interface BaseRequest<Model, Options = NativeOptions> {
-  readonly model: Model
+export interface BaseRequest<M, Options = NativeOptions> {
+  readonly model: M
   /** Provider options. Keys the model's API types map to its own fields; any other key is sent as written. */
   readonly native?: Options
   readonly http?: RequestHttpOptions
@@ -160,7 +159,7 @@ export interface BaseRequest<Model, Options = NativeOptions> {
 
 export const timeoutConfig = <Time extends Duration.Input>(
   timeout: RequestTimeout<Time> | undefined,
-): TimeoutConfig<Time> => (isTimeoutConfig(timeout) ? timeout : { total: timeout })
+): TimeoutOptions<Time> => (isTimeoutOptions(timeout) ? timeout : { total: timeout })
 
 const DEFAULT_HTTP_TIMEOUT = Duration.millis(DEFAULT_HTTP_TIMEOUT_MS)
 const DEFAULT_CHUNK_TIMEOUT = Duration.millis(DEFAULT_CHUNK_TIMEOUT_MS)
@@ -219,8 +218,8 @@ const parseTimeoutValue = (value: unknown, fallback: Duration.Duration): Option.
  */
 export const parseTimeouts = (timeout: unknown): Option.Option<Timeouts> => {
   if (timeout === undefined) return Option.some(DEFAULT_TIMEOUTS)
-  const config: TimeoutConfig<unknown> = isTimeoutConfig(timeout as RequestTimeout)
-    ? (timeout as TimeoutConfig<unknown>)
+  const config: TimeoutOptions<unknown> = isTimeoutOptions(timeout as RequestTimeout)
+    ? (timeout as TimeoutOptions<unknown>)
     : { total: timeout }
   const total = parseTimeoutValue(config.total, Duration.infinity)
   const headers = parseTimeoutValue(config.headers, DEFAULT_HTTP_TIMEOUT)
@@ -238,9 +237,9 @@ export const decodeTimeout = (timeout: Duration.Input | false | undefined, fallb
   Option.getOrThrowWith(parseTimeoutValue(timeout, fallback), () => new Error(`Invalid timeout: ${String(timeout)}`))
 
 // A `Duration`, a `[seconds, nanos]` tuple and a `Duration.DurationObject` are objects too.
-const isTimeoutConfig = <Time extends Duration.Input>(
+const isTimeoutOptions = <Time extends Duration.Input>(
   timeout: RequestTimeout<Time> | undefined,
-): timeout is TimeoutConfig<Time> =>
+): timeout is TimeoutOptions<Time> =>
   isRecord(timeout) &&
   !Duration.isDuration(timeout) &&
   Object.keys(timeout).every((key) => TIMEOUT_CONFIG_FIELDS.has(key))
@@ -316,6 +315,7 @@ export const mergeRequestOptions = (
 export type OpenString<Known extends string> = Known | (string & {})
 
 export const ReasoningEfforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const
+/** Portable reasoning effort accepted by `TextRequest.reasoning`; unknown strings pass through unclamped. */
 export type ReasoningEffort = OpenString<(typeof ReasoningEfforts)[number]>
 export const ReasoningEffort = Schema.declare<ReasoningEffort>(
   (value): value is ReasoningEffort => typeof value === "string",
@@ -326,7 +326,7 @@ export const ReasoningEffort = Schema.declare<ReasoningEffort>(
 export type LanguageModelSanitizerCompatibility = "gemini" | "moonshot" | "none"
 
 /** How the model's endpoint departs from its protocol on the wire; the protocol adapts each request to it. */
-export interface LanguageModelCompatibility {
+export interface Compatibility {
   readonly sanitizer?: LanguageModelSanitizerCompatibility
   readonly reasoningField?: string
   /** Require every assistant message to include its reasoning field, even when empty. */
@@ -549,13 +549,7 @@ export interface Modalities {
   readonly output: ReadonlyArray<string>
 }
 
-/** A model on a language API: the plain `Model` record of kind `language`. */
-export type LanguageModel<
-  Options extends NativeOptions = NativeOptions,
-  Compact extends Api.CompactionCapability | undefined = Api.CompactionCapability | undefined,
-> = Model<"language", Options, Compact>
-
-export const LanguageModelSchema = Schema.declare((value): value is LanguageModel => isModel(value, "language"), {
+export const LanguageModelSchema = Schema.declare((value): value is Model => isModel(value, "language"), {
   expected: "AI.LanguageModel",
 })
 
@@ -585,7 +579,7 @@ export class CacheHint extends Schema.Class<CacheHint>("AI.CacheHint")({
 // `"auto"` without the tools breakpoint and `{ ttl }` is `"auto"` with that
 // lifetime. Routes without inline markers send `ttl` as a request-level cache
 // option where one exists.
-export const CachePolicyObject = Schema.Struct({
+export const CacheOptions = Schema.Struct({
   tools: Schema.optional(Schema.Boolean),
   system: Schema.optional(Schema.Boolean),
   messages: Schema.optional(
@@ -598,7 +592,7 @@ export const CachePolicyObject = Schema.Struct({
   ),
   ttl: Schema.optional(CacheTTL),
 })
-export type CachePolicyObject = Schema.Schema.Type<typeof CachePolicyObject>
+export type CacheOptions = Schema.Schema.Type<typeof CacheOptions>
 
-export const CachePolicy = Schema.Union([Schema.Literal("auto"), Schema.Literal("none"), CachePolicyObject])
+export const CachePolicy = Schema.Union([Schema.Literal("auto"), Schema.Literal("none"), CacheOptions])
 export type CachePolicy = Schema.Schema.Type<typeof CachePolicy>

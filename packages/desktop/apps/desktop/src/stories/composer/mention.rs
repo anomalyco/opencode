@@ -1,9 +1,10 @@
 //! The storybook's Mentions story (Composer › Mentions): a sent prompt whose bubble shows a badge
-//! for each kind of mention (agent, skill, file, folder, reference, session), and a draft in the
+//! for each kind of mention (agent, skill, file, folder, reference, session, project, model), and a draft in the
 //! composer with the same badges. P lands the prompt again, R replays. Also Timeline › Session
 //! mention.
 
 use crate::stories::fixture_ids::SIXTH as OTHER;
+use opencode_kit::mention::CatalogRef;
 use rune::{Play, TextEdit, Tx};
 use serde_json::json;
 
@@ -20,7 +21,6 @@ fn open(s: &mut App, tx: &mut Play<App>) {
     prompt(s, tx);
 }
 
-/// "Ask @explore and @opencode about @src/stream.rs and @assets/screenshot.png in @src/ui/, like @<session> did".
 pub(crate) fn draft() -> TextEdit {
     let mut e = TextEdit::new("");
     e.insert("Ask ");
@@ -33,37 +33,43 @@ pub(crate) fn draft() -> TextEdit {
     e.insert_pill("file:assets/screenshot.png", "@assets/screenshot.png");
     e.insert(" in ");
     e.insert_pill("file:src/ui/", "@src/ui/");
-    e.insert(", like ");
+    e.insert(", see ");
+    e.insert_pill("reference:/repo/docs", "@docs");
+    e.insert(" and ");
     e.insert_pill(format!("session:{OTHER}"), "@Migrate config loader to the new schema");
-    e.insert(" did");
+    let [project, model] = catalog();
+    e.insert(". Review ");
+    e.insert_pill(project.key(), &format!("@{}", project.name()));
+    e.insert(" using ");
+    e.insert_pill(model.key(), &format!("@{}", model.name()));
     e
+}
+
+fn catalog() -> [CatalogRef; 2] {
+    [
+        CatalogRef::Project { name: "harbor".into(), id: "686172626f720000".into(), directory: "/Users/demo/code/harbor".into() },
+        CatalogRef::Model { name: "Gemini 2.5 Pro".into(), provider: "google".into(), id: "gemini-2.5-pro".into() },
+    ]
 }
 
 /// The sent prompt: its text and the mentions the server records for it.
 fn prompt(s: &mut App, tx: &mut Tx) {
-    let text = format!("@assets/screenshot.png Have @explore use @opencode on @src/stream.rs, @src/ui/ and @docs, as in @session:{OTHER}");
-    let at = |m: &str| {
-        let start = text.find(m).unwrap_or(0);
-        json!({ "start": start, "end": start + m.len(), "text": m })
+    let edit = draft();
+    let pills: Vec<_> = edit.pills().collect();
+    let wire = opencode_feature_mentions::wire(&edit.text, &pills, "/repo", str::to_owned);
+    let prompt = opencode_kit::prompt::Prompt {
+        text: wire.text,
+        display_text: Some(wire.display),
+        catalog_mentions: wire.catalog_mentions,
+        files: wire.files,
+        agents: wire.agents,
+        skills: wire.skills,
+        ..Default::default()
     };
+    let mut data = prompt.body();
     let n = s.transcripts.get(&sid(s)).map_or(0, |t| t.messages.len());
-    emit(
-        s,
-        "session.prompted",
-        json!({
-            "messageID": format!("msg_zzzzmention{n:04}"),
-            "text": text,
-            "agents": [{ "name": "explore", "mention": at("@explore") }],
-            "skills": [{ "id": "opencode", "name": "OpenCode", "mention": at("@opencode") }],
-            "files": [
-                { "uri": "file:///repo/assets/screenshot.png", "name": "screenshot.png", "mime": "image/png", "mention": at("@assets/screenshot.png") },
-                { "uri": "file:///repo/src/stream.rs", "name": "stream.rs", "mime": "text/plain", "mention": at("@src/stream.rs") },
-                { "uri": "file:///repo/src/ui", "name": "ui", "mime": "text/plain", "mention": at("@src/ui/") },
-                { "uri": "file:///repo/docs", "name": "docs", "mime": "application/x-directory", "mention": at("@docs") },
-            ],
-        }),
-        tx,
-    );
+    data["messageID"] = format!("msg_zzzzmention{n:04}").into();
+    emit(s, "session.prompted", data, tx);
 }
 
 /// Timeline › Session mention (p279): Kit's prompt naming a known session and one this window

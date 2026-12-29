@@ -11,8 +11,8 @@ pub const DEFAULT_HEADERS_TIMEOUT: Duration = Duration::from_secs(300);
 /// Applied to `timeout.chunk` when a request leaves it unset (15 minutes).
 pub const DEFAULT_CHUNK_TIMEOUT: Duration = Duration::from_secs(900);
 
-/// Internal map of lowered provider-native option fields (public requests use typed `ProviderOptions` and `HttpOptions::body`).
-pub type NativeOptions = Map<String, Value>;
+/// Internal map of lowered provider-native option fields (public requests use typed `NativeOptions` and `HttpOptions::body`).
+pub(crate) type NativeMap = Map<String, Value>;
 
 /// Provider-keyed native metadata attached to parts, events, and usage (e.g. `{"openai": {...}}`).
 pub type NativeMetadata = BTreeMap<String, Map<String, Value>>;
@@ -407,7 +407,7 @@ pub(crate) fn is_valid_cache_ttl(value: &str) -> bool {
     !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Message-level placement strategy for [`CachePolicyObject`].
+/// Message-level placement strategy for [`CacheOptions`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CacheMessagesPolicy {
@@ -421,9 +421,9 @@ pub enum CacheMessagesPolicy {
     Tail(usize),
 }
 
-/// Fine-grained prompt cache policy object mirroring `CachePolicyObject` in `@opencode/ai`.
+/// Fine-grained prompt cache options.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CachePolicyObject {
+pub struct CacheOptions {
     /// Tool declarations available to the model, sent in the given order.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<bool>,
@@ -451,7 +451,7 @@ pub enum CachePolicy {
     /// None variant.
     None,
     /// Custom variant.
-    Custom(CachePolicyObject),
+    Custom(CacheOptions),
 }
 
 impl CachePolicy {
@@ -564,7 +564,7 @@ impl From<Duration> for Timeout {
 /// Every configured [`Timeout::Duration`] must be non-zero; zero durations are rejected with
 /// [`crate::AiErrorReason::InvalidRequest`]. Use [`Timeout::Disabled`] to disable a phase.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct TimeoutConfig {
+pub struct TimeoutOptions {
     /// Whole request from send until the response stream completes. Unbounded when `None`.
     pub total: Option<Timeout>,
     /// Until response headers arrive. Defaults to [`DEFAULT_HEADERS_TIMEOUT`] (300s).
@@ -573,7 +573,7 @@ pub struct TimeoutConfig {
     pub chunk: Option<Timeout>,
 }
 
-impl TimeoutConfig {
+impl TimeoutOptions {
     /// Set a single total timeout across the entire request.
     pub fn total(duration: Duration) -> Self {
         Self {
@@ -648,7 +648,7 @@ pub struct HttpOptions {
     /// Additional URL query parameters.
     pub query: BTreeMap<String, String>,
     /// Timeout.
-    pub timeout: Option<TimeoutConfig>,
+    pub timeout: Option<TimeoutOptions>,
     /// Final raw JSON object overlay deep-merged over the encoded provider body.
     ///
     /// This is the single raw-JSON escape hatch for bleeding-edge provider parameters not yet
@@ -684,7 +684,7 @@ impl HttpOptions {
     }
 
     /// Set timeout.
-    pub fn timeout(mut self, timeout: TimeoutConfig) -> Self {
+    pub fn timeout(mut self, timeout: TimeoutOptions) -> Self {
         self.timeout = Some(timeout);
         self
     }

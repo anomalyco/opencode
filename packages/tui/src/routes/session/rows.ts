@@ -24,6 +24,15 @@ import {
 import { groupID } from "./anchors"
 export type { CacheUsage, PartRef, SessionRow } from "./grouping/session"
 
+/** The synthetic marker separating a /btw side thread's copied context from its own messages. */
+export function isSideThreadNotice(message: SessionMessageInfo) {
+  return message.type === "synthetic" && message.metadata?.notice === "side-thread"
+}
+
+export function sideThreadNoticeIndex(messages: readonly SessionMessageInfo[]) {
+  return messages.findIndex(isSideThreadNotice)
+}
+
 /**
  * A page boundary can cut a group in half, which would show a partial summary and
  * give the group a provisional ID (derived from its first part). While the oldest
@@ -59,7 +68,10 @@ export function createSessionRows(
   const verbosity = () => config.data.session?.verbosity ?? defaultVerbosity
 
   function reduce() {
-    const messages = data.session.message.list(sessionID())
+    const all = data.session.message.list(sessionID())
+    const notice = sideThreadNoticeIndex(all)
+    // A /btw side thread copies its parent's history for the model; only its own messages belong on screen.
+    const messages = notice === -1 ? all : all.slice(notice + 1)
     const inputs = new Set(data.session.input.list(sessionID()))
     const pending = data.session.pending.list(sessionID())
     const queued = new Set(
@@ -142,7 +154,7 @@ export function createSessionRows(
           await completeGroupBoundary({
             rows,
             messages: () => data.session.message.list(id).length,
-            more: () => data.session.message.more(id),
+            more: () => sideThreadNoticeIndex(data.session.message.list(id)) === -1 && data.session.message.more(id),
             loadMore: () => data.session.message.loadMore(id, { beforePublish }),
             active: () => sessionID() === id,
           }).catch(() => undefined)
@@ -266,7 +278,9 @@ export function createSessionRows(
     if (
       event.data.sessionID === sessionID() &&
       (event.data.item.type === "user" ||
-        (event.data.item.type === "synthetic" && event.data.item.payload.description?.trim()))
+        (event.data.item.type === "synthetic" &&
+          event.data.item.payload.metadata?.notice !== "side-thread" &&
+          event.data.item.payload.description?.trim()))
     )
       appendMessage(event.data.inboxID)
   }

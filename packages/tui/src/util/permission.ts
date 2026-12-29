@@ -144,6 +144,15 @@ export function permissionPresentation(
     }
   }
 
+  if (action === "handoff") {
+    const message = text(metadata.message) || text(input.message)
+    return {
+      icon: "→",
+      title: "Send to main agent",
+      lines: message ? message.split("\n") : [],
+    }
+  }
+
   if (action === "artifact_publish") {
     return {
       icon: "↑",
