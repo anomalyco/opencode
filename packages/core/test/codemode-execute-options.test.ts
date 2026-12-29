@@ -1,5 +1,4 @@
 import { describe, expect } from "bun:test"
-import { CodeMode } from "@opencode/codemode"
 import { Agent } from "@opencode/core/agent"
 import { ServerHandoff } from "@opencode/core/codemode/handoff-signal"
 import { CodeModeJob } from "@opencode/core/codemode/job"
@@ -94,20 +93,15 @@ const harness = Effect.gen(function* () {
 })
 
 describe("execute timeout and background", () => {
-  it.effect("has only code without full_codemode", () =>
+  it.effect("exposes timeout and background with and without full_codemode", () =>
     Effect.sync(() => {
-      expect(tool(false).input).toBe(CodeMode.Input)
-      expect(Object.keys(tool(false).input.fields)).toEqual(["code"])
-      expect(tool(false).description).not.toContain("background")
-      expect(() =>
-        Schema.decodeUnknownSync(tool(false).input, { onExcessProperty: "error" })({ code: "1", background: true }),
-      ).toThrow()
-    }),
-  )
-
-  it.effect("adds timeout and background with full_codemode", () =>
-    Effect.sync(() => {
-      expect(Object.keys(tool(true).input.fields)).toEqual(["code", "timeout", "background"])
+      for (const full of [false, true]) {
+        expect(tool(full).input).toBe(CodeModeTool.FullInput)
+        expect(Object.keys(tool(full).input.fields)).toEqual(["code", "timeout", "background"])
+        expect(tool(full).description).toContain("Don't poll, sleep, or run it again.")
+      }
+      expect(tool(false).description).not.toContain("// @input:")
+      expect(tool(true).description).toContain("// @input:")
       expect(Schema.decodeUnknownSync(CodeModeTool.FullInput)({ code: "1", timeout: 3000, background: true })).toEqual({
         code: "1",
         timeout: 3000,
@@ -115,7 +109,6 @@ describe("execute timeout and background", () => {
       })
       expect(() => Schema.decodeUnknownSync(CodeModeTool.FullInput)({ code: "1", timeout: 0 })).toThrow()
       expect(() => Schema.decodeUnknownSync(CodeModeTool.FullInput)({ code: "1", timeout: 1.5 })).toThrow()
-      expect(tool(true).description).toContain("Don't poll, sleep, or run it again.")
     }),
   )
 
