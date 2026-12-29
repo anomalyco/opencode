@@ -12,17 +12,9 @@ const transcription = ai.transcription.request({
   audio: new Uint8Array([0xff, 0xfb, 0x90, 0x00]),
 })
 const video = ai.video.request({ model: xai().video("grok-imagine-video-1.5"), prompt: "A red balloon", duration: 2 })
-const embedding = ai.embedding.request({ model: provider.embedding("text-embedding-3-small"), values: ["hello"] })
-const decision = ai.decision.request({
-  model: provider.decision("gpt-6-luna"),
-  input: { ticket: "Refund please" },
-  questions: [{ name: "refund", type: "predicate", instructions: "Is this a refund request?" }],
-})
 const wider = { ...image, aspect: "21:9" as const }
 // #endregion
 
-export const program = Effect.succeed(
-  [wider, speech, transcription, video, embedding, decision].map((request) => request.model.kind),
-)
+export const program = Effect.succeed([wider, speech, transcription, video].map((request) => request.model.kind))
 
 if (import.meta.main) console.log(await Effect.runPromise(program.pipe(Effect.provide(AI.layerFetch))))

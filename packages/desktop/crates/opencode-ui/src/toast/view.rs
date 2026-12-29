@@ -398,7 +398,7 @@ fn card_lead_el(p: &Pal, loading: bool, glyph: Option<&'static Icon>) -> Option<
     if loading {
         Some(
             el().key("toast-icon").w(16.0).h(20.0).center().child(
-                rune_kit::Loader::new()
+                crate::widgets::loader()
                     .size(14.0)
                     .build(&crate::palette::kit(p)),
             ),

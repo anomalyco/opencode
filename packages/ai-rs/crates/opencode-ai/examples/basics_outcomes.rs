@@ -1,7 +1,7 @@
 //! Finish outcomes as data — mirrors `packages/ai/examples/basics/outcomes.ts`.
 
 use opencode_ai::providers::openai;
-use opencode_ai::{Client, FinishDetails, FinishReason, Request, Result};
+use opencode_ai::{Client, FinishDetails, FinishReason, Result, TextRequest};
 
 async fn run(client: &Client, provider: openai::OpenAi) -> Result<FinishDetails> {
     // #region outcomes
@@ -9,7 +9,7 @@ async fn run(client: &Client, provider: openai::OpenAi) -> Result<FinishDetails>
     // This answer runs out of tokens.
     let response = client
         .generate(
-            Request::prompt(
+            TextRequest::prompt(
                 provider.model("gpt-4.1-mini"),
                 "Write a long poem about the sea.",
             )

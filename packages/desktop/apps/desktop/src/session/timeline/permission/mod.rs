@@ -212,8 +212,13 @@ impl PermissionHost for App {
 
     fn schedule_reply_timeout(&mut self, kind: ReplyTimeoutKind, id: String, attempt: Attempt, delay: Duration) {
         self.job_after(delay, move |_| {
-            Box::new(move |s: &mut App, _: &mut rune::Tx| {
+            Box::new(move |s: &mut App, tx: &mut rune::Tx| {
+                let before = s.on_active_peer().then(|| s.dock_face_str().map(str::to_owned));
                 opencode_feature_timeline_extras::permission::reply_timed_out(s, kind, &id, attempt);
+                if let Some(before) = before && s.dock_face_str() != before.as_deref() {
+                    session_view::dock::permission::sync(s);
+                    s.morph(tx);
+                }
             }) as crate::jobs::Apply
         });
     }

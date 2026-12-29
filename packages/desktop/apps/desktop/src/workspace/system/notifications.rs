@@ -545,7 +545,7 @@ impl App {
                 crate::session::meta::status::pending_kind_of,
             )
             .unwrap_or_else(|| (!req_id.starts_with("per"), false));
-            form || (!sent.busy(req_id) && (!self.auto_accepts(session) || required))
+            form || (!sent.busy(req_id) && (!self.auto_accepts(session) || required || sent.failed(req_id)))
         })
     }
 

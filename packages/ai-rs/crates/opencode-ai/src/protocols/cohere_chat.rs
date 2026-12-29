@@ -24,7 +24,7 @@ use crate::schema::finish::{FinishDetails, FinishReason};
 use crate::schema::media::{MediaAsset, MediaKind};
 use crate::schema::messages::{AssistantContentPart, Message, ToolResultPart, UserContentPart};
 use crate::schema::options::NativeMetadata;
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::{ToolChoice, ToolResultContentPart, ToolResultValue};
 use crate::transport::ExecutedResponse;
 use crate::transport::sse::{SseOptions, SseStream};
@@ -108,8 +108,9 @@ impl LanguageProtocol for CohereChatProtocol {
         PATH
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
-        let thinking = parse_thinking_option(request.native.get("thinking"), request.max_tokens)?;
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
+        let thinking =
+            parse_thinking_option(request.native_raw.get("thinking"), request.max_tokens)?;
         let definitions = flatten_tools(&request.tools);
 
         let mut messages: Vec<Value> = Vec::new();
@@ -304,7 +305,7 @@ impl LanguageProtocol for CohereChatProtocol {
         Ok(body)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         let include_raw = request.include_raw;
         let state = CohereStreamState::default();
         let sse = SseStream::new(
@@ -365,6 +366,7 @@ impl LanguageProtocol for CohereChatProtocol {
                                 Ok(events) => {
                                     pending.extend(events);
                                     if state.finished {
+                                        sse.drain_in_background();
                                         phase = StreamPhase::Done;
                                     }
                                 }

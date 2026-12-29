@@ -10,7 +10,7 @@ use opencode_ui::widgets::button;
 use rune::{Align, El, Icon, Tx, col, icon, row, text};
 #[allow(deprecated)]
 use rune_kit::ButtonSize;
-use rune_kit::{Button, ButtonVariant, Loader};
+use rune_kit::{Button, ButtonVariant};
 use rune_theme_opencode::icons as ic;
 
 use super::host::{EngineProgressKeys, McpAppsHost};
@@ -447,7 +447,7 @@ fn render_frame(
             }
             box_el
                 .center()
-                .child(Loader::new().size(18.0).build(&kit(p)))
+                .child(opencode_ui::widgets::loader().size(18.0).build(&kit(p)))
         }
     }
 }

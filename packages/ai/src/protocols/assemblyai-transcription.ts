@@ -1,10 +1,11 @@
 import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
+import type { Model } from "../model.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, Usage, type OpenString } from "../schema/index.js"
-import { type TranscriptionModel, TranscriptionResponse, type TranscriptionRequest } from "../transcription.js"
+import { TranscriptionResponse, type TranscriptionRequest } from "../transcription.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 import { MediaInput } from "./utils/media-input.js"
 
@@ -33,7 +34,7 @@ export type AssemblyAITranscriptionOptions = {
   readonly speech_models?: ReadonlyArray<OpenString<"universal-3-5-pro" | "universal-2">>
 } & Record<string, unknown>
 
-export type Request = TranscriptionRequest<TranscriptionModel<AssemblyAITranscriptionOptions>>
+export type Request = TranscriptionRequest<Model<"transcription", AssemblyAITranscriptionOptions>>
 
 // ---------------------------------------------------------------------------
 // 2. Token and response schemas

@@ -290,15 +290,11 @@ pub(super) fn session_status_for(
                     super::watch::classify_pending(pending, requests.len(), req_id, &mut pending_by_id);
                 if is_form {
                     has_form = true;
-                } else if !app
-                    .kernel
-                    .slots
-                    .get(&crate::permission::PERMISSION_SENT)
-                    .for_server(app.checkout.active_untracked())
-                    .busy(req_id)
-                    && (!app.auto_accepts(sid) || required)
-                {
-                    return "waiting-permission";
+                } else {
+                    let sent = app.kernel.slots.get(&crate::permission::PERMISSION_SENT).for_server(app.checkout.active_untracked());
+                    if !sent.busy(req_id) && (!app.auto_accepts(sid) || required || sent.failed(req_id)) {
+                        return "waiting-permission";
+                    }
                 }
             }
         }

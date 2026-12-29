@@ -26,7 +26,7 @@ describe("Google Speech recorded", () => {
 
       expect(response.audio.mediaType).toMatch(/^audio\/l16/i)
       expect(response.audio.info).toMatchObject({ encoding: "pcm_s16le", sampleRate: 24000, channels: 1 })
-      expect((yield* ai.bytes(response.audio)).length).toBeGreaterThan(0)
+      expect((yield* ai.media.bytes(response.audio)).length).toBeGreaterThan(0)
       expect(response.usage?.audio?.output?.tokens).toBeGreaterThan(0)
     }),
   )

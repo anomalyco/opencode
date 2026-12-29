@@ -1,5 +1,5 @@
 import { Effect } from "effect"
-import { ai, CompactionCheckpointResponse, CompactionResponse, type LLMRequest } from "../../src/effect.js"
+import { ai, CompactionCheckpointResponse, CompactionResponse, type TextRequest } from "../../src/effect.js"
 import { Anthropic } from "../../src/providers/anthropic.js"
 import { Azure } from "../../src/providers/azure.js"
 import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
@@ -7,7 +7,8 @@ import { OpenAI } from "../../src/providers/openai.js"
 import { OpenAICompatible } from "../../src/providers/openai-compatible.js"
 import { XAI } from "../../src/providers/xai.js"
 import { Service } from "../../src/ai.js"
-import { AI, type PromiseRequest } from "../../src/index.js"
+import { AI } from "../../src/index.js"
+import type { PromiseRequest } from "../../src/schema/options.js"
 import { Api } from "../../src/api.js"
 import { OpenAIResponses } from "../../src/protocols/openai-responses.js"
 import { languageModel } from "../lib/model.js"
@@ -114,8 +115,8 @@ ai.compact(
   { mechanism: "trigger" },
 )
 
-declare const dynamic: LLMRequest
-declare const patch: Partial<LLMRequest>
+declare const dynamic: TextRequest
+declare const patch: Partial<TextRequest>
 const withoutOperations = ai.request({
   model: languageModel({ id: "fixture", provider: "openai", api: Api.http(responses) }),
   prompt: "Hello",
@@ -139,7 +140,7 @@ ai.compact({ ...request, ...patch }, { mechanism: "trigger" })
 
 const client = AI.make()
 const promiseRequest = client.request({ model, prompt: "hello" })
-declare const promiseDynamic: PromiseRequest<LLMRequest>
+declare const promiseDynamic: PromiseRequest<TextRequest>
 void client.compact(promiseRequest).then((result) => result satisfies CompactionResponse)
 void client.compact(promiseRequest, { mechanism: "trigger", signal: AbortSignal.timeout(1) }).then((result) => {
   result satisfies CompactionCheckpointResponse

@@ -351,14 +351,14 @@ impl JobOptions {
 
 /// How a queued generation is polled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PollConfig {
+pub struct PollOptions {
     /// Delay between status reads (defaults to 5s; set `Duration::ZERO` for instant polling in tests).
     pub interval: Duration,
     /// Deadline for the entire wait (defaults to 10 minutes).
     pub timeout: Duration,
 }
 
-impl Default for PollConfig {
+impl Default for PollOptions {
     fn default() -> Self {
         Self {
             interval: DEFAULT_POLL_INTERVAL,
@@ -367,8 +367,8 @@ impl Default for PollConfig {
     }
 }
 
-impl PollConfig {
-    /// Create a new `PollConfig`.
+impl PollOptions {
+    /// Create a new `PollOptions`.
     pub fn new() -> Self {
         Self::default()
     }
@@ -390,7 +390,7 @@ impl PollConfig {
 #[derive(Clone, Default)]
 pub struct AwaitOptions {
     /// Poll.
-    pub poll: PollConfig,
+    pub poll: PollOptions,
     /// Run.
     pub run: RunOptions,
 }
@@ -402,7 +402,7 @@ impl AwaitOptions {
     }
 
     /// Set poll.
-    pub fn poll(mut self, poll: PollConfig) -> Self {
+    pub fn poll(mut self, poll: PollOptions) -> Self {
         self.poll = poll;
         self
     }
@@ -414,7 +414,7 @@ impl AwaitOptions {
     }
 
     /// Return resolved poll.
-    pub fn resolved_poll(&self) -> PollConfig {
+    pub fn resolved_poll(&self) -> PollOptions {
         self.poll
     }
 }
@@ -482,7 +482,7 @@ where
 #[cfg(all(test, feature = "transcription"))]
 pub(crate) async fn poll_wait<R, StatusF, StatusFut, ResultF, ResultFut>(
     started: StartedJob,
-    poll: PollConfig,
+    poll: PollOptions,
     read_status: StatusF,
     read_result: ResultF,
 ) -> Result<R>
@@ -501,7 +501,7 @@ where
 #[cfg(any_queued_media)]
 pub(crate) async fn poll_wait_with_clock<R, StatusF, StatusFut, ResultF, ResultFut>(
     started: StartedJob,
-    poll: PollConfig,
+    poll: PollOptions,
     clock: &Arc<dyn Clock>,
     mut read_status: StatusF,
     read_result: ResultF,
@@ -581,7 +581,7 @@ where
 #[cfg(all(test, feature = "transcription"))]
 pub(crate) fn poll_stream<R, E, Expand, StatusF, StatusFut, ResultF, ResultFut>(
     started: StartedJob,
-    poll: PollConfig,
+    poll: PollOptions,
     expand: Expand,
     mut read_status: StatusF,
     read_result: ResultF,
@@ -616,7 +616,7 @@ where
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn poll_stream_with_clock<R, E, MapProgress, Expand, StatusF, ResultF>(
     started: StartedJob,
-    poll: PollConfig,
+    poll: PollOptions,
     clock: Arc<dyn Clock>,
     map_progress: MapProgress,
     expand: Expand,
@@ -683,7 +683,7 @@ type BoxExpandFn<R, E> = Box<dyn FnOnce(R) -> Vec<E> + Send>;
 #[cfg(any_queued_media)]
 struct PollStream<R, E> {
     id: String,
-    poll: PollConfig,
+    poll: PollOptions,
     started_at: u64,
     clock: Arc<dyn Clock>,
     read_status: BoxStatusFn,
@@ -1006,7 +1006,7 @@ mod poll_unit_tests {
                 id: "gen_1".into(),
                 status: JobStatus::running(),
             },
-            PollConfig::new().interval(Duration::from_secs(1)),
+            PollOptions::new().interval(Duration::from_secs(1)),
             move || {
                 let n = p.fetch_add(1, Ordering::SeqCst) + 1;
                 async move {
@@ -1035,7 +1035,7 @@ mod poll_unit_tests {
                 id: "gen_2".into(),
                 status: JobStatus::Completed,
             },
-            PollConfig::default(),
+            PollOptions::default(),
             move || {
                 s.fetch_add(1, Ordering::SeqCst);
                 async { Ok(JobStatus::Completed) }
@@ -1057,7 +1057,7 @@ mod poll_unit_tests {
                 id: "gen_1".into(),
                 status: JobStatus::running(),
             },
-            PollConfig::new()
+            PollOptions::new()
                 .interval(Duration::from_secs(1))
                 .timeout(Duration::from_secs(5)),
             move || {
@@ -1086,7 +1086,7 @@ mod poll_unit_tests {
                 id: "gen_sub".into(),
                 status: JobStatus::running(),
             },
-            PollConfig::new()
+            PollOptions::new()
                 .interval(Duration::from_secs(1))
                 .timeout(Duration::from_micros(500)),
             || async { Ok(JobStatus::running()) },
@@ -1115,7 +1115,7 @@ mod poll_unit_tests {
                 id: "gen_1".into(),
                 status: JobStatus::running(),
             },
-            PollConfig::new().interval(Duration::from_secs(1)),
+            PollOptions::new().interval(Duration::from_secs(1)),
             |r: String| vec![TranscriptionEvent::TextDelta { text: r }],
             move || {
                 let n = p.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1161,7 +1161,7 @@ mod poll_unit_tests {
                 id: "gen_hang".into(),
                 status: JobStatus::running(),
             },
-            PollConfig::new()
+            PollOptions::new()
                 .interval(Duration::from_secs(1))
                 .timeout(Duration::from_secs(5)),
             |r: String| vec![TranscriptionEvent::TextDelta { text: r }],
@@ -1188,7 +1188,7 @@ mod poll_unit_tests {
                 id: "gen_long".into(),
                 status: JobStatus::running(),
             },
-            PollConfig::new()
+            PollOptions::new()
                 .interval(Duration::from_secs(30))
                 .timeout(Duration::from_secs(10)),
             |r: String| vec![TranscriptionEvent::TextDelta { text: r }],
@@ -1213,7 +1213,7 @@ mod poll_unit_tests {
                 id: "gen_fail".into(),
                 status: JobStatus::running(),
             },
-            PollConfig::new().interval(Duration::from_secs(1)),
+            PollOptions::new().interval(Duration::from_secs(1)),
             move || {
                 let n = p.fetch_add(1, Ordering::SeqCst) + 1;
                 async move {
@@ -1250,7 +1250,7 @@ mod poll_unit_tests {
         let aborted = tokio::select! {
             _ = poll_wait(
                 started,
-                PollConfig::new().interval(Duration::from_secs(10)),
+                PollOptions::new().interval(Duration::from_secs(10)),
                 || async {
                     futures_util::future::pending::<()>().await;
                     Ok(JobStatus::Completed)
@@ -1271,7 +1271,7 @@ mod poll_unit_tests {
                 id: "gen_rich".into(),
                 status: JobStatus::running(),
             },
-            PollConfig::new().interval(Duration::from_secs(1)),
+            PollOptions::new().interval(Duration::from_secs(1)),
             |r: String| vec![TranscriptionEvent::TextDelta { text: r }],
             move || {
                 let n = p.fetch_add(1, Ordering::SeqCst) + 1;

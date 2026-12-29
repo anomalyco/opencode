@@ -23,7 +23,7 @@ export async function main(fetch?: typeof globalThis.fetch) {
     return status.status
   }
   const { videos } = await ai.video.result(model, job.id)
-  const bytes = await ai.bytes(videos[0])
+  const bytes = await ai.media.bytes(videos[0])
   // #endregion
   return bytes.byteLength
 }

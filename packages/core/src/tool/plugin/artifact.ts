@@ -56,6 +56,14 @@ export const DeleteToolInput = Schema.Struct({
   id: Artifact.ID.annotate({ description: "Artifact ID (art_...) to delete." }),
 })
 
+// On the return type, so the model reads it even when its script returns only the url.
+const PublishToolOutput = Schema.Struct({
+  ...Artifact.Info.fields,
+  url: Schema.String.annotate({
+    description: "Link the artifact in your reply as [title](url).",
+  }),
+})
+
 const DeleteToolOutput = Schema.Struct({
   id: Artifact.ID,
   deleted: Schema.Boolean,
@@ -208,7 +216,7 @@ export const Plugin = {
           name: "artifact_create",
           description: promptSnapshot.text,
           input: CreateToolInput,
-          output: Artifact.Info,
+          output: PublishToolOutput,
           options: { namespace: "opencode", codemode: true },
           execute: (input, context) =>
             source(input, context)
@@ -263,7 +271,7 @@ export const Plugin = {
           description:
             "Replace an existing artifact's files at the same ID and URL. Files a read listed in omitted are kept unless you send that path, and can be overwritten but not deleted; text files you were shown and leave out are removed. A directory is the whole artifact, so a file it no longer has is removed.",
           input: UpdateToolInput,
-          output: Artifact.Info,
+          output: PublishToolOutput,
           options: { namespace: "opencode", codemode: true },
           execute: (input, context) =>
             source(input, context)

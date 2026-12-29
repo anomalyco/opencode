@@ -320,7 +320,7 @@ fn collect_server<'a>(
             };
             if !form
                 && (sent.busy(req_id)
-                    || (!required && auto_accepts_on(s, snap, index.get(session), &mut proj_by_id, &mut dir_cache)))
+                    || (!required && !sent.failed(req_id) && auto_accepts_on(s, snap, index.get(session), &mut proj_by_id, &mut dir_cache)))
             {
                 continue;
             }

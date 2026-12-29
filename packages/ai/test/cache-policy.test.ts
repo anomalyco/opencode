@@ -1,6 +1,15 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import { ai, CacheHint, CompactionPart, type LanguageModel, Message, ProviderID, ToolCallPart, ToolDefinition } from "../src/effect.js"
+import {
+  ai,
+  CacheHint,
+  CompactionPart,
+  type Model,
+  Message,
+  ProviderID,
+  ToolCallPart,
+  ToolDefinition,
+} from "../src/effect.js"
 import { Auth } from "../src/route/auth.js"
 import { compileRequest } from "../src/route/client.js"
 import { Alibaba } from "../src/providers/alibaba.js"
@@ -390,7 +399,7 @@ describe("applyCachePolicy", () => {
     ],
   ] as const
 
-  const placementRequest = (model: LanguageModel, cache: (typeof placementCases)[number][1]) =>
+  const placementRequest = (model: Model, cache: (typeof placementCases)[number][1]) =>
     ai.request({
       model,
       system: [
