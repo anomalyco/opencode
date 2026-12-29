@@ -91,9 +91,14 @@ export function toSessionError(cause: unknown): SessionError.Error {
   if (cause instanceof Permission.CorrectedError) return { type: "permission.rejected", message: cause.feedback }
   if (cause instanceof ToolFailure || cause instanceof Tool.Error) {
     if (cause.error === undefined) return { type: "tool.execution", message: cause.message }
-    // A machine failure says why, however the tool wrapped it; every other cause keeps the tool's curated message.
+    // A machine failure says why, however the tool wrapped it; other file failures keep the tool's message and type.
     const machine = machineMessage(cause.error)
     if (machine !== undefined) return { type: "tool.execution", message: machine }
+    if (cause.error instanceof Environment.Failed)
+      return {
+        type: "tool.execution",
+        message: cause.error.message === "" ? cause.message : `${cause.message}: ${cause.error.message}`,
+      }
     // The canonical error is the sole model-visible representation, so a cause
     // with no message must not erase the tool's curated failure message.
     const unwrapped = toSessionError(cause.error)
@@ -224,8 +229,7 @@ function providerError(type: string, reason: AIError["reason"]): SessionError.Er
 }
 
 /**
- * The message of a machine failure, through the wrappers a tool may have put around it. A local failure has no
- * machine error anywhere in its cause, so its text is untouched.
+ * The message of a machine failure, through the wrappers a tool may have put around it.
  */
 const machineMessage = (error: unknown): string | undefined => {
   if (error instanceof Machine.NotSent || error instanceof Machine.Unknown || error instanceof Machine.ProcessLost)
