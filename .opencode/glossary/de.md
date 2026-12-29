@@ -3,7 +3,7 @@
 ## Sources
 
 - PR #9817: https://github.com/anomalyco/opencode/pull/9817
-- German `rune.settings` review (this PR)
+- PR #77245: https://github.com/anomalyco/opencode/pull/77245
 
 ## Do Not Translate (Locale Additions)
 
