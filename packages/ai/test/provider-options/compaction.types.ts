@@ -3,7 +3,7 @@ import {
   AI,
   ai,
   CompactionPart,
-  type LanguageModel,
+  type Model,
   StreamEvent,
   type TextRequest,
   Message,
@@ -81,7 +81,7 @@ ai.compact(
   }),
 )
 
-declare const dynamicModel: LanguageModel
+declare const dynamicModel: Model
 declare const dynamicPatch: Partial<TextRequest>
 const dynamicRequest = ai.request({ model: dynamicModel, prompt: "hello" })
 // @ts-expect-error A dynamically selected model must be narrowed first.

@@ -1,13 +1,7 @@
 import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
 import { Protocol } from "../route/protocol.js"
-import {
-  AIError,
-  StreamEvent,
-  type LanguageModelCompatibility,
-  type TextRequest,
-  type Capabilities,
-} from "../schema/index.js"
+import { AIError, StreamEvent, type Compatibility, type TextRequest, type Capabilities } from "../schema/index.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { OpenAIChat } from "./openai-chat.js"
 import { JsonObject, optionalArray, optionalNull, ProviderShared } from "./shared.js"
@@ -295,7 +289,7 @@ const onHalt = Effect.fnUntraced(function* (state: State) {
 
 export const compatibility = {
   maxTokensField: "max_completion_tokens",
-} satisfies LanguageModelCompatibility
+} satisfies Compatibility
 
 export const capabilities = { cache: { affinity: true } } satisfies Capabilities
 

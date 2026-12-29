@@ -1,5 +1,6 @@
 import { httpApi } from "../../api-internal.js"
-import { ToolDefinition, type JsonSchema, type LanguageModel, type TextRequest } from "../../schema/index.js"
+import type { Model } from "../../model.js"
+import { ToolDefinition, type JsonSchema, type TextRequest } from "../../schema/index.js"
 import { isRecord } from "../../utils/record.js"
 import { GeminiJsonSchema } from "./gemini-json-schema.js"
 
@@ -84,7 +85,7 @@ const objectRoot = (schema: JsonSchema): JsonSchema => {
 // Otherwise the protocol's own default applies (the Gemini API always uses Gemini's rules), then the
 // model name selects the family's rules so models reached through gateways and OpenAI-compatible
 // endpoints get the same handling.
-const modelCompatibility = (schema: JsonSchema, model: LanguageModel): JsonSchema => {
+const modelCompatibility = (schema: JsonSchema, model: Model): JsonSchema => {
   const root = objectRoot(schema)
   const api = httpApi(model)
   switch (
@@ -104,7 +105,7 @@ const modelCompatibility = (schema: JsonSchema, model: LanguageModel): JsonSchem
 }
 
 // Applied once to every request before any protocol builds its body, including tools in namespaces.
-const tools = (entries: TextRequest["tools"], model: LanguageModel): TextRequest["tools"] =>
+const tools = (entries: TextRequest["tools"], model: Model): TextRequest["tools"] =>
   entries.map((tool) => {
     if (tool.type !== "tool") return { ...tool, tools: tools(tool.tools, model) }
     const inputSchema = modelCompatibility(tool.inputSchema, model)

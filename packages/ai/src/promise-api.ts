@@ -15,6 +15,8 @@ type PromiseTextRequest = PromiseRequest<TextRequest>
 
 // `Api` for the Promise API: `stream` is an async generator of events given a `fetch`, not an Effect `Stream`.
 
+export type { Kind } from "./api.js"
+
 /** `fetch`'s own signature. */
 export type Fetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>
 

@@ -1,8 +1,9 @@
 import { internal } from "./api-internal.js"
 import { Effect } from "effect"
-import { EmbeddingResponse, type EmbeddingModel, type EmbeddingOptions, type EmbeddingRequest } from "./embedding.js"
+import { EmbeddingResponse, type EmbeddingOptions, type EmbeddingRequest } from "./embedding.js"
 import { addUsage } from "./loop.js"
 import { inlineRouteOf } from "./media-model.js"
+import type { Model } from "./model.js"
 import { Api } from "./api.js"
 import type { RequestExecutor } from "./route/executor.js"
 import { AIError, type Usage } from "./schema/index.js"
@@ -11,7 +12,7 @@ export type Execute = RequestExecutor.Interface["execute"]
 
 export interface Interface {
   readonly generate: <Options extends EmbeddingOptions>(
-    request: EmbeddingRequest<EmbeddingModel<Options>>,
+    request: EmbeddingRequest<Model<"embedding", Options>>,
   ) => Effect.Effect<EmbeddingResponse, AIError>
 }
 

@@ -3,7 +3,6 @@ import { describe, expect, test } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
 import {
   ai,
-  type LanguageModel,
   StreamEvent,
   Message,
   tool,

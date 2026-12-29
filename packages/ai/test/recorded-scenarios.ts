@@ -4,7 +4,7 @@ import {
   ai,
   type AssistantMessage,
   type FinishReason,
-  type LanguageModel,
+  type Model,
   type TextRequestInput,
   StreamEvent,
   type TextRequest,
@@ -63,7 +63,7 @@ export const weatherRuntimeTool = tool({
 })
 
 export const weatherToolLoopRequest = (input: {
-  readonly model: LanguageModel
+  readonly model: Model
   readonly system?: string
   readonly maxTokens?: number
   readonly temperature?: number | false
@@ -78,7 +78,7 @@ export const weatherToolLoopRequest = (input: {
   })
 
 export const goldenWeatherToolLoopRequest = (input: {
-  readonly model: LanguageModel
+  readonly model: Model
   readonly maxTokens?: number
   readonly temperature?: number | false
 }) =>
@@ -130,7 +130,7 @@ export const expectGoldenWeatherToolLoop = (events: ReadonlyArray<StreamEvent>) 
 }
 
 export interface GoldenScenarioContext {
-  readonly model: LanguageModel
+  readonly model: Model
   readonly prompt?: string
   readonly maxTokens?: number
   readonly temperature?: number | false

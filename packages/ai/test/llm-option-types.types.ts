@@ -2,7 +2,7 @@ import { Effect, Stream } from "effect"
 import {
   ai,
   Message,
-  type LanguageModel,
+  type Model,
   type NativeOptionsOf,
   type NativeOptions,
   type RequestOptions,
@@ -77,7 +77,7 @@ void PromiseAPI.ai.text(promiseBuiltRequest)
 // @ts-expect-error spreading a Promise built `TextRequest` keeps `tools`, so `text` rejects it too.
 void PromiseAPI.ai.text({ ...promiseBuiltRequest, messages: promiseBuiltRequest.messages })
 
-declare const generic: LanguageModel
+declare const generic: Model
 ai.request({ model: generic, prompt: "Hello", native: { arbitrary: { option: true } } })
 
 const options: NativeOptionsOf<typeof model> = { mode: "fast" }
