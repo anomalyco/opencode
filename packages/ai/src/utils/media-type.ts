@@ -3,6 +3,13 @@ const ascii = (bytes: Uint8Array, start: number, end: number) => String.fromChar
 const startsWith = (bytes: Uint8Array, prefix: ReadonlyArray<number>) =>
   bytes.length >= prefix.length && prefix.every((value, index) => bytes[index] === value)
 
+// Callers sniff short prefixes (48–64 bytes), so cap `ftyp` size instead of requiring the full box to be present.
+// 1024 bytes allows 252 compatible brands, forces two leading NUL bytes (rejecting plain text), and bounds scans.
+const MAX_FTYP_BOX_SIZE = 1024
+
+const isMp4Brand = (brand: string) =>
+  brand.startsWith("mp4") || /^iso[m2-9]$/.test(brand) || ["avc1", "M4V ", "dash", "f4v "].includes(brand)
+
 /**
  * Sniff a media type from leading magic bytes. Covers the containers media routes commonly return; anything else is
  * `undefined` so callers can fall back to a provider-declared type or `application/octet-stream`.
@@ -21,24 +28,27 @@ export const detectMediaType = (bytes: Uint8Array): string | undefined => {
     return "audio/aiff"
   if (startsWith(bytes, [0x25, 0x50, 0x44, 0x46])) return "application/pdf"
   if (bytes.length >= 12 && ascii(bytes, 4, 8) === "ftyp") {
-    // AVIF, HEIC, QuickTime and M4A share MP4's container; the major brand tells them apart, and generic HEIF brands
-    // list `avif`/`avis` among the compatible brands that follow the minor version.
-    const brand = ascii(bytes, 8, 12)
-    const boxEnd = Math.min(new DataView(bytes.buffer, bytes.byteOffset).getUint32(0), bytes.length)
-    const compatible = Array.from({ length: Math.floor((boxEnd - 16) / 4) }, (_, index) =>
-      ascii(bytes, 16 + index * 4, 20 + index * 4),
-    )
-    const generic = brand === "mif1" || brand === "msf1"
-    if (
-      brand === "avif" ||
-      brand === "avis" ||
-      (generic && (compatible.includes("avif") || compatible.includes("avis")))
-    )
-      return "image/avif"
-    if (generic || ["heic", "heix", "hevc", "hevx"].includes(brand)) return "image/heic"
-    if (brand === "qt  ") return "video/quicktime"
-    if (brand === "M4A ") return "audio/mp4"
-    return "video/mp4"
+    const boxSize = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0)
+    if (boxSize >= 12 && boxSize % 4 === 0 && boxSize <= MAX_FTYP_BOX_SIZE) {
+      // AVIF, HEIC, QuickTime and M4A share MP4's container; the major brand tells them apart, and generic HEIF brands
+      // list `avif`/`avis` among the compatible brands that follow the minor version.
+      const brand = ascii(bytes, 8, 12)
+      const boxEnd = Math.min(boxSize, bytes.length)
+      const compatible = Array.from({ length: Math.max(0, Math.floor((boxEnd - 16) / 4)) }, (_, index) =>
+        ascii(bytes, 16 + index * 4, 20 + index * 4),
+      )
+      const generic = brand === "mif1" || brand === "msf1"
+      if (
+        brand === "avif" ||
+        brand === "avis" ||
+        (generic && (compatible.includes("avif") || compatible.includes("avis")))
+      )
+        return "image/avif"
+      if (generic || ["heic", "heix", "hevc", "hevx"].includes(brand)) return "image/heic"
+      if (brand === "qt  ") return "video/quicktime"
+      if (brand === "M4A ") return "audio/mp4"
+      if (isMp4Brand(brand) || compatible.some(isMp4Brand)) return "video/mp4"
+    }
   }
   // EBML header; its DocType element (ID 0x4282) names WebM or Matroska within the first few dozen bytes.
   if (startsWith(bytes, [0x1a, 0x45, 0xdf, 0xa3]))

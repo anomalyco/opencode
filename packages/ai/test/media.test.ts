@@ -150,6 +150,13 @@ describe("Media", () => {
       expect(Media.detectMediaType(ftyp("0000001c667479704d344120000002004d34412069736f6d69736f3200000008"))).toBe(
         "audio/mp4",
       )
+      expect(Media.detectMediaType(ftyp("00000014667479706d703432000000006d703432"))).toBe("video/mp4")
+      expect(Media.detectMediaType(ftyp("00000014667479704d534e56000000006d703431"))).toBe("video/mp4")
+      expect(Media.detectMediaType(ftyp("0000001466747970787878780000000079797979"))).toBeUndefined()
+      expect(Media.detectMediaType(ftyp("000000136674797069736f6d0000000069736f6d"))).toBeUndefined()
+      expect(Media.detectMediaType(ftyp("000000086674797069736f6d00000000"))).toBeUndefined()
+      expect(Media.detectMediaType(new TextEncoder().encode('let ftype = "text/plain"\n'))).toBeUndefined()
+      expect(Media.detectMediaType(new TextEncoder().encode("let ftypisom = 1\n"))).toBeUndefined()
       expect(Media.bytes(ftyp("000000206674797061766966000000004d695072617669666d6961666d696631")).kind).toBe("image")
     }),
   )
