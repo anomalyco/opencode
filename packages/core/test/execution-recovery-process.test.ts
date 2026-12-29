@@ -14,14 +14,13 @@ interface Message {
   readonly error?: string
 }
 
-test("restart recovery leaves a live turn alone and claims a dead owner only once", async () => {
-  await using root = await tmpdir()
-  const databasePath = join(root.path, "shared.db")
+function processes(root: string) {
+  const databasePath = join(root, "shared.db")
   const workers: ReturnType<typeof boot>[] = []
   function boot() {
     const events: Message[] = []
     const child = Bun.spawn(
-      [process.execPath, join(import.meta.dir, "fixture/execution-recovery-worker.ts"), databasePath, root.path],
+      [process.execPath, join(import.meta.dir, "fixture/execution-recovery-worker.ts"), databasePath, root],
       {
         stdout: "ignore",
         stderr: "inherit",
@@ -51,6 +50,28 @@ test("restart recovery leaves a live turn alone and claims a dead owner only onc
     return worker
   }
 
+  const close = async () => {
+    for (const worker of workers) worker.child.kill("SIGKILL")
+    await Promise.all(workers.map((worker) => worker.child.exited))
+  }
+  return { databasePath, start, close }
+}
+
+async function waitForRunningTool(database: Database) {
+  const deadline = Date.now() + 15_000
+  while (
+    !database
+      .query("SELECT 1 FROM session_part WHERE type = 'tool' AND json_extract(data, '$.state.status') = 'running'")
+      .get()
+  ) {
+    if (Date.now() >= deadline) throw new Error("The owner did not persist its tool call")
+    await Bun.sleep(10)
+  }
+}
+
+test("restart recovery leaves a live turn alone and claims a dead owner only once", async () => {
+  await using root = await tmpdir()
+  const { databasePath, start, close } = processes(root.path)
   try {
     const owner = await start()
     owner.child.send({ type: "start" })
@@ -64,15 +85,7 @@ test("restart recovery leaves a live turn alone and claims a dead owner only onc
     using database = db
     const lease = () =>
       database.query<{ generation: string }, [string]>("SELECT generation FROM execution_lease WHERE key = ?").get(key)
-    const deadline = Date.now() + 15_000
-    while (
-      !database
-        .query("SELECT 1 FROM session_part WHERE type = 'tool' AND json_extract(data, '$.state.status') = 'running'")
-        .get()
-    ) {
-      if (Date.now() >= deadline) throw new Error("The owner did not persist its tool call")
-      await Bun.sleep(10)
-    }
+    await waitForRunningTool(database)
     const original = lease()
     if (!original) throw new Error("The running Session has no owner")
     const attempts = () =>
@@ -134,10 +147,54 @@ test("restart recovery leaves a live turn alone and claims a dead owner only onc
       outcome: "succeeded",
     })
   } finally {
-    for (const worker of workers) worker.child.kill("SIGKILL")
-    await Promise.all(workers.map((worker) => worker.child.exited))
+    await close()
   }
   // Each process loads the real Core graph. Keep the per-test budget above the cold startup on Windows.
+}, 60_000)
+
+test("scheduled recovery resumes an orphaned turn after both leases expire", async () => {
+  await using root = await tmpdir()
+  const { databasePath, start, close } = processes(root.path)
+  try {
+    const owner = await start()
+    owner.child.send({ type: "start" })
+    const { sessionID, notificationID } = await owner.next("started")
+    if (!sessionID || !notificationID) throw new Error("The owner did not start its work")
+    using database = new Database(databasePath)
+    await waitForRunningTool(database)
+    owner.child.kill("SIGKILL")
+    await owner.child.exited
+
+    const keys = [`session:${sessionID}`, `job:${notificationID}`]
+    const setExpiry = (expiry: number) =>
+      database.run("UPDATE execution_lease SET expires_at = ? WHERE key IN (?, ?)", [expiry, ...keys]).changes
+    // Keep the orphaned leases current through replacement startup and its first sweep.
+    expect(setExpiry(Date.now() + 60_000)).toBe(2)
+    const replacement = await start()
+    replacement.child.send({ type: "run-recovery" })
+    await replacement.next("swept")
+    replacement.child.send({ type: "read", sessionID })
+    expect(await replacement.next("history")).toMatchObject({ restarts: 0, requests: 0, tools: ["running"] })
+    const job = () => database.query("SELECT status FROM job WHERE notification_id = ?").get(notificationID)
+    expect(job()).toEqual({ status: "running" })
+
+    expect(setExpiry(0)).toBe(2)
+    replacement.child.send({ type: "advance-sweep" })
+    await replacement.next("swept")
+    await replacement.next("model")
+    replacement.child.send({ type: "finish", sessionID })
+    await replacement.next("finished")
+    replacement.child.send({ type: "read", sessionID })
+    expect(await replacement.next("history")).toMatchObject({
+      restarts: 1,
+      requests: 1,
+      tools: ["error"],
+      outcome: "succeeded",
+    })
+    expect(job()).toBeNull()
+  } finally {
+    await close()
+  }
 }, 60_000)
 
 test("restart recovery keeps an open Code Mode worker between turns and abandons it after owner death", async () => {
