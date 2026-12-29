@@ -21,6 +21,26 @@ use crate::servers::runtime::same_peer_key;
 use crate::{App, Route};
 
 const GO_URL: &str = "https://opencode.ai/go";
+
+/// The device code an OAuth browser URL asks the user to enter (`user_code`).
+pub(crate) fn device_user_code(auth_url: &str) -> Option<String> {
+    let device = url::Url::parse(auth_url).ok()?;
+    device
+        .query_pairs()
+        .find_map(|(key, value)| (key == "user_code" && !value.is_empty()).then(|| value.into_owned()))
+}
+
+/// The marketing page for the Go upsell, carrying the device code started by the Connect dialog so
+/// Console can return to its approval page after the sale completes.
+pub(crate) fn go_upsell_url(user_code: &str) -> Option<String> {
+    let mut target = url::Url::parse(GO_URL).ok()?;
+    let mut query = target.query_pairs_mut();
+    query.append_pair("from", "desktop");
+    query.append_pair("user_code", user_code);
+    drop(query);
+    Some(target.into())
+}
+
 /// `MAX_RETRY_AFTER_MS` (`usage-exceeded-dialogs.tsx:21`): 45 days.
 const MAX_RETRY_AFTER_MS: i64 = 45 * 86_400_000;
 
@@ -128,8 +148,7 @@ pub(crate) fn panel_ready(p: &Pal) -> El {
         .press(p.pressed)
         .focus_inset(p)
         .on_press(|s: &mut App, tx: &mut Tx| {
-            crate::open_in::open_external(tx, GO_URL);
-            s.open_connect(Some("opencode"), false, tx);
+            s.open_connect_go_upsell(tx);
         })
         .child(text(subscribe_label).font(UI_MED.features("\"tnum\"")).color(p.text));
 

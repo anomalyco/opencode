@@ -77,6 +77,7 @@ static LOADED_MODULE: OnceLock<ConnectDialogsModule> = OnceLock::new();
 #[derive(Clone, Copy)]
 pub(crate) struct ConnectDialogsModule {
     pub(super) open_connect: fn(&mut App, Option<&str>, bool, &mut Tx),
+    pub(super) open_go_upsell: fn(&mut App, &mut Tx),
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     pub(super) open_connect_accounts: fn(&mut App, &str, bool, &mut Tx),
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
@@ -176,6 +177,7 @@ pub(crate) async fn load_connect_dialogs_module() -> ConnectDialogsModule {
     if !opencode_feature_connect::accounts_split::has_core_ops() { opencode_feature_connect::accounts_split::install_core_ops(opencode_feature_connect::accounts_split::build_core_ops()); }
     ConnectDialogsModule {
         open_connect: |s, provider, from_settings, tx| connect_open(s, provider, from_settings, tx),
+        open_go_upsell: |s, tx| opencode_feature_connect::open_go_upsell(s, tx),
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         open_connect_accounts: |s, provider, from_settings, tx| connect_open_accounts(s, provider, from_settings, tx),
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
@@ -536,6 +538,15 @@ pub(super) fn open_connect(s: &mut App, provider: Option<&str>, from_settings: b
     );
 }
 
+pub(super) fn open_go_upsell(s: &mut App, tx: &mut Tx) {
+    if let Some(m) = ready_module(s) { (m.open_go_upsell)(s, tx); return; }
+    tx.instant();
+    let return_focus = tx.focused().map(str::to_owned);
+    ConnectHost::before_dialog_open(s);
+    let ctx = ActionContext::capture(s, ConnectHost::server_key(s));
+    begin_pending_modal(s, SplitOverlay::Connect, ctx.clone(), false, return_focus);
+    start_or_enqueue(s, Some(PendingConnectAction::OpenGoUpsell { ctx }), Some(tx));
+}
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) fn activate_account(s: &mut App, provider_name: &str, account_id: &str, account_label: &str) {
     accounts_loader::activate_account(s, provider_name, account_id, account_label);

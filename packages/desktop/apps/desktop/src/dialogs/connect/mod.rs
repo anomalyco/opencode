@@ -336,6 +336,18 @@ impl ConnectHost for App {
         crate::settings::focus_session_heading_or_composer(self, false, tx);
     }
 
+    fn oauth_browser_url(&self, auth_url: &str) -> Option<String> {
+        let upsell = self
+            .connect()
+            .dialog()
+            .is_some_and(|o| o.dialog.intent == crate::connect::OpenIntent::GoUpsell);
+        if !upsell {
+            return None;
+        }
+        let user_code = crate::free_limit::device_user_code(auth_url)?;
+        crate::free_limit::go_upsell_url(&user_code)
+    }
+
     fn open_external(&mut self, url: &str, tx: &mut Tx) -> bool { crate::open_in::open_external(tx, url) }
 
     fn spawn_job(&mut self, job: ConnectJob) {
@@ -357,6 +369,10 @@ impl App {
     /// Opens `provider` at its accounts step when it has accounts (`DialogConnectProvider` `accounts: true`, `opencode#66848`).
     pub fn open_connect_accounts(&mut self, provider: &str, from_settings: bool, tx: &mut Tx) {
         split::open_connect(self, Some(provider), from_settings, true, tx);
+    }
+    /// Opens OpenCode's device sign-in for the Go upsell and sends the browser to the Go page.
+    pub fn open_connect_go_upsell(&mut self, tx: &mut Tx) {
+        split::open_go_upsell(self, tx);
     }
     /// Switches a provider's active credential from outside the Connect dialog (`opencode#66848`).
     pub fn activate_provider_account(&mut self, provider_name: &str, account_id: &str, account_label: &str) {

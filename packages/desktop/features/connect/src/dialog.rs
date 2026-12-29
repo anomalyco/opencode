@@ -14,6 +14,8 @@ use self::accounts::account;
 use self::claude::claude;
 use self::connect::{connect_transition, models};
 use crate::machine::{self as conn, Effect as ConnEffect, Event as ConnEvent, State as Conn};
+use crate::OpenIntent;
+use opencode_kit::integration::MethodKind;
 
 pub use self::claude::claude_checking;
 pub use self::view::{Body, Frame, body, frame};
@@ -112,6 +114,8 @@ pub struct Dialog {
     pub attempt: u32,
     /// Opened for one provider, with no way back to the list.
     pub standalone: bool,
+    /// Why the dialog was opened.
+    pub intent: OpenIntent,
     /// The user picked a model to start with.
     pub completed: bool,
     /// OpenAI connected through ChatGPT token sharing, so the plan's welcome follows the close.
@@ -246,7 +250,10 @@ pub fn transition(d: &Dialog, event: Event) -> Transition {
             };
             // The accounts list and Claude Agent's setup wait for the user, even with one method.
             let event = match event {
-                ConnEvent::Loaded { attempt, catalog, .. } => {
+                ConnEvent::Loaded { attempt, mut catalog, .. } => {
+                    if d.intent == OpenIntent::GoUpsell && catalog.methods.iter().any(|m| m.kind == MethodKind::Oauth) {
+                        catalog.methods.retain(|m| m.kind == MethodKind::Oauth);
+                    }
                     ConnEvent::Loaded { attempt, catalog, manual: matches!(p.step, Step::Accounts { .. } | Step::Claude { .. }) }
                 }
                 e => e,
@@ -324,6 +331,9 @@ pub fn back_target(d: &Dialog) -> Option<BackTarget> {
             }
         }
         Step::Connect { back, connect, .. } => {
+            if d.intent == OpenIntent::GoUpsell {
+                return None;
+            }
             let methods = conn::catalog(connect).map_or(0, |c| c.methods.len());
             if *back == ReturnTo::Accounts && p.accounts.count > 0 && (methods == 1 || matches!(connect, Conn::Choosing { .. })) {
                 return Some(BackTarget::Accounts);

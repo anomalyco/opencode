@@ -72,6 +72,15 @@ pub struct AccountMenu {
     pub by_keys: bool,
 }
 
+/// Why the Connect dialog was opened. The Go upsell starts Console's device sign-in directly and
+/// sends the browser to the Go page instead of the device approval page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OpenIntent {
+    #[default]
+    Standard,
+    GoUpsell,
+}
+
 /// The open dialog and what its inputs hold.
 pub struct Open {
     /// Server this dialog was opened against; parked-server updates ignore it.
@@ -461,6 +470,10 @@ pub trait ConnectHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + 
     fn auto_focus_composer(&mut self, tx: &mut Tx) {
         let _ = tx;
     }
+    /// Alternate browser URL for an OAuth step; the Go upsell opens the Go page with the device code.
+    fn oauth_browser_url(&self, _auth_url: &str) -> Option<String> {
+        None
+    }
     /// Opens `url` in the system browser; returns `true` when launch succeeded.
     fn open_external(&mut self, url: &str, tx: &mut Tx) -> bool {
         harness_log::open_url(tx, url)
@@ -499,27 +512,38 @@ pub(crate) fn apply_modal(host: &mut dyn ConnectHost, event: ModalEvent, tx: &mu
 /// Opens the dialog on its list, or on `provider`'s sign-in. From Settings it signs in at the
 /// server's default location; from the composer, in the composer's folder.
 pub fn open(host: &mut dyn ConnectHost, provider: Option<&str>, from_settings: bool, tx: &mut Tx) {
-    open_with(host, provider, from_settings, false, tx);
+    open_with(host, provider, from_settings, false, OpenIntent::Standard, tx);
 }
 
 /// Opens the dialog directly on `provider`'s accounts step when it has any, as picking it from
 /// the provider list does (`DialogConnectProvider` `accounts: true`, `opencode#66848`).
 pub fn open_accounts(host: &mut dyn ConnectHost, provider: &str, from_settings: bool, tx: &mut Tx) {
-    open_with(host, Some(provider), from_settings, true, tx);
+    open_with(host, Some(provider), from_settings, true, OpenIntent::Standard, tx);
 }
 
-fn open_with(host: &mut dyn ConnectHost, provider: Option<&str>, from_settings: bool, accounts_step: bool, tx: &mut Tx) {
+/// Opens the Console device sign-in for the Go upsell: starts the OAuth method directly and sends the
+/// browser to the Go page carrying the device code.
+pub fn open_go_upsell(host: &mut dyn ConnectHost, tx: &mut Tx) {
+    open_with(host, Some(dialog::CONSOLE), false, false, OpenIntent::GoUpsell, tx);
+}
+
+fn open_with(host: &mut dyn ConnectHost, provider: Option<&str>, from_settings: bool, accounts_step: bool, intent: OpenIntent, tx: &mut Tx) {
     tx.instant();
     host.before_dialog_open();
     let server = host.server_key();
     let dir = if from_settings { None } else { host.agent_directory().filter(|d| !d.is_empty()) };
     let scope = (!from_settings).then(|| host.picker_scope());
     let auth_host = host.auth_host();
+    let dialog = Dialog {
+        intent,
+        standalone: intent == OpenIntent::GoUpsell,
+        ..Dialog::default()
+    };
     apply_modal(
         host,
         ModalEvent::OpenDialog(Box::new(Open {
             server: server.clone(),
-            dialog: Dialog::default(),
+            dialog,
             auth_host,
             dir: dir.clone(),
             scope,

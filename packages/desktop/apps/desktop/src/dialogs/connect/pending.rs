@@ -214,6 +214,7 @@ impl McpRowAction {
 
 pub(super) enum PendingConnectAction {
     OpenConnect { ctx: ActionContext, provider: Option<String>, from_settings: bool, accounts: bool },
+    OpenGoUpsell { ctx: ActionContext },
     OpenUsageLimit { ctx: ActionContext, workspace: bool },
     OpenUnpaid { ctx: ActionContext },
     OpenMcp { ctx: ActionContext },
@@ -232,7 +233,7 @@ pub(super) enum PendingConnectAction {
 impl PendingConnectAction {
     pub(super) fn modal_overlay(&self) -> Option<SplitOverlay> {
         match self {
-            Self::OpenConnect { .. } => Some(SplitOverlay::Connect),
+            Self::OpenConnect { .. } | Self::OpenGoUpsell { .. } => Some(SplitOverlay::Connect),
             Self::OpenUsageLimit { .. } => Some(SplitOverlay::UsageLimit),
             Self::OpenUnpaid { .. } => Some(SplitOverlay::Unpaid),
             Self::OpenMcp { .. } => Some(SplitOverlay::Mcp),
@@ -252,6 +253,7 @@ impl PendingConnectAction {
     pub(super) fn server(&self) -> &ServerKey {
         match self {
             Self::OpenConnect { ctx, .. }
+            | Self::OpenGoUpsell { ctx }
             | Self::OpenUsageLimit { ctx, .. }
             | Self::OpenUnpaid { ctx }
             | Self::OpenMcp { ctx }
@@ -407,6 +409,7 @@ pub(super) fn settle_failed_nonmodal(s: &mut App, actions: Vec<PendingConnectAct
             }
             PendingConnectAction::ConnectReply { .. }
             | PendingConnectAction::OpenConnect { .. }
+            | PendingConnectAction::OpenGoUpsell { .. }
             | PendingConnectAction::OpenUsageLimit { .. }
             | PendingConnectAction::OpenUnpaid { .. }
             | PendingConnectAction::OpenMcp { .. } => {}
@@ -477,6 +480,7 @@ fn replay_aux_action(s: &mut App, m: ConnectAuxModule, action: PendingConnectAct
             }
         }
         PendingConnectAction::OpenConnect { .. }
+        | PendingConnectAction::OpenGoUpsell { .. }
         | PendingConnectAction::OpenUnpaid { .. }
         | PendingConnectAction::ActivateAccount { .. }
         | PendingConnectAction::ConnectJob { .. }
@@ -503,6 +507,11 @@ pub(super) fn replay_actions(s: &mut App, m: ConnectDialogsModule, actions: Vec<
                     super::split::replay_open_connect_accounts(s, id, from_settings, tx);
                 } else {
                     (m.open_connect)(s, provider.as_deref(), from_settings, tx);
+                }
+            }
+            PendingConnectAction::OpenGoUpsell { ctx } => {
+                if ctx.matches_dialog(s, SplitOverlay::Connect, false) {
+                    (m.open_go_upsell)(s, tx);
                 }
             }
             #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
