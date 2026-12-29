@@ -396,8 +396,11 @@ fn pairing_bar(
     let state = &pairing.state;
     let bar_key = |base: &'static str| pane_modal_key(base, tab_id);
     let (msg, actions) = match state {
-        PairingState::Offer { .. } => (
-            t!("rune.browser.pairing.offer"),
+        PairingState::Offer { browser_name, .. } => (
+            match browser_name {
+                Some(name) => t!("rune.browser.pairing.offerNamed", browser = *name),
+                None => t!("rune.browser.pairing.offer").to_owned(),
+            },
             row()
                 .gap(4.0)
                 .center_y()
@@ -405,21 +408,21 @@ fn pairing_bar(
                 .child(ops.pair_connect_btn(k, t!("rune.browser.pairing.connect"), bar_key("browser-pairing-connect"))),
         ),
         PairingState::Pairing { .. } => (
-            t!("rune.browser.pairing.waiting"),
+            t!("rune.browser.pairing.waiting").to_owned(),
             row()
                 .gap(4.0)
                 .center_y()
                 .child(ops.pair_dismiss_btn(k, t!("rune.browser.prompt.dismiss"), bar_key("browser-pairing-dismiss"))),
         ),
         PairingState::Connected { .. } => (
-            t!("rune.browser.pairing.connected"),
+            t!("rune.browser.pairing.connected").to_owned(),
             row()
                 .gap(4.0)
                 .center_y()
                 .child(ops.pair_close_btn(p, bar_key("browser-pairing-close"), t!("common.close"))),
         ),
         PairingState::Failed { .. } => (
-            t!("rune.browser.pairing.failed"),
+            t!("rune.browser.pairing.failed").to_owned(),
             row()
                 .gap(4.0)
                 .center_y()

@@ -119,6 +119,13 @@ pub enum DefaultBrowser {
     Safari,
 }
 
+/// Detected OS default browser family and short display name (e.g. `"Helium"`, `"Chrome"`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DetectedBrowser {
+    pub family: DefaultBrowser,
+    pub name: Option<&'static str>,
+}
+
 /// Explicit state machine for the in-pane browser pairing banner.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum PairingState {
@@ -127,6 +134,7 @@ pub enum PairingState {
     Checking,
     Offer {
         firefox: bool,
+        browser_name: Option<&'static str>,
     },
     Pairing {
         firefox: bool,
@@ -161,7 +169,11 @@ impl PairingState {
 
 pub enum PairingEvent {
     Check,
-    CheckDone { eligible: bool, firefox: bool },
+    CheckDone {
+        eligible: bool,
+        firefox: bool,
+        browser_name: Option<&'static str>,
+    },
     Connect { now: Instant },
     PairSucceeded { now: Instant },
     PairFailed,
@@ -192,12 +204,12 @@ pub fn step_pairing(state: &mut PairingState, event: PairingEvent) -> PairingEff
             *state = PairingState::Checking;
             PairingEffect::SpawnCheck
         }
-        PairingEvent::CheckDone { eligible, firefox } => {
+        PairingEvent::CheckDone { eligible, firefox, browser_name } => {
             if !matches!(*state, PairingState::Checking) {
                 return PairingEffect::None;
             }
             if eligible {
-                *state = PairingState::Offer { firefox };
+                *state = PairingState::Offer { firefox, browser_name };
                 PairingEffect::None
             } else {
                 *state = PairingState::Dismissed;
@@ -206,7 +218,7 @@ pub fn step_pairing(state: &mut PairingState, event: PairingEvent) -> PairingEff
         }
         PairingEvent::Connect { now } => {
             let firefox = match *state {
-                PairingState::Offer { firefox } | PairingState::Failed { firefox } => firefox,
+                PairingState::Offer { firefox, .. } | PairingState::Failed { firefox } => firefox,
                 _ => return PairingEffect::None,
             };
             *state = PairingState::Pairing { firefox, deadline: now + PAIRING_TIMEOUT };
@@ -248,7 +260,11 @@ pub fn step_pairing(state: &mut PairingState, event: PairingEvent) -> PairingEff
 }
 
 pub(crate) enum PairingMsg {
-    CheckDone { eligible: bool, firefox: bool },
+    CheckDone {
+        eligible: bool,
+        firefox: bool,
+        browser_name: Option<&'static str>,
+    },
     PairDone { ok: bool },
 }
 
@@ -408,8 +424,8 @@ pub(super) fn poll(app: &mut dyn BrowserSurfaceHost, now: Instant) -> bool {
         let st = &mut app.prompts_mut().pairing.state;
         for msg in msgs {
             let eff = match msg {
-                PairingMsg::CheckDone { eligible, firefox } => {
-                    step_pairing(st, PairingEvent::CheckDone { eligible, firefox })
+                PairingMsg::CheckDone { eligible, firefox, browser_name } => {
+                    step_pairing(st, PairingEvent::CheckDone { eligible, firefox, browser_name })
                 }
                 PairingMsg::PairDone { ok: true } => {
                     step_pairing(st, PairingEvent::PairSucceeded { now })
@@ -464,8 +480,8 @@ fn spawn_check(tx: Sender<PairingMsg>, waker: Option<Waker>) {
     let _ = std::thread::Builder::new()
         .name("browse-pair-check".into())
         .spawn(move || {
-            let default = detect_default_browser();
-            let (eligible, firefox) = match default {
+            let detected = detect_default_browser();
+            let (eligible, firefox) = match detected.family {
                 DefaultBrowser::Safari => (false, false),
                 DefaultBrowser::Chromium | DefaultBrowser::Firefox => {
                     let already = read_relay_token().is_some_and(|token| {
@@ -473,10 +489,10 @@ fn spawn_check(tx: Sender<PairingMsg>, waker: Option<Waker>) {
                         fetch_extension_status(port, &token, false)
                             .is_ok_and(|s| s.external_paired_or_connected())
                     });
-                    (!already, default == DefaultBrowser::Firefox)
+                    (!already, detected.family == DefaultBrowser::Firefox)
                 }
             };
-            let _ = tx.send(PairingMsg::CheckDone { eligible, firefox });
+            let _ = tx.send(PairingMsg::CheckDone { eligible, firefox, browser_name: detected.name });
             if let Some(w) = waker {
                 w();
             }
@@ -537,23 +553,53 @@ fn spawn_install(bin: PathBuf, firefox: bool, tx: Sender<PairingMsg>, waker: Opt
         });
 }
 
-fn classify_browser_id(raw: &str) -> DefaultBrowser {
+fn classify_browser_id(raw: &str) -> DetectedBrowser {
     let lower = raw.to_ascii_lowercase();
-    if lower.contains("safari") {
-        DefaultBrowser::Safari
-    } else if lower.contains("firefox")
-        || lower.contains("librewolf")
-        || lower.contains("waterfox")
-        || lower.contains("zen")
+    let (family, name) = if lower.contains("safari") {
+        (DefaultBrowser::Safari, Some("Safari"))
+    } else if lower.contains("librewolf") {
+        (DefaultBrowser::Firefox, Some("LibreWolf"))
+    } else if lower.contains("waterfox") {
+        (DefaultBrowser::Firefox, Some("Waterfox"))
+    } else if lower.contains("floorp") {
+        (DefaultBrowser::Firefox, Some("Floorp"))
+    } else if lower.contains("zen") {
+        (DefaultBrowser::Firefox, Some("Zen"))
+    } else if lower.contains("firefox") {
+        (DefaultBrowser::Firefox, Some("Firefox"))
+    } else if lower.contains("helium") {
+        (DefaultBrowser::Chromium, Some("Helium"))
+    } else if lower.contains("brave") {
+        (DefaultBrowser::Chromium, Some("Brave"))
+    } else if lower.contains("vivaldi") {
+        (DefaultBrowser::Chromium, Some("Vivaldi"))
+    } else if lower.contains("opera") {
+        (DefaultBrowser::Chromium, Some("Opera"))
+    } else if lower.contains("thebrowser.dia") || lower.starts_with("dia") {
+        (DefaultBrowser::Chromium, Some("Dia"))
+    } else if lower.contains("thebrowser.browser")
+        || lower.contains("thebrowsercompany.arc")
+        || lower.starts_with("arc")
+        || lower.contains(".arc")
+        || lower.contains("arc-")
     {
-        DefaultBrowser::Firefox
+        (DefaultBrowser::Chromium, Some("Arc"))
+    } else if lower.contains("comet") {
+        (DefaultBrowser::Chromium, Some("Comet"))
+    } else if lower.contains("msedge") || lower.contains("edgemac") || lower.contains("edge") {
+        (DefaultBrowser::Chromium, Some("Edge"))
+    } else if lower.contains("chromium") {
+        (DefaultBrowser::Chromium, Some("Chromium"))
+    } else if lower.contains("chrome") {
+        (DefaultBrowser::Chromium, Some("Chrome"))
     } else {
-        DefaultBrowser::Chromium
-    }
+        (DefaultBrowser::Chromium, None)
+    };
+    DetectedBrowser { family, name }
 }
 
 /// Detects the user's OS default `https` browser without `unsafe` code.
-pub fn detect_default_browser() -> DefaultBrowser {
+pub fn detect_default_browser() -> DetectedBrowser {
     #[cfg(windows)]
     {
         let mut cmd = Command::new("reg.exe");
@@ -577,12 +623,12 @@ pub fn detect_default_browser() -> DefaultBrowser {
                 return classify_browser_id(prog_id);
             }
         }
-        DefaultBrowser::Chromium
+        DetectedBrowser { family: DefaultBrowser::Chromium, name: None }
     }
     #[cfg(target_os = "macos")]
     {
         let Some(home) = super::paths::home_dir() else {
-            return DefaultBrowser::Safari;
+            return DetectedBrowser { family: DefaultBrowser::Safari, name: Some("Safari") };
         };
         let plist = home
             .join("Library")
@@ -609,7 +655,7 @@ pub fn detect_default_browser() -> DefaultBrowser {
             }
         }
         // Safari is macOS's default when no explicit `https` LSHandler override exists.
-        DefaultBrowser::Safari
+        DetectedBrowser { family: DefaultBrowser::Safari, name: Some("Safari") }
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -626,10 +672,10 @@ pub fn detect_default_browser() -> DefaultBrowser {
                 return classify_browser_id(text.trim());
             }
         }
-        DefaultBrowser::Chromium
+        DetectedBrowser { family: DefaultBrowser::Chromium, name: None }
     }
     #[cfg(not(any(windows, unix)))]
     {
-        DefaultBrowser::Chromium
+        DetectedBrowser { family: DefaultBrowser::Chromium, name: None }
     }
 }

@@ -154,8 +154,16 @@ fn browser_focus(s: &mut App) {
 fn browser_pairing(s: &mut App) {
     scene(s);
     super::browse::pairing::set_gate_for_scene(s, super::browse::BannerGate::Browse);
+    let detected = super::browse::pairing::detect_default_browser();
+    let browser_name = detected
+        .name
+        .filter(|_| detected.family != super::browse::pairing::DefaultBrowser::Safari)
+        .or(Some("Helium"));
     s.kernel.slots.get_mut(&super::prompts::BROWSER_PROMPTS).pairing.state =
-        super::browse::PairingState::Offer { firefox: false };
+        super::browse::PairingState::Offer {
+            firefox: detected.family == super::browse::pairing::DefaultBrowser::Firefox,
+            browser_name,
+        };
 }
 
 /// `--scene browser-pairing-dismissed`: right after dismissing the Browse pairing banner, neither
