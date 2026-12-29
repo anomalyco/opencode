@@ -2,6 +2,7 @@
 //! (`packages/app/src/shell/navigation/source.ts`, `opencode#67793`).
 
 mod branches;
+mod duplicates;
 
 use std::collections::{BTreeSet, HashMap};
 #[cfg(feature = "perf-monitor")]
@@ -641,8 +642,6 @@ pub fn collect_input(s: &App) -> ViewInput {
         .collect();
     extras.sort_unstable();
     ordered_keys.extend(extras);
-    crate::servers::registry::dedup_endpoint_keys(&mut ordered_keys, &here);
-    servers.retain(|srv| ordered_keys.contains(&srv.key));
 
     let nav_state = super::state(s);
     let new_nav_ver = (s.kernel.slots.cell_id(&super::NEW_NAV), s.kernel.slots.version(&super::NEW_NAV));
@@ -770,7 +769,8 @@ pub fn collect_input(s: &App) -> ViewInput {
             Rc::make_mut(row).title = next.into_boxed_str();
         }
     }
-    ViewInput {
+    let mut input = ViewInput {
+        aliases: Default::default(),
         sessions: SharedSlice::from(sessions),
         drafts: SharedSlice::from(drafts),
         pins: SharedSlice::from(pin_keys),
@@ -787,5 +787,9 @@ pub fn collect_input(s: &App) -> ViewInput {
             .map(|x| UserSection { id: x.id.clone(), name: x.name.clone(), members: x.members.clone() })
             .collect(),
         group_order: crate::tabs::sections::state(s).group_order.iter().cloned().collect(),
-    }
+    };
+    duplicates::resolve(&ordered_keys, &here, &mut input, |row| {
+        archives.get(&row.server).is_some_and(|a| a.authoritative.contains(row.id.as_str()))
+    });
+    input
 }

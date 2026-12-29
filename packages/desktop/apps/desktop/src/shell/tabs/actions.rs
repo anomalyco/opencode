@@ -791,6 +791,9 @@ impl App {
             NavSurface::Sessions if self.settings.new_navigation.subagents && !self.session(id).is_some_and(|i| crate::view::is_automation(&i.title)) => id.as_str(),
             _ => self.root_of(id),
         };
+        if surface == NavSurface::Sessions {
+            return Some(crate::shell::navigation::cached_view(self).0.visible_uid(server, target));
+        }
         Some(tabs::session_uid(server, target))
     }
 }

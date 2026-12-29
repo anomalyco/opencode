@@ -59,9 +59,9 @@ pub fn prune_replied(s: &mut App) -> bool {
     let mut resurfaced = Vec::new();
     for ses in &input.sessions {
         if let Some(at) = ses.hidden_at
-            && replied_since(ses, at)
+            && (replied_since(ses, at) || input.aliases.replied.contains(&ses.key))
         {
-            resurfaced.push((ses.server.clone(), ses.id.clone()));
+            resurfaced.push((ses.server.clone(), ses.id.clone(), replied_since(ses, at)));
         }
     }
     if resurfaced.is_empty() {
@@ -71,10 +71,11 @@ pub fn prune_replied(s: &mut App) -> bool {
         Route::Session { server, id } => Some((server.clone(), id.clone())),
         _ => None,
     };
-    for (srv, id) in resurfaced {
+    for (srv, id, replied_here) in resurfaced {
         crate::session_menu::preferences::show_again(s, &srv, &id);
-        // Compare by reference: no per-session `String` clones just to test equality.
-        if selected.as_ref().is_none_or(|(sel_srv, sel_id)| *sel_srv != srv || *sel_id != id) {
+        if replied_here && selected.as_ref().is_none_or(|(sel_srv, sel_id)| {
+            *sel_id != id || input.visible_uid(sel_srv, sel_id) != input.visible_uid(&srv, &id)
+        }) {
             crate::session_menu::unread::set(s, &srv, &id, true);
         }
     }

@@ -27,7 +27,7 @@ impl App {
         };
         crate::servers::runtime::with_server(self, &server, |s| match was {
             Was::Listed { .. } => {}
-            Was::Archived(at) => {
+            Was::Archived { at, authoritative } => {
                 // Search sessions' copies too, which its row's Unarchive cleared.
                 crate::workspace::search::split::set_archived_on(
                     s,
@@ -40,6 +40,9 @@ impl App {
                 info.set_archived(opencode_kit::model::OptTimestamp::some(at));
                 let info = info.clone();
                 s.inbox_file(info);
+                if authoritative {
+                    s.sidebar_inbox.archives.entry(server.clone()).or_default().authoritative.insert(session.clone());
+                }
             }
         });
     }

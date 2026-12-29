@@ -210,8 +210,19 @@ pub struct UserSection {
     pub members: Vec<String>,
 }
 
+/// Display identity only. Session keys, preferences and actions still belong to their checkout.
+#[derive(Default, PartialEq, Eq)]
+pub(crate) struct Aliases {
+    pub endpoints: HashMap<ServerKey, ServerKey>,
+    /// A placement can belong to a different checkout than the latest activity.
+    pub signals: rustc_hash::FxHashMap<Rc<str>, usize>,
+    pub redirects: rustc_hash::FxHashMap<Rc<str>, usize>,
+    pub replied: rustc_hash::FxHashSet<Rc<str>>,
+}
+
 #[derive(Clone)]
 pub struct ViewInput {
+    pub(crate) aliases: Rc<Aliases>,
     pub sessions: SharedSlice<Rc<NavSession>>,
     pub drafts: SharedSlice<NavDraft>,
     pub pins: SharedSlice<String>,
@@ -233,11 +244,39 @@ fn rc_eq<T: PartialEq>(a: &Rc<T>, b: &Rc<T>) -> bool {
 }
 
 impl ViewInput {
+    pub(crate) fn signal(&self, key: &str) -> Option<&NavSession> {
+        self.aliases.signals.get(key).map(|&i| &*self.sessions[i])
+    }
+
+    pub(crate) fn visible_key<'a>(&'a self, key: &'a str) -> &'a str {
+        self.aliases.redirects.get(key).map_or(key, |&i| &self.sessions[i].key)
+    }
+
+    pub(crate) fn redirect_selection(&self, key: String) -> String {
+        let visible = self.visible_key(&key);
+        if visible == key { key } else { visible.to_owned() }
+    }
+
+    pub(crate) fn replacement(&self, server: &ServerKey, id: &str) -> Option<&NavSession> {
+        if self.aliases.redirects.is_empty() { return None; }
+        let i = self.aliases.redirects.get(super::nav_key(server, id).as_str())?;
+        Some(&self.sessions[*i])
+    }
+
+    pub(crate) fn visible_uid(&self, server: &ServerKey, id: &str) -> String {
+        self.replacement(server, id).map_or_else(|| crate::tabs::session_uid(server, id), |row| row.uid.to_string())
+    }
+
+    pub(crate) fn endpoint<'a>(&'a self, server: &'a ServerKey) -> &'a ServerKey {
+        self.aliases.endpoints.get(server).unwrap_or(server)
+    }
+
     /// Fast pointer-equality check so `cached_view` skips `project()` when a `Tracked` version
     /// moved for an unrelated field (e.g. `session.usage.updated` bumping `SessionInfo.cost`).
     pub fn same_as(&self, other: &Self) -> bool {
         self.now == other.now
             && self.selected == other.selected
+            && rc_eq(&self.aliases, &other.aliases)
             && self.sessions.len() == other.sessions.len()
             && Rc::ptr_eq(&self.projects, &other.projects)
             && (self.pins.ptr_eq(&other.pins) || self.pins == other.pins)

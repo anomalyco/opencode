@@ -16,7 +16,7 @@ pub use super::model::*;
 pub use super::source::collect_input;
 
 use dates::date_sectioner;
-use family::{family_requests, resolve_ancestors};
+pub(crate) use family::{family_requests, resolve_ancestors};
 use sections::finish;
 
 /// Group by Project's group of sessions in no project.
@@ -136,13 +136,17 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
     let n = input.sessions.len();
     let requests = family_requests(&input.sessions, settings.subagents);
     let needs_you = |idx: usize| requests.contains_key(&idx);
-    let is_hidden = |s: &NavSession| s.hidden || super::hide::is_hidden_until_reply(s, s.hidden_at);
-    let status_of = |idx: usize, s: &NavSession| requests.get(&idx).map_or(s.status, |r| r.kind);
+    let waiting = |s: &NavSession| super::hide::is_hidden_until_reply(s, s.hidden_at) && !input.aliases.replied.contains(&s.key);
+    let is_hidden = |s: &NavSession| s.hidden || waiting(s);
+    let status_of = |idx: usize, s: &NavSession| {
+        requests.get(&idx).map_or_else(|| input.signal(&s.key).unwrap_or(s).status, |r| r.kind)
+    };
     let listed = |s: &NavSession| settings.subagents || s.parent_id.is_none();
 
     let need_by_key = settings.subagents || !input.pins.is_empty();
     let by_key: FxHashMap<&str, usize> = if need_by_key {
-        input.sessions.iter().enumerate().map(|(i, s)| (&*s.key, i)).collect()
+        // Follow the displayed parent even if a child exists on only one checkout.
+        input.sessions.iter().enumerate().map(|(i, s)| (&*s.key, input.aliases.redirects.get(&s.key).copied().unwrap_or(i))).collect()
     } else {
         FxHashMap::default()
     };
@@ -177,12 +181,16 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
         !eff_archived(idx, s) && !eff_hidden(idx, s)
     };
 
-    let pin_set: FxHashSet<&str> = input.pins.iter().map(String::as_str).collect();
+    let pin_set: FxHashSet<&str> = input.pins.iter().map(|k| input.visible_key(k)).collect();
     let selected_key = input.selected.as_deref();
 
     let mut zones: Vec<Option<Zone>> = Vec::with_capacity(n);
     let mut base_count = 0usize;
     for (idx, s) in input.sessions.iter().enumerate() {
+        if input.aliases.redirects.contains_key(&s.key) {
+            zones.push(None);
+            continue;
+        }
         let is_listed = listed(s);
         let is_active = active(idx, s);
         let is_sel = selected_key == Some(s.key.as_ref());
@@ -279,7 +287,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
     let mut pinned_roots: Vec<usize> = Vec::new();
     let mut hidden_pins = Vec::new();
     for k in &input.pins {
-        if let Some(&idx) = by_key.get(k.as_str()) {
+        if let Some(&idx) = by_key.get(input.visible_key(k)) {
             match zones[idx] {
                 Some(Zone::Pinned) => pinned_roots.push(idx),
                 Some(Zone::Hidden) => {
@@ -382,9 +390,10 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
                 let s = &input.sessions[idx];
                 let pid = s.project_id.as_deref();
                 let bucket = buckets
-                    .entry(pid.map(|pid| (s.server.as_str(), pid)))
+                    .entry(pid.map(|pid| (input.endpoint(&s.server).as_str(), pid)))
                     .or_insert_with(|| match pid {
                         Some(pid) => {
+                            // The bucket shares a display key, but its menu acts on a contributing checkout.
                             let name = input.projects.iter().find(|p| p.server == s.server && &*p.id == pid)
                                 .map_or_else(|| s.project_name.to_string(), |p| p.name.to_string());
                             ProjectBucket { rank: 0, server: Some(s.server.clone()), project_id: Some(pid.to_owned()), name, list: Vec::new(), shelf: None }
@@ -475,7 +484,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
             subagents: entry.subagents,
             pinned: pin_set.contains(&*s.key),
             archived: zones[idx] == Some(Zone::Hidden),
-            hidden_until_reply: !eff_archived(idx, s) && super::hide::is_hidden_until_reply(s, s.hidden_at),
+            hidden_until_reply: !eff_archived(idx, s) && waiting(s),
             more: entry.more,
             epoch: 0,
         })

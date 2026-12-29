@@ -281,14 +281,27 @@ struct SessionDisplay<'a> {
 
 fn resolve_session<'a>(s: &'a App, r: &PinRef, nav_order: &[&str], tabs: &pins::TabIndex<'a>, marks: Option<&MarksSnapshot<'_>>) -> SessionDisplay<'a> {
     let tab = tabs.get(r);
-    let info = (r.server == *crate::servers::runtime::active(s)).then(|| s.session_untracked(&r.session_id)).flatten();
-    let closed = s.gestures.closed.entries().find(|c| c.tab.is(&r.server, &r.session_id));
-    let raw_title = info
-        .map(|i| &*i.title)
-        .or_else(|| tab.map(|t| t.title.as_str()))
-        .or_else(|| closed.map(|c| c.tab.title.as_str()))
-        .unwrap_or("");
-    let title = crate::tabs::tab_title(raw_title);
+    let on_active_server = r.server == *crate::servers::runtime::active(s);
+    let info = on_active_server.then(|| s.session_untracked(&r.session_id)).flatten();
+    let metadata = if on_active_server {
+        info.map(|i| crate::tabs::tab_title(&i.title))
+    } else {
+        s.checkout.with_parked_nav(&r.server, |link, _, _, _, _| {
+            link.with_home_data(|_, sessions, _, _, _| {
+                let session = sessions.iter().find(|i| i.id == r.session_id.as_str())?;
+                let (title, fallback) = crate::view::tab_strip::classify_tab_title(&session.title);
+                (!fallback).then(|| title.into_owned())
+            })
+        }).flatten().flatten()
+    };
+    let title = metadata.or_else(|| {
+        let (input, _) = crate::shell::navigation::cached_view(s);
+        input.replacement(&r.server, &r.session_id).map(|row| crate::tabs::tab_title(&row.title))
+    }).unwrap_or_else(|| {
+        let raw = tab.map(|t| t.title.as_str()).filter(|t| !t.trim().is_empty())
+            .or_else(|| s.gestures.closed.entries().find(|c| c.tab.is(&r.server, &r.session_id)).map(|c| c.tab.title.as_str()));
+        crate::tabs::tab_title(raw.unwrap_or(""))
+    });
     let project = info
         .and_then(|i| s.project_for_session(i))
         .or_else(|| tab.and_then(|t| crate::view::tab_strip::face(s, t).project))
@@ -635,9 +648,12 @@ fn open_pin_menu(s: &mut App, r: &PinRef, vertical: bool, press: rune::PointerPr
     let target = Target::on(&r.server, &r.session_id, Spot::Row);
     let (server, id) = (r.server.clone(), r.session_id.clone());
     let pin = r.clone();
-    let (read, copy_sub, plugins) = crate::servers::runtime::with_server(s, &server, |s| {
+    let read_owner = crate::shell::navigation::row_actions::read_target(s, &server, &id);
+    let read = crate::servers::runtime::with_server(s, &read_owner.server, |s| {
+        crate::session_menu::read_toggle_line(s, &read_owner)
+    }).flatten();
+    let (copy_sub, plugins) = crate::servers::runtime::with_server(s, &server, |s| {
         (
-            crate::session_menu::read_toggle_line(s, &target),
             crate::session_menu::copy::submenu(s, &server, &id),
             crate::session_menu::plugin_lines(s, &id),
         )
@@ -688,7 +704,8 @@ fn open_pin_menu(s: &mut App, r: &PinRef, vertical: bool, press: rune::PointerPr
             Some("pin-down") => pin_drag::move_in_area(s, &server, &id, 1),
             Some("mute") => preferences::update(s, preferences::Kind::Muted, &server, &id, !muted),
             Some("close") => pins::close(s, &pin, tx),
-            Some(action @ ("regenerate-title" | "read" | "unread")) => crate::session_menu::run(s, &target, action, tx),
+            Some(action @ ("read" | "unread")) => crate::session_menu::run(s, &read_owner, action, tx),
+            Some("regenerate-title") => crate::session_menu::run(s, &target, "regenerate-title", tx),
             Some(action) if action.starts_with("copy:") || action.starts_with("plugin:") || action.starts_with("export:") => crate::session_menu::run(s, &target, action, tx),
             Some("pin:pin") => pins::update(s, |d| d.pin(pin)),
             Some("pin:unpin") => pins::update(s, |d| d.unpin(&pin)),
