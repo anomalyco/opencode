@@ -297,6 +297,10 @@ describe("Permission policy action rules", () => {
     resource,
     effect,
   })
+  const trySet = (target: object, key: string, value: unknown) => {
+    // oxlint-disable-next-line no-restricted-globals -- This test verifies frozen policy snapshots reject property writes.
+    return Reflect.set(target, key, value)
+  }
 
   test("keeps last-match-wins order across exact and wildcard action rules", () => {
     const policy = Permission.Policy.fromRules([
@@ -365,14 +369,14 @@ describe("Permission policy action rules", () => {
     expect(Object.isFrozen(policy.rules)).toBe(true)
     expect(Object.isFrozen(policy.rules[0])).toBe(true)
     expect(Object.isFrozen(original)).toBe(false)
-    expect(Reflect.set(policy, "rules", [])).toBe(false)
-    expect(Reflect.set(policy.rules, "0", rule("read", "*", "allow"))).toBe(false)
-    expect(Reflect.set(policy.rules[0]!, "effect", "allow")).toBe(false)
-    expect(Reflect.set(policy.rules, "length", 0)).toBe(false)
+    expect(trySet(policy, "rules", [])).toBe(false)
+    expect(trySet(policy.rules, "0", rule("read", "*", "allow"))).toBe(false)
+    expect(trySet(policy.rules[0]!, "effect", "allow")).toBe(false)
+    expect(trySet(policy.rules, "length", 0)).toBe(false)
     expect(Permission.Policy.isActionDenied(policy, "read")).toBe(true)
 
     const relevant = Permission.Policy.relevant(policy, "read")
-    expect(Reflect.set(relevant, "length", 0)).toBe(true)
+    expect(trySet(relevant, "length", 0)).toBe(true)
     expect(Permission.Policy.relevant(policy, "read")).toHaveLength(1)
   })
 
@@ -402,7 +406,7 @@ describe("Permission policy action rules", () => {
     expect(Object.isFrozen(empty)).toBe(true)
     if (empty._tag !== "rules") throw new Error("expected rules policy")
     expect(Object.isFrozen(empty.rules)).toBe(true)
-    expect(Reflect.set(empty.rules, "length", 1)).toBe(false)
+    expect(trySet(empty.rules, "length", 1)).toBe(false)
   })
 })
 
