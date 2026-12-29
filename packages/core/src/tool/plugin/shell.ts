@@ -53,6 +53,7 @@ const OS =
 const description = (shell?: string, codeMode = false) =>
   [
     "Execute a shell command and return its output.",
+    ...(codeMode ? ["Each call runs in its own process; calls started together in `Promise.allSettled` run concurrently."] : []),
     ...(shell ? [`Commands run on ${OS} using ${shell}.`] : []),
     "Quote file paths containing spaces or special characters.",
     "Prefer dedicated tools over shell commands when possible.",
