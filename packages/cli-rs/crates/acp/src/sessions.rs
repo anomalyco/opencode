@@ -244,7 +244,7 @@ impl Sessions {
         if let Some(replaced) = replaced {
             replaced.scope.cancel();
         }
-        if let Err(error) = self.register_mcp(&attached, mcp_servers).await {
+        if let Err(error) = self.register_mcp(&attached, mcp_servers, true).await {
             self.remove(&attached.id, &attached).await;
             return Err(error);
         }
@@ -336,7 +336,9 @@ impl Sessions {
         lock(&self.mcp_locks).entry(directory.to_owned()).or_default().clone()
     }
 
-    async fn register_mcp(&self, attached: &Arc<Attached>, servers: &[Value]) -> Result<(), Failure> {
+    /// With `replace`, `servers` is the session's full list: servers an earlier attach registered but this one
+    /// omits are removed.
+    async fn register_mcp(&self, attached: &Arc<Attached>, servers: &[Value], replace: bool) -> Result<(), Failure> {
         if servers.is_empty() && !lock(&self.mcp).contains_key(&attached.id) {
             return Ok(());
         }
@@ -349,8 +351,21 @@ impl Sessions {
             }
             lock(&self.mcp).entry(attached.id.clone()).or_default().clone()
         };
-        let additions: Vec<(String, Value)> = {
+        let (dropped, additions): (Vec<String>, Vec<(String, Value)>) = {
             let mut state = lock(&state);
+            let mut dropped = Vec::new();
+            if replace {
+                let names: Vec<&str> =
+                    servers.iter().filter_map(|server| server.get("name").and_then(Value::as_str)).collect();
+                let omitted: Vec<String> =
+                    state.servers.keys().filter(|name| !names.contains(&name.as_str())).cloned().collect();
+                for name in omitted {
+                    state.servers.remove(&name);
+                    if state.registered.remove(&name).is_some() {
+                        dropped.push(name);
+                    }
+                }
+            }
             for server in servers {
                 if let Some(name) = server.get("name").and_then(Value::as_str) {
                     state.servers.insert(name.to_owned(), mcp_config(server));
@@ -365,8 +380,9 @@ impl Sessions {
             for (name, config) in &pending {
                 state.registered.insert(name.clone(), config.clone());
             }
-            pending
+            (dropped, pending)
         };
+        self.remove_unused_mcp(&attached.cwd, dropped).await;
         let results = futures_util::future::join_all(additions.into_iter().map(|(name, config)| {
             let client = self.client.clone();
             let cwd = attached.cwd.clone();
@@ -396,13 +412,18 @@ impl Sessions {
 
     // Servers are registered per directory, so keep one while another attached session there still registers it.
     async fn unregister_mcp(&self, cwd: &str, state: Arc<Mutex<McpState>>) {
-        let target = fs_resolve(cwd);
-        let gate = self.mcp_lock(&target);
+        let gate = self.mcp_lock(&fs_resolve(cwd));
         let _guard = gate.lock().await;
         let candidates: Vec<String> = lock(&state).registered.keys().cloned().collect();
+        self.remove_unused_mcp(cwd, candidates).await;
+    }
+
+    // Callers hold the directory's MCP lock.
+    async fn remove_unused_mcp(&self, cwd: &str, candidates: Vec<String>) {
         if candidates.is_empty() {
             return;
         }
+        let target = fs_resolve(cwd);
         let peers: Vec<String> = lock(&self.entries)
             .values()
             .filter(|entry| fs_resolve(&entry.attached.cwd) == target)
@@ -439,7 +460,7 @@ impl Sessions {
             state.servers.iter().any(|(name, config)| state.registered.get(name) != Some(config))
         });
         if needs_restore {
-            self.register_mcp(attached, &[]).await?;
+            self.register_mcp(attached, &[], false).await?;
         }
         Ok(())
     }

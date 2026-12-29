@@ -271,6 +271,32 @@ async fn removes_a_closed_sessions_mcp_servers_once_no_session_in_the_same_direc
 }
 
 #[tokio::test]
+async fn removes_mcp_servers_a_session_resume_no_longer_supplies() {
+    let tools = json!({ "name": "tools", "command": "bun", "args": ["server.ts"], "env": [] });
+    let docs = json!({ "name": "docs", "command": "bun", "args": ["docs.ts"], "env": [] });
+    let acp = start_wire(WireOptions::default()).await;
+    acp.initialize(json!({})).await;
+
+    let first = acp.new_session("/workspace", json!([tools, docs])).await.unwrap();
+    acp.new_session("/workspace", json!([docs])).await.unwrap();
+    let resume = |servers: Value| {
+        acp.request(
+            "session/resume",
+            json!({ "cwd": "/workspace", "sessionId": first["sessionId"], "mcpServers": servers }),
+        )
+    };
+
+    resume(json!([tools])).await.unwrap();
+    assert!(acp.server.state().mcp_removed.is_empty());
+
+    resume(json!([docs])).await.unwrap();
+    assert_eq!(acp.server.state().mcp_removed, vec![json!({ "name": "tools", "directory": "/workspace" })]);
+
+    resume(json!([])).await.unwrap();
+    assert_eq!(acp.server.state().mcp_removed, vec![json!({ "name": "tools", "directory": "/workspace" })]);
+}
+
+#[tokio::test]
 async fn removes_mcp_servers_on_delete_and_failed_load_ignores_errors_and_skips_shutdown_locations() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};

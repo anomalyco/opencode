@@ -223,6 +223,30 @@ describe("acp session lifecycle over the wire", () => {
     ])
   })
 
+  test("removes MCP servers a session load or resume no longer supplies", async () => {
+    const tools: McpServer = { name: "tools", command: "bun", args: ["server.ts"], env: [] }
+    const docs: McpServer = { name: "docs", command: "bun", args: ["docs.ts"], env: [] }
+    await using acp = await startWire()
+    acp.server.sessions.set("ses_saved", makeSession("ses_saved"))
+    await acp.initialize()
+
+    const first = await acp.newSession("/workspace", [tools, docs])
+    await acp.newSession("/workspace", [docs])
+
+    await acp.request("session/resume", { cwd: "/workspace", sessionId: first.sessionId, mcpServers: [tools] })
+    expect(acp.server.mcpRemoved).toEqual([])
+
+    await acp.request("session/resume", { cwd: "/workspace", sessionId: first.sessionId, mcpServers: [docs] })
+    expect(acp.server.mcpRemoved).toEqual([{ name: "tools", directory: "/workspace" }])
+
+    await acp.request("session/load", { cwd: "/workspace", sessionId: "ses_saved", mcpServers: [tools] })
+    await acp.request("session/load", { cwd: "/workspace", sessionId: "ses_saved", mcpServers: [] })
+    expect(acp.server.mcpRemoved).toEqual([
+      { name: "tools", directory: "/workspace" },
+      { name: "tools", directory: "/workspace" },
+    ])
+  })
+
   test("removes a deleted session's MCP servers", async () => {
     const tools: McpServer = { name: "tools", command: "bun", args: ["server.ts"], env: [] }
     await using acp = await startWire()
