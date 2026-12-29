@@ -54,6 +54,7 @@ pub use tail::*;
 pub use tls::tls_cache_bytes;
 pub(crate) use tls::{forget_sessions, rest_trim, retain_sessions};
 pub use turn_cache::turn_rows;
+pub(crate) use wrap::assistive_heading_el;
 pub use turn_of::turn_of;
 pub(crate) use turn_of::{forget_turn_of, rest_turn_of, turn_of_cache_bytes};
 
