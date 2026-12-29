@@ -1,6 +1,6 @@
 [package]
 name = "opencode-ai"
-description = "Type-safe, multi-provider AI SDK for Rust for text, streaming, tools, agent loops, embeddings, and media."
+description = "Type-safe, multi-provider AI SDK for Rust covering text, streaming, tools, agent loops, embeddings, and media."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

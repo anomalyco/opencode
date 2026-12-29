@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
-The last published release is `2.7.0`. Breaking changes since `2.7.0` are marked **Breaking** under Changed and Removed.
+The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked **Breaking** under Changed and Removed.
 
 ### Added
 
