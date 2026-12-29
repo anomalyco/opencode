@@ -176,6 +176,10 @@ impl PanelsHost for App {
         crate::shell::focus_mode::is_active(self)
     }
 
+    fn layout_tray(&self) -> bool {
+        self.settings.full_panel()
+    }
+
     fn panel_header_window_drag(&self) -> bool {
         crate::view::chrome().sidebar_header()
     }
@@ -750,7 +754,7 @@ impl Feature<App> for PanelsFeature {
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "side",
-                opencode_i18n::key!("command.review.toggle"),
+                opencode_i18n::key!("rune.panel.toggle"),
                 crate::commands::order::SIDE,
                 |s, tx| s.toggle_side_region(tx),
             )

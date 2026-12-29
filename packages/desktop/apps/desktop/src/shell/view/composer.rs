@@ -322,7 +322,7 @@ fn composer_focus_flight_id(s: &App) -> Option<&str> {
         .kernel
         .slots
         .try_untracked(&crate::shell::focus_mode::FOCUS_MODE)
-        .is_some_and(|st| st.is_active());
+        .is_some_and(|st| st.is_active() || st.tray.is_open());
     armed.then_some(id.as_str())
 }
 

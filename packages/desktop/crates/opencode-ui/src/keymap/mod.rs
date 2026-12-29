@@ -53,6 +53,9 @@ pub enum Bind {
     Home,
     Sidebar,
     SideToggle,
+    PanelChatOnly,
+    PanelSplit,
+    PanelFull,
     OpenProject,
     HomeFolder,
     SelectProject,
@@ -270,7 +273,10 @@ fn table() -> Vec<Binding> {
         row(Home, "home.toggle", key!("home.title"), General, on("mod+b").on(Windows, "alt+home").on(Linux, "alt+home")),
         row(Sidebar, "sidebar.toggle", key!("command.sidebar.toggle"), General, on("mod+shift+b")),
         // ⌥⌘B is Ctrl+Alt+B off macOS, the Browser's launcher; there only `review.toggle`'s chord.
-        row(SideToggle, "review.toggle", key!("command.review.toggle"), Session, on("mod+alt+b, mod+shift+r").on(Windows, "mod+shift+r").on(Linux, "mod+shift+r")),
+        row(SideToggle, "review.toggle", key!("rune.panel.toggle"), Session, on("mod+alt+b, mod+shift+r").on(Windows, "mod+shift+r").on(Linux, "mod+shift+r")),
+        row(PanelChatOnly, "panel.chatOnly", key!("rune.panel.chatOnly"), Session, on("mod+alt+1")),
+        row(PanelSplit, "panel.split", key!("rune.panel.split"), Session, on("mod+alt+2")),
+        row(PanelFull, "panel.full", key!("rune.panel.full"), Session, on("mod+alt+3")),
         // ⌘O opens Quick Open; Open project keeps it inside the project dialog and picker, where
         // Desktop registers `project.open` while its location dialog is mounted.
         scoped(OpenProject, "project.open", key!("command.project.open"), General, view(base::Bind::OpenProject)),
@@ -542,6 +548,9 @@ impl Bind {
         use KeyScope as S;
         match self {
             Self::SideToggle
+            | Self::PanelChatOnly
+            | Self::PanelSplit
+            | Self::PanelFull
             | Self::AutoAccept
             | Self::JumpToMessage
             | Self::MessagePrev

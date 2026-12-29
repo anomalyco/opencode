@@ -913,5 +913,9 @@
   "rune.focus.toggle": "Toggle expanded panel mode",
   "rune.focus.toggleStream": "Toggle streaming overlay",
   "rune.settings.experimental.row.fullPanel.title": "Full panel",
-  "rune.settings.experimental.row.fullPanel.description": "Let the side panel fill the window, with the composer and reply status floating over it."
+  "rune.settings.experimental.row.fullPanel.description": "Let the side panel fill the window, with the composer and reply status floating over it. Hover the panel button to switch layouts.",
+  "rune.panel.toggle": "Toggle side panel",
+  "rune.panel.chatOnly": "Chat only",
+  "rune.panel.split": "Split view",
+  "rune.panel.full": "Full panel"
 }

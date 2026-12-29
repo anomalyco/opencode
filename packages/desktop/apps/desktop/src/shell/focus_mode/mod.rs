@@ -10,22 +10,27 @@ mod view;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Deref;
 use std::sync::Arc;
+use std::time::Duration;
 
 use opencode_kernel::{CommandEntry, EscapeLayer, KernelBuilder, Slot};
-use opencode_ui::glass::{self, GlassGuard, GlassScope, HudSurface};
-use opencode_ui::palette::{Pal, PalGuard};
-use rune::{Cx, El, Tracked, Tx, el};
+use opencode_ui::focus::FocusExt;
+use opencode_ui::glass::{self, GlassGuard, GlassScope, GlassTier, HudSurface};
+use opencode_ui::palette::{Elevate as _, Pal, PalGuard};
+use rune::{Cx, El, Spring, SpringPair, Tracked, Transition, Tx, el, icon, row};
 use session_view::TimelineHost as _;
 
+use crate::keymap::Bind;
 use crate::{App, Route};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use reel::{ReelCue, ReelTone};
-pub use state::{Event, FocusState, OverlayPhase};
+pub use state::{Event, FocusState, OverlayPhase, PanelLayout};
 
 pub static FOCUS_MODE: Slot<FocusState> = Slot::new();
 
 pub(crate) const STREAM_SCROLL_KEY: &str = "focus-stream-scroll";
+const TRAY_AIM_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x6f63_5f74_7261_7960);
+const TRAY_AIM_SECS: f64 = 0.35;
 
 /// Registers Focus Mode state, commands, Escape dismissal, and the rolling reel poll.
 pub(crate) fn register(builder: &mut KernelBuilder<App>) {
@@ -52,6 +57,40 @@ pub(crate) fn register(builder: &mut KernelBuilder<App>) {
         )
         .section("session")
         .when(is_active),
+    );
+    let in_desktop_session = |s: &App| s.settings.full_panel() && !s.narrow() && !s.settings_open() && matches!(&*s.route, Route::Session { .. });
+    builder.add_command(
+        CommandEntry::<App>::from_key(
+            "panel.chatOnly",
+            opencode_i18n::key!("rune.panel.chatOnly"),
+            crate::commands::order::PANEL_CHAT_ONLY,
+            |s, tx| set_panel_layout(s, PanelLayout::Closed, tx),
+        )
+        .bind_id(Bind::PanelChatOnly.id())
+        .section("session")
+        .when(in_desktop_session),
+    );
+    builder.add_command(
+        CommandEntry::<App>::from_key(
+            "panel.split",
+            opencode_i18n::key!("rune.panel.split"),
+            crate::commands::order::PANEL_SPLIT,
+            |s, tx| set_panel_layout(s, PanelLayout::Split, tx),
+        )
+        .bind_id(Bind::PanelSplit.id())
+        .section("session")
+        .when(in_desktop_session),
+    );
+    builder.add_command(
+        CommandEntry::<App>::from_key(
+            "panel.full",
+            opencode_i18n::key!("rune.panel.full"),
+            crate::commands::order::PANEL_FULL,
+            |s, tx| set_panel_layout(s, PanelLayout::Expanded, tx),
+        )
+        .bind_id(Bind::PanelFull.id())
+        .section("session")
+        .when(in_desktop_session),
     );
     builder.register_escape_layer(EscapeLayer::<App>::new(
         "escape.focus_mode",
@@ -84,6 +123,7 @@ pub(crate) fn register(builder: &mut KernelBuilder<App>) {
 }
 
 fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    let aim_closed = poll_tray_aim(s, now, tx);
     if !Tracked::untracked(&s.settings).full_panel()
         && s.kernel.slots.try_untracked(&FOCUS_MODE).is_some_and(FocusState::is_active)
     {
@@ -92,9 +132,9 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     }
     if !is_active_untracked(s) {
         clear_expanded_sync(s);
-        return false;
+        return aim_closed;
     }
-    reel::poll(s, now, tx)
+    aim_closed | reel::poll(s, now, tx)
 }
 
 fn clear_expanded_sync(s: &App) {
@@ -138,6 +178,58 @@ fn sync_expanded_transcript(s: &App, tx: Option<&mut Tx>) {
         tx.animated();
         tx.follow_edge();
     }
+}
+
+fn step_tray_aim(s: &App, ev: state::AimEvent) -> state::AimEffect {
+    let Some(st) = s.kernel.slots.try_untracked(&FOCUS_MODE) else {
+        return state::AimEffect::None;
+    };
+    let mut aim = st.tray_aim.get();
+    let fx = aim.step(ev, TRAY_AIM_SECS);
+    st.tray_aim.set(aim);
+    fx
+}
+
+fn apply_aim_effect(s: &mut App, fx: state::AimEffect, tx: &mut Tx) -> bool {
+    match fx {
+        state::AimEffect::None => false,
+        state::AimEffect::WakeAt(due) => {
+            tx.wake_at_key(TRAY_AIM_WAKE_KEY, due);
+            false
+        }
+        state::AimEffect::CancelWake => {
+            tx.cancel_wake(TRAY_AIM_WAKE_KEY);
+            false
+        }
+        state::AimEffect::CloseTray { cancel_wake } => {
+            if cancel_wake {
+                tx.cancel_wake(TRAY_AIM_WAKE_KEY);
+            }
+            if s.kernel
+                .slots
+                .try_untracked(&FOCUS_MODE)
+                .is_some_and(|st| st.tray != state::ToggleTray::Closed)
+            {
+                dispatch(s, Event::TrayLeave, tx)
+            } else {
+                false
+            }
+        }
+    }
+}
+
+fn poll_tray_aim(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    let fx = step_tray_aim(s, state::AimEvent::Tick { now });
+    apply_aim_effect(s, fx, tx)
+}
+
+/// Whether `side-toggle-tray` is currently held open inside its safe-triangle aim window (read
+/// strictly untracked so tick-cadence fast exit never skips the one-shot close wake).
+pub(crate) fn tray_aim_active(s: &App) -> bool {
+    s.kernel
+        .slots
+        .try_untracked(&FOCUS_MODE)
+        .is_some_and(|st| st.tray_aim.get().is_aiming())
 }
 
 /// Whether `tone` currently has an armed probe wake (read strictly untracked).
@@ -187,6 +279,13 @@ fn apply_effects(s: &mut App, fx: state::Effects, mut tx: Option<&mut Tx>) {
         && let Some(st) = s.kernel.slots.try_untracked(&FOCUS_MODE)
     {
         st.rects.clear();
+    }
+    if fx.clear_tray_aim
+        && let Some(st) = s.kernel.slots.try_untracked(&FOCUS_MODE)
+        && st.tray_aim.replace(state::TrayAim::default()).is_aiming()
+        && let Some(tx) = tx.as_deref_mut()
+    {
+        tx.cancel_wake(TRAY_AIM_WAKE_KEY);
     }
     if fx.entered {
         tone::on_enter(s, tx.as_deref_mut());
@@ -287,6 +386,200 @@ pub(crate) fn is_active_for_shell(s: &App, p: &Pal) -> bool {
     crate::session_state::panel(s, p, id).is_none()
 }
 
+/// Current 3-state desktop panel layout for the routed session.
+pub(crate) fn current_layout(s: &App) -> PanelLayout {
+    if !s.side_open() {
+        PanelLayout::Closed
+    } else if is_active(s) {
+        PanelLayout::Expanded
+    } else {
+        PanelLayout::Split
+    }
+}
+
+/// Transitions idempotently to `target` (`Closed`, `Split`, or `Expanded`) and dismisses the hover tray.
+pub(crate) fn set_panel_layout(s: &mut App, target: PanelLayout, tx: &mut Tx) {
+    dispatch(s, Event::TrayDismiss, tx);
+    if s.narrow() || s.settings_open() || !matches!(&*s.route, Route::Session { .. }) {
+        return;
+    }
+    match target {
+        PanelLayout::Closed => {
+            crate::panels::set_side_region_open(s, false, true, tx);
+            if is_active_untracked(s) {
+                dispatch(s, Event::Exit, tx);
+            }
+        }
+        PanelLayout::Split => {
+            if is_active_untracked(s) {
+                dispatch(s, Event::Exit, tx);
+            }
+            crate::panels::set_side_region_open(s, true, true, tx);
+        }
+        PanelLayout::Expanded => {
+            crate::panels::set_side_region_open(s, true, true, tx);
+            if s.side_open() && !is_active_untracked(s) {
+                let sidebar_was_open = *s.sidebar_open && s.shows_sidebar();
+                dispatch(
+                    s,
+                    Event::Enter { restore_sidebar: sidebar_was_open, phase: OverlayPhase::Reel },
+                    tx,
+                );
+            }
+        }
+    }
+}
+
+/// Wraps the unpinned 28×28 `side-toggle` in a fixed-size pinned container so hovering reveals a
+/// trailing-aligned 3-icon layout picker (`Chat only`, `Split view`, `Full panel`) beneath it.
+pub(crate) fn wrap_side_toggle(s: &App, p: &Pal, cx: &Cx<App>, toggle: El, top: f32, right: f32, resizing: bool) -> El {
+    let sw = opencode_ui::style::settled_software();
+    let snap = sw || resizing;
+    let apply_motion = |node: El| if snap { node.motion(Spring::NONE).instant_changes() } else { node.motion(crate::panels::view::SIDE_SPRING) };
+    if !s.settings.full_panel() {
+        return apply_motion(toggle.pin(None, Some(top), Some(right), None));
+    }
+    let quiet = sw || s.reduced_motion();
+    let tray_open = s.kernel.slots.try_get(&FOCUS_MODE).is_some_and(|st| st.tray.is_open());
+    let active = current_layout(s);
+    let tray = tray_open.then(|| {
+        let hud = is_active(s).then(|| enter_chrome_menu_palette(s, cx));
+        let tp: &Pal = hud.as_deref().unwrap_or(p);
+        let item = |key: &'static str, layout: PanelLayout, glyph: &'static rune::Icon, tip: &'static str, bind: Bind, mirror: bool| {
+            let lit = active == layout;
+            let glyph_el = icon(glyph, 16.0).color(if lit { tp.icon } else { tp.icon_muted });
+            let glyph_el = if mirror { glyph_el.mirror_in_rtl() } else { glyph_el };
+            el().key(key)
+                .role("button")
+                .label_static(tip)
+                .help(tip)
+                .help_keys(bind.keycaps())
+                .help_side(rune::Side::Bottom)
+                .size(26.0, 26.0)
+                .radius(6.0)
+                .center()
+                .focus_inset(tp)
+                .fill(if lit { tp.row_active } else { tp.bg_base.alpha(0.0) })
+                .hover(tp.hover)
+                .press(tp.pressed)
+                .child(glyph_el)
+                .on_press(move |app: &mut App, tx: &mut Tx| {
+                    set_panel_layout(app, layout, tx);
+                })
+        };
+        let pill = row()
+            .key("side-toggle-tray")
+            .px(3.0)
+            .py(3.0)
+            .gap(2.0)
+            .radius(9.0);
+        let pill = if glass::is_active() {
+            glass::apply(pill, GlassTier::Menu)
+        } else {
+            pill.fill(opencode_ui::style::composer_fill(tp))
+                .box_shadow(Pal::ring_out(tp.bg_base))
+                .elevate(tp.floating)
+        }
+        .no_window_drag()
+        .on_press(|_: &mut App| {})
+        .on_layout_tx(|app: &mut App, rect, tx| {
+            let _ = step_tray_aim(app, state::AimEvent::TrayLayout(rect));
+            tx.live_only();
+        })
+        .child(item("panel-layout-closed", PanelLayout::Closed, &crate::panels::view::LAYOUT_RIGHT, opencode_i18n::t!("rune.panel.chatOnly"), Bind::PanelChatOnly, true))
+        .child(item("panel-layout-split", PanelLayout::Split, &crate::panels::view::LAYOUT_RIGHT_FULL, opencode_i18n::t!("rune.panel.split"), Bind::PanelSplit, true))
+        .child(item("panel-layout-full", PanelLayout::Expanded, &crate::panels::view::LAYOUT_FULL, opencode_i18n::t!("rune.panel.full"), Bind::PanelFull, false));
+        el().key("side-toggle-tray-bridge")
+            .pin(None, Some(28.0), Some(0.0), None)
+            .pt(6.0)
+            .transition(if quiet {
+                Transition::none()
+            } else {
+                Transition::offset(0.0, -4.0)
+                    .combined(Transition::opacity())
+                    .springs(SpringPair::new(Spring::new(0.20, 0.0), Spring::new(0.14, 0.0)))
+            })
+            .on_hover_change(|app: &mut App, inside: bool, tx: &mut Tx| {
+                if inside {
+                    let _ = step_tray_aim(app, state::AimEvent::TrayEnter);
+                }
+                tx.live_only();
+            })
+            .on_pointer_move_local(|app: &mut App, ev: rune::PointerEvent, tx: &mut Tx| {
+                let _ = step_tray_aim(app, state::AimEvent::TrayMove([ev.window_x, ev.window_y]));
+                tx.live_only();
+            })
+            .child(pill)
+    });
+    let toggle = if tray_open {
+        toggle
+            .fill(p.hover)
+            .on_layout_tx(|app: &mut App, rect, tx| {
+                let _ = step_tray_aim(app, state::AimEvent::TriggerLayout(rect));
+                tx.live_only();
+            })
+            .on_pointer_move_local(|app: &mut App, ev: rune::PointerEvent, tx: &mut Tx| {
+                let _ = step_tray_aim(app, state::AimEvent::TriggerMove([ev.window_x, ev.window_y]));
+                tx.live_only();
+            })
+    } else {
+        toggle
+    };
+    apply_motion(el().key("side-toggle-wrap").size(28.0, 28.0).pin(None, Some(top), Some(right), None).no_window_drag())
+        .hover_delays(Duration::from_millis(if tray_open { 0 } else { 60 }), Duration::from_millis(60))
+        .on_hover_change(|app: &mut App, inside: bool, tx: &mut Tx| {
+            let changed = if inside {
+                let fx = step_tray_aim(app, state::AimEvent::WrapEnter);
+                let entered = app
+                    .kernel
+                    .slots
+                    .try_untracked(&FOCUS_MODE)
+                    .is_some_and(|st| st.tray == state::ToggleTray::Closed);
+                apply_aim_effect(app, fx, tx) | (entered && dispatch(app, Event::TrayEnter, tx))
+            } else {
+                let tray_open = app
+                    .kernel
+                    .slots
+                    .try_untracked(&FOCUS_MODE)
+                    .is_some_and(|st| st.tray.is_open());
+                let fx = step_tray_aim(app, state::AimEvent::WrapLeave { tray_open, now: tx.clock() });
+                apply_aim_effect(app, fx, tx)
+            };
+            if !changed {
+                tx.live_only();
+            }
+        })
+        .child(toggle)
+        .children(tray)
+}
+
+/// Observes pointer motion across `window` only while `side-toggle-tray` is open so diagonal moves
+/// through the safe triangle keep the tray open without intercepting clicks on controls underneath.
+pub(crate) fn watch_tray_pointer(s: &App, host: El) -> El {
+    if !s.kernel.slots.try_get(&FOCUS_MODE).is_some_and(|st| st.tray.is_open()) {
+        return host;
+    }
+    host.on_pointer_move_local(|app: &mut App, ev: rune::PointerEvent, tx: &mut Tx| {
+        let fx = step_tray_aim(
+            app,
+            state::AimEvent::RootMove { pt: [ev.window_x, ev.window_y], now: tx.clock() },
+        );
+        if !apply_aim_effect(app, fx, tx) {
+            tx.live_only();
+        }
+    })
+    .on_hover_change(|app: &mut App, inside: bool, tx: &mut Tx| {
+        if inside {
+            tx.live_only();
+            return;
+        }
+        let fx = step_tray_aim(app, state::AimEvent::RootLeave);
+        if !apply_aim_effect(app, fx, tx) {
+            tx.live_only();
+        }
+    })
+}
+
 fn resolve_hud(s: &App, st: &FocusState, app_dark: bool, forced: bool, reduced_transparency: bool) -> (GlassScope, bool) {
     // Non-browser panels (empty state, New Tab, blank page, review, files, terminal) always paint
     // with `p.bg_base`, so only a live non-blank browser page overrides `app_dark`.
@@ -369,18 +662,24 @@ impl Deref for OverlayHudPalette {
 /// Enters the active Focus Mode glass scope for composer-anchored popovers (`@`, `/`, directory,
 /// history) so they share the same dark-glass tint, blur, and vibrant ink as the floating composer.
 pub(crate) fn enter_overlay_palette(s: &App, cx: &Cx<App>) -> OverlayHudPalette {
-    enter_overlay_palette_inner(s, cx, false)
+    enter_overlay_palette_inner(s, cx, false, false)
 }
 
 /// Like [`enter_overlay_palette`], using [`glass::GlassTier::Menu`]
 /// for scannable picker and toolbar menus (model picker, agent/effort/speed pickers, `+` menu).
 pub(crate) fn enter_menu_palette(s: &App, cx: &Cx<App>) -> OverlayHudPalette {
-    enter_overlay_palette_inner(s, cx, true)
+    enter_overlay_palette_inner(s, cx, true, false)
 }
 
-fn enter_overlay_palette_inner(s: &App, cx: &Cx<App>, dense: bool) -> OverlayHudPalette {
+/// Like [`enter_menu_palette`] for menus over app chrome (the `side-toggle` tray in the panel
+/// header), which follow the window theme instead of the page tone under the composer.
+fn enter_chrome_menu_palette(s: &App, cx: &Cx<App>) -> OverlayHudPalette {
+    enter_overlay_palette_inner(s, cx, true, true)
+}
+
+fn enter_overlay_palette_inner(s: &App, cx: &Cx<App>, dense: bool, over_chrome: bool) -> OverlayHudPalette {
     let win = crate::palette::pal(s.dark(cx));
-    let (mut scope, panel_dark) = if is_active(s) {
+    let (mut scope, mut panel_dark) = if is_active(s) {
         s.kernel
             .slots
             .try_get(&FOCUS_MODE)
@@ -391,6 +690,10 @@ fn enter_overlay_palette_inner(s: &App, cx: &Cx<App>, dense: bool) -> OverlayHud
     };
     if dense && scope.is_glass() {
         scope.dense = true;
+    }
+    if over_chrome {
+        scope.page_dark = win.dark;
+        panel_dark = win.dark;
     }
     let pal = if scope.is_glass() || panel_dark != win.dark {
         build_hud_pal(scope, panel_dark)
