@@ -35,6 +35,7 @@ import { OpencodeWatches } from "./opencode-watches.js"
 import { ProviderRefresh } from "./refresh.js"
 
 const defaultClientID = "opencode-cli"
+// Upgrade-compatible only: OAuth binds refresh/revoke to the issuing client_id, so downgrading requires signing in again.
 const clientIDs = new Set(["opencode-cli", "opencode-tui", "opencode-desktop"])
 const resolveClientID = (value: unknown) =>
   typeof value === "string" && clientIDs.has(value) ? value : defaultClientID
