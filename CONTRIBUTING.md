@@ -37,6 +37,12 @@ To test a development TUI against your installed OpenCode V2 background service 
 bun run dev:live [directory]
 ```
 
+Use `dev:live` when you need to keep the running service on its current version.
+A plain `bun dev` can replace it if the worktree and service versions differ.
+The live script uses the installed `opencode` CLI to locate the service and
+passes `--server` explicitly, so a version mismatch produces a warning instead.
+It connects to real sessions, so use a disposable session for testing.
+
 Other interfaces have root scripts (run the backend alongside the client in separate terminals when developing against a local server):
 
 ```bash
