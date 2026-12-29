@@ -183,20 +183,13 @@ impl Server {
         &self,
         dir: Option<&str>,
         id: &str,
-        include_files: bool,
-        known_revision: Option<&str>,
     ) -> Result<PluginEndpoint<Option<PluginGuiDescriptor>>, WireError> {
-        let mut base = format!("/api/plugin/gui?id={}", encode_component(id));
-        if include_files {
-            base.push_str("&include=files");
-            if let Some(rev) = known_revision.filter(|r| !r.is_empty()) {
-                base.push_str("&revision=");
-                base.push_str(&encode_component(rev));
-            }
-        }
+        let base = format!("/api/plugin/gui?id={}", encode_component(id));
         let path = with_location_query(&base, dir);
-        let timeout = if include_files { Duration::from_secs(180) } else { Duration::from_secs(15) };
-        match self.ready(|| async { self.get_json(&path, None, timeout).await.map(|(v, _)| v) }).await {
+        match self
+            .ready(|| async { self.get_json(&path, None, Duration::from_secs(15)).await.map(|(v, _)| v) })
+            .await
+        {
             Ok(v) => match parse_plugin_gui(&v) {
                 Some(desc) => Ok(PluginEndpoint::Supported(Some(desc))),
                 None => Err(WireError::new(
@@ -205,15 +198,31 @@ impl Server {
                     WireKind::Shape("invalid Plugin.GuiBundle payload".to_owned()),
                 )),
             },
-            Err(e)
-                if matches!(
-                    &e.kind,
-                    WireKind::Status { status: 404, tag: Some(tag), .. }
-                        if tag == "PluginNotFoundError"
-                ) =>
-            {
-                Ok(PluginEndpoint::Supported(None))
-            }
+            Err(e) if is_plugin_not_found(&e) => Ok(PluginEndpoint::Supported(None)),
+            Err(e) if is_plugin_endpoint_unsupported(&e) => Ok(PluginEndpoint::Unsupported),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `GET /api/experimental/plugin/:pluginID/gui/bundle` (`experimental.plugin.gui.bundle`):
+    /// downloads and unpacks an active plugin's POSIX ustar `./gui-experimental` tar archive.
+    ///
+    /// Returns `Ok(PluginEndpoint::Supported(None))` on `404 PluginNotFoundError` (plugin removed
+    /// or `remote_gui_plugins` disabled) and `Ok(PluginEndpoint::Unsupported)` on older servers
+    /// without the route.
+    pub async fn plugin_gui_bundle(
+        &self,
+        dir: Option<&str>,
+        id: &str,
+    ) -> Result<PluginEndpoint<Option<Vec<(String, Vec<u8>)>>>, WireError> {
+        const MAX_GUI_TAR_BYTES: u64 = 18 * 1024 * 1024;
+        let base = format!("/api/experimental/plugin/{}/gui/bundle", encode_component(id));
+        let path = with_location_query(&base, dir);
+        match self.get_bytes_with_limit(&path, MAX_GUI_TAR_BYTES).await {
+            Ok(bytes) => unpack_gui_tar(&bytes)
+                .map(|files| PluginEndpoint::Supported(Some(files)))
+                .map_err(|msg| WireError::new("GET", &path, WireKind::Shape(msg))),
+            Err(e) if is_plugin_not_found(&e) => Ok(PluginEndpoint::Supported(None)),
             Err(e) if is_plugin_endpoint_unsupported(&e) => Ok(PluginEndpoint::Unsupported),
             Err(e) => Err(e),
         }
@@ -299,4 +308,106 @@ impl Server {
             },
         }
     }
+}
+
+fn is_plugin_not_found(err: &WireError) -> bool {
+    matches!(
+        &err.kind,
+        WireKind::Status { status: 404, tag: Some(tag), .. } if tag == "PluginNotFoundError"
+    )
+}
+
+fn parse_tar_octal(field: &[u8]) -> Option<usize> {
+    let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+    let text = std::str::from_utf8(&field[..end]).ok()?.trim();
+    if text.is_empty() {
+        return Some(0);
+    }
+    usize::from_str_radix(text, 8).ok()
+}
+
+fn parse_tar_str(field: &[u8]) -> Option<&str> {
+    let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+    std::str::from_utf8(&field[..end]).ok()
+}
+
+fn unpack_gui_tar(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    const BLOCK: usize = 512;
+    const MAX_FILES: usize = 512;
+    const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
+    const MAX_TOTAL_BYTES: usize = 16 * 1024 * 1024;
+    if !bytes.len().is_multiple_of(BLOCK) {
+        return Err("invalid plugin GUI tar bundle: truncated block".to_owned());
+    }
+    let mut files = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut total_bytes = 0usize;
+    let mut offset = 0usize;
+    while offset < bytes.len() {
+        let header = &bytes[offset..offset + BLOCK];
+        if header.iter().all(|&b| b == 0) {
+            break;
+        }
+        let expected = parse_tar_octal(&header[148..156])
+            .ok_or_else(|| "invalid plugin GUI tar bundle: bad checksum".to_owned())?;
+        let computed: usize = header
+            .iter()
+            .enumerate()
+            .map(|(i, &b)| if (148..156).contains(&i) { b' ' as usize } else { b as usize })
+            .sum();
+        if computed != expected {
+            return Err("invalid plugin GUI tar bundle: checksum mismatch".to_owned());
+        }
+        let size = parse_tar_octal(&header[124..136])
+            .ok_or_else(|| "invalid plugin GUI tar bundle: bad file size".to_owned())?;
+        let padded = size
+            .div_ceil(BLOCK)
+            .checked_mul(BLOCK)
+            .ok_or_else(|| "invalid plugin GUI tar bundle: size overflow".to_owned())?;
+        let data_start = offset + BLOCK;
+        let next = data_start
+            .checked_add(padded)
+            .filter(|&end| end <= bytes.len())
+            .ok_or_else(|| "invalid plugin GUI tar bundle: truncated entry".to_owned())?;
+        match header[156] {
+            b'5' => {
+                offset = next;
+                continue;
+            }
+            b'0' | b'\0' => {}
+            _ => return Err("invalid plugin GUI tar bundle: unsupported entry type".to_owned()),
+        }
+        if size > MAX_FILE_BYTES {
+            return Err(format!("plugin file exceeds {} MiB limit", MAX_FILE_BYTES / (1024 * 1024)));
+        }
+        if files.len() >= MAX_FILES {
+            return Err(format!("plugin folder exceeds {MAX_FILES} file limit"));
+        }
+        total_bytes = total_bytes
+            .checked_add(size)
+            .filter(|&t| t <= MAX_TOTAL_BYTES)
+            .ok_or_else(|| format!("plugin folder exceeds {} MiB total size limit", MAX_TOTAL_BYTES / (1024 * 1024)))?;
+        let name = parse_tar_str(&header[0..100])
+            .ok_or_else(|| "invalid plugin GUI tar bundle: non-UTF-8 path".to_owned())?;
+        let prefix = if &header[257..262] == b"ustar" {
+            parse_tar_str(&header[345..500])
+                .ok_or_else(|| "invalid plugin GUI tar bundle: non-UTF-8 prefix".to_owned())?
+        } else {
+            ""
+        };
+        let rel = if prefix.is_empty() { name.to_owned() } else { format!("{prefix}/{name}") };
+        if rel.is_empty()
+            || rel.starts_with(['/', '\\'])
+            || rel.contains(['\\', '\0'])
+            || rel.split('/').any(|s| s.is_empty() || s == "." || s == "..")
+        {
+            return Err(format!("invalid plugin GUI tar bundle: unsafe path {rel:?}"));
+        }
+        if !seen.insert(rel.clone()) {
+            return Err(format!("invalid plugin GUI tar bundle: duplicate path {rel:?}"));
+        }
+        files.push((rel, bytes[data_start..data_start + size].to_vec()));
+        offset = next;
+    }
+    Ok(files)
 }
