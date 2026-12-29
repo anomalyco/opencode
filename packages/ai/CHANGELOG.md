@@ -79,6 +79,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Fixed
 
+- **Media type sniffing and extension lookups:** require `GIF87a`/`GIF89a`, `%PDF-`, and FLAC's 34-byte `STREAMINFO` header, decode 88 base64 characters (66 bytes) when sniffing so the full 64-byte EBML `matroska` scan is covered, ignore dotless and leading-dot filenames, and guard extension/alias lookups with `Object.hasOwn`.
 - **Mistral Chat:** report reasoning tokens when Mistral includes them in `completion_tokens_details`.
 - **Media type sniffing:** validate ISO-BMFF `ftyp` box size (12–1024 bytes, multiple of 4) and require a known MP4 major or compatible brand instead of unconditionally returning `video/mp4`, preventing plain text such as `let ftype` from being sniffed as MP4.
 - **OpenAI Chat reasoning deduplication:** prefer scalar reasoning fields (`reasoning_content`, `reasoning`, `reasoning_text`) and only fall back to `reasoning_details` display text when no scalar reasoning has streamed yet, preventing duplicate thinking text from trailing `reasoning.text` entries while still keeping `reasoning_details` in `native` for replay.

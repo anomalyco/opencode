@@ -720,7 +720,7 @@ pub fn detect_media_type(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
         return Some("image/jpeg");
     }
-    if bytes.starts_with(&[0x47, 0x49, 0x46, 0x38]) {
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
         return Some("image/gif");
     }
     if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" {
@@ -734,7 +734,7 @@ pub fn detect_media_type(bytes: &[u8]) -> Option<&'static str> {
     if bytes.len() >= 12 && &bytes[0..4] == b"FORM" && matches!(&bytes[8..12], b"AIFF" | b"AIFC") {
         return Some("audio/aiff");
     }
-    if bytes.starts_with(&[0x25, 0x50, 0x44, 0x46]) {
+    if bytes.starts_with(b"%PDF-") {
         return Some("application/pdf");
     }
     if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
@@ -793,7 +793,12 @@ pub fn detect_media_type(bytes: &[u8]) -> Option<&'static str> {
         }
         return Some("audio/ogg");
     }
-    if bytes.starts_with(&[0x66, 0x4c, 0x61, 0x43]) {
+    // FLAC stream marker followed by the mandatory 34-byte STREAMINFO metadata block header (RFC 9639 §8.1).
+    if bytes.len() >= 8
+        && &bytes[0..4] == b"fLaC"
+        && (bytes[4] & 0x7f) == 0
+        && &bytes[5..8] == b"\x00\x00\x22"
+    {
         return Some("audio/flac");
     }
     None
@@ -842,7 +847,12 @@ const EXTENSION_ALIASES: &[(&str, &str)] = &[
 /// Media type of a file's contents: sniffed magic bytes first, then the path's extension.
 pub(crate) fn file_media_type(bytes: &[u8], path: &str) -> Option<&'static str> {
     detect_media_type(bytes).or_else(|| {
-        let ext = path.rsplit('.').next()?.to_ascii_lowercase();
+        let name = path.rsplit(['/', '\\']).next()?;
+        let (stem, ext) = name.rsplit_once('.')?;
+        if stem.is_empty() || ext.is_empty() {
+            return None;
+        }
+        let ext = ext.to_ascii_lowercase();
         EXTENSIONS
             .iter()
             .find(|(e, _)| *e == ext)
