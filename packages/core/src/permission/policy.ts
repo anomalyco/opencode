@@ -99,9 +99,13 @@ type RulesIndex = {
   readonly entries: ReadonlyArray<RuleEntry>
   readonly exact: ReadonlyMap<string, ReadonlyArray<RuleEntry>>
   readonly wild: ReadonlyArray<RuleEntry>
+  readonly matches: Map<string, ReadonlyArray<RuleEntry>>
+  readonly denied: Map<string, boolean>
 }
 
 const indexes = new WeakMap<Permission.Ruleset, RulesIndex>()
+/** Longest action list cached per ruleset; a larger catalog starts over instead of growing without bound. */
+const ACTION_MATCHES_LIMIT = 8192
 const ASCII = /^[\x00-\x7F]*$/
 const caseInsensitiveAction = process.platform === "win32"
 const normalizeAction = (value: string) => (value.includes("\\") ? value.replaceAll("\\", "/") : value)
@@ -131,7 +135,13 @@ function indexFor(rules: Permission.Ruleset) {
     if (bucket) bucket.push(entry)
     else exact.set(key, [entry])
   }
-  const index = { entries, exact, wild }
+  const index = {
+    entries,
+    exact,
+    wild,
+    matches: new Map<string, ReadonlyArray<RuleEntry>>(),
+    denied: new Map<string, boolean>(),
+  }
   indexes.set(rules, index)
   return index
 }
@@ -140,6 +150,15 @@ function indexFor(rules: Permission.Ruleset) {
 function rulesForAction(rules: Permission.Ruleset, action: string): ReadonlyArray<RuleEntry> {
   const index = indexFor(rules)
   const normalized = normalizeAction(action)
+  const cached = index.matches.get(normalized)
+  if (cached) return cached
+  const resolved = matchAction(index, action, normalized)
+  if (index.matches.size >= ACTION_MATCHES_LIMIT) index.matches.clear()
+  index.matches.set(normalized, resolved)
+  return resolved
+}
+
+function matchAction(index: RulesIndex, action: string, normalized: string): ReadonlyArray<RuleEntry> {
   const explicit = explicitActions.includes(action)
   const matchesWild = (entry: RuleEntry) =>
     entry.universalAction
@@ -202,8 +221,30 @@ function isEmpty(policy: Policy): boolean {
   return policy._tag === "rules" && policy.rules.length === 0
 }
 
+const FROM_RULES_CACHE_LIMIT = 4
+const fromRulesCache: Array<{ readonly policy: Policy; readonly rules: Permission.Ruleset }> = []
+
+// The inputs are the same arrays on each step in the common case; reusing the frozen policy keeps its
+// action index and per-action matches warm across snapshots.
+function sameRulesInput(rulesets: ReadonlyArray<Permission.Ruleset>, snapshot: Permission.Ruleset) {
+  let index = 0
+  for (const ruleset of rulesets)
+    for (const rule of ruleset) {
+      const saved = snapshot[index++]
+      if (saved === undefined) return false
+      if (rule.action !== saved.action || rule.resource !== saved.resource || rule.effect !== saved.effect) return false
+    }
+  return index === snapshot.length
+}
+
 export function fromRules(...rulesets: Permission.Ruleset[]): Policy {
-  return freezePolicy(Policy.rules({ rules: snapshotRules(...rulesets) }))
+  const cached = fromRulesCache.find((entry) => sameRulesInput(rulesets, entry.rules))
+  if (cached) return cached.policy
+  const rules = snapshotRules(...rulesets)
+  const policy = freezePolicy(Policy.rules({ rules }))
+  fromRulesCache.unshift({ policy, rules })
+  if (fromRulesCache.length > FROM_RULES_CACHE_LIMIT) fromRulesCache.pop()
+  return policy
 }
 
 /** Last-match-wins layer on top of `base`. */
@@ -318,6 +359,17 @@ export function reachableEffects(policy: Policy, action: string): ReadonlySet<Pe
  * Narrow denies never undo a blanket deny and never wholly deny an otherwise reachable action.
  */
 export function isActionDenied(policy: Policy, action: string): boolean {
+  if (policy._tag === "rules") {
+    const index = indexFor(policy.rules)
+    const key = normalizeAction(action)
+    const cached = index.denied.get(key)
+    if (cached !== undefined) return cached
+    const effects = foldReachable(new Set<Permission.Effect>(["ask"]), policy.rules, action)
+    const denied = effects.size === 1 && effects.has("deny")
+    if (index.denied.size >= ACTION_MATCHES_LIMIT) index.denied.clear()
+    index.denied.set(key, denied)
+    return denied
+  }
   const effects = reachableEffects(policy, action)
   return effects.size === 1 && effects.has("deny")
 }

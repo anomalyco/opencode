@@ -380,6 +380,21 @@ describe("Permission policy action rules", () => {
     expect(Permission.Policy.relevant(policy, "read")).toHaveLength(1)
   })
 
+  test("reuses a policy while the rule contents are unchanged", () => {
+    const input: Array<{ action: string; resource: string; effect: "allow" | "ask" | "deny" }> = [
+      { action: "read", resource: "*", effect: "ask" },
+    ]
+    const first = Permission.Policy.fromRules(input)
+    expect(Permission.Policy.fromRules(input)).toBe(first)
+    expect(Permission.Policy.fromRules(input.map((entry) => ({ ...entry })))).toBe(first)
+
+    input[0]!.effect = "deny"
+    const changed = Permission.Policy.fromRules(input)
+    expect(changed).not.toBe(first)
+    expect(Permission.Policy.evaluate(changed, "read", "src/index.ts").effect).toBe("deny")
+    expect(Permission.Policy.evaluate(first, "read", "src/index.ts").effect).toBe("ask")
+  })
+
   test("snapshots override rules independently from fromRules policies", () => {
     const base = Permission.Policy.fromRules([rule("read", ".env", "deny")])
     const extra: Array<{ action: string; resource: string; effect: "allow" | "ask" | "deny" }> = [
