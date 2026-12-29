@@ -1483,7 +1483,6 @@ declare module "opencode:plugin" {
       console_watches?: boolean
       model_promotions?: boolean
       model_speeds?: boolean
-      tool_updates?: boolean
       full_codemode?: boolean
       codemode_repl?: boolean
       codemode_agents?: boolean

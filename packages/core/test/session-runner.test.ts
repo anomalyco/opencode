@@ -1928,7 +1928,6 @@ describe("SessionRunnerLLM", () => {
     "a side thread repeats the main session's request and offers handoff after the copied history",
     function* (s) {
       // Anthropic takes a tool added partway through the conversation without changing the leading tool list.
-      s.experimental = new ConfigExperimental.Info({ tool_updates: true })
       s.currentModel = anthropic({ apiKey: "test" }).model("claude-opus-5")
       yield* s.llm.push(TestLLM.text("First answer", "text-first"))
       yield* s.runPrompt("First question")
