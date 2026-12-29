@@ -643,6 +643,15 @@ pub trait TimelineHost: Sized + 'static {
     fn timeline_frame(&self) -> Option<&'static str> {
         None
     }
+    /// Target outer width of the timeline container while a host-driven width transition (not an
+    /// interactive drag) is in flight, in the same logical points as `"timeline-area"`.
+    ///
+    /// Callers invoke this inside `rune::memo` (where `Tracked` reads are paused), so hosts should
+    /// read through `rune::memo::layout_with` (or otherwise invalidate affected rows) when the
+    /// target changes.
+    fn timeline_target_width(&self) -> Option<f32> {
+        None
+    }
     /// Settings › Preferences › Background activity: where the pills over the composer sit.
     fn lane_align(&self) -> jump::Align {
         jump::Align::Start
