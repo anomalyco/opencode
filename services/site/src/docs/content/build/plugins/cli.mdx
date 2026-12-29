@@ -284,11 +284,12 @@ Register an inline math renderer to draw `$…$` and `\(…\)` in rendered Markd
 context.markdown.registerInlineMathRenderer((tex) => (tex === "\\pi" ? "π" : undefined))
 ```
 
-Register a display-only text transform; the stored message keeps its raw Markdown.
+Register a display-only text transform; the stored message keeps its raw Markdown. Use it for rewrites
+outside the math syntax handled by `registerInlineMathRenderer` (`$…$` and `\(…\)`).
 
 ```ts
-const unregister = context.markdown.registerPreprocessor((text, input) =>
-  text.replace(/\\\((.*?)\\\)/g, (_, inner) => inner.trim()),
+const unregister = context.markdown.registerPreprocessor((text) =>
+  text.replace(/\[\[([^\]]+)\]\]/g, (_, page) => `[${page}](https://wiki.example/${page})`),
 )
 return unregister
 ```
