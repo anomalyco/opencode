@@ -81,6 +81,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Fixed
 
+- **Bedrock Converse:** send `reasoningConfig` only for `amazon.nova` models, send `reasoning: { effort }` for `amazon.ergo` alongside non-`gpt-oss` `openai.` and `xai.` models, and default all other non-Anthropic models to flat `reasoning_effort`.
 - **Anthropic error classification:** read `error.details.error_code` and classify `contract_spend_limit_reached` and `enforced_spend_limit_reached` as `QuotaExceeded` instead of retryable `RateLimit`.
 - **Media type sniffing and extension lookups:** require `GIF87a`/`GIF89a`, `%PDF-`, and FLAC's 34-byte `STREAMINFO` header, decode 88 base64 characters (66 bytes) when sniffing so the full 64-byte EBML `matroska` scan is covered, ignore dotless and leading-dot filenames, and guard extension/alias lookups with `Object.hasOwn`.
 - **Mistral Chat:** report reasoning tokens when Mistral includes them in `completion_tokens_details`.
