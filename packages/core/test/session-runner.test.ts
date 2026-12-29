@@ -3815,28 +3815,53 @@ describe("SessionRunnerLLM", () => {
     })
   }
 
-  for (const response of ["length", "content-filter"] as const) {
-    scenario(`rejects compaction ${response} without retrying or committing its draft`, function* (s) {
-      yield* s.llm.push(TestLLM.text("Earlier answer", "history"))
-      yield* s.runPrompt("Earlier question")
-      s.requests.length = 0
-      yield* s.llm.push(
-        TestLLM.complete(
-          { reason: response },
-          StreamEvent.textDelta({ id: "truncated", text: "## Objective\n- Incomplete summary" }),
-        ),
-      )
-      const compaction = yield* s.session.compact({ sessionID })
-      yield* s.resume
+  scenario("rejects compaction content-filter without retrying or committing its draft", function* (s) {
+    yield* s.llm.push(TestLLM.text("Earlier answer", "history"))
+    yield* s.runPrompt("Earlier question")
+    s.requests.length = 0
+    yield* s.llm.push(
+      TestLLM.complete(
+        { reason: "content-filter" },
+        StreamEvent.textDelta({ id: "truncated", text: "## Objective\n- Incomplete summary" }),
+      ),
+    )
+    const compaction = yield* s.session.compact({ sessionID })
+    yield* s.resume
 
-      expect(s.requests).toHaveLength(1)
-      expect((yield* s.messages).find((message) => message.id === compaction.id)).toMatchObject({ status: "failed" })
-      yield* s.llm.push(TestLLM.text("Continued", "continued"))
-      yield* s.runPrompt("Continue")
-      expect(userTexts(s.requests[1])).toContain("Earlier question")
-      expect(JSON.stringify(s.requests[1])).not.toContain("Incomplete summary")
-    })
-  }
+    expect(s.requests).toHaveLength(1)
+    expect((yield* s.messages).find((message) => message.id === compaction.id)).toMatchObject({ status: "failed" })
+    yield* s.llm.push(TestLLM.text("Continued", "continued"))
+    yield* s.runPrompt("Continue")
+    expect(userTexts(s.requests[1])).toContain("Earlier question")
+    expect(JSON.stringify(s.requests[1])).not.toContain("Incomplete summary")
+  })
+
+  scenario("retries a compaction length finish once without reasoning, then rejects its draft", function* (s) {
+    yield* s.llm.push(TestLLM.text("Earlier answer", "history"))
+    yield* s.runPrompt("Earlier question")
+    s.requests.length = 0
+    yield* s.llm.push(
+      TestLLM.complete(
+        { reason: "length" },
+        StreamEvent.textDelta({ id: "truncated", text: "## Objective\n- Incomplete summary" }),
+      ),
+      TestLLM.complete(
+        { reason: "length" },
+        StreamEvent.textDelta({ id: "truncated-2", text: "## Objective\n- Still truncated" }),
+      ),
+    )
+    const compaction = yield* s.session.compact({ sessionID })
+    yield* s.resume
+
+    expect(s.requests).toHaveLength(2)
+    expect(s.requests[0].reasoning).toBeUndefined()
+    expect(s.requests[1].reasoning).toBe("none")
+    expect((yield* s.messages).find((message) => message.id === compaction.id)).toMatchObject({ status: "failed" })
+    yield* s.llm.push(TestLLM.text("Continued", "continued"))
+    yield* s.runPrompt("Continue")
+    expect(userTexts(s.requests[2])).toContain("Earlier question")
+    expect(JSON.stringify(s.requests[2])).not.toContain("Incomplete summary")
+  })
 
   scenario("stops after four smaller compaction inputs overflow", function* (s) {
     // Large enough that the conversation, not the system prompt, is most of the request. Twice what `keep` retains,
@@ -4361,7 +4386,12 @@ describe("SessionRunnerLLM", () => {
     expect(JSON.stringify(s.requests[2].messages)).toContain("recovered-window")
     expect(JSON.stringify(s.requests[2].messages)).not.toContain('"encrypted":"native-window"')
     expect(yield* s.context).toMatchObject([
-      { type: "compaction", status: "completed", credentialID: s.credentialID, native: { messages: expect.any(Array) } },
+      {
+        type: "compaction",
+        status: "completed",
+        credentialID: s.credentialID,
+        native: { messages: expect.any(Array) },
+      },
       { type: "assistant" },
     ])
   })
@@ -5466,7 +5496,11 @@ describe("SessionRunnerLLM", () => {
   scenario("promotes queued input after continuation ends", function* (s) {
     yield* s.admit("Start working")
 
-    yield* s.llm.push(TestLLM.toolCall("call-echo", "echo", { text: "hello" }), TestLLM.text("Done", "done"), TestLLM.text("Done", "done"))
+    yield* s.llm.push(
+      TestLLM.toolCall("call-echo", "echo", { text: "hello" }),
+      TestLLM.text("Done", "done"),
+      TestLLM.text("Done", "done"),
+    )
 
     const first = yield* s.resumePaused
     yield* s.session.prompt({
@@ -5683,7 +5717,12 @@ describe("SessionRunnerLLM", () => {
   scenario("promotes steers before the next queued input", function* (s) {
     yield* s.admit("Start working")
 
-    yield* s.llm.push(TestLLM.text("Done", "done"), TestLLM.text("Done", "done"), TestLLM.text("Done", "done"), TestLLM.text("Done", "done"))
+    yield* s.llm.push(
+      TestLLM.text("Done", "done"),
+      TestLLM.text("Done", "done"),
+      TestLLM.text("Done", "done"),
+      TestLLM.text("Done", "done"),
+    )
     const firstStream = yield* s.llm.gate()
 
     const first = yield* s.resume.pipe(Effect.forkChild)
@@ -6576,10 +6615,7 @@ describe("SessionRunnerLLM", () => {
     const registry = yield* Tool.Service
     yield* transformTools(registry, { permissionfail: permissionFail }, { codemode: false })
     yield* s.admit("Reject permission")
-    yield* s.llm.push(
-      TestLLM.toolCall("call-permission", "permissionfail", {}),
-      TestLLM.text("Done", "done"),
-    )
+    yield* s.llm.push(TestLLM.toolCall("call-permission", "permissionfail", {}), TestLLM.text("Done", "done"))
 
     yield* s.resume
 
@@ -7758,7 +7794,14 @@ describe("SessionRunnerLLM", () => {
       })
       expect(yield* s.context).toMatchObject([
         { type: "user" },
-        Expected.assistant({ finish: "stop" }, kind === "reasoning" ? [Expected.reasoning("Thinking through the change")] : kind === "whitespace" ? [Expected.text("  \n\t ")] : []),
+        Expected.assistant(
+          { finish: "stop" },
+          kind === "reasoning"
+            ? [Expected.reasoning("Thinking through the change")]
+            : kind === "whitespace"
+              ? [Expected.text("  \n\t ")]
+              : [],
+        ),
         { type: "synthetic", text: nudge },
         Expected.assistant({ finish: "stop" }, [Expected.text("Finished")]),
       ])
@@ -8973,9 +9016,7 @@ describe("SessionRunnerLLM", () => {
     expect(
       input.some(
         (item) =>
-          item.type === "message" &&
-          item.role === "user" &&
-          JSON.stringify(item.content).includes("web_search_call"),
+          item.type === "message" && item.role === "user" && JSON.stringify(item.content).includes("web_search_call"),
       ),
     ).toBe(false)
   })
