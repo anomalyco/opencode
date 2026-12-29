@@ -136,12 +136,11 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
         let closed_toggle = owner.as_ref().map(|_| {
             let toggle_id = sec.id.clone();
             let label = t!("rune.navigation.section.hidden");
-            let help = label.clone();
             row()
                 .key("project-closed-toggle")
                 .role("button")
                 .label_static(label)
-                .help(help)
+                .help(label)
                 .size(28.0, 28.0)
                 .center()
                 .radius(4.0)

@@ -286,6 +286,7 @@ fn tab_meta<'a>(
             // Manual lists open tabs: hiding one would leave its tab open, so it has no Hide.
             hideable: false,
             unhide: false,
+            closed: false,
         };
         (row, actions)
     });
