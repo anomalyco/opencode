@@ -1260,20 +1260,22 @@ export function Session(props: {
     dialog.clear()
   }
 
+  const pageHeight = () => Math.max(1, scroll.height - (config.scroll?.page_overlap ?? 0))
+
   const globalCommands = [
     {
       id: "session.page.up",
       title: "Page up",
       group: "Session",
       palette: undefined,
-      run: () => moveTranscript(-scroll.height),
+      run: () => moveTranscript(-pageHeight()),
     },
     {
       id: "session.page.down",
       title: "Page down",
       group: "Session",
       palette: undefined,
-      run: () => moveTranscript(scroll.height),
+      run: () => moveTranscript(pageHeight()),
     },
     {
       id: "session.line.up",

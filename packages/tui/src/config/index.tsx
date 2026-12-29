@@ -104,6 +104,9 @@ export const Info = Schema.Struct({
       acceleration: Schema.optional(Schema.Boolean).annotate({
         description: "Accelerate scrolling from repeated input",
       }),
+      page_overlap: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))).annotate({
+        description: "Rows to keep visible when paging through the transcript (default: 0)",
+      }),
     }),
   ).annotate({ description: "Scrolling behavior" }),
   attention: Schema.optional(

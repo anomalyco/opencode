@@ -6,8 +6,7 @@ import { tmpdir } from "./fixture/fixture"
 import { directory, json } from "./fixture/tui-client"
 import { waitForHighlightedFrame } from "./fixture/frame"
 
-// Page commands move the transcript by one viewport, half-page commands by half of one (#69372).
-test("page and half-page commands scroll by a page and half a page", async () => {
+test.each([0, 1, 100])("transcript paging with %i rows of overlap", async (overlap) => {
   await using state = await tmpdir()
   const session = {
     id: "ses_page_scroll",
@@ -38,6 +37,7 @@ test("page and half-page commands scroll by a page and half a page", async () =>
     args: { sessionID: session.id },
     config: {
       animations: false,
+      scroll: overlap === 0 ? undefined : { page_overlap: overlap },
       tabs: { enabled: false },
       keybinds: {
         "session.page.up": "ctrl+shift+k",
@@ -74,8 +74,9 @@ test("page and half-page commands scroll by a page and half a page", async () =>
   const page = transcript.height
   // The first page up from the bottom also clears the bottom navigation slack; measure from the second.
   await move("k")
-  expect(await move("k")).toBe(page)
-  expect(await move("j")).toBe(-page)
+  const distance = overlap === 100 ? 1 : page - overlap
+  expect(await move("k")).toBe(distance)
+  expect(await move("j")).toBe(-distance)
   expect(await move("u")).toBe(Math.floor(page / 2))
   expect(await move("d")).toBe(-Math.floor(page / 2))
 })
