@@ -61,12 +61,34 @@ const layer = Layer.effectDiscard(
       yield* sender.clearSession(sessionID, time)
     })
 
+    // A reload can replace the Location during retries. Only borrow it while its delivery hooks run.
+    const report = (session: Session.Info, result: PushDelivery) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const current = yield* locations.contextEffectOption(session.location)
+          if (Option.isNone(current)) return
+          const active = Context.get(current.value, PluginHooks.Service)
+          yield* active.trigger("push", "delivery", result)
+        }),
+      ).pipe(Effect.ignoreCause({ log: "Warn", message: "Failed to report push delivery" }))
+
+    const noDevices = (session: Session.Info, type: PushDelivery["type"], id: string, time: number) =>
+      report(session, {
+        id,
+        type,
+        time,
+        sessionID: session.id,
+        directory: session.location.directory,
+        status: "skipped",
+        reason: "no-devices",
+      }).pipe(Effect.forkIn(scope), Effect.asVoid)
+
     // Lets the push hooks of the session's Location edit or drop the notification, when that Location is running, then
     // sends it. A hook runs on its own fiber, so a slow one doesn't hold up other notifications, and keeps the Location
     // borrowed until it returns, like any other hook. A clear that comes while the hook runs stops the send. Without a
     // hook the send stays inline, so a clear that follows still finds what was sent.
     const sendThroughHooks = Effect.fnUntraced(function* (
-      session: Pick<Session.Info, "id" | "location" | "title">,
+      session: Session.Info,
       fields: Omit<PushSender.Notification, "sessionID" | "directory" | "title">,
     ) {
       const notification: PushSender.Notification = {
@@ -86,10 +108,10 @@ const layer = Layer.effectDiscard(
         yield* Scope.close(borrow, Exit.void)
         return yield* sender.send(notification)
       }
-      const report = (result: PushDelivery) => hooks.value.trigger("push", "delivery", result)
+      const delivery = (result: PushDelivery) => report(session, result)
       if (!(yield* hooks.value.has("push", "send"))) {
         yield* Scope.close(borrow, Exit.void)
-        return yield* sender.send(notification, { report })
+        return yield* sender.send(notification, { report: delivery })
       }
       const entry = { notification, cleared: false }
       hooking.add(entry)
@@ -106,7 +128,7 @@ const layer = Layer.effectDiscard(
               data: event.data,
             },
             {
-              report,
+              report: delivery,
               skip: entry.cleared ? "cleared" : event.skip ? "hook" : undefined,
             },
           ),
@@ -131,7 +153,6 @@ const layer = Layer.effectDiscard(
       idleMessageID: SessionMessage.ID,
       error?: SessionError.Error,
     ) {
-      if (!(yield* list.hasDevices())) return
       const session = yield* sessions.get(sessionID)
       // A session archived before its turn ends (`opencode run --archived`) has no later archive event to clear this.
       if (session.parentID || session.time.archived) return
@@ -145,6 +166,7 @@ const layer = Layer.effectDiscard(
       )
       if (outcome === "succeeded" && running.some((job) => job.kind === "subagent" && job.sessionID === sessionID))
         return
+      if (!(yield* list.hasDevices())) return yield* noDevices(session, "turn", sessionID, time)
       const background: Record<string, number> = {}
       for (const job of running) {
         background[job.kind] = (background[job.kind] ?? 0) + 1
@@ -188,8 +210,8 @@ const layer = Layer.effectDiscard(
       if (kind !== "question") return
       const sessionID = Schema.decodeUnknownOption(Session.ID)(form.sessionID)
       if (Option.isNone(sessionID)) return
-      if (!(yield* list.hasDevices())) return
       const session = yield* topLevel(sessionID.value)
+      if (!(yield* list.hasDevices())) return yield* noDevices(session, "form", form.id, time)
       const field = form.fields[0]
       const choices = field.type === "string" || field.type === "multiselect" ? field : undefined
       const options = choices?.options ?? []
@@ -229,8 +251,8 @@ const layer = Layer.effectDiscard(
     })
 
     const permission = Effect.fn("PushWatcher.permission")(function* (request: Permission.Request, time: number) {
-      if (!(yield* list.hasDevices())) return
       const session = yield* topLevel(request.sessionID)
+      if (!(yield* list.hasDevices())) return yield* noDevices(session, "permission", request.id, time)
       asking.set(request.sessionID, (asking.get(request.sessionID) ?? new Set()).add(request.id))
       yield* sendThroughHooks(session, {
         id: request.id,
