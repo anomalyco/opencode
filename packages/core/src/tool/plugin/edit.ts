@@ -143,35 +143,76 @@ const withRegionEndings = (region: string, replacement: string, fallback: string
  * lines, the line it takes the place of; undefined for lines with no counterpart.
  */
 const alignLines = (before: string[], after: string[]) => {
-  const width = after.length + 1
-  const table = new Uint32Array((before.length + 1) * width)
-  for (let i = before.length - 1; i >= 0; i--)
-    for (let j = after.length - 1; j >= 0; j--)
-      table[i * width + j] =
-        before[i] === after[j]
-          ? table[(i + 1) * width + j + 1] + 1
-          : Math.max(table[(i + 1) * width + j], table[i * width + j + 1])
-  const result: (number | undefined)[] = []
-  const gap = { before: [] as number[], after: [] as number[] }
-  const flush = () => {
-    gap.after.forEach((j, k) => (result[j] = gap.before[k]))
-    gap.before = []
-    gap.after = []
-  }
-  let i = 0
-  let j = 0
-  while (i < before.length && j < after.length) {
-    if (before[i] === after[j]) {
-      flush()
-      result[j++] = i++
-      continue
+  const result: (number | undefined)[] = new Array(after.length).fill(undefined)
+  const candidates = new Set(after)
+  const scores = new Uint32Array(after.length + 1)
+  const crossing = new Uint32Array(after.length + 1)
+
+  const align = (top: number, bottom: number, left: number, right: number) => {
+    while (top < bottom && left < right) {
+      if (before[top] === after[left]) result[left++] = top++
+      else if (!candidates.has(before[top])) top++
+      else break
     }
-    if (table[(i + 1) * width + j] >= table[i * width + j + 1]) gap.before.push(i++)
-    else gap.after.push(j++)
+    if (top === bottom || left === right) return
+    if (bottom === top + 1) {
+      for (let j = left; j < right; j++) {
+        if (before[top] !== after[j]) continue
+        result[j] = top
+        break
+      }
+      return
+    }
+
+    const middle = Math.floor((top + bottom) / 2)
+    const trace = (minMatches: number) => {
+      const deletions = bottom - top - minMatches
+      const insertions = right - left - minMatches
+      scores.fill(0, left, right + 1)
+      for (let i = bottom - 1; i >= top; i--) {
+        const start = Math.max(left, left + (i - top) - deletions)
+        const end = Math.min(right, left + (i - top) + insertions + 1)
+        let diagonal = scores[end]
+        let diagonalCrossing = crossing[end]
+        scores[end] = 0
+        crossing[end] = end
+        for (let j = end - 1; j >= start; j--) {
+          const below = scores[j]
+          const belowCrossing = crossing[j]
+          if (before[i] === after[j]) {
+            scores[j] = diagonal + 1
+            crossing[j] = diagonalCrossing
+          } else if (below < scores[j + 1]) {
+            scores[j] = scores[j + 1]
+            crossing[j] = crossing[j + 1]
+          }
+          if (i === middle) crossing[j] = j
+          diagonal = below
+          diagonalCrossing = belowCrossing
+        }
+      }
+      return scores[left]
+    }
+
+    const target = Math.min(bottom - top, right - left) - 1
+    const matches = trace(target)
+    if (matches < target) trace(matches)
+    if (scores[left] === 0) return
+    const split = crossing[left]
+    align(top, middle, left, split)
+    align(middle, bottom, split, right)
   }
-  while (i < before.length) gap.before.push(i++)
-  while (j < after.length) gap.after.push(j++)
-  flush()
+
+  align(0, before.length, 0, after.length)
+  let source = 0
+  let start = 0
+  for (let j = 0; j <= after.length; j++) {
+    const match = j === after.length ? before.length : result[j]
+    if (match === undefined) continue
+    while (start < j && source < match) result[start++] = source++
+    start = j + 1
+    source = match + 1
+  }
   return result
 }
 
