@@ -131,13 +131,14 @@ impl BrowseHost for App {
         h.finish()
     }
 
-    fn open_sessions_snapshot(&self) -> Vec<String> {
-        use std::collections::{BTreeMap, BTreeSet};
-        use rustc_hash::FxHashSet;
+    fn open_sessions_snapshot(&self) -> Vec<(String, String)> {
+        use std::collections::BTreeMap;
+        use rustc_hash::FxHashMap;
 
         let active = crate::servers::runtime::active(self);
-        let mut open_roots: BTreeMap<ServerKey, FxHashSet<String>> = BTreeMap::new();
-        let mut out: BTreeSet<String> = BTreeSet::new();
+        // Maps `server -> (open_id_or_root -> canonical_root)`.
+        let mut open_roots: BTreeMap<ServerKey, FxHashMap<String, String>> = BTreeMap::new();
+        let mut out: BTreeMap<String, String> = BTreeMap::new();
 
         let mut add_open = |server: &ServerKey, id: &str| {
             let root = if server == active {
@@ -145,15 +146,16 @@ impl BrowseHost for App {
             } else {
                 crate::session_state::tab_root_of(self, server, id).into_owned()
             };
+            if !super::browse::is_valid_session_id(&root) {
+                return;
+            }
             if super::browse::is_valid_session_id(id) {
-                out.insert(id.to_owned());
+                out.insert(id.to_owned(), root.clone());
             }
-            if super::browse::is_valid_session_id(&root) {
-                out.insert(root.clone());
-            }
-            let set = open_roots.entry(server.clone()).or_default();
-            set.insert(id.to_owned());
-            set.insert(root);
+            out.insert(root.clone(), root.clone());
+            let map = open_roots.entry(server.clone()).or_default();
+            map.insert(id.to_owned(), root.clone());
+            map.insert(root.clone(), root);
         };
 
         if let Route::Session { server, id } = Tracked::untracked(&self.route) {
@@ -173,9 +175,9 @@ impl BrowseHost for App {
             for s in Tracked::untracked(&self.sessions) {
                 if s.parent.is_some()
                     && super::browse::is_valid_session_id(&s.id)
-                    && active_roots.contains(App::panel_root(self, &s.id))
+                    && let Some(root) = active_roots.get(App::panel_root(self, &s.id))
                 {
-                    out.insert(s.id.to_string());
+                    out.insert(s.id.to_string(), root.clone());
                 }
             }
         }
@@ -184,7 +186,7 @@ impl BrowseHost for App {
                 continue;
             }
             let _ = crate::servers::runtime::with_parked_session_data(self, key, |sessions, _| {
-                let mut parents = rustc_hash::FxHashMap::default();
+                let mut parents = FxHashMap::default();
                 for s in sessions {
                     if let Some(p) = s.parent.as_deref() {
                         parents.insert(s.id.as_str(), p);
@@ -195,17 +197,17 @@ impl BrowseHost for App {
                         continue;
                     }
                     let mut cur = s.id.as_str();
-                    let mut matched = false;
+                    let mut matched_root: Option<&str> = None;
                     for _ in 0..32 {
                         let Some(&p) = parents.get(cur) else { break };
-                        if roots.contains(p) {
-                            matched = true;
+                        if let Some(root) = roots.get(p) {
+                            matched_root = Some(root.as_str());
                             break;
                         }
                         cur = p;
                     }
-                    if matched {
-                        out.insert(s.id.to_string());
+                    if let Some(root) = matched_root {
+                        out.insert(s.id.to_string(), root.to_owned());
                     }
                 }
             });
@@ -317,5 +319,50 @@ impl BrowseHost for App {
             .slots
             .try_untracked(&super::rpc::BROWSER_RPC)
             .is_some_and(super::rpc::has_sessions)
+    }
+}
+
+/// When direct children arrive for a session whose root is open in this window, requests each
+/// child's own children once (bounded to depth 8, 32 per batch, 256 total per window) so
+/// pre-existing depth >= 2 subagents join `self.sessions` after restart and appear in
+/// `sessions.sync` / `find_session_owner`.
+pub(crate) fn maybe_fetch_nested_children(
+    s: &App,
+    parent: &str,
+    children: &[opencode_kit::model::SessionInfo],
+) {
+    const MAX_DESCENDANT_DEPTH: usize = 8;
+    const MAX_PER_BATCH: usize = 32;
+    if children.is_empty() || !s.live() {
+        return;
+    }
+    let Some(st) = s.kernel.slots.try_untracked(&BROWSE_BRIDGE) else { return };
+    let active = crate::servers::runtime::active(s);
+    let root = App::panel_root(s, parent);
+    let is_open = matches!(
+        Tracked::untracked(&s.route),
+        Route::Session { server, id } if server == active && (id == parent || id == root)
+    ) || Tracked::untracked(&s.tabs)
+        .iter()
+        .any(|t| !t.is_draft() && t.server == *active && (t.id == parent || t.id == root));
+    if !is_open {
+        return;
+    }
+    // Count depth of `parent` from its root (0 for root itself).
+    let mut depth = 0usize;
+    let mut cur = parent;
+    while let Some(info) = s.session_untracked(cur)
+        && let Some(p) = info.parent.as_deref()
+    {
+        depth += 1;
+        if depth >= MAX_DESCENDANT_DEPTH {
+            return;
+        }
+        cur = p;
+    }
+    for child in children.iter().take(MAX_PER_BATCH) {
+        if st.mark_children_queried(&child.id) {
+            s.list_children(&child.id);
+        }
     }
 }

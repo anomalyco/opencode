@@ -158,7 +158,7 @@ pub enum WindowMail {
         remaining: Vec<u64>,
     },
     CloseTab { rpc_id: u64, target_id: String, tab_id: u64, caller_session_id: Option<String> },
-    ReleaseTab { rpc_id: u64, target_id: String, tab_id: u64 },
+    ReleaseTab { rpc_id: u64, target_id: String, tab_id: u64, caller_session_id: Option<String> },
     FocusTab { rpc_id: u64, target_id: String, tab_id: u64, caller_session_id: Option<String> },
     CdpSend {
         rpc_id: u64,
@@ -300,7 +300,7 @@ impl BrowseHub {
         }
     }
 
-    pub fn update_window_sessions(&self, window_id: u64, prefer_in_app: bool, sessions: Vec<String>) {
+    pub fn update_window_sessions(&self, window_id: u64, prefer_in_app: bool, sessions: Vec<(String, String)>) {
         let (snap, sender) = {
             let mut g = lock(&self.inner);
             g.session_sync.set_window(window_id, prefer_in_app, sessions);
@@ -608,6 +608,7 @@ impl BrowseHub {
                                     "capabilities": ["tabs.focus"],
                                     "preferInApp": hello_sync.prefer_in_app,
                                     "sessions": hello_sync.sessions,
+                                    "roots": hello_sync.roots,
                                 }
                             })
                             .to_string();
@@ -718,7 +719,7 @@ impl BrowseHub {
         };
         let mail = match method {
             "tabs.close" => WindowMail::CloseTab { rpc_id, target_id: target_owned, tab_id, caller_session_id },
-            "tabs.release" => WindowMail::ReleaseTab { rpc_id, target_id: target_owned, tab_id },
+            "tabs.release" => WindowMail::ReleaseTab { rpc_id, target_id: target_owned, tab_id, caller_session_id },
             "tabs.focus" => WindowMail::FocusTab { rpc_id, target_id: target_owned, tab_id, caller_session_id },
             "cdp.send" => {
                 let Some(cdp_method) = params.get("method").and_then(Value::as_str) else {

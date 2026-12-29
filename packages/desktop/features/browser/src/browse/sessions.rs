@@ -1,10 +1,12 @@
-//! In-memory open-session & `preferInApp` sync tracker for the `/in-app` relay WebSocket.
+//! In-memory open-session, root-mapping, & `preferInApp` sync tracker for the `/in-app` relay
+//! WebSocket.
 //!
-//! Merges the open Desktop sessions (including subagents of open roots) across all registered
-//! windows, filters to valid session IDs (`1..=128` bytes of `[A-Za-z0-9_.:-]`), and emits
-//! `sessions.sync` only when the merged `(preferInApp, sessions)` snapshot actually changes.
+//! Merges the open Desktop sessions (including subagents of open roots) and their `sid -> root_sid`
+//! map across all registered windows, filters to valid session IDs (`1..=128` bytes of
+//! `[A-Za-z0-9_.:-]`), and emits `sessions.sync` only when the merged
+//! `(preferInApp, sessions, roots)` snapshot actually changes.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
@@ -18,12 +20,13 @@ pub fn is_valid_session_id(sid: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))
 }
 
-/// Merged, sorted, deduplicated `(preferInApp, sessions)` snapshot sent on `hello` and
+/// Merged, sorted, deduplicated `(preferInApp, sessions, roots)` snapshot sent on `hello` and
 /// `sessions.sync`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct SessionSyncSnapshot {
     pub prefer_in_app: bool,
     pub sessions: Vec<String>,
+    pub roots: BTreeMap<String, String>,
 }
 
 impl SessionSyncSnapshot {
@@ -31,6 +34,7 @@ impl SessionSyncSnapshot {
         json!({
             "preferInApp": self.prefer_in_app,
             "sessions": self.sessions,
+            "roots": self.roots,
         })
     }
 }
@@ -38,17 +42,25 @@ impl SessionSyncSnapshot {
 #[derive(Default)]
 pub(super) struct SessionSyncTracker {
     prefer_in_app: bool,
-    per_window: BTreeMap<u64, Vec<String>>,
+    per_window: BTreeMap<u64, BTreeMap<String, String>>,
     last_sent: Option<SessionSyncSnapshot>,
 }
 
 impl SessionSyncTracker {
-    pub fn set_window(&mut self, window_id: u64, prefer_in_app: bool, mut sessions: Vec<String>) {
+    pub fn set_window(
+        &mut self,
+        window_id: u64,
+        prefer_in_app: bool,
+        entries: Vec<(String, String)>,
+    ) {
         self.prefer_in_app = prefer_in_app;
-        sessions.retain(|s| is_valid_session_id(s));
-        sessions.sort_unstable();
-        sessions.dedup();
-        self.per_window.insert(window_id, sessions);
+        let mut map = BTreeMap::new();
+        for (sid, root) in entries {
+            if is_valid_session_id(&sid) && is_valid_session_id(&root) {
+                map.insert(sid, root);
+            }
+        }
+        self.per_window.insert(window_id, map);
     }
 
     pub fn remove_window(&mut self, window_id: u64) {
@@ -56,15 +68,17 @@ impl SessionSyncTracker {
     }
 
     pub fn merged(&self) -> SessionSyncSnapshot {
-        let mut union = BTreeSet::new();
-        for list in self.per_window.values() {
-            for sid in list {
-                union.insert(sid.as_str());
+        let mut roots = BTreeMap::new();
+        for map in self.per_window.values() {
+            for (sid, root) in map {
+                roots.entry(sid.clone()).or_insert_with(|| root.clone());
             }
         }
+        let sessions = roots.keys().cloned().collect();
         SessionSyncSnapshot {
             prefer_in_app: self.prefer_in_app,
-            sessions: union.into_iter().map(str::to_owned).collect(),
+            sessions,
+            roots,
         }
     }
 

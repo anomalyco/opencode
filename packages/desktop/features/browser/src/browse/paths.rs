@@ -16,6 +16,8 @@ use serde_json::Value;
 pub const DEFAULT_RELAY_PORT: u16 = 19988;
 const STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(2);
+const BINARY_VERIFY_TIMEOUT: Duration = Duration::from_millis(1_500);
+const BINARY_VERIFY_POLL: Duration = Duration::from_millis(15);
 const MAX_HTTP_BODY: u64 = 1 << 20;
 
 #[cfg(windows)]
@@ -140,20 +142,39 @@ fn binary_name() -> &'static str {
     if cfg!(windows) { "browse.exe" } else { "browse" }
 }
 
-/// True when `stdout` starts with `^\d+\.\d+\.\d+`.
+/// True when trimmed `stdout` matches `^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`.
 fn looks_like_semver(stdout: &str) -> bool {
     let line = stdout.trim();
-    let mut parts = line.split('.');
-    let (Some(maj), Some(min), Some(rest)) = (parts.next(), parts.next(), parts.next()) else {
+    let (core, suffix) = match line.find(['-', '+']) {
+        Some(idx) => (&line[..idx], &line[idx..]),
+        None => (line, ""),
+    };
+    let mut parts = core.split('.');
+    let (Some(maj), Some(min), Some(patch), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
         return false;
     };
-    let patch_end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
-    let patch = &rest[..patch_end];
-    !maj.is_empty()
-        && maj.bytes().all(|b| b.is_ascii_digit())
-        && !min.is_empty()
-        && min.bytes().all(|b| b.is_ascii_digit())
-        && !patch.is_empty()
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(maj) || !digits(min) || !digits(patch) {
+        return false;
+    }
+    if suffix.is_empty() {
+        return true;
+    }
+    let ident_ok = |s: &str| {
+        !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+    };
+    if let Some(after_dash) = suffix.strip_prefix('-') {
+        match after_dash.split_once('+') {
+            Some((pre, build)) => ident_ok(pre) && ident_ok(build),
+            None => ident_ok(after_dash),
+        }
+    } else if let Some(build) = suffix.strip_prefix('+') {
+        ident_ok(build)
+    } else {
+        false
+    }
 }
 
 /// Skips Debian's `browse -> xdg-open` symlink alias.
@@ -182,11 +203,35 @@ fn verify_browse_binary(path: &Path) -> bool {
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     no_window(&mut cmd);
-    let Ok(out) = cmd.output() else { return false };
-    if !out.status.success() {
+    let Ok(mut child) = cmd.spawn() else { return false };
+    let deadline = rune::time::Instant::now() + BINARY_VERIFY_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if rune::time::Instant::now() >= deadline {
+                    child.kill().ok();
+                    child.wait().ok();
+                    return false;
+                }
+                std::thread::sleep(BINARY_VERIFY_POLL);
+            }
+            Err(_) => {
+                child.kill().ok();
+                child.wait().ok();
+                return false;
+            }
+        }
+    };
+    if !status.success() {
         return false;
     }
-    let Ok(text) = std::str::from_utf8(&out.stdout) else { return false };
+    let Some(stdout) = child.stdout.take() else { return false };
+    let mut buf = Vec::with_capacity(64);
+    if stdout.take(256).read_to_end(&mut buf).is_err() {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(&buf) else { return false };
     looks_like_semver(text)
 }
 

@@ -1,6 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
-revision 78
+revision 79
 8687a88fbeedbb2fae93fb890b478664013e66db apps/browser-engine/Cargo.lock
 6807d7f3da36e142150f684017743d59682c5682 apps/browser-engine/Cargo.toml
 528bfc2bc7bfcd5183505505f91f9750e57e325b apps/browser-engine/build.rs
@@ -13,10 +13,10 @@ abcaa4ff81639599bc024691743d5d0539b3da73 apps/browser-engine/scripts/package-win
 8aece42a321c1111250fd4792fe938853f8cca63 apps/browser-engine/scripts/serve.ts
 ca1eb1771d3fa17ab0fdf8c400ea1ac0abd3c81a apps/browser-engine/src/agent.rs
 dd3064014c9a9eddda7f7f3faaa7ced684ace92e apps/browser-engine/src/bin/opencode_browser_engine_helper.rs
-3390fe39999ce6d76741bc3ab5918257c153b53e apps/browser-engine/src/cdp_ledger/dispatch.rs
+da3ef4c22be25e5039416caaabb24b30a1432c02 apps/browser-engine/src/cdp_ledger/dispatch.rs
 c590701ce14dcbb213fa23fee09670a5c4e460e3 apps/browser-engine/src/cdp_ledger/mod.rs
 16286d83744a60664c984ca79b409963dee5d144 apps/browser-engine/src/cdp_ledger/observer/events.rs
-8db0ed6ebc8d432c62001a88fcb21f694e550f97 apps/browser-engine/src/cdp_ledger/observer/mod.rs
+479292fb5907ea42627572804f430567ec170d38 apps/browser-engine/src/cdp_ledger/observer/mod.rs
 3edbb20690580df1f147aebb90f7da586b7ed8de apps/browser-engine/src/cdp_ledger/scanner.rs
 d35ea469ee30a83c426819846918a8066c56990c apps/browser-engine/src/cef_runtime.rs
 6ab066a87ba81da0585c0305a111e65ea0fac1d6 apps/browser-engine/src/clear_storage.rs
@@ -48,13 +48,13 @@ aefa0683508222ab086d372359e8c0bd5e9fd731 apps/browser-engine/src/downloads.rs
 3b6f7f8bef47623fa856d90eac5af07282a80939 apps/browser-engine/src/engine/extensions.rs
 7ff8b9b49b053f7360375a9ff004235d9c7fd1cd apps/browser-engine/src/engine/frames.rs
 f9d27543a7b73c2bd95a9db5f965241f4a5cef96 apps/browser-engine/src/engine/guards.rs
-61fd51f81508563ec1463e819e520ad7990b4b04 apps/browser-engine/src/engine/lifecycle.rs
+a26a1182c8de38ea82f5a7b8172cb816ce6813cb apps/browser-engine/src/engine/lifecycle.rs
 e327908cc0c5b0c99c06a062a661ee7bdd564854 apps/browser-engine/src/engine/nav.rs
 200779368ce1146e10638dc57394f39cd7b5fdc4 apps/browser-engine/src/engine/open_tab.rs
 bd5d0d1ad07e484a066198278ec24d8bdaf6d40b apps/browser-engine/src/engine/picks.rs
 b60b31727a37fdfd235190f0b681cc4aa385595f apps/browser-engine/src/engine/profile_cookies.rs
 2c45d2a157b63e58aa14cbdb9479652e3008f83d apps/browser-engine/src/engine/sign_in_gate.rs
-adf8f1af4c9b2a7873aeba9e0d7471caf4bd5160 apps/browser-engine/src/engine/software_mode.rs
+da5b640e8773972ec68f8029f8436321fe4670eb apps/browser-engine/src/engine/software_mode.rs
 30a5fec09db01a0f2de5ad4d86da1472d592ae41 apps/browser-engine/src/extensions/cdp/bindings.rs
 6b1109b641d99e2c013aa5320f5f2028e9c80454 apps/browser-engine/src/extensions/cdp/mod.rs
 95f2a74d7545d3cf15f5288cbd8637cd4df96384 apps/browser-engine/src/extensions/cdp/replies.rs
@@ -74,7 +74,7 @@ e57c7e2679fd7fc08082ed6a4e0204de7a7d6a9b apps/browser-engine/src/extensions/sw_w
 ff7bdb451b1f4b80b008e63996a008fcbf4e626f apps/browser-engine/src/extensions/web_nav.rs
 9dd406331f58ab77b7659a29150ad38481b6be7a apps/browser-engine/src/favicon.rs
 d771373a8d6f5f11c6450842287976e9c8455256 apps/browser-engine/src/find.rs
-10b7b47786c343be1501ac17d1d775b474fee007 apps/browser-engine/src/frame_authority.rs
+3b69730b073ababc254304b7b4ec92af4632aaf4 apps/browser-engine/src/frame_authority.rs
 2e51f9f4b2dadfcb45f0ef60650e1d7f5f6097ec apps/browser-engine/src/frame_crop.rs
 7c46a8e0ab3b860a97c514020c42b6da0ad751be apps/browser-engine/src/glib_pump.rs
 47524c2adb3e5ce598f7bbca104d31b463817498 apps/browser-engine/src/handlers/display_load.rs
@@ -90,7 +90,7 @@ ab3769c801a88245c3324628d4aa00a25432ec3f apps/browser-engine/src/host_clipboard/
 147c733cd823f1bacef195c77815dea8d416e5ee apps/browser-engine/src/host_clipboard/renderer.rs
 4a07d0c424d9ea7631c4794f7c4e7beba0d2613f apps/browser-engine/src/ime_bounds.rs
 028e6577fc2aaf4f547ce7ac4f2dea7942c53cd9 apps/browser-engine/src/input_fps.rs
-0058b1678a7aabb49ff53320c5c0089098d45cbb apps/browser-engine/src/input_guard.rs
+4d7158f74aecbb39212bafa4d3f8966674f1ff3d apps/browser-engine/src/input_guard.rs
 43546b833203538c588a906845d9404e645a5ec0 apps/browser-engine/src/keys.rs
 5aee4d9a93d3f72bb2b4dfd405d8090db6f9c47f apps/browser-engine/src/lib.rs
 34b5ee96852f365e1b9027a21c2535f2747f0bcd apps/browser-engine/src/linux_gpu.rs
@@ -118,7 +118,7 @@ c496fa1634754782ef646fbbeb9e1af79e97e518 apps/browser-engine/src/preview/mod.rs
 490023d34d47fc073b4c3cac7cfed45c6e21923c apps/browser-engine/src/preview/proxy.rs
 d70dc28e9dda7c5760247976664746bec58ee6e5 apps/browser-engine/src/preview/scheme.rs
 22bbf947174b9a06c22390d9b0a1f28c249bf0e9 apps/browser-engine/src/profile.rs
-30a86347290c311e7d8829600cf6b093fe3ae53e apps/browser-engine/src/prompts.rs
+1053ef884026caef1bb6d48fa09e7b6676a72bfa apps/browser-engine/src/prompts.rs
 a150449b39b233c6f1ae7d32b8176769536cacbd apps/browser-engine/src/selection.rs
 5f6a48d7cdaa6b2c7815c308e6b9200391fae350 apps/browser-engine/src/startup/launch_mode.rs
 daf59942f8704f3ec2b2524bf3e94d8ea24a97e1 apps/browser-engine/src/startup/mod.rs
@@ -135,7 +135,7 @@ fd695c91463f02fc003e27b99e1561cccbbde8e1 crates/browser-extensions/src/integrity
 bfcc181fdc2007a6b051ec23052a118aab2d4fff crates/browser-policy/Cargo.toml
 f1ccf2d36586af09d8a688e30e8d91541e85c214 crates/browser-policy/src/agent.rs
 4cb4cd306aa43a13e2fcd7b7eaa389b50671fff9 crates/browser-policy/src/app_links.rs
-65ee664e1da22acf36eb3ddd399d9463cd70e28e crates/browser-policy/src/cdp.rs
+6a234d7379df252bc6a4a3e621dd8ffb4d2cc92f crates/browser-policy/src/cdp.rs
 ffb5f1a3574f828ba1a74b4131e8b6cd90e95938 crates/browser-policy/src/download.rs
 b299409a5675a64c2a15487972b6fa8bf83d7291 crates/browser-policy/src/lib.rs
 a8cb5ad1a9072bcd52dec70d357f80ddd953d1f2 crates/browser-policy/src/local_fs/mod.rs

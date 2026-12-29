@@ -18,7 +18,7 @@ pub mod relay;
 pub mod remote_mcp;
 mod sessions;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -27,7 +27,7 @@ use opencode_kernel::Slot;
 use opencode_kit::servers::ServerKey;
 use rune::time::Instant;
 use rune::{Tx, Waker};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::json;
 
 use self::driver::{OwnedTab, PendingCdp, PendingOpen};
@@ -55,8 +55,9 @@ pub trait BrowseHost: BrowserSurfaceHost {
     fn find_session_owner(&self, sid: &str) -> Option<(ServerKey, String, String)>;
     /// Narrow structural stamp gating [`Self::open_sessions_snapshot`] and `preferInApp`.
     fn browse_sessions_stamp(&self) -> u64;
-    /// Open session IDs in this window (route, non-draft tabs, and their known subagents).
-    fn open_sessions_snapshot(&self) -> Vec<String>;
+    /// Open `(session_id, root_session_id)` pairs in this window (route, non-draft tabs, and
+    /// their known subagents).
+    fn open_sessions_snapshot(&self) -> Vec<(String, String)>;
     /// Narrow structural stamp gating [`Self::open_folders_snapshot`].
     fn browse_folders_stamp(&self) -> u64;
     /// Currently active/busy folders across local and remote servers (matching `rune_mcp`).
@@ -94,6 +95,8 @@ pub struct BrowseWindowState {
     last_sessions_stamp: Cell<Option<u64>>,
     last_tabs_seq: Cell<u64>,
     last_store_gen: Cell<u64>,
+    /// Bounded set of subagent session IDs whose own children have already been requested once.
+    queried_children: RefCell<FxHashSet<String>>,
     started: bool,
 }
 
@@ -114,6 +117,7 @@ impl Default for BrowseWindowState {
             last_sessions_stamp: Cell::new(None),
             last_tabs_seq: Cell::new(0),
             last_store_gen: Cell::new(u64::MAX),
+            queried_children: RefCell::new(FxHashSet::default()),
             started: false,
         }
     }
@@ -126,6 +130,17 @@ impl Drop for BrowseWindowState {
 }
 
 impl BrowseWindowState {
+    /// Records `sid` as queried for nested subagent children; returns `true` at most once per
+    /// session ID up to a hard cap of 256 per window.
+    pub fn mark_children_queried(&self, sid: &str) -> bool {
+        const MAX_QUERIED_CHILDREN: usize = 256;
+        let mut set = self.queried_children.borrow_mut();
+        if set.len() >= MAX_QUERIED_CHILDREN || set.contains(sid) {
+            return false;
+        }
+        set.insert(sid.to_owned())
+    }
+
     /// Approximate heap bytes retained by this window's `browse` bridge state.
     pub fn retained_bytes(&self) -> usize {
         self.owned_tabs.capacity().saturating_mul(size_of::<(u64, OwnedTab)>())

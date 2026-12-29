@@ -41,6 +41,8 @@ pub enum Post {
     IsolatedWorld(String),
     /// `DOM.getNodeForLocation`: the hit frame must be usable.
     Hit,
+    /// `Page.captureScreenshot` with `captureBeyondViewport` or `clip`: re-sync CEF OSR viewport.
+    RestoreViewport,
     /// `Page.getFrameTree`: ingest, then remove excluded subtrees before the app sees it.
     Tree,
 }
@@ -584,6 +586,12 @@ impl EngineCdpLedger {
             }
             "DOM.getNodeForLocation" => Ok(Dispatch::Send(Post::Hit)),
             "Page.getFrameTree" => Ok(Dispatch::Send(Post::Tree)),
+            "Page.captureScreenshot"
+                if params.get("captureBeyondViewport") == Some(&Value::Bool(true))
+                    || params.get("clip").is_some_and(|v| !v.is_null()) =>
+            {
+                Ok(Dispatch::Send(Post::RestoreViewport))
+            }
             _ => Ok(Dispatch::Send(Post::None)),
         }
     }
@@ -614,7 +622,7 @@ impl EngineCdpLedger {
     /// Checks a successful typed reply again and rewrites what the app may see.
     pub fn finish_typed(&mut self, post: &Post, session: Option<&str>, result: &mut Value) -> Result<(), String> {
         match post {
-            Post::None => Ok(()),
+            Post::None | Post::RestoreViewport => Ok(()),
             Post::Frame(fid) => self.post_check(fid),
             Post::Resolve(fid) => {
                 let oid = result.get("object").and_then(|o| o.get("objectId")).and_then(Value::as_str);

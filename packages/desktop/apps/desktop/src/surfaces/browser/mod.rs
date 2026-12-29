@@ -29,6 +29,8 @@ pub(crate) use host_impl::from_session_pane as pane_target;
 #[cfg(not(target_arch = "wasm32"))]
 pub use browse_host::BrowseBridgeFeature;
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) use browse_host::maybe_fetch_nested_children;
+#[cfg(not(target_arch = "wasm32"))]
 pub use host_impl::{BrowserFeature, claims_app_shortcut_for};
 #[cfg(not(target_arch = "wasm32"))]
 pub use rpc_host::BrowserRpcFeature;

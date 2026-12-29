@@ -528,11 +528,21 @@ fn spawn_install(bin: PathBuf, firefox: bool, tx: Sender<PairingMsg>, waker: Opt
                         }
                         match child.try_wait() {
                             Ok(Some(status)) => {
-                                let connected = read_relay_token().is_some_and(|token| {
-                                    fetch_extension_status(resolve_relay_port(), &token, false)
-                                        .is_ok_and(|s| s.external_connected())
-                                });
-                                break connected || status.success();
+                                let check = || {
+                                    read_relay_token().is_some_and(|token| {
+                                        fetch_extension_status(resolve_relay_port(), &token, false)
+                                            .is_ok_and(|s| s.external_connected())
+                                    })
+                                };
+                                let mut connected = check();
+                                // `browse install` can exit 0 without an active browser (e.g.
+                                // paired-offline or headless); re-check once and require a real
+                                // connection instead of trusting exit status alone.
+                                if !connected && status.success() {
+                                    std::thread::sleep(Duration::from_millis(250));
+                                    connected = check();
+                                }
+                                break connected;
                             }
                             Ok(None) => {}
                             Err(_) => break false,
@@ -638,23 +648,17 @@ pub fn detect_default_browser() -> DetectedBrowser {
             .join("com.apple.LaunchServices")
             .join("com.apple.launchservices.secure.plist");
         let mut cmd = Command::new("plutil");
-        cmd.args(["-convert", "json", "-o", "-"])
+        cmd.args(["-convert", "xml1", "-o", "-"])
             .arg(&plist)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         if let Ok(out) = cmd.output()
             && out.status.success()
-            && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout)
-            && let Some(handlers) = val.get("LSHandlers").and_then(serde_json::Value::as_array)
+            && let Ok(xml) = std::str::from_utf8(&out.stdout)
+            && let Some(role) = parse_https_handler_xml(xml)
         {
-            for h in handlers {
-                if h.get("LSHandlerURLScheme").and_then(serde_json::Value::as_str) == Some("https")
-                    && let Some(role) = h.get("LSHandlerRoleAll").and_then(serde_json::Value::as_str)
-                {
-                    return classify_browser_id(role);
-                }
-            }
+            return classify_browser_id(role);
         }
         // Safari is macOS's default when no explicit `https` LSHandler override exists.
         DetectedBrowser { family: DefaultBrowser::Safari, name: Some("Safari") }
@@ -680,4 +684,62 @@ pub fn detect_default_browser() -> DetectedBrowser {
     {
         DetectedBrowser { family: DefaultBrowser::Chromium, name: None }
     }
+}
+
+/// Extracts `LSHandlerRoleAll` for the `https` `LSHandlerURLScheme` entry from `plutil -convert
+/// xml1` output. Unlike `-convert json`, `xml1` succeeds when unrelated entries hold `<date>` or
+/// `<data>` values.
+#[cfg(target_os = "macos")]
+fn parse_https_handler_xml(xml: &str) -> Option<&str> {
+    let (_, after_key) = xml.split_once("<key>LSHandlers</key>")?;
+    let (_, after_arr) = after_key.split_once("<array>")?;
+    let mut pos = 0usize;
+    let mut depth = 0usize; // 0 = inside LSHandlers <array>, 1 = entry <dict>, >=2 = nested
+    let mut is_https = false;
+    let mut role: Option<&str> = None;
+    let mut pending_key: Option<&str> = None;
+    while let Some(rel) = after_arr[pos..].find('<') {
+        let start = pos + rel;
+        let end = start + after_arr[start..].find('>')? + 1;
+        let tag = &after_arr[start..end];
+        pos = end;
+        match tag {
+            "<dict>" | "<array>" => {
+                if depth == 0 && tag == "<dict>" {
+                    is_https = false;
+                    role = None;
+                }
+                pending_key = None;
+                depth += 1;
+            }
+            "</dict>" | "</array>" => {
+                if depth == 0 {
+                    break; // closing </array> of LSHandlers
+                }
+                if depth == 1 && tag == "</dict>" && is_https && let Some(r) = role {
+                    return Some(r);
+                }
+                pending_key = None;
+                depth -= 1;
+            }
+            "<key>" if depth == 1 => {
+                let close = pos + after_arr[pos..].find("</key>")?;
+                pending_key = Some(after_arr[pos..close].trim());
+                pos = close + 6;
+            }
+            "<string>" if depth == 1 => {
+                let close = pos + after_arr[pos..].find("</string>")?;
+                let val = after_arr[pos..close].trim();
+                pos = close + 9;
+                match pending_key.take() {
+                    Some("LSHandlerURLScheme") => is_https = val.eq_ignore_ascii_case("https"),
+                    Some("LSHandlerRoleAll") if !val.is_empty() && val != "-" => role = Some(val),
+                    _ => {}
+                }
+            }
+            _ if depth == 1 => pending_key = None,
+            _ => {}
+        }
+    }
+    None
 }

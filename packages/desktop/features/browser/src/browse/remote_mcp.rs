@@ -38,6 +38,8 @@ const WS_QUEUE_CAP: usize = 512;
 const MAX_TRACKED_TABS: usize = 512;
 const LOOPBACK_REFUSAL: &str =
     "Remote server loopback URLs only work in the in-app browser. Pass browser: \"in-app\".";
+const UPLOAD_PATH_REFUSAL: &str =
+    "Uploading files by local path is not supported on remote servers because paths refer to the remote host. Pass inline files as { name, data } with base64 data instead.";
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -375,6 +377,13 @@ fn inspect_inbound(
     }
     let params = msg.get("params")?;
     let name = params.get("name").and_then(Value::as_str)?;
+    if name == "upload" {
+        let args = params.get("arguments")?;
+        if upload_has_path(args) {
+            return Some(tool_error_reply(msg.get("id").cloned().unwrap_or(Value::Null), UPLOAD_PATH_REFUSAL));
+        }
+        return None;
+    }
     if !matches!(name, "navigate" | "tabs") {
         return None;
     }
@@ -422,17 +431,35 @@ fn inspect_inbound(
     if let Some(key) = id_key(&reply_id) {
         lock(tracked_calls).remove(&key);
     }
-    Some(
-        json!({
-            "jsonrpc": "2.0",
-            "id": reply_id,
-            "result": {
-                "content": [{ "type": "text", "text": LOOPBACK_REFUSAL }],
-                "isError": true,
-            }
-        })
-        .to_string(),
-    )
+    Some(tool_error_reply(reply_id, LOOPBACK_REFUSAL))
+}
+
+fn tool_error_reply(id: Value, text: &str) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": {
+            "content": [{ "type": "text", "text": text }],
+            "isError": true,
+        }
+    })
+    .to_string()
+}
+
+/// True when a remote `upload` call passes any filesystem path instead of inline `{ name, data }`
+/// base64 objects (prevents `browse`'s `via: "copy"` fallback from reading the local laptop disk).
+fn upload_has_path(args: &Value) -> bool {
+    if args.get("path").is_some_and(|v| !v.is_null())
+        || args.get("paths").is_some_and(|v| !v.is_null())
+    {
+        return true;
+    }
+    match args.get("files") {
+        Some(Value::String(_)) => true,
+        Some(Value::Array(items)) => items.iter().any(|item| !item.is_object()),
+        Some(Value::Object(_)) | None | Some(Value::Null) => false,
+        Some(_) => true,
+    }
 }
 
 fn is_existing_tab_in_app(

@@ -133,17 +133,21 @@ pub(super) fn handle_mail(app: &mut dyn BrowseHost, mail: WindowMail, now: Insta
             hub.reply_ok(rpc_id, json!({}));
             true
         }
-        WindowMail::ReleaseTab { rpc_id, target_id, tab_id } => {
+        WindowMail::ReleaseTab { rpc_id, target_id, tab_id, caller_session_id } => {
+            let Some(owned) = app.browse_untracked().owned_tabs.get(&tab_id).filter(|o| o.target_id == target_id).cloned() else {
+                hub.reply_err(rpc_id, "missing_tab", "In-app browser tab is no longer open.");
+                return false;
+            };
+            if let Err(msg) = verify_caller(app, &owned, caller_session_id.as_deref()) {
+                hub.reply_err(rpc_id, "refused", msg);
+                return false;
+            }
             let wid = app.browse_untracked().window_id;
             let _ = hub.unregister_tab(wid, tab_id);
-            let removed = app.browse_mut().owned_tabs.remove(&tab_id);
+            app.browse_mut().owned_tabs.remove(&tab_id);
             hold::release_now(app, tab_id);
             fail_pending_cdp_for_tab(app, tab_id, "detached", "In-app browser tab was released.");
-            if removed.is_some_and(|o| o.target_id == target_id) {
-                hub.reply_ok(rpc_id, json!({}));
-            } else {
-                hub.reply_err(rpc_id, "missing_tab", "In-app browser tab is no longer open.");
-            }
+            hub.reply_ok(rpc_id, json!({}));
             false
         }
         WindowMail::FocusTab { rpc_id, target_id, tab_id, caller_session_id } => {
