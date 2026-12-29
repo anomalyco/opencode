@@ -679,14 +679,23 @@ test.each([80, 120])("completes custom Markdown and ordinary fences in a session
       sessionID: session.id,
       assistantMessageID: "msg_markdown",
       ordinal: 0,
-      text: `${initial} final\n\`\`\`\n\nMARKDOWN_END`,
+      text: `${initial} final\n\`\`\`\n\n[Release](https://example.com) MARKDOWN_END`,
     },
   })
+  setup.events.emit({
+    id: "evt_markdown_step_streamed",
+    created: 3,
+    type: "session.step.streamed",
+    durable: { aggregateID: session.id, seq: 2, version: 1 },
+    data: { sessionID: session.id, assistantMessageID: "msg_markdown" },
+  })
+  // Tools can keep the step open after the last paragraph is complete.
+  await waitForHighlightedFrame(setup, (frame) => frame.includes("MARKDOWN_END"))
   setup.events.emit({
     id: "evt_markdown_step_ended",
     created: 4,
     type: "session.step.ended",
-    durable: { aggregateID: session.id, seq: 2, version: 1 },
+    durable: { aggregateID: session.id, seq: 3, version: 1 },
     data: {
       sessionID: session.id,
       assistantMessageID: "msg_markdown",
