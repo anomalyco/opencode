@@ -13,11 +13,6 @@ const TIMED_CHOICES = [
   { id: "hide-1d", title: "Hide for 1 day", menuTitle: "For 1 day", icon: "clock", mode: "timed", ms: DAY },
   { id: "hide-1w", title: "Hide for 1 week", menuTitle: "For 1 week", icon: "clock", mode: "timed", ms: 7 * DAY },
 ]
-const HIDE_CHOICES = [
-  ...TIMED_CHOICES,
-  { id: "hide-reply", title: "Hide until reply", menuTitle: "Until reply", icon: "outline-eye-slash", mode: "reply" },
-  { id: "hide-forever", title: "Hide forever", menuTitle: "Forever", icon: "outline-eye-slash", mode: "forever" },
-]
 const GROUP_PROPS = Object.freeze({ w: "full", px: 8, py: 4, gap: 2 })
 const ROW_PROPS = Object.freeze({
   w: "full",
@@ -86,6 +81,7 @@ module.exports = plugin.defineWindow((ctx) => {
   const System = ctx.GetService("System")
   const Toast = ctx.GetService("Toast")
   const Menu = ctx.GetService("Menu")
+  const Commands = ctx.GetService("Commands")
   const changed = ctx.CreateSignal()
   const hidden = Store.Value("hidden", {})
   const expanded = Store.Value("hidden-expanded", false)
@@ -314,50 +310,6 @@ module.exports = plugin.defineWindow((ctx) => {
   }, 15000)
   ctx.Disposing.Connect(() => clearInterval(timer))
 
-  ctx.AddMenuItem({
-    menu: "session.row",
-    id: "archive",
-    title: "Archive",
-    icon: "archive",
-    order: -100,
-    run: (sessionId) => {
-      task.spawn(() => setArchived(sessionId, true))
-    },
-  })
-
-  ctx.AddMenuItem({
-    menu: "session.row",
-    id: "hide-reply",
-    title: "Hide until reply",
-    icon: "outline-eye-slash",
-    order: -90,
-    run: (sessionId) => {
-      hideSession(sessionId, HIDE_CHOICES[4])
-    },
-  })
-
-  ctx.AddMenuItem({
-    menu: "session.row",
-    id: "hide-forever",
-    title: "Hide forever",
-    icon: "outline-eye-slash",
-    order: -89,
-    run: (sessionId) => {
-      hideSession(sessionId, HIDE_CHOICES[5])
-    },
-  })
-
-  ctx.AddMenuItem({
-    menu: "session.row",
-    id: "hide-menu",
-    title: "Hide ...",
-    icon: "clock",
-    order: -88,
-    run: (sessionId) => {
-      openTimedHideMenu(sessionId)
-    },
-  })
-
   ctx.AddCommand({
     id: "archive-session",
     title: "Simple Archive: Archive current session",
@@ -370,10 +322,34 @@ module.exports = plugin.defineWindow((ctx) => {
     },
   })
 
+  ctx.AddCommand({
+    id: "restore-session",
+    title: "Simple Archive: Restore hidden session",
+    hidden: true,
+    run: (sessionId) => {
+      if (typeof sessionId !== "string" || !sessionId) return
+      if (sessionId in readRecords()) {
+        unhide(sessionId)
+        return
+      }
+      archivedOwned.delete(sessionId)
+      Sessions.SetOwner(sessionId)
+      refresh()
+    },
+  })
+
+  ctx.AddCommand({
+    id: "open-session-menu",
+    title: "Simple Archive: Open session menu",
+    hidden: true,
+    run: () => {},
+  })
+
   ctx.AddSlot({
     at: "sidebar.footer",
     id: "hidden-group",
     render: (view, props) => {
+      const rawServer = props.server || "sidecar"
       const currentServer = normalizeServer(props.server)
       const resource = Server.Resource(ARCHIVE_PATH, changed.Version() + ":" + currentServer, {
         server: currentServer,
@@ -444,7 +420,19 @@ module.exports = plugin.defineWindow((ctx) => {
                       : ""
                   const project = projectName(row.directory)
                   const restoreLabel = row.kind === "hidden" ? "Unhide session" : "Restore session"
-                  return ui.row({ ...ROW_PROPS, key: row.key }, [
+                  return ui.frame(
+                    {
+                      ...ROW_PROPS,
+                      direction: "row",
+                      key: row.key,
+                      onContextMenu: view.Handler((event) => {
+                        Commands.Run(
+                          "simple-archive.open-session-menu",
+                          [rawServer, row.id, row.kind, String(event.x), String(event.y)].join("\t"),
+                        )
+                      }),
+                    },
+                    [
                     ui.col(LEFT_PROPS, [
                       ui.text(row.title, TITLE_LABEL),
                       ...(project ? [ui.text(project, DIRECTORY_LABEL)] : []),
@@ -462,7 +450,8 @@ module.exports = plugin.defineWindow((ctx) => {
                         }),
                       }),
                     ]),
-                  ])
+                  ],
+                  )
                 })
               : [ui.text("No hidden sessions", { size: 11, color: "text-weak", px: 12, py: 4 })],
           ),

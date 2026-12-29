@@ -221,6 +221,8 @@ pub struct ViewInput {
     pub projects: Rc<[NavProject]>,
     pub collapsed: Rc<HashSet<String>>,
     pub show_closed: Rc<HashSet<String>>,
+    /// Project section ids that have at least one hidden or archived session somewhere.
+    pub closed_projects: Rc<HashSet<String>>,
     pub subagents: Rc<HashMap<String, SubagentView>>,
     pub user_sections: Rc<[UserSection]>,
     /// Group by Project's groups in the order they were dragged to (`tabs::sections`
@@ -246,6 +248,7 @@ impl ViewInput {
             && (self.servers.ptr_eq(&other.servers) || self.servers == other.servers)
             && rc_eq(&self.collapsed, &other.collapsed)
             && rc_eq(&self.show_closed, &other.show_closed)
+            && rc_eq(&self.closed_projects, &other.closed_projects)
             && rc_eq(&self.subagents, &other.subagents)
             && (Rc::ptr_eq(&self.user_sections, &other.user_sections) || self.user_sections == other.user_sections)
             && (Rc::ptr_eq(&self.group_order, &other.group_order) || self.group_order == other.group_order)

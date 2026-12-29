@@ -547,11 +547,6 @@ pub fn view(s: &App, p: &Pal) -> El {
                         }
                         let row_el = render_row(s, p, r, selected, next_depth, pos as usize, size as usize, shown, &input.servers, under_project, under_server, actions, shortcuts);
                         let slot = el().key(r.vkey(&section.id)).w_full().child(row_el).focus_return("nav-sessions-panes");
-                        let slot = if section.closed_start.is_some_and(|start| start > 0 && start == row_idx) {
-                            slot.border_sides([1.0, 0.0, 0.0, 0.0], p.border)
-                        } else {
-                            slot
-                        };
                         rows.push(crate::view::sidebar::sections::row_slot(s, slot).mt(gap));
                     }
                 }

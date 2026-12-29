@@ -67,7 +67,6 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
     // A project's group, in either sort, has the project's + and menu (`project_head`).
     let project = matches!(heading, SectionHeading::Project { .. });
     let showing_closed = project && state(s).show_closed.contains(&sec.id);
-    let none_hidden = showing_closed && sec.closed_start.is_none();
     let has_context = project || has_marks || hide_all;
     let menu_server: Option<&ServerKey> = has_context.then(|| match heading {
         SectionHeading::Project { server: Some(srv), .. } => srv,
@@ -134,7 +133,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             (SectionHeading::Project { project_id: Some(_), .. }, Some(pr), Some(srv)) => Some((srv.clone(), pr.clone())),
             _ => None,
         };
-        let closed_toggle = owner.as_ref().map(|_| (sec.id.clone(), showing_closed));
+        let closed_toggle = (owner.is_some() && sec.closed_start.is_some()).then(|| (sec.id.clone(), showing_closed));
         let sec_id = sec.id.clone();
         // Match `packages/app/src/shell/navigation/list.tsx` (`SectionView` `leading`): project
         // avatar or server icon, followed by title.
@@ -227,11 +226,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             hdr = if tray {
                 hdr.child(title_el).child(section_head::count_badge(p, sec.hidden_sessions.len() + sec.rows.len())).child(spacer())
             } else {
-                hdr.children(leading)
-                    .child(title_el)
-                    .children(none_hidden.then(|| text(t!("rune.navigation.section.noneHidden")).font(crate::view::UI_SMALL).color(p.faint).ml(4.0)))
-                    .children(collapsed_count)
-                    .child(spacer())
+                hdr.children(leading).child(title_el).children(collapsed_count).child(spacer())
             };
             (hdr, hdr_end) = section_head::end(s, p, hdr, end, marked, options && !tray, sec.collapsed);
         }

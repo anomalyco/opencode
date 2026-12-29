@@ -764,7 +764,7 @@ pub fn collect_input(s: &App) -> ViewInput {
 
     let selected = resolve_selected_with(s, &here, show_subagents, &server_filter);
 
-    let sessions = visibility::sessions(s, sessions, &nav_state.show_closed);
+    let (sessions, closed_projects) = visibility::sessions(s, sessions, &nav_state.show_closed);
     ViewInput {
         sessions: SharedSlice::from(sessions),
         drafts: SharedSlice::from(drafts),
@@ -775,6 +775,7 @@ pub fn collect_input(s: &App) -> ViewInput {
         projects,
         collapsed: nav_state.collapsed.share(),
         show_closed: nav_state.show_closed.share(),
+        closed_projects: Rc::new(closed_projects),
         subagents,
         user_sections: crate::tabs::sections::state(s)
             .doc

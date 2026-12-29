@@ -7,15 +7,28 @@ use crate::plugin_host::services::session::owners;
 use std::collections::HashSet;
 use std::rc::Rc;
 
-pub(super) fn sessions(s: &App, sessions: Vec<Rc<NavSession>>, show_closed: &HashSet<String>) -> Vec<Rc<NavSession>> {
+fn project_id(row: &NavSession) -> String {
+    match row.project_id.as_deref() {
+        Some(pid) => format!("project:{}\0{pid}", row.server.as_str()),
+        None => NO_PROJECT.to_owned(),
+    }
+}
+
+pub(super) fn sessions(
+    s: &App,
+    sessions: Vec<Rc<NavSession>>,
+    show_closed: &HashSet<String>,
+) -> (Vec<Rc<NavSession>>, HashSet<String>) {
     let mut visible = Vec::with_capacity(sessions.len());
+    let mut closed_projects = HashSet::new();
     for mut row in sessions {
-        if owners::is_hidden(s, &row.id) {
-            let shown = match row.project_id.as_deref() {
-                Some(pid) => show_closed.contains(&format!("project:{}\0{pid}", row.server.as_str())),
-                None => show_closed.contains(NO_PROJECT),
-            };
-            if !shown {
+        let owner_hidden = owners::is_hidden(s, &row.id);
+        let closed = owner_hidden || row.archived || row.hidden;
+        if closed {
+            closed_projects.insert(project_id(&row));
+        }
+        if owner_hidden {
+            if !show_closed.contains(&project_id(&row)) {
                 continue;
             }
             Rc::make_mut(&mut row).hidden = true;
@@ -25,5 +38,5 @@ pub(super) fn sessions(s: &App, sessions: Vec<Rc<NavSession>>, show_closed: &Has
         }
         visible.push(row);
     }
-    visible
+    (visible, closed_projects)
 }
