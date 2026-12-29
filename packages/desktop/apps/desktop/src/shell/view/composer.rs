@@ -12,8 +12,7 @@ mod scroll;
 mod toolbar;
 pub(super) mod touch;
 
-#[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
-pub(super) use dock::composer_dock;
+pub(crate) use dock::composer_dock;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) use dock::composer_in;
 pub(crate) use dock::{COMPOSER_EDITOR_REGION, note_draft_title_rendered};
@@ -306,10 +305,31 @@ impl session_view::dock::DockHost for App {
 }
 
 
+fn composer_focus_flight_id(s: &App) -> Option<&str> {
+    if s.narrow()
+        || s.settings_open()
+        || !session_view::TimelineHost::smooth_timeline(s)
+        || opencode_i18n::direction() == opencode_i18n::Direction::Rtl
+    {
+        return None;
+    }
+    let Route::Session { id, .. } = rune::Tracked::untracked(&s.route) else {
+        return None;
+    };
+    let armed = s
+        .kernel
+        .slots
+        .try_untracked(&crate::shell::focus_mode::FOCUS_MODE)
+        .is_some_and(|st| st.is_active());
+    armed.then_some(id.as_str())
+}
+
 impl ComposerHost for App {
     fn composer_docked_actions(&self) -> bool { touch::mounted(self) }
     fn composer_flight_key(&self) -> Option<String> {
-        composer_launch_token(self).map(|draft| format!("draft-composer-launch:{draft}"))
+        composer_launch_token(self)
+            .map(|draft| format!("draft-composer-launch:{draft}"))
+            .or_else(|| composer_focus_flight_id(self).map(|id| format!("focus-composer-flight:{id}")))
     }
     fn composer_active_option(&self) -> Option<String> {
         // When the commands popover's own search input is active, that combobox carries `active_descendant`
@@ -350,9 +370,11 @@ impl ComposerHost for App {
     }
     fn composer_send(&mut self, tx: &mut Tx) {
         self.send(tx);
+        crate::shell::focus_mode::on_prompt_sent(self, tx);
     }
     fn composer_send_in_place(&mut self, tx: &mut Tx) {
         self.submit_mode(crate::send::SubmitMode::InPlace, tx);
+        crate::shell::focus_mode::on_prompt_sent(self, tx);
     }
     fn composer_shift_held(&self) -> bool {
         *self.kernel.slots.get(&crate::attachments::SHIFT_HELD)

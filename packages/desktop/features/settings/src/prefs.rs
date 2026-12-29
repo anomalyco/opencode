@@ -251,6 +251,12 @@ impl crate::Settings {
     pub fn home_folder(&self) -> bool {
         self.home_folder.unwrap_or(!matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable" | "beta")))
     }
+
+    /// Experimental › Full panel (`fullPanel`): the side panel fills the session row with a
+    /// floating composer. On by default in dev builds, off in stable and beta until it graduates.
+    pub fn full_panel(&self) -> bool {
+        self.full_panel.unwrap_or(!matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable" | "beta")))
+    }
 }
 
 /// Desktop's sound effects (`shell/notifications/sound.ts`), by id and label key.
