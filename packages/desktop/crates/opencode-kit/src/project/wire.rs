@@ -27,8 +27,17 @@ pub struct WireProject {
     pub(super) project: Project,
     pub(super) has_vcs: bool,
     pub(super) is_git: bool,
+    archived: bool,
     pub(super) meta: ProjectMeta,
     pub(super) sandboxes: Vec<String>,
+}
+
+impl WireProject {
+    /// Returns `(id, directory)` when the server marked this project archived (`time.archived`),
+    /// without committing sidecar metadata stores.
+    pub fn into_archived_id_and_directory(self) -> Option<(String, String)> {
+        self.archived.then_some((self.project.id, self.project.directory))
+    }
 }
 
 /// Matches `opt_int_of(v: &Value)`: `v.as_i64().or_else(|| v.as_f64().filter(|f| f.is_finite() && *f >= 0.0).map(|f| f as i64))`.
@@ -212,6 +221,7 @@ strict_map!('de, WireCommands, WireCommands::default(), |map| {
 struct WireProjectTime {
     active: Option<i64>,
     updated: Option<i64>,
+    archived: bool,
 }
 
 strict_map!('de, WireProjectTime, WireProjectTime::default(), |map| {
@@ -220,6 +230,7 @@ strict_map!('de, WireProjectTime, WireProjectTime::default(), |map| {
         match &*k {
             "active" => out.active = map.next_value::<StrictLossyI64>()?.0,
             "updated" => out.updated = map.next_value::<StrictLossyI64>()?.0,
+            "archived" => out.archived = map.next_value::<StrictLossyI64>()?.0.is_some(),
             _ => {
                 map.next_value::<StrictIgnored>()?;
             }
@@ -319,7 +330,7 @@ strict_map!('de, WireProjectItem, WireProjectItem(None), |map| {
 
     let active = time.active.filter(|a| *a >= 0).or(time.updated).unwrap_or(0);
     let project = Project { id, name, directory: dir, active, icon };
-    Ok(WireProjectItem(Some(WireProject { project, has_vcs, is_git, meta, sandboxes })))
+    Ok(WireProjectItem(Some(WireProject { project, has_vcs, is_git, archived: time.archived, meta, sandboxes })))
 });
 
 /// Streams `GET /api/project` JSON bytes directly into [`WireProject`] rows without building a
