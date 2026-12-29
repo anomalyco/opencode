@@ -1,8 +1,9 @@
 import { describe, expect } from "bun:test"
-import { Effect, Layer } from "effect"
+import { Context, Deferred, Effect, Layer, Schema, Stream } from "effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "../../ai/test/lib/testing"
 import { Agent } from "@opencode/core/agent"
+import { Bus } from "@opencode/core/bus"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
 import { Watcher } from "@opencode/core/filesystem/watcher"
@@ -13,6 +14,8 @@ import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
+import { Tool } from "@opencode/core/tool"
+import { Workspace } from "@opencode/schema/workspace"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { tempGlobalLayer } from "./fixture/global"
@@ -27,8 +30,9 @@ const llmLayer = TestLLM.layer({ fallback: TestLLM.text("Unexpected turn", "unex
 const it = testEffect(
   Layer.merge(
     llmLayer,
-    AppNodeBuilder.build(LayerNode.group([Session.node, Job.node, LocationServiceMap.node]), [
+    AppNodeBuilder.build(LayerNode.group([Session.node, Job.node, LocationServiceMap.node, Bus.node]), [
       Global.node.replace(tempGlobalLayer),
+      Bus.node.replace(Bus.configured({ persist: true })),
       offlineModels,
       Watcher.node.replace(Watcher.configured({ enabled: false })),
       LayerNodePlatform.aiClient.replace(llmLayer),
@@ -44,7 +48,7 @@ const it = testEffect(
                   api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
                 }),
                 {
-                  capabilities: { tools: false, input: ["text"], output: ["text"] },
+                  capabilities: { tools: true, input: ["text"], output: ["text"] },
                   cost: [],
                   limit: { context: 200_000, output: 32_000 },
                 },
@@ -54,6 +58,68 @@ const it = testEffect(
       ),
     ]),
   ),
+)
+
+it.live("records a foreground tool result before moving and runs the next call at the destination", () =>
+  Effect.gen(function* () {
+    const source = { directory: AbsolutePath.make((yield* tmpdirScoped()).path), workspaceID: Workspace.ID.create() }
+    const destination = {
+      directory: AbsolutePath.make((yield* tmpdirScoped()).path),
+      workspaceID: Workspace.ID.create(),
+    }
+    const locations = yield* LocationServiceMap.Service
+    const sessions = yield* Session.Service
+    const llm = yield* TestLLM.Test
+    const bus = yield* Bus.Service
+    const started = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    for (const location of [source, destination]) {
+      const context = yield* locations.contextEffect(location)
+      const tools = Context.get(context, Tool.Service)
+      yield* tools.transform((editor) =>
+        editor.add({
+          name: "lookup",
+          description: "Look up the local docs",
+          options: { codemode: false },
+          input: Schema.Struct({}),
+          execute: () =>
+            Effect.gen(function* () {
+              if (location === source) {
+                yield* Deferred.succeed(started, undefined)
+                yield* Deferred.await(release)
+              }
+              return { content: location.directory }
+            }),
+        }),
+      )
+    }
+    const session = yield* sessions.create({
+      location: source,
+      agent: Agent.ID.make("build"),
+      title: "Lookup",
+      model: Model.Ref.make({ id: Model.ID.make("model"), providerID: Provider.ID.make("test") }),
+    })
+    yield* llm.push(
+      TestLLM.toolCall("first", "lookup", {}),
+      TestLLM.toolCall("second", "lookup", {}),
+      TestLLM.text("Done", "done"),
+    )
+    yield* sessions.prompt({ sessionID: session.id, text: "Look up the local docs twice" })
+    yield* Deferred.await(started)
+    yield* sessions.move({ sessionID: session.id, ...destination })
+    expect((yield* sessions.get(session.id)).location).toEqual(source)
+    yield* Deferred.succeed(release, undefined)
+    yield* sessions.wait(session.id)
+
+    const log = yield* Stream.runCollect(bus.log({ aggregateID: session.id }))
+    expect(
+      log.filter((event) => event.type === "session.tool.success" || event.type === "session.moved"),
+    ).toMatchObject([
+      { type: "session.tool.success", data: { id: "first", content: [{ text: source.directory }] } },
+      { type: "session.moved", data: { location: destination } },
+      { type: "session.tool.success", data: { id: "second", content: [{ text: destination.directory }] } },
+    ])
+  }),
 )
 
 describe("Session move on a fresh fork", () => {
