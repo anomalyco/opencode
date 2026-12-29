@@ -14348,6 +14348,210 @@
         "summary": "Read blob content"
       }
     },
+    "/api/experimental/browser/tunnel/token": {
+      "post": {
+        "tags": ["experimental"],
+        "operationId": "experimental.browser.tunnel.token",
+        "parameters": [
+          {
+            "name": "x-opencode-ticket",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "Must be 1; requests without it are refused."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "BrowserTunnel.Token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserTunnel.Token"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Create a short-lived, single-use, connection-bound ticket for opening a remote desktop browser binary stream tunnel WebSocket. Requires the browser_stream_tunnel flag and the x-opencode-ticket header. Experimental: may change without compatibility guarantees.",
+        "summary": "Create browser tunnel WebSocket token",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "connectionID": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "allOf": [
+                      {
+                        "description": "Client-chosen identifier for one desktop browser tunnel connection on this server."
+                      }
+                    ]
+                  },
+                  "protocol": {
+                    "type": "number",
+                    "enum": [1],
+                    "allOf": [
+                      {
+                        "description": "Binary stream tunnel protocol version."
+                      }
+                    ]
+                  }
+                },
+                "required": ["connectionID", "protocol"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/experimental/browser/tunnel/grant": {
+      "post": {
+        "tags": ["experimental"],
+        "operationId": "experimental.browser.tunnel.grant",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Authorize an explicit private or custom-loopback preview host and port (plus optional extra ports) on one active or pending browser tunnel connection. Metadata hosts, reserved addresses, management ports, and the server's own port remain refused. Requires the browser_stream_tunnel flag. Experimental: may change without compatibility guarantees.",
+        "summary": "Grant browser tunnel egress target",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "connectionID": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "allOf": [
+                      {
+                        "description": "Active or pending browser tunnel connection to grant the target to."
+                      }
+                    ]
+                  },
+                  "target": {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/BrowserTunnel.Target"
+                      },
+                      {
+                        "description": "Private or custom-loopback preview host and port to authorize for this connection."
+                      }
+                    ]
+                  },
+                  "ports": {
+                    "anyOf": [
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 65535
+                        }
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "allOf": [
+                      {
+                        "description": "Optional additional ports on the same host (for example HMR)."
+                      }
+                    ]
+                  }
+                },
+                "required": ["connectionID", "target"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/experimental/browser/tunnel": {
       "get": {
         "tags": ["experimental"],
@@ -14396,8 +14600,8 @@
             }
           }
         },
-        "description": "Upgrade to a binary WebSocket carrying multiplexed TCP streams for one live desktop browser attachment. Requires a short-lived, single-use attachment-bound ticket in the x-opencode-browser-ticket header minted through authenticated browser RPC. Never accepts a session ID or browser cookie alone. Experimental: may change without compatibility guarantees.",
-        "summary": "Open a browser attachment binary stream tunnel",
+        "description": "Upgrade to a binary WebSocket carrying multiplexed TCP streams for one desktop browser tunnel connection. Requires a short-lived, single-use connection-bound ticket in the x-opencode-browser-ticket header minted via experimental.browser.tunnel.token, plus matching x-opencode-browser-connection and x-opencode-browser-protocol headers. Experimental: may change without compatibility guarantees.",
+        "summary": "Open a browser binary stream tunnel",
         "x-websocket": true
       }
     },
@@ -21248,6 +21452,47 @@
           }
         },
         "required": ["_tag", "blobID", "message"],
+        "additionalProperties": false
+      },
+      "BrowserTunnel.Target": {
+        "type": "object",
+        "properties": {
+          "host": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "pattern": "^[a-zA-Z0-9._:%-]+$"
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          }
+        },
+        "required": ["host", "port"],
+        "additionalProperties": false
+      },
+      "BrowserTunnel.Token": {
+        "type": "object",
+        "properties": {
+          "ticket": {
+            "type": "string"
+          },
+          "expiresIn": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "protocol": {
+            "type": "number",
+            "enum": [1]
+          },
+          "path": {
+            "type": "string",
+            "enum": ["/api/experimental/browser/tunnel"]
+          }
+        },
+        "required": ["ticket", "expiresIn", "protocol", "path"],
         "additionalProperties": false
       },
       "Command.Info": {

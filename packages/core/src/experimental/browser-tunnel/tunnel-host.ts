@@ -1,16 +1,15 @@
+/**
+ * Internal/experimental remote browser tunnel transport types and global limits.
+ * Not a locked-in stable API; may change without compatibility guarantees.
+ */
 export * as BrowserTunnelHost from "./tunnel-host.js"
-
-import type { Location } from "@opencode/schema/location"
-import type { Session } from "@opencode/schema/session"
-import { Context, type Effect } from "effect"
-import type { PinStore } from "./egress-policy.js"
 
 export const STREAM_CAPABILITY = "tunnel.ws.v1" as const
 export const BROWSER_TUNNEL_PATH = "/api/experimental/browser/tunnel" as const
 export const CLOSE_ATTACHMENT_CLOSED = 4001
 export const CLOSE_ATTACHMENT_REPLACED = 4002
 
-/** Minimal binary WebSocket transport handed from the server upgrade handler to the browser attachment. */
+/** Minimal binary WebSocket transport handed from the server upgrade handler to the tunnel mux. */
 export interface BinarySocket {
   readonly readyState: number
   readonly bufferedAmount: number
@@ -24,40 +23,12 @@ export interface BinarySocket {
   onPong?(listener: () => void): () => void
 }
 
-export interface TicketBinding {
-  readonly location: Location.Ref
-  readonly sessionID: Session.ID
-  readonly connectionID: string
-  readonly generation: number
-  readonly protocol: number
-  readonly onUpgrade: (socket: BinarySocket) => Effect.Effect<void>
-}
-
 export interface IssuedTicket {
   readonly ticket: string
   readonly expiresIn: number
-  readonly protocol: number
-  readonly path: string
+  readonly protocol: 1
+  readonly path: typeof BROWSER_TUNNEL_PATH
 }
-
-/**
- * Narrow handoff interface between the server's ticket-authenticated WebSocket upgrade route
- * and the browser plugin's attachment owner. The server never opens target TCP sockets itself;
- * it only validates the single-use ticket and hands the upgraded binary socket to the attachment.
- */
-export interface Interface {
-  readonly enabled: Effect.Effect<boolean>
-  readonly reservedLocalPorts: () => ReadonlySet<number>
-  /** Process-wide sticky pin store shared across all Locations (separate public & local capacities). */
-  readonly pinStore?: PinStore
-  readonly issueTicket: (binding: TicketBinding) => Effect.Effect<IssuedTicket>
-  readonly revokeAttachment: (sessionID: Session.ID, connectionID: string, generation: number) => Effect.Effect<void>
-}
-
-/** Optional host service; undefined in standalone unit tests without a WebSocket upgrade server. */
-export const Reference = Context.Reference<Interface | undefined>("@opencode/BrowserTunnelHost", {
-  defaultValue: () => undefined,
-})
 
 export interface GlobalLimits {
   readonly maxStreams: number
