@@ -452,7 +452,7 @@ fn claim_idb_lease(server: String, token: u64, owner: String, now: i64) {
         move |err| err_read.set_if_empty(err),
     );
     let srv_done = server.clone();
-    wire_tx(&tx, track, "IndexedDB lease claim failed", move |res| {
+    wire_tx(&web, &tx, track, "IndexedDB lease claim failed", move |res| {
         let ev = match (res, claimed.get()) {
             (Ok(()), Some((fence, expires_ms))) => LeaseEvent::IdbClaimed {
                 token,

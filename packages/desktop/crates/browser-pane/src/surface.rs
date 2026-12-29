@@ -493,6 +493,14 @@ impl BrowserHost {
         self.record_synced_viewport(tab_id);
     }
 
+    /// Sizes a tab that is not drawn yet to the width and scale of `like`, the tab it will replace.
+    pub fn embed_resize_like(&mut self, tab_id: u64, like: u64, height_pt: f32) {
+        let Some((width_pt, scale)) = self.tab(like).map(|t| (t.viewport_pt.0, t.scale)) else {
+            return;
+        };
+        self.embed_resize(tab_id, width_pt, height_pt, scale);
+    }
+
     fn send_mouse_move(&self, tab_id: u64, x: f32, y: f32, mods: u8, leave: bool) {
         self.send(HostMsg::MouseMove { tab_id, x, y, mods, leave });
     }

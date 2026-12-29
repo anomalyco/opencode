@@ -1513,13 +1513,21 @@ const layer = Layer.effect(
       if (!path.isAbsolute(directory))
         return yield* new InvalidError({ reason: `Directory must be an absolute path: ${directory}` })
       const missingDirectory = () => Effect.fail(new InvalidError({ reason: `Directory does not exist: ${directory}` }))
-      const config = yield* settings(directory).pipe(
-        Effect.catchTag("FileSystem.DirectoryNotFoundError", missingDirectory),
-      )
-      if (!config.enabled) return yield* new DisabledError()
       const kept = previous !== undefined && sameTrigger(input.trigger, previous.schedule.trigger)
       const trigger = kept ? previous.schedule.trigger : input.trigger
       const unchanged = kept && sameAction(input.action, previous.action, owner)
+      // A paused automation whose folder is gone stays editable for metadata-only changes, matching `visible`.
+      // Changing its trigger or action, or editing an active or finished one, still requires the folder.
+      const allowMissing = unchanged && previous.schedule.lifecycle._tag === "Paused"
+      const config =
+        allowMissing && host.available && !(yield* fs.isDir(directory))
+          ? { enabled: true, timezone: undefined }
+          : yield* settings(directory).pipe(
+              Effect.catchTag("FileSystem.DirectoryNotFoundError", () =>
+                allowMissing ? Effect.succeed({ enabled: true, timezone: undefined }) : missingDirectory(),
+              ),
+            )
+      if (!config.enabled) return yield* new DisabledError()
       // A kept approval still requires a tool call to come from the session's current agent. Subagent prompts check
       // this in `subagent`; session prompts never did.
       if (unchanged && owner && invocation && (trigger.type === "event" || previous.action.type !== "prompt"))
