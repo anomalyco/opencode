@@ -264,7 +264,9 @@ fn mask_mailto_body_line_breaks(value: &str) -> std::borrow::Cow<'_, str> {
     let mut out = value.as_bytes().to_vec();
     let mut start = q + 1;
     while start <= end {
-        let stop = value[start..end].find(['&', ';']).map_or(end, |i| start + i);
+        // Fields split on `&` only (RFC 6068 §2, as mail clients read them): a `;` stays in the
+        // field, so `subject=a;body=%0D%0A` is one `subject` value and its line break is refused.
+        let stop = value[start..end].find('&').map_or(end, |i| start + i);
         let pair = &value[start..stop];
         if let Some((key, _)) = pair.split_once('=')
             && percent_decode_strict(key).is_some_and(|k| k.eq_ignore_ascii_case("body"))

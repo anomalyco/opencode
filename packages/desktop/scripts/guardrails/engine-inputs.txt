@@ -134,7 +134,7 @@ fd695c91463f02fc003e27b99e1561cccbbde8e1 crates/browser-extensions/src/integrity
 9b0a94467948a9200609963e2e66a80ffba78482 crates/browser-pane/src/device.rs
 bfcc181fdc2007a6b051ec23052a118aab2d4fff crates/browser-policy/Cargo.toml
 74744afa9faf7203f0b5b94f89b1cbf7c4d9255d crates/browser-policy/src/agent.rs
-3d68b71eaa7aeadce39e76cbf027e9ebcfee3742 crates/browser-policy/src/app_links.rs
+bb205ecaf7aa20c02a1bf6db641cd0cd729a4b12 crates/browser-policy/src/app_links.rs
 65ee664e1da22acf36eb3ddd399d9463cd70e28e crates/browser-policy/src/cdp.rs
 ffb5f1a3574f828ba1a74b4131e8b6cd90e95938 crates/browser-policy/src/download.rs
 b299409a5675a64c2a15487972b6fa8bf83d7291 crates/browser-policy/src/lib.rs
