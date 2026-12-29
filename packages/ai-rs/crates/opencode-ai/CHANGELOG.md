@@ -52,12 +52,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Removed
 
 - **Breaking: `testing` Cargo feature and `opencode_ai::testing`:** removed the opt-in `testing` feature and `pub mod testing` (`TestLlm`, `TestLlmBuilder`, `TestLlmOptions`, `TestClient`, `TestClientBuilder`, `TestImageOps`, `TestVideoOps`, `TestSpeechOps`, `TestTranscriptionOps`, `TestResponse`, `TestGate`, and standalone `compile_request`). Use a custom `Transport` via `Client::builder().transport(...)` (or a custom `Api`) for offline tests, and `Client::compile_request` to inspect wire payloads without sending.
-- **Retry-After parsing:** ignore negative `retry-after-ms` and negative numeric `Retry-After` values instead of clamping them to `0`, so a negative `retry-after-ms` falls through to `Retry-After` (explicit `0` and past HTTP-dates still resolve to `0`).
 - **Breaking: `ClientTls` and `HttpOptions::tls`:** removed the unread `ClientTls` struct (and its crate-root re-export) and `HttpOptions::tls` field. Configure mutual TLS on a custom `reqwest::Client` (with redirects disabled) passed to `ReqwestTransport::new(client)`.
 - **Breaking: Tool input deltas:** removed `ToolInputDeltaEvent.input`. Delta events now carry only raw `text` fragments without reparsing accumulated JSON; parsed input remains available on the final `ToolCall` event.
 
 ### Fixed
 
+- **OpenAI Chat reasoning deduplication:** prefer scalar reasoning fields (`reasoning_content`, `reasoning`, `reasoning_text`) and only fall back to `reasoning_details` display text when no scalar reasoning has streamed yet, preventing duplicate thinking text from trailing `reasoning.text` entries while still keeping `reasoning_details` in `native` for replay.
+- **Retry-After parsing:** ignore negative `retry-after-ms` and negative numeric `Retry-After` values instead of clamping them to `0`, so a negative `retry-after-ms` falls through to `Retry-After` (explicit `0` and past HTTP-dates still resolve to `0`).
 - **Meta Responses URL audio:** encoded URL audio inputs as `input_audio` with `audio_url` instead of falling through to `input_file`.
 - **Open Responses WebSocket:** preserve a caller-supplied non-empty `previous_response_id` (such as via `http.body`) on outgoing `response.create` frames instead of stripping or overwriting it with a socket checkpoint, skip saving a full-history checkpoint for that response, and keep `previous_response_not_found` as a provider failure.
 - **Bedrock Converse:** explicit cache capabilities are advertised only for supported Claude models, and `cache: false` disables cache points. Application inference profile ARNs can still opt in by declaring a `tools` cache target.

@@ -1134,13 +1134,10 @@ const reasoningDelta = (
   return undefined
 }
 
-const detailText = (details: ReadonlyArray<ReasoningDetail>, hideKimiSummary: boolean) => {
+const detailText = (details: ReadonlyArray<ReasoningDetail>) => {
   const text = details.flatMap((detail) => {
     if (detail.type === "reasoning.text") return detail.text ? [detail.text] : []
-    if (detail.type === "reasoning.summary") return detail.summary ? [detail.summary] : []
-    // Kimi streams the full thinking through `reasoning_content` and a separate
-    // summary through details; show the summary only when nothing else does.
-    if (detail.type === "summary") return detail.summary && !hideKimiSummary ? [detail.summary] : []
+    if (detail.type === "reasoning.summary" || detail.type === "summary") return detail.summary ? [detail.summary] : []
     return []
   })
   if (text.length > 0) return text.join("")
@@ -1300,9 +1297,11 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
     }
     const reasoningDetailsObserved = state.reasoningDetailsObserved || detailDelta !== undefined
     const reasoningOpaque = delta?.reasoning_opaque || state.reasoningOpaque
-    const text = detailDelta?.length
-      ? (detailText(detailDelta, reasoningTextObserved) ?? reasoning?.text)
-      : reasoning?.text
+    // Prefer scalar reasoning and only fall back to `reasoning_details` before any
+    // scalar reasoning has streamed, so trailing signed `reasoning.text` blocks and
+    // Kimi `summary` entries do not duplicate it.
+    const text =
+      reasoning?.text ?? (!reasoningTextObserved && detailDelta?.length ? detailText(detailDelta) : undefined)
     if (text !== undefined)
       lifecycle = Lifecycle.reasoningDelta(
         lifecycle,
