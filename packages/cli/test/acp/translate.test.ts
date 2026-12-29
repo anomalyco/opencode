@@ -212,7 +212,10 @@ const rows: Row[] = [
   {
     name: "ends a content-filter failure with refusal and no error",
     events: live(failed(root, { type: "provider.content-filter", message: "blocked" })),
-    expected: { response: { stopReason: "refusal" }, failure: undefined },
+    expected: {
+      response: { stopReason: "refusal", _meta: { "opencode/refusal": { message: "blocked" } } },
+      failure: undefined,
+    },
   },
   {
     name: "ends a server-side interruption with cancelled",
