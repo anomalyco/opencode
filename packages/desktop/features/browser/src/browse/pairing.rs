@@ -1,9 +1,18 @@
-//! One-click external browser pairing banner state machine, OS default-browser detection, and
-//! background `browse install --agent none --no-modify-path` runner.
+//! One-click external browser pairing banner, authoritative banner-sequence gate, OS
+//! default-browser detection, and background `browse install --agent none --no-modify-path` runner.
 //!
-//! Shown only on native builds, after the cookie-import banner is done/dismissed (`welcomed`),
-//! when `browse` is installed, no external browser is paired/connected, and the OS default
-//! browser is not Safari (Chromium + Firefox beta only).
+//! Banner ordering (strictly at most one user banner at a time):
+//! 1. OpenCode Browse pairing banner (native Rust `bars.rs`) — shown FIRST when eligible (native,
+//!    not dismissed/connected, no external browser paired, OS default browser is not Safari).
+//!    While `browse` is discovering/installing/checking/showing/pairing, `BannerGate::Browse`
+//!    suppresses the cookie-import banner in `plugins/browser/tabs.js` so it never flashes or
+//!    stacks.
+//! 2. When the user dismisses (`Not now`) or completes pairing, the gate persists
+//!    `BannerGate::WaitNextTab`: neither banner shows on existing tabs (including across app
+//!    restarts) until the next **new** browser tab is opened (never on restoring saved tabs).
+//! 3. If Browse pairing is ineligible (already paired, Safari, install unavailable, or disabled in
+//!    fixture/headless runs), the gate moves to `BannerGate::CookieImportIneligible` so the
+//!    cookie-import banner shows immediately without waiting for a new tab.
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -16,11 +25,91 @@ use rune::time::Instant;
 use super::paths::{fetch_extension_status, no_window, read_relay_token, resolve_relay_port};
 use crate::host::BrowserSurfaceHost;
 
+const STORE_PLUGIN: &str = "browser";
 const STORE_NS: &str = "plugin.browser";
-const STORE_KEY: &str = "rune.browsePairingDismissed";
+const GATE_KEY: &str = "rune.bannerGate";
 const PAIRING_TIMEOUT: Duration = Duration::from_secs(120);
 const CONNECTED_SHOW: Duration = Duration::from_secs(4);
 const STATUS_POLL_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Authoritative persisted sequence gate shared between Rust (`bars.rs`) and JS
+/// (`plugins/browser/tabs.js` via `Store.Value("rune.bannerGate", "browse")`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BannerGate {
+    /// Browse pairing has priority (including while checking). Cookie-import is suppressed.
+    #[default]
+    Browse,
+    /// User dismissed or completed Browse pairing. Neither banner appears on existing tabs
+    /// (persisted across restarts) until the next new browser tab opens.
+    WaitNextTab,
+    /// A new browser tab opened after `WaitNextTab`; cookie-import may show normally (persisted).
+    CookieImport,
+    /// Browse pairing was ineligible on this launch (Safari, already paired, install failed, or
+    /// fixture/headless). Cookie-import may show immediately; re-checked on the next live launch.
+    CookieImportIneligible,
+}
+
+impl BannerGate {
+    pub fn from_stored(raw: Option<&str>) -> Self {
+        let Some(text) = raw else { return Self::Browse };
+        let trimmed = text.trim().trim_matches('"');
+        match trimmed {
+            "wait-next-tab" => Self::WaitNextTab,
+            "cookie-import" => Self::CookieImport,
+            "cookie-import-ineligible" => Self::CookieImportIneligible,
+            _ => Self::Browse,
+        }
+    }
+
+    pub fn as_json(self) -> &'static str {
+        match self {
+            Self::Browse => "\"browse\"",
+            Self::WaitNextTab => "\"wait-next-tab\"",
+            Self::CookieImport => "\"cookie-import\"",
+            Self::CookieImportIneligible => "\"cookie-import-ineligible\"",
+        }
+    }
+
+    /// True when the native Browse pairing bar is allowed to render.
+    /// Disjoint from `CookieImport | CookieImportIneligible` (the only states where JS renders
+    /// the cookie-import banner), so both banners can never appear simultaneously.
+    #[inline]
+    pub fn allows_pairing_bar(self, state: &PairingState) -> bool {
+        match self {
+            Self::Browse => true,
+            // Keep the brief 4 s "connected" confirmation visible after persisting `WaitNextTab`.
+            Self::WaitNextTab => matches!(state, PairingState::Connected { .. }),
+            Self::CookieImport | Self::CookieImportIneligible => false,
+        }
+    }
+}
+
+pub enum GateEvent {
+    /// Live launch started: re-evaluate a prior launch's transient `CookieImportIneligible`.
+    LiveLaunch,
+    /// Browse pairing is ineligible (Safari, already paired, install failed, or disabled).
+    BrowseIneligible,
+    /// User dismissed (`Not now` / close) or completed Browse pairing.
+    BrowseActioned,
+    /// A brand-new browser tab was opened (never fired when restoring saved tabs).
+    NewTabOpened,
+}
+
+/// Advances [`BannerGate`], returning `true` when the gate changed and must be persisted/notified.
+pub fn step_gate(gate: &mut BannerGate, event: GateEvent) -> bool {
+    let next = match (*gate, event) {
+        (BannerGate::CookieImportIneligible, GateEvent::LiveLaunch) => BannerGate::Browse,
+        (BannerGate::Browse, GateEvent::BrowseIneligible) => BannerGate::CookieImportIneligible,
+        (BannerGate::Browse, GateEvent::BrowseActioned) => BannerGate::WaitNextTab,
+        (BannerGate::WaitNextTab, GateEvent::NewTabOpened) => BannerGate::CookieImport,
+        (cur, _) => cur,
+    };
+    if next == *gate {
+        return false;
+    }
+    *gate = next;
+    true
+}
 
 /// Coarse OS default-browser family for pairing eligibility.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,7 +167,7 @@ pub enum PairingEvent {
     PairFailed,
     Tick { now: Instant },
     Dismiss,
-    AlreadyDismissed,
+    AlreadyDone,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,12 +175,13 @@ pub enum PairingEffect {
     None,
     SpawnCheck,
     SpawnInstall { firefox: bool },
-    PersistDismissed,
+    GateIneligible,
+    GateActioned,
 }
 
 pub fn step_pairing(state: &mut PairingState, event: PairingEvent) -> PairingEffect {
     match event {
-        PairingEvent::AlreadyDismissed => {
+        PairingEvent::AlreadyDone => {
             *state = PairingState::Dismissed;
             PairingEffect::None
         }
@@ -108,12 +198,11 @@ pub fn step_pairing(state: &mut PairingState, event: PairingEvent) -> PairingEff
             }
             if eligible {
                 *state = PairingState::Offer { firefox };
+                PairingEffect::None
             } else {
-                // Already paired or Safari default: hide for this session without writing a
-                // permanent dismissal so switching browsers later can still offer.
                 *state = PairingState::Dismissed;
+                PairingEffect::GateIneligible
             }
-            PairingEffect::None
         }
         PairingEvent::Connect { now } => {
             let firefox = match *state {
@@ -128,7 +217,7 @@ pub fn step_pairing(state: &mut PairingState, event: PairingEvent) -> PairingEff
                 return PairingEffect::None;
             }
             *state = PairingState::Connected { dismiss_at: now + CONNECTED_SHOW };
-            PairingEffect::PersistDismissed
+            PairingEffect::GateActioned
         }
         PairingEvent::PairFailed => {
             let PairingState::Pairing { firefox, .. } = *state else {
@@ -153,7 +242,7 @@ pub fn step_pairing(state: &mut PairingState, event: PairingEvent) -> PairingEff
                 return PairingEffect::None;
             }
             *state = PairingState::Dismissed;
-            PairingEffect::PersistDismissed
+            PairingEffect::GateActioned
         }
     }
 }
@@ -163,8 +252,9 @@ pub(crate) enum PairingMsg {
     PairDone { ok: bool },
 }
 
-/// Channel holding async pairing worker completions for one window (stored in `PromptUiState`).
+/// Pairing banner state, authoritative sequence gate, and worker channel (in `PromptUiState`).
 pub struct PairingRuntime {
+    pub gate: BannerGate,
     pub state: PairingState,
     pub(crate) bin: Option<PathBuf>,
     tx: Sender<PairingMsg>,
@@ -175,6 +265,7 @@ impl Default for PairingRuntime {
     fn default() -> Self {
         let (tx, rx) = channel();
         Self {
+            gate: BannerGate::Browse,
             state: PairingState::Hidden,
             bin: None,
             tx,
@@ -189,28 +280,99 @@ impl PairingRuntime {
     }
 }
 
-fn persist_dismissed(app: &dyn BrowserSurfaceHost) {
-    if app.storage_on_disk() {
-        app.storage_set_and_commit(STORE_NS, STORE_KEY, "1".to_owned());
+fn write_gate(app: &dyn BrowserSurfaceHost, gate: BannerGate) {
+    app.storage_set_and_commit(STORE_NS, GATE_KEY, gate.as_json().to_owned());
+    app.notify_store_changed(STORE_PLUGIN, GATE_KEY);
+}
+
+fn read_gate(app: &dyn BrowserSurfaceHost) -> BannerGate {
+    let raw = app.storage_text(STORE_NS, GATE_KEY);
+    BannerGate::from_stored(raw.as_deref())
+}
+
+fn apply_gate_event(app: &mut dyn BrowserSurfaceHost, event: GateEvent) -> bool {
+    let mut gate = app.prompts_untracked().pairing.gate;
+    if !step_gate(&mut gate, event) {
+        return false;
+    }
+    app.prompts_mut().pairing.gate = gate;
+    write_gate(app, gate);
+    true
+}
+
+/// Sets the banner gate directly (used by `--scene` fixtures to preview each stage).
+pub fn set_gate_for_scene(app: &mut dyn BrowserSurfaceHost, gate: BannerGate) {
+    app.prompts_mut().pairing.gate = gate;
+    write_gate(app, gate);
+    app.touch_browser();
+}
+
+/// Loads the persisted [`BannerGate`] at window setup / launch so cookie-import never flashes
+/// before the Browse pairing eligibility check finishes, while fixture/headless runs keep showing
+/// cookie-import normally.
+pub(super) fn sync_gate_on_setup(app: &mut dyn BrowserSurfaceHost, browse_enabled: bool) {
+    let mut gate = read_gate(app);
+    let mut write = false;
+    if browse_enabled {
+        if step_gate(&mut gate, GateEvent::LiveLaunch) {
+            write = true;
+        }
+    } else if !app.storage_on_disk()
+        && matches!(app.prompts_untracked().pairing.state, PairingState::Hidden)
+        && step_gate(&mut gate, GateEvent::BrowseIneligible)
+    {
+        write = true;
+    }
+    let already_done = matches!(gate, BannerGate::WaitNextTab | BannerGate::CookieImport);
+    {
+        let p = &mut app.prompts_mut().pairing;
+        p.gate = gate;
+        if already_done {
+            let _ = step_pairing(&mut p.state, PairingEvent::AlreadyDone);
+        }
+    }
+    if write {
+        write_gate(app, gate);
     }
 }
 
-fn is_persisted_dismissed(app: &dyn BrowserSurfaceHost) -> bool {
-    app.storage_text(STORE_NS, STORE_KEY)
-        .is_some_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"))
+/// Releases the gate to `CookieImportIneligible` when `browse` cannot be installed right now
+/// (e.g. offline) so the cookie-import banner is not suppressed indefinitely.
+pub(super) fn on_install_unavailable(app: &mut dyn BrowserSurfaceHost) {
+    if apply_gate_event(app, GateEvent::BrowseIneligible) {
+        app.touch_browser();
+    }
 }
 
-/// Starts the one-shot eligibility check once `browse` is installed and the cookie-import banner
-/// is done/dismissed (`welcomed == true`).
+/// Called when a **new** browser tab is opened (never when restoring saved tabs on relaunch).
+/// Advances `WaitNextTab -> CookieImport` so the cookie-import banner can appear on the new tab
+/// without ever popping in immediately on the tab where Browse pairing was dismissed/completed.
+pub fn on_new_browser_tab_opened(app: &mut dyn BrowserSurfaceHost) {
+    if app.prompts_untracked().pairing.gate != BannerGate::WaitNextTab {
+        return;
+    }
+    if matches!(app.prompts_untracked().pairing.state, PairingState::Connected { .. }) {
+        let _ = step_pairing(&mut app.prompts_mut().pairing.state, PairingEvent::AlreadyDone);
+    }
+    if apply_gate_event(app, GateEvent::NewTabOpened) {
+        app.touch_browser();
+    }
+}
+
+/// Starts the one-shot eligibility check once `browse` is installed (shown FIRST, before the
+/// cookie-import banner).
 pub(super) fn maybe_check(app: &mut dyn BrowserSurfaceHost, bin: &PathBuf) {
+    let gate = read_gate(app);
+    if gate != app.prompts_untracked().pairing.gate {
+        app.prompts_mut().pairing.gate = gate;
+    }
+    if gate != BannerGate::Browse {
+        if !matches!(app.prompts_untracked().pairing.state, PairingState::Dismissed) {
+            let _ = step_pairing(&mut app.prompts_mut().pairing.state, PairingEvent::AlreadyDone);
+        }
+        return;
+    }
     if !matches!(app.prompts_untracked().pairing.state, PairingState::Hidden) {
-        return;
-    }
-    if is_persisted_dismissed(app) {
-        let _ = step_pairing(&mut app.prompts_mut().pairing.state, PairingEvent::AlreadyDismissed);
-        return;
-    }
-    if !app.browser_pref_bool("welcomed", false) {
         return;
     }
     let waker = app.raw_waker();
@@ -240,7 +402,7 @@ pub(super) fn poll(app: &mut dyn BrowserSurfaceHost, now: Instant) -> bool {
     if msgs.is_empty() && !timer_due {
         return false;
     }
-    let mut persist = false;
+    let mut gate_event = None;
     let before = app.prompts_untracked().pairing.state.clone();
     {
         let st = &mut app.prompts_mut().pairing.state;
@@ -254,24 +416,25 @@ pub(super) fn poll(app: &mut dyn BrowserSurfaceHost, now: Instant) -> bool {
                 }
                 PairingMsg::PairDone { ok: false } => step_pairing(st, PairingEvent::PairFailed),
             };
-            persist |= eff == PairingEffect::PersistDismissed;
+            match eff {
+                PairingEffect::GateIneligible => gate_event = Some(GateEvent::BrowseIneligible),
+                PairingEffect::GateActioned => gate_event = Some(GateEvent::BrowseActioned),
+                _ => {}
+            }
         }
         if timer_due {
-            let eff = step_pairing(st, PairingEvent::Tick { now });
-            persist |= eff == PairingEffect::PersistDismissed;
+            let _ = step_pairing(st, PairingEvent::Tick { now });
         }
     }
-    if persist {
-        persist_dismissed(app);
-    }
-    let changed = app.prompts_untracked().pairing.state != before;
+    let gate_changed = gate_event.is_some_and(|ev| apply_gate_event(app, ev));
+    let changed = gate_changed || app.prompts_untracked().pairing.state != before;
     if changed {
         app.touch_browser();
     }
     changed
 }
 
-/// Triggered when the user clicks "Connect browser" or "Try again" in `bars.rs`.
+/// Triggered when the user clicks "Connect" or "Try again" in `bars.rs`.
 pub fn start_pairing(app: &mut dyn BrowserSurfaceHost) {
     let now = Instant::now();
     let waker = app.raw_waker();
@@ -291,8 +454,8 @@ pub fn start_pairing(app: &mut dyn BrowserSurfaceHost) {
 /// Triggered when the user clicks "Not now" or the close icon in `bars.rs`.
 pub fn dismiss_pairing(app: &mut dyn BrowserSurfaceHost) {
     let eff = step_pairing(&mut app.prompts_mut().pairing.state, PairingEvent::Dismiss);
-    if eff == PairingEffect::PersistDismissed {
-        persist_dismissed(app);
+    if eff == PairingEffect::GateActioned {
+        let _ = apply_gate_event(app, GateEvent::BrowseActioned);
     }
     app.touch_browser();
 }

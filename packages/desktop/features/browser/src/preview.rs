@@ -427,6 +427,7 @@ pub fn finish_opened_browser_tab_for(
     if is_agent {
         mark_browser_tab_unseen(app, id);
     }
+    crate::browse::pairing::on_new_browser_tab_opened(app);
     id
 }
 

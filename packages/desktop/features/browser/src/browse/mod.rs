@@ -28,7 +28,7 @@ use rustc_hash::FxHashMap;
 use serde_json::json;
 
 use self::driver::{OwnedTab, PendingCdp, PendingOpen};
-pub use self::pairing::{PairingRuntime, PairingState};
+pub use self::pairing::{BannerGate, PairingRuntime, PairingState};
 pub use self::relay::{BrowseFolder, any_owned_tabs};
 use self::relay::{WindowMail, alloc_window_id, global_hub};
 use crate::host::{AgentTabTarget, BrowserSurfaceHost};
@@ -127,6 +127,8 @@ pub fn setup(app: &mut dyn BrowseHost, waker: Waker) {
         (st.window_id, st.tx.clone(), Arc::clone(&st.has_mail))
     };
     app.browser_mut().browse_window_id = wid;
+    let enabled = app.browse_enabled();
+    pairing::sync_gate_on_setup(app, enabled);
     global_hub().register_window(wid, tx, waker, has_mail);
 }
 
@@ -137,6 +139,7 @@ pub fn start_after_launch(app: &mut dyn BrowseHost) {
         return;
     }
     app.browse_mut().started = true;
+    pairing::sync_gate_on_setup(app, true);
     sync_folders_if_changed(app);
     global_hub().start(app.build_version(), app.build_channel(), true);
 }

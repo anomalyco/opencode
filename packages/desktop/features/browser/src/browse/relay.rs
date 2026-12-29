@@ -181,6 +181,8 @@ pub enum WindowMail {
     },
     /// The `browse` binary became ready (triggers pairing-banner eligibility check).
     BinaryReady(PathBuf),
+    /// Silent `browse` install failed; release the banner gate so cookie-import can show.
+    InstallUnavailable,
     /// A popup opened from an owned tab; record its `OwnedTab` metadata on the owning window.
     PopupOpened {
         opener_tab_id: u64,
@@ -398,8 +400,10 @@ impl BrowseHub {
                                 InstallEvent::InstallFailed { reason, now: Instant::now() }
                             }
                         };
+                        let failed = matches!(ev, InstallEvent::InstallFailed { .. });
                         let next = {
                             let mut g = lock(&hub.inner);
+                            if failed { for win in g.windows.values() { let _ = win.send(WindowMail::InstallUnavailable); } }
                             step_install(&mut g.install, ev)
                         };
                         hub.apply_install_effect(next);

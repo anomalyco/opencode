@@ -161,7 +161,7 @@
   "rune.browser.prompt.passkey.import": "Import sign-in",
   "rune.browser.prompt.passkey.off": "Passkeys are off in this tab because the agent used it. They work in a new tab.",
   "rune.browser.pairing.offer": "Use your own browser with OpenCode — keep your tabs and logins.",
-  "rune.browser.pairing.connect": "Connect browser",
+  "rune.browser.pairing.connect": "Connect",
   "rune.browser.pairing.waiting": "Finish adding the extension in your browser…",
   "rune.browser.pairing.connected": "Your browser is connected to OpenCode.",
   "rune.browser.pairing.failed": "Couldn't connect your browser. Try again.",

@@ -274,6 +274,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const stored = Store.Value("history", { visits: [] });
     const prefsStore = Store.Value("preferences", { linksInOpenCode: false, agentPages: true, advanced: false, welcomed: false });
     const sitePermsStore = Store.Value("rune.sitePermissions", []);
+    const bannerGateStore = Store.Value("rune.bannerGate", "browse");
     const extensionsStore = Store.Value("extensions", []);
     const extContract = Contracts.Use("browser.extensions");
     const profileContract = Contracts.Use("browser.profile");
@@ -400,6 +401,7 @@ module.exports = plugin.defineWindow((ctx) => {
             getImportDialogs,
             hasImportDialogs: () => _importDialogs != null,
             isServerConnected: () => serverConnected,
+            bannerGate: () => bannerGateStore.Get(),
             preferences,
             pageUrl,
             isServerFile,

@@ -81,6 +81,10 @@ pub(super) fn handle_mail(app: &mut dyn BrowseHost, mail: WindowMail, now: Insta
             }
             false
         }
+        WindowMail::InstallUnavailable => {
+            super::pairing::on_install_unavailable(app);
+            false
+        }
         WindowMail::PopupOpened { opener_tab_id, new_tab_id, target_id } => {
             if let Some(mut meta) = app.browse_untracked().owned_tabs.get(&opener_tab_id).cloned() {
                 meta.target_id = target_id;

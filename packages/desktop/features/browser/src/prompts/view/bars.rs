@@ -186,10 +186,6 @@ fn view_bars_inner(s: &dyn BrowserSurfaceHost, ops: &dyn ops::BarsOps, p: &Pal, 
     let k = &kit(p);
     let bar_key = |base: &'static str| pane_modal_key(base, tab_id);
 
-    if let Some(pair_bar) = pairing_bar(s, ops, p, k, tab_id) {
-        out.push(pair_bar);
-    }
-
     if let Some(reason) = tab.prompts.blocked_guard.reason()
         && (tab.prompts.agent_driven || matches!(reason, browser_pane::BlockedGuardReason::Passkey { .. }))
     {
@@ -359,7 +355,30 @@ fn view_bars_inner(s: &dyn BrowserSurfaceHost, ops: &dyn ops::BarsOps, p: &Pal, 
         ));
     }
 
+    // Strictly one user banner at a time: never stack the pairing offer over the cookie-import
+    // banner (`!welcomed`), an active cookie import, a refusal/error notice, or any prompt bar.
+    if out.is_empty()
+        && tab.refusal.is_none()
+        && tab.load_error.is_none()
+        && let Some(pair_bar) = pairing_bar(s, ops, p, k, tab_id)
+    {
+        out.push(pair_bar);
+    }
+
     out
+}
+
+/// 20×20 OpenCode monolith badge matching the OpenCode Browse extension icon
+/// (`anomalyco/browse/public/icons/logo.svg`, `#131010` tile + white mark) and the cookie-import
+/// banner's 20×20 browser icon slot (`plugins/browser/signins.js`).
+fn opencode_badge(p: &Pal) -> El {
+    el().size(20.0, 20.0)
+        .radius(4.0)
+        .fill(rune::Color::srgb(0x131010))
+        .border(0.5, p.border_muted)
+        .center()
+        .a11y_hidden()
+        .child(icon(&opencode_ui::widgets::OPENCODE_LOGO, 14.0).color(rune::Color::WHITE))
 }
 
 fn pairing_bar(
@@ -370,7 +389,11 @@ fn pairing_bar(
     tab_id: u64,
 ) -> Option<El> {
     use crate::browse::PairingState;
-    let state = &s.prompts().pairing.state;
+    let pairing = &s.prompts().pairing;
+    if !pairing.gate.allows_pairing_bar(&pairing.state) || !s.browser().cookies.is_idle() {
+        return None;
+    }
+    let state = &pairing.state;
     let bar_key = |base: &'static str| pane_modal_key(base, tab_id);
     let (msg, actions) = match state {
         PairingState::Offer { .. } => (
@@ -411,13 +434,13 @@ fn pairing_bar(
         row()
             .role("status")
             .w_full()
-            .min_h(36.0)
+            .min_h(44.0)
             .px(12.0)
             .py(8.0)
             .gap(12.0)
             .center_y()
             .fill(p.layer1)
-            .child(icon(&ic::GLOBE, 14.0).color(p.icon_muted))
+            .child(opencode_badge(p))
             .child(text(msg).font(UI_SMALL).color(p.text).grow(1.0).shrink().min_w(0.0).wrap())
             .child(actions),
     ))

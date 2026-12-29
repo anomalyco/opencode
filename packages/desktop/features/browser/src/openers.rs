@@ -385,6 +385,7 @@ pub fn open_new_browser_tab_beside_for(
         super::preview::PreviewTarget::NotPreview => {}
     }
     let id = app.open_web_or_mock_tab(owner, sid, url, &candidate, false, context, agent_driven, false);
+    crate::browse::pairing::on_new_browser_tab_opened(app);
     if let Some(d) = driver {
         app.browser_mut().host.set_tab_driver(id, d);
     }
