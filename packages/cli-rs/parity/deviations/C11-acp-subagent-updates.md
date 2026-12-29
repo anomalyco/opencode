@@ -19,10 +19,15 @@ a shell) only sleeps between rounds, so the card keeps spinning until the last w
 records the session it belongs to, and the completion is routed there, so a nested delegation completes on its own
 session rather than the root. A child this connection does not know (resumed after a restart, so its events never
 reach the fold) and one that already ended for good during this prompt complete the call at once; a child that
-ended in an earlier prompt is held, because it may be resumed and start only after the tool success. An
-interrupted child sends no report and a cancelled shell notice never wakes its session, so the waiting ancestors
-are re-evaluated from that point up and complete their held calls with each ancestor's own last outcome; a
-succeeded grandchild's report wakes the child instead, so normal success cascades on its own.
+ended in an earlier prompt is held, because it may be resumed and start only after the tool success. A follow-up
+call (its input carries `sessionID`) re-prompts the child, so it is held even when the child ended earlier in the
+same prompt: that outcome is stale for the restart the call itself causes, whatever order the tool success and
+the restart's `execution.started` arrive in. The success is emitted at the call's return, before that restart can
+end; a follow-up that joins an already-running child adds no new start and is settled by that run's own end, which
+the enqueued prompt keeps waking. An interrupted child sends no report and a cancelled shell notice
+never wakes its session, so the waiting ancestors are re-evaluated from that point up and complete their held
+calls with each ancestor's own last outcome; a succeeded grandchild's report wakes the child instead, so normal
+success cascades on its own.
 
 **Limits.** The re-evaluation triggers on an interrupted execution and a cancelled shell notice only: a failed
 grandchild is left to the server's report, and a cancelled subagent report cannot be told apart from a cancelled

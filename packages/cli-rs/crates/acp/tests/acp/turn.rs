@@ -480,6 +480,57 @@ async fn a_delegation_to_a_child_that_ended_in_an_earlier_prompt_is_held_for_a_r
     .await;
 }
 
+// A follow-up delegation (input.sessionID set) re-prompts the child, so a tool success that arrives after
+// the child ended earlier in the same prompt but before its restart must not complete the call with that
+// stale outcome: the restart's own end settles it.
+#[tokio::test]
+async fn a_follow_up_delegation_is_held_for_the_restart_it_prompts() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                let session = call.session_id.as_str();
+                turn(
+                    session,
+                    &call.id,
+                    vec![
+                        child_created("ses_bg", session, "Research"),
+                        durable_event("session.execution.started", json!({ "sessionID": "ses_bg" })),
+                        succeeded("ses_bg"),
+                        // The follow-up's success arrives before the restart's execution.started.
+                        tool_started(session, "call_ses_bg", "subagent"),
+                        tool_called(
+                            session,
+                            "call_ses_bg",
+                            json!({
+                                "agent": "general", "description": "Research", "prompt": "again",
+                                "sessionID": "ses_bg",
+                            }),
+                        ),
+                        tool_succeeded(
+                            session,
+                            "call_ses_bg",
+                            json!({ "sessionID": "ses_bg", "status": "running" }),
+                            "backgrounded",
+                        ),
+                    ],
+                )
+            })),
+            ..WireOptions::default()
+        },
+        json!({ "subagents": {} }),
+    )
+    .await;
+    acp.prompt(&acp.session_id, "hello").await.unwrap();
+    assert_eq!(call_statuses(&acp, &acp.session_id, "call_ses_bg").last().map(String::as_str), Some("in_progress"));
+    acp.server
+        .send(&[durable_event("session.execution.started", json!({ "sessionID": "ses_bg" })), succeeded("ses_bg")]);
+    acp.until("delegation completed", || {
+        (call_statuses(&acp, &acp.session_id, "call_ses_bg").last().is_some_and(|status| status == "completed"))
+            .then_some(())
+    })
+    .await;
+}
+
 // A delegation whose tool success arrives while the child sleeps on open background work of its own is
 // held: the outcome it recorded is deferred, so completing at once would read done while the child can
 // still be woken.

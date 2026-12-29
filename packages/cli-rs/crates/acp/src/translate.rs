@@ -666,11 +666,17 @@ fn session_event<'a>(
             // progress so the client's card spins until the child settles (`child_ended` completes it).
             if let Some(link) = tracked.and_then(|tool| subagent_link(ctx, &tool.name, metadata)) {
                 let known = state.children.contains_key(&link.session_id);
+                // A follow-up call (input.sessionID set) re-prompts the child, so its restart's own end will
+                // settle the call: an outcome the child recorded earlier in this prompt is stale for it,
+                // whatever order the success and the restart's execution.started arrive in.
+                let follow_up = tracked.is_some_and(|tool| {
+                    tool.input.get("sessionID").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
+                });
                 // Hold only for a known child that has not already ended for good: an unknown child
                 // (resumed after a restart) gets no further events here, and one that ended during this
                 // prompt will not end again, so both complete at once. A child that ended in an earlier
                 // prompt may be resumed and start after this success, so it is held.
-                let ended = if known {
+                let ended = if known && !follow_up {
                     state
                         .child_outcomes
                         .get(&link.session_id)
