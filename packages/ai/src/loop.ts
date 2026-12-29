@@ -156,7 +156,7 @@ const addFlow = <Meter extends Readonly<Record<string, number | undefined>>>(
     : { input: addCounts(left.input, right.input), output: addCounts(left.output, right.output) }
 
 /** The result of `collect`: every step of a stream from `stream` or `loop`, folded into one value. */
-export interface Collected {
+export interface LoopResponse {
   /** The final step's assistant message, the same one the terminal `finish` carries. */
   readonly message: AssistantMessage
   /** One response per model call, in order. */
@@ -169,7 +169,9 @@ export interface Collected {
 }
 
 /** Run a stream from `stream` or `loop` to the end and fold its events into the final result. */
-export const collect = <E, R>(events: Stream.Stream<StreamEvent, E, R>): Effect.Effect<Collected, E | AIError, R> => {
+export const collect = <E, R>(
+  events: Stream.Stream<StreamEvent, E, R>,
+): Effect.Effect<LoopResponse, E | AIError, R> => {
   return Effect.suspend(() => {
     const steps: TextResponse[] = []
     const messages: Message[] = []

@@ -41,7 +41,7 @@ const loop = Effect.gen(function* () {
     TestLLM.toolCall("call-1", "weather", { city: "Paris" }),
     TestLLM.stop(StreamEvent.textDelta({ id: "text-1", text: "It's 18°C." })),
   )
-  const result = yield* ai.collect(ai.loop({ model, prompt: "Weather in Paris?", tools: [weather] }))
+  const result = yield* ai.loop({ model, prompt: "Weather in Paris?", tools: [weather] }).pipe(StreamEvent.collect)
   return result.steps.map((step) => step.finish.reason) // ["tool-calls", "stop"]
 }).pipe(Effect.provide(TestLLM.layer()))
 // #endregion

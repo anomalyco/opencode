@@ -399,7 +399,7 @@ describe("TestAI", () => {
       const input = { model: request.model, prompt: "Say hello" }
       expect(yield* ai.text(input)).toBe("mocked")
       expect(Message.text((yield* ai.generate(input)).message)).toBe("mocked")
-      expect(Message.text((yield* ai.collect(ai.loop({ ...input, tools: [] }))).message)).toBe("mocked")
+      expect(Message.text((yield* ai.loop({ ...input, tools: [] }).pipe(StreamEvent.collect)).message)).toBe("mocked")
     }).pipe(
       Effect.provide(
         TestAI.layer({

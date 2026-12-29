@@ -74,13 +74,13 @@ const weather = tool({
   }),
 })
 
-const result = await ai.collect(
-  ai.loop({
+const result = await ai
+  .loop({
     model: openai().model("gpt-4.1-mini"),
     prompt: "How warm is Paris?",
     tools: [weather],
-  }),
-)
+  })
+  .collect()
 console.log(Message.text(result.message))
 ```
 

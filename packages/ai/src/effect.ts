@@ -1,7 +1,9 @@
+import { withStatics } from "@opencode/schema/schema"
 import { Decision } from "./decision.js"
 import { Embedding } from "./embedding.js"
 import { Image } from "./image.js"
 import { MediaIO } from "./media-io.js"
+import { StreamEvent } from "./schema/index.js"
 import { Speech } from "./speech.js"
 import { Text } from "./text.js"
 import { Transcription } from "./transcription.js"
@@ -23,7 +25,6 @@ export const ai = {
   text: Text.text,
   stream: Text.stream,
   loop: Text.loop,
-  collect: Text.collect,
   compact: Text.compact,
   canCompact: Text.canCompact,
   decide: Decision.generate,
@@ -34,6 +35,17 @@ export const ai = {
   transcription: Transcription,
 } as const
 
+// Cloned here instead of mutating `schema/events.ts` to avoid a cycle with `loop.ts` and keep the Promise `StreamEvent` untouched at runtime.
+const EffectStreamEvent = withStatics(
+  Object.create(
+    Object.getPrototypeOf(StreamEvent),
+    Object.getOwnPropertyDescriptors(StreamEvent),
+  ) as typeof StreamEvent,
+  { collect: Text.collect },
+)
+type EffectStreamEvent = StreamEvent
+export { EffectStreamEvent as StreamEvent }
+
 export { AI } from "./ai.js"
 export { WebSocket } from "./websocket.js"
 export { Media } from "./media.js"
@@ -41,7 +53,7 @@ export { Api } from "./effect-api.js"
 export { Provider } from "./provider.js"
 // Use `AI.Service`. Declaration emit can't name it through the `AI` namespace, so other packages' inferred types need this.
 export type { AIService } from "./ai-service.js"
-export type { AwaitOptions as GenerationAwaitOptions, Poll } from "./generation.js"
+export type { AwaitOptions, PollOptions } from "./generation.js"
 export { ToolFailure, tool } from "./tool.js"
 export type { ExecutableTool, Tool, ToolExecute, ToolOptions } from "./tool.js"
 export { ToolRuntime } from "./tool-runtime.js"

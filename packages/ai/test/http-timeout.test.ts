@@ -478,7 +478,6 @@ describe("HTTP transport timeouts", () => {
         "media.file",
         "media.write",
         "request",
-        "collect",
         "canCompact",
         "image.request",
         "video.request",

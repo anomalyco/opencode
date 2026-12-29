@@ -258,7 +258,7 @@ const runnableTools = (tools: LoopTools, messages: ReadonlyArray<Message | Messa
     )
     .filter(isTool)
 
-export { collect, type Collected } from "./loop.js"
+export { collect, type LoopResponse } from "./loop.js"
 
 interface Step {
   readonly response: TextResponse
