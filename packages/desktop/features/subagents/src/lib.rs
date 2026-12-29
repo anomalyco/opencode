@@ -51,6 +51,9 @@ pub struct Running {
     pub agent: String,
     pub label: String,
     pub started: i64,
+    /// Nesting depth below the session the list was queried for: 0 for a direct subagent,
+    /// 1 for its child, and so on.
+    pub depth: u8,
 }
 
 /// Display labels and provider logo for a subagent's model in `SubagentBar` and activity rows
