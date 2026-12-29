@@ -141,8 +141,12 @@ type Value =
 
 const WHITESPACE = /[\0\t\n\f\r ]/
 
+// Nested dictionaries and arrays recurse; a malformed PDF must not exhaust the call stack.
+const MAX_PARSE_DEPTH = 64
+
 /** Reads the PDF object at `start`; names keep their slash, and anything unknown parses as `undefined`. */
-function parse(text: string, start: number): { value: Value; end: number } | undefined {
+function parse(text: string, start: number, depth = 0): { value: Value; end: number } | undefined {
+  if (depth > MAX_PARSE_DEPTH) return
   const index = skip(text, start)
   const char = text[index]
   if (char === undefined) return
@@ -150,9 +154,9 @@ function parse(text: string, start: number): { value: Value; end: number } | und
     const map = new Map<string, Value>()
     let at = skip(text, index + 2)
     while (at < text.length && !text.startsWith(">>", at)) {
-      const key = parse(text, at)
+      const key = parse(text, at, depth + 1)
       if (typeof key?.value !== "string" || !key.value.startsWith("/")) return
-      const value = parse(text, key.end)
+      const value = parse(text, key.end, depth + 1)
       if (!value) return
       map.set(key.value.slice(1), value.value)
       at = skip(text, value.end)
@@ -170,7 +174,7 @@ function parse(text: string, start: number): { value: Value; end: number } | und
     const items: Array<Value> = []
     let at = skip(text, index + 1)
     while (at < text.length && text[at] !== "]") {
-      const item = parse(text, at)
+      const item = parse(text, at, depth + 1)
       if (!item) return
       items.push(item.value)
       at = skip(text, item.end)

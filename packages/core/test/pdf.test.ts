@@ -69,4 +69,14 @@ describe("Pdf.needsPassword", () => {
     ])
     expect(Pdf.needsPassword(pdf)).toBe(false)
   })
+
+  test("ignores deeply nested PDF objects without overflowing the stack", () => {
+    const deep = "[".repeat(100_000) + "]".repeat(100_000)
+    const pdf = `%PDF-1.4
+1 0 obj
+<< /Encrypt ${deep} >>
+endobj
+`
+    expect(Pdf.needsPassword(Buffer.from(pdf))).toBe(false)
+  })
 })
