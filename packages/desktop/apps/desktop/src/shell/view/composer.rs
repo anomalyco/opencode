@@ -619,7 +619,7 @@ impl ComposerHost for App {
         }
     }
     fn composer_face(&self, p: &Pal) -> Option<Vec<El>> {
-        session_view::dock::face(self, p).or_else(|| crate::surfaces::mcp_apps::message_dock(self, p))
+        session_view::dock::face(self, p).or_else(|| crate::surfaces::mcp_apps::message_dock(self, p)).or_else(|| crate::dictation::takeover_face(self, p))
     }
     fn composer_face_transition(&self) -> Transition {
         crate::question::face_transition(self)

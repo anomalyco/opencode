@@ -24,8 +24,10 @@
 #![forbid(unsafe_code)]
 
 mod delivery;
+mod dot_scope;
 mod machine;
 mod meter;
+mod takeover;
 mod view;
 mod watch;
 
@@ -41,6 +43,7 @@ use rune::{Chord, ChordKey, ChordMod, Key, KeyEvent, PhysicalKeyCode, TextEdit, 
 
 use machine::{Effect, Event, Notice, Phase, Rec, step};
 pub use meter::{EXPANDED_W, FeedbackStyle};
+pub use takeover::{can_takeover, takeover};
 pub use view::{has_mic, overlay, preview, toolbar};
 use watch::{Backend, WatchGuard};
 
@@ -194,6 +197,8 @@ pub trait DictationHost: opencode_kernel::AppEnv {
     fn dictation_waker(&self) -> Option<Waker>;
     /// Experimental voice-reactive feedback style (`Off` disables `/levels` and meter animation).
     fn dictation_feedback(&self) -> FeedbackStyle { FeedbackStyle::Off }
+    /// Whether the full-composer dictation takeover is currently mounted.
+    fn dictation_takeover(&self) -> bool { false }
     /// Submits the composer prompt after dictation finishes when Send or Return ended recording.
     fn submit_prompt(&mut self, kind: SubmitKind, launch_from: Option<&str>, tx: &mut Tx);
 }
@@ -577,9 +582,13 @@ pub fn key(host: &mut dyn DictationHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape && host.dictation().active() {
         // A covering question gets its own Escape, even if Dictate is bound to it.
         if owner_covered(host, tx) { return false; }
+        let was_takeover = host.dictation_takeover();
         tx.follow_edge();
         cancel(host);
-        sync_wake(host.dictation(), tx.clock(), tx);
+        let now = tx.clock();
+        sync_wake(host.dictation(), now, tx);
+        meter::poll(host, now, tx);
+        if was_takeover { host.focus_dictation_prompt(tx); }
         return true;
     }
     if let Some(hold_key) = host.dictate_bind_key(ev, tx) {

@@ -174,8 +174,9 @@ choice! {
     /// composer microphone button while dictating with Hex.
     DictationFeedback {
         Off => "off", "rune.settings.experimental.row.dictationFeedback.off",
-        Wave => "wave", "rune.settings.experimental.row.dictationFeedback.wave",
+        FullComposer => "full-composer", "rune.settings.experimental.row.dictationFeedback.fullComposer",
         DotScope => "dot-scope", "rune.settings.experimental.row.dictationFeedback.dotScope",
+        Wave => "wave", "rune.settings.experimental.row.dictationFeedback.wave",
         Compact => "compact", "rune.settings.experimental.row.dictationFeedback.compact",
     } default Off
 }
@@ -269,14 +270,14 @@ impl crate::Settings {
         self.full_panel.unwrap_or(!matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable" | "beta")))
     }
 
-    /// Experimental › Dictation feedback (`dictationFeedback`): defaults to `Wave` in dev/local
-    /// builds and `Off` in stable and beta until it graduates.
+    /// Experimental › Dictation feedback (`dictationFeedback`): defaults to `FullComposer` in
+    /// dev/local builds and `Off` in stable and beta until it graduates.
     pub fn dictation_feedback(&self) -> DictationFeedback {
         self.dictation_feedback.unwrap_or(
             if matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable" | "beta")) {
                 DictationFeedback::Off
             } else {
-                DictationFeedback::Wave
+                DictationFeedback::FullComposer
             },
         )
     }

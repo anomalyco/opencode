@@ -347,7 +347,9 @@ fn trailing_inner(s: &App, p: &Pal, scope: &str, meta: &ToolbarModelMeta) -> Vec
     let wants_expand = dictating
         && matches!(
             s.settings.dictation_feedback(),
-            crate::settings::DictationFeedback::Wave | crate::settings::DictationFeedback::DotScope
+            crate::settings::DictationFeedback::FullComposer
+                | crate::settings::DictationFeedback::DotScope
+                | crate::settings::DictationFeedback::Wave
         );
     let compact = wants_expand && (shell || !can_expand_mic(s, scope, meta));
     let mic = crate::dictation::toolbar(s, p, compact);

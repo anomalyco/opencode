@@ -116,6 +116,9 @@ fn meter_button<H: DictationHost + 'static>(host: &H, p: &Pal, style: FeedbackSt
     let still = Spring::NONE;
     let motion = if host.reduced_motion() { still } else { EXPAND_SPRING };
     let colors = MeterColors::from_pal(p);
+    if style == FeedbackStyle::DotScope {
+        host.dictation().meter.set_scope_kind(crate::dot_scope::ScopeKind::Inline);
+    }
     let region = &host.dictation().meter.region;
     let (mw, mh) = if style.is_expanded() { (METER_W, METER_H) } else { (COMPACT_SIZE, COMPACT_SIZE) };
     let meter_host = el()
@@ -226,7 +229,7 @@ fn overlay_inner(host: &dyn DictationHost, p: &Pal, ops: &dyn overlay_ops::Overl
     let max_w = notice_max_w();
     let anchor = host.dictation_notice_anchor();
     match &host.dictation().phase {
-        Phase::Starting { slow: true, .. } => {
+        Phase::Starting { slow: true, .. } if !host.dictation_takeover() => {
             let tip = notice_surface(p, "dictation-preparing", max_w)
                 .role("status")
                 .label_static(opencode_i18n::t!("rune.dictation.preparing"))

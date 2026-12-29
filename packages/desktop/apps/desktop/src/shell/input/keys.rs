@@ -190,6 +190,19 @@ fn overlays_and_shortcuts(s: &mut App, ev: &KeyEvent, tx: &mut Tx, include_panel
     {
         return true;
     }
+    // While full-composer dictation takeover hides `prompt`, keep Enter / submit chords working
+    // to finish-and-send identically to when the editor is focused.
+    if crate::dictation::takeover_active(s)
+        && !tx.text_focused()
+        && !covers_input(s)
+        && let Some(bind) = crate::keymap::Bind::PROMPT
+            .into_iter()
+            .filter(|b| *b != crate::keymap::Bind::Newline)
+            .find(|b| b.matches_tx(ev, tx))
+        && s.dispatch_prompt_bind(bind, tx)
+    {
+        return true;
+    }
     if bare_escape {
         // Dismiss open panel menus/find bars and active questions, then page-level escape layers
         // (including `escape.permission`), strictly before user-overridable panel, add-menu,
