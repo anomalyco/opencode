@@ -5,8 +5,8 @@ use std::sync::atomic::Ordering;
 use rune::{Ime, Key, KeyEvent, Tx};
 
 use crate::keys::{
-    PageReload, is_page_edit_shortcut, is_page_edit_shortcut_tx, is_shell_shortcut, named_key_str,
-    page_reload_kind, page_zoom_dir,
+    PageReload, is_page_edit_shortcut, is_page_edit_shortcut_tx, is_shell_shortcut, modifier_key_str,
+    named_key_str, page_reload_kind, page_zoom_dir,
 };
 use crate::protocol::{HostMsg, pack_mods};
 
@@ -163,6 +163,13 @@ impl BrowserHost {
         if has_blocking_modal {
             return EmbedKeyOutcome::Ignored;
         }
+        if matches!(ev.key, Key::Modifier { .. }) {
+            return if modifier_key_str(&ev.key).is_some() {
+                EmbedKeyOutcome::Handled
+            } else {
+                EmbedKeyOutcome::Ignored
+            };
+        }
         if ev.key == Key::Function(6) {
             if !down && f6_forwarded {
                 return EmbedKeyOutcome::Handled;
@@ -256,6 +263,21 @@ impl BrowserHost {
                     .remove(&SuppressedKey::F6Forwarded(tab_id));
             }
             return KeyForward::Ignored;
+        }
+        // A modifier pressed or released on its own goes to the page as a key of its own, so a
+        // page's Shift (or Control, Alt, Meta) `keydown` / `keyup` fires as in a browser. The
+        // press comes from the window's `on_key` (`surface_modifier_down`), the release from the
+        // surface's `on_key_up`; `pressed` says which it is.
+        if let Key::Modifier { pressed, .. } = ev.key {
+            let Some(name) = modifier_key_str(&ev.key) else { return KeyForward::Ignored };
+            self.send(HostMsg::Key {
+                tab_id,
+                down: pressed,
+                text: None,
+                named: Some(name.to_owned()),
+                mods: pack_mods(ev.mods),
+            });
+            return KeyForward::Forwarded;
         }
         if !down
             && let Some(sk) = suppressed_key_for(&ev.key)

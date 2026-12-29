@@ -442,7 +442,8 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
         // the border instead of exposing a black gap (`RUNE_RESIZE_SYNC=0` stays an
         // unconditional runtime kill switch; ignored on macOS, Linux, web, headless, overlays,
         // and non-eligible Windows adapters).
-        .resize_sync(rune::ResizeSync::On);
+        .resize_sync(rune::ResizeSync::On)
+        .modifier_keys(); // a lone Shift/Control/Alt/Meta reaches browser pane pages (`forward_key`)
     #[cfg(any(all(not(target_arch = "wasm32"), feature = "stories"), all(target_arch = "wasm32", feature = "web-preview")))]
     let app = if stories::playground_enabled() {
         app.playground(stories::playground())

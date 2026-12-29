@@ -9,8 +9,22 @@ pub(crate) fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         perf_spans.as_ref(),
         crate::shell::perf::spans::INPUT_ON_KEY,
         Some("input.on_key"),
-        || on_key_inner(s, ev, tx),
+        || on_key_inner(s, ev, tx) || browser_page_modifier(s, ev, tx),
     )
+}
+
+/// A Shift, Control, Option or Command pressed on its own goes to the browser page that has the
+/// keyboard: Rune offers a lone modifier's press to the window, not to the focused surface.
+#[cfg(not(target_arch = "wasm32"))]
+fn browser_page_modifier(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    matches!(ev.key, Key::Modifier { pressed: true, .. })
+        && tx.focused() == Some("browser-surface")
+        && s.workspace_panes.browser.host.surface_modifier_down("browser-surface", ev, tx)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn browser_page_modifier(_: &mut App, _: &KeyEvent, _: &mut Tx) -> bool {
+    false
 }
 
 fn on_key_inner(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
