@@ -4,6 +4,7 @@ import { deserializeMessage, serializeMessage, type JSONRPCMessage, type Transpo
 import { Cause, Duration, Effect, Fiber, Option, Queue, Result, Scope, Stream } from "effect"
 import { ChildProcess } from "effect/process"
 import type { ChildProcessHandle } from "effect/process/ChildProcessSpawner"
+import { isRecord } from "@opencode/util/record"
 import { Environment } from "../environment/index.js"
 import { FileAccess } from "../file-access.js"
 import { toError } from "./errors.js"
@@ -44,8 +45,28 @@ export interface Options {
 export const resolveCwd = (directory: string, cwd: string | undefined) =>
   cwd ? FileAccess.resolvePath(directory, cwd) : directory
 
-// The start of a reply as servers write it: the envelope's `id`, then its `result` or `error`.
-const REPLY = /^\s*\{\s*(?:"jsonrpc"\s*:\s*"2\.0"\s*,\s*)?"id"\s*:\s*(\d+)\s*,\s*"(?:result|error)"\s*:/
+// The start of a reply as servers write it: the envelope's `id`, then its `result` or `error`, with `jsonrpc` before or
+// after the `id`.
+const REPLY =
+  /^\s*\{\s*(?:"jsonrpc"\s*:\s*"2\.0"\s*,\s*)?"id"\s*:\s*(\d+)\s*,\s*(?:"jsonrpc"\s*:\s*"2\.0"\s*,\s*)?"(?:result|error)"\s*:/
+
+const parseJson = Option.liftThrowable((text: string): unknown => JSON.parse(text))
+
+/** The request a malformed reply answers. Keys can come in any order when the line is JSON. */
+const answeredId = (text: string) => {
+  const value = Option.getOrUndefined(parseJson(text))
+  // JSON logs can carry an `id` and an `error` too, so only `jsonrpc` marks a reply here.
+  if (
+    isRecord(value) &&
+    value.jsonrpc === "2.0" &&
+    typeof value.id === "number" &&
+    !("method" in value) &&
+    ("result" in value || "error" in value)
+  )
+    return value.id
+  const id = REPLY.exec(text)?.[1]
+  return id === undefined ? undefined : Number(id)
+}
 
 /**
  * Finds the reply in a line that isn't a valid message, so the request it answers settles instead of waiting out the
@@ -55,11 +76,11 @@ const REPLY = /^\s*\{\s*(?:"jsonrpc"\s*:\s*"2\.0"\s*,\s*)?"id"\s*:\s*(\d+)\s*,\s
 const salvage = (text: string): JSONRPCMessage | undefined => {
   const printed = Option.liftThrowable(deserializeMessage)(text.slice(Math.max(text.indexOf("{"), 0)))
   if (Option.isSome(printed)) return "method" in printed.value ? undefined : printed.value
-  const id = REPLY.exec(text)?.[1]
+  const id = answeredId(text)
   if (id === undefined) return undefined
   return {
     jsonrpc: "2.0",
-    id: Number(id),
+    id,
     error: { code: -32603, message: "The server sent a malformed reply. The request may already have run." },
   }
 }
