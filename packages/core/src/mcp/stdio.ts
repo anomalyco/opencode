@@ -44,6 +44,26 @@ export interface Options {
 export const resolveCwd = (directory: string, cwd: string | undefined) =>
   cwd ? FileAccess.resolvePath(directory, cwd) : directory
 
+// The start of a reply as servers write it: the envelope's `id`, then its `result` or `error`.
+const REPLY = /^\s*\{\s*(?:"jsonrpc"\s*:\s*"2\.0"\s*,\s*)?"id"\s*:\s*(\d+)\s*,\s*"(?:result|error)"\s*:/
+
+/**
+ * Finds the reply in a line that isn't a valid message, so the request it answers settles instead of waiting out the
+ * execution timeout: the reply itself after text printed without a newline, or an error when the reply is unreadable.
+ * Logs that quote a message stay ignored, since the real reply is still to come.
+ */
+const salvage = (text: string): JSONRPCMessage | undefined => {
+  const printed = Option.liftThrowable(deserializeMessage)(text.slice(Math.max(text.indexOf("{"), 0)))
+  if (Option.isSome(printed)) return "method" in printed.value ? undefined : printed.value
+  const id = REPLY.exec(text)?.[1]
+  if (id === undefined) return undefined
+  return {
+    jsonrpc: "2.0",
+    id: Number(id),
+    error: { code: -32603, message: "The server sent a malformed reply. The request may already have run." },
+  }
+}
+
 /**
  * MCP stdio transport that spawns its server through the location's `Environment` instead of the
  * SDK's host-bound `StdioClientTransport`, so a workspace-backed location runs its MCP servers
@@ -162,7 +182,12 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       try: () => deserializeMessage(text),
       catch: (cause) => new Error(`Invalid MCP stdio message from ${options.server}: ${cause}`, { cause }),
     })
-    if (Result.isFailure(message)) return transport.onerror?.(message.failure)
+    if (Result.isFailure(message)) {
+      transport.onerror?.(message.failure)
+      const reply = salvage(text)
+      if (reply) transport.onmessage?.(reply)
+      return
+    }
     transport.onmessage?.(message.success)
   }
 
