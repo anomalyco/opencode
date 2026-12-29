@@ -514,7 +514,7 @@ fn adopt_pipelined(host: &mut dyn PluginBootHost, found: Vec<Found>) {
                 || shadows
                 || id == "opencode"
                 || !runs_here(ro, &f.manifest)
-                || ro.query(HostQuery::IsDisabled { id, mode: ReadMode::Tracked })
+                || (f.tier != Tier::Bundled && ro.query(HostQuery::IsDisabled { id, mode: ReadMode::Tracked }))
             {
                 continue;
             }
@@ -659,7 +659,7 @@ pub fn adopt_one(
         LifeEvent::Refuse("A built-in plugin already has this id".to_owned())
     } else if !runs_here(host, &found.manifest) {
         LifeEvent::Refuse("Not for this operating system".to_owned())
-    } else if host.query(HostQuery::IsDisabled { id: &rec_key, mode: ReadMode::Tracked }) {
+    } else if found.tier != Tier::Bundled && host.query(HostQuery::IsDisabled { id: &rec_key, mode: ReadMode::Tracked }) {
         LifeEvent::Disable
     } else {
         LifeEvent::Load

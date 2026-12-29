@@ -82,7 +82,7 @@ pub use surfaces::{
 };
 pub(crate) use surfaces::WINDOW_SLOT_REGIONS;
 pub use ui::slots::{composer_before_slots, composer_toolbar_slots, draft_pill_views, location_menu_slots, panel_end_slots, panel_end_slots_version, panel_new_list_slots, panel_new_slots};
-pub use ui::view::settings_section;
+pub use ui::view::{gui_plugin_rows, settings_section};
 
 use crate::App;
 
@@ -385,8 +385,9 @@ impl PluginHost {
 
     pub fn record_key<'a>(&self, id: &'a str) -> std::borrow::Cow<'a, str> { opencode_plugin_runtime::sources::record_key(id, self.list.iter().find(|p| p.manifest.id == id).and_then(|p| p.half.server.as_deref())) }
     pub fn store_key<'a>(&self, id: &'a str) -> std::borrow::Cow<'a, str> { opencode_plugin_runtime::sources::secret_owner(id, self.list.iter().find(|p| p.manifest.id == id).and_then(|p| p.half.server.as_deref())) }
-    /// Whether the user explicitly disabled plugin id.
+    /// Whether the user explicitly disabled plugin id (built-ins cannot be disabled).
     pub fn is_disabled(&self, id: &str) -> bool {
+        if self.list.iter().any(|p| p.manifest.id == id && p.tier == Tier::Bundled) { return false; }
         self.disabled.contains(self.record_key(id).as_ref())
     }
 
@@ -396,17 +397,15 @@ impl PluginHost {
     }
 
     /// Whether plugin `id` is running, dormant (ready to wake on first use), or a bundled
-    /// built-in queued for deferred boot and not disabled by the user.
+    /// built-in queued for deferred boot.
     pub fn plugin_available(&self, id: &str) -> bool {
         if let Some(p) = self.list.iter().find(|p| p.manifest.id == id) {
             return p.life.listed();
         }
-        !self.disabled.contains(id)
-            && self
-                .boot
-                .later()
-                .iter()
-                .any(|f| f.manifest.id == id && f.tier == Tier::Bundled && f.error.is_none())
+        self.boot
+            .later()
+            .iter()
+            .any(|f| f.manifest.id == id && f.tier == Tier::Bundled && f.error.is_none())
     }
 
     /// The running plugins.

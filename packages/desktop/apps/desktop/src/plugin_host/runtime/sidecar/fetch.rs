@@ -154,7 +154,6 @@ impl PackageSnapshot {
     pub(super) fn same_content(&self, other: &Self) -> bool {
         self.server == other.server
             && self.server_id == other.server_id
-            && self.provenance == other.provenance
             && self.error == other.error
             && self.hash == other.hash
             && self.origin.dir() == other.origin.dir()

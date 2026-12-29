@@ -763,7 +763,7 @@ pub(super) fn ensure_menubar_halves(app: &mut App) {
         if runs(id)
             || found.error.is_some()
             || !opencode_plugin_runtime::boot::runs_here(&found.manifest, services::app::channel())
-            || app_ref.plugins.disabled.contains(id)
+            || (found.tier != Tier::Bundled && app_ref.plugins.disabled.contains(id))
             || !super::sources::contributions(id).contains(&"MenubarItem")
             || (!found.manifest.stores.is_empty() && !crate::plugin_host::stores::answers_for(id))
         {

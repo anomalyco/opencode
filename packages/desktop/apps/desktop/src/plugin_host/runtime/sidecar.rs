@@ -309,6 +309,10 @@ mod imp {
     /// `/api/plugin/gui` remotely.
     pub(crate) fn note_remote_gui_server(_server: &ServerKey) {}
 
+    pub(crate) fn server_id_for(key: &ServerKey, manifest_id: &str) -> Option<String> {
+        COORD.with_borrow(|c| c.servers.get(key)?.packages.get(manifest_id).map(|p| p.snapshot.server_id.clone()))
+    }
+
     /// Called by `sync::finish_completed_package_teardowns` once a package teardown barrier finishes
     /// across all live windows so waiting replacements adopt immediately.
     #[cfg(not(target_arch = "wasm32"))]
@@ -710,7 +714,7 @@ mod imp {
 }
 
 pub(crate) use super::sources_host::SIDECAR_GUI_SYNC;
-pub(crate) use imp::note_remote_gui_server;
+pub(crate) use imp::{note_remote_gui_server, server_id_for};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use imp::on_package_teardown_completed;
 

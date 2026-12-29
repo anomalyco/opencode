@@ -188,7 +188,7 @@ fn step_one_later(host: &mut dyn PluginBootHost, tx: &mut Tx) -> StepOutcome {
             let id = first.manifest.id.as_str();
             (first.error.is_none()
                 && runs_here(ro, &first.manifest)
-                && !ro.query(HostQuery::IsDisabled { id, mode: ReadMode::Untracked })
+                && (first.tier == Tier::Bundled || !ro.query(HostQuery::IsDisabled { id, mode: ReadMode::Untracked }))
                 && id != "opencode"
                 && !(matches!(first.tier, Tier::User | Tier::Package)
                     && ro.query(HostQuery::IsBuiltinId(id)))
@@ -604,7 +604,7 @@ fn should_precompile_scanned(
         && !shadows
         && id != "opencode"
         && opencode_plugin_runtime::boot::runs_here(&f.manifest, filter.channel)
-        && !filter.disabled.contains(id)
+        && (f.tier == Tier::Bundled || !filter.disabled.contains(id))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

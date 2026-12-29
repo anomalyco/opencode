@@ -30,6 +30,17 @@ use crate::jobs::SettingsJob;
 use crate::pages;
 use crate::types::{HardwareGpu, ReduceMotion, Renderer, RendererOverride, TextRenderer};
 
+/// One non-bundled GUI plugin row rendered inside the unified `Settings › Extensions › Plugins` card.
+pub struct GuiPluginRow {
+    pub id: String,
+    pub server_id: Option<String>,
+    pub name: String,
+    pub description: Option<String>,
+    pub error: Option<String>,
+    pub reveal: Option<bool>,
+    pub controls: El,
+}
+
 /// Object-safe host boundary for the Settings screen, preferences, search, and all built-in pages.
 pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + opencode_kernel::AppOverlays {
     fn settings(&self) -> &Settings;
@@ -268,6 +279,9 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
         None
     }
     fn plugin_sections_for_page(&self, _p: &Pal, _page_id: &str) -> Vec<El> {
+        Vec::new()
+    }
+    fn gui_plugin_rows(&self, _p: &Pal) -> Vec<GuiPluginRow> {
         Vec::new()
     }
     fn plugin_extensions_section(&self, _p: &Pal) -> Option<El> {

@@ -20,6 +20,7 @@ use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::popup::PopupHost;
+use opencode_ui::style::UI_SMALL;
 use opencode_ui::virtual_key::with_prefixed_key;
 use opencode_ui::widgets;
 use rune::{El, TextStyle, Tx, col, icon, row, rule, text};
@@ -31,7 +32,7 @@ use super::plugin_update::{self, Effect as UpdateEffect, Event as UpdateEvent, S
 use super::{BODY, ExtensionsTab, LINE, NAME, Page};
 #[cfg(not(target_arch = "wasm32"))]
 use super::{catalog_with, header_with, page};
-use crate::host::SettingsHost;
+use crate::host::{GuiPluginRow, SettingsHost};
 use crate::jobs::{SettingsJob, SettingsRequest};
 
 /// A tab's label: 13 on 16 at 440.
@@ -388,12 +389,12 @@ pub(crate) fn view_any<H: 'static>(host: &dyn Any, p: &Pal) -> El {
 #[inline(never)]
 fn view_inner(s: &dyn SettingsHost, ops: &dyn ExtensionsOps, p: &Pal) -> El {
     let tab = s.settings_pages().tab;
+    let extra = (tab == ExtensionsTab::Plugins).then(|| s.plugin_extensions_section(p)).flatten();
     let (link, content) = match tab {
         ExtensionsTab::Mcps => (manage(p), mcps(s, ops, p)),
-        ExtensionsTab::Plugins => (plugins_header_actions(s, ops, p), plugins_body(s, ops, p)),
+        ExtensionsTab::Plugins => (plugins_header_actions(s, ops, p), plugins_body(s, ops, p, extra.is_some())),
         ExtensionsTab::Skills => (ops.skills_link(p), skills_body(s, ops, p)),
     };
-    let extra = (tab == ExtensionsTab::Plugins).then(|| s.plugin_extensions_section(p)).flatten();
     let tab_id = match tab {
         ExtensionsTab::Mcps => "mcps",
         ExtensionsTab::Plugins => "plugins",
@@ -557,13 +558,104 @@ fn plugin_row(p: &Pal, label: String, trailing: Option<El>, last: bool) -> El {
     extension_row(p, format!("settings-plugins-{label}"), icon(&ic::CUBE, 16.0).color(p.icon_muted), text(label).font(NAME).color(p.text).shrink().truncate(), None, trailing, last)
 }
 
+/// Inline copy of `pages::revealed` so `settings_extensions` adds no cross-split edge on `wasm32`.
+fn reveal_wrap(p: &Pal, lit: Option<bool>, inset: f32, row: El) -> El {
+    let fade = rune::Curve::tween(1.8, rune::Easing::cubic(0.0, 0.0, 0.58, 1.0));
+    let mark = rune::el()
+        .key("search-reveal")
+        .pin(Some(-inset), Some(0.0), Some(-inset), Some(0.0))
+        .radius(6.0)
+        .fill(p.layer3)
+        .opacity(if lit == Some(true) { 1.0 } else { 0.0 })
+        .opacity_motion(if lit == Some(true) { rune::Anim::INSTANT } else { fade.into() });
+    col().w_full().child(mark).child(row)
+}
+
 #[inline(never)]
-fn plugins_body(s: &dyn SettingsHost, ops: &dyn ExtensionsOps, p: &Pal) -> Vec<El> {
+fn gui_plugin_row(p: &Pal, g: GuiPluginRow, update: Option<El>, last: bool) -> El {
+    let lead = if g.error.is_some() {
+        widgets::status_dot(p, "failed").shrink_by(0.0)
+    } else {
+        icon(&ic::CUBE, 16.0).color(p.icon_muted).shrink_by(0.0)
+    };
+    let subtitle = if let Some(full_err) = g.error {
+        let first = full_err.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+        let summary = first.strip_prefix("Error: ").map(str::trim).filter(|s| !s.is_empty()).unwrap_or(first).to_owned();
+        (!summary.is_empty()).then(|| text(summary).key("about").font(UI_SMALL).color(p.danger).truncate().help(full_err).help_above())
+    } else {
+        g.description.map(|desc| text(desc.clone()).key("about").font(UI_SMALL).color(p.muted).truncate().help_when_truncated(desc).help_above())
+    };
+    let left = row().grow(1.0).shrink().min_w(0.0).gap(8.0);
+    let left = if subtitle.is_some() { left.items_start() } else { left.center_y() };
+    let copy = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(2.0)
+        .child(text(g.name.clone()).key("title").font(NAME).color(p.text).truncate().help_when_truncated(g.name).help_above())
+        .children(subtitle);
+    let trailing = row().gap(8.0).center_y().shrink_by(0.0).children(update).child(g.controls);
+    let r = row()
+        .key(format!("setting-plugin-{}", g.id))
+        .w_full()
+        .min_h(56.0)
+        .py(14.0)
+        .gap(16.0)
+        .center_y()
+        .child(left.child(lead).child(copy))
+        .child(trailing);
+    let r = if last { r } else { r.child(rule(0.5, p.border).pin(Some(0.0), None, Some(0.0), Some(0.0))) };
+    reveal_wrap(p, g.reveal, 16.0, r)
+}
+
+enum PluginEntry {
+    Server { label: String, trailing: Option<El> },
+    Gui { row: Box<GuiPluginRow>, update: Option<El> },
+}
+
+impl PluginEntry {
+    fn sort_name(&self) -> &str {
+        match self {
+            Self::Server { label, .. } => label,
+            Self::Gui { row, .. } => &row.name,
+        }
+    }
+    fn sort_id(&self) -> &str {
+        match self {
+            Self::Server { label, .. } => label,
+            Self::Gui { row, .. } => &row.id,
+        }
+    }
+}
+
+fn plugin_update_button(st: &State, ops: &dyn ExtensionsOps, p: &Pal, pl: &PluginInfo, name: &str) -> Option<El> {
+    let (target, outdated, updating) = pl.package_source()?;
+    let v = plugin_update::view(&st.updates, target, outdated, updating);
+    (v.outdated || v.updating).then(|| {
+        let btn_text = if v.updating { t!("settings.plugins.updating") } else { t!("settings.plugins.update") };
+        let btn = ops
+            .wire_update_plugin(
+                widgets::button(btn_text, ButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Regular)
+                    .disabled(v.updating),
+                target.to_owned(),
+            )
+            .build(&kit(p));
+        with_prefixed_key("settings-plugin-update-", target, |k| btn.key(k))
+            .label(t!("settings.plugins.update.label", name = name))
+            .busy(v.updating)
+    })
+}
+
+#[inline(never)]
+fn plugins_body(s: &dyn SettingsHost, ops: &dyn ExtensionsOps, p: &Pal, has_extra: bool) -> Vec<El> {
     let st = &s.settings_pages().extensions;
+    let mut gui_rows = s.gui_plugin_rows(p);
+    let mut entries: Vec<PluginEntry> = Vec::new();
     let mut out = Vec::new();
     match &st.plugins {
         None => {
-            if s.plugin_extensions_section(p).is_none() {
+            if gui_rows.is_empty() && !has_extra {
                 out.push(text(t!("common.loading")).font(BODY).color(p.muted));
             }
         }
@@ -571,35 +663,38 @@ fn plugins_body(s: &dyn SettingsHost, ops: &dyn ExtensionsOps, p: &Pal) -> Vec<E
             out.push(ops.load_failed(p, "settings-extensions-plugins-failed", t!("settings.extensions.plugins.loadFailed"), retry_plugins));
         }
         Some(Ok(list)) => {
-            let listed: Vec<&PluginInfo> = list.iter().filter(|pl| !pl.is_builtin()).collect();
-            let total = listed.len();
             let can_update = plugin_update::supported(&st.updates);
-            let rows: Vec<El> = listed.iter().enumerate().map(|(k, pl)| {
-                let label = pl.label();
-                let trailing = can_update.then(|| {
-                    let (target, outdated, updating) = pl.package_source()?;
-                    let v = plugin_update::view(&st.updates, target, outdated, updating);
-                    (v.outdated || v.updating).then(|| {
-                        let btn_text = if v.updating { t!("settings.plugins.updating") } else { t!("settings.plugins.update") };
-                        let btn = ops
-                            .wire_update_plugin(
-                                widgets::button(btn_text, ButtonVariant::GhostMuted)
-                                    .control_size(ControlSize::Regular)
-                                    .disabled(v.updating),
-                                target.to_owned(),
-                            )
-                            .build(&kit(p));
-                        with_prefixed_key("settings-plugin-update-", target, |k| btn.key(k))
-                            .label(t!("settings.plugins.update.label", name = label))
-                            .busy(v.updating)
-                    })
-                }).flatten();
-                plugin_row(p, label, trailing, k + 1 == total)
-            }).collect();
-            if !rows.is_empty() {
-                out.push(catalog_card(p, "settings-plugins", rows, false));
+            for pl in list.iter().filter(|pl| !pl.is_builtin()) {
+                let matched = pl
+                    .id
+                    .as_deref()
+                    .filter(|id| !id.is_empty())
+                    .and_then(|pid| gui_rows.iter().position(|g| g.server_id.as_deref() == Some(pid)))
+                    .map(|pos| gui_rows.swap_remove(pos));
+                if let Some(g) = matched {
+                    let update = can_update.then(|| plugin_update_button(st, ops, p, pl, &g.name)).flatten();
+                    entries.push(PluginEntry::Gui { row: Box::new(g), update });
+                } else {
+                    let label = pl.label();
+                    let trailing = can_update.then(|| plugin_update_button(st, ops, p, pl, &label)).flatten();
+                    entries.push(PluginEntry::Server { label, trailing });
+                }
             }
         }
+    }
+    entries.extend(gui_rows.into_iter().map(|g| PluginEntry::Gui { row: Box::new(g), update: None }));
+    if !entries.is_empty() {
+        entries.sort_by(|a, b| rune::text::compare_names(a.sort_name(), b.sort_name()).then_with(|| a.sort_id().cmp(b.sort_id())));
+        let total = entries.len();
+        let rows: Vec<El> = entries
+            .into_iter()
+            .enumerate()
+            .map(|(k, entry)| match entry {
+                PluginEntry::Server { label, trailing } => plugin_row(p, label, trailing, k + 1 == total),
+                PluginEntry::Gui { row, update } => gui_plugin_row(p, *row, update, k + 1 == total),
+            })
+            .collect();
+        out.push(catalog_card(p, "settings-plugins", rows, false));
     }
     out
 }

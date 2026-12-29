@@ -358,6 +358,10 @@ impl SettingsHost for App {
         split::plugin_sections_for_page(self, p, page_id)
     }
 
+    fn gui_plugin_rows(&self, p: &Pal) -> Vec<GuiPluginRow> {
+        split::gui_plugin_rows(self, p)
+    }
+
     fn plugin_extensions_section(&self, p: &Pal) -> Option<El> {
         split::plugin_extensions_section(self, p)
     }
