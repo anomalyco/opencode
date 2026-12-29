@@ -79,6 +79,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Fixed
 
+- **Retry-After parsing:** ignore negative `retry-after-ms` and negative numeric `Retry-After` values instead of clamping them to `0`, so a negative `retry-after-ms` falls through to `Retry-After` (explicit `0` and past HTTP-dates still resolve to `0`).
 - **Meta Responses URL audio:** encoded URL audio inputs as `input_audio` with `audio_url` instead of falling through to `input_file`.
 - **Open Responses WebSocket:** preserve a caller-supplied non-empty `previous_response_id` (such as via `http.body`) on outgoing `response.create` frames instead of stripping or overwriting it with a socket checkpoint, skip saving a full-history checkpoint for that response, and keep `previous_response_not_found` as a provider failure.
 - **Bedrock Converse:** explicit cache capabilities are advertised only for supported Claude models, and `cache: false` disables cache points. Application inference profile ARNs can still opt in by declaring a `tools` cache target.
