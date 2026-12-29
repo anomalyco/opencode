@@ -634,7 +634,8 @@ fn listed<'a>(v: &'a Value, key: &str) -> &'a [Value] {
 /// files the composer can't show stay while their mention text does. When the prompt carries a
 /// presentation, the composer owns its comments (loaded into quote cards); otherwise any notes
 /// appended to the original's model-visible text survive.
-pub fn edited_admission(_session: &str, payload: &Value, prompt: &Prompt) -> Value {
+/// Mention offsets refer to `expanded`, before quote blocks and attachment lines are added.
+pub fn edited_admission(payload: &Value, prompt: &Prompt, expanded: &str) -> Value {
     let request = prompt.body();
     let text = prompt.display_text.clone().unwrap_or_else(|| prompt.text.clone());
     let display = queued_text(payload);
@@ -649,8 +650,8 @@ pub fn edited_admission(_session: &str, payload: &Value, prompt: &Prompt) -> Val
     };
     let mention = |m: &Value| -> Option<Value> {
         let t = m["text"].as_str()?;
-        let at = text.find(t)?;
-        let start = text[..at].encode_utf16().count();
+        let at = expanded.find(t)?;
+        let start = expanded[..at].encode_utf16().count();
         Some(json!({ "text": t, "start": start, "end": start + t.encode_utf16().count() }))
     };
     let mentioned = |v: &Value| v["mention"]["text"].as_str().is_none_or(|t| text.contains(t));
@@ -708,10 +709,14 @@ pub fn edited_admission(_session: &str, payload: &Value, prompt: &Prompt) -> Val
         },
     );
     metadata.insert("displayText".into(), text.clone().into());
+    metadata.remove("catalogMentions");
+    if let Some(items) = request["metadata"].get("catalogMentions") {
+        metadata.insert("catalogMentions".into(), items.clone());
+    }
     metadata.insert("attachments".into(), prompt.attachments.iter().map(crate::prompt::PathAttachment::json).collect());
     // `sessionID` is passed in the URL path only (`packages/protocol/src/groups/session.ts`).
     json!({
-        "text": format!("{}{notes}", request["text"].as_str().unwrap_or_default()),
+        "text": format!("{}{notes}", prompt.text),
         "files": files,
         "agents": agents,
         "skills": skills,

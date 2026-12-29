@@ -275,3 +275,10 @@ impl Buf {
         out
     }
 }
+
+impl super::Icons {
+    /// The same adapted repository or custom image for inline glyphs, without tile chrome.
+    pub fn pixels<'a>(&self, project: impl Into<super::Project<'a>>, size_pt: f32, dark: bool) -> Option<rune::Pixels> {
+        Some(self.source_image(self.found(&project.into())?, size_pt, dark).0.pixels().clone())
+    }
+}
