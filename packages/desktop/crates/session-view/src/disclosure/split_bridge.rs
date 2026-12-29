@@ -63,6 +63,7 @@ enum PendingAction {
     SettleOpen(String),
     SettleShut(String),
     SetInRow { key: String, default_open: bool, row: String, hold: String, hint: f32 },
+    OpenFileDiff { key: String, default_open: bool, row: String, hold: String, hint: f32 },
     CollapseInRow { key: String, default_open: bool, row: String, hold: String, hint: f32 },
     Anchor { opening: bool, row: String, header: String },
     AnchorGrow { opening: bool, row: String, header: String },
@@ -86,6 +87,7 @@ impl PendingAction {
             | Self::PressGroupFold { key, .. }
             | Self::ToggleGroupRows { key, .. } => key.len(),
             Self::SetInRow { key, row, hold, .. }
+            | Self::OpenFileDiff { key, row, hold, .. }
             | Self::CollapseInRow { key, row, hold, .. }
             | Self::PressFold { key, row, header: hold, .. } => key.len() + row.len() + hold.len(),
             Self::Anchor { row, header, .. } | Self::AnchorGrow { row, header, .. } => {
@@ -118,6 +120,7 @@ struct DisclosureHooks {
     sweeps_end: fn(&dyn Any, &str, f32) -> bool,
     tail_skip_by: TailSkipFn,
     set_in_row: fn(&mut dyn Any, &mut Tx, RowToggleArgs<'_>),
+    open_file_diff: fn(&mut dyn Any, &mut Tx, RowToggleArgs<'_>),
     collapse_in_row: fn(&mut dyn Any, &mut Tx, RowToggleArgs<'_>),
     anchor: fn(&mut dyn Any, &mut Tx, bool, &str, &str),
     anchor_grow: fn(&mut dyn Any, &mut Tx, bool, &str, &str),
@@ -202,7 +205,8 @@ fn projected_open(expanded: &Disclosures, session: Option<&str>, key: &str) -> b
                     touched = true;
                     open = *next;
                 }
-                PendingAction::SetInRow { key: k, default_open, .. } if k.as_str() == key => {
+                PendingAction::SetInRow { key: k, default_open, .. }
+                | PendingAction::OpenFileDiff { key: k, default_open, .. } if k.as_str() == key => {
                     let cur = if touched { open } else { *default_open };
                     touched = true;
                     open = !cur;
@@ -299,6 +303,11 @@ fn set_in_row_hook<S: TimelineHost>(host: &mut dyn Any, tx: &mut Tx, a: RowToggl
         ops::set_in_row(s, tx, a.key, a.default_open, a.row, a.hold, a.hint);
     }
 }
+fn open_file_diff_hook<S: TimelineHost>(host: &mut dyn Any, tx: &mut Tx, a: RowToggleArgs<'_>) {
+    if let Some(s) = host.downcast_mut::<S>() {
+        ops::open_file_diff(s, tx, a.key, a.default_open, a.row, a.hold, a.hint);
+    }
+}
 fn collapse_in_row_hook<S: TimelineHost>(host: &mut dyn Any, tx: &mut Tx, a: RowToggleArgs<'_>) {
     if let Some(s) = host.downcast_mut::<S>() {
         ops::collapse_in_row(s, tx, a.key, a.default_open, a.row, a.hold, a.hint);
@@ -346,6 +355,9 @@ fn replay_action<S: TimelineHost>(s: &mut S, tx: &mut Tx, action: PendingAction)
         PendingAction::SettleShut(key) => { ops::settle_shut(s, tx, &key); }
         PendingAction::SetInRow { key, default_open, row, hold, hint } => {
             ops::set_in_row(s, tx, &key, default_open, &row, &hold, hint);
+        }
+        PendingAction::OpenFileDiff { key, default_open, row, hold, hint } => {
+            ops::open_file_diff(s, tx, &key, default_open, &row, &hold, hint);
         }
         PendingAction::CollapseInRow { key, default_open, row, hold, hint } => {
             ops::collapse_in_row(s, tx, &key, default_open, &row, &hold, hint);
@@ -442,6 +454,7 @@ impl DetailsSplitBridge {
             sweeps_end: sweeps_end_hook::<S>,
             tail_skip_by: ops::tail_skip_by,
             set_in_row: set_in_row_hook::<S>,
+            open_file_diff: open_file_diff_hook::<S>,
             collapse_in_row: collapse_in_row_hook::<S>,
             anchor: anchor_hook::<S>,
             anchor_grow: anchor_grow_hook::<S>,
@@ -517,6 +530,18 @@ pub(super) fn set_in_row<S: TimelineHost>(
         return;
     }
     enqueue(s.active_session_id(), PendingAction::SetInRow {
+        key: key.to_owned(), default_open, row: row.to_owned(), hold: hold.to_owned(), hint,
+    });
+}
+
+pub(super) fn open_file_diff<S: TimelineHost>(
+    s: &mut S, tx: &mut Tx, key: &str, default_open: bool, row: &str, hold: &str, hint: f32,
+) {
+    if let Some(h) = HOOKS.get() {
+        (h.open_file_diff)(s, tx, RowToggleArgs { key, default_open, row, hold, hint });
+        return;
+    }
+    enqueue(s.active_session_id(), PendingAction::OpenFileDiff {
         key: key.to_owned(), default_open, row: row.to_owned(), hold: hold.to_owned(), hint,
     });
 }
