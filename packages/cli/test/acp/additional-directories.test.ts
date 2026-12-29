@@ -80,6 +80,21 @@ describe("acp additional directories over the wire", () => {
     )
   })
 
+  test("revokes the grants a symlinked directory resolved to after the link is gone", async () => {
+    await using acp = await startWire()
+    acp.server.sessions.set("ses_linked", {
+      ...makeSession("ses_linked"),
+      metadata: { [key]: ["/missing/link"], "opencode.acp.additionalDirectoryRoots": ["/missing/link", "/secret"] },
+      permissions: [grant("/missing/link"), grant("/secret"), ...other],
+    })
+    await acp.initialize()
+
+    await acp.request("session/resume", { cwd: "/workspace", sessionId: "ses_linked", additionalDirectories: [] })
+
+    expect(acp.server.sessions.get("ses_linked")?.metadata).toEqual({})
+    expect(acp.server.sessions.get("ses_linked")?.permissions).toEqual(other)
+  })
+
   test("forks replace inherited grants with the requested list", async () => {
     await using acp = await startWire()
     acp.server.sessions.set("ses_source", {
