@@ -686,24 +686,18 @@ async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
         AiErrorReason::ContentFilter
     ));
 
-    // Cancel sends DELETE /videos/:id (URL-encoded)
-    let t_cancel = ScriptedTransport::new(|_, _| {
-        json_resp(
-            200,
-            json!({ "request_id": "req_1", "status": "expired", "phase": "cancelled" }),
-        )
-    });
+    // Cancel fails as Unsupported without sending a request (xAI has no cancel endpoint)
+    let t_cancel = ScriptedTransport::new(|_, _| panic!("cancel reached the network"));
     let c_cancel = Client::builder()
         .transport(Arc::new(t_cancel.clone()))
         .build()
         .unwrap();
-    c_cancel.video().cancel(&model, "req/1").await.unwrap();
-    assert_eq!(t_cancel.calls().len(), 1);
-    assert_eq!(t_cancel.calls()[0].method, "DELETE");
-    assert_eq!(
-        t_cancel.calls()[0].url,
-        "https://xai.test/v1/videos/req%2F1"
-    );
+    let cancel_err = c_cancel.video().cancel(&model, "req_1").await.unwrap_err();
+    assert!(matches!(
+        cancel_err.reason(),
+        AiErrorReason::Unsupported { operation, .. } if operation == "video.cancel"
+    ));
+    assert!(t_cancel.calls().is_empty());
 
     // Additional job statuses, expired+cancelled phase, and video width/height
     for raw in ["queued", "running", "processing", "in_progress"] {

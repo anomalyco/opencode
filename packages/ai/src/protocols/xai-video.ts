@@ -263,7 +263,6 @@ export const protocol = MediaProtocol.queued<Request, VideoResponse, Token>(rout
   token: Token,
   start: { body: { from: fromRequest }, decode: decodeStart },
   job: route.job({ path: statusPath, decode: decodeVideoStatus, status: decodeStatus, result: decodeResult }),
-  cancel: { method: "DELETE", path: statusPath },
 })
 
 // `native.mode` sends the native `video` source to the edit or extension endpoint.

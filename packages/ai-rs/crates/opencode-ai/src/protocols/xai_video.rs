@@ -322,13 +322,6 @@ impl VideoRouteProtocol for XaiVideoProtocol {
             })
         })
     }
-
-    fn cancel_request(&self, token: &str) -> Option<(&'static str, String)> {
-        Some((
-            "DELETE",
-            format!("{STATUS_PATH}/{}", encode_uri_component(token)),
-        ))
-    }
 }
 
 #[derive(Debug, Deserialize)]
