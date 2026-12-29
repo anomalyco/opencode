@@ -179,7 +179,7 @@ struct TempScript(PathBuf);
 
 impl Drop for TempScript {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        std::fs::remove_file(&self.0).ok();
     }
 }
 
@@ -246,7 +246,7 @@ pub fn run_silent_install(build_channel: &str) -> Result<PathBuf, String> {
 
     let out = cmd.output().map_err(|e| format!("spawn installer failed: {e}"))?;
     if !out.status.success() {
-        let code = out.status.code().map_or(-1, |c| c);
+        let code = out.status.code().unwrap_or(-1);
         let stderr = String::from_utf8_lossy(&out.stderr);
         let snippet: String = stderr.trim().chars().take(200).collect();
         return Err(if snippet.is_empty() {
@@ -284,7 +284,7 @@ pub fn register_fresh_install(bin: PathBuf, local_folders: Vec<(Server, String)>
     if local_folders.is_empty() {
         return;
     }
-    let _ = std::thread::Builder::new()
+    std::thread::Builder::new()
         .name("browse-mcp-register".into())
         .spawn(move || {
             let config = local_mcp_config(&bin);
@@ -311,11 +311,13 @@ pub fn register_fresh_install(bin: PathBuf, local_folders: Vec<(Server, String)>
                 if existing.iter().any(|m| m.name == "browse") {
                     continue;
                 }
-                let _ = opencode_kit::async_task::block_on_fast(server.mcp_add(
+                opencode_kit::async_task::block_on_fast(server.mcp_add(
                     "browse",
                     Some(&dir),
                     config.clone(),
-                ));
+                ))
+                .ok();
             }
-        });
+        })
+        .ok();
 }

@@ -101,14 +101,10 @@ impl BrowseHost for App {
             active.clone()
         } else if let Some(k) = crate::servers::runtime::session_server_key(self, sid) {
             k
-        } else if let Some(k) = tabs
-            .iter()
-            .find(|t| !t.is_draft() && t.id == sid)
-            .map(|t| t.server.clone())
-        {
-            k
         } else {
-            return None;
+            tabs.iter()
+                .find(|t| !t.is_draft() && t.id == sid)
+                .map(|t| t.server.clone())?
         };
 
         let root = if key == *active {
@@ -309,7 +305,7 @@ impl BrowseHost for App {
         target: AgentTabTarget,
         focus: bool,
     ) -> Option<u64> {
-        <Self as BrowserRpcHost>::open_agent_tab(self, server, sid, target, focus, !focus, true)
+        <Self as BrowserRpcHost>::open_agent_tab(self, server, sid, target, focus, !focus, false)
     }
 
     fn close_browse_tab(&mut self, server: &ServerKey, sid: &str, tab_id: u64, tx: &mut Tx) {

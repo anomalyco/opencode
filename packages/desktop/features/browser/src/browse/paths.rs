@@ -88,7 +88,7 @@ pub fn browse_dirs() -> Option<BrowseDirs> {
 
 /// Returns `OPENCODE_BROWSER_PORT` when set to a valid non-zero `u16`.
 pub fn configured_port_env() -> Option<u16> {
-    let raw = std::env::var("OPENCODE_BROWSER_PORT").ok()?;
+    let raw = std::env::var_os("OPENCODE_BROWSER_PORT")?.into_string().ok()?;
     raw.trim().parse::<u16>().ok().filter(|&p| p > 0)
 }
 
@@ -249,7 +249,9 @@ pub fn relay_is_listening(port: u16) -> bool {
 }
 
 fn autostart_disabled() -> bool {
-    std::env::var("OPENCODE_BROWSER_AUTOSTART").is_ok_and(|v| {
+    std::env::var_os("OPENCODE_BROWSER_AUTOSTART")
+        .and_then(|v| v.into_string().ok())
+        .is_some_and(|v| {
         let t = v.trim();
         t == "0" || t.eq_ignore_ascii_case("false")
     })
@@ -324,11 +326,12 @@ fn spawn_relay_detached(bin: &Path) -> bool {
             .process_group(0);
         match cmd.spawn() {
             Ok(mut child) => {
-                let _ = std::thread::Builder::new()
+                std::thread::Builder::new()
                     .name("browse-relay-reap".into())
                     .spawn(move || {
-                        let _ = child.wait();
-                    });
+                        child.wait().ok();
+                    })
+                    .ok();
                 true
             }
             Err(_) => false,

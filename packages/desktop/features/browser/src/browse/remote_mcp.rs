@@ -136,7 +136,7 @@ impl Shared {
         if self.is_closed() {
             return true;
         }
-        let _ = self.wait_cv.wait_timeout(g, dur);
+        self.wait_cv.wait_timeout(g, dur).ok();
         self.is_closed()
     }
 }
@@ -155,9 +155,10 @@ impl RemoteMcpBridge {
             wait_cv: Condvar::new(),
         });
         let worker_shared = Arc::clone(&shared);
-        let _ = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("browse-remote-mcp".into())
-            .spawn(move || run_bridge(worker_shared, bin, server, directory));
+            .spawn(move || run_bridge(worker_shared, bin, server, directory))
+            .ok();
         Self { shared }
     }
 
@@ -244,8 +245,8 @@ struct ChildGuard(Child);
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        self.0.kill().ok();
+        self.0.wait().ok();
     }
 }
 
@@ -269,14 +270,14 @@ fn pump_session(shared: &Arc<Shared>, bin: &PathBuf, conn: opencode_kit::client_
         return false;
     };
     let Some(mut stdin) = child.stdin.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
+        child.kill().ok();
+        child.wait().ok();
         conn.sender().close();
         return false;
     };
     let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
+        child.kill().ok();
+        child.wait().ok();
         conn.sender().close();
         return false;
     };
@@ -336,7 +337,7 @@ fn pump_session(shared: &Arc<Shared>, bin: &PathBuf, conn: opencode_kit::client_
     drop(stdin);
     drop(_child_guard);
     if let Some(h) = reader_handle {
-        let _ = h.join();
+        h.join().ok();
     }
     initialized
 }

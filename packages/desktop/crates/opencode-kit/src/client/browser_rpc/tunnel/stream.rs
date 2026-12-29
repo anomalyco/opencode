@@ -210,6 +210,7 @@ fn step_transport(state: &mut TransportState, event: TransportEvent) -> Transpor
 }
 
 type StreamClosedSlot = Arc<Mutex<Option<Box<dyn FnOnce(MuxCloseInfo) + Send + 'static>>>>;
+type GrantGate = Arc<(Mutex<bool>, Condvar)>;
 
 enum PrewarmAttempt {
     Connected(Arc<ClientMux>),
@@ -227,7 +228,7 @@ pub(super) struct TransportController {
     ticket_issued: AtomicBool,
     state: Mutex<TransportState>,
     cv: Condvar,
-    grants: Mutex<BTreeMap<(String, u16), Arc<(Mutex<bool>, Condvar)>>>,
+    grants: Mutex<BTreeMap<(String, u16), GrantGate>>,
 }
 
 impl TransportController {

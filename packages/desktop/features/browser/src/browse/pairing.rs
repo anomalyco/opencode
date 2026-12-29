@@ -14,7 +14,7 @@
 //!    fixture/headless runs), the gate moves to `BannerGate::CookieImportIneligible` so the
 //!    cookie-import banner shows immediately without waiting for a new tab.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
@@ -377,7 +377,7 @@ pub fn on_new_browser_tab_opened(app: &mut dyn BrowserSurfaceHost) {
 
 /// Starts the one-shot eligibility check once `browse` is installed (shown FIRST, before the
 /// cookie-import banner).
-pub(super) fn maybe_check(app: &mut dyn BrowserSurfaceHost, bin: &PathBuf) {
+pub(super) fn maybe_check(app: &mut dyn BrowserSurfaceHost, bin: &Path) {
     let gate = read_gate(app);
     if gate != app.prompts_untracked().pairing.gate {
         app.prompts_mut().pairing.gate = gate;
@@ -394,7 +394,7 @@ pub(super) fn maybe_check(app: &mut dyn BrowserSurfaceHost, bin: &PathBuf) {
     let waker = app.raw_waker();
     let (eff, tx) = {
         let p = &mut app.prompts_mut().pairing;
-        p.bin = Some(bin.clone());
+        p.bin = Some(bin.to_path_buf());
         let eff = step_pairing(&mut p.state, PairingEvent::Check);
         (eff, p.tx.clone())
     };
@@ -477,7 +477,7 @@ pub fn dismiss_pairing(app: &mut dyn BrowserSurfaceHost) {
 }
 
 fn spawn_check(tx: Sender<PairingMsg>, waker: Option<Waker>) {
-    let _ = std::thread::Builder::new()
+    std::thread::Builder::new()
         .name("browse-pair-check".into())
         .spawn(move || {
             let detected = detect_default_browser();
@@ -492,15 +492,16 @@ fn spawn_check(tx: Sender<PairingMsg>, waker: Option<Waker>) {
                     (!already, detected.family == DefaultBrowser::Firefox)
                 }
             };
-            let _ = tx.send(PairingMsg::CheckDone { eligible, firefox, browser_name: detected.name });
+            tx.send(PairingMsg::CheckDone { eligible, firefox, browser_name: detected.name }).ok();
             if let Some(w) = waker {
                 w();
             }
-        });
+        })
+        .ok();
 }
 
 fn spawn_install(bin: PathBuf, firefox: bool, tx: Sender<PairingMsg>, waker: Option<Waker>) {
-    let _ = std::thread::Builder::new()
+    std::thread::Builder::new()
         .name("browse-pair-install".into())
         .spawn(move || {
             let mut cmd = Command::new(&bin);
@@ -537,8 +538,8 @@ fn spawn_install(bin: PathBuf, firefox: bool, tx: Sender<PairingMsg>, waker: Opt
                             Err(_) => break false,
                         }
                         if Instant::now() >= deadline {
-                            let _ = child.kill();
-                            let _ = child.wait();
+                            child.kill().ok();
+                            child.wait().ok();
                             break false;
                         }
                         std::thread::sleep(STATUS_POLL_INTERVAL);
@@ -546,11 +547,12 @@ fn spawn_install(bin: PathBuf, firefox: bool, tx: Sender<PairingMsg>, waker: Opt
                 }
                 Err(_) => false,
             };
-            let _ = tx.send(PairingMsg::PairDone { ok });
+            tx.send(PairingMsg::PairDone { ok }).ok();
             if let Some(w) = waker {
                 w();
             }
-        });
+        })
+        .ok();
 }
 
 fn classify_browser_id(raw: &str) -> DetectedBrowser {

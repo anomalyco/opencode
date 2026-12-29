@@ -9,7 +9,9 @@
 //! - [`pairing`]: dismissible one-click external browser pairing banner (after cookie import).
 
 mod driver;
+mod hold;
 pub mod install;
+mod nav;
 pub mod pairing;
 pub mod paths;
 pub mod relay;
@@ -29,6 +31,7 @@ use rustc_hash::FxHashMap;
 use serde_json::json;
 
 use self::driver::{OwnedTab, PendingCdp, PendingOpen};
+use self::hold::{BrowseHoldManager, BrowseWakeHandle};
 pub use self::pairing::{BannerGate, PairingRuntime, PairingState};
 pub use self::relay::{BrowseFolder, any_owned_tabs};
 pub use self::sessions::is_valid_session_id;
@@ -85,6 +88,8 @@ pub struct BrowseWindowState {
     owned_tabs: FxHashMap<u64, OwnedTab>,
     pending_opens: Vec<PendingOpen>,
     pending_cdp: Vec<PendingCdp>,
+    holds: BrowseHoldManager,
+    wake: BrowseWakeHandle,
     last_folders_stamp: Cell<Option<u64>>,
     last_sessions_stamp: Cell<Option<u64>>,
     last_tabs_seq: Cell<u64>,
@@ -103,6 +108,8 @@ impl Default for BrowseWindowState {
             owned_tabs: FxHashMap::default(),
             pending_opens: Vec::new(),
             pending_cdp: Vec::new(),
+            holds: BrowseHoldManager::default(),
+            wake: BrowseWakeHandle::default(),
             last_folders_stamp: Cell::new(None),
             last_sessions_stamp: Cell::new(None),
             last_tabs_seq: Cell::new(0),
@@ -203,13 +210,28 @@ pub fn poll(app: &mut dyn BrowseHost, tx: &mut Tx) -> bool {
         app.prompts_untracked().pairing.state,
         PairingState::Hidden | PairingState::Dismissed
     );
+    let has_holds = !app.browse_untracked().holds.is_empty();
+    let wake_armed = app.browse_untracked().wake.is_armed();
     let retry_at = global_hub().install_retry_at();
 
-    if !has_mail && !has_pending && !tabs_changed && !has_cdp && !store_changed && !pairing_active && retry_at.is_none() {
+    if !has_mail && !has_pending && !tabs_changed && !has_cdp && !store_changed && !pairing_active && !has_holds && !wake_armed && retry_at.is_none() {
         return false;
     }
 
     let now = Instant::now();
+    if !has_mail
+        && !has_pending
+        && !tabs_changed
+        && !has_cdp
+        && !store_changed
+        && !pairing_active
+        && retry_at.is_none_or(|due| now < due)
+        && !app.browse_untracked().holds.has_due_work(now)
+    {
+        let earliest = [app.browse_untracked().holds.next_wake(), retry_at].into_iter().flatten().min();
+        app.browse_untracked().wake.sync(now, earliest, tx);
+        return false;
+    }
     let mut changed = false;
 
     if retry_at.is_some_and(|due| now >= due) {
@@ -256,16 +278,16 @@ pub fn poll(app: &mut dyn BrowseHost, tx: &mut Tx) -> bool {
         driver::sync_owned_tab_health(app);
     }
 
+    let next_hold = hold::sync(app, now);
     changed |= pairing::poll(app, now);
 
-    // Arm a single wake for the earliest active deadline (zero wakes when quiet).
+    // Arm one keyed wake for the earliest active deadline (zero busy-polling when quiet).
     let next_open = app.browse_untracked().pending_opens.iter().map(|p| p.deadline).min();
-    let next_cdp = app.browse_untracked().pending_cdp.iter().map(|p| p.deadline).min();
+    let next_cdp = app.browse_untracked().pending_cdp.iter().map(PendingCdp::next_wake).min();
     let next_pair = app.prompts_untracked().pairing.state.next_wake();
     let next_retry = global_hub().install_retry_at();
-    if let Some(earliest) = [next_open, next_cdp, next_pair, next_retry].into_iter().flatten().min() {
-        tx.wake_after(earliest.saturating_duration_since(now));
-    }
+    let earliest = [next_open, next_cdp, next_hold, next_pair, next_retry].into_iter().flatten().min();
+    app.browse_untracked().wake.sync(now, earliest, tx);
 
     changed
 }

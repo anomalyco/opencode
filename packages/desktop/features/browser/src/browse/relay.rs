@@ -370,7 +370,7 @@ impl BrowseHub {
             InstallEffect::None => {}
             InstallEffect::SpawnDiscover { allow_install } => {
                 let hub = Arc::clone(self);
-                let _ = std::thread::Builder::new()
+                std::thread::Builder::new()
                     .name("browse-discover".into())
                     .spawn(move || {
                         let ev = match discover_binary() {
@@ -382,12 +382,13 @@ impl BrowseHub {
                             step_install(&mut g.install, ev)
                         };
                         hub.apply_install_effect(next);
-                    });
+                    })
+                    .ok();
             }
             InstallEffect::SpawnInstall => {
                 let hub = Arc::clone(self);
                 let channel = lock(&self.inner).build_channel.clone();
-                let _ = std::thread::Builder::new()
+                std::thread::Builder::new()
                     .name("browse-install".into())
                     .spawn(move || {
                         let ev = match run_silent_install(&channel) {
@@ -404,7 +405,8 @@ impl BrowseHub {
                             step_install(&mut g.install, ev)
                         };
                         hub.apply_install_effect(next);
-                    });
+                    })
+                    .ok();
             }
             InstallEffect::Ready { bin, register_live } => {
                 let (local_folders, start_relay, version, dropped) = {
@@ -440,9 +442,10 @@ impl BrowseHub {
                 }
                 if start_relay {
                     let hub = Arc::clone(self);
-                    let _ = std::thread::Builder::new()
+                    std::thread::Builder::new()
                         .name("browse-in-app".into())
-                        .spawn(move || hub.run_relay_loop(bin, version));
+                        .spawn(move || hub.run_relay_loop(bin, version))
+                        .ok();
                 }
             }
         }
@@ -568,7 +571,7 @@ impl BrowseHub {
                 RelayEffect::Halt | RelayEffect::None => return,
                 RelayEffect::Wait(dur) => {
                     let g = lock(&self.inner);
-                    let _ = self.wait_cv.wait_timeout(g, dur);
+                    self.wait_cv.wait_timeout(g, dur).ok();
                     let mut g = lock(&self.inner);
                     effect = step_relay(&mut g.relay_state, RelayEvent::RetryDue, &mut delay);
                 }

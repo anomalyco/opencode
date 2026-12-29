@@ -3,23 +3,18 @@
 
 use std::time::Duration;
 
-use browser_pane::policy::preview::{
-    is_preview_scheme, is_workspace_scheme, relative_to_root, root_is_windows,
-};
-use browser_pane::{EngineStatus, PreviewSpec};
+use browser_pane::EngineStatus;
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
 use rune::time::Instant;
 use serde_json::{Value, json};
 
+use super::hold;
+use super::nav::{ClassifiedNav, EnabledDomains, ReopenNav, classify_agent_nav};
 use super::relay::{WindowMail, global_hub};
 use super::{BrowseHost, BrowseWindowState};
-use crate::host::{AgentTabTarget, BrowserSurfaceHost};
-use crate::preview::{
-    PreviewTarget, browser_preview_supported, browser_session_directory_for,
-    resolve_preview_target_for, resolve_workspace_file_target_with_suffix,
-    session_server_is_local_for,
-};
+use crate::host::AgentTabTarget;
+use crate::preview::{browser_preview_supported, session_server_is_local_for};
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(50);
 const CDP_TIMEOUT: Duration = Duration::from_secs(28);
@@ -35,6 +30,8 @@ pub(super) struct OwnedTab {
     pub session_id: String,
     pub root_sid: String,
     pub directory: String,
+    pub keep_visible: bool,
+    pub domains: EnabledDomains,
     pub crashed: bool,
 }
 
@@ -44,6 +41,7 @@ pub(super) struct PendingOpen {
     pub session_id: String,
     pub root_sid: String,
     pub directory: String,
+    pub keep_visible: bool,
     pub target: Option<AgentTabTarget>,
     pub opened_tab_id: Option<u64>,
     pub deadline: Instant,
@@ -58,6 +56,18 @@ pub(super) enum PendingCdpKind {
     },
     /// Dispatched to `BrowserHost`; awaiting `take_cdp_response(request_id)`.
     InFlight { request_id: u64 },
+    /// Completing a `Page.navigate` that reopened the tab across preview/web contexts.
+    Reopen(Box<ReopenNav>),
+}
+
+impl PendingCdpKind {
+    fn in_flight_request_id(&self) -> Option<u64> {
+        match self {
+            Self::InFlight { request_id } => Some(*request_id),
+            Self::Reopen(nav) => nav.in_flight_request_id(),
+            Self::Waking { .. } => None,
+        }
+    }
 }
 
 pub(super) struct PendingCdp {
@@ -67,9 +77,13 @@ pub(super) struct PendingCdp {
     pub deadline: Instant,
 }
 
-enum ClassifiedNav {
-    Web(String),
-    Preview { display_url: String, spec: PreviewSpec },
+impl PendingCdp {
+    pub(super) fn next_wake(&self) -> Instant {
+        match &self.kind {
+            PendingCdpKind::Reopen(nav) => nav.next_wake(self.deadline),
+            PendingCdpKind::Waking { .. } | PendingCdpKind::InFlight { .. } => self.deadline,
+        }
+    }
 }
 
 pub(super) fn handle_mail(app: &mut dyn BrowseHost, mail: WindowMail, now: Instant, tx: &mut Tx) -> bool {
@@ -88,6 +102,7 @@ pub(super) fn handle_mail(app: &mut dyn BrowseHost, mail: WindowMail, now: Insta
         WindowMail::PopupOpened { opener_tab_id, new_tab_id, target_id } => {
             if let Some(mut meta) = app.browse_untracked().owned_tabs.get(&opener_tab_id).cloned() {
                 meta.target_id = target_id;
+                meta.domains = EnabledDomains::default();
                 meta.crashed = false;
                 app.browse_mut().owned_tabs.insert(new_tab_id, meta);
             }
@@ -112,6 +127,7 @@ pub(super) fn handle_mail(app: &mut dyn BrowseHost, mail: WindowMail, now: Insta
             let wid = app.browse_untracked().window_id;
             let _ = hub.unregister_tab(wid, tab_id);
             app.browse_mut().owned_tabs.remove(&tab_id);
+            hold::release_now(app, tab_id);
             fail_pending_cdp_for_tab(app, tab_id, "closed", "In-app browser tab was closed.");
             app.close_browse_tab(&owned.server_key, &owned.root_sid, tab_id, tx);
             hub.reply_ok(rpc_id, json!({}));
@@ -121,6 +137,7 @@ pub(super) fn handle_mail(app: &mut dyn BrowseHost, mail: WindowMail, now: Insta
             let wid = app.browse_untracked().window_id;
             let _ = hub.unregister_tab(wid, tab_id);
             let removed = app.browse_mut().owned_tabs.remove(&tab_id);
+            hold::release_now(app, tab_id);
             fail_pending_cdp_for_tab(app, tab_id, "detached", "In-app browser tab was released.");
             if removed.is_some_and(|o| o.target_id == target_id) {
                 hub.reply_ok(rpc_id, json!({}));
@@ -235,12 +252,18 @@ fn handle_open_tab(
         | EngineStatus::Ready => {}
     }
 
+    let keep_visible = params
+        .get("options")
+        .and_then(|o| o.get("keepVisible"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     app.browse_mut().pending_opens.push(PendingOpen {
         rpc_id,
         server_key,
         session_id,
         root_sid,
         directory,
+        keep_visible,
         target: Some(target),
         opened_tab_id: None,
         deadline: now + OPEN_TIMEOUT,
@@ -278,23 +301,23 @@ pub(super) fn step_pending_opens(app: &mut dyn BrowseHost, now: Instant, mut tx:
         if item.opened_tab_id.is_none()
             && (app.use_mock_browser()
                 || matches!(status, EngineStatus::Installed | EngineStatus::Connecting | EngineStatus::Ready))
+            && let Some(target) = item.target.take()
         {
-            if let Some(target) = item.target.take() {
-                if !session_server_is_local_for(app, Some(&item.server_key), Some(&item.session_id)) {
-                    app.ensure_remote_tunnel(&item.server_key);
-                    if let AgentTabTarget::Web(ref url) = target {
-                        app.grant_remote_navigation(&item.server_key, Some(&item.session_id), url);
-                    }
+            if !session_server_is_local_for(app, Some(&item.server_key), Some(&item.session_id)) {
+                app.ensure_remote_tunnel(&item.server_key);
+                if let AgentTabTarget::Web(ref url) = target {
+                    app.grant_remote_navigation(&item.server_key, Some(&item.session_id), url);
                 }
-                match app.open_browse_tab(&item.server_key, &item.session_id, target, false) {
-                    Some(tid) => {
-                        item.opened_tab_id = Some(tid);
-                        changed = true;
-                    }
-                    None => {
-                        hub.reply_err(item.rpc_id, "refused", "Could not open in-app browser tab.");
-                        continue;
-                    }
+            }
+            match app.open_browse_tab(&item.server_key, &item.session_id, target, false) {
+                Some(tid) => {
+                    hold::acquire_now(app, tid);
+                    item.opened_tab_id = Some(tid);
+                    changed = true;
+                }
+                None => {
+                    hub.reply_err(item.rpc_id, "refused", "Could not open in-app browser tab.");
+                    continue;
                 }
             }
         }
@@ -328,6 +351,8 @@ pub(super) fn step_pending_opens(app: &mut dyn BrowseHost, now: Instant, mut tx:
                             session_id: item.session_id,
                             root_sid: item.root_sid,
                             directory: item.directory,
+                            keep_visible: item.keep_visible,
+                            domains: EnabledDomains::default(),
                             crashed: false,
                         },
                     );
@@ -411,6 +436,14 @@ fn handle_cdp_send(
         return false;
     }
 
+    // Keep background CEF OSR tabs awake ahead of CDP calls (e.g. `Input.dispatchMouseEvent`).
+    hold::acquire_now(app, tab_id);
+    if session_id.is_none()
+        && let Some(entry) = app.browse_mut().owned_tabs.get_mut(&tab_id)
+    {
+        entry.domains.observe(&method, &params);
+    }
+
     // Intercept `Page.navigate` to enforce `preview.rs` confinement (`file://`, `artifact://`,
     // same-server artifact URLs, rejecting direct `oc-preview://` and `workspace://`) and grant
     // remote tunnel egress before Chromium connects.
@@ -426,6 +459,10 @@ fn handle_cdp_send(
                     hub.reply_err(rpc_id, "unsupported", "Previews require an updated browser engine.");
                     return false;
                 }
+                if app.browse_untracked().pending_cdp.len() >= MAX_PENDING_CDP {
+                    hub.reply_err(rpc_id, "overloaded", "Too many concurrent CDP requests on this window.");
+                    return false;
+                }
                 app.reopen_resolved_preview_tab_for(
                     tab_id,
                     Some(&owned.server_key),
@@ -433,7 +470,7 @@ fn handle_cdp_send(
                     &display_url,
                     spec,
                 );
-                hub.reply_ok(rpc_id, json!({ "frameId": "" }));
+                enqueue_reopen_nav(app, rpc_id, tab_id, owned.target_id, owned.domains, true, now);
                 return true;
             }
             Ok(ClassifiedNav::Web(url)) => {
@@ -442,9 +479,14 @@ fn handle_cdp_send(
                     app.grant_remote_navigation(&owned.server_key, Some(&owned.session_id), &url);
                 }
                 if is_preview {
+                    if app.browse_untracked().pending_cdp.len() >= MAX_PENDING_CDP {
+                        hub.reply_err(rpc_id, "overloaded", "Too many concurrent CDP requests on this window.");
+                        return false;
+                    }
+                    let expect_non_blank = !url.eq_ignore_ascii_case("about:blank");
                     // Leaving an isolated `oc-preview://` context requires switching tab context.
                     app.navigate_browser_tab_with_agent(tab_id, &url, true);
-                    hub.reply_ok(rpc_id, json!({ "frameId": "" }));
+                    enqueue_reopen_nav(app, rpc_id, tab_id, owned.target_id, owned.domains, expect_non_blank, now);
                     return true;
                 }
                 if let Some(obj) = dispatch_params.as_object_mut() {
@@ -479,6 +521,27 @@ fn handle_cdp_send(
 
     dispatch_typed_cdp(app, rpc_id, tab_id, method, dispatch_params, session_id, now + CDP_TIMEOUT);
     false
+}
+
+fn enqueue_reopen_nav(
+    app: &mut dyn BrowseHost,
+    rpc_id: u64,
+    tab_id: u64,
+    target_id: String,
+    domains: EnabledDomains,
+    expect_non_blank: bool,
+    now: Instant,
+) {
+    if app.use_mock_browser() {
+        global_hub().reply_ok(rpc_id, json!({ "frameId": "" }));
+        return;
+    }
+    app.browse_mut().pending_cdp.push(PendingCdp {
+        rpc_id,
+        tab_id,
+        kind: PendingCdpKind::Reopen(Box::new(ReopenNav::new(target_id, domains, expect_non_blank))),
+        deadline: now + CDP_TIMEOUT,
+    });
 }
 
 fn dispatch_typed_cdp(
@@ -565,6 +628,16 @@ pub(super) fn step_pending_cdp(app: &mut dyn BrowseHost, now: Instant) {
                     });
                 }
             }
+            PendingCdpKind::Reopen(mut nav) => {
+                if !nav.step(app, item.rpc_id, item.tab_id, item.deadline, now) {
+                    keep.push(PendingCdp {
+                        rpc_id: item.rpc_id,
+                        tab_id: item.tab_id,
+                        kind: PendingCdpKind::Reopen(nav),
+                        deadline: item.deadline,
+                    });
+                }
+            }
         }
     }
 
@@ -623,6 +696,7 @@ pub(super) fn sync_owned_tab_health(app: &mut dyn BrowseHost) {
     }
     for tid in closed {
         app.browse_mut().owned_tabs.remove(&tid);
+        hold::release_now(app, tid);
         fail_pending_cdp_for_tab(app, tid, "closed", "In-app browser tab was closed.");
         if let Some(target_id) = hub.unregister_tab(wid, tid) {
             hub.emit_event("tabs.closed", json!({ "targetId": target_id }));
@@ -651,7 +725,7 @@ fn fail_pending_cdp_for_tab(app: &mut dyn BrowseHost, tab_id: u64, code: &str, m
         if p.tab_id != tab_id {
             return true;
         }
-        if let PendingCdpKind::InFlight { request_id } = p.kind {
+        if let Some(request_id) = p.kind.in_flight_request_id() {
             cancel_ids.push(request_id);
         }
         hub.reply_err(p.rpc_id, code, msg);
@@ -663,132 +737,17 @@ fn fail_pending_cdp_for_tab(app: &mut dyn BrowseHost, tab_id: u64, code: &str, m
 }
 
 pub(super) fn clear_window_bindings(app: &mut dyn BrowseHost) {
+    hold::clear_all(app);
     let cancel_ids: Vec<u64> = {
         let st: &mut BrowseWindowState = app.browse_mut();
         st.owned_tabs.clear();
         st.pending_opens.clear();
         st.pending_cdp
             .drain(..)
-            .filter_map(|p| match p.kind {
-                PendingCdpKind::InFlight { request_id } => Some(request_id),
-                PendingCdpKind::Waking { .. } => None,
-            })
+            .filter_map(|p| p.kind.in_flight_request_id())
             .collect()
     };
     for req_id in cancel_ids {
         app.browser_mut().host.cancel_cdp(req_id);
     }
-}
-
-/// Classifies an agent navigation URL (`tabs.open.url` or `Page.navigate`) with strict
-/// `preview.rs` confinement. Never reads the local laptop's disk for remote sessions.
-fn classify_agent_nav(
-    app: &dyn BrowserSurfaceHost,
-    owner: &ServerKey,
-    sid: &str,
-    fallback_dir: &str,
-    raw: &str,
-) -> Result<ClassifiedNav, String> {
-    let trimmed = raw.trim();
-    if trimmed.eq_ignore_ascii_case("about:blank") {
-        return Ok(ClassifiedNav::Web("about:blank".into()));
-    }
-    if is_preview_scheme(trimmed) || is_workspace_scheme(trimmed) {
-        return Err("Direct oc-preview:// and workspace:// URLs are not allowed.".into());
-    }
-    if browser_pane::policy::extension_origin(trimmed) {
-        return Err(browser_pane::policy::extension_page_refusal(trimmed));
-    }
-
-    let is_local = session_server_is_local_for(app, Some(owner), Some(sid));
-    let fb = (!fallback_dir.is_empty()).then_some(fallback_dir);
-
-    if browser_pane::policy::is_file_scheme(trimmed) && !is_local {
-        let root = browser_session_directory_for(app, Some(owner), sid, fb);
-        let is_win = root_is_windows(&root);
-        let Some(target_path) = parse_remote_file_url_path(trimmed, is_win) else {
-            return Err("Invalid file:// URL for remote workspace preview.".into());
-        };
-        let Some(rel) = relative_to_root(&target_path, &root) else {
-            return Err("file:// URL is outside the remote session's workspace.".into());
-        };
-        let suffix = trimmed.find(['?', '#']).map_or("", |i| &trimmed[i..]);
-        return match resolve_workspace_file_target_with_suffix(app, Some(owner), sid, fb, &rel, suffix, true) {
-            PreviewTarget::Preview { display_url, spec } => Ok(ClassifiedNav::Preview { display_url, spec }),
-            PreviewTarget::Refused(code) => Err(refusal_message(app, owner, sid, fb, code)),
-            PreviewTarget::NotPreview => Err("file:// URL is not allowed.".into()),
-        };
-    }
-
-    let candidate = browser_pane::with_scheme(trimmed);
-    match resolve_preview_target_for(app, Some(owner), Some(sid), fb, &candidate, true) {
-        PreviewTarget::Preview { display_url, spec } => Ok(ClassifiedNav::Preview { display_url, spec }),
-        PreviewTarget::Refused(code) => Err(refusal_message(app, owner, sid, fb, code)),
-        PreviewTarget::NotPreview => {
-            let normalized = browser_pane::normalize_url(&candidate, &[])?;
-            Ok(ClassifiedNav::Web(normalized))
-        }
-    }
-}
-
-fn refusal_message(
-    app: &dyn BrowserSurfaceHost,
-    owner: &ServerKey,
-    sid: &str,
-    fb: Option<&str>,
-    code: &str,
-) -> String {
-    let has_roots = !app.browser_file_roots_for(Some(owner), Some(sid), fb).is_empty();
-    let why = match code {
-        "browser.address.credentials" => browser_pane::policy::Refusal::Credentials,
-        "browser.address.home" => browser_pane::policy::Refusal::HomeWorkspace,
-        "browser.address.broad_workspace" => browser_pane::policy::Refusal::BroadWorkspace,
-        "browser.address.workspace" => browser_pane::policy::Refusal::Workspace,
-        _ => browser_pane::policy::Refusal::Web,
-    };
-    why.agent_message(has_roots).to_owned()
-}
-
-/// Pure-string `file:///<path>` decoder for remote workspaces (never touches the local filesystem).
-fn parse_remote_file_url_path(input: &str, is_win: bool) -> Option<String> {
-    if input.len() < 8 || !input.as_bytes()[..7].eq_ignore_ascii_case(b"file://") {
-        return None;
-    }
-    let after = &input[7..];
-    let raw_path = after.split(['?', '#']).next().unwrap_or(after);
-    if !raw_path.starts_with('/') || raw_path.starts_with("//") {
-        return None;
-    }
-    let bytes = raw_path.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let hi = (*bytes.get(i + 1)? as char).to_digit(16)?;
-            let lo = (*bytes.get(i + 2)? as char).to_digit(16)?;
-            let byte = ((hi << 4) | lo) as u8;
-            // Reject encoded path separators and NUL to prevent traversal smuggling.
-            if matches!(byte, 0 | b'/' | b'\\') {
-                return None;
-            }
-            out.push(byte);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    let decoded = String::from_utf8(out).ok()?;
-    if decoded.chars().any(char::is_control) {
-        return None;
-    }
-    let norm = decoded.replace('\\', "/");
-    if is_win
-        && let Some(stripped) = norm.strip_prefix('/')
-        && stripped.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-        && stripped.as_bytes().get(1) == Some(&b':')
-    {
-        return Some(stripped.to_owned());
-    }
-    Some(norm)
 }

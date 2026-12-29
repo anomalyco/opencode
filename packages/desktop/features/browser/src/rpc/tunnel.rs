@@ -562,18 +562,19 @@ pub(super) fn sync_remote_tunnels(app: &mut dyn BrowserRpcHost) {
                 let (tx_c, w_c, k_c, c_c) = (msg_tx.clone(), waker.clone(), key.clone(), connection_id.clone());
                 proxy.activate(
                     Box::new(move || {
-                        let _ = tx_r.send(TunnelMsg::Ready { server_key: k_r, connection_id: c_r });
+                        tx_r.send(TunnelMsg::Ready { server_key: k_r, connection_id: c_r }).ok();
                         if let Some(w) = w_r {
                             w();
                         }
                     }),
                     Box::new(move |info| {
-                        let _ = tx_c.send(TunnelMsg::Ended {
+                        tx_c.send(TunnelMsg::Ended {
                             server_key: k_c,
                             connection_id: c_c,
                             replaced: info.replaced,
                             reason: info.reason,
-                        });
+                        })
+                        .ok();
                         if let Some(w) = w_c {
                             w();
                         }

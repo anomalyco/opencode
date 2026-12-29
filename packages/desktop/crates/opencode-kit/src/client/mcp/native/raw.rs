@@ -93,7 +93,7 @@ impl RawWsSender {
     /// Requests a graceful `1000 Normal` close and wakes the poller without blocking.
     pub fn close(&self) {
         self.closed.store(true, Ordering::Release);
-        let _ = self.tx.try_send(RawWsOut::Close);
+        self.tx.try_send(RawWsOut::Close).ok();
         self.poller.notify().ok();
     }
 
@@ -155,7 +155,7 @@ impl RawWsConn {
 
         let mut pending: VecDeque<Message> = VecDeque::new();
         let mut want_write = false;
-        let mut events = Events::with_capacity(std::num::NonZeroUsize::new(8).unwrap());
+        let mut events = Events::with_capacity(std::num::NonZeroUsize::new(8).unwrap_or(std::num::NonZeroUsize::MIN));
         let mut close_info: (Option<u16>, String) = (None, String::new());
         let mut graceful = false;
 
