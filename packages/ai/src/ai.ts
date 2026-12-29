@@ -69,13 +69,13 @@ export const layer: Layer.Layer<Service, never, RequestExecutor.Http> = Layer.ef
           responseEvents: (response) => [{ type: "finish" as const, ...response }],
         },
       ),
-      decision: DecisionClient.make(executor.execute, http),
-      embedding: EmbeddingClient.make(executor.execute),
+      decide: DecisionClient.make(executor.execute, http).generate,
+      embed: EmbeddingClient.make(executor.execute).generate,
     })
   }),
 )
 
-/** `AI` over `http`, which stays in the output so `ai.bytes`, `ai.write` and Realtime resolve. */
+/** `AI` over `http`, which stays in the output so `ai.media.bytes`, `ai.media.write` and Realtime resolve. */
 export const layerWith = <E, R>(http: Layer.Layer<RequestExecutor.Http, E, R>) => layer.pipe(Layer.provideMerge(http))
 
 /** `AI` over `fetch`: the one layer most programs need. */

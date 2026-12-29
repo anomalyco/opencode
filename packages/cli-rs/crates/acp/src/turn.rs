@@ -987,6 +987,7 @@ fn inherit(state: &TurnState) -> TurnState {
         open_children: state.open_children.clone(),
         shells: state.shells.clone(),
         asks: state.asks.clone(),
+        streamed: state.streamed.clone(),
         tools: state.tools.clone(),
         ..TurnState::default()
     }

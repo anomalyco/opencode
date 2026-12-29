@@ -338,7 +338,7 @@ describe("ai.image.status / result / cancel / generate / stream / Google Interac
         id: "gs://bucket/layer1.png",
         mediaType: "image/png",
       })
-      expect([...(yield* ai.bytes(response.images[0]))]).toEqual([1, 2, 3])
+      expect([...(yield* ai.media.bytes(response.images[0]))]).toEqual([1, 2, 3])
       expect(calls[1].headers.get("x-goog-api-key")).toBe("test")
     }).pipe(
       Effect.provide(

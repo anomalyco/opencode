@@ -19,7 +19,7 @@ use crate::protocols::google_media::{self, GeminiChunk, GeminiMetadata};
 use crate::protocols::speech_common::{
     PcmEncoding, container, finish_audio, parse_sample_rate, pcm,
 };
-use crate::schema::options::{NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, deep_merge_json};
 use crate::transport::ExecutedResponse;
 use crate::transport::sse::{SseOptions, SseStream};
 
@@ -41,7 +41,7 @@ pub struct GoogleSpeechOptions {
 
 impl GoogleSpeechOptions {}
 
-impl From<GoogleSpeechOptions> for NativeOptions {
+impl From<GoogleSpeechOptions> for NativeMap {
     fn from(options: GoogleSpeechOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -179,8 +179,8 @@ impl SpeechProtocol for GoogleSpeechProtocol {
             ("responseModalities".to_owned(), json!(["AUDIO"])),
             ("speechConfig".to_owned(), Value::Object(speech_config)),
         ]);
-        if !request.native.is_empty() {
-            deep_merge_json(&mut gen_config, request.native.clone());
+        if !request.native_raw.is_empty() {
+            deep_merge_json(&mut gen_config, request.native_raw.clone());
         }
 
         let mut body = Map::from_iter([
@@ -190,9 +190,7 @@ impl SpeechProtocol for GoogleSpeechProtocol {
             ),
             ("generationConfig".to_owned(), Value::Object(gen_config)),
         ]);
-        if let Some(overlay) = request.http.body_object()? {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
 
         Ok(MediaBody::json(body))
     }

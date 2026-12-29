@@ -1,6 +1,6 @@
 import type { Model } from "@opencode/schema/model"
 
-const fullCodeModeHidden = ["glob", "grep", "webfetch"] as const
+const fullCodeModeHidden = ["glob", "grep"] as const
 
 export interface ModelTools {
   readonly hidden: Set<string>
@@ -11,10 +11,13 @@ export function modelTools(input: {
   readonly model?: Model.Info
   readonly websearch: boolean
   readonly fullCodeMode: boolean
+  /** A /btw side thread, the only place handoff works. */
+  readonly side?: boolean
 }): ModelTools {
   const hidden = new Set<string>()
+  if (!input.side) hidden.add("handoff")
   if (!input.websearch) hidden.add("websearch")
-  // Code Mode programs search and fetch through shell and their `fetch` global, so these tools only add noise.
+  // Code Mode programs search through shell, so these tools only add noise.
   if (input.fullCodeMode) for (const name of fullCodeModeHidden) hidden.add(name)
 
   // GPT-5+ edits with patch; every other model edits with edit and write.

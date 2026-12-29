@@ -16,7 +16,7 @@ use crate::media::protocol::{
     MediaProtocolKind, decoded_asset, expiring_url, map_failure, media_reference,
 };
 use crate::protocols::image_sizing::{self, Limits, Shape, Size};
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, NativeMetadata, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub const PATH: &str = "/image_generation";
@@ -124,7 +124,7 @@ pub struct MiniMaxImageOptions {
     pub height: Option<u32>,
 }
 
-impl From<MiniMaxImageOptions> for NativeOptions {
+impl From<MiniMaxImageOptions> for NativeMap {
     fn from(options: MiniMaxImageOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -216,7 +216,7 @@ fn resolve_sizing(request: &ImageRequest) -> Result<Map<String, Value>> {
     ))
 }
 
-fn has_native_size(native: &NativeOptions) -> bool {
+fn has_native_size(native: &NativeMap) -> bool {
     native.get("aspect_ratio").is_some_and(|v| !v.is_null())
         || native.get("width").is_some_and(|v| !v.is_null())
         || native.get("height").is_some_and(|v| !v.is_null())
@@ -246,7 +246,7 @@ impl ImageRouteProtocol for MiniMaxImagesProtocol {
             aspect: request.aspect.as_ref().map(|a| a.as_str()),
             resolution: request.resolution.as_ref().map(|r| r.as_str()),
         };
-        if has_native_size(&request.native) && image_sizing::is_requested(shape) {
+        if has_native_size(&request.native_raw) && image_sizing::is_requested(shape) {
             return Err(AiError::invalid_request(
                 "MiniMax native aspect_ratio, width and height replace aspect and resolution; set one or the other",
             ));
@@ -276,17 +276,17 @@ impl ImageRouteProtocol for MiniMaxImagesProtocol {
 
         let mut native_out = Map::new();
         let rf = request
-            .native
+            .native_raw
             .get("responseFormat")
             .and_then(Value::as_str)
             .unwrap_or("base64");
         native_out.insert("response_format".into(), Value::String(rf.to_owned()));
-        if let Some(po) = request.native.get("promptOptimizer")
+        if let Some(po) = request.native_raw.get("promptOptimizer")
             && !po.is_null()
         {
             native_out.insert("prompt_optimizer".into(), po.clone());
         }
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             if matches!(k.as_str(), "responseFormat" | "promptOptimizer") {
                 continue;
             }
@@ -296,9 +296,7 @@ impl ImageRouteProtocol for MiniMaxImagesProtocol {
         }
         deep_merge_json(&mut body, native_out);
 
-        if let Some(overlay) = request.http.body_object()? {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
         Ok(MediaBody::json(body))
     }
 

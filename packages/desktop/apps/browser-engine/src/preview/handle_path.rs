@@ -65,11 +65,11 @@ pub fn pin_root(workspace: &str, home: Option<&str>) -> Option<RootPin> {
     if !browser_policy::is_safe_workspace_root(&pin.canonical_path, home) {
         return None;
     }
-    if let Some(h) = home
-        && let Some(canon_home) = browser_policy::resolve_local_home(h)
-        && !browser_policy::is_safe_workspace_root(&pin.canonical_path, Some(&canon_home))
-    {
-        return None;
+    if let Some(h) = home {
+        let canon_home = browser_policy::resolve_local_home(h);
+        if !browser_policy::is_safe_workspace_root(&pin.canonical_path, canon_home.as_deref()) {
+            return None;
+        }
     }
     Some(pin)
 }

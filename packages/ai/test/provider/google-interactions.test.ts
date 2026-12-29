@@ -4,7 +4,7 @@ import { ai, Media, Message, MediaPart, ToolDefinition } from "../../src/effect.
 import { GoogleInteractions } from "../../src/protocols/google-interactions.js"
 import { Google } from "../../src/providers/google.js"
 import { Auth } from "../../src/route/auth.js"
-import { compileRequest } from "../../src/testing.js"
+import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
@@ -164,6 +164,25 @@ describe("Google Interactions", () => {
       ])
       expect(withToolCall.finish).toEqual({ reason: "tool-calls", raw: "completed" })
       expect(textOnly.finish).toEqual({ reason: "stop", raw: "completed" })
+    }),
+  )
+
+  it.effect("omits native metadata for unsigned thought and function_call steps", () =>
+    Effect.gen(function* () {
+      const response = yield* generate(
+        { event_type: "step.start", index: 0, step: { type: "thought", summary: [{ type: "text", text: "Plan." }] } },
+        { event_type: "step.stop", index: 0 },
+        {
+          event_type: "step.start",
+          index: 1,
+          step: { type: "function_call", id: "call_1", name: "lookup", arguments: { query: "weather" } },
+        },
+        { event_type: "step.stop", index: 1 },
+        { event_type: "interaction.completed", interaction: { id: "int_1", status: "completed" } },
+      )
+
+      expect(response.message.content.map((part) => part.type)).toEqual(["reasoning", "tool-call"])
+      for (const part of response.message.content) expect(Object.hasOwn(part, "native")).toBe(false)
     }),
   )
 

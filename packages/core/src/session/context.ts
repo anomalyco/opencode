@@ -1,6 +1,6 @@
 export * as SessionContext from "./context.js"
 
-import type { Message } from "@opencode/ai/effect"
+import type { Message, ToolDefinition } from "@opencode/ai/effect"
 import { Model } from "../model.js"
 import { Permission } from "../permission.js"
 import { Context, Effect, Layer } from "effect"
@@ -8,6 +8,7 @@ import { Agent } from "../agent.js"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
 import { CodeModeAgents } from "../codemode/agents.js"
 import { CodeModeApi } from "../codemode/api.js"
+import { CodeModeFile } from "../codemode/file.js"
 import { CodeModeInstructions } from "../codemode/instructions.js"
 import { CodeModeRepl } from "../codemode/repl.js"
 import { CodeModeTool } from "../codemode/tool.js"
@@ -54,6 +55,11 @@ export interface Selection {
   readonly agent: Agent.Selection & { readonly info: Agent.Info }
   readonly instructions: Instructions.List
   readonly tools: Tool.Snapshot
+  /**
+   * Tools offered partway through the conversation, after the history a side thread copied, instead of in the leading
+   * tool list, so the thread keeps the main session's cached prompt prefix. They still run through `tools`.
+   */
+  readonly added?: ReadonlyArray<ToolDefinition>
   readonly replModeKey?: string
 }
 
@@ -63,7 +69,10 @@ export interface Loaded {
   readonly model: SessionRunnerModel.Resolved
   readonly initial: ReadonlyArray<Instructions.Rendered>
   readonly messages: ReadonlyArray<SessionMessage.Info>
+  /** Stored sequence numbers by message ID, for anchoring in-place tool updates. */
+  readonly messageSeqs?: ReadonlyMap<string, number>
   readonly tools: Tool.Snapshot
+  readonly added?: ReadonlyArray<ToolDefinition>
   /** Where pasted attachments are stored, for the request to name; see {@link Interface.attachmentPaths}. */
   readonly attachmentPaths?: AttachmentPaths
 }
@@ -206,19 +215,17 @@ const layer = Layer.effect(
       const agent = yield* selectAgent(session)
       // Session permissions narrow discovery the same way they narrow the tool snapshot.
       const policy = Permission.Policy.fromRules(agent.info.permissions, session.permissions ?? [])
-      const [selected, hasWebSearch, fullCodeMode, replFlag, opencodeApi, agentsFlag, agentsImplementation] =
-        yield* Effect.all(
-          [
-            models.select(session, model.available).pipe(Effect.orElseSucceed(() => undefined)),
-            websearch.available(),
-            flags.enabled("full_codemode"),
-            flags.enabled("codemode_repl"),
-            flags.enabled("opencode_api"),
-            flags.enabled("codemode_agents"),
-            agentRunner.current,
-          ],
-          { concurrency: "unbounded" },
-        )
+      const [selected, hasWebSearch, fullCodeMode, replFlag, agentsFlag, agentsImplementation] = yield* Effect.all(
+        [
+          models.select(session, model.available).pipe(Effect.orElseSucceed(() => undefined)),
+          websearch.available(),
+          flags.enabled("full_codemode"),
+          flags.enabled("codemode_repl"),
+          flags.enabled("codemode_agents"),
+          agentRunner.current,
+        ],
+        { concurrency: "unbounded" },
+      )
       // The flag alone isn't enough: the plugin that runs agent() and llm() registers only if it was on at startup.
       const codeModeAgents = agentsFlag && agentsImplementation !== undefined
       const fallbackRef = session.model ?? agent.info.model
@@ -229,23 +236,29 @@ const layer = Layer.effect(
         agents: codeModeAgents,
         ...(full && replFlag ? { repl: true, ...(session.parentID !== undefined ? { subagent: true } : {}) } : {}),
       }
-      const available = modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full })
+      const side = !!session.fork && (yield* store.sideParent(sessionID)) !== undefined
+      const available = modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full, side })
       const delegate =
         !Permission.Policy.isActionDenied(policy, "subagent") &&
         (yield* SubagentDepth.reached(session, store, config)) === undefined
       if (!delegate) available.hidden.add("subagent")
-      const tools = yield* registry.snapshot(policy, {
+      const snapshot = yield* registry.snapshot(policy, {
         mode,
         services,
         // `opencode://` reaches this server's own API, which a confined workspace environment must not.
         api: Context.make(
           CodeModeApi.Service,
-          environment.id === Environment.localID ? (opencodeApi ? api : CodeModeApi.disabled) : CodeModeApi.unavailable,
+          environment.id === Environment.localID ? api : CodeModeApi.unavailable,
         ).pipe(Context.add(Location.Service, location)),
         agents: agentRunner,
         // An agent that can't run `execute` keeps every tool direct, so give it the flag-off policy.
         tools: available,
       })
+      const added = side ? snapshot.definitions.filter((definition) => definition.name === "handoff") : []
+      const tools =
+        added.length === 0
+          ? snapshot
+          : { ...snapshot, definitions: snapshot.definitions.filter((definition) => !added.includes(definition)) }
       const cwd = yield* sessionCwd.current(session.id)
       const loaded = yield* Effect.all(
         {
@@ -268,6 +281,7 @@ const layer = Layer.effect(
         // the date and environment, which vary by day and directory.
         instructions: Instructions.combine([
           CodeModeInstructions.make(tools.codeModeCatalog),
+          CodeModeFile.instructions(mode.full && tools.codeModeCatalog !== undefined),
           CodeModeAgents.instructions(codeModeAgents && tools.codeModeCatalog !== undefined, delegate),
           loaded.mcp,
           loaded.references,
@@ -281,6 +295,7 @@ const layer = Layer.effect(
           AgentInstructions.make(agent.info),
         ]),
         tools,
+        ...(added.length === 0 ? {} : { added }),
         ...(mode.repl === true ? { replModeKey: CodeModeRepl.modeKey(mode.agents) } : {}),
       }
     })
@@ -300,7 +315,14 @@ const layer = Layer.effect(
       const model = yield* resolveModel(session, { kind: "primary", agent: agent.id })
       const history = yield* SessionHistory.entriesForRunner(db, session.id, instructions, model)
       const messages = history.entries.map((entry) => entry.message)
-      return { model, initial: history.initial, messages, attachmentPaths: yield* attachmentPaths(messages) }
+      const messageSeqs = new Map<string, number>(history.entries.map((entry) => [entry.message.id, entry.seq]))
+      return {
+        model,
+        initial: history.initial,
+        messages,
+        messageSeqs,
+        attachmentPaths: yield* attachmentPaths(messages),
+      }
     })
 
     const replay = Effect.fn("SessionContext.replay")(function* (
@@ -319,6 +341,7 @@ const layer = Layer.effect(
         session: selection.session,
         agent: selection.agent,
         tools: selection.tools,
+        added: selection.added,
         ...(yield* primary(selection.session, selection.agent, selection.instructions)),
       }
     })
@@ -335,11 +358,13 @@ const minimalVariant = (info: Model.Info) =>
 
 /**
  * `none` and `minimal` always reduce reasoning. `low` can enable reasoning on a model whose default
- * does not reason, so it is only used when it ranks below the variant the session selected.
+ * does not reason, so it is only used when it ranks below the session's effective variant (falling
+ * back to `info.experimental?.defaultVariant` when unset or `"default"`).
  */
 const lowerVariant = (info: Model.Info, selected: Model.VariantID | undefined) => {
+  const effective = selected === undefined || selected === "default" ? info.experimental?.defaultVariant : selected
   const rank = (id: Model.VariantID | undefined) => info.variants.findIndex((item) => item.id === id)
-  return MINIMAL_REASONING_VARIANTS.find((id) => rank(id) !== -1 && (id !== "low" || rank(id) < rank(selected)))
+  return MINIMAL_REASONING_VARIANTS.find((id) => rank(id) !== -1 && (id !== "low" || rank(id) < rank(effective)))
 }
 
 export const node = makeLocationNode({

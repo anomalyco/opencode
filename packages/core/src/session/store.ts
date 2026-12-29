@@ -16,6 +16,7 @@ import { Session } from "@opencode/schema/session"
 import { SessionMessageTable, SessionTable } from "./sql.js"
 import { JobTable } from "../job/sql.js"
 import { fromRow } from "./info.js"
+import { SessionSide } from "./side.js"
 import { LiveText } from "./runner/live-text.js"
 import { LiveToolMetadata } from "./runner/live-tool-metadata.js"
 
@@ -58,6 +59,8 @@ export type MessagesInput = {
 
 export interface Interface {
   readonly get: (sessionID: Session.ID) => Effect.Effect<Session.Info | undefined>
+  readonly listSides: (sessionID: Session.ID) => Effect.Effect<Session.Info[]>
+  readonly sideParent: (sessionID: Session.ID) => Effect.Effect<Session.ID | undefined>
   readonly list: (input?: ListInput) => Effect.Effect<Session.Info[]>
   readonly messages: (input: MessagesInput) => Effect.Effect<SessionMessage.Info[], MessageDecodeError>
   readonly context: (sessionID: Session.ID) => Effect.Effect<SessionMessage.Info[], MessageDecodeError>
@@ -181,12 +184,44 @@ const layer = Layer.effect(
         const row = yield* db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get().pipe(Effect.orDie)
         return row ? fromRow(row) : undefined
       }),
+      listSides: Effect.fnUntraced(function* (sessionID) {
+        const rows = yield* db
+          .select()
+          .from(SessionTable)
+          .where(
+            and(
+              eq(SessionTable.fork_session_id, sessionID),
+              sql`json_type(${SessionTable.metadata}, ${SessionSide.METADATA_PATH}) = 'true'`,
+            ),
+          )
+          .orderBy(desc(SessionTable.time_updated), desc(SessionTable.id))
+          .all()
+          .pipe(Effect.orDie)
+        return rows.map(fromRow)
+      }),
+      sideParent: Effect.fnUntraced(function* (sessionID) {
+        const row = yield* db
+          .select({ parent: SessionTable.fork_session_id })
+          .from(SessionTable)
+          .where(
+            and(
+              eq(SessionTable.id, sessionID),
+              sql`json_type(${SessionTable.metadata}, ${SessionSide.METADATA_PATH}) = 'true'`,
+            ),
+          )
+          .get()
+          .pipe(Effect.orDie)
+        return row?.parent ?? undefined
+      }),
       list: Effect.fn("SessionStore.list")(function* (input = {}) {
         const direction = input.anchor?.direction ?? "next"
         const requestedOrder = input.order ?? "desc"
         const order = direction === "previous" ? (requestedOrder === "asc" ? "desc" : "asc") : requestedOrder
         const sortColumn = SessionTable.time_updated
-        const conditions: SQL[] = []
+        // Only forks can be side threads, so short-circuit before inspecting metadata JSON.
+        const conditions: SQL[] = [
+          sql`(${SessionTable.fork_session_id} IS NULL OR ${SessionTable.metadata} IS NULL OR json_type(${SessionTable.metadata}, ${SessionSide.METADATA_PATH}) IS NOT 'true')`,
+        ]
         if ("directory" in input) conditions.push(eq(SessionTable.directory, input.directory))
         if (input.workspaceID) conditions.push(eq(SessionTable.workspace_id, input.workspaceID))
         if ("project" in input) conditions.push(eq(SessionTable.project_id, input.project))
@@ -225,7 +260,7 @@ const layer = Layer.effect(
         const query = db
           .select()
           .from(SessionTable)
-          .where(conditions.length > 0 ? and(...conditions) : undefined)
+          .where(and(...conditions))
           .orderBy(
             order === "asc" ? asc(sortColumn) : desc(sortColumn),
             order === "asc" ? asc(SessionTable.id) : desc(SessionTable.id),

@@ -100,7 +100,7 @@ async fn streams_an_admitted_turn_and_resolves_with_usage_after_its_terminal_eve
         vec![
             reasoning_delta(session, "msg_assistant", "think-1", 0),
             reasoning_delta(session, "msg_assistant", " continued", 0),
-            text_delta(session, "msg_assistant", "hello", 1),
+            text_delta(session, "msg_assistant", "hello", 0),
             reasoning_delta(session, "msg_assistant", "think-2", 1),
             tool_started(session, "call_ok", "shell"),
             tool_called(session, "call_ok", json!({ "command": "printf done", "workdir": "sub" })),

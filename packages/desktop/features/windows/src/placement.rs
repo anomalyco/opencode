@@ -147,7 +147,7 @@ impl Placement {
             }
         };
         let p_display = p.display.map(|((x, y), (w, h))| [x, y, w as i32, h as i32]);
-        let display = if iconic_pos { before_display.or(p_display) } else { p_display };
+        let display = if iconic_pos { before_display.or(p_display) } else { p_display.or(before_display) };
         let next = Placement::Placed { mode, normal, display };
         (next, Some(next.frame()))
     }
@@ -327,19 +327,66 @@ pub fn apply_wayland_opening_size(f: &Frame, scale: &mut f32, app_size: &mut (f3
     }
 }
 
+/// Resolves the connected display `f` opens on, preferring an exact `f.display` bounds match over
+/// center-point containment so mixed-DPI macOS displays whose per-screen physical rects overlap
+/// (for example, a 2x primary beside a 1x secondary) keep their saved monitor.
+pub fn target_display<'a>(f: &Frame, displays: &'a [Display]) -> Option<&'a Display> {
+    let bounds = |d: &Display| [d.position.0, d.position.1, d.size.0 as i32, d.size.1 as i32];
+    let center = f.x.zip(f.y).map(|(x, y)| {
+        (x.saturating_add((f.width / 2) as i32), y.saturating_add((f.height / 2) as i32))
+    });
+    let contains_center = |d: &Display| {
+        let Some((cx, cy)) = center else { return true };
+        let b = bounds(d);
+        cx >= b[0] && cy >= b[1] && cx < b[0].saturating_add(b[2]) && cy < b[1].saturating_add(b[3])
+    };
+    if let Some(saved) = f.display
+        && let Some(matched) = displays.iter().find(|d| bounds(d) == saved)
+        && (f.maximized || f.full_screen || contains_center(matched))
+    {
+        return Some(matched);
+    }
+    center.and_then(|_| displays.iter().find(|d| contains_center(d)))
+}
+
 /// Applies an opening `frame` to `spec`. On Wayland, leaves `position` and `physical_size` unset
-/// so the logical `AppSpec::size` seeded by the caller is used directly.
-pub fn apply_frame<A>(
+/// so the logical `AppSpec::size` seeded by the caller is used directly. Elsewhere, passes the
+/// matched display's explicit target for full-screen opens (and converts macOS physical origins to
+/// logical points using that display's own scale so overlapping mixed-DPI rects do not drift to
+/// the main screen).
+pub fn apply_frame<A: 'static>(
     mut spec: rune::WindowSpec<A>,
     frame: Option<Frame>,
+    displays: &[Display],
     wayland: bool,
 ) -> rune::WindowSpec<A> {
     if let Some(f) = frame {
+        let target = (!wayland).then(|| target_display(&f, displays)).flatten();
         if !wayland {
-            spec.options.position = f.x.zip(f.y);
             spec.options.physical_size = Some((f.width, f.height));
+            if let Some((x, y)) = f.x.zip(f.y) {
+                #[cfg(target_os = "macos")]
+                let logical = target
+                    .map(|d| d.scale)
+                    .filter(|s| s.is_finite() && *s > 0.0)
+                    .map(|s| (f64::from(x) / s, f64::from(y) / s));
+                #[cfg(not(target_os = "macos"))]
+                let logical: Option<(f64, f64)> = None;
+                if let Some(pos) = logical {
+                    spec = spec.logical_position(pos);
+                } else {
+                    spec.options.position = Some((x, y));
+                }
+            }
         }
-        spec = spec.maximized(f.maximized).full_screen(f.full_screen);
+        spec = spec.maximized(f.maximized);
+        if f.full_screen
+            && let Some(id) = target.and_then(|d| d.id.clone())
+        {
+            spec = spec.full_screen_on(rune::DisplayTarget::Id(id));
+        } else {
+            spec = spec.full_screen(f.full_screen);
+        }
     }
     spec
 }

@@ -141,7 +141,8 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
   const focusRightPane = () => {
     setActivePane("right")
     if (activePanel()) {
-      panelNode?.focus()
+      // Panels with their own input (such as /btw) focus it once interactive; don't steal focus back to the container.
+      if (!within(renderer.currentFocusedRenderable, panelNode)) panelNode?.focus()
       return
     }
     focusTerminal?.()

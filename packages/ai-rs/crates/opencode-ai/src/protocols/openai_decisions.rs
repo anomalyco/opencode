@@ -16,12 +16,12 @@ use crate::media::decision::{
     DecisionQuestion, DecisionRequest, DecisionResponse, ScoreProbability,
 };
 use crate::protocols::shared::{
-    media_reference, merge_json_records, subtract_tokens, sum_tokens, total_tokens,
-    validate_probability,
+    media_reference, merge_json_records, reported_billing, subtract_tokens, sum_tokens,
+    total_tokens, validate_probability,
 };
 use crate::schema::events::Usage;
 use crate::schema::media::MediaKind;
-use crate::schema::options::NativeOptions;
+use crate::schema::options::NativeMap;
 
 const ID: &str = "openai-decisions";
 const NAME: &str = "OpenAI Decisions";
@@ -52,7 +52,7 @@ pub struct OpenAiDecisionOptions {
     pub safety_identifier: Option<String>,
 }
 
-impl From<OpenAiDecisionOptions> for NativeOptions {
+impl From<OpenAiDecisionOptions> for NativeMap {
     fn from(opts: OpenAiDecisionOptions) -> Self {
         match serde_json::to_value(opts) {
             Ok(Value::Object(map)) => map,
@@ -112,7 +112,7 @@ impl DecisionProtocol for OpenAiDecisionsProtocol {
 
     fn encode_request(&self, request: &DecisionRequest) -> Result<Map<String, Value>> {
         let mut native_base = Map::new();
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             match k.as_str() {
                 "promptCacheKey" => {
                     let s = v.as_str().ok_or_else(|| {
@@ -392,6 +392,7 @@ fn map_responses_usage(raw: &Map<String, Value>, metadata_key: &str) -> Usage {
         cache_write_input_tokens: cache_write,
         reasoning_tokens: reasoning,
         total_tokens: total_tokens(input_tokens, output_tokens, reported_total),
+        cost: reported_billing(raw, &[]),
         native: Some(native),
         ..Default::default()
     }

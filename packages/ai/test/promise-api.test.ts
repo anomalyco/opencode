@@ -10,7 +10,7 @@ import {
   StreamEvent,
   ToolResultPart,
   ToolResultValue,
-  type LLMRequest,
+  type TextRequest,
 } from "@opencode/ai"
 import { sseEvents } from "./lib/sse.js"
 
@@ -114,7 +114,7 @@ describe("custom providers from the Promise entry", () => {
   })
 
   test("hand an Api.make generator a normalized request", async () => {
-    const seen: Array<LLMRequest> = []
+    const seen: Array<TextRequest> = []
     const model = custom(async function* (request) {
       seen.push(request)
       yield StreamEvent.toolCallText({ id: "c2", name: "crm_lookup", input: '{"q":1}' })

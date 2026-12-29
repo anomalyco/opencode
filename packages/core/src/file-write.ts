@@ -28,11 +28,13 @@ export interface Interface {
     file: string,
     context: FileAccess.Invocation,
   ) => Effect.Effect<FileAccess.Target, Environment.Failed | Permission.Error | SessionErrors.NotFoundError>
-  /** Request edit approval for a resolved target, showing the change when it is known. */
+  /** Request edit approval for resolved targets, showing the changes when they are known. */
   readonly authorize: (
-    target: FileAccess.Target,
+    target: FileAccess.Target | ReadonlyArray<FileAccess.Target>,
     context: FileAccess.Invocation,
-    preview?: FileDiff.Info,
+    preview?:
+      | FileDiff.Info
+      | { readonly filepath: string; readonly diff: string; readonly files: ReadonlyArray<FileDiff.Info> },
   ) => Effect.Effect<void, Permission.Error | SessionErrors.NotFoundError>
   /** Write approved text, keeping an existing UTF-8 BOM, then format the file. */
   readonly commit: (
@@ -51,6 +53,40 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/FileWrite") {}
 
+export const authorize = Effect.fn("FileWrite.authorize")(function* (
+  permission: Permission.Interface,
+  target: FileAccess.Target | ReadonlyArray<FileAccess.Target>,
+  context: FileAccess.Invocation,
+  preview?: Parameters<Interface["authorize"]>[2],
+) {
+  const targets = "resource" in target ? [target] : target
+  yield* permission.assert(
+    {
+      action: "edit",
+      resources: [...new Set(targets.map((target) => target.resource))],
+      save: [...new Set(targets.map(FileAccess.always))],
+      metadata:
+        preview === undefined
+          ? undefined
+          : "files" in preview
+            ? preview
+            : // Shallow-copy so permission.evaluate hooks mutating the preview cannot alter a caller's diff.
+              { files: [{ ...preview }] },
+      ...Permission.invocation(context),
+    },
+    { aliases: FileAccess.aliases(targets) },
+  )
+})
+
+export const format = Effect.fn("FileWrite.format")(function* (
+  formatter: Formatter.Interface,
+  target: FileAccess.Target,
+  bom: boolean,
+) {
+  if (!(yield* formatter.file(target))) return undefined
+  return yield* FileMutation.syncTextBom(target.environment.files, target.absolute, bom)
+})
+
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -65,31 +101,14 @@ const layer = Layer.effect(
       return target
     })
 
-    const authorize = Effect.fn("FileWrite.authorize")(function* (
-      target: FileAccess.Target,
-      context: FileAccess.Invocation,
-      preview?: FileDiff.Info,
-    ) {
-      yield* permission.assert(
-        {
-          action: "edit",
-          resources: [target.resource],
-          save: [FileAccess.always(target)],
-          // Shallow-copy so permission.evaluate hooks mutating the preview cannot alter a caller's diff.
-          metadata: preview ? { files: [{ ...preview }] } : undefined,
-          ...Permission.invocation(context),
-        },
-        { aliases: FileAccess.aliases([target]) },
-      )
-    })
+    const serviceAuthorize: Interface["authorize"] = (target, context, preview) =>
+      authorize(permission, target, context, preview)
 
     const commit = Effect.fn("FileWrite.commit")(function* (target: FileAccess.Target, content: string) {
       const written = yield* fileMutation.writeTextPreservingBom({ target, content })
-      if (!(yield* formatter.file(target))) return written
-      return {
-        ...written,
-        formatted: yield* FileMutation.syncTextBom(target.environment.files, target.absolute, written.bom),
-      } satisfies Written
+      const formatted = yield* format(formatter, target, written.bom)
+      if (formatted === undefined) return written
+      return { ...written, formatted } satisfies Written
     })
 
     const write = Effect.fn("FileWrite.write")(function* (input: WriteInput, context: FileAccess.Invocation) {
@@ -99,7 +118,7 @@ const layer = Layer.effect(
         const before = current?.text ?? ""
         const status = current ? "modified" : "added"
         const preview = fileDiff(resolved.resource, before, Bom.split(input.content).text, status)
-        yield* authorize(resolved, context, preview)
+        yield* serviceAuthorize(resolved, context, preview)
         const written: Written = yield* commit(resolved, input.content)
         const diff =
           written.formatted === undefined ? preview : fileDiff(written.resource, before, written.formatted, status)
@@ -107,7 +126,7 @@ const layer = Layer.effect(
       }).pipe(fileMutation.withLock([resolved]))
     })
 
-    return Service.of({ target, authorize, commit, write })
+    return Service.of({ target, authorize: serviceAuthorize, commit, write })
   }),
 )
 

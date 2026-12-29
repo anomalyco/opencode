@@ -18,15 +18,15 @@ use crate::generation::{
     StartedGeneration, result_events, wait,
 };
 use crate::media::protocol::{
-    DecodeContext, MediaProtocolKind, ResolvedExchange, VideoRouteProtocol, call_followup,
-    call_get_with_retry, is_valid_aspect_ratio, make_poll_context, merge_native_defaults,
-    not_queued_error, resolve_exchange, submit_media_body,
+    DecodeContext, MediaMode, MediaProtocolKind, ResolvedExchange, VideoRouteProtocol,
+    call_followup, call_get_with_retry, is_valid_aspect_ratio, make_poll_context,
+    merge_native_defaults, not_queued_error, resolve_exchange, submit_media_body,
 };
 use crate::provider::Model;
 use crate::schema::events::Usage;
 use crate::schema::media::MediaAsset;
-use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
-use crate::schema::provider_options::VideoProviderOptions;
+use crate::schema::native_options::VideoNativeOptions;
+use crate::schema::options::{HttpOptions, NativeMap, NativeMetadata, deep_merge_json};
 use crate::secret::Secret;
 
 /// Normalized video generation request.
@@ -51,12 +51,12 @@ pub struct VideoRequest {
     /// Whether the video has a generated soundtrack.
     pub sound: Option<bool>,
     /// Typed, protocol-validated per-provider video options.
-    pub provider_options: Option<VideoProviderOptions>,
+    pub native: Option<VideoNativeOptions>,
     /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
     /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
-    pub(crate) native: NativeOptions,
+    pub(crate) native_raw: NativeMap,
 }
 
 impl VideoRequest {
@@ -72,14 +72,14 @@ impl VideoRequest {
             aspect: None,
             resolution: None,
             sound: None,
-            provider_options: None,
+            native: None,
             http: HttpOptions::default(),
             api_key: None,
-            native: NativeOptions::new(),
+            native_raw: NativeMap::new(),
         }
     }
 
-    /// Submit an asynchronous job and return its provider job handle immediately.
+    /// Set the starting frame asset.
     pub fn start(mut self, asset: MediaAsset) -> Self {
         self.start = Some(asset);
         self
@@ -128,8 +128,8 @@ impl VideoRequest {
     }
 
     /// Attach typed, protocol-checked per-provider video options.
-    pub fn provider_options(mut self, options: impl Into<VideoProviderOptions>) -> Self {
-        self.provider_options = Some(options.into());
+    pub fn native(mut self, options: impl Into<VideoNativeOptions>) -> Self {
+        self.native = Some(options.into());
         self
     }
 
@@ -347,15 +347,6 @@ impl<'a> VideoClient<'a> {
     ) -> Result<VideoResponse> {
         let run_options = await_options.run.clone();
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.video.generate else {
-                return Err(crate::testing::TestBackend::not_implemented(
-                    "video.generate",
-                ));
-            };
-            return handler(request).await;
-        }
         let protocol = video_protocol(&request.model)?;
         validate_video_request(&request)?;
         let poll = await_options.resolved_poll();
@@ -379,13 +370,6 @@ impl<'a> VideoClient<'a> {
     ) -> Result<VideoEventStream> {
         let run_options = await_options.run.clone();
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.video.stream else {
-                return Err(crate::testing::TestBackend::not_implemented("video.stream"));
-            };
-            return handler(request).await;
-        }
         let protocol = video_protocol(&request.model)?;
         validate_video_request(&request)?;
         let poll = await_options.resolved_poll();
@@ -415,13 +399,6 @@ impl<'a> VideoClient<'a> {
         run_options: RunOptions,
     ) -> Result<GenerationJob> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.video.start else {
-                return Err(crate::testing::TestBackend::not_implemented("video.start"));
-            };
-            return handler(request).await;
-        }
         let protocol = video_protocol(&request.model)?;
         validate_video_request(&request)?;
         if protocol.kind() != MediaProtocolKind::Queued {
@@ -448,13 +425,6 @@ impl<'a> VideoClient<'a> {
         job_options: JobOptions,
     ) -> Result<GenerationStatus> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.video.status else {
-                return Err(crate::testing::TestBackend::not_implemented("video.status"));
-            };
-            return handler(model.clone(), id.to_owned()).await;
-        }
         let run_options = job_options.run.clone();
         let route = self.attach(model, id, "status", job_options, run_options)?;
         route.status().await
@@ -477,13 +447,6 @@ impl<'a> VideoClient<'a> {
         job_options: JobOptions,
     ) -> Result<VideoResponse> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.video.result else {
-                return Err(crate::testing::TestBackend::not_implemented("video.result"));
-            };
-            return handler(model.clone(), id.to_owned()).await;
-        }
         let run_options = job_options.run.clone();
         let route = self.attach(model, id, "result", job_options, run_options)?;
         route.result().await
@@ -501,13 +464,6 @@ impl<'a> VideoClient<'a> {
 
     async fn run_cancel(&self, model: &Model, id: &str, job_options: JobOptions) -> Result<()> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.video.cancel else {
-                return Err(crate::testing::TestBackend::not_implemented("video.cancel"));
-            };
-            return handler(model.clone(), id.to_owned()).await;
-        }
         let run_options = job_options.run.clone();
         let route = self.attach(model, id, "cancel", job_options, run_options)?;
         match route.cancel() {
@@ -533,11 +489,11 @@ impl<'a> VideoClient<'a> {
         protocol: &Arc<dyn VideoRouteProtocol>,
         run_options: &RunOptions,
     ) -> Result<StartedGeneration<VideoResponse>> {
-        if let Some(opts) = &request.provider_options {
+        if let Some(opts) = &request.native {
             opts.validate_for(protocol.id())?;
-            deep_merge_json(&mut request.native, opts.to_wire_map());
+            deep_merge_json(&mut request.native_raw, opts.to_wire_map());
         }
-        request.native = merge_native_defaults(&request.model, &request.native);
+        request.native_raw = merge_native_defaults(&request.model, &request.native_raw);
         request.http = request.model.http().merge(&request.http);
         let exchange = Arc::new(resolve_exchange(
             &request.model,
@@ -557,6 +513,7 @@ impl<'a> VideoClient<'a> {
                 DecodeContext {
                     request,
                     body,
+                    mode: MediaMode::Generate,
                     clock: self.client.clock().clone(),
                 },
             )

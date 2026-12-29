@@ -258,7 +258,7 @@ pub(super) fn context_button(
                     .font(metric_font)
                     .color(faint_digit),
             };
-            btn = btn.child(tokens_el);
+            btn = btn.child(tokens_el.a11y_hidden());
 
             if usage.show_cost {
                 let cost_val = (usage.cost * 100.0).round();
@@ -267,7 +267,7 @@ pub(super) fn context_button(
                 // A faint dot between the count and the cost.
                 let dot_font = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
                 let dot = text("\u{00b7}").font(dot_font).color(p.faint);
-                btn = btn.child(el().w(6.0).center().child(dot)).child(cost);
+                btn = btn.child(el().w(6.0).center().a11y_hidden().child(dot)).child(cost.a11y_hidden());
             }
 
             let inner = row().key(scoped(scope, "session-header-context")).center_y().child(btn);

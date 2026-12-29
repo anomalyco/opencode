@@ -277,6 +277,7 @@ mod lazy {
             && pk.provider_filter.is_none()
             && pk.collapsed_providers.is_empty()
             && pk.collapsed_providers.capacity() == 0
+            && matches!(pk.drawer_pull, opencode_ui::sheet::Pull::Rest)
             && !pk.header_menu.is_open()
             && !pk.search.focused
             && !pk.search.is_composing()
@@ -353,6 +354,7 @@ mod lazy {
             st.provider_filter = None;
             st.collapsed_providers.clear();
             st.collapsed_providers.shrink_to(0);
+            st.drawer_pull = opencode_ui::sheet::Pull::Rest;
             let was_model = matches!(st.menu, menu::State::Model);
             let mut eff = menu::step(&mut st.menu, menu::Event::Close(reason));
             if was_model && matches!(eff, menu::Effect::FocusComposer) && matches!(reason, menu::CloseReason::Escape | menu::CloseReason::Picked) && tx.system_screen_reader() {

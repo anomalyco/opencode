@@ -54,10 +54,7 @@ pub fn providers(app: &App) -> Vec<PanelRegistration> {
 }
 
 fn pane(p: Option<PanelPane>) -> SessionPane {
-    match p {
-        Some(PanelPane::Bottom) => SessionPane::Bottom,
-        _ => SessionPane::Side,
-    }
+    if p == Some(PanelPane::Bottom) { SessionPane::Bottom } else { SessionPane::Side }
 }
 
 fn hash_json(v: &serde_json::Value, h: &mut impl Hasher) {
@@ -479,6 +476,11 @@ pub fn render(app: &App, p: &Pal, ctx: &PanelViewCtx) -> El {
                 drop(guard);
             }
         }
+        let body = if ctx.plugin == "btw" && instance.starts_with("ses_") && plugins.is_builtin_plugin("btw") {
+            crate::plugin_host::native::thread::view(app, p, ctx.session_id, instance, width, body)
+        } else {
+            body
+        };
         let key_parts: [&str; 6] = if instance.is_empty() || shared_file {
             ["plugin-", ctx.plugin, "-", &spec_id, "", ""]
         } else {
@@ -503,11 +505,20 @@ pub fn render(app: &App, p: &Pal, ctx: &PanelViewCtx) -> El {
         // grows and clips (a panel root without `h: "full"` or `grow: 1` sizes to content, matching
         // `surfaces::file_viewer`), and its static key keeps `same_path` stable across `review_bar`
         // toggles.
+        let panel_body = col().key("panel-body").w_full().grow(1.0).min_h(0.0).clip_soft(0.0).child(body);
+        let panel_body = if ctx.plugin == super::panel_scroll::PLUGIN_ID
+            && ctx.tab.id == super::panel_scroll::PANEL_ID
+            && plugins.is_builtin_plugin(ctx.plugin)
+        {
+            super::panel_scroll::on_panel_body_mount(panel_body, ctx.mobile)
+        } else {
+            panel_body
+        };
         with_stack_key_parts(&key_parts, |k| col().key(k))
             .w_full()
             .h_full()
             .children(review_bar)
-            .child(col().key("panel-body").w_full().grow(1.0).min_h(0.0).clip_soft(0.0).child(body))
+            .child(panel_body)
     })
 }
 
@@ -633,11 +644,18 @@ pub fn focused(app: &mut App, plugin: &str, session: &str, tab: &str, restored: 
 
 /// Tab `tab` left `session`'s strip: its panel's `onClose` runs.
 pub fn closed(app: &mut App, plugin: &str, session: &str, tab: &str, tx: &mut Tx) {
+    if plugin == "btw" { crate::plugin_host::native::thread::close(app, tab, tx); }
     #[cfg(not(target_arch = "wasm32"))]
     if plugin == crate::surfaces::browser::PLUGIN
         && let Ok(id) = tab.parse::<u64>()
     {
         app.workspace_panes.browser.closing_tabs.insert(id);
+    }
+    if plugin == super::panel_scroll::PLUGIN_ID
+        && tab == super::panel_scroll::PANEL_ID
+        && rune::Tracked::untracked(&app.plugins).is_builtin_plugin(plugin)
+    {
+        super::panel_scroll::forget_media_scroll(app);
     }
     let Some((i, _, is_instance, f)) = find_panel_fn(app, plugin, tab, "onClose") else { return };
     let data = props(app, is_instance, session, tab, false, "side", (0.0, 0.0));
@@ -769,8 +787,5 @@ pub fn narrow_views(app: &App) -> Vec<(String, opencode_plugin_spec::PanelMobile
 
 /// The tab key of plugin `plugin`'s panel `panel`, or of its instance `instance`.
 pub fn tab_key(plugin: &str, panel: &str, instance: Option<&str>) -> String {
-    match instance {
-        Some(i) if !i.is_empty() => crate::panels::panel_key(plugin, i),
-        _ => crate::panels::panel_key(plugin, panel),
-    }
+    crate::panels::panel_key(plugin, instance.filter(|id| !id.is_empty()).unwrap_or(panel))
 }

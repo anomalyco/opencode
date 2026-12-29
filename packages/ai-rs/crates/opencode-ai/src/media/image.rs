@@ -26,8 +26,8 @@ use crate::media::protocol::{
 use crate::provider::Model;
 use crate::schema::events::Usage;
 use crate::schema::media::MediaAsset;
-use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
-use crate::schema::provider_options::ImageProviderOptions;
+use crate::schema::native_options::ImageNativeOptions;
+use crate::schema::options::{HttpOptions, NativeMap, NativeMetadata, deep_merge_json};
 use crate::secret::Secret;
 
 /// Normalized image generation or editing request.
@@ -46,12 +46,12 @@ pub struct ImageRequest {
     /// Target output resolution tier.
     pub resolution: Option<crate::schema::options::Resolution>,
     /// Typed, protocol-validated per-provider image options.
-    pub provider_options: Option<ImageProviderOptions>,
+    pub native: Option<ImageNativeOptions>,
     /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
     /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
-    pub(crate) native: NativeOptions,
+    pub(crate) native_raw: NativeMap,
 }
 
 impl ImageRequest {
@@ -64,10 +64,10 @@ impl ImageRequest {
             n: None,
             aspect: None,
             resolution: None,
-            provider_options: None,
+            native: None,
             http: HttpOptions::default(),
             api_key: None,
-            native: NativeOptions::new(),
+            native_raw: NativeMap::new(),
         }
     }
 
@@ -110,8 +110,8 @@ impl ImageRequest {
     }
 
     /// Attach typed, protocol-checked per-provider image options.
-    pub fn provider_options(mut self, options: impl Into<ImageProviderOptions>) -> Self {
-        self.provider_options = Some(options.into());
+    pub fn native(mut self, options: impl Into<ImageNativeOptions>) -> Self {
+        self.native = Some(options.into());
         self
     }
 
@@ -347,15 +347,6 @@ impl<'a> ImageClient<'a> {
     ) -> Result<ImageResponse> {
         let run_options = await_options.run.clone();
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.image.generate else {
-                return Err(crate::testing::TestBackend::not_implemented(
-                    "image.generate",
-                ));
-            };
-            return handler(request).await;
-        }
         let protocol = image_protocol(&request.model)?;
         validate_image_request(&request)?;
         match protocol.kind() {
@@ -369,6 +360,7 @@ impl<'a> ImageClient<'a> {
                         DecodeContext {
                             request: resolved,
                             body,
+                            mode: MediaMode::Generate,
                             clock: self.client.clock().clone(),
                         },
                     )
@@ -384,6 +376,7 @@ impl<'a> ImageClient<'a> {
                         DecodeContext {
                             request: resolved,
                             body,
+                            mode: MediaMode::Generate,
                             clock: self.client.clock().clone(),
                         },
                     )
@@ -414,13 +407,6 @@ impl<'a> ImageClient<'a> {
     ) -> Result<ImageEventStream> {
         let run_options = await_options.run.clone();
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.image.stream else {
-                return Err(crate::testing::TestBackend::not_implemented("image.stream"));
-            };
-            return handler(request).await;
-        }
         let protocol = image_protocol(&request.model)?;
         validate_image_request(&request)?;
         match protocol.kind() {
@@ -433,6 +419,7 @@ impl<'a> ImageClient<'a> {
                     DecodeContext {
                         request: resolved,
                         body,
+                        mode: MediaMode::Stream,
                         clock: self.client.clock().clone(),
                     },
                 ))
@@ -474,13 +461,6 @@ impl<'a> ImageClient<'a> {
         run_options: RunOptions,
     ) -> Result<GenerationJob> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.image.start else {
-                return Err(crate::testing::TestBackend::not_implemented("image.start"));
-            };
-            return handler(request).await;
-        }
         let protocol = image_protocol(&request.model)?;
         validate_image_request(&request)?;
         if protocol.kind() != MediaProtocolKind::Queued {
@@ -507,13 +487,6 @@ impl<'a> ImageClient<'a> {
         job_options: JobOptions,
     ) -> Result<GenerationStatus> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.image.status else {
-                return Err(crate::testing::TestBackend::not_implemented("image.status"));
-            };
-            return handler(model.clone(), id.to_owned()).await;
-        }
         let run_options = job_options.run.clone();
         let route = self.attach(model, id, "status", job_options, run_options)?;
         route.status().await
@@ -536,13 +509,6 @@ impl<'a> ImageClient<'a> {
         job_options: JobOptions,
     ) -> Result<ImageResponse> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.image.result else {
-                return Err(crate::testing::TestBackend::not_implemented("image.result"));
-            };
-            return handler(model.clone(), id.to_owned()).await;
-        }
         let run_options = job_options.run.clone();
         let route = self.attach(model, id, "result", job_options, run_options)?;
         route.result().await
@@ -560,13 +526,6 @@ impl<'a> ImageClient<'a> {
 
     async fn run_cancel(&self, model: &Model, id: &str, job_options: JobOptions) -> Result<()> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.image.cancel else {
-                return Err(crate::testing::TestBackend::not_implemented("image.cancel"));
-            };
-            return handler(model.clone(), id.to_owned()).await;
-        }
         let run_options = job_options.run.clone();
         let route = self.attach(model, id, "cancel", job_options, run_options)?;
         match route.cancel() {
@@ -597,11 +556,11 @@ impl<'a> ImageClient<'a> {
         crate::media::protocol::MediaBody,
         crate::transport::ExecutedResponse,
     )> {
-        if let Some(opts) = &request.provider_options {
+        if let Some(opts) = &request.native {
             opts.validate_for(protocol.id())?;
-            deep_merge_json(&mut request.native, opts.to_wire_map());
+            deep_merge_json(&mut request.native_raw, opts.to_wire_map());
         }
-        request.native = merge_native_defaults(&request.model, &request.native);
+        request.native_raw = merge_native_defaults(&request.model, &request.native_raw);
         let merged_http = request.model.http().merge(&request.http);
         request.http = merged_http;
         let exchange = resolve_exchange(
@@ -624,11 +583,11 @@ impl<'a> ImageClient<'a> {
         protocol: &Arc<dyn ImageRouteProtocol>,
         run_options: &RunOptions,
     ) -> Result<StartedGeneration<ImageResponse>> {
-        if let Some(opts) = &request.provider_options {
+        if let Some(opts) = &request.native {
             opts.validate_for(protocol.id())?;
-            deep_merge_json(&mut request.native, opts.to_wire_map());
+            deep_merge_json(&mut request.native_raw, opts.to_wire_map());
         }
-        request.native = merge_native_defaults(&request.model, &request.native);
+        request.native_raw = merge_native_defaults(&request.model, &request.native_raw);
         request.http = request.model.http().merge(&request.http);
         let exchange = Arc::new(resolve_exchange(
             &request.model,
@@ -648,6 +607,7 @@ impl<'a> ImageClient<'a> {
                 DecodeContext {
                     request,
                     body,
+                    mode: MediaMode::Generate,
                     clock: self.client.clock().clone(),
                 },
             )

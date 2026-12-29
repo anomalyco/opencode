@@ -48,7 +48,7 @@ mod host {
         fn code_block_lang(&self, language: &str) -> bool;
         fn code_blocks_version(&self) -> u64;
         fn width_for(&self, session: Option<&str>) -> f32;
-        fn block_width_for(&self, session: Option<&str>) -> f32;
+        fn table_width_for(&self, session: Option<&str>) -> f32;
         fn diagram_width_for(&self, session: Option<&str>) -> f32;
         fn copied_stamp(&self) -> u64;
         fn has_copied(&self) -> bool;
@@ -126,8 +126,8 @@ mod host {
         fn width_for(&self, session: Option<&str>) -> f32 {
             crate::genui::width_for(self, session)
         }
-        fn block_width_for(&self, session: Option<&str>) -> f32 {
-            crate::genui::block_width_for(self, session)
+        fn table_width_for(&self, session: Option<&str>) -> f32 {
+            crate::genui::table_width_for(self, session)
         }
         fn diagram_width_for(&self, session: Option<&str>) -> f32 {
             crate::genui::diagram_width_for(self, session)
@@ -374,7 +374,7 @@ impl Dependencies {
                     }
                     let need_exact = !deps.exact_width && (math || fence);
                     let need_math_fence = !deps.math && fence;
-                    let need_table = !deps.exact_width && !deps.table_width && body.may_have_pipe();
+                    let need_table = !deps.table_width && body.may_have_pipe();
                     if (fence && !deps.ui) || ses || need_exact || need_math_fence || need_table {
                         body.with_str(|b| {
                             if fence && !deps.ui {
@@ -387,7 +387,7 @@ impl Dependencies {
                                     deps.exact_width = true;
                                 }
                             }
-                            if need_table && !deps.exact_width {
+                            if need_table {
                                 deps.table_width = super::may_have_table(b);
                             }
                             if ses {
@@ -508,8 +508,9 @@ impl Dependencies {
         ui_on.hash(&mut h);
         if ui_on || self.exact_width {
             s.width_for(Some(session)).to_bits().hash(&mut h);
-        } else if self.table_width {
-            s.block_width_for(Some(session)).to_bits().hash(&mut h);
+        }
+        if self.table_width {
+            s.table_width_for(Some(session)).to_bits().hash(&mut h);
         }
         if ui_on {
             session.hash(&mut h);

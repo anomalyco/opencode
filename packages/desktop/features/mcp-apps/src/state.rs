@@ -30,6 +30,7 @@ use super::server::McpAppHttpServer;
 
 pub(super) const MAX_ENTRIES: usize = 64;
 pub(super) const MAX_LIVE_TABS: usize = 16;
+pub(super) const MAX_GROUPS: usize = 256;
 const MAX_PENDING_ENSURE: usize = 64;
 const MAX_EXTRACTED_CACHE: usize = MAX_ENTRIES;
 
@@ -105,6 +106,8 @@ pub struct McpApps {
     session_revs: HashMap<ServerKey, HashMap<String, u64>>,
     pub(super) panel_rev: u64,
     pub(super) opened_side_sessions: FxHashSet<(ServerKey, String)>,
+    pub(super) groups: HashMap<ViewKey, super::group::GroupState>,
+    next_group_seq: u64,
     pub(super) mounted_inline: RefCell<FxHashMap<ViewKey, u64>>,
     pub(super) pending_ensure: RefCell<Vec<PendingEnsure>>,
     pub(super) pending_ensure_count: AtomicUsize,
@@ -130,6 +133,8 @@ impl Default for McpApps {
             session_revs: HashMap::new(),
             panel_rev: 0,
             opened_side_sessions: FxHashSet::default(),
+            groups: HashMap::new(),
+            next_group_seq: 1,
             mounted_inline: RefCell::new(FxHashMap::default()),
             pending_ensure: RefCell::new(Vec::new()),
             pending_ensure_count: AtomicUsize::new(0),
@@ -177,6 +182,12 @@ impl McpApps {
         let g = self.next_mount_gen;
         self.next_mount_gen = self.next_mount_gen.wrapping_add(1).max(1);
         g
+    }
+
+    pub(super) fn alloc_group_seq(&mut self) -> u64 {
+        let seq = self.next_group_seq;
+        self.next_group_seq = self.next_group_seq.wrapping_add(1).max(1);
+        seq
     }
 
     pub(super) fn cached_views(&self, call: &session_view::tools::Call<'_>) -> Rc<[ExtractedView]> {
@@ -239,6 +250,16 @@ impl McpApps {
                 .capacity()
                 .saturating_mul(size_of::<(ServerKey, HashMap<String, u64>)>() + 1)
             + McpAppHttpServer::estimated_bytes_if_started();
+        total = total.saturating_add(
+            self.groups
+                .capacity()
+                .saturating_mul(size_of::<(ViewKey, super::group::GroupState)>() + 1),
+        );
+        for k in self.groups.keys() {
+            total = total
+                .saturating_add(k.session.capacity())
+                .saturating_add(k.tab_id.capacity());
+        }
         for (server, by_session) in &self.session_revs {
             total = total
                 .saturating_add(server.as_str().len())
@@ -327,6 +348,38 @@ pub(super) fn bump_panel_rev(host: &mut dyn McpAppsHost) {
     state.panel_rev = state.panel_rev.wrapping_add(1).max(1);
 }
 
+pub(super) const INLINE_SURFACE_PREFIX: &str = "mcp-app-surf-i-";
+pub(super) const PANEL_SURFACE_PREFIX: &str = "mcp-app-surf-p-";
+
+/// IME focus, click-anchor, and live caret-rect stamp for the currently focused MCP App surface
+/// matching `placement` (and optional `(server, session)`), or `None` when none is focused.
+pub(super) fn focused_ime_stamp(
+    host: &dyn McpAppsHost,
+    state: &McpApps,
+    placement: Placement,
+    scope: Option<(&ServerKey, &str)>,
+) -> Option<(u64, browser_pane::SurfaceImeStamp)> {
+    let tid = state.focused_tab?;
+    let key = state.tab_to_key.get(&tid)?;
+    if let Some((server, session)) = scope
+        && (key.server != *server || key.session != session)
+    {
+        return None;
+    }
+    if state.entries.get(key)?.placement != placement {
+        return None;
+    }
+    let prefix = match placement {
+        Placement::Inline => INLINE_SURFACE_PREFIX,
+        Placement::SidePanel => PANEL_SURFACE_PREFIX,
+    };
+    let browser = host.browser_host_untracked();
+    let ime = opencode_ui::virtual_key::with_prefixed_key(prefix, &key.tab_id, |k| {
+        browser.surface_ime_stamp(k, tid)
+    });
+    Some((tid, ime))
+}
+
 /// Narrow per-session revision stamp mixed into timeline rows carrying MCP Apps (`0` when a
 /// session has no tracked MCP App entries).
 pub fn stamp(host: &dyn McpAppsHost, session: &str) -> u64 {
@@ -345,8 +398,9 @@ pub fn stamp(host: &dyn McpAppsHost, session: &str) -> u64 {
         return 0;
     }
     let status_seq = host.browser_host_untracked().status_seq();
+    let ime = focused_ime_stamp(host, state, Placement::Inline, Some((active, session)));
     let mut h = DefaultHasher::new();
-    (rev, pending, status_seq).hash(&mut h);
+    (rev, pending, status_seq, ime, host.zoom().to_bits()).hash(&mut h);
     h.finish().max(1)
 }
 
@@ -365,6 +419,7 @@ struct McpAppsQuietStamp {
     theme: usize,
     theme_gen: u64,
     locale: usize,
+    zoom_bits: u32,
     appearance_bits: u8,
 }
 
@@ -379,6 +434,7 @@ fn quiet_stamp(host: &dyn McpAppsHost, status_seq: u64) -> McpAppsQuietStamp {
         theme: opencode_ui::themes::active(),
         theme_gen: opencode_ui::themes::generation(),
         locale: opencode_i18n::I18N.locale_untracked(),
+        zoom_bits: host.zoom().to_bits(),
         appearance_bits,
     }
 }
@@ -444,11 +500,16 @@ pub(super) fn pending_work(host: &dyn McpAppsHost) -> PendingWork {
                 last_load_error,
             } => match browser.tab(*tab_id) {
                 Some(tab) => {
+                    let zoom_drift = (tab.zoom
+                        - super::group::target_page_zoom(host.zoom(), entry.placement))
+                    .abs()
+                        > 0.001;
                     tab.loading
                         || *last_loading
                         || tab.load_error != *last_load_error
                         || tab.prompts.waiting_on_user()
                         || is_drifted_url(&tab.url, &ready.url)
+                        || zoom_drift
                 }
                 None => {
                     cacheable = false;
@@ -545,11 +606,15 @@ pub fn on_engine_tab_closed(host: &mut dyn McpAppsHost, tab_id: u64) -> bool {
 }
 
 pub fn close_all(host: &mut dyn McpAppsHost) {
-    if let Some(state) = host.try_mcp_apps_untracked() {
+    let has_groups = host.try_mcp_apps_untracked().is_some_and(|state| {
         state.extracted_cache.borrow_mut().clear();
         *state.host_context.borrow_mut() = None;
-    }
+        !state.groups.is_empty()
+    });
     if is_empty(host) {
+        if has_groups {
+            host.mcp_apps_mut().groups.clear();
+        }
         return;
     }
     let entries = {
@@ -558,6 +623,7 @@ pub fn close_all(host: &mut dyn McpAppsHost) {
         state.token_to_key.clear();
         state.session_revs.clear();
         state.opened_side_sessions.clear();
+        state.groups.clear();
         state.mounted_inline.borrow_mut().clear();
         state.pending_ensure.borrow_mut().clear();
         state.pending_ensure_count.store(0, Ordering::Release);
@@ -571,8 +637,14 @@ pub fn close_all(host: &mut dyn McpAppsHost) {
 }
 
 pub fn forget_session_on(host: &mut dyn McpAppsHost, server: &ServerKey, sid: &str) {
-    if let Some(state) = host.try_mcp_apps_untracked() {
+    let has_groups = host.try_mcp_apps_untracked().is_some_and(|state| {
         state.extracted_cache.borrow_mut().clear();
+        state.groups.keys().any(|k| k.server == *server && k.session == sid)
+    });
+    if has_groups {
+        host.mcp_apps_mut()
+            .groups
+            .retain(|k, _| !(k.server == *server && k.session == sid));
     }
     if !is_empty(host) {
         let keys: Vec<ViewKey> = host
@@ -603,8 +675,12 @@ pub fn forget_session_on(host: &mut dyn McpAppsHost, server: &ServerKey, sid: &s
 }
 
 pub fn on_flag_disabled(host: &mut dyn McpAppsHost, server: &ServerKey, tx: &mut Tx) {
-    if let Some(state) = host.try_mcp_apps_untracked() {
+    let has_groups = host.try_mcp_apps_untracked().is_some_and(|state| {
         state.extracted_cache.borrow_mut().clear();
+        state.groups.keys().any(|k| k.server == *server)
+    });
+    if has_groups {
+        host.mcp_apps_mut().groups.retain(|k, _| k.server != *server);
     }
     if is_empty(host) {
         return;
@@ -640,6 +716,10 @@ pub fn on_rest(host: &mut dyn McpAppsHost) {
     let target = state.entries.len().max(16);
     if state.entries.capacity() > target * 2 {
         state.entries.shrink_to(target);
+    }
+    let group_target = state.groups.len().max(16);
+    if state.groups.capacity() > group_target * 2 {
+        state.groups.shrink_to(group_target);
     }
 }
 

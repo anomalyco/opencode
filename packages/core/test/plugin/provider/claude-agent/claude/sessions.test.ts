@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import path from "node:path"
-import { Effect, Fiber, SubscriptionRef } from "effect"
+import { Effect, Exit, Fiber, Scope, SubscriptionRef } from "effect"
 import { TestClock } from "effect/testing"
 import { ClaudeSessions } from "@opencode/core/plugin/provider/claude-agent/claude/sessions"
 import { ClaudeAgentLanguageModel } from "@opencode/core/plugin/provider/claude-agent/language-model/claude-agent-language-model"
@@ -279,6 +279,82 @@ describe("Claude sessions", () => {
       yield* Effect.promise(() => claude.runs[0]!.closed)
       expect(claude.runs).toHaveLength(2)
       expect(claude.runs[1]!.args).toContain(`--resume=${id}`)
+      yield* test.registry.close()
+      claude.check()
+    }),
+  )
+
+  it.effect("an idle session is forgotten, and a turn that arrives while its process stops keeps one process", () =>
+    Effect.gen(function* () {
+      const release = Promise.withResolvers<void>()
+      const stop = FakeClaude.expectInterrupt({ hold: release.promise })
+      const claude = FakeClaude.make([
+        FakeClaude.expectStartup(),
+        FakeClaude.expectTurn(),
+        FakeClaude.expectInterrupt(),
+        FakeClaude.expectStartup(),
+        FakeClaude.expectTurn({ index: 1 }),
+        stop,
+        FakeClaude.expectStartup(),
+        FakeClaude.expectTurn({ index: 1 }),
+        FakeClaude.expectTurn({ index: 1 }),
+        FakeClaude.expectInterrupt(),
+      ])
+      const saved = TestSessions.storage()
+      const reads: string[] = []
+      const test = yield* TestSessions.start(claude, {
+        ...saved,
+        get: (key: string) => Effect.sync(() => reads.push(key)).pipe(Effect.andThen(saved.get(key))),
+      })
+      yield* TestSessions.reply(test.model, first)
+      yield* TestClock.adjust(ClaudeSessions.IDLE_MS)
+      yield* Effect.promise(() => claude.runs[0]!.closed)
+      reads.length = 0
+      const prompt = TestSessions.followup()
+      const answered = () =>
+        prompt.push(
+          { role: "assistant", content: [{ type: "text", text: "COPPER-OTTER" }] },
+          { role: "user", content: [{ type: "text", text: "What was the marker? Reply only with it." }] },
+        )
+      yield* TestSessions.reply(test.model, prompt)
+      // Only a session no longer in memory is read back from storage.
+      expect(reads).toEqual(["sessions/session-a"])
+
+      const timeout = yield* TestClock.adjust(ClaudeSessions.IDLE_MS).pipe(
+        Effect.forkScoped({ startImmediately: true }),
+      )
+      yield* Effect.promise(() => claude.started(stop))
+      answered()
+      const queued = yield* TestSessions.reply(test.model, prompt).pipe(Effect.forkScoped({ startImmediately: true }))
+      release.resolve()
+      yield* Fiber.join(timeout)
+      yield* Fiber.join(queued)
+      answered()
+      yield* TestSessions.reply(test.model, prompt)
+      expect(claude.runs).toHaveLength(3)
+      yield* test.registry.close()
+      claude.check()
+    }),
+  )
+
+  it.effect("a reply keeps running when the plugin is replaced while its location stays loaded", () =>
+    Effect.gen(function* () {
+      const release = Promise.withResolvers<void>()
+      const held = FakeClaude.expectTurn({ hold: release.promise })
+      const claude = FakeClaude.make([FakeClaude.expectStartup(), held, FakeClaude.expectInterrupt()])
+      const test = yield* TestSessions.start(claude)
+      const plugin = yield* Scope.make()
+      const old = yield* test.registry.attach(test.input).pipe(Scope.provide(plugin))
+      const reply = yield* TestSessions.reply(yield* TestSessions.model(old), first).pipe(
+        Effect.forkScoped({ startImmediately: true }),
+      )
+      yield* Effect.promise(() => claude.started(held))
+      yield* Scope.close(plugin, Exit.void)
+      yield* test.registry.attach(test.input)
+      yield* TestClock.adjust(ClaudeSessions.HANDOVER_MS)
+      release.resolve()
+      expect(TestSessions.text(yield* Fiber.join(reply))).toBe("COPPER-OTTER")
+      expect(claude.runs).toHaveLength(1)
       yield* test.registry.close()
       claude.check()
     }),
