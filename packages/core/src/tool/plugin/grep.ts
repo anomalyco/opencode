@@ -99,7 +99,8 @@ export const Plugin = {
           output: Output,
           execute: (input, context) =>
             Effect.gen(function* () {
-              const target = yield* access.resolve({ path: input.path ?? "." })
+              const searchPath = input.path ?? ToolSearch.globRoot(input.include)
+              const target = yield* access.resolve({ path: searchPath })
               yield* ToolSearch.available(target.environment)
               yield* access.authorizeExternal([target], context)
               yield* permission.assert({
@@ -107,7 +108,7 @@ export const Plugin = {
                 resources: [input.pattern],
                 save: ["*"],
                 metadata: {
-                  root: ".",
+                  root: searchPath,
                   path: input.path,
                   include: input.include,
                   literal: input.literal,
@@ -117,7 +118,7 @@ export const Plugin = {
                 ...Permission.invocation(context),
               })
               const root = target.absolute
-              const type = yield* ToolSearch.pathType(target.environment.files, root, input.path ?? ".")
+              const type = yield* ToolSearch.pathType(target.environment.files, root, searchPath)
               const cwd = type === "directory" ? root : path.dirname(root)
               const result = yield* ToolSearch.bounded(input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT, (limit) =>
                 ripgrep.grep({

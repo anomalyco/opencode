@@ -134,7 +134,12 @@ const normalizePath = (value: string, environment: Environment.Interface) => {
 // rg uses gitignore glob rules, so a leading "./" never matches and stripping it to "" would drop root anchoring
 // (or turn "./!foo" into a negation and "./#foo" into a comment). Rewrite it to "/" instead, leaving a bare "./"
 // untouched because rg ignores a lone "/".
-const relativeGlob = (pattern: string) => {
+const relativeGlob = (pattern: string, input?: GlobInput | GrepInput) => {
+  // Anchor absolute patterns to the search directory so *.ts only matches direct children.
+  if (input && input.environment.path.isAbsolute(pattern)) {
+    const path = input.environment.path
+    return `/${path.relative(input.cwd, pattern).split(path.sep).join("/") || "."}`
+  }
   const negated = pattern.startsWith("!")
   const body = negated ? pattern.slice(1) : pattern
   const stripped = body.replace(/^(?:\.\/+)+/u, "")
@@ -235,7 +240,7 @@ const layer = Layer.effect(
             "--files",
             ...(input.hidden ? ["--hidden"] : []),
             ...(input.follow ? ["--follow"] : []),
-            `--glob=${relativeGlob(input.pattern)}`,
+            `--glob=${relativeGlob(input.pattern, input)}`,
             // Positive globs override rg's hidden-file filter; exclude before applying the result limit.
             ...(input.hidden ? [] : ["--glob=!**/.*"]),
             "--glob=!**/.git/**",
@@ -290,7 +295,7 @@ const layer = Layer.effect(
             "--no-messages",
             ...(input.literal ? ["--fixed-strings"] : []),
             ...(input.caseSensitive === false ? ["--ignore-case"] : []),
-            ...(input.include ? [`--glob=${relativeGlob(input.include)}`] : []),
+            ...(input.include ? [`--glob=${relativeGlob(input.include, input)}`] : []),
             "--glob=!**/.git/**",
             "--",
             input.pattern,

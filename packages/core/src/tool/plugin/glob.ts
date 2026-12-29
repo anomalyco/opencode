@@ -61,7 +61,7 @@ export const Plugin = {
           output: Output,
           execute: (input, context) =>
             Effect.gen(function* () {
-              const searchPath = input.path ?? "."
+              const searchPath = input.path ?? ToolSearch.globRoot(input.pattern)
               const target = yield* access.resolve({ path: searchPath, kind: "directory" })
               yield* ToolSearch.available(target.environment)
               yield* access.authorizeExternal([target], context)

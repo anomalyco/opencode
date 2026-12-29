@@ -2,6 +2,7 @@ export * as ToolSearch from "./search.js"
 
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect } from "effect"
+import path from "path"
 import { Environment } from "../environment/index.js"
 import { FileSystem } from "../filesystem.js"
 
@@ -10,6 +11,13 @@ export const available = (environment: Environment.Interface) =>
   environment.rg
     ? Effect.void
     : Effect.fail(new ToolFailure({ message: `Search is not available on ${environment.id} yet.` }))
+
+// Resolve and authorize the literal directory before handing the glob to ripgrep.
+export const globRoot = (pattern?: string) => {
+  if (!pattern || !path.isAbsolute(pattern)) return "."
+  const first = pattern.search(/[*?\[{]/u)
+  return path.dirname(first === -1 ? pattern : pattern.slice(0, first + 1))
+}
 
 export const pathType = (files: Environment.Files, absolute: string, display: string) =>
   Environment.typeFollowing(files, absolute).pipe(
