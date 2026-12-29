@@ -5108,6 +5108,7 @@ declare module "opencode:plugin" {
       config: {
         update: (input?: {
           shell?: string | null
+          worktree?: ConfigWorktree | null
           agents?: Record<string, {
             model?: ConfigModelShort | null
           }>

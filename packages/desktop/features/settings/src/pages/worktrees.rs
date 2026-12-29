@@ -7,6 +7,7 @@
 pub mod delete;
 mod dialog;
 mod filter;
+pub(crate) mod folder;
 mod inspect;
 mod list;
 mod runtime;
@@ -97,6 +98,7 @@ const ACTIVE: TextStyle = TextStyle::new(11.0, 440.0).lh(11.0);
 
 #[derive(Default)]
 pub struct State {
+    pub(crate) folder: folder::State,
     /// The deletes' machine.
     pub delete: Machine,
     /// Its timers on the app clock (ms).
@@ -129,6 +131,7 @@ const FADE: rune::Anim = rune::Anim::new(rune::Curve::tween(0.12, rune::Easing::
 
 /// Asks for each Git project's worktrees.
 pub fn load(s: &mut dyn SettingsHost) {
+    folder::load(s);
     let ids: Vec<String> = s.projects().iter().map(|p| p.id.clone()).collect();
     for id in ids {
         s.list_worktrees(&id);
@@ -140,6 +143,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
 }
 
 trait WorktreesOps {
+    fn folder(&self, _p: &Pal) -> Option<El> { None }
     fn wire_delete(&self, btn: El, active_dir: Option<String>, target: Target) -> El;
     fn switcher(&self, p: &Pal) -> Option<El>;
     fn menu_open(&self, anchor: &str) -> bool;
@@ -176,6 +180,7 @@ fn page_shell(p: &Pal, key: &str, head: El, body: El) -> El { split_bridge::page
 
 #[cfg(not(target_arch = "wasm32"))]
 impl<H: SettingsHost + PopupHost + 'static> WorktreesOps for H {
+    fn folder(&self, p: &Pal) -> Option<El> { folder::view(self, p) }
     fn wire_delete(&self, btn: El, active_dir: Option<String>, target: Target) -> El {
         btn.on_press(move |s: &mut H, tx: &mut Tx| open_delete_one(s, active_dir.clone(), target.clone(), tx))
     }
@@ -288,6 +293,7 @@ fn view_for_inner(s: &dyn SettingsHost, ops: &dyn WorktreesOps, p: &Pal, only: O
     };
     let body = col()
         .w_full()
+        .children(only.is_none().then(|| ops.folder(p)).flatten())
         .children((!empty).then(|| toolbar(s, ops, p, &list, active, only.is_none().then_some(selected.as_deref()))))
         .child(inventory);
     let body = if s.narrow_sm() || !s.narrow() { body } else { col().w_full().px(12.0).child(body) };

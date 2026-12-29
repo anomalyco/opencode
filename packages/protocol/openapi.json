@@ -22427,6 +22427,16 @@
               }
             ]
           },
+          "worktree": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Config.Worktree"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "agents": {
             "type": "object",
             "propertyNames": {

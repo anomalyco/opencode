@@ -2,20 +2,16 @@
 //! `SettingsReply`) and applied back on the UI thread via [`apply_reply`].
 
 use opencode_i18n::t;
-use opencode_kit::client::{PluginEndpoint, Server};
-use opencode_kit::integration::location_query;
+use opencode_kit::{client::{PluginEndpoint, Server}, integration::location_query};
 use opencode_kit::model::{ConsoleMcp, PluginInfo, Project, SkillInfo, console_mcps, parse_project, plugin_labels};
 use opencode_kit::path::{same as same_path, trim as trim_path};
-use opencode_kit::servers::ServerKey;
-use opencode_kit::wire_error::{WireError, WireKind};
+use opencode_kit::{servers::ServerKey, wire_error::{WireError, WireKind}};
 use opencode_search::query::percent_encode;
 use rune::Tx;
 use serde_json::{Value, json};
 
 use crate::host::SettingsHost;
-use crate::pages::extensions;
-use crate::pages::plugin_update;
-use crate::pages::project::Field as ProjectField;
+use crate::pages::{extensions, plugin_update, project::Field as ProjectField};
 use crate::pages::project_extensions::{Lsp, SkillPairs, configured_lsps_entries};
 use crate::pages::roles::{Snapshot as AgentModelsSnapshot, parse_global_agent_models_bytes};
 use crate::pages::servers::{parse_global_shell_bytes, parse_shells_bytes};
@@ -99,6 +95,7 @@ pub enum SettingsRequest {
         label: String,
     },
     LoadServerShells { key: ServerKey },
+    WorktreeFolder(worktrees::folder::Request),
     SetServerShell {
         key: ServerKey,
         value: String,
@@ -229,6 +226,7 @@ pub enum SettingsReply {
         list: Option<Vec<(String, String, bool)>>,
         current: Option<String>,
     },
+    WorktreeFolder(worktrees::folder::Reply),
     ServerShellSaved {
         key: ServerKey,
         previous: String,
@@ -435,6 +433,7 @@ pub async fn execute_request(srv: &Server, request: SettingsRequest) -> Settings
         SettingsRequest::RenameAccount { server, credential, label } => {
             account_write(server, srv.credential_rename(&credential, &label).await, String::new(), String::new())
         }
+        SettingsRequest::WorktreeFolder(request) => SettingsReply::WorktreeFolder(worktrees::folder::execute(srv, request).await),
         SettingsRequest::LoadServerShells { key } => {
             let list = srv.get_json_with("/api/config/shell", parse_shells_bytes).await.ok().flatten();
             let current = srv.get_json_with("/api/config", parse_global_shell_bytes).await.ok().flatten();
@@ -647,6 +646,7 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
             }
             host.sync_catalogs(None);
         }
+        SettingsReply::WorktreeFolder(reply) => worktrees::folder::apply_reply(host, reply, tx),
         SettingsReply::ServerShellsLoaded { key, list, current } => {
             tx.instant();
             let st = host.settings_pages_mut().servers.shells.entry(key).or_default();

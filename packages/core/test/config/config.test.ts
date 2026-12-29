@@ -2579,7 +2579,7 @@ describe("Config", () => {
     ),
   )
 
-  it.live("ignores null deletions for missing keys when updating an empty config", () =>
+  it.live("sets and clears a worktree folder and ignores deletions of missing config keys", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) => {
         const global = path.join(tmp.path, "global")
@@ -2588,17 +2588,14 @@ describe("Config", () => {
           Effect.andThen(
             Effect.gen(function* () {
               const config = yield* Config.Service
-              expect(config.update).toBeDefined()
-              yield* config.update!({ shell: null, experimental: { mcp_apps: false } })
-              const afterFirst = JSON.parse(
-                yield* Effect.promise(() => fs.readFile(path.join(global, "opencode.jsonc"), "utf8")),
-              )
-              expect(afterFirst).toEqual({ experimental: { mcp_apps: false } })
+              const directory = path.join(tmp.path, "Worktrees with spaces")
+              const read = Effect.promise(() => fs.readFile(path.join(global, "opencode.jsonc"), "utf8"))
+              yield* config.update!({ shell: null, experimental: { mcp_apps: false }, worktree: { directory } })
+              expect(JSON.parse(yield* read)).toEqual({ experimental: { mcp_apps: false }, worktree: { directory } })
+              yield* config.update!({ worktree: null })
+              expect(JSON.parse(yield* read)).toEqual({ experimental: { mcp_apps: false } })
               yield* config.update!({ experimental: { mcp_apps: null } })
-              const afterSecond = JSON.parse(
-                yield* Effect.promise(() => fs.readFile(path.join(global, "opencode.jsonc"), "utf8")),
-              )
-              expect(afterSecond).toEqual({ experimental: {} })
+              expect(JSON.parse(yield* read)).toEqual({ experimental: {} })
             }).pipe(Effect.provide(testLayer(project, global))),
           ),
         )

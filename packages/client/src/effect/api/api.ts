@@ -3364,6 +3364,7 @@ export interface ConfigApi<E = never> {
 
 export type ExperimentalConfigUpdateInput = {
   readonly shell?: string | null | undefined
+  readonly worktree?: { readonly directory: string } | null | undefined
   readonly agents?: { readonly [x: string]: { readonly model?: string | null | undefined } } | undefined
   readonly experimental?: { readonly mcp_apps?: boolean | null | undefined } | undefined
 }
