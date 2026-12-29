@@ -255,6 +255,7 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
   return yield* Effect.try({
     try: () => {
       const transport = packageTransport(resolved, configured)
+      const provider = resolved.canonical ?? resolved.providerID
       const base = resolved.compatibility
         ? capabilities(built.capabilities, resolved.compatibility)
         : built.capabilities
@@ -262,10 +263,14 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
       const typed = built.api.nativeKeys
       return {
         ...built,
-        provider: ProviderID.make(resolved.canonical ?? resolved.providerID),
+        provider: ProviderID.make(provider),
         // The catalog's freeform formats decide whether the AI package sends a tool as raw text, and with which grammar.
         capabilities: {
           ...base,
+          // CommandCode's Messages gateway only accepts user and assistant roles in the message history.
+          ...(provider === "commandcode" && built.api.name === "messages"
+            ? { systemUpdates: false, reasoning: { ...base?.reasoning, updates: false } }
+            : {}),
           tools: { ...base?.tools, freeform: model.capabilities.freeform ?? [] },
           ...(model.capabilities.temperature === undefined ? {} : { temperature: model.capabilities.temperature }),
         },
