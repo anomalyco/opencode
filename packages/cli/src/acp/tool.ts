@@ -1,7 +1,9 @@
+import { homedir } from "node:os"
 import { isAbsolute, resolve } from "node:path"
 import type { ToolCall, ToolCallContent, ToolCallLocation, ToolCallUpdate, ToolKind } from "@agentclientprotocol/sdk"
 import type { Tool } from "@opencode/schema/tool"
 import { readDisplayText } from "@opencode/tui/mini/tool"
+import { FSUtil } from "@opencode/util/fs-util"
 import { Patch } from "@opencode/util/patch"
 import { Result } from "effect"
 
@@ -201,8 +203,9 @@ export function patchHunks(input: ToolInput) {
   return Result.isSuccess(parsed) ? parsed.success : []
 }
 
-export function absolutePath(path: string, cwd: string) {
-  return isAbsolute(path) ? path : resolve(cwd, path)
+export function absolutePath(path: string, cwd: string, home = homedir()) {
+  const expanded = home ? FSUtil.expandHome(path, home) : path
+  return isAbsolute(expanded) ? expanded : resolve(cwd, expanded)
 }
 
 export function stringValue(value: unknown) {
