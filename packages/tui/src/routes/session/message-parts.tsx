@@ -239,7 +239,7 @@ export function TextPart(props: {
           syntaxStyle={syntax()}
           renderBlock={plugins.markdown()}
           content={props.part.text.trim()}
-          streaming={props.message.time.completed === undefined}
+          streaming={props.message.time.streamed === undefined && props.message.time.completed === undefined}
           tableOptions={{ style: "grid", cellPaddingX: 1, borderColor: theme.border.base }}
           conceal={ctx.markdownMode() === "rendered"}
           fg={theme.markdown.text}
