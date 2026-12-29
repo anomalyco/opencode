@@ -29,6 +29,9 @@ type ConnectPhase = "loading" | "auth" | "waiting" | "error"
 type ErrorKind = "missing" | "request"
 const OAUTH_CODE = /[A-Z0-9]{4}-[A-Z0-9]{4,5}/
 const WAIT_POLL_MS = 5_000
+const WAIT_POLL_SLOW_MS = 15_000
+const WAIT_POLL_BACKOFF_MS = 2 * 60_000
+const WAIT_POLL_MAX_MS = 10 * 60_000
 const MISSING_INTEGRATION = "OpenCode Console integration is unavailable. Retry to check again."
 const MISSING_METHOD = "OpenCode Console device sign-in is unavailable. Retry or connect with /connect."
 
@@ -234,6 +237,7 @@ export function DialogGoUpsellConnect(props: {
   const [checking, setChecking] = createSignal(false)
   const [checkedOnce, setCheckedOnce] = createSignal(false)
   const [checkError, setCheckError] = createSignal<string>()
+  const [pollingPaused, setPollingPaused] = createSignal(false)
 
   const integrations = createMemo(() => data.location.integration.list(location))
   const integration = createMemo(() => integrations()?.find((item) => item.id === "opencode"))
@@ -255,6 +259,7 @@ export function DialogGoUpsellConnect(props: {
   let settled = false
   let closed = false
   let timer: ReturnType<typeof setTimeout> | undefined
+  let waitStartedAt: number | undefined
   let pendingAttemptID: string | undefined
 
   const clearTimer = () => {
@@ -304,9 +309,18 @@ export function DialogGoUpsellConnect(props: {
   }
 
   const scheduleWaitPoll = () => {
-    const interval = props.pollIntervalMs ?? WAIT_POLL_MS
-    if (closed || interval <= 0) return
+    const base = props.pollIntervalMs ?? WAIT_POLL_MS
+    if (closed || base <= 0) return
     clearTimer()
+    const now = Date.now()
+    if (waitStartedAt === undefined) waitStartedAt = now
+    const elapsed = now - waitStartedAt
+    if (elapsed >= WAIT_POLL_MAX_MS) {
+      setPollingPaused(true)
+      return
+    }
+    setPollingPaused(false)
+    const interval = elapsed < WAIT_POLL_BACKOFF_MS ? base : Math.max(base, WAIT_POLL_SLOW_MS)
     timer = setTimeout(() => {
       if (closed || phase() !== "waiting") return
       trackConnect(
@@ -322,7 +336,11 @@ export function DialogGoUpsellConnect(props: {
     syncing = true
     clearTimer()
     if (options.source !== "initial") setChecking(true)
-    if (options.source === "manual") setCheckError(undefined)
+    if (options.source === "manual") {
+      setCheckError(undefined)
+      waitStartedAt = Date.now()
+      setPollingPaused(false)
+    }
     data.location.usage.invalidate(location)
     data.location.integration.invalidate(location)
     data.location.model.invalidate(location)
@@ -398,6 +416,8 @@ export function DialogGoUpsellConnect(props: {
 
   const startOAuth = (oauthMethod: IntegrationOAuthMethod) => {
     clearTimer()
+    waitStartedAt = undefined
+    setPollingPaused(false)
     settled = false
     pendingAttemptID = undefined
     setAttempt(undefined)
@@ -640,9 +660,11 @@ export function DialogGoUpsellConnect(props: {
                 <text fg={theme.text.muted} wrapMode="word">
                   {checking()
                     ? "Checking subscription…"
-                    : checkedOnce()
-                      ? "No active Go subscription found yet. Checking automatically…"
-                      : "Checking automatically…"}
+                    : pollingPaused()
+                      ? "Automatic checks paused. Press r to check again."
+                      : checkedOnce()
+                        ? "No active Go subscription found yet. Checking automatically…"
+                        : "Checking automatically…"}
                 </text>
               }
             >

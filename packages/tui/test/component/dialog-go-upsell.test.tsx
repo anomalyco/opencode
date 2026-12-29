@@ -102,22 +102,45 @@ describe("component.dialog-go-upsell", () => {
     await waitForGoUpsellConnect()
   })
 
-  test("schedules a background poll while waiting and clears its timer on close", async () => {
-    const interval = 5_432
+  test("backs off polling, pauses after 10 minutes, restarts on r, and clears its timer on close", async () => {
+    let now = 1_700_000_000_000
+    using _now = spyOn(Date, "now").mockImplementation(() => now)
     using setSpy = spyOn(globalThis, "setTimeout")
     using clearSpy = spyOn(globalThis, "clearTimeout")
     await using app = await renderLocal({ config, fetch: signedInFetch({ go: false }) })
 
-    app.dialog.replace(() => <DialogGoUpsellConnect pollIntervalMs={interval} onSubscribed={() => {}} />)
-    await waitForText(app, (frame) => frame.includes("Waiting for OpenCode Go"))
+    const findPoll = (delay: number, from = 0) => {
+      const index = setSpy.mock.calls.findIndex((call, i) => i >= from && call[1] === delay)
+      expect(index).toBeGreaterThanOrEqual(0)
+      const fn = setSpy.mock.calls[index]![0]
+      if (typeof fn !== "function") throw new Error("Expected poll callback")
+      return { index, fn, handle: setSpy.mock.results[index]?.value }
+    }
 
-    const index = setSpy.mock.calls.findIndex((call) => call[1] === interval)
-    expect(index).toBeGreaterThanOrEqual(0)
-    const handle = setSpy.mock.results[index]?.value
+    app.dialog.replace(() => <DialogGoUpsellConnect onSubscribed={() => {}} />)
+    await waitForText(app, (frame) => frame.includes("Waiting for OpenCode Go"))
+    const fast = findPoll(5_000)
+
+    now += 2 * 60_000
+    fast.fn()
+    await waitForGoUpsellConnect()
+    const slow = findPoll(15_000, fast.index + 1)
+
+    now += 8 * 60_000
+    const beforePause = setSpy.mock.calls.length
+    slow.fn()
+    await waitForGoUpsellConnect()
+    await waitForText(app, (frame) => frame.includes("Automatic checks paused. Press r to check again."))
+    expect(setSpy.mock.calls.slice(beforePause).some((call) => call[1] === 5_000 || call[1] === 15_000)).toBe(false)
+
+    const beforeManual = setSpy.mock.calls.length
+    app.mockInput.pressKey("r")
+    await waitForText(app, (frame) => frame.includes("No active Go subscription found yet"))
+    const restarted = findPoll(5_000, beforeManual)
 
     app.dialog.clear()
     await app.renderOnce()
-    expect(clearSpy).toHaveBeenCalledWith(handle)
+    expect(clearSpy).toHaveBeenCalledWith(restarted.handle)
     await waitForGoUpsellConnect()
   })
 
