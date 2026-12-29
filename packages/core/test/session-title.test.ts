@@ -1,5 +1,5 @@
 import { TestAI } from "../../ai/test/lib/testing"
-import { beforeEach, expect } from "bun:test"
+import { beforeEach, expect, spyOn } from "bun:test"
 import { ai, AI, AIError, StreamEvent, Message, SystemPart, type TextRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { openai } from "@opencode/ai/providers/openai"
@@ -802,6 +802,59 @@ it.effect("preserves a same-text manual rename completed while regeneration is i
     yield* events.publish(SessionEvent.Renamed, { sessionID, title: "Same title" })
     yield* Deferred.succeed(release, undefined)
     yield* Fiber.join(fiber)
+
+    const store = yield* SessionStore.Service
+    expect(requests).toHaveLength(1)
+    expect((yield* store.get(sessionID))?.title).toBe("Same title")
+  }),
+)
+
+// Publishes another event after the title was checked and before it is saved.
+const publishWhileSaving = (publish: Effect.Effect<unknown, never, Bus.Service>) =>
+  Effect.gen(function* () {
+    const events = yield* Bus.Service
+    const store = yield* SessionStore.Service
+    const get = store.get
+    let reads = 0
+    yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        spyOn(store, "get").mockImplementation((sessionID) =>
+          // The first read is before the model request, the second one right before saving.
+          get(sessionID).pipe(
+            Effect.tap(() => (++reads === 2 ? Effect.provideService(publish, Bus.Service, events) : Effect.void)),
+          ),
+        ),
+      ),
+      (spy) => Effect.sync(() => spy.mockRestore()),
+    )
+  })
+
+it.effect("saves the title when an unrelated event lands while it is saved", () =>
+  Effect.gen(function* () {
+    yield* enableTitleAgent
+    const sessionID = Session.ID.make("ses_title_unrelated_event")
+    yield* insertSession(sessionID)
+    yield* prompt(sessionID, "Generate this title")
+    yield* publishWhileSaving(prompt(sessionID, "Another prompt"))
+    const title = yield* SessionTitle.Service
+    yield* title.generate(sessionID)
+
+    const store = yield* SessionStore.Service
+    expect(requests).toHaveLength(1)
+    expect((yield* store.get(sessionID))?.title).toBe("Generated Title")
+  }),
+)
+
+it.effect("preserves a same-text manual rename that lands while the title is saved", () =>
+  Effect.gen(function* () {
+    yield* enableTitleAgent
+    const sessionID = Session.ID.make("ses_title_rename_while_saving")
+    yield* insertSession(sessionID, "Same title")
+    yield* prompt(sessionID, "Generate this title")
+    const events = yield* Bus.Service
+    yield* publishWhileSaving(events.publish(SessionEvent.Renamed, { sessionID, title: "Same title" }))
+    const title = yield* SessionTitle.Service
+    yield* title.generate(sessionID)
 
     const store = yield* SessionStore.Service
     expect(requests).toHaveLength(1)
