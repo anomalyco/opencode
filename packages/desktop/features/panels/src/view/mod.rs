@@ -115,11 +115,11 @@ fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
         0.0
     };
     let sw = opencode_ui::style::settled_software();
+    let resizing = host.side().is_resizing() || host.sidebar_resizing();
     let icon_fade: Anim = if sw { INSTANT } else { SIDE_SPRING.into() };
     let mut toggle = el()
         .key("side-toggle")
         .pin(None, Some(host.panel_chrome().top + 10.0), Some(20.0 + side_offset), None)
-        .motion(if sw { Spring::NONE } else { SIDE_SPRING })
         .help(opencode_i18n::t!("command.review.toggle"))
         .help_keys(Bind::SideToggle.keycaps())
         .size(28.0, 28.0)
@@ -127,6 +127,11 @@ fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
         .center()
         .hover(p.hover)
         .press(p.pressed);
+    toggle = if sw || resizing {
+        toggle.motion(Spring::NONE).instant_changes()
+    } else {
+        toggle.motion(SIDE_SPRING)
+    };
     toggle = if in_strip {
         toggle
             .focusable(false)
