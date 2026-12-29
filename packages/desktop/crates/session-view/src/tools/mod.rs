@@ -48,6 +48,7 @@ pub(crate) use execute::{
     enter_viewable_pass, error as execute_error, flat_output_prefix, has_error as execute_has_error, has_script_output,
     is_output_open as is_execute_output_open, shown_calls,
 };
+pub(crate) use diff::ROW as DIFF_ROW_H;
 pub use files::{draws_card as file_draws_card, group as file_group, is_file_tool, shut_files};
 pub(crate) use log::INLINE as LOG_INLINE;
 
