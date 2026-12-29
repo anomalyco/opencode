@@ -47,8 +47,9 @@ pub fn mention_glyph(kind: MentionKind) -> &'static Icon {
         MentionKind::Session => &SESSION,
         MentionKind::Catalog(target) => match target.as_ref() {
             mention::CatalogRef::Project { .. } => &ic::FOLDER,
-            mention::CatalogRef::Model { provider, id, .. } => opencode_ui::provider_mark::icon_for(provider, None, Some(id))
-                .unwrap_or(&opencode_ui::provider_mark::CUSTOM),
+            mention::CatalogRef::Model { provider, id, .. } | mention::CatalogRef::Subagent { provider, id, .. } => {
+                opencode_ui::provider_mark::icon_for(provider, None, Some(id)).unwrap_or(&opencode_ui::provider_mark::CUSTOM)
+            }
         },
     }
 }

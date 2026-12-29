@@ -25,7 +25,7 @@ use std::rc::Rc;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use opencode_feature_mentions::Skill;
 use opencode_feature_mentions::{
-    AttachedItem, ContextMenuPick, ContextMenuSpec, Mentions, SessionsStamp, Wire, title_of,
+    AttachedItem, CatalogStamp, ContextMenuPick, ContextMenuSpec, Mentions, SessionsStamp, Wire, title_of,
 };
 pub use opencode_feature_mentions::{
     Item, Kind, MentionsHost, active_mention_range, attachment_mention_labels, context_input,
@@ -440,9 +440,10 @@ fn echo_mentions_unloaded(app: &App, id: &str) {
 }
 
 impl MentionsHost for App {
-    fn catalog_stamp(&self) -> Option<(u64, u64)> {
-        let catalog = &self.composer_ext.pickers.catalog;
-        self.settings.catalog_mentions().then(|| (rune::Tracked::id(catalog), rune::Tracked::version(catalog)))
+    fn catalog_stamp(&self) -> Option<CatalogStamp> {
+        let (catalog, subagents) = (&self.composer_ext.pickers.catalog, self.settings.subagent_model_mentions());
+        (subagents || self.settings.catalog_mentions())
+            .then(|| CatalogStamp { subagents, id: rune::Tracked::id(catalog), version: rune::Tracked::version(catalog) })
     }
     fn mention_projects(&self) -> &[opencode_kit::model::Project] { &self.projects }
     fn mention_models(&self) -> &[opencode_kit::model::Model] { &self.composer_ext.pickers.catalog.models }

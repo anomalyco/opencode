@@ -183,6 +183,7 @@ impl TerminalCopy {
 }
 literals!(SpinnerStyle { Auto = "auto", Braille = "braille" });
 literals!(PromptPaste { Compact = "compact", Full = "full" });
+literals!(PromptMentions { Files = "files", Models = "models" });
 literals!(Sidebar { Auto = "auto", Hide = "hide" });
 literals!(SubmitScroll { Bottom = "bottom", Keep = "keep" });
 literals!(Visibility { Show = "show", Hide = "hide" });
@@ -227,7 +228,7 @@ section!(AttentionSounds {
 section!(Attention { notifications: bool, sound: bool, volume: Volume, sound_pack: String, sounds: AttentionSounds });
 section!(Diffs { source: DiffSource, wrap: DiffWrap, tree: bool, single: bool, fullscreen: bool, view: DiffView });
 section!(Terminal { title: bool, copy: TerminalCopy, spinner: SpinnerStyle });
-section!(Prompt { editor: bool, paste: PromptPaste, image_preview: bool, hints: bool });
+section!(Prompt { editor: bool, paste: PromptPaste, mentions: PromptMentions, image_preview: bool, hints: bool });
 section!(Session {
     sidebar: Sidebar,
     scrollbar: bool,

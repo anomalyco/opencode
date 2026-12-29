@@ -23,6 +23,14 @@ pub enum MentionKind {
 pub enum CatalogRef {
     Project { id: String, name: String, directory: String },
     Model { provider: String, id: String, name: String },
+    /// The model a subagent runs on, named by its tag (`fable5.1-xhigh`).
+    Subagent {
+        provider: String,
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        variant: Option<String>,
+        name: String,
+    },
 }
 
 impl CatalogRef {
@@ -36,7 +44,7 @@ impl CatalogRef {
 
     pub fn name(&self) -> &str {
         match self {
-            Self::Project { name, .. } | Self::Model { name, .. } => name,
+            Self::Project { name, .. } | Self::Model { name, .. } | Self::Subagent { name, .. } => name,
         }
     }
 
@@ -44,6 +52,9 @@ impl CatalogRef {
         match self {
             Self::Project { name, directory, .. } => format!("@project:{name} ({directory})"),
             Self::Model { provider, id, .. } => format!("@{provider}/{id}"),
+            // The main model reads this and passes the reference to its subagent tool as `model`.
+            Self::Subagent { provider, id, variant: None, .. } => format!("@subagent(model: {provider}/{id})"),
+            Self::Subagent { provider, id, variant: Some(variant), .. } => format!("@subagent(model: {provider}/{id}#{variant})"),
         }
     }
 
@@ -51,6 +62,9 @@ impl CatalogRef {
         size_of::<Self>() + match self {
             Self::Project { name, id, directory } => name.capacity() + id.capacity() + directory.capacity(),
             Self::Model { name, id, provider } => name.capacity() + id.capacity() + provider.capacity(),
+            Self::Subagent { name, id, provider, variant } => {
+                name.capacity() + id.capacity() + provider.capacity() + variant.as_ref().map_or(0, String::capacity)
+            }
         }
     }
 }

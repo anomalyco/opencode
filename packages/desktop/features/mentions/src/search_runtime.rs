@@ -191,6 +191,7 @@ pub fn sync_search(host: &mut dyn MentionsHost, tx: &mut Tx) {
         };
         (same_scope, just_opened, root)
     };
+    let files = live && !(matches!(root, search::FileRoot::Workspace) && host.catalog_stamp().is_some_and(|c| c.subagents));
     let effects = {
         let m = host.mentions_mut();
         if !same_scope {
@@ -201,7 +202,7 @@ pub fn sync_search(host: &mut dyn MentionsHost, tx: &mut Tx) {
         search::step(
             &mut m.seq,
             &mut m.search,
-            search::Event::Changed { query: &query, root, files: live, sessions: live, literal: false, now },
+            search::Event::Changed { query: &query, root, files, sessions: live, literal: false, now },
         )
     };
     run_search(host, &mut effects.into_iter(), tx);

@@ -246,6 +246,12 @@ impl crate::Settings {
         self.catalog_mentions.unwrap_or(!matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable" | "beta")))
     }
 
+    /// Experimental › Subagent model mentions: `@` offers models in place of files. On by default in
+    /// dev builds, off in stable and beta.
+    pub fn subagent_model_mentions(&self) -> bool {
+        self.subagent_model_mentions.unwrap_or(!matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable" | "beta")))
+    }
+
     /// Experimental › Home folder (`homeFolder`): Home pinned in the project picker and the default
     /// for new sessions. On by default in dev builds, off in stable and beta until it graduates.
     pub fn home_folder(&self) -> bool {

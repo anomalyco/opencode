@@ -127,6 +127,7 @@ pub struct Settings {
     /// pinned in the project picker, and new sessions start there when no project is selected.
     pub home_folder: Option<bool>,
     pub catalog_mentions: Option<bool>,
+    pub subagent_model_mentions: Option<bool>,
     /// macOS: Option in the terminal is Meta (Esc and the key, for a shell's word motions) instead
     /// of typing the layout's character. Off by default.
     pub terminal_option_meta: bool,
@@ -232,6 +233,7 @@ impl Default for Settings {
             unified_search: None,
             home_folder: None,
             catalog_mentions: None,
+            subagent_model_mentions: None,
             terminal_option_meta: false,
             terminal_marks: Vec::new(),
             terminal_leader_key: None,
@@ -287,6 +289,7 @@ impl Settings {
             if let Some(on) = self.unified_search { m.insert("unifiedSearch".into(), json!(on)); }
             if let Some(on) = self.home_folder { m.insert("homeFolder".into(), json!(on)); }
             if let Some(on) = self.catalog_mentions { m.insert("catalogMentions".into(), json!(on)); }
+            if let Some(on) = self.subagent_model_mentions { m.insert("subagentModelMentions".into(), json!(on)); }
         }
         v
     }
@@ -392,6 +395,7 @@ impl Settings {
             unified_search: v["unifiedSearch"].as_bool(),
             home_folder: v["homeFolder"].as_bool(),
             catalog_mentions: v["catalogMentions"].as_bool(),
+            subagent_model_mentions: v["subagentModelMentions"].as_bool(),
             terminal_option_meta: v["terminal"]["optionAsMeta"].as_bool().unwrap_or(false),
             terminal_marks: strings(&v["terminal"]["marks"]),
             terminal_leader_key: parse_leader_key(v["terminal"]["leaderKey"].as_str()),

@@ -27,12 +27,15 @@ import { getScrollAcceleration } from "../../util/scroll"
 import { useTuiPaths } from "../../context/runtime"
 import { useConfig, useNewDesigns } from "../../config"
 import { useLocation } from "../../context/location"
+import { useLocal } from "../../context/local"
 import { useTheme } from "../../context/theme"
 import { SplitBorder } from "../../ui/border"
 import { useRenderer } from "@opentui/solid"
 import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import { Locale } from "../../util/locale"
 import type { ChipData, PromptInfo, PromptPartRef } from "../../prompt/history"
+import type { ModelTags } from "../../prompt/model-tag"
+import { modelPreferenceKey } from "../../model-preference"
 import { useFrecency } from "../../prompt/frecency"
 import { deleteCells } from "../../prompt/content"
 import { Keymap, type KeymapCommand } from "../../context/keymap"
@@ -69,7 +72,9 @@ export type AutocompleteOption = {
   path?: string
   absolute?: string
   destructive?: { id: string; confirm: string; run: () => void }
-  kind?: "skill" | "agent" | "reference"
+  kind?: "skill" | "agent" | "reference" | "model"
+  // Ranks the option above equal matches.
+  preferred?: boolean
   queueable?: boolean
 }
 
@@ -104,6 +109,8 @@ export function Autocomplete(props: {
   skillStyleId: number
   hasSkill: (id: string) => boolean
   promptPartTypeId: () => number
+  // Offered for "@" in place of files.
+  modelTags?: ModelTags
 }) {
   const editor = useEditorContext()
   const renderer = useRenderer()
@@ -118,6 +125,7 @@ export function Autocomplete(props: {
   const newDesigns = useNewDesigns()
   const paths = useTuiPaths()
   const location = useLocation()
+  const local = useLocal()
   const [store, setStore] = createStore({
     index: 0,
     selected: 0,
@@ -185,6 +193,15 @@ export function Autocomplete(props: {
     setSearch(next ? next : "")
   })
 
+  function replaceQuery(text: string) {
+    const input = props.input()
+    const needsSpace = input.getTextRange(input.cursorOffset, input.cursorOffset + 1) !== " "
+    deleteCells(input, store.index, input.cursorOffset)
+    input.insertText(text + (needsSpace ? " " : ""))
+    // Before an existing space the cursor stays on the token, which would open the list again.
+    setDismissedValue(input.plainText)
+  }
+
   function insertPart(
     text: string,
     part:
@@ -194,16 +211,8 @@ export function Autocomplete(props: {
   ) {
     if (part.type === "skill" && props.hasSkill(part.value.id)) return
     const input = props.input()
-    const currentCursorOffset = input.cursorOffset
-
-    const needsSpace = input.getTextRange(currentCursorOffset, currentCursorOffset + 1) !== " "
-    const prefix = "@"
-    const append = prefix + text + (needsSpace ? " " : "")
-
-    deleteCells(input, store.index, currentCursorOffset)
-    input.insertText(append)
-
-    const virtualText = prefix + text
+    const virtualText = "@" + text
+    replaceQuery(virtualText)
     const extmarkStart = store.index
     const extmarkEnd = extmarkStart + measureEditText(virtualText, { widthMethod: renderer.widthMethod })
 
@@ -375,6 +384,7 @@ export function Autocomplete(props: {
           scope: `${match.reference.name}\0${match.reference.path}`,
         }
       }
+      if (props.modelTags) return
       return {
         mode: "reference" as const,
         directory: location.current?.directory,
@@ -517,11 +527,12 @@ export function Autocomplete(props: {
   const visibleFiles = createMemo(() => {
     const value = files.loading ? files.latest : files()
     const scope = activeReferenceScope()
-    const expectedQuery = fileSearchKey()?.query
+    const key = fileSearchKey()
     if (
+      key &&
       value?.mode === store.visible &&
       value.scope === scope &&
-      (scope === undefined || value.query === expectedQuery)
+      (scope === undefined || value.query === key.query)
     )
       return value
     return { options: [], entries: [], failed: false, query: "", resolved: false, scope }
@@ -564,6 +575,21 @@ export function Autocomplete(props: {
           },
         }),
       )
+  })
+
+  const modelOptions = createMemo((): AutocompleteOption[] => {
+    if (!props.modelTags) return []
+    const current = local.model.current(props.sessionID)
+    const preferred = new Set(
+      [...(current ? [current] : []), ...local.model.favorite(), ...local.model.recent()].map(modelPreferenceKey),
+    )
+    return [...props.modelTags.values()].map((tag) => ({
+      display: "@" + tag.name,
+      description: tag.ref,
+      kind: "model",
+      preferred: preferred.has(modelPreferenceKey(tag)),
+      onSelect: () => replaceQuery("@" + tag.name),
+    }))
   })
 
   const skillOptions = createMemo(() =>
@@ -692,7 +718,13 @@ export function Autocomplete(props: {
     const fileOptions: AutocompleteOption[] = store.visible === "reference" ? fileSearchOptions : []
     const nonFileOptions: AutocompleteOption[] =
       store.visible === "reference"
-        ? [...skillOptions(), ...referenceAliasesValue, ...agentsValue]
+        ? [
+            // Every model times its variants is too long to browse, so a bare "@" lists only the ones in use.
+            ...modelOptions().filter((option) => searchValue || option.preferred),
+            ...skillOptions(),
+            ...referenceAliasesValue,
+            ...agentsValue,
+          ]
         : store.index === 0
           ? [...commandsValue]
           : []
@@ -721,6 +753,7 @@ export function Autocomplete(props: {
           ) {
             score *= 2
           }
+          if (objResults.obj.preferred) score *= 2
           const frecencyScore = objResults.obj.path ? frecency.getFrecency(objResults.obj.path) : 0
           return score * (1 + frecencyScore)
         },
@@ -865,6 +898,11 @@ export function Autocomplete(props: {
         title: "Select autocomplete item",
         group: "Autocomplete",
         run() {
+          // Without files, text such as `@types/node` often matches nothing; Enter then submits it.
+          if (props.modelTags && store.visible === "reference" && options().length === 0) {
+            hide()
+            return false
+          }
           select()
         },
       },
@@ -999,7 +1037,7 @@ export function Autocomplete(props: {
     }
     if (files.loading) return "Searching…"
     if (fileSearch.failed) return "Could not search files. Keep typing to try again."
-    return "No matching files, agents, or references"
+    return `No matching ${props.modelTags ? "models" : "files"}, agents, or references`
   })
   const emptyError = createMemo(() => store.visible === "reference" && !files.loading && visibleFiles().failed)
   // The scrollbox paints this under the classic design; new designs paint it per row.
@@ -1008,6 +1046,7 @@ export function Autocomplete(props: {
     skill: "skill",
     agent: "agent",
     reference: "reference",
+    model: "model",
   }
 
   return (
