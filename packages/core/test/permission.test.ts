@@ -291,6 +291,57 @@ describe("Permission.isActionDenied", () => {
   })
 })
 
+describe("Permission policy action rules", () => {
+  const rule = (action: string, resource: string, effect: Permission.Rule["effect"]): Permission.Rule => ({
+    action,
+    resource,
+    effect,
+  })
+
+  test("keeps last-match-wins order across exact and wildcard action rules", () => {
+    const policy = Permission.Policy.fromRules([
+      rule("*", "*", "allow"),
+      rule("read", "secret.txt", "deny"),
+      rule("re*", "*", "ask"),
+      rule("read", "public.txt", "allow"),
+    ])
+    expect(Permission.Policy.evaluate(policy, "read", "secret.txt")).toMatchObject({ effect: "ask" })
+    expect(Permission.Policy.evaluate(policy, "read", "public.txt")).toMatchObject({ effect: "allow" })
+    expect(Permission.Policy.evaluateAll(policy, "read", ["secret.txt", "public.txt"])).toBe("ask")
+    expect(Permission.Policy.evaluate(policy, "write", "secret.txt")).toMatchObject({ action: "*", effect: "allow" })
+
+    const reversed = Permission.Policy.fromRules([rule("re*", "*", "allow"), rule("read", "secret.txt", "deny")])
+    expect(Permission.Policy.evaluate(reversed, "read", "secret.txt")).toMatchObject({ effect: "deny" })
+    expect(Permission.Policy.evaluate(reversed, "read", "other.txt")).toMatchObject({ effect: "allow" })
+  })
+
+  test("preserves reachability ordering across exact and wildcard action rules", () => {
+    const allowed = Permission.Policy.fromRules([rule("*", "*", "allow"), rule("edit", "src/**", "deny")])
+    expect(Permission.Policy.isActionDenied(allowed, "edit")).toBe(false)
+    expect(Permission.Policy.hasDeny(allowed, "edit")).toBe(true)
+    expect(Permission.Policy.hasDeny(allowed, "read")).toBe(false)
+    expect([...Permission.Policy.reachableEffects(allowed, "edit")].toSorted()).toEqual(["allow", "deny"])
+
+    const denied = Permission.Policy.fromRules([rule("edit", "src/**", "allow"), rule("*", "*", "deny")])
+    expect(Permission.Policy.isActionDenied(denied, "edit")).toBe(true)
+    expect([...Permission.Policy.reachableEffects(denied, "edit")]).toEqual(["deny"])
+  })
+
+  test("filters explicit actions from wildcard allows while preserving rule order", () => {
+    const exact = rule("artifact_publish", "console:org/private", "allow")
+    const wildcardAllow = rule("artifact_*", "*", "allow")
+    const policy = Permission.Policy.fromRules([wildcardAllow, exact])
+    expect(Permission.Policy.evaluate(policy, "artifact_publish", "console:org/private").effect).toBe("allow")
+    expect(Permission.Policy.evaluate(policy, "artifact_publish", "console:other/private").effect).toBe("ask")
+    expect(Permission.Policy.relevant(policy, "artifact_publish")).toEqual([exact])
+    expect(Permission.Policy.scopedRules(policy, "artifact_publish")).toEqual([exact])
+
+    const denied = Permission.Policy.fromRules([exact, rule("artifact_*", "console:org/*", "deny")])
+    expect(Permission.Policy.evaluate(denied, "artifact_publish", "console:org/private").effect).toBe("deny")
+    expect(Permission.Policy.relevant(denied, "artifact_publish")).toHaveLength(2)
+  })
+})
+
 describe("Permission", () => {
   it.effect("returns the evaluated effect and only queues prompts", () =>
     Effect.gen(function* () {
