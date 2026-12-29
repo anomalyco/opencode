@@ -2,37 +2,6 @@
   position: absolute;
   z-index: 10;
 
-  /* A pill centred on the handle. It waits a moment before showing on hover so crossing a boundary stays quiet. */
-  &::after {
-    content: "";
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    translate: -50% -50%;
-    border-radius: 9999px;
-    background-color: var(--v2-icon-icon-muted);
-    opacity: 0;
-    pointer-events: none;
-    transition:
-      opacity 110ms cubic-bezier(0.4, 0, 1, 1),
-      background-color 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
-  }
-
-  &:hover::after {
-    opacity: 1;
-    transition:
-      opacity 150ms cubic-bezier(0.2, 0.8, 0.2, 1) 200ms,
-      background-color 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
-  }
-
-  &[data-dragging]::after {
-    opacity: 1;
-    background-color: var(--v2-icon-icon-base);
-    transition:
-      opacity 150ms cubic-bezier(0.2, 0.8, 0.2, 1),
-      background-color 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
-  }
-
   &:where([data-direction="horizontal"]) {
     inset-block: 0;
     inset-inline-end: 0;
@@ -44,11 +13,6 @@
       inset-inline-start: 0;
       inset-inline-end: auto;
       transform: translateX(-50%);
-    }
-
-    &::after {
-      width: 4px;
-      height: 40px;
     }
 
     &:dir(rtl) {
@@ -71,11 +35,6 @@
       inset-block-start: auto;
       inset-block-end: 0;
       transform: translateY(50%);
-    }
-
-    &::after {
-      width: 40px;
-      height: 4px;
     }
   }
 }

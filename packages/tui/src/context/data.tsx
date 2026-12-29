@@ -1,20 +1,24 @@
 import { createData } from "@opencode/client/solid"
-import { withMediaRefs, type LocationRef } from "@opencode/client"
+import { withMediaRefs, type LocationRef, type SessionInfo } from "@opencode/client"
 import type { Plugin } from "@opencode/plugin/tui"
-import { createEffect, on } from "solid-js"
+import { createEffect, on, onCleanup } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createSimpleContext } from "./helper"
 import { useClient } from "./client"
-import { useConfig } from "../config"
+import { useTranscriptMedia } from "../config/flag"
 
 export { locationKey } from "@opencode/client/solid"
 export type { FormWithLocation } from "@opencode/client/solid"
 
-export const { use: useData, provider: DataProvider } = createSimpleContext({
+export const {
+  use: useData,
+  provider: DataProvider,
+  context: DataContext,
+} = createSimpleContext({
   name: "Data",
   init: (props: { directory: string }) => {
     const client = useClient()
-    const config = useConfig()
+    const transcriptMedia = useTranscriptMedia()
     const data = createData({
       // Only the transcript store reads stored media as `media:<hash>` refs; plugins and other callers keep inline bytes.
       api: () => withMediaRefs(client.api),
@@ -23,18 +27,27 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
       directory: props.directory,
       // Live tool events carry screenshots as inline base64, which open tabs would otherwise hold for the whole run.
       // Read per event, so toggling previews applies to new results without a restart.
-      omitToolFileData: () => !config.data.session?.image_preview,
+      omitToolFileData: () => !transcriptMedia(),
     })
     // Turning previews on brings back the screenshots dropped while they were off.
     createEffect(
       on(
-        () => config.data.session?.image_preview === true,
+        transcriptMedia,
         (preview) => {
           if (preview) void data.session.message.restoreFiles()
         },
         { defer: true },
       ),
     )
+    // /btw is experimental. Keep its parent links separate from ordinary Session.Info.
+    // Create/list already tell us the parent. A direct link to a fork needs one lookup.
+    const [sides, setSides] = createStore<Record<string, string | null | undefined>>({})
+    onCleanup(
+      client.event.on("session.forked", (event) => {
+        setSides(event.data.sessionID, event.metadata?.sideThread === true ? event.data.parentID : null)
+      }),
+    )
+    onCleanup(client.event.on("session.deleted", (event) => setSides(event.data.sessionID, undefined)))
     data satisfies Plugin.Context["data"]
     const [generatingTitles, setGeneratingTitles] = createStore<Record<string, boolean | undefined>>({})
     return {
@@ -48,6 +61,16 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
       },
       session: {
         ...data.session,
+        sideParent: (id: string) => sides[id] ?? undefined,
+        async syncSideParent(sessionID: string) {
+          if (!data.session.get(sessionID)?.fork || sides[sessionID] !== undefined) return
+          const metadata = await client.api.experimental.session.side.metadata({ sessionID })
+          setSides(sessionID, metadata?.mainSessionID ?? null)
+        },
+        rememberSide(parent: string, thread: SessionInfo) {
+          setSides(thread.id, parent)
+          data.session.remember(thread)
+        },
         title: {
           pending: (sessionID: string) => generatingTitles[sessionID] === true,
           async generate(sessionID: string) {

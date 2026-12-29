@@ -74,7 +74,7 @@ describe("ConfigProviderPlugin.Plugin", () => {
       yield* ModelResolver.fromCatalogModel(defaultModel)
       expect(yield* ModelResolver.fromCatalogModel(unsupported).pipe(Effect.flip)).toMatchObject({
         _tag: "SessionRunnerModel.UnsupportedCompactionError",
-        message: "Provider compaction is not supported by custom/unsupported (openai-chat)",
+        message: "Provider compaction is not supported by custom/unsupported (chat-completions)",
       })
     }),
   )
@@ -194,7 +194,9 @@ describe("ConfigProviderPlugin.Plugin", () => {
 
       const model = required(yield* models.get(Provider.ID.make("litellm"), Model.ID.make("claude-sonnet-5")))
       expect(model.compatibility).toEqual({ cacheFormat: "anthropic" })
-      expect((yield* ModelResolver.fromCatalogModel(model)).compatibility?.cacheFormat).toBe("anthropic")
+      expect((yield* ModelResolver.fromCatalogModel(model)).capabilities?.cache).toMatchObject({
+        explicit: { targets: ["tools", "system", "messages"] },
+      })
     }),
   )
 
@@ -1171,6 +1173,48 @@ describe("ConfigProviderPlugin.Plugin", () => {
     }),
   )
 
+  it.effect("keeps external model transform edits on a configured canonical alias", () =>
+    withEnv({ CUSTOM_API_KEY: "secret" }, () =>
+      Effect.gen(function* () {
+        const providers = yield* Provider.Service
+        const models = yield* Model.Service
+        const providerID = Provider.ID.make("custom")
+        const modelID = Model.ID.make("chat")
+        yield* providers.transform((editor) => {
+          editor.update(Provider.ID.anthropic, (provider) => {
+            provider.package = "aisdk:@ai-sdk/anthropic"
+          })
+          editor.models.update(Provider.ID.anthropic, modelID, (model) => {
+            model.headers = { base: "yes" }
+          })
+        })
+        yield* models.transform((editor) => {
+          editor.update(providerID, modelID, (model) => {
+            model.headers = { ...model.headers, probe: "yes" }
+          })
+        })
+        yield* addPlugin([
+          new Document({
+            type: "document",
+            info: decode({
+              providers: {
+                custom: {
+                  canonical: "anthropic",
+                  env: ["CUSTOM_API_KEY"],
+                  models: { chat: { limit: { context: 32000 } } },
+                },
+              },
+            }),
+          }),
+        ])
+
+        const model = required(yield* models.get(providerID, modelID))
+        expect(model.headers).toEqual({ base: "yes", probe: "yes" })
+        expect(model.limit.context).toBe(32000)
+      }),
+    ),
+  )
+
   it.effect("loads configured providers and applies later model overrides", () =>
     withEnv({ CUSTOM_API_KEY: "secret" }, () =>
       Effect.gen(function* () {
@@ -1334,5 +1378,68 @@ describe("ConfigProviderPlugin.Plugin", () => {
         expect(model.variants?.[1]?.headers).toEqual({ slow: "slow" })
       }),
     ),
+  )
+
+  it.effect("applies realtime protocol, transports, and auth from provider config", () =>
+    Effect.gen(function* () {
+      const models = yield* Model.Service
+      yield* addPlugin([
+        new Document({
+          type: "document",
+          info: decode({
+            providers: {
+              litellm: {
+                name: "LiteLLM",
+                settings: { baseURL: "https://litellm.example.com/v1", apiKey: "sk-test" },
+                models: {
+                  "vertex-gemini-live": {
+                    name: "Gemini Live (Vertex via LiteLLM)",
+                    type: "realtime",
+                    modelID: "vertex_ai/gemini-live-2.5-flash",
+                    realtime: {
+                      protocol: "openai-realtime",
+                      transports: ["websocket"],
+                      auth: "direct",
+                    },
+                  },
+                },
+              },
+              "local-voice": {
+                name: "Local Voice",
+                settings: { baseURL: "http://127.0.0.1:8000/v1" },
+                models: {
+                  voxtral: {
+                    type: "realtime",
+                    realtime: {
+                      protocol: "openai-realtime",
+                      transports: ["websocket"],
+                      auth: "none",
+                    },
+                  },
+                },
+              },
+            },
+          }),
+        }),
+      ])
+      const realtime = yield* models.available(["realtime"])
+      const gateway = required(
+        realtime.find((item) => item.providerID === "litellm" && item.id === "vertex-gemini-live"),
+      )
+      const local = required(realtime.find((item) => item.providerID === "local-voice" && item.id === "voxtral"))
+      expect(gateway.modelID).toBe(Model.ID.make("vertex_ai/gemini-live-2.5-flash"))
+      expect(gateway.settings).toEqual({ baseURL: "https://litellm.example.com/v1", apiKey: "sk-test" })
+      expect(gateway.realtime).toEqual({
+        protocol: "openai-realtime",
+        transports: ["websocket"],
+        auth: "direct",
+      })
+      expect(local.settings).toEqual({ baseURL: "http://127.0.0.1:8000/v1" })
+      expect(local.realtime).toEqual({
+        protocol: "openai-realtime",
+        transports: ["websocket"],
+        auth: "none",
+      })
+    }),
   )
 })

@@ -3,7 +3,7 @@
 use opencode_api::generated::{
     PromptBase64, PromptFileAttachment, PromptFileSource, PromptFileSourceInline, PromptMention, tag,
 };
-use opencode_ui::prompt_input::editor::Mention;
+use opencode_tui_ui::prompt_input::editor::Mention;
 use serde_json::{Map, Value, json};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -170,9 +170,8 @@ test("an idle consumer does not stall events for an active consumer", async () =
   ]) {
     const next = active.next()
     events.connections[0].push(event)
-    expect(
-      await Promise.race([next, Bun.sleep(1_000).then(() => ({ done: true as const, value: { type: "timeout" } }))]),
-    ).toEqual({ done: false, value: event })
+    // A stalled delivery hangs here until the test timeout.
+    expect(await next).toEqual({ done: false, value: event })
   }
 
   await idle.return!()

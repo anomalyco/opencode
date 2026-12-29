@@ -2,9 +2,9 @@ import type { DatabaseMigration } from "../migration.js"
 
 const migration: DatabaseMigration.Migration = {
   id: "20260612174303_project_dir_strategy",
+  foreignKeys: false,
   statements: [
     `ALTER TABLE \`project_directory\` ADD \`strategy\` text;`,
-    `PRAGMA foreign_keys=OFF;`,
     `
         CREATE TABLE \`__new_project_directory\` (
           \`project_id\` text NOT NULL,
@@ -19,7 +19,6 @@ const migration: DatabaseMigration.Migration = {
     `INSERT INTO \`__new_project_directory\`(\`project_id\`, \`directory\`, \`type\`, \`time_created\`) SELECT \`project_id\`, \`directory\`, \`type\`, \`time_created\` FROM \`project_directory\`;`,
     `DROP TABLE \`project_directory\`;`,
     `ALTER TABLE \`__new_project_directory\` RENAME TO \`project_directory\`;`,
-    `PRAGMA foreign_keys=ON;`,
   ],
 }
 

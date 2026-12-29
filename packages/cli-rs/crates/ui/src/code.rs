@@ -133,20 +133,27 @@ fn styles(theme: &Theme) -> SyntaxTheme {
     styles
 }
 
-/// Paste chips use the page color for contrast. For transparent pages, use the terminal background if known or a
-/// contrasting neutral shade.
+/// The page color: dark in dark mode, light in light mode. A transparent page (the system theme) still carries the
+/// terminal's background, which is what shows through: the terminal's background or text, whichever reads better on
+/// the chip, drawn opaque; black or white when neither reaches 4.5:1 (`readableOn`).
 fn paste_text(theme: &Theme) -> Color {
     let page = theme.background.base;
     if page.a == 255 {
         return page;
     }
-    if (page.r, page.g, page.b) != (0, 0, 0) {
-        return Color::rgb(page.r, page.g, page.b);
-    }
     let chip = theme.text.feedback.warning.base;
-    // The best contrast against one color is always at the darkest or the lightest step.
-    let neutral = theme.neutral().0.into_iter().filter(|step| step.a == 255);
-    neutral.max_by(|a, b| contrast(*a, chip).total_cmp(&contrast(*b, chip))).unwrap_or(theme.text.base)
+    // The first of the best, as TypeScript's `reduce` keeps it on a tie.
+    let best = |first: Color, rest: &[Color]| {
+        rest.iter().fold(first, |best, &color| if contrast(color, chip) > contrast(best, chip) { color } else { best })
+    };
+    let chosen = best(
+        Color::rgb(page.r, page.g, page.b),
+        &[Color::rgb(theme.text.base.r, theme.text.base.g, theme.text.base.b)],
+    );
+    if contrast(chosen, chip) >= 4.5 {
+        return chosen;
+    }
+    best(chosen, &[Color::rgb(0, 0, 0), Color::rgb(255, 255, 255)])
 }
 
 /// Read-only code in the theme's text color, highlighted as `filetype` (`<code conceal={false} fg={text.base}>`).

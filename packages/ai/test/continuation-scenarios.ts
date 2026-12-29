@@ -1,7 +1,7 @@
 import {
   ai,
   type AssistantMessage,
-  type LanguageModel,
+  type Model,
   Media,
   Message,
   ToolCallPart,
@@ -49,7 +49,7 @@ export const continuationTool = ToolDefinition.make({
 })
 
 export function continuationRequest(input: {
-  readonly model: LanguageModel
+  readonly model: Model
   readonly features: ReadonlyArray<ContinuationFeature>
   readonly image?: string
 }) {
@@ -67,13 +67,13 @@ export function continuationRequest(input: {
     firstAssistant.push({
       type: "reasoning",
       text: "I inspected the previous turn.",
-      providerMetadata: { anthropic: { signature: "sig_continuation_1" } },
+      native: { anthropic: { signature: "sig_continuation_1" } },
     })
   if (features.has("encrypted-reasoning"))
     firstAssistant.push({
       type: "reasoning",
       text: "I inspected the previous turn.",
-      providerMetadata: {
+      native: {
         openai: {
           itemId: "rs_continuation_1",
           reasoningEncryptedContent: "encrypted-continuation-state",
@@ -104,7 +104,7 @@ export function continuationRequest(input: {
     messages,
     tools: features.has("tool-call") ? [continuationTool] : [],
     cache: "none",
-    providerOptions: features.has("encrypted-reasoning")
+    native: features.has("encrypted-reasoning")
       ? { store: false, include: ["reasoning.encrypted_content"], reasoningSummary: "auto" }
       : undefined,
     maxTokens: 80,

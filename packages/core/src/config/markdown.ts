@@ -21,6 +21,12 @@ export function parseOption(content: string) {
   }
 }
 
+/** Markdown source family: `<name>` and `<name>s` directories with one scan pattern. */
+export function sources(name: string, glob = "**/*.md") {
+  const directories = [name, `${name}s`] as const
+  return { directories, pattern: `{${directories.join(",")}}/${glob}` }
+}
+
 // Join a legacy separate `variant` into a string `model` so it survives native decoding.
 // Embedded and structured native selections, and a variant without a model, stay unchanged.
 export function joinLegacyVariant(data: Record<string, unknown>) {
@@ -29,10 +35,11 @@ export function joinLegacyVariant(data: Record<string, unknown>) {
   return { ...data, model: `${data.model}#${data.variant}` }
 }
 
-// Other coding agents accept unquoted colons and leading tags like `[Tag] text`
-// in frontmatter values. Retry those values as YAML block scalars so existing
-// config files keep working without rewriting valid YAML flow collections.
-export function sanitize(content: string) {
+// Other coding agents accept unquoted colons, leading tags like `[Tag] text` and
+// leading YAML indicators like `` `cmd` text `` or `@scope text` in frontmatter
+// values. Retry values YAML rejects as block scalars so existing config files
+// keep working without rewriting valid YAML flow collections.
+function sanitize(content: string) {
   const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---/)
   if (!match) return content
   const frontmatter = match[1]
@@ -43,7 +50,7 @@ export function sanitize(content: string) {
       return [line]
     }
     if (line.trim().startsWith("#") || line.trim() === "" || /^\s+/.test(line)) return [line]
-    const entry = line.match(/^([a-zA-Z_][a-zA-Z0-9_]*)\s*:\s*(.*)$/)
+    const entry = line.match(/^([a-zA-Z_][a-zA-Z0-9_.-]*)\s*:\s*(.*)$/)
     if (!entry) return [line]
     const value = entry[2].trim()
     if (value === "" || value.startsWith('"') || value.startsWith("'")) return [line]
@@ -53,7 +60,7 @@ export function sanitize(content: string) {
       if (scan.status !== "trailing") return [line]
       return [`${entry[1]}: |-`, `  ${value}`]
     }
-    if (!value.includes(":") || isValidYaml(line)) return [line]
+    if (isValidYaml(line)) return [line]
     return [`${entry[1]}: |-`, `  ${value}`]
   })
   return content.replace(frontmatter, () => result.join("\n"))

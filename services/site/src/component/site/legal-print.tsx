@@ -128,7 +128,9 @@ export function LegalPrint(props: {
           <Colophon style={props.style} info={info()} references={props.references} labelCase={props.labelCase} />
         }
       >
-        <style>{rules()}</style>
+        {/* Print only by the element's media, not @media print: Safari 18 drops nested rules under
+            @media print when it prints. */}
+        <style media="print">{rules()}</style>
         <div
           lang="en"
           data-component="legal-print-cover"
@@ -694,8 +696,6 @@ function pageRules(style: LegalPrintStyle, info: Facts) {
   }
   if (style === "current") return ""
   const chosen = boxes[style]
-  return `@media print {
-  @page { margin: ${chosen.margin}; ${chosen.boxes} }
-  @page legal-cover { margin: 0; @top-left { content: none } @top-center { content: none } @top-right { content: none } @bottom-left { content: none } @bottom-center { content: none } @bottom-right { content: none } }
-}`
+  return `@page { margin: ${chosen.margin}; ${chosen.boxes} }
+  @page legal-cover { margin: 0; @top-left { content: none } @top-center { content: none } @top-right { content: none } @bottom-left { content: none } @bottom-center { content: none } @bottom-right { content: none } }`
 }

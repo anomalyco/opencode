@@ -1,10 +1,13 @@
 import type { FileSystem } from "@opencode/core/filesystem"
 import { describe, expect } from "bun:test"
 import path from "path"
-import { chmod, mkdir, readdir, rm } from "fs/promises"
+import { chmod, mkdir, readdir, rm, symlink } from "fs/promises"
 import { Cause, Context, Deferred, Duration, Effect, Exit, Fiber, Layer, LayerMap, Queue } from "effect"
 import { Worktree } from "@opencode/schema/worktree"
 import { Workspace } from "@opencode/schema/workspace"
+import { asc } from "drizzle-orm"
+import { Automation } from "@opencode/schema/automation"
+import { AutomationTable } from "@opencode/core/automation/sql"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
@@ -19,6 +22,8 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionExecution } from "@opencode/core/session/execution"
+import { SessionMessage } from "@opencode/core/session/message"
+import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { SessionMove } from "@opencode/core/session/move"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionRunner } from "@opencode/core/session/runner/index"
@@ -90,6 +95,24 @@ const itWithUnavailableDestination = testEffect(
 const itWithExecution = testEffect(
   AppNodeBuilder.build(LayerNode.group([Session.node, SessionExecution.node]), [
     Global.node.replace(tempGlobalLayer),
+    offlineModels,
+  ]),
+)
+const closedTransports: Session.ID[] = []
+const itWithModelTransport = testEffect(
+  AppNodeBuilder.build(LayerNode.group([Session.node, SessionExecution.node]), [
+    Global.node.replace(tempGlobalLayer),
+    SessionExecution.node.replace(SessionExecution.noopLayer),
+    SessionModelTransport.node.replace(
+      Layer.succeed(
+        SessionModelTransport.Service,
+        SessionModelTransport.Service.of({
+          context: () => Context.empty(),
+          close: (sessionID) => Effect.sync(() => void closedTransports.push(sessionID)),
+          closeAll: Effect.void,
+        }),
+      ),
+    ),
     offlineModels,
   ]),
 )
@@ -232,6 +255,26 @@ describe("Session.move", () => {
     )
   }
 
+  itWithModelTransport.live(
+    "closes the model transport when applying an idle move",
+    () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        const source = AbsolutePath.make(path.join(tmp.path, "source"))
+        const destination = AbsolutePath.make(path.join(tmp.path, "destination"))
+        yield* Effect.promise(() => Promise.all([mkdir(source), mkdir(destination)]))
+        const session = yield* Session.Service
+        const created = yield* session.create({ location: Location.Ref.make({ directory: source }) })
+        closedTransports.length = 0
+
+        yield* session.move({ sessionID: created.id, directory: destination })
+
+        expect((yield* session.get(created.id)).location.directory).toBe(destination)
+        expect(closedTransports).toEqual([created.id])
+      }),
+    { timeout: 15_000 },
+  )
+
   itWithPermissions(
     "recovers an idle session from an unreadable source directory",
     () =>
@@ -265,7 +308,7 @@ describe("Session.move", () => {
 
   for (const broken of [false, true]) {
     itWithInstance.live(
-      `uses the ${broken ? "broken" : "healthy discovery-disabled"} selected instance rather than the default Location`,
+      `moves an idle session directly with a ${broken ? "broken" : "healthy"} discovery-disabled selected instance`,
       () =>
         Effect.gen(function* () {
           const tmp = yield* tmpdirScoped()
@@ -331,11 +374,8 @@ describe("Session.move", () => {
 
           yield* session.move({ sessionID: created.id, directory: destination, delivery: "queue" })
 
-          expect((yield* session.get(created.id)).location.directory).toBe(broken ? destination : source.directory)
-          const inbox = yield* session.inbox(created.id)
-          expect(inbox[0]).toEqual(pending)
-          if (broken) expect(inbox).toEqual([pending])
-          if (!broken) expect(inbox.slice(1)).toMatchObject([{ type: "move", delivery: "queue" }])
+          expect((yield* session.get(created.id)).location.directory).toBe(destination)
+          expect(yield* session.inbox(created.id)).toEqual([pending])
         }),
       { timeout: 15_000 },
     )
@@ -474,43 +514,77 @@ describe("Session.move", () => {
       Effect.flatMap((tmp) =>
         Effect.gen(function* () {
           const session = yield* Session.Service
+          const bus = yield* Bus.Service
           const destination = AbsolutePath.make(tmp.path)
-          const source = path.join(tmp.path, "source")
+          const source = AbsolutePath.make(path.join(tmp.path, "source"))
           yield* Effect.promise(() => mkdir(source))
-          const created = yield* session.create({
-            location: Location.Ref.make({ directory: AbsolutePath.make(source) }),
-          })
-
-          yield* session.move({ sessionID: created.id, directory: destination })
-          expect((yield* session.get(created.id)).location.directory).toBe(AbsolutePath.make(source))
-          expect(yield* session.inbox(created.id)).toHaveLength(1)
+          const created = yield* session.create({ location: Location.Ref.make({ directory: source }) })
           const pending = yield* session.synthetic({
             sessionID: created.id,
             text: "Keep queued",
             delivery: "queue",
             resume: false,
           })
-          yield* session.move({ sessionID: created.id, directory: destination, delivery: "queue" })
-          expect(yield* session.inbox(created.id)).toHaveLength(3)
-
+          yield* bus.publish(SessionEvent.InboxEnqueued, {
+            inboxID: SessionMessage.ID.create(),
+            sessionID: created.id,
+            item: {
+              type: "move",
+              payload: {
+                location: Location.Ref.make({ directory: destination }),
+                projectID: Project.ID.global,
+              },
+              delivery: "steer",
+            },
+          })
           yield* Effect.promise(() => rm(source, { recursive: true }))
+
           yield* session.move({ sessionID: created.id, directory: destination })
 
           expect((yield* session.get(created.id)).location.directory).toBe(destination)
           expect(yield* session.inbox(created.id)).toEqual([pending])
 
+          // A second idle move is applied directly instead of parking another move row.
           yield* session.move({ sessionID: created.id, directory: destination })
-          expect(yield* session.inbox(created.id)).toHaveLength(2)
+          expect(yield* session.inbox(created.id)).toEqual([pending])
 
           yield* Effect.promise(() => mkdir(path.join(tmp.path, "other")))
           const steered = yield* session.create({
             location: Location.Ref.make({ directory: AbsolutePath.make(path.join(tmp.path, "other")) }),
           })
           yield* session.move({ sessionID: steered.id, directory: destination, delivery: "queue" })
-          expect(yield* session.inbox(steered.id)).toMatchObject([{ type: "move", delivery: "queue" }])
+          expect((yield* session.get(steered.id)).location.directory).toBe(destination)
+          expect(yield* session.inbox(steered.id)).toEqual([])
         }),
       ),
     ),
+  )
+
+  // Windows needs elevated rights to create directory symlinks.
+  ;(process.platform === "win32" ? it.effect.skip : it.effect)(
+    "resolves a destination reached through a symlinked parent",
+    () =>
+      tmpdirScoped().pipe(
+        Effect.flatMap((tmp) =>
+          Effect.gen(function* () {
+            const session = yield* Session.Service
+            const source = AbsolutePath.make(path.join(tmp.path, "source"))
+            const destination = AbsolutePath.make(path.join(tmp.path, "real", "dest"))
+            yield* Effect.promise(() => mkdir(source))
+            yield* Effect.promise(() => mkdir(destination, { recursive: true }))
+            yield* Effect.promise(() => symlink(path.join(tmp.path, "real"), path.join(tmp.path, "link")))
+            const created = yield* session.create({ location: Location.Ref.make({ directory: source }) })
+            yield* Effect.promise(() => rm(source, { recursive: true }))
+
+            yield* session.move({
+              sessionID: created.id,
+              directory: AbsolutePath.make(path.join(tmp.path, "link", "dest")),
+            })
+
+            expect((yield* session.get(created.id)).location.directory).toBe(destination)
+          }),
+        ),
+      ),
   )
 
   for (const removed of [false, true]) {
@@ -538,11 +612,8 @@ describe("Session.move", () => {
             yield* session.move({ sessionID: parent.id, directory: destination })
 
             for (const id of [parent.id, child.id, grandchild.id]) {
-              if (removed) expect((yield* session.get(id)).location.directory).toBe(destination)
-              else
-                expect(yield* session.inbox(id)).toMatchObject([
-                  { type: "move", payload: { location: { directory: destination } } },
-                ])
+              expect((yield* session.get(id)).location.directory).toBe(destination)
+              expect(yield* session.inbox(id)).toEqual([])
             }
             expect((yield* session.get(elsewhere.id)).location.directory).toBe(other)
             expect(yield* session.inbox(elsewhere.id)).toEqual([])
@@ -616,6 +687,65 @@ describe("Session.move", () => {
             location: { directory: destination },
             subpath: undefined,
           })
+        }),
+      ),
+    ),
+  )
+
+  it.effect("moves the session's automations to its new project", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const session = yield* Session.Service
+          const bus = yield* Bus.Service
+          const { db } = yield* Database.Service
+          const source = AbsolutePath.make(path.join(tmp.path, "source"))
+          const created = yield* session.create({ location: Location.Ref.make({ directory: source }) })
+          const other = yield* session.create({ location: Location.Ref.make({ directory: source }) })
+          const automation = (id: string, sessionID: Session.ID, action: Automation.Action) => ({
+            id: Automation.ID.make(id),
+            // Automations have no project foreign key, so a stand-in for the session's former project is enough.
+            project_id: Project.ID.make("previous"),
+            session_id: sessionID,
+            directory: source,
+            name: id,
+            trigger: { type: "at" as const, at: "2030-01-01T00:00:00Z" },
+            tz: "UTC",
+            action,
+          })
+          const code = { type: "code" as const, code: "return" }
+          yield* db
+            .insert(AutomationTable)
+            .values([
+              automation("aut_code", created.id, code),
+              automation("aut_other", other.id, code),
+              automation("aut_self", created.id, { type: "prompt", prompt: "Run", to: { session: created.id } }),
+              // A prompt to another session runs in that session's project, so the creator moving does not move it.
+              automation("aut_target", created.id, { type: "prompt", prompt: "Run", to: { session: other.id } }),
+            ])
+            .run()
+            .pipe(Effect.orDie)
+
+          const destination = Project.ID.global
+          yield* bus.publish(SessionEvent.Moved, {
+            sessionID: created.id,
+            location: Location.Ref.make({ directory: AbsolutePath.make(path.join(tmp.path, "destination")) }),
+            projectID: destination,
+          })
+
+          expect(
+            yield* db
+              .select({ id: AutomationTable.id, projectID: AutomationTable.project_id })
+              .from(AutomationTable)
+              .orderBy(asc(AutomationTable.id))
+              .all()
+              .pipe(Effect.orDie),
+          ).toEqual([
+            { id: Automation.ID.make("aut_code"), projectID: destination },
+            { id: Automation.ID.make("aut_other"), projectID: Project.ID.make("previous") },
+            { id: Automation.ID.make("aut_self"), projectID: destination },
+            { id: Automation.ID.make("aut_target"), projectID: Project.ID.make("previous") },
+          ])
         }),
       ),
     ),

@@ -205,28 +205,24 @@ export default Plugin.define({
 })
 ```
 
-[GUI 外掛](/build/plugins/gui)會從 `ctx.client` 讀取桌面應用程式自有伺服器的用戶端：
+[GUI 外掛](/build/plugins/gui)會透過 `Server` 服務，以 id 呼叫 RPC。此呼叫需要 `server-write` 能力：
 
-```tsx title="src/gui.tsx"
-import { Command, Plugin } from "@opencode/plugin/gui"
-import { Acme } from "opencode-acme-plugin/rpc"
+```js title="gui/init.js"
+const plugin = require("@opencode/plugin")
 
-export default Plugin.define({
-  setup(ctx) {
-    ctx.add(Command, {
-      id: "search",
-      title: "Search Acme",
-      run: async () => {
-        const result = await ctx.client.rpc(Acme).search({ query: "hello" })
-        console.log(result)
-      },
-    })
-  },
+module.exports = plugin.defineWindow((ctx) => {
+  const Server = ctx.GetService("Server")
+
+  ctx.AddCommand({
+    id: "search",
+    title: "Search Acme",
+    run: async () => {
+      const res = await Server.RpcAsync("acme", "search", { query: "hello" })
+      if (res.ok) console.log(res.json)
+    },
+  })
 })
 ```
-
-每次呼叫時都請重新讀取 `ctx.client`，因為伺服器重新啟動後，用戶端會換掉。
-伺服器無法連線時，每次呼叫都會使 Promise 進入拒絕狀態。
 
 ### 訂閱
 

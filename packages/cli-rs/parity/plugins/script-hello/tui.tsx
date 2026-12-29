@@ -1,7 +1,7 @@
 // The script quick start's TypeScript twin: `/hello` shows a toast, and a muted line closes the home
 // footer. parity/scenarios/P.script/hello.script-pty.ts installs this file beside the script plugin
 // (`crates/plugin/examples/script/hello`) in one `plugins` directory: TS loads `tui.tsx`, Rust loads
-// `plugin.toml` and `init.ts`.
+// `plugin.toml` and `init.js`.
 import type { Context } from "../../../../plugin/src/tui/plugin"
 
 export default {

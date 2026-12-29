@@ -7,6 +7,9 @@ import { isMobile, requestPlatform } from "~/lib/platform"
 /** Where the SDK's "Read docs" action leads: the @opencode/sdk docs (the in-process host). */
 export const sdkDocs = docsUrl("/build/sdk/")
 
+/** Where @opencode/ai's "Read docs" action leads. */
+export const aiDocs = docsUrl("/build/ai/")
+
 export { installs } from "~/lib/install-commands"
 
 // The real v2 @opencode/sdk API (packages/sdk README, opencode.ai/docs/build/sdk), trimmed from
@@ -28,7 +31,7 @@ export const sdkSnippet = [
 
 export type ProductSlug = "desktop" | "terminal" | "mobile" | "sdk"
 /** The products after the carousel's four, with pages of their own and cards on /product. */
-export type MoreSlug = "mini"
+export type MoreSlug = "mini" | "ai"
 /** Every product with a page. */
 export type PageSlug = ProductSlug | MoreSlug
 
@@ -81,6 +84,12 @@ export const moreProducts = [
     body: "A minimal terminal interface. Replies print into your scrollback, with one prompt below.",
     action: "Install",
   },
+  {
+    slug: "ai",
+    name: "@opencode/ai",
+    body: "One API for any AI model, in TypeScript or Rust.",
+    action: "Read docs",
+  },
 ] as const satisfies readonly {
   slug: MoreSlug
   name: string
@@ -93,7 +102,7 @@ export const moreProducts = [
 export const allProductPages = [...products, ...moreProducts]
 
 /**
- * The products listed on /product, in the site's product order: its grid (the home carousel's four),
+ * The products listed on /product, in the site's product order: its grid,
  * the arrow keys on product pages, the footer, search and llms.txt. Mini stays reachable by URL
  * only.
  */

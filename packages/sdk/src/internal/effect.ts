@@ -17,17 +17,17 @@ export const create = <R = never>(
   Effect.map(createWithHost(options, embed), (created) => created.sdk)
 
 /** `create`, returning the host too. */
-export const createWithHost: <R = never>(
+export const createWithHost: <R = never, H extends EmbeddedHost.RequestHandler = EmbeddedHost.RequestHandler>(
   options?: CreateOptions<R>,
-  embed?: EmbeddedHost.EmbedOptions,
+  embed?: EmbeddedHost.EmbedOptions<H>,
 ) => Effect.Effect<
-  { readonly sdk: Interface; readonly host: EmbeddedHost.Interface },
+  { readonly sdk: Interface; readonly host: EmbeddedHost.Interface<H> },
   Config.ConfigError | Error,
   Scope.Scope | R
-> = Effect.fn("OpenCode.create")(function* <R = never>(
-  options: CreateOptions<R> = {},
-  embed: EmbeddedHost.EmbedOptions = {},
-) {
+> = Effect.fn("OpenCode.create")(function* <
+  R = never,
+  H extends EmbeddedHost.RequestHandler = EmbeddedHost.RequestHandler,
+>(options: CreateOptions<R> = {}, embed: EmbeddedHost.EmbedOptions<H> = {}) {
   const host = yield* Effect.acquireRelease(EmbeddedHost.create(options, embed), (host) => Effect.promise(host.close))
   const httpClient = yield* HttpClient.HttpClient.pipe(Effect.provide(FetchHttpClient.layer))
   const client = yield* OpenCode.make({ baseUrl: "http://opencode.local" }).pipe(

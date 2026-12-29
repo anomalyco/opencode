@@ -67,11 +67,13 @@ async function run(input: RunCommandInput, signal: AbortSignal) {
   const piped = process.stdin.isTTY
     ? undefined
     : argument
-      ? await readStdinIfReady(PIPED_INPUT_GRACE_MS)
-      : await readStdin()
+      ? await readStdinIfReady(PIPED_INPUT_GRACE_MS, signal)
+      : await readStdin(signal)
+  if (signal.aborted) return
   const message = mergeInput(argument, piped)
   if (!message?.trim()) fail("You must provide a message")
   const files = await Promise.all(input.file.map((file) => prepareFile(file, directory)))
+  if (signal.aborted) return
   return execute(input, { directory, message, files }, input.server.endpoint, signal)
 }
 
@@ -115,12 +117,14 @@ async function execute(input: RunCommandInput, prepared: Prepared, endpoint: End
     return undefined
   })
   if (!target) return
+  // A fork is a new session, so it takes an explicit title and archive flag; a plain resume keeps its own.
+  const fresh = !target.resume || input.fork
   const title =
-    !target.resume && input.title !== undefined
+    fresh && input.title !== undefined
       ? input.title || prepared.message.slice(0, 50) + (prepared.message.length > 50 ? "..." : "")
       : undefined
   // Archive before the first prompt is admitted, so the run never reaches an inbox as working or finished.
-  const archived = input.archived && (!target.resume || input.fork) ? true : undefined
+  const archived = input.archived && fresh ? true : undefined
   if (title !== undefined || archived) {
     await client.session.update({ sessionID: target.session.id, title, archived })
   }

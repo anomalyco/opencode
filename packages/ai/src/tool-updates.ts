@@ -1,10 +1,17 @@
+import { httpApi } from "./api-internal.js"
 // A request's top-level `tools` is shorthand for a leading `Message.tools({ add: tools })`: tool state is one
 // ordered list of declarations, that leading one and then each marker in message order. Folding the whole list
 // gives the tools a route without in-place changes sends. A protocol that can send some changes in place keeps
 // them where they are, so the leading declaration, and the prompt cache behind it, stays fixed.
-import { Message, SystemMessage, type LLMRequest, type ToolChanges, type ToolEntry } from "./schema/messages.js"
+import {
+  Message,
+  SystemMessage,
+  ToolDefinition,
+  type TextRequest,
+  type ToolChanges,
+  type ToolEntry,
+} from "./schema/messages.js"
 import type { Capabilities } from "./schema/options.js"
-import { flattenTools } from "./protocols/shared.js"
 
 export type ToolUpdate = NonNullable<NonNullable<Capabilities["tools"]>["updates"]>[number]
 
@@ -12,7 +19,7 @@ export type ToolUpdate = NonNullable<NonNullable<Capabilities["tools"]>["updates
 export interface ToolUpdateEncoding {
   readonly kinds: ReadonlyArray<ToolUpdate>
   /** Whether the marker at this message index can be sent where it is. Defaults to anywhere. */
-  readonly placeable?: (request: LLMRequest, index: number) => boolean
+  readonly placeable?: (request: TextRequest, index: number) => boolean
   /** Whether a tool can be added or removed in place. Defaults to every tool. */
   readonly declarable?: (tool: ToolEntry) => boolean
 }
@@ -21,12 +28,12 @@ export const toolsUpdate = (message: Message): ToolChanges | undefined =>
   message.role === "system" ? message.tools : undefined
 
 /** Whether any marker adds a tool, so a request without top-level tools still declares some. */
-export const addsTools = (request: LLMRequest) =>
+export const addsTools = (request: TextRequest) =>
   request.messages.some((message) => (toolsUpdate(message)?.add.length ?? 0) > 0)
 
 /** The changes this route sends in place: the model's `tools.updates` that the protocol's encoding covers. */
-export const toolUpdateKinds = (request: LLMRequest) => {
-  const encoding = request.model.route.toolUpdates
+export const toolUpdateKinds = (request: TextRequest) => {
+  const encoding = httpApi(request.model)?.protocol.toolUpdates
   return (request.model.capabilities?.tools?.updates ?? []).filter((kind) => encoding?.kinds.includes(kind))
 }
 
@@ -49,17 +56,17 @@ export const foldTools = <Item extends { readonly name: string }>(
  * `tools.updates` and the protocol's encoding both cover what it does: `add` a new name, `replace` a name declared
  * before (even if removed since), `remove` a current tool. Removing a name that matches no current tool does nothing.
  */
-export const planToolUpdates = (request: LLMRequest): LLMRequest => plan(request, toolUpdateKinds(request))
+export const planToolUpdates = (request: TextRequest): TextRequest => plan(request, toolUpdateKinds(request))
 
 /** Fold every marker into the top-level tools, as a route without in-place tool changes sends them. */
-export const foldToolUpdates = (request: LLMRequest): LLMRequest => plan(request, [])
+export const foldToolUpdates = (request: TextRequest): TextRequest => plan(request, [])
 
-const plan = (request: LLMRequest, supported: ReadonlyArray<ToolUpdate>): LLMRequest => {
+const plan = (request: TextRequest, supported: ReadonlyArray<ToolUpdate>): TextRequest => {
   const changes = request.messages.flatMap((message, index) =>
     message.role === "system" && message.tools !== undefined ? [{ index, ...message.tools }] : [],
   )
   if (changes.length === 0) return request
-  const encoding = request.model.route.toolUpdates
+  const encoding = httpApi(request.model)?.protocol.toolUpdates
   const declarable = (tool: ToolEntry) => encoding?.declarable?.(tool) ?? true
   const firstTurn = request.messages.findIndex((message) => message.role !== "system")
   const steps = changes.reduce<{
@@ -95,7 +102,7 @@ const plan = (request: LLMRequest, supported: ReadonlyArray<ToolUpdate>): LLMReq
   const kept = new Map(steps.slice(cut + 1).map((step) => [step.index, step.changes]))
   return {
     ...request,
-    tools: cut === -1 ? request.tools : steps[cut]!.tools,
+    tools: steps[cut]?.tools ?? request.tools,
     messages: request.messages.flatMap((message, index) => {
       if (message.role !== "system" || message.tools === undefined) return [message]
       const tools = kept.get(index)
@@ -114,6 +121,21 @@ interface PlanStep {
   readonly changes: ToolChanges
 }
 
+/**
+ * Lower namespaces to flat definitions for protocols without a native
+ * namespace construct. Leaf names join their namespace path with `_` because
+ * `.` is not broadly accepted in provider tool names. A no-op on tools `flattenRequest` already flattened; adapters call
+ * it to type their tools.
+ */
+export const flattenTools = (tools: ReadonlyArray<ToolEntry>, path: ReadonlyArray<string> = []) => {
+  const flat = tools.flatMap((tool): ReadonlyArray<ToolDefinition> => {
+    if (tool.type === "namespace") return flattenTools(tool.tools, [...path, tool.name])
+    if (path.length === 0) return [tool]
+    return [new ToolDefinition({ ...tool, name: [...path, tool.name].join("_") })]
+  })
+  return [...new Map(flat.map((tool) => [tool.name, tool])).values()]
+}
+
 /** Flattened names of the tools in `before` that `after` no longer has, including tools a redefined namespace drops. */
 export const withdrawnTools = (before: ReadonlyArray<ToolEntry>, after: ReadonlyArray<ToolEntry>) => {
   const kept = new Set(toolNames(after))
@@ -124,9 +146,9 @@ const toolNames = (tools: ReadonlyArray<ToolEntry>) => flattenTools(tools).map((
 
 /** Rewrite the tools each marker adds, keeping the request identity when there are no markers. */
 export const mapToolUpdates = (
-  request: LLMRequest,
+  request: TextRequest,
   f: (tools: ReadonlyArray<ToolEntry>) => ReadonlyArray<ToolEntry>,
-): LLMRequest => {
+): TextRequest => {
   if (!request.messages.some((message) => toolsUpdate(message) !== undefined)) return request
   return {
     ...request,

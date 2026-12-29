@@ -1,5 +1,4 @@
 use opencode_api::generated::{ModelInfo, ModelRef, ProviderID};
-use opencode_api::js::locale_compare;
 use opencode_util::json_object;
 use serde_json::{Value, json};
 
@@ -38,8 +37,9 @@ pub fn config_options(catalog: &Catalog, selection: &Selection) -> Vec<Value> {
     let variants: Vec<String> = find_model(&catalog.models, &model)
         .map(|item| item.variants.iter().map(|variant| variant.id.clone()).collect())
         .unwrap_or_default();
+    // Grouped by provider; inside a provider the server's order, newest first (deviation C11-acp-model-order).
     let mut models: Vec<&ModelInfo> = catalog.models.iter().collect();
-    models.sort_by(|a, b| a.provider_id.0.cmp(&b.provider_id.0).then_with(|| locale_compare(&a.name, &b.name)));
+    models.sort_by(|a, b| a.provider_id.0.cmp(&b.provider_id.0));
     let mut options = vec![json!({
         "id": "model",
         "name": "Model",
@@ -94,6 +94,25 @@ pub fn config_options(catalog: &Catalog, selection: &Selection) -> Vec<Value> {
             .collect::<Vec<_>>(),
     }));
     options
+}
+
+pub fn current_mode<'a>(catalog: &'a Catalog, selection: &'a Selection) -> &'a str {
+    selection.mode_id.as_deref().unwrap_or(&catalog.default_mode_id)
+}
+
+/// The legacy ACP modes view of the `mode` config option, kept in sync with it.
+pub fn mode_state(catalog: &Catalog, selection: &Selection) -> Value {
+    json!({
+        "currentModeId": current_mode(catalog, selection),
+        "availableModes": catalog
+            .modes
+            .iter()
+            .map(|mode| {
+                let description = mode.description.as_ref().filter(|text| !text.is_empty());
+                json_object! { "id": mode.id, "name": mode.name, "description"?: description }
+            })
+            .collect::<Vec<_>>(),
+    })
 }
 
 pub fn available_commands(catalog: &Catalog) -> Vec<Value> {

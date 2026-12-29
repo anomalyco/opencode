@@ -103,6 +103,39 @@ export function promptMentionsToCells<T extends PromptInput.Prompt>(prompt: T, w
   }
 }
 
+/**
+ * Finds skill mentions typed as plain `@skill-id` text instead of picked from the `@` popup. A token counts when it is
+ * whitespace-delimited, names a known skill (ignoring trailing punctuation), and does not overlap an existing mention.
+ * Ranges are in cells.
+ */
+export function typedSkillMentions(
+  prompt: PromptInput.Prompt,
+  skillIDs: readonly string[],
+  widthMethod: WidthMethod,
+): Array<{ id: string; mention: PromptMention }> {
+  const known = new Set(skillIDs)
+  const attached = new Set(prompt.skills?.map((skill) => skill.id as string))
+  const taken: TextRange[] = [
+    ...(prompt.files ?? []).map((file) => file.mention),
+    ...(prompt.agents ?? []).map((agent) => agent.mention),
+    ...(prompt.skills ?? []).map((skill) => skill.mention),
+  ].flatMap((mention) => (mention ? [{ start: mention.start, end: mention.end }] : []))
+  const result: Array<{ id: string; mention: PromptMention }> = []
+  for (const match of prompt.text.matchAll(/(?<=^|\s)@(\S+)/g)) {
+    // Prose punctuation after the name (`@triage,` or `use @triage.`) is not part of the ID unless a skill is named so.
+    const token = match[1]!
+    const id = known.has(token) ? token : token.replace(/[.,;:!?)\]}'"]+$/u, "")
+    if (!known.has(id) || attached.has(id)) continue
+    const text = "@" + id
+    const start = measureEditText(prompt.text.slice(0, match.index), { widthMethod })
+    const end = start + measureEditText(text, { widthMethod })
+    if (taken.some((range) => overlaps(range, { start, end }))) continue
+    attached.add(id)
+    result.push({ id, mention: { start, end, text } })
+  }
+  return result
+}
+
 export function expandPromptInputPastedText(
   input: PromptInput.Prompt,
   pasted: readonly { text: string; source: { start: number; end: number } }[],

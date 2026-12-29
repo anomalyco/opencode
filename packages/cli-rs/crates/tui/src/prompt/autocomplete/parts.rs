@@ -3,7 +3,7 @@
 use opencode_api::generated::{PromptAgentAttachment, PromptInputSkillAttachment};
 use opentui::widget::{ExtmarkId, ExtmarkOptions};
 
-use opencode_ui::prompt_input;
+use opencode_tui_ui::prompt_input;
 
 use crate::prelude::*;
 use crate::prompt::editor::Inner;
@@ -151,7 +151,7 @@ pub fn restore(prompt: &Inner) {
 /// Reapply mention styles without changing text, selection, or edit history.
 pub fn restyle(prompt: &Inner, old: &Theme, new: &Theme) {
     const SCOPES: [&str; 4] = ["extmark.file", "extmark.agent", "extmark.skill", "extmark.paste"];
-    let (old, new) = (opencode_ui::code::syntax_theme(old), opencode_ui::code::syntax_theme(new));
+    let (old, new) = (opencode_tui_ui::code::syntax_theme(old), opencode_tui_ui::code::syntax_theme(new));
     let mut marks = prompt.textarea.extmarks();
     marks.sort_by_key(|mark| mark.id);
     let mut tracked = prompt.parts.marks.borrow_mut();
@@ -206,13 +206,19 @@ pub fn sync(prompt: &Inner) {
         mapped.push((mark.id, chip.kind, list.len() - 1));
     }
     drop(dropped);
+    // The parts move into their new places; only the marks' ranges change.
+    let mut taken = Kind::ALL.map(|kind| match info.get_mut(kind.key()) {
+        Some(Value::Array(list)) => std::mem::take(list).into_iter().map(Some).collect(),
+        _ => Vec::new(),
+    });
     let mut lists: [Vec<(Option<ExtmarkId>, Value)>; 4] = Default::default();
     for mark in &marks {
         let Some(&(_, kind, index)) = mapped.iter().find(|(id, _, _)| *id == mark.id) else { continue };
-        let Some(mut part) = info[kind.key()].get(index).cloned() else { continue };
-        if !part.get(kind.range()).is_some_and(Value::is_object) {
+        let Some(slot) = taken[kind as usize].get_mut(index) else { continue };
+        if !slot.as_ref().is_some_and(|part| part.get(kind.range()).is_some_and(Value::is_object)) {
             continue;
         }
+        let Some(mut part) = slot.take() else { continue };
         part[kind.range()]["start"] = json!(mark.start);
         part[kind.range()]["end"] = json!(mark.end);
         lists[kind as usize].push((Some(mark.id), part));
@@ -220,20 +226,18 @@ pub fn sync(prompt: &Inner) {
     // `preserveMentionlessPromptAttachments`: mentionless files keep their places, and mentioned
     // ones are filled in order from the marks.
     let [files, agents, skills, pasted] = lists;
-    let files = match info.get("files").and_then(Value::as_array) {
-        None => files,
-        Some(current) => {
-            let mut tracked = files.into_iter();
-            current
-                .iter()
-                .filter_map(|file| {
-                    if file["mention"]["text"].as_str().is_none_or(str::is_empty) {
-                        return Some((None, file.clone()));
-                    }
-                    tracked.next()
-                })
-                .collect()
-        }
+    let [current, ..] = taken;
+    let files = if info.get("files").is_some_and(Value::is_array) {
+        let mut tracked = files.into_iter();
+        current
+            .into_iter()
+            .filter_map(|file| match file {
+                Some(file) if file["mention"]["text"].as_str().is_none_or(str::is_empty) => Some((None, file)),
+                _ => tracked.next(),
+            })
+            .collect()
+    } else {
+        files
     };
     let mut next = Vec::new();
     for (kind, list) in Kind::ALL.into_iter().zip([files, agents, skills, pasted]) {
@@ -262,7 +266,51 @@ pub fn skills(entry: &Value) -> Option<Vec<PromptInputSkillAttachment>> {
     serde_json::from_value::<Vec<_>>(entry.get(Kind::Skill.key())?.clone()).ok().filter(|skills| !skills.is_empty())
 }
 
-pub use opencode_ui::prompt_input::replace;
+/// Finds skill mentions typed as plain `@skill-id` text instead of picked from the `@` popup (`typedSkillMentions`).
+/// A token counts when whitespace-delimited, naming a known skill (ignoring trailing prose punctuation), not already
+/// attached, and not overlapping an existing mention. Ranges are cell offsets produced by `measure`.
+pub fn typed_skill_mentions(entry: &Value, skill_ids: &[&str], measure: impl Fn(&str) -> u32) -> Vec<Value> {
+    let text = entry["text"].as_str().unwrap_or_default();
+    let known: std::collections::HashSet<&str> = skill_ids.iter().copied().collect();
+    let mut attached: std::collections::HashSet<&str> =
+        entry["skills"].as_array().into_iter().flatten().filter_map(|skill| skill["id"].as_str()).collect();
+    let taken: Vec<(u32, u32)> = [Kind::File, Kind::Agent, Kind::Skill]
+        .into_iter()
+        .flat_map(|kind| entry[kind.key()].as_array().into_iter().flatten())
+        .filter_map(|part| {
+            let mention = part.get("mention")?.as_object()?;
+            Some((mention.get("start")?.as_f64()? as u32, mention.get("end")?.as_f64()? as u32))
+        })
+        .collect();
+    const PUNCT: &[char] = &['.', ',', ';', ':', '!', '?', ')', ']', '}', '\'', '"'];
+    let mut result = Vec::new();
+    let mut cursor = 0;
+    while let Some(rel) = text[cursor..].find('@') {
+        let at = cursor + rel;
+        cursor = at + 1;
+        if text[..at].chars().next_back().is_some_and(|ch| !ch.is_whitespace()) {
+            continue;
+        }
+        let after = at + 1;
+        let end_byte = text[after..].find(char::is_whitespace).map_or(text.len(), |i| after + i);
+        let token = &text[after..end_byte];
+        let id = if known.contains(token) { token } else { token.trim_end_matches(PUNCT) };
+        if id.is_empty() || !known.contains(id) || attached.contains(id) {
+            continue;
+        }
+        let mention = format!("@{id}");
+        let start = measure(&text[..at]);
+        let end = start + measure(&mention);
+        if taken.iter().any(|&(s, e)| s < end && e > start) {
+            continue;
+        }
+        attached.insert(id);
+        result.push(json!({ "id": id, "mention": { "start": start, "end": end, "text": mention } }));
+    }
+    result
+}
+
+pub use opencode_tui_ui::prompt_input::replace;
 
 /// An atomic mark in the kind's `extmark.*` style.
 fn options(prompt: &Inner, kind: Kind) -> ExtmarkOptions {
@@ -273,8 +321,37 @@ fn options(prompt: &Inner, kind: Kind) -> ExtmarkOptions {
 pub(crate) fn styled(prompt: &Inner, scope: &str) -> ExtmarkOptions {
     let options = ExtmarkOptions::default().atomic();
     let Some(tui) = prompt.tui.upgrade() else { return options };
-    match opencode_ui::code::syntax_theme(&tui.page()).get(scope) {
+    match opencode_tui_ui::code::syntax_theme(&tui.page()).get(scope) {
         Some(style) => options.style(style),
         None => options,
     }
+}
+
+#[cfg(test)]
+#[test]
+fn typed_skill_mentions_match_plain_tokens() {
+    let ids = |list: Vec<Value>| {
+        list.into_iter()
+            .map(|v| {
+                (
+                    v["id"].as_str().unwrap().to_owned(),
+                    v["mention"]["start"].as_u64().unwrap(),
+                    v["mention"]["end"].as_u64().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let run = |entry: Value, known: &[&str]| ids(typed_skill_mentions(&entry, known, |s| s.len() as u32));
+    assert_eq!(
+        run(json!({ "text": "use @triage, @v1.2. and @triage" }), &["triage", "v1.2"]),
+        vec![("triage".into(), 4, 11), ("v1.2".into(), 13, 18)]
+    );
+    assert_eq!(run(json!({ "text": "@tri @triagex me@triage @unknown @" }), &["triage"]), vec![]);
+    assert_eq!(
+        run(
+            json!({ "text": "@triage @audit", "skills": [{ "id": "triage" }], "files": [{ "mention": { "start": 8, "end": 14 } }] }),
+            &["triage", "audit"]
+        ),
+        vec![]
+    );
 }

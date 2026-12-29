@@ -1,7 +1,8 @@
-import { expect, test } from "bun:test"
+import { expect, jest, test } from "bun:test"
 import { createRoot } from "solid-js"
 import { createData, settleMs, type CreateDataInput } from "../src/solid"
 import { OpenCode, type OpenCodeEvent, type SessionInfo } from "../src/promise"
+import { turn, until } from "./fixture/turn"
 
 test("config reads and update refreshes are opt-in", async () => {
   const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
@@ -126,7 +127,8 @@ test.each(["reconnecting", "disposed"] as const)("background reads respect %s ow
   const api = OpenCode.make({
     baseUrl: "http://opencode.local",
     fetch: () => {
-      if (state.requests++ === 0) return Promise.resolve(Response.json({ location: { directory: "/project" }, data: [] }))
+      if (state.requests++ === 0)
+        return Promise.resolve(Response.json({ location: { directory: "/project" }, data: [] }))
       return pending.promise
     },
   })
@@ -197,14 +199,25 @@ test("a burst of mcp.status.changed events refetches the server list once it set
   try {
     await setup.data.location.mcp.server.sync()
     expect(requests.filter((path) => path === "/api/mcp")).toHaveLength(1)
+    jest.useFakeTimers()
     for (const server of ["a", "b", "c", "d", "e"]) {
-      const event: OpenCodeEvent = { id: `evt_${server}`, created: 1, type: "mcp.status.changed", location, data: { server } }
+      const event: OpenCodeEvent = {
+        id: `evt_${server}`,
+        created: 1,
+        type: "mcp.status.changed",
+        location,
+        data: { server },
+      }
       listeners.forEach((listener) => listener({ name: event.type, details: event }))
     }
     expect(requests.filter((path) => path === "/api/mcp")).toHaveLength(1)
-    await new Promise((resolve) => setTimeout(resolve, settleMs * 2))
-    expect(requests.filter((path) => path === "/api/mcp")).toHaveLength(2)
+    jest.advanceTimersByTime(settleMs - 1)
+    await turn()
+    expect(requests.filter((path) => path === "/api/mcp")).toHaveLength(1)
+    jest.advanceTimersByTime(1)
+    await until(() => requests.filter((path) => path === "/api/mcp").length === 2)
   } finally {
+    jest.useRealTimers()
     setup.dispose()
   }
 })
@@ -296,11 +309,7 @@ test("event-driven session reads evict missing sessions without reporting an err
     setup.data.session.remember(session)
     expect(setup.data.session.get(session.id)).toBeDefined()
     listeners.forEach((listener) => listener({ name: viewed.type, details: viewed }))
-    const deadline = Date.now() + 2_000
-    while (!setup.data.session.missing(session.id)) {
-      if (Date.now() > deadline) throw new Error("Timed out waiting for missing-session eviction")
-      await Bun.sleep(5)
-    }
+    await until(() => setup.data.session.missing(session.id))
     expect(errors).toEqual([])
     expect(setup.data.session.get(session.id)).toBeUndefined()
     expect(setup.data.session.missing(session.id)).toBe(true)
@@ -344,7 +353,10 @@ test("delayed metadata and family reads do not resurrect sessions deleted while 
         await familyRelease.promise
         return Response.json({ data: [child], cursor: {} })
       }
-      if (url.pathname === `/api/session/${child.id}` && requests.filter((item) => item === `/api/session/${child.id}`).length === 1) {
+      if (
+        url.pathname === `/api/session/${child.id}` &&
+        requests.filter((item) => item === `/api/session/${child.id}`).length === 1
+      ) {
         ownStarted.resolve()
         await ownRelease.promise
         return Response.json({ data: child })

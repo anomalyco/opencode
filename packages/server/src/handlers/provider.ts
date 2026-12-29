@@ -10,14 +10,14 @@ export const ProviderHandler = HttpApiBuilder.group(Api, "server.provider", (han
     return handlers
       .handle(
         "provider.list",
-        Effect.fn(function* () {
+        Effect.fnUntraced(function* () {
           const providers = yield* Provider.Service
           return yield* response(providers.available())
         }),
       )
       .handle(
         "provider.get",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const providers = yield* Provider.Service
           const provider = yield* providers.get(ctx.params.providerID)
           if (!provider)

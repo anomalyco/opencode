@@ -1,12 +1,7 @@
 import { Effect, Schema } from "effect"
+import { Api } from "../api.js"
 import { Protocol } from "../route/protocol.js"
-import {
-  AIError,
-  LLMEvent,
-  type LanguageModelCompatibility,
-  type LLMRequest,
-  type Capabilities,
-} from "../schema/index.js"
+import { AIError, StreamEvent, type Compatibility, type TextRequest, type Capabilities } from "../schema/index.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { OpenAIChat } from "./openai-chat.js"
 import { JsonObject, optionalArray, optionalNull, ProviderShared } from "./shared.js"
@@ -59,45 +54,6 @@ const Options = Schema.Struct({
 })
 export type OptionsInput = typeof Options.Type
 
-const ToolCall = Schema.Struct({
-  ...OpenAIChat.OpenAIChatAssistantToolCall.fields,
-  thought_signature: Schema.optional(Schema.String),
-})
-const Assistant = Schema.StructWithRest(
-  Schema.Struct({
-    ...OpenAIChat.OpenAIChatMessage.cases.assistant.schema.fields,
-    tool_calls: optionalArray(Schema.Union([ToolCall, OpenAIChat.OpenAIChatAssistantCustomToolCall])),
-    thought_signature: Schema.optional(Schema.String),
-  }),
-  [JsonObject],
-)
-const Messages = Schema.Array(
-  Schema.Union([
-    OpenAIChat.OpenAIChatMessage.cases.system,
-    OpenAIChat.OpenAIChatMessage.cases.user,
-    Assistant,
-    OpenAIChat.OpenAIChatMessage.cases.tool,
-  ]),
-)
-const Body = Schema.Struct({
-  ...OpenAIChat.bodyFields,
-  messages: Messages,
-  reasoning: Schema.optional(Reasoning),
-  venice_parameters: Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Boolean])),
-  prompt_cache_retention: Options.fields.promptCacheRetention,
-  parallel_tool_calls: Options.fields.parallelToolCalls,
-  min_p: Options.fields.minP,
-  top_k: Schema.optional(Schema.Number),
-  repetition_penalty: Options.fields.repetitionPenalty,
-  stop_token_ids: Options.fields.stopTokenIds,
-  logprobs: Options.fields.logprobs,
-  top_logprobs: Options.fields.topLogprobs,
-  max_temp: Options.fields.maxTemp,
-  min_temp: Options.fields.minTemp,
-  response_format: Options.fields.responseFormat,
-  user: Options.fields.user,
-})
-
 // ---------------------------------------------------------------------------
 // Streaming schemas and state
 // ---------------------------------------------------------------------------
@@ -139,7 +95,6 @@ const Event = Schema.StructWithRest(
     ...OpenAIChat.OpenAIChatEvent.schema.fields,
     choices: optionalNull(Schema.Array(Choice)),
     usage: optionalNull(Usage),
-    error: optionalNull(Schema.Union([Schema.String, OpenAIChat.OpenAIChatEvent.schema.fields.error.schema])),
     issues: optionalArray(
       Schema.Struct({
         message: Schema.String,
@@ -165,8 +120,8 @@ const MARKER = "__ENCRYPTED_REASONING__"
 // Request lowering
 // ---------------------------------------------------------------------------
 
-const fromRequest = Effect.fn("VeniceChat.fromRequest")(function* (request: LLMRequest) {
-  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.providerOptions ?? {})
+const fromRequest = Effect.fn("VeniceChat.fromRequest")(function* (request: TextRequest) {
+  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.native ?? {})
   const body = yield* OpenAIChat.fromRequest(request, {
     cacheControl: cacheControl(),
     assistant: (source, message) => {
@@ -176,17 +131,17 @@ const fromRequest = Effect.fn("VeniceChat.fromRequest")(function* (request: LLMR
       )
       const calls = source.content.filter((part) => part.type === "tool-call")
       const signature = parts
-        .map((part) => part.providerMetadata?.venice?.messageThoughtSignature)
+        .map((part) => part.native?.venice?.messageThoughtSignature)
         .find((value) => typeof value === "string")
       const raw = parts
-        .map((part) => part.providerMetadata?.venice?.encryptedReasoningContent)
+        .map((part) => part.native?.venice?.encryptedReasoningContent)
         .find((value) => typeof value === "string")
       return {
         ...message,
         ...(signature === undefined ? {} : { thought_signature: signature }),
         ...(raw === undefined ? {} : { reasoning_content: raw }),
         tool_calls: message.tool_calls?.map((call, index) => {
-          const signature = calls[index]?.providerMetadata?.venice?.thoughtSignature
+          const signature = calls[index]?.native?.venice?.thoughtSignature
           return { ...call, ...(typeof signature === "string" ? { thought_signature: signature } : {}) }
         }),
       }
@@ -209,8 +164,11 @@ const fromRequest = Effect.fn("VeniceChat.fromRequest")(function* (request: LLMR
         .filter(([, value]) => value !== undefined)
         .map(([key, value]) => [key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`), value]),
     ),
+    prompt_cache_key: ProviderShared.sendsPromptCacheKey(request)
+      ? (options.promptCacheKey ?? body.prompt_cache_key)
+      : undefined,
     prompt_cache_retention: options.promptCacheRetention ?? body.prompt_cache_retention,
-    parallel_tool_calls: options.parallelToolCalls,
+    parallel_tool_calls: options.parallelToolCalls ?? body.parallel_tool_calls,
     min_p: options.minP,
     top_k: request.topK,
     repetition_penalty: options.repetitionPenalty,
@@ -228,7 +186,7 @@ const fromRequest = Effect.fn("VeniceChat.fromRequest")(function* (request: LLMR
 // Venice normalization around the shared Chat state machine
 // ---------------------------------------------------------------------------
 
-const step = Effect.fn("VeniceChat.step")(function* (state: State, event: typeof Event.Type) {
+const step = Effect.fnUntraced(function* (state: State, event: typeof Event.Type) {
   if (typeof event.error === "string")
     return yield* new AIError({
       reason: classifyProviderFailure({
@@ -303,9 +261,9 @@ const step = Effect.fn("VeniceChat.step")(function* (state: State, event: typeof
   ] as const
 })
 
-const onHalt = Effect.fn("VeniceChat.onHalt")(function* (state: State) {
+const onHalt = Effect.fnUntraced(function* (state: State) {
   const events = yield* OpenAIChat.finishEvents(state.shared)
-  return events.flatMap((event): LLMEvent[] => {
+  return events.flatMap((event): StreamEvent[] => {
     if (
       event.type !== "reasoning-end" &&
       event.type !== "text-end" &&
@@ -314,30 +272,31 @@ const onHalt = Effect.fn("VeniceChat.onHalt")(function* (state: State) {
     )
       return [event]
     const signature = event.type === "tool-call" || event.type === "tool-input-end" ? state.tools[event.id] : undefined
-    const providerMetadata = {
-      ...event.providerMetadata,
+    const native = {
+      ...event.native,
       venice: {
-        ...event.providerMetadata?.venice,
+        ...event.native?.venice,
         ...(state.signature ? { messageThoughtSignature: state.signature } : {}),
         ...(signature ? { thoughtSignature: signature } : {}),
         ...(event.type === "reasoning-end" && state.encrypted ? { encryptedReasoningContent: state.reasoning } : {}),
       },
     }
     if (event.type === "reasoning-end" && state.pending)
-      return [LLMEvent.reasoningDelta({ id: event.id, text: state.pending }), { ...event, providerMetadata }]
-    return [{ ...event, providerMetadata }]
+      return [StreamEvent.reasoningDelta({ id: event.id, text: state.pending }), { ...event, native }]
+    return [{ ...event, native }]
   })
 })
 
 export const compatibility = {
   maxTokensField: "max_completion_tokens",
-} satisfies LanguageModelCompatibility
+} satisfies Compatibility
 
 export const capabilities = { cache: { affinity: true } } satisfies Capabilities
 
 export const protocol = Protocol.make({
   id: "venice-chat",
-  body: { schema: Body, from: fromRequest },
+  body: { from: fromRequest },
+  nativeKeys: [...OpenAIChat.nativeKeys, ...Object.keys(Options.fields)],
   stream: {
     event: Schema.Union([Schema.Literal("[DONE]"), Protocol.jsonEvent(Event)]),
     initial: (request): State => ({
@@ -351,6 +310,16 @@ export const protocol = Protocol.make({
     terminal: (event) => event === "[DONE]",
     onHalt,
   },
+})
+
+/** Venice's Chat Completions dialect. */
+export const api = Api.http({
+  name: "chat-completions",
+  kind: "language",
+  protocol,
+  path: OpenAIChat.PATH,
+  framing: OpenAIChat.framing,
+  capabilities,
 })
 
 export * as VeniceChat from "./venice-chat.js"

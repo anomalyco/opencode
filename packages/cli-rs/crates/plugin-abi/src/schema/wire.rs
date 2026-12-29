@@ -671,7 +671,7 @@ pub(super) fn definitions() -> Vec<(&'static str, Value)> {
             "Family",
             object!(Family, "A session's family: its subagent sessions.", {
                 members: array(reference("Member")), cost: number(),
-            } { shells: uint64(), scripts: uint64() }),
+            } { shells: uint64(), scripts: uint64(), images: uint64(), videos: uint64() }),
         ),
         (
             "Member",

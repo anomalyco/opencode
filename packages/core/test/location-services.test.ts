@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Scope } from "effect"
+import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Scope, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -313,6 +313,34 @@ describe("location services", () => {
       expect(yield* locations.has(idleRef)).toBe(false)
       expect(yield* privates.has(sharedRef, "healthy")).toBe(true)
       yield* Scope.close(hold, Exit.void)
+    }),
+  )
+
+  it.effect("clears the caller's parent span when lazily booting a location", () =>
+    Effect.gen(function* () {
+      let seen: Option.Option<Tracer.AnySpan> = Option.none()
+      const ref = yield* locationAt()
+      const context = yield* Layer.build(
+        AppNodeBuilder.build(LocationServiceMap.node, [
+          Global.node.replace(tempGlobalLayer),
+          Watcher.node.replace(Watcher.configured({ enabled: false })),
+          offlineModels,
+          LocationLifecycle.node.replace(
+            LocationLifecycle.node.mapLayer((layer) =>
+              layer.pipe(
+                Layer.tap(() =>
+                  Effect.gen(function* () {
+                    seen = yield* Effect.serviceOption(Tracer.ParentSpan)
+                  }),
+                ),
+              ),
+            ),
+          ),
+        ]),
+      )
+      const locations = Context.get(context, LocationServiceMap.Service)
+      yield* boot(locations.get(ref)).pipe(Effect.withSpan("first-request"))
+      expect(Option.isNone(seen)).toBe(true)
     }),
   )
 })

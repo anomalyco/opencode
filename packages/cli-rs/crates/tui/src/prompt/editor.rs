@@ -3,15 +3,17 @@
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use opencode_api::generated::{
-    ExperimentalSessionWaitInput, SessionBackgroundInput, SessionInboxDelivery, SessionInfo, SessionInterruptInput,
-    SessionMessageAssistantContentItem, SessionMessageUser, SessionRevertCommitInput, SessionRevertStageInput,
+    ExperimentalSessionWaitInput, MessageListInput, MessageListInputOrder, SessionBackgroundInput,
+    SessionInboxDelivery, SessionInboxListInput, SessionInfo, SessionInterruptInput,
+    SessionMessageAssistantContentItem, SessionMessageID, SessionMessageUser, SessionRevertClearInput,
+    SessionRevertCommitInput, SessionRevertStageInput,
 };
 use opencode_local::cli_config::Permissions;
 use opencode_local::jsonl::empty_prompt;
-use opencode_plugin::slot;
+use opencode_plugin::{abi, slot};
 use opencode_store::SessionStatus;
 use opencode_store::location::Location;
-use opencode_ui::motion::{ScannerOptions, ScannerStyle, Spinner, SpinnerColor, scanner_colors, scanner_frames};
+use opencode_tui_ui::motion::{ScannerOptions, ScannerStyle, Spinner, SpinnerColor, scanner_colors, scanner_frames};
 use opentui::input::Keymap;
 use std::cell::OnceCell;
 use std::path::PathBuf;
@@ -43,6 +45,13 @@ impl Mode {
             Self::Normal => "normal",
             Self::Shell => "shell",
         }
+    }
+}
+
+/// Updates the currently mounted prompt's Quiet footer pill and reserves width after a debounced settle tick.
+pub(crate) fn refresh_quiet_pill(tui: &Tui) {
+    if let Some(prompt) = tui.prompt.current.borrow().upgrade() {
+        prompt.tell_footer(tui, &abi::Changed { local: true, ..abi::Changed::default() });
     }
 }
 
@@ -148,13 +157,27 @@ fn wait_and_take_back(tui: &Tui, session: SessionID) {
     let client = tui.data.client().clone();
     let target = session.clone();
     tui.app.spawn(
-        async move { client.experimental_session_wait(&ExperimentalSessionWaitInput { session_id: session }).await },
+        async move {
+            client.experimental_session_wait(&ExperimentalSessionWaitInput { session_id: session.clone() }).await?;
+            // Read from the server: the user may have left the tab meanwhile, and the store may drop its transcript.
+            let input = MessageListInput {
+                session_id: session,
+                limit: Some(20),
+                order: Some(MessageListInputOrder::Desc),
+                ..Default::default()
+            };
+            client.message_list(&input).await
+        },
         bind!(tui, |tui, _, result| {
-            if let Err(error) = result {
-                interrupt_error(&tui, &error);
-                return;
-            }
-            let Some(message) = tui.data.read(|state| unanswered_prompt(state.messages(&target))) else {
+            let mut newest = match result {
+                Ok(page) => page.data,
+                Err(error) => {
+                    interrupt_error(&tui, &error);
+                    return;
+                }
+            };
+            newest.reverse();
+            let Some(message) = unanswered_prompt(&newest) else {
                 return;
             };
             let prompt = crate::routes::session::actions::restored(
@@ -166,28 +189,49 @@ fn wait_and_take_back(tui: &Tui, session: SessionID) {
                     message.skills.as_deref(),
                 ),
             );
-            let client = tui.data.client().clone();
-            let session = target.clone();
-            let id = message.id;
-            tui.app.spawn(
-                async move {
-                    // The model called no tool, so any file that changed meanwhile is the user's own edit.
-                    client
-                        .session_revert_stage(&SessionRevertStageInput {
-                            session_id: session.clone(),
-                            message_id: id,
-                            files: Some(false),
-                        })
-                        .await?;
-                    // Nothing of an answer is lost and the prompt is back in the composer, so drop it for good instead
-                    // of leaving a "reverted" notice to redo from.
-                    client.session_revert_commit(&SessionRevertCommitInput { session_id: session }).await
-                },
-                bind!(tui, |tui, _, result| match result {
-                    Ok(()) => crate::routes::session::actions::append_prompt(&tui, &target, prompt.clone()),
-                    Err(error) => interrupt_error(&tui, &error),
-                }),
-            );
+            // The commit releases the prompt's `media:` files, so their bytes are read back first.
+            let (session, id) = (target.clone(), message.id);
+            crate::routes::session::actions::read_back(&tui, prompt, true, move |tui, prompt| {
+                commit_take_back(tui, session, id, prompt);
+            });
+        }),
+    );
+}
+
+/// Reverts prompt `id` for good and puts `prompt` back in the composer, unless a prompt was admitted while the
+/// interrupt settled: the commit would delete it from the inbox without a trace. The composer was empty and nothing
+/// waited when the take-back began, so anything in the inbox now came since.
+fn commit_take_back(tui: &Tui, session: SessionID, id: SessionMessageID, prompt: Value) {
+    if tui.data.read(|state| !state.pending(&session).is_empty()) {
+        return;
+    }
+    let client = tui.data.client().clone();
+    let target = session.clone();
+    tui.app.spawn(
+        async move {
+            // The model called no tool, so any file that changed meanwhile is the user's own edit.
+            client
+                .session_revert_stage(&SessionRevertStageInput {
+                    session_id: session.clone(),
+                    message_id: id,
+                    files: Some(false),
+                })
+                .await?;
+            // The store may not have the admission yet; the server's inbox has it. Checked last, just before the
+            // commit, and a staged revert is undone.
+            let inbox = client.session_inbox_list(&SessionInboxListInput { session_id: session.clone() }).await?;
+            if !inbox.is_empty() {
+                client.session_revert_clear(&SessionRevertClearInput { session_id: session }).await?;
+                return Ok(false);
+            }
+            // Nothing of an answer is lost and the prompt is back in the composer, so drop it for good instead of
+            // leaving a "reverted" notice to redo from.
+            client.session_revert_commit(&SessionRevertCommitInput { session_id: session }).await.map(|()| true)
+        },
+        bind!(tui, |tui, _, result| match result {
+            Ok(true) => crate::routes::session::actions::append_prompt(&tui, &target, prompt.clone(), false),
+            Ok(false) => {}
+            Err(error) => interrupt_error(&tui, &error),
         }),
     );
 }
@@ -250,9 +294,16 @@ pub struct Inner {
     busy: Cell<bool>,
     /// The scanner, only while the session runs, as `<Show when={busy}>` mounts it; dropping it stops its timer.
     spinner: RefCell<Option<Spinner>>,
+    /// Host slot for Quiet's scrolled-away Living 3×3 footer pill (lazy; hidden when inactive or not Quiet).
+    pill_slot: View,
+    quiet_pill: OnceCell<Rc<crate::routes::session::quiet::Pill>>,
     pub(crate) mode: Cell<Mode>,
     pub(crate) placeholder: Cell<usize>,
     pub(crate) prompt: RefCell<Value>,
+    /// Counts restores and resets, so kept files read again for an earlier draft are not put in this one.
+    restores: Cell<u64>,
+    /// While kept files are read again: the restore they belong to, and a submit that waits for them.
+    pub(crate) kept: RefCell<Option<(u64, Option<SessionInboxDelivery>)>>,
     interrupt: Cell<u32>,
     interrupt_timer: Cell<Option<TimerId>>,
     pub(crate) submitting: Cell<bool>,
@@ -268,7 +319,8 @@ pub struct Inner {
     /// Pending submission while the catalogs load; editing the text cancels it.
     pub(crate) startup: RefCell<Option<(String, SessionInboxDelivery)>>,
     pub(crate) staging: super::r#move::Move,
-    /// `props.disabled`: a home form holds the keys, so a click does not focus the prompt.
+    /// `props.disabled`: a home form holds the keys, so a click does not focus the prompt. In a session, a request or a
+    /// read-only child replaces the prompt, which TS unmounts.
     disabled: Cell<bool>,
     pub(crate) this: Weak<Inner>,
 }
@@ -326,6 +378,10 @@ impl Prompt {
         let Some(session) = &self.inner.session else { return };
         if changes.has(session, Touched::INFO) {
             self.inner.follow_directory(tui);
+            // The session may have moved: an open list searches its location.
+            if let Some(complete) = self.inner.autocomplete.get() {
+                complete.sync();
+            }
         }
         if changes.has(session, Touched::INFO | Touched::STATUS) {
             if changes.has(session, Touched::STATUS) && !self.inner.running(tui) {
@@ -333,6 +389,15 @@ impl Prompt {
             }
             self.inner.refresh(tui);
             self.inner.submit_startup(tui);
+        } else if (changes.all()
+            || changes.any(Touched::INFO | Touched::STATUS | Touched::JOBS | Touched::PERMISSIONS | Touched::FORMS)
+            || changes.any_location_parts(opencode_store::Parts::catalogs(&[opencode_store::Catalog::Shell]))
+            || (changes.has(session, Touched::CONTENT | Touched::SHAPE)
+                && self.inner.is_quiet(tui)
+                && crate::plugins::host::is_scrolled_away(tui, session)))
+            && self.inner.sync_quiet_pill(tui, false)
+        {
+            self.inner.notify_footer_slots(tui, &abi::Changed { local: true, ..abi::Changed::default() });
         }
     }
 
@@ -353,6 +418,9 @@ impl Prompt {
 impl Drop for Prompt {
     fn drop(&mut self) {
         let inner = &self.inner;
+        if let Some(pill) = inner.quiet_pill.get() {
+            let _ = pill.hide_immediate();
+        }
         let Some(tui) = inner.tui.upgrade() else { return };
         let text = inner.textarea.text();
         if !text.is_empty() {
@@ -430,8 +498,9 @@ pub fn mount(tui: &Tui, session: Option<&SessionID>) -> Prompt {
         .border_chars(Some(border_chars('╹', ' ', ' ')))
         .child(&edge);
     let running = View::new(app).margin_edge(Edge::Left, 1).shrink(0.0).visible(false);
+    let pill_slot = View::new(app).row().shrink(0.0).visible(false);
     let footer = Text::new(app, "").truncate(true).wrap(WrapMode::None);
-    let staging = super::r#move::Move::new(app, opencode_ui::motion::enabled(tui.config().info.animations));
+    let staging = super::r#move::Move::new(app, opencode_tui_ui::motion::enabled(tui.config().info.animations));
     let editor_file = Text::new(app, "").truncate(true).wrap(WrapMode::None).shrink(1.0);
     let location_box = View::new(app)
         .row()
@@ -471,9 +540,13 @@ pub fn mount(tui: &Tui, session: Option<&SessionID>) -> Prompt {
         running,
         busy: Cell::new(false),
         spinner: RefCell::new(None),
+        pill_slot,
+        quiet_pill: OnceCell::new(),
         mode: Cell::new(Mode::Normal),
         placeholder: Cell::new(rand::random::<u32>() as usize),
         prompt: RefCell::new(empty_prompt()),
+        restores: Cell::new(0),
+        kept: RefCell::new(None),
         interrupt: Cell::new(0),
         interrupt_timer: Cell::new(None),
         submitting: Cell::new(false),
@@ -514,12 +587,14 @@ pub fn mount(tui: &Tui, session: Option<&SessionID>) -> Prompt {
         inner.restore(draft.prompt);
         inner.textarea.set_cursor_offset(cursor.min(inner.text_end()));
     }
-    if let Some(text) = tui.startup.take_prompt(session) {
+    if let Some((text, submit)) = tui.startup.take_prompt(session) {
         let mut prompt = empty_prompt();
         prompt["text"] = Value::String(text.clone());
         inner.restore(prompt);
         inner.textarea.set_cursor_offset(inner.text_end());
-        *inner.startup.borrow_mut() = Some((text, SessionInboxDelivery::Steer));
+        if submit {
+            *inner.startup.borrow_mut() = Some((text, SessionInboxDelivery::Steer));
+        }
     }
     load_catalog(tui, &inner);
     let local = tui.local.subscribe(bind!(inner, |inner| if let Some(tui) = inner.tui.upgrade() {
@@ -539,12 +614,12 @@ pub fn mount(tui: &Tui, session: Option<&SessionID>) -> Prompt {
     let settings = tui.settings.subscribe(bind!(inner, |inner, tui| {
         let cursor = crate::features::system_commands::cursor(&tui.config());
         inner.textarea.cursor_style(cursor.0, cursor.1);
-        inner.staging.set_animations(opencode_ui::motion::enabled(tui.config().info.animations));
-        inner.relayout(tui);
+        inner.staging.set_animations(opencode_tui_ui::motion::enabled(tui.config().info.animations));
+        inner.relayout(tui, &abi::Changed::everything());
     }));
     inner.layers.borrow_mut().push(settings);
     let resize = tui.app.on_resize(bind!(inner, |inner, _, _, _| if let Some(tui) = inner.tui.upgrade() {
-        inner.relayout(&tui);
+        inner.relayout(&tui, &abi::Changed { size: true, ..abi::Changed::default() });
     }));
     let app = tui.app.clone();
     inner.layers.borrow_mut().push(Disposer::new(move || {
@@ -573,9 +648,44 @@ impl Inner {
         };
         self.textarea.set_text(&text);
         *self.prompt.borrow_mut() = prompt;
+        self.restores.set(self.restores.get() + 1);
         parts::restore(self);
         self.set_mode(mode);
         self.parts_changed();
+        self.read_kept();
+    }
+
+    /// Reads again, on a worker, the files history or the stash kept as local paths, so sending has their bytes, and
+    /// restarts the grace window of the kept media (`keepPromptMedia`). A submit meanwhile waits for them; a file that
+    /// cannot be read is left out when the prompt is sent.
+    fn read_kept(&self) {
+        let prompt = self.prompt.borrow().clone();
+        let files = prompt["files"].as_array().map(Vec::as_slice).unwrap_or_default();
+        if !files.iter().any(|file| file["path"].is_string()) {
+            self.kept.take();
+            return;
+        }
+        let kept = files.iter().any(|file| file["uri"].as_str().is_some_and(|uri| uri.starts_with("file:")));
+        let restore = self.restores.get();
+        *self.kept.borrow_mut() = kept.then_some((restore, None));
+        let (weak, state) = (self.this.clone(), self.tui.upgrade().and_then(|tui| tui.state_dir()));
+        let read = move || {
+            if let Some(state) = state {
+                super::media::keep(&prompt, &state);
+            }
+            if kept { super::media::read_kept(&prompt) } else { Vec::new() }
+        };
+        self.app.spawn(async move { tokio::task::spawn_blocking(read).await.unwrap_or_default() }, move |_, read| {
+            let Some(inner) = weak.upgrade().filter(|inner| inner.restores.get() == restore) else { return };
+            let waiting = inner.kept.take().and_then(|(_, waiting)| waiting);
+            let changed = super::media::put_kept(&mut inner.prompt.borrow_mut(), read);
+            if changed {
+                inner.parts_changed();
+            }
+            if let Some(delivery) = waiting {
+                super::submit::submit(&inner, delivery);
+            }
+        });
     }
 
     pub(crate) fn set_text(&self, text: &str) {
@@ -591,8 +701,18 @@ impl Inner {
     }
 
     pub(crate) fn reset(&self) {
+        if let (Some(tui), Some(session)) = (self.tui.upgrade(), &self.session) {
+            tui.prompt.drafts.forget(session);
+        }
+        if self.interrupt.replace(0) != 0
+            && let Some(tui) = self.tui.upgrade()
+        {
+            self.refresh(&tui);
+        }
         self.history.reset();
         *self.prompt.borrow_mut() = empty_prompt();
+        self.restores.set(self.restores.get() + 1);
+        self.kept.take();
         self.parts.clear();
         self.textarea.set_text("");
         self.parts_changed();
@@ -612,7 +732,8 @@ impl Inner {
             .any(|key| prompt.get(*key).and_then(Value::as_array).is_some_and(|items| !items.is_empty()));
         let text = prompt.get("text").and_then(Value::as_str).unwrap_or_default();
         if text.trim().chars().count() >= CLEAR_RETENTION_CHARS || rich {
-            tui.prompt.history.append(&tui.app, prompt);
+            let server = super::media::prompt_server(tui.data.client().base_url());
+            tui.prompt.history.append(&tui.app, prompt, server);
         }
         self.reset();
     }
@@ -632,7 +753,7 @@ impl Inner {
     }
 
     pub(crate) fn text_end(&self) -> u32 {
-        opencode_ui::prompt_input::end(&self.textarea)
+        opencode_tui_ui::prompt_input::end(&self.textarea)
     }
 
     pub(crate) fn shown(&self) -> bool {
@@ -680,6 +801,12 @@ impl Inner {
             .is_some_and(|session| tui.data.read(|state| state.status(session)) == SessionStatus::Running)
     }
 
+    /// Whether the footer shows the directory and branch, which a click opens: on the home screen. A session leaves them
+    /// to the sidebar's footer.
+    fn shows_location(&self) -> bool {
+        self.session.is_none()
+    }
+
     pub(crate) fn location(&self, tui: &Tui) -> Location {
         let session = self.session.as_ref().and_then(|id| {
             tui.data.read(|state| state.session(id).map(|session| session.location.directory.0.clone()))
@@ -689,12 +816,15 @@ impl Inner {
         }))
     }
 
-    /// Reads the catalogs again after a home `/cd`.
+    /// Reads the catalogs again after a home `/cd`, and an open list searches the new location.
     pub(crate) fn relocate(&self, tui: &Tui) {
         if let Some(inner) = self.rc() {
             load_catalog(tui, &inner);
         }
         self.refresh(tui);
+        if let Some(complete) = self.autocomplete.get() {
+            complete.sync();
+        }
     }
 
     fn read_catalog(&self, tui: &Tui) {
@@ -751,12 +881,11 @@ impl Inner {
             (Some(catalog), Some(selection)) => {
                 let (model, provider) = catalog.labels(selection.model.as_ref());
                 Display {
-                    agent: Some(opencode_ui::tool_info::titlecase(selection.agent.id.as_str())),
+                    agent: Some(opencode_tui_ui::tool_info::titlecase(selection.agent.id.as_str())),
                     auto: tui.config().permissions == Permissions::Autoaccept,
                     model,
                     provider,
                     variant: selection.model.as_ref().and_then(|model| model.variant.clone()),
-                    speed: selection.model.as_ref().and_then(|model| catalog.speed(model)),
                     limit: tui.local.limit_label(),
                 }
             }
@@ -768,7 +897,7 @@ impl Inner {
         };
         // Tinting produces an opaque border, even when the source token has alpha.
         let border =
-            opencode_ui::theme::tint(theme.border.base, highlight, if display.agent.is_some() { 1.0 } else { 0.0 });
+            opencode_tui_ui::theme::tint(theme.border.base, highlight, if display.agent.is_some() { 1.0 } else { 0.0 });
         self.frame.border_color(border);
         self.bottom.border_color(border);
         self.metadata.set(&theme, mode, &display, highlight, self.app.size().0);
@@ -778,8 +907,12 @@ impl Inner {
 
         let running = self.running(tui);
         self.busy.set(running);
-        self.show_spinner(tui, &theme, running, agent_color.unwrap_or(theme.border.base));
-        self.running.visible(running);
+        let quiet_mode = self.is_quiet(tui);
+        // In Quiet, Living 3×3 above the prompt owns the working indicator; drop the redundant left-side scanner.
+        let show_scanner = running && !quiet_mode;
+        self.show_spinner(tui, &theme, show_scanner, agent_color.unwrap_or(theme.border.base));
+        self.running.visible(show_scanner);
+        self.footer.margin_edge(Edge::Left, if running && !show_scanner { 1 } else { 0 });
         let staged = !running && self.staging.render(&theme);
         self.footer.visible(!staged);
         let footer: Vec<Span> = if running {
@@ -790,9 +923,11 @@ impl Inner {
                 (theme.text.base, theme.text.muted)
             };
             vec!["esc ".fg(key), (if armed { "again to interrupt" } else { "interrupt" }).fg(label)]
+        } else if !self.shows_location() {
+            Vec::new()
         } else {
             let home = opencode_local::paths::home();
-            let directory = opencode_ui::path::abbreviate_home(&self.location(tui).directory, &home);
+            let directory = opencode_tui_ui::path::abbreviate_home(&self.location(tui).directory, &home);
             let branch = catalog.as_ref().and_then(|catalog| catalog.branch.as_ref());
             let label = match branch {
                 Some(branch) => format!("{directory}:{branch}"),
@@ -810,7 +945,7 @@ impl Inner {
             .filter(|_| state != LabelState::None)
             .map(|selection| {
                 let width = (self.app.size().0 / 3).clamp(12, 48) as usize;
-                opencode_ui::select::truncate_middle(&selection.label(), width)
+                opencode_tui_ui::select::truncate_middle(&selection.label(), width)
             })
             .unwrap_or_default();
         let color = if state == LabelState::Pending { theme.accent().step(500) } else { theme.text.muted };
@@ -818,6 +953,9 @@ impl Inner {
         self.editor_file.visible(!file.is_empty());
         self.editor_file.set_text(vec![file.fg(color)]);
         self.mount_footer(tui);
+        if self.sync_quiet_pill(tui, false) {
+            self.notify_footer_slots(tui, &abi::Changed { local: true, ..abi::Changed::default() });
+        }
         self.app.request_redraw();
     }
 
@@ -850,7 +988,7 @@ impl Inner {
             }
             return;
         }
-        let animations = opencode_ui::motion::enabled(tui.config().info.animations);
+        let animations = opencode_tui_ui::motion::enabled(tui.config().info.animations);
         let color = if animations { scanner_colors(&scanner(color)) } else { SpinnerColor::from(theme.text.muted) };
         if let Some(spinner) = spinner.as_ref() {
             spinner.set_animations(animations);
@@ -867,15 +1005,71 @@ impl Inner {
         *spinner = Some(mounted);
     }
 
-    /// Repaints after a change outside the store, the terminal size or the settings, which the footer slots read too.
-    fn relayout(&self, tui: &Tui) {
+    /// Repaints after a change outside the store, the terminal size or the settings, which the footer slots read too:
+    /// a resize tells them only the size changed, so they do not read the whole session again at each step of a drag.
+    fn relayout(&self, tui: &Tui, changed: &abi::Changed) {
         self.refresh(tui);
-        crate::plugins::host::changed(tui, &Changes::everything(&tui.data), |changed| {
-            self.footer_slots.borrow().1.iter().for_each(|slot| slot.sync(tui, changed));
+        self.tell_footer(tui, changed);
+    }
+
+    /// Draws the footer slots again for a change outside the store, such as the reader scrolling Quiet's live line
+    /// away, which no other plugin reads.
+    pub(crate) fn tell_footer(&self, tui: &Tui, changed: &abi::Changed) {
+        let _ = self.sync_quiet_pill(tui, changed.local && !changed.all && !changed.size);
+        self.notify_footer_slots(tui, changed);
+    }
+
+    fn notify_footer_slots(&self, tui: &Tui, changed: &abi::Changed) {
+        self.footer_slots.borrow().1.iter().for_each(|slot| slot.sync(tui, Some(changed)));
+    }
+
+    fn is_quiet(&self, tui: &Tui) -> bool {
+        let Some(session) = &self.session else { return false };
+        let child = tui.data.read(|state| state.session(session).is_some_and(|info| info.parent_id.is_some()));
+        !child && crate::routes::session::grouping::quiet(&tui.settings.info())
+    }
+
+    fn sync_quiet_pill(&self, tui: &Tui, scrolled: bool) -> bool {
+        if !self.is_quiet(tui) || self.mode.get() == Mode::Shell {
+            return self.quiet_pill.get().is_some_and(|pill| pill.hide_immediate());
+        }
+        let Some(session) = &self.session else { return false };
+        let away = crate::plugins::host::is_scrolled_away(tui, session);
+        let (asks, busy, working) = tui.data.read(|state| {
+            let asks = crate::routes::session::quiet::asks(state, session);
+            if asks {
+                return (true, crate::subagents::Busy::default(), None);
+            }
+            let busy = crate::subagents::Busy::read(state, session);
+            let working =
+                (!busy.any()).then(|| crate::routes::session::quiet::working_status(tui, state, session)).flatten();
+            (false, busy, working)
         });
+        if asks {
+            return self.quiet_pill.get().is_some_and(|pill| pill.hide_immediate());
+        }
+        if !(away && (busy.any() || working.is_some())) && self.quiet_pill.get().is_none() {
+            return false;
+        }
+        let theme = self.theme.borrow().clone();
+        let pill =
+            self.quiet_pill.get_or_init(|| crate::routes::session::quiet::Pill::new(tui, &theme, &self.pill_slot));
+        pill.sync(tui, &theme, busy, working, away, scrolled)
     }
 
     fn mount_footer(&self, tui: &Tui) {
+        // A subagent's view mounts the footer in its own strip; a second mount for the same session, hidden here,
+        // would only race it.
+        let child = self.session.as_ref().is_some_and(|session| {
+            tui.data.read(|state| state.session(session).is_some_and(|info| info.parent_id.is_some()))
+        });
+        if child {
+            if !self.footer_slots.borrow().1.is_empty() {
+                *self.footer_slots.borrow_mut() = (None, Vec::new());
+                self.footer_row.clear();
+            }
+            return;
+        }
         let input = opencode_plugin::SlotInput {
             session_id: self.session.as_ref().map(|session| session.0.clone()),
             prompt: Some(opencode_plugin::slot::PromptFooter {
@@ -903,7 +1097,7 @@ impl Inner {
             let (status, file) = (inner(slot::PROMPT_FOOTER_STATUS), inner(slot::PROMPT_FOOTER_FILE));
             status.content().add(&self.location_box);
             file.content().add(&self.editor_file);
-            footer.content().add(&status).add(&file);
+            footer.content().add(&status).add(&file).add(&self.pill_slot);
             vec![footer, status, file]
         });
         *slots = (Some(input), mounts);
@@ -952,7 +1146,7 @@ impl Inner {
 
 /// Eleven border glyphs (`BorderStyle::chars` order) with the given vertical, bottom-left corner,
 /// and horizontal.
-fn border_chars(vertical: char, bottom_left: char, horizontal: char) -> [char; 11] {
+pub(crate) fn border_chars(vertical: char, bottom_left: char, horizontal: char) -> [char; 11] {
     [' ', ' ', bottom_left, ' ', horizontal, vertical, ' ', ' ', ' ', ' ', ' ']
 }
 
@@ -991,7 +1185,7 @@ fn connect_location(inner: &Rc<Inner>) {
     inner.footer.on_hover(bind!(inner, |prompt, _, hovered| {
         prompt.hovered.set(hovered);
         if let Some(tui) = prompt.tui.upgrade() {
-            prompt.footer.mouse_pointer(opencode_ui::click_pointer(!prompt.running(&tui)));
+            prompt.footer.mouse_pointer(opencode_tui_ui::click_pointer(prompt.shows_location()));
             prompt.refresh(&tui);
         }
     }));
@@ -1000,7 +1194,7 @@ fn connect_location(inner: &Rc<Inner>) {
             return;
         }
         let Some(tui) = prompt.tui.upgrade() else { return };
-        if !prompt.running(&tui) {
+        if prompt.shows_location() {
             crate::dialogs::working_directory::show(&tui, &prompt.location(&tui).directory);
         }
     }));
@@ -1088,7 +1282,7 @@ fn install_layers(tui: &Tui, inner: &Rc<Inner>) {
                 true
             })
             .palette()
-            .enabled(when(|prompt, _| super::attach::has_images(prompt))),
+            .enabled(when(|prompt, tui| super::attach::has_media(tui, prompt))),
             command("session.interrupt", "Interrupt session", "Session", |prompt, tui| {
                 if prompt.focused() {
                     prompt.interrupt(tui);
@@ -1097,12 +1291,17 @@ fn install_layers(tui: &Tui, inner: &Rc<Inner>) {
             })
             .enabled(when(|prompt, _| prompt.busy.get())),
             command("session.background", "Background blocking tools", "Session", |prompt, tui| {
-                if prompt.focused() {
+                // An open completion keeps the key (`auto()?.visible`).
+                if prompt.focused() && !prompt.autocomplete.get().is_some_and(|complete| complete.visible().is_some()) {
                     prompt.background(tui);
                 }
                 true
             })
-            .enabled(when(|prompt, _| prompt.busy.get())),
+            // Without the prompt (TS unmounts it), the session route's command runs instead; while the right pane has
+            // the input, neither does.
+            .enabled(when(|prompt, tui| {
+                prompt.busy.get() && !prompt.disabled.get() && crate::frame::session_interactive(tui)
+            })),
             command("prompt.editor", "Open editor", "Session", |prompt, tui| {
                 if let Some(prompt) = prompt.rc() {
                     super::external_editor::open(tui, &prompt);
@@ -1110,23 +1309,26 @@ fn install_layers(tui: &Tui, inner: &Rc<Inner>) {
                 true
             })
             .palette()
-            .slash("editor"),
+            .slash("editor")
+            // A read-only child hides its prompt: nothing may edit it unseen.
+            .enabled(when(|prompt, _| prompt.shown())),
             command("prompt.skills", "Skills", "Prompt", |prompt, tui| {
                 crate::dialogs::skill::show(tui, Some(prompt.location(tui)), insert_skill(prompt.this.clone()));
                 true
             })
             .palette()
-            .slash("skills"),
+            .slash("skills")
+            .enabled(when(|prompt, _| prompt.shown())),
             super::r#move::command(inner.this.clone()),
             autocomplete::cd::command(inner.this.clone()),
         ]),
         super::stash::layer(inner),
-        KeymapLayer::default().priority(1).bindings(["prompt.queue"]),
-        KeymapLayer::default().bindings([
+        // `prompt.images.view` shares its default key with `session.media.view`; the draft's attachments come first.
+        KeymapLayer::default().priority(1).bindings(["prompt.queue", "prompt.images.view"]),
+        KeymapLayer::default().enabled(when(|prompt, _| prompt.shown())).bindings([
             "prompt.submit",
             "prompt.editor",
             "prompt.editor_context.clear",
-            "prompt.images.view",
             "prompt.stash",
             "prompt.stash.pop",
             "prompt.stash.list",

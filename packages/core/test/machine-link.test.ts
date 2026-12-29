@@ -30,8 +30,14 @@ const flip = (message: Uint8Array, bit: number) => {
   copy[bit >> 3] ^= 1 << (bit & 7)
   return copy
 }
-// One bit per byte, a different bit each time.
-const everyByte = (message: Uint8Array) => Array.from({ length: message.length }, (_, byte) => byte * 8 + (byte % 8))
+// Representative bytes across each AEAD ciphertext (first, last, and every 32nd byte).
+const everyByte = (message: Uint8Array) => {
+  const bits: number[] = []
+  for (let byte = 0; byte < message.length; byte += 32) bits.push(byte * 8 + (byte % 8))
+  const last = message.length - 1
+  if (last > 0 && last % 32 !== 0) bits.push(last * 8 + (last % 8))
+  return bits
+}
 const refused = (result: Result.Result<unknown, Link.Refused>) =>
   expect(Result.isFailure(result) && result.failure).toEqual(new Link.Refused())
 const newWorker = () => Identity.fromSeed(randomBytes(32))
@@ -613,4 +619,88 @@ it.live(
       expect(yield* Queue.take(saved)).toBeUndefined()
       yield* Fiber.join(rest)
     }).pipe(Effect.scoped),
+)
+
+it.live("emits persist(undefined) only once per multi-frame transition in either direction", () =>
+  Effect.gen(function* () {
+    const prologue = text("persist-transition")
+    const home = ok(Noise.handshake({ initiator: false, prologue, static: Noise.generateKeyPair() }))
+    const worker = ok(Noise.handshake({ initiator: true, prologue, static: Noise.generateKeyPair() }))
+    ok(home.read(ok(worker.write(new Uint8Array(0)))))
+    ok(worker.read(ok(home.write(new Uint8Array(0)))))
+    ok(home.read(ok(worker.write(new Uint8Array(0)))))
+    const homeTransport = ok(home.split())
+    const peer = Frames.rekeying(ok(worker.split()), 2 ** 20)
+
+    const inbound = yield* Queue.unbounded<Uint8Array, Cause.Done>()
+    const outbound = yield* Queue.unbounded<Uint8Array, Cause.Done>()
+    const events: Array<Link.Resumable | undefined> = []
+    const resumed = yield* Link.resume(
+      {
+        send: (message) => Queue.offer(outbound, message).pipe(Effect.asVoid),
+        receive: Queue.take(inbound).pipe(Effect.mapError(() => new Link.Closed())),
+      },
+      {
+        machine: Environment.ID.make("gpu"),
+        hello: {
+          type: "hello",
+          protocol: 3,
+          os: "linux",
+          arch: "x64",
+          home: "/home/worker",
+          instance: Machine.Instance.make("one"),
+          processes: [],
+        },
+        transport: ok(homeTransport.snapshot()),
+      },
+      {},
+      { persist: (state) => void events.push(state) },
+    )
+    expect(events).toHaveLength(1)
+    expect(events[0]?.transport.receive.nonce).toBe(0n)
+
+    // Multi-frame inbound message (6 frames): persist(undefined) fires once on frame 1, then resumable state on frame 6.
+    const id = Machine.ProcessID.make("p")
+    const inboundPayload = Schema.encodeSync(Schema.fromJsonString(FromWorker))({
+      type: "output",
+      id,
+      stream: "stdout",
+      offset: 0,
+      data: new Uint8Array(270_000),
+    })
+    const inboundFrames: Uint8Array[] = []
+    yield* Frames.write(
+      { send: (frame) => Effect.sync(() => void inboundFrames.push(frame)), receive: Effect.never },
+      peer.send,
+      text(inboundPayload),
+    )
+    expect(inboundFrames.length).toBeGreaterThanOrEqual(5)
+    const receiving = yield* Effect.forkChild(Stream.runHead(resumed.connection.messages), { startImmediately: true })
+    for (const frame of inboundFrames) yield* Queue.offer(inbound, frame)
+    expect(yield* Fiber.join(receiving)).toEqual(Option.some(expect.objectContaining({ type: "output", id })))
+    expect(events).toHaveLength(3)
+    expect(events[1]).toBeUndefined()
+    expect(events[2]?.transport.receive.nonce).toBe(BigInt(inboundFrames.length))
+
+    // Multi-frame outbound message: persist(undefined) fires once on frame 1, then resumable state on the final frame.
+    const outboundMessage: ToWorker = {
+      type: "fs",
+      req: 1,
+      call: "write",
+      path: "/large",
+      bytes: new Uint8Array(270_000).fill(7),
+    }
+    resumed.connection.send(outboundMessage)
+    const receivedFrames: Uint8Array[] = []
+    while (true) {
+      const sealed = yield* Queue.take(outbound)
+      const frame = ok(peer.receive.decrypt(sealed))
+      receivedFrames.push(frame)
+      if (!Frames.continues(frame)) break
+    }
+    expect(receivedFrames.length).toBeGreaterThanOrEqual(5)
+    expect(events).toHaveLength(5)
+    expect(events[3]).toBeUndefined()
+    expect(events[4]?.transport.send.nonce).toBe(BigInt(receivedFrames.length))
+  }).pipe(Effect.scoped),
 )

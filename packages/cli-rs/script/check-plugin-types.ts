@@ -1,5 +1,10 @@
 // Type-checks every script plugin in packages/cli-rs with `tsc` (@typescript/native) against `opencode-plugin.d.ts`
-// and psychoscript's `GLOBALS_DTS` (written by `opencode-native plugin types`), and checks `script/script-expect/*.ts`.
+// and psychoscript's globals, `psychoscript.d.ts` (written by `opencode-native plugin types`), and checks
+// `script/script-expect/*.ts`.
+//
+// Each plugin is checked at its entry, JavaScript with `allowJs` and `checkJs` or TypeScript with
+// `erasableSyntaxOnly`, the types psychoscript erases. A directory the loader routes to its Luau carrier is skipped,
+// not refused.
 //
 // Usage: bun run script/check-plugin-types.ts
 import { mkdtemp, rm } from "node:fs/promises"
@@ -15,13 +20,12 @@ const compilerOptions = {
   noLib: true,
   allowJs: true,
   checkJs: true,
+  allowImportingTsExtensions: true,
+  erasableSyntaxOnly: true,
   target: "es2023",
   types: [],
   module: "preserve",
   moduleResolution: "bundler",
-  allowImportingTsExtensions: true,
-  erasableSyntaxOnly: true,
-  verbatimModuleSyntax: true,
 }
 
 let work: string | undefined
@@ -45,10 +49,10 @@ try {
   let checked = 0
   let errors = 0
   for (const dir of plugins) {
-    const count = await check(dir, tsc, config, globals)
-    if (count < 0) continue
+    const manifest = await Bun.file(path.join(dir, "plugin.toml")).text()
+    if ((await carrierOf(dir, manifest)) !== "script") continue
     checked++
-    errors += count
+    errors += await check(dir, manifest, tsc, config, globals)
   }
 
   let unmet = 0
@@ -110,20 +114,47 @@ async function refused(file: string, tsc: string, config: string, globals: strin
   return true
 }
 
-async function entryOf(dir: string): Promise<string | null> {
-  const manifest = await Bun.file(path.join(dir, "plugin.toml")).text()
-  const explicit = manifest.match(/^\s*entry\s*=\s*"([^"]+)"\s*$/m)?.[1]
-  if (explicit) return explicit.endsWith(".ts") || explicit.endsWith(".js") ? path.join(dir, explicit) : null
-  for (const name of ["init.ts", "init.js"]) {
-    const candidate = path.join(dir, name)
-    if (await Bun.file(candidate).exists()) return candidate
-  }
-  return null
+// The loader's `source::carrier`: an explicit entry ending in `.luau` is the Luau carrier; without an entry,
+// `init.js` or `init.ts` wins over `init.luau`; anything else is a script plugin.
+async function carrierOf(dir: string, manifest: string) {
+  const entry = manifestEntry(manifest)
+  if (entry !== undefined) return entry.endsWith(".luau") ? "luau" : "script"
+  if ((await Bun.file(path.join(dir, "init.ts")).exists()) || (await Bun.file(path.join(dir, "init.js")).exists()))
+    return "script"
+  if (await Bun.file(path.join(dir, "init.luau")).exists()) return "luau"
+  return "script"
 }
 
-async function check(dir: string, tsc: string, config: string, globals: string) {
-  const entry = await entryOf(dir)
-  if (!entry) return -1
+// The loader's `source::manifest_entry`: the first `entry = "..."` line, as the manifest reads it.
+function manifestEntry(text: string): string | undefined {
+  for (const line of text.split("\n")) {
+    const trimmed = line.trim()
+    if (trimmed === "" || trimmed.startsWith("#")) continue
+    const at = trimmed.indexOf("=")
+    if (at < 0) continue
+    if (trimmed.slice(0, at).trim() !== "entry") continue
+    const value = trimmed.slice(at + 1).trim()
+    return value.length >= 2 && value.startsWith('"') && value.endsWith('"') ? value.slice(1, -1) : undefined
+  }
+  return undefined
+}
+
+// The entry a plugin names, else `init.js`, or `init.ts` when only it is there: the loader's defaults.
+async function entryOf(dir: string, manifest: string) {
+  const named = manifestEntry(manifest)
+  if (named) return named
+  if (await Bun.file(path.join(dir, "init.js")).exists()) return "init.js"
+  if (await Bun.file(path.join(dir, "init.ts")).exists()) return "init.ts"
+  return "init.js"
+}
+
+async function check(dir: string, manifest: string, tsc: string, config: string, globals: string) {
+  const name = await entryOf(dir, manifest)
+  const entry = path.join(dir, name)
+  if (!(await Bun.file(entry).exists())) {
+    console.error(`${path.relative(root, dir)}: the plugin has no ${name}`)
+    return 1
+  }
   const result = await runTsc(tsc, config, [globals, stub, entry])
   if (result.output.trim()) console.error(result.output.trimEnd())
   const count = result.output.split("\n").filter((line) => /error TS\d+:/.test(line)).length

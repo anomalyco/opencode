@@ -1,19 +1,13 @@
 import { Effect, Schema, SchemaGetter, Stream } from "effect"
-import {
-  ImageFinishEvent,
-  ImageModel,
-  ImageOutputEvent,
-  ImagePartialEvent,
-  type ImageEvent,
-  type ImageRequest,
-} from "../image.js"
+import { ImageFinishEvent, ImageOutputEvent, ImagePartialEvent, type ImageEvent, type ImageRequest } from "../image.js"
+import { Api } from "../api.js"
+import type { Model } from "../model.js"
 import { Media } from "../media.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { Framing } from "../route/framing.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
-import { AIError, mergeJsonRecords, ProviderID, tokenUsage, type MediaUsage, type OpenString } from "../schema/index.js"
-import { optionalNull, ProviderShared } from "./shared.js"
+import { AIError, mergeJsonRecords, ProviderID, Usage, type OpenString } from "../schema/index.js"
+import { JsonObject, lenient, optionalNull, ProviderShared } from "./shared.js"
 import { ImageSizing } from "./utils/image-sizing.js"
 import { MediaInput } from "./utils/media-input.js"
 
@@ -41,19 +35,26 @@ export type OpenAIImageOptions = {
   readonly partialImages?: number
 } & Record<string, unknown>
 
-export type Request = ImageRequest<ImageModel<OpenAIImageOptions>>
+export type Request = ImageRequest<Model<"image", OpenAIImageOptions>>
 
 // ---------------------------------------------------------------------------
 // 2. Response schema
 // ---------------------------------------------------------------------------
 
-const Usage = Schema.Struct({
-  input_tokens: Schema.optional(Schema.Number),
-  output_tokens: Schema.optional(Schema.Number),
-  total_tokens: Schema.optional(Schema.Number),
-  input_tokens_details: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
-  output_tokens_details: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
-})
+const TokenDetails = Schema.StructWithRest(Schema.Struct({ image_tokens: lenient(Schema.Number) }), [
+  Schema.Record(Schema.String, Schema.Unknown),
+])
+
+const NativeUsage = Schema.StructWithRest(
+  Schema.Struct({
+    input_tokens: Schema.optional(Schema.Number),
+    output_tokens: Schema.optional(Schema.Number),
+    total_tokens: Schema.optional(Schema.Number),
+    input_tokens_details: Schema.optional(TokenDetails),
+    output_tokens_details: Schema.optional(TokenDetails),
+  }),
+  [JsonObject],
+)
 
 /** What the provider actually rendered; it can differ from the request when `auto` or a default applied. */
 const Settings = {
@@ -67,7 +68,7 @@ const OpenAIImageResponse = Schema.Struct({
   // GPT Image models always return `b64_json`; compatible hosts that default to `url` can return either.
   data: Schema.Array(Schema.Struct({ b64_json: optionalNull(Schema.String), url: optionalNull(Schema.String) })),
   ...Settings,
-  usage: Schema.optional(Usage),
+  usage: Schema.optional(NativeUsage),
 })
 
 // ---------------------------------------------------------------------------
@@ -103,7 +104,7 @@ const StreamEvent = Schema.Union([
     b64_json: Schema.String,
     ...Settings,
     output_format: Schema.String,
-    usage: Schema.optional(Usage),
+    usage: Schema.optional(NativeUsage),
   }),
   Schema.Struct({
     type: Schema.Literal("error"),
@@ -128,7 +129,7 @@ interface State {
   readonly size?: string
   readonly quality?: string
   readonly background?: string
-  readonly usage?: Schema.Schema.Type<typeof Usage>
+  readonly usage?: Schema.Schema.Type<typeof NativeUsage>
 }
 
 // ---------------------------------------------------------------------------
@@ -190,7 +191,7 @@ const streamOptions = (request: MediaProtocol.Addressed<Request>) => {
     return Effect.fail(
       route.unsupported("media.n", `${route.name} streams one image; use Image.generate for n=${request.n}`),
     )
-  return Effect.succeed({ stream: true, partial_images: request.providerOptions?.partialImages ?? 2 })
+  return Effect.succeed({ stream: true, partial_images: request.native?.partialImages ?? 2 })
 }
 
 const isEdit = (request: Request) => (request.images?.length ?? 0) > 0
@@ -210,21 +211,31 @@ const reference = (asset: Media.Asset, provider: ProviderID) =>
  */
 export type OpenAIImageInput = "edits" | "json-edits" | "references"
 
-type Options = { readonly sizing: OpenAIImageSizing; readonly imageInput: OpenAIImageInput }
+/** The multipart field each uploaded edit image goes in: OpenAI's `image[]`, or `image` for hosts that take only that. */
+export type OpenAIImageField = "image[]" | "image"
+
+type Options = {
+  readonly sizing: OpenAIImageSizing
+  readonly imageInput: OpenAIImageInput
+  readonly imageField: OpenAIImageField
+}
 
 const fromRequest = Effect.fn("OpenAIImages.fromRequest")(function* (
   request: MediaProtocol.Addressed<Request>,
   options: Options,
 ) {
   const images = request.images ?? []
-  const mask = request.providerOptions?.mask
+  const mask = request.native?.mask
   if (options.imageInput === "references" && mask !== undefined)
     return yield* route.unsupported("media.mask", `${request.model.provider} image edits take no mask`)
   if (mask !== undefined && images.length === 0)
     return yield* ProviderShared.invalidRequest("An OpenAI image mask requires at least one input image")
-  if (request.providerOptions?.size !== undefined && ImageSizing.isRequested(request))
+  // A single upload field keeps only one of several images (FastAPI reads the last), so the rest would be dropped.
+  if (options.imageField === "image" && images.length > 1)
+    return yield* route.unsupported("media.images", `${request.model.provider} image edits take one input image`)
+  if (request.native?.size !== undefined && ImageSizing.isRequested(request))
     return yield* ProviderShared.invalidRequest(
-      "OpenAI providerOptions.size replaces aspect and resolution; set one or the other",
+      "OpenAI native.size replaces aspect and resolution; set one or the other",
     )
   const fields = mergeJsonRecords(
     {
@@ -232,7 +243,7 @@ const fromRequest = Effect.fn("OpenAIImages.fromRequest")(function* (
       ...options.sizing(request),
       ...(yield* streamOptions(request)),
     },
-    nativeOptions(request.providerOptions),
+    nativeOptions(request.native),
     request.http?.body,
   )
 
@@ -270,7 +281,7 @@ const fromRequest = Effect.fn("OpenAIImages.fromRequest")(function* (
     )
     const uploads = yield* Effect.forEach(images, (image) => MediaInput.inlineBytes(route.id, image))
     uploads.forEach((data, index) =>
-      form.append("image[]", MediaInput.blob(data, images[index].mediaType), `image-${index}`),
+      form.append(options.imageField, MediaInput.blob(data, images[index].mediaType), `image-${index}`),
     )
     if (mask !== undefined)
       form.append("mask", MediaInput.blob(yield* MediaInput.inlineBytes(route.id, mask), mask.mediaType), "mask")
@@ -296,14 +307,20 @@ const fromRequest = Effect.fn("OpenAIImages.fromRequest")(function* (
 // 6. Stream parsing
 // ---------------------------------------------------------------------------
 
-const usage = (value: Schema.Schema.Type<typeof Usage> | undefined, provider: ProviderID): MediaUsage | undefined =>
-  value === undefined
+// A usage object without any count is no usage.
+const usage = (value: Schema.Schema.Type<typeof NativeUsage> | undefined, provider: ProviderID) =>
+  value === undefined ||
+  (value.input_tokens === undefined && value.output_tokens === undefined && value.total_tokens === undefined)
     ? undefined
-    : tokenUsage({
-        input: value.input_tokens,
-        output: value.output_tokens,
-        total: value.total_tokens,
-        details: { [provider]: value },
+    : new Usage({
+        inputTokens: value.input_tokens,
+        outputTokens: value.output_tokens,
+        totalTokens: value.total_tokens,
+        image: ProviderShared.tokenFlow(
+          value.input_tokens_details?.image_tokens,
+          value.output_tokens_details?.image_tokens,
+        ),
+        native: { [provider]: value },
       })
 
 /** `size` echoes the rendered `WIDTHxHEIGHT`; `auto` or any other value leaves the dimensions unknown. */
@@ -379,7 +396,7 @@ const finish = (state: State, context: MediaProtocol.ResponseContext<Request>) =
   return Effect.succeed([
     ImageFinishEvent.make({
       usage: usage(state.usage, provider),
-      providerMetadata: {
+      native: {
         [provider]: {
           outputFormat: state.format,
           size: state.size,
@@ -407,36 +424,60 @@ const makeProtocol = (options: Options) =>
     finish,
   })
 
-export const protocol = makeProtocol({ sizing: pixelSize, imageInput: "edits" })
+export const protocol = makeProtocol({ sizing: pixelSize, imageInput: "edits", imageField: "image[]" })
+
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "openai-images",
+  kind: "image",
+  protocol,
+  path: ({ request }) => (isEdit(request) ? EDIT_PATH : PATH),
+})
+
+const OPENROUTER_IMAGE_RESOLUTIONS = new Set(["512", "768", "1K", "1.5K", "2K", "4K"])
 
 /**
- * `provider` attributes models, refs, and metadata to an OpenAI-compatible host; it defaults to `openai`. `sizing`
- * replaces the `size` that `aspect` and `resolution` lower to, and `imageInput` how input images are sent.
+ * OpenRouter image sizing: a pixel `size` renders at the upstream's own tier (Gemini 2K comes back as 4K) and FLUX 3
+ * rejects it, so sizing goes out as an aspect ratio and a resolution tier. Values OpenRouter doesn't list are left out.
  */
-export const model = (
-  input: MediaRoute.ModelInput & {
-    readonly provider?: string
-    readonly sizing?: OpenAIImageSizing
-    readonly imageInput?: OpenAIImageInput
-  },
-) => {
+export const openRouterSizing: OpenAIImageSizing = (request) => {
+  const resolution = request.resolution
+    ?.toUpperCase()
+    .replace(/^0\.5K$/, "512")
+    .replace(/^0\.75K$/, "768")
+  return {
+    aspect_ratio: request.aspect,
+    resolution: resolution !== undefined && OPENROUTER_IMAGE_RESOLUTIONS.has(resolution) ? resolution : undefined,
+  }
+}
+
+/**
+ * OpenAI Images as a host that differs from OpenAI serves it: `name` overrides the API name when a provider serves more
+ * than one OpenAI Images endpoint, `sizing` replaces the `size` that `aspect` and `resolution` lower to, `imageInput`
+ * how input images are sent and `imageField` the multipart field they upload in.
+ */
+export const variant = <const Name extends string = "openai-images">(input: {
+  readonly name?: Name
+  readonly sizing?: OpenAIImageSizing
+  readonly imageInput?: OpenAIImageInput
+  readonly imageField?: OpenAIImageField
+}): Api.Media<Name, "image", Request> => {
   const imageInput = input.imageInput ?? "edits"
-  const base =
-    input.sizing === undefined && imageInput === "edits"
-      ? protocol
-      : makeProtocol({ sizing: input.sizing ?? pixelSize, imageInput })
-  return ImageModel.fromRoute<OpenAIImageOptions, Frame, State>(
-    {
-      protocol: input.provider === undefined ? base : { ...base, provider: ProviderID.make(input.provider) },
-      baseURL: DEFAULT_BASE_URL,
-      path: ({ request }) => (imageInput !== "references" && isEdit(request) ? EDIT_PATH : PATH),
-    },
-    input,
-  )
+  return Api.http({
+    name: (input.name ?? "openai-images") as Name,
+    kind: "image",
+    protocol: makeProtocol({
+      sizing: input.sizing ?? pixelSize,
+      imageInput,
+      imageField: input.imageField ?? "image[]",
+    }),
+    path: ({ request }) => (imageInput !== "references" && isEdit(request) ? EDIT_PATH : PATH),
+  })
 }
 
 export const OpenAIImages = {
   protocol,
-  model,
   pixelSize,
+  api,
+  variant,
 } as const

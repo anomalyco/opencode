@@ -1,17 +1,18 @@
+import type { MediaInput } from "@opencode/schema/model-compatibility"
 import { Effect, Schema } from "effect"
-import { AI } from "./ai.js"
-import type { Execute } from "./decision-client.js"
+import { AIService } from "./ai-service.js"
 import { Media } from "./media.js"
-import { tryRequest } from "./media-model.js"
+import { requestParser } from "./media-model.js"
+import { isModel, type Model } from "./model.js"
 import {
   AIError,
   type BaseRequest,
-  type TransportOptions,
-  ModelID,
-  ProviderID,
-  ProviderMetadata,
-  ProviderOptions,
-  type OpenString,
+  Json,
+  type JsonObject,
+  NativeMetadata,
+  NativeOptions,
+  Usage,
+  type NativeOptionsOf,
 } from "./schema/index.js"
 
 // ---------------------------------------------------------------------------
@@ -19,7 +20,7 @@ import {
 // ---------------------------------------------------------------------------
 
 export const DecisionTextPart = Schema.Struct({ type: Schema.Literal("text"), text: Schema.String })
-export const DecisionJsonPart = Schema.Struct({ type: Schema.Literal("json"), value: Schema.Json })
+export const DecisionJsonPart = Schema.Struct({ type: Schema.Literal("json"), value: Json })
 export const DecisionMediaPart = Schema.Struct({
   type: Schema.Literal("media"),
   media: Media.AssetSchema,
@@ -38,7 +39,7 @@ export type DecisionMediaPartInput = Omit<typeof DecisionMediaPart.Type, "media"
 export type DecisionPartInput = Exclude<DecisionPart, { readonly type: "media" }> | DecisionMediaPartInput
 
 /** A plain object is one `json` part. */
-export type DecisionInput = typeof Schema.JsonObject.Type | ReadonlyArray<DecisionPartInput>
+export type DecisionInput = JsonObject | ReadonlyArray<DecisionPartInput>
 
 // ---------------------------------------------------------------------------
 // Questions
@@ -121,20 +122,22 @@ export const ScoreAnswer = Schema.Struct({
 })
 export type ScoreAnswer = Schema.Schema.Type<typeof ScoreAnswer>
 
-/** Why a question has no answer; hosts may report reasons beyond these. */
-export type ErrorReason = OpenString<"refusal">
-export const ErrorReason: Schema.Codec<ErrorReason> = Schema.Union([Schema.Literal("refusal"), Schema.String])
+/** Why a question has no answer: the host refused it, or gave a reason this package does not recognize (`raw`). */
+export const DecisionErrorReason = Schema.Literals(["refusal", "unknown"])
+export type DecisionErrorReason = typeof DecisionErrorReason.Type
 
 /** This one question has no answer; the other answers still came back. */
-export const ErrorAnswer = Schema.Struct({
+export const DecisionErrorAnswer = Schema.Struct({
   name: Schema.String,
   type: Schema.Literal("error"),
-  reason: ErrorReason,
+  reason: DecisionErrorReason,
+  /** The host's own reason, when it differs from `reason`. */
+  raw: Schema.optional(Schema.String),
   message: Schema.optional(Schema.String),
 })
-export type ErrorAnswer = Schema.Schema.Type<typeof ErrorAnswer>
+export type DecisionErrorAnswer = Schema.Schema.Type<typeof DecisionErrorAnswer>
 
-export const DecisionAnswer = Schema.Union([PredicateAnswer, ChoiceAnswer, ScoreAnswer, ErrorAnswer]).pipe(
+export const DecisionAnswer = Schema.Union([PredicateAnswer, ChoiceAnswer, ScoreAnswer, DecisionErrorAnswer]).pipe(
   Schema.toTaggedUnion("type"),
 )
 export type DecisionAnswer = Schema.Schema.Type<typeof DecisionAnswer>
@@ -143,7 +146,7 @@ type ChoiceValueOf<Question> = Question extends { readonly choices: ReadonlyArra
   ? Value
   : never
 
-export type AnswerFor<Question extends DecisionQuestion> =
+export type DecisionAnswerFor<Question extends DecisionQuestion> =
   | (Question extends { readonly type: "predicate" }
       ? PredicateAnswer & { readonly name: Question["name"] }
       : Question extends { readonly type: "choice" }
@@ -158,11 +161,11 @@ export type AnswerFor<Question extends DecisionQuestion> =
             readonly confidence: number
           }
         : ScoreAnswer & { readonly name: Question["name"] })
-  | (ErrorAnswer & { readonly name: Question["name"] })
+  | (DecisionErrorAnswer & { readonly name: Question["name"] })
 
 /** One answer per question, in question order. */
-export type AnswersFor<Questions extends DecisionQuestions> = {
-  readonly [Index in keyof Questions]: AnswerFor<Questions[Index]>
+export type DecisionAnswersFor<Questions extends DecisionQuestions> = {
+  readonly [Index in keyof Questions]: DecisionAnswerFor<Questions[Index]>
 }
 
 // ---------------------------------------------------------------------------
@@ -171,82 +174,19 @@ export type AnswersFor<Questions extends DecisionQuestions> = {
 
 export type DecisionOptions = Record<string, unknown>
 
-/** What a decision model's route does; `DecisionRoute.make(...).model(...)` builds one from a protocol. */
-export interface DecisionModelRoute<Options extends DecisionOptions = DecisionOptions> {
-  readonly id: string
-  generate(request: DecisionRequest<DecisionModel<Options>>, execute: Execute): Effect.Effect<DecisionResponse, AIError>
+/** Host quirks a protocol adapts to, like `Compatibility` for language models. */
+export interface DecisionCompatibility {
+  /**
+   * Where a System One host reads media, from models.dev `[api.systemone] compatibility.media_input`, named after
+   * where the media goes in the body: `assets` (TypeSafe's assets map, referenced from the state), `state` (items
+   * inside a state list) or `root` (one top-level list per kind: `images`, `audio`, `videos`).
+   */
+  readonly mediaInput?: MediaInput
 }
 
-/** Host quirks a protocol adapts to, like `LanguageModelCompatibility` for language models. */
-export class DecisionModelCompatibility extends Schema.Class<DecisionModelCompatibility>("Decision.ModelCompatibility")(
-  {
-    /**
-     * Where a System One host reads media, from models.dev `[api.systemone] compatibility.media_input`, named after
-     * where the media goes in the body: `assets` (TypeSafe's assets map, referenced from the state), `state` (items
-     * inside a state list) or `root` (one top-level list per kind: `images`, `audio`, `videos`).
-     */
-    mediaInput: Schema.optional(Schema.Literals(["assets", "state", "root"])),
-  },
-) {}
-
-export namespace DecisionModelCompatibility {
-  export type Input = DecisionModelCompatibility | ConstructorParameters<typeof DecisionModelCompatibility>[0]
-
-  export const make = (input: Input) =>
-    input instanceof DecisionModelCompatibility ? input : new DecisionModelCompatibility(input)
-}
-
-export class DecisionModel<Options extends DecisionOptions = DecisionOptions> {
-  declare protected readonly _Options: Options
-  readonly id: ModelID
-  readonly provider: ProviderID
-  readonly route: DecisionModelRoute<Options>
-  /** Deployment `http` settings, below each request's own. */
-  readonly transport?: TransportOptions
-  readonly compatibility?: DecisionModelCompatibility
-  /** Defaults under each request's `providerOptions`, such as options a provider package reads from its settings. */
-  readonly providerOptions?: ProviderOptions
-
-  constructor(input: DecisionModel.Input<Options>) {
-    this.id = input.id
-    this.provider = input.provider
-    this.route = input.route
-    this.transport = input.transport
-    this.compatibility = input.compatibility
-    this.providerOptions = input.providerOptions
-  }
-
-  static make<Options extends DecisionOptions = DecisionOptions>(input: DecisionModel.MakeInput<Options>) {
-    return new DecisionModel<Options>({
-      ...input,
-      id: ModelID.make(input.id),
-      provider: ProviderID.make(input.provider),
-    })
-  }
-}
-
-export namespace DecisionModel {
-  export interface Input<Options extends DecisionOptions = DecisionOptions> {
-    readonly id: ModelID
-    readonly provider: ProviderID
-    readonly route: DecisionModelRoute<Options>
-    readonly transport?: TransportOptions
-    readonly compatibility?: DecisionModelCompatibility
-    readonly providerOptions?: ProviderOptions
-  }
-
-  export interface MakeInput<Options extends DecisionOptions = DecisionOptions>
-    extends Omit<Input<Options>, "id" | "provider"> {
-    readonly id: string | ModelID
-    readonly provider: string | ProviderID
-  }
-}
-
-export const DecisionModelSchema = Schema.declare((value): value is DecisionModel => value instanceof DecisionModel, {
+export const DecisionModelSchema = Schema.declare((value): value is Model<"decision"> => isModel(value, "decision"), {
   expected: "Decision.Model",
 })
-
-export type DecisionModelOptions<Model> = Model extends DecisionModel<infer Options> ? Options : never
 
 // ---------------------------------------------------------------------------
 // Request and response
@@ -256,44 +196,35 @@ const DecisionRequestSchema = Schema.Struct({
   model: DecisionModelSchema,
   input: Schema.Array(DecisionPart),
   questions: DecisionQuestionList,
-  providerOptions: Schema.optional(ProviderOptions),
+  native: Schema.optional(NativeOptions),
 })
 
-/** A normalized decision request, the plain object `ai.decision.request(...)` returns. */
+/** A normalized decision request passed to `AI.Service.decide`. */
 export interface DecisionRequest<
-  Model extends DecisionModel = DecisionModel,
+  M extends Model<"decision"> = Model<"decision">,
   Questions extends DecisionQuestions = DecisionQuestions,
-> extends BaseRequest<Model, DecisionModelOptions<Model>> {
+> extends BaseRequest<M, NativeOptionsOf<M>> {
   readonly input: ReadonlyArray<DecisionPart>
   readonly questions: Questions
 }
 
-/** Input accepted by `ai.decision.request` and `generate`. A `DecisionRequest` is also a valid input. */
+/** Input accepted by `ai.decide`. A `DecisionRequest` is also a valid input. */
 export interface DecisionRequestInput<
-  Model extends DecisionModel = DecisionModel,
+  M extends Model<"decision"> = Model<"decision">,
   Questions extends DecisionQuestions = DecisionQuestions,
-> extends BaseRequest<Model, NoInfer<DecisionModelOptions<Model>>> {
+> extends BaseRequest<M, NoInfer<NativeOptionsOf<M>>> {
   readonly input: DecisionInput
   readonly questions: Questions
 }
 
-/** What decision hosts report; their raw usage stays in the response's `providerMetadata`. */
-export class DecisionUsage extends Schema.Class<DecisionUsage>("Decision.Usage")({
-  inputTokens: Schema.optional(Schema.Number),
-  outputTokens: Schema.optional(Schema.Number),
-  totalTokens: Schema.optional(Schema.Number),
-  /** USD the host says it charged for this request. */
-  cost: Schema.optional(Schema.Number),
-}) {}
-
 export class DecisionResponse extends Schema.Class<DecisionResponse>("Decision.Response")({
   answers: Schema.Array(DecisionAnswer),
-  usage: Schema.optional(DecisionUsage),
-  providerMetadata: Schema.optional(ProviderMetadata),
+  usage: Schema.optional(Usage),
+  native: Schema.optional(NativeMetadata),
 }) {}
 
 export type DecisionResponseFor<Questions extends DecisionQuestions> = Omit<DecisionResponse, "answers"> & {
-  readonly answers: AnswersFor<Questions>
+  readonly answers: DecisionAnswersFor<Questions>
 }
 
 // ---------------------------------------------------------------------------
@@ -301,14 +232,14 @@ export type DecisionResponseFor<Questions extends DecisionQuestions> = Omit<Deci
 // ---------------------------------------------------------------------------
 
 /** Normalize decision request input into a plain `DecisionRequest`; a plain object `input` becomes one `json` part. */
-export const request = <const Model extends DecisionModel, const Questions extends DecisionQuestions>(
-  input: DecisionRequestInput<Model, Questions>,
-): DecisionRequest<Model, Questions> => ({
+export const request = <const M extends Model<"decision">, const Questions extends DecisionQuestions>(
+  input: DecisionRequestInput<M, Questions>,
+): DecisionRequest<M, Questions> => ({
   ...input,
   input: isParts(input.input) ? input.input.map(decisionPart) : [{ type: "json", value: input.input }],
 })
 
-const validate = Schema.decodeUnknownSync(DecisionRequestSchema)
+const parseRequest = requestParser(DecisionRequestSchema)
 
 // `Array.isArray` doesn't narrow a readonly array union, so the object branch would keep the parts type.
 const isParts = (input: DecisionInput): input is ReadonlyArray<DecisionPartInput> => Array.isArray(input)
@@ -319,15 +250,11 @@ const decisionPart = (part: DecisionPartInput): DecisionPart => {
   return { ...rest, media: Media.make(part.media, mediaType) }
 }
 
-export function generate<const Model extends DecisionModel, const Questions extends DecisionQuestions>(
-  input: DecisionRequestInput<Model, Questions>,
-): Effect.Effect<DecisionResponseFor<Questions>, AIError, AI.Service>
+export function generate<const M extends Model<"decision">, const Questions extends DecisionQuestions>(
+  input: DecisionRequestInput<M, Questions>,
+): Effect.Effect<DecisionResponseFor<Questions>, AIError, AIService>
 export function generate(input: DecisionRequestInput) {
-  return tryRequest(() => {
-    const normalized = request(input)
-    validate(normalized)
-    return normalized
-  }).pipe(Effect.flatMap((request) => AI.Service.use((ai) => ai.decision.generate(request))))
+  return parseRequest(() => request(input)).pipe(Effect.flatMap((request) => AIService.use((ai) => ai.decide(request))))
 }
 
 export const Decision = {

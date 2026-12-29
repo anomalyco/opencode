@@ -1,9 +1,9 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
-import { ZAI } from "../../src/providers.js"
-import { LLMClient } from "../../src/route.js"
+import { ai, StreamEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
+import { ZAI } from "../../src/providers/zai.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const apiKey = process.env.ZAI_API_KEY ?? "fixture"
 const recorded = recordedTests({ prefix: "zai-chat", provider: "zai", protocol: "zai-chat", requires: ["ZAI_API_KEY"] })
@@ -13,13 +13,15 @@ recorded.effect.with(
   { tags: ["thinking", "model-specific", "error"] },
   () =>
     Effect.gen(function* () {
-      const error = yield* LLMClient.generate(
-        ai.request({
-          model: ZAI.configure({ apiKey, providerOptions: { thinking: { type: "disabled" } } }).chat("glm-5.3"),
-          prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
-          maxTokens: 4096,
-        }),
-      ).pipe(Effect.flip)
+      const error = yield* ai
+        .generate(
+          ai.request({
+            model: ZAI.zai({ apiKey, thinking: { type: "disabled" } }).model("glm-5.3"),
+            prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
+            maxTokens: 4096,
+          }),
+        )
+        .pipe(Effect.flip)
       expect(error.reason._tag).toBe("InvalidRequest")
       expect(error.reason.http?.status).toBe(400)
       expect(error.message).toContain("always engages in thinking and cannot be disabled")
@@ -34,11 +36,9 @@ for (const modelID of ["glm-4.7", "glm-5.2"]) {
       { tags: ["text", "thinking", "usage"] },
       () =>
         Effect.gen(function* () {
-          const response = yield* LLMClient.generate(
+          const response = yield* generateResponse(
             ai.request({
-              model: ZAI.configure({ apiKey, providerOptions: { thinking: { type, clear_thinking: true } } }).chat(
-                modelID,
-              ),
+              model: ZAI.zai({ apiKey, thinking: { type, clear_thinking: true } }).model(modelID),
               prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
               maxTokens: 4096,
             }),
@@ -60,9 +60,9 @@ for (const effort of ["none", "minimal", "low", "medium", "high", "xhigh", "max"
     { tags: ["text", "effort", "usage"] },
     () =>
       Effect.gen(function* () {
-        const response = yield* LLMClient.generate(
+        const response = yield* generateResponse(
           ai.request({
-            model: ZAI.configure({ apiKey, providerOptions: { reasoningEffort: effort } }).chat("glm-5.2"),
+            model: ZAI.zai({ apiKey, reasoningEffort: effort }).model("glm-5.2"),
             prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
             maxTokens: 4096,
           }),
@@ -86,9 +86,9 @@ recorded.effect.with(
       const bytes = yield* Effect.promise(() =>
         Bun.file(new URL("../fixtures/media/restroom.png", import.meta.url)).bytes(),
       )
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
-          model: ZAI.configure({ apiKey, providerOptions: { reasoningEffort: "low" } }).chat("glm-5.3-flash"),
+          model: ZAI.zai({ apiKey, reasoningEffort: "low" }).model("glm-5.3-flash"),
           messages: [
             Message.user([
               { type: "text", text: "Read the three words in this image. Reply with only the words in order." },
@@ -100,7 +100,7 @@ recorded.effect.with(
       )
       expect(response.text.toLowerCase()).toContain("jiggling restroom prison")
       expect(response.finish.reason).toBe("stop")
-      expect(response.events.filter(LLMEvent.is.finish)).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
     }),
   120_000,
 )
@@ -110,12 +110,9 @@ recorded.effect.with(
   { tags: ["structured-output"] },
   () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
-          model: ZAI.configure({
-            apiKey,
-            providerOptions: { reasoningEffort: "low", responseFormat: { type: "json_object" } },
-          }).chat("glm-5.3"),
+          model: ZAI.zai({ apiKey, reasoningEffort: "low", responseFormat: { type: "json_object" } }).model("glm-5.3"),
           prompt: 'Return a JSON object with one key "city" set to the capital city of France.',
           maxTokens: 4096,
         }),
@@ -131,9 +128,9 @@ recorded.effect.with(
   { tags: ["tool", "legacy"] },
   () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
-          model: ZAI.configure({ apiKey }).chat("glm-4.5"),
+          model: ZAI.zai({ apiKey }).model("glm-4.5"),
           prompt: "Use get_weather to look up the current weather in Paris.",
           tools: [
             ToolDefinition.make({

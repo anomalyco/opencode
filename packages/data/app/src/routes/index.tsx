@@ -23,7 +23,6 @@ import { formatPeriodDate } from "../lib/format"
 import { baseUrl, jsonUrl, localizedUrl, markdownUrl, type Locale } from "../lib/language"
 import { providerIconId } from "../lib/provider-icon"
 import { dismissChartTooltipOnExit } from "../lib/chart-tooltip"
-import { dataFlag } from "../lib/flag"
 import { methodologyItems } from "../lib/methodology"
 import { loadHomePage, type HomePageData } from "../lib/page-data"
 import { homeSummary } from "../lib/summaries"
@@ -134,14 +133,12 @@ export default function StatsHome() {
             <LocaleLinks path="/data/" />
             <FormatLinks path="/data/" />
             {/* A pasted link to the page embeds its Top Models card (routes/oembed.ts). */}
-            <Show when={dataFlag("share")}>
-              <Link
-                rel="alternate"
-                type="application/json+oembed"
-                href={`${baseUrl}/data/oembed?format=json&url=${encodeURIComponent(`${baseUrl}/data/`)}`}
-                title="OpenCode Data"
-              />
-            </Show>
+            <Link
+              rel="alternate"
+              type="application/json+oembed"
+              href={`${baseUrl}/data/oembed?format=json&url=${encodeURIComponent(`${baseUrl}/data/`)}`}
+              title="OpenCode Data"
+            />
             <LastModified value={stats().updatedAt} />
             <Meta property="og:type" content="website" />
             <Meta property="og:site_name" content="OpenCode" />
@@ -175,9 +172,7 @@ export default function StatsHome() {
           <Show when={data()} fallback={<StatsLoading />}>
             {(stats) => (
               <>
-                <Show when={dataFlag("share")}>
-                  <ShareDialog updatedAt={stats().updatedAt} url="opencode.ai/data" />
-                </Show>
+                <ShareDialog updatedAt={stats().updatedAt} url="opencode.ai/data" />
                 <Hero updatedAt={stats().updatedAt} summary={homeSummary(language.locale(), stats())} />
                 <TopModelsSection
                   data={stats().usage}
@@ -204,7 +199,7 @@ export default function StatsHome() {
                 <MethodologySection />
                 <ComparisonCardsSection
                   share={(locale) => comparisonCard(locale, stats(), stats().catalogLabs)}
-                  pairs={homeComparisonPairs(stats().leaderboard.weekly, stats().catalogLabs, i18n.t)}
+                  pairs={homeComparisonPairs(stats().comparisonModels, stats().catalogLabs, i18n.t)}
                   title={i18n.t("home.comparisonsTitle")}
                   description={i18n.t("home.comparisonsDescription")}
                   variant="featured"
@@ -1888,7 +1883,6 @@ function leaderboardRef(entry: HomeLeaderboardEntry, catalogLabs: readonly strin
     lab: entry.provider,
     slug: modelSlug(entry.model),
     labName: isKnownCatalogLab(entry.provider, catalogLabs) ? entry.author : undefined,
-    metric: `#${entry.rank} / ${formatBillions(entry.tokens)}`,
   }
 }
 

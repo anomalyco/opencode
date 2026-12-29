@@ -5,6 +5,7 @@ import { rm } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { bundledModelsSnapshot, modelsSnapshotPlugin } from "./models-snapshot"
+import pkg from "../package.json"
 
 process.chdir(fileURLToPath(new URL("..", import.meta.url)))
 
@@ -20,17 +21,8 @@ const result = await Bun.build({
   target: "node",
   format: "esm",
   packages: "external",
-  external: [
-    "#sqlite",
-    "#pty",
-    "#claude-agent-sdk",
-    "#persistent-pty-binary",
-    "#fff",
-    "#photon-wasm",
-    "#websocket-constructor",
-    "#x25519",
-    "#v1-migration",
-  ],
+  // Each runtime resolves its own variant of the package's `#` imports when it loads the build.
+  external: Object.keys(pkg.imports),
   splitting: true,
   plugins: [modelsSnapshotPlugin(await bundledModelsSnapshot())],
   loader: {

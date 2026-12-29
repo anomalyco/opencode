@@ -18,6 +18,7 @@ const ERROR_TYPES: &[&str] = &[
     "provider.content-filter",
     "provider.free-limit",
     "provider.go-limit",
+    "provider.go-access",
 ];
 
 #[test]

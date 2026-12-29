@@ -1,0 +1,477 @@
+---
+title: "Bilde-API"
+description: "Generer og rediger bilder gjennom Console-inferens med OpenAI-, Google-, xAI- og OpenRouter-modeller."
+---
+
+Console tilbyr bildemodeller gjennom hver leverandørs native bilde-API. Bildegenerering er ikke en jobb. Som standard
+returnerer en bildeforespørsel ett JSON-svar med base64-bildedata. OpenAI kan strømme med `stream: true`, og Google kan
+strømme med `:streamGenerateContent`; begge fullføres i samme svar. Videogenerering er derimot en jobb, så start
+med [Video-API](/console/api/videos) når utdataene er en video.
+
+```bash
+curl https://opencode.ai/inference/openai/v1/images/generations \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-image-2.5-sunburst",
+    "prompt": "A red lighthouse on a rock at sunrise",
+    "size": "1024x1024"
+  }'
+```
+
+## Autentisering
+
+Send en [personlig API-nøkkel](/console/api#personal-api-keys) eller en [tjenestekontonøkkel](/console/api#service-accounts) som et bearer-token. Bildemodeller er betalte OpenCode Models og trekkes fra arbeidsområdets saldo. Et Go-abonnement eller gratisnivået dekker dem ikke.
+
+```text
+Authorization: Bearer oc_sk_...
+```
+
+Google godtar sin egen `x-goog-api-key`-header som et alternativ. Eksemplene på denne siden bruker bearer-headeren for alle leverandører.
+
+## Modeller og endepunkter
+
+[Modellkatalogen](/console/models#image-models) viser de gjeldende bildemodellene og prisene. Hver modell tilbys gjennom én native API-familie.
+
+| Familie       | Modeller                                         | Endepunkt                                                      |
+| ------------- | ------------------------------------------------ | -------------------------------------------------------------- |
+| OpenAI Images | `gpt-image-2.5-sunburst`                         | `POST /inference/openai/v1/images/generations` og `/edits`     |
+| Google Gemini | `gemini-nano-banana-2.1`, `gemini-nano-banana-3` | `POST /inference/google/v1beta/models/<model>:generateContent` |
+| xAI Images    | `grok-imagine-image-2.0`                         | `POST /inference/xai/v1/images/generations` og `/edits`        |
+| OpenRouter    | `seedream-5.5`                                   | `POST /inference/openrouter/api/v1/images`                     |
+
+Alle stier starter med `https://opencode.ai`. Hent den [oppdaterte modellisten](/console/api/models#inference-model-lists).
+
+## Strøm et svar
+
+OpenAI og Google kan strømme et bildesvar som Server-Sent Events. Det endelige bildet faktureres fortsatt bare én gang, og delvise forhåndsvisninger fra OpenAI faktureres ikke.
+
+Angi `stream: true` for OpenAI og eventuelt `partial_images` fra 0 til 3. Hver hendelse inneholder base64-data, og den avsluttende hendelsen oppgir bruken.
+
+```bash
+curl -X POST "https://opencode.ai/inference/openai/v1/images/generations" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-image-2.5-sunburst",
+    "prompt": "A paper plane over a blue field",
+    "stream": true,
+    "partial_images": 1
+  }'
+```
+
+```text
+event: image_generation.partial_image
+data: {"type":"image_generation.partial_image","partial_image_index":0,"b64_json":"..."}
+
+event: image_generation.completed
+data: {"type":"image_generation.completed","b64_json":"...","output_format":"png","usage":{"input_tokens":20,"output_tokens":10,"total_tokens":30,"cost":1.00046,"opencode":{"billing_source":"balance","list_cost":1.00046,"tokens":{"input":20,"output":10,"reasoning":0,"cache_read":0,"cache_write_5m":0,"cache_write_1h":0}}}}
+```
+
+En redigering strømmer i stedet hendelsene `image_edit.partial_image` og `image_edit.completed`.
+
+For Google kaller du `:streamGenerateContent` på modellstien. Console svarer med SSE-`data:`-linjer med native kandidatbiter. Les inline-dataene og den avsluttende `usageMetadata`.
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/models/gemini-nano-banana-3:streamGenerateContent" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "contents": [{ "role": "user", "parts": [{ "text": "A paper-plane icon on a blue background" }] }],
+    "generationConfig": { "responseModalities": ["IMAGE"] }
+  }'
+```
+
+```text
+data: {"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"..."}}]}}]}
+data: {"candidates":[{"finishReason":"STOP","content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"..."}}]}}]}
+data: {"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":1667,"totalTokenCount":1674,"candidatesTokensDetails":[{"modality":"IMAGE","tokenCount":1667}],"cost":0.0500205,"opencode":{"billing_source":"balance","list_cost":0.0500205,"tokens":{"input":7,"output":1667,"reasoning":0,"cache_read":0,"cache_write_5m":0,"cache_write_1h":0}}}}
+```
+
+Den avsluttende hendelsen eller den siste Google-biten inneholder også faktureringsfeltene som er beskrevet under [Fakturering](#billing). Bildebitens `inlineData.mimeType` er utdataformatet.
+
+## OpenAI Images
+
+OpenAIs bildemodeller returnerer `b64_json`-data. Console returnerer aldri en bilde-URL, så les `data[].b64_json` og dekod den med formatet bildet oppgir.
+
+### Generer et OpenAI-bilde
+
+```bash
+curl -X POST "https://opencode.ai/inference/openai/v1/images/generations" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-image-2.5-sunburst",
+    "prompt": "A flat illustration of a paper plane over a blue field",
+    "size": "1024x1024",
+    "quality": "medium",
+    "output_format": "png"
+  }'
+```
+
+| Felt                 | Påkrevd | Verdi                                                                                |
+| -------------------- | ------- | ------------------------------------------------------------------------------------ |
+| `model`              | Ja      | En OpenAI-bildemodell fra katalogen, for eksempel `gpt-image-2.5-sunburst`.          |
+| `prompt`             | Ja      | En ikke-tom beskrivelse av bildet.                                                   |
+| `n`                  | Nei     | Et positivt heltall. OpenAI-modeller returnerer vanligvis ett bilde per forespørsel. |
+| `size`               | Nei     | `auto` eller en nøyaktig `WIDTHxHEIGHT` som `1024x1024`.                             |
+| `quality`            | Nei     | `auto`, `low`, `medium` eller `high`.                                                |
+| `background`         | Nei     | `auto`, `opaque` eller `transparent`.                                                |
+| `output_format`      | Nei     | `png`, `jpeg` eller `webp`.                                                          |
+| `output_compression` | Nei     | Et komprimeringsnivå for det valgte utdataformatet.                                  |
+| `moderation`         | Nei     | `auto` eller `low`.                                                                  |
+
+`response_format` er valgfritt og godtar bare `"b64_json"`. En forespørsel med `"url"` avvises.
+
+```json
+{
+  "created": 1796921949,
+  "size": "1024x1024",
+  "output_format": "png",
+  "data": [{ "b64_json": "iVBORw0KGgo..." }],
+  "usage": {
+    "input_tokens": 12,
+    "output_tokens": 4160,
+    "total_tokens": 4172,
+    "cost": 1.124896,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 1.124896,
+      "tokens": {
+        "input": 12,
+        "output": 4160,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+Svaret oppgir størrelsen og formatet som ble generert, og de kan avvike fra forespørselen når `auto` velger en standard.
+
+### Rediger et OpenAI-bilde
+
+Redigeringer laster opp kildebildene som multipart-skjemadata. Send 1 til 16 referanser i `image[]`, med høyst én valgfri PNG-maske i `mask`.
+
+```bash
+curl -X POST "https://opencode.ai/inference/openai/v1/images/edits" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -F model=gpt-image-2.5-sunburst \
+  -F "image[]=@living-room.png" \
+  -F "mask=@window-mask.png" \
+  -F prompt="Replace the window with a view of the sea" \
+  -F size=1024x1024
+```
+
+Hver referanse må være PNG, JPEG eller WebP. Hele multipart-forespørselen, inkludert overhead, må være høyst 20 MiB. En maske må være en PNG under 4 MiB og krever minst ett referansebilde. Svaret er samme JSON-body som ved en generering.
+
+## Google Gemini
+
+Googles bildemodeller bruker Geminis native `generateContent`-forespørsel og -svar. Console sender den native bodyen til Google og returnerer de native kandidatene med inline base64-bildedeler.
+
+### Generer et Gemini-bilde
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/models/gemini-nano-banana-3:generateContent" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "contents": [{ "role": "user", "parts": [{ "text": "A paper-plane icon on a blue background" }] }],
+    "generationConfig": {
+      "responseModalities": ["IMAGE"],
+      "imageConfig": { "aspectRatio": "16:9", "imageSize": "2K" }
+    }
+  }'
+```
+
+| Felt                                            | Påkrevd | Verdi                                                             |
+| ----------------------------------------------- | ------- | ----------------------------------------------------------------- |
+| `contents`                                      | Ja      | En ikke-tom array av Gemini-innholdsobjekter.                     |
+| `contents[].parts[].text`                       | Ja      | Promptteksten.                                                    |
+| `generationConfig.responseModalities`           | Nei     | Ta med `"IMAGE"` slik at modellen returnerer et bilde.            |
+| `generationConfig.imageConfig.aspectRatio`      | Nei     | Et forhold som `"1:1"`, `"16:9"` eller `"9:16"`.                  |
+| `generationConfig.imageConfig.imageSize`        | Nei     | Et størrelsesnivå som `"1K"` eller `"2K"`.                        |
+| `generationConfig.seed`                         | Nei     | En seed for et repeterbart resultat.                              |
+| `generationConfig.thinkingConfig.thinkingLevel` | Nei     | `MINIMAL`, `LOW`, `MEDIUM` eller `HIGH` der modellen støtter det. |
+
+Gemini-bildemodeller returnerer vanligvis ett bilde per forespørsel, men Console fakturerer hvert bilde som returneres, så les hver kandidat og hver inline-del som ikke er merket som tanke. `n` er ikke et Gemini-felt; send en ny forespørsel for å få et bilde til.
+
+```json
+{
+  "candidates": [
+    {
+      "finishReason": "STOP",
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "inlineData": {
+              "mimeType": "image/png",
+              "data": "iVBORw0KGgo..."
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 7,
+    "candidatesTokenCount": 1667,
+    "totalTokenCount": 1674,
+    "candidatesTokensDetails": [{ "modality": "IMAGE", "tokenCount": 1667 }],
+    "cost": 0.0500205,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.0500205,
+      "tokens": {
+        "input": 7,
+        "output": 1667,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+Les hver endelig bildedel fra `candidates[].content.parts[].inlineData`. En del merket `thought: true` er et forhåndsutkast og ikke det endelige bildet. En finish reason som ikke er `STOP`, kan komme uten bilde og i stedet inneholde en tekstforklaring.
+
+### Rediger et Gemini-bilde
+
+Legg til kildebildet som en `inlineData`-del ved siden av prompten. Dataene er base64, ikke en data-URL. Send denne JSON-en med en POST til `https://opencode.ai/inference/google/v1beta/models/gemini-nano-banana-3:generateContent` og samme bearer-header.
+
+```json
+{
+  "contents": [
+    {
+      "role": "user",
+      "parts": [
+        { "text": "Replace the sky with a sunset" },
+        { "inlineData": { "mimeType": "image/png", "data": "iVBORw0KGgo..." } }
+      ]
+    }
+  ],
+  "generationConfig": { "responseModalities": ["IMAGE"] }
+}
+```
+
+Svaret har samme native kandidatform som ved generering.
+
+## xAI Images
+
+xAI-modeller svarer med JSON og base64-rader, uansett ønsket utdataformat. Console låser `response_format` til `b64_json`, så et URL-svar ikke er mulig.
+
+### Generer et xAI-bilde
+
+```bash
+curl -X POST "https://opencode.ai/inference/xai/v1/images/generations" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "grok-imagine-image-2.0",
+    "prompt": "A red paper lantern above a snowy street",
+    "aspect_ratio": "16:9",
+    "resolution": "2k",
+    "quality": "medium"
+  }'
+```
+
+| Felt           | Påkrevd | Verdi                                                                   |
+| -------------- | ------- | ----------------------------------------------------------------------- |
+| `model`        | Ja      | En xAI-bildemodell fra katalogen.                                       |
+| `prompt`       | Ja      | En ikke-tom beskrivelse av bildet.                                      |
+| `n`            | Nei     | 1 til 10 bilder.                                                        |
+| `aspect_ratio` | Nei     | Et xAI-forhold som `"1:1"`, `"16:9"`, `"9:16"`, `"3:2"` eller `"auto"`. |
+| `resolution`   | Nei     | `1k`, `1.5k` eller `2k`.                                                |
+| `quality`      | Nei     | `low`, `medium` eller `auto`.                                           |
+
+```json
+{
+  "data": [
+    {
+      "b64_json": "iVBORw0KGgo...",
+      "mime_type": "image/png",
+      "respect_moderation": true
+    }
+  ],
+  "usage": {
+    "cost_in_usd_ticks": 800000000,
+    "cost": 0.08,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.08,
+      "tokens": { "input": 0, "output": 0, "reasoning": 0, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0 }
+    }
+  }
+}
+```
+
+xAI kan holde tilbake et bilde på grunn av moderering. En tilbakeholdt rad har `respect_moderation: false` og ingen data. Bare rader som leveres, faktureres. `cost_in_usd_ticks` er xAIs egen rapporterte faktureringsmetadata, ikke beløpet Console fakturerer; feltene `cost` og `opencode` er Consoles faktureringsfelt.
+
+### Rediger et xAI-bilde
+
+xAI-redigeringer bruker en JSON-body. Send én referanse i `image` eller flere i `images`. En referanse er en offentlig HTTPS-URL eller en base64-data-URL.
+
+```bash
+curl -X POST "https://opencode.ai/inference/xai/v1/images/edits" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "grok-imagine-image-2.0",
+    "prompt": "Make the room brighter and remove the chair",
+    "image": { "url": "https://cdn.example.com/room.png" },
+    "resolution": "2k"
+  }'
+```
+
+En redigering tar 1 til 5 referansebilder. En `file_id`-referanse avvises; send en URL eller data-URL i stedet. Svaret har samme form som ved en generering.
+
+## OpenRouter Images
+
+Bilde-API-et til OpenRouter genererer Seedream-bilder og returnerer base64-rader inline. Den native stien er `/images` på basis-URL-en til OpenRouter. Console tilbyr også den OpenAI-kompatible stien `/images/generations` med samme body.
+
+### Generer et Seedream-bilde
+
+```bash
+curl -X POST "https://opencode.ai/inference/openrouter/api/v1/images" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "seedream-5.5",
+    "prompt": "A paper-cut mountain range at dusk",
+    "resolution": "2K",
+    "aspect_ratio": "16:9",
+    "output_format": "png"
+  }'
+```
+
+| Felt               | Påkrevd | Verdi                                                                                  |
+| ------------------ | ------- | -------------------------------------------------------------------------------------- |
+| `model`            | Ja      | `seedream-5.5`.                                                                        |
+| `prompt`           | Nei     | En prompt, eller minst ett `input_references`-element.                                 |
+| `input_references` | Nei     | Opptil 10 elementer av typen `{ "type": "image_url", "image_url": { "url": "..." } }`. |
+| `resolution`       | Nei     | `1K`, `1.5K` eller `2K`.                                                               |
+| `aspect_ratio`     | Nei     | Et OpenRouter- eller Seed-forhold som `"1:1"`, `"16:9"`, `"9:16"` eller `"auto"`.      |
+| `output_format`    | Nei     | `png` eller `jpeg`.                                                                    |
+| `background`       | Nei     | `auto`, `transparent` eller `opaque`.                                                  |
+| `n`                | Nei     | Må være `1`.                                                                           |
+
+```json
+{
+  "created": 1796921949,
+  "data": [{ "b64_json": "iVBORw0KGgo...", "media_type": "image/png" }],
+  "usage": {
+    "prompt_tokens": 12,
+    "completion_tokens": 4096,
+    "total_tokens": 4108,
+    "cost": 0.02,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.02,
+      "tokens": {
+        "input": 12,
+        "output": 4096,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+Et referansebilde er en redigering, så send det som `input_references` på samme endepunkt. Send denne JSON-en med en POST til `https://opencode.ai/inference/openrouter/api/v1/images` og samme bearer-header.
+
+```json
+{
+  "model": "seedream-5.5",
+  "prompt": "Put the same chair in a brighter room",
+  "input_references": [{ "type": "image_url", "image_url": { "url": "https://cdn.example.com/chair.png" } }]
+}
+```
+
+### Del et Seedream-bilde opp i lag
+
+Seedream kan returnere en lagoppdeling. Den krever nøyaktig én inputreferanse, at `n` er satt til 1 eller utelatt, og
+et påkrevd `max_images`-antall fra 2 til 16. Utelat `background`; lagoppdeling godtar det ikke. Send denne JSON-en med en
+POST til `https://opencode.ai/inference/openrouter/api/v1/images` og samme bearer-header.
+
+```json
+{
+  "model": "seedream-5.5",
+  "prompt": "Split the character into reusable layers",
+  "n": 1,
+  "input_references": [{ "type": "image_url", "image_url": { "url": "https://cdn.example.com/character.png" } }],
+  "provider": {
+    "options": {
+      "seed": {
+        "layer_decomposition": true,
+        "layer_decomposition_options": { "max_images": 4 }
+      }
+    }
+  }
+}
+```
+
+Hver returnert rad har `b64_json`, `media_type` og et `layer`-objekt med `z_index`, `name` og `background`.
+`z_index` 0 er basisbildet, og senere indekser er forgrunnslag. Et lag kan også inneholde `bounding_box`, `description`
+og `text_recognition` når leverandøren returnerer dem.
+
+```json
+{
+  "data": [
+    {
+      "b64_json": "iVBORw0KGgo...",
+      "media_type": "image/png",
+      "layer": { "z_index": 0, "name": "background", "background": "opaque" }
+    }
+  ]
+}
+```
+
+Hvert lag som returneres, faktureres som et bilde.
+
+## Fakturering
+
+Bildemodeller faktureres per ferdig bilde eller per bildetoken. Faktureringsfeltene ligger i `usage` for OpenAI, xAI og OpenRouter, og i `usageMetadata` for Gemini. `opencode.tokens` speiler tokenantallet i samme svar. OpenAI legger bildeprisen på toppen av prisene for input- og outputtokens; xAI-eksempelet oppgir ingen tokenantall, så tellerne er null. Tokenantall og beløp er illustrative. Se [Kostnad](/console/api/inference#cost).
+
+## Feil
+
+Manglende tilgangsopplysninger gir `401`. OpenAI, xAI og OpenRouter bruker et feilformat i OpenAI-stil.
+
+```json
+{ "error": { "type": "authentication_error", "message": "A credential is required" } }
+```
+
+Google bruker sitt eget format.
+
+```json
+{ "error": { "code": 401, "status": "UNAUTHENTICATED", "message": "A credential is required" } }
+```
+
+| Status | Betydning                                                                                     |
+| ------ | --------------------------------------------------------------------------------------------- |
+| `400`  | Bodyen eller et alternativ er ugyldig, eller modellen støtter ikke forespørselen.             |
+| `401`  | API-nøkkelen mangler, er ugyldig eller er utløpt.                                             |
+| `402`  | Saldoen til arbeidsområdet dekker ikke forespørselen.                                         |
+| `403`  | Nøkkelen eller arbeidsområdet kan ikke bruke modellen, eller en innholdspolicy blokkerte den. |
+| `410`  | Modellen er utfaset.                                                                          |
+| `413`  | Forespørselens body eller opplastningen til en redigering er for stor.                        |
+| `429`  | Forespørselen overskred en hastighetsbegrensning eller bruksgrense.                           |
+| `502`  | Leverandøren feilet eller returnerte ikke noe brukbart bilde.                                 |
+| `503`  | Bildegenerering er midlertidig utilgjengelig.                                                 |
+| `504`  | En bildeforespørsel til en oppstrøms leverandør fikk tidsavbrudd.                             |
+
+Et mislykket bilde faktureres aldri. Console lagrer ikke genererte bilder; ta vare på base64-dataene fra svaret.
+
+## Relatert
+
+- [Batch-API](/console/api/batches#generate-images) genererer bilder fra prompter på bildemodeller som støtter batch, til en batchpris.
+- [`generate_image`](/tools#image-generate) bruker en bildemodell fra en økt i OpenCode.
+- [Video-API](/console/api/videos) oppretter asynkrone videojobber.

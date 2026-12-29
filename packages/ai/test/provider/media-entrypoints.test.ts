@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
-import { Effect, Layer } from "effect"
-import { AI, ai, type DecisionModel, type EmbeddingModel, type ImageModel, type VideoModel } from "../../src/effect.js"
+import { Cause, Effect, Exit, Layer } from "effect"
+import { AI, ai, type AIService, Media, type Model } from "../../src/effect.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, observe, type Call } from "../lib/http.js"
 
@@ -10,7 +10,7 @@ const shared = { headers: { "x-test": "yes" }, body: { extra: true } }
 const record = (calls: Array<Call>) =>
   dynamicResponse((input) => observe(calls, input).pipe(Effect.as(input.respond("{}", { status: 400 }))))
 
-const sentImage = (model: ImageModel) =>
+const sentImage = (model: Model<"image">) =>
   Effect.gen(function* () {
     const calls: Array<Call> = []
     yield* ai.image
@@ -19,7 +19,7 @@ const sentImage = (model: ImageModel) =>
     return calls
   })
 
-const sentVideo = (model: VideoModel) =>
+const sentVideo = (model: Model<"video">) =>
   Effect.gen(function* () {
     const calls: Array<Call> = []
     yield* ai.video
@@ -28,11 +28,11 @@ const sentVideo = (model: VideoModel) =>
     return calls
   })
 
-const sentDecision = (model: DecisionModel) =>
+const sentDecision = (model: Model<"decision">) =>
   Effect.gen(function* () {
     const calls: Array<Call> = []
-    yield* ai.decision
-      .generate({
+    yield* ai
+      .decide({
         model,
         input: [{ type: "text", text: "The sky is red." }],
         questions: [{ name: "red", type: "predicate", instructions: "Is the sky red?" }],
@@ -41,18 +41,18 @@ const sentDecision = (model: DecisionModel) =>
     return calls
   })
 
-const sentEmbedding = (model: EmbeddingModel) =>
+const sentEmbedding = (model: Model<"embedding">) =>
   Effect.gen(function* () {
     const calls: Array<Call> = []
-    yield* ai.embedding
-      .generate({ model, values: ["The sky is red."] })
+    yield* ai
+      .embed({ model, values: ["The sky is red."] })
       .pipe(Effect.exit, Effect.provide(AI.layer.pipe(Layer.provide(record(calls)))))
     return calls
   })
 
-interface Case<Model> {
+interface Case<M> {
   readonly name: string
-  readonly load: () => Promise<Model>
+  readonly load: () => Promise<M>
   readonly url: string
   readonly auth: readonly [string, string]
   readonly headers?: Record<string, string | null>
@@ -65,7 +65,7 @@ interface Case<Model> {
 
 const expectRequest = (
   calls: ReadonlyArray<Call>,
-  model: ImageModel | VideoModel | DecisionModel | EmbeddingModel,
+  model: Model<"image" | "video" | "decision" | "embedding">,
   entry: Case<unknown>,
 ) => {
   expect(calls).toHaveLength(1)
@@ -80,7 +80,7 @@ const expectRequest = (
   if (entry.provider) expect<string>(model.provider).toBe(entry.provider)
 }
 
-const images: ReadonlyArray<Case<ImageModel>> = [
+const images: ReadonlyArray<Case<Model<"image">>> = [
   {
     name: "openai-compatible",
     load: async () => {
@@ -228,7 +228,27 @@ const images: ReadonlyArray<Case<ImageModel>> = [
   },
 ]
 
-const decisions: ReadonlyArray<Case<DecisionModel>> = [
+const decisions: ReadonlyArray<Case<Model<"decision">>> = [
+  {
+    name: "azure",
+    load: async () => {
+      const { model } = await import("@opencode/ai/providers/azure/decisions")
+      return model("gpt-6-luna", { ...shared, resourceName: "fixture", apiKey: "azure-key" })
+    },
+    url: "https://fixture.openai.azure.com/openai/v1/decisions?api-version=v1",
+    auth: ["api-key", "azure-key"],
+    provider: "azure",
+  },
+  {
+    name: "google-vertex",
+    load: async () => {
+      const { model } = await import("@opencode/ai/providers/google-vertex/decisions")
+      return model("gemini-decision-2", { ...shared, project: "fixture", location: "global", accessToken: "token" })
+    },
+    url: "https://aiplatform.googleapis.com/v1beta1/projects/fixture/locations/global/decisions",
+    auth: ["authorization", "Bearer token"],
+    provider: "google-vertex",
+  },
   {
     name: "typesafe-ai",
     load: async () => {
@@ -350,7 +370,7 @@ const decisions: ReadonlyArray<Case<DecisionModel>> = [
   },
 ]
 
-const embeddings: ReadonlyArray<Case<EmbeddingModel>> = [
+const embeddings: ReadonlyArray<Case<Model<"embedding">>> = [
   {
     name: "openai",
     load: async () => {
@@ -492,7 +512,7 @@ describe("image entrypoints", () => {
     )
 })
 
-const videos: ReadonlyArray<Case<VideoModel>> = [
+const videos: ReadonlyArray<Case<Model<"video">>> = [
   {
     name: "openrouter",
     load: async () => {
@@ -533,12 +553,12 @@ const videos: ReadonlyArray<Case<VideoModel>> = [
     auth: ["authorization", "Bearer minimax-key"],
   },
   {
-    name: "minimax (minimax-cn, Hailuo)",
+    name: "minimax (minimax-cn)",
     load: async () => {
       const { model } = await import("@opencode/ai/providers/minimax/videos")
-      return model("MiniMax-Hailuo-2.3", { ...shared, apiKey: "minimax-key", baseURL: "https://api.minimax.cn" })
+      return model("MiniMax-H3", { ...shared, apiKey: "minimax-key", baseURL: "https://api.minimax.cn" })
     },
-    url: "https://api.minimax.cn/v1/video_generation",
+    url: "https://api.minimax.cn/v2/video_generation",
     auth: ["authorization", "Bearer minimax-key"],
   },
   {
@@ -559,6 +579,24 @@ const videos: ReadonlyArray<Case<VideoModel>> = [
     },
     url: "https://api.x.ai/v1/videos/generations",
     auth: ["authorization", "Bearer xai-key"],
+  },
+  {
+    name: "meta",
+    load: async () => {
+      const { model } = await import("@opencode/ai/providers/meta/videos")
+      return model("muse-video-2.0", { ...shared, apiKey: "meta-key" })
+    },
+    url: "https://api.meta.ai/v1/videos",
+    auth: ["authorization", "Bearer meta-key"],
+  },
+  {
+    name: "meta (opencode)",
+    load: async () => {
+      const { model } = await import("@opencode/ai/providers/meta/videos")
+      return model("muse-video-2.0", { ...shared, apiKey: "zen-key", baseURL: "https://opencode.ai/inference/meta/v1" })
+    },
+    url: "https://opencode.ai/inference/meta/v1/videos",
+    auth: ["authorization", "Bearer zen-key"],
   },
 ]
 
@@ -603,6 +641,98 @@ describe("embedding entrypoints", () => {
       Effect.gen(function* () {
         const model = yield* Effect.promise(entry.load)
         expectRequest(yield* sentEmbedding(model), model, entry)
+      }),
+    )
+})
+
+describe("transcription entrypoints", () => {
+  it.effect("providers/openai-compatible/transcriptions uploads the audio to the host's baseURL with its key", () =>
+    Effect.gen(function* () {
+      const { model } = yield* Effect.promise(() => import("@opencode/ai/providers/openai-compatible/transcriptions"))
+      const selected = model("whisper-large-v3", {
+        ...shared,
+        apiKey: "groq-key",
+        baseURL: "https://api.groq.test/openai/v1",
+        provider: "groq",
+      })
+      const calls: Array<Call> = []
+      yield* ai.transcription
+        .generate({ model: selected, audio: Media.bytes(Uint8Array.from([1, 2, 3]), "audio/wav"), language: "en" })
+        .pipe(Effect.exit, Effect.provide(AI.layer.pipe(Layer.provide(record(calls)))))
+      expect(calls).toHaveLength(1)
+      expect(calls[0].url).toBe("https://api.groq.test/openai/v1/audio/transcriptions")
+      expect(calls[0].headers.get("authorization")).toBe("Bearer groq-key")
+      expect(calls[0].headers.get("x-test")).toBe("yes")
+      expect(calls[0].body).toContain('name="model"\r\n\r\nwhisper-large-v3')
+      expect(calls[0].body).toContain('name="language"\r\n\r\nen')
+      expect<string>(selected.provider).toBe("groq")
+    }),
+  )
+})
+
+describe("openai-compatible without a baseURL", () => {
+  // Settings from config may omit the TypeScript-required baseURL. Every kind fails before sending, so the key never
+  // reaches a host it wasn't meant for.
+  const untyped = <M>(model: (modelID: string, settings: never) => M, modelID: string): M =>
+    // oxlint-disable-next-line no-restricted-globals -- Config JSON reaches package entrypoints untyped.
+    Reflect.apply(model, undefined, [modelID, { ...shared, apiKey: "compatible-key" }])
+  const cases: ReadonlyArray<readonly [string, Effect.Effect<unknown, unknown, AIService>]> = [
+    [
+      "chat",
+      Effect.promise(() => import("@opencode/ai/providers/openai-compatible")).pipe(
+        Effect.flatMap((entry) => ai.generate({ model: untyped(entry.model, "chat-model"), prompt: "Hello" })),
+      ),
+    ],
+    [
+      "images",
+      Effect.promise(() => import("@opencode/ai/providers/openai-compatible/images")).pipe(
+        Effect.flatMap((entry) =>
+          ai.image.generate({ model: untyped(entry.model, "gpt-image-2"), prompt: "A red circle" }),
+        ),
+      ),
+    ],
+    [
+      "embeddings",
+      Effect.promise(() => import("@opencode/ai/providers/openai-compatible/embeddings")).pipe(
+        Effect.flatMap((entry) =>
+          ai.embed({ model: untyped(entry.model, "text-embedding-3-small"), values: ["The sky is red."] }),
+        ),
+      ),
+    ],
+    [
+      "transcriptions",
+      Effect.promise(() => import("@opencode/ai/providers/openai-compatible/transcriptions")).pipe(
+        Effect.flatMap((entry) =>
+          ai.transcription.generate({
+            model: untyped(entry.model, "whisper-1"),
+            audio: Media.bytes(Uint8Array.from([1, 2, 3]), "audio/wav"),
+          }),
+        ),
+      ),
+    ],
+    [
+      "decisions",
+      Effect.promise(() => import("@opencode/ai/providers/openai-compatible/decisions")).pipe(
+        Effect.flatMap((entry) =>
+          ai.decide({
+            model: untyped(entry.model, "jev"),
+            input: [{ type: "text", text: "The sky is red." }],
+            questions: [{ name: "red", type: "predicate", instructions: "Is the sky red?" }],
+          }),
+        ),
+      ),
+    ],
+  ]
+  for (const [kind, send] of cases)
+    it.effect(`${kind} fails without sending a request`, () =>
+      Effect.gen(function* () {
+        const calls: Array<Call> = []
+        // Making the model throws, so the call dies before it sends.
+        const exit = yield* send.pipe(Effect.exit, Effect.provide(AI.layer.pipe(Layer.provide(record(calls)))))
+        expect(calls).toHaveLength(0)
+        expect(Exit.isFailure(exit) && String(Cause.squash(exit.cause))).toContain(
+          "OpenAI-compatible providers require a baseURL",
+        )
       }),
     )
 })

@@ -191,10 +191,7 @@ function alive(pid: number) {
   }
 }
 
+// Checks again after each turn of the event loop; a state that never comes hangs until the test timeout.
 async function waitFor(predicate: () => boolean) {
-  for (let attempt = 0; attempt < 200; attempt++) {
-    if (predicate()) return
-    await Bun.sleep(20)
-  }
-  throw new Error("PTY transport did not reach the expected state")
+  while (!predicate()) await new Promise((resolve) => setImmediate(resolve))
 }

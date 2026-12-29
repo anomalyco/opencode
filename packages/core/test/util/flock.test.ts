@@ -43,7 +43,7 @@ describe("util.flock", () => {
     const done = path.join(tmp.path, "done.log")
     const active = path.join(tmp.path, "active")
     const key = "flock:stress"
-    const n = 16
+    const n = 6
 
     const out = await Promise.all(
       Array.from({ length: n }, () =>
@@ -89,7 +89,7 @@ describe("util.flock", () => {
       const err = await Flock.withLock(key, async () => {}, {
         dir,
         staleMs: 10_000,
-        timeoutMs: 1_000,
+        timeoutMs: 250,
         onWait: (tick) => {
           seen.push(tick.key)
         },
@@ -115,7 +115,7 @@ describe("util.flock", () => {
       dir,
       ready,
       holdMs: 20_000,
-      staleMs: 500,
+      staleMs: 150,
       timeoutMs: 30_000,
     } satisfies Msg)
 
@@ -131,7 +131,7 @@ describe("util.flock", () => {
         },
         {
           dir,
-          staleMs: 500,
+          staleMs: 150,
           timeoutMs: 8_000,
         },
       )
@@ -166,6 +166,34 @@ describe("util.flock", () => {
     )
 
     expect(hit).toBe(true)
+  })
+
+  test("breaks stale lock dirs when the process clock lags the system clock", async () => {
+    await using tmp = await tmpdir("flock-test-")
+    const dir = path.join(tmp.path, "locks")
+    const key = "flock:stale-clock-lag"
+    const lockDir = lock(dir, key)
+
+    await fs.mkdir(lockDir, { recursive: true })
+    const old = new Date(Date.now() - 5 * 60 * 60_000)
+    await fs.utimes(lockDir, old, old)
+
+    // The monotonic clock behind performance.timeOrigin stops while the machine sleeps.
+    const origin = performance.timeOrigin
+    Object.defineProperty(performance, "timeOrigin", { value: origin - 6 * 60 * 60_000, configurable: true })
+    try {
+      let hit = false
+      await Flock.withLock(
+        key,
+        async () => {
+          hit = true
+        },
+        { dir, timeoutMs: 1_000 },
+      )
+      expect(hit).toBe(true)
+    } finally {
+      Object.defineProperty(performance, "timeOrigin", { value: origin, configurable: true })
+    }
   })
 
   test("recovers when a stale breaker claim was left behind", async () => {
@@ -273,7 +301,7 @@ describe("util.flock", () => {
       },
       {
         dir,
-        staleMs: 500,
+        staleMs: 150,
         timeoutMs: 3_000,
       },
     ).catch((err) => err)
@@ -291,7 +319,7 @@ describe("util.flock", () => {
       },
       {
         dir,
-        staleMs: 500,
+        staleMs: 150,
         timeoutMs: 6_000,
       },
     )

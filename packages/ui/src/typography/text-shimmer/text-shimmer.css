@@ -137,16 +137,4 @@
   [data-component="text-shimmer"] [data-slot="text-shimmer-char-shimmer"] {
     transition-duration: 0ms;
   }
-
-  [data-component="text-shimmer"] [data-slot="text-shimmer-char-shimmer"] {
-    color: inherit;
-  }
-
-  [data-component="text-shimmer"] [data-slot="text-shimmer-sweep"] {
-    display: none !important;
-  }
-
-  [data-component="text-shimmer"] [data-slot="text-shimmer-char-base"] {
-    opacity: 1 !important;
-  }
 }

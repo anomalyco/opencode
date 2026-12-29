@@ -10,7 +10,12 @@ import { definePty } from "../../pty/run"
 import { homeMasks, paste, press, release } from "./home"
 
 const png = path.join(tmpdir(), "opencode-parity-kitty-preview.png")
-const config = { experimental: { "new-designs": true }, debug: { devtools: false }, prompt: { image_preview: true } }
+// Rich media replaces the image preview with media tiles; the Rust client follows a release (RM-flag-channel).
+const config = {
+  experimental: { "new-designs": true, rich_media: false },
+  debug: { devtools: false },
+  prompt: { image_preview: true },
+}
 // Block glyphs other than the logo's (`█▀▄`).
 const quadrants = /[▖▗▘▙▚▛▜▝▞▟▌▐]/
 

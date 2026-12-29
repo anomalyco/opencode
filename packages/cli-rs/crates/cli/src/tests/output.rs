@@ -47,7 +47,7 @@ fn typescript_view(help: &str) -> String {
 #[test]
 fn help_matches_the_typescript_cli() {
     let paths = every_command();
-    assert_eq!(paths.len(), 53);
+    assert_eq!(paths.len(), 54);
     for path in paths {
         let name = parse::command_path(&path, PROGRAM).join(" ");
         // The writer joins the names below the root with "." (`auth.export.txt`); the root is `opencode.txt`.

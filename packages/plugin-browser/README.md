@@ -54,8 +54,10 @@ pure and does not load any of these runtime modules.
 ## Tests
 
 Run `bun test` and `bun typecheck` from this package for its contract checks.
-The desktop implementation is the built-in `browser` GUI plugin
-(`packages/gui-plugins/src/browser`); its URL policy tests live there, not in this package.
+The desktop implementation lives in OpenCode (Rune) under `packages/desktop`
+(`packages/desktop/plugins/browser`, `packages/desktop/apps/desktop/src/surfaces/browser`,
+`packages/desktop/crates/browser-pane`, and `packages/desktop/crates/browser-policy` for URL
+and workspace `file://` confinement policy).
 
 ## RPC
 

@@ -1,6 +1,6 @@
 export * as LocationLifecycle from "./location-lifecycle.js"
 
-import { Context, Deferred, Effect, Layer, Schema, Scope } from "effect"
+import { Context, Deferred, Effect, Layer, Schema, Scope, Stream } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { LocationEvent } from "@opencode/schema/location-event"
 import { Bus } from "./bus.js"
@@ -11,6 +11,7 @@ import { Permission } from "./permission.js"
 import { Project } from "./project.js"
 import { Rpc } from "./rpc.js"
 import { SessionEvent } from "./session/event.js"
+import { InteractionSettlement } from "./session/interaction-settlement.js"
 
 const isSessionEvent = Schema.is(SessionEvent.Durable)
 const durableSessionEventTypes: ReadonlySet<string> = new Set(
@@ -40,19 +41,28 @@ const layer = Layer.effect(
     const rpc = yield* Rpc.Service
     const project = yield* Project.Service
     const scope = yield* Effect.scope
-    const self = LocationServiceMap.canonical(
-      Location.Ref.make({ directory: location.directory, workspaceID: location.workspaceID }),
-    )
+    const self = Location.Ref.make({ directory: location.directory, workspaceID: location.workspaceID })
     yield* project.activate(location.project.id)
     const unsubscribe = yield* bus.listen((event) => {
       if (!event.location || !durableSessionEventTypes.has(event.type)) return Effect.void
-      const ref = LocationServiceMap.canonical(event.location)
-      if (ref.directory !== self.directory || ref.workspaceID !== self.workspaceID) return Effect.void
+      if (!LocationServiceMap.equal(event.location, self)) return Effect.void
       if (!isSessionEvent(event)) return Effect.void
       // Listeners run inside publish; keep the write and its Project event off that path.
       return project.activate(location.project.id, { forkIn: scope })
     })
     yield* Effect.addFinalizer(() => unsubscribe)
+    // A Session that moves away must not leave its forms and permission requests behind in this
+    // Location: the session-scoped routes resolve the new Location and cannot settle them. The Bus
+    // routes session.moved to both the source and the destination, so the destination skips its
+    // own settlement and keeps interactions created there after the move. Deletes stay with the
+    // Form and Permission layers, which own those caches.
+    yield* bus.subscribe(SessionEvent.Moved).pipe(
+      Stream.runForEach((event) => {
+        if (LocationServiceMap.equal(event.data.location, self)) return Effect.void
+        return InteractionSettlement.settle({ sessionID: event.data.sessionID, forms, permission })
+      }),
+      Effect.forkScoped({ startImmediately: true }),
+    )
     let closed = false
     let retained = 0
     const done = yield* Deferred.make<void>()
@@ -63,13 +73,7 @@ const layer = Layer.effect(
         yield* permission.close
         yield* forms.close
         yield* rpc.close
-        yield* bus.publish(
-          LocationEvent.Shutdown,
-          {},
-          {
-            location: Location.Ref.make({ directory: location.directory, workspaceID: location.workspaceID }),
-          },
-        )
+        yield* bus.publish(LocationEvent.Shutdown, {}, { location: self })
       }).pipe(Effect.ensuring(Deferred.succeed(done, undefined)))
     }).pipe(Effect.uninterruptible)
     return Service.of({

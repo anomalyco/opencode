@@ -1,0 +1,542 @@
+---
+title: "API відео"
+description: "Створюйте асинхронні відеозавдання, опитуйте їх і завантажуйте через інференс Console на моделях xAI, OpenRouter і Google."
+---
+
+Генерація відео є завданням. Запит на створення одразу повертає ID завдання, а відео надходить із пізнішого
+опитування після того, як провайдер завершить роботу. Запити на створення ніколи не повертають байти відео. Натомість
+[API зображень](/console/api/images) відповідає в одному запиті.
+
+У прикладах використовуються платні моделі з OpenCode Models. Відеозавдання оплачуються з балансу робочого простору.
+Значення JSON моделей у прикладах наведено для ілюстрації. [Каталог моделей](/console/models#video-models) містить
+відеомоделі xAI та їхні ціни. [Актуальний список моделей](/console/api/models#inference-model-lists) повертає кожну
+відеомодель і її поле `api`.
+
+## Автентифікація
+
+Надсилайте [особистий API-ключ](/console/api#personal-api-keys) або
+[ключ сервісного облікового запису](/console/api#service-accounts) як bearer-токен.
+
+```text
+Authorization: Bearer oc_sk_...
+```
+
+Google також приймає `x-goog-api-key`. У прикладах використовується bearer-заголовок для кожного провайдера.
+
+## Ендпоінти
+
+Кожен шлях починається з `https://opencode.ai/inference`. Розділи провайдерів нижче називають свої моделі й показують
+кожен запит.
+
+| Сімейство  | Створення                          | Опитування                             |
+| ---------- | ---------------------------------- | -------------------------------------- |
+| xAI        | `POST /xai/v1/videos/generations`  | `GET /xai/v1/videos/{request_id}`      |
+| OpenRouter | `POST /openrouter/api/v1/videos`   | `GET /openrouter/api/v1/videos/{id}`   |
+| Google     | `POST /google/v1beta/interactions` | `GET /google/v1beta/interactions/{id}` |
+
+Google скасовує запущену взаємодію запитом `POST /google/v1beta/interactions/{id}/cancel`. Console не має ендпоінта
+скасування чи видалення для завдань xAI або OpenRouter.
+
+Моделі — це `grok-imagine-video-1.5` і `grok-imagine-video-1.5-lite` на xAI, `seedance-2.5`,
+`seedance-2.5-flash`, `veo-3.1` і `veo-3.1-fast` на OpenRouter та `gemini-omni-1.2-flash` на Google.
+[Актуальний список моделей](/console/api/models#inference-model-lists) повертає поточний набір разом із полем `api`
+кожної моделі.
+
+## Життєвий цикл завдання
+
+1. Надішліть запит на створення з моделлю, промптом і будь-якими кадрами чи референсами.
+2. Збережіть повернутий ID завдання й опитуйте його, доки статус не стане кінцевим.
+3. Читайте відео з кінцевої відповіді. xAI й OpenRouter повертають URL-адресу для завантаження, а Google — вбудований base64.
+
+Опитуйте кожні кілька секунд. Шлюз перестає відстежувати завдання, яке все ще активне після 24 годин, повідомляє про
+його невдачу й не нараховує плату. Потім опитування повертає `200` зі статусом невдачі та причиною `task_stale`.
+Завдання xAI й OpenRouter можуть і далі виконуватися на боці провайдера, оскільки не мають ендпоінта скасування. За
+невдале, скасоване або прострочене завдання плата також не нараховується.
+
+Шлюз зберігає запис про завдання протягом 7 днів після створення, а для взаємодії Google Omni — 55 днів. Опитування
+після цього повертає `404`.
+
+| Сімейство  | Активні статуси          | Кінцеві статуси                                                     |
+| ---------- | ------------------------ | ------------------------------------------------------------------- |
+| xAI        | `pending`, `running`     | `done`, `failed`, `expired`                                         |
+| OpenRouter | `pending`, `in_progress` | `completed`, `failed`, `cancelled`, `expired`                       |
+| Google     | `queued`, `in_progress`  | `completed`, `incomplete`, `requires_action`, `failed`, `cancelled` |
+
+`requires_action` застарілий, і шлюз вважає його завершеним. Зупинка шлюзом через 24 години не є статусом `expired`.
+xAI зберігає `error.code: "task_stale"`, OpenRouter повертає повідомлення в `error`, а Google повертає елемент
+`errors[]`, код якого відображається як `api_error`, а повідомлення —
+`Upstream request failed: [task_stale] Video task did not finish within 24 hours`.
+
+## xAI
+
+Grok Imagine API від xAI виконує завдання й повідомляє про його поступ, доки завдання не досягне `done`. Console не має
+ендпоінта скасування чи видалення для завдань xAI, тож запущене завдання завершується самостійно; шлюз перестає
+відстежувати його після 24-годинного граничного терміну.
+
+### Створити завдання xAI
+
+```bash
+curl -X POST "https://opencode.ai/inference/xai/v1/videos/generations" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "grok-imagine-video-1.5",
+    "prompt": "A red balloon drifts over a calm lake at sunrise",
+    "duration": 6,
+    "resolution": "720p",
+    "aspect_ratio": "16:9"
+  }'
+```
+
+| Поле               | Обов'язкове | Примітки                                                                    |
+| ------------------ | ----------- | --------------------------------------------------------------------------- |
+| `model`            | Так         | `grok-imagine-video-1.5` або `grok-imagine-video-1.5-lite`.                 |
+| `prompt`           | Так         | Непорожній опис відео.                                                      |
+| `image`            | Ні          | Об'єкт із `url`; дивіться приклад структури нижче.                          |
+| `last_frame`       | Ні          | Об'єкт із `url`; дивіться приклад структури нижче.                          |
+| `reference_images` | Ні          | Масив об'єктів `{ "url": "..." }`.                                          |
+| `reference_audios` | Ні          | Масив об'єктів `{ "voice_id": "..." }`; лише для Grok Imagine Video 1.5.    |
+| `duration`         | Ні          | Ціле число секунд до 15; модель відхиляє значення, які вона не підтримує.   |
+| `aspect_ratio`     | Ні          | Співвідношення, наприклад `"16:9"`, `"9:16"` або `"1:1"`.                   |
+| `resolution`       | Ні          | `480p`, `720p` або `1080p`; xAI відхиляє значення, які модель не підтримує. |
+| `generate_audio`   | Ні          | `true` або `false`.                                                         |
+
+У запиті на створення приймаються лише ці поля. `image`, `last_frame` і кожен елемент `reference_images` є об'єктами
+з `url`, а не простими рядками. `reference_audios` приймає попередньо задані об'єкти `voice_id`, а референс `file_id`
+відхиляється. Невідоме поле верхнього рівня відхиляється, а тривалість або роздільна здатність, які модель не
+підтримує, повертає помилку ще до запуску завдання.
+
+Зображення або кадр — це об'єкт із `url`. `reference_images` — масив таких об'єктів, а `reference_audios` — масив
+об'єктів попередньо заданих голосів.
+
+```json
+{
+  "image": { "url": "https://..." },
+  "last_frame": { "url": "https://..." },
+  "reference_images": [{ "url": "https://..." }],
+  "reference_audios": [{ "voice_id": "..." }]
+}
+```
+
+За документацією Grok Imagine Video 1.5, підтримуються перетворення референсу на відео й аудіореференси. Запис Lite у
+каталозі вказує текстові входи й зображення, але не містить аудіо.
+
+```json
+{ "request_id": "req-9f2c1a8b" }
+```
+
+### Опитати завдання xAI
+
+```bash
+curl "https://opencode.ai/inference/xai/v1/videos/req-9f2c1a8b" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+Відповідь на опитування — це саме завдання, пласке, без обгортки. Поки завдання виконується, воно повідомляє статус і
+поступ.
+
+```json
+{ "status": "running", "progress": 37, "model": "grok-imagine-video-1.5" }
+```
+
+Завершене завдання містить URL-адресу відео й кількість доставлених секунд. URL-адреса діє обмежений час, тож
+завантажте її одразу або опитайте ще раз, щоб отримати нову.
+
+```json
+{
+  "status": "done",
+  "progress": 100,
+  "model": "grok-imagine-video-1.5",
+  "video": {
+    "url": "https://vidgen.x.ai/xai-vidgen-bucket/clip.mp4",
+    "duration": 6,
+    "respect_moderation": true
+  },
+  "usage": {
+    "cost": 0.84,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.84,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+`usage` також містить власні лічильники й поля вартості провайдера, коли xAI їх повідомляє. Задайте `VIDEO_URL`
+значенням `video.url` і завантажте файл.
+
+```bash
+curl -L "$VIDEO_URL" -o clip.mp4
+```
+
+Невдале завдання зберігає `status: "failed"` і об'єкт помилки з кодом і повідомленням провайдера.
+
+```json
+{
+  "status": "failed",
+  "error": {
+    "code": "internal_error",
+    "message": "The video could not be generated"
+  }
+}
+```
+
+Ендпоінта скасування чи видалення немає. Завдання виконується до власного кінцевого стану або доки шлюз не перестане
+відстежувати його після 24-годинного граничного терміну.
+
+## OpenRouter
+
+OpenRouter виконує завдання Seedance і Veo. Запит на створення повертає ID і статус, а опитування повертає статус
+завдання, доки воно не завершиться. Шлюз віддає результат через власний шлях вмісту, тож той самий ключ Console
+завантажує його. Console не має ендпоінта скасування чи видалення для завдань OpenRouter, тож завдання все одно може
+завершитися зі статусом `cancelled` на боці провайдера.
+
+### Створити завдання OpenRouter
+
+```bash
+curl -X POST "https://opencode.ai/inference/openrouter/api/v1/videos" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "veo-3.1",
+    "prompt": "A slow pan across a misty mountain lake",
+    "duration": 8,
+    "resolution": "720p",
+    "aspect_ratio": "16:9"
+  }'
+```
+
+| Поле               | Обов'язкове | Примітки                                                                                                                            |
+| ------------------ | ----------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `model`            | Так         | Одна з моделей OpenRouter, наведених вище.                                                                                          |
+| `prompt`           | Так         | Непорожній опис відео.                                                                                                              |
+| `frame_images`     | Ні          | Масив об'єктів кадрів; дивіться приклад структури нижче.                                                                            |
+| `input_references` | Ні          | Масив об'єктів референсів зображень, відео або аудіо; дивіться нижче.                                                               |
+| `duration`         | Ні          | Ціле число секунд, яке підтримує модель. Моделі Veo 3.1 приймають 4, 6 або 8; провайдер відхиляє непідтримуване значення. Типово 8. |
+| `aspect_ratio`     | Ні          | Співвідношення, наприклад `"16:9"` або `"9:16"`.                                                                                    |
+| `resolution`       | Ні          | `480p`, `720p`, `1080p` або `4K`. Типово 720p; провайдер відхиляє значення, які модель не підтримує.                                |
+| `generate_audio`   | Ні          | Приймається й ігнорується; шлюз завжди надсилає `true`.                                                                             |
+| `seed`             | Ні          | Початкове значення, яке приймає модель.                                                                                             |
+| `provider`         | Ні          | Власні параметри моделі в `provider.options`.                                                                                       |
+
+`frame_images` — це масив. Кожен кадр — об'єкт зображення з `frame_type` `first_frame` або `last_frame`.
+`input_references` — масив об'єктів зображень, відео або аудіо.
+
+```json
+{
+  "frame_images": [
+    {
+      "type": "image_url",
+      "image_url": { "url": "https://..." },
+      "frame_type": "first_frame"
+    },
+    {
+      "type": "image_url",
+      "image_url": { "url": "https://..." },
+      "frame_type": "last_frame"
+    }
+  ],
+  "input_references": [
+    { "type": "image_url", "image_url": { "url": "https://..." } },
+    { "type": "video_url", "video_url": { "url": "https://..." } },
+    { "type": "audio_url", "audio_url": { "url": "https://..." } }
+  ]
+}
+```
+
+Кадри й референси зображень можуть бути вбудованими даними або публічною URL-адресою HTTPS. Референси відео й аудіо
+мають бути публічними URL-адресами HTTPS. Запис Veo у каталозі вказує текстові входи й зображення, а запис Seedance —
+також відео й аудіо. Поле `callback_url`, `previous_job_id` або `size` відхиляється.
+
+```json
+{ "id": "gen-vid-01HZX9Q2R7", "status": "pending" }
+```
+
+### Опитати завдання OpenRouter
+
+```bash
+curl "https://opencode.ai/inference/openrouter/api/v1/videos/gen-vid-01HZX9Q2R7" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+Запущене завдання повідомляє свій статус і може повідомляти поступ і подробицю статусу.
+
+```json
+{
+  "id": "gen-vid-01HZX9Q2R7",
+  "status": "in_progress",
+  "progress": 42,
+  "status_detail": "rendering"
+}
+```
+
+Завершене завдання повідомляє URL-адреси вмісту шлюзу в `unsigned_urls` і час завершення в секундах Unix. Кількість
+URL-адрес дорівнює кількості результатів, і кожна URL-адреса має власний `index`.
+
+```json
+{
+  "id": "gen-vid-01HZX9Q2R7",
+  "status": "completed",
+  "generation_id": "gen-1787000000-abc",
+  "unsigned_urls": ["https://opencode.ai/inference/openrouter/api/v1/videos/gen-vid-01HZX9Q2R7/content?index=0"],
+  "expires_at": 1787086400,
+  "usage": {
+    "cost": 3.2,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 3.2,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    },
+    "is_byok": false
+  }
+}
+```
+
+`usage` повідомляє оплачену вартість і той самий блок `opencode`, що й у прикладі xAI. Завантажте результат тим самим
+ключем. Шлях вмісту повертає `404`, доки не завершиться розрахунок за завдання, тож повторіть спробу після того, як
+опитування повідомить `usage`.
+
+```bash
+curl -L "$CONTENT_URL" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -o clip.mp4
+```
+
+Задайте `CONTENT_URL` як одне зі значень `unsigned_urls`.
+
+Невдале завдання зберігає статус і рядок `error`. Повідомлення фільтра безпеки починається з `content policy`.
+
+```json
+{
+  "id": "gen-vid-01HZX9Q2R7",
+  "status": "failed",
+  "error": "content policy: Video generation was blocked by safety filters"
+}
+```
+
+Ендпоінта скасування чи видалення немає. Завдання виконується до власного кінцевого стану або доки шлюз не перестане
+відстежувати його після 24-годинного граничного терміну. Статус `cancelled` може надійти від OpenRouter, хоча в Console
+немає ендпоінта скасування.
+
+## Google Omni
+
+Gemini Omni використовує API задач Interactions. Запит на створення запускає фонову взаємодію, опитування читає її, а
+завершена взаємодія містить відео вбудованим як base64. Omni генерує аудіо разом із відео, і аудіо є частиною
+відеовиходу, а не окремим полем. Шлюз доставляє відео лише як вбудований base64, а `response_format.delivery` зі
+значенням `"uri"` відхиляється. Завершення, яке містить лише URI провайдера, повертає помилку замість результату.
+
+### Створити взаємодію Google
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/interactions" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gemini-omni-1.2-flash",
+    "input": [{ "type": "text", "text": "A paper boat drifts down a rainy street" }],
+    "response_format": { "type": "video", "duration": "3s", "resolution": "720p", "aspect_ratio": "16:9" }
+  }'
+```
+
+| Поле                         | Обов'язкове | Примітки                                                                                    |
+| ---------------------------- | ----------- | ------------------------------------------------------------------------------------------- |
+| `model`                      | Так         | `gemini-omni-1.2-flash`.                                                                    |
+| `input`                      | Так         | Масив елементів тексту, зображень і відео.                                                  |
+| `response_format`            | Ні          | Відеоформат із необов'язковими `duration`, `resolution` і `aspect_ratio`.                   |
+| `response_format.duration`   | Ні          | Рядок тривалості, наприклад `"6s"`.                                                         |
+| `response_format.resolution` | Ні          | Роздільна здатність, наприклад `"720p"`.                                                    |
+| `generation_config`          | Ні          | `{ "video_config": { "task": "..." } }` для кадрів, референсів, редагування або розширення. |
+| `previous_interaction_id`    | Ні          | Завершена взаємодія Omni у тому самому робочому просторі, яку потрібно продовжити.          |
+
+Елемент зображення — це `{ "type": "image", "mime_type": "image/png", "data": "<base64>" }` або той самий елемент із
+публічним `uri` замість `data`. Елемент відео використовує `"type": "video"` і тип MIME відео. Надішліть рівно одне з
+полів `data` або `uri`.
+
+```json
+{
+  "model": "gemini-omni-1.2-flash",
+  "input": [
+    { "type": "text", "text": "Make the camera slowly push in" },
+    { "type": "image", "mime_type": "image/png", "data": "iVBORw0KGgo..." }
+  ],
+  "response_format": { "type": "video" },
+  "generation_config": { "video_config": { "task": "image_to_video" } }
+}
+```
+
+Замініть рядок base64 даними зображення. П'ять значень задачі — `text_to_video`, `image_to_video`, `reference_to_video`,
+`edit` і `extend`. Запит на створення з самим лише текстом може не вказувати задачу. Укажіть її, коли вхід містить кадри або
+референси чи коли ви продовжуєте відео.
+
+```json
+{
+  "id": "v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx",
+  "status": "in_progress",
+  "object": "interaction"
+}
+```
+
+Шлюз примусово задає `background: true` і `store: true` і ніколи не передає відеозавдання потоком. Не надсилайте ці
+поля самостійно.
+
+### Опитати взаємодію Google
+
+```bash
+curl "https://opencode.ai/inference/google/v1beta/interactions/v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+Опитування повертає рідну взаємодію. Завершена взаємодія містить відео на кроці `model_output`.
+
+```json
+{
+  "id": "v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx",
+  "status": "completed",
+  "model": "gemini-omni-1.2-flash",
+  "created": "2026-11-20T00:00:00Z",
+  "updated": "2026-11-20T00:00:04Z",
+  "steps": [
+    {
+      "type": "model_output",
+      "content": [
+        {
+          "type": "video",
+          "data": "AAAAFGZ0eXBpc29t...",
+          "mime_type": "video/mp4"
+        }
+      ]
+    }
+  ],
+  "usage": {
+    "total_tokens": 24435,
+    "total_input_tokens": 44,
+    "total_output_tokens": 23168,
+    "total_thought_tokens": 1223,
+    "output_tokens_by_modality": [{ "modality": "video", "tokens": 23168 }],
+    "cost": 0.29,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.29,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+Опитування після розрахунку додає `cost` і `opencode` до `usage`. `opencode.tokens` для відеозавдання нульовий, а
+власні лічильники токенів моделі наведено вище. Декодуйте `steps[].content[].data` з base64 і збережіть `mime_type`.
+
+```ts
+import { writeFile } from "node:fs/promises"
+
+// interaction is the JSON poll response above.
+const video = interaction.steps
+  .filter((step) => step.type === "model_output")
+  .flatMap((step) => (Array.isArray(step.content) ? step.content : []))
+  .find((content) => content.type === "video")
+
+if (video?.data == null) throw new Error("No video output")
+
+const bytes = Uint8Array.from(atob(video.data), (char) => char.charCodeAt(0))
+const extension = video.mime_type === "video/webm" ? "webm" : video.mime_type === "video/quicktime" ? "mov" : "mp4"
+await writeFile(`clip.${extension}`, bytes)
+```
+
+Невдала або незавершена взаємодія повідомляє причину в `errors`, якщо провайдер її надає. Взаємодія зі статусом
+`incomplete` може завершитися без відео й без `errors`, тож прочитайте кроки, перш ніж вважати її успішною.
+
+```json
+{
+  "id": "v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx",
+  "status": "failed",
+  "errors": [{ "code": "content_blocked", "message": "The prompt was blocked" }]
+}
+```
+
+### Скасувати взаємодію Google
+
+Скасуйте запущену взаємодію запитом POST. Відповідь — порожній об'єкт. Пізніше опитування повідомить `cancelled`,
+якщо взаємодія не завершилася раніше. Завершення, яке встигає раніше за скасування, перемагає й оплачується.
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/interactions/v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx/cancel" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+```json
+{}
+```
+
+Скасування після завершення взаємодії нічого не змінює. Взаємодія зберігає свою кінцеву форму.
+
+## Помилки
+
+Запит на створення без ключа повертає `401` з конвертом API відео. Опитування, скасування або запит вмісту без ключа
+вважається невідомим завданням і повертає `404`, оскільки завдання належить робочому простору, який його створив.
+
+```json
+{
+  "type": "error",
+  "error": { "type": "AuthError", "message": "Missing API key." }
+}
+```
+
+Невідоме завдання, завдання з іншого робочого простору, запис після завершення терміну зберігання або запит вмісту до
+розрахунку повертає `404`.
+
+```json
+{
+  "type": "error",
+  "error": { "type": "not_found_error", "message": "Video task not found" }
+}
+```
+
+У тексті повідомлень API використовується `task`.
+
+| Статус | Значення                                                                                                       |
+| ------ | -------------------------------------------------------------------------------------------------------------- |
+| `400`  | Тіло, параметр або запитана тривалість чи роздільна здатність недійсні.                                        |
+| `401`  | У запиту на створення немає ключа, або API-ключ недійсний чи прострочений.                                     |
+| `402`  | Балансу робочого простору не вистачає на створення.                                                            |
+| `403`  | Правило щодо вмісту, вимога відповідності або політика доступу відхилили запит.                                |
+| `404`  | Завдання невідоме, належить іншому робочому простору, його запис прострочено або його вміст ще не розраховано. |
+| `410`  | Модель застаріла.                                                                                              |
+| `413`  | Тіло запиту завелике.                                                                                          |
+| `426`  | Запит потребує оновлення тарифу.                                                                               |
+| `429`  | Запит перевищив ліміт частоти або використання.                                                                |
+| `502`  | Провайдер зазнав збою або повернув непридатне завдання.                                                        |
+| `503`  | Генерація відео або відстеження завдань тимчасово недоступні.                                                  |
+| `504`  | Час очікування провайдера вичерпано.                                                                           |
+
+Завдання, яке зазнає невдачі після створення, не є помилкою HTTP. Пізніше опитування повертає `200` з кінцевим
+статусом і формою помилки відповідного сімейства, і плата за завдання не нараховується. Помилки створення, перевірки,
+автентифікації й пошуку все одно використовують наведені вище статуси HTTP.
+
+## Пов'язане
+
+- [Каталог моделей](/console/models#video-models) містить відеомоделі xAI та їхні ціни.
+- [Актуальний список моделей](/console/api/models#inference-model-lists) повертає кожну відеомодель і її поле `api`.
+- [API інференсу](/console/api/inference) описує автентифікацію й спільні поля `cost` та `opencode`.
+- [API зображень](/console/api/images) описує синхронні запити зображень.

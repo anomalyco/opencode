@@ -104,7 +104,8 @@ Configure mouse capture, scrolling, editor context, pastes, and prompt image pre
   "prompt": {
     "editor": true,
     "paste": "compact",
-    "image_preview": false
+    "image_preview": false,
+    "hints": true
   }
 }
 ```
@@ -119,6 +120,7 @@ Configure mouse capture, scrolling, editor context, pastes, and prompt image pre
 | `prompt.editor`            | boolean                         | Includes the active editor file or selection as prompt context.             |
 | `prompt.paste`             | `compact` or `full`             | Shows large pastes as compact placeholders or as full text.                  |
 | `prompt.image_preview`     | boolean                         | Shows image attachment previews above the prompt input.                     |
+| `prompt.hints`             | boolean                         | Shows the agent and command shortcut hints under the prompt input.          |
 
 </div>
 
@@ -191,6 +193,14 @@ The legacy boolean `tabs.enabled` setting remains supported: `true` is `on` and 
 Number indicators retain status colors and background animations. Ctrl+number shortcuts switch tabs in either indicator
 mode.
 
+### Terminal result badges
+
+To let a terminal that supports OSC 7501 show unread results, turn on **Terminal result badges** in Experiments
+or set `"experimental": { "terminal-results": true }` in `cli.json`.
+
+The full TUI reports `done` for a successful session and `error` for a failed one. Viewing the session in a focused
+terminal clears its result. Requests for input and ongoing work take priority. Interrupted sessions stay idle.
+
 ## Diffs
 
 Configure the initial diff scope and presentation:
@@ -258,8 +268,9 @@ Enable system notifications and attention sounds independently:
 
 An invalid or unreadable override falls back to the built-in sound for that event.
 
-After an update, the TUI shows the new release's highlights once on the home screen. Run `/highlights` to see them
-again, or turn the dialog off:
+Some stable releases embed release highlights, which the TUI shows once on the home screen after an update. Releases
+without them, preview builds, and default local builds omit `/highlights`. Set `"highlights": false` to turn off
+automatic opening; the command still works manually when available.
 
 ```json title="cli.json"
 {
@@ -275,19 +286,36 @@ Configure terminal integration:
 {
   "terminal": {
     "title": true,
-    "copy": "select"
+    "copy": "both"
   }
 }
 ```
 
 <div class="docs-table-scroll" role="region" aria-label="Terminal settings" tabIndex={0}>
 
-| Setting          | Values               | Description                                                                                              |
-| ---------------- | -------------------- | -------------------------------------------------------------------------------------------------------- |
-| `terminal.title` | boolean              | Updates the terminal window title.                                                                       |
-| `terminal.copy`  | `manual` or `select` | Copies manually or immediately after selection. The platform default is `manual` on Windows and `select` elsewhere. |
+| Setting          | Values                                | Description                                                                                                             |
+| ---------------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `terminal.title` | boolean                               | Updates the terminal window title.                                                                                      |
+| `terminal.copy`  | `manual`, `select`, `primary`, `both` | Chooses where a mouse selection is copied. The default is `manual` on Windows, `both` on Linux, and `select` elsewhere. |
 
 </div>
+
+`terminal.copy` decides where a finished mouse selection goes:
+
+<div class="docs-table-scroll" role="region" aria-label="Copy modes" tabIndex={0}>
+
+| `copy`    | A finished mouse selection goes to               |
+| --------- | ------------------------------------------------ |
+| `manual`  | Nowhere until you press `Ctrl+C` or right-click  |
+| `select`  | The clipboard                                    |
+| `primary` | The primary selection used by middle-click paste |
+| `both`    | The clipboard and the primary selection          |
+
+</div>
+
+In `manual` and `primary` modes, `Ctrl+C` and right-click copy a selection to the clipboard. Copy commands such as **Copy session ID** always use the clipboard, and paste reads the clipboard.
+
+Over SSH or on WSL, OpenCode sets the primary selection through the terminal. Terminals that ignore the selection type, such as Windows Terminal, put `primary` copies in the clipboard instead.
 
 ## Mini
 

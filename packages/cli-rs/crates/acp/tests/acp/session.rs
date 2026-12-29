@@ -111,8 +111,20 @@ async fn load_resume_and_fork_keep_the_selection_and_check_the_directory() {
     assert_eq!(current_value(&loaded, "model"), json!("test/second-model"));
     assert_eq!(current_value(&loaded, "effort"), json!("medium"));
     assert_eq!(current_value(&loaded, "mode"), json!("plan"));
+    assert_eq!(
+        loaded["modes"],
+        json!({
+            "currentModeId": "plan",
+            "availableModes": [
+                { "id": "build", "name": "Build" },
+                { "id": "plan", "name": "Plan", "description": "Plan first" },
+            ],
+        })
+    );
     assert_eq!(current_value(&resumed, "effort"), json!("low"));
+    assert_eq!(resumed["modes"]["currentModeId"], json!("plan"));
     assert_eq!(current_value(&forked, "effort"), json!("medium"));
+    assert_eq!(forked["modes"]["currentModeId"], json!("plan"));
     let forked_id = forked["sessionId"].as_str().unwrap();
     assert!(acp.server.state().sessions.contains_key(forked_id));
     let replayed = |session_id: &str| -> Vec<Value> {
@@ -232,6 +244,150 @@ async fn converts_mcp_configs_and_deduplicates_registrations_per_session_and_con
             "config": { "type": "remote", "url": "https://example.com/mcp", "headers": { "Authorization": "Bearer x" }, "oauth": false },
         }))
     );
+}
+
+#[tokio::test]
+async fn removes_a_closed_sessions_mcp_servers_once_no_session_in_the_same_directory_registers_them() {
+    let tools = json!({ "name": "tools", "command": "bun", "args": ["server.ts"], "env": [] });
+    let docs = json!({ "name": "docs", "command": "bun", "args": ["docs.ts"], "env": [] });
+    let acp = start_wire(WireOptions::default()).await;
+    acp.initialize(json!({})).await;
+
+    let first = acp.new_session("/workspace", json!([tools, docs])).await.unwrap();
+    let second = acp.new_session("/workspace/", json!([tools])).await.unwrap();
+    acp.new_session("/elsewhere", json!([docs])).await.unwrap();
+
+    assert_eq!(acp.request("session/close", json!({ "sessionId": first["sessionId"] })).await.unwrap(), json!({}));
+    assert_eq!(acp.server.state().mcp_removed, vec![json!({ "name": "docs", "directory": "/workspace" })]);
+
+    assert_eq!(acp.request("session/close", json!({ "sessionId": second["sessionId"] })).await.unwrap(), json!({}));
+    assert_eq!(
+        acp.server.state().mcp_removed,
+        vec![
+            json!({ "name": "docs", "directory": "/workspace" }),
+            json!({ "name": "tools", "directory": "/workspace/" }),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn removes_mcp_servers_on_delete_and_failed_load_ignores_errors_and_skips_shutdown_locations() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let tools = json!({ "name": "tools", "command": "bun", "args": ["server.ts"], "env": [] });
+    let fail_delete = Arc::new(AtomicBool::new(false));
+    let fail_messages = Arc::new(AtomicBool::new(false));
+    let fd = fail_delete.clone();
+    let fm = fail_messages.clone();
+    let acp = start_wire(WireOptions {
+        fetch: Some(Arc::new(move |_, request| {
+            let method = request["method"].as_str().unwrap_or_default();
+            let path = request["path"].as_str().unwrap_or_default();
+            if fd.load(Ordering::SeqCst) && method == "DELETE" && path == "/api/experimental/mcp/tools" {
+                return Some(Box::pin(async { crate::wire::json_response(500, json!({ "message": "boom" })) }));
+            }
+            if fm.load(Ordering::SeqCst) && method == "GET" && path == "/api/session/ses_saved/message" {
+                return Some(Box::pin(async { crate::wire::json_response(500, json!({ "message": "boom" })) }));
+            }
+            None
+        })),
+        ..WireOptions::default()
+    })
+    .await;
+    acp.server.state().sessions.insert("ses_saved".to_owned(), make_session("ses_saved", "/workspace"));
+    acp.initialize(json!({})).await;
+
+    let deleted = acp.new_session("/workspace", json!([tools])).await.unwrap();
+    assert_eq!(acp.request("session/delete", json!({ "sessionId": deleted["sessionId"] })).await.unwrap(), json!({}));
+    assert_eq!(acp.server.state().mcp_removed, vec![json!({ "name": "tools", "directory": "/workspace" })]);
+
+    fail_messages.store(true, Ordering::SeqCst);
+    error(
+        acp.request("session/load", json!({ "cwd": "/workspace", "sessionId": "ses_saved", "mcpServers": [tools] }))
+            .await,
+    );
+    assert_eq!(acp.server.state().mcp_removed.len(), 2);
+
+    let failing = acp.new_session("/workspace", json!([tools])).await.unwrap();
+    fail_delete.store(true, Ordering::SeqCst);
+    assert_eq!(acp.request("session/close", json!({ "sessionId": failing["sessionId"] })).await.unwrap(), json!({}));
+    fail_delete.store(false, Ordering::SeqCst);
+
+    let evicted = acp.new_session("/workspace", json!([tools])).await.unwrap();
+    let evicted_id = evicted["sessionId"].as_str().unwrap().to_owned();
+    acp.server.send(&[
+        json!({ "id": "", "created": 0, "type": "location.shutdown", "location": { "directory": "/workspace" }, "data": {} }),
+        durable_event("session.renamed", json!({ "sessionID": evicted_id, "title": "after" })),
+    ]);
+    acp.wait_for_update("renamed", |item| item["update"]["sessionUpdate"] == "session_info_update").await;
+    assert_eq!(acp.request("session/close", json!({ "sessionId": evicted_id })).await.unwrap(), json!({}));
+    assert_eq!(acp.server.state().mcp_removed.len(), 2);
+}
+
+#[tokio::test]
+async fn waits_for_an_in_flight_mcp_removal_before_re_adding_for_a_new_session_in_the_same_directory() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::Notify;
+
+    let tools = json!({ "name": "tools", "command": "bun", "args": ["server.ts"], "env": [] });
+    let delete_started = Arc::new(Notify::new());
+    let release_delete = Arc::new(Notify::new());
+    let second_created = Arc::new(Notify::new());
+    let order = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+    let creates = Arc::new(AtomicUsize::new(0));
+    let (ds, rd, sc, ord) = (delete_started.clone(), release_delete.clone(), second_created.clone(), order.clone());
+    let acp = start_wire(WireOptions {
+        fetch: Some(Arc::new(move |_, request| {
+            let method = request["method"].as_str().unwrap_or_default();
+            let path = request["path"].as_str().unwrap_or_default();
+            if method == "POST" && path == "/api/session" {
+                if creates.fetch_add(1, Ordering::SeqCst) + 1 == 2 {
+                    sc.notify_one();
+                }
+                return None;
+            }
+            if method == "PUT" && path == "/api/experimental/mcp/tools" {
+                lock(&ord).push("PUT");
+                return None;
+            }
+            if method == "DELETE" && path == "/api/experimental/mcp/tools" {
+                let (ds, rd, ord) = (ds.clone(), rd.clone(), ord.clone());
+                return Some(Box::pin(async move {
+                    ds.notify_one();
+                    rd.notified().await;
+                    lock(&ord).push("DELETE");
+                    crate::wire::no_content()
+                }));
+            }
+            None
+        })),
+        ..WireOptions::default()
+    })
+    .await;
+    acp.initialize(json!({})).await;
+
+    let first = acp.new_session("/workspace", json!([tools])).await.unwrap();
+    let first_id = first["sessionId"].clone();
+    let (closed, opened, during) = tokio::join!(
+        acp.request("session/close", json!({ "sessionId": first_id })),
+        async {
+            delete_started.notified().await;
+            acp.new_session("/workspace", json!([tools])).await
+        },
+        async {
+            second_created.notified().await;
+            acp.request("session/list", json!({ "cwd": "/workspace" })).await.unwrap();
+            let during = lock(&order).clone();
+            release_delete.notify_one();
+            during
+        },
+    );
+    assert_eq!(closed.unwrap(), json!({}));
+    opened.unwrap();
+    assert_eq!(during, vec!["PUT"]);
+    assert_eq!(*lock(&order), vec!["PUT", "DELETE", "PUT"]);
 }
 
 #[tokio::test]

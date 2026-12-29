@@ -8,7 +8,7 @@ import { IntegrationConnection } from "../../integration/connection.js"
 import { Provider } from "../../provider.js"
 import { SharedCache } from "../../shared-cache.js"
 import type { PluginInternal } from "../internal.js"
-import { foldSettings } from "./configured.js"
+import { configuredAPIKey, configuredSettings } from "./configured.js"
 import { activeCredential } from "./credential-settings.js"
 import { ProviderRefresh } from "./refresh.js"
 
@@ -27,11 +27,10 @@ export const OpenRouterPlugin = define({
     const config = yield* Effect.serviceOption(Config.Service)
     const cache = yield* SharedCache.Service
     const http = HttpClient.filterStatusOk(yield* HttpClient.HttpClient)
-    const readSettings = Effect.fnUntraced(function* () {
-      const current = (yield* providers.get(Provider.ID.openrouter))?.settings
-      const entries = Option.isSome(config) ? yield* config.value.entries() : []
-      return foldSettings(entries, Provider.ID.openrouter, current)
-    })
+    const settings = configuredSettings(Provider.ID.openrouter).pipe(Effect.provideService(Provider.Service, providers))
+    const configured = Option.isSome(config)
+      ? settings.pipe(Effect.provideService(Config.Service, config.value))
+      : settings
     const discovered = yield* ProviderRefresh.start({
       integrationID,
       initial: undefined as ReadonlySet<string> | undefined,
@@ -39,7 +38,7 @@ export const OpenRouterPlugin = define({
       reload: ctx.model.reload(),
       load: Effect.fn("OpenRouterPlugin.load")(function* (_, options) {
         const { connection, credential } = yield* activeCredential(ctx, integrationID)
-        const settings = yield* readSettings()
+        const settings = yield* configured
         const apiKey = credential?.type === "key" ? credential.key : configuredAPIKey(settings)
         if (!apiKey) return { connection, value: undefined, poll: false }
         const baseURL = resolveBaseURL(settings?.baseURL)
@@ -55,11 +54,11 @@ export const OpenRouterPlugin = define({
       }),
     })
 
-    const configState = { key: configKey(yield* readSettings()) }
+    const configState = { key: configKey(yield* configured) }
     yield* ctx.event.subscribe({ types: ["config.updated"] }).pipe(
       Stream.runForEach(() =>
         Effect.gen(function* () {
-          const next = configKey(yield* readSettings())
+          const next = configKey(yield* configured)
           if (next === configState.key) return
           configState.key = next
           yield* discovered.refresh
@@ -124,10 +123,6 @@ function modelsKey(
 ) {
   const access = IntegrationConnection.key(connection) ?? "settings"
   return `openrouter:${access}:${SharedCache.fingerprint(apiKey)}:${baseURL}`
-}
-
-function configuredAPIKey(settings: Provider.Settings | undefined) {
-  return typeof settings?.apiKey === "string" && settings.apiKey !== "" ? settings.apiKey : undefined
 }
 
 function resolveBaseURL(input: unknown) {

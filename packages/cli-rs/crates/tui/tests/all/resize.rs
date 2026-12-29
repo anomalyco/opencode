@@ -36,6 +36,21 @@ fn the_prompt_footer_shows_its_hints_when_the_terminal_gets_wide() {
 }
 
 #[test]
+fn the_prompt_footer_hides_its_hints_when_prompt_hints_is_off() {
+    let fake = Fake::new(|seen| support::base(seen, DIRECTORY));
+    let info = support::decode(r#"{ "animations": false, "prompt": { "hints": false } }"#);
+    let h = support::mount(
+        80,
+        20,
+        Deps { config: support::config(info), route: Route::Home, ..support::deps(Arc::new(fake)) },
+    );
+    h.wait_for("Model M");
+    h.app.advance(std::time::Duration::from_millis(10));
+    let screen = h.app.text();
+    assert!(!screen.contains("ctrl+p commands") && !screen.contains(" agents"), "{screen}");
+}
+
+#[test]
 fn the_sidebar_card_shows_when_the_terminal_gets_tall() {
     let h = mount(140, 18, support::session_route("ses_a"));
     h.wait_for("Fix the parser");

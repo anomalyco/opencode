@@ -8,7 +8,7 @@
 // serializes it. Prints one JSON array of results.
 
 import { existsSync, readFileSync } from "node:fs"
-import { countWrites, mount, until } from "../lib/provider"
+import { countWrites, mount, until, writtenLines } from "../lib/provider"
 
 const [root, state] = process.argv.slice(2)
 if (!root || !state) throw new Error("usage: E.2-history.ts <ts-root> <state>")
@@ -20,7 +20,8 @@ const writes = countWrites(["writeFile"])
 const ops = await Bun.stdin.json()
 
 // What the provider reads on mount, read before its rewrite can change the file.
-const before = existsSync(`${state}/prompt-history.jsonl`) ? readFileSync(`${state}/prompt-history.jsonl`, "utf8") : ""
+const file = `${state}/prompt-history.jsonl`
+const before = existsSync(file) ? readFileSync(file, "utf8") : ""
 const { app, value: history } = await mount<{
   move(direction: 1 | -1, input: string): { text: string } | undefined
   append(item: unknown): void
@@ -30,34 +31,36 @@ const { app, value: history } = await mount<{
   state,
   worktree: state,
 })
-// The provider reads the file on mount; wait until an existing file's entries are in.
-const file = Bun.file(`${state}/prompt-history.jsonl`)
-if (before.trim()) {
-  let newest = history.move(-1, "")
-  await until("the load", () => {
-    newest ??= history.move(-1, "")
-    return newest !== undefined
-  })
-  // Back to the end, where the ops start.
-  if (newest) history.move(1, newest.text)
-  // A file with entries is rewritten on load: wait until that write has ended.
-  await until("the load's rewrite", () => writes.started > 0 && writes.pending === 0)
-}
-
 const output: unknown[] = []
-for (const op of ops) {
-  if (op.move) output.push(history.move(op.move[0], op.move[1])?.text ?? null)
-  if (op.append) history.append(op.append)
+// Leaving the renderer alive on a thrown error lets Bun exit 0 instead of reporting failure.
+try {
+  // The provider reads the file on mount; wait until an existing file's entries are in.
+  if (before.trim()) {
+    let newest = history.move(-1, "")
+    await until("the load", () => {
+      newest ??= history.move(-1, "")
+      return newest !== undefined
+    })
+    // Back to the end, where the ops start.
+    if (newest) history.move(1, newest.text)
+    // A file with entries is rewritten on load: wait until that write has ended.
+    await until("the load's rewrite", () => writes.started > 0 && writes.pending === 0)
+  }
+
+  for (const op of ops) {
+    if (op.move) output.push(history.move(op.move[0], op.move[1])?.text ?? null)
+    if (op.append) history.append(op.append)
+  }
+  // Appends write asynchronously: wait until the file ends with them.
+  const appended: string[] = ops.flatMap((op: { append?: { text: string } }) => (op.append ? [op.append.text] : []))
+  if (appended.length > 0) {
+    await until("the appends", async () => {
+      const lines = await writtenLines(file)
+      const last = lines.slice(-appended.length).map((line) => JSON.parse(line).text)
+      return last.length === appended.length && last.every((text, index) => text === appended[index])
+    })
+  }
+} finally {
+  app.renderer.destroy()
 }
-// Appends write asynchronously: wait until the file ends with them.
-const appended: string[] = ops.flatMap((op: { append?: { text: string } }) => (op.append ? [op.append.text] : []))
-if (appended.length > 0) {
-  await until("the appends", async () => {
-    // A fresh handle: a `BunFile` can keep the size it first saw.
-    const lines = (await Bun.file(file.name!).text()).split("\n").filter(Boolean)
-    const last = lines.slice(-appended.length).map((line) => JSON.parse(line).text)
-    return last.length === appended.length && last.every((text, index) => text === appended[index])
-  })
-}
-app.renderer.destroy()
 console.log(JSON.stringify(output))

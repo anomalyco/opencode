@@ -8,6 +8,7 @@ import path from "node:path"
 import { remoteConsent, type RemoteConsentPrompt } from "../src/commands/handlers/pair"
 import { ServiceConfig } from "../src/services/service-config"
 import { isolatedEnv } from "./fixture/environment"
+import { renderHelp } from "./fixture/help"
 
 let root = ""
 beforeEach(async () => {
@@ -105,7 +106,7 @@ test("pair --remote without a terminal fails before enabling anything, and help 
     ])
     return { output: stdout + stderr, exitCode }
   }
-  const [pair, help] = await Promise.all([cli(["pair", "--remote"]), cli(["pair", "--help"])])
+  const [pair, help] = await Promise.all([cli(["pair", "--remote"]), renderHelp(["pair", "--help"])])
 
   expect(pair.exitCode).toBe(1)
   expect(pair.output).toBe(
@@ -119,5 +120,5 @@ test("pair --remote without a terminal fails before enabling anything, and help 
   )
   expect(await Array.fromAsync(new Bun.Glob("**/service*.json").scan({ cwd: root, dot: true }))).toEqual([])
   expect(help.exitCode).toBe(0)
-  expect(help.output).toContain("--yes")
+  expect(help.stdout).toContain("--yes")
 })

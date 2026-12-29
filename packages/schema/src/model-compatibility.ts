@@ -22,6 +22,9 @@ export type MediaInput = typeof MediaInput.Type
 export const CacheFormat = Schema.Literals(["anthropic", "alibaba"]).annotate({ identifier: "Model.CacheFormat" })
 export type CacheFormat = typeof CacheFormat.Type
 
+export const ToolUpdate = Schema.Literals(["add", "remove", "replace"]).annotate({ identifier: "Model.ToolUpdate" })
+export type ToolUpdate = typeof ToolUpdate.Type
+
 export interface Compatibility extends Schema.Schema.Type<typeof Compatibility> {}
 export const Compatibility = Schema.Struct({
   /** OpenAI Chat: assistant-message field that carries reasoning. Unset uses the streamed field, else `reasoning_content`. */
@@ -40,12 +43,16 @@ export const Compatibility = Schema.Struct({
   streamUsage: Schema.Boolean.pipe(optional),
   /** Prompt-cache marker syntax the endpoint accepts. Overrides the route default; both send `cache_control`, and `alibaba` skips tool definitions. */
   cacheFormat: CacheFormat.pipe(optional),
+  /** Anthropic Messages: drop prior thinking blocks without a signature instead of sending them with an empty one. Unset detects from the provider. */
+  requireSignature: Schema.Boolean.pipe(optional),
   /** Anthropic Messages and Bedrock Converse: supports Anthropic's thinking-prefix mismatch controls. Overrides model-ID detection. */
   supportsThinkingBlockBinding: Schema.Boolean.pipe(optional),
   /** Anthropic Messages and OpenAI Responses: supports per-message effort updates. Overrides model-ID detection. */
   supportsEffortUpdates: Schema.Boolean.pipe(optional),
   /** Anthropic Messages: accepts system messages mid-conversation. Overrides model-ID detection. */
   supportsSystemUpdates: Schema.Boolean.pipe(optional),
+  /** Mid-conversation tool changes the endpoint accepts in place without breaking the prompt cache. */
+  supportsToolUpdates: Schema.Array(ToolUpdate).pipe(optional),
   /** System One: where the decision host reads media. Unset keeps the route default. */
   mediaInput: MediaInput.pipe(optional),
 }).annotate({ identifier: "Model.Compatibility" })
@@ -53,5 +60,10 @@ export const Compatibility = Schema.Struct({
 // Provider defaults inherited by its models. Model-version features stay model-only.
 export interface ProviderCompatibility extends Schema.Schema.Type<typeof ProviderCompatibility> {}
 export const ProviderCompatibility = Schema.Struct(
-  Struct.omit(Compatibility.fields, ["supportsThinkingBlockBinding", "supportsEffortUpdates", "supportsSystemUpdates"]),
+  Struct.omit(Compatibility.fields, [
+    "supportsThinkingBlockBinding",
+    "supportsEffortUpdates",
+    "supportsSystemUpdates",
+    "supportsToolUpdates",
+  ]),
 ).annotate({ identifier: "Provider.Compatibility" })

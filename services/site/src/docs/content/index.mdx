@@ -66,6 +66,17 @@ $ opencode pair
 Docker images use versioned tags, for example `ghcr.io/anomalyco/opencode:2.0.0`. See [Docker](/cli/web#docker) to run
 the server in a container.
 
+## System requirements
+
+OpenCode runs on macOS, Linux, and Windows, on ARM64 and x64 CPUs.
+
+On x64, the CPU must support SSE4.2 and POPCNT: Intel Nehalem (first-generation Core i3, i5, and i7) or AMD Bulldozer
+or newer. Intel Macs also need AVX (Sandy Bridge or newer). OpenCode does not run on older CPUs, such as Intel Core 2 or
+AMD Athlon II and Phenom II, and there is no build for them. The install script and npm package stop with an error on
+these CPUs.
+
+The `baseline` downloads are for x64 CPUs without AVX2. The install script and npm package choose them automatically.
+
 ---
 
 ## Connect

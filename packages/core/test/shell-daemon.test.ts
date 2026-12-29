@@ -67,7 +67,7 @@ describe("Shell on the process daemon", () => {
               timeoutDeadline: expect.any(Number),
             },
           })
-          expect(request?.env).toMatchObject({ TERM: "xterm-256color", OPENCODE_TERMINAL: "1" })
+          expect(request?.env).toMatchObject({ TERM: "dumb", OPENCODE_TERMINAL: "1" })
           expect(request?.env).not.toHaveProperty("OPENCODE_TEST_REMOVED")
           expect(request?.env).not.toHaveProperty("OPENCODE_TEST_UNSET")
           expect(info).toMatchObject({ status: "running", pid: 1001, cwd: path.join(env.directory, "sub") })
@@ -331,7 +331,7 @@ describe("Shell on the process daemon", () => {
           expect(env.daemon.processes[0]?.pipe?.metadata).not.toHaveProperty("timeoutDeadline")
           expect(yield* shell.result(info)).toMatchObject({
             info: { status: "timeout" },
-            capture: { output: "(no output)" },
+            capture: { output: "" },
           })
           // Like a spawned command, it records how the stopped process ended.
           expect((yield* shell.result(info)).info).toMatchObject({ signal: "SIGKILL" })
@@ -342,7 +342,7 @@ describe("Shell on the process daemon", () => {
     }),
   )
 
-  it.live("forgets a command in the daemon before deleting its file, on remove and on eviction", () =>
+  it.live("forgets a command in the daemon before deleting its file on remove, and keeps the file on eviction", () =>
     Effect.gen(function* () {
       const env = yield* daemonShells()
       yield* env.withShell(env.directory, (shell) =>
@@ -364,11 +364,10 @@ describe("Shell on the process daemon", () => {
               return info
             }),
           )
-          // Waiters resolve before retention runs, which forgets the process and then deletes its file.
-          yield* until(() => !existsSync(finished[0]!.file))
+          // Waiters resolve before retention runs, which forgets the process but keeps its file.
+          yield* until(() => !env.daemon.processes.some((process) => process.id === 2))
           expect(yield* shell.get(finished[0]!.id).pipe(Effect.flip)).toBeInstanceOf(Shell.NotFoundError)
-          expect(existsSync(finished[0]!.file)).toBe(false)
-          expect(env.daemon.processes.map((process) => process.id)).not.toContain(2)
+          expect(existsSync(finished[0]!.file)).toBe(true)
           expect(existsSync(finished[1]!.file)).toBe(true)
         }),
       )
@@ -643,7 +642,7 @@ describe("Shell on a real process daemon", () => {
           expect(yield* shell.result(info)).toMatchObject({
             info: { status: "exited", exit: 0 },
             capture: {
-              output: `unset|xterm-256color|${realpathSync(directory)}\ntail`,
+              output: `unset|dumb|${realpathSync(directory)}\ntail`,
             },
           })
         }).pipe(
