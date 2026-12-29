@@ -134,15 +134,14 @@ function highlight(item) {
     return { title, description, media: parseMedia(item.media, title) };
 }
 
-// A `notes.features` entry applies to Desktop when its `areas` list includes Desktop or is empty
-// (untagged top-level highlights such as cross-app releases).
+// Core changes and upgrade notes also apply to Desktop. Untagged highlights apply across apps.
 function desktopArea(areas) {
     if (!Array.isArray(areas) || areas.length === 0) {
         return true;
     }
     for (const area of areas) {
-        const label = text(area);
-        if (label && label.toLowerCase().includes("desktop")) {
+        const label = (text(area) || "").toLowerCase();
+        if (label.includes("desktop") || label === "core" || label === "upgrade notes") {
             return true;
         }
     }
