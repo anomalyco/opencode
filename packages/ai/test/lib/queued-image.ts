@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect"
 import { Api } from "../../src/api.js"
 import { custom } from "../../src/auth-source.js"
-import { ImageResponse, Media, ModelID, ProviderID, type ImageModel, type ImageRequest } from "../../src/effect.js"
+import { ImageResponse, Media, ModelID, ProviderID, type Model, type ImageRequest } from "../../src/effect.js"
 import { Auth } from "../../src/route/auth.js"
 import { MediaProtocol } from "../../src/route/media-protocol.js"
 
@@ -53,7 +53,7 @@ const protocol = (cancel: boolean) =>
     cancel: cancel ? { method: "DELETE", path: jobPath } : undefined,
   })
 
-export const queued = (cancel = true): ImageModel => ({
+export const queued = (cancel = true): Model<"image"> => ({
   kind: "image",
   id: ModelID.make("queued-image"),
   provider: ProviderID.make("test"),

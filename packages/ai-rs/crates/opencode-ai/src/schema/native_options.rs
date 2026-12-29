@@ -1232,17 +1232,17 @@ impl MiniMaxChatOptions {
 }
 
 // =============================================================================
-// Language ProviderOptions enum (protocol-validated!)
+// Language NativeOptions enum (protocol-validated!)
 // =============================================================================
 
-/// Closed, protocol-validated per-provider options attached to a language [`crate::Request`].
+/// Closed, protocol-validated per-provider options attached to a language [`crate::TextRequest`].
 ///
-/// Construct directly from any provider options struct via `.provider_options(...)`, for example:
-/// `Request::prompt(model, "Hi").provider_options(AnthropicOptions::new().thinking(...))`.
+/// Construct directly from any provider options struct via `.native(...)`, for example:
+/// `TextRequest::prompt(model, "Hi").native(AnthropicOptions::new().thinking(...))`.
 /// Passing options for the wrong provider/protocol fails with [`crate::AiErrorReason::InvalidRequest`].
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
-pub enum ProviderOptions {
+pub enum NativeOptions {
     /// Typed options for `OpenAiChat`.
     OpenAiChat(OpenAiChatOptions),
     /// Typed options for `OpenAiResponses`.
@@ -1317,7 +1317,7 @@ pub enum ProviderOptions {
     MiniMaxChat(MiniMaxChatOptions),
 }
 
-impl ProviderOptions {
+impl NativeOptions {
     /// Validate that these typed provider options match the target wire protocol.
     pub(crate) fn validate_for(&self, protocol_id: &str, _provider_id: &str) -> Result<()> {
         let valid = match self {
@@ -1414,14 +1414,14 @@ impl ProviderOptions {
 
     fn variant_name(&self) -> &'static str {
         match self {
-            Self::OpenAiChat(_) => "ProviderOptions::OpenAiChat",
+            Self::OpenAiChat(_) => "NativeOptions::OpenAiChat",
             #[cfg(any(
                 feature = "openai-responses",
                 feature = "openai",
                 feature = "azure",
                 feature = "opencode"
             ))]
-            Self::OpenAiResponses(_) => "ProviderOptions::OpenAiResponses",
+            Self::OpenAiResponses(_) => "NativeOptions::OpenAiResponses",
             #[cfg(any(
                 feature = "alibaba",
                 feature = "amazon-bedrock",
@@ -1437,37 +1437,37 @@ impl ProviderOptions {
                 feature = "vercel-ai-gateway",
                 feature = "zai-coding-plan"
             ))]
-            Self::Anthropic(_) => "ProviderOptions::Anthropic",
+            Self::Anthropic(_) => "NativeOptions::Anthropic",
             #[cfg(feature = "google")]
-            Self::Gemini(_) => "ProviderOptions::Gemini",
+            Self::Gemini(_) => "NativeOptions::Gemini",
             #[cfg(feature = "google")]
-            Self::GoogleInteractions(_) => "ProviderOptions::GoogleInteractions",
+            Self::GoogleInteractions(_) => "NativeOptions::GoogleInteractions",
             #[cfg(feature = "amazon-bedrock")]
-            Self::BedrockConverse(_) => "ProviderOptions::BedrockConverse",
+            Self::BedrockConverse(_) => "NativeOptions::BedrockConverse",
             #[cfg(feature = "groq")]
-            Self::Groq(_) => "ProviderOptions::Groq",
+            Self::Groq(_) => "NativeOptions::Groq",
             #[cfg(feature = "cohere")]
-            Self::Cohere(_) => "ProviderOptions::Cohere",
+            Self::Cohere(_) => "NativeOptions::Cohere",
             #[cfg(any(feature = "mistral", feature = "google-vertex"))]
-            Self::Mistral(_) => "ProviderOptions::Mistral",
+            Self::Mistral(_) => "NativeOptions::Mistral",
             #[cfg(feature = "venice")]
-            Self::Venice(_) => "ProviderOptions::Venice",
+            Self::Venice(_) => "NativeOptions::Venice",
             #[cfg(feature = "openrouter")]
-            Self::OpenRouter(_) => "ProviderOptions::OpenRouter",
+            Self::OpenRouter(_) => "NativeOptions::OpenRouter",
             #[cfg(feature = "alibaba")]
-            Self::AlibabaChat(_) => "ProviderOptions::AlibabaChat",
+            Self::AlibabaChat(_) => "NativeOptions::AlibabaChat",
             #[cfg(feature = "alibaba")]
-            Self::AlibabaResponses(_) => "ProviderOptions::AlibabaResponses",
+            Self::AlibabaResponses(_) => "NativeOptions::AlibabaResponses",
             #[cfg(feature = "zai")]
-            Self::ZaiChat(_) => "ProviderOptions::ZaiChat",
+            Self::ZaiChat(_) => "NativeOptions::ZaiChat",
             #[cfg(feature = "xai")]
-            Self::XaiResponses(_) => "ProviderOptions::XaiResponses",
+            Self::XaiResponses(_) => "NativeOptions::XaiResponses",
             #[cfg(feature = "vercel-ai-gateway")]
-            Self::VercelAiGateway(_) => "ProviderOptions::VercelAiGateway",
+            Self::VercelAiGateway(_) => "NativeOptions::VercelAiGateway",
             #[cfg(feature = "moonshot")]
-            Self::MoonshotChat(_) => "ProviderOptions::MoonshotChat",
+            Self::MoonshotChat(_) => "NativeOptions::MoonshotChat",
             #[cfg(feature = "minimax")]
-            Self::MiniMaxChat(_) => "ProviderOptions::MiniMaxChat",
+            Self::MiniMaxChat(_) => "NativeOptions::MiniMaxChat",
         }
     }
 
@@ -1531,7 +1531,7 @@ impl ProviderOptions {
     }
 }
 
-impl From<OpenAiChatOptions> for ProviderOptions {
+impl From<OpenAiChatOptions> for NativeOptions {
     fn from(o: OpenAiChatOptions) -> Self {
         Self::OpenAiChat(o)
     }
@@ -1542,7 +1542,7 @@ impl From<OpenAiChatOptions> for ProviderOptions {
     feature = "azure",
     feature = "opencode"
 ))]
-impl From<crate::protocols::openai_responses::OpenAiResponsesOptions> for ProviderOptions {
+impl From<crate::protocols::openai_responses::OpenAiResponsesOptions> for NativeOptions {
     fn from(o: crate::protocols::openai_responses::OpenAiResponsesOptions) -> Self {
         Self::OpenAiResponses(Box::new(o))
     }
@@ -1562,111 +1562,111 @@ impl From<crate::protocols::openai_responses::OpenAiResponsesOptions> for Provid
     feature = "vercel-ai-gateway",
     feature = "zai-coding-plan"
 ))]
-impl From<crate::protocols::anthropic_messages::AnthropicOptions> for ProviderOptions {
+impl From<crate::protocols::anthropic_messages::AnthropicOptions> for NativeOptions {
     fn from(o: crate::protocols::anthropic_messages::AnthropicOptions) -> Self {
         Self::Anthropic(Box::new(o))
     }
 }
 #[cfg(feature = "google")]
-impl From<crate::protocols::gemini::GeminiOptions> for ProviderOptions {
+impl From<crate::protocols::gemini::GeminiOptions> for NativeOptions {
     fn from(o: crate::protocols::gemini::GeminiOptions) -> Self {
         Self::Gemini(Box::new(o))
     }
 }
 #[cfg(feature = "google")]
-impl From<crate::protocols::google_interactions::GoogleInteractionsOptions> for ProviderOptions {
+impl From<crate::protocols::google_interactions::GoogleInteractionsOptions> for NativeOptions {
     fn from(o: crate::protocols::google_interactions::GoogleInteractionsOptions) -> Self {
         Self::GoogleInteractions(Box::new(o))
     }
 }
 #[cfg(feature = "amazon-bedrock")]
-impl From<crate::protocols::bedrock_converse::BedrockConverseOptions> for ProviderOptions {
+impl From<crate::protocols::bedrock_converse::BedrockConverseOptions> for NativeOptions {
     fn from(o: crate::protocols::bedrock_converse::BedrockConverseOptions) -> Self {
         Self::BedrockConverse(Box::new(o))
     }
 }
 #[cfg(feature = "groq")]
-impl From<crate::providers::groq::GroqOptions> for ProviderOptions {
+impl From<crate::providers::groq::GroqOptions> for NativeOptions {
     fn from(o: crate::providers::groq::GroqOptions) -> Self {
         Self::Groq(o)
     }
 }
 #[cfg(feature = "cohere")]
-impl From<CohereOptions> for ProviderOptions {
+impl From<CohereOptions> for NativeOptions {
     fn from(o: CohereOptions) -> Self {
         Self::Cohere(o)
     }
 }
 #[cfg(any(feature = "mistral", feature = "google-vertex"))]
-impl From<MistralOptions> for ProviderOptions {
+impl From<MistralOptions> for NativeOptions {
     fn from(o: MistralOptions) -> Self {
         Self::Mistral(o)
     }
 }
 #[cfg(feature = "venice")]
-impl From<VeniceOptions> for ProviderOptions {
+impl From<VeniceOptions> for NativeOptions {
     fn from(o: VeniceOptions) -> Self {
         Self::Venice(Box::new(o))
     }
 }
 #[cfg(feature = "openrouter")]
-impl From<OpenRouterOptions> for ProviderOptions {
+impl From<OpenRouterOptions> for NativeOptions {
     fn from(o: OpenRouterOptions) -> Self {
         Self::OpenRouter(Box::new(o))
     }
 }
 #[cfg(feature = "alibaba")]
-impl From<AlibabaChatOptions> for ProviderOptions {
+impl From<AlibabaChatOptions> for NativeOptions {
     fn from(o: AlibabaChatOptions) -> Self {
         Self::AlibabaChat(Box::new(o))
     }
 }
 #[cfg(feature = "alibaba")]
-impl From<AlibabaResponsesOptions> for ProviderOptions {
+impl From<AlibabaResponsesOptions> for NativeOptions {
     fn from(o: AlibabaResponsesOptions) -> Self {
         Self::AlibabaResponses(o)
     }
 }
 #[cfg(feature = "zai")]
-impl From<ZaiChatOptions> for ProviderOptions {
+impl From<ZaiChatOptions> for NativeOptions {
     fn from(o: ZaiChatOptions) -> Self {
         Self::ZaiChat(o)
     }
 }
 #[cfg(feature = "xai")]
-impl From<XaiResponsesOptions> for ProviderOptions {
+impl From<XaiResponsesOptions> for NativeOptions {
     fn from(o: XaiResponsesOptions) -> Self {
         Self::XaiResponses(Box::new(o))
     }
 }
 #[cfg(feature = "vercel-ai-gateway")]
-impl From<VercelAiGatewayOptions> for ProviderOptions {
+impl From<VercelAiGatewayOptions> for NativeOptions {
     fn from(o: VercelAiGatewayOptions) -> Self {
         Self::VercelAiGateway(o)
     }
 }
 #[cfg(feature = "moonshot")]
-impl From<MoonshotChatOptions> for ProviderOptions {
+impl From<MoonshotChatOptions> for NativeOptions {
     fn from(o: MoonshotChatOptions) -> Self {
         Self::MoonshotChat(o)
     }
 }
 #[cfg(feature = "minimax")]
-impl From<MiniMaxChatOptions> for ProviderOptions {
+impl From<MiniMaxChatOptions> for NativeOptions {
     fn from(o: MiniMaxChatOptions) -> Self {
         Self::MiniMaxChat(o)
     }
 }
 
 // =============================================================================
-// Per-modality typed ProviderOptions enums
+// Per-modality typed NativeOptions enums
 // =============================================================================
 
 /// Closed, protocol-validated per-provider options for [`crate::ImageRequest`].
 #[cfg(feature = "image")]
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub enum ImageProviderOptions {
+pub enum ImageNativeOptions {
     /// Typed options for `OpenAi`.
     OpenAi(Box<crate::protocols::openai_images::OpenAiImageOptions>),
     /// Typed options for `Google`.
@@ -1692,7 +1692,7 @@ pub enum ImageProviderOptions {
 }
 
 #[cfg(feature = "image")]
-impl ImageProviderOptions {
+impl ImageNativeOptions {
     pub(crate) fn validate_for(&self, protocol_id: &str) -> Result<()> {
         let valid = match self {
             Self::OpenAi(_) => protocol_id == "openai-images",
@@ -1708,7 +1708,7 @@ impl ImageProviderOptions {
         if valid {
             return Ok(());
         }
-        Err(mismatch_error("ImageProviderOptions", protocol_id))
+        Err(mismatch_error("ImageNativeOptions", protocol_id))
     }
 
     pub(crate) fn to_wire_map(&self) -> Map<String, Value> {
@@ -1727,20 +1727,20 @@ impl ImageProviderOptions {
 }
 
 #[cfg(feature = "image")]
-impl From<crate::protocols::openai_images::OpenAiImageOptions> for ImageProviderOptions {
+impl From<crate::protocols::openai_images::OpenAiImageOptions> for ImageNativeOptions {
     fn from(o: crate::protocols::openai_images::OpenAiImageOptions) -> Self {
         Self::OpenAi(Box::new(o))
     }
 }
 #[cfg(feature = "image")]
-impl From<crate::protocols::google_images::GoogleImageOptions> for ImageProviderOptions {
+impl From<crate::protocols::google_images::GoogleImageOptions> for ImageNativeOptions {
     fn from(o: crate::protocols::google_images::GoogleImageOptions) -> Self {
         Self::Google(Box::new(o))
     }
 }
 #[cfg(feature = "image")]
 impl From<crate::protocols::google_interactions_images::GoogleInteractionsImageOptions>
-    for ImageProviderOptions
+    for ImageNativeOptions
 {
     fn from(
         o: crate::protocols::google_interactions_images::GoogleInteractionsImageOptions,
@@ -1749,38 +1749,38 @@ impl From<crate::protocols::google_interactions_images::GoogleInteractionsImageO
     }
 }
 #[cfg(feature = "image")]
-impl From<crate::protocols::xai_images::XaiImageOptions> for ImageProviderOptions {
+impl From<crate::protocols::xai_images::XaiImageOptions> for ImageNativeOptions {
     fn from(o: crate::protocols::xai_images::XaiImageOptions) -> Self {
         Self::Xai(o)
     }
 }
 #[cfg(feature = "image")]
-impl From<crate::protocols::alibaba_images::AlibabaImageOptions> for ImageProviderOptions {
+impl From<crate::protocols::alibaba_images::AlibabaImageOptions> for ImageNativeOptions {
     fn from(o: crate::protocols::alibaba_images::AlibabaImageOptions) -> Self {
         Self::Alibaba(o)
     }
 }
 #[cfg(feature = "image")]
-impl From<crate::protocols::meta_images::MetaImageOptions> for ImageProviderOptions {
+impl From<crate::protocols::meta_images::MetaImageOptions> for ImageNativeOptions {
     fn from(o: crate::protocols::meta_images::MetaImageOptions) -> Self {
         Self::Meta(o)
     }
 }
 #[cfg(feature = "image")]
-impl From<crate::protocols::minimax_images::MiniMaxImageOptions> for ImageProviderOptions {
+impl From<crate::protocols::minimax_images::MiniMaxImageOptions> for ImageNativeOptions {
     fn from(o: crate::protocols::minimax_images::MiniMaxImageOptions) -> Self {
         Self::MiniMax(Box::new(o))
     }
 }
 #[cfg(feature = "image")]
-impl From<crate::protocols::zai_images::ZaiImageOptions> for ImageProviderOptions {
+impl From<crate::protocols::zai_images::ZaiImageOptions> for ImageNativeOptions {
     fn from(o: crate::protocols::zai_images::ZaiImageOptions) -> Self {
         Self::Zai(o)
     }
 }
 #[cfg(feature = "image")]
 impl From<crate::protocols::cloudflare_workers_ai_images::CloudflareWorkersAiImageOptions>
-    for ImageProviderOptions
+    for ImageNativeOptions
 {
     fn from(
         o: crate::protocols::cloudflare_workers_ai_images::CloudflareWorkersAiImageOptions,
@@ -1793,7 +1793,7 @@ impl From<crate::protocols::cloudflare_workers_ai_images::CloudflareWorkersAiIma
 #[cfg(feature = "video")]
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub enum VideoProviderOptions {
+pub enum VideoNativeOptions {
     /// Typed options for `Google`.
     Google(Box<crate::protocols::google_interactions_video::GoogleVideoOptions>),
     /// Typed options for `Xai`.
@@ -1809,7 +1809,7 @@ pub enum VideoProviderOptions {
 }
 
 #[cfg(feature = "video")]
-impl VideoProviderOptions {
+impl VideoNativeOptions {
     pub(crate) fn validate_for(&self, protocol_id: &str) -> Result<()> {
         let valid = match self {
             Self::Google(_) => protocol_id == "google-interactions-video",
@@ -1822,7 +1822,7 @@ impl VideoProviderOptions {
         if valid {
             return Ok(());
         }
-        Err(mismatch_error("VideoProviderOptions", protocol_id))
+        Err(mismatch_error("VideoNativeOptions", protocol_id))
     }
 
     pub(crate) fn to_wire_map(&self) -> Map<String, Value> {
@@ -1838,39 +1838,37 @@ impl VideoProviderOptions {
 }
 
 #[cfg(feature = "video")]
-impl From<crate::protocols::google_interactions_video::GoogleVideoOptions>
-    for VideoProviderOptions
-{
+impl From<crate::protocols::google_interactions_video::GoogleVideoOptions> for VideoNativeOptions {
     fn from(o: crate::protocols::google_interactions_video::GoogleVideoOptions) -> Self {
         Self::Google(Box::new(o))
     }
 }
 #[cfg(feature = "video")]
-impl From<crate::protocols::xai_video::XaiVideoOptions> for VideoProviderOptions {
+impl From<crate::protocols::xai_video::XaiVideoOptions> for VideoNativeOptions {
     fn from(o: crate::protocols::xai_video::XaiVideoOptions) -> Self {
         Self::Xai(o)
     }
 }
 #[cfg(feature = "video")]
-impl From<crate::protocols::minimax_video::MiniMaxVideoOptions> for VideoProviderOptions {
+impl From<crate::protocols::minimax_video::MiniMaxVideoOptions> for VideoNativeOptions {
     fn from(o: crate::protocols::minimax_video::MiniMaxVideoOptions) -> Self {
         Self::MiniMax(o)
     }
 }
 #[cfg(feature = "video")]
-impl From<crate::protocols::seedance_video::SeedanceVideoOptions> for VideoProviderOptions {
+impl From<crate::protocols::seedance_video::SeedanceVideoOptions> for VideoNativeOptions {
     fn from(o: crate::protocols::seedance_video::SeedanceVideoOptions) -> Self {
         Self::Seedance(Box::new(o))
     }
 }
 #[cfg(feature = "video")]
-impl From<crate::protocols::openrouter_video::OpenRouterVideoOptions> for VideoProviderOptions {
+impl From<crate::protocols::openrouter_video::OpenRouterVideoOptions> for VideoNativeOptions {
     fn from(o: crate::protocols::openrouter_video::OpenRouterVideoOptions) -> Self {
         Self::OpenRouter(o)
     }
 }
 #[cfg(feature = "video")]
-impl From<crate::protocols::meta_video::MetaVideoOptions> for VideoProviderOptions {
+impl From<crate::protocols::meta_video::MetaVideoOptions> for VideoNativeOptions {
     fn from(o: crate::protocols::meta_video::MetaVideoOptions) -> Self {
         Self::Meta(o)
     }
@@ -1880,7 +1878,7 @@ impl From<crate::protocols::meta_video::MetaVideoOptions> for VideoProviderOptio
 #[cfg(feature = "speech")]
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub enum SpeechProviderOptions {
+pub enum SpeechNativeOptions {
     /// Typed options for `OpenAi`.
     OpenAi(crate::protocols::openai_speech::OpenAiSpeechOptions),
     /// Typed options for `Google`.
@@ -1896,7 +1894,7 @@ pub enum SpeechProviderOptions {
 }
 
 #[cfg(feature = "speech")]
-impl SpeechProviderOptions {
+impl SpeechNativeOptions {
     pub(crate) fn validate_for(&self, protocol_id: &str) -> Result<()> {
         let valid = match self {
             Self::OpenAi(_) => protocol_id == "openai-speech",
@@ -1909,7 +1907,7 @@ impl SpeechProviderOptions {
         if valid {
             return Ok(());
         }
-        Err(mismatch_error("SpeechProviderOptions", protocol_id))
+        Err(mismatch_error("SpeechNativeOptions", protocol_id))
     }
 
     pub(crate) fn to_wire_map(&self) -> Map<String, Value> {
@@ -1925,37 +1923,37 @@ impl SpeechProviderOptions {
 }
 
 #[cfg(feature = "speech")]
-impl From<crate::protocols::openai_speech::OpenAiSpeechOptions> for SpeechProviderOptions {
+impl From<crate::protocols::openai_speech::OpenAiSpeechOptions> for SpeechNativeOptions {
     fn from(o: crate::protocols::openai_speech::OpenAiSpeechOptions) -> Self {
         Self::OpenAi(o)
     }
 }
 #[cfg(feature = "speech")]
-impl From<crate::protocols::google_speech::GoogleSpeechOptions> for SpeechProviderOptions {
+impl From<crate::protocols::google_speech::GoogleSpeechOptions> for SpeechNativeOptions {
     fn from(o: crate::protocols::google_speech::GoogleSpeechOptions) -> Self {
         Self::Google(o)
     }
 }
 #[cfg(feature = "speech")]
-impl From<crate::protocols::elevenlabs_speech::ElevenLabsSpeechOptions> for SpeechProviderOptions {
+impl From<crate::protocols::elevenlabs_speech::ElevenLabsSpeechOptions> for SpeechNativeOptions {
     fn from(o: crate::protocols::elevenlabs_speech::ElevenLabsSpeechOptions) -> Self {
         Self::ElevenLabs(o)
     }
 }
 #[cfg(feature = "speech")]
-impl From<crate::protocols::cartesia_speech::CartesiaSpeechOptions> for SpeechProviderOptions {
+impl From<crate::protocols::cartesia_speech::CartesiaSpeechOptions> for SpeechNativeOptions {
     fn from(o: crate::protocols::cartesia_speech::CartesiaSpeechOptions) -> Self {
         Self::Cartesia(o)
     }
 }
 #[cfg(feature = "speech")]
-impl From<crate::protocols::deepgram_speech::DeepgramSpeechOptions> for SpeechProviderOptions {
+impl From<crate::protocols::deepgram_speech::DeepgramSpeechOptions> for SpeechNativeOptions {
     fn from(o: crate::protocols::deepgram_speech::DeepgramSpeechOptions) -> Self {
         Self::Deepgram(o)
     }
 }
 #[cfg(feature = "speech")]
-impl From<crate::protocols::xai_speech::XaiSpeechOptions> for SpeechProviderOptions {
+impl From<crate::protocols::xai_speech::XaiSpeechOptions> for SpeechNativeOptions {
     fn from(o: crate::protocols::xai_speech::XaiSpeechOptions) -> Self {
         Self::Xai(o)
     }
@@ -1965,7 +1963,7 @@ impl From<crate::protocols::xai_speech::XaiSpeechOptions> for SpeechProviderOpti
 #[cfg(feature = "transcription")]
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub enum TranscriptionProviderOptions {
+pub enum TranscriptionNativeOptions {
     /// Typed options for `OpenAi`.
     OpenAi(crate::protocols::openai_transcription::OpenAiTranscriptionOptions),
     /// Typed options for `Google`.
@@ -1979,7 +1977,7 @@ pub enum TranscriptionProviderOptions {
 }
 
 #[cfg(feature = "transcription")]
-impl TranscriptionProviderOptions {
+impl TranscriptionNativeOptions {
     pub(crate) fn validate_for(&self, protocol_id: &str) -> Result<()> {
         let valid = match self {
             Self::OpenAi(_) => protocol_id == "openai-transcription",
@@ -1991,7 +1989,7 @@ impl TranscriptionProviderOptions {
         if valid {
             return Ok(());
         }
-        Err(mismatch_error("TranscriptionProviderOptions", protocol_id))
+        Err(mismatch_error("TranscriptionNativeOptions", protocol_id))
     }
 
     pub(crate) fn to_wire_map(&self) -> Map<String, Value> {
@@ -2007,7 +2005,7 @@ impl TranscriptionProviderOptions {
 
 #[cfg(feature = "transcription")]
 impl From<crate::protocols::openai_transcription::OpenAiTranscriptionOptions>
-    for TranscriptionProviderOptions
+    for TranscriptionNativeOptions
 {
     fn from(o: crate::protocols::openai_transcription::OpenAiTranscriptionOptions) -> Self {
         Self::OpenAi(o)
@@ -2015,7 +2013,7 @@ impl From<crate::protocols::openai_transcription::OpenAiTranscriptionOptions>
 }
 #[cfg(feature = "transcription")]
 impl From<crate::protocols::google_transcription::GoogleTranscriptionOptions>
-    for TranscriptionProviderOptions
+    for TranscriptionNativeOptions
 {
     fn from(o: crate::protocols::google_transcription::GoogleTranscriptionOptions) -> Self {
         Self::Google(o)
@@ -2023,7 +2021,7 @@ impl From<crate::protocols::google_transcription::GoogleTranscriptionOptions>
 }
 #[cfg(feature = "transcription")]
 impl From<crate::protocols::elevenlabs_transcription::ElevenLabsTranscriptionOptions>
-    for TranscriptionProviderOptions
+    for TranscriptionNativeOptions
 {
     fn from(o: crate::protocols::elevenlabs_transcription::ElevenLabsTranscriptionOptions) -> Self {
         Self::ElevenLabs(Box::new(o))
@@ -2031,7 +2029,7 @@ impl From<crate::protocols::elevenlabs_transcription::ElevenLabsTranscriptionOpt
 }
 #[cfg(feature = "transcription")]
 impl From<crate::protocols::deepgram_transcription::DeepgramTranscriptionOptions>
-    for TranscriptionProviderOptions
+    for TranscriptionNativeOptions
 {
     fn from(o: crate::protocols::deepgram_transcription::DeepgramTranscriptionOptions) -> Self {
         Self::Deepgram(o)
@@ -2039,7 +2037,7 @@ impl From<crate::protocols::deepgram_transcription::DeepgramTranscriptionOptions
 }
 #[cfg(feature = "transcription")]
 impl From<crate::protocols::assemblyai_transcription::AssemblyAiTranscriptionOptions>
-    for TranscriptionProviderOptions
+    for TranscriptionNativeOptions
 {
     fn from(o: crate::protocols::assemblyai_transcription::AssemblyAiTranscriptionOptions) -> Self {
         Self::AssemblyAi(o)
@@ -2050,7 +2048,7 @@ impl From<crate::protocols::assemblyai_transcription::AssemblyAiTranscriptionOpt
 #[cfg(feature = "embedding")]
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub enum EmbeddingProviderOptions {
+pub enum EmbeddingNativeOptions {
     /// Typed options for `OpenAi`.
     OpenAi(crate::protocols::openai_embeddings::OpenAiEmbeddingOptions),
     /// Typed options for `Google`.
@@ -2064,7 +2062,7 @@ pub enum EmbeddingProviderOptions {
 }
 
 #[cfg(feature = "embedding")]
-impl EmbeddingProviderOptions {
+impl EmbeddingNativeOptions {
     pub(crate) fn validate_for(&self, protocol_id: &str) -> Result<()> {
         let valid = match self {
             Self::OpenAi(_) => protocol_id == "openai-embeddings",
@@ -2075,7 +2073,7 @@ impl EmbeddingProviderOptions {
         if valid {
             return Ok(());
         }
-        Err(mismatch_error("EmbeddingProviderOptions", protocol_id))
+        Err(mismatch_error("EmbeddingNativeOptions", protocol_id))
     }
 
     pub(crate) fn to_wire_map(&self) -> Map<String, Value> {
@@ -2089,16 +2087,14 @@ impl EmbeddingProviderOptions {
 }
 
 #[cfg(feature = "embedding")]
-impl From<crate::protocols::openai_embeddings::OpenAiEmbeddingOptions>
-    for EmbeddingProviderOptions
-{
+impl From<crate::protocols::openai_embeddings::OpenAiEmbeddingOptions> for EmbeddingNativeOptions {
     fn from(o: crate::protocols::openai_embeddings::OpenAiEmbeddingOptions) -> Self {
         Self::OpenAi(o)
     }
 }
 #[cfg(feature = "embedding")]
 impl From<crate::protocols::google_embed_content::GoogleEmbeddingOptions>
-    for EmbeddingProviderOptions
+    for EmbeddingNativeOptions
 {
     fn from(o: crate::protocols::google_embed_content::GoogleEmbeddingOptions) -> Self {
         Self::Google(o)
@@ -2106,7 +2102,7 @@ impl From<crate::protocols::google_embed_content::GoogleEmbeddingOptions>
 }
 #[cfg(feature = "embedding")]
 impl From<crate::protocols::google_vertex_embed_content::GoogleVertexEmbeddingOptions>
-    for EmbeddingProviderOptions
+    for EmbeddingNativeOptions
 {
     fn from(
         o: crate::protocols::google_vertex_embed_content::GoogleVertexEmbeddingOptions,
@@ -2116,7 +2112,7 @@ impl From<crate::protocols::google_vertex_embed_content::GoogleVertexEmbeddingOp
 }
 #[cfg(feature = "embedding")]
 impl From<crate::protocols::google_vertex_predict_embeddings::GoogleVertexPredictEmbeddingOptions>
-    for EmbeddingProviderOptions
+    for EmbeddingNativeOptions
 {
     fn from(
         o: crate::protocols::google_vertex_predict_embeddings::GoogleVertexPredictEmbeddingOptions,
@@ -2129,7 +2125,7 @@ impl From<crate::protocols::google_vertex_predict_embeddings::GoogleVertexPredic
 #[cfg(feature = "decision")]
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub enum DecisionProviderOptions {
+pub enum DecisionNativeOptions {
     /// Typed options for `OpenAi`.
     OpenAi(crate::protocols::openai_decisions::OpenAiDecisionOptions),
     /// Typed options for `Google`.
@@ -2140,7 +2136,7 @@ pub enum DecisionProviderOptions {
 }
 
 #[cfg(feature = "decision")]
-impl DecisionProviderOptions {
+impl DecisionNativeOptions {
     pub(crate) fn validate_for(&self, protocol_id: &str) -> Result<()> {
         let valid = match self {
             Self::OpenAi(_) => protocol_id == "openai-decisions",
@@ -2151,7 +2147,7 @@ impl DecisionProviderOptions {
         if valid {
             return Ok(());
         }
-        Err(mismatch_error("DecisionProviderOptions", protocol_id))
+        Err(mismatch_error("DecisionNativeOptions", protocol_id))
     }
 
     pub(crate) fn to_wire_map(&self) -> Map<String, Value> {
@@ -2165,19 +2161,19 @@ impl DecisionProviderOptions {
 }
 
 #[cfg(feature = "decision")]
-impl From<crate::protocols::openai_decisions::OpenAiDecisionOptions> for DecisionProviderOptions {
+impl From<crate::protocols::openai_decisions::OpenAiDecisionOptions> for DecisionNativeOptions {
     fn from(o: crate::protocols::openai_decisions::OpenAiDecisionOptions) -> Self {
         Self::OpenAi(o)
     }
 }
 #[cfg(feature = "decision")]
-impl From<crate::protocols::google_decisions::GoogleDecisionOptions> for DecisionProviderOptions {
+impl From<crate::protocols::google_decisions::GoogleDecisionOptions> for DecisionNativeOptions {
     fn from(o: crate::protocols::google_decisions::GoogleDecisionOptions) -> Self {
         Self::Google(o)
     }
 }
 #[cfg(all(feature = "decision", feature = "baseten"))]
-impl From<crate::providers::baseten::BasetenDecisionOptions> for DecisionProviderOptions {
+impl From<crate::providers::baseten::BasetenDecisionOptions> for DecisionNativeOptions {
     fn from(o: crate::providers::baseten::BasetenDecisionOptions) -> Self {
         Self::Baseten(o)
     }
@@ -2189,7 +2185,7 @@ mod parity_tests {
 
     #[test]
     fn openai_chat_options_accept_vercel_ai_gateway_chat() {
-        let opts = ProviderOptions::OpenAiChat(OpenAiChatOptions::default());
+        let opts = NativeOptions::OpenAiChat(OpenAiChatOptions::default());
         assert!(
             opts.validate_for("vercel-ai-gateway-chat", "vercel-ai-gateway")
                 .is_ok()

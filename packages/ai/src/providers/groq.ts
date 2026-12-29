@@ -3,7 +3,7 @@ import { OpenAIChat } from "../protocols/openai-chat.js"
 import { lenient, ProviderShared } from "../protocols/shared.js"
 import { Provider } from "../provider.js"
 import { Protocol } from "../route/protocol.js"
-import type { LLMRequest } from "../schema/index.js"
+import type { TextRequest } from "../schema/index.js"
 import catalog from "./catalog/groq.json" with { type: "json" }
 import type { OpenAINativeOptionsInput } from "./openai-options.js"
 
@@ -22,7 +22,7 @@ export type NativeOptions = typeof Options.Encoded &
 const protocol = Protocol.extend(OpenAIChat.protocol, {
   id: "groq-chat",
   nativeKeys: Object.keys(Options.fields),
-  from: Effect.fn("Groq.fromRequest")(function* (request: LLMRequest, base) {
+  from: Effect.fn("Groq.fromRequest")(function* (request: TextRequest, base) {
     const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.native ?? {})
     const gptOSS = request.model.id.startsWith("openai/gpt-oss-")
     // Fallback for callers without catalog capabilities (Groq has no bundled catalog).

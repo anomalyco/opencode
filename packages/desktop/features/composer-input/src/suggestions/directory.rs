@@ -35,6 +35,7 @@ pub fn view<H: SuggestionsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Option<
         boundary: boundary(cx),
         search: None,
         section: None,
+        headers: Vec::new(),
         style: ComposerPopupStyle::ListSurface,
     };
     Some(composer_popup_with(

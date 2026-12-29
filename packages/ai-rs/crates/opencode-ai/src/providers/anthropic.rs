@@ -12,6 +12,7 @@ pub use crate::protocols::anthropic_messages::{
     AnthropicThinking, ContextManagement, ContextManagementEdit, ContextManagementTrigger,
     JsonOutputFormat, OutputConfig, ThinkingBlockBinding,
 };
+pub use crate::schema::options::AnthropicSpeed;
 
 define_provider_handle! {
     /// Typed Anthropic provider handle serving Anthropic Messages.

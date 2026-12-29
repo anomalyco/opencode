@@ -10,7 +10,7 @@ use bytes::Bytes;
 use opencode_ai::transport::{
     BodyStream, BoxFuture, HttpRequest, HttpResponse, Transport, TransportError,
 };
-use opencode_ai::{Client, Request, TextResponse};
+use opencode_ai::{Client, TextRequest, TextResponse};
 use opencode_ai_replay::{BodyEncoding, Interaction, load_cassette};
 use tear_pbt::prelude::*;
 
@@ -90,7 +90,7 @@ fn split_bytes_at_cuts(raw: &Bytes, raw_cuts: &[usize]) -> Vec<Bytes> {
 }
 
 fn decode_and_fold(
-    request: &Request,
+    request: &TextRequest,
     chunks: Vec<Bytes>,
     headers: &BTreeMap<String, String>,
 ) -> TextResponse {
@@ -109,7 +109,7 @@ fn decode_and_fold(
     })
 }
 
-fn assert_rechunk_invariant(cassette_name: &str, request: Request) {
+fn assert_rechunk_invariant(cassette_name: &str, request: TextRequest) {
     let recorded = first_http_response(cassette_name);
     let baseline = decode_and_fold(&request, vec![recorded.bytes.clone()], &recorded.headers);
     let len = recorded.bytes.len();
@@ -146,7 +146,7 @@ fn openai_chat_decode_and_fold_is_rechunk_invariant() {
         .model("gpt-oss-120b");
     assert_rechunk_invariant(
         "cerebras-chat/cerebras-gpt-oss-120b-tool-call",
-        Request::prompt(model, "rechunk"),
+        TextRequest::prompt(model, "rechunk"),
     );
 }
 
@@ -158,7 +158,7 @@ fn openai_responses_decode_and_fold_is_rechunk_invariant() {
         .model("gpt-5.5");
     assert_rechunk_invariant(
         "openai-responses/openai-responses-gpt-5-5-tool-loop",
-        Request::prompt(model, "rechunk"),
+        TextRequest::prompt(model, "rechunk"),
     );
 }
 
@@ -169,12 +169,12 @@ fn open_responses_decode_and_fold_is_rechunk_invariant() {
         .api_key("fixture")
         .model_with(
             "openai/gpt-5.4-mini",
-            opencode_ai::ModelDefinition::api("responses"),
+            opencode_ai::provider::ModelDefinition::api("responses"),
         )
         .expect("openrouter responses model");
     assert_rechunk_invariant(
         "openrouter-responses/continues-a-tool-call",
-        Request::prompt(model, "rechunk"),
+        TextRequest::prompt(model, "rechunk"),
     );
 }
 
@@ -183,9 +183,12 @@ fn open_responses_decode_and_fold_is_rechunk_invariant() {
 fn xai_responses_decode_and_fold_is_rechunk_invariant() {
     let model = opencode_ai::providers::xai::Xai::from_env()
         .api_key("fixture")
-        .model_with("grok-4.5", opencode_ai::ModelDefinition::api("responses"))
+        .model_with(
+            "grok-4.5",
+            opencode_ai::provider::ModelDefinition::api("responses"),
+        )
         .expect("xai responses model");
-    assert_rechunk_invariant("pdf/xai-user-input", Request::prompt(model, "rechunk"));
+    assert_rechunk_invariant("pdf/xai-user-input", TextRequest::prompt(model, "rechunk"));
 }
 
 #[cfg(feature = "alibaba")]
@@ -196,12 +199,12 @@ fn alibaba_responses_decode_and_fold_is_rechunk_invariant() {
         .api_key("fixture")
         .model_with(
             "qwen3.8-max",
-            opencode_ai::ModelDefinition::api("responses"),
+            opencode_ai::provider::ModelDefinition::api("responses"),
         )
         .expect("alibaba responses model");
     assert_rechunk_invariant(
         "alibaba-responses/qwen-3-8-max-replays-reasoning-through-a-tool-loop-and-follow-up",
-        Request::prompt(model, "rechunk"),
+        TextRequest::prompt(model, "rechunk"),
     );
 }
 
@@ -212,12 +215,12 @@ fn meta_responses_decode_and_fold_is_rechunk_invariant() {
         .api_key("fixture")
         .model_with(
             "llama-4-maverick",
-            opencode_ai::ModelDefinition::api("responses"),
+            opencode_ai::provider::ModelDefinition::api("responses"),
         )
         .expect("meta responses model");
     assert_rechunk_invariant(
         "meta-responses/replays-encrypted-reasoning-through-a-tool-loop",
-        Request::prompt(model, "rechunk"),
+        TextRequest::prompt(model, "rechunk"),
     );
 }
 
@@ -229,7 +232,7 @@ fn anthropic_messages_decode_and_fold_is_rechunk_invariant() {
         .model("claude-sonnet-4-6");
     assert_rechunk_invariant(
         "alibaba-messages/qwen-3-7-plus-streams-thinking-enabled",
-        Request::prompt(model, "rechunk"),
+        TextRequest::prompt(model, "rechunk"),
     );
 }
 
@@ -244,7 +247,7 @@ fn bedrock_converse_decode_and_fold_is_rechunk_invariant() {
         .model("us.anthropic.claude-sonnet-4-6-v1:0");
     assert_rechunk_invariant(
         "bedrock-converse/streams-a-tool-call",
-        Request::prompt(model, "rechunk"),
+        TextRequest::prompt(model, "rechunk"),
     );
 }
 
@@ -256,7 +259,7 @@ fn gemini_decode_and_fold_is_rechunk_invariant() {
         .model("gemini-2.5-flash");
     assert_rechunk_invariant(
         "gemini/gemini-2-5-flash-image",
-        Request::prompt(model, "rechunk"),
+        TextRequest::prompt(model, "rechunk"),
     );
 }
 
@@ -267,12 +270,12 @@ fn google_interactions_decode_and_fold_is_rechunk_invariant() {
         .api_key("fixture")
         .model_with(
             "gemini-2.5-flash",
-            opencode_ai::ModelDefinition::api("interactions"),
+            opencode_ai::provider::ModelDefinition::api("interactions"),
         )
         .expect("google interactions model");
     assert_rechunk_invariant(
         "google-interactions/streams-reasoning-and-retains-thought-signatures",
-        Request::prompt(model, "rechunk"),
+        TextRequest::prompt(model, "rechunk"),
     );
 }
 
@@ -284,7 +287,7 @@ fn cohere_chat_decode_and_fold_is_rechunk_invariant() {
         .model("command-a-03-2025");
     assert_rechunk_invariant(
         "cohere/continues-a-native-tool-call",
-        Request::prompt(model, "rechunk"),
+        TextRequest::prompt(model, "rechunk"),
     );
 }
 
@@ -296,7 +299,7 @@ fn mistral_chat_decode_and_fold_is_rechunk_invariant() {
         .model("mistral-large-latest");
     assert_rechunk_invariant(
         "mistral-chat/drives-a-tool-loop",
-        Request::prompt(model, "rechunk"),
+        TextRequest::prompt(model, "rechunk"),
     );
 }
 
@@ -308,7 +311,7 @@ fn venice_chat_decode_and_fold_is_rechunk_invariant() {
         .model("deepseek-v4-flash");
     assert_rechunk_invariant(
         "venice-chat/deepseek-v4-flash-preserves-reasoning-through-a-tool-loop-and-follow-up",
-        Request::prompt(model, "rechunk"),
+        TextRequest::prompt(model, "rechunk"),
     );
 }
 
@@ -319,11 +322,11 @@ fn gateway_decode_and_fold_is_rechunk_invariant() {
         .api_key("fixture")
         .model_with(
             "anthropic/claude-sonnet-4.6",
-            opencode_ai::ModelDefinition::api("chat-completions"),
+            opencode_ai::provider::ModelDefinition::api("chat-completions"),
         )
         .expect("vercel gateway chat model");
     assert_rechunk_invariant(
         "vercel-ai-gateway-reasoning",
-        Request::prompt(model, "rechunk"),
+        TextRequest::prompt(model, "rechunk"),
     );
 }

@@ -288,7 +288,9 @@ fn sync_tabs(
 ) -> bool {
     let status_seq = host.browser_host_untracked().status_seq();
     let can_open = can_open_tab(host);
-    let mut need_open: Vec<(ViewKey, String, String)> = Vec::new();
+    let app_zoom = host.zoom();
+    let mut need_open: Vec<(ViewKey, String, String, f64)> = Vec::new();
+    let mut need_zoom: Vec<(u64, f64)> = Vec::new();
     let mut drifted: Vec<(u64, String)> = Vec::new();
     let mut deny_perms: Vec<(u64, u64)> = Vec::new();
     let mut deny_dialogs: Vec<(u64, u64)> = Vec::new();
@@ -307,7 +309,8 @@ fn sync_tabs(
             let Some(ready) = entry.ready() else { continue };
             match &ready.tab {
                 TabPhase::Spawning if can_open && is_entry_wanted(h, state, key, entry) => {
-                    need_open.push((key.clone(), ready.url.clone(), entry.call.server.clone()));
+                    let want_zoom = super::group::target_page_zoom(app_zoom, entry.placement);
+                    need_open.push((key.clone(), ready.url.clone(), entry.call.server.clone(), want_zoom));
                 }
                 TabPhase::Spawning => {}
                 TabPhase::Attached {
@@ -330,12 +333,17 @@ fn sync_tabs(
                         if let Some(auth) = tab.prompts.auth.active() {
                             deny_auth.push((*tab_id, auth.challenge.id));
                         }
+                        let want_zoom = super::group::target_page_zoom(app_zoom, entry.placement);
+                        if (tab.zoom - want_zoom).abs() > 0.001 {
+                            need_zoom.push((*tab_id, want_zoom));
+                        }
                         if is_drifted_url(&tab.url, &ready.url) {
                             drifted.push((*tab_id, ready.url.clone()));
                         }
                     }
                     None if can_open && is_entry_wanted(h, state, key, entry) => {
-                        need_open.push((key.clone(), ready.url.clone(), entry.call.server.clone()));
+                        let want_zoom = super::group::target_page_zoom(app_zoom, entry.placement);
+                        need_open.push((key.clone(), ready.url.clone(), entry.call.server.clone(), want_zoom));
                     }
                     None => {}
                 },
@@ -370,10 +378,14 @@ fn sync_tabs(
         }
         changed = true;
     }
+    for (tid, factor) in need_zoom {
+        host.browser_host_mut().set_zoom(tid, factor);
+    }
     if !need_open.is_empty() {
         evict_hidden_tabs(host, MAX_LIVE_TABS.saturating_sub(need_open.len()));
-        for (key, url, title) in need_open {
+        for (key, url, title, want_zoom) in need_open {
             let tid = open_tab(host, &url, &title);
+            host.browser_host_mut().set_zoom(tid, want_zoom);
             let state = host.mcp_apps_mut();
             if let Some(entry) = state.entries.get_mut(&key) {
                 *touched_panel |= entry.placement == Placement::SidePanel;

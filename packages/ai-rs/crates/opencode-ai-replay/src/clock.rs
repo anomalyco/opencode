@@ -1,4 +1,4 @@
-//! Deterministic test clocks (`InstantClock`, `ManualClock`) implementing `opencode_ai::Clock`.
+//! Deterministic test clocks (`InstantClock`, `ManualClock`) implementing `opencode_ai::media::job::Clock`.
 //!
 //! Enables zero-real-time cassette replay and exact fake-clock assertions for polling,
 //! poll deadlines, and `retry-after` backoff.
@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use opencode_ai::Clock;
+use opencode_ai::media::job::Clock;
 use opencode_ai::transport::BoxFuture;
 use tokio::sync::{Notify, oneshot};
 

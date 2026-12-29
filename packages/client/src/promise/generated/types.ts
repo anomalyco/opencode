@@ -3174,6 +3174,7 @@ export type ConfigEntry =
           rich_media?: boolean
           mcp_apps?: boolean
           sidebar_multi_select?: boolean
+          side_threads?: boolean
           video_generate?:
             | boolean
             | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string }; duration?: number }
@@ -4620,6 +4621,20 @@ export type ExperimentalSessionImportOutput = { data: SessionInfo }["data"]
 export type ExperimentalSessionExportInput = { readonly sessionID: string; readonly sanitize?: boolean | undefined }
 
 export type ExperimentalSessionExportOutput = { data: SessionTransferData }["data"]
+
+export type ExperimentalSessionSideCreateInput = { readonly sessionID: string; readonly question: string }
+
+export type ExperimentalSessionSideCreateOutput = { data: SessionInfo }["data"]
+
+export type ExperimentalSessionSideListInput = { readonly sessionID: string }
+
+export type ExperimentalSessionSideListOutput = { data: Array<SessionInfo> }["data"]
+
+export type ExperimentalSessionSideMetadataInput = { readonly sessionID: string }
+
+export type ExperimentalSessionSideMetadataOutput = {
+  data: { mainSessionID: SessionID; agent?: AgentID | null; model?: ModelRef | null } | null
+}["data"]
 
 export type ExperimentalSessionSkillInput = {
   readonly sessionID: string

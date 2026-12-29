@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
-import { ai, type LanguageModel, Media, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, type Model, Media, Message, ToolDefinition } from "../../src/effect.js"
 import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
 import { Anthropic } from "../../src/providers/anthropic.js"
 import { Google } from "../../src/providers/google.js"
@@ -32,7 +32,7 @@ const targets: ReadonlyArray<{
   readonly requires: string
   readonly filename: string
   readonly maxTokens: number
-  readonly model: LanguageModel
+  readonly model: Model
 }> = [
   {
     id: "openai",

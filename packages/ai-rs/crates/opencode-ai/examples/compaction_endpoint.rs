@@ -1,9 +1,9 @@
 use opencode_ai::providers::openai;
-use opencode_ai::{Client, CompactionMechanism, Message, Request, Result};
+use opencode_ai::{Client, CompactionMechanism, Message, Result, TextRequest};
 
 async fn run(client: &Client, provider: openai::OpenAi) -> Result<(usize, String)> {
     // #region endpoint
-    let request = Request::messages(
+    let request = TextRequest::messages(
         provider.model("gpt-5.4-mini"),
         [
             Message::user("My name is Ada and I am planning a trip to Lisbon in May."),

@@ -6,7 +6,7 @@ import {
   ai,
   AIError,
   CacheHint,
-  type LLMRequest,
+  type TextRequest,
   Media,
   Message,
   ToolCallPart,
@@ -39,7 +39,7 @@ const model = anthropicModel("claude-sonnet-4-5")
 
 const opus48 = anthropicModel("claude-opus-4-8")
 
-const compileUnsignedReasoning = (model: LLMRequest["model"]) =>
+const compileUnsignedReasoning = (model: TextRequest["model"]) =>
   compileRequest(
     ai.request({
       model,

@@ -164,7 +164,7 @@ impl<'a> RowMeta<'a> {
         let marks = snap.marks(&ses.id);
         let busy = marks.busy;
         let unread = marks.unread && !busy;
-        let open = snap.is_open(&ses.id);
+        let open = snap.is_open(&ses.id) && !s.settings.new_navigation.recent_list();
         let show_location = !WEB
             && !stacked_row
             && {

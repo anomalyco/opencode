@@ -12,11 +12,11 @@ use crate::protocols::regional_shared::{parse_opt_obj, parse_opt_str};
 use crate::protocols::{anthropic_messages, open_responses, openai_chat};
 use crate::provider::{AuthSource, Provider};
 use crate::schema::events::EventStream;
+pub use crate::schema::native_options::MoonshotChatOptions;
 use crate::schema::options::{
     Capabilities, Compatibility, ExplicitCacheCapability, MaxTokensField, ToolSchemaSanitizer,
 };
-pub use crate::schema::provider_options::MoonshotChatOptions;
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::transport::ExecutedResponse;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://api.moonshot.ai/v1";
@@ -73,8 +73,8 @@ impl LanguageProtocol for MoonshotChatProtocol {
         "/chat/completions"
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
-        let opts = ParsedMoonshotChatOptions::parse(&request.native)?;
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
+        let opts = ParsedMoonshotChatOptions::parse(&request.native_raw)?;
         let mut body = openai_chat::encode_request(request)?;
         if let Some(t) = opts.thinking {
             let keep_entry = match t.keep {
@@ -91,7 +91,7 @@ impl LanguageProtocol for MoonshotChatProtocol {
         Ok(body)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         openai_chat::decode_stream(request, response)
     }
 }

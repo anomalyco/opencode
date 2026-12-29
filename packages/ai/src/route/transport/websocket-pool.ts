@@ -4,7 +4,7 @@ import { Cause, Clock, Context, Duration, Effect, Fiber, Option, Queue, Scope, S
 import { Headers } from "effect/http"
 import { Socket } from "effect/socket"
 import { AIError, withContext, decodeTimeout, parseTimeouts, timeoutConfig } from "../../schema/index.js"
-import type { LLMRequest } from "../../schema/index.js"
+import type { TextRequest } from "../../schema/index.js"
 import type {
   ChannelCheckpoint,
   ChannelCreate,
@@ -53,7 +53,7 @@ export interface Event {
  * Pool settings. The Effect API takes any `Duration.Input` for a time, where a number is milliseconds; the Promise API
  * takes milliseconds.
  */
-export interface Settings<Time = Duration.Input, Request = LLMRequest> {
+export interface Settings<Time = Duration.Input, Request = TextRequest> {
   /** Defaults to the `WebSocketConstructor` in context, else the global `WebSocket`. */
   readonly connector?: Connector
   /** 15 seconds by default. */
@@ -71,7 +71,7 @@ export interface Settings<Time = Duration.Input, Request = LLMRequest> {
 }
 
 /** A hook's session, and the request with its model's options merged (set by every built-in API). */
-export type Served<Request = LLMRequest> = { readonly session: string; readonly request?: Request }
+export type Served<Request = TextRequest> = { readonly session: string; readonly request?: Request }
 
 /** A call's socket session. Times are like `Settings`'. */
 export interface Options<Time = Duration.Input> {
@@ -303,7 +303,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
     active: Active,
     url: string,
     driver: WebSocketChannelDriver,
-    request: LLMRequest | undefined,
+    request: TextRequest | undefined,
     observed: ChannelCreate,
     idleTimeout: Duration.Duration,
     onFallback: (() => Stream.Stream<string, AIError>) | undefined,

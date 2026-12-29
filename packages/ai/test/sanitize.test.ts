@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
-import { ai, type LLMRequest, Message, ToolCallPart, ToolDefinition } from "../src/effect.js"
+import { ai, type TextRequest, Message, ToolCallPart, ToolDefinition } from "../src/effect.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import { Auth } from "../src/route/auth.js"
 import { sanitizeSurrogates } from "../src/utils/sanitize.js"
@@ -23,7 +23,7 @@ const tool = new ToolDefinition({
 })
 
 // Mirrors request preparation: sanitize everything but the model, then normalize the copies back into classes.
-const sanitizeRequest = (request: LLMRequest) =>
+const sanitizeRequest = (request: TextRequest) =>
   ai.request({ ...request, ...sanitizeSurrogates({ ...request, model: undefined }), model: request.model })
 
 describe("sanitizeSurrogates", () => {

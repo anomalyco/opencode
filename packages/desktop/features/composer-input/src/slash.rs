@@ -38,6 +38,9 @@ pub struct Command {
 /// (`composer/commands.tsx:109-162`) and BTW (`gui-plugins/src/btw/renderer.tsx:47`).
 const ORDER: [&str; 18] = ["new", "undo", "redo", "compact", "fork", "export", "cd", "open", "terminal", "mcp", "model", "fast", "speed", "connect", "reload", "agent", "btw", "feedback"];
 
+/// Other names a command here answers to when no command has that name itself: `(alias, name)`.
+const ALIASES: [(&str, &str); 1] = [("side", "btw")];
+
 /// One app or plugin `/` command offered alongside the server's commands.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BuiltinSlashCommand {
@@ -439,7 +442,6 @@ pub trait SlashHost {
     }
 }
 
-
 /// `parseSlashCommand`: the name after a leading `/` and the trimmed rest.
 pub fn parse_slash(text: &str) -> Option<(&str, &str)> {
     let rest = text.strip_prefix('/')?;
@@ -513,7 +515,7 @@ fn ensure_projection(host: &dyn SlashHost) {
     }) {
         return;
     }
-    // Each key on its own row (`2 * i` the name, `2 * i + 1` the title), so a fuzzy match never
+    // Each key on its own row (`3 * i` the name, then its alias and its title), so a fuzzy match never
     // runs from one into the other (`co` isn't in "mcp" then "Toggle MCPs"), and a command
     // ranks by its better key, as fuzzysort's `keys` do.
     let mut arena = opencode_search::SearchArena::default();
@@ -526,6 +528,7 @@ fn ensure_projection(host: &dyn SlashHost) {
         #[cfg(target_arch = "wasm32")]
         if !non_ascii { non_ascii = !row.name.is_ascii() || !row.title.is_ascii(); }
         arena.push(&row.name);
+        arena.push(ALIASES.iter().find(|(_, name)| row.builtin.is_some() && *name == row.name).map_or("", |(alias, _)| alias));
         arena.push(&row.title);
     }
     *cache = Some(Projection {
@@ -539,9 +542,9 @@ fn ensure_projection(host: &dyn SlashHost) {
 fn matched_indices(query: &str, list: &[Item], arena: &opencode_search::SearchArena) -> Vec<usize> {
     let mut seen = vec![false; list.len()];
     arena
-        .query(query, list.len() * 2)
+        .query(query, list.len() * 3)
         .into_iter()
-        .map(|r| r / 2)
+        .map(|r| r / 3)
         .filter(|&i| !std::mem::replace(&mut seen[i], true))
         .collect()
 }
@@ -668,9 +671,10 @@ pub fn run_slash(host: &mut dyn SlashHost, text: &str, tx: &mut Tx) -> bool {
     if host.slash().active_commands(host.slash_is_live(), &server_key, &dir).iter().any(|c| c.name == name) {
         return false;
     }
-    let Some(item) = slash_list_shared(host).iter().find(|c| c.builtin.is_some() && c.name == name).cloned() else {
-        return false;
-    };
+    let list = slash_list_shared(host);
+    let named = |name: &str| list.iter().find(|c| c.builtin.is_some() && c.name == name).cloned();
+    let aliased = || ALIASES.iter().find(|(alias, _)| *alias == name).and_then(|(_, name)| named(name));
+    let Some(item) = named(name).or_else(aliased) else { return false };
     if item.args {
         let Some(command) = item.builtin else { return false };
         let composer = host.slash_composer_mut();

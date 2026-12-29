@@ -172,6 +172,7 @@ export const transport = <Body>(options: Options): Transport<Body, Prepared, str
         if (!executeOptions?.webSocket || !prepared.channel)
           return yield* http.execute(yield* prepared.http, request, runtime)
         let fallbackHttp: HttpContext | undefined
+        let fallbackTerminal: (() => void) | undefined
         const exchange: WebSocketChannelExchange = {
           connect: {
             url: prepared.channel.url,
@@ -184,6 +185,7 @@ export const transport = <Body>(options: Options): Transport<Body, Prepared, str
                 Effect.flatMap((built) => http.execute(built, request, runtime)),
                 Effect.map((execution) => {
                   fallbackHttp = execution.http
+                  fallbackTerminal = execution.terminal
                   return execution.frames
                 }),
               ),
@@ -195,6 +197,7 @@ export const transport = <Body>(options: Options): Transport<Body, Prepared, str
         return {
           frames: execution.frames,
           complete: execution.complete,
+          terminal: () => fallbackTerminal?.(),
           get http() {
             return fallbackHttp ?? execution.http
           },

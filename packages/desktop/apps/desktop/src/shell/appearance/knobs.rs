@@ -93,6 +93,10 @@ fn pref_knob(row: &PreferenceRow) -> Knob {
         "settings-readability" => exp_switch("High-readability timeline", "Narrower prose measure and tuned typography"),
         "settings-snooze-tabs" => exp_switch("Snooze tabs", "Temporarily hide tabs from their menu"),
         "settings-sources" => SOURCES_ENABLED,
+        "settings-sidebar-needs-attention" => exp_switch(
+            "Sidebar needs attention only",
+            "Group only questions and approvals under Needs attention, keeping unread sessions in Recent order",
+        ),
         #[cfg(target_os = "macos")]
         "settings-styled-menus" => exp_switch("Styled menus", "Draw themed menus instead of native macOS"),
         _ => exp_switch(row.title_text(), ""),

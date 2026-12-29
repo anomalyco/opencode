@@ -5,8 +5,8 @@
 use crate::api::ApiKind;
 use crate::protocols::{open_responses, zai_chat, zai_messages};
 use crate::provider::{AuthSource, Provider};
+pub use crate::schema::native_options::ZaiChatOptions;
 use crate::schema::options::Compatibility;
-pub use crate::schema::provider_options::ZaiChatOptions;
 
 pub(crate) const DEFAULT_CHAT_BASE_URL: &str = "https://api.z.ai/api/coding/paas/v4";
 pub(crate) const DEFAULT_MESSAGES_BASE_URL: &str = "https://api.z.ai/api/anthropic/v1";

@@ -2,8 +2,8 @@ import { expect, test } from "bun:test"
 import { Effect } from "effect"
 import path from "node:path"
 import type { Api } from "../src/api.js"
-import { ai, type LanguageModel } from "../src/effect.js"
-import { compileRequest } from "../src/testing.js"
+import { ai, type Model } from "../src/effect.js"
+import { compileRequest } from "../src/route/client.js"
 import {
   alibaba,
   amazonBedrock,
@@ -155,7 +155,7 @@ test("every bundled catalog language model compiles with portable reasoning leve
     for (const [apiName, group] of Object.entries(raw)) {
       if (!languageApis.has(apiName) || !isRecord(group)) continue
       for (const modelID of Object.keys(group)) {
-        const model = resolve(modelID) as LanguageModel
+        const model = resolve(modelID) as Model
         for (const reasoning of levels) {
           const result = await Effect.runPromise(compileRequest(ai.request({ model, prompt: "Hello", reasoning })))
           expect(result.body, `${name}/${apiName}/${modelID} (${reasoning})`).toBeDefined()

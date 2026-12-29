@@ -195,7 +195,7 @@ test("a Go-active refusal points at the model picker", async () => {
               finish: "error",
               error: {
                 type: "provider.go-active",
-                message: "OpenCode Go is active. Switch to an OpenCode Go model to keep going.",
+                message: "Free usage limit reached. Switch to an OpenCode Go model to keep going.",
                 status: 429,
               },
               time: { created: 2, completed: 3 },
@@ -226,7 +226,7 @@ test("a Go-active refusal points at the model picker", async () => {
 
   await setup.ready
   await setup.waitForFrame((frame) => frame.includes("Refactor the parser"))
-  await setup.waitForFrame((frame) => frame.includes("OpenCode Go is active"))
+  await setup.waitForFrame((frame) => frame.includes("Free usage limit reached"))
   const frame = setup.captureCharFrame()
   expect(frame).toContain("Switch to an OpenCode Go model with")
   expect(frame).toContain("to continue.")

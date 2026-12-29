@@ -5,7 +5,7 @@ import {
   AssistantMessage,
   GenerationOptions,
   type GenerationOptionsFields,
-  type LLMRequest,
+  type TextRequest,
   Media,
   type MediaPart,
   Message,
@@ -15,6 +15,7 @@ import {
   UserMessage,
   TextPart,
   type StreamOptions,
+  type ToolDefinition,
 } from "@opencode/ai/effect"
 import type {
   SessionCompaction,
@@ -85,7 +86,7 @@ export type ExecuteError = Tool.Error | InteractionError
 
 export interface Prepared<Event = SessionRequest> {
   readonly event: Event
-  readonly request: LLMRequest
+  readonly request: TextRequest
   readonly options: StreamOptions
   /** Provide around the call: the WebSocket pool and this request's plugin taps, when it uses WebSocket. */
   readonly context?: Context.Context<never>
@@ -101,6 +102,8 @@ export interface Input {
   readonly agent: Agent.ID
   readonly model: SessionRunnerModel.Resolved
   readonly tools?: Tool.Snapshot
+  /** Tools the messages add partway through (see `baseTranscript`), which calls may use besides the leading ones. */
+  readonly added?: ReadonlyArray<ToolDefinition>
   readonly system: Array<SystemPart>
   readonly messages: Array<SessionHookMessage.RequestMessage>
   /** Stored sequence numbers by message ID. Set only by the durable runner to track in-place tool updates. */
@@ -126,15 +129,19 @@ interface History {
   readonly model: SessionRunnerModel.Resolved
   readonly messages: ReadonlyArray<SessionMessage.Info>
   readonly attachmentPaths?: AttachmentPaths
+  /** Tools offered before the message at index `at`; see `SessionContext.Selection.added`. */
+  readonly added?: { readonly tools: ReadonlyArray<ToolDefinition>; readonly at: number }
 }
 
 export const replay = (input: History) => {
   const metadataKey = input.model.model.api.metadataKey ?? input.model.model.provider
+  const added = input.added
   return {
     metadataKey,
     // Hooks read each stored message's metadata on the messages built from it; `prepare` strips it before the request.
-    messages: input.messages.flatMap((message) =>
-      toLLMMessages([message], input.model.ref, metadataKey, input.attachmentPaths, input.model.credentialID).map(
+    messages: input.messages.flatMap((message, index): SessionHookMessage.RequestMessage[] => [
+      ...(added && index === added.at ? [Message.make(Message.tools({ add: added.tools }))] : []),
+      ...toLLMMessages([message], input.model.ref, metadataKey, input.attachmentPaths, input.model.credentialID).map(
         (item): SessionHookMessage.RequestMessage => {
           const next =
             message.metadata === undefined || item.id !== message.id ? item : { ...item, metadata: message.metadata }
@@ -142,7 +149,7 @@ export const replay = (input: History) => {
           return next
         },
       ),
-    ),
+    ]),
   }
 }
 
@@ -262,7 +269,7 @@ const mapChanged = <T>(items: ReadonlyArray<T>, map: (item: T) => T): ReadonlyAr
 
 /** Replaces media with text or a repaired MIME type; messages without changes are returned unchanged. */
 const replaceMedia = (
-  messages: LLMRequest["messages"],
+  messages: TextRequest["messages"],
   replace: (media: {
     mime: string
     name: string | undefined
@@ -340,7 +347,7 @@ const replaceMedia = (
 }
 
 export const unsupportedParts = (
-  messages: LLMRequest["messages"],
+  messages: TextRequest["messages"],
   capabilities: Model.Capabilities,
   provider?: string,
   api?: string,
@@ -355,7 +362,7 @@ const removedNote = (media: { mime: string; name: string | undefined }) => {
   return `[This ${label} was removed to reduce the request size and is no longer available. Do not make claims about its contents from memory. If needed, read ${media.name ?? "the file"} again or ask the user to attach it again.]`
 }
 
-const forEachMedia = (messages: LLMRequest["messages"], visit: (mime: string, size: number) => void) => {
+const forEachMedia = (messages: TextRequest["messages"], visit: (mime: string, size: number) => void) => {
   for (const message of messages) {
     for (const part of message.content) {
       if (part.type === "media") {
@@ -371,7 +378,7 @@ const forEachMedia = (messages: LLMRequest["messages"], visit: (mime: string, si
 }
 
 /** Counts sendable media parts per kind and sums their inline byte size in `boundMedia` units. */
-export const measureMedia = (messages: LLMRequest["messages"]) => {
+export const measureMedia = (messages: TextRequest["messages"]) => {
   const counts = { image: 0, pdf: 0, video: 0, audio: 0 }
   let bytes = 0
   forEachMedia(messages, (mime, size) => {
@@ -384,7 +391,7 @@ export const measureMedia = (messages: LLMRequest["messages"]) => {
 }
 
 /** Keeps the newest media within default and learned budgets, replacing older items with a note to read them again. */
-export const boundMedia = (messages: LLMRequest["messages"], overrides?: MediaLimit.Bounds) => {
+export const boundMedia = (messages: TextRequest["messages"], overrides?: MediaLimit.Bounds) => {
   const base = bound(
     bound(
       messages,
@@ -422,7 +429,7 @@ export const boundMedia = (messages: LLMRequest["messages"], overrides?: MediaLi
 type Budget = { readonly bytes: number; readonly count?: number }
 
 const bound = (
-  messages: LLMRequest["messages"],
+  messages: TextRequest["messages"],
   matches: (mime: string) => boolean,
   trigger: Budget,
   target: Budget,
@@ -463,7 +470,7 @@ export interface Interface {
   readonly provider: (
     scope: Omit<PluginHooks.Domains["session"]["model.request"], "baseURL" | "headers">,
     projectID: Project.ID,
-    base: LLMRequest,
+    base: TextRequest,
   ) => Effect.Effect<Pick<Prepared, "request" | "options">>
   readonly primary: (input: Input) => Effect.Effect<Prepared<SessionContext>>
   readonly compaction: (input: Input) => Effect.Effect<Prepared<SessionCompaction>>
@@ -538,6 +545,10 @@ export const layer = Layer.effect(
           return t ? [[name, { ...t, description: d.description, inputSchema: d.input }] as const] : []
         }),
       )
+      const executable =
+        input.added === undefined || input.added.length === 0
+          ? hooked
+          : new Map([...hooked, ...input.added.map((definition) => [definition.name, definition] as const)])
       const toolUpdates = flags !== undefined && (yield* flags.enabled("tool_updates"))
       const requestModel = toolUpdates ? model.model : ModelResolver.withoutToolUpdates(model.model)
       const offered = Array.from(hooked, ([name, t]) => ({ ...t, name }))
@@ -650,7 +661,7 @@ export const layer = Layer.effect(
         // Permission and question tools raise interaction errors as defects. Promise plugins
         // can also rethrow them wrapped in a Tool.Error.
         executeTool: (call: Parameters<Prepared["executeTool"]>[0]) =>
-          tools.execute({ ...call, definitions: hooked }).pipe(
+          tools.execute({ ...call, definitions: executable }).pipe(
             Effect.catchCauseFilter(
               (cause) => {
                 const interaction = cause.reasons

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use opencode_ai::providers::openai_compatible;
 use opencode_ai::transport::{WebSocketConnector, WebSocketFrame, WebSocketHandshake};
-use opencode_ai::{Client, Request};
+use opencode_ai::{Client, TextRequest};
 use opencode_ai_replay::{
     CassetteTransport, CassetteWebSocketConnector, Interaction, RedactOptions, ReplayOptions,
     WebSocketEvent, WsDirection, fixtures_dir, load_cassette, sha256_file,
@@ -184,7 +184,7 @@ async fn replayer_never_mutates_cassettes() {
             .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
     let _ = client
         .generate(
-            Request::prompt(model, "Reply with exactly: Hello!")
+            TextRequest::prompt(model, "Reply with exactly: Hello!")
                 .system("You are concise.")
                 .max_tokens(20)
                 .temperature(0.0),

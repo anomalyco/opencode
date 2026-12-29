@@ -42,6 +42,7 @@ fn serialize_prompt_with_blobs(
         agents,
         skills,
         display_text,
+        catalog_mentions,
         attachments,
         command,
         comments,
@@ -100,6 +101,10 @@ fn serialize_prompt_with_blobs(
     serde_json::to_writer(&mut out, skills)?;
     push_key(&mut out, &mut first, "display_text");
     serde_json::to_writer(&mut out, display_text)?;
+    if !catalog_mentions.is_empty() {
+        push_key(&mut out, &mut first, "catalog_mentions");
+        serde_json::to_writer(&mut out, catalog_mentions)?;
+    }
     push_key(&mut out, &mut first, "attachments");
     serde_json::to_writer(&mut out, attachments)?;
     push_key(&mut out, &mut first, "command");

@@ -2571,6 +2571,40 @@ describe("OpencodePlugin", () => {
     ),
   )
 
+  it.effect("disables unpriced models without credentials while keeping free chat and decision models", () =>
+    withEnv({ OPENCODE_API_KEY: undefined }, () =>
+      Effect.gen(function* () {
+        const catalog = yield* Provider.Service
+        const models = yield* Model.Service
+        yield* catalog.transform((catalog) => {
+          catalog.update(Provider.ID.opencode, () => {})
+          catalog.models.update(Provider.ID.opencode, Model.ID.make("free-chat"), (draft) => {
+            draft.cost = cost(0)
+          })
+          catalog.models.update(Provider.ID.opencode, Model.ID.make("jev-1.13-free"), (draft) => {
+            draft.type = "decision"
+            draft.cost = cost(0)
+          })
+          catalog.models.update(Provider.ID.opencode, Model.ID.make("unpriced-chat"), () => {})
+          catalog.models.update(Provider.ID.opencode, Model.ID.make("seedream-5.5"), (draft) => {
+            draft.type = "image"
+          })
+          catalog.models.update(Provider.ID.opencode, Model.ID.make("veo-3.1"), (draft) => {
+            draft.type = "video"
+          })
+        })
+        yield* addPlugin()
+        expect(required(yield* models.get(Provider.ID.opencode, Model.ID.make("free-chat"))).enabled).toBe(true)
+        expect(required(yield* models.get(Provider.ID.opencode, Model.ID.make("unpriced-chat"))).enabled).toBe(false)
+        expect((yield* models.available(["decision"])).map((model) => model.id)).toEqual([
+          Model.ID.make("jev-1.13-free"),
+        ])
+        expect(yield* models.available(["image"])).toEqual([])
+        expect(yield* models.available(["video"])).toEqual([])
+      }),
+    ),
+  )
+
   it.effect("treats output-only cost as free without credentials", () =>
     withEnv({ OPENCODE_API_KEY: undefined }, () =>
       Effect.gen(function* () {

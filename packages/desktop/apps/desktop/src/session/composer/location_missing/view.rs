@@ -7,7 +7,6 @@ use opencode_i18n::t;
 use opencode_ui::palette::{Elevate as _, Pal, kit};
 use opencode_ui::style::dock_w;
 use rune::{El, TextStyle, Tx, col, el, icon, row, text};
-use rune_kit::Loader;
 use rune_theme_opencode::icons as ic;
 use session_view::dock::{Variant, button};
 
@@ -168,7 +167,7 @@ fn loading(p: &Pal, key: &str, label: &'static str) -> El {
         .focusable(false)
         .hit()
         .cursor(rune::Cursor::NotAllowed)
-        .child(Loader::new().size(16.0).build(&kit(p)))
+        .child(opencode_ui::widgets::loader().size(16.0).build(&kit(p)))
         .child(text(label).font(BUTTON).color(p.text))
 }
 

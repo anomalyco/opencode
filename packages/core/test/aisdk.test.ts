@@ -14,7 +14,7 @@ import {
   Media,
   Message,
   ProviderID,
-  type LLMRequest,
+  type TextRequest,
 } from "@opencode/ai/effect"
 import { expect } from "bun:test"
 import { Effect, Fiber, Layer, Stream } from "effect"
@@ -91,7 +91,7 @@ class Sent {
 }
 const recorder: LanguageModelV3 = { ...streamModel([]), doStream: (options) => Promise.reject(new Sent(options)) }
 
-const sentOptions = (request: LLMRequest) =>
+const sentOptions = (request: TextRequest) =>
   ai.stream(request).pipe(
     Stream.runDrain,
     Effect.flip,

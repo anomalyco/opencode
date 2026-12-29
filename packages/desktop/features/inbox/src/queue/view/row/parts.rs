@@ -411,7 +411,7 @@ pub(super) fn build_pending_actions(p: &Pal) -> El {
         .center_y()
         .inert()
         .child(
-            rune_kit::Loader::new()
+            opencode_ui::widgets::loader()
                 .size(14.0)
                 .color(p.faint)
                 .build(&opencode_ui::palette::kit(p)),
