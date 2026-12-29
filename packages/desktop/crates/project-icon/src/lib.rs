@@ -508,21 +508,25 @@ impl Icons {
         })
     }
 
+    fn source_image(&self, shown: Shown, size_pt: f32, dark: bool) -> (Image, bool) {
+        let mark = matches!(shown, Shown::Mark(..));
+        let image = match shown {
+            Shown::Tile(img, src) | Shown::Mark(img, src) =>
+                self.adapted_image(AdaptedKey::Raster(img.id()), &src, dark).unwrap_or(img),
+            Shown::Vector(bytes, hash, src) => self.adapted_image(AdaptedKey::Vector(hash), &src, dark)
+                .unwrap_or_else(|| self.vector(&bytes, hash, size_pt)),
+        };
+        (image, mark)
+    }
+
     fn found_view(&self, pal: &Palette, project: &Project, size_pt: f32, held: Option<&str>) -> Option<El> {
         let shown = self.found(project)?;
         if let Some(num) = held {
             return Some(keycap::shortcut(pal, num, size_pt));
         }
-        let img_el = |img: Image, fit: SurfaceFit| el().key("image").pixels_fit(img.pixels(), fit);
-        let body = match shown {
-            Shown::Tile(img, src) => keycap::Body::Full(img_el(self.adapted_image(AdaptedKey::Raster(img.id()), &src, pal.dark).unwrap_or(img), SurfaceFit::Fill)),
-            Shown::Mark(img, src) => keycap::Body::Mark(img_el(self.adapted_image(AdaptedKey::Raster(img.id()), &src, pal.dark).unwrap_or(img), SurfaceFit::Fit)),
-            Shown::Vector(bytes, hash, src) => {
-                let use_img = self.adapted_image(AdaptedKey::Vector(hash), &src, pal.dark).unwrap_or_else(|| self.vector(&bytes, hash, size_pt));
-                keycap::Body::Full(img_el(use_img, SurfaceFit::Fill))
-            }
-        };
-        Some(keycap::tile(pal, body, size_pt))
+        let (image, mark) = self.source_image(shown, size_pt, pal.dark);
+        let el = el().key("image").pixels_fit(image.pixels(), if mark { SurfaceFit::Fit } else { SurfaceFit::Fill });
+        Some(keycap::tile(pal, if mark { keycap::Body::Mark(el) } else { keycap::Body::Full(el) }, size_pt))
     }
 
     /// Single-quad pre-baked `Style::Desktop` monogram tile cached in [`Self::marks`].

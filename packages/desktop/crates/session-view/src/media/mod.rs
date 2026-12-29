@@ -452,7 +452,7 @@ pub(crate) fn inline_play_pill(
     loading: bool,
 ) -> El {
     let lead = if loading {
-        rune_kit::Loader::new().size(14.0).color(p.text).build(&crate::palette::kit(p))
+        opencode_ui::widgets::loader().size(14.0).color(p.text).build(&crate::palette::kit(p))
     } else {
         icon(glyph, 14.0).color(p.text)
     };

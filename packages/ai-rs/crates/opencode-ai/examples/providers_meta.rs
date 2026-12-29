@@ -4,7 +4,7 @@
 mod example {
     use opencode_ai::providers::meta::{self, WebSearchOptions};
     use opencode_ai::providers::openai::OpenAiResponsesOptions;
-    use opencode_ai::{Client, Message, Request, Result, Secret};
+    use opencode_ai::{Client, Message, Result, Secret, TextRequest};
 
     pub async fn run(client: &Client) -> Result<String> {
         // #region meta
@@ -17,7 +17,7 @@ mod example {
 
         let answer = client
             .text(
-                Request::prompt(
+                TextRequest::prompt(
                     responses,
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )
@@ -37,10 +37,10 @@ mod example {
 
         let first = client
             .generate(
-                Request::prompt(model.clone(), prompt)
+                TextRequest::prompt(model.clone(), prompt)
                     .tools([meta::web_search(WebSearchOptions::default())])
                     .reasoning(opencode_ai::ReasoningEffort::Low)
-                    .provider_options(
+                    .native(
                         OpenAiResponsesOptions::default()
                             .include(["reasoning.encrypted_content", "web_search_call.results"]),
                     )
@@ -50,7 +50,7 @@ mod example {
 
         let follow_up = client
             .text(
-                Request::messages(
+                TextRequest::messages(
                     model,
                     [
                         Message::user(prompt),
@@ -61,7 +61,7 @@ mod example {
                     ],
                 )
                 .reasoning(opencode_ai::ReasoningEffort::Low)
-                .provider_options(OpenAiResponsesOptions::default().include([
+                .native(OpenAiResponsesOptions::default().include([
                     "reasoning.encrypted_content",
                     "web_search_call.results",
                 ]))

@@ -6,7 +6,7 @@
 mod example {
     use std::time::Duration;
 
-    use opencode_ai::{Client, PollConfig, Result, VideoEvent, VideoRequest, providers::xai};
+    use opencode_ai::{Client, PollOptions, Result, VideoEvent, VideoRequest, providers::xai};
 
     pub async fn run(client: &Client, api_key: Option<&str>) -> Result<Vec<&'static str>> {
         let mut provider = xai::Xai::from_env();
@@ -27,7 +27,7 @@ mod example {
                 .resolution("480p")
                 .duration(Duration::from_secs(2)),
             )
-            .poll(PollConfig::new().interval(Duration::from_secs(5)))
+            .poll(PollOptions::new().interval(Duration::from_secs(5)))
             .await?;
         while let Some(item) = stream.next().await {
             let event = item?;

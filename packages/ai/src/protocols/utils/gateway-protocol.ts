@@ -1,6 +1,6 @@
 import { Effect, Option, Schema } from "effect"
 import { Protocol } from "../../route/protocol.js"
-import { StreamEvent, mergeJsonRecords, type AIError, type LLMRequest } from "../../schema/index.js"
+import { StreamEvent, mergeJsonRecords, type AIError, type TextRequest } from "../../schema/index.js"
 import { JsonObject, lenient } from "../shared.js"
 
 interface ParserState<Inner> {
@@ -42,13 +42,13 @@ export function gatewayProtocol<Body, Event, State>(
   input: {
     readonly id: string
     readonly prepare: (
-      request: LLMRequest,
-    ) => Effect.Effect<{ readonly request: LLMRequest; readonly body: Record<string, unknown> }, AIError>
+      request: TextRequest,
+    ) => Effect.Effect<{ readonly request: TextRequest; readonly body: Record<string, unknown> }, AIError>
     /** The `native` keys `prepare` reads. */
     readonly nativeKeys: ReadonlyArray<string>
   },
 ) {
-  const initial = (request: LLMRequest): ParserState<State> => ({
+  const initial = (request: TextRequest): ParserState<State> => ({
     inner: protocol.stream.initial(request),
   })
   const onHalt = protocol.stream.onHalt
@@ -56,7 +56,7 @@ export function gatewayProtocol<Body, Event, State>(
   return Protocol.extend(protocol, {
     id: input.id,
     nativeKeys: input.nativeKeys,
-    from: Effect.fnUntraced(function* (request: LLMRequest, base) {
+    from: Effect.fnUntraced(function* (request: TextRequest, base) {
       const prepared = yield* input.prepare(request)
       const body = yield* base(prepared.request)
       return { ...body, ...prepared.body }

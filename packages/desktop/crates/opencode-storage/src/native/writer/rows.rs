@@ -27,6 +27,9 @@ pub(super) fn apply(tx: &Connection, batch: &Batch, now: i64, touched: &HashMap<
                 sql::put_state(tx, name, key, value.as_deref(), now)?;
                 if tx.total_changes() != before {
                     stats::record_state(name.len() + key.len() + value.as_deref().map_or(0, str::len));
+                    if name == crate::native::search::meta::NAMESPACE {
+                        crate::native::search::meta::sync_rows(tx, key, value.as_deref())?;
+                    }
                 }
             }
         }

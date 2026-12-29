@@ -6,7 +6,6 @@ import manifest from "../package.json" with { type: "json" }
 /**
  * Entry points that are intentionally Effect-only and therefore excluded from the Promise surface guard:
  * - `./effect`: the Effect runtime entry point itself
- * - `./testing`: Effect test layers and streams (`TestLLM`, `TestAI.layer`, `compileRequest`)
  * - `./experimental`: Effect-only experimental APIs (`Extraction.generate`, `Realtime.connect`)
  *
  * Every other entry point in `package.json#exports` — `@opencode/ai`, `@opencode/ai/apis`, `@opencode/ai/providers`,
@@ -14,7 +13,7 @@ import manifest from "../package.json" with { type: "json" }
  * (`/apis`, `/providers`, `/providers/*`) keep their public surface Effect-free; Effect-only extensions live on
  * `@opencode/ai/effect`.
  */
-export const EFFECT_ONLY_ENTRIES = new Set(["./effect", "./testing", "./experimental"])
+export const EFFECT_ONLY_ENTRIES = new Set(["./effect", "./experimental"])
 
 /**
  * Package-internal modules (relative to `src/`, POSIX-normalized) that belong exclusively to the Effect
@@ -26,8 +25,6 @@ const EFFECT_ONLY_INTERNALS = new Set([
   "ai.ts",
   "ai-service.ts",
   "tool-runtime.ts",
-  "testing.ts",
-  "test-ai.ts",
   "route/executor.ts",
   "route/executor-service.ts",
   "route/protocol.ts",

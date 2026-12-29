@@ -7,7 +7,7 @@ import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { ai } from "@opencode/ai/effect"
 import { openai } from "@opencode/ai/providers"
-import { compileRequest } from "@opencode/ai/testing"
+import { compileRequest } from "../../ai/test/lib/testing"
 import { Location } from "@opencode/core/location"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Permission } from "@opencode/core/permission"
@@ -1191,7 +1191,7 @@ describe("Code Mode opencode:// fetch", () => {
       expect.objectContaining({
         action: "opencode_api",
         resources: [`POST /api/session/${context.sessionID}/prompt`],
-        save: ["POST *"],
+        save: ["POST /api/session/*/prompt"],
       }),
     ])
     const denied = permissionService({

@@ -58,11 +58,11 @@ impl TableLook {
 pub enum TableWidth {
     Column = 0,
     BleedRight = 1,
+    #[default]
     BleedSymmetric = 2,
     /// Start-anchored three-regime breakout: stay flush with the prose start edge inside the
     /// column, expand into the trailing gutter first, and center only when the table must cross
     /// the start spine.
-    #[default]
     Auto = 3,
 }
 
@@ -125,7 +125,7 @@ thread_local! {
     static DILATED: Cell<bool> = const { Cell::new(false) };
     static DEFAULT_LOOK: Cell<LookSource> = const { Cell::new(LookSource::Knobs(TableLook::ConsoleV2)) };
     static LOOK: Cell<LookSource> = const { Cell::new(LookSource::Knobs(TableLook::ConsoleV2)) };
-    static TABLE_WIDTH: Cell<TableWidth> = const { Cell::new(TableWidth::Auto) };
+    static TABLE_WIDTH: Cell<TableWidth> = const { Cell::new(TableWidth::BleedSymmetric) };
     static TABLE_HUG: Cell<bool> = const { Cell::new(true) };
     static TABLE_FADE: Cell<TableFade> = const { Cell::new(TableFade::Pt24) };
     static TABLE_COLUMNS: Cell<TableColumns> = const { Cell::new(TableColumns::Optimal) };

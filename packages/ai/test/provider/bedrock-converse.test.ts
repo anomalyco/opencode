@@ -7,7 +7,7 @@ import { HttpClientRequest } from "effect/http"
 import {
   ai,
   CacheHint,
-  type LanguageModel,
+  type Model,
   StreamEvent,
   Media,
   Message,
@@ -115,7 +115,7 @@ const noAmbientAWS = {
   AWS_EC2_METADATA_DISABLED: "true",
 }
 
-const captureRequest = (target: LanguageModel) =>
+const captureRequest = (target: Model) =>
   Effect.gen(function* () {
     const seen: Array<Request> = []
     yield* ai.generate({ ...baseRequest, model: target }).pipe(
@@ -134,7 +134,7 @@ const captureRequest = (target: LanguageModel) =>
     return seen[0]!
   })
 
-const captureHeaders = (target: LanguageModel) => captureRequest(target).pipe(Effect.map((request) => request.headers))
+const captureHeaders = (target: Model) => captureRequest(target).pipe(Effect.map((request) => request.headers))
 
 const model = AmazonBedrock.amazonBedrock({
   baseURL: "https://bedrock-runtime.test",

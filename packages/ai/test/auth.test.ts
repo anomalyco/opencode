@@ -205,7 +205,7 @@ describe("caller http.headers precedence", () => {
     Effect.gen(function* () {
       const provider = OpenAI.openai({ apiKey: "sk-provider" })
       const embedReq = yield* capture(
-        ai.embedding.generate({
+        ai.embed({
           model: provider.embedding("text-embedding-3-small"),
           values: ["hello"],
           http: {

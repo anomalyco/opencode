@@ -17,7 +17,7 @@ use crate::media::protocol::{
 };
 use crate::protocols::image_sizing::{self, Limits, Shape};
 use crate::schema::events::{ImageMeter, Usage, UsageFlow};
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, NativeMetadata, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub const PATH: &str = "/services/aigc/multimodal-generation/generation";
@@ -51,7 +51,7 @@ pub struct AlibabaImageOptions {
     pub enable_sequential: Option<bool>,
 }
 
-impl From<AlibabaImageOptions> for NativeOptions {
+impl From<AlibabaImageOptions> for NativeMap {
     fn from(options: AlibabaImageOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -66,7 +66,7 @@ pub fn api() -> Api {
     Api::image("alibaba-images", Arc::new(AlibabaImagesProtocol))
 }
 
-fn normalize_native(native: &NativeOptions) -> Map<String, Value> {
+fn normalize_native(native: &NativeMap) -> Map<String, Value> {
     let mut out = Map::new();
     let aliases = [
         ("negativePrompt", "negative_prompt"),
@@ -140,7 +140,7 @@ impl ImageRouteProtocol for AlibabaImagesProtocol {
         if let Some(n) = request.n {
             parameters.insert("n".into(), json!(n.get()));
         }
-        let native_params = normalize_native(&request.native);
+        let native_params = normalize_native(&request.native_raw);
         deep_merge_json(&mut parameters, native_params);
 
         let mut body = Map::new();

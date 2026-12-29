@@ -7,7 +7,7 @@ import {
   Message,
   SystemMessage,
   ToolDefinition,
-  type LLMRequest,
+  type TextRequest,
   type ToolChanges,
   type ToolEntry,
 } from "./schema/messages.js"
@@ -19,7 +19,7 @@ export type ToolUpdate = NonNullable<NonNullable<Capabilities["tools"]>["updates
 export interface ToolUpdateEncoding {
   readonly kinds: ReadonlyArray<ToolUpdate>
   /** Whether the marker at this message index can be sent where it is. Defaults to anywhere. */
-  readonly placeable?: (request: LLMRequest, index: number) => boolean
+  readonly placeable?: (request: TextRequest, index: number) => boolean
   /** Whether a tool can be added or removed in place. Defaults to every tool. */
   readonly declarable?: (tool: ToolEntry) => boolean
 }
@@ -28,11 +28,11 @@ export const toolsUpdate = (message: Message): ToolChanges | undefined =>
   message.role === "system" ? message.tools : undefined
 
 /** Whether any marker adds a tool, so a request without top-level tools still declares some. */
-export const addsTools = (request: LLMRequest) =>
+export const addsTools = (request: TextRequest) =>
   request.messages.some((message) => (toolsUpdate(message)?.add.length ?? 0) > 0)
 
 /** The changes this route sends in place: the model's `tools.updates` that the protocol's encoding covers. */
-export const toolUpdateKinds = (request: LLMRequest) => {
+export const toolUpdateKinds = (request: TextRequest) => {
   const encoding = httpApi(request.model)?.protocol.toolUpdates
   return (request.model.capabilities?.tools?.updates ?? []).filter((kind) => encoding?.kinds.includes(kind))
 }
@@ -56,12 +56,12 @@ export const foldTools = <Item extends { readonly name: string }>(
  * `tools.updates` and the protocol's encoding both cover what it does: `add` a new name, `replace` a name declared
  * before (even if removed since), `remove` a current tool. Removing a name that matches no current tool does nothing.
  */
-export const planToolUpdates = (request: LLMRequest): LLMRequest => plan(request, toolUpdateKinds(request))
+export const planToolUpdates = (request: TextRequest): TextRequest => plan(request, toolUpdateKinds(request))
 
 /** Fold every marker into the top-level tools, as a route without in-place tool changes sends them. */
-export const foldToolUpdates = (request: LLMRequest): LLMRequest => plan(request, [])
+export const foldToolUpdates = (request: TextRequest): TextRequest => plan(request, [])
 
-const plan = (request: LLMRequest, supported: ReadonlyArray<ToolUpdate>): LLMRequest => {
+const plan = (request: TextRequest, supported: ReadonlyArray<ToolUpdate>): TextRequest => {
   const changes = request.messages.flatMap((message, index) =>
     message.role === "system" && message.tools !== undefined ? [{ index, ...message.tools }] : [],
   )
@@ -146,9 +146,9 @@ const toolNames = (tools: ReadonlyArray<ToolEntry>) => flattenTools(tools).map((
 
 /** Rewrite the tools each marker adds, keeping the request identity when there are no markers. */
 export const mapToolUpdates = (
-  request: LLMRequest,
+  request: TextRequest,
   f: (tools: ReadonlyArray<ToolEntry>) => ReadonlyArray<ToolEntry>,
-): LLMRequest => {
+): TextRequest => {
   if (!request.messages.some((message) => toolsUpdate(message) !== undefined)) return request
   return {
     ...request,

@@ -419,8 +419,13 @@ pub fn launch_families() -> (&'static str, &'static str) {
     (adapter::launch_env().init_features)();
     let mut settings = if cli_arg("--fixture").is_some() { Default::default() } else { load_cached_settings() };
     apply_font_args(&mut settings);
-    fonts::ensure_for_settings(&settings, None);
-    let (sans, mono) = families(&settings);
+    intern_families(&settings)
+}
+
+/// Interned `(sans, mono)` family lists for `settings`, ensuring optional bundled faces are loaded.
+pub(crate) fn intern_families(settings: &Settings) -> (&'static str, &'static str) {
+    fonts::ensure_for_settings(settings, None);
+    let (sans, mono) = families(settings);
     (intern_family(sans, &UI_FONTS), intern_family(mono, &CODE_FONTS))
 }
 

@@ -196,7 +196,7 @@ fn header(p: &Pal, entry: &Rc<Entry>, spec: HeaderSpec, ops: &dyn DetailOps) -> 
         row()
             .gap(6.0)
             .center_y()
-            .child(rune_kit::Loader::new().size(12.0).build(&kit(p)).a11y_hidden())
+            .child(opencode_ui::widgets::loader().size(12.0).build(&kit(p)).a11y_hidden())
             .child(text(t!("automations.status.running")).font(BODY).color(p.text))
     } else if failed {
         status_pill(p.danger, true, text(t!("automations.note.failed")).font(BODY).color(p.danger))
@@ -264,7 +264,7 @@ fn header(p: &Pal, entry: &Rc<Entry>, spec: HeaderSpec, ops: &dyn DetailOps) -> 
             actions = actions.child(
                 button(t!("automations.action.running"), ButtonVariant::Loading)
                     .control_size(ControlSize::Small)
-                    .leading(rune_kit::Loader::new().size(14.0).build(&kit(p)).a11y_hidden())
+                    .leading(opencode_ui::widgets::loader().size(14.0).build(&kit(p)).a11y_hidden())
                     .build(&kit(p))
                     .key("auto-run-now"),
             );

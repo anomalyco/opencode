@@ -756,6 +756,52 @@ test("a finished compaction summary shows a last line that streaming would hold 
   await setup.waitForFrame((frame) => frame.includes("SUMMARY | END"))
 })
 
+test("a streamed reply shows a last line that streaming would hold back while its step is open", async () => {
+  await using state = await tmpdir()
+  const session = {
+    id: "ses_streamed",
+    title: "Streamed fixture",
+    projectID: "project",
+    location: { directory },
+    agent: "build",
+    model: { providerID: "fixture", id: "model" },
+    cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    time: { created: 1, updated: 2 },
+  }
+  await using setup = await createAppFixture({
+    state: state.path,
+    config: { animations: false, tabs: { mode: "off" }, session: { sidebar: "hide" } },
+    args: { sessionID: session.id },
+    fetch: (url) => {
+      if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
+      if (url.pathname === `/api/session/${session.id}/message`)
+        return json({
+          data: [
+            {
+              id: "msg_streamed",
+              type: "assistant",
+              agent: session.agent,
+              model: session.model,
+              // The provider response ended, but the step stays open while a tool runs.
+              time: { created: 2, streamed: 3 },
+              // A streaming document holds a line starting with `[` that may still become a link reference definition.
+              content: [{ type: "text", text: "[Release](https://example.com) merged. STREAMED_END" }],
+            },
+          ],
+          cursor: {},
+        })
+      if (
+        url.pathname === `/api/session/${session.id}/inbox` ||
+        url.pathname === `/api/session/${session.id}/permission`
+      )
+        return json({ data: [] })
+      return undefined
+    },
+  })
+  await setup.waitForFrame((frame) => frame.includes("STREAMED_END"))
+})
+
 // Thinking "show" draws the thought as its own part; "hide" draws it in a thought group, opened with a click.
 test.each(["show", "hide"] as const)(
   "a finished thought shows a last line that streaming would hold back (thinking %s)",

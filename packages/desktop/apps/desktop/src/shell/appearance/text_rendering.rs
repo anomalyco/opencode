@@ -93,6 +93,16 @@ fn resolve(choice: TextRenderer, hardware_gpu: HardwareGpu) -> Rendering {
     }
 }
 
+/// Effective [`FontSmoothing`] for `choice` and `hardware_gpu`, honoring the `--font-smoothing`
+/// override when set and keeping GPU-only modes gated until `hardware_gpu` is ready.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn effective_mode(choice: TextRenderer, hardware_gpu: HardwareGpu) -> FontSmoothing {
+    match measured() {
+        Some((mode, _)) => mode,
+        None => resolve(choice, hardware_gpu).mode(),
+    }
+}
+
 /// Draws this window's text as Appearance › Text rendering says; Rune redraws only when the
 /// mode changes. Returns `true` when the resolved [`Rendering`] state changed.
 pub(super) fn poll_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {

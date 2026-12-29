@@ -2,7 +2,7 @@ export * as VideoGeneration from "./video-generation.js"
 
 import { randomUUID } from "node:crypto"
 import path from "node:path"
-import type { VideoStatus } from "@opencode/ai/effect"
+import type { JobStatus } from "@opencode/ai/effect"
 import { and, eq, sql } from "drizzle-orm"
 import {
   type VideoCompleted,
@@ -121,7 +121,7 @@ const decode = Schema.decodeUnknownOption(JobRecord)
 const encode = Schema.encodeSync(JobRecord)
 const decodeID = Schema.decodeUnknownOption(VideoID)
 
-function formatVideoMessage(status: Extract<VideoStatus, { status: "running" }>): string | undefined {
+function formatVideoMessage(status: Extract<JobStatus, { status: "running" }>): string | undefined {
   if (status.queuePosition !== undefined && status.queuePosition > 0) {
     const parts = [`Queued (#${Math.round(status.queuePosition)})`]
     if (status.queueWaitSeconds !== undefined && status.queueWaitSeconds > 0)
@@ -145,7 +145,7 @@ function formatVideoMessage(status: Extract<VideoStatus, { status: "running" }>)
   return undefined
 }
 
-export function toJobProgress(status: Extract<VideoStatus, { status: "running" }>): Progress | undefined {
+export function toJobProgress(status: Extract<JobStatus, { status: "running" }>): Progress | undefined {
   const queued = status.queuePosition !== undefined && status.queuePosition > 0
   const refining = status.phase?.toLowerCase() === "refining"
   let progress = status.progress

@@ -1,13 +1,7 @@
 import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
 import { Protocol } from "../route/protocol.js"
-import {
-  AIError,
-  StreamEvent,
-  type LanguageModelCompatibility,
-  type LLMRequest,
-  type Capabilities,
-} from "../schema/index.js"
+import { AIError, StreamEvent, type Compatibility, type TextRequest, type Capabilities } from "../schema/index.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { OpenAIChat } from "./openai-chat.js"
 import { JsonObject, optionalArray, optionalNull, ProviderShared } from "./shared.js"
@@ -126,7 +120,7 @@ const MARKER = "__ENCRYPTED_REASONING__"
 // Request lowering
 // ---------------------------------------------------------------------------
 
-const fromRequest = Effect.fn("VeniceChat.fromRequest")(function* (request: LLMRequest) {
+const fromRequest = Effect.fn("VeniceChat.fromRequest")(function* (request: TextRequest) {
   const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.native ?? {})
   const body = yield* OpenAIChat.fromRequest(request, {
     cacheControl: cacheControl(),
@@ -295,7 +289,7 @@ const onHalt = Effect.fnUntraced(function* (state: State) {
 
 export const compatibility = {
   maxTokensField: "max_completion_tokens",
-} satisfies LanguageModelCompatibility
+} satisfies Compatibility
 
 export const capabilities = { cache: { affinity: true } } satisfies Capabilities
 
