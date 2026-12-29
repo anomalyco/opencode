@@ -4,6 +4,8 @@ import { NodeHttpServer } from "@effect/platform-node"
 import { NodeHttpCompression, NodeStream } from "@effect/platform-node-shared"
 import { BrowserTunnelGateway } from "@opencode/core/experimental/browser-tunnel"
 import { Bus } from "@opencode/core/bus"
+import { Job } from "@opencode/core/job"
+import { JobOwner } from "@opencode/core/job/owner"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { Automation } from "@opencode/core/automation"
 import { SessionSearchBuild } from "@opencode/core/session/search-build"
@@ -195,11 +197,15 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
           password,
         },
         urls,
+        lifecycle ? [] : [Job.node.replace(Job.configured(JobOwner.current()))],
       ).pipe(Layer.provideMerge(NodeHttpServer.layerHttpServices)),
       applicationScope,
     )
     if (lifecycle) {
       yield* installRestartContinuity(context).pipe(Effect.provideService(Scope.Scope, applicationScope))
+    } else {
+      // Unregistered servers share the database. Never take over session claims on plain serve.
+      yield* Effect.forkIn(Context.get(context, SessionRestart.Service).recoverOrphanedScripts(), applicationScope)
     }
     // Automations run from any server process (`service`, `opencode serve`, or `--standalone`); the table holds all their state.
     yield* Effect.forkIn(Context.get(context, Automation.Service).run, applicationScope)
