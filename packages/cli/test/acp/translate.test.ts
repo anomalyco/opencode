@@ -772,6 +772,7 @@ function translate(row: Row) {
   if (row.messages) {
     const capabilities = {
       childSessionUpdates: context.childUpdates,
+      autonomousTurns: false,
       formElicitation: false,
       compaction: context.compaction,
     }

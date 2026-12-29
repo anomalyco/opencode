@@ -137,6 +137,12 @@ const ChildUpdate = Schema.Union([
   }),
 ])
 
+const TurnUpdate = Schema.Struct({
+  sessionId: Schema.String,
+  status: Schema.Literals(["running", "completed", "interrupted", "failed"]),
+  error: Schema.optional(Schema.Struct({ type: Schema.String, message: Schema.String })),
+})
+
 export type WireOptions = {
   readonly fetch?: (request: ServerRequest) => Response | undefined | Promise<Response | undefined>
   readonly onPrompt?: Hook<{
@@ -177,6 +183,7 @@ type Catalog = {
 
 export type InitializeOptions = {
   readonly childSessionUpdates?: boolean
+  readonly autonomousTurns?: boolean
   readonly terminalAuth?: boolean
   readonly elicitation?: boolean
   readonly compaction?: CompactionCapabilities | null
@@ -460,6 +467,7 @@ export async function startWire(options: WireOptions = {}) {
   const updates: SessionNotification[] = []
   const permissions: RequestPermissionRequest[] = []
   const childUpdates: Array<typeof ChildUpdate.Type> = []
+  const turnUpdates: Array<typeof TurnUpdate.Type> = []
   const elicitations: CreateElicitationRequest[] = []
   // Client handlers record SDK-validated params; responses wait until they have seen every earlier agent message.
   const counts = { sent: 0, handled: 0 }
@@ -490,6 +498,9 @@ export async function startWire(options: WireOptions = {}) {
     .onNotification("session/update", (ctx) => handled(updates, ctx.params))
     .onNotification("opencode/session/child_update", Schema.decodeUnknownSync(ChildUpdate), (ctx) =>
       handled(childUpdates, ctx.params),
+    )
+    .onNotification("opencode/session/turn_update", Schema.decodeUnknownSync(TurnUpdate), (ctx) =>
+      handled(turnUpdates, ctx.params),
     )
     .onRequest("session/request_permission", (ctx) => {
       handled(permissions, ctx.params)
@@ -552,6 +563,7 @@ export async function startWire(options: WireOptions = {}) {
         ...(capabilities.compaction !== undefined ? { session: { compaction: capabilities.compaction } } : {}),
         _meta: {
           ...(capabilities.childSessionUpdates ? { "opencode/child-session-updates": true } : {}),
+          ...(capabilities.autonomousTurns ? { "opencode/autonomous-turns": true } : {}),
           ...(capabilities.terminalAuth ? { "terminal-auth": true } : {}),
         },
       },
@@ -564,6 +576,7 @@ export async function startWire(options: WireOptions = {}) {
     updates,
     permissions,
     childUpdates,
+    turnUpdates,
     elicitations,
     logs,
     request,

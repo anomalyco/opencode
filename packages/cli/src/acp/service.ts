@@ -153,7 +153,7 @@ export function make(input: {
           mcpCapabilities: { http: true, sse: false },
           promptCapabilities: { embeddedContext: true, image: true },
           sessionCapabilities: { additionalDirectories: {}, close: {}, delete: {}, fork: {}, list: {}, resume: {} },
-          _meta: { [ACPCapabilities.ChildSessionUpdates]: true },
+          _meta: { [ACPCapabilities.ChildSessionUpdates]: true, [ACPCapabilities.AutonomousTurns]: true },
         },
         authMethods: [authMethod],
         _meta: { steering: { supported: true } },

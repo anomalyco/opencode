@@ -31,7 +31,7 @@ describe("acp session lifecycle over the wire", () => {
         mcpCapabilities: { http: true, sse: false },
         promptCapabilities: { embeddedContext: true, image: true },
         sessionCapabilities: { additionalDirectories: {}, close: {}, delete: {}, fork: {}, list: {}, resume: {} },
-        _meta: { "opencode/child-session-updates": true },
+        _meta: { "opencode/child-session-updates": true, "opencode/autonomous-turns": true },
       },
       agentInfo: { name: "OpenCode" },
       _meta: { steering: { supported: true } },

@@ -17,6 +17,7 @@ import {
   Scope,
   Stream,
 } from "effect"
+import { ACPActivity } from "./activity"
 import type { Capabilities } from "./capabilities"
 import { findModel, type ACPCatalog } from "./catalog"
 import { ACPChild } from "./child"
@@ -63,6 +64,7 @@ type Subscription = {
   readonly events: Queue.Queue<Event, unknown>
   readonly askQueue: Queue.Queue<Effect.Effect<void, ACPError.Error | RequestError>>
   readonly asks: Map<string, Ask>
+  readonly activity?: ACPActivity.Activity
 }
 
 type Turn = {
@@ -93,6 +95,10 @@ export const make = Effect.fnUntraced(function* (input: {
   const drainTimeout = yield* CancelDrainTimeout
   const turns = yield* FiberMap.make<string, PromptResponse, ACPError.Failure>()
   const backgrounds = new WeakMap<Attached, Background>()
+  /** Only for clients that asked for turn reports. */
+  const activities = new WeakMap<Attached, ACPActivity.Activity>()
+  /** Outstanding interrupts of cancels without an open prompt. By session ID, since they outlive an attachment. */
+  const interrupts = new Map<string, Deferred.Deferred<void>>()
   const listeners = new Set<Map<string, number>>()
   const seen = new WeakSet<object>()
 
@@ -131,6 +137,12 @@ export const make = Effect.fnUntraced(function* (input: {
       subscriptionScope,
       Effect.sync(() => listeners.delete(depth)),
     )
+    const activity = activities.get(attached)
+    if (activity)
+      yield* Scope.addFinalizer(
+        subscriptionScope,
+        ACPActivity.update(input.connection, activity, { working: false }, { status: "interrupted" }),
+      )
     const events = yield* Queue.unbounded<Event, unknown>()
     yield* input.client.event.subscribe().pipe(
       // All listeners receive the same event object. Index it once before any consumer can
@@ -152,6 +164,7 @@ export const make = Effect.fnUntraced(function* (input: {
       events,
       askQueue: yield* Queue.unbounded<Effect.Effect<void, ACPError.Error | RequestError>>(),
       asks: new Map(),
+      activity,
     }
     yield* Queue.take(subscription.askQueue).pipe(
       Effect.flatten,
@@ -303,6 +316,7 @@ export const make = Effect.fnUntraced(function* (input: {
   })
 
   const advance = Effect.fnUntraced(function* (turn: Turn, event: OpenCodeEvent) {
+    if (turn.subscription.activity) yield* ACPActivity.observe(input.connection, turn.subscription.activity, event)
     // A script can move to the background while one of its permissions is still pending.
     if (event.type === "session.tool.success" && typeof event.data.metadata?.jobID === "string") {
       for (const ask of turn.subscription.asks.values()) {
@@ -539,11 +553,36 @@ export const make = Effect.fnUntraced(function* (input: {
     ),
   )
 
+  const trackPrompt = Effect.fnUntraced(function* (attached: Attached) {
+    const activity = activities.get(attached) ?? ACPActivity.make(attached.id)
+    activities.set(attached, activity)
+    yield* ACPActivity.update(input.connection, activity, { prompts: activity.prompts + 1 })
+    // Forked before the background consumer waits for the same response, so `running` precedes what that sends.
+    yield* Effect.exit(yield* ACPConnection.Responded).pipe(
+      Effect.andThen(
+        Effect.suspend(() => ACPActivity.update(input.connection, activity, { prompts: activity.prompts - 1 })),
+      ),
+      (effect) => input.sessions.fork(attached, effect),
+      Effect.ignore,
+    )
+  })
+
   // Only command submission, prompt execution and the last check in settle are interruptible, so a response follows.
   const run = Effect.fn("cli.acp.turn.run")(function* (params: PromptRequest) {
     const attached = yield* input.sessions.require(params.sessionId)
+    if ((yield* Ref.get(input.capabilities)).autonomousTurns) yield* trackPrompt(attached)
     yield* input.sessions.restoreMcp(attached)
     const prompt = yield* ACPPrompt.prepare(yield* input.catalog.get(attached.cwd), params.prompt)
+    const stopping = interrupts.get(attached.id)
+    if (stopping) {
+      // Nothing is submitted yet, so a cancel here has nothing to interrupt.
+      const waited = yield* Deferred.await(stopping).pipe(
+        Effect.as("succeeded" as const),
+        Effect.interruptible,
+        Effect.exit,
+      )
+      if (Exit.isFailure(waited)) return yield* settle(attached, ACPTranslate.initial, waited)
+    }
     // Commands don't have a matching inbox delivery. Leave the existing consumer running.
     if (prompt.command && backgrounds.get(attached)?.active) {
       const exit = yield* submit(attached, prompt).pipe(
@@ -615,7 +654,20 @@ export const make = Effect.fnUntraced(function* (input: {
       return { outcome: "injected" } as const
     }),
     cancel: Effect.fnUntraced(function* (params) {
-      yield* FiberMap.remove(turns, params.sessionId)
+      if (FiberMap.hasUnsafe(turns, params.sessionId)) return yield* FiberMap.remove(turns, params.sessionId)
+      const attached = yield* input.sessions.require(params.sessionId).pipe(Effect.orElseSucceed(() => undefined))
+      const activity = attached && activities.get(attached)
+      if (!activity?.working || activity.prompts > 0 || interrupts.has(activity.sessionID)) return
+      const stopping = yield* Deferred.make<void>()
+      interrupts.set(activity.sessionID, stopping)
+      yield* interrupt(activity.sessionID).pipe(
+        Effect.ensuring(
+          Effect.suspend(() => {
+            interrupts.delete(activity.sessionID)
+            return Deferred.succeed(stopping, undefined)
+          }),
+        ),
+      )
     }),
     close: Effect.fn("cli.acp.turn.close")(function* (sessionID) {
       if (FiberMap.hasUnsafe(turns, sessionID)) return yield* FiberMap.remove(turns, sessionID)
