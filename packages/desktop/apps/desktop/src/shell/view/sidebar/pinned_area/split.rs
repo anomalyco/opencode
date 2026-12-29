@@ -427,6 +427,7 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
             has_draft,
             d.shortcut,
             ctx.show_hints,
+            ctx.recent,
         ),
         (d.title.as_str(), project_key, drag_offset.to_bits(), drag_lifted),
         (&details, leads, ctx.hover_none, ctx.actions),
