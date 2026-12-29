@@ -559,7 +559,7 @@ const READABLE_PROSE_W: f32 = 560.0;
 
 /// Maximum trailing-gutter breakout allowed before `TableBleed::EndFirst` centers a table.
 const AUTO_END_BLEED_CAP: f32 = 424.0;
-/// Maximum rescue width for dense wide tables under `TableWidth::Auto`.
+/// Maximum rescue width for dense wide tables under `TableColumns::Optimal`.
 const AUTO_RESCUE_MAX_W: f32 = 1440.0;
 
 /// Whether top-level reply tables may break out of `col_w` under `tw`.
@@ -603,9 +603,12 @@ pub(super) fn bleed_style_for(
             Some((style, false, avail_w, gutter))
         }
         TableWidth::BleedSymmetric => {
-            // Cap breakout width so wide tables stay scannable on ultrawide monitors while never
-            // shrinking below the user's configured reading column.
-            Some(centered(col_w.max(1120.0), rune_kit::TableBleed::Symmetric))
+            // Normal tables stay capped at 1120 pt (via Rune's `STD_BLEED_MAX` under Optimal),
+            // while dense wide tables keep the 1440 pt centered rescue on ultrawide panes.
+            let is_opt = opencode_ui::readability::table_columns()
+                == opencode_ui::readability::TableColumns::Optimal;
+            let cap = if is_opt { col_w.max(AUTO_RESCUE_MAX_W) } else { col_w.max(1120.0) };
+            Some(centered(cap, rune_kit::TableBleed::Symmetric))
         }
         TableWidth::Auto => {
             // Give the centered row enough symmetric gutter for a full 424 pt start-anchored
