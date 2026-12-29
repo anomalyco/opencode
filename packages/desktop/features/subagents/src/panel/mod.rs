@@ -240,7 +240,8 @@ fn build_subagent_row<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str, i
     let (name, model) = (subagent_name(it), host.subagent_model(&it.session));
     let ms = (it.started > 0).then(|| clock - it.started);
     let end_el = shells_view::end(host, p, &it.session, activity::Kind::Subagent, ms, time_w);
-    let lead = marks::subagent_lead(p, model.as_ref().and_then(|m| m.provider_icon), marks::subagent_dot(host, p, &it.session));
+    let lead = marks::subagent_lead(p, model.as_ref().and_then(|m| m.provider_icon), marks::subagent_dot(host, p, &it.session), it.idle);
+    let end_el = if it.idle { end_el.opacity(0.6) } else { end_el };
     build_subagent_row_shell(p, it, nesting, name, model.as_ref(), lead, end_el)
         .on_visible(move |s: &mut H, on, tx: &mut Tx| prefetch_on_visible(s, &visible, on, tx))
         .on_pointer_move_local(move |s: &mut H, ev: PointerEvent, tx: &mut Tx| prefetch_on_pointer_move(s, &hover, ev, tx))
@@ -253,8 +254,11 @@ fn build_subagent_row_shell(p: &Pal, it: &Running, nesting: &nest::NestRow, name
     let mut r = with_prefixed_key("sub-", &it.session, |k| row().key(k))
         .role("menuitem").label(label).w_full().h(panel_row()).pl(nest::indent(nesting.depth)).pr(nest::ROW_PAD).gap(6.0).center_y().radius(ROW_RADIUS)
         .focus_default(p).hover(p.row_active).hover_group_focus().children(nest::guides(p, nesting)).child(leading)
-        .children((!name.is_empty()).then(|| session_view::popover::badge(p, &name).key("agent")))
-        .child(text(it.label.clone()).key("label").dir(rune::Direction::Auto).font(UI).color(p.muted).truncate_fade_width(shells_view::TITLE_FADE_EM).grow(1.0).shrink().min_w(0.0))
+        .children((!name.is_empty()).then(|| {
+            let badge = session_view::popover::badge(p, &name).key("agent");
+            if it.idle { badge.opacity(0.6) } else { badge }
+        }))
+        .child(text(it.label.clone()).key("label").dir(rune::Direction::Auto).font(UI).color(if it.idle { p.faint } else { p.muted }).truncate_fade_width(shells_view::TITLE_FADE_EM).grow(1.0).shrink().min_w(0.0))
         .child(end_el);
     if let Some(m) = model {
         let mut tip = match &m.variant {
