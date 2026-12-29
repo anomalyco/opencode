@@ -42,8 +42,6 @@ pub(super) struct ResultInput<'a> {
 
 #[derive(Serialize)]
 pub(super) struct TunnelTicketInput<'a> {
-    #[serde(rename = "sessionID")]
-    pub(super) session_id: &'a str,
     #[serde(rename = "connectionID")]
     pub(super) connection_id: &'a str,
     pub(super) protocol: u8,
@@ -51,8 +49,6 @@ pub(super) struct TunnelTicketInput<'a> {
 
 #[derive(Serialize)]
 pub(super) struct TunnelGrantInput<'a> {
-    #[serde(rename = "sessionID")]
-    pub(super) session_id: &'a str,
     #[serde(rename = "connectionID")]
     pub(super) connection_id: &'a str,
     pub(super) target: &'a TunnelTarget,

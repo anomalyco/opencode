@@ -97,6 +97,9 @@ mod ops {
         fn dismiss_popup_btn(&self, p: &Pal, key: String, label: &'static str, tab_id: u64) -> El;
         fn perm_btn(&self, spec: PermBtnSpec<'_>) -> El;
         fn dismiss_perm_btn(&self, p: &Pal, key: String, label: &'static str, tab_id: u64, req_id: u64) -> El;
+        fn pair_connect_btn(&self, k: &rune_kit::Kit, label: &str, key: String) -> El;
+        fn pair_dismiss_btn(&self, k: &rune_kit::Kit, label: &str, key: String) -> El;
+        fn pair_close_btn(&self, p: &Pal, key: String, label: &'static str) -> El;
     }
 
     const _: Option<&dyn BarsOps> = None;
@@ -146,6 +149,27 @@ mod ops {
                 app.browser_mut().host.answer_permission(tab_id, req_id, PermissionDecision::Dismiss);
             })
         }
+        #[allow(deprecated)]
+        fn pair_connect_btn(&self, k: &rune_kit::Kit, label: &str, key: String) -> El {
+            opencode_ui::widgets::button(label, ButtonVariant::Contrast)
+                .size(rune_kit::ButtonSize::Small)
+                .on_press(|app: &mut H| crate::browse::pairing::start_pairing(app))
+                .build(k)
+                .key(key)
+        }
+        #[allow(deprecated)]
+        fn pair_dismiss_btn(&self, k: &rune_kit::Kit, label: &str, key: String) -> El {
+            opencode_ui::widgets::button(label, ButtonVariant::Ghost)
+                .size(rune_kit::ButtonSize::Small)
+                .on_press(|app: &mut H| crate::browse::pairing::dismiss_pairing(app))
+                .build(k)
+                .key(key)
+        }
+        fn pair_close_btn(&self, p: &Pal, key: String, label: &'static str) -> El {
+            dismiss_icon_btn(p, key, label, |app: &mut H| {
+                crate::browse::pairing::dismiss_pairing(app);
+            })
+        }
     }
 }
 
@@ -161,6 +185,10 @@ fn view_bars_inner(s: &dyn BrowserSurfaceHost, ops: &dyn ops::BarsOps, p: &Pal, 
     let mut out = Vec::new();
     let k = &kit(p);
     let bar_key = |base: &'static str| pane_modal_key(base, tab_id);
+
+    if let Some(pair_bar) = pairing_bar(s, ops, p, k, tab_id) {
+        out.push(pair_bar);
+    }
 
     if let Some(reason) = tab.prompts.blocked_guard.reason()
         && (tab.prompts.agent_driven || matches!(reason, browser_pane::BlockedGuardReason::Passkey { .. }))
@@ -332,6 +360,67 @@ fn view_bars_inner(s: &dyn BrowserSurfaceHost, ops: &dyn ops::BarsOps, p: &Pal, 
     }
 
     out
+}
+
+fn pairing_bar(
+    s: &dyn BrowserSurfaceHost,
+    ops: &dyn ops::BarsOps,
+    p: &Pal,
+    k: &rune_kit::Kit,
+    tab_id: u64,
+) -> Option<El> {
+    use crate::browse::PairingState;
+    let state = &s.prompts().pairing.state;
+    let bar_key = |base: &'static str| pane_modal_key(base, tab_id);
+    let (msg, actions) = match state {
+        PairingState::Offer { .. } => (
+            t!("rune.browser.pairing.offer"),
+            row()
+                .gap(4.0)
+                .center_y()
+                .child(ops.pair_dismiss_btn(k, t!("rune.browser.prompt.dismiss"), bar_key("browser-pairing-dismiss")))
+                .child(ops.pair_connect_btn(k, t!("rune.browser.pairing.connect"), bar_key("browser-pairing-connect"))),
+        ),
+        PairingState::Pairing { .. } => (
+            t!("rune.browser.pairing.waiting"),
+            row()
+                .gap(4.0)
+                .center_y()
+                .child(ops.pair_dismiss_btn(k, t!("rune.browser.prompt.dismiss"), bar_key("browser-pairing-dismiss"))),
+        ),
+        PairingState::Connected { .. } => (
+            t!("rune.browser.pairing.connected"),
+            row()
+                .gap(4.0)
+                .center_y()
+                .child(ops.pair_close_btn(p, bar_key("browser-pairing-close"), t!("common.close"))),
+        ),
+        PairingState::Failed { .. } => (
+            t!("rune.browser.pairing.failed"),
+            row()
+                .gap(4.0)
+                .center_y()
+                .child(ops.pair_dismiss_btn(k, t!("rune.browser.prompt.dismiss"), bar_key("browser-pairing-dismiss")))
+                .child(ops.pair_connect_btn(k, t!("rune.browser.pairing.retry"), bar_key("browser-pairing-retry"))),
+        ),
+        PairingState::Hidden | PairingState::Checking | PairingState::Dismissed => return None,
+    };
+    Some(bar_wrap(
+        bar_key("browser-pairing-bar"),
+        p,
+        row()
+            .role("status")
+            .w_full()
+            .min_h(36.0)
+            .px(12.0)
+            .py(8.0)
+            .gap(12.0)
+            .center_y()
+            .fill(p.layer1)
+            .child(icon(&ic::GLOBE, 14.0).color(p.icon_muted))
+            .child(text(msg).font(UI_SMALL).color(p.text).grow(1.0).shrink().min_w(0.0).wrap())
+            .child(actions),
+    ))
 }
 
 fn bar_wrap(key: String, p: &Pal, inner: El) -> El {

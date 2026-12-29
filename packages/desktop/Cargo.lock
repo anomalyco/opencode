@@ -1192,6 +1192,7 @@ dependencies = [
  "browser-policy",
  "getrandom 0.4.3",
  "jpeg-encoder",
+ "net-trust",
  "opencode-i18n",
  "opencode-kernel",
  "opencode-kit",
@@ -1210,6 +1211,7 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
+ "ureq",
  "url",
 ]
 

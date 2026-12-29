@@ -39,7 +39,7 @@ use socket2::{Domain, Protocol, Socket, Type};
 use super::super::framing::{constant_time_eq, write_502_body, write_status};
 use super::super::http::AbortHandle;
 use super::super::proxy_machine::{ProxyEffect, ProxyEvent, ProxyState};
-use super::super::types::{LocationRef, MAX_TUNNELS, MuxCloseInfo, TunnelTarget, setup_failed, try_random_hex};
+use super::super::types::{MAX_TUNNELS, MuxCloseInfo, TunnelTarget, setup_failed, try_random_hex};
 use super::diag::{ProxyMethod, ProxyRejectCause, TunnelDiag, TunnelDiagSink, classify_open_error};
 use super::pool::OriginPool;
 use super::stream::TransportController;
@@ -162,21 +162,14 @@ pub struct TunnelProxy {
 
 impl TunnelProxy {
     /// Starts an authenticated loopback proxy bound strictly to IP literal `127.0.0.1:0` with
-    /// fresh 384-bit OS-CSPRNG credentials, forwarding all traffic through `server`'s browser
-    /// tunnel RPCs for `(location, session_id, connection_id)`.
-    pub fn start(
-        server: Server,
-        location: LocationRef,
-        session_id: String,
-        connection_id: String,
-    ) -> Result<Self, String> {
-        Self::start_with_diag(server, location, session_id, connection_id, None)
+    /// fresh 384-bit OS-CSPRNG credentials, forwarding all traffic through `server`'s per-server
+    /// binary WebSocket browser tunnel for `connection_id`.
+    pub fn start(server: Server, connection_id: String) -> Result<Self, String> {
+        Self::start_with_diag(server, connection_id, None)
     }
 
     pub fn start_with_diag(
         server: Server,
-        location: LocationRef,
-        session_id: String,
         connection_id: String,
         diag: Option<TunnelDiagSink>,
     ) -> Result<Self, String> {
@@ -191,7 +184,7 @@ impl TunnelProxy {
             "Basic {}",
             base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"))
         );
-        let transport = Arc::new(TransportController::new(server, location, session_id, connection_id, diag));
+        let transport = Arc::new(TransportController::new(server, connection_id, diag));
         let pool = Arc::new(OriginPool::default());
         let shared = Arc::new(Mutex::new(SharedProxy {
             state: ProxyState::Open,
@@ -233,17 +226,14 @@ impl TunnelProxy {
         })
     }
 
-    /// Activates negotiated transport once `attached` arrives: prewarms binary WebSocket `ClientMux`
-    /// when `tunnel.ws.v1` is advertised (unless `OPENCODE_BROWSER_TUNNEL_TRANSPORT=legacy`).
+    /// Activates the per-server binary WebSocket `ClientMux` prewarm.
     pub fn activate(
         &self,
-        capabilities: &[String],
         on_stream_ready: Box<dyn FnOnce() + Send + 'static>,
         on_stream_closed: Box<dyn FnOnce(MuxCloseInfo) + Send + 'static>,
     ) {
         let pool = self.pool.clone();
         self.transport.activate(
-            capabilities,
             on_stream_ready,
             on_stream_closed,
             Arc::new(move || pool.clear()),

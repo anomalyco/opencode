@@ -696,5 +696,5 @@ pub fn dispose_all(app: &mut dyn BrowserRpcHost) {
         old.dispose_cleanup(app);
     }
     sync_mcp_suppression(app);
-    tunnel::sync_remote_tunnels(app);
+    tunnel::close_all_tunnels(app);
 }

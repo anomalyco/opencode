@@ -149,6 +149,9 @@ pub(super) fn collect(app: &App, now: Instant, has_rune_rewind: bool) -> Breakdo
         {
             push("app.browser.history", store.index_bytes());
         }
+        if let Some(bb) = slots.try_untracked(&crate::browser::browse::BROWSE_BRIDGE) {
+            push("app.browser.browse_bridge", bb.retained_bytes());
+        }
         push("app.browser.github_pr", crate::plugin_host::native::browser::github_pr::estimated_bytes());
     }
 

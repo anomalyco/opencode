@@ -77,27 +77,30 @@ pub fn check_typed_cdp(method: &str, params: &serde_json::Value, engine_has_poli
                 return Err(format!("DevTools method '{method}' cannot enable {flag}."));
             }
         }
-        for forbidden in ["executionContextId", "uniqueContextId"] {
-            if params.get(forbidden).is_some_and(|v| !v.is_null()) {
-                return Err(format!(
-                    "DevTools method '{method}' cannot target '{forbidden}'."
-                ));
-            }
+        if params.get("uniqueContextId").is_some_and(|v| !v.is_null()) {
+            return Err(format!("DevTools method '{method}' cannot target 'uniqueContextId'."));
         }
-        // Native Rust RPC executors may pin an explicit integer `contextId` on `Runtime.evaluate`
-        // (after verifying the owning non-extension page frame).
-        if method == "Runtime.evaluate"
-            && let Some(cid) = params.get("contextId")
+        // Native Rust executors may pin an explicit positive integer `contextId` on
+        // `Runtime.evaluate` or `executionContextId` on `Runtime.callFunctionOn`; the engine's
+        // frame ledger verifies it belongs to a non-extension frame on the same CDP session.
+        let (allowed_ctx, forbidden_ctx) = if method == "Runtime.evaluate" {
+            ("contextId", "executionContextId")
+        } else {
+            ("executionContextId", "contextId")
+        };
+        if params.get(forbidden_ctx).is_some_and(|v| !v.is_null()) {
+            return Err(format!("DevTools method '{method}' cannot target '{forbidden_ctx}'."));
+        }
+        if let Some(cid) = params.get(allowed_ctx)
             && !cid.is_null()
         {
             if !engine_has_policy {
-                return Err(
-                    "DevTools method 'Runtime.evaluate' with contextId requires an updated browser engine that enforces URL policy."
-                        .into(),
-                );
+                return Err(format!(
+                    "DevTools method '{method}' with {allowed_ctx} requires an updated browser engine that enforces URL policy."
+                ));
             }
             if cid.as_i64().is_none_or(|n| n <= 0) {
-                return Err("DevTools method 'Runtime.evaluate' requires a positive integer contextId.".into());
+                return Err(format!("DevTools method '{method}' requires a positive integer {allowed_ctx}."));
             }
             return Ok(());
         }
@@ -110,12 +113,30 @@ pub fn check_typed_cdp(method: &str, params: &serde_json::Value, engine_has_poli
     }
     match method {
         "Page.enable"
+        | "Page.setLifecycleEventsEnabled"
+        | "Page.getNavigationHistory"
+        | "Page.navigateToHistoryEntry"
+        | "Page.startScreencast"
+        | "Page.stopScreencast"
+        | "Page.screencastFrameAck"
         | "Accessibility.getPartialAXTree"
         | "Runtime.enable"
         | "Runtime.releaseObjectGroup"
+        | "Runtime.terminateExecution"
         | "Log.enable"
+        | "Log.disable"
         | "Network.enable"
+        | "Network.disable"
+        | "Network.getRequestPostData"
         | "Network.getResponseBody"
+        | "Network.emulateNetworkConditions"
+        | "Emulation.clearDeviceMetricsOverride"
+        | "Emulation.clearGeolocationOverride"
+        | "Emulation.setDeviceMetricsOverride"
+        | "Emulation.setEmulatedMedia"
+        | "Emulation.setGeolocationOverride"
+        | "Emulation.setTouchEmulationEnabled"
+        | "Emulation.setUserAgentOverride"
         | "DOM.getNodeForLocation"
         | "Target.setAutoAttach"
         | "Target.detachFromTarget"
@@ -128,6 +149,47 @@ pub fn check_typed_cdp(method: &str, params: &serde_json::Value, engine_has_poli
         | "HeapProfiler.enable"
         | "HeapProfiler.takeHeapSnapshot"
         | "HeapProfiler.disable" => Ok(()),
+        "Page.createIsolatedWorld" => {
+            for flag in ["grantUniveralAccess", "grantUniversalAccess"] {
+                if params
+                    .get(flag)
+                    .is_some_and(|v| !v.is_null() && v != &serde_json::Value::Bool(false))
+                {
+                    return Err(format!("DevTools method 'Page.createIsolatedWorld' cannot enable {flag}."));
+                }
+            }
+            Ok(())
+        }
+        "Page.navigate" => {
+            let Some(url) = params.get("url").and_then(serde_json::Value::as_str) else {
+                return Err("DevTools method 'Page.navigate' requires a string 'url'.".into());
+            };
+            let trimmed = url.trim();
+            if trimmed.eq_ignore_ascii_case("about:blank") {
+                return Ok(());
+            }
+            if extension_origin(trimmed) || crate::destination_origin(trimmed).is_none() {
+                return Err("DevTools method 'Page.navigate' only permits http(s) URLs and about:blank.".into());
+            }
+            Ok(())
+        }
+        "Page.reload" => {
+            if params.get("scriptToEvaluateOnLoad").is_some_and(|v| !v.is_null()) {
+                return Err("DevTools method 'Page.reload' cannot set scriptToEvaluateOnLoad.".into());
+            }
+            Ok(())
+        }
+        "Page.printToPDF" => match params.get("transferMode") {
+            None | Some(serde_json::Value::Null) => Ok(()),
+            Some(v) if v.as_str() == Some("ReturnAsBase64") => Ok(()),
+            Some(_) => Err("DevTools method 'Page.printToPDF' only permits transferMode 'ReturnAsBase64'.".into()),
+        },
+        "Page.setInterceptFileChooserDialog" => {
+            if params.get("enabled") != Some(&serde_json::Value::Bool(true)) {
+                return Err("DevTools method 'Page.setInterceptFileChooserDialog' cannot disable interception.".into());
+            }
+            Ok(())
+        }
         "Tracing.start" => {
             if params.get("transferMode").and_then(serde_json::Value::as_str) != Some("ReportEvents") {
                 return Err("DevTools method 'Tracing.start' only permits transferMode 'ReportEvents'.".into());

@@ -51,7 +51,7 @@ pub(crate) fn free_space(dir: &std::path::Path) -> Option<u64> {
 }
 
 /// Whether process `pid` still runs (true when it can't tell).
-pub(crate) fn pid_alive(pid: u32) -> bool {
+pub fn pid_alive(pid: u32) -> bool {
     imp::pid_alive(pid)
 }
 

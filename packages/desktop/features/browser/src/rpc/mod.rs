@@ -65,7 +65,7 @@ pub use self::stamp::{cert_epochs, is_quiet_settled_poll, next_due_clock};
 pub use self::start_gate::hold_start_gate;
 use self::start_gate::{StartWaiter, drain_start_waiters};
 use self::suppression::{maybe_start_capability_probe, server_suppressed, session_suppressed, sync_mcp_suppression};
-pub use self::tunnel::grant_remote_navigation_for;
+pub use self::tunnel::{close_all_tunnels, ensure_remote_tunnel, grant_remote_navigation_for};
 
 pub(super) enum WorkerMsg {
     AttachEnded {
@@ -79,8 +79,10 @@ pub(super) enum WorkerMsg {
     /// it names a plugin, and `browser_active` when `opencode.browser` is listed active.
     PluginsListed { server_key: ServerKey, session_id: String, generation: u64, attempt: u64, any: bool, browser_active: bool },
     /// Prewarmed binary WebSocket stream connected and now owns attachment liveness (`opencode#66217`).
+    #[allow(dead_code)]
     StreamActivated { server_key: ServerKey, session_id: String, attempt: u64 },
     /// Liveness-owning binary WebSocket stream closed or was replaced (`opencode#66217`).
+    #[allow(dead_code)]
     StreamEnded { server_key: ServerKey, session_id: String, attempt: u64, replaced: bool, reason: String },
     CommandFetched {
         server_key: ServerKey,
@@ -106,6 +108,11 @@ pub(super) enum ServerRpcVerdict {
 }
 
 type LiveTabsCache = Option<((u64, u64), (u64, u32))>;
+
+/// True when legacy `browser_rpc` currently has at least one active session attachment.
+pub fn has_sessions(st: &BrowserRpcState) -> bool {
+    !st.sessions.is_empty()
+}
 
 pub struct BrowserRpcState {
     sessions: BTreeMap<(ServerKey, String), SessionAttachment>,

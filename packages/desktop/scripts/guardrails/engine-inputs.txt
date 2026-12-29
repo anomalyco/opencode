@@ -74,7 +74,7 @@ e57c7e2679fd7fc08082ed6a4e0204de7a7d6a9b apps/browser-engine/src/extensions/sw_w
 ff7bdb451b1f4b80b008e63996a008fcbf4e626f apps/browser-engine/src/extensions/web_nav.rs
 9dd406331f58ab77b7659a29150ad38481b6be7a apps/browser-engine/src/favicon.rs
 d771373a8d6f5f11c6450842287976e9c8455256 apps/browser-engine/src/find.rs
-3cb1eebcfd2db8f318aae629d63d2dbda915b211 apps/browser-engine/src/frame_authority.rs
+10b7b47786c343be1501ac17d1d775b474fee007 apps/browser-engine/src/frame_authority.rs
 2e51f9f4b2dadfcb45f0ef60650e1d7f5f6097ec apps/browser-engine/src/frame_crop.rs
 7c46a8e0ab3b860a97c514020c42b6da0ad751be apps/browser-engine/src/glib_pump.rs
 47524c2adb3e5ce598f7bbca104d31b463817498 apps/browser-engine/src/handlers/display_load.rs
@@ -133,7 +133,7 @@ fd695c91463f02fc003e27b99e1561cccbbde8e1 crates/browser-extensions/src/integrity
 08478172717d72893b3b98c9df1abb3442baae11 crates/browser-extensions/src/manifest.rs
 9b0a94467948a9200609963e2e66a80ffba78482 crates/browser-pane/src/device.rs
 bfcc181fdc2007a6b051ec23052a118aab2d4fff crates/browser-policy/Cargo.toml
-74744afa9faf7203f0b5b94f89b1cbf7c4d9255d crates/browser-policy/src/agent.rs
+f1ccf2d36586af09d8a688e30e8d91541e85c214 crates/browser-policy/src/agent.rs
 4cb4cd306aa43a13e2fcd7b7eaa389b50671fff9 crates/browser-policy/src/app_links.rs
 65ee664e1da22acf36eb3ddd399d9463cd70e28e crates/browser-policy/src/cdp.rs
 ffb5f1a3574f828ba1a74b4131e8b6cd90e95938 crates/browser-policy/src/download.rs
