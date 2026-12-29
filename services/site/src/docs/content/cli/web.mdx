@@ -87,6 +87,15 @@ $ opencode service set env OPENTUNNEL_API https://tunnel.example.com
 $ OPENTUNNEL_API=https://tunnel.example.com opencode pair --remote
 ```
 
+If your relay serves HTTPS on a port other than 443, the link from
+`pair --remote` omits the port. Once the tunnel is online, run `pair --url`
+separately with the tunnel hostname from that link and the public port.
+This prints a new link and QR code that include the port.
+
+```bash
+$ opencode pair --url https://work.laptop.tunnel.example.com:8443
+```
+
 A device keeps one tunnel, on the relay that created it. To move to another
 relay, first delete that tunnel with the
 [OpenTunnel CLI](https://github.com/anomalyco/opentunnel), with `OPENTUNNEL_API`
