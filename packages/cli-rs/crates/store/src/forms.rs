@@ -31,14 +31,7 @@ impl State {
         if self.is_missing(&form.session_id) {
             return;
         }
-        let info = FormInfo {
-            id: form.id.clone(),
-            session_id: form.session_id.clone(),
-            title: form.title.clone(),
-            metadata: form.metadata.clone(),
-            fields: form.fields.clone(),
-        };
-        if self.forms.add(Waiting { info, location: location.clone() }) {
+        if self.forms.add(Waiting { info: form.clone(), location: location.clone() }) {
             self.touch_forms(&form.session_id);
             self.place(&form.session_id, effects);
         }

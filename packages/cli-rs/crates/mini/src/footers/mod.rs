@@ -1785,7 +1785,12 @@ impl Inner {
         current.submitting = true;
         current.error.clear();
         self.set_form(current);
-        let input = SessionFormReplyInput { session_id: info.session_id.clone(), form_id: info.id.clone(), answer };
+        let input = SessionFormReplyInput {
+            session_id: info.session_id.clone(),
+            form_id: info.id.clone(),
+            answer,
+            experimental: None,
+        };
         let id = info.id.0.clone();
         let client = form_client(&target, info);
         self.app.spawn(

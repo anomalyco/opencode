@@ -88,6 +88,7 @@ async fn requests_match_the_typescript_client() {
         .session_form_reply(&SessionFormReplyInput {
             session_id: "ses_1".to_owned(),
             form_id: "frm_1".into(),
+            experimental: None,
             answer: indexmap::IndexMap::from([
                 ("count".to_owned(), FormValue::Number(3.0)),
                 ("ratio".to_owned(), FormValue::Number(2.5)),

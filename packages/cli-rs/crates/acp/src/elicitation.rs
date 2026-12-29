@@ -124,6 +124,7 @@ pub async fn respond(input: &Input, outcome: Outcome) -> Result<(), Failure> {
         .session_form_reply(&SessionFormReplyInput {
             session_id: text(&input.form, "sessionID"),
             form_id: FormID(text(&input.form, "id")),
+            experimental: None,
             answer: answer
                 .as_object()
                 .into_iter()
