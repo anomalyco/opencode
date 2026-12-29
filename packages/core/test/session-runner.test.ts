@@ -3724,6 +3724,48 @@ describe("SessionRunnerLLM", () => {
     expect((yield* s.session.get(sessionID))?.tokens.input).toBe(40)
   })
 
+  scenario("retries compaction on the model selected by the retry hook", function* (s) {
+    yield* s.llm.push(TestLLM.text("Earlier answer", "history"))
+    yield* s.runPrompt("Earlier question")
+    s.requests.length = 0
+    const hooks = yield* PluginHooks.Service
+    const switched = {
+      providerID: Provider.ID.make("fake"),
+      id: ID.make("replacement"),
+      variant: Model.VariantID.make("max"),
+    }
+    let retries = 0
+    yield* hooks.register("session", "retry", (event) =>
+      Effect.gen(function* () {
+        if (event.model.id !== "fake-model") return
+        retries++
+        const current = yield* s.session.get(sessionID).pipe(Effect.orDie)
+        if (current.model?.id === "replacement") {
+          event.decision = { retry: false }
+          return
+        }
+        yield* s.session.switchModel({ sessionID, model: switched }).pipe(Effect.orDie)
+        const actual = yield* s.session.get(sessionID).pipe(Effect.orDie)
+        if (actual.model?.id === "replacement") event.decision = { retry: true, delay: 0 }
+      }),
+    )
+    yield* s.llm.serve((request) =>
+      request.model.id === "replacement"
+        ? TestLLM.text("## Objective\n- Fallback summary", "fallback-summary")
+        : Stream.fail(rateLimited()),
+    )
+    const compaction = yield* s.session.compact({ sessionID })
+    yield* s.resume
+
+    expect(s.requests.map((request) => String(request.model.id))).toEqual(["fake-model", "replacement"])
+    expect(retries).toBe(1)
+    expect((yield* s.messages).find((message) => message.id === compaction.id)).toMatchObject({
+      status: "completed",
+      summary: "## Objective\n- Fallback summary",
+      model: switched,
+    })
+  })
+
   scenario("bounds compaction network retries across a template correction", function* (s) {
     yield* s.llm.push(TestLLM.text("Earlier answer", "history"))
     yield* s.runPrompt("Earlier question")

@@ -13,7 +13,7 @@ import {
 import type { SessionCompactionResult } from "@opencode/plugin/effect/session"
 import type { SessionError } from "@opencode/schema/session-error"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { Cause, Clock, Context, DateTime, Effect, Exit, Fiber, Layer, Result, Scope, Stream } from "effect"
+import { Cause, Clock, Context, Data, DateTime, Effect, Exit, Fiber, Layer, Result, Scope, Stream } from "effect"
 import { Agent } from "../agent.js"
 import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
@@ -98,6 +98,14 @@ type Failure = {
 }
 
 type Prepared = Effect.Success<ReturnType<SessionModelRequest.Interface["compaction"]>>
+type RetryPolicy = Effect.Success<ReturnType<typeof SessionRunnerRetry.policy>>
+type Attempt = { readonly trigger: Trigger; readonly budget: number }
+type Delivered = { readonly result: Result; readonly trigger: Trigger }
+
+class RetryCompaction extends Data.TaggedError("SessionCompaction.RetryCompaction")<{
+  readonly trigger: Trigger
+  readonly budget: number
+}> {}
 
 type Streamed = {
   readonly text: string
@@ -304,6 +312,40 @@ export const layer = Layer.effect(
       return { context: model === context.model ? context : { ...context, model }, cap }
     })
 
+    const budgetFor = (trigger: Trigger, cap: number) =>
+      trigger.reason === "overflow"
+        ? Math.min(cap, Math.floor(total(trigger.estimate ?? estimatePrompt(trigger.context)) * SHRINK_STEPS[0]))
+        : cap
+
+    const sameModel = (a: SessionContext.Loaded["model"], b: SessionContext.Loaded["model"]) =>
+      a.ref.providerID === b.ref.providerID && a.ref.id === b.ref.id && a.ref.variant === b.ref.variant
+
+    /**
+     * A retry hook may switch the session model. Only an implicit compaction model follows that switch; an explicit
+     * compaction agent model keeps winning in `selectModel`. Returns the next attempt when the selected model changed.
+     */
+    const refresh = Effect.fnUntraced(function* (trigger: Trigger, native: boolean) {
+      const context = trigger.context
+      const session = yield* store.get(context.session.id)
+      if (!session) return undefined
+      const previous = context.session.model
+      const current = session.model
+      if (
+        previous?.providerID === current?.providerID &&
+        previous?.id === current?.id &&
+        (previous?.variant ?? "default") === (current?.variant ?? "default")
+      )
+        return undefined
+      const resolved = yield* models
+        .resolve(session, catalog.available, { kind: "primary", agent: context.agent.id })
+        .pipe(Effect.orElseSucceed(() => undefined))
+      if (!resolved) return undefined
+      const selected = yield* selectModel({ ...context, session, model: resolved }, state.get().buffer, native)
+      if (sameModel(selected.context.model, context.model)) return undefined
+      const next: Trigger = { ...trigger, context: selected.context }
+      return { trigger: next, budget: budgetFor(next, selected.cap) }
+    })
+
     const compact = Effect.fn("SessionCompaction.compact")(function* (trigger: Trigger): Effect.fn.Return<Outcome> {
       const settings = state.get()
       const context = trigger.context
@@ -320,10 +362,7 @@ export const layer = Layer.effect(
       const native = context.model.compaction?.type === "native"
       const model = yield* selectModel(context, settings.buffer, native)
       // The provider just rejected this context, so the estimate ran low; the first attempt already aims below it.
-      const budget =
-        trigger.reason === "overflow"
-          ? Math.min(model.cap, Math.floor(total(trigger.estimate ?? estimatePrompt(context)) * SHRINK_STEPS[0]))
-          : model.cap
+      const budget = budgetFor(trigger, model.cap)
 
       const selected = model.context === context ? trigger : { ...trigger, context: model.context }
       // The runner opened the manual compaction's message when it delivered the `/compact` item. An automatic one
@@ -332,7 +371,7 @@ export const layer = Layer.effect(
         yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: context.session.id, reason: "auto" })
       const swapped = held ? yield* usePrecomputed(selected, held, budget, native) : undefined
       const compaction = swapped
-        ? Effect.succeed(swapped)
+        ? Effect.succeed<Delivered>({ result: swapped, trigger: selected })
         : native
           ? compactNatively(selected, budget, settings.keep)
           : summarize(selected, budget, settings.keep)
@@ -340,7 +379,8 @@ export const layer = Layer.effect(
         Effect.matchEffect({
           // A window replays only on the model it is stamped with. One a hook supplied for a summary was not written by
           // the compaction agent's model, so it belongs to the session's model.
-          onSuccess: (result) => publish(result.native === undefined ? selected : trigger, result),
+          onSuccess: (delivered) =>
+            publish(native || delivered.result.native === undefined ? delivered.trigger : trigger, delivered.result),
           onFailure: (failure) => publish(selected, failure),
         }),
       )
@@ -416,6 +456,7 @@ export const layer = Layer.effect(
         messages: context.messages.slice(0, anchorIndex),
         usage: (recorded) => usage.push(recorded),
       }).pipe(
+        Effect.map((delivered) => delivered.result),
         Effect.tapCause((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.void
@@ -523,9 +564,8 @@ export const layer = Layer.effect(
       budget: number,
       keep: number,
       background?: Background,
-    ): Effect.fn.Return<Result, Failure> {
-      const context = trigger.context
-      const messages = background?.messages ?? context.messages
+    ): Effect.fn.Return<Delivered, Failure> {
+      const messages = background?.messages ?? trigger.context.messages
       const split = splitConversation(messages, keep)
       if (split === undefined) return yield* Effect.fail(NOTHING_TO_COMPACT)
       // A background summary covers all of its messages; what follows them is kept when it is swapped in.
@@ -535,69 +575,91 @@ export const layer = Layer.effect(
       const prompt = buildPrompt(previous !== undefined, previous?.summary.includes(LEGACY_HEADING) ?? false)
       const headings = SUMMARY_TEMPLATE.split("\n").filter((line) => line.startsWith("##"))
       const filled = (text: string) => text.split("\n").some((line) => headings.includes(line.trim()))
-      const prepared = yield* prepare(context, messages, budget)
-      // Size the unchanged request with the number that decided to compact: the last response's count plus an
-      // estimate of what came after it. Characters overstate a conversation whose old reasoning the provider drops.
-      // A hook can still make this request larger than that count; the provider then rejects it and it is resent as
-      // text. An overflow already proved the count low, so it keeps the character estimate.
-      const measured = trigger.reason === "overflow" ? undefined : measuredPrompt({ ...context, messages })
+      const policy = yield* SessionRunnerRetry.policy(trigger.context.session.id)
+      let current = { trigger, budget }
 
-      // Hooks saw the request without the summary prompt, so it is appended here. A reply that ignores the
-      // template gets one reminder before it counts as a failure.
-      const send = (request: TextRequest, size?: Estimate) =>
-        Effect.gen(function* () {
-          const prompted = fitOutput(
-            { ...request, messages: [...request.messages, Message.user(prompt)] },
-            context.model.limit,
-            size && { ...size, estimated: size.estimated + Token.estimate(prompt) },
-          )
-          const reply = yield* stream(context, prompted, prepared, background)
-          if (filled(reply.text)) return reply
+      while (true) {
+        const context = current.trigger.context
+        const prepared = yield* prepare(context, messages, current.budget)
+        // Size the unchanged request with the number that decided to compact: the last response's count plus an
+        // estimate of what came after it. Characters overstate a conversation whose old reasoning the provider drops.
+        // A hook can still make this request larger than that count; the provider then rejects it and it is resent as
+        // text. An overflow already proved the count low, so it keeps the character estimate.
+        const measured =
+          current.trigger.reason === "overflow" ? undefined : measuredPrompt({ ...context, messages })
 
-          const nudged = fitOutput(
-            { ...prompted, messages: [...prompted.messages, Message.user(NUDGE)] },
-            context.model.limit,
-            size && { ...size, estimated: size.estimated + Token.estimate(prompt) + Token.estimate(NUDGE) },
-          )
-          const retry = yield* stream(context, nudged, prepared, background)
-          if (filled(retry.text)) return retry
-          return yield* Effect.fail<Failure>({
-            error: {
-              type: "compaction.failed",
-              message: retry.text.trim()
-                ? "Compaction summary did not match the required template"
-                : "Compaction produced no summary",
-            },
+        // Hooks saw the request without the summary prompt, so it is appended here. A reply that ignores the
+        // template gets one reminder before it counts as a failure.
+        const send = (request: TextRequest, size?: Estimate) =>
+          Effect.gen(function* () {
+            const prompted = fitOutput(
+              { ...request, messages: [...request.messages, Message.user(prompt)] },
+              context.model.limit,
+              size && { ...size, estimated: size.estimated + Token.estimate(prompt) },
+            )
+            const reply = yield* stream(context, prompted, prepared, background)
+            if (filled(reply.text)) return reply
+
+            const nudged = fitOutput(
+              { ...prompted, messages: [...prompted.messages, Message.user(NUDGE)] },
+              context.model.limit,
+              size && { ...size, estimated: size.estimated + Token.estimate(prompt) + Token.estimate(NUDGE) },
+            )
+            const retry = yield* stream(context, nudged, prepared, background)
+            if (filled(retry.text)) return retry
+            return yield* Effect.fail<Failure>({
+              error: {
+                type: "compaction.failed",
+                message: retry.text.trim()
+                  ? "Compaction summary did not match the required template"
+                  : "Compaction produced no summary",
+              },
+            })
           })
-        })
 
-      const overhead = Token.estimate(prompt) + Token.estimate(NUDGE)
-      // Automatic compaction starts past the ceiling, so the whole conversation is sent unchanged while the window can
-      // still fit the summary. Below that, the history before the tail is sent instead, as before: unchanged when it fits,
-      // which still reuses the cache for that shorter prefix, and as text otherwise. Dropping exchanges to make room
-      // for the tail would leave them in neither the summary nor the tail. Where 15% of the window is under
-      // `RESERVE_MIN`, the ceiling equals `summaryRoom`, so automatic compaction always takes this fallback.
-      const fit =
-        trigger.reason === "overflow"
-          ? budget
-          : Math.max(budget, summaryRoom(context.model.limit, prepared.request.maxTokens))
-      const result = yield* deliver(
-        trigger,
-        prepared,
-        budget - overhead,
-        send,
-        {
-          fit: fit - overhead,
-          history: withoutTail(prepared.request, keepID),
-          measured,
-          // The provider just rejected this conversation, so sending it unchanged again would be rejected too.
-          text: trigger.reason === "overflow",
-        },
-        background,
-      )
-      if (!keepID) return result
-      // A compaction hook may choose its own kept range.
-      return { ...result, metadata: { keepID, ...result.metadata } }
+        const overhead = Token.estimate(prompt) + Token.estimate(NUDGE)
+        // Automatic compaction starts past the ceiling, so the whole conversation is sent unchanged while the window can
+        // still fit the summary. Below that, the history before the tail is sent instead, as before: unchanged when it fits,
+        // which still reuses the cache for that shorter prefix, and as text otherwise. Dropping exchanges to make room
+        // for the tail would leave them in neither the summary nor the tail. Where 15% of the window is under
+        // `RESERVE_MIN`, the ceiling equals `summaryRoom`, so automatic compaction always takes this fallback.
+        const fit =
+          current.trigger.reason === "overflow"
+            ? current.budget
+            : Math.max(current.budget, summaryRoom(context.model.limit, prepared.request.maxTokens))
+        const delivery = yield* Effect.result(
+          deliver(
+            current.trigger,
+            prepared,
+            current.budget - overhead,
+            send,
+            {
+              policy,
+              refresh: refresh(current.trigger, false),
+              shrink: {
+                fit: fit - overhead,
+                history: withoutTail(prepared.request, keepID),
+                measured,
+                // The provider just rejected this conversation, so sending it unchanged again would be rejected too.
+                text: current.trigger.reason === "overflow",
+              },
+              background,
+            },
+          ),
+        )
+        if (Result.isFailure(delivery)) {
+          if (delivery.failure instanceof RetryCompaction) {
+            current = { trigger: delivery.failure.trigger, budget: delivery.failure.budget }
+            continue
+          }
+          return yield* Effect.fail(delivery.failure)
+        }
+        // A compaction hook may choose its own kept range.
+        const result = keepID
+          ? { ...delivery.success, metadata: { keepID, ...delivery.success.metadata } }
+          : delivery.success
+        return { result, trigger: current.trigger }
+      }
     })
 
     /**
@@ -616,41 +678,62 @@ export const layer = Layer.effect(
       trigger: Trigger,
       budget: number,
       keep: number,
-    ): Effect.fn.Return<Result, Failure> {
-      const context = trigger.context
-      if (!context.messages.some(SessionRecentText.messageToText)) return yield* Effect.fail(NOTHING_TO_COMPACT)
-      const unsupported = (message: string) =>
-        Effect.fail<Failure>({ error: { type: "provider.unsupported-operation", message } })
-      const prepared = yield* prepare(context, context.messages, budget, "session")
+    ): Effect.fn.Return<Delivered, Failure> {
+      if (!trigger.context.messages.some(SessionRecentText.messageToText))
+        return yield* Effect.fail(NOTHING_TO_COMPACT)
+      const policy = yield* SessionRunnerRetry.policy(trigger.context.session.id)
+      let current = { trigger, budget }
 
-      const toResult = (window: ReadonlyArray<Message>, usage: Usage | undefined) =>
-        spend(context.session.id, usage && SessionUsage.record(usage, context.model.cost)).pipe(
-          Effect.as<Result>({
-            text: "",
-            // Plain JSON, not the schema encoder: provider metadata can hold undefined entries, which it rejects.
-            native: { messages: JSON.parse(JSON.stringify(window)) },
+      while (true) {
+        const context = current.trigger.context
+        const unsupported = (message: string) =>
+          Effect.fail<Failure>({ error: { type: "provider.unsupported-operation", message } })
+        const prepared = yield* prepare(context, context.messages, current.budget, "session")
+
+        const toResult = (window: ReadonlyArray<Message>, usage: Usage | undefined) =>
+          spend(context.session.id, usage && SessionUsage.record(usage, context.model.cost)).pipe(
+            Effect.as<Result>({
+              text: "",
+              // Plain JSON, not the schema encoder: provider metadata can hold undefined entries, which it rejects.
+              native: { messages: JSON.parse(JSON.stringify(window)) },
+            }),
+          )
+
+        const send = (request: TextRequest) => {
+          if (ai.canCompact(request, { mechanism: "trigger" })) {
+            return Effect.gen(function* () {
+              const retained = yield* retainedUserMessages(db, context.session.id, context.model, keep)
+              const response = yield* llm
+                .compact(request, { ...prepared.options, mechanism: "trigger" })
+                .pipe(Effect.provideContext(prepared.context ?? Context.empty()))
+              return yield* toResult([...retained, Message.assistant(response.checkpoint)], response.usage)
+            })
+          }
+          if (ai.canCompact(request)) {
+            return llm
+              .compact(request, { mechanism: "endpoint", http: prepared.options.http })
+              .pipe(Effect.flatMap((response) => toResult(response.replacement, response.usage)))
+          }
+          return unsupported(
+            `Native compaction is not supported for ${request.model.provider}/${request.model.api.name}`,
+          )
+        }
+
+        const delivery = yield* Effect.result(
+          deliver(current.trigger, prepared, current.budget, send, {
+            policy,
+            refresh: refresh(current.trigger, true),
           }),
         )
-
-      const send = (request: TextRequest) => {
-        if (ai.canCompact(request, { mechanism: "trigger" })) {
-          return Effect.gen(function* () {
-            const retained = yield* retainedUserMessages(db, context.session.id, context.model, keep)
-            const response = yield* llm
-              .compact(request, { ...prepared.options, mechanism: "trigger" })
-              .pipe(Effect.provideContext(prepared.context ?? Context.empty()))
-            return yield* toResult([...retained, Message.assistant(response.checkpoint)], response.usage)
-          })
+        if (Result.isFailure(delivery)) {
+          if (delivery.failure instanceof RetryCompaction) {
+            current = { trigger: delivery.failure.trigger, budget: delivery.failure.budget }
+            continue
+          }
+          return yield* Effect.fail(delivery.failure)
         }
-        if (ai.canCompact(request)) {
-          return llm
-            .compact(request, { mechanism: "endpoint", http: prepared.options.http })
-            .pipe(Effect.flatMap((response) => toResult(response.replacement, response.usage)))
-        }
-        return unsupported(`Native compaction is not supported for ${request.model.provider}/${request.model.api.name}`)
+        return { result: delivery.success, trigger: current.trigger }
       }
-
-      return yield* deliver(trigger, prepared, budget, send)
     })
 
     /**
@@ -663,29 +746,33 @@ export const layer = Layer.effect(
      * each shortening the transcript again from scratch, and a rejection after those gives up. A "payload too large"
      * rejection is about bytes, which inline media almost always accounts for, so one on the unchanged request resends
      * it as text, which carries no media, without counting; one on text counts as "too long". Other provider errors
-     * resend the same request under the session's retry policy. A `Failure` from `send` is a reply that cannot be
-     * used, and is never retried.
+     * resend the same request under the session's retry policy, unless the retry hook switched the model, which throws
+     * `RetryCompaction` so the caller starts over with the newly selected model. A `Failure` from `send` is a reply that
+     * cannot be used, and is never retried.
      */
     const deliver = Effect.fnUntraced(function* (
       trigger: Trigger,
       prepared: Prepared,
       target: number,
       send: (request: TextRequest, size?: Estimate) => Effect.Effect<Result, AIError | Failure>,
-      shrink: {
-        readonly fit: number
-        readonly history: TextRequest
-        readonly measured?: Estimate
-        readonly text?: boolean
-      } = {
-        fit: target,
-        history: prepared.request,
+      options: {
+        readonly policy: RetryPolicy
+        readonly refresh: Effect.Effect<Attempt | undefined>
+        readonly shrink?: {
+          readonly fit: number
+          readonly history: TextRequest
+          readonly measured?: Estimate
+          readonly text?: boolean
+        }
+        readonly background?: Background
       },
-      background?: Background,
-    ): Effect.fn.Return<Result, Failure> {
+    ): Effect.fn.Return<Result, Failure | RetryCompaction> {
       const context = trigger.context
+      const background = options.background
       if (prepared.event.result) return yield* fromHook(context, prepared.event.result, background)
 
-      const policy = yield* SessionRunnerRetry.policy(context.session.id)
+      const policy = options.policy
+      const shrink = options.shrink ?? { fit: target, history: prepared.request }
       let rejections = 0
       let rejected: number | undefined
       let asText = shrink.text ?? false
@@ -757,6 +844,8 @@ export const layer = Layer.effect(
         })
         if (!decision.retry) return yield* Effect.fail<Failure>({ error })
         yield* Effect.sleep(decision.delay)
+        const next = yield* options.refresh
+        if (next) return yield* new RetryCompaction(next)
       }
     })
 
