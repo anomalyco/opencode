@@ -170,6 +170,10 @@ test("with full_codemode, execute names file(path) instead of ruling out filesys
   expect(description).not.toContain("variables stay in the REPL")
   expect(description).toContain("at the top of `code`")
   expect(description).not.toContain(carryOver)
+  expect(description).toContain(
+    "Await every call whose completion matters; pending calls are interrupted when the script ends. Minimize turns: batch all independent calls you already need in one `Promise.allSettled` (all tool calls run concurrently), and chain ready edits with their check in the same script. Do not spend a separate call on each command or edit.",
+  )
+  expect(description).not.toContain("Do as much as you can in one script")
 
   const plain = CodeModeTool.create({
     inventory: { tools: new Map() },
@@ -179,6 +183,10 @@ test("with full_codemode, execute names file(path) instead of ruling out filesys
   }).description
   expect(plain).not.toContain("// @input:")
   expect(plain).not.toContain(carryOver)
+  expect(plain).toContain(
+    "Await every call whose completion matters; pending calls are interrupted when the script ends. Do as much as you can in one script: independent calls together with `Promise.allSettled`, dependent steps in order.",
+  )
+  expect(plain).not.toContain("Minimize turns:")
 
   const longest = CodeModeTool.create({
     inventory: { tools: new Map() },
