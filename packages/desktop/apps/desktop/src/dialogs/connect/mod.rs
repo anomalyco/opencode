@@ -458,6 +458,8 @@ impl App {
         crate::line_comments::forget_server(self, key, permanent, tx);
         crate::plugin_host::clear_server_resources(self, key, false);
         if permanent {
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::restore::copies::meta::forget_server_copies(self, key);
             crate::session_viewed::forget_server(self, key);
             if rune::Tracked::untracked(&self.turn_diffs).has_server(key) {
                 self.turn_diffs.forget_server(key);
