@@ -337,7 +337,11 @@ export type SessionGenerateOutput = {
     readonly input: number
     readonly output: number
     readonly reasoning: number
-    readonly cache: { readonly read: number; readonly write: number }
+    readonly cache: {
+      readonly read: number
+      readonly write: number
+      readonly experimental?: { readonly writeByTTL: { readonly "5m": number; readonly "1h": number } } | undefined
+    }
   }
   readonly cost: Money.USD
 }
@@ -511,7 +515,11 @@ export type ExperimentalSessionStatsOutput = {
     readonly input: number
     readonly output: number
     readonly reasoning: number
-    readonly cache: { readonly read: number; readonly write: number }
+    readonly cache: {
+      readonly read: number
+      readonly write: number
+      readonly experimental?: { readonly writeByTTL: { readonly "5m": number; readonly "1h": number } } | undefined
+    }
   }
   readonly cost: Money.USD
   readonly tools:
@@ -552,7 +560,11 @@ export type ExperimentalSessionStatsOutput = {
       readonly input: number
       readonly output: number
       readonly reasoning: number
-      readonly cache: { readonly read: number; readonly write: number }
+      readonly cache: {
+        readonly read: number
+        readonly write: number
+        readonly experimental?: { readonly writeByTTL: { readonly "5m": number; readonly "1h": number } } | undefined
+      }
     }
     readonly cost: Money.USD
   }>
@@ -1100,7 +1112,13 @@ export type ExperimentalSessionLogOutput =
               readonly input: number
               readonly output: number
               readonly reasoning: number
-              readonly cache: { readonly read: number; readonly write: number }
+              readonly cache: {
+                readonly read: number
+                readonly write: number
+                readonly experimental?:
+                  | { readonly writeByTTL: { readonly "5m": number; readonly "1h": number } }
+                  | undefined
+              }
             }
             readonly snapshot?: Snapshot.ID | undefined
             readonly files?: ReadonlyArray<RelativePath> | undefined
@@ -1134,7 +1152,13 @@ export type ExperimentalSessionLogOutput =
                   readonly input: number
                   readonly output: number
                   readonly reasoning: number
-                  readonly cache: { readonly read: number; readonly write: number }
+                  readonly cache: {
+                    readonly read: number
+                    readonly write: number
+                    readonly experimental?:
+                      | { readonly writeByTTL: { readonly "5m": number; readonly "1h": number } }
+                      | undefined
+                  }
                 }
               | undefined
             readonly snapshot?: Snapshot.ID | undefined
@@ -1417,7 +1441,13 @@ export type ExperimentalSessionLogOutput =
                   readonly input: number
                   readonly output: number
                   readonly reasoning: number
-                  readonly cache: { readonly read: number; readonly write: number }
+                  readonly cache: {
+                    readonly read: number
+                    readonly write: number
+                    readonly experimental?:
+                      | { readonly writeByTTL: { readonly "5m": number; readonly "1h": number } }
+                      | undefined
+                  }
                 }
               | undefined
           }
@@ -1448,7 +1478,13 @@ export type ExperimentalSessionLogOutput =
                   readonly input: number
                   readonly output: number
                   readonly reasoning: number
-                  readonly cache: { readonly read: number; readonly write: number }
+                  readonly cache: {
+                    readonly read: number
+                    readonly write: number
+                    readonly experimental?:
+                      | { readonly writeByTTL: { readonly "5m": number; readonly "1h": number } }
+                      | undefined
+                  }
                 }
               | undefined
           }
@@ -1503,7 +1539,13 @@ export type ExperimentalSessionLogOutput =
               readonly input: number
               readonly output: number
               readonly reasoning: number
-              readonly cache: { readonly read: number; readonly write: number }
+              readonly cache: {
+                readonly read: number
+                readonly write: number
+                readonly experimental?:
+                  | { readonly writeByTTL: { readonly "5m": number; readonly "1h": number } }
+                  | undefined
+              }
             }
           }
         }

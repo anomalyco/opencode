@@ -478,18 +478,27 @@ describe("ModelsDev Service", () => {
         ModelsDev.Service.use((service) => service.get()),
       )
       const price = Money.USDPerMillionTokens.make
+      const writes = { writeByTTL: { "5m": price(2.5), "1h": price(4) } }
       const tier = {
         tier: { type: "context" as const, size: 200000 },
         input: price(4),
         output: price(15),
-        cache: { read: price(0.4), write: price(2.5) },
+        cache: { read: price(0.4), write: price(2.5), experimental: writes },
       }
       expect(acme?.models[0]?.cost).toEqual([
-        { input: price(2), output: price(10), cache: { read: price(0.2), write: price(2.5) } },
+        { input: price(2), output: price(10), cache: { read: price(0.2), write: price(2.5), experimental: writes } },
         tier,
       ])
       expect(acme?.models[1]?.cost).toEqual([
-        { input: price(4), output: price(20), cache: { read: price(0.4), write: price(5) } },
+        {
+          input: price(4),
+          output: price(20),
+          cache: {
+            read: price(0.4),
+            write: price(5),
+            experimental: { writeByTTL: { "5m": price(5), "1h": price(8) } },
+          },
+        },
         tier,
       ])
       expect(acme?.models[1]?.body).toEqual({ service_tier: "priority" })

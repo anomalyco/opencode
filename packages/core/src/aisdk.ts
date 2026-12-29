@@ -14,6 +14,7 @@ import type {
   LanguageModelV3Prompt,
   LanguageModelV3StreamPart,
   LanguageModelV3ToolChoice,
+  LanguageModelV3Usage,
   SharedV3ProviderOptions,
 } from "@ai-sdk/provider"
 import { Api } from "@opencode/ai"
@@ -311,7 +312,7 @@ function modelFromLanguage(info: RuntimeInfo, entry: LanguageEntry) {
       const result = await Promise.try(() =>
         callFetch.run(context.fetch, () => entry.language.doStream(options)),
       ).catch(failure)
-      const state: StreamState = { toolNames: {}, open: {} }
+      const state: StreamState = { toolNames: {}, open: {}, metadataKey: optionKey }
       for await (const part of result.stream) yield* streamPartEvents(state, part)
     },
   }).with({
@@ -669,6 +670,7 @@ function metadataProviderOptions(input: NativeMetadata | undefined): SharedV3Pro
 type Fragment = "text" | "reasoning"
 
 type StreamState = {
+  readonly metadataKey: string
   toolNames: Record<string, string>
   open: Partial<Record<Fragment, string>>
 }
@@ -767,7 +769,7 @@ function streamPartEvents(state: StreamState, event: LanguageModelV3StreamPart):
         StreamEvent.finish({
           reason: finishReason(event.finishReason),
           raw: event.finishReason.raw,
-          usage: usage(event.usage),
+          usage: usage(event.usage, state.metadataKey),
           native: nativeMetadata(event.providerMetadata),
         }),
       ]
@@ -798,8 +800,10 @@ function fragmentEnd(kind: Fragment, id: string, native?: NativeMetadata) {
   return kind === "text" ? StreamEvent.textEnd({ id, native }) : StreamEvent.reasoningEnd({ id, native })
 }
 
-function usage(input: Extract<LanguageModelV3StreamPart, { type: "finish" }>["usage"]): UsageInput | undefined {
+function usage(input: LanguageModelV3Usage, key: string): UsageInput | undefined {
+  const creation = input.raw?.cache_creation
   const output = {
+    ...(input.inputTokens.cacheWrite && creation && { native: { [key]: { cache_creation: creation } } }),
     inputTokens: input.inputTokens.total,
     nonCachedInputTokens: input.inputTokens.noCache,
     cacheReadInputTokens: input.inputTokens.cacheRead,

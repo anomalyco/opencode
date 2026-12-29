@@ -66,7 +66,7 @@ export type TokenUsageInfo = {
   input: number
   output: number
   reasoning: number
-  cache: { read: number; write: number }
+  cache: { read: number; write: number; experimental?: { writeByTTL: { "5m": number; "1h": number } } }
 }
 
 export type RelativePath = string
@@ -954,7 +954,11 @@ export type ModelCost = {
   tier?: { type: "context"; size: number }
   input: MoneyUSDPerMillionTokens
   output: MoneyUSDPerMillionTokens
-  cache: { read: MoneyUSDPerMillionTokens; write: MoneyUSDPerMillionTokens }
+  cache: {
+    read: MoneyUSDPerMillionTokens
+    write: MoneyUSDPerMillionTokens
+    experimental?: { writeByTTL: { [x: string]: MoneyUSDPerMillionTokens } }
+  }
 }
 
 export type GenerateTranscriptionResult = {
@@ -4579,7 +4583,11 @@ export type ExperimentalSessionImportInput = {
       readonly input: number
       readonly output: number
       readonly reasoning: number
-      readonly cache: { readonly read: number; readonly write: number }
+      readonly cache: {
+        readonly read: number
+        readonly write: number
+        readonly experimental?: { readonly writeByTTL: { readonly "5m": number; readonly "1h": number } }
+      }
     }
     readonly outcome?: "succeeded" | "failed" | "interrupted"
     readonly time: {
