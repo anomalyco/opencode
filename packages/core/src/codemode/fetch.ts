@@ -4,6 +4,7 @@ import { Extension, Host } from "@opencode/codemode"
 import { FSUtil } from "@opencode/util/fs-util"
 import { isRecord } from "@opencode/util/record"
 import { Effect, Option, Result, Schema } from "effect"
+import path from "path"
 import { Environment } from "../environment/index.js"
 import { FileAccess } from "../file-access.js"
 import { Location } from "../location.js"
@@ -199,9 +200,14 @@ const authorizeDirectories = (
           environment: { id: Option.isSome(environment) ? environment.value.id : Environment.localID },
         }
       : undefined
+    // The server passes directories to AbsolutePath.make as-is (relative to its own cwd, without expanding ~), so
+    // reject non-absolute paths instead of resolving them against the session directory.
+    const relative = directories.find((dir) => !path.isAbsolute(dir))
+    if (relative !== undefined)
+      return yield* Effect.fail(new TypeError(`opencode:// directory must be an absolute path: "${relative}".`))
     const resolved = yield* Effect.forEach(directories, (dir) =>
       access.value.resolve({
-        path: Option.isSome(location) ? FileAccess.resolvePath(location.value.directory, dir) : dir,
+        path: dir,
         kind: "directory",
         ...(base ? { base } : {}),
       }),
@@ -270,17 +276,22 @@ const fetchOpencode = (url: string, init: Init) =>
     strippedApiHeaders.forEach((name) => headers.delete(name))
     const body = method === "GET" || method === "HEAD" ? undefined : yield* resolveBody(init.body)
     const sessionWrite = isSessionWrite(method, target.pathname)
-    const worktreeCreate = method === "POST" && target.pathname === "/api/worktree"
+    const worktreeWrite = (method === "POST" || method === "DELETE") && target.pathname === "/api/worktree"
+    const projectUpdate = method === "PATCH" && /^\/api\/project\/[^/]+$/.test(target.pathname)
     const json =
-      body !== undefined && body !== null && (sessionWrite || worktreeCreate) ? yield* readJsonRecord(body) : undefined
+      body !== undefined && body !== null && (sessionWrite || worktreeWrite || projectUpdate)
+        ? yield* readJsonRecord(body)
+        : undefined
     if (sessionWrite && json && Object.hasOwn(json, "permissions"))
       return yield* Effect.fail(new Error("opencode:// cannot set session permissions."))
     const bodyDirectory =
       method === "POST" && target.pathname === "/api/session" && json && isRecord(json.location)
         ? json.location.directory
-        : worktreeCreate && json
+        : worktreeWrite && json
           ? json.directory
-          : undefined
+          : projectUpdate && json
+            ? json.canonical
+            : undefined
     const canonical = `opencode://${path}`
     const queryDirectories = target.searchParams.getAll("location[directory]").filter((value) => value.length > 0)
     const headerDirectory = headers.get("x-opencode-directory")
