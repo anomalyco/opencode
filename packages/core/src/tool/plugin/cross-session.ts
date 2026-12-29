@@ -49,6 +49,7 @@ export const Plugin = {
     const config = yield* Config.Service
     const models = yield* Model.Service
     const fs = yield* FSUtil.Service
+    const access = yield* FileAccess.Service
     const environment = yield* Environment.Service
 
     // A prompt from another session reads like one from the user, so say where it came from and that it needs no reply.
@@ -100,6 +101,18 @@ export const Plugin = {
               const directory = AbsolutePath.make(
                 FileAccess.resolvePath(from.location.directory, input.directory?.trim() ?? "."),
               )
+              // The destination becomes the new session's internal directory, so authorize leaving the project
+              // before checking whether it exists. Project worktrees are exempt.
+              const target = yield* access.resolve({
+                path: directory,
+                kind: "directory",
+                base: { absolute: from.location.directory, environment: { id: environment.id } },
+              })
+              if (target.externalDirectory) {
+                const worktrees = yield* ctx.worktree.list({ projectID: ctx.location.project.id })
+                if (!worktrees.some((worktree) => FSUtil.contains(worktree.directory, directory)))
+                  yield* access.authorizeExternal([target], context)
+              }
               if (!(yield* fs.isDir(directory)))
                 return yield* new ToolFailure({ message: `Directory does not exist: ${directory}` })
               const agent = yield* agents.resolve(input.agent)
