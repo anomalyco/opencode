@@ -330,7 +330,7 @@ rune_register::register!(SCENE_LIST: Scene = [
         manual_grouped(s);
         let members = [1, 2].iter().filter_map(|&i| s.tabs.get(i)).map(crate::tabs::Tab::uid).collect();
         crate::tabs::sections::state_mut(s).doc.sections =
-            vec![crate::tabs::sections::Section { id: "scene-review".into(), name: "Review".into(), collapsed: false, members }];
+            vec![crate::tabs::sections::Section { id: "scene-review".into(), name: "Review".into(), collapsed: false, members, ..Default::default() }];
     }),
     // Every action turned on, shown on the second tab as while its menu is open.
     ("sidebar-manual-actions", |s| {

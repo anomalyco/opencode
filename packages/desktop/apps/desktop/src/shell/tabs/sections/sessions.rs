@@ -27,7 +27,7 @@ pub fn add(s: &mut App, uid: &str, id: &str) {
 pub fn create(s: &mut App, uid: &str, tx: &mut Tx) {
     let id = crate::windows::store::new_id();
     let name = state(s).doc.unique_name(t!("rune.sections.new"), &id);
-    let section = Section { id: id.clone(), name: name.clone(), collapsed: false, members: vec![uid.to_owned()] };
+    let section = Section { id: id.clone(), name: name.clone(), collapsed: false, members: vec![uid.to_owned()], ..Section::default() };
     update(s, |d| {
         d.pull(&section.members);
         d.sections.push(section);

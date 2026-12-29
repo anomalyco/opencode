@@ -156,9 +156,10 @@ pub mod preferences {
 
     pub fn silenced(s: &App, server: &ServerKey, id: &str) -> bool {
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        { opencode_feature_session_menu::preferences::silenced(s, server, id) }
+        let muted = opencode_feature_session_menu::preferences::silenced(s, server, id);
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        { muted(server, id) || muted(server, App::root_of(s, id)) }
+        let muted = muted(server, id) || muted(server, App::root_of(s, id));
+        muted || crate::tabs::sections::state(s).doc.section_of(&crate::tabs::session_uid(server, App::root_of(s, id))).is_some_and(|section| section.muted)
     }
 
     pub fn update(s: &mut App, kind: Kind, server: &ServerKey, id: &str, on: bool) {

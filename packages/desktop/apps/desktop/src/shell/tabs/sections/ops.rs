@@ -92,7 +92,7 @@ pub fn create(s: &mut App, uids: &[String], tx: &mut Tx) {
     let guess = shared_name(s, &uids);
     let id = crate::windows::store::new_id();
     let name = state(s).doc.unique_name(guess.as_deref().unwrap_or(t!("rune.sections.new")), &id);
-    let section = Section { id: id.clone(), name: name.clone(), collapsed: false, members: Vec::new() };
+    let section = Section { id: id.clone(), name: name.clone(), collapsed: false, members: Vec::new(), ..Section::default() };
     rearrange(s, |items| model::gather(items, &uids, section));
     clear_selection(s);
     let text = if guess.is_some() { name.as_str() } else { "" };
@@ -577,6 +577,7 @@ pub fn restore_closed(s: &mut App, uid: &str, group: &ClosedGroup, activate: boo
                 name: unique,
                 collapsed: group.collapsed && !activate,
                 members: vec![uid_owned.clone()],
+                ..Section::default()
             });
         }
     });

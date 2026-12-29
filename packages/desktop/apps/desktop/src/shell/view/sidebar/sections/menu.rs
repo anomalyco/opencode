@@ -186,6 +186,12 @@ fn confirm_delete(s: &mut App, uids: Vec<String>, at: PopupAnchor, tx: &mut Tx) 
     });
 }
 
+fn toggle_mute(s: &mut App, id: &str) {
+    sec::update(s, |doc| {
+        if let Some(section) = doc.get_mut(id) { section.muted = !section.muted; }
+    });
+}
+
 /// A right-click on section `id`'s header in the Recent sidebar: rename, fold, remove.
 pub(super) fn recent_header(s: &mut App, id: &str, collapsed: bool, at: PopupAnchor, tx: &mut Tx) {
     let Some(section) = sec::state(s).doc.get(id).cloned() else { return };
@@ -193,6 +199,7 @@ pub(super) fn recent_header(s: &mut App, id: &str, collapsed: bool, at: PopupAnc
         .min_width(192.0)
         .item(Item::new("rename", t!("rune.sections.rename")))
         .item(Item::new("toggle", if collapsed { t!("rune.sections.expand") } else { t!("rune.sections.collapse") }))
+        .item(Item::new("mute", if section.muted { t!("sidebar.recent.unmute") } else { t!("sidebar.recent.mute") }))
         .item(Item::new("remove", t!("rune.sections.remove")));
     tx.instant();
     let id = id.to_owned();
@@ -202,6 +209,7 @@ pub(super) fn recent_header(s: &mut App, id: &str, collapsed: bool, at: PopupAnc
             Some("rename") => sec::start_rename(s, &id, tx),
             Some("toggle") => sec::sessions::fold(s, &id),
             Some("remove") => sec::remove_section(s, &id, tx),
+            Some("mute") => toggle_mute(s, &id),
             _ => {}
         }
     });
@@ -215,6 +223,7 @@ pub(super) fn header(s: &mut App, id: &str, at: PopupAnchor, tx: &mut Tx) {
         .min_width(192.0)
         .item(Item::new("rename", t!("rune.sections.rename")))
         .item(Item::new("toggle", if section.collapsed { t!("rune.sections.expand") } else { t!("rune.sections.collapse") }))
+        .item(Item::new("mute", if section.muted { t!("sidebar.recent.unmute") } else { t!("sidebar.recent.mute") }))
         .item(Item::new("remove", t!("rune.sections.remove")))
         .separator()
         .item(Item::new("close", plural!("rune.sections.closeAll", open.len())).enabled(!open.is_empty()));
@@ -227,6 +236,7 @@ pub(super) fn header(s: &mut App, id: &str, at: PopupAnchor, tx: &mut Tx) {
             Some("toggle") => sec::toggle(s, &id, tx),
             Some("remove") => sec::remove_section(s, &id, tx),
             Some("close") => sec::close_tabs(s, &open, tx),
+            Some("mute") => toggle_mute(s, &id),
             _ => {}
         }
     });
@@ -247,7 +257,7 @@ pub(super) fn project_group(s: &mut App, id: &str, at: PopupAnchor, tx: &mut Tx)
         .filter(|t| !t.is_draft() && matches!(crate::view::tab_strip::status(s, t), Some(TabItemStatus::Unread | TabItemStatus::Failed)))
         .map(|t| (t.server.clone(), SharedStr::from(t.id.as_str())))
         .collect();
-    let section = sec::Section { id: id.to_owned(), name: name.clone(), collapsed, members: uids.clone() };
+    let section = sec::Section { id: id.to_owned(), name: name.clone(), collapsed, members: uids.clone(), ..sec::Section::default() };
     let project = super::header::group_project(s, &section, &tabs);
     let (server, project) = match super::header::group_place(s, &tabs, project) {
         Some((server, project)) => (server, Some(project)),
