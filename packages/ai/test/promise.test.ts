@@ -665,16 +665,15 @@ describe("AI promise client", () => {
     // The tool keeps the given `execute`, and the loop still runs a spread copy of it.
     expect(read_file.execute).toBe(execute)
 
-    const looped = await ai.collect(ai.loop({ model, prompt: "Read the file.", tools: [{ ...read_file }] }))
+    const looped = await ai.loop({ model, prompt: "Read the file.", tools: [{ ...read_file }] }).collect()
     expect(Message.text(looped.message)).toBe("Hello world")
     expect(looped.steps).toHaveLength(2)
     expect(looped.messages.map((message) => message.role)).toEqual(["assistant", "tool", "assistant"])
     expect(looped.finish.reason).toBe("stop")
 
-    const streamed = await ai.collect(ai.stream({ model, prompt: "Read the file." }))
-    expect(streamed.steps).toHaveLength(1)
-    expect(streamed.messages).toEqual([streamed.steps[0].message])
-    expect(streamed.finish.reason).toBe("tool-calls")
+    const generated = await ai.generate({ model, prompt: "Read the file." })
+    expect(generated.message.role).toBe("assistant")
+    expect(generated.finish.reason).toBe("tool-calls")
 
     // Spreading a Promise tool with a replaced execute still runs, receives AbortSignal, and converts errors.
     let receivedSignal: AbortSignal | undefined
@@ -685,7 +684,7 @@ describe("AI promise client", () => {
         return `replaced:${input.path}`
       },
     }
-    const spreadLooped = await ai.collect(ai.loop({ model, prompt: "Read the file.", tools: [replaced] }))
+    const spreadLooped = await ai.loop({ model, prompt: "Read the file.", tools: [replaced] }).collect()
     expect(receivedSignal).toBeInstanceOf(AbortSignal)
     expect(Message.text(spreadLooped.message)).toBe("Hello world")
     expect(spreadLooped.messages[1]?.role === "tool" && spreadLooped.messages[1].content[0]?.result).toEqual({
@@ -702,9 +701,9 @@ describe("AI promise client", () => {
         return `added:${input.path}`
       },
     }
-    const addedLooped = await ai.collect(
-      ai.loop({ model, messages: [Message.user("Read the file."), Message.tools({ add: [added] })], tools: [] }),
-    )
+    const addedLooped = await ai
+      .loop({ model, messages: [Message.user("Read the file."), Message.tools({ add: [added] })], tools: [] })
+      .collect()
     expect(addedSignal).toBeInstanceOf(AbortSignal)
     expect(addedLooped.messages[1]?.role === "tool" && addedLooped.messages[1].content[0]?.result).toEqual({
       type: "text",

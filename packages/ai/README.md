@@ -163,30 +163,30 @@ const holidays = tool({
   execute: async () => ["2026-12-25"],
 })
 
-const answer = await ai.collect(
-  ai.loop({
+const answer = await ai
+  .loop({
     model: openai().model("gpt-4.1-mini"),
     prompt: "Convert 100 USD to EUR.",
     tools: [convert, rate, holidays],
-  }),
-)
+  })
+  .collect()
 ```
 
 The terminal `finish` carries the final assistant `message`, `usage`, and why the model stopped: `reason` (`stop`,
 `length`, `tool-calls`, `content-filter`, `error` or `unknown`), an optional human-readable `detail` such as why a
 content filter blocked the response, and the provider's `raw` finish reason. A provider's structured refusal (OpenAI's
 `refusal` field, Anthropic's `refusal` stop reason) finishes as `content-filter` with `raw: "refusal"`, its text kept
-as ordinary text; a model that just writes "I can't help with that" as its answer finishes with `stop`. To skip the events, `ai.collect` folds a
-stream from `stream` or `loop` into one result: the final step's `message`, `steps` (one `{ message, usage?, finish }` per call),
+as ordinary text; a model that just writes "I can't help with that" as its answer finishes with `stop`. To skip the events, `ai.loop(...).collect()` (or `StreamEvent.collect` in `@opencode/ai/effect`) folds a
+loop into one `LoopResponse`: the final step's `message`, `steps` (one `{ message, usage?, finish }` per call),
 `messages` (each step's assistant message and its tool results, ready to append to the next request), the total
 `usage`, and `finish` (`{ reason, detail?, raw? }`).
 
 <!-- example: tools/loop#loop-collect -->
 
 ```ts
-const result = await ai.collect(
-  ai.loop({ model: openai().model("gpt-4.1-mini"), prompt: "How warm is Paris?", tools: [weather] }),
-)
+const result = await ai
+  .loop({ model: openai().model("gpt-4.1-mini"), prompt: "How warm is Paris?", tools: [weather] })
+  .collect()
 result.messages // each step's assistant message and tool results, ready to append to the next request
 ```
 
@@ -1789,8 +1789,8 @@ Everything below is exported from `@opencode/ai/effect` unless noted.
 - **`ai.request({...})`** — build a provider-neutral `TextRequest`, a plain object. Accepts ergonomic inputs (`system: string`, `prompt: string`) and normalizes them into `system`, `messages` and `tools` arrays. Edit it with a spread, or pass the edited object back to `ai.request`.
 - **`ai.generate` / `ai.stream`** — run direct input or a `TextRequest` through the `AI` service for one-import use.
 - **`ai.text`** — run one model call from plain input (no `tools`, never a built `TextRequest`; use `ai.generate`, `ai.stream` or `ai.loop` for built requests) and return only a complete text answer; see [Outcomes](#outcomes).
-- **`ai.loop`** — stream model calls, running `tool(...)` tools between them until the model stops calling tools.
-- **`ai.collect`** — fold a stream from `ai.stream` or `ai.loop` into its final result (`message`, `steps`, `messages`, `usage`, and `finish`).
+- **`ai.loop`** — stream model calls, running `tool(...)` tools between them until the model stops calling tools. On `@opencode/ai`, the returned `LoopStream` adds `.collect()` to fold the loop into a `LoopResponse`.
+- **`StreamEvent.collect`** — fold a `Stream<StreamEvent>` from `ai.stream` or `ai.loop` into a `LoopResponse` (`message`, `steps`, `messages`, `usage`, and `finish`).
 - **`Message.user(...)` / `Message.assistant(...)` / `Message.tool(...)`** — message constructors from the canonical schema model. `Message.tool(...)` takes one result or an array of results; string results default to text and other values to JSON unless `resultType` is set.
 - **`provider.model(id)`** — the one way to get a language model: from a provider (`openai(...)`, a package path's `model`, or your own `Provider.make(...)`). The model is a plain record; change it with a spread.
 - **`ToolCallPart.make(...)` / `ToolResultPart.make(...)` / `ToolDefinition.make(...)`** — tool-related constructors from the canonical schema model.
@@ -1803,7 +1803,7 @@ Everything below is exported from `@opencode/ai/effect` unless noted.
 - **`ai.decide`** — typed predicate, choice, and score questions over text, JSON, and media input.
 - **`ai.embed`** — one vector per text or media value, with optional `dimensions` and `inputType`.
 - **`AI`** — one Effect service for every operation: `stream`, `generate`, `compact`, `decide` and `embed` at the top level, and media grouped as `image`, `video`, `speech` and `transcription`. `ai.*` from `@opencode/ai/effect` runs through it. `AI.layer` requires Effect's `HttpClient.HttpClient`; `AI.layerWith(http)` and `AI.layerFetch` provide `AI` and the client in one layer. `AI.layerMiddleware` and `AI.withMiddleware` hook HTTP for every call or for one Effect or Stream, and `AI.CurrentTls` carries a request's client certificate to the `HttpClient`.
-- **`@opencode/ai`** (Promise root) — a default `ai` with the text calls (`request`, `generate`, `text`, `stream`, `loop`, `collect`, `compact`, `canCompact`), `decide` and `embed` at the top level, `image`, `video`, `speech` and `transcription` as Promise / `AsyncIterable` APIs, and `media` (`file`, `write`, `bytes`, `base64`, `dataUrl`, `chunks`, and `materialize`) for assets. `AI.make({ fetch?, middleware?, webSocket? })` builds a disposable client (`dispose()` / `await using`) with its own `fetch`, client-wide `middleware` and [WebSocket](#websocket-mode) pool; calling a disposed client fails with `AIError` (`InvalidRequest`). The same `ai` from `@opencode/ai/effect` returns `Effect` and `Stream`.
+- **`@opencode/ai`** (Promise root) — a default `ai` with the text calls (`request`, `generate`, `text`, `stream`, `loop`, `compact`, `canCompact`), `decide` and `embed` at the top level, `image`, `video`, `speech` and `transcription` as Promise / `AsyncIterable` APIs, and `media` (`file`, `write`, `bytes`, `base64`, `dataUrl`, `chunks`, and `materialize`) for assets. `AI.make({ fetch?, middleware?, webSocket? })` builds a disposable client (`dispose()` / `await using`) with its own `fetch`, client-wide `middleware` and [WebSocket](#websocket-mode) pool; calling a disposed client fails with `AIError` (`InvalidRequest`). The same `ai` from `@opencode/ai/effect` returns `Effect` and `Stream`.
 - **`@opencode/ai/experimental`** — APIs that may change without compatibility guarantees: `Extraction` and `Realtime`. See [Experimental](#experimental).
 
 ## Experimental

@@ -93,7 +93,6 @@ const local = [
   "media.file",
   "media.write",
   "request",
-  "collect",
   "canCompact",
   "image.request",
   "video.request",

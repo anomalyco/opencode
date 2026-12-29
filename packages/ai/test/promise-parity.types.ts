@@ -1,6 +1,6 @@
 import type { Effect, Schema, Stream } from "effect"
 import type * as PromiseModule from "../src/index.js"
-import type { Client, JobStatus, Poll, RunOptions } from "../src/index.js"
+import type { Client, JobStatus, LoopStream, PollOptions, RunOptions } from "../src/index.js"
 import type * as EffectModule from "../src/effect.js"
 import type { ai, Media } from "../src/effect.js"
 import type { Json, JsonObject, PromiseRequest } from "../src/schema/options.js"
@@ -52,7 +52,7 @@ type Keyed<T> = [keyof T, T]
 // milliseconds (`test/durations.types.ts` checks them).
 type WithoutRunOptions<T> = T extends object ? Omit<T, keyof RunOptions | "http" | "webSocket"> : T
 // The Promise side polls in milliseconds.
-type Polled<T> = "poll" extends keyof T ? Omit<T, "poll"> & { readonly poll?: Poll } : T
+type Polled<T> = "poll" extends keyof T ? Omit<T, "poll"> & { readonly poll?: PollOptions } : T
 
 type PromisedResult<A> = A extends EffectModule.JobStatus ? JobStatus : A
 
@@ -69,8 +69,14 @@ type EffectShape<F> =
       ? [Positional<MillisecondArgs<A>>, Options<A>, Milliseconds<Promised<R>>]
       : never
     : never
+// Promise `ai.loop` adds `.collect()` on its returned stream; Effect uses `StreamEvent.collect`.
+type PlainResult<R> = R extends LoopStream ? AsyncIterable<PromiseModule.StreamEvent> : R
 type PromiseShape<F> =
-  Signatures<F> extends infer S ? (S extends [infer A, infer R] ? [Positional<A>, Options<A>, R] : never) : never
+  Signatures<F> extends infer S
+    ? S extends [infer A, infer R]
+      ? [Positional<A>, Options<A>, PlainResult<R>]
+      : never
+    : never
 
 export type Drift<Promise, Effect> = {
   readonly [K in keyof Promise | keyof Effect]: K extends keyof Promise
@@ -103,7 +109,7 @@ export type Checks = [
   Assert<{
     streamEvent: Same<
       keyof typeof PromiseModule.StreamEvent,
-      Exclude<keyof typeof EffectModule.StreamEvent, StreamEventSchemaKeys>
+      Exclude<keyof typeof EffectModule.StreamEvent, StreamEventSchemaKeys | "collect">
     >
   }>,
   Assert<{ modelID: Equal<PromiseModule.ModelID, EffectModule.ModelID> }>,

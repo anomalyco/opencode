@@ -15,7 +15,7 @@ export {
   LanguageModelSchema,
   CacheTTL,
   CacheHint,
-  CachePolicyObject,
+  CacheOptions,
   CachePolicy,
   MessageRole,
   SystemPart,
@@ -86,7 +86,7 @@ export type {
   TextRequest,
   MediaPartInput,
   RequestTimeout,
-  TimeoutConfig,
+  TimeoutOptions,
   ToolDefinitionInput,
   ToolNamespaceInput,
   ToolNamespaceEntryInput,
@@ -174,4 +174,4 @@ export type {
   ToolToModelOutput,
 } from "./tool.js"
 export type { LoopInput, TextRequestInput, TextInput } from "./text.js"
-export type { Collected } from "./loop.js"
+export type { LoopResponse } from "./loop.js"

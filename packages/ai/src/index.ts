@@ -34,7 +34,14 @@ import {
   type StreamEvent,
   type ToolChoice,
 } from "./schema/index.js"
-import type { LoopInput, TextRequestInput, PromiseLoopTools, PromiseRequestTools, TextInput } from "./text.js"
+import type {
+  LoopInput,
+  LoopResponse,
+  TextRequestInput,
+  PromiseLoopTools,
+  PromiseRequestTools,
+  TextInput,
+} from "./text.js"
 import { Text } from "./text.js"
 import { Speech, type SpeechRequest, type SpeechRequestInput } from "./speech.js"
 import { Transcription, type TranscriptionRequest, type TranscriptionRequestInput } from "./transcription.js"
@@ -90,7 +97,7 @@ type PromiseOptions<Options> = Options extends unknown
 
 type MillisecondHttp = HttpOptionTypes<number>
 /** Per-phase time limits in milliseconds, each `false` to disable it. */
-export type TimeoutConfig = MillisecondHttp["timeoutConfig"]
+export type TimeoutOptions = MillisecondHttp["timeoutOptions"]
 /** Milliseconds for the whole request, `false` to disable it, or per-phase limits. */
 export type RequestTimeout = MillisecondHttp["timeout"]
 /** HTTP settings shared by requests, models and routes, with time limits in milliseconds. */
@@ -157,10 +164,20 @@ export type {
 }
 
 /** How a queued generation is polled, in milliseconds. */
-export type GenerationAwaitOptions = AwaitOptions<number>
-export type Poll = NonNullable<GenerationAwaitOptions["poll"]>
+type PromiseAwaitOptions = AwaitOptions<number>
+export type { PromiseAwaitOptions as AwaitOptions }
+export type PollOptions = NonNullable<PromiseAwaitOptions["poll"]>
 /** One status read of a submitted generation, with Promise-typed `AIError`. */
 export type JobStatus = Status<PromiseAIError>
+
+/** A stream of events from `ai.loop`, with `collect()` to fold it into a `LoopResponse`. */
+export interface LoopStream extends AsyncIterable<StreamEvent> {
+  /**
+   * Read the loop to the end and fold its events into the final result. It makes no request of its own: the stream
+   * already carries the `middleware` of the `ai.loop` call that made it.
+   */
+  readonly collect: (options?: Omit<RunOptions, "middleware">) => Promise<LoopResponse>
+}
 
 // Fails with `signal.reason` so aborted calls reject and aborted streams throw like `fetch`: an `AbortError` by default.
 const abortEffect = (signal: AbortSignal) =>
@@ -250,14 +267,14 @@ const make = (options: ClientOptions = {}) => {
   >(
     input: PromiseLoopInput<M, Tools, Choice>,
     options?: PromiseOptions<StreamOptions>,
-  ): AsyncIterable<StreamEvent> => iterate(Text.loop(input, { ...options, http: undefined }), options)
-
-  /**
-   * Read `events` from `stream` or `loop` to the end and fold them into the final result. It makes no request of its
-   * own: `events` already carries the middleware of the call that made it.
-   */
-  const collect = (events: AsyncIterable<StreamEvent>, options?: Omit<RunOptions, "middleware">) =>
-    run(Text.collect(Stream.fromAsyncIterable(events, (error) => error)), options)
+  ): LoopStream => {
+    const events = iterate(Text.loop(input, { ...options, http: undefined }), options)
+    return {
+      [Symbol.asyncIterator]: () => events[Symbol.asyncIterator](),
+      collect: (collectOptions) =>
+        run(Text.collect(Stream.fromAsyncIterable(events, (error) => error)), collectOptions),
+    }
+  }
 
   function compact(
     request: PromiseRequest<CheckpointRequest>,
@@ -350,7 +367,6 @@ const make = (options: ClientOptions = {}) => {
     stream,
     /** Stream model calls, running their tool calls, until the model stops calling tools or `until` is true. */
     loop,
-    collect,
     /** Compact a Responses request: a replacement window, or a checkpoint with `mechanism: "trigger"`. */
     compact,
     canCompact: Text.canCompact,
@@ -360,11 +376,11 @@ const make = (options: ClientOptions = {}) => {
       ): PromiseRequest<ImageRequest<M>> => ({ ...Image.request(input), http: input.http }),
       generate: <const M extends Model<"image">>(
         input: PromiseRequest<ImageRequestInput<M>>,
-        options?: GenerationAwaitOptions & RunOptions,
+        options?: PromiseAwaitOptions & RunOptions,
       ) => run(Image.generate(input, options), options),
       stream: <const M extends Model<"image">>(
         input: PromiseRequest<ImageRequestInput<M>>,
-        options?: GenerationAwaitOptions & RunOptions,
+        options?: PromiseAwaitOptions & RunOptions,
       ) => iterate(Image.stream(input, options), options),
       /** Submit a generation on a queued route and return its `{ id }` at once; nothing polls. */
       start: <const M extends Model<"image">>(input: PromiseRequest<ImageRequestInput<M>>, options?: RunOptions) =>
@@ -393,12 +409,12 @@ const make = (options: ClientOptions = {}) => {
       /** Submit a generation, poll it until it finishes, and return the videos. */
       generate: <const M extends Model<"video">>(
         input: PromiseRequest<VideoRequestInput<M>>,
-        options?: GenerationAwaitOptions & RunOptions,
+        options?: PromiseAwaitOptions & RunOptions,
       ) => run(Video.generate(input, { poll: options?.poll }), options),
       /** Submit a generation and stream its progress, then each video and `finish`. */
       stream: <const M extends Model<"video">>(
         input: PromiseRequest<VideoRequestInput<M>>,
-        options?: GenerationAwaitOptions & RunOptions,
+        options?: PromiseAwaitOptions & RunOptions,
       ) => iterate(Video.stream(input, { poll: options?.poll }), options),
       /** Submit a generation and return its `{ id }` at once; nothing polls. */
       start: <const M extends Model<"video">>(input: PromiseRequest<VideoRequestInput<M>>, options?: RunOptions) =>
@@ -427,11 +443,11 @@ const make = (options: ClientOptions = {}) => {
       ): PromiseRequest<TranscriptionRequest<M>> => ({ ...Transcription.request(input), http: input.http }),
       generate: <const M extends Model<"transcription">>(
         input: PromiseRequest<TranscriptionRequestInput<M>>,
-        options?: GenerationAwaitOptions & RunOptions,
+        options?: PromiseAwaitOptions & RunOptions,
       ) => run(Transcription.generate(input, { poll: options?.poll }), options),
       stream: <const M extends Model<"transcription">>(
         input: PromiseRequest<TranscriptionRequestInput<M>>,
-        options?: GenerationAwaitOptions & RunOptions,
+        options?: PromiseAwaitOptions & RunOptions,
       ) => iterate(Transcription.stream(input, { poll: options?.poll }), options),
       /** Submit a transcription on a queued route and return its `{ id }` at once; nothing polls. */
       start: <const M extends Model<"transcription">>(
