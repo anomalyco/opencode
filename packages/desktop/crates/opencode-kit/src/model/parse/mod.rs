@@ -27,6 +27,13 @@ pub(super) fn parse_fork_source(v: &Value) -> OptParentId {
     intern_parent_opt(v["sessionID"].as_str().filter(|s| !s.is_empty()))
 }
 
+/// Whether a wire `revert` object holds a snapshot and at least one reverted file, so replacing
+/// it with `files: false` would restore those files on the server.
+pub fn revert_has_files(v: &Value) -> bool {
+    v["snapshot"].as_str().is_some_and(|s| !s.is_empty())
+        && v["files"].as_array().is_some_and(|f| !f.is_empty())
+}
+
 pub fn parse_session(p: &Value) -> SessionInfo {
     let (outcome, custom_outcome) = SessionOutcome::parse(p["outcome"].as_str());
     let revert = p["revert"]["messageID"].as_str().map(Box::<str>::from);
@@ -49,6 +56,7 @@ pub fn parse_session(p: &Value) -> SessionInfo {
         cold: SessionCold::pack(revert, custom_outcome, archived, parse_fork_source(&p["fork"])),
         browser: BrowserGrant::of(&p["permissions"]),
     };
+    info.set_revert_files(revert_has_files(&p["revert"]));
     info.set_workspace_id(p["location"]["workspaceID"].as_str().map(Box::from));
     info
 }

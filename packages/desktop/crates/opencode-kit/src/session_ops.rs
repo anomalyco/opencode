@@ -107,23 +107,29 @@ impl Server {
         self.write_within("POST", &format!("/api/session/{session}/move"), Some(serde_json::json!({ "directory": directory })), timeout).await.map(|_| ())
     }
 
-    /// Stages a revert at `message` (`POST /api/session/:id/revert/stage`).
-    pub async fn revert_stage(&self, session: &str, message: &str) -> Result<Value, WireError> {
-        self.write_within("POST", &format!("/api/session/{session}/revert/stage"), Some(serde_json::json!({ "messageID": message })), REVERT_TIMEOUT).await
+    /// Stages a revert at `message` (`POST /api/session/:id/revert/stage`). When `files` is false,
+    /// sends `files: false` so only the conversation rewinds and working-tree files stay untouched.
+    pub async fn revert_stage(&self, session: &str, message: &str, files: bool) -> Result<Value, WireError> {
+        let body = if files {
+            serde_json::json!({ "messageID": message })
+        } else {
+            serde_json::json!({ "messageID": message, "files": false })
+        };
+        self.write_within("POST", &format!("/api/session/{session}/revert/stage"), Some(body), REVERT_TIMEOUT).await
     }
 
     /// Desktop's rewind sequence: `interrupt`, `wait`, then `revert/stage` at `message`.
-    pub async fn revert_to(&self, session: &str, message: &str) -> Result<Value, WireError> {
-        self.revert_to_boxed(session, message).await
+    pub async fn revert_to(&self, session: &str, message: &str, files: bool) -> Result<Value, WireError> {
+        self.revert_to_boxed(session, message, files).await
     }
 
     #[cold]
     #[inline(never)]
-    fn revert_to_boxed<'a>(&'a self, session: &'a str, message: &'a str) -> BoxFuture<'a, Result<Value, WireError>> {
+    fn revert_to_boxed<'a>(&'a self, session: &'a str, message: &'a str, files: bool) -> BoxFuture<'a, Result<Value, WireError>> {
         Box::pin(async move {
             self.interrupt(session).await?;
             self.wait(session).await?;
-            self.revert_stage(session, message).await
+            self.revert_stage(session, message, files).await
         })
     }
 
