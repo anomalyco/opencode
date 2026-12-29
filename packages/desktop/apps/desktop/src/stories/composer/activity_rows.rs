@@ -139,7 +139,11 @@ fn open(s: &mut App, play: &mut Play<App>) {
                 updated: now,
                 ..Default::default()
             });
-            s.running.insert(id);
+            // `child_0` has gone idle while its child `grand_0` is still running: keep it as
+            // a dimmed context row so the tree stays intact.
+            if *suffix != "child_0" {
+                s.running.insert(id);
+            }
         }
     }
     // The Media and Videos variants run media jobs alone.

@@ -390,8 +390,9 @@ fn store_running_cache(
     });
 }
 
-/// The sessions running below `id`, and idle descendants whose tree still runs a background job,
-/// oldest first, named and dated by their latest call in `id`'s transcript when there is one
+/// The sessions running below `id`, idle descendants whose tree still runs a background job,
+/// and the idle intermediate ancestors that keep those rows in their real tree, oldest first,
+/// named and dated by their latest call in `id`'s transcript when there is one
 /// (`requests/background.ts`'s `subagents`, anomalyco/opencode#64790, #64951).
 pub fn running_subagents(host: &dyn SubagentsHost, id: &str) -> Vec<Running> {
     running_subagents_rc(host, id).to_vec()
@@ -428,7 +429,8 @@ pub(crate) fn running_subagents_rc(host: &dyn SubagentsHost, id: &str) -> Rc<[Ru
                 } else {
                     0
                 };
-                if now_started != r.started {
+                let now_idle = !running_set.contains(r.session.as_str());
+                if now_started != r.started || now_idle != r.idle {
                     return None;
                 }
             }
@@ -450,6 +452,18 @@ pub(crate) fn running_subagents_rc(host: &dyn SubagentsHost, id: &str) -> Rc<[Ru
             store_running_cache(scope_key, key, Rc::clone(&empty), Box::default(), tick);
         }
         return empty;
+    }
+    // Keep idle intermediate ancestors between `id` and its active descendants so the
+    // activity list can nest a running subagent under the subagent that started it even after
+    // that parent has gone idle.
+    let intermediate: Vec<&str> = below
+        .iter()
+        .flat_map(|r| ancestors(host, r).skip(1).take_while(|a| *a != id))
+        .collect();
+    if !intermediate.is_empty() {
+        below.extend(intermediate);
+        below.sort_unstable();
+        below.dedup();
     }
     ensure_subagent_calls_rest_hook();
     let calls = SUBAGENT_CALLS.with_borrow_mut(|c| c.scan(host, id, |c| c.mi, scan_subagent_calls));
@@ -473,7 +487,8 @@ pub(crate) fn running_subagents_rc(host: &dyn SubagentsHost, id: &str) -> Rc<[Ru
             let depth = ancestors(host, r)
                 .position(|a| a == id)
                 .map_or(0, |steps| steps.saturating_sub(1).min(u8::MAX as usize) as u8);
-            (Running { session: r.to_owned(), agent: agent.to_owned(), label, started, depth }, call_ran)
+            let idle = !running_set.contains(r);
+            (Running { session: r.to_owned(), agent: agent.to_owned(), label, started, depth, idle }, call_ran)
         })
         .collect();
     pairs.sort_by(|(a, _), (b, _)| (a.started, &a.session).cmp(&(b.started, &b.session)));
