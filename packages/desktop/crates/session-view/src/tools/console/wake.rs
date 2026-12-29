@@ -48,7 +48,7 @@ pub(crate) fn wake<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key: &st
     for choice in [View::Payload, View::Input, View::Message] {
         header = header.child(choice.button::<S>(p, &t.session, &n.id, view));
     }
-    if let Some(button) = preview(s, p, &t.session, &n.id, input) {
+    if let Some(button) = preview(s, p, &n.id, input) {
         header = header.child(el().grow(1.0)).child(button);
     }
 
@@ -125,8 +125,8 @@ impl View {
     }
 }
 
-fn preview<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, input: &model::ExternalInput) -> Option<El> {
-    let file = input.image().cloned().or_else(|| s.wake_preview(session, &input.message["metadata"]))?;
+fn preview<S: TimelineHost>(s: &S, p: &Pal, id: &str, input: &model::ExternalInput) -> Option<El> {
+    let file = input.image()?.clone();
     let image = s.media_store().image(&file).filter(|i| i.is_ready() && i.error().is_none())?;
     let label = opencode_i18n::t!("rune.wake.image");
     let key = format!("wake-image-{id}");
