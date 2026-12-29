@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 
 use serde_json::{Map, Value};
@@ -160,13 +161,26 @@ pub struct ExecuteGroupFacts {
     pub tools: Box<[Box<str>]>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecuteSources {
+    pub urls: Box<[Box<str>]>,
+    pub hash: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ExecuteExtras {
+    heap_bytes: usize,
+    running_shell_commands: Box<[Box<str>]>,
+    sources: Option<ExecuteSources>,
+}
+
 /// Pre-extracted summary of an `execute` call's `metadata.toolCalls`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExecuteSummary {
     pub has_any_tool_str: bool,
     pub has_error_call: bool,
     pub has_running_shell: bool,
-    pub running_shell_commands: Box<[Box<str>]>,
+    extras: Option<Box<ExecuteExtras>>,
     pub script: ExecuteScriptCounts,
     pub group: ExecuteGroupFacts,
     /// Present when distinct collapsed calls `<= FLATTEN_THRESHOLD`; `None` once exceeded.
@@ -174,6 +188,17 @@ pub struct ExecuteSummary {
 }
 
 impl ExecuteSummary {
+    pub fn running_shell_commands(&self) -> &[Box<str>] {
+        self.extras.as_deref().map_or(&[], |e| &e.running_shell_commands)
+    }
+
+    pub fn sources(&self) -> Option<&ExecuteSources> {
+        self.extras.as_deref()?.sources.as_ref()
+    }
+
+    pub(super) fn extras_boxed_bytes(&self) -> usize {
+        self.extras.as_deref().map_or(0, |e| std::mem::size_of::<ExecuteExtras>().saturating_add(e.heap_bytes))
+    }
     pub(crate) fn has_compressible(&self) -> bool {
         self.collapsed.as_deref().is_some_and(|list| {
             list.iter().any(|c| c.metadata.as_deref().is_some_and(ColdStr::can_compress))
@@ -213,6 +238,7 @@ const _: () = {
 
 #[derive(Default)]
 pub(super) struct InnerQuickInput<'a> {
+    pub(super) url: Option<Cow<'a, str>>,
     pub(super) method: Option<Cow<'a, str>>,
     pub(super) command: Option<Cow<'a, str>>,
     pub(super) file_path: Option<Cow<'a, str>>,
@@ -226,6 +252,7 @@ impl<'a> InnerQuickInput<'a> {
         };
         let get = |k: &str| obj.get(k).and_then(Value::as_str).map(Cow::Borrowed);
         Self {
+            url: get("url"),
             method: get("method"),
             command: get("command"),
             file_path: get("filePath"),
@@ -289,6 +316,9 @@ pub(crate) struct ExecuteSummaryBuilder {
     pub(crate) sum: ExecuteSummary,
     pub(super) mcp_app: bool,
     running_shell_commands: Vec<Box<str>>,
+    has_source_step: bool,
+    source_urls: Vec<Box<str>>,
+    source_hasher: DefaultHasher,
     namespaces: OrderedStrSet,
     reads: OrderedStrSet,
     tools: OrderedStrSet,
@@ -344,6 +374,24 @@ impl ExecuteSummaryBuilder {
         }
     }
 
+    fn record_source(&mut self, url: &str, include: bool) {
+        let Some(parts) = super::output_scan::websearch_page_parts(url) else { return };
+        self.has_source_step = true;
+        if include {
+            parts.hash(&mut self.source_hasher);
+            self.source_urls.push(url.into());
+        }
+    }
+
+    pub(super) fn record_websearch_sources(&mut self, status: CollapsedCallStatus, urls: &[Box<str>]) {
+        self.has_source_step = true;
+        if status == CollapsedCallStatus::Completed {
+            for url in urls {
+                self.record_source(url, true);
+            }
+        }
+    }
+
     pub(super) fn push_call(
         &mut self,
         raw_tool: Option<&str>,
@@ -395,6 +443,12 @@ impl ExecuteSummaryBuilder {
             }
         }
         self.record_group_call(tool_str, quick.method.as_deref(), quick.path());
+        if tool_str == "webfetch"
+            && let Some(url) = quick.url.as_deref()
+            && !url.contains(|c: char| c.is_whitespace() || c.is_control() || c == '\u{feff}')
+        {
+            self.record_source(url, matches!(status, CollapsedCallStatus::Running | CollapsedCallStatus::Completed));
+        }
 
         let Some(list) = &mut self.collapsed else { return };
         let norm_val = normalize_execute_input_value(tool_str, parsed.as_ref());
@@ -449,7 +503,19 @@ impl ExecuteSummaryBuilder {
     }
 
     pub(crate) fn finish(mut self) -> ExecuteSummary {
-        self.sum.running_shell_commands = self.running_shell_commands.into_boxed_slice();
+        if !self.running_shell_commands.is_empty() || self.has_source_step {
+            let bytes = |items: &[Box<str>]| {
+                items.iter().fold(std::mem::size_of_val(items), |n, s| n.saturating_add(s.len()))
+            };
+            self.sum.extras = Some(Box::new(ExecuteExtras {
+                heap_bytes: bytes(&self.running_shell_commands).saturating_add(bytes(&self.source_urls)),
+                running_shell_commands: self.running_shell_commands.into_boxed_slice(),
+                sources: self.has_source_step.then(|| ExecuteSources {
+                    urls: self.source_urls.into_boxed_slice(),
+                    hash: self.source_hasher.finish().max(1),
+                }),
+            }));
+        }
         self.sum.script.namespaces = self.namespaces.into_boxed_slice();
         self.sum.group.reads = self.reads.into_boxed_slice();
         self.sum.group.tools = self.tools.into_boxed_slice();

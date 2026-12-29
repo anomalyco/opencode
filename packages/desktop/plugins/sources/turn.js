@@ -78,8 +78,18 @@ function errorOf(tool) {
     return e !== null && typeof e === "object" && typeof e.message === "string" ? e.message : "";
 }
 
+function sourceHost(url) {
+    try {
+        const parsed = new URL(url);
+        return parsed.username || parsed.password ? null : parsed.hostname;
+    } catch {
+        return null;
+    }
+}
+
 // A web page's parts, or null for anything but an `http(s)` URL.
 turn.source = function (url) {
+    if (typeof url !== "string" || /[\s\x00-\x1f\x7f-\x9f\\]/.test(url)) return null;
     let rest;
     if (url.startsWith("https://")) {
         rest = url.slice(8);
@@ -90,21 +100,11 @@ turn.source = function (url) {
     }
     const authMatch = rest.match(/^([^/?#]*)/);
     const authority = authMatch ? authMatch[1] : "";
-    const atIdx = authority.lastIndexOf("@");
-    let host = atIdx !== -1 ? authority.slice(atIdx + 1) : authority;
-    if (host.startsWith("[")) {
-        const bracketMatch = host.match(/^(\[[^\]]*\])/);
-        host = bracketMatch ? bracketMatch[1] : "";
-    } else {
-        const colonIdx = host.indexOf(":");
-        if (colonIdx !== -1) {
-            host = host.slice(0, colonIdx);
-        }
-    }
-    if (host === "") {
-        return null;
-    }
-    host = host.toLowerCase();
+    if (authority.includes("@")) return null;
+    const match = authority.match(/^(\[[^\]]+\]|[^:\[\]]+)(?::([0-9]*))?$/);
+    if (!match || (match[2] && Number(match[2]) > 65535)) return null;
+    const host = sourceHost(url);
+    if (!host) return null;
     const site = host.startsWith("www.") ? host.slice(4) : host;
     return { url, title: null, site, host };
 };
@@ -200,11 +200,77 @@ function step(content) {
     return null;
 }
 
+function metadataResults(metadata) {
+    const out = [];
+    const seen = new Set();
+    if (!metadata || !Array.isArray(metadata.results)) {
+        return out;
+    }
+    for (const item of metadata.results) {
+        const result = item && typeof item.url === "string" ? turn.source(item.url) : null;
+        if (!result || seen.has(result.url)) {
+            continue;
+        }
+        seen.add(result.url);
+        const title = typeof item.title === "string" ? item.title.trim() : "";
+        result.title = title !== "" && title !== result.url ? title : null;
+        out.push(result);
+    }
+    return out;
+}
+
+function executeSteps(content) {
+    if (status(content) == null) {
+        return [];
+    }
+    const meta = content.state.metadata;
+    if (!meta || !Array.isArray(meta.toolCalls)) {
+        return [];
+    }
+    const parentId = typeof content.id === "string" ? content.id : "";
+    const steps = [];
+    for (let i = 0; i < meta.toolCalls.length; i++) {
+        const call = meta.toolCalls[i];
+        if (!call || (call.tool !== "websearch" && call.tool !== "webfetch")) {
+            continue;
+        }
+        const st = call.status === "interrupted" ? "error" : call.status;
+        if (st !== "running" && st !== "completed" && st !== "error") {
+            continue;
+        }
+        const id = `${parentId}:call:${i}`;
+        const args = call.input || {};
+        if (call.tool === "websearch") {
+            steps.push({
+                kind: "search",
+                id,
+                query: typeof args.query === "string" ? args.query : "",
+                status: st,
+                results: st === "completed" ? metadataResults(call.metadata) : [],
+                error: null,
+            });
+        } else if (typeof args.url === "string" && !/[\s\x00-\x1f\x7f-\x9f]|\u2026 \[\d+ more chars\]$/.test(args.url)) {
+            const s = turn.source(args.url);
+            if (s) {
+                const [path, query] = pathAndQuery(s.url);
+                steps.push({ kind: "fetch", id, source: s, path: path + query, status: st, error: null });
+            }
+        }
+    }
+    return steps;
+}
+
 turn.sources = function (messages) {
     const steps = [];
     for (const m of messages) {
         if (Array.isArray(m.content)) {
             for (const c of m.content) {
+                if (c && c.type === "tool" && c.name === "execute") {
+                    for (const inner of executeSteps(c)) {
+                        steps.push(inner);
+                    }
+                    continue;
+                }
                 const s = step(c);
                 if (s) {
                     steps.push(s);

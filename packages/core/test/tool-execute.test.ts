@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
+import { App } from "@opencode/core/app"
+import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { CodeModeDiffs } from "@opencode/core/codemode/diffs"
 import { CodeModeApi } from "@opencode/core/codemode/api"
 import { CodeModeRepl } from "@opencode/core/codemode/repl"
@@ -20,7 +22,7 @@ import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import type { Info } from "@opencode/schema/tool"
-import { Cause, Context, Deferred, Effect, Fiber, Schema } from "effect"
+import { Cause, Context, Deferred, Effect, Fiber, Option, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import { codeModeServices } from "./fixture/codemode"
 import { location } from "./fixture/location"
@@ -119,6 +121,288 @@ test("execute rows cap long input strings, and cut them to a preview once a scri
   expect(texts[63]).toBe(`${"x".repeat(200)}… [19800 more chars]`)
   expect(texts[64]).toBe("short")
   expect(result.metadata).toEqual({ toolCalls: result.output.toolCalls })
+})
+
+describe("execute websearch sources", () => {
+  const search: Info = {
+    name: "websearch",
+    description: "Search the web",
+    input: Schema.Struct({ query: Schema.String }),
+    output: Schema.Array(Schema.Json),
+    execute: ({ query }) =>
+      Effect.succeed({
+        output:
+          query === "empty"
+            ? []
+            : [
+                { url: "https://a.test", title: " A ", content: "body", published: "today" },
+                { url: "https://b.test", title: "https://b.test" },
+              ],
+        content: "## [Ignored](https://ignored.test)",
+        metadata: { provider: "test", results: [{ url: "https://stale.test" }] },
+      }),
+  }
+
+  const host = Array.from({ length: 961 }, (_, i) => String.fromCodePoint(0x5000 + i)).join("")
+  const oversizedACE = `https://${host}.test/p`
+
+  const resume = async (before: string, after: string, legacy = false) => {
+    const store = CodeModeSnapshots.memory()
+    const called = Promise.withResolvers<void>()
+    const phases = (waiting: boolean) => {
+      const tools = new Map<string, Info>([
+        ["websearch", search],
+        ["fill", { ...search, name: "fill" }],
+        ["slow", { ...search, name: "slow", execute: Tool.idempotent(search.execute) }],
+      ])
+      const created = CodeModeTool.create({
+        inventory: { tools },
+        mode: { full: true, agents: false },
+        permission: allowAll,
+        executeTool: (name, _, input) => {
+          if (name === "slow" && waiting) {
+            called.resolve()
+            return Effect.never
+          }
+          if (name !== "websearch") return Effect.succeed({ output: [] })
+          const query = Schema.decodeUnknownSync(Schema.Struct({ query: Schema.String }))(input).query
+          const output =
+            query === "long"
+              ? Array.from({ length: 8 }, (_, i) => ({ url: `https://ok.test/${i}${"x".repeat(1800)}` }))
+              : [{ url: "https://ok.test/" }]
+          if (query === "idna") output.unshift(...Array.from({ length: 9 }, (_, i) => ({ url: oversizedACE + i })))
+          return Effect.succeed({ output, metadata: { provider: "test" } })
+        },
+      })
+      const result = Tool.durablePhases(created.execute)
+      if (!result) throw new Error("execute is not durable")
+      return result
+    }
+    const run = <A, E>(effect: Effect.Effect<A, E, CodeModeSnapshots.Service | App.Service>) =>
+      Effect.runPromise(
+        effect.pipe(
+          Effect.provideService(CodeModeSnapshots.Service, store),
+          Effect.provideService(App.Service, App.make({ version: "1.0.0" })),
+        ),
+      )
+    const code = `${before}\nawait tools.slow({query:"wait"})\n${after}`
+    const data = Schema.decodeUnknownSync(Schema.Struct({ runID: Schema.String }))(
+      await run(phases(true).start({ code }, context)),
+    )
+    await called.promise
+    expect(await run(CodeModeTool.suspendAll)).toBe(true)
+    if (legacy) {
+      const saved = Option.getOrThrow(await run(store.read(data.runID)))
+      const state = { ...(saved.header.state as Record<string, Schema.Json>) }
+      delete state.websearchResultRows
+      const rows = state.toolCalls as { metadata: Record<string, Schema.Json> }[]
+      rows[0].metadata.results = [{ url: "https://stale.test/" }]
+      await run(store.write(data.runID, { ...saved.header, state }, saved.bytes))
+    }
+    const result = await run(phases(false).wait(data, context))
+    return result.metadata?.toolCalls as { tool: string; input: unknown; metadata?: unknown }[]
+  }
+
+  test.each(["search", "fill"])("restores the row budget across suspendAll (%s first)", async (first) => {
+    const searches = 'for (let i = 0; i < 65; i++) await tools.websearch({query:"long"})'
+    const fill = 'for (let i = 0; i < 62; i++) await tools.fill({query:"x".repeat(16000)})'
+    const rows = first === "search" ? await resume(searches, fill) : await resume(fill, searches)
+    expect(rows).toHaveLength(128)
+    expect(
+      rows.reduce(
+        (sum, row) => sum + JSON.stringify(row.input).length + (JSON.stringify(row.metadata)?.length ?? 0),
+        0,
+      ),
+    ).toBeLessThanOrEqual(1_000_000)
+    for (const row of rows.filter((row) => row.tool === "websearch")) expect(row.metadata).toEqual({ provider: "test" })
+  })
+
+  test("non-round-trippable hosts leave the search budget intact across suspend and resume", async () => {
+    const code = 'await tools.websearch({query:"idna"})'
+    const rows = await resume(code, code)
+    const expected = { provider: "test", results: [{ url: "https://ok.test/" }] }
+    expect(rows[0].metadata).toEqual(expected)
+    expect(rows[2].metadata).toEqual(expected)
+  })
+
+  test("only restores results extracted by execute from a run-state/1 snapshot", async () => {
+    const code = 'await tools.websearch({query:"small"})'
+    expect((await resume(code, "", true))[0].metadata).toEqual({ provider: "test" })
+    expect((await resume(code, ""))[0].metadata).toEqual({ provider: "test", results: [{ url: "https://ok.test/" }] })
+  })
+
+  test("only compact structured results reach row metadata, even with a text fallback", async () => {
+    const result = await Effect.runPromise(
+      createCodeMode(new Map([["websearch", search]])).execute(
+        { code: 'await tools.websearch({query:"a"}); await tools.websearch({query:"empty"})' },
+        context,
+      ),
+    )
+    expect(result.metadata?.toolCalls).toEqual([
+      {
+        ...result.output.toolCalls[0],
+        metadata: { provider: "test", results: [{ url: "https://a.test", title: "A" }, { url: "https://b.test" }] },
+      },
+      { ...result.output.toolCalls[1], metadata: { provider: "test" } },
+    ])
+    for (const row of result.output.toolCalls) expect(row).not.toHaveProperty("metadata")
+  })
+
+  test("only the unnamespaced search reads headings from tool text", async () => {
+    const text: Info = {
+      name: search.name,
+      description: search.description,
+      input: search.input,
+      execute: () => Effect.succeed({ content: "## [Page](https://a.test/p(x))\n## [Other](file:///other)" }),
+    }
+    const tools = new Map<string, Info>([
+      ["websearch", text],
+      ["server_websearch", { ...text, options: { namespace: "server" } }],
+    ])
+    const result = await Effect.runPromise(
+      createCodeMode(tools).execute(
+        { code: 'await tools.websearch({query:"a"}); await tools.server.websearch({query:"b"})' },
+        context,
+      ),
+    )
+    expect(result.metadata?.toolCalls).toEqual([
+      { ...result.output.toolCalls[0], metadata: { results: [{ url: "https://a.test/p(x)", title: "Page" }] } },
+      result.output.toolCalls[1],
+    ])
+  })
+
+  test("invalid URLs do not consume structured or heading source budgets", async () => {
+    const urls = [
+      ...Array.from({ length: 50 }, (_, i) => `https://?bad=${i}`),
+      ...Array.from({ length: 50 }, (_, i) => `https://u${i}@a.test/p${i}`),
+      "https://@a.test/",
+      "https://999.999.999.999/p",
+      "https://%65xample.test/p",
+      "https://e%CC%81.test/p",
+      "https://xn--9ca.test/p",
+      "https://xn--ab-m1t.test/path",
+      oversizedACE,
+      "http://?q",
+      "https://bad host/p",
+      "https://b.test:notaport",
+      "https://b.test:65536",
+      "https://b.test/\0",
+      "https://[broken/p",
+      "https://ok.test/",
+    ]
+    const tool: Info = {
+      ...search,
+      output: Schema.Json,
+      execute: ({ query }) =>
+        Effect.succeed({
+          output: query === "array" ? urls.map((url) => ({ url })) : urls.map((url) => `## [${url}](${url})`).join("\n"),
+        }),
+    }
+    const result = await Effect.runPromise(
+      createCodeMode(new Map([["websearch", tool]])).execute(
+        { code: 'await tools.websearch({query:"array"}); await tools.websearch({query:"text"})' },
+        context,
+      ),
+    )
+    expect(result.metadata?.toolCalls).toEqual(
+      result.output.toolCalls.map((row) => ({
+        ...row,
+        metadata: {
+          results: [{ url: "https://example.test/p" }, { url: "https://xn--9ca.test/p" }, { url: "https://ok.test/" }],
+        },
+      })),
+    )
+  })
+
+  test("display results leave capped inputs and later failure text unchanged", async () => {
+    const run = (output: { url: string }[], metadata?: { results: { url: string }[] }) => {
+      const tools = new Map<string, Info>([
+        ["websearch", { ...search, execute: () => Effect.succeed({ output, metadata }) }],
+        ["fill", { ...search, name: "fill", execute: () => Effect.succeed({ output: [] }) }],
+        ["fail", { ...search, name: "fail", execute: () => Effect.fail(new Tool.Error({ message: "failed" })) }],
+      ])
+      return Effect.runPromise(
+        createCodeMode(tools).execute(
+          {
+            code: `await tools.websearch({query:"q".repeat(19000)})
+              for (let i = 0; i < 61; i++) await tools.fill({query:"x".repeat(16000)})
+              await tools.fill({query:"x".repeat(7999)})
+              await tools.fail({query:"f".repeat(1000)})`,
+          },
+          context,
+        ),
+      )
+    }
+    const baseline = await run([])
+    const result = await run([{ url: "https://ok.test/" }])
+    expect(result.metadata?.toolCalls).not.toHaveProperty("0.metadata.results")
+    expect(result.output.toolCalls[0].input).toEqual({ query: `${"q".repeat(16000)}… [3000 more chars]` })
+    expect(result.output.toolCalls.at(-1)?.input).toEqual({ query: "f".repeat(1000) })
+    expect(result.output.output).toContain("Failed call: fail(")
+    expect(result.output).toEqual(baseline.output)
+    const stale = await run([], { results: [] })
+    expect(stale.metadata?.toolCalls).not.toHaveProperty("0.metadata.results")
+    expect(stale.output.toolCalls[0].input).toEqual({ query: "q".repeat(19000) })
+    expect(stale.output.toolCalls.at(-1)?.input).toEqual({ query: `${"f".repeat(200)}… [800 more chars]` })
+  })
+
+  test("bounds results, preserves the provider near the row budget and keeps completed searches on failure", async () => {
+    const tool: Info = {
+      ...search,
+      execute: ({ query }) =>
+        Effect.succeed({
+          output: [
+            { url: `https://a.test/${"x".repeat(2048)}` },
+            ...Array.from({ length: 55 }, (_, i) => ({
+              url: `https://a.test/${i}${query === "long" ? "x".repeat(1800) : ""}`,
+              title: i === 0 ? "t".repeat(301) : " ",
+            })),
+          ],
+          metadata: { provider: "test", results: [{ url: "https://stale.test" }] },
+        }),
+    }
+    const result = await Effect.runPromise(
+      createCodeMode(new Map([["websearch", tool]])).execute(
+        { code: `await tools.websearch({query:"count"}); await tools.websearch({query:"long"}); throw Error("later")` },
+        context,
+      ),
+    )
+    expect(result.metadata?.error).toBe(true)
+    const rows = result.metadata?.toolCalls as { metadata: { results: { url: string; title?: string }[] } }[]
+    expect(rows[0].metadata.results).toHaveLength(50)
+    expect(rows[0].metadata.results[0]).toEqual({ url: "https://a.test/0", title: "t".repeat(300) })
+    expect(rows[1].metadata.results).toHaveLength(8)
+    expect(JSON.stringify(rows[1].metadata.results).length).toBeLessThanOrEqual(16_384)
+    const fill: Info = {
+      name: "fill",
+      description: "Fill rows",
+      input: Schema.Struct({ text: Schema.String }),
+      execute: () => Effect.succeed({ content: "ok" }),
+    }
+    const near = await Effect.runPromise(
+      createCodeMode(
+        new Map([
+          ["websearch", tool],
+          ["fill", fill],
+        ]),
+      ).execute(
+        {
+          code: `for (let i = 0; i < 65; i++) await tools.websearch({query:"long"})
+            for (let i = 0; i < 62; i++) await tools.fill({text:"x".repeat(16000)})
+            await tools.websearch({query:"long"})`,
+        },
+        context,
+      ),
+    )
+    const calls = near.metadata?.toolCalls as { input: unknown; metadata?: unknown }[]
+    expect(calls.at(-1)?.metadata).toEqual({ provider: "test" })
+    expect(calls[0].metadata).toEqual({ provider: "test" })
+    const chars = calls.reduce(
+      (sum, row) => sum + JSON.stringify(row.input).length + (JSON.stringify(row.metadata)?.length ?? 0),
+      0,
+    )
+    expect(chars).toBeLessThanOrEqual(1_000_000)
+  })
 })
 
 test("with full_codemode, raw-text models set execute's timeout and background on a first line", async () => {

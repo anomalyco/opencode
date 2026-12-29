@@ -1814,6 +1814,7 @@ dependencies = [
  "twox-hash",
  "ureq",
  "ureq-web",
+ "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

@@ -36,6 +36,7 @@ import {
   Schema,
   Scope,
   Semaphore,
+  Struct,
 } from "effect"
 import type { SessionSchema } from "../session/schema.js"
 import { toSessionError } from "../session/to-session-error.js"
@@ -383,6 +384,8 @@ const detached = new WeakSet<RunData>()
 
 const RunState = Schema.Struct({
   toolCalls: Schema.Array(ExecuteCall),
+  // Older snapshots could carry arbitrary tool-supplied results in the same field.
+  websearchResultRows: Schema.optionalKey(Schema.Array(Schema.Number)),
   // Each call's row by its key, so a call resumed after a suspend settles the row it had.
   rows: Schema.Record(Schema.String, Schema.Number),
   files: Schema.Array(Schema.Struct({ index: Schema.Number, files: Schema.Array(ExecuteFile) })),
@@ -761,7 +764,41 @@ export const create = (options: {
       const calls: Array<ExecuteCall> = restored?.toolCalls.slice() ?? []
       const keys = new Map(Object.entries(restored?.rows ?? {}))
       // How much of the rows' budget their inputs and views have used.
-      const shown = { chars: 0 }
+      const shown = { chars: 0, overhead: 0, resultsChars: 0 }
+      const sources: { row: number; added: number; metadata: ExecuteCall["metadata"] }[] = []
+      const attachResults = (row: number, results: ReturnType<typeof extractWebsearchResults>) => {
+        if (!results.length) return
+        const previous = calls[row].metadata
+        const metadata = { ...previous, results }
+        const added = JSON.stringify(metadata).length - (previous ? JSON.stringify(previous).length : 0)
+        sources.push({ row, added, metadata: previous })
+        shown.resultsChars += added
+        calls[row] = { ...calls[row], metadata }
+      }
+      // Resume starts a fresh input preview budget. Only the UI budget includes earlier rows.
+      const verified = new Set(restored?.websearchResultRows)
+      const resumedBaselineChars = calls.reduce((sum, entry, row) => {
+        const size = sum + (entry.input ? JSON.stringify(entry.input).length : 0)
+        if (!entry.metadata) return size
+        if (entry.tool !== "websearch" || !("results" in entry.metadata)) return size + JSON.stringify(entry.metadata).length
+        const base = Struct.omit(entry.metadata, ["results"])
+        const metadata = Object.keys(base).length ? base : undefined
+        calls[row] = metadata ? { ...entry, metadata } : Struct.omit(entry, ["metadata"])
+        if (verified.has(row) && entry.status === "completed" && Array.isArray(entry.metadata.results)) {
+          attachResults(row, extractWebsearchResults({ output: entry.metadata.results }))
+        }
+        return size + (metadata ? JSON.stringify(metadata).length : 0)
+      }, 0)
+      const trimResultsToBudget = () => {
+        while (resumedBaselineChars + shown.chars + shown.overhead + shown.resultsChars > ROW_BUDGET_CHARS) {
+          const source = sources.pop()
+          if (!source) break
+          shown.resultsChars -= source.added
+          const entry = calls[source.row]
+          calls[source.row] = source.metadata ? { ...entry, metadata: source.metadata } : Struct.omit(entry, ["metadata"])
+        }
+      }
+      trimResultsToBudget()
       const durableCalls = new Map(Object.entries(restored?.durable ?? {}))
       // Each call's before-hook outcome by key, so a call run again on resume fires the hook once and keeps its input.
       const beforeCalls = new Map(Object.entries(restored?.before ?? {}))
@@ -787,6 +824,8 @@ export const create = (options: {
         lock.withPermit(
           Effect.gen(function* () {
             const result = update(calls)
+            // Later inputs and views take priority over previously published search results.
+            trimResultsToBudget()
             if (yield* Ref.get(trailing)) return result
             const wait = (yield* Ref.get(publishedAt)) + 100 - (yield* Clock.currentTimeMillis)
             if (wait <= 0) {
@@ -887,20 +926,27 @@ export const create = (options: {
                   }),
                 )
                 yield* collect(index, executed)
-                const metadata = rowMetadata(executed.metadata)
-                if (metadata !== undefined)
+                const search = name === "websearch" && tool.options?.namespace === undefined
+                const rawBase = rowMetadata(executed.metadata)
+                const results = search ? extractWebsearchResults(executed) : []
+                if (rawBase !== undefined || results.length)
                   yield* record((items) => {
                     const row = keys.get(key)
                     if (row === undefined || row >= items.length) return
                     // What the metadata drives, such as an MCP App view, reads the call's own input rather than the
                     // row's capped copy. Both count toward the rows' budget, since every update resends them; past
                     // it, the row keeps no metadata.
-                    const args = displayInput(input)
-                    const size = JSON.stringify(metadata).length + JSON.stringify(args ?? {}).length
-                    if (shown.chars + size > ROW_BUDGET_CHARS) return
-                    shown.chars += size
-                    const entry = { ...items[row], metadata }
-                    items[row] = args === undefined ? entry : { ...entry, input: args }
+                    if (rawBase !== undefined) {
+                      const args = displayInput(input)
+                      const size = JSON.stringify(rawBase).length + JSON.stringify(args ?? {}).length
+                      if (shown.chars + size > ROW_BUDGET_CHARS) return
+                      shown.chars += size
+                      const base = search ? Struct.omit(rawBase, ["results"]) : rawBase
+                      const entry = Object.keys(base).length ? { ...items[row], metadata: base } : items[row]
+                      items[row] = args === undefined ? entry : { ...entry, input: args }
+                    }
+                    // Display-only sources must not affect later input previews or failure messages.
+                    attachResults(row, results)
                   })
                 return resultValue(executed)
               }),
@@ -993,6 +1039,7 @@ export const create = (options: {
       }).pipe(Scope.provide(scope), Effect.ensuring(Scope.close(scope, Exit.void)))
       const state = () => ({
         toolCalls: calls.slice(),
+        ...(sources.length ? { websearchResultRows: sources.map((source) => source.row) } : {}),
         rows: Object.fromEntries(keys),
         files: Ref.getUnsafe(files),
         callIndex: Ref.getUnsafe(callIndex),
@@ -1231,7 +1278,7 @@ export function jsonClone(value: unknown): Schema.Json {
 function progressHooks(
   record: (update: (items: Array<ExecuteCall>) => void) => Effect.Effect<unknown>,
   keys: Map<string, number>,
-  shown: { chars: number },
+  shown: { chars: number; overhead: number },
   // psychoscript skips `tool.after` for a call a suspend detached, so a durable call settles from here.
   settled: (call: { readonly key: string }, result: CodeMode.CallResult) => Effect.Effect<void>,
 ) {
@@ -1243,7 +1290,12 @@ function progressHooks(
         return
       }
       keys.set(call.key, items.length)
-      items.push(entry.input ? { ...entry, input: capInput(entry.input, shown) } : entry)
+      if (!entry.input) return void items.push(entry)
+      const before = shown.chars
+      const input = capInput(entry.input, shown)
+      // capInput counts string contents only. Reserve JSON syntax and preview suffixes for the UI, too.
+      shown.overhead += JSON.stringify(input).length - (shown.chars - before)
+      items.push({ ...entry, input })
     })
   const settle = (call: { readonly key: string }, result: CodeMode.CallResult) => {
     const index = keys.get(call.key)
@@ -1576,6 +1628,58 @@ function displayInput(input: unknown): Record<string, typeof Schema.Json.Type> |
   if (typeof input !== "object" || Array.isArray(input)) return { input: input as typeof Schema.Json.Type }
   if (Object.keys(input).length === 0) return
   return input as Record<string, typeof Schema.Json.Type>
+}
+
+const MAX_WEBSEARCH_RESULTS = 50
+const MAX_WEBSEARCH_URL_CHARS = 2_048
+const MAX_WEBSEARCH_TITLE_CHARS = 300
+const MAX_WEBSEARCH_RESULTS_CHARS = 16_384
+
+function websearchURL(raw: unknown) {
+  if (typeof raw !== "string" || raw.length > MAX_WEBSEARCH_URL_CHARS) return
+  const host = /^https?:\/\/(\[[^\]]+\]|[^:/?#@]+)(?::\d*)?(?:[/?#]|$)/.exec(raw)?.[1]
+  if (!host || /[\s\p{Cc}\\]/u.test(raw)) return
+  const url = URL.parse(raw)
+  if (!url?.hostname || url.username || url.password) return
+  if (host === url.hostname) return raw
+  const start = raw.indexOf("//") + 2
+  const normalized = raw.slice(0, start) + url.hostname + raw.slice(start + host.length)
+  // A Unicode label can encode to a Punycode payload too long to decode on resume.
+  if (normalized.length <= MAX_WEBSEARCH_URL_CHARS && URL.parse(normalized)?.hostname === url.hostname) return normalized
+}
+
+function extractWebsearchResults(executed: Result) {
+  const results: { url: string; title?: string }[] = []
+  const seen = new Set<string>()
+  let chars = 2
+  const add = (value: unknown, raw: unknown) => {
+    const url = websearchURL(value)
+    if (!url || seen.has(url)) return true
+    seen.add(url)
+    const title = typeof raw === "string" ? raw.trim() : ""
+    const item =
+      title && title !== value && title !== url ? { url, title: TextBoundary.head(title, MAX_WEBSEARCH_TITLE_CHARS) } : { url }
+    chars += JSON.stringify(item).length + (results.length ? 1 : 0)
+    if (chars > MAX_WEBSEARCH_RESULTS_CHARS) return false
+    results.push(item)
+    return results.length < MAX_WEBSEARCH_RESULTS
+  }
+  if (Array.isArray(executed.output)) {
+    for (const item of executed.output) {
+      if (item && typeof item === "object" && !add(item.url, item.title)) break
+    }
+    return results
+  }
+  const text = resultContent(executed)
+    .flatMap((part) => (part.type === "text" ? [part.text] : []))
+    .join("\n")
+  const source = text || (typeof executed.output === "string" ? executed.output : "")
+  for (const line of source.split("\n")) {
+    if (!line.startsWith("## [") || !line.endsWith(")")) continue
+    const split = line.lastIndexOf("](")
+    if (split >= 4 && !add(line.slice(split + 2, -1), line.slice(4, split))) break
+  }
+  return results
 }
 
 // A call's metadata as its row keeps it. Edits leave out their diffs, which the execute call lists in its own `files`.

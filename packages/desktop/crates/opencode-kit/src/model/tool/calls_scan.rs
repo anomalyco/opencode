@@ -6,14 +6,14 @@ use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value, value::RawValue};
 
 use super::codemode::{
-    CODEMODE_LLM_TOOL, ExecuteSummary, ExecuteSummaryBuilder, InnerQuickInput, inner_status,
+    CODEMODE_LLM_TOOL, CollapsedCallStatus, ExecuteSummary, ExecuteSummaryBuilder, InnerQuickInput, inner_status,
 };
 use super::summary::{
     CustomInputSummary, InputScanBuilder, InputScanResult, count_write_lines, one_line_prefix,
     truncate_line,
 };
 use crate::model::parse::lenient::{
-    Atom, KeyStr, drain_map, drain_seq, hash64_str, lenient_arms, map_visitor,
+    Atom, KeyStr, drain_map, drain_seq, hash64_str, lenient_arms, map_visitor, seq_visitor,
 };
 
 const GENERIC_LABELS: [&str; 6] = ["description", "query", "url", "path", "pattern", "name"];
@@ -370,6 +370,7 @@ map_visitor!('de, InnerQuickInput<'de>, InnerQuickInput::default(), |map| {
     let mut out = InnerQuickInput::default();
     while let Some(k) = map.next_key::<KeyStr<'de>>()? {
         match &*k {
+            "url" => out.url = map.next_value::<Atom<'de>>()?.into_cow(),
             "method" => out.method = map.next_value::<Atom<'de>>()?.into_cow(),
             "command" => out.command = map.next_value::<Atom<'de>>()?.into_cow(),
             "filePath" => out.file_path = map.next_value::<Atom<'de>>()?.into_cow(),
@@ -391,6 +392,55 @@ fn has_app(raw: &str) -> bool {
     (raw.contains("mcpApp") || raw.contains("\\u"))
         && serde_json::from_str::<AppMetadata<'_>>(raw)
             .is_ok_and(|meta| meta.app.is_some_and(|app| app.get().starts_with('{')))
+}
+
+fn scan_websearch_result_urls(raw_meta: &str) -> Vec<Box<str>> {
+    struct Item<'a>(Option<Cow<'a, str>>);
+    map_visitor!('de, Item<'de>, Item(None), |map| {
+        let mut url = None;
+        while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+            if &*k == "url" {
+                url = map.next_value::<Atom<'de>>()?.into_cow();
+            } else {
+                map.next_value::<IgnoredAny>()?;
+            }
+        }
+        Ok(Item(url))
+    });
+
+    struct Results(Vec<Box<str>>);
+    seq_visitor!('de, Results, Results(Vec::new()), |seq| {
+        let mut urls = Vec::new();
+        while let Some(raw) = seq.next_element::<&RawValue>()? {
+            if let Ok(Item(Some(url))) = serde_json::from_str::<Item<'_>>(raw.get())
+                && super::output_scan::websearch_page_parts(&url).is_some()
+            {
+                urls.push(url.into());
+            }
+        }
+        Ok(Results(urls))
+    });
+
+    struct Metadata;
+    impl<'de> Visitor<'de> for Metadata {
+        lenient_arms!(Vec<Box<str>>, Vec::new());
+        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            drain_seq(seq)?;
+            Ok(Vec::new())
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut urls = Vec::new();
+            while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                if &*k == "results" {
+                    urls = map.next_value::<Results>()?.0;
+                } else {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+            Ok(urls)
+        }
+    }
+    serde_json::Deserializer::from_str(raw_meta).deserialize_any(Metadata).unwrap_or_default()
 }
 
 pub(crate) struct ToolCallsScan(pub(crate) Option<ExecuteSummary>, pub(crate) bool);
@@ -467,6 +517,7 @@ struct CallItemState<'de> {
     input_raw: Option<&'de str>,
     metadata_raw: Option<&'de str>,
     meta_range: Option<(usize, usize)>,
+    meta_has_app: bool,
     quick: Option<InnerQuickInput<'de>>,
 }
 
@@ -476,27 +527,29 @@ fn record_call_metadata<'de>(
     state: &mut CallItemState<'de>,
     raw: &'de str,
 ) {
-    // App views also consume raw metadata beyond the flattening threshold.
-    let app = has_app(raw);
-    ctx.builder.mcp_app |= app;
-    let range = (ctx.splice_dead && !app)
+    let range = ctx.splice_dead
         .then(|| super::wire_scan::find_member_range(ctx.raw_src, raw))
         .flatten();
-    if state.keep_raw {
-        if let Some(prev) = state.meta_range.take() {
-            ctx.spliced_members.push(prev);
-        }
-        state.metadata_raw = Some(raw);
-        state.meta_range = range;
-    } else if let Some(m) = range {
-        ctx.spliced_members.push(m);
+    if let Some(prev) = state.meta_range.take() {
+        ctx.spliced_members.push(prev);
     }
+    state.metadata_raw = Some(raw);
+    state.meta_range = range;
+    state.meta_has_app = has_app(raw);
 }
 
 #[inline(never)]
 fn finish_call_item(ctx: &mut CallItemSeed<'_>, state: CallItemState<'_>) {
-    let valid =
-        state.raw_tool.is_some() && state.raw_status.as_deref().and_then(inner_status).is_some();
+    let status = state.raw_status.as_deref().and_then(inner_status);
+    let valid = state.raw_tool.is_some() && status.is_some();
+    ctx.builder.mcp_app |= state.meta_has_app;
+    let mut websearch_urls = Vec::new();
+    if state.raw_tool.as_deref() == Some("websearch") && let Some(status) = status {
+        if status == CollapsedCallStatus::Completed && let Some(raw) = state.metadata_raw {
+            websearch_urls = scan_websearch_result_urls(raw);
+        }
+        ctx.builder.record_websearch_sources(status, &websearch_urls);
+    }
     let mut cleaned_meta: Option<Cow<'_, str>> = state.metadata_raw.map(Cow::Borrowed);
     if state.keep_raw
         && valid
@@ -527,6 +580,9 @@ fn finish_call_item(ctx: &mut CallItemSeed<'_>, state: CallItemState<'_>) {
         cleaned_meta.as_deref(),
         ctx.compress,
     );
+    if state.meta_has_app || !websearch_urls.is_empty() {
+        return;
+    }
     if let Some(m) = state.meta_range {
         let meta_used = valid
             && ctx.builder.collapsed.is_some()

@@ -9,6 +9,7 @@ pub mod codemode;
 mod cold_str;
 mod input;
 mod output_scan;
+pub use output_scan::websearch_page_parts;
 pub(super) use output_scan::PlainAsciiScan;
 mod prepared;
 pub mod summary;
@@ -27,7 +28,7 @@ pub use prepared::{
 };
 pub use codemode::{
     CODEMODE_LLM_TOOL, CODEMODE_SEARCH_TOOL, CollapsedCallStatus, CollapsedCallSummary,
-    ExecuteGroupFacts, ExecuteScriptCounts, ExecuteSummary, FLATTEN_THRESHOLD, current_tool_name,
+    ExecuteGroupFacts, ExecuteScriptCounts, ExecuteSources, ExecuteSummary, FLATTEN_THRESHOLD, current_tool_name,
     normalize_codemode_tool_name, split_tool_namespace,
 };
 pub(crate) use cold_str::{COLD_STR_MIN_BYTES, ColdStr};

@@ -382,6 +382,6 @@ pub fn script_shell_commands(payload: &opencode_kit::model::ToolPayload) -> Vec<
     payload
         .summary()
         .execute()
-        .map(|e| e.running_shell_commands.iter().map(AsRef::as_ref).collect())
+        .map(|e| e.running_shell_commands().iter().map(AsRef::as_ref).collect())
         .unwrap_or_default()
 }
