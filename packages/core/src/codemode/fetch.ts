@@ -1,10 +1,14 @@
 export * as CodeModeFetch from "./fetch.js"
 
 import { Extension, Host } from "@opencode/codemode"
+import { FSUtil } from "@opencode/util/fs-util"
 import { isRecord } from "@opencode/util/record"
 import { Effect, Option, Result, Schema } from "effect"
+import { Environment } from "../environment/index.js"
+import { FileAccess } from "../file-access.js"
 import { Location } from "../location.js"
 import { Permission } from "../permission.js"
+import { Worktree } from "../worktree.js"
 import { CodeModeApi } from "./api.js"
 import { CodeModeBun } from "./bun.js"
 import { CodeModeExecution } from "./execution.js"
@@ -153,7 +157,7 @@ const parseJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknow
 const isSessionWrite = (method: string, pathname: string) =>
   (method === "POST" && pathname === "/api/session") || (method === "PATCH" && /^\/api\/session\/[^/]+$/.test(pathname))
 
-const rejectSessionPermissions = (body: NonNullable<Init["body"]>) =>
+const readJsonRecord = (body: NonNullable<Init["body"]>) =>
   Effect.gen(function* () {
     if (
       typeof body !== "string" &&
@@ -161,7 +165,7 @@ const rejectSessionPermissions = (body: NonNullable<Init["body"]>) =>
       !(body instanceof Uint8Array) &&
       !(body instanceof ArrayBuffer)
     )
-      return
+      return undefined
     // Request.json() and HttpApiBuilder strip a single leading UTF-8 BOM, while JSON.parse rejects it.
     // Blob.text() and TextDecoder.decode() already strip a leading BOM by default.
     const text =
@@ -176,8 +180,52 @@ const rejectSessionPermissions = (body: NonNullable<Init["body"]>) =>
             })
           : new TextDecoder().decode(body)
     const parsed = parseJson(text)
-    if (Option.isSome(parsed) && isRecord(parsed.value) && Object.hasOwn(parsed.value, "permissions"))
-      return yield* Effect.fail(new Error("opencode:// cannot set session permissions."))
+    return Option.isSome(parsed) && isRecord(parsed.value) ? parsed.value : undefined
+  })
+
+const authorizeDirectories = (
+  directories: ReadonlyArray<string>,
+  location: Option.Option<Location.Service["Service"]>,
+  execution: FileAccess.Invocation,
+  url: string,
+) =>
+  Effect.gen(function* () {
+    const access = yield* Effect.serviceOption(FileAccess.Service)
+    if (Option.isNone(access)) return
+    const environment = yield* Effect.serviceOption(Environment.Service)
+    const base = Option.isSome(location)
+      ? {
+          absolute: location.value.directory,
+          environment: { id: Option.isSome(environment) ? environment.value.id : Environment.localID },
+        }
+      : undefined
+    const resolved = yield* Effect.forEach(directories, (dir) =>
+      access.value.resolve({
+        path: Option.isSome(location) ? FileAccess.resolvePath(location.value.directory, dir) : dir,
+        kind: "directory",
+        ...(base ? { base } : {}),
+      }),
+    )
+    const external = resolved.filter((item) => item.externalDirectory !== undefined)
+    if (external.length === 0) return
+    const worktree = yield* Effect.serviceOption(Worktree.Service)
+    const worktrees =
+      Option.isSome(worktree) && Option.isSome(location) && location.value.project
+        ? yield* worktree.value
+            .list({ projectID: location.value.project.id })
+            .pipe(Effect.catchTag("Project.NotFoundError", () => Effect.succeed([])))
+        : []
+    const unauthorized = external.filter(
+      (item) => !worktrees.some((entry) => FSUtil.contains(entry.directory, item.absolute)),
+    )
+    if (unauthorized.length === 0) return
+    yield* access.value
+      .authorizeExternal(unauthorized, execution)
+      .pipe(
+        Effect.catchTag("Permission.CorrectedError", (error) =>
+          Effect.fail(new Error(`The user rejected fetching ${url}: ${error.feedback}`)),
+        ),
+      )
   })
 
 const bodyPreview = (body: Init["body"] | null | undefined) => {
@@ -213,31 +261,52 @@ const fetchOpencode = (url: string, init: Init) =>
       return yield* Effect.fail(
         signal.reason instanceof Error ? signal.reason : new DOMException("The operation was aborted.", "AbortError"),
       )
-    if (!CodeModeApi.allows(method, target.pathname))
-      return yield* Effect.fail(new Error(CodeModeApi.disallowed(method, target.pathname)))
+    const pattern = CodeModeApi.matchedPattern(method, target.pathname)
+    if (!pattern) return yield* Effect.fail(new Error(CodeModeApi.disallowed(method, target.pathname)))
     const headers = yield* Effect.try({
       try: () => new Headers(init.headers),
       catch: (error) => (error instanceof TypeError ? error : new TypeError(String(error))),
     })
     strippedApiHeaders.forEach((name) => headers.delete(name))
     const body = method === "GET" || method === "HEAD" ? undefined : yield* resolveBody(init.body)
-    if (body !== undefined && body !== null && isSessionWrite(method, target.pathname))
-      yield* rejectSessionPermissions(body)
+    const sessionWrite = isSessionWrite(method, target.pathname)
+    const worktreeCreate = method === "POST" && target.pathname === "/api/worktree"
+    const json =
+      body !== undefined && body !== null && (sessionWrite || worktreeCreate) ? yield* readJsonRecord(body) : undefined
+    if (sessionWrite && json && Object.hasOwn(json, "permissions"))
+      return yield* Effect.fail(new Error("opencode:// cannot set session permissions."))
+    const bodyDirectory =
+      method === "POST" && target.pathname === "/api/session" && json && isRecord(json.location)
+        ? json.location.directory
+        : worktreeCreate && json
+          ? json.directory
+          : undefined
     const canonical = `opencode://${path}`
+    const queryDirectories = target.searchParams.getAll("location[directory]").filter((value) => value.length > 0)
     const headerDirectory = headers.get("x-opencode-directory")
-    const directory =
-      target.searchParams.get("location[directory]") ||
-      (headerDirectory
-        ? Result.getOrElse(
-            Result.try(() => decodeURIComponent(headerDirectory)),
-            () => headerDirectory,
-          )
-        : undefined)
+    const decodedHeaderDirectory = headerDirectory
+      ? Result.getOrElse(
+          Result.try(() => decodeURIComponent(headerDirectory)),
+          () => headerDirectory,
+        )
+      : undefined
+    // The server prefers location[directory] over x-opencode-directory; check every supplied value (and body
+    // directories) so a second directory cannot be smuggled past external_directory.
+    const directory = target.searchParams.get("location[directory]") || decodedHeaderDirectory
+    const directories = Array.from(
+      new Set([
+        ...queryDirectories,
+        ...(decodedHeaderDirectory ? [decodedHeaderDirectory] : []),
+        ...(typeof bodyDirectory === "string" && bodyDirectory.length > 0 ? [bodyDirectory] : []),
+      ]),
+    )
+    const location = yield* Effect.serviceOption(Location.Service)
+    if (directories.length > 0) yield* authorizeDirectories(directories, location, execution, canonical)
     const preview = bodyPreview(body)
     yield* ask(permission, canonical, {
       action: "opencode_api",
       resources: [`${method} ${target.pathname}`],
-      save: [`${method} *`],
+      save: [pattern],
       metadata: {
         input: {
           method,
@@ -251,7 +320,6 @@ const fetchOpencode = (url: string, init: Init) =>
     if (method !== "GET" && method !== "HEAD" && typeof body === "string" && !headers.has("content-type"))
       headers.set("content-type", "application/json")
     // Without a directory the server would answer for its own default Location, not the session's.
-    const location = yield* Effect.serviceOption(Location.Service)
     if (
       Option.isSome(location) &&
       !headers.get("x-opencode-directory") &&

@@ -254,7 +254,12 @@ const executionServices = (
   Effect.map(Effect.abortSignal, (signal) =>
     Context.add(
       Context.merge(
-        (mode.full && services) || Context.empty(),
+        // Plain Code Mode still exposes opencode:// fetch, which checks external_directory via FileAccess.
+        mode.full
+          ? (services ?? Context.empty())
+          : services && api
+            ? Context.pick(FileAccess.Service)(services)
+            : Context.empty(),
         api ?? Context.make(CodeModeApi.Service, CodeModeApi.unavailable),
       ),
       CodeModeAgents.Service,
