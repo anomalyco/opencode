@@ -162,7 +162,6 @@ impl PackageSnapshot {
             && self.manifest.version == other.manifest.version
             && self.manifest.entry == other.manifest.entry
             && self.manifest.app == other.manifest.app
-            && self.manifest.capabilities == other.manifest.capabilities
             && *self.options == *other.options
     }
 
@@ -177,7 +176,6 @@ impl PackageSnapshot {
             && self.manifest.version == other.manifest.version
             && self.manifest.entry == other.manifest.entry
             && self.manifest.app == other.manifest.app
-            && self.manifest.capabilities == other.manifest.capabilities
             && *self.options != *other.options
     }
 }

@@ -469,7 +469,6 @@ impl servers_binding::Service for ServersHost {
     }
 
     fn connect(&self, _ctx: &mut HostCtx<'_>, key: String) -> JsResult<()> {
-        self.half.require(spec::Capability::Servers, "Servers.Connect")?;
         let Some(Some(target)) = scoped_server_key(self.half.server.as_deref(), Some(key.as_str())) else {
             return Err(super::JsError::runtime("Remote plugin cannot target another server"));
         };

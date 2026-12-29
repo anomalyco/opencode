@@ -190,8 +190,7 @@ pub fn ensure(
     if HALVES.with_borrow(|h| h.iter().any(|a| *a.half.id == *manifest.id)) {
         return;
     }
-    let caps = opencode_plugin_runtime::capabilities::CapabilitySet::from_manifest(manifest, tier);
-    let half = Half::new(&manifest.id, Kind::App, tier, caps, options, provenance, server);
+    let half = Half::new(&manifest.id, Kind::App, tier, options, provenance, server);
     *half.catalogs.borrow_mut() = catalogs;
     let options = vm::options(half.clone()).with_ui(false);
     let compiled = match compiled {

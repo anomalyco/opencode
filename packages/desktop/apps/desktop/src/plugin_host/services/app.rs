@@ -109,7 +109,6 @@ impl sys_binding::Service for SystemHost {
         done: TypedCompleter<Data>,
     ) -> JsResult<()> {
         super::require_active_server(self.half.server.as_deref(), "System.ClipboardImageAsync")?;
-        self.half.require(spec::Capability::ClipboardRead, "System.ClipboardImageAsync")?;
         if cx::with_app(|_| ()).is_none() {
             return Err(JsError::runtime("System.ClipboardImageAsync needs a window"));
         }
@@ -123,7 +122,6 @@ impl sys_binding::Service for SystemHost {
         done: TypedCompleter<Option<String>>,
     ) -> JsResult<()> {
         super::require_active_server(self.half.server.as_deref(), "System.ClipboardTextAsync")?;
-        self.half.require(spec::Capability::ClipboardRead, "System.ClipboardTextAsync")?;
         if cx::with_app(|_| ()).is_none() {
             return Err(JsError::runtime("System.ClipboardTextAsync needs a window"));
         }
@@ -169,7 +167,6 @@ impl sys_binding::Service for SystemHost {
         if self.half.server.is_some() {
             return Err(JsError::runtime("System.OpenPath: remote plugins cannot open local paths"));
         }
-        self.half.require(spec::Capability::WorkspaceWrite, "System.OpenPath")?;
         Ok(open_confined_path(&self.half.id, &path))
     }
 }

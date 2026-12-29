@@ -17,7 +17,7 @@ use opencode_plugin_runtime::js::{Completer, Data, DirectArgs, HostCtx, JsError,
 pub use super::fs_net_adapter::build_http as build;
 pub(super) use super::fs_net_adapter::{attach_server_asyncs, pair_spec, rpc_spec};
 use super::fs_net_adapter::{fs_net_env, with_host, with_host_opt};
-use super::fs_net_host::{Caller, RequireCap};
+use super::fs_net_host::Caller;
 use response::dispatch_server_response;
 
 pub(super) fn build_http_host(ctx: &mut HostCtx<'_>, half: spec::Half, obj: Val) -> JsResult<()> {
@@ -101,10 +101,9 @@ pub(super) fn attach_server_asyncs_host(
     app_half: bool,
     is_builtin_goal: bool,
     origin_server: Option<Arc<str>>,
-    require_cap: RequireCap,
 ) -> JsResult<()> {
     async_method(ctx, obj, server_binding::KEY_REQUEST_ASYNC.as_str(), move |ctx, args, done| {
-        request(ctx, args, done, &require_cap, app_half, is_builtin_goal, origin_server.as_deref())
+        request(ctx, args, done, app_half, is_builtin_goal, origin_server.as_deref())
     })
 }
 
@@ -236,15 +235,11 @@ fn request(
     ctx: &mut HostCtx<'_>,
     args: DirectArgs<'_>,
     done: Completer,
-    require_cap: &RequireCap,
     app_half: bool,
     is_builtin_goal: bool,
     origin_server: Option<&str>,
 ) -> JsResult<()> {
     let method = arg_str(ctx, args, 0)?;
-    if !matches!(method.trim().to_ascii_uppercase().as_str(), "GET" | "HEAD") {
-        require_cap(spec::Capability::ServerWrite, "Server.RequestAsync")?;
-    }
     let path = arg_str(ctx, args, 1)?;
     let body_val = arg_val(args, 2);
     let options = arg_val(args, 3);
@@ -264,7 +259,6 @@ pub(super) fn pair_spec_host(
     done: TypedCompleter<Option<spec::PairingCode>>,
     app_half: bool,
 ) -> JsResult<()> {
-    caller.require(spec::Capability::ServerWrite, "Server.PairAsync")?;
     let (explicit_server, params) = server_opts_from_spec(options);
     let done = std::sync::Arc::new(std::sync::Mutex::new(Some(done)));
     let done_err = done.clone();
@@ -329,9 +323,6 @@ pub(super) fn rpc_spec_host(
     done: TypedCompleter<spec::ServerResponse>,
     app_half: bool,
 ) -> JsResult<()> {
-    if !caller.allows(spec::Capability::ServerRpc) && !caller.allows(spec::Capability::ServerWrite) {
-        caller.require(spec::Capability::ServerRpc, "Server.RpcAsync")?;
-    }
     let (rpc_id, method) = (rpc_id.trim(), method.trim());
     if !valid_rpc_segment(rpc_id) || !valid_rpc_segment(method) {
         done.resolve(spec::ServerResponse {

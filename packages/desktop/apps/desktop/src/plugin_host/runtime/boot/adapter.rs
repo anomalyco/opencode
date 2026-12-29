@@ -31,7 +31,6 @@ use opencode_feature_plugin_boot::page_later::{PageLaterEffect, PageLaterEvent};
 use opencode_feature_plugin_boot::watch_core;
 use opencode_feature_plugin_boot::watch_core::PluginRootWatcher;
 use opencode_plugin_runtime::boot::Boot;
-use opencode_plugin_runtime::capabilities::CapabilitySet;
 use opencode_plugin_runtime::dormant::{Record, Wait, Why};
 use opencode_plugin_runtime::machines::LifeEvent;
 use opencode_plugin_runtime::sources::{Found, Origin, Tier};
@@ -280,7 +279,6 @@ fn commit_adopted(app: &mut App, adopted: AdoptedPlugin) {
         record,
     } = adopted;
     let id = found.manifest.id.clone();
-    let caps = CapabilitySet::from_manifest(&found.manifest, found.tier);
     let opts = Arc::new(
         found
             .options
@@ -296,7 +294,6 @@ fn commit_adopted(app: &mut App, adopted: AdoptedPlugin) {
             &id,
             plugin::Kind::Window,
             found.tier,
-            caps,
             opts,
             found.provenance,
             found.server.map(Arc::from),

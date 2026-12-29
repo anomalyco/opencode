@@ -100,8 +100,6 @@ pub(super) fn with_host_opt<R>(f: impl FnOnce(&dyn PluginFsNetHost) -> R) -> Opt
 fn caller(half: &Half) -> Caller<'_> {
     Caller {
         id: &half.id,
-        tier: half.tier,
-        capabilities: half.capabilities.get(),
         server: half.server.as_deref(),
     }
 }
@@ -269,10 +267,6 @@ impl binding::Service for WorkspaceHost {
         done: TypedCompleter<spec::SaveResult>,
     ) -> JsResult<()> {
         self.check_server_scope("Workspace.SaveDownloadAsync")?;
-        self.vmx.half.require(
-            spec::Capability::WorkspaceWrite,
-            "Workspace.SaveDownloadAsync",
-        )?;
         super::net::save_download_spec(name, content, done);
         Ok(())
     }
@@ -301,9 +295,6 @@ impl binding::Service for WorkspaceHost {
 
     fn open_in(&self, _ctx: &mut HostCtx<'_>, app_id: String, path: String) -> JsResult<()> {
         self.check_server_scope("Workspace.OpenIn")?;
-        self.vmx
-            .half
-            .require(spec::Capability::WorkspaceWrite, "Workspace.OpenIn")?;
         cx::ask(&self.vmx.half.id, cx::Request::OpenIn { app: app_id, path });
         Ok(())
     }
@@ -388,9 +379,6 @@ impl binding::Service for WorkspaceHost {
         done: TypedCompleter<spec::WriteFileResult>,
     ) -> JsResult<()> {
         self.check_server_scope("Workspace.WriteFileAsync")?;
-        self.vmx
-            .half
-            .require(spec::Capability::WorkspaceWrite, "Workspace.WriteFileAsync")?;
         super::workspace::write_file(path, content, opts.unwrap_or_default(), done);
         Ok(())
     }
@@ -433,12 +421,8 @@ impl binding::Service for WorkspaceHost {
         opts: Option<spec::CreateDirOptions>,
         done: TypedCompleter<spec::WriteFileResult>,
     ) -> JsResult<()> {
-        self.vmx
-            .half
-            .require(spec::Capability::WorkspaceWrite, "Workspace.CreateDirAsync")?;
         self.check_server_scope("Workspace.CreateDirAsync")?;
         super::workspace_fs::create_dir_spec(
-            caller(&self.vmx.half),
             path,
             opts.and_then(|o| o.recursive) == Some(true),
             done,
@@ -453,13 +437,8 @@ impl binding::Service for WorkspaceHost {
         opts: Option<spec::DeleteFileOptions>,
         done: TypedCompleter<spec::WriteFileResult>,
     ) -> JsResult<()> {
-        self.vmx.half.require(
-            spec::Capability::WorkspaceWrite,
-            "Workspace.DeleteFileAsync",
-        )?;
         self.check_server_scope("Workspace.DeleteFileAsync")?;
         super::workspace_fs::delete_file_spec(
-            caller(&self.vmx.half),
             path,
             opts.and_then(|o| o.recursive) == Some(true),
             done,
@@ -475,13 +454,8 @@ impl binding::Service for WorkspaceHost {
         opts: Option<spec::RenameFileOptions>,
         done: TypedCompleter<spec::WriteFileResult>,
     ) -> JsResult<()> {
-        self.vmx.half.require(
-            spec::Capability::WorkspaceWrite,
-            "Workspace.RenameFileAsync",
-        )?;
         self.check_server_scope("Workspace.RenameFileAsync")?;
         super::workspace_fs::rename_file_spec(
-            caller(&self.vmx.half),
             from,
             to,
             opts.and_then(|o| o.overwrite) == Some(true),
@@ -509,10 +483,6 @@ impl binding::Service for WorkspaceHost {
         done: TypedCompleter<bool>,
     ) -> JsResult<()> {
         self.check_server_scope("Workspace.SaveFileAsAsync")?;
-        self.vmx.half.require(
-            spec::Capability::WorkspaceWrite,
-            "Workspace.SaveFileAsAsync",
-        )?;
         super::workspace_fs::save_file_as_spec(caller(&self.vmx.half), name, content, done);
         Ok(())
     }
@@ -551,18 +521,11 @@ pub fn build_http(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()
 /// Attaches handwritten `RequestAsync` onto the `Server` service object (lenient method-case
 /// normalization and unknown-method fallback to `POST`).
 pub(super) fn attach_server_asyncs(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    let half = vmx.half.clone();
+    let half = &vmx.half;
     let app_half = half.kind == Kind::App;
     let is_builtin_goal = !app_half && half.is_builtin_or_override("goal");
     let origin_server = half.server.clone();
-    super::net::attach_server_asyncs_host(
-        ctx,
-        obj,
-        app_half,
-        is_builtin_goal,
-        origin_server,
-        Box::new(move |cap, api| half.require(cap, api)),
-    )
+    super::net::attach_server_asyncs_host(ctx, obj, app_half, is_builtin_goal, origin_server)
 }
 
 /// `Server.PairAsync(options?)`: calls `POST /api/pair` on the target server.

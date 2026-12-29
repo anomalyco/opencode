@@ -344,8 +344,8 @@ fn reload_inner(
             Err(e) => return console::push(host.plugin_id(i), LogLevel::Error, &e),
         },
     };
-    // A folder plugin runs from what was read now; validate and adopt files, manifest, and
-    // capabilities atomically so a bad candidate never replaces the running snapshot.
+    // A folder plugin runs from what was read now; validate and adopt files and manifest
+    // atomically so a bad candidate never replaces the running snapshot.
     if s.has_origin_dir
         && let Err(e) = host.adopt_dir_snapshot(i, prepared.files.clone().into(), prepared.manifest)
     {

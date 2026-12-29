@@ -452,95 +452,10 @@ impl svc_bindings::links::Service for LinksHost {
     }
 }
 
-/// Non-destructive host navigation, picker, and session UI commands permitted without arguments
-/// from unprivileged (`User` / `Package`) plugins. IDs match registered `CommandEntry` and
-/// built-in plugin command IDs exactly.
-fn is_safe_public_command(id: &str) -> bool {
-    matches!(
-        id,
-        "session.new"
-            | "session.fork"
-            | "session.jumpToMessage"
-            | "message.previous"
-            | "message.next"
-            | "model"
-            | "variant"
-            | "agent"
-            | "agent-back"
-            | "focus"
-            | "commands"
-            | "sessions"
-            | "quick.open"
-            | "file.open"
-            | "settings"
-            | "settings.openWindow"
-            | "home"
-            | "back"
-            | "forward"
-            | "sidebar"
-            | "side"
-            | "find"
-            | "next-tab"
-            | "previous-tab"
-            | "next-unread"
-            | "previous-unread"
-            | "reopen-tab"
-            | "zoom-in"
-            | "zoom-out"
-            | "zoom-reset"
-            | "automations.open"
-            | "select-project"
-            | "session.location.select"
-            | "session.branch.choose"
-            | "review.open"
-            | "terminal.toggle"
-            | "file.browse"
-            | "details.toggle"
-            | "media.open"
-    )
-}
-
-/// Session-mutating host commands permitted without arguments from unprivileged
-/// (`User` / `Package`) plugins only when `Capability::ServerWrite` is granted.
-fn is_mutating_public_command(id: &str) -> bool {
-    matches!(id, "session.undo" | "session.redo" | "session.compact" | "prompt.stop")
-}
-
 struct CommandsHost(Rc<crate::plugin_host::plugin::Half>);
 
 impl svc_bindings::commands::Service for CommandsHost {
     fn run(&self, _ctx: &mut HostCtx<'_>, id: String, input: Option<String>) -> JsResult<bool> {
-        if !opencode_plugin_runtime::capabilities::is_privileged_tier(self.0.tier) {
-            super::require_active_server(self.0.server.as_deref(), "Commands.Run")?;
-            let reserved = id.starts_with("server:") || id == "automations.open" || id == "session.export";
-            let declares_own = !reserved && self.0.contribs.borrow().commands.iter().any(|c| c.key == id);
-            let shadowed = declares_own && cx::with_app(|app| {
-                app.kernel.commands.get(&id).is_some()
-                    || app.plugins.listed().any(|(_, p)| {
-                        opencode_plugin_runtime::capabilities::is_privileged_tier(p.tier)
-                            && p.half.contribs.borrow().commands.iter().any(|c| c.key == id)
-                    })
-            })
-            .unwrap_or(true);
-            if declares_own && !shadowed {
-                cx::ask(&self.0.id, Request::RunCommand { id, input });
-                return Ok(true);
-            }
-            if input.is_some() {
-                return Err(super::JsError::runtime(format!(
-                    "Commands.Run: plugin {:?} may not pass input to cross-plugin or host command {id:?}",
-                    self.0.id
-                )));
-            }
-            if is_mutating_public_command(&id) {
-                self.0.require(spec::Capability::ServerWrite, "Commands.Run")?;
-            } else if !is_safe_public_command(&id) {
-                return Err(super::JsError::runtime(format!(
-                    "Commands.Run: plugin {:?} may only run its own commands, allowlisted non-destructive UI commands, or (with `server-write`) session-mutating commands without input (denied {id:?})",
-                    self.0.id
-                )));
-            }
-        }
         let known = with_app("Commands.Run", |app| {
             let builtin = app.kernel.commands.iter_with_chords().any(|(c, _)| c.id == id);
             let plugin = !builtin
