@@ -1,8 +1,18 @@
-//! The two informational groups follow all actionable results, including plugin rows.
+//! Project and model references, and the models offered for subagent tags.
 use opencode_kit::mention::CatalogRef;
 use opencode_search::case_fold::lower_query;
 
 use super::{Item, Kind, MentionsHost, Target, fuzzysort};
+
+/// Which catalog rows the popover lists and which model catalog and visibility settings it used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CatalogStamp {
+    /// Subagent models in place of files, instead of the project and model references.
+    pub subagents: bool,
+    pub id: u64,
+    pub version: u64,
+    pub visibility: Option<(u64, u64)>,
+}
 
 pub(super) fn append(host: &dyn MentionsHost, query: &str, items: &mut Vec<Item>) {
     let needle = lower_query(query);
@@ -14,7 +24,7 @@ pub(super) fn append(host: &dyn MentionsHost, query: &str, items: &mut Vec<Item>
         (target, p.directory.clone(), p.id.as_str())
     });
     append_group(items, &needle, Kind::Project, projects);
-    let models = host.mention_models().iter().filter(|m| !m.hidden()).map(|m| {
+    let models = host.mention_models(false).filter(|m| !m.hidden()).map(|m| {
         let name = if m.name.is_empty() { m.id() } else { &m.name };
         let target = CatalogRef::Model { name: name.into(), provider: m.provider().into(), id: m.id().into() };
         (target, format!("{}/{}", m.provider(), m.id()), m.group.as_str())
@@ -22,11 +32,10 @@ pub(super) fn append(host: &dyn MentionsHost, query: &str, items: &mut Vec<Item>
     append_group(items, &needle, Kind::Model, models);
 }
 
-/// The models the picker shows, or for a query every model and each of its reasoning levels: a model the picker
-/// leaves out must still be found by name, or the nearest other name would be picked for it.
+/// Models enabled in Settings, with their reasoning levels when searching.
 pub(super) fn append_subagents(host: &dyn MentionsHost, query: &str, items: &mut Vec<Item>) {
     let needle = lower_query(query);
-    let models = host.mention_models().iter().filter(|m| !needle.is_empty() || !m.hidden()).flat_map(|m| {
+    let models = host.mention_models(true).flat_map(|m| {
         let variants = if needle.is_empty() { &[] } else { m.variants.as_slice() };
         std::iter::once(None).chain(variants.iter().map(Some)).map(move |variant| {
             let name = if m.name.is_empty() { m.id() } else { &m.name };

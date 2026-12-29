@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use opencode_kit::client::{Request, Server};
-use opencode_kit::model::SessionInfo;
+use opencode_kit::model::{Model, SessionInfo};
 use opencode_kit::servers::ServerKey;
 use opencode_search::path_index::LivePaths;
 use rune::machine::{Attempt, Seq};
@@ -115,7 +115,7 @@ pub trait MentionsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     /// None keeps the original menu. A catalog version also invalidates cached results.
     fn catalog_stamp(&self) -> Option<CatalogStamp> { None }
     fn mention_projects(&self) -> &[opencode_kit::model::Project] { &[] }
-    fn mention_models(&self) -> &[opencode_kit::model::Model] { &[] }
+    fn mention_models(&self, _subagents: bool) -> Box<dyn Iterator<Item = &Model> + '_> { Box::new(std::iter::empty()) }
     fn project_image(&self, _directory: &str, _dark: bool) -> Option<rune::Pixels> { None }
     fn mentions(&self) -> &Mentions;
     fn mentions_mut(&mut self) -> &mut Mentions;

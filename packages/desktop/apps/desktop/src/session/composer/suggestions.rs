@@ -122,6 +122,9 @@ impl SuggestionsHost for App {
     }
 
     fn sync_mention_search(&mut self, tx: &mut Tx) {
+        if self.settings.subagent_model_mentions() && self.kernel.slots.untracked(&SUGGEST).state.context().is_some() {
+            crate::model_prefs::ensure_loaded(self);
+        }
         App::sync_mention_search(self, tx);
     }
 

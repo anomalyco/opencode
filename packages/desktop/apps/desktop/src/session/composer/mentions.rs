@@ -13,6 +13,7 @@
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
 #![deny(unsafe_code)]
 
+mod model_catalog;
 mod split;
 
 use std::borrow::Cow;
@@ -38,7 +39,7 @@ use opencode_kit::mention::MentionKind;
 use opencode_kit::mention::UserMention;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use opencode_kit::model::{Assistant, Message, Notice, NoticeKind, Part};
-use opencode_kit::model::{SessionInfo, SharedStr};
+use opencode_kit::model::{Model, SessionInfo, SharedStr};
 use opencode_kit::servers::ServerKey;
 use rune::{KeyEvent, PointerPress, TextEdit, Tx};
 use session_view::session_chips::SessionRef;
@@ -440,13 +441,9 @@ fn echo_mentions_unloaded(app: &App, id: &str) {
 }
 
 impl MentionsHost for App {
-    fn catalog_stamp(&self) -> Option<CatalogStamp> {
-        let (catalog, subagents) = (&self.composer_ext.pickers.catalog, self.settings.subagent_model_mentions());
-        (subagents || self.settings.catalog_mentions())
-            .then(|| CatalogStamp { subagents, id: rune::Tracked::id(catalog), version: rune::Tracked::version(catalog) })
-    }
+    fn catalog_stamp(&self) -> Option<CatalogStamp> { model_catalog::stamp(self) }
     fn mention_projects(&self) -> &[opencode_kit::model::Project] { &self.projects }
-    fn mention_models(&self) -> &[opencode_kit::model::Model] { &self.composer_ext.pickers.catalog.models }
+    fn mention_models(&self, subagents: bool) -> Box<dyn Iterator<Item = &Model> + '_> { model_catalog::models(self, subagents) }
     fn project_image(&self, directory: &str, dark: bool) -> Option<rune::Pixels> {
         session_view::TimelineHost::mention_project_image(self, directory, dark)
     }

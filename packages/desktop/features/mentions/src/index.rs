@@ -22,17 +22,9 @@ use crate::{FILE_LIMIT, Item, Kind, MentionsHost, Reference, search};
 mod catalog;
 mod sessions;
 
+pub use catalog::CatalogStamp;
 use sessions::{BaseSessions, search_sessions};
 pub use sessions::{mention_sessions, merged_roots};
-
-/// Which catalog rows the popover lists, and the model catalog's version they were built from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CatalogStamp {
-    /// Subagent models in place of files, instead of the project and model references.
-    pub subagents: bool,
-    pub id: u64,
-    pub version: u64,
-}
 
 /// Host-supplied cache invalidation stamp for loaded sessions, projects, and open tabs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

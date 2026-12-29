@@ -6,15 +6,26 @@
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 
+use rune::Tracked;
 use serde::ser::{SerializeMap, SerializeSeq, SerializeStruct};
 use serde::{Serialize, Serializer};
 use serde_json::Value;
+
+use crate::Pickers;
 
 const RECENT_LIMIT: usize = 5;
 const INDEX_THRESHOLD: usize = 8;
 
 /// How a host keeps the prefs: their JSON body, after each change.
 pub type Write = fn(String);
+
+impl Pickers {
+    /// A reactive stamp for a view whose model list uses the saved visibility settings.
+    pub fn model_visibility_stamp(&self) -> (u64, u64) {
+        Tracked::token(&self.state).record();
+        (Tracked::id(&self.state), Tracked::version(&self.state))
+    }
+}
 
 #[derive(Default)]
 pub struct ModelPrefs {
