@@ -144,6 +144,43 @@ describe("execute timeout and background", () => {
     }),
   )
 
+  it.effect("caps foreground timeout at 10 minutes while preserving smaller values and the default", () =>
+    Effect.gen(function* () {
+      expect(CodeModeTool.DEFAULT_TIMEOUT_MS).toBe(120_000)
+      expect(CodeModeTool.MAX_TIMEOUT_MS).toBe(600_000)
+      expect(Schema.decodeUnknownSync(CodeModeTool.FullInput)({ code: "1", timeout: 1_800_000 })).toEqual({
+        code: "1",
+        timeout: 1_800_000,
+      })
+      for (const item of [
+        { id: "ses_fg_default", options: undefined, expected: 120_000, label: "2 minutes" },
+        { id: "ses_fg_under", options: { timeout: 300_000 }, expected: 300_000, label: "5 minutes" },
+        { id: "ses_fg_cap", options: { timeout: 1_800_000 }, expected: 600_000, label: "10 minutes" },
+      ]) {
+        const h = yield* harness
+        const fiber = yield* h
+          .run(context(item.id), script(item.expected + 60_000), item.options)
+          .pipe(Effect.forkChild)
+        yield* Deferred.await(h.blocking)
+        yield* TestClock.adjust(`${item.expected - 1} millis`)
+        expect(fiber.pollUnsafe()).toBeUndefined()
+        yield* TestClock.adjust("1 millis")
+        const result = yield* Fiber.join(fiber)
+        const jobID = String(result.metadata?.jobID)
+        expect(result.content).toEqual([
+          {
+            type: "text",
+            text: `Script ${jobID} is still running after ${item.label} and moved to the background. You'll be notified when it finishes. Don't poll, sleep, or run it again.`,
+          },
+        ])
+        expect((yield* h.jobs.get(jobID))?.status).toBe("running")
+        yield* TestClock.adjust("60000 millis")
+        yield* Deferred.await(h.notified)
+        expect(h.notices[0]?.metadata).toMatchObject({ jobID, state: "completed" })
+      }
+    }),
+  )
+
   it.effect("a foreground script moved to the background before its timeout does not report a timeout", () =>
     Effect.gen(function* () {
       const h = yield* harness
