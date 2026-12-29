@@ -54,24 +54,26 @@ panel.label = function (env, view, props, threadTitle) {
     // A label of its own keeps the trigger's ink, selected or not (`flex items-center gap-1.5`).
     const unread = env.unread(session, id);
     return view.Memo(`btw-label-${id}`, unread ? `${title}\n` : title, () => {
-        const children = [
-            ui.icon("comment", LABEL_ICON),
+        const icon = ui.icon("comment", LABEL_ICON);
+        // Keep the unread marker inside the icon when the strip clips the title.
+        const lead = unread
+            ? ui.box({ w: 16, h: 16 }, [
+                  icon,
+                  ui.box({
+                      role: "img",
+                      label: env.I18n.T("tab.unread"),
+                      pin: { top: 0, right: 0 },
+                      w: 6,
+                      h: 6,
+                      radius: 3,
+                      fill: "status-info",
+                  }),
+              ])
+            : icon;
+        return ui.row({ shrink: true, minW: 0, gap: 6, align: "center" }, [
+            lead,
             ui.text(title, LABEL_TEXT),
-        ];
-        if (unread) {
-            // `size-1.5 shrink-0 rounded-full bg-v2-state-fg-info`, named for a reader.
-            children.push(
-                ui.box({
-                    role: "img",
-                    label: env.I18n.T("tab.unread"),
-                    w: 6,
-                    h: 6,
-                    radius: 3,
-                    fill: "status-info",
-                })
-            );
-        }
-        return ui.row({ shrink: true, minW: 0, gap: 6, align: "center" }, children);
+        ]);
     });
 };
 
