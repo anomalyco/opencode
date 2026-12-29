@@ -276,6 +276,7 @@ const executionServices = (
   )
 
 export const DEFAULT_TIMEOUT_MS = 2 * 60 * 1_000
+export const MAX_TIMEOUT_MS = 10 * 60 * 1_000
 
 /** Formats an `execute` foreground wait in milliseconds for tool copy and background receipts. */
 export const formatTimeout = (ms: number) =>
@@ -322,7 +323,7 @@ const description = (full: boolean, repl: boolean, fetch: boolean) =>
 export const FullInput = Schema.Struct({
   ...CodeMode.Input.fields,
   timeout: Schema.optionalKey(PositiveInt).annotate({
-    description: `Optional time in milliseconds to wait for the script before moving it to the background (default ${DEFAULT_TIMEOUT_MS}). The script keeps running in the background after that; it is never stopped. With \`background: true\` the call returns immediately instead.`,
+    description: `Optional time in milliseconds to wait for the script before moving it to the background. Defaults to ${DEFAULT_TIMEOUT_MS} and is capped at ${MAX_TIMEOUT_MS} (10 minutes). The script keeps running in the background after that; it is never stopped. With \`background: true\` the call returns immediately instead.`,
   }),
   background: Schema.optionalKey(Schema.Boolean).annotate({
     description:
