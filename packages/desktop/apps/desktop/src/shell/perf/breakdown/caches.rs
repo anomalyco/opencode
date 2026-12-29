@@ -325,7 +325,7 @@ fn pending_heap_bytes(p: &opencode_kit::model::Pending) -> usize {
                         title.capacity() + provider.capacity() + destination.capacity() + visibility.capacity(),
                 }
             })),
-        Pending::Form { id, session, directory, title, fields, kind } => {
+        Pending::Form { id, session, directory, title, fields, kind, .. } => {
             let mut total = id
                 .capacity()
                 .saturating_add(session.capacity())

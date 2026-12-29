@@ -2396,6 +2396,12 @@ string_type!(FormID, "`Form.ID`");
 /// `Form.Metadata`
 pub type FormMetadata = IndexMap<String, serde_json::Value>;
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FormInfoExperimental {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<bool>,
+}
+
 literal_enum! {
 FormWhenOp {
     Eq => "eq",
@@ -2750,6 +2756,8 @@ pub struct FormInfo {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<FormMetadata>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<FormInfoExperimental>,
     pub fields: FormFields,
 }
 
@@ -2881,6 +2889,8 @@ pub struct FormDetail {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<FormMetadata>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<FormInfoExperimental>,
     pub fields: FormFields,
     pub state: FormState,
 }
@@ -2888,12 +2898,35 @@ pub struct FormDetail {
 /// Output of `Client::session_form_get`.
 pub type SessionFormGetOutput = FormDetail;
 
+literal_enum! {
+FormAnswerImageMime {
+    ImagePng => "image/png",
+    ImageJpeg => "image/jpeg",
+    ImageWebp => "image/webp",
+    ImageGif => "image/gif",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FormAnswerImage {
+    pub key: String,
+    pub mime: FormAnswerImageMime,
+    pub data: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionFormReplyInputExperimental {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<Vec<FormAnswerImage>>,
+}
+
 /// Input of `Client::session_form_reply`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SessionFormReplyInput {
     pub session_id: String,
     pub form_id: FormID,
     pub answer: FormAnswer,
+    pub experimental: Option<SessionFormReplyInputExperimental>,
 }
 
 /// Input of `Client::session_form_cancel`.
@@ -14911,6 +14944,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub session_tools: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub all_flags: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_images: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todo: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -5,7 +5,6 @@ use std::cell::Cell;
 use opencode_kernel::Slot;
 use opencode_kit::model::Pending;
 use rune::{TextEdit, Tracked};
-use serde_json::Value;
 
 use crate::App;
 use crate::question::reply::Action;
@@ -246,7 +245,7 @@ impl App {
     }
 
     /// The answer to send, or None while a required field is empty.
-    pub fn form_answer(&self, id: &str) -> Option<Value> {
+    pub fn form_answer(&self, id: &str) -> Option<opencode_kit::model::FormReply> {
         let Some(Pending::Form { fields, .. }) = self.pending.iter().find(|p| p.id() == id) else {
             return None;
         };
@@ -254,6 +253,10 @@ impl App {
     }
 
     pub fn submit_form(&mut self, id: &str) {
+        if self.kernel.slots.get(&crate::question::QUESTION).reading_images(id) {
+            crate::status_toast::say(self, opencode_i18n::t!("rune.send.loadingAttachments.title"), "");
+            return;
+        }
         let Some(answer) = self.form_answer(id) else {
             crate::status_toast::say(self, "Answer the questions first", "");
             return;

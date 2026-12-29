@@ -3,6 +3,7 @@ import { Deferred, Effect, Exit, Fiber } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
+import type { Tool } from "@opencode/schema/tool"
 import { Form } from "@opencode/core/form"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { testEffect } from "./lib/effect"
@@ -19,6 +20,65 @@ const input = {
 } satisfies Form.CreateInput
 
 describe("Form", () => {
+  it.effect("delivers images only to the waiting question, rejects invalid replies and keeps state text-only", () =>
+    Effect.gen(function* () {
+      const service = yield* Form.Service
+      const bus = yield* Bus.Service
+      const created = yield* Deferred.make<void>()
+      const unsubscribe = yield* bus.listen((event) =>
+        event.type === Form.Event.Created.type ? Deferred.succeed(created, undefined).pipe(Effect.asVoid) : Effect.void,
+      )
+      yield* Effect.addFinalizer(() => unsubscribe)
+      const image = { key: "q0", mime: "image/gif", data: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" } as const
+      const question = {
+        ...input,
+        fields: [
+          { key: "q0", type: "string", custom: true, required: true },
+          { key: "closed", type: "string", custom: false },
+          { key: "inactive", type: "string", custom: true, when: [{ key: "q0", op: "eq", value: "yes" }] },
+        ],
+        metadata: { kind: "question" },
+      } satisfies Form.CreateInput
+      const fiber = yield* service.ask(question).pipe(
+        Effect.map((state) => ({ state, content: [] as Tool.Content[] })),
+        Form.withImages,
+        Effect.forkScoped,
+      )
+      yield* Deferred.await(created)
+      const reply = { id: formID, answer: {}, experimental: { images: [image] } }
+      for (const invalid of [
+        { ...image, key: "q1" },
+        { ...image, key: "closed" },
+        { ...image, key: "inactive" },
+        { ...image, data: "bad!" },
+        { ...image, mime: "image/png" as const },
+      ]) {
+        expect(
+          yield* Effect.flip(service.reply({ ...reply, answer: { q0: "no" }, experimental: { images: [invalid] } })),
+        ).toMatchObject({
+          _tag: "Form.InvalidAnswerError",
+        })
+      }
+      yield* service.reply(reply)
+      expect(yield* Fiber.join(fiber)).toEqual({
+        state: { status: "answered", answer: { q0: "[1 image attached]" } },
+        content: [
+          {
+            type: "file",
+            name: "Question 1, image 1",
+            mime: image.mime,
+            uri: `data:${image.mime};base64,${image.data}`,
+          },
+        ],
+      })
+      expect(yield* service.state(formID)).toEqual({ status: "answered", answer: {} })
+      const other = yield* service.create({ ...question, id: Form.ID.create() })
+      expect(yield* Effect.flip(service.reply({ ...reply, id: other.id }))).toMatchObject({
+        _tag: "Form.InvalidAnswerError",
+      })
+    }),
+  )
+
   it.effect("validates absolute URI formats without restricting schemes", () =>
     Effect.sync(() => {
       const fields = [{ key: "uri", type: "string", format: "uri" }] satisfies ReadonlyArray<Form.Field>
@@ -333,6 +393,23 @@ describe("Form", () => {
 
       yield* unsubscribe
       expect(yield* service.create(input)).toMatchObject({ id: formID })
+    }),
+  )
+
+  it.effect("settles only once when cancellation overlaps a reply publication", () =>
+    Effect.gen(function* () {
+      const service = yield* Form.Service
+      const bus = yield* Bus.Service
+      yield* service.create(input)
+      const unsubscribe = yield* bus.listen((event) =>
+        event.type === Form.Event.Replied.type ? Effect.yieldNow : Effect.void,
+      )
+      yield* Effect.addFinalizer(() => unsubscribe)
+      const outcomes = yield* Effect.all(
+        [Effect.exit(service.reply({ id: formID, answer: { name: "Ava" } })), Effect.exit(service.cancel(formID))],
+        { concurrency: "unbounded" },
+      )
+      expect(outcomes.filter(Exit.isSuccess)).toHaveLength(1)
     }),
   )
 

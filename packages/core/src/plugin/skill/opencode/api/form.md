@@ -12,7 +12,7 @@ Returns: `{ location: Location.PublicRef; data: Form.Info[] }`
 - `Form.ExternalField`: `{ key: string; type: "external"; url: string; title?: string; description?: string }`
 - `Form.Field`: `Form.StringField | Form.NumberField | Form.IntegerField | Form.BooleanField | Form.MultiselectField | Form.ExternalField`
 - `Form.Fields`: `Form.Field[]`
-- `Form.Info`: `{ id: string; sessionID: string; title: string; metadata?: Record<string, unknown>; fields: Form.Fields }`
+- `Form.Info`: `{ id: string; sessionID: string; title: string; metadata?: Record<string, unknown>; experimental?: { images }; fields: Form.Fields }`
 - `Form.IntegerField`: `{ key: string; title?: string; description?: string; required?: boolean; hidden?: boolean; when?: Form.When[]; type: "integer"; minimum?: number; maximum?: number; default?: number }`
 - `Form.MultiselectField`: `{ key: string; title?: string; description?: string; required?: boolean; hidden?: boolean; when?: Form.When[]; type: "multiselect"; options: Form.Option[]; minItems?: number; maxItems?: number; custom?: boolean; default?: string[] }`
 - `Form.NumberField`: `{ key: string; title?: string; description?: string; required?: boolean; hidden?: boolean; when?: Form.When[]; type: "number"; minimum?: number; maximum?: number; default?: number }`

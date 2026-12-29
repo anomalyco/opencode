@@ -95,6 +95,7 @@ fn custom_mark_press_ops(s: &mut dyn ops::DockOps, bound: &BoundRequest) {
     let d = ensure_dock_mut(s.dock_mut(), &f);
     if d.custom_on(&k) {
         d.custom.remove(&k);
+        if let Some(reads) = d.reading.get_mut(&k) { reads.activate = false; }
     } else {
         mark_custom_active(d, &k, multi);
     }
@@ -145,6 +146,7 @@ mod face_ops {
         fn wrap_body_card(&self, p: &Pal, a: BodyCardArgs) -> El;
         fn build_custom_input(&self, p: &Pal, a: CustomInputArgs<'_>) -> El;
         fn attach_custom_mark(&self, btn: El, bound: &Rc<BoundRequest>) -> El;
+        fn image_controls(&self, p: &Pal, id: &str, key: &str) -> (Option<El>, Option<El>);
         fn attach_advance(&self, btn: El, bound: &Rc<BoundRequest>) -> El;
         fn dock_fade(&self) -> Transition;
         fn attach_footer_press(&self, footer: El, bound: &Rc<BoundRequest>) -> El;
@@ -221,6 +223,16 @@ mod face_ops {
                 if let Some(f) = asking_for(s, &b_adv) { next(s, &f, tx); }
             })
         }
+        fn image_controls(&self, p: &Pal, id: &str, key: &str) -> (Option<El>, Option<El>) {
+            if !self.dock_images(id) {
+                return (None, None);
+            }
+            let chips = <S as DockHost>::dock(self).images.get(key).and_then(|files| {
+                crate::composer::attachments::answer_chips(self, p, files, super::images::Target::current(self))
+            });
+            let label = opencode_i18n::t!("rune.dialog.images");
+            (Some(crate::composer::attach_button::<S>(p).label_static(label).help(label)), chips)
+        }
         fn dock_fade(&self) -> Transition { dock_fade(self) }
         fn attach_footer_press(&self, footer: El, bound: &Rc<BoundRequest>) -> El {
             let b_foot = Rc::clone(bound);
@@ -285,7 +297,7 @@ fn face_inner(s: &dyn face_ops::FaceOps, p: &Pal, f: &Form, bound: std::rc::Rc<B
     let on = s.dock().custom_on(&k);
     let empty_edit = TextEdit::new("");
     let shown_edit = s.dock().typed.get(&k).unwrap_or(&empty_edit);
-    let has_text = !shown_edit.text.trim().is_empty();
+    let has_text = !shown_edit.text.trim().is_empty() || s.dock().images.contains_key(&k);
     let (unchosen, custom_chosen, mark_shown) = (!on && has_text, on && has_text, shown_edit.focused || has_text);
     let input = s.build_custom_input(p, CustomInputArgs { f, bound: &bound, tab, live, unchosen });
     let show_custom_mark = multi && n > 0;
@@ -298,9 +310,18 @@ fn face_inner(s: &dyn face_ops::FaceOps, p: &Pal, f: &Form, bound: std::rc::Rc<B
         }
     });
     let input_wrap = input_wrap_el(input, show_custom_mark, mark_shown, reduced);
-    let advance_btn = advance_button_face(p, f.last(tab), live);
-    let advance_btn = if live { s.attach_advance(advance_btn, &bound) } else { advance_btn };
-    let mut footer = composer_footer_frame(p, s.dock_fade(), allow_custom, custom_mark, input_wrap, advance_btn);
+    let reading = s.dock().reading_images(&f.id);
+    let advance_btn = advance_button_face(p, f.last(tab), live && !reading, reading);
+    let advance_btn = if live && !reading { s.attach_advance(advance_btn, &bound) } else { advance_btn };
+    let (attach, chips) = if allow_custom && field.custom {
+        s.image_controls(p, &f.id, &k)
+    } else {
+        (None, None)
+    };
+    let attach = attach.map(|btn| if live && !reading { btn } else { btn.disabled(true).focusable(false).opacity(0.45) });
+    let chips = chips.map(|strip| if unchosen { strip.opacity(0.4) } else { strip });
+    let actions = rune::row().key("q-actions").gap(4.0).children(attach).child(advance_btn);
+    let mut footer = composer_footer_frame(p, s.dock_fade(), allow_custom, custom_mark, input_wrap, actions, chips);
     if live && allow_custom {
         // Keep the clickable padding wrapper a non-focusable group so it does not become an
         // opaque unnamed button swallowing `q-input` and `q-next` in screen-reader browse mode.

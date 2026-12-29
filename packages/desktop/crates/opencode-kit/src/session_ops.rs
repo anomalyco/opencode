@@ -34,6 +34,20 @@ struct ExportPayload<'a> {
 #[derive(Serialize)]
 struct FormReplyBody<'a> {
     answer: &'a Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    experimental: Option<AnswerImages<'a>>,
+}
+
+#[derive(Serialize)]
+struct AnswerImages<'a> {
+    images: Vec<AnswerImage<'a>>,
+}
+
+#[derive(Serialize)]
+struct AnswerImage<'a> {
+    key: &'a str,
+    mime: &'a str,
+    data: String,
 }
 
 impl Server {
@@ -304,16 +318,24 @@ impl Server {
     /// Replies to structured form `form` in `session` (`POST /api/session/:id/form/:form/reply`).
     /// For global MCP elicitations (`session == "global"`), attaches `x-opencode-directory`
     /// with percent-encoded `directory` (`packages/client/src/solid/data.ts:2320-2352`).
-    pub async fn reply_form_in(&self, session: &str, form: &str, answer: Value, directory: Option<&str>) -> Result<(), WireError> {
-        self.reply_form_in_boxed(session, form, answer, directory).await
+    pub async fn reply_form_in(&self, session: &str, form: &str, reply: model::FormReply, directory: Option<&str>) -> Result<(), WireError> {
+        self.reply_form_in_boxed(session, form, reply, directory).await
     }
 
     #[cold]
     #[inline(never)]
-    fn reply_form_in_boxed<'a>(&'a self, session: &'a str, form: &'a str, answer: Value, directory: Option<&'a str>) -> BoxFuture<'a, Result<(), WireError>> {
+    fn reply_form_in_boxed<'a>(&'a self, session: &'a str, form: &'a str, reply: model::FormReply, directory: Option<&'a str>) -> BoxFuture<'a, Result<(), WireError>> {
         Box::pin(async move {
             let path = format!("/api/session/{session}/form/{form}/reply");
-            let body = serde_json::to_vec(&FormReplyBody { answer: &answer })
+            // Encode only on the write lane. The retry state and UI share the raw bytes.
+            let experimental = (!reply.images.is_empty()).then(|| AnswerImages {
+                images: reply.images.iter().map(|(key, image)| AnswerImage {
+                    key,
+                    mime: &image.mime,
+                    data: crate::client::base64(&image.bytes),
+                }).collect(),
+            });
+            let body = serde_json::to_vec(&FormReplyBody { answer: &reply.answer, experimental })
                 .map_err(|e| WireError::new("POST", &path, WireKind::Other(e.to_string())))?;
             self.write_form("POST", &path, Some(&body), session, directory).await
         })

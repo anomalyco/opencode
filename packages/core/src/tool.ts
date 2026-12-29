@@ -45,6 +45,7 @@ import { CodeModeSnapshots } from "./codemode/snapshots.js"
 import { Database } from "./database/database.js"
 import { CodeModeTool } from "./codemode/tool.js"
 import { Flag } from "./flag.js"
+import { Form } from "./form.js"
 import { Image } from "./image.js"
 import { Mime } from "./mime.js"
 import { Permission } from "./permission.js"
@@ -203,7 +204,7 @@ const layer = Layer.effect(
     const database = Option.getOrUndefined(yield* Effect.serviceOption(Database.Service))
 
     type NormalizedItem = Tool.Content | "decode" | "size"
-    const normalizeImages = Effect.fnUntraced(function* (content: ReadonlyArray<Tool.Content>) {
+    const normalizeImages = Effect.fnUntraced(function* (content: ReadonlyArray<Tool.Content>, question: boolean) {
       const normalized = yield* Effect.forEach(content, (item): Effect.Effect<NormalizedItem> => {
         if (item.type !== "file") return Effect.succeed(item)
         const declared = Mime.essence(item.mime)
@@ -227,6 +228,17 @@ const layer = Layer.effect(
           Effect.catchTag("Image.SizeError", () => Effect.succeed("size" as const)),
         )
       })
+      // Question images belong to specific answers. A count alone loses which answer
+      // the surviving images came from when the provider strips file names.
+      if (question) {
+        return normalized.map((item, index): Tool.Content => {
+          if (typeof item !== "string") return item
+          const file = content[index]
+          const label = file.type === "file" && file.name ? file.name : "Image"
+          const reason = item === "decode" ? "could not be decoded" : "too large"
+          return { type: "text", text: `[${label} omitted: ${reason}.]` }
+        })
+      }
       const note = (reason: "decode" | "size", text: string) => {
         const count = normalized.filter((item) => item === reason).length
         if (count === 0) return []
@@ -296,7 +308,10 @@ const layer = Layer.effect(
         },
       }
       yield* hooks.trigger("tool", "execute.after", afterEvent)
-      const afterContent = yield* normalizeImages(normalizeContent(afterEvent.result.content, afterEvent.result.output))
+      const afterContent = yield* normalizeImages(
+        normalizeContent(afterEvent.result.content, afterEvent.result.output),
+        name === "question",
+      )
       // Re-normalize metadata so an execute.after hook cannot reintroduce undefined or non-JSON values.
       const afterMetadata =
         afterEvent.result.metadata === undefined ? undefined : yield* encodeMetadata(afterEvent.result.metadata)
@@ -333,7 +348,10 @@ const layer = Layer.effect(
         !flags.current().full_codemode.enabled
           ? tool
           : { ...tool, execute: (decoded: unknown, call: Tool.Context) => runDurable(phases, decoded, call) }
-      const execution = yield* execute(runnable, input, { ...context, tool: calls(reachable, context) }).pipe(toResult)
+      const run = execute(runnable, input, { ...context, tool: calls(reachable, context) })
+      const execution = yield* (
+        name === "question" && flags.current().question_images.enabled ? Form.withImages(run) : run
+      ).pipe(toResult)
       return yield* complete(tool, name, input, context, execution)
     })
 

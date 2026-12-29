@@ -252,6 +252,22 @@ impl App {
     }
 
     pub fn pick_attachment(&mut self, tx: &mut Tx) {
+        use session_view::dock::DockHost as _;
+        if self.dock_shown() {
+            let Some(target) = session_view::dock::question::Target::current(self) else { return };
+            if self.dock_request().is_some_and(|f| self.dock().reading_images(f.id())) || !target.supported(self) { return; }
+            let options = rune::FileDialogOptions {
+                title: opencode_i18n::t!("rune.dialog.images").into(),
+                filters: vec![(opencode_i18n::t!("rune.dialog.images").into(), ["png", "jpg", "jpeg", "gif", "webp"].map(String::from).into())],
+                ..Default::default()
+            };
+            tx.pick_files(options, move |s: &mut App, result, _tx| match result {
+                Ok(Some(files)) => s.dock_read_images(target.clone(), files),
+                Ok(None) => {}
+                Err(error) => crate::status_toast::fail(s, opencode_i18n::t!("rune.attach.failed"), error.to_string()),
+            });
+            return;
+        }
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         (split::eager_module().pick_attachment)(self, tx);
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]

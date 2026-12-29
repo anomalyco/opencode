@@ -407,6 +407,22 @@ strict_map!('de, WireField, WireField(Some(empty_field())), |map| {
 });
 
 #[derive(Default)]
+struct Experimental {
+    images: bool,
+}
+
+strict_map!('de, Experimental, Experimental::default(), |map| {
+    let mut out = Experimental::default();
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "images" => out.images = map.next_value::<StrictLenientBool>()?.0 == Some(true),
+            _ => { map.next_value::<StrictIgnored>()?; }
+        }
+    }
+    Ok(out)
+});
+
+#[derive(Default)]
 struct FormBody {
     id: String,
     session: String,
@@ -416,6 +432,7 @@ struct FormBody {
     state_status: Option<String>,
     fields: Vec<Field>,
     meta: FormMeta,
+    experimental: Experimental,
 }
 
 impl FormBody {
@@ -439,6 +456,7 @@ impl FormBody {
             directory,
             title: self.title,
             fields: self.fields,
+            images: self.meta.kind.as_deref() == Some("question") && self.experimental.images,
             kind: self.meta.kind.filter(|k| !k.is_empty()),
         })
     }
@@ -459,6 +477,7 @@ strict_map!('de, OptFormBody, OptFormBody(None), |map| {
             "title" => body.title = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
             "state" => body.state_status = map.next_value::<FormStateStatus>()?.0,
             "fields" => body.fields = map.next_value::<StrictSeq<WireField>>()?.0,
+            "experimental" => body.experimental = map.next_value::<Experimental>()?,
             "metadata" => body.meta = map.next_value::<FormMeta>()?,
             _ => {
                 map.next_value::<StrictIgnored>()?;
@@ -496,6 +515,7 @@ strict_map!('de, WireForm, WireForm(None), |map| {
             "title" => flat.title = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
             "state" => flat.state_status = map.next_value::<FormStateStatus>()?.0,
             "fields" => flat.fields = map.next_value::<StrictSeq<WireField>>()?.0,
+            "experimental" => flat.experimental = map.next_value::<Experimental>()?,
             "metadata" => flat.meta = map.next_value::<FormMeta>()?,
             _ => {
                 map.next_value::<StrictIgnored>()?;

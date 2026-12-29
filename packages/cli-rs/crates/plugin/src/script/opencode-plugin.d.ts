@@ -1476,6 +1476,7 @@ declare module "opencode:plugin" {
       codemode_vm?: boolean
       session_tools?: boolean
       all_flags?: boolean
+      question_images?: boolean
       todo?: boolean
       media_blob?: boolean
       session_asset?: boolean
@@ -1800,6 +1801,12 @@ declare module "opencode:plugin" {
 
   export type FormAnswer1 = Record<string, FormValue1>
 
+  export type FormAnswerImage = {
+    key: string
+    mime: "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+    data: string
+  }
+
   export type FormBooleanField = {
     key: string
     title?: string
@@ -1836,6 +1843,9 @@ declare module "opencode:plugin" {
     sessionID: string
     title: string
     metadata?: FormMetadata
+    experimental?: {
+      images?: boolean
+    }
     fields: FormFields
     state: FormState
   }
@@ -1863,6 +1873,9 @@ declare module "opencode:plugin" {
     sessionID: string
     title: string
     metadata?: FormMetadata
+    experimental?: {
+      images?: boolean
+    }
     fields: FormFields
   }
 
@@ -1871,6 +1884,9 @@ declare module "opencode:plugin" {
     sessionID: string
     title: string
     metadata?: FormMetadata
+    experimental?: {
+      images?: boolean
+    }
     fields: FormFields1
   }
 
@@ -5967,6 +5983,9 @@ declare module "opencode:plugin" {
           sessionID: string
           formID: string
           answer: FormAnswer
+          experimental?: {
+            images?: FormAnswerImage[]
+          }
         }) => Promise<void>
       }
       generate: (input: {

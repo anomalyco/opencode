@@ -3153,6 +3153,7 @@ export type ConfigEntry =
           codemode_vm?: boolean
           session_tools?: boolean
           all_flags?: boolean
+          question_images?: boolean
           todo?: boolean
           media_blob?: boolean
           session_asset?: boolean
@@ -3379,13 +3380,21 @@ export type SessionMessageAssistant = {
   retry?: SessionMessageAssistantRetry
 }
 
-export type FormInfo = { id: FormID; sessionID: string; title: string; metadata?: FormMetadata; fields: FormFields }
+export type FormInfo = {
+  id: FormID
+  sessionID: string
+  title: string
+  metadata?: FormMetadata
+  experimental?: { images?: boolean }
+  fields: FormFields
+}
 
 export type FormDetail = {
   id: FormID
   sessionID: string
   title: string
   metadata?: FormMetadata
+  experimental?: { images?: boolean }
   fields: FormFields
   state: FormState
 }
@@ -3429,7 +3438,14 @@ export type GenerateVideoJob = GenerateVideoRunning | GenerateVideoCompleted | G
 
 export type GenerateDecisionsResponse = { data: GenerateDecisionResult }
 
-export type FormInfo1 = { id: FormID; sessionID: string; title: string; metadata?: FormMetadata1; fields: FormFields1 }
+export type FormInfo1 = {
+  id: FormID
+  sessionID: string
+  title: string
+  metadata?: FormMetadata1
+  experimental?: { images?: boolean }
+  fields: FormFields1
+}
 
 export type SessionMessageInfo =
   | SessionMessageAgentSelected
@@ -4526,7 +4542,18 @@ export type SessionFormGetOutput = { data: FormDetail }["data"]
 export type SessionFormReplyInput = {
   readonly sessionID: string
   readonly formID: string
-  readonly answer: { readonly [x: string]: string | number | boolean | ReadonlyArray<string> }
+  readonly answer: {
+    readonly [x: string]: string | number | "Infinity" | "-Infinity" | "NaN" | boolean | ReadonlyArray<string>
+  }
+  readonly experimental?:
+    | {
+        readonly images?: ReadonlyArray<{
+          readonly key: string
+          readonly mime: "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+          readonly data: string
+        }>
+      }
+    | undefined
 }
 
 export type SessionFormReplyOutput = void

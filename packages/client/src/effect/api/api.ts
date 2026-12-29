@@ -391,6 +391,7 @@ export type SessionFormReplyInput = {
   readonly sessionID: string
   readonly formID: Form.ID
   readonly answer: Form.Answer
+  readonly experimental?: { readonly images?: ReadonlyArray<Form.AnswerImage> | undefined } | undefined
 }
 export type SessionFormReplyOutput = void
 export type SessionFormReplyOperation<E = never> = (

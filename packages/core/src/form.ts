@@ -1,13 +1,31 @@
 export * as Form from "./form.js"
 
+import type { Tool } from "@opencode/schema/tool"
 import { Form } from "@opencode/schema/form"
 import { Cache, Context, Deferred, Duration, Effect, Exit, Layer, Option, Schema, Stream } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { KeyedMutex } from "./effect/keyed-mutex.js"
+import { Mime } from "./mime.js"
 import { Bus } from "./bus.js"
 import { SessionEvent } from "./session/event.js"
 import { InteractionSettlement } from "./session/interaction-settlement.js"
 
 const RETENTION = Duration.minutes(10)
+
+// Only a tool invocation with an output channel for files advertises image support.
+const ImageSink = Context.Reference<Tool.FileContent[] | undefined>("@opencode/Form/ImageSink", {
+  defaultValue: () => undefined,
+})
+
+export const withImages = <A extends { readonly content: ReadonlyArray<Tool.Content> }, E, R>(
+  run: Effect.Effect<A, E, R>,
+) =>
+  Effect.gen(function* () {
+    const images: Tool.FileContent[] = []
+    const result = yield* Effect.provideService(run, ImageSink, images)
+    if (!images.length) return result
+    return { ...result, content: [...result.content, ...images] }
+  })
 
 export const ID = Form.ID
 export type ID = typeof ID.Type
@@ -69,11 +87,10 @@ export class InvalidFormError extends Schema.TaggedError<InvalidFormError>()("Fo
   message: Schema.String,
 }) {}
 
-export type CreateInput = Omit<Form.Info, "id"> & { readonly id?: ID }
+export type CreateInput = Omit<Form.Info, "id" | "experimental"> & { readonly id?: ID }
 
-export interface ReplyInput {
+export interface ReplyInput extends Reply {
   readonly id: ID
-  readonly answer: Answer
 }
 
 export interface CancelOptions {
@@ -101,6 +118,7 @@ interface Entry {
   readonly form: Info
   readonly state: State
   readonly deferred: Deferred.Deferred<TerminalState>
+  readonly sink?: Tool.FileContent[]
 }
 
 export const layer = Layer.effect(
@@ -123,7 +141,7 @@ export const layer = Layer.effect(
       ),
     )
 
-    const create = Effect.fn("Form.create")((input: CreateInput) =>
+    const open = Effect.fn("Form.create")((input: CreateInput, sink?: Tool.FileContent[]) =>
       Effect.uninterruptible(
         Effect.gen(function* () {
           const id = input.id ?? ID.create()
@@ -136,28 +154,32 @@ export const layer = Layer.effect(
             sessionID: input.sessionID,
             title: input.title,
             ...(input.metadata === undefined ? {} : { metadata: input.metadata }),
+            ...(sink && { experimental: { images: true } }),
             fields: input.fields,
           }
           const entry: Entry = {
             form,
+            sink,
             state: { status: "pending" },
             deferred: yield* Deferred.make<TerminalState>(),
           }
           yield* Cache.set(forms, id, entry)
           yield* bus.publish(Form.Event.Created, { form }).pipe(Effect.onError(() => Cache.invalidate(forms, id)))
           if (closed) yield* cancel(id).pipe(Effect.orDie)
-          return form
+          return entry
         }),
       ),
     )
 
+    const create = (input: CreateInput) => open(input).pipe(Effect.map((entry) => entry.form))
+
     const ask = Effect.fn("Form.ask")((input: CreateInput) =>
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
-          const form = yield* create(input)
-          const entry = yield* requireEntry(form.id).pipe(Effect.orDie)
+          const sink = input.metadata?.kind === "question" ? yield* ImageSink : undefined
+          const entry = yield* open(input, sink)
           return yield* restore(Deferred.await(entry.deferred)).pipe(
-            Effect.onInterrupt(() => Effect.ignore(cancel(form.id))),
+            Effect.onInterrupt(() => Effect.ignore(cancel(entry.form.id))),
           )
         }),
       ),
@@ -179,12 +201,18 @@ export const layer = Layer.effect(
       return (yield* requireEntry(id)).state
     })
 
+    // Publishing yields to listeners. A second reply or dismissal must observe the first
+    // settlement, or be able to retry if publication failed.
+    const settlements = yield* KeyedMutex.make<ID>()
     const reply = Effect.fn("Form.reply")((input: ReplyInput) =>
       Effect.uninterruptible(
         Effect.gen(function* () {
           const entry = yield* requireEntry(input.id)
           if (entry.state.status !== "pending") return yield* new AlreadySettledError({ id: input.id })
-          const invalid = validateAnswer(entry.form.fields, input.answer)
+          const images = input.experimental?.images
+          const invalid =
+            (images?.length ? validateImages(entry.form, input.answer, images) : undefined) ??
+            validateAnswer(entry.form.fields, input.answer, images)
           if (invalid) return yield* new InvalidAnswerError({ id: input.id, message: invalid })
           const next: TerminalState = { status: "answered", answer: input.answer }
           yield* bus.publish(Form.Event.Replied, {
@@ -192,10 +220,37 @@ export const layer = Layer.effect(
             sessionID: entry.form.sessionID,
             answer: input.answer,
           })
-          yield* Cache.set(forms, input.id, { ...entry, state: next })
-          yield* Deferred.succeed(entry.deferred, next)
+          yield* Cache.set(forms, input.id, { form: entry.form, deferred: entry.deferred, state: next })
+          // Keep the bytes out of the event and the ten-minute cache. Only this call's
+          // result gets the files, grouped in the same order as its answer labels.
+          if (!images?.length || !entry.sink) {
+            yield* Deferred.succeed(entry.deferred, next)
+            return
+          }
+          const answer = { ...input.answer }
+          for (const [index, field] of entry.form.fields.entries()) {
+            const group = images.filter((image) => image.key === field.key)
+            if (!group.length) continue
+            for (const [i, image] of group.entries()) {
+              entry.sink.push({
+                type: "file",
+                name: `Question ${index + 1}, image ${i + 1}`,
+                mime: image.mime,
+                uri: `data:${image.mime};base64,${image.data.replace(/\s/g, "")}`,
+              })
+            }
+            const value = answer[field.key]
+            const label = `[${group.length} image${group.length === 1 ? "" : "s"} attached]`
+            answer[field.key] =
+              value === undefined || value === ""
+                ? label
+                : Array.isArray(value)
+                  ? [...value, label]
+                  : `${value} ${label}`
+          }
+          yield* Deferred.succeed(entry.deferred, { status: "answered", answer })
         }),
-      ),
+      ).pipe(settlements.withLock(input.id)),
     )
 
     const cancel = Effect.fn("Form.cancel")((id: ID, options?: CancelOptions) =>
@@ -208,10 +263,10 @@ export const layer = Layer.effect(
             ...(options?.message === undefined ? {} : { message: options.message }),
           }
           yield* bus.publish(Form.Event.Cancelled, { id, sessionID: entry.form.sessionID })
-          yield* Cache.set(forms, id, { ...entry, state: next })
+          yield* Cache.set(forms, id, { form: entry.form, deferred: entry.deferred, state: next })
           yield* Deferred.succeed(entry.deferred, next)
         }),
-      ),
+      ).pipe(settlements.withLock(id)),
     )
 
     const close = Effect.sync(() => {
@@ -241,7 +296,27 @@ export const layer = Layer.effect(
 
 export const node = makeLocationNode({ service: Service, layer, deps: [Bus.node] })
 
-export function validateAnswer(form: ReadonlyArray<Form.Field>, answer: Answer) {
+function validateImages(form: Info, answer: Answer, images: ReadonlyArray<Form.AnswerImage>) {
+  if (!form.experimental?.images || form.metadata?.kind !== "question") return "This form does not accept images"
+  const fields = new Map(form.fields.map((field) => [field.key, field]))
+  let remaining = 20 * 1024 * 1024
+  for (const image of images) {
+    const field = fields.get(image.key)
+    if (!field) return `Unknown question: ${image.key}`
+    if ((field.type !== "string" && field.type !== "multiselect") || !field.custom || !isActive(field, answer))
+      return `Question does not accept images: ${image.key}`
+    remaining -= Buffer.byteLength(image.data, "base64")
+    if (remaining < 0) return "Question images exceed 20 MiB"
+    if (!Mime.isValidBase64(image.data) || Mime.detectMediaFromBase64(image.data) !== image.mime)
+      return `Invalid image for question: ${image.key}`
+  }
+}
+
+export function validateAnswer(
+  form: ReadonlyArray<Form.Field>,
+  answer: Answer,
+  images?: ReadonlyArray<Form.AnswerImage>,
+) {
   const fields = new Map(form.map((field) => [field.key, field] as const))
   for (const key of Object.keys(answer)) {
     if (!fields.has(key)) return `Unknown form field: ${key}`
@@ -253,6 +328,7 @@ export function validateAnswer(form: ReadonlyArray<Form.Field>, answer: Answer) 
       continue
     }
     const active = isActive(field, answer)
+    if ((value === undefined || value === "") && images?.some((image) => image.key === field.key)) continue
     if (value === undefined) {
       if (field.required && active) return `Missing required form field: ${field.key}`
       continue

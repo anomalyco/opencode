@@ -264,7 +264,7 @@ pub enum Write {
     /// follows (also for `Form` and
     /// `CancelForm`, with the form's id); a failure reports `Incoming::Status`.
     Permission { session: String, request: String, decision: String },
-    Form { session: String, form: String, answer: Value, directory: Option<String> },
+    Form { session: String, form: String, answer: crate::model::FormReply, directory: Option<String> },
     CancelForm { session: String, form: String, directory: Option<String> },
     /// Stop: interrupts the session's run, which goes on with the steers waiting
     /// (`Server::stop`). `Incoming::InterruptAcknowledged` follows.
