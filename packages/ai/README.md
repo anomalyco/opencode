@@ -1309,8 +1309,8 @@ their mapped aliases, and `http.body` is the final deep overlay. The selected mo
 
 Select `{ api: "interactions-images" }` on `google()` (or `googleVertex()` for Vertex AI's
 `/v1beta1/.../interactions` endpoint, or `@opencode/ai/providers/google/interactions-images`) to run Google image
-models on the Interactions API (`/v1beta/interactions`), including Interactions-only models such as
-`paper-volcano-eap` and GA models such as `gemini-nano-banana-3`. Providers with bundled catalogs (see
+models on the Interactions API (`/v1beta/interactions`), including Interactions-only models and GA models such as
+`gemini-nano-banana-3`. Providers with bundled catalogs (see
 [Bundled models](#bundled-models)) select a model's catalog-recommended image API automatically when `{ api }` is
 omitted. Requests send `background: true` and `store: true` by default so long 4K/8K or multi-layer generations
 return headers immediately without hitting HTTP header timeouts: `ai.image.generate` and `ai.image.stream` poll
