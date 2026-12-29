@@ -67,12 +67,12 @@ export async function generate(): Promise<string> {
     const kind = (model as { readonly kind?: string }).kind
     try {
       if (kind === "image") await client.image.generate({ model, prompt: "p" } as never)
-      else if (kind === "embedding") await client.embedding.generate({ model, values: ["p"] } as never)
+      else if (kind === "embedding") await client.embed({ model, values: ["p"] } as never)
       else if (kind === "video") await client.video.generate({ model, prompt: "p" } as never)
       else if (kind === "speech") await client.speech.generate({ model, text: "p", voice: "alloy" } as never)
       else if (kind === "transcription") await client.transcription.generate({ model, audio: WAV } as never)
       else if (kind === "decision")
-        await client.decision.generate({
+        await client.decide({
           model,
           input: "p",
           questions: [{ name: "q", type: "predicate", instructions: "q" }],

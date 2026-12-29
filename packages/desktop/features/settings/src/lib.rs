@@ -38,7 +38,7 @@ pub use jobs::{SettingsJob, SettingsReply, SettingsRequest, apply_reply, execute
 pub use preferences::{PreferenceKey, PreferenceRow};
 pub use prefs::{BackgroundActivity, Choice, FileLinks, FollowUp, SOUNDS, Sounds, StartIn, TimelineWidth, TitlebarPosition, Worktree};
 pub use types::{
-    CODE_FONTS, DockPlacement, FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN, Font, NotifyKind, NotifyKinds, ReduceMotion, Renderer, RendererOverride, Scheme, ScreenReaderMode, TERMINAL_FONTS, TabLayout,
+    CODE_FONTS, DockPlacement, FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN, Font, HardwareGpu, NotifyKind, NotifyKinds, ReduceMotion, Renderer, RendererOverride, Scheme, ScreenReaderMode, TERMINAL_FONTS, TabLayout,
     TerminalMarkShell, TextRenderer, UI_FONTS, ZOOM_LEVELS, ZOOM_MAX, ZOOM_MIN, clamp_font_size, css_family, custom_name, font_index, matches_font_name, step_zoom,
 };
 use types::{PLATFORM_FONT_FAMILY, sanitize_font_name};
@@ -126,6 +126,7 @@ pub struct Settings {
     /// Experimental › Home folder (`homeFolder`, on by default in dev builds): the home folder
     /// pinned in the project picker, and new sessions start there when no project is selected.
     pub home_folder: Option<bool>,
+    pub catalog_mentions: Option<bool>,
     /// macOS: Option in the terminal is Meta (Esc and the key, for a shell's word motions) instead
     /// of typing the layout's character. Off by default.
     pub terminal_option_meta: bool,
@@ -230,6 +231,7 @@ impl Default for Settings {
             find_previews: None,
             unified_search: None,
             home_folder: None,
+            catalog_mentions: None,
             terminal_option_meta: false,
             terminal_marks: Vec::new(),
             terminal_leader_key: None,
@@ -284,6 +286,7 @@ impl Settings {
             if let Some(on) = self.find_previews { m.insert("findPreviews".into(), json!(on)); }
             if let Some(on) = self.unified_search { m.insert("unifiedSearch".into(), json!(on)); }
             if let Some(on) = self.home_folder { m.insert("homeFolder".into(), json!(on)); }
+            if let Some(on) = self.catalog_mentions { m.insert("catalogMentions".into(), json!(on)); }
         }
         v
     }
@@ -388,6 +391,7 @@ impl Settings {
             find_previews: v["findPreviews"].as_bool(),
             unified_search: v["unifiedSearch"].as_bool(),
             home_folder: v["homeFolder"].as_bool(),
+            catalog_mentions: v["catalogMentions"].as_bool(),
             terminal_option_meta: v["terminal"]["optionAsMeta"].as_bool().unwrap_or(false),
             terminal_marks: strings(&v["terminal"]["marks"]),
             terminal_leader_key: parse_leader_key(v["terminal"]["leaderKey"].as_str()),

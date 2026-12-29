@@ -12,8 +12,6 @@ use opencode_kernel::{Feature, KernelBuilder, Slot};
 #[cfg(not(target_arch = "wasm32"))]
 use rune::{Align, el, icon, row};
 use rune::{El, PointerPress, Tx};
-#[cfg(not(target_arch = "wasm32"))]
-use rune_kit::Loader;
 use rune_theme_opencode::icons as ic;
 #[cfg(not(target_arch = "wasm32"))]
 use serde_json::Value;
@@ -460,7 +458,7 @@ pub fn button(s: &App, p: &Pal, key: &'static str, rel: &str) -> Option<El> {
     let anchor = chevron_key.clone();
     let icon_id = icon_of(s.kernel.slots.get(&OPEN_IN).current());
     let mark = match rune_theme_opencode::app_icons::named(icon_id, p.dark) {
-        _ if busy => Loader::new().size(14.0).build(&kit(p)),
+        _ if busy => opencode_ui::widgets::loader().size(14.0).build(&kit(p)),
         Some(glyph) => icon(glyph, 16.0),
         None => native_icon_el(s, p, icon_id).unwrap_or_else(|| el().size(16.0, 16.0)),
     };

@@ -25,7 +25,7 @@ export type {
   Result,
 } from "@opencode/schema/tool"
 
-import { ToolDefinition, type ToolCall } from "@opencode/ai/effect"
+import { ToolDefinition, type ToolCallEvent } from "@opencode/ai/effect"
 import { CodeMode } from "@opencode/codemode"
 import { RegistrationError, Tool } from "@opencode/schema/tool"
 import { Identifier } from "@opencode/schema/identifier"
@@ -64,6 +64,7 @@ import {
   normalizeContent,
   settle,
   settleError,
+  encodeMetadata,
 } from "./tool/runtime.js"
 
 type RegisteredTool = Tool.Info & { readonly id: string }
@@ -100,9 +101,9 @@ export interface Policy {
 export interface SnapshotOptions {
   /** How this request runs Code Mode; plain Code Mode by default. */
   readonly mode?: CodeModeTool.Mode
-  /** The session's Location and file services, which full Code Mode's `path` and `Bun` globals act through. */
+  /** The session's Location and file services, which full Code Mode's `Bun` global acts through. */
   readonly services?: Context.Context<CodeModeTool.Services>
-  /** What `opencode://` fetch sends requests through; see the `opencode_api` flag. */
+  /** What `opencode://` fetch sends requests through; gated by the `opencode_api` permission. */
   readonly api?: Context.Context<CodeModeTool.Api>
   /** What runs Code Mode's agent() and llm() with `mode.agents`. */
   readonly agents?: CodeModeAgents.Interface
@@ -164,7 +165,7 @@ export interface Snapshot {
     readonly sessionID: SessionSchema.ID
     readonly agent: Agent.ID
     readonly messageID: SessionMessage.ID
-    readonly call: ToolCall
+    readonly call: ToolCallEvent
     readonly progress?: (update: Tool.Metadata) => Effect.Effect<void>
     /** Completes when the user asks the call to stop; see `Tool.Context.cancel`. */
     readonly cancel?: Effect.Effect<void>
@@ -296,10 +297,13 @@ const layer = Layer.effect(
       }
       yield* hooks.trigger("tool", "execute.after", afterEvent)
       const afterContent = yield* normalizeImages(normalizeContent(afterEvent.result.content, afterEvent.result.output))
+      // Re-normalize metadata so an execute.after hook cannot reintroduce undefined or non-JSON values.
+      const afterMetadata =
+        afterEvent.result.metadata === undefined ? undefined : yield* encodeMetadata(afterEvent.result.metadata)
       return {
         ...(afterEvent.result.output === undefined ? {} : { output: afterEvent.result.output }),
         content: afterContent,
-        ...(afterEvent.result.metadata === undefined ? {} : { metadata: afterEvent.result.metadata }),
+        ...(afterMetadata === undefined ? {} : { metadata: afterMetadata }),
       }
     })
 
@@ -644,7 +648,8 @@ const layer = Layer.effect(
           const codemode = !codeModeEnabled
             ? undefined
             : (() => {
-                const key = `${mode.full ? "1" : "0"}${mode.repl ? "1" : "0"}\0${codemodeEntries.map(([name]) => name).join("\0")}`
+                const fetch = !PermissionPolicy.isActionDenied(policy, "webfetch")
+                const key = `${mode.full ? "1" : "0"}${mode.repl ? "1" : "0"}${fetch ? "1" : "0"}\0${codemodeEntries.map(([name]) => name).join("\0")}`
                 // Discovery is immutable for a registry revision and visible tool set. Keep executors
                 // fresh, but share the inventory, whose prepared runtime and much larger rendered catalog
                 // are cached by identity, and the execute tool's definition across steps.
@@ -672,6 +677,7 @@ const layer = Layer.effect(
                   db: database?.db,
                   repl,
                   offers: (id) => direct.has(id),
+                  fetch,
                 })
                 const entry = cached ?? {
                   inventory,

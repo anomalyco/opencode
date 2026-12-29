@@ -25,7 +25,7 @@ use crate::media::protocol::{
 use crate::protocols::image_sizing::{self, Limits, Shape, Size};
 use crate::schema::events::Usage;
 use crate::schema::media::{MediaAsset, MediaInfo, MediaSource};
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, NativeMetadata, deep_merge_json};
 use crate::transport::sse::{SseOptions, SseStream};
 use crate::transport::{BoxFuture, ExecutedResponse, TimedBodyStream};
 
@@ -148,7 +148,7 @@ impl OpenAiImageOptions {
     }
 }
 
-impl From<OpenAiImageOptions> for NativeOptions {
+impl From<OpenAiImageOptions> for NativeMap {
     fn from(options: OpenAiImageOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -281,6 +281,37 @@ pub fn api() -> Api {
     Api::image("openai-images", Arc::new(OpenAiImagesProtocol::default()))
 }
 
+/// OpenRouter image sizing: sends `aspect_ratio` and a supported `resolution` tier instead of a
+/// pixel `size` (matching `openRouterSizing` in `packages/ai/src/protocols/openai-images.ts`).
+#[cfg(any(feature = "openrouter", feature = "opencode"))]
+pub(crate) fn openrouter_sizing(
+    request: &crate::media::image::ImageRequest,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    const OPENROUTER_IMAGE_RESOLUTIONS: &[&str] = &["512", "768", "1K", "1.5K", "2K", "4K"];
+    let mut map = serde_json::Map::new();
+    if let Some(aspect) = &request.aspect {
+        map.insert(
+            "aspect_ratio".into(),
+            serde_json::Value::String(aspect.as_str().to_owned()),
+        );
+    }
+    if let Some(res) = &request.resolution {
+        let upper = res.as_str().to_ascii_uppercase();
+        let mapped = match upper.as_str() {
+            "0.5K" => "512",
+            "0.75K" => "768",
+            other => other,
+        };
+        if OPENROUTER_IMAGE_RESOLUTIONS.contains(&mapped) {
+            map.insert(
+                "resolution".into(),
+                serde_json::Value::String(mapped.to_owned()),
+            );
+        }
+    }
+    (!map.is_empty()).then_some(map)
+}
+
 /// OpenAI Images API variant for hosts with custom sizing, edit transport, or upload field names.
 pub fn variant(
     sizing: Option<OpenAiImageSizing>,
@@ -308,7 +339,7 @@ fn is_edit(request: &ImageRequest) -> bool {
     !request.images.is_empty()
 }
 
-fn extract_mask(native: &NativeOptions) -> Result<Option<MediaAsset>> {
+fn extract_mask(native: &NativeMap) -> Result<Option<MediaAsset>> {
     let Some(val) = native.get("mask") else {
         return Ok(None);
     };
@@ -321,7 +352,7 @@ fn extract_mask(native: &NativeOptions) -> Result<Option<MediaAsset>> {
     Ok(Some(asset))
 }
 
-fn normalize_native(native: &NativeOptions) -> Map<String, Value> {
+fn normalize_native(native: &NativeMap) -> Map<String, Value> {
     let mut out = Map::new();
     // Apply camelCase aliases first so explicit snake_case keys in `native` win over aliases.
     if let Some(v) = native.get("outputCompression")
@@ -378,7 +409,7 @@ impl ImageRouteProtocol for OpenAiImagesProtocol {
     }
 
     fn encode_request(&self, request: &ImageRequest, mode: MediaMode) -> Result<MediaBody> {
-        let mask = extract_mask(&request.native)?;
+        let mask = extract_mask(&request.native_raw)?;
         if self.image_input == OpenAiImageInput::References && mask.is_some() {
             return Err(AiError::new(
                 crate::error::AiErrorReason::Unsupported {
@@ -411,7 +442,7 @@ impl ImageRouteProtocol for OpenAiImagesProtocol {
             aspect: request.aspect.as_ref().map(|a| a.as_str()),
             resolution: request.resolution.as_ref().map(|r| r.as_str()),
         };
-        if request.native.get("size").is_some_and(|v| !v.is_null())
+        if request.native_raw.get("size").is_some_and(|v| !v.is_null())
             && image_sizing::is_requested(shape)
         {
             return Err(AiError::invalid_request(
@@ -439,7 +470,7 @@ impl ImageRouteProtocol for OpenAiImagesProtocol {
                 ));
             }
             let partial_images = request
-                .native
+                .native_raw
                 .get("partialImages")
                 .and_then(Value::as_u64)
                 .unwrap_or(2);
@@ -447,7 +478,7 @@ impl ImageRouteProtocol for OpenAiImagesProtocol {
             fields.insert("partial_images".into(), json!(partial_images));
         }
 
-        let native_fields = normalize_native(&request.native);
+        let native_fields = normalize_native(&request.native_raw);
         deep_merge_json(&mut fields, native_fields);
         if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut fields, overlay.clone());
@@ -550,20 +581,15 @@ impl ImageRouteProtocol for OpenAiImagesProtocol {
     ) -> ImageEventStream {
         let http = response.http_context();
         let provider = context.request.model.provider().as_str().to_owned();
-        let is_sse = response
-            .header("content-type")
-            .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
-
-        let state = if is_sse {
-            OpenAiImageStreamState::Sse {
+        let state = match context.mode {
+            MediaMode::Stream => OpenAiImageStreamState::Sse {
                 sse: SseStream::new(response.body, SseOptions::default()),
                 phase: ImageStreamPhase::AwaitingImages,
-            }
-        } else {
-            OpenAiImageStreamState::Json {
+            },
+            MediaMode::Generate => OpenAiImageStreamState::Json {
                 text_fut: Box::pin(async move { response.text().await }),
                 phase: ImageStreamPhase::AwaitingImages,
-            }
+            },
         };
 
         ImageEventStream::new(OpenAiImageStream {
@@ -812,14 +838,28 @@ fn handle_json_document(phase: &mut ImageStreamPhase, body: &str) -> Result<Vec<
 }
 
 #[derive(Debug, Deserialize)]
-struct OpenAiImageSseFrame<'a> {
+struct OpenAiImageSseTag<'a> {
     #[serde(rename = "type", borrow)]
     event_type: Cow<'a, str>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiImagePartialFrame<'a> {
     #[serde(borrow)]
-    b64_json: Option<Cow<'a, str>>,
-    partial_image_index: Option<usize>,
+    b64_json: Cow<'a, str>,
+    partial_image_index: usize,
     #[serde(borrow)]
-    output_format: Option<Cow<'a, str>>,
+    output_format: Cow<'a, str>,
+    #[serde(borrow)]
+    size: Option<Cow<'a, str>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiImageCompletedFrame<'a> {
+    #[serde(borrow)]
+    b64_json: Cow<'a, str>,
+    #[serde(borrow)]
+    output_format: Cow<'a, str>,
     #[serde(borrow)]
     size: Option<Cow<'a, str>>,
     #[serde(borrow)]
@@ -827,6 +867,11 @@ struct OpenAiImageSseFrame<'a> {
     #[serde(borrow)]
     background: Option<Cow<'a, str>>,
     usage: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiImageErrorFrame<'a> {
+    #[serde(borrow)]
     error: Option<OpenAiImageSseError<'a>>,
 }
 
@@ -837,41 +882,40 @@ struct OpenAiImageSseError<'a> {
 }
 
 fn handle_sse_frame(phase: &mut ImageStreamPhase, frame: &str) -> Result<Vec<ImageEvent>> {
-    let invalid = || {
-        ROUTE.frame_error(
-            format!("{} sent an invalid stream event", ROUTE.name),
-            Some(frame.to_owned()),
-        )
-    };
-    let parsed: OpenAiImageSseFrame<'_> = serde_json::from_str(frame).map_err(|err| {
+    let invalid = |err: serde_json::Error| {
         ROUTE
             .frame_error(
                 format!("{} sent an invalid stream event", ROUTE.name),
                 Some(frame.to_owned()),
             )
             .with_source(err)
-    })?;
+    };
+    let tag: OpenAiImageSseTag<'_> = serde_json::from_str(frame).map_err(invalid)?;
 
-    match parsed.event_type.as_ref() {
+    match tag.event_type.as_ref() {
         "image_generation.partial_image" | "image_edit.partial_image" => {
-            let b64 = parsed.b64_json.as_deref().ok_or_else(invalid)?;
-            let index = parsed.partial_image_index.ok_or_else(invalid)?;
-            let format = parsed.output_format.as_deref().ok_or_else(invalid)?;
+            let parsed: OpenAiImagePartialFrame<'_> =
+                serde_json::from_str(frame).map_err(invalid)?;
+            let format = parsed.output_format.as_ref();
             let media_type = format!("image/{format}");
             let info = parse_size_info(Some(format), parsed.size.as_deref());
             let image = decoded_asset(
                 |msg| ROUTE.frame_error(msg, Some(frame.to_owned())),
                 &format!("{} partial image", ROUTE.name),
-                b64,
+                parsed.b64_json.as_ref(),
                 Some(&media_type),
                 info,
                 None,
             )?;
-            Ok(vec![ImageEvent::ImagePartial { index, image }])
+            Ok(vec![ImageEvent::ImagePartial {
+                index: parsed.partial_image_index,
+                image,
+            }])
         }
         "image_generation.completed" | "image_edit.completed" => {
-            let b64 = parsed.b64_json.as_deref().ok_or_else(invalid)?;
-            let format = parsed.output_format.as_deref().ok_or_else(invalid)?;
+            let parsed: OpenAiImageCompletedFrame<'_> =
+                serde_json::from_str(frame).map_err(invalid)?;
+            let format = parsed.output_format.as_ref();
             let size = parsed.size.map(Cow::into_owned);
             let quality = parsed.quality.map(Cow::into_owned);
             let background = parsed.background.map(Cow::into_owned);
@@ -881,7 +925,7 @@ fn handle_sse_frame(phase: &mut ImageStreamPhase, frame: &str) -> Result<Vec<Ima
             let image = decoded_asset(
                 |msg| ROUTE.frame_error(msg, Some(frame.to_owned())),
                 &format!("{} result {idx}", ROUTE.name),
-                b64,
+                parsed.b64_json.as_ref(),
                 Some(&media_type),
                 info,
                 None,
@@ -899,6 +943,7 @@ fn handle_sse_frame(phase: &mut ImageStreamPhase, frame: &str) -> Result<Vec<Ima
             Ok(vec![ImageEvent::Image { index: idx, image }])
         }
         "error" => {
+            let parsed: OpenAiImageErrorFrame<'_> = serde_json::from_str(frame).map_err(invalid)?;
             let msg = parsed
                 .error
                 .and_then(|e| e.message)

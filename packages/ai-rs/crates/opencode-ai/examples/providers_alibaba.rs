@@ -3,7 +3,7 @@
 #[cfg(feature = "alibaba")]
 mod example {
     use opencode_ai::providers::alibaba::{self, REGION_AP_SOUTHEAST_1};
-    use opencode_ai::{Client, Request, Result, Secret};
+    use opencode_ai::{Client, Result, Secret, TextRequest};
 
     pub async fn run(client: &Client) -> Result<String> {
         // #region alibaba
@@ -19,11 +19,11 @@ mod example {
 
         let answer = client
             .text(
-                Request::prompt(
+                TextRequest::prompt(
                     chat,
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )
-                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+                .reasoning(opencode_ai::ReasoningEffort::Low)
                 .max_tokens(4096),
             )
             .await?;
@@ -38,16 +38,18 @@ mod example {
         let model = provider.responses("qwen3.8-max");
 
         let answer = client
-            .text(
-                Request::prompt(
+            .generate(
+                TextRequest::prompt(
                     model,
                     "Use the code interpreter to compute the SHA-256 hash of the UTF-8 string hello (no newline). Reply with only the hash.",
                 )
                 .tools([alibaba::code_interpreter()])
-                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+                .reasoning(opencode_ai::ReasoningEffort::Low)
                 .max_tokens(4096),
             )
-            .await?;
+            .await?
+            .message
+            .text();
         // #endregion
         Ok(answer)
     }

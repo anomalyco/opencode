@@ -8,6 +8,7 @@ use std::rc::Rc;
 use opencode_kit::model::effort_label;
 use opencode_search::case_fold::{contains_fold, lower_query};
 use opencode_ui::palette::Pal;
+use opencode_ui::popover as pop;
 use opencode_ui::virtual_key::{with_prefixed_key, with_u64_key};
 use rune::{Color, El, PointerEvent, Span, TextStyle, Tx, col, el, icon, rich, row, text};
 use rustc_hash::FxHasher;
@@ -62,6 +63,7 @@ fn preset_row_hash(
         kind_tag,
         d.r.model.key.as_ref(),
         d.r.model.name.as_ref(),
+        d.r.model.latest(),
         pk.catalog.models.family(&d.r.model.key),
     )
         .hash(&mut h);
@@ -154,6 +156,9 @@ fn preset_row_inner(
         }
         name_group = name_group.child(tag);
     }
+    if d.r.model.latest() {
+        name_group = name_group.child(pop::badge(p, opencode_i18n::t!("model.tag.latest")));
+    }
 
     let fav_label = if is_preset {
         opencode_i18n::t!("model.presets.unfavorite")
@@ -167,7 +172,10 @@ fn preset_row_inner(
         p.icon_faint
     };
     let star_btn = (hooks.wire_star)(
+        // Hidden from assistive tech: a button can't live inside a listbox option. The option's
+        // description says what Mod+F does to it instead.
         el().key("preset-star")
+            .a11y_hidden()
             .role("button")
             .label_static(fav_label)
             .help(fav_label)
@@ -265,10 +273,15 @@ fn preset_row_inner(
         row_label.push_str(", ");
         row_label.push_str(&short_offer_label(offer));
     }
+    if d.r.model.latest() {
+        row_label.push_str(", ");
+        row_label.push_str(opencode_i18n::t!("model.tag.latest"));
+    }
     (hooks.wire_row)(
         line.role("option")
             .label(row_label)
             .position_in_set(d.pos, d.total)
+            .description(format!("{fav_label} ({})", keys_label(&[mod_label(), "F"])))
             .hover_group()
             .checked(d.is_cur)
             .preserve_focus_on_press(true),

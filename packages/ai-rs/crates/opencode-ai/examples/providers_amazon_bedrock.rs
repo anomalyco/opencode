@@ -12,7 +12,7 @@ mod example {
     use opencode_ai::providers::amazon_bedrock::{
         self, AwsCredentials, BedrockConverseOptions, BedrockThinking,
     };
-    use opencode_ai::{CachePolicy, Client, ReasoningEffort, Request};
+    use opencode_ai::{CachePolicy, Client, ReasoningEffort, TextRequest};
 
     pub async fn run_converse(client: &Client) -> opencode_ai::Result<String> {
         // #region amazon-bedrock
@@ -27,7 +27,7 @@ mod example {
 
         let answer = client
             .text(
-                Request::prompt(model, "Say hello.")
+                TextRequest::prompt(model, "Say hello.")
                     .system("Reply with the single word 'Hello'.")
                     .cache(CachePolicy::None)
                     .max_tokens(16)
@@ -58,7 +58,7 @@ mod example {
 
         let response = client
             .generate(
-                Request::prompt(
+                TextRequest::prompt(
                     model,
                     "How many primes are below 60? Reply with the number only.",
                 )

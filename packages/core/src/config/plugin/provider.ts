@@ -264,7 +264,9 @@ function overlayProvider(
   const previousCanonical = canonicals?.get(providerID)
   const changed =
     nextCanonical !== undefined &&
-    (previousCanonical === undefined ? nextCanonical !== current?.provider.canonical : item.canonical !== previousCanonical)
+    (previousCanonical === undefined
+      ? nextCanonical !== current?.provider.canonical
+      : item.canonical !== previousCanonical)
   providers.update(providerID, (provider) => {
     if (changed && source && source.provider !== provider)
       Object.assign(provider, structuredClone(source.provider), {
@@ -306,7 +308,14 @@ function overlayFields(
     if (config.name) model.name = config.name
     if (config.modelID !== undefined) model.modelID = config.modelID
     if (config.releaseDate !== undefined) model.time = { released: Date.parse(config.releaseDate) }
-    if (config.compatibility !== undefined) model.compatibility = { ...model.compatibility, ...config.compatibility }
+    if (config.compatibility !== undefined) {
+      const { supportsToolUpdates, ...rest } = config.compatibility
+      model.compatibility = {
+        ...model.compatibility,
+        ...rest,
+        ...(supportsToolUpdates === undefined ? {} : { supportsToolUpdates: [...supportsToolUpdates] }),
+      }
+    }
     if (config.package !== undefined) model.package = config.package
     if (config.realtime !== undefined)
       model.realtime = {

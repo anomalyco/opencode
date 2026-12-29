@@ -9,11 +9,15 @@ import { ExitCode, makeHandle, ProcessId } from "effect/process/ChildProcessSpaw
 import { TestClock } from "effect/testing"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { ArtifactTable } from "@opencode/core/artifact/sql"
 import { Bus } from "@opencode/core/bus"
+import { Artifact } from "@opencode/schema/artifact"
+import { PermissionSaved } from "@opencode/schema/permission-saved"
 import { Worktree } from "@opencode/schema/worktree"
 import { Database } from "@opencode/core/database/database"
 import { WorkspaceConnector } from "@opencode/core/environment/workspace-connector"
 import { Location } from "@opencode/core/location"
+import { PermissionTable } from "@opencode/core/permission/sql"
 import { Project } from "@opencode/core/project"
 import { ProjectSchema } from "@opencode/core/project/schema"
 import { ProjectTable } from "@opencode/core/project/sql"
@@ -926,6 +930,110 @@ describe("Project.resolve", () => {
           expect(yield* Effect.promise(() => Bun.file(path.join(oldSnapshot, "HEAD")).exists())).toBe(false)
         }).pipe(Effect.provide(layer))
       }),
+  )
+
+  it.live("moves saved permissions and artifacts from an archived legacy mixed-case id without resurrecting", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* Effect.promise(() => initRepo(tmp.path, { commit: true, remote: "git@github.com:Acme/App.git" }))
+      const root = yield* real(tmp.path)
+      const legacyID = remoteID("github.com/Acme/App")
+      const normalizedID = remoteID("github.com/acme/app")
+      const db = (yield* Database.Service).db
+      const project = yield* Project.Service
+
+      yield* db
+        .insert(ProjectTable)
+        .values([
+          { id: legacyID, worktree: root, vcs: "git", sandboxes: [], time_archived: 50 },
+          { id: normalizedID, worktree: root, vcs: "git", sandboxes: [] },
+        ])
+        .run()
+
+      const movedPerm = PermissionSaved.ID.create()
+      const duplicatePerm = PermissionSaved.ID.create()
+      const keptPerm = PermissionSaved.ID.create()
+      yield* db
+        .insert(PermissionTable)
+        .values([
+          {
+            id: movedPerm,
+            project_id: legacyID,
+            action: "shell",
+            resource: "bun test",
+            time_created: 100,
+            time_updated: 200,
+          },
+          {
+            id: duplicatePerm,
+            project_id: legacyID,
+            action: "edit",
+            resource: "src/*",
+            time_created: 110,
+            time_updated: 210,
+          },
+          {
+            id: keptPerm,
+            project_id: normalizedID,
+            action: "edit",
+            resource: "src/*",
+            time_created: 300,
+            time_updated: 400,
+          },
+        ])
+        .run()
+
+      const artifactID = Artifact.ID.create()
+      yield* db
+        .insert(ArtifactTable)
+        .values({
+          id: artifactID,
+          project_id: legacyID,
+          directory: root,
+          provider: Artifact.ProviderID.make("local"),
+          title: "Report",
+          entry: "index.html",
+          url: "http://localhost/report",
+          time_created: 150,
+          time_updated: 250,
+        })
+        .run()
+
+      yield* project.resolve(root)
+
+      const migrated = yield* db
+        .select()
+        .from(PermissionTable)
+        .where(eq(PermissionTable.project_id, normalizedID))
+        .all()
+      expect(migrated.map((row) => ({ id: row.id, time_updated: row.time_updated }))).toEqual(
+        expect.arrayContaining([
+          { id: movedPerm, time_updated: 200 },
+          { id: keptPerm, time_updated: 400 },
+        ]),
+      )
+      expect(migrated).toHaveLength(2)
+      expect(yield* db.select().from(PermissionTable).where(eq(PermissionTable.project_id, legacyID)).all()).toEqual([])
+      expect(yield* db.select().from(ArtifactTable).where(eq(ArtifactTable.id, artifactID)).get()).toMatchObject({
+        project_id: normalizedID,
+        time_updated: 250,
+      })
+
+      // Revoking a rule on the normalized project must not resurrect the old duplicate on the next resolve.
+      yield* db.delete(PermissionTable).where(eq(PermissionTable.id, keptPerm)).run()
+      yield* project.resolve(root)
+
+      const afterRevoke = yield* db
+        .select({ id: PermissionTable.id })
+        .from(PermissionTable)
+        .where(eq(PermissionTable.project_id, normalizedID))
+        .all()
+      expect(afterRevoke).toEqual([{ id: movedPerm }])
+      expect(yield* db.select().from(ArtifactTable).where(eq(ArtifactTable.id, artifactID)).get()).toMatchObject({
+        project_id: normalizedID,
+        time_updated: 250,
+      })
+    }),
   )
 
   it.live("adopts both legacy mixed-case and .git/opencode ids without breaking unborn or v1-only adoption", () =>

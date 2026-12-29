@@ -172,7 +172,11 @@ fn hit(z: &Zones, at: [f32; 2], key: &str) -> Option<DropTarget> {
         return Some(DropTarget { pane: *pane, before: next.map(|(k, _)| k.clone()), strip: true, rect });
     }
     if let Some((pane, r)) = z.contents.iter().find(|(_, r)| inside(*r, at)) {
-        if *pane == SessionPane::Side && !z.shown.contains(&SessionPane::Split) && at[1] > r[1] + r[3] / 2.0 {
+        if *pane == SessionPane::Side
+            && !z.shown.contains(&SessionPane::Split)
+            && z.strips.iter().any(|(p, _, tabs)| *p == SessionPane::Side && tabs.iter().any(|(k, _)| k != key))
+            && at[1] > r[1] + r[3] / 2.0
+        {
             return Some(DropTarget {
                 pane: SessionPane::Split,
                 before: None,
@@ -205,7 +209,6 @@ fn dispatch_pane_drag(host: &mut dyn PanelsHost, event: PaneDragEvent, tx: &mut 
             PaneDragEffect::SuppressClick => host.side_mut().pane_drag.suppress_click = true,
             PaneDragEffect::Drop { key, target } => {
                 move_side_tab(host, &key, target.pane, target.before.as_deref(), tx);
-                host.side_mut().active_pane_focus = target.pane;
             }
         }
     }
@@ -349,7 +352,13 @@ pub(crate) fn note_zones_impl(host: &dyn PanelsHost) {
     for pane in SESSION_PANES {
         let slug = pane.name();
         let entries = reg.as_ref().map(|r| r.pane_entries(pane)).unwrap_or_default();
-        if !entries.is_empty() {
+        let has_adding = reg.as_ref().is_some_and(|r| {
+            host.side()
+                .adding
+                .iter()
+                .any(|n| n.session_id == r.session_id && n.pane == pane)
+        });
+        if !entries.is_empty() || has_adding {
             z.shown.push(pane);
         }
         let visible = match pane {

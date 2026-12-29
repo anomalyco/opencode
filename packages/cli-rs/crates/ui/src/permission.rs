@@ -149,6 +149,25 @@ pub fn presentation(
                 ..Presentation::default()
             }
         }
+        _ if action == "opencode_api" => {
+            let req = dict(metadata.get("input").unwrap_or(&Value::Null));
+            let (method, url) = (text(&req, "method"), text(&req, "url"));
+            let target = if !method.is_empty() && !url.is_empty() { format!("{method} {url}") } else { first };
+            let lines = [
+                some(target.clone()).map(|value| format!("Request: {value}")),
+                some(text(&req, "directory")).map(|value| format!("Directory: {}", format_path(&value))),
+                some(text(&req, "body")).map(|value| format!("Body: {value}")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            Presentation {
+                icon: "%",
+                title: if target.is_empty() { "OpenCode API".to_owned() } else { format!("OpenCode API {target}") },
+                lines,
+                ..Presentation::default()
+            }
+        }
         _ if action == "artifact_publish" => Presentation {
             icon: "↑",
             title: format!(

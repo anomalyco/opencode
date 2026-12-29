@@ -9,7 +9,6 @@ use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
-use bytes::Bytes;
 use futures_util::StreamExt;
 
 use serde::{Deserialize, Serialize};
@@ -21,8 +20,8 @@ use crate::client::{RunOptions, apply_request_auth};
 use crate::error::{AiError, AiErrorReason, HttpContext, ProviderProblem, Result};
 use crate::protocols::shared::{
     fit_thinking_budget, flatten_tools, generate_tool_call_id, is_gemini_content_filtered,
-    json_number_f64, subtract_tokens, sum_tokens, tool_file_media, tool_result_text, total_tokens,
-    wrap_system_update,
+    is_http_url, json_number_f64, subtract_tokens, sum_tokens, tool_file_media, tool_result_text,
+    total_tokens, wrap_system_update,
 };
 use crate::schema::events::{
     EventStream, FinishEvent, MediaEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
@@ -32,8 +31,8 @@ use crate::schema::events::{
 use crate::schema::finish::{FinishDetails, FinishReason};
 use crate::schema::media::{MediaAsset, MediaSource};
 use crate::schema::messages::{AssistantContentPart, Message, ToolCallPart, UserContentPart};
-use crate::schema::options::{NativeMetadata, NativeOptions, TimeoutConfig, ToolSchemaSanitizer};
-use crate::schema::request::Request;
+use crate::schema::options::{NativeMap, NativeMetadata, TimeoutOptions, ToolSchemaSanitizer};
+use crate::schema::request::TextRequest;
 use crate::schema::tools::{ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue};
 use crate::transport::sse::{SseOptions, SseStream};
 use crate::transport::{BoxFuture, ExecutedResponse, HttpMiddleware, RequestExecutor};
@@ -41,6 +40,8 @@ use crate::transport::{BoxFuture, ExecutedResponse, HttpMiddleware, RequestExecu
 pub const ADAPTER: &str = "gemini";
 pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 const CONTINUATION: &str = "CONTINUATION";
+// Matches Google's GenAI SDKs (Python, JS, and Go).
+const MAX_STREAM_RECONNECTS_WITHOUT_PROGRESS: usize = 3;
 // Google documents this sentinel for replaying function calls after their original signature was lost.
 pub const SKIP_THOUGHT_SIGNATURE_VALIDATOR: &str = "skip_thought_signature_validator";
 // Gemini 2.5 rejects a budget under the model's minimum: 512 on Flash-Lite, the highest, and 128 on Pro.
@@ -195,7 +196,7 @@ impl GeminiOptions {
     }
 }
 
-impl From<GeminiOptions> for NativeOptions {
+impl From<GeminiOptions> for NativeMap {
     fn from(options: GeminiOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -221,7 +222,7 @@ impl LanguageProtocol for GeminiProtocol {
         "/models/{model}:streamGenerateContent?alt=sse"
     }
 
-    fn path_for(&self, request: &Request) -> Cow<'static, str> {
+    fn path_for(&self, request: &TextRequest) -> Cow<'static, str> {
         Cow::Owned(format!(
             "/models/{}:streamGenerateContent?alt=sse",
             request.model.id()
@@ -232,11 +233,11 @@ impl LanguageProtocol for GeminiProtocol {
         Some(ToolSchemaSanitizer::Gemini)
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         encode_gemini_body(request)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         let http = HttpContext {
             url: request.model.base_url().unwrap_or_default().to_owned(),
             status: response.status,
@@ -320,10 +321,10 @@ impl LanguageProtocol for GeminiProtocol {
 
     fn execute_stream<'a>(
         &'a self,
-        request: &'a Request,
+        request: &'a TextRequest,
         compiled: CompiledRequest,
         executor: &'a RequestExecutor,
-        timeouts: TimeoutConfig,
+        timeouts: TimeoutOptions,
         options: &'a RunOptions,
     ) -> BoxFuture<'a, Result<EventStream>> {
         execute_gemini_stream(
@@ -340,10 +341,10 @@ impl LanguageProtocol for GeminiProtocol {
 ///
 /// Reused by Vertex AI Gemini so both hosts share one continuation engine.
 pub(crate) fn execute_gemini_stream(
-    request: Request,
+    request: TextRequest,
     compiled: CompiledRequest,
     executor: RequestExecutor,
-    timeouts: TimeoutConfig,
+    timeouts: TimeoutOptions,
     call_middlewares: Vec<Arc<dyn HttpMiddleware>>,
 ) -> BoxFuture<'static, Result<EventStream>> {
     Box::pin(async move {
@@ -368,15 +369,22 @@ pub(crate) fn execute_gemini_stream(
         );
         let sse = SseStream::new(first_response.body, SseOptions::default());
 
+        struct Resume {
+            token: String,
+            reconnects_without_progress: usize,
+            last_error: Option<(String, HttpContext)>,
+        }
+
         struct ContinuationDriver {
-            request: Request,
+            request: TextRequest,
             compiled: CompiledRequest,
             executor: RequestExecutor,
-            timeouts: TimeoutConfig,
+            timeouts: TimeoutOptions,
             call_middlewares: Vec<Arc<dyn HttpMiddleware>>,
             sse: SseStream<crate::transport::TimedBodyStream>,
             parser: ParserState,
             pending: VecDeque<StreamEvent>,
+            resume: Option<Resume>,
             hop_token: Option<String>,
             hop_finish: Option<String>,
             hop_dropped: Option<AiError>,
@@ -392,6 +400,7 @@ pub(crate) fn execute_gemini_stream(
             sse,
             parser: state,
             pending: VecDeque::new(),
+            resume: None,
             hop_token: None,
             hop_finish: None,
             hop_dropped: None,
@@ -435,6 +444,7 @@ pub(crate) fn execute_gemini_stream(
                             let candidate_token = candidate
                                 .get("continuationToken")
                                 .and_then(Value::as_str)
+                                .filter(|tok| !tok.is_empty())
                                 .map(str::to_owned);
                             if let Some(tok) = candidate_token {
                                 drv.hop_token = Some(tok);
@@ -500,10 +510,65 @@ pub(crate) fn execute_gemini_stream(
                 let token = drv.hop_token.take();
                 let finish_reason = drv.hop_finish.take();
                 let dropped = drv.hop_dropped.take();
+                let needs_continuation = finish_reason.as_deref() == Some(CONTINUATION);
+                let resumable = finish_reason.is_none() || needs_continuation;
+                let prev_token = drv.resume.as_ref().map(|r| r.token.as_str());
+                let new_token = token.as_deref() != prev_token;
 
-                if let Some(tok) = token
-                    && (finish_reason.is_none() || finish_reason.as_deref() == Some(CONTINUATION))
+                if let Some(tok) = token.as_ref()
+                    && resumable
+                    && (!needs_continuation || new_token)
                 {
+                    let reconnects_without_progress = if new_token {
+                        0
+                    } else {
+                        drv.resume
+                            .as_ref()
+                            .map_or(0, |r| r.reconnects_without_progress)
+                            + 1
+                    };
+                    let last_error = dropped
+                        .as_ref()
+                        .map(|e| {
+                            (
+                                e.message().to_owned(),
+                                e.http().cloned().unwrap_or_else(|| drv.parser.http.clone()),
+                            )
+                        })
+                        .or_else(|| {
+                            if new_token {
+                                None
+                            } else {
+                                drv.resume.as_ref().and_then(|r| r.last_error.clone())
+                            }
+                        });
+
+                    if reconnects_without_progress > MAX_STREAM_RECONNECTS_WITHOUT_PROGRESS {
+                        let (message, http) = last_error.unwrap_or_else(|| {
+                            (
+                                "Gemini stream ended without advancing its continuation token"
+                                    .to_owned(),
+                                drv.parser.http.clone(),
+                            )
+                        });
+                        let code = reported_code(None, Some(&http));
+                        return Err(AiError::new(
+                            AiErrorReason::Provider {
+                                problem: ProviderProblem::IncompleteStream,
+                                retry_after: None,
+                            },
+                            message,
+                        )
+                        .with_http(Some(http))
+                        .with_code(code));
+                    }
+
+                    let tok = tok.clone();
+                    drv.resume = Some(Resume {
+                        token: tok.clone(),
+                        reconnects_without_progress,
+                        last_error,
+                    });
                     drv.parser.begin_next_request();
                     let mut next_body = drv.compiled.body.clone();
                     next_body.insert("continuationToken".into(), Value::String(tok));
@@ -513,9 +578,13 @@ pub(crate) fn execute_gemini_stream(
                         ))
                     })?;
                     let mut next_http = drv.compiled.http_request.clone();
-                    next_http.body = Some(Bytes::from(bytes));
                     let merged_http = drv.request.model.http().merge(&drv.request.http);
+                    next_http.replace_json_body(bytes, merged_http.encoding)?;
                     apply_request_auth(&drv.request, &merged_http, &mut next_http).await?;
+                    drv.request
+                        .model
+                        .auth()
+                        .apply_custom(&mut next_http, drv.request.api_key.as_ref())?;
                     let next_url = next_http.url.clone();
                     let next_resp = drv
                         .executor
@@ -533,14 +602,28 @@ pub(crate) fn execute_gemini_stream(
                 if let Some(err) = dropped {
                     return Err(err);
                 }
-                if finish_reason.as_deref() == Some(CONTINUATION) {
+                if needs_continuation {
+                    if token.is_none() {
+                        return Err(AiError::new(
+                            AiErrorReason::InvalidOutput {
+                                route: Some(drv.parser.route.clone()),
+                            },
+                            "Gemini continued the response without a token",
+                        )
+                        .with_http(Some(drv.parser.http.clone())));
+                    }
+                    // Fail explicitly because `finish()` emits a terminal event once `finish_reason` or `continued_usage` is set.
+                    let http = Some(drv.parser.http.clone());
+                    let code = reported_code(None, http.as_ref());
                     return Err(AiError::new(
-                        AiErrorReason::InvalidOutput {
-                            route: Some(drv.parser.route.clone()),
+                        AiErrorReason::Provider {
+                            problem: ProviderProblem::IncompleteStream,
+                            retry_after: None,
                         },
-                        "Gemini continued the response without a token",
+                        "Gemini continued the response with a repeated token",
                     )
-                    .with_http(Some(drv.parser.http.clone())));
+                    .with_http(http)
+                    .with_code(code));
                 }
                 Ok(false)
             }
@@ -591,11 +674,11 @@ fn decode_thinking_config(value: &Value, max_tokens: Option<u64>) -> Option<Map<
     Some(out)
 }
 
-/// Encode a canonical [`Request`] into a Gemini `GenerateContent` JSON body.
-pub(crate) fn encode_gemini_body(request: &Request) -> Result<Map<String, Value>> {
+/// Encode a canonical [`TextRequest`] into a Gemini `GenerateContent` JSON body.
+pub(crate) fn encode_gemini_body(request: &TextRequest) -> Result<Map<String, Value>> {
     let definitions = flatten_tools(&request.tools);
     let has_tools = !definitions.is_empty();
-    let native = &request.native;
+    let native = &request.native_raw;
 
     let cached_content = native
         .get("cachedContent")
@@ -717,14 +800,6 @@ fn thought_signature<'a>(metadata: Option<&'a NativeMetadata>, key: &str) -> Opt
         .and_then(Value::as_str)
 }
 
-fn is_http_url(url: &str) -> bool {
-    url.get(..7)
-        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
-        || url
-            .get(..8)
-            .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
-}
-
 pub(crate) fn lower_gemini_media(route: &str, asset: &MediaAsset) -> Result<Map<String, Value>> {
     let file_uri = match &asset.source {
         MediaSource::Url { url }
@@ -788,7 +863,7 @@ fn has_function_response(turn: &Value) -> bool {
         })
 }
 
-fn lower_messages(request: &Request) -> Result<Vec<Value>> {
+fn lower_messages(request: &TextRequest) -> Result<Vec<Value>> {
     let mut contents: Vec<Value> = Vec::new();
     let metadata_key = request.model.metadata_key();
     let id_mode = tool_call_id_mode(request.model.id());
@@ -1230,7 +1305,7 @@ fn decode_response_part<'a>(value: &'a Value) -> std::result::Result<DecodedPart
         _ => return Err(()),
     };
 
-    if let Some(text_val) = obj.get("text") {
+    if let Some(text_val) = obj.get("text").filter(|v| !v.is_null()) {
         let text = text_val.as_str().ok_or(())?;
         let thought = match obj.get("thought") {
             None | Some(Value::Null) => false,
@@ -1244,7 +1319,7 @@ fn decode_response_part<'a>(value: &'a Value) -> std::result::Result<DecodedPart
         });
     }
 
-    if let Some(inline_val) = obj.get("inlineData") {
+    if let Some(inline_val) = obj.get("inlineData").filter(|v| !v.is_null()) {
         let inline = inline_val.as_object().ok_or(())?;
         let mime_type = inline.get("mimeType").and_then(Value::as_str).ok_or(())?;
         let data = inline.get("data").and_then(Value::as_str).ok_or(())?;
@@ -1255,7 +1330,7 @@ fn decode_response_part<'a>(value: &'a Value) -> std::result::Result<DecodedPart
         });
     }
 
-    if let Some(fc_val) = obj.get("functionCall") {
+    if let Some(fc_val) = obj.get("functionCall").filter(|v| !v.is_null()) {
         let fc = fc_val.as_object().ok_or(())?;
         let name = fc.get("name").and_then(Value::as_str).ok_or(())?;
         let id = match fc.get("id") {
@@ -1276,7 +1351,7 @@ fn decode_response_part<'a>(value: &'a Value) -> std::result::Result<DecodedPart
     }
 
     // Recognized `functionResponse` in model output is validated for shape and ignored as output.
-    if let Some(fr_val) = obj.get("functionResponse") {
+    if let Some(fr_val) = obj.get("functionResponse").filter(|v| !v.is_null()) {
         let fr = fr_val.as_object().ok_or(())?;
         let _name = fr.get("name").and_then(Value::as_str).ok_or(())?;
         return Ok(DecodedPart::Ignored);
@@ -1654,5 +1729,117 @@ impl ParserState {
             native,
         }));
         events
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, VecDeque};
+    use std::sync::{Arc, Mutex};
+
+    use bytes::Bytes;
+
+    use super::*;
+    use crate::Client;
+    use crate::provider::{AuthSource, Provider};
+    use crate::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
+
+    struct SequenceSseTransport {
+        responses: Mutex<VecDeque<&'static str>>,
+        requests: Mutex<Vec<HttpRequest>>,
+    }
+
+    impl Transport for SequenceSseTransport {
+        fn send(
+            &self,
+            request: HttpRequest,
+        ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+            self.requests.lock().unwrap().push(request);
+            let sse = self
+                .responses
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("unexpected extra request");
+            let body = Bytes::from_static(sse.as_bytes());
+            Box::pin(async move {
+                let mut headers = BTreeMap::new();
+                headers.insert("content-type".to_owned(), "text/event-stream".to_owned());
+                Ok(HttpResponse {
+                    status: 200,
+                    headers,
+                    body: Box::pin(futures_util::stream::iter(vec![Ok(body)])),
+                })
+            })
+        }
+    }
+
+    #[test]
+    fn decode_response_part_ignores_null_sibling_keys() {
+        let with_null_text = serde_json::json!({
+            "text": null,
+            "functionCall": { "name": "f", "args": {} }
+        });
+        assert!(matches!(
+            decode_response_part(&with_null_text),
+            Ok(DecodedPart::FunctionCall { name: "f", .. })
+        ));
+
+        let with_null_inline = serde_json::json!({
+            "inlineData": null,
+            "functionCall": { "name": "g", "args": { "x": 1 } }
+        });
+        assert!(matches!(
+            decode_response_part(&with_null_inline),
+            Ok(DecodedPart::FunctionCall { name: "g", .. })
+        ));
+
+        // Only null or wrong-type known keys with no matching variant still fail.
+        assert!(decode_response_part(&serde_json::json!({ "text": null })).is_err());
+        assert!(decode_response_part(&serde_json::json!({ "text": 123 })).is_err());
+        assert!(decode_response_part(&serde_json::json!({ "inlineData": "bad" })).is_err());
+        assert!(decode_response_part(&serde_json::json!({ "functionCall": 42 })).is_err());
+    }
+
+    #[tokio::test]
+    async fn continuation_hop_reapplies_custom_auth_after_body_change() {
+        let hop1 = "data: {\"candidates\":[{\"finishReason\":\"CONTINUATION\",\"continuationToken\":\"tok_1\"}]}\n\n";
+        let hop2 = "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\n\n";
+        let transport = Arc::new(SequenceSseTransport {
+            responses: Mutex::new(VecDeque::from([hop1, hop2])),
+            requests: Mutex::new(Vec::new()),
+        });
+        let client = Client::builder()
+            .transport(transport.clone())
+            .build()
+            .unwrap();
+        let provider = Provider::builder("google")
+            .base_url("https://example.test/v1beta")
+            .auth(AuthSource::custom(|req, _| {
+                let len = req.body.as_ref().map_or(0, Bytes::len);
+                req.set_header("x-body-len", len.to_string());
+                Ok(())
+            }))
+            .api(api())
+            .build()
+            .unwrap();
+        let model = provider.try_model("gemini-2.5-flash").unwrap();
+        let mut stream = client
+            .stream(TextRequest::prompt(model, "hi"))
+            .await
+            .unwrap();
+        while let Some(item) = stream.next().await {
+            item.unwrap();
+        }
+        let reqs = transport.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        for (i, req) in reqs.iter().enumerate() {
+            let expected = req.body.as_ref().unwrap().len().to_string();
+            assert_eq!(
+                req.headers.get("x-body-len").map(String::as_str),
+                Some(expected.as_str()),
+                "hop {i} signature mismatch"
+            );
+        }
     }
 }

@@ -4,21 +4,32 @@ import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { Host } from "./host.js"
 import { provides } from "./runtime.js"
-import { localSource } from "./source.js"
+import { localSource, realSourcePath, realSourceURL } from "./source.js"
 import { missingPackageTarget } from "./source.package.js"
 
 let generation = Date.now()
 
 export async function prepareSource(entrypoint: string, track: (file: string, directory?: boolean) => void) {
-  const root = fileURLToPath(entrypoint)
+  const original = new URL(entrypoint)
+  // Resolve from disk so a retargeted symlink bypasses Bun's cached symlink resolution.
+  const entry = realSourceURL(original)
+  const root = fileURLToPath(entry)
   const files = new Set<string>()
-  const visit = (file: string, search = "") => {
-    if (file !== root && file.split(path.sep).includes("node_modules")) return
-    if (search) delete require.cache[file + search]
+  const visit = (candidate: string, search = "") => {
+    const file = realSourcePath(candidate)
+    if (file !== root && (inNodeModules(candidate) || inNodeModules(file))) return
+    if (search) {
+      delete require.cache[candidate + search]
+      if (file !== candidate) delete require.cache[file + search]
+    }
+    if (file !== candidate) {
+      delete require.cache[candidate]
+      track(candidate)
+    }
     if (files.has(file)) return
     files.add(file)
-    // Bun exposes ESM here too. Delete known keys even when absent: rejected
-    // evaluations are not enumerable, but deletion still invalidates them.
+    // Bun exposes ESM here too and keys the cache by resolved path. Delete known
+    // keys even when absent: rejected evaluations are not enumerable, but deletion still invalidates them.
     delete require.cache[file]
     track(file)
     if (!/\.[cm]?[jt]sx?$/.test(file)) return
@@ -51,7 +62,7 @@ export async function prepareSource(entrypoint: string, track: (file: string, di
       }
       const requested = fileURLToPath(local)
       // Resolving a workspace symlink can erase its node_modules boundary.
-      if (requested.split(path.sep).includes("node_modules")) continue
+      if (inNodeModules(requested)) continue
       try {
         visit(
           item.kind === "require-call"
@@ -66,6 +77,15 @@ export async function prepareSource(entrypoint: string, track: (file: string, di
       }
     }
   }
-  visit(root)
-  return { version: String(++generation), load: () => Host.load(entrypoint) }
+  const requested = fileURLToPath(original)
+  if (requested !== root) {
+    delete require.cache[requested]
+    if (original.search) delete require.cache[requested + original.search]
+  }
+  visit(root, original.search)
+  return { version: String(++generation), load: () => Host.load(entry.href) }
+}
+
+function inNodeModules(file: string) {
+  return file.split(path.sep).includes("node_modules")
 }

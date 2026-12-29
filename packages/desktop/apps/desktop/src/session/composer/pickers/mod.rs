@@ -36,6 +36,9 @@ impl PickerHost for App {
     fn pickers(&self) -> &Pickers {
         &self.composer_ext.pickers
     }
+    fn picker_zoom(&self) -> f32 {
+        self.effective_zoom()
+    }
     fn pickers_mut(&mut self) -> &mut Pickers {
         crate::model_prefs::ensure_loaded(self);
         &mut self.composer_ext.pickers
@@ -88,6 +91,9 @@ impl PickerHost for App {
                 effort: Effort::Chosen,
             },
         ))
+    }
+    fn picker_commit_embedded(&mut self, scope: &str, model: ModelRef) {
+        crate::plugin_host::native::thread::switch(self, scope, model);
     }
     fn picker_changed(&mut self, scope: &str) {
         saved::save(self, scope);
@@ -480,6 +486,7 @@ impl App {
     /// partial or delayed echoes of local commits (`providers/models/selection.tsx` `reconcile`).
     pub fn selected_landed(&mut self, sid: &str, event: &SelectedEvent) {
         if event.kind == SelectedKind::Model && event.has_durable {
+            crate::plugin_host::native::thread::selected(self, sid, &event.durable.model);
             self.composer_ext.pickers.clear_switched(sid);
         }
         let is_subagent = !self.settings.show_agent && self.session(sid).is_some_and(|s| s.parent.is_some());

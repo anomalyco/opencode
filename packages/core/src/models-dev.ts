@@ -1,7 +1,7 @@
 import { Cause, Clock, Context, Duration, Effect, Layer, Option, Result, Schedule, Schema, Semaphore } from "effect"
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { ConfigProvider } from "@opencode/schema/config/provider"
-import { MaxTokensField, MediaInput } from "@opencode/schema/model-compatibility"
+import { MaxTokensField, MediaInput, ToolUpdate } from "@opencode/schema/model-compatibility"
 import { ModelsDev } from "@opencode/schema/models-dev"
 import { Money } from "@opencode/schema/money"
 import { FreeformFormat } from "@opencode/schema/tool"
@@ -79,7 +79,13 @@ const SourceApi = Schema.Struct({
   capabilities: Schema.optional(
     Schema.Struct({
       // Format names this version doesn't know are skipped when the route is built.
-      tools: Schema.optional(Schema.Struct({ freeform: Schema.optional(Schema.Array(Schema.String)) })),
+      tools: Schema.optional(
+        Schema.Struct({
+          freeform: Schema.optional(Schema.Array(Schema.String)),
+          // Unknown strings and legacy boolean forms are ignored when building the route.
+          updates: Schema.optional(Schema.Unknown),
+        }),
+      ),
       reasoning: Schema.optional(SourceReasoning),
       // Mid-conversation changes the API takes without breaking the prompt cache.
       effort_updates: Schema.optional(Schema.Boolean),
@@ -169,6 +175,7 @@ const decodeContext = Schema.decodeUnknownOption(ContextCondition)
 const decodeMaxTokensField = Schema.decodeUnknownOption(MaxTokensField)
 const decodeMediaInput = Schema.decodeUnknownOption(MediaInput)
 const knownFreeformFormat = Schema.is(FreeformFormat)
+const knownToolUpdate = Schema.is(ToolUpdate)
 const decodeStatus = Schema.decodeUnknownOption(Schema.Literals(["alpha", "beta", "deprecated"]))
 
 /** A realtime model that answers in speech and calls tools, by the API it speaks (`live`, `realtime`…). */
@@ -506,6 +513,8 @@ function route(
 function routeCompatibility(api: SourceApi): Route["compatibility"] {
   const maxTokensField = Option.getOrUndefined(decodeMaxTokensField(api.compatibility?.max_tokens_field))
   const mediaInput = Option.getOrUndefined(decodeMediaInput(api.compatibility?.media_input))
+  const rawToolUpdates = api.capabilities?.tools?.updates
+  const supportsToolUpdates = Array.isArray(rawToolUpdates) ? [...new Set(rawToolUpdates.filter(knownToolUpdate))] : []
   const compatibility = {
     ...(api.compatibility?.reasoning_field ? { reasoningField: api.compatibility.reasoning_field } : {}),
     ...(maxTokensField ? { maxTokensField } : {}),
@@ -514,6 +523,7 @@ function routeCompatibility(api: SourceApi): Route["compatibility"] {
     // model-wide flag isn't read: it can describe another API, such as Chat Completions developer messages.
     ...(api.capabilities?.effort_updates === true ? { supportsEffortUpdates: true } : {}),
     ...(api.capabilities?.system_updates === true ? { supportsSystemUpdates: true } : {}),
+    ...(supportsToolUpdates.length > 0 ? { supportsToolUpdates } : {}),
   }
   return Object.keys(compatibility).length > 0 ? compatibility : undefined
 }
@@ -536,11 +546,11 @@ const COMPATIBLE = new Set(["@opencode/ai/providers/openai-compatible", "@openco
 const zero = Money.USDPerMillionTokens.zero
 
 // Only per-token text prices are kept: per-image, per-second and similar prices have
-// no place in opencode's cost yet. Context overrides become tiers; other conditions
-// (service tier, time of day…) are left out.
+// no place in opencode's cost yet, so models without them stay unpriced. Context
+// overrides become tiers; other conditions (service tier, time of day…) are left out.
 function cost(input: SourceCost | undefined): Model.Info["cost"] {
   const text = perTokenText(input)
-  if (!text) return [{ input: zero, output: zero, cache: { read: zero, write: zero } }]
+  if (!text) return []
   const textInput = text.input
   const textOutput = text.output
   const base = {
@@ -635,7 +645,10 @@ function modeCost(
   dateCosts?: DateCost[],
 ): Priced {
   const [baseDefault, ...baseTiers] = base
-  if (mode.cost) return { cost: [cost(mode.cost)[0], ...baseTiers] }
+  if (mode.cost) {
+    const first = cost(mode.cost)[0]
+    return { cost: first ? [first, ...baseTiers] : [] }
+  }
   if (!baseDefault) return { cost: base }
   const tier = mode.service_tier ?? name
   // A tier's multiplier may only hold for some dates (an introductory price); the one for today is used.
@@ -733,7 +746,7 @@ function tierPrices(source: SourceCost | undefined, base: Model.Info["cost"][num
       (!base.tier || (context?.gt ?? context?.gte) === base.tier.size)
     )
   }
-  // The base is free when its prices aren't per token, and so is every tier.
+  // Non-token prices are left unpriced, so keep the base entry as is.
   const text = perTokenText(source)
   if (!text) return base
   const input = text.input.overrides?.find((override) => matches(override.when))
@@ -1058,9 +1071,10 @@ const bundledSnapshot = Effect.suspend(() => {
 
 // Versioned so an entry cached for another catalog query or format is never read: v1 was the v1 API, v2 had no
 // realtime models, v3 no embedding or transcription models, v4 stored raw JSON bodies, v5 had no speeds, v6 no promotions,
-// v7 only stored subscription model IDs, v8 omitted declared effort defaults, v9 omitted API-specific efforts.
+// v7 only stored subscription model IDs, v8 omitted declared effort defaults, v9 omitted API-specific efforts,
+// v10 stored zero cost instead of an empty list for models without per-token text pricing.
 const cacheKey = (source: string) =>
-  source === defaultSource ? "models-dev:v10:catalog" : `models-dev:v10:catalog:${Hash.fast(source)}`
+  source === defaultSource ? "models-dev:v11:catalog" : `models-dev:v11:catalog:${Hash.fast(source)}`
 
 export const bodyDigest = (text: string) => Hash.sha256(text)
 
@@ -1101,8 +1115,8 @@ export const layer = (options?: Options) =>
 
       // Free the multi-MB rows cached under earlier keys.
       yield* Effect.forEach(
-        ["", "v2:", "v3:", "v4:", "v5:", "v6:", "v7:", "v8:", "v9:"].map((version) =>
-          key.replace("models-dev:v10:", `models-dev:${version}`),
+        ["", "v2:", "v3:", "v4:", "v5:", "v6:", "v7:", "v8:", "v9:", "v10:"].map((version) =>
+          key.replace("models-dev:v11:", `models-dev:${version}`),
         ),
         (old) => Effect.andThen(kv.remove(old), kv.remove(`${old}:meta`)),
         { discard: true },

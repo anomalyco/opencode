@@ -12,11 +12,13 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::StreamExt;
+use opencode_ai::error::JobIncompleteState;
 use opencode_ai::providers::{byteplus, google, meta, minimax, openrouter, volcengine, xai};
+use opencode_ai::schema::events::UsageCostSource;
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
-    AiErrorReason, Client, HttpOptions, JobIncompleteState, MediaAsset, MediaSource, PollConfig,
-    UsageCostSource, VideoEvent, VideoRequest, middleware_fn,
+    AiErrorReason, Client, HttpOptions, MediaAsset, MediaSource, PollOptions, VideoEvent,
+    VideoRequest, middleware_fn,
 };
 use opencode_ai_replay::ManualClock;
 use serde_json::{Value, json};
@@ -197,28 +199,24 @@ async fn xai_video_start_modes_validation_and_no_submit_retry() {
     let vid = json!({ "url": "https://example.test/in.mp4" });
     client
         .video()
-        .start(
-            VideoRequest::new(model.clone(), "brighter").provider_options(
-                opencode_ai::providers::xai::XaiVideoOptions {
-                    mode: Some("edit".into()),
-                    video: Some(vid.clone()),
-                    ..Default::default()
-                },
-            ),
-        )
+        .start(VideoRequest::new(model.clone(), "brighter").native(
+            opencode_ai::providers::xai::XaiVideoOptions {
+                mode: Some("edit".into()),
+                video: Some(vid.clone()),
+                ..Default::default()
+            },
+        ))
         .await
         .unwrap();
     client
         .video()
-        .start(
-            VideoRequest::new(model.clone(), "keep going").provider_options(
-                opencode_ai::providers::xai::XaiVideoOptions {
-                    mode: Some("extend".into()),
-                    video: Some(vid.clone()),
-                    ..Default::default()
-                },
-            ),
-        )
+        .start(VideoRequest::new(model.clone(), "keep going").native(
+            opencode_ai::providers::xai::XaiVideoOptions {
+                mode: Some("extend".into()),
+                video: Some(vid.clone()),
+                ..Default::default()
+            },
+        ))
         .await
         .unwrap();
     let calls = t.calls();
@@ -503,7 +501,7 @@ async fn xai_video_parses_rich_progress_telemetry_and_streams_progress_event() {
     let mut stream = c_stream
         .video()
         .stream(VideoRequest::new(model, "x"))
-        .poll(PollConfig::new().interval(Duration::from_secs(1)))
+        .poll(PollOptions::new().interval(Duration::from_secs(1)))
         .await
         .unwrap();
     let handle = tokio::spawn(async move {
@@ -784,7 +782,7 @@ async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
         c_gen
             .video()
             .generate(VideoRequest::new(m_gen, "x"))
-            .poll(PollConfig::new().interval(Duration::from_secs(1)))
+            .poll(PollOptions::new().interval(Duration::from_secs(1)))
             .await
     });
     let gen_res = clock_gen
@@ -815,7 +813,7 @@ async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
     let mut stream = c_st
         .video()
         .stream(VideoRequest::new(model.clone(), "x"))
-        .poll(PollConfig::new().interval(Duration::from_secs(1)))
+        .poll(PollOptions::new().interval(Duration::from_secs(1)))
         .await
         .unwrap();
     let h_st = tokio::spawn(async move {
@@ -978,7 +976,7 @@ async fn google_interactions_video_full_lifecycle_and_errors() {
                 .aspect("9:16")
                 .resolution("4K")
                 .sound(true)
-                .provider_options(opencode_ai::providers::google::GoogleVideoOptions {
+                .native(opencode_ai::providers::google::GoogleVideoOptions {
                     service_tier: Some("flex".into()),
                     response_format: Some(json!({ "delivery": "uri" })),
                     ..Default::default()
@@ -1271,7 +1269,7 @@ async fn minimax_video_start_base_url_stripping_flat_format_cancel_and_errors() 
                 .aspect("16:9")
                 .resolution("768p")
                 .sound(true)
-                .provider_options(opencode_ai::providers::minimax::MiniMaxVideoOptions {
+                .native(opencode_ai::providers::minimax::MiniMaxVideoOptions {
                     extra_config: Some(json!({ "prompt_expansion_mode": "disabled" })),
                     ..Default::default()
                 }),
@@ -1413,7 +1411,7 @@ async fn openrouter_video_frames_refs_origin_credentials_and_scoped_middleware()
                 .aspect("16:9")
                 .resolution("4k")
                 .sound(false)
-                .provider_options(opencode_ai::providers::openrouter::OpenRouterVideoOptions {
+                .native(opencode_ai::providers::openrouter::OpenRouterVideoOptions {
                     provider: Some(json!({ "only": ["seed"] })),
                     seed: Some(7),
                     ..Default::default()
@@ -1609,7 +1607,7 @@ async fn seedance_video_volcengine_byteplus_draft_task_frames_cancel_and_errors(
         .start(
             VideoRequest::new(volc.clone(), "")
                 .resolution("720p")
-                .provider_options(opencode_ai::providers::volcengine::SeedanceVideoOptions {
+                .native(opencode_ai::providers::volcengine::SeedanceVideoOptions {
                     draft_task: Some(json!({ "id": "cgt-draft" })),
                     ..Default::default()
                 }),
@@ -1765,7 +1763,7 @@ async fn meta_video_references_gateway_billing_and_failures() {
                 .duration(Duration::from_secs(6))
                 .aspect("9:16")
                 .resolution("720p")
-                .provider_options(meta::MetaVideoOptions {
+                .native(meta::MetaVideoOptions {
                     previous_video: Some(json!({ "video_id": "video_before" })),
                     safety_identifier: Some("user-1".into()),
                     ..Default::default()

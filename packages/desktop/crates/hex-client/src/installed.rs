@@ -40,10 +40,19 @@ fn on_path() -> bool {
 }
 
 #[cfg(target_os = "macos")]
+fn bundle_installed(root: &Path) -> bool {
+    // Classic Hex ships `hex`; Hex Blood ships `blood-hex` inside the same `Hex.app` bundle.
+    const BINARIES: [&str; 2] = [
+        "Applications/Hex.app/Contents/MacOS/hex",
+        "Applications/Hex.app/Contents/MacOS/blood-hex",
+    ];
+    BINARIES.into_iter().any(|binary| executable(&root.join(binary)))
+}
+
+#[cfg(target_os = "macos")]
 pub fn installed() -> bool {
-    const BINARY: &str = "Applications/Hex.app/Contents/MacOS/hex";
-    executable(&Path::new("/").join(BINARY))
-        || env::home_dir().is_some_and(|home| executable(&home.join(BINARY)))
+    bundle_installed(Path::new("/"))
+        || env::home_dir().is_some_and(|home| bundle_installed(&home))
         || on_path()
 }
 

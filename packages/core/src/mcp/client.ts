@@ -313,8 +313,8 @@ export interface Connection {
   readonly instructions: string | undefined
   readonly tools: () => Effect.Effect<Tool[], Error>
   readonly prompts: () => Effect.Effect<Prompt[], Error>
-  readonly resources: () => Effect.Effect<Resource[], Error>
-  readonly resourceTemplates: () => Effect.Effect<ResourceTemplateType[], Error>
+  readonly resources: (options?: { readonly refresh?: boolean }) => Effect.Effect<Resource[], Error>
+  readonly resourceTemplates: (options?: { readonly refresh?: boolean }) => Effect.Effect<ResourceTemplateType[], Error>
   /** Resolves to undefined when the server does not advertise resources. */
   readonly readResource: (
     input: { readonly uri: string } & PerRequest,
@@ -649,17 +649,23 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
             ...target.config.environment,
           },
         }).pipe(Effect.flatMap((transport) => initialize(transport, protocol)))
-      // Some legacy servers exit on the auto probe's unknown request (Python SDK 1.3 does), so respawn for initialize.
-      // A shared connection (no roots) can't be legacy, so the pool opens its own private one instead.
       return yield* spawn(protocol).pipe(
-        Effect.catchIf(
-          (error) =>
-            protocol === "auto" &&
-            options.roots !== false &&
-            error instanceof SdkError &&
-            (error.code === SdkErrorCode.ConnectionClosed || error.code === SdkErrorCode.EraNegotiationFailed),
-          () => spawn("legacy"),
-        ),
+        Effect.catch((error) => {
+          // The pool leaves a failed shared handshake to the Location's private connection.
+          if (options.roots === false || protocol === "legacy") return Effect.fail(error)
+          // A slow server can miss every auto probe. Pin its advertised version for the full startup timeout.
+          if (protocol === "auto" && error instanceof UnsupportedProtocolVersionError)
+            return spawn(error.supported.includes("2026-07-28") ? "2026-07-28" : "legacy")
+          // A server that took the late probe for its handshake (Go SDK) rejects initialize as a duplicate.
+          if (protocol === "auto" && error instanceof ProtocolError) return spawn("legacy")
+          if (!(error instanceof SdkError)) return Effect.fail(error)
+          if (protocol !== "auto")
+            return error.code === SdkErrorCode.EraNegotiationFailed ? spawn(protocol) : Effect.fail(error)
+          // Some legacy servers exit on the auto probe's unknown request (Python SDK 1.3 does).
+          if (error.code === SdkErrorCode.ConnectionClosed || error.code === SdkErrorCode.EraNegotiationFailed)
+            return spawn("legacy")
+          return Effect.fail(error)
+        }),
       )
     }
     const { McpOAuth } = yield* Effect.promise(() => import("./oauth.js"))
@@ -740,10 +746,15 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
         Effect.tapError((error) => Effect.logWarning(`failed to ${what}`, { server, error: error.message })),
       )
     // Catalog listings and resource reads are safe to retry after transient failures.
-    const read = <A>(what: string, run: (signal: AbortSignal) => Promise<A>) =>
+    const read = <A>(what: string, run: (signal: AbortSignal) => Promise<A>, onError = failure) =>
       retrying(what, Effect.tryPromise({ try: run, catch: (error) => error })).pipe(
-        Effect.mapError(failure),
-        Effect.tapError((error) => Effect.logWarning(`failed to ${what}`, { server, error: error.message })),
+        Effect.mapError(onError),
+        Effect.tapError((error) =>
+          Effect.logWarning(`failed to ${what}`, {
+            server,
+            error: error.cause instanceof SdkError ? describe(error.cause) : error.message,
+          }),
+        ),
       )
     // The SDK answers a list for an unadvertised capability with a console.debug line plus an empty
     // result, so refreshing a tools-only server prints to stdout on every catalog load. Negotiate
@@ -1084,7 +1095,11 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
                       outputSchema: isRecord(tool.outputSchema) ? tool.outputSchema : undefined,
                       annotations: isRecord(tool.annotations) ? tool.annotations : undefined,
                       execution: isRecord(tool.execution) ? tool.execution : undefined,
-                      _meta: isRecord(tool._meta) ? tool._meta : undefined,
+                      _meta: isRecord(tool._meta)
+                        ? advertised("resources")
+                          ? tool._meta
+                          : withoutView(tool._meta)
+                        : undefined,
                     },
                   ]
                 })
@@ -1098,28 +1113,46 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
               }),
             )
           : Effect.succeed([]),
+      // Prompts are cached by McpConnection and only listed on connect, list_changed, or explicit reconnect,
+      // so skip the SDK response cache just like tools.
       prompts: () =>
         advertised("prompts")
-          ? read("list MCP prompts", (signal) => client.listPrompts(undefined, { ...catalog, signal })).pipe(
-              Effect.map((r) => r.prompts),
-            )
+          ? read("list MCP prompts", (signal) =>
+              client.listPrompts(undefined, { ...catalog, cacheMode: "bypass", signal }),
+            ).pipe(Effect.map((r) => r.prompts))
           : Effect.succeed([]),
-      resources: () =>
+      resources: (options) =>
         advertised("resources")
-          ? read("list MCP resources", (signal) => client.listResources(undefined, { ...catalog, signal })).pipe(
-              Effect.map((r) => r.resources),
-            )
+          ? read("list MCP resources", (signal) =>
+              client.listResources(undefined, {
+                ...catalog,
+                ...(options?.refresh ? { cacheMode: "refresh" as const } : {}),
+                signal,
+              }),
+            ).pipe(Effect.map((r) => r.resources))
           : Effect.succeed([]),
-      resourceTemplates: () =>
+      resourceTemplates: (options) =>
         advertised("resources")
           ? read("list MCP resource templates", (signal) =>
-              client.listResourceTemplates(undefined, { ...catalog, signal }),
+              client.listResourceTemplates(undefined, {
+                ...catalog,
+                ...(options?.refresh ? { cacheMode: "refresh" as const } : {}),
+                signal,
+              }),
             ).pipe(Effect.map((r) => r.resourceTemplates))
           : Effect.succeed([]),
       readResource: (input) => {
         if (!advertised("resources")) return Effect.succeed(undefined)
-        return read("read MCP resource", (signal) =>
-          client.readResource({ uri: input.uri }, { signal: claim(signal, input), timeout: execution }),
+        return read(
+          "read MCP resource",
+          (signal) => client.readResource({ uri: input.uri }, { signal: claim(signal, input), timeout: execution }),
+          (error) =>
+            error instanceof SdkError && error.code === SdkErrorCode.InvalidResult
+              ? new Error(
+                  "The MCP server returned an invalid response to resources/read. Other tools on this server may still work.",
+                  { cause: error },
+                )
+              : failure(error),
         )
       },
       prompt: (input) =>
@@ -1283,6 +1316,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
   if (error instanceof UnsupportedProtocolVersionError)
     return yield* new ConnectError({
       server,
+      refusal: "answered",
       message: `${error.message}; the server supports ${error.supported.join(", ")}. Set "protocol" for this server to one of those or to "legacy".`,
     })
   return yield* new ConnectError({
@@ -1452,4 +1486,13 @@ function matcher(schema: Record<string, unknown>) {
   if (!codec) return undefined
   const decode = Schema.decodeUnknownOption(codec, { onExcessProperty: "error" })
   return (value: unknown) => Option.isSome(decode(value))
+}
+
+// MCP Apps: a view is one of its server's resources, so a server that offers none can't show one, as when a gateway
+// passes a server's tools through without its resources. Its tools answer as plain tools; who may call them stays.
+const withoutView = (meta: Record<string, unknown>) => {
+  const { "ui/resourceUri": _legacy, ...rest } = meta
+  if (!isRecord(rest.ui)) return rest
+  const { resourceUri: _uri, ...ui } = rest.ui
+  return { ...rest, ui }
 }

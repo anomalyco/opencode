@@ -16,12 +16,13 @@ use crate::api::{Api, LanguageProtocol};
 use crate::classify::{ProviderFailureInput, classify_provider_failure, reported_code};
 use crate::error::{AiError, AiErrorReason, HttpContext, ProviderProblem, Result};
 use crate::protocols::anthropic_messages::{
-    THINKING_BINDING_BETA, THINKING_TITLES_BETA, claude_version, supports_thinking_block_binding,
+    THINKING_BINDING_BETA, THINKING_TITLES_BETA, THINKING_UPDATES_BETA, claude_version,
+    supports_thinking_block_binding,
 };
-use crate::protocols::prepare::{fit_thinking_budget, wrap_system_update};
+use crate::protocols::prepare::wrap_system_update;
 use crate::protocols::shared::{
-    can_finalize_tools, flatten_tools, json_number_f64, sanitize_tool_name, sum_tokens,
-    tool_call_from_json_text, total_tokens,
+    can_finalize_tools, encode_uri_component, fit_thinking_budget, flatten_tools, json_number_f64,
+    sum_tokens, tool_call_from_json_text, total_tokens,
 };
 use crate::schema::events::{
     EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
@@ -35,9 +36,10 @@ use crate::schema::messages::{
     ToolResultPart, UserContentPart,
 };
 use crate::schema::options::{
-    CacheHint, CacheTarget, ExplicitCacheCapability, NativeMetadata, NativeOptions, ReasoningEffort,
+    CacheCapabilities, CacheHint, CacheTarget, Capabilities, ExplicitCacheCapability, NativeMap,
+    NativeMetadata, ReasoningEffort,
 };
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::{ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue};
 use crate::transport::ExecutedResponse;
 use crate::transport::aws_eventstream::{
@@ -45,7 +47,7 @@ use crate::transport::aws_eventstream::{
 };
 
 const ADAPTER: &str = "bedrock-converse";
-const MIN_THINKING_BUDGET: u64 = 1_024;
+const MIN_THINKING_BUDGET: i64 = 1_024;
 const BEDROCK_BREAKPOINT_CAP: usize = 4;
 
 const NATIVE_KEYS: &[&str] = &[
@@ -72,6 +74,12 @@ const CLAUDE_5M: &[&str] = &[
     "anthropic.claude-opus-4-20250514-v1:0",
     "anthropic.claude-opus-4-1-20250805-v1:0",
 ];
+
+fn is_supported_claude(model_id: &str) -> bool {
+    model_id.contains("anthropic.claude-")
+        && (CLAUDE_5M.iter().any(|id| model_id.contains(id))
+            || !LEGACY_CLAUDE.iter().any(|id| model_id.contains(id)))
+}
 
 use crate::protocols::shared::MistralIdNormalizer;
 
@@ -272,7 +280,7 @@ impl BedrockConverseOptions {
     }
 }
 
-impl From<BedrockConverseOptions> for NativeOptions {
+impl From<BedrockConverseOptions> for NativeMap {
     fn from(options: BedrockConverseOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -291,7 +299,10 @@ pub struct BedrockConverseProtocol;
 /// Construct the canonical `converse` [`Api`] handle.
 pub fn api() -> Api {
     Api::language("converse", Arc::new(BedrockConverseProtocol)).with(|o| {
-        o.capabilities.explicit_cache = Some(ExplicitCacheCapability::All);
+        o.model_capabilities = Some(Arc::new(|model_id: &str| Capabilities {
+            explicit_cache: is_supported_claude(model_id).then_some(ExplicitCacheCapability::All),
+            ..Capabilities::default()
+        }));
     })
 }
 
@@ -304,7 +315,7 @@ impl LanguageProtocol for BedrockConverseProtocol {
         "/converse-stream"
     }
 
-    fn request_path(&self, request: &Request, body: &Map<String, Value>) -> String {
+    fn request_path(&self, request: &TextRequest, body: &Map<String, Value>) -> String {
         let model_id = body
             .get("modelId")
             .and_then(Value::as_str)
@@ -312,11 +323,11 @@ impl LanguageProtocol for BedrockConverseProtocol {
         format!("/model/{}/converse-stream", encode_uri_component(model_id))
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         encode_converse_request(request)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         let include_raw = request.include_raw;
         let http = HttpContext {
             url: response.url.clone(),
@@ -398,27 +409,6 @@ impl LanguageProtocol for BedrockConverseProtocol {
     }
 }
 
-/// Match JavaScript `encodeURIComponent` for path segments (e.g. `:` -> `%3A`).
-pub fn encode_uri_component(input: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut out = String::with_capacity(input.len());
-    for &b in input.as_bytes() {
-        let keep = b.is_ascii_alphanumeric()
-            || matches!(
-                b,
-                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
-            );
-        if keep {
-            out.push(b as char);
-        } else {
-            out.push('%');
-            out.push(HEX[(b >> 4) as usize] as char);
-            out.push(HEX[(b & 0x0F) as usize] as char);
-        }
-    }
-    out
-}
-
 // =============================================================================
 // Claude Version & Thinking Binding
 // =============================================================================
@@ -494,22 +484,17 @@ struct BedrockBreakpoints {
 }
 
 impl BedrockBreakpoints {
-    fn for_request(request: &Request) -> Self {
+    fn for_request(request: &TextRequest) -> Self {
         let model_id = request.model.id();
         let short = CLAUDE_5M.iter().any(|id| model_id.contains(id));
         let caps = request.model.capabilities();
         let declared_tools = matches!(
-            &caps.explicit_cache,
+            caps.explicit_cache(),
             Some(ExplicitCacheCapability::Configured { targets: Some(targets), .. })
                 if targets.contains(&CacheTarget::Tools)
         );
-        let supported = if caps.explicit_cache.is_none() {
-            false
-        } else {
-            declared_tools
-                || (model_id.contains("anthropic.claude-")
-                    && (short || !LEGACY_CLAUDE.iter().any(|id| model_id.contains(id))))
-        };
+        let supported = !matches!(caps.cache, Some(CacheCapabilities::Enabled(false)))
+            && (declared_tools || is_supported_claude(model_id));
         Self {
             remaining: BEDROCK_BREAKPOINT_CAP,
             supported,
@@ -746,12 +731,11 @@ fn decode_bedrock_options(native: &Map<String, Value>) -> Result<BedrockConverse
     })
 }
 
-fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
+fn encode_converse_request(request: &TextRequest) -> Result<Map<String, Value>> {
     let definitions = flatten_tools(&request.tools);
-    let declared_tools: HashSet<String> = definitions.iter().map(|t| t.name.clone()).collect();
 
-    // Parse only the typed Bedrock keys from request.native without cloning unknown passthrough keys.
-    let options = decode_bedrock_options(&request.native)?;
+    // Parse only the typed Bedrock keys from request.native_raw without cloning unknown passthrough keys.
+    let options = decode_bedrock_options(&request.native_raw)?;
 
     let merged_http = request.model.http().merge(&request.http);
     let http_body = merged_http.body_object()?;
@@ -770,12 +754,14 @@ fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
         Some(BedrockThinking::Enabled { budget_tokens }) => {
             let mut m = Map::new();
             m.insert("type".into(), Value::String("enabled".into()));
-            m.insert(
-                "budget_tokens".into(),
-                Value::Number(
-                    fit_thinking_budget(*budget_tokens, max_tokens, MIN_THINKING_BUDGET).into(),
-                ),
-            );
+            let fitted = max_tokens.map_or(*budget_tokens, |max| {
+                fit_thinking_budget(
+                    i64::try_from(*budget_tokens).unwrap_or(i64::MAX),
+                    Some(max),
+                    MIN_THINKING_BUDGET,
+                ) as u64
+            });
+            m.insert("budget_tokens".into(), Value::Number(fitted.into()));
             Some(m)
         }
         Some(BedrockThinking::Adaptive { display }) => {
@@ -834,8 +820,10 @@ fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
         if t.contains_key("block_binding") {
             betas.push(Value::String(THINKING_BINDING_BETA.to_owned()));
         }
-        if t.get("display").and_then(Value::as_str) == Some("titles") {
-            betas.push(Value::String(THINKING_TITLES_BETA.to_owned()));
+        match t.get("display").and_then(Value::as_str) {
+            Some("titles") => betas.push(Value::String(THINKING_TITLES_BETA.to_owned())),
+            Some("updates") => betas.push(Value::String(THINKING_UPDATES_BETA.to_owned())),
+            _ => {}
         }
     }
     if let Some(t) = thinking {
@@ -871,12 +859,7 @@ fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
     };
 
     let system = lower_system(&mut breakpoints, &request.system);
-    let messages = lower_messages(
-        request,
-        &request.messages,
-        &declared_tools,
-        &mut breakpoints,
-    )?;
+    let messages = lower_messages(request, &request.messages, &mut breakpoints)?;
 
     let inference_config = build_inference_config(request, max_tokens);
 
@@ -954,7 +937,7 @@ fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
 }
 
 fn build_inference_config(
-    request: &Request,
+    request: &TextRequest,
     max_tokens: Option<u64>,
 ) -> Option<Map<String, Value>> {
     let mut cfg = Map::new();
@@ -1044,17 +1027,13 @@ fn remove_empty_tool_input_keys(input: &Value) -> Value {
     }
 }
 
-fn lower_tool_call(
-    call: &ToolCallPart,
-    declared: &HashSet<String>,
-    mistral: &mut Option<MistralIdNormalizer>,
-) -> Value {
+fn lower_tool_call(call: &ToolCallPart, mistral: &mut Option<MistralIdNormalizer>) -> Value {
     let tool_use_id = match mistral {
         Some(norm) => norm.normalize(&call.id),
         None => call.id.clone(),
     };
-    let clean_name = sanitize_tool_name(&call.name, call.namespace.as_deref(), declared);
-    let truncated_name: String = clean_name.chars().take(64).collect();
+    // Converse rejects replayed names over 64 characters; flatten_request already fixed invalid characters.
+    let truncated_name: String = call.name.chars().take(64).collect();
     json!({
         "toolUse": {
             "toolUseId": tool_use_id,
@@ -1152,9 +1131,8 @@ fn push_user_blocks(messages: &mut Vec<Value>, blocks: Vec<Value>) {
 }
 
 fn lower_messages(
-    request: &Request,
+    request: &TextRequest,
     normalized: &[Message],
-    declared_tools: &HashSet<String>,
     breakpoints: &mut BedrockBreakpoints,
 ) -> Result<Vec<Value>> {
     let mut messages: Vec<Value> = Vec::new();
@@ -1254,14 +1232,13 @@ fn lower_messages(
                             }
                         }
                         AssistantContentPart::ToolCall(tc) => {
-                            content.push(lower_tool_call(tc, declared_tools, &mut mistral));
+                            content.push(lower_tool_call(tc, &mut mistral));
                             if let Some(cp) = breakpoints.block(tc.cache.as_ref()) {
                                 content.push(cp);
                             }
                         }
                         _ => {
-                            return Err(AiError::unsupported(
-                                "assistant_content",
+                            return Err(AiError::invalid_request(
                                 "Bedrock Converse assistant messages support only text, reasoning, and tool-call parts",
                             ));
                         }
@@ -1926,6 +1903,74 @@ mod tests {
     }
 
     #[test]
+    fn advertises_explicit_cache_only_for_supported_claude_models() {
+        use crate::provider::ModelDefinition;
+        use crate::providers::AmazonBedrock;
+        use crate::schema::options::{CacheCapabilities, Capabilities};
+
+        let provider = AmazonBedrock::builder()
+            .api_key("k")
+            .region("us-east-1")
+            .build()
+            .expect("bedrock");
+        assert!(
+            provider
+                .model("us.anthropic.claude-sonnet-4-5-20250929-v1:0")
+                .capabilities()
+                .explicit_cache
+                .is_some()
+        );
+        for id in [
+            "meta.llama3-3-70b-instruct-v1:0",
+            "amazon.nova-lite-v1:0",
+            "anthropic.claude-3-haiku-20240307-v1:0",
+        ] {
+            assert!(provider.model(id).capabilities().explicit_cache.is_none());
+        }
+
+        let request = |model| {
+            TextRequest::prompt(model, "Question").tools(vec![
+                ToolDefinition::new("lookup", "Lookup", json!({"type": "object"}))
+                    .cache(CacheHint::ephemeral()),
+            ])
+        };
+        let arn = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123";
+        let opaque = provider
+            .model_with(
+                arn,
+                ModelDefinition::default().capabilities(Capabilities {
+                    explicit_cache: Some(ExplicitCacheCapability::Configured {
+                        max_breakpoints: None,
+                        targets: Some(vec![CacheTarget::Tools]),
+                    }),
+                    ..Capabilities::default()
+                }),
+            )
+            .expect("opaque model");
+        let body = encode_converse_request(&request(opaque)).expect("body");
+        assert!(
+            serde_json::to_string(&body)
+                .expect("json")
+                .contains("cachePoint")
+        );
+
+        let disabled = provider.model_with(
+            "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            ModelDefinition::default().capabilities(Capabilities {
+                cache: Some(CacheCapabilities::Enabled(false)),
+                ..Capabilities::default()
+            }),
+        );
+        let body =
+            encode_converse_request(&request(disabled.expect("disabled model"))).expect("body");
+        assert!(
+            !serde_json::to_string(&body)
+                .expect("json")
+                .contains("cachePoint")
+        );
+    }
+
+    #[test]
     fn hashes_mistral_ids_deterministically_to_9_alphanumeric_chars() {
         use crate::protocols::shared::{hash_mistral_tool_id, is_valid_mistral_tool_id};
         let h1 = hash_mistral_tool_id("a");
@@ -1944,7 +1989,7 @@ mod tests {
             AssistantContentPart, MediaPart, TextPart, ToolCallPart, ToolMessage, ToolResultPart,
             UserContentPart,
         };
-        use crate::schema::request::Request;
+        use crate::schema::request::TextRequest;
         use crate::schema::tools::{ToolDefinition, ToolResultValue};
 
         let model = AmazonBedrock::builder()
@@ -1954,7 +1999,7 @@ mod tests {
             .expect("bedrock")
             .model("anthropic.claude-sonnet-4-5-20250929-v1:0");
 
-        let req = Request::messages(
+        let req = TextRequest::messages(
             model,
             vec![
                 Message::user_parts([
@@ -2009,6 +2054,97 @@ mod tests {
         assert_eq!(
             normalizer.normalize("call_\u{1F600}"),
             crate::protocols::mistral_chat::hash_mistral_tool_id("call_\u{1F600}")
+        );
+    }
+
+    #[test]
+    fn bedrock_breakpoints_honor_cache_explicit_targets_and_keep_claude_manual_hints() {
+        use crate::provider::{ModelDefinition, Provider};
+        use crate::schema::options::{CacheCapabilities, CacheTierConfig, Capabilities};
+
+        let provider = Provider::builder("amazon-bedrock")
+            .base_url("https://bedrock-runtime.us-east-1.amazonaws.com")
+            .api(api())
+            .build_builtin();
+
+        let arn = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123";
+        let arn_opted_in = provider
+            .try_model_with(
+                arn,
+                ModelDefinition::default().capabilities(Capabilities {
+                    cache: Some(CacheCapabilities::Detailed {
+                        implicit: None,
+                        explicit: Some(CacheTierConfig::Detailed {
+                            ttl: None,
+                            max_breakpoints: None,
+                            targets: Some(vec![CacheTarget::Tools, CacheTarget::System]),
+                            min_tokens: None,
+                        }),
+                        affinity: None,
+                    }),
+                    ..Capabilities::default()
+                }),
+            )
+            .unwrap();
+        assert!(
+            BedrockBreakpoints::for_request(&TextRequest::prompt(arn_opted_in, "hi")).supported
+        );
+
+        let arn_disabled = provider
+            .try_model_with(
+                arn,
+                ModelDefinition::default().capabilities(Capabilities {
+                    cache: Some(CacheCapabilities::Enabled(false)),
+                    ..Capabilities::default()
+                }),
+            )
+            .unwrap();
+        assert!(
+            !BedrockBreakpoints::for_request(&TextRequest::prompt(arn_disabled, "hi")).supported
+        );
+
+        // cache: false disables cache points even for recognized Claude IDs (matching TS).
+        let claude_disabled = provider
+            .try_model_with(
+                "us.anthropic.claude-sonnet-4-6",
+                ModelDefinition::default().capabilities(Capabilities {
+                    cache: Some(CacheCapabilities::Enabled(false)),
+                    ..Capabilities::default()
+                }),
+            )
+            .unwrap();
+        assert!(
+            !BedrockBreakpoints::for_request(&TextRequest::prompt(claude_disabled, "hi")).supported
+        );
+    }
+
+    #[test]
+    fn unsupported_assistant_content_returns_invalid_request() {
+        use crate::provider::Provider;
+        use crate::schema::messages::AssistantMessage;
+
+        let model = Provider::builder("amazon-bedrock")
+            .base_url("https://bedrock-runtime.us-east-1.amazonaws.com")
+            .api(api())
+            .build_builtin()
+            .try_model("us.anthropic.claude-sonnet-4-6")
+            .unwrap();
+        let req = TextRequest::messages(
+            model,
+            [Message::Assistant(AssistantMessage::new(vec![
+                AssistantContentPart::Media(MediaPart::new(MediaAsset::from_base64(
+                    "AQID",
+                    "image/png",
+                ))),
+            ]))],
+        );
+        let err = BedrockConverseProtocol
+            .encode_request(&req)
+            .expect_err("expected error for unsupported assistant media part");
+        assert!(
+            matches!(err.reason(), AiErrorReason::InvalidRequest { .. }),
+            "expected InvalidRequest, got {:?}",
+            err.reason()
         );
     }
 }

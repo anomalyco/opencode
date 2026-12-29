@@ -124,7 +124,7 @@ fn finish_toast_stack(
     let bottom = if narrow {
         narrow_bottom(clearance, w, reach)
     } else {
-        48.0
+        32.0
     };
     let stack = stack.h(reach.max(1.0));
     let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
@@ -378,6 +378,9 @@ fn close_button_face(p: &Pal) -> El {
         .hover(p.hover)
         .press(p.pressed)
         .focus_inset(p)
+        // A click leaves focus where it was (the composer): the button leaves with its toast,
+        // and focus taken by it, or by the stack around it, would fall to an unrelated control.
+        .preserve_focus_on_press(true)
         .hover_group()
         // `icon-muted` at rest, `icon-base` under the pointer.
         .child(icon(&CLOSE, 16.0).color(p.icon_muted))
@@ -395,7 +398,7 @@ fn card_lead_el(p: &Pal, loading: bool, glyph: Option<&'static Icon>) -> Option<
     if loading {
         Some(
             el().key("toast-icon").w(16.0).h(20.0).center().child(
-                rune_kit::Loader::new()
+                crate::widgets::loader()
                     .size(14.0)
                     .build(&crate::palette::kit(p)),
             ),

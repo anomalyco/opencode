@@ -30,7 +30,7 @@ use self::coalesce::{
     flush_docs_for_outbox, has_any_pending, load_docs, load_state, ls_set_classified,
     previews_event, replay_draft_journal, state_event, unpack_tagged,
 };
-use self::idb::{Idb, QueuedIdb, collect, get, open_idb, put_blob_with_meta};
+use self::idb::{Idb, IdbGate, QueuedIdb, collect, gate_op, get, open_idb, put_blob_with_meta};
 use crate::cache::DocsIndex;
 use crate::machine::draft_gc::{self, DraftGcEffect, DraftGcEvent, DraftGcState, STARTUP_COLLECT_DELAY_MS};
 use crate::machine::write_behind::{self as wb, WriteBehindEvent, WriteBehindState};
@@ -483,14 +483,14 @@ pub(crate) fn lock_cache(cache: &Arc<std::sync::Mutex<crate::cache::Cache>>) -> 
 }
 
 pub(super) fn idb_cmd(web: &Rc<RefCell<Web>>, cmd: Cmd) {
-    if let Idb::Opening(queue) = &mut web.borrow_mut().idb {
-        queue.push(QueuedIdb::Cmd(cmd));
-        return;
-    }
-    if matches!(web.borrow().idb, Idb::Failed | Idb::Closing) {
-        offline(cmd);
-        return;
-    }
+    let cmd = match gate_op(web, cmd, QueuedIdb::Cmd) {
+        IdbGate::Ready(cmd) => cmd,
+        IdbGate::Queued => return,
+        IdbGate::Closed(cmd) => {
+            offline(cmd);
+            return;
+        }
+    };
     let now = now_ms();
     match cmd {
         Cmd::Blob { id, data } => {

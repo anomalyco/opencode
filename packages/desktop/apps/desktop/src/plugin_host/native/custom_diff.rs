@@ -396,7 +396,21 @@ pub(crate) fn files_impl(app: &App, plugin: &str, id: u64) -> Vec<crate::files::
 }
 
 pub(crate) fn stamp_impl(app: &App, plugin: &str, id: u64) -> u64 {
-    with_owned_entry(app, plugin, id, |e| e.stamp).unwrap_or(0)
+    use std::hash::{Hash, Hasher};
+    with_owned_entry(app, plugin, id, |e| {
+        let mut h = std::hash::DefaultHasher::new();
+        (
+            e.stamp,
+            e.diffs.keys_rev(),
+            e.diffs.mode() == DiffMode::Split,
+            e.diffs.expand_mode() == ExpandMode::Expand,
+            e.diffs.only(),
+        )
+            .hash(&mut h);
+        // Keep within IEEE-754's 53-bit exact integer range for JS numbers, reserving 0 for missing.
+        (h.finish() >> 11).max(1)
+    })
+    .unwrap_or(0)
 }
 
 pub(crate) fn active_path_impl(app: &App, plugin: &str, id: u64) -> Option<String> {

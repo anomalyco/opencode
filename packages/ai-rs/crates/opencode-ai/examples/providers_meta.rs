@@ -4,7 +4,7 @@
 mod example {
     use opencode_ai::providers::meta::{self, WebSearchOptions};
     use opencode_ai::providers::openai::OpenAiResponsesOptions;
-    use opencode_ai::{Client, Message, Request, Result, Secret};
+    use opencode_ai::{Client, Message, Result, Secret, TextRequest};
 
     pub async fn run(client: &Client) -> Result<String> {
         // #region meta
@@ -17,11 +17,11 @@ mod example {
 
         let answer = client
             .text(
-                Request::prompt(
+                TextRequest::prompt(
                     responses,
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )
-                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+                .reasoning(opencode_ai::ReasoningEffort::Low)
                 .max_tokens(1024),
             )
             .await?;
@@ -37,10 +37,10 @@ mod example {
 
         let first = client
             .generate(
-                Request::prompt(model.clone(), prompt)
+                TextRequest::prompt(model.clone(), prompt)
                     .tools([meta::web_search(WebSearchOptions::default())])
-                    .reasoning_effort(opencode_ai::ReasoningEffort::Low)
-                    .provider_options(
+                    .reasoning(opencode_ai::ReasoningEffort::Low)
+                    .native(
                         OpenAiResponsesOptions::default()
                             .include(["reasoning.encrypted_content", "web_search_call.results"]),
                     )
@@ -50,7 +50,7 @@ mod example {
 
         let follow_up = client
             .text(
-                Request::messages(
+                TextRequest::messages(
                     model,
                     [
                         Message::user(prompt),
@@ -60,8 +60,8 @@ mod example {
                         ),
                     ],
                 )
-                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
-                .provider_options(OpenAiResponsesOptions::default().include([
+                .reasoning(opencode_ai::ReasoningEffort::Low)
+                .native(OpenAiResponsesOptions::default().include([
                     "reasoning.encrypted_content",
                     "web_search_call.results",
                 ]))

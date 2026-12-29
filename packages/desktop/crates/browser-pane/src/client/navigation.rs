@@ -328,10 +328,9 @@ impl BrowserHost {
         const STEPS: [f64; 17] = [
             0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0,
         ];
-        let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
+        let Some(cur) = self.tabs.iter().find(|t| t.id == tab_id).map(|t| t.zoom) else {
             return;
         };
-        let cur = t.zoom;
         let z = if dir == 0 {
             1.0
         } else if dir > 0 {
@@ -339,10 +338,27 @@ impl BrowserHost {
         } else {
             STEPS.into_iter().rev().find(|&s| s < cur - 0.001).unwrap_or(cur)
         };
-        if dir != 0 && (z - cur).abs() < 0.0005 {
+        self.apply_zoom(tab_id, z, dir == 0);
+    }
+
+    /// Sets an exact page zoom factor (`0.25..=5.0`) on `tab_id`. Isolated tabs
+    /// (`ContextKind::Private`) never write to or sync through remembered `site_zoom`.
+    pub fn set_zoom(&mut self, tab_id: u64, factor: f64) {
+        if !factor.is_finite() {
+            return;
+        }
+        self.apply_zoom(tab_id, factor.clamp(0.25, 5.0), false);
+    }
+
+    fn apply_zoom(&mut self, tab_id: u64, z: f64, force: bool) {
+        let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
+            return;
+        };
+        if !force && (z - t.zoom).abs() < 0.0005 {
             return;
         }
         t.zoom = z;
+        let has_engine = t.has_engine_tab;
         let sync_site = if !t.context.is_isolated() {
             self.site_zoom.set(&t.url, t.zoom);
             crate::site_zoom::site_of(&t.url)
@@ -364,7 +380,9 @@ impl BrowserHost {
             }
         }
         self.bump_tabs_seq();
-        self.send(HostMsg::SetZoom { tab_id, factor: z });
+        if has_engine && !self.pending_opens.iter().any(|(id, _)| *id == tab_id) {
+            self.send(HostMsg::SetZoom { tab_id, factor: z });
+        }
         for other_id in synced_tabs {
             self.send(HostMsg::SetZoom { tab_id: other_id, factor: z });
         }

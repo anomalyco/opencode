@@ -1,4 +1,5 @@
 import { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
+import { useRenderer } from "@opentui/solid"
 import { useTerminalDimensions } from "../util/terminal-dimensions"
 import {
   isIntegrationNotFoundError,
@@ -37,6 +38,7 @@ import { DialogPrompt } from "../ui/dialog-prompt"
 import { DialogSelect } from "../ui/dialog-select"
 import { Link } from "../ui/link"
 import { useToast } from "../ui/toast"
+import { Spinner } from "./spinner"
 import { errorMessage } from "../util/error"
 import { Locale } from "../util/locale"
 import {
@@ -60,9 +62,14 @@ const INTEGRATION_PRIORITY: Record<string, number> = {
   google: 7,
 }
 
+const CLAUDE_AGENT = "claude-agent"
+const CLAUDE_LOGIN_COMMAND = "claude auth login"
+// The server allows 30 seconds for `claude` to start and 30 more to read each model's context size.
+const CLAUDE_CHECK_TIMEOUT_MS = 65_000
+
 // Claude Agent is its own integration and provider. Anthropic's row offers its sign-in and lists its account, since
 // that is where people look for a Claude subscription.
-const LISTED_UNDER: Record<string, string> = { "claude-agent": "anthropic" }
+const LISTED_UNDER: Record<string, string> = { [CLAUDE_AGENT]: "anthropic" }
 // Extra search terms for integrations people look up by a related product name, without changing the displayed label.
 const SEARCH_TERMS: Record<string, string[]> = { "google-ai-plan": ["antigravity", "agy", "gemini"] }
 
@@ -290,7 +297,8 @@ function manageConnections(
                 bg: confirming ? theme.background.action.destructive.focused : undefined,
                 fg: confirming ? theme.text.action.destructive.focused : undefined,
                 onSelect: () => {
-                  if (connection.status?.url) return void openUrl(connection.status.url).catch(toast.error)
+                  if (connection.status?.url && member.id !== CLAUDE_AGENT)
+                    return void openUrl(connection.status.url).catch(toast.error)
                   if (connection.status)
                     return selectMethod(
                       integration,
@@ -403,6 +411,12 @@ function openMethod(
     return
   }
   if (method.type === "external") {
+    if (integration.id === CLAUDE_AGENT) {
+      dialog.replace(() => (
+        <ClaudeAgentSetup integration={integration} method={method} location={location} onConnected={onConnected} />
+      ))
+      return
+    }
     void beginExternal(integration, method, location, dialog, onConnected)
     return
   }
@@ -456,6 +470,212 @@ function ExternalStarting(props: {
       })
   })
   return <OAuthView title={props.method.label} message="Connecting…" />
+}
+
+type ClaudePhase = "idle" | "starting" | "checking" | "confirming" | "timeout"
+
+function ClaudeAgentSetup(props: {
+  integration: IntegrationInfo
+  method: Extract<ConnectMethod, { type: "external" }>
+  location: LocationRef
+  onConnected?: OnIntegrationConnected
+}) {
+  const data = useData()
+  const dialog = useDialog()
+  const client = useClient()
+  const toast = useToast()
+  const clipboard = useClipboard()
+  const renderer = useRenderer()
+  const theme = useTheme().surface("dialog")
+  const [phase, setPhase] = createSignal<ClaudePhase>("idle")
+  const [error, setError] = createSignal<string>()
+  const [replaced, setReplaced] = createSignal<ReadonlySet<string>>(new Set())
+  let attempt = 0
+  let disposed = false
+
+  const current = createMemo(
+    () =>
+      data.location.integration.list(props.location)?.find((item) => item.id === props.integration.id) ??
+      props.integration,
+  )
+  const credentials = createMemo(() => credentialConnections(current()))
+  // The server lists the active account first, and its status carries the latest check of `claude`.
+  const active = createMemo(() => credentials()[0])
+  const problem = createMemo(() => active()?.status)
+  const hasModels = createMemo(() =>
+    (data.location.model.list(props.location) ?? []).some(
+      (model) => model.providerID === props.integration.id && model.status !== "deprecated",
+    ),
+  )
+  const checking = () => phase() === "starting" || phase() === "checking" || phase() === "confirming"
+  const again = () => credentials().length > 0 || phase() === "timeout" || error() !== undefined
+  const submitTitle = () => (again() ? "check again" : "connect")
+  const message = createMemo(() => {
+    if (checking()) return undefined
+    if (error()) return error()
+    if (problem()) return problem()?.message
+    if (phase() === "timeout")
+      return "Couldn't confirm that Claude Code is ready. Make sure it's installed and signed in, then check again."
+    return undefined
+  })
+
+  const copy = () => {
+    clipboard
+      .write(CLAUDE_LOGIN_COMMAND)
+      .then(() => toast.show({ message: "Copied to clipboard", variant: "info" }))
+      .catch(toast.error)
+  }
+
+  // Connecting again is what makes the server check `claude` again.
+  const check = () => {
+    if (checking()) return
+    const id = ++attempt
+    const previous = credentials()
+    const label = previous[0]?.label
+    setError(undefined)
+    setReplaced(new Set(previous.map((connection) => connection.id)))
+    setPhase("starting")
+    void (async () => {
+      await client.api.integration.connect.external({
+        integrationID: props.integration.id,
+        location: locationQuery(props.location),
+        methodID: props.method.id,
+        // Preserve the replaced credential's label instead of naming the new one "Claude Agent 2".
+        ...(label !== undefined ? { label } : {}),
+      })
+      // Each connect stores a new active credential, so drop the ones it replaces after saving it.
+      await Promise.all(
+        previous.map((connection) =>
+          client.api.credential.remove({ credentialID: connection.id }).catch(() => undefined),
+        ),
+      )
+      await syncCatalog(props.location, data)
+      if (disposed || attempt !== id) return
+      setPhase("checking")
+    })().catch((cause) => {
+      if (disposed || attempt !== id) return
+      setError(errorMessage(cause))
+      setPhase("idle")
+    })
+  }
+
+  // A check that outlives the timeout can still finish, so a late result replaces the timeout message.
+  createEffect(() => {
+    const state = phase()
+    if (state !== "checking" && state !== "timeout" && state !== "confirming") return
+    const account = active()
+    if (!account || replaced().has(account.id)) return
+    if (problem()) {
+      setPhase("idle")
+      return
+    }
+    if (state === "confirming" || !hasModels()) return
+    const id = attempt
+    setPhase("confirming")
+    // Re-read the integration before treating models as a working login, since a status problem
+    // arrives on a separate event from the model catalog.
+    void syncCatalog(props.location, data)
+      .then(() => {
+        if (disposed || attempt !== id || phase() !== "confirming") return
+        if (problem()) {
+          setPhase("idle")
+          return
+        }
+        if (!hasModels()) {
+          setPhase("checking")
+          return
+        }
+        setPhase("idle")
+        notifyConnected(props.integration, props.location, data, dialog, toast, props.onConnected)
+      })
+      .catch((cause) => {
+        if (disposed || attempt !== id || phase() !== "confirming") return
+        setError(errorMessage(cause))
+        setPhase("idle")
+      })
+  })
+
+  createEffect(() => {
+    if (phase() !== "checking") return
+    const id = attempt
+    const timer = renderer.clock.setTimeout(() => {
+      if (disposed || attempt !== id || phase() !== "checking") return
+      setPhase("timeout")
+    }, CLAUDE_CHECK_TIMEOUT_MS)
+    onCleanup(() => renderer.clock.clearTimeout(timer))
+  })
+
+  Keymap.createLayer(() => ({
+    mode: "modal",
+    commands: [
+      {
+        bind: "return",
+        title: again() ? "Check Claude Code again" : "Connect Claude Agent",
+        group: "Dialog",
+        run: check,
+      },
+      { bind: "c", title: "Copy sign-in command", group: "Dialog", run: copy },
+    ],
+  }))
+
+  onMount(() => dialog.setFit(true))
+  onCleanup(() => {
+    disposed = true
+    attempt++
+  })
+
+  return (
+    <DialogLayout
+      header={<DialogHeader title={`Connect ${props.integration.name}`} />}
+      footer={{
+        actions: {
+          primary: [
+            { title: "copy command", key: "c", onTrigger: copy },
+            { title: submitTitle(), key: "enter", disabled: checking(), onTrigger: check },
+          ],
+        },
+      }}
+      legacyFooter={
+        <DialogFooter
+          actions={{
+            secondary: [
+              { title: submitTitle(), key: "enter", disabled: checking(), onTrigger: check },
+              { title: "copy", key: "c", onTrigger: copy },
+            ],
+          }}
+        />
+      }
+    >
+      <box gap={1}>
+        <text fg={theme.text.muted} wrapMode="word">
+          Use your Claude plan or another Claude Code login. Install Claude Code and sign in first.
+        </text>
+        <Show when={message()}>
+          {(value) => (
+            <text fg={theme.text.feedback.error.base} wrapMode="word">
+              {value()}
+            </text>
+          )}
+        </Show>
+        <box>
+          <text fg={theme.text.muted}>Sign-in command</text>
+          <box
+            backgroundColor={theme.background.raised.high}
+            paddingLeft={2}
+            paddingRight={2}
+            paddingTop={1}
+            paddingBottom={1}
+            onMouseUp={copy}
+          >
+            <text fg={theme.text.base}>{CLAUDE_LOGIN_COMMAND}</text>
+          </box>
+        </box>
+        <Show when={checking()}>
+          <Spinner color={theme.text.muted}>Checking Claude Code…</Spinner>
+        </Show>
+      </box>
+    </DialogLayout>
+  )
 }
 
 async function beginKey(
@@ -1432,7 +1652,18 @@ async function externalAnswer(
   }
 }
 
-async function connected(
+function syncCatalog(location: LocationRef, data: ReturnType<typeof useData>) {
+  data.location.integration.invalidate(location)
+  data.location.model.invalidate(location)
+  data.location.provider.invalidate(location)
+  return Promise.all([
+    data.location.integration.sync(location),
+    data.location.model.sync(location),
+    data.location.provider.sync(location),
+  ])
+}
+
+function notifyConnected(
   integration: IntegrationInfo,
   location: LocationRef,
   data: ReturnType<typeof useData>,
@@ -1440,14 +1671,6 @@ async function connected(
   toast: ReturnType<typeof useToast>,
   onConnected?: OnIntegrationConnected,
 ) {
-  data.location.integration.invalidate(location)
-  data.location.model.invalidate(location)
-  data.location.provider.invalidate(location)
-  await Promise.all([
-    data.location.integration.sync(location),
-    data.location.model.sync(location),
-    data.location.provider.sync(location),
-  ])
   // Says who signed in. A connection nothing named is labeled after the integration, which the message already says.
   const before = new Set(credentialConnections(integration).map((connection) => connection.id))
   const updated = data.location.integration.list(location)?.find((item) => item.id === integration.id)
@@ -1462,6 +1685,18 @@ async function connected(
     return
   }
   dialog.clear()
+}
+
+async function connected(
+  integration: IntegrationInfo,
+  location: LocationRef,
+  data: ReturnType<typeof useData>,
+  dialog: ReturnType<typeof useDialog>,
+  toast: ReturnType<typeof useToast>,
+  onConnected?: OnIntegrationConnected,
+) {
+  await syncCatalog(location, data)
+  notifyConnected(integration, location, data, dialog, toast, onConnected)
 }
 
 function locationQuery(location: LocationRef) {

@@ -1340,7 +1340,7 @@ on.effect("fails a shell on an offline machine with the driver's message", () =>
   }),
 )
 
-off.effect("leaves a local file failure's model-visible text as it was", () =>
+off.effect("surfaces a local file failure's underlying error message", () =>
   withTempDir((tmp) => {
     const tools = fixture(tmp.path)
     return Effect.gen(function* () {
@@ -1350,7 +1350,9 @@ off.effect("leaves a local file failure's model-visible text as it was", () =>
         call("write", { path: "blocker/child.txt", content: "blocked\n" }),
       )
       expect(result.status).toBe("error")
-      expect(result.error?.message).toBe("Unable to write blocker/child.txt")
+      expect(result.error?.type).toBe("tool.execution")
+      expect(result.error?.message).toStartWith("Unable to write blocker/child.txt: ")
+      expect(result.error?.message).toMatch(/ENOTDIR|EEXIST|ENOENT/)
     }).pipe(Effect.provide(graph(tools)))
   }),
 )

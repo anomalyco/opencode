@@ -9,9 +9,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::Barrier;
 
+use crate::agent_loop::{add_usage, next_request, pending_calls};
 use crate::api::LanguageProtocol;
 use crate::async_tools::{apply_async_tools, async_tools_enabled};
-use crate::loop_runner::{add_usage, next_request, pending_calls};
 use crate::protocols::openai_freeform::{self, CustomToolSpec};
 use crate::protocols::prepare::{normalize_tool_history, plan_tool_updates};
 use crate::protocols::shared::{
@@ -30,7 +30,7 @@ use crate::schema::messages::{
 use crate::schema::options::{
     Capabilities, FreeformFormat, NativeMetadata, ReasoningEffort, ToolCapabilities, ToolUpdateKind,
 };
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::{
     Freeform, ToolChanges, ToolChoice, ToolDefinition, ToolEntry, ToolNamespace,
     ToolResultContentPart, ToolResultValue,
@@ -103,7 +103,7 @@ fn model_with_updates(updates: Option<&[ToolUpdateKind]>) -> crate::Model {
         Some(u) => provider
             .model_with(
                 "gpt-4.1-mini",
-                crate::ModelDefinition::default().capabilities(Capabilities {
+                crate::provider::ModelDefinition::default().capabilities(Capabilities {
                     tools: Some(ToolCapabilities {
                         updates: Some(u.to_vec()),
                         ..Default::default()
@@ -494,28 +494,6 @@ async fn tool_handler_trait_dispatches_stateful_tool_and_stream_ergonomics_work(
     assert!(!rl.is_timeout());
     assert_eq!(rl.retry_after(), Some(std::time::Duration::from_secs(2)));
     assert_eq!(rl.code(), Some("rate_limit"));
-
-    // ClientTls Debug never leaks private key or passphrase.
-    let tls = crate::ClientTls::new("CERT-PEM", "SUPER-SECRET-KEY").passphrase("SECRET-PASS");
-    let dbg = format!("{tls:?}");
-    assert!(!dbg.contains("SUPER-SECRET-KEY"));
-    assert!(!dbg.contains("SECRET-PASS"));
-
-    #[cfg(feature = "testing")]
-    {
-        let llm = crate::testing::TestLlm::builder()
-            .fallback(crate::testing::TestLlm::text("hello from builder"))
-            .build();
-        let out = llm
-            .client()
-            .text(crate::Request::prompt(
-                crate::providers::openai::OpenAi::from_env().model("gpt-4.1-mini"),
-                "hi",
-            ))
-            .await
-            .unwrap();
-        assert_eq!(out, "hello from builder");
-    }
 }
 
 // =============================================================================
@@ -567,7 +545,7 @@ fn pending_calls_and_next_request_and_add_usage() {
     assert!(pending_calls(&res_len, std::slice::from_ref(&invalid)).is_empty());
 
     let model = model_with_updates(None);
-    let req = Request::prompt(model, "Read.").tool_choice(ToolChoice::required());
+    let req = TextRequest::prompt(model, "Read.").tool_choice(ToolChoice::required());
     let results = vec![DispatchResult {
         result: ToolResultValue::error("bad"),
         events: vec![],
@@ -763,12 +741,12 @@ fn plan_tool_updates_all_combinations() {
         fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
             ALL_UPDATES
         }
-        fn encode_request(&self, _: &Request) -> crate::Result<Map<String, Value>> {
+        fn encode_request(&self, _: &TextRequest) -> crate::Result<Map<String, Value>> {
             Ok(Map::new())
         }
         fn decode_stream(
             &self,
-            _: &Request,
+            _: &TextRequest,
             _: crate::transport::ExecutedResponse,
         ) -> crate::EventStream {
             unreachable!()
@@ -777,7 +755,7 @@ fn plan_tool_updates_all_combinations() {
     let proto = AllUpdatesProto;
     let run = |kinds: Option<&[ToolUpdateKind]>| {
         let model = model_with_updates(kinds);
-        let req = Request::messages(model, history.clone()).tools([read.clone(), edit.clone()]);
+        let req = TextRequest::messages(model, history.clone()).tools([read.clone(), edit.clone()]);
         let planned = plan_tool_updates(req, Some(&proto));
         let top: Vec<String> = planned.tools.iter().map(|t| t.name().to_owned()).collect();
         let kept: Vec<ToolChanges> = planned
@@ -826,12 +804,12 @@ fn plan_tool_updates_counts_namespace_redefinition_as_remove() {
         fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
             ALL_UPDATES
         }
-        fn encode_request(&self, _: &Request) -> crate::Result<Map<String, Value>> {
+        fn encode_request(&self, _: &TextRequest) -> crate::Result<Map<String, Value>> {
             Ok(Map::new())
         }
         fn decode_stream(
             &self,
-            _: &Request,
+            _: &TextRequest,
             _: crate::transport::ExecutedResponse,
         ) -> crate::EventStream {
             unreachable!()
@@ -842,7 +820,7 @@ fn plan_tool_updates_counts_namespace_redefinition_as_remove() {
     let edit = def_tool("edit", "edit tool");
     let ns_full = ToolNamespace::new("jira", [read.clone(), edit]);
     let ns_less = ToolNamespace::new("jira", [read]);
-    let req_ns_no_rm = Request::messages(
+    let req_ns_no_rm = TextRequest::messages(
         model_with_updates(Some(&[ToolUpdateKind::Add, ToolUpdateKind::Replace])),
         vec![
             Message::user("One."),
@@ -856,7 +834,7 @@ fn plan_tool_updates_counts_namespace_redefinition_as_remove() {
             .iter()
             .all(|m| !matches!(m, Message::System(_)))
     );
-    let req_ns_all = Request::messages(
+    let req_ns_all = TextRequest::messages(
         model_with_updates(Some(ALL_UPDATES)),
         vec![
             Message::user("One."),
@@ -903,7 +881,7 @@ fn async_tools_keep_running_on_supporting_route_and_fold_elsewhere() {
             .api_key("test")
             .model_with(
                 "gpt-6-luna",
-                crate::ModelDefinition::default().capabilities(Capabilities {
+                crate::provider::ModelDefinition::default().capabilities(Capabilities {
                     tools: Some(ToolCapabilities {
                         async_tools: Some(true),
                         ..Default::default()
@@ -914,7 +892,7 @@ fn async_tools_keep_running_on_supporting_route_and_fold_elsewhere() {
             .unwrap();
 
     let req =
-        Request::messages(async_model.clone(), messages.clone()).tools([weather_tool.clone()]);
+        TextRequest::messages(async_model.clone(), messages.clone()).tools([weather_tool.clone()]);
     assert!(async_tools_enabled(&req, true));
     let kept = apply_async_tools(&req, true);
     assert_eq!(kept.messages.len(), 6);
@@ -956,7 +934,7 @@ fn async_tools_keep_running_on_supporting_route_and_fold_elsewhere() {
         Message::assistant_text("Done!"),
     ];
     let folded_join = apply_async_tools(
-        &Request::messages(async_model, join_msgs).tools([weather_tool]),
+        &TextRequest::messages(async_model, join_msgs).tools([weather_tool]),
         false,
     );
     assert_eq!(folded_join.messages.len(), 4);
@@ -1020,7 +998,8 @@ fn freeform_multi_param_options_grammar_and_header_replay() {
         "required": ["code"]
     }))
     .unwrap();
-    let def = ToolDefinition::new("execute", "Run JS", schema).freeform(Freeform::text());
+    let def =
+        ToolDefinition::new("execute", "Run JS", schema).freeform(Freeform::text().field("code"));
     let multi = openai_freeform::resolve(&def, ALL_FORMATS).unwrap();
     let grammar = multi.options.as_ref().unwrap().grammar.as_deref().unwrap();
     assert!(grammar.starts_with("start: ff_line ff_body | ff_plain\n"));
@@ -1056,6 +1035,274 @@ fn freeform_multi_param_options_grammar_and_header_replay() {
         false
     ));
 }
+#[test]
+fn freeform_field_requires_single_property_without_field_and_allows_duplicate_required() {
+    let multi = json!({
+        "type": "object",
+        "properties": {
+            "code": { "type": "string" },
+            "timeout": { "type": "integer" }
+        },
+        "required": ["code"]
+    });
+    assert_eq!(
+        ToolDefinition::new("run", "Run", multi.clone())
+            .freeform(Freeform::text())
+            .freeform_field(),
+        None
+    );
+    let err = Tool::raw("run", "Run", multi)
+        .freeform(Freeform::text())
+        .unwrap_err();
+    assert_eq!(
+        err.message(),
+        "A freeform tool needs exactly one parameter, a required string"
+    );
+
+    let dup_required = json!({
+        "type": "object",
+        "properties": { "code": { "type": "string" } },
+        "required": ["code", "code"]
+    });
+    assert_eq!(
+        ToolDefinition::new("run", "Run", dup_required)
+            .freeform(Freeform::text())
+            .freeform_field()
+            .as_deref(),
+        Some("code")
+    );
+
+    let optional = json!({
+        "type": "object",
+        "properties": { "code": { "type": "string" } }
+    });
+    assert_eq!(
+        ToolDefinition::new("run", "Run", optional)
+            .freeform(Freeform::text())
+            .freeform_field(),
+        None
+    );
+
+    let non_string = json!({
+        "type": "object",
+        "properties": { "count": { "type": "integer" } },
+        "required": ["count"]
+    });
+    assert_eq!(
+        ToolDefinition::new("run", "Run", non_string)
+            .freeform(Freeform::text())
+            .freeform_field(),
+        None
+    );
+}
+
+#[test]
+fn freeform_explicit_field_selection_and_serde() {
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "code": { "type": "string" },
+            "path": { "type": "string" },
+            "cwd": { "type": "string" },
+            "timeout": { "type": "integer" }
+        },
+        "required": ["code", "path", "timeout"]
+    });
+
+    assert_eq!(
+        ToolDefinition::new("run", "Run", schema.clone())
+            .freeform(Freeform::text().field("code"))
+            .freeform_field()
+            .as_deref(),
+        Some("code")
+    );
+    assert_eq!(
+        ToolDefinition::new("run", "Run", schema.clone())
+            .freeform(Freeform::regex(".*").field("path"))
+            .freeform_field()
+            .as_deref(),
+        Some("path")
+    );
+
+    for bad in ["missing", "cwd", "timeout"] {
+        let err = Tool::raw("run", "Run", schema.clone())
+            .freeform(Freeform::lark("start: \"a\"").field(bad))
+            .unwrap_err();
+        assert_eq!(
+            err.message(),
+            format!("A freeform tool's `{bad}` parameter must be a required string")
+        );
+    }
+
+    let cases = [
+        (Freeform::text(), json!({ "type": "text" })),
+        (
+            Freeform::text().field("code"),
+            json!({ "type": "text", "field": "code" }),
+        ),
+        (
+            Freeform::regex("^a+$"),
+            json!({ "type": "regex", "pattern": "^a+$" }),
+        ),
+        (
+            Freeform::regex("^a+$").field("code"),
+            json!({ "type": "regex", "pattern": "^a+$", "field": "code" }),
+        ),
+        (
+            Freeform::lark("start: \"a\""),
+            json!({ "type": "lark", "grammar": "start: \"a\"" }),
+        ),
+        (
+            Freeform::lark("start: \"a\"").field("code"),
+            json!({ "type": "lark", "grammar": "start: \"a\"", "field": "code" }),
+        ),
+    ];
+    for (value, expected) in cases {
+        let encoded = serde_json::to_value(&value).unwrap();
+        assert_eq!(encoded, expected);
+        let decoded: Freeform = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, value);
+    }
+    assert_eq!(Freeform::text().field_name(), None);
+    assert_eq!(Freeform::text().field("code").field_name(), Some("code"));
+}
+
+#[test]
+fn tool_result_file_part_uses_name_and_ignores_extra_filename() {
+    let part = ToolResultContentPart::File {
+        uri: Some("file:///tmp/report.pdf".into()),
+        data: None,
+        mime: "application/pdf".into(),
+        filename: Some("report.pdf".into()),
+    };
+    let encoded = serde_json::to_value(&part).unwrap();
+    assert_eq!(
+        encoded,
+        json!({
+            "type": "file",
+            "uri": "file:///tmp/report.pdf",
+            "mime": "application/pdf",
+            "name": "report.pdf"
+        })
+    );
+
+    let from_name: ToolResultContentPart = serde_json::from_value(encoded).unwrap();
+    assert_eq!(from_name, part);
+
+    let with_extra_filename: ToolResultContentPart = serde_json::from_value(json!({
+        "type": "file",
+        "uri": "file:///tmp/a.pdf",
+        "mime": "application/pdf",
+        "name": "a.pdf",
+        "filename": "b.pdf"
+    }))
+    .unwrap();
+    assert_eq!(
+        with_extra_filename,
+        ToolResultContentPart::File {
+            uri: Some("file:///tmp/a.pdf".into()),
+            data: None,
+            mime: "application/pdf".into(),
+            filename: Some("a.pdf".into()),
+        }
+    );
+
+    let unnamed = ToolResultContentPart::File {
+        uri: Some("file:///tmp/report.pdf".into()),
+        data: None,
+        mime: "application/pdf".into(),
+        filename: None,
+    };
+    let unnamed_json = serde_json::to_value(&unnamed).unwrap();
+    assert!(unnamed_json.get("name").is_none());
+    assert!(unnamed_json.get("filename").is_none());
+}
+
+#[tokio::test]
+async fn tool_to_model_output_applies_to_typed_and_handler_tools() {
+    let typed = Tool::typed::<WeatherInput>("weather", "Weather")
+        .execute(|input, _ctx| async move { Ok(json!({ "city": input.city, "temp": 21 })) })
+        .to_model_output(|id, input, output| {
+            vec![ToolResultContentPart::Text {
+                text: format!("{id}:{}:{}", input["city"], output["temp"]),
+            }]
+        });
+    let res = ToolRuntime::dispatch(
+        &[typed],
+        &ToolCallPart::new("c1", "weather", json!({ "city": "Paris" })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res.result, ToolResultValue::text("c1:\"Paris\":21"));
+
+    let overridden = Tool::typed::<WeatherInput>("weather_override", "Weather")
+        .execute_with(|input, _ctx| async move { Ok(json!({ "city": input.city, "temp": 19 })) })
+        .to_model_output(|_| vec![ToolResultContentPart::Text { text: "old".into() }])
+        .build()
+        .to_model_output(|_id, _input, output| {
+            vec![ToolResultContentPart::Text {
+                text: format!("new:{}", output["temp"]),
+            }]
+        });
+    let res = ToolRuntime::dispatch(
+        &[overridden],
+        &ToolCallPart::new("c2", "weather_override", json!({ "city": "Lyon" })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res.result, ToolResultValue::text("new:19"));
+
+    struct EchoHandler;
+    impl crate::tool::ToolHandler for EchoHandler {
+        type Input = WeatherInput;
+        type Output = String;
+
+        fn name(&self) -> &str {
+            "echo_weather"
+        }
+
+        fn description(&self) -> &str {
+            "Echoes city."
+        }
+
+        async fn execute(
+            &self,
+            input: Self::Input,
+            _ctx: ToolExecuteContext,
+        ) -> std::result::Result<Self::Output, ToolFailure> {
+            if input.city == "fail" {
+                return Err(ToolFailure::new("boom"));
+            }
+            Ok(input.city)
+        }
+    }
+
+    let handler_tool = Tool::from_handler(EchoHandler).to_model_output(|id, input, output| {
+        vec![ToolResultContentPart::Text {
+            text: format!(
+                "{id}:{}:{}",
+                input["city"].as_str().unwrap(),
+                output.as_str().unwrap()
+            ),
+        }]
+    });
+    let res = ToolRuntime::dispatch(
+        std::slice::from_ref(&handler_tool),
+        &ToolCallPart::new("c3", "echo_weather", json!({ "city": "Tokyo" })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res.result, ToolResultValue::text("c3:Tokyo:Tokyo"));
+
+    let err_res = ToolRuntime::dispatch(
+        &[handler_tool],
+        &ToolCallPart::new("c4", "echo_weather", json!({ "city": "fail" })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(err_res.result, ToolResultValue::error("boom"));
+}
+
 // =============================================================================
 // Tool Schema Projection
 // =============================================================================

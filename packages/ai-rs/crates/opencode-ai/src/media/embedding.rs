@@ -12,12 +12,13 @@ use serde_json::{Map, Value};
 use crate::api::{ApiImpl, ApiKind, EmbeddingProtocol};
 use crate::client::RunOptions;
 use crate::error::{AiError, AiErrorReason, Result};
+use crate::media::merge_native_defaults;
 use crate::protocols::shared::join_url;
 use crate::provider::Model;
 use crate::schema::events::Usage;
 use crate::schema::media::MediaAsset;
-use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
-use crate::schema::provider_options::EmbeddingProviderOptions;
+use crate::schema::native_options::EmbeddingNativeOptions;
+use crate::schema::options::{HttpOptions, NativeMap, NativeMetadata, deep_merge_json};
 use crate::secret::Secret;
 use crate::transport::{HttpRequest, RequestExecutor};
 
@@ -75,12 +76,12 @@ pub struct EmbeddingRequest {
     /// Semantic role of the embedding inputs (query vs document).
     pub input_type: Option<EmbeddingInputType>,
     /// Typed, protocol-validated per-provider embedding options.
-    pub provider_options: Option<EmbeddingProviderOptions>,
+    pub native: Option<EmbeddingNativeOptions>,
     /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
     /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
-    pub(crate) native: NativeOptions,
+    pub(crate) native_raw: NativeMap,
 }
 
 impl EmbeddingRequest {
@@ -91,10 +92,10 @@ impl EmbeddingRequest {
             values: values.into_iter().map(Into::into).collect(),
             dimensions: None,
             input_type: None,
-            provider_options: None,
+            native: None,
             http: HttpOptions::default(),
             api_key: None,
-            native: NativeOptions::new(),
+            native_raw: NativeMap::new(),
         }
     }
 
@@ -111,8 +112,8 @@ impl EmbeddingRequest {
     }
 
     /// Attach typed, protocol-checked per-provider embedding options.
-    pub fn provider_options(mut self, options: impl Into<EmbeddingProviderOptions>) -> Self {
-        self.provider_options = Some(options.into());
+    pub fn native(mut self, options: impl Into<EmbeddingNativeOptions>) -> Self {
+        self.native = Some(options.into());
         self
     }
 
@@ -171,9 +172,9 @@ pub(crate) async fn execute_embedding(
     };
 
     let mut request = request;
-    if let Some(opts) = &request.provider_options {
+    if let Some(opts) = &request.native {
         opts.validate_for(protocol.id())?;
-        deep_merge_json(&mut request.native, opts.to_wire_map());
+        deep_merge_json(&mut request.native_raw, opts.to_wire_map());
     }
     let expected_len = request.values.len();
     let max_values = request
@@ -261,18 +262,7 @@ async fn execute_single(
     request: EmbeddingRequest,
     options: &RunOptions,
 ) -> Result<EmbeddingResponse> {
-    let base_url = request.model.base_url().ok_or_else(|| {
-        AiError::new(
-            AiErrorReason::ProviderConfiguration {
-                provider: request.model.provider().to_owned(),
-            },
-            format!(
-                "Provider `{}` needs a base_url for API `{}`",
-                request.model.provider(),
-                request.model.api().name()
-            ),
-        )
-    })?;
+    let base_url = request.model.require_base_url()?;
 
     let default_path = protocol.path(request.model.id());
     let path = request.model.resolve_path(&default_path);
@@ -287,11 +277,7 @@ async fn execute_single(
     let url = join_url(base_url, &path, &query)?;
 
     let mut resolved = request.clone();
-    if !request.model.native_defaults().is_empty() {
-        let mut effective = request.model.native_defaults().clone();
-        deep_merge_json(&mut effective, request.native.clone());
-        resolved.native = effective;
-    }
+    resolved.native_raw = merge_native_defaults(&request.model, &request.native_raw);
     resolved.http = merged_http.clone();
 
     let body = protocol.encode_request(&resolved)?;
@@ -319,6 +305,7 @@ async fn execute_single(
         http_request.set_header(k.clone(), v.clone());
     }
     http_request.body = Some(Bytes::from(bytes));
+    http_request.apply_encoding(merged_http.encoding)?;
     request
         .model
         .auth()

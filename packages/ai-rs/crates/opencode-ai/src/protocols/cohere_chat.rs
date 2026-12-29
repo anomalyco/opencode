@@ -24,7 +24,7 @@ use crate::schema::finish::{FinishDetails, FinishReason};
 use crate::schema::media::{MediaAsset, MediaKind};
 use crate::schema::messages::{AssistantContentPart, Message, ToolResultPart, UserContentPart};
 use crate::schema::options::NativeMetadata;
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::{ToolChoice, ToolResultContentPart, ToolResultValue};
 use crate::transport::ExecutedResponse;
 use crate::transport::sse::{SseOptions, SseStream};
@@ -108,8 +108,9 @@ impl LanguageProtocol for CohereChatProtocol {
         PATH
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
-        let thinking = parse_thinking_option(request.native.get("thinking"), request.max_tokens)?;
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
+        let thinking =
+            parse_thinking_option(request.native_raw.get("thinking"), request.max_tokens)?;
         let definitions = flatten_tools(&request.tools);
 
         let mut messages: Vec<Value> = Vec::new();
@@ -304,7 +305,7 @@ impl LanguageProtocol for CohereChatProtocol {
         Ok(body)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         let include_raw = request.include_raw;
         let state = CohereStreamState::default();
         let sse = SseStream::new(
@@ -365,6 +366,7 @@ impl LanguageProtocol for CohereChatProtocol {
                                 Ok(events) => {
                                     pending.extend(events);
                                     if state.finished {
+                                        sse.drain_in_background();
                                         phase = StreamPhase::Done;
                                     }
                                 }
@@ -431,7 +433,7 @@ fn parse_thinking_option(value: Option<&Value>, max_tokens: Option<u64>) -> Resu
                     "Cohere Chat `thinking.tokenBudget` must be a positive integer",
                 ));
             };
-            Some(fit_thinking_budget(n as i64, max_tokens, 1) as u64)
+            Some(fit_thinking_budget(i64::try_from(n).unwrap_or(i64::MAX), max_tokens, 1) as u64)
         }
     };
     let mut out = Map::new();
@@ -930,5 +932,21 @@ mod tests {
                 if f.finish.reason == FinishReason::Length
                     && f.finish.raw.as_deref() == Some("MAX_TOKENS")
         )));
+    }
+
+    #[test]
+    fn thinking_token_budget_does_not_wrap_above_i64_max() {
+        let capped = parse_thinking_option(Some(&json!({ "tokenBudget": u64::MAX })), Some(1000))
+            .unwrap()
+            .unwrap();
+        assert_eq!(capped, json!({ "type": "enabled", "token_budget": 500 }));
+
+        let uncapped = parse_thinking_option(Some(&json!({ "tokenBudget": u64::MAX })), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            uncapped,
+            json!({ "type": "enabled", "token_budget": i64::MAX as u64 })
+        );
     }
 }

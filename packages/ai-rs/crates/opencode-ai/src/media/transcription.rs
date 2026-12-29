@@ -15,12 +15,14 @@ use crate::media::job::{
     AwaitOptions, BoxCancelFn, Clock, Job, JobOptions, JobStatus, ProgressEvent, StartedJob,
     poll_stream_with_clock, poll_wait_with_clock, retry_read,
 };
-use crate::media::{MediaBody, MediaMode, MediaSender, SentBodyMeta, execute_media_http};
+use crate::media::{
+    MediaBody, MediaMode, MediaSender, SentBodyMeta, execute_media_http, merge_native_defaults,
+};
 use crate::provider::Model;
 use crate::schema::events::Usage;
 use crate::schema::media::MediaAsset;
-use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
-use crate::schema::provider_options::TranscriptionProviderOptions;
+use crate::schema::native_options::TranscriptionNativeOptions;
+use crate::schema::options::{HttpOptions, NativeMap, NativeMetadata, deep_merge_json};
 use crate::secret::Secret;
 use crate::transport::{BoxFuture, ExecutedResponse};
 
@@ -148,12 +150,12 @@ pub struct TranscriptionRequest {
     /// Expected or maximum speaker count for diarization.
     pub speakers: Option<SpeakerCount>,
     /// Typed, protocol-validated per-provider transcription options.
-    pub provider_options: Option<TranscriptionProviderOptions>,
+    pub native: Option<TranscriptionNativeOptions>,
     /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
     /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
-    pub(crate) native: NativeOptions,
+    pub(crate) native_raw: NativeMap,
 }
 
 impl TranscriptionRequest {
@@ -167,10 +169,10 @@ impl TranscriptionRequest {
             timestamps: None,
             diarize: None,
             speakers: None,
-            provider_options: None,
+            native: None,
             http: HttpOptions::default(),
             api_key: None,
-            native: NativeOptions::new(),
+            native_raw: NativeMap::new(),
         }
     }
 
@@ -205,8 +207,8 @@ impl TranscriptionRequest {
     }
 
     /// Attach typed, protocol-checked per-provider transcription options.
-    pub fn provider_options(mut self, options: impl Into<TranscriptionProviderOptions>) -> Self {
-        self.provider_options = Some(options.into());
+    pub fn native(mut self, options: impl Into<TranscriptionNativeOptions>) -> Self {
+        self.native = Some(options.into());
         self
     }
 
@@ -565,15 +567,6 @@ impl<'a> TranscriptionClient<'a> {
         options: AwaitOptions,
     ) -> Result<TranscriptionResponse> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.transcription.generate else {
-                return Err(crate::testing::TestBackend::not_implemented(
-                    "transcription.generate",
-                ));
-            };
-            return handler(request).await;
-        }
         let protocol = extract_protocol(&request.model)?;
         match protocol.kind() {
             TranscriptionKind::Inline => {
@@ -693,15 +686,6 @@ impl<'a> TranscriptionClient<'a> {
         options: AwaitOptions,
     ) -> Result<TranscriptionEventStream> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.transcription.stream else {
-                return Err(crate::testing::TestBackend::not_implemented(
-                    "transcription.stream",
-                ));
-            };
-            return handler(request).await;
-        }
         let protocol = extract_protocol(&request.model)?;
         match protocol.kind() {
             TranscriptionKind::Inline => {
@@ -807,15 +791,6 @@ impl<'a> TranscriptionClient<'a> {
 
     async fn run_start(&self, request: TranscriptionRequest, options: RunOptions) -> Result<Job> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.transcription.start else {
-                return Err(crate::testing::TestBackend::not_implemented(
-                    "transcription.start",
-                ));
-            };
-            return handler(request).await;
-        }
         let protocol = extract_protocol(&request.model)?;
         if protocol.kind() != TranscriptionKind::Queued {
             return Err(not_queued(&request.model, "start"));
@@ -836,15 +811,6 @@ impl<'a> TranscriptionClient<'a> {
 
     async fn run_status(&self, model: &Model, id: &str, options: JobOptions) -> Result<JobStatus> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.transcription.status else {
-                return Err(crate::testing::TestBackend::not_implemented(
-                    "transcription.status",
-                ));
-            };
-            return handler(model.clone(), id.to_owned()).await;
-        }
         let protocol = extract_protocol(model)?;
         if protocol.kind() != TranscriptionKind::Queued {
             return Err(not_queued(model, "status"));
@@ -879,15 +845,6 @@ impl<'a> TranscriptionClient<'a> {
         options: JobOptions,
     ) -> Result<TranscriptionResponse> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.transcription.result else {
-                return Err(crate::testing::TestBackend::not_implemented(
-                    "transcription.result",
-                ));
-            };
-            return handler(model.clone(), id.to_owned()).await;
-        }
         let protocol = extract_protocol(model)?;
         if protocol.kind() != TranscriptionKind::Queued {
             return Err(not_queued(model, "result"));
@@ -917,15 +874,6 @@ impl<'a> TranscriptionClient<'a> {
 
     async fn run_cancel(&self, model: &Model, id: &str, options: JobOptions) -> Result<()> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.transcription.cancel else {
-                return Err(crate::testing::TestBackend::not_implemented(
-                    "transcription.cancel",
-                ));
-            };
-            return handler(model.clone(), id.to_owned()).await;
-        }
         let protocol = extract_protocol(model)?;
         if protocol.kind() != TranscriptionKind::Queued {
             return Err(not_queued(model, "cancel"));
@@ -1054,15 +1002,11 @@ fn prepare_request(
     mut request: TranscriptionRequest,
     protocol_id: &str,
 ) -> Result<TranscriptionRequest> {
-    if let Some(opts) = &request.provider_options {
+    if let Some(opts) = &request.native {
         opts.validate_for(protocol_id)?;
-        deep_merge_json(&mut request.native, opts.to_wire_map());
+        deep_merge_json(&mut request.native_raw, opts.to_wire_map());
     }
-    if !request.model.native_defaults().is_empty() {
-        let mut merged = request.model.native_defaults().clone();
-        deep_merge_json(&mut merged, request.native.clone());
-        request.native = merged;
-    }
+    request.native_raw = merge_native_defaults(&request.model, &request.native_raw);
     request.http = request.model.http().merge(&request.http);
     Ok(request)
 }

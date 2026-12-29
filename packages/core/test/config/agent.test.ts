@@ -635,6 +635,43 @@ Use native v2 fields.`,
     ),
   )
 
+  it.live("keeps an existing prompt when an agent file has only frontmatter", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.join(tmp.path, "agents"), { recursive: true })
+            await fs.writeFile(path.join(tmp.path, "agents", "explore.md"), "---\nmodel: provider/small\n---\n")
+            await fs.writeFile(
+              path.join(tmp.path, "agents", "general.md"),
+              "---\nmodel: provider/small\ntools:\n  write: false\n---\n",
+            )
+          })
+          const agents = yield* Agent.Service
+          const explore = Agent.ID.make("explore")
+          const general = Agent.ID.make("general")
+          yield* agents.transform((editor) => {
+            editor.update(explore, (agent) => (agent.system = "Explore built-in."))
+            editor.update(general, (agent) => (agent.system = "General built-in."))
+          })
+
+          yield* ConfigAgentPlugin.Plugin.effect(host({ agent: agentHost(agents) })).pipe(
+            Effect.provide(Config.testLayer([directoryEntry(tmp.path)])),
+          )
+
+          expect(yield* agents.get(explore)).toMatchObject({
+            system: "Explore built-in.",
+            model: { providerID: "provider", id: "small" },
+          })
+          expect(yield* agents.get(general)).toMatchObject({
+            system: "General built-in.",
+            model: { providerID: "provider", id: "small" },
+          })
+        }),
+      ),
+    ),
+  )
+
   it.live("reads agent files that use V2 fields as V2", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) =>

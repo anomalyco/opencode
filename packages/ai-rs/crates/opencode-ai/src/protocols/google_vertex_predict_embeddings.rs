@@ -15,7 +15,7 @@ use crate::media::embedding::{
 };
 use crate::protocols::shared::merge_json_records;
 use crate::schema::events::Usage;
-use crate::schema::options::NativeOptions;
+use crate::schema::options::NativeMap;
 
 const ID: &str = "google-vertex-predict-embeddings";
 const NAME: &str = "Google Vertex text embeddings";
@@ -36,7 +36,7 @@ pub struct GoogleVertexPredictEmbeddingOptions {
     pub auto_truncate: Option<bool>,
 }
 
-impl From<GoogleVertexPredictEmbeddingOptions> for NativeOptions {
+impl From<GoogleVertexPredictEmbeddingOptions> for NativeMap {
     fn from(opts: GoogleVertexPredictEmbeddingOptions) -> Self {
         match serde_json::to_value(opts) {
             Ok(Value::Object(map)) => map,
@@ -114,7 +114,7 @@ impl EmbeddingProtocol for GoogleVertexPredictEmbeddingsProtocol {
         }
         let mut task_type = None;
         let mut title = None;
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             match k.as_str() {
                 "taskType" => task_type = Some(v.clone()),
                 "title" => title = Some(v.clone()),

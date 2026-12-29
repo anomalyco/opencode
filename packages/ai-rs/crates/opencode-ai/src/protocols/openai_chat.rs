@@ -40,7 +40,7 @@ use crate::schema::messages::{
     ToolResultPart, UserContentPart,
 };
 use crate::schema::options::{ExplicitCacheCapability, MaxTokensField, NativeMetadata};
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::{ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue};
 use crate::transport::ExecutedResponse;
 use crate::transport::sse::{SseOptions, SseStream};
@@ -71,9 +71,9 @@ pub fn api() -> Api {
     Api::language("chat-completions", Arc::new(OpenAiChatProtocol))
 }
 
-/// Encode a canonical [`Request`] into an OpenAI Chat Completions JSON body.
+/// Encode a canonical [`TextRequest`] into an OpenAI Chat Completions JSON body.
 #[cfg(any(feature = "minimax", feature = "moonshot", feature = "zai"))]
-pub(crate) fn encode_request(request: &Request) -> Result<Map<String, Value>> {
+pub(crate) fn encode_request(request: &TextRequest) -> Result<Map<String, Value>> {
     encode_request_with_hooks(request, &LoweringHooks::default())
 }
 
@@ -84,13 +84,13 @@ pub(crate) fn encode_request(request: &Request) -> Result<Map<String, Value>> {
     feature = "moonshot",
     feature = "zai"
 ))]
-pub(crate) fn decode_stream(request: &Request, response: ExecutedResponse) -> EventStream {
+pub(crate) fn decode_stream(request: &TextRequest, response: ExecutedResponse) -> EventStream {
     decode_chat_stream(request, response)
 }
 
-/// Encode a canonical [`Request`] into an OpenAI Chat JSON body with optional dialect hooks.
+/// Encode a canonical [`TextRequest`] into an OpenAI Chat JSON body with optional dialect hooks.
 pub fn encode_request_with_hooks(
-    request: &Request,
+    request: &TextRequest,
     hooks: &LoweringHooks<'_>,
 ) -> Result<Map<String, Value>> {
     if let Some(field) = request.model.compatibility().reasoning_field.as_deref()
@@ -151,7 +151,7 @@ pub fn encode_request_with_hooks(
     let custom_tools = openai_freeform::tools(request);
 
     let mut cache_budget = (hooks.enable_cache_control
-        || request.model.capabilities().explicit_cache.is_some())
+        || request.model.capabilities().explicit_cache().is_some())
     .then(|| CacheControlBudget::new(4));
 
     let messages = lower_messages(
@@ -244,7 +244,7 @@ enum DecodePhase {
 }
 
 /// Decode an OpenAI Chat SSE stream using the shared [`ParserState`].
-pub fn decode_chat_stream(request: &Request, response: ExecutedResponse) -> EventStream {
+pub fn decode_chat_stream(request: &TextRequest, response: ExecutedResponse) -> EventStream {
     let include_raw = request.include_raw;
     let state = ParserState::from_request(request);
     let sse = SseStream::new(
@@ -274,6 +274,7 @@ pub fn decode_chat_stream(request: &Request, response: ExecutedResponse) -> Even
                 match sse.next().await {
                     Some(Ok(frame)) => {
                         if frame.data == "[DONE]" {
+                            sse.drain_in_background();
                             phase = DecodePhase::Done;
                             match state.finalize() {
                                 Ok(events) => pending.extend(events),
@@ -316,6 +317,7 @@ pub fn decode_chat_stream(request: &Request, response: ExecutedResponse) -> Even
                                 }
                             }
                         } else if let Err(err) = state.step_str_into(&frame.data, &mut pending) {
+                            pending.clear();
                             phase = DecodePhase::Done;
                             return Some((Err(err), (sse, state, pending, phase, include_raw)));
                         }
@@ -350,11 +352,11 @@ impl LanguageProtocol for OpenAiChatProtocol {
         "/chat/completions"
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         encode_request_with_hooks(request, &LoweringHooks::default())
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         decode_chat_stream(request, response)
     }
 }
@@ -498,12 +500,12 @@ fn lower_tool_choice(choice: &ToolChoice, custom: &BTreeMap<String, CustomToolSp
 }
 
 fn lower_native_options(
-    request: &Request,
+    request: &TextRequest,
     supports_store: bool,
     has_active_tools: bool,
     body: &mut Map<String, Value>,
 ) {
-    let native = &request.native;
+    let native = &request.native_raw;
     if supports_store {
         let store = native
             .get("store")
@@ -511,7 +513,11 @@ fn lower_native_options(
             .unwrap_or(false);
         body.insert("store".into(), Value::Bool(store));
     }
-    if request.model.capabilities().affinity.unwrap_or(false)
+    if request
+        .model
+        .capabilities()
+        .accepts_affinity()
+        .unwrap_or(false)
         && let Some(key) = prompt_cache_key(request)
     {
         body.insert("prompt_cache_key".into(), Value::String(key));
@@ -575,7 +581,7 @@ fn push_user(out: &mut Vec<Value>, content: Value, strict: bool) {
 }
 
 fn lower_messages(
-    request: &Request,
+    request: &TextRequest,
     metadata_key: &str,
     custom_tools: &BTreeMap<String, CustomToolSpec>,
     mut cache_budget: Option<&mut CacheControlBudget>,
@@ -1407,7 +1413,7 @@ fn append_reasoning_details(acc: &mut Vec<Value>, incoming: &[Value]) {
     }
 }
 
-fn detail_text(details: &[Value], hide_kimi_summary: bool) -> Option<String> {
+fn detail_text(details: &[Value]) -> Option<String> {
     let mut buf = String::new();
     for d in details {
         let Some(obj) = d.as_object() else {
@@ -1421,14 +1427,7 @@ fn detail_text(details: &[Value], hide_kimi_summary: bool) -> Option<String> {
                     buf.push_str(t);
                 }
             }
-            Some("reasoning.summary") => {
-                if let Some(s) = obj.get("summary").and_then(Value::as_str)
-                    && !s.is_empty()
-                {
-                    buf.push_str(s);
-                }
-            }
-            Some("summary") if !hide_kimi_summary => {
+            Some("reasoning.summary" | "summary") => {
                 if let Some(s) = obj.get("summary").and_then(Value::as_str)
                     && !s.is_empty()
                 {
@@ -2187,7 +2186,7 @@ pub struct ParserState {
 }
 
 impl ParserState {
-    pub fn from_request(request: &Request) -> Self {
+    pub fn from_request(request: &TextRequest) -> Self {
         Self {
             metadata_key: request.model.metadata_key().to_owned(),
             configured_reasoning_field: request.model.compatibility().reasoning_field.clone(),
@@ -2248,9 +2247,9 @@ impl ParserState {
             };
         }
         let configured = self
-            .observed_reasoning_field
+            .configured_reasoning_field
             .as_deref()
-            .or(self.configured_reasoning_field.as_deref());
+            .or(self.observed_reasoning_field.as_deref());
         let mut de = serde_json::Deserializer::from_str(raw_str);
         let chunk = WireChatChunkSeed {
             configured_reasoning_field: configured,
@@ -2272,9 +2271,9 @@ impl ParserState {
 
     pub fn step(&mut self, raw: &Value, raw_str: &str) -> Result<Vec<StreamEvent>> {
         let configured = self
-            .observed_reasoning_field
+            .configured_reasoning_field
             .as_deref()
-            .or(self.configured_reasoning_field.as_deref());
+            .or(self.observed_reasoning_field.as_deref());
         let chunk = WireChatChunkSeed {
             configured_reasoning_field: configured,
         }
@@ -2308,7 +2307,8 @@ impl ParserState {
                 .as_object()
                 .and_then(|o| o.get("code"))
                 .and_then(Value::as_u64)
-                .and_then(|c| u16::try_from(c).ok());
+                .and_then(|c| u16::try_from(c).ok())
+                .filter(|c| (100..=599).contains(c));
             return Err(classify_provider_failure(ProviderFailureInput {
                 message: msg.to_owned(),
                 status,
@@ -2382,9 +2382,9 @@ impl ParserState {
             // 1. Reasoning delta & structured reasoning_details
             let scalar = match extract_reasoning_delta(
                 &mut delta,
-                self.observed_reasoning_field
+                self.configured_reasoning_field
                     .as_deref()
-                    .or(self.configured_reasoning_field.as_deref()),
+                    .or(self.observed_reasoning_field.as_deref()),
             ) {
                 Some((field, text)) => {
                     if self.observed_reasoning_field.is_none() {
@@ -2404,11 +2404,15 @@ impl ParserState {
                 self.reasoning_opaque = Some(op.into_owned());
             }
 
-            let reasoning_text = detail_delta
-                .as_deref()
-                .filter(|d| !d.is_empty())
-                .and_then(|d| detail_text(d, self.reasoning_text == ReasoningTextState::Seen))
-                .or_else(|| scalar.map(Cow::into_owned));
+            // Prefer scalar reasoning and only fall back to `reasoning_details` before any
+            // scalar reasoning has streamed, so trailing signed `reasoning.text` blocks and
+            // Kimi `summary` entries do not duplicate it.
+            let reasoning_text = scalar.map(Cow::into_owned).or_else(|| {
+                (self.reasoning_text == ReasoningTextState::Unseen)
+                    .then_some(detail_delta.as_deref()?)
+                    .filter(|d| !d.is_empty())
+                    .and_then(detail_text)
+            });
 
             let has_visible_or_tool = delta.content.as_deref().is_some_and(|s| !s.is_empty())
                 || delta.refusal.as_deref().is_some_and(|s| !s.is_empty())
@@ -2553,7 +2557,7 @@ impl ParserState {
         }
 
         self.latest_tool_index = Some(index);
-        self.next_tool_index = self.next_tool_index.max(index + 1);
+        self.next_tool_index = self.next_tool_index.max(index.saturating_add(1));
 
         let name = tc
             .function
@@ -2621,7 +2625,10 @@ impl ParserState {
                 pending.extra_content = extra;
             }
 
-            if let (Some(id), Some(name)) = (pending.id.take(), pending.name.take()) {
+            if pending.id.is_some()
+                && pending.name.is_some()
+                && let (Some(id), Some(name)) = (pending.id.take(), pending.name.take())
+            {
                 let arguments = std::mem::take(&mut pending.arguments);
                 let extra_content = pending.extra_content.take();
                 *slot = ToolSlot::Active(ActiveTool {
@@ -2683,9 +2690,9 @@ impl ParserState {
 
     fn reasoning_delta_metadata(&self) -> Option<NativeMetadata> {
         let field = self
-            .observed_reasoning_field
+            .configured_reasoning_field
             .as_deref()
-            .or(self.configured_reasoning_field.as_deref())?;
+            .or(self.observed_reasoning_field.as_deref())?;
         let mut inner = Map::with_capacity(1);
         inner.insert("reasoningField".into(), Value::String(field.to_owned()));
         let mut meta = NativeMetadata::new();
@@ -2696,9 +2703,9 @@ impl ParserState {
     fn reasoning_final_metadata(&self) -> Option<NativeMetadata> {
         let mut inner = Map::new();
         if let Some(field) = self
-            .observed_reasoning_field
+            .configured_reasoning_field
             .as_deref()
-            .or(self.configured_reasoning_field.as_deref())
+            .or(self.observed_reasoning_field.as_deref())
         {
             inner.insert("reasoningField".into(), Value::String(field.to_owned()));
         }
@@ -2819,9 +2826,7 @@ impl ParserState {
             self.finished_tool_events.extend(flushed);
         }
         let tool_events = std::mem::take(&mut self.finished_tool_events);
-        let has_tool_calls = tool_events
-            .iter()
-            .any(|e| matches!(e, StreamEvent::ToolCall(_)));
+        let has_tool_calls = !tool_events.is_empty();
         events.extend(tool_events);
 
         let mut finish = self.finish.take().unwrap_or_else(|| {
@@ -2998,7 +3003,7 @@ mod tests {
             .build_builtin()
             .try_model("gpt-4.1-mini")
             .unwrap();
-        ParserState::from_request(&Request::prompt(model, "hi"))
+        ParserState::from_request(&TextRequest::prompt(model, "hi"))
     }
 
     #[test]
@@ -3225,5 +3230,360 @@ there"));
         ]);
         assert_eq!(tool_calls.reason, FinishReason::ToolCalls);
         assert_eq!(tool_calls.raw.as_deref(), Some("tool_calls"));
+    }
+
+    #[test]
+    fn preserves_tool_call_id_and_name_split_across_chunks() {
+        for frames in [
+            [
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"arguments":"{\"q\":"}}]}}]}"#,
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"lookup","arguments":"\"a\"}"}}]}}]}"#,
+                r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+            ],
+            [
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"lookup","arguments":"{\"q\":"}}]}}]}"#,
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"arguments":"\"a\"}"}}]}}]}"#,
+                r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+            ],
+        ] {
+            let mut state = test_state();
+            let mut out = VecDeque::new();
+            for frame in frames {
+                state.step_str_into(frame, &mut out).unwrap();
+            }
+            out.extend(state.finalize().unwrap());
+            assert!(
+                out.iter().any(|e| matches!(
+                    e,
+                    StreamEvent::ToolCall(tc)
+                        if tc.id == "call_1"
+                            && tc.name == "lookup"
+                            && tc.input == serde_json::json!({ "q": "a" })
+                )),
+                "missing assembled tool call in {out:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn decode_chat_stream_drops_buffered_events_from_failing_chunk() {
+        let model = Provider::builder("openai")
+            .base_url("https://api.openai.com/v1")
+            .api(api())
+            .build_builtin()
+            .try_model("gpt-4.1-mini")
+            .unwrap();
+        let request = TextRequest::prompt(model, "hi");
+        let payload = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"partial\",\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let response = ExecutedResponse {
+            url: "https://api.openai.com/v1/chat/completions".to_owned(),
+            status: 200,
+            headers: BTreeMap::new(),
+            body: Box::pin(futures_util::stream::iter(vec![Ok(bytes::Bytes::from(
+                payload,
+            ))])),
+        };
+        let mut stream = decode_chat_stream(&request, response);
+        let first = stream.next().await.expect("expected error item");
+        assert!(first.is_err(), "expected Err, got {first:?}");
+        let rest = stream.next().await;
+        assert!(
+            rest.is_none(),
+            "unexpected event yielded after Err: {rest:?}"
+        );
+    }
+
+    #[test]
+    fn tool_call_index_usize_max_does_not_overflow() {
+        let mut state = test_state();
+        let mut out = VecDeque::new();
+        let frame = format!(
+            r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":{},"id":"call_max","function":{{"name":"lookup","arguments":"{{}}"}}}}]}}}}]}}"#,
+            usize::MAX
+        );
+        state.step_str_into(&frame, &mut out).unwrap();
+        assert_eq!(state.next_tool_index, usize::MAX);
+    }
+
+    #[test]
+    fn encodes_cache_control_and_affinity_from_cache_capabilities() {
+        use crate::provider::ModelDefinition;
+        use crate::schema::messages::SystemPart;
+        use crate::schema::options::{
+            CacheCapabilities, CacheHint, CacheTarget, CacheTierConfig, Capabilities,
+            ExplicitCacheCapability,
+        };
+
+        let provider = Provider::builder("custom")
+            .base_url("https://api.example.test/v1")
+            .api(api())
+            .build_builtin();
+
+        // cache.explicit enables cache_control and cache.affinity enables prompt_cache_key.
+        let enabled = provider
+            .try_model_with(
+                "m",
+                ModelDefinition::default().capabilities(Capabilities {
+                    cache: Some(CacheCapabilities::Detailed {
+                        implicit: None,
+                        explicit: Some(CacheTierConfig::Detailed {
+                            ttl: None,
+                            max_breakpoints: Some(4),
+                            targets: Some(vec![CacheTarget::System]),
+                            min_tokens: None,
+                        }),
+                        affinity: Some(true),
+                    }),
+                    ..Capabilities::default()
+                }),
+            )
+            .unwrap();
+        let req = apply_cache_policy(
+            TextRequest::prompt(enabled, "hi")
+                .system("sys")
+                .affinity("sess-1"),
+        );
+        let body = encode_request_with_hooks(&req, &LoweringHooks::default()).unwrap();
+        assert_eq!(body.get("prompt_cache_key"), Some(&json!("sess-1")));
+        let serialized = serde_json::to_string(&body).unwrap();
+        assert!(
+            serialized.contains("\"cache_control\""),
+            "expected cache_control in {serialized}"
+        );
+
+        // cache: false suppresses manual cache_control even when explicit_cache is Some(All).
+        let disabled = provider
+            .try_model_with(
+                "m",
+                ModelDefinition::default().capabilities(Capabilities {
+                    explicit_cache: Some(ExplicitCacheCapability::All),
+                    cache: Some(CacheCapabilities::Enabled(false)),
+                    ..Capabilities::default()
+                }),
+            )
+            .unwrap();
+        let mut part = SystemPart::new("sys");
+        part.cache = Some(CacheHint::ephemeral());
+        let req = TextRequest::prompt(disabled, "hi").system_parts([part]);
+        let body = encode_request_with_hooks(&req, &LoweringHooks::default()).unwrap();
+        let serialized = serde_json::to_string(&body).unwrap();
+        assert!(
+            !serialized.contains("\"cache_control\""),
+            "unexpected cache_control in {serialized}"
+        );
+    }
+
+    #[test]
+    fn configured_reasoning_field_wins_over_observed_fallback() {
+        use crate::provider::ModelDefinition;
+        use crate::schema::options::Compatibility;
+
+        let chunks = [
+            r#"{"choices":[{"delta":{"reasoning_content":"fallback"}}]}"#,
+            r#"{"choices":[{"delta":{"thought":"primary","reasoning_content":"ignored"}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+        ];
+        for use_value_step in [false, true] {
+            let model = Provider::builder("custom")
+                .base_url("https://api.example.test/v1")
+                .api(api())
+                .build_builtin()
+                .try_model_with(
+                    "m",
+                    ModelDefinition::default().compatibility(Compatibility {
+                        reasoning_field: Some("thought".into()),
+                        ..Compatibility::default()
+                    }),
+                )
+                .unwrap();
+            let mut state = ParserState::from_request(&TextRequest::prompt(model, "hi"));
+            let mut out = VecDeque::new();
+            for raw in chunks {
+                if use_value_step {
+                    let parsed: Value = serde_json::from_str(raw).unwrap();
+                    out.extend(state.step(&parsed, raw).unwrap());
+                } else {
+                    state.step_str_into(raw, &mut out).unwrap();
+                }
+            }
+            out.extend(state.finalize().unwrap());
+
+            let deltas: Vec<_> = out
+                .iter()
+                .filter_map(|ev| match ev {
+                    StreamEvent::ReasoningDelta(d) => Some((
+                        d.text.as_str(),
+                        d.native
+                            .as_ref()
+                            .and_then(|m| m.get("custom"))
+                            .and_then(|m| m.get("reasoningField"))
+                            .and_then(Value::as_str),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                deltas,
+                vec![("fallback", Some("thought")), ("primary", Some("thought"))]
+            );
+
+            let end_field = out.iter().find_map(|ev| match ev {
+                StreamEvent::ReasoningEnd(e) => e
+                    .native
+                    .as_ref()
+                    .and_then(|m| m.get("custom"))
+                    .and_then(|m| m.get("reasoningField"))
+                    .and_then(Value::as_str),
+                _ => None,
+            });
+            assert_eq!(end_field, Some("thought"));
+        }
+    }
+
+    #[test]
+    fn skips_trailing_reasoning_detail_text_after_scalar_reasoning() {
+        let chunks = [
+            r#"{"choices":[{"delta":{"reasoning_content":"Think "}}]}"#,
+            r#"{"choices":[{"delta":{"reasoning_content":"hard."}}]}"#,
+            r#"{"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.text","text":"Think hard.","signature":"sig-abc","format":"anthropic-claude-v1","index":0}]}}]}"#,
+            r#"{"choices":[{"delta":{"content":"Done"},"finish_reason":"stop"}]}"#,
+        ];
+        for use_value_step in [false, true] {
+            let mut state = test_state();
+            let mut out = VecDeque::new();
+            for raw in chunks {
+                if use_value_step {
+                    let parsed: Value = serde_json::from_str(raw).unwrap();
+                    out.extend(state.step(&parsed, raw).unwrap());
+                } else {
+                    state.step_str_into(raw, &mut out).unwrap();
+                }
+            }
+            out.extend(state.finalize().unwrap());
+
+            let reasoning: String = out
+                .iter()
+                .filter_map(|ev| match ev {
+                    StreamEvent::ReasoningDelta(d) => Some(d.text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(reasoning, "Think hard.");
+
+            let details = out.iter().find_map(|ev| match ev {
+                StreamEvent::ReasoningEnd(e) => e
+                    .native
+                    .as_ref()
+                    .and_then(|m| m.get("openai"))
+                    .and_then(|m| m.get("reasoningDetails")),
+                _ => None,
+            });
+            assert_eq!(
+                details,
+                Some(&json!([{
+                    "type": "reasoning.text",
+                    "text": "Think hard.",
+                    "signature": "sig-abc",
+                    "format": "anthropic-claude-v1",
+                    "index": 0,
+                }]))
+            );
+        }
+    }
+
+    #[test]
+    fn classifies_string_message_less_and_numeric_status_stream_errors() {
+        fn stream_error(frame: &str) -> AiError {
+            let mut state = test_state();
+            let mut out = VecDeque::new();
+            state.step_str_into(frame, &mut out).unwrap_err()
+        }
+
+        let string_frame = r#"{"error":"Rate limit exceeded"}"#;
+        let string_error = stream_error(string_frame);
+        assert!(matches!(
+            string_error.reason(),
+            AiErrorReason::RateLimit { .. }
+        ));
+        assert_eq!(string_error.message(), "Rate limit exceeded");
+        assert_eq!(string_error.body(), Some(string_frame));
+        assert!(string_error.is_retryable());
+
+        let message_less_frame = r#"{"error":{"code":502,"details":{"opaque":true}}}"#;
+        let message_less_error = stream_error(message_less_frame);
+        assert!(matches!(
+            message_less_error.reason(),
+            AiErrorReason::Provider {
+                problem: ProviderProblem::Internal,
+                ..
+            }
+        ));
+        assert_eq!(message_less_error.message(), "OpenAI Chat stream error");
+        assert_eq!(message_less_error.body(), Some(message_less_frame));
+        assert!(message_less_error.is_retryable());
+
+        for code in [0, 1261, 400003] {
+            let overflow_frame =
+                format!(r#"{{"error":{{"code":{code},"type":"context_length_exceeded"}}}}"#);
+            let overflow_error = stream_error(&overflow_frame);
+            assert!(overflow_error.is_context_overflow(), "code {code}");
+            assert!(!overflow_error.is_retryable(), "code {code}");
+            assert_eq!(overflow_error.body(), Some(overflow_frame.as_str()));
+        }
+
+        let normal_frame =
+            r#"{"error":{"code":429,"message":"Slow down","details":{"opaque":true}}}"#;
+        let normal_error = stream_error(normal_frame);
+        assert!(matches!(
+            normal_error.reason(),
+            AiErrorReason::RateLimit { .. }
+        ));
+        assert_eq!(normal_error.message(), "Slow down");
+        assert_eq!(normal_error.body(), Some(normal_frame));
+        assert!(normal_error.is_retryable());
+
+        let mut state = test_state();
+        let mut out = VecDeque::new();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{"content":"Hello"},"finish_reason":"stop"}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        out.extend(state.finalize().unwrap());
+        assert!(
+            out.iter().any(
+                |event| matches!(event, StreamEvent::TextDelta(delta) if delta.text == "Hello")
+            )
+        );
+    }
+
+    #[test]
+    fn malformed_tool_call_only_finishes_as_tool_calls() {
+        let mut state = test_state();
+        let mut out = VecDeque::new();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{bad"}}]},"finish_reason":"stop"}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        out.extend(state.finalize().unwrap());
+        assert!(
+            out.iter()
+                .any(|event| matches!(event, StreamEvent::ToolInputError(_)))
+        );
+        assert!(
+            !out.iter()
+                .any(|event| matches!(event, StreamEvent::ToolCall(_)))
+        );
+        let finish = out
+            .iter()
+            .find_map(StreamEvent::as_finish)
+            .expect("finish event");
+        assert_eq!(finish.finish.reason, FinishReason::ToolCalls);
     }
 }

@@ -14,12 +14,10 @@ pub mod language;
 pub mod renderer;
 pub mod text_rendering;
 
-#[cfg(target_os = "macos")]
-pub use renderer::effective_launch_renderer;
 #[cfg(target_arch = "wasm32")]
 pub use renderer::effective_launch_cpu_first;
 #[cfg(not(target_arch = "wasm32"))]
-pub use renderer::{confirm_renderer_frame, disarm_gpu_probe_on_quit};
+pub use renderer::{confirm_renderer_frame, disarm_gpu_probe_on_quit, effective_launch_renderer};
 pub use renderer::{
     launch_cpu_first, launch_prewarm_effects, launch_renderer, reconcile_settings_renderer,
     renderer_override, sync_renderer_boot_marker_on_save,
@@ -421,8 +419,13 @@ pub fn launch_families() -> (&'static str, &'static str) {
     (adapter::launch_env().init_features)();
     let mut settings = if cli_arg("--fixture").is_some() { Default::default() } else { load_cached_settings() };
     apply_font_args(&mut settings);
-    fonts::ensure_for_settings(&settings, None);
-    let (sans, mono) = families(&settings);
+    intern_families(&settings)
+}
+
+/// Interned `(sans, mono)` family lists for `settings`, ensuring optional bundled faces are loaded.
+pub(crate) fn intern_families(settings: &Settings) -> (&'static str, &'static str) {
+    fonts::ensure_for_settings(settings, None);
+    let (sans, mono) = families(settings);
     (intern_family(sans, &UI_FONTS), intern_family(mono, &CODE_FONTS))
 }
 
@@ -484,14 +487,24 @@ pub(super) fn apply_args_host(host: &mut dyn AppearanceHost) {
 /// selects Commit Mono (redraw is triggered via `Tx::add_static_font`).
 pub(super) fn poll_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
     renderer::poll_renderer_recovery();
+    #[cfg(not(target_arch = "wasm32"))]
+    let recovery_announced = !host.is_settings_window()
+        && !host.is_fixture()
+        && renderer::take_cpu_recovery_notice();
+    #[cfg(not(target_arch = "wasm32"))]
+    if recovery_announced {
+        host.announce_cpu_renderer_recovery();
+    }
+    #[cfg(target_arch = "wasm32")]
+    let recovery_announced = false;
     fonts::ensure_for_knobs(host.knobs_untracked(), Some(tx));
-    let themes_changed = custom_themes::poll(host, tx);
+    let changed = custom_themes::poll(host, tx) || recovery_announced;
     let system = host.motion().system.get();
     if system == host.motion().applied {
-        return themes_changed;
+        return changed;
     }
     host.motion_mut().applied = system;
-    apply_reduce_motion_host(host) || themes_changed
+    apply_reduce_motion_host(host) || changed
 }
 
 pub(super) fn apply_appearance_host(host: &mut dyn AppearanceHost) {
@@ -508,7 +521,7 @@ pub(super) fn apply_appearance_host(host: &mut dyn AppearanceHost) {
     let terminal_font = host.settings().terminal_font;
     host.set_terminal_font_knob(terminal_font);
     host.set_terminal_custom_font(&host.settings().terminal_font_name);
-    rune::spell::set_languages(&host.settings().spellcheck_languages);
+    language::apply_spellcheck_languages(&host.settings().spellcheck_languages);
 }
 
 fn apply_terminal_font_with(host: &mut dyn AppearanceHost, i: usize, name: &str, tx: Option<&mut Tx>) {
@@ -587,6 +600,10 @@ pub(super) fn set_reduce_motion_host(host: &mut dyn AppearanceHost, m: ReduceMot
 }
 
 pub(super) fn set_renderer_host(host: &mut dyn AppearanceHost, renderer: Renderer) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if host.persists() {
+        renderer::note_user_selected_renderer(renderer);
+    }
     host::change_settings(host, |s| s.renderer = renderer);
 }
 
