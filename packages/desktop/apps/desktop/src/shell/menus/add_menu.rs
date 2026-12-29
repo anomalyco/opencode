@@ -408,7 +408,7 @@ impl App {
     }
 
     /// Runs a `/command` prompt: in the open session (steered or queued while it works, by
-    /// the server), or in a new one from a draft. Moves inline attachments into [`PendingExec`]
+    /// the server), or in a new one from a draft. Moves inline and path attachments into [`PendingExec`]
     /// immediately on send so they never leak into subsequent prompts and restore cleanly if the
     /// server rejects or fails the command.
     pub fn send_command(&mut self, prompt: Prompt, alternate: bool, tx: &mut Tx) {
@@ -470,13 +470,14 @@ impl App {
         crate::plugin_host::composer_submitted(self, sub_sid, sub_dir, sub_mode);
         self.composer.clear();
         let files = std::mem::take(&mut self.composer_ext.attach.files);
+        let paths = std::mem::take(&mut self.composer_ext.attach.paths);
         if self.fixture_run.stage.is_some() {
             if !target.is_empty() {
                 self.cancel_pending_draft_blobs(&target);
             }
         } else {
             let server = crate::servers::runtime::active(self).clone();
-            self.push_pending_exec(req_id, PendingExec { server, target, draft, files, shell: false });
+            self.push_pending_exec(req_id, PendingExec { server, target, draft, files, paths, shell: false });
         }
     }
 
@@ -520,7 +521,7 @@ impl App {
             }
             if self.fixture_run.stage.is_none() {
                 let server = crate::servers::runtime::active(self).clone();
-                self.push_pending_exec(req_id, PendingExec { server, target, draft, files: Vec::new(), shell: true });
+                self.push_pending_exec(req_id, PendingExec { server, target, draft, files: Vec::new(), paths: Vec::new(), shell: true });
             }
             self.composer.clear();
             self.exit_shell();
