@@ -307,6 +307,9 @@ struct HeaderContext {
 /// Whether a pane divider or the sidebar is being dragged live: the header's trailing items
 /// must stay glued to the pane edge instead of springing behind the pointer on `SIDE_SPRING`.
 fn header_resizing(s: &App) -> bool {
+    // Subscribe while idle so the retained header rebuilds when a sidebar drag begins;
+    // `sidebar_resizing` alone only subscribes once already dragging.
+    rune::Tracked::token(&s.gestures.sidebar_drag).record();
     s.sidebar_resizing() || s.kernel.slots.get(&crate::panels::SIDE).is_resizing()
 }
 
